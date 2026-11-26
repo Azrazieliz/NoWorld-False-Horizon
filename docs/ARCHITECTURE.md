@@ -151,6 +151,8 @@ A Ruler Mode project/dispatch changes authoritative state and its result can lat
 
 Neither mode keeps a private canonical copy.
 
+VR is an orthogonal presentation choice, not a third gameplay ruleset. Both Ruler Mode and World Mode must support flat and immersive presentation through the same authoritative services. A VR session never owns a separate world database. See [VR architecture](VR_ARCHITECTURE.md).
+
 ## 6. Persistence rule
 
 SQLite is hidden behind an interface. SQL never leaks into combat/UI code.

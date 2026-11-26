@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Persistence/OGWorldStore.h"
+#include "Runtime/OGPresentationSelection.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "OGGameCoreSubsystem.generated.h"
 
@@ -31,7 +32,12 @@ public:
 
     IOGWorldStore* GetWorldStore() const { return WorldStore.Get(); }
 
+    // Session-local presentation preference only; never a source of world state.
+    FOGPresentationSelection& GetPresentationSelection() { return PresentationSelection; }
+    const FOGPresentationSelection& GetPresentationSelection() const { return PresentationSelection; }
+
 private:
     TUniquePtr<IOGWorldStore> WorldStore;
     bool bCoreReady = false;
+    FOGPresentationSelection PresentationSelection;
 };

@@ -93,3 +93,16 @@
 ## Engineering rule
 
 Do not implement a later simulation because the design mentions it. Implement it when a vertical player-facing requirement needs it.
+
+## Required VR workstream (parallel to G2; not deferred until final content)
+- [x] record VR as a product invariant and architecture contract
+- [x] author presentation selection contract and automation test
+- [x] configure initial Windows OpenXR plugin path
+- [ ] build and run the presentation-selection and existing Unreal tests
+- [ ] implement OpenXR capability/session detection and safe lifecycle, XR pawn and action mapping
+- [ ] implement VR Ruler and World views with shared domain service commands
+- [ ] implement separate standalone headset packaging/profile and certify non-XR phone startup
+- [ ] implement comfort, accessibility, interactions, and VR/flat parity tests
+- [ ] run the VR extension of Slice 0, including headset loss and save/restart
+- [ ] profile PCVR and standalone on real hardware; select headset using measured evidence
+- [ ] verify all protected gameplay pillars in VR before release

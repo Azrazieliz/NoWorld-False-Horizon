@@ -63,3 +63,7 @@ Provisional engineering content only:
 ## Acceptance rule
 
 The slice is successful when the core state model is trustworthy enough that adding content no longer requires redesigning persistence or identity.
+
+## Required VR extension to Slice 0
+
+After the ordinary Android slice, repeat its gameplay loop using immersive Ruler and World presentations, with the same stable IDs and persistence services. Demonstrate flat-to-VR and VR-to-flat switching at safe checkpoints, discovery and combat results reflected in Ruler Mode, restart/recovery, and fallback on XR session loss. Validate both PCVR and native standalone headset packaging before VR release; a simulator can validate logic and interaction routing but cannot certify comfort or hardware performance. See [VR architecture](VR_ARCHITECTURE.md). This extends rather than replaces the Android device gate.

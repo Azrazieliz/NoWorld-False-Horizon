@@ -11,6 +11,8 @@ The repository name is intentionally provisional. Final game name, icon, brandin
 - Unreal Engine is the shipped runtime.
 - Android-first; Samsung Galaxy S26 Ultra is the primary device target.
 - Portrait **Ruler Mode** and landscape **World Mode** operate on the same persistent history.
+- VR is a required first-class presentation option for both modes: standalone headset and PCVR builds, without a separate game or progression model. The ordinary phone build remains fully playable without XR hardware.
+- Headset vendor selection is deferred until a representative VR slice can be profiled. See [VR architecture and acceptance requirements](docs/VR_ARCHITECTURE.md).
 - SQLite is the authoritative mutable world-state store; spawned Unreal actors are presentation/runtime projections.
 - Core pillars protected from scope cuts:
   - gacha / character collection
