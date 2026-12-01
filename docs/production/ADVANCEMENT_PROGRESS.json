@@ -4962,9 +4962,28 @@
       "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
       "counted_as_completed_system": false,
       "saved_date": "2026-11-09"
+    },
+    {
+      "source_commit": "4204f0e7d06c10c34ef0a05b81195c29dfbbb2d0",
+      "system_ids": [
+        "M03",
+        "M14"
+      ],
+      "result": "Reconciled divergent native opponent turn-target reconnection implementation 3c5df36a onto the accumulated production head. A valid authored turn action waiting for an absent native target body may retry when the real canonical actor reconnects without battle-sequence or ability-revision changes; stale pending target state is cleared on human controller changes and successful staging. Existing World executor, authored contact and validated defeated-ally revival behavior remain unchanged.",
+      "remaining_player_visible_work": "Native UE5.8 compile, real streamed-target encounter execution and owner phone verification remain outstanding. Separate divergent mobile settings branch needs a conflict-aware integration; no full milestone acceptance asserted.",
+      "source_paths": [
+        "Source/OfflineGame/Private/Combat/OGNativeTurnAgentComponent.cpp",
+        "Source/OfflineGame/Public/Combat/OGNativeTurnAgentComponent.h"
+      ],
+      "five_star_reused_runtime": "Existing canonical native battle and actor-binding runtime; existing 6-star recorder schema used via connected GitHub contents API because the protected PC checkout is stale. No new asset pipeline or duplicate runtime.",
+      "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
+      "counted_as_completed_system": false,
+      "device_verified": false,
+      "owner_accepted": false,
+      "saved_utc": "2026-12-01"
     }
   ],
-  "continuation_last_source_commit": "b5e165a91a5d8c3db997c4d367537f4e41df0dfb",
+  "continuation_last_source_commit": "4204f0e7d06c10c34ef0a05b81195c29dfbbb2d0",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
