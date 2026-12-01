@@ -644,6 +644,8 @@ public:
     }
     bool GetReducedMotion() const { return bReducedMotion; }
     bool GetReducedCameraShake() const { return bReducedCameraShake; }
+    bool GetMotionBlurEnabled() const { return bMotionBlurEnabled; }
+    float GetUiEffectsIntensity() const { return UiEffectsIntensity; }
     bool GetSubtitlesEnabled() const { return bSubtitlesEnabled; }
     FName GetSubtitlePresentation() const { return SubtitlePresentation; }
     FName GetUiReadabilityProfile() const { return UiReadabilityProfile; }
@@ -693,6 +695,8 @@ public:
     void ToggleLargeDownloadsUnmeteredOnly();
     void ToggleReducedMotion();
     void ToggleReducedCameraShake();
+    void ToggleMotionBlur();
+    void AdjustUiEffectsIntensity(float Delta);
     void ToggleSubtitles();
     void CycleSubtitlePresentation();
     void CycleUiReadabilityProfile();
@@ -964,6 +968,8 @@ private:
     bool bLargeDownloadsUnmeteredOnly = true;
     bool bReducedMotion = false;
     bool bReducedCameraShake = false;
+    bool bMotionBlurEnabled = true;
+    float UiEffectsIntensity = 1.f;
     bool bSubtitlesEnabled = true;
     FName SubtitlePresentation = FName(TEXT("standard"));
     FName UiReadabilityProfile = FName(TEXT("standard"));

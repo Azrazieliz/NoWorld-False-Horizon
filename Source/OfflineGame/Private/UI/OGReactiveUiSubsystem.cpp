@@ -293,6 +293,7 @@ void UOGReactiveUiSubsystem::SetReducedMotion(bool Reduced) { bReducedMotion=Red
 void UOGReactiveUiSubsystem::ApplyPlayerProfile(const FOGPlayerProfileSettings& Profile)
 {
     SetReducedMotion(Profile.bReducedMotion);
+    UiEffectsIntensity = FMath::Clamp(Profile.UiEffectsIntensity, 0.f, 1.f);
     if (ReadabilityProfile == Profile.UiReadabilityProfile && ColorVisionProfile == Profile.ColorVisionProfile) return;
     ReadabilityProfile = Profile.UiReadabilityProfile;
     ColorVisionProfile = Profile.ColorVisionProfile;
@@ -532,6 +533,8 @@ void UOGReactiveUiSubsystem::Tick(float Delta)
       Target.Accent=FMath::Lerp(Target.Accent,Target.Accent*Environment,.18f); }
     ActionPulse=FMath::Max(0.f,ActionPulse-Delta*1.8f);
     if (!bReducedMotion) Target.Glow+=ActionPulse*.16f;
+    Target.Glow *= UiEffectsIntensity;
+    Target.MotionRate *= UiEffectsIntensity;
     const float Alpha=Target.TransitionSeconds<=SMALL_NUMBER?1.f:1.f-FMath::Exp(-Delta*6.f/Target.TransitionSeconds);
     auto Next=Blend(Current,Target,Alpha);
     if (!bReducedMotion) Phase=FMath::Fmod(Phase+Delta*Current.MotionRate*2.f*PI,2.f*PI);

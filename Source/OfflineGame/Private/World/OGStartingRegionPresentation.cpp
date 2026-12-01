@@ -2034,6 +2034,8 @@ void AOGWorldPrototypeCharacter::LoadControlProfile()
         TEXT("any_network");
     bReducedMotion = Profile.bReducedMotion;
     bReducedCameraShake = Profile.bReducedCameraShake;
+    bMotionBlurEnabled = Profile.bMotionBlurEnabled;
+    UiEffectsIntensity = Profile.UiEffectsIntensity;
     bSubtitlesEnabled = Profile.bSubtitlesEnabled;
     SubtitlePresentation = Profile.SubtitlePresentation;
     UiReadabilityProfile = Profile.UiReadabilityProfile;
@@ -2393,6 +2395,11 @@ void AOGWorldPrototypeCharacter::CameraZoomOutPressed()
 void AOGWorldPrototypeCharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 {
     Super::CalcCamera(DeltaTime, OutResult);
+    if (IsLocallyControlled() && !bMotionBlurEnabled)
+    {
+        OutResult.PostProcessSettings.bOverride_MotionBlurAmount = true;
+        OutResult.PostProcessSettings.MotionBlurAmount = 0.f;
+    }
     // Physically frame the real combat target only while the currently
     // possessed original character plays an authored contact-bound skill.
     // No generic orbit, fake target, camera teleports, opponent information
@@ -2689,6 +2696,22 @@ void AOGWorldPrototypeCharacter::ToggleReducedCameraShake()
     FOGPlayerProfileSettings Profile;
     LoadMutablePlayerProfile(Profile);
     Profile.bReducedCameraShake = !bReducedCameraShake;
+    SaveMutablePlayerProfileAndApply(Profile);
+}
+
+void AOGWorldPrototypeCharacter::ToggleMotionBlur()
+{
+    FOGPlayerProfileSettings Profile;
+    if (!LoadMutablePlayerProfile(Profile)) return;
+    Profile.bMotionBlurEnabled = !Profile.bMotionBlurEnabled;
+    SaveMutablePlayerProfileAndApply(Profile);
+}
+
+void AOGWorldPrototypeCharacter::AdjustUiEffectsIntensity(float Delta)
+{
+    FOGPlayerProfileSettings Profile;
+    if (!FMath::IsFinite(Delta) || !LoadMutablePlayerProfile(Profile)) return;
+    Profile.UiEffectsIntensity = FMath::Clamp(Profile.UiEffectsIntensity + Delta, 0.f, 1.f);
     SaveMutablePlayerProfileAndApply(Profile);
 }
 
@@ -9444,6 +9467,12 @@ void AOGWorldPresentationHud::DrawHUD()
                 ButtonH,
                 0.48f);
             Y += RowStep;
+            DrawHitButton(
+                FString::Printf(TEXT("Motion blur: %s"),
+                    Character->GetMotionBlurEnabled() ? TEXT("On") : TEXT("Off")),
+                FName(TEXT("OG.Settings.MotionBlur")),
+                Left, Y, RowWidth, ButtonH, 0.52f);
+            Y += RowStep;
             DrawAdjustableRow(
                 TEXT("Control scale"),
                 Character->GetTouchControlScale(),
@@ -9615,6 +9644,11 @@ void AOGWorldPresentationHud::DrawHUD()
                 Character->GetHapticsIntensity(),
                 FName(TEXT("OG.Settings.HapticsIntensity.Minus")),
                 FName(TEXT("OG.Settings.HapticsIntensity.Plus")));
+            DrawAdjustableRow(
+                TEXT("UI effects intensity"),
+                Character->GetUiEffectsIntensity(),
+                FName(TEXT("OG.Settings.UiEffects.Minus")),
+                FName(TEXT("OG.Settings.UiEffects.Plus")));
             DrawHitButton(
                 FString::Printf(
                     TEXT("Damage numbers: %s"),
@@ -11825,6 +11859,18 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
     else if (BoxName == FName(TEXT("OG.Settings.ReducedShake")))
     {
         Character->ToggleReducedCameraShake();
+    }
+    else if (BoxName == FName(TEXT("OG.Settings.MotionBlur")))
+    {
+        Character->ToggleMotionBlur();
+    }
+    else if (BoxName == FName(TEXT("OG.Settings.UiEffects.Minus")))
+    {
+        Character->AdjustUiEffectsIntensity(-0.10f);
+    }
+    else if (BoxName == FName(TEXT("OG.Settings.UiEffects.Plus")))
+    {
+        Character->AdjustUiEffectsIntensity(0.10f);
     }
     else if (BoxName == FName(TEXT("OG.Settings.Subtitles")))
     {
