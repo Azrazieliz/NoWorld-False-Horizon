@@ -5059,9 +5059,33 @@
       "device_verified": false,
       "owner_accepted": false,
       "saved_utc": "2026-12-01"
+    },
+    {
+      "source_commit": "2a7c075eac7048dc7f091a311dba6ffee83ed6b2",
+      "system_ids": [
+        "M09",
+        "M30",
+        "M33"
+      ],
+      "result": "Reused the divergent native mobile settings/caption UMG overlay on the current integration branch. Native Ruler has a real Settings shortcut dispatching the existing HUD action; native battle and interaction early-return paths render current semantic audio captions without duplicating battle settings or fallback Canvas captions. Local-controller guard and EndPlay removal preserve widget ownership. Existing scrollable settings, world authority, motion and battle logic retained.",
+      "remaining_player_visible_work": "Native UE5.8 compile, Android touch and caption layout verification remain pending. Remaining branch differences involving touch geometry, profile-save feedback and controller possession must be reviewed against later source before integrating. No device or owner acceptance.",
+      "source_paths": [
+        "Source/OfflineGame/Public/World/OGStartingRegionPresentation.h",
+        "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp",
+        "Source/OfflineGame/Private/World/OGGate12OwnedLuminousCombatSurface.cpp",
+        "Source/OfflineGame/Public/UI/OGMobileSettingsOverlay.h",
+        "Source/OfflineGame/Private/UI/OGMobileSettingsOverlay.cpp",
+        "Source/OfflineGame/Private/World/OGMobileSettingsPresentation.cpp"
+      ],
+      "five_star_reused_runtime": "Reused existing divergent source 5430389a native UMG overlay, saved profile and semantic audio projection, existing 6-star schema.",
+      "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
+      "counted_as_completed_system": false,
+      "device_verified": false,
+      "owner_accepted": false,
+      "saved_utc": "2026-12-01"
     }
   ],
-  "continuation_last_source_commit": "a1352519b840dbbc94d840a04421ec0cd63acd36",
+  "continuation_last_source_commit": "2a7c075eac7048dc7f091a311dba6ffee83ed6b2",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
