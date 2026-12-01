@@ -9011,7 +9011,10 @@ void AOGWorldPresentationHud::DrawHUD()
     SynchronizeGate12NativeOpeningUMG(bNativeOpeningVisible);
     if (bNativeOpeningVisible && Gate12NativeOpeningWidget &&
         Gate12NativeOpeningWidget->IsInViewport())
+    {
+        SynchronizeMobileSettingsOverlay(nullptr, false);
         return;
+    }
 
     const bool bRecoveryPanelRequested = RulerDestination == TEXT("records") &&
         RecordsDestination == TEXT("recovery") && (OpeningPage == TEXT("recover") || OpeningPage == TEXT("import"));
@@ -9021,13 +9024,20 @@ void AOGWorldPresentationHud::DrawHUD()
     SynchronizeGate12NativeRulerUMG(bNativeRulerVisible);
     if (bNativeRulerVisible && Gate12NativeRulerWidget &&
         Gate12NativeRulerWidget->IsInViewport())
+    {
+        SynchronizeMobileSettingsOverlay(Character, Character != nullptr);
         return;
+    }
 
     if (bInteractionMenuOpen || (Character && Character->FindComponentByClass<UOGFoundationInteractionHost>() &&
         Character->FindComponentByClass<UOGFoundationInteractionHost>()->IsActive()))
     {
         FString InteractionError;
-        if (ShowNativeInteractionSurface(InteractionError)) return;
+        if (ShowNativeInteractionSurface(InteractionError))
+        {
+            SynchronizeMobileSettingsOverlay(Character, false);
+            return;
+        }
         FoundationStatusMessage = InteractionError;
     }
     float Scale =
@@ -9070,10 +9080,21 @@ void AOGWorldPresentationHud::DrawHUD()
         }
     }
 
-    if (!bSettingsOpen && DrawFoundationDiagnosticSurface(Character, Scale, true)) return;
+    if (!bSettingsOpen && DrawFoundationDiagnosticSurface(Character, Scale, true))
+    {
+        SynchronizeMobileSettingsOverlay(nullptr, false);
+        return;
+    }
     if (!bSettingsOpen && !bPauseOpen && FoundationSurface == TEXT("world") &&
-        DrawOwnedLuminousCombatSurface(Character, Scale)) return;
-    if (!bSettingsOpen && !bPauseOpen && FoundationSurface == TEXT("world") && DrawCanonicalTurnSurface(Character, Scale)) return;
+        (DrawOwnedLuminousCombatSurface(Character, Scale) || DrawCanonicalTurnSurface(Character, Scale)))
+    {
+        // The current native battle widget already has a Settings command.
+        // Add only the authored caption projection; never duplicate controls.
+        SynchronizeMobileSettingsOverlay(Character, false);
+        return;
+    }
+    // Existing Canvas screens own their own settings shortcut and captions.
+    SynchronizeMobileSettingsOverlay(nullptr, false);
 
     if (!bSettingsOpen &&
         FoundationSurface == FName(TEXT("opening")))

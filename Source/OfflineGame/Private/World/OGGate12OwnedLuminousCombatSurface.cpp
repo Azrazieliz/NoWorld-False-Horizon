@@ -8,6 +8,7 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Combat/OGTurnBattle.h"
 #include "UI/OGNativeBattleWidget.h"
+#include "UI/OGMobileSettingsOverlay.h"
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Combat/OGNativeBattleCommands.h"
 #include "Combat/OGTurnContactActionComponent.h"
@@ -456,6 +457,8 @@ bool AOGWorldPresentationHud::DrawOwnedLuminousCombatSurface(
 
 void AOGWorldPresentationHud::EndPlay(const EEndPlayReason::Type Reason)
 {
+    SynchronizeMobileSettingsOverlay(nullptr, false);
+    MobileSettingsOverlay = nullptr;
     if (NativeBattleWidget) { NativeBattleWidget->RemoveFromParent(); NativeBattleWidget=nullptr; }
     Super::EndPlay(Reason);
 }

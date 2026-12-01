@@ -1174,6 +1174,10 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<class UOGGate12NativeRulerWidget> Gate12NativeRulerWidget;
 
+    UPROPERTY(Transient)
+    TObjectPtr<class UOGMobileSettingsOverlay> MobileSettingsOverlay;
+    bool SynchronizeMobileSettingsOverlay(const AOGWorldPrototypeCharacter* Character, bool bShowSettingsShortcut);
+
     void DrawGamePolygon(const TArray<FVector2D>& Points, FLinearColor Color);
     void DrawGamePanel(FLinearColor Fill, float X, float Y, float W, float H);
     void DrawGameText(const FString& Text, float X, float Y, float Height, FLinearColor Color, float MaxWidth = 0);
