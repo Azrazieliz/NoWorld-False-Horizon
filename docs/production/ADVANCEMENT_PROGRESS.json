@@ -5036,9 +5036,32 @@
       "device_verified": false,
       "owner_accepted": false,
       "saved_utc": "2026-12-01"
+    },
+    {
+      "source_commit": "a1352519b840dbbc94d840a04421ec0cd63acd36",
+      "system_ids": [
+        "M09",
+        "M33"
+      ],
+      "result": "Reconciled the divergent motion-blur and UI effects intensity settings onto the accumulated native source. Existing profile JSON reads/writes both with backward-compatible defaults; the existing scrollable Controls and Accessibility screens call the same profile service; local camera applies disabled motion blur override; reactive UMG glow and animation rate respect intensity. Retained later scroll and gameplay/input logic instead of replacing entire HUD files.",
+      "remaining_player_visible_work": "Native UE5.8 compilation and actual phone rendering/settings persistence still need verification. The separate caption overlay and remaining mobile touch/feedback portions of the divergent branch need conflict-aware integration.",
+      "source_paths": [
+        "Source/OfflineGame/Public/Runtime/OGPlayerProfileSettings.h",
+        "Source/OfflineGame/Private/Runtime/OGPlayerProfileSettings.cpp",
+        "Source/OfflineGame/Public/World/OGStartingRegionPresentation.h",
+        "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp",
+        "Source/OfflineGame/Public/UI/OGReactiveUiSubsystem.h",
+        "Source/OfflineGame/Private/UI/OGReactiveUiSubsystem.cpp"
+      ],
+      "five_star_reused_runtime": "Existing native saved profile, scrollable settings surface, camera view and reactive UI subsystem; existing 6-star schema via authenticated GitHub integration.",
+      "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
+      "counted_as_completed_system": false,
+      "device_verified": false,
+      "owner_accepted": false,
+      "saved_utc": "2026-12-01"
     }
   ],
-  "continuation_last_source_commit": "5384d29cd27bc1e2d9915eece21af15439c1c595",
+  "continuation_last_source_commit": "a1352519b840dbbc94d840a04421ec0cd63acd36",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
