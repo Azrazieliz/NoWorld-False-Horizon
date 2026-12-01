@@ -143,6 +143,7 @@ private:
     FOGReactiveUiPalette Current,Target;
     FOGContentId ThemeId;
     FName ReadabilityProfile;
+    FName ColorVisionProfile;
     UPROPERTY(Transient) TObjectPtr<UOGReactiveUiThemeDefinition> ActiveTheme;
     bool bThemeDirty=true,bStyleDirty=true,bHasAuthoredPalette=false;
     FOGReactiveUiPalette AuthoredPalette;

@@ -293,8 +293,9 @@ void UOGReactiveUiSubsystem::SetReducedMotion(bool Reduced) { bReducedMotion=Red
 void UOGReactiveUiSubsystem::ApplyPlayerProfile(const FOGPlayerProfileSettings& Profile)
 {
     SetReducedMotion(Profile.bReducedMotion);
-    if (ReadabilityProfile == Profile.UiReadabilityProfile) return;
+    if (ReadabilityProfile == Profile.UiReadabilityProfile && ColorVisionProfile == Profile.ColorVisionProfile) return;
     ReadabilityProfile = Profile.UiReadabilityProfile;
+    ColorVisionProfile = Profile.ColorVisionProfile;
     Apply();
 }
 bool UOGReactiveUiSubsystem::BindMaterial(UMaterialInstanceDynamic* M,FName Accent,FName Glow)
@@ -416,6 +417,16 @@ FLinearColor UOGReactiveUiSubsystem::Resolve(const FBinding& B) const
             C = Cast<UButton>(B.Widget.Get()) ? ContrastButton : ContrastPanel;
         else
             C = FMath::Lerp(C, Current.Surface, .55f);
+        // Keep semantic HP/status colours and authored accents intact.
+        // Only neutral button surfaces inherit the saved vision profile.
+        if (Cast<UButton>(B.Widget.Get()))
+        {
+            if (ColorVisionProfile == TEXT("deuteranopia")) C = FLinearColor(.12f, .22f, .32f, 1.f);
+            else if (ColorVisionProfile == TEXT("protanopia")) C = FLinearColor(.14f, .22f, .30f, 1.f);
+            else if (ColorVisionProfile == TEXT("tritanopia")) C = FLinearColor(.24f, .16f, .22f, 1.f);
+            if (bHighContrast && ColorVisionProfile != TEXT("standard") && !ColorVisionProfile.IsNone())
+                C *= .10f / FMath::Max(.10f, FMath::Max3(C.R, C.G, C.B));
+        }
         break;
     case ERole::Ornament: C=AccentFor(C,.28f); break;
     default: break;
