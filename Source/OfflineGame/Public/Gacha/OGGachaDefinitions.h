@@ -48,6 +48,18 @@ struct OFFLINEGAME_API FOGGachaGuaranteedTicket
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGGachaPoolEntry> Entries;
 };
 
+/** Exceptional authored ticket. Its owner designates one exact Version from the listed choices. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGGachaSelectorTicket
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId ResourceId;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FText DisplayName;
+    /** The choice is explicit. Relative draw weights do not participate. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGGachaPoolEntry> Choices;
+};
+
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGGachaBannerDefinition
 {
@@ -78,6 +90,17 @@ struct OFFLINEGAME_API FOGGachaBannerDefinition
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     TArray<FOGGachaGuaranteedTicket> CompatibleGuaranteedTickets;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly)
+    TArray<FOGGachaSelectorTicket> CompatibleSelectorTickets;
+
+    const FOGGachaPoolEntry* FindDesignatedEntry(const FOGContentId& TicketId, const FOGContentId& Version) const
+    {
+        const auto* Ticket = CompatibleSelectorTickets.FindByPredicate(
+            [&](const auto& Row) { return Row.ResourceId == TicketId; });
+        return Ticket ? Ticket->Choices.FindByPredicate(
+            [&](const auto& Entry) { return Entry.VersionId == Version; }) : nullptr;
+    }
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FName TopRarity = NAME_None;

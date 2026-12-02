@@ -51,6 +51,12 @@ FString PaymentText(const FOGGachaBatchPreview& Quote,bool Balances=false)
                 *Line.ResourceId.ToString(),Line.bTicket?TEXT(" (ticket)"):TEXT("")));
     return Parts.IsEmpty()?TEXT("No currency required"):FString::Join(Parts,TEXT("  +  "));
 }
+FString GachaTicketAction(const FOGContentId& Ticket, const FOGContentId& Version)
+{
+    FString Action = TEXT("gacha-ticket/") + Ticket.ToString();
+    if (Version.IsValid()) Action += TEXT("|") + Version.ToString();
+    return Action;
+}
 FLinearColor AcquisitionRarity(FName Tier)
 {
     if (Tier==TEXT("R")) return FLinearColor(.94f,.81f,.32f,1);
@@ -237,7 +243,7 @@ void UOGGate12NativeRulerWidget::SynchronizeGachaUi()
         const bool TicketReview=PendingGachaReview.BatchTicketId.IsValid();
         const int32 Index=PendingGachaReview.Count==10?1:0;
         const bool Read=!TicketReview || FOGGachaService(*Store).PreviewBatch(Banner,GachaContextRulerId,Tick,
-            PendingGachaReview.Count,TicketQuote,Error,PendingGachaReview.BatchTicketId);
+            PendingGachaReview.Count,TicketQuote,Error,PendingGachaReview.BatchTicketId,PendingGachaReview.DesignatedVersionId);
         const auto& Fresh=TicketReview?TicketQuote:GachaQuotes[Index];
         const bool Same=Read && Fresh.bCanPull && Fresh.ConfirmationToken==PendingGachaReview.ConfirmationToken;
         if (GachaConfirmButton) GachaConfirmButton->SetIsEnabled(Same&&!bGachaCommandInFlight);
@@ -389,7 +395,14 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
         {
             AddMessage(Rows,TEXT("CONFIRM ACQUISITION"),28,Main);
             AddMessage(Rows,FString::Printf(TEXT("%d draw%s"),PendingGachaReview.Count,PendingGachaReview.Count==1?TEXT(""):TEXT("s")),22,Main);
-            if (!PendingGachaReview.GuaranteedTicketRarity.IsNone())
+            if (PendingGachaReview.DesignatedVersionId.IsValid())
+            {
+                AddMessage(Rows,Name(PendingGachaReview.DesignatedIdentityId),22,Main);
+                AddMessage(Rows,PendingGachaReview.DesignatedVersionId.ToString()+TEXT(" / ")+
+                    PendingGachaReview.GuaranteedTicketRarity.ToString(),18,Main);
+                AddMessage(Rows,TEXT("Redeem this ticket for the selected Version. Ordinary banner pity stays unchanged."),18,GachaMuted);
+            }
+            else if (!PendingGachaReview.GuaranteedTicketRarity.IsNone())
                 AddMessage(Rows,TEXT("Guaranteed ")+PendingGachaReview.GuaranteedTicketRarity.ToString()+
                     TEXT(" / separate pool. Ordinary banner pity stays unchanged."),18,Main);
             for (const auto& Line:PendingGachaReview.Payments)
@@ -399,7 +412,9 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
                         [&](const auto& Row){return Row.ResourceId==Line.ResourceId;}):nullptr;
                     const auto* Guaranteed=Banner?Banner->CompatibleGuaranteedTickets.FindByPredicate(
                         [&](const auto& Row){return Row.ResourceId==Line.ResourceId;}):nullptr;
-                    const FString PaymentName=Guaranteed?Guaranteed->DisplayName.ToString():
+                    const auto* Selector=Banner?Banner->CompatibleSelectorTickets.FindByPredicate(
+                        [&](const auto& Row){return Row.ResourceId==Line.ResourceId;}):nullptr;
+                    const FString PaymentName=Selector?Selector->DisplayName.ToString():Guaranteed?Guaranteed->DisplayName.ToString():
                         Ticket?Ticket->DisplayName.ToString():Line.ResourceId.ToString();
                     AddMessage(Rows,FString::Printf(TEXT("%s\n%lld  ->  %lld   (cost %lld)"),*PaymentName,
                         Line.Balance,Line.Balance-Line.Spend,Line.Spend),18,GachaMuted);
@@ -408,12 +423,12 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
                 AddMessage(Rows,TEXT("No currency required."),20,Main);
             AddMessage(Rows,TEXT("Every acquired duplicate is an independent owned Manifestation."),18,GachaMuted);
             GachaReviewStatus=WidgetTree->ConstructWidget<UTextBlock>();
-            GachaReviewStatus->SetAutoWrapText(true);GachaReviewStatus->SetFont(AcquisitionFont(18));GachaReviewStatus->SetColorAndOpacity(Muted);
+            GachaReviewStatus->SetAutoWrapText(true);GachaReviewStatus->SetFont(AcquisitionFont(18));GachaReviewStatus->SetColorAndOpacity(GachaMuted);
             Rows->AddChildToVerticalBox(GachaReviewStatus)->SetPadding(FMargin(0,20));
             GachaConfirmButton=Action(TEXT("CONFIRM DRAW"),TEXT("gacha-confirm/")+PendingGachaRequestId.ToString(),
                 108,1138,648,88,true,EOGNativeSurface::PrimaryAction,22);
             const FString ReviewAgain=PendingGachaReview.BatchTicketId.IsValid()
-                ?TEXT("gacha-ticket/")+PendingGachaReview.BatchTicketId.ToString()
+                ?GachaTicketAction(PendingGachaReview.BatchTicketId,PendingGachaReview.DesignatedVersionId)
                 :(PendingGachaReview.Count==10?TEXT("gacha-review-10"):TEXT("gacha-review-1"));
             Action(TEXT("REVIEW AGAIN"),ReviewAgain,108,1048,648,64,true,EOGNativeSurface::Action,22);
         }
@@ -423,7 +438,8 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
             AddMessage(Rows,FOGInstalledGachaBannerLibrary::DisplayName(Banner->BannerId),20,Main);
             AddMessage(Rows,FString::Printf(TEXT("Soft pity starts at %d. Hard pity: %d.\nTop tier: %s"),
                 Banner->SoftPityStart,Banner->HardPity,*Banner->TopRarity.ToString()),18,GachaMuted);
-            if (!Banner->CompatibleMultiPullTickets.IsEmpty() || !Banner->CompatibleGuaranteedTickets.IsEmpty())
+            if (!Banner->CompatibleMultiPullTickets.IsEmpty() || !Banner->CompatibleGuaranteedTickets.IsEmpty() ||
+                !Banner->CompatibleSelectorTickets.IsEmpty())
             {
                 AddMessage(Rows,TEXT("COMPATIBLE TICKETS"),20,Main);
                 auto* Core=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>();
@@ -447,6 +463,24 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
                             FString::Printf(TEXT(" / %d draws"),Ticket.PullCount));
                     for (const auto& Ticket:Banner->CompatibleGuaranteedTickets)
                         AddTicket(Ticket.ResourceId,1,Ticket.DisplayName.ToString()+TEXT(" / guaranteed ")+Ticket.GuaranteedRarity.ToString());
+                    for (const auto& Ticket : Banner->CompatibleSelectorTickets)
+                    {
+                        FOGGachaBatchPreview Quote;
+                        if (Ticket.Choices.IsEmpty() || !FOGGachaService(*Store).PreviewBatch(*Banner,Session->BoundRulerId,
+                            Core->GetCanonicalWorldTick(),1,Quote,Error,Ticket.ResourceId,Ticket.Choices[0].VersionId))
+                            continue;
+                        AddMessage(Rows,Ticket.DisplayName.ToString()+FString::Printf(TEXT(" / choose one / %lld owned"),
+                            Quote.Payments[0].Balance),20,Main);
+                        if (!Quote.bCanPull)
+                            AddMessage(Rows,FString::Join(Quote.MissingRequirements,TEXT(" ")),17,GachaMuted);
+                        for (const auto& Choice : Ticket.Choices)
+                        {
+                            const FString Caption=Name(Choice.IdentityId)+TEXT(" / ")+Choice.VersionId.ToString()+
+                                TEXT(" / ")+Choice.Rarity.ToString();
+                            if (Quote.bCanPull) AddAction(Rows,Caption,GachaTicketAction(Ticket.ResourceId,Choice.VersionId));
+                            else AddMessage(Rows,Caption,17,GachaMuted);
+                        }
+                    }
                 }
             }
             AddMessage(Rows,TEXT("Source pool weights below are relative selection weights, not final draw percentages. The live pity panel shows the next top-rarity chance."),17,GachaMuted);
@@ -543,16 +577,26 @@ void UOGGate12NativeRulerWidget::HandleGachaAction(const FString& Action,UOGGate
     else if (Action.StartsWith(TEXT("gacha-ticket/")))
     {
         ClearGachaReview(); bGachaRatesExpanded=bGachaHistoryExpanded=bGachaResultsExpanded=false;
-        const FOGContentId Id(Action.Mid(UE_ARRAY_COUNT(TEXT("gacha-ticket/"))-1));
+        FString TicketKey=Action.Mid(UE_ARRAY_COUNT(TEXT("gacha-ticket/"))-1);
+        FString VersionKey;
+        int32 Separator=INDEX_NONE;
+        if (TicketKey.FindChar(TEXT('|'),Separator))
+        {
+            VersionKey=TicketKey.Mid(Separator+1);
+            TicketKey=TicketKey.Left(Separator);
+            if (!FOGContentId(VersionKey).IsValid()) return;
+        }
+        const FOGContentId Id(TicketKey);
+        const FOGContentId Version(VersionKey);
         const auto* Banner=Hud->HasActiveGachaPresentation()?&Hud->GetActiveGachaBanner():nullptr;
         const auto* Ticket=Banner?Banner->CompatibleMultiPullTickets.FindByPredicate([&](const auto& Row){return Row.ResourceId==Id;}):nullptr;
         const bool Guaranteed=Banner && Banner->CompatibleGuaranteedTickets.ContainsByPredicate([&](const auto& Row){return Row.ResourceId==Id;});
-        const int32 Count=Ticket?Ticket->PullCount:Guaranteed?1:0;
+        const int32 Count=Ticket?Ticket->PullCount:(Guaranteed || (Banner && Banner->FindDesignatedEntry(Id,Version)))?1:0;
         auto* Core=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>();
         auto* Store=Core?Core->GetWorldStore():nullptr;
         FOGGachaBatchPreview Quote;
         if (Count>0 && Store && FOGGachaService(*Store).PreviewBatch(*Banner,Session.BoundRulerId,
-            Core->GetCanonicalWorldTick(),Count,Quote,Error,Id) && Quote.bCanPull)
+            Core->GetCanonicalWorldTick(),Count,Quote,Error,Id,Version) && Quote.bCanPull)
         { PendingGachaReview=MoveTemp(Quote); PendingGachaRequestId=FOGEntityId::NewId(); GachaFeedback.Reset(); }
         else GachaFeedback=Error.IsEmpty()?(Quote.MissingRequirements.IsEmpty()?FString(TEXT("This ticket is unavailable.")):
             FString::Join(Quote.MissingRequirements,TEXT(" "))):Error;
@@ -563,7 +607,7 @@ void UOGGate12NativeRulerWidget::HandleGachaAction(const FString& Action,UOGGate
             PendingGachaReview.RulerId!=Session.BoundRulerId) return;
         TGuardValue<bool> Guard(bGachaCommandInFlight,true);
         const auto Review=PendingGachaReview;ClearGachaReview(); // Consume the UI request before any commit callback.
-        if (Hud->ExecuteReviewedGachaDraw(Review.Count,Review.ConfirmationToken,Error,Review.BatchTicketId))
+        if (Hud->ExecuteReviewedGachaDraw(Review.Count,Review.ConfirmationToken,Error,Review.BatchTicketId,Review.DesignatedVersionId))
         {
             bGachaRatesExpanded=bGachaHistoryExpanded=false;bGachaResultsExpanded=true;
             GachaSavedResults=Hud->GetLastGachaResults();

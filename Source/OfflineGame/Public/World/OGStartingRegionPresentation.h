@@ -1132,7 +1132,7 @@ public:
     const TArray<FOGGachaPullResult>& GetLastGachaResults() const { return LastGachaResults; }
     bool ExecuteActiveGachaDraw(int32 Count, FString& OutError);
     bool ExecuteReviewedGachaDraw(int32 Count,const FString& ConfirmationToken,FString& OutError,
-        const FOGContentId& BatchTicketId=FOGContentId());
+        const FOGContentId& BatchTicketId=FOGContentId(),const FOGContentId& DesignatedVersionId=FOGContentId());
     bool LoadInstalledGachaBannerForRuler(FString& OutError);
     bool ListInstalledGachaBanners(TArray<FOGGachaBannerDefinition>& Out,FString& Error) const;
     bool SelectInstalledGachaBanner(const FOGContentId& BannerId,FString& Error);

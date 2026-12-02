@@ -4,15 +4,17 @@
 #include "UObject/Class.h"
 
 bool FOGGachaService::PreviewBatch(const FOGGachaBannerDefinition& Banner,const FOGEntityId& Ruler,
-    int64 Tick,int32 Count,FOGGachaBatchPreview& Out,FString& Error,const FOGContentId& BatchTicketId) const
+    int64 Tick,int32 Count,FOGGachaBatchPreview& Out,FString& Error,const FOGContentId& BatchTicketId,
+    const FOGContentId& DesignatedVersionId) const
 {
     Out=FOGGachaBatchPreview(); Error.Reset();
     if (Store.IsWriteTransactionActive())
     { Error=TEXT("Review committed acquisition state outside another write transaction."); return false; }
-    return BuildBatchPreview(Banner,Ruler,Tick,Count,Out,Error,BatchTicketId);
+    return BuildBatchPreview(Banner,Ruler,Tick,Count,Out,Error,BatchTicketId,DesignatedVersionId);
 }
 bool FOGGachaService::BuildBatchPreview(const FOGGachaBannerDefinition& Banner,const FOGEntityId& Ruler,
-    int64 Tick,int32 Count,FOGGachaBatchPreview& Out,FString& Error,const FOGContentId& BatchTicketId) const
+    int64 Tick,int32 Count,FOGGachaBatchPreview& Out,FString& Error,const FOGContentId& BatchTicketId,
+    const FOGContentId& DesignatedVersionId) const
 {
     Out=FOGGachaBatchPreview(); Error.Reset();
     if (!Store.IsOpen() || !Ruler.IsValid() || Tick<0 || Count<1 || Count>10 || !ValidateBanner(Banner,Error))
@@ -29,13 +31,26 @@ bool FOGGachaService::BuildBatchPreview(const FOGGachaBannerDefinition& Banner,c
     if (!BatchTicketId.IsEmpty() && !BatchTicketId.IsValid())
     { Error=TEXT("The reviewed ticket identity is invalid."); return false; }
     Out.BatchTicketId=BatchTicketId;
+    const FOGGachaPoolEntry* Designation = nullptr;
+    if (!DesignatedVersionId.IsEmpty())
+    {
+        Designation = Banner.FindDesignatedEntry(BatchTicketId, DesignatedVersionId);
+        if (Count != 1 || !Designation)
+        {
+            Error = TEXT("Choose a Version offered by the selected ticket.");
+            return false;
+        }
+        Out.DesignatedIdentityId = Designation->IdentityId;
+        Out.DesignatedVersionId = Designation->VersionId;
+        Out.GuaranteedTicketRarity = Designation->Rarity;
+    }
     if (BatchTicketId.IsValid())
     {
         const auto* Ticket=Banner.CompatibleMultiPullTickets.FindByPredicate(
             [&](const auto& Row){return Row.ResourceId==BatchTicketId;});
         const auto* Guaranteed=Banner.CompatibleGuaranteedTickets.FindByPredicate(
             [&](const auto& Row){return Row.ResourceId==BatchTicketId;});
-        if (!(Ticket && Ticket->PullCount==Count) && !(Guaranteed && Count==1))
+        if (!(Ticket && Ticket->PullCount==Count) && !(Guaranteed && Count==1) && !Designation)
         { Error=TEXT("This exact ticket is not compatible with the selected banner."); return false; }
         if (Guaranteed) Out.GuaranteedTicketRarity=Guaranteed->GuaranteedRarity;
         FOGGachaPaymentPreview Line; Line.ResourceId=BatchTicketId; Line.bTicket=true; Line.Spend=1;
@@ -75,7 +90,8 @@ bool FOGGachaService::BuildBatchPreview(const FOGGachaBannerDefinition& Banner,c
         Out.Pity.TotalPulls>MAX_int64-Count)
     { Error=TEXT("The saved acquisition counter cannot be safely reviewed; preserve the existing record."); return false; }
     Out.NextTopRarityChanceBps=Out.GuaranteedTicketRarity.IsNone()
-        ?CalculateTopRarityChanceBps(Banner,Out.Pity.PullsSinceTopRarity+1):10000;
+        ?CalculateTopRarityChanceBps(Banner,Out.Pity.PullsSinceTopRarity+1)
+        :(Designation && Designation->Rarity!=Banner.TopRarity?0:10000);
     Out.bCanPull=Out.MissingRequirements.IsEmpty();
     FString BannerText;
     FOGGachaBannerDefinition::StaticStruct()->ExportText(BannerText,&Banner,nullptr,nullptr,PPF_None,nullptr);
@@ -83,6 +99,7 @@ bool FOGGachaService::BuildBatchPreview(const FOGGachaBannerDefinition& Banner,c
         LexToString(Out.bAccessUnlocked),LexToString(PityFound),LexToString(Out.Pity.PullsSinceTopRarity),
         LexToString(Out.Pity.bFeaturedGuarantee),LexToString(Out.Pity.TotalPulls),LexToString(Out.Pity.UpdatedWorldTick)};
     if (BatchTicketId.IsValid()) Parts.Add(BatchTicketId.ToString());
+    if (Designation) Parts.Add(DesignatedVersionId.ToString());
     for (const auto& Line:Out.Payments) { Parts.Add(LexToString(Line.Balance)); Parts.Add(LexToString(Line.Spend)); }
     FString Source;
     for (const auto& Part:Parts) Source+=LexToString(Part.Len())+TEXT(":")+Part;
@@ -93,7 +110,7 @@ bool FOGGachaService::BuildBatchPreview(const FOGGachaBannerDefinition& Banner,c
 }
 bool FOGGachaService::PullBatchReviewed(const FOGGachaBannerDefinition& Banner,const FOGEntityId& Ruler,
     int64 Tick,int64 Seed,int32 Count,const FString& Token,TArray<FOGGachaPullResult>& Out,FString& Error,
-    const FOGContentId& BatchTicketId)
+    const FOGContentId& BatchTicketId,const FOGContentId& DesignatedVersionId)
 {
     Out.Reset(); Error.Reset();
     if (Token.IsEmpty()) { Error=TEXT("Review the current acquisition payment before confirming."); return false; }
@@ -107,10 +124,10 @@ bool FOGGachaService::PullBatchReviewed(const FOGGachaBannerDefinition& Banner,c
         return false;
     };
     FOGGachaBatchPreview Current;
-    if (!BuildBatchPreview(Banner,Ruler,Tick,Count,Current,Error,BatchTicketId)) return Fail();
+    if (!BuildBatchPreview(Banner,Ruler,Tick,Count,Current,Error,BatchTicketId,DesignatedVersionId)) return Fail();
     if (!Current.bCanPull || Current.ConfirmationToken!=Token)
     { Error=TEXT("Acquisition payment, pity, access or banner details changed. Review the current offer again."); return Fail(); }
-    if (!PullBatchInternal(Banner,Ruler,Tick,Seed,Count,Out,Error,false,BatchTicketId)) return Fail();
+    if (!PullBatchInternal(Banner,Ruler,Tick,Seed,Count,Out,Error,false,BatchTicketId,DesignatedVersionId)) return Fail();
     if (!Store.CommitTransaction(Error)) return Fail();
     return true;
 }

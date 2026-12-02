@@ -5,7 +5,7 @@
 #include "Engine/GameInstance.h"
 
 bool AOGWorldPresentationHud::ExecuteReviewedGachaDraw(int32 Count,const FString& Token,FString& Error,
-    const FOGContentId& BatchTicketId)
+    const FOGContentId& BatchTicketId,const FOGContentId& DesignatedVersionId)
 {
     Error.Reset();
     if (bReviewedGachaDrawInFlight || Token.IsEmpty() || ((Count!=1&&Count!=10) && !BatchTicketId.IsValid()) || !bHasActiveGachaPresentation)
@@ -25,11 +25,14 @@ bool AOGWorldPresentationHud::ExecuteReviewedGachaDraw(int32 Count,const FString
     { Error=TEXT("The canonical acquisition lifetime changed."); return false; }
     TArray<FOGGachaPullResult> Results;
     if (!FOGGachaService(*Store).PullBatchReviewed(ActiveGachaBanner,Session->BoundRulerId,
-        Tick,GachaCommandSeed,Count,Token,Results,Error,BatchTicketId)) return false;
+        Tick,GachaCommandSeed,Count,Token,Results,Error,BatchTicketId,DesignatedVersionId)) return false;
     LastGachaResults=MoveTemp(Results);
     for (const auto& Result:LastGachaResults)
+    {
+        if (Result.RngDrawCount == 0) continue;
         GachaCommandSeed=static_cast<int64>(static_cast<uint64>(GachaCommandSeed)+
             static_cast<uint64>(FMath::Max<int64>(1,Result.RngDrawCount+1)));
+    }
     GachaSeedsByBanner.Add(ActiveGachaBanner.BannerId,GachaCommandSeed);
     GachaOverlay=TEXT("results"); GachaDetailsPage=0;
     FoundationStatusMessage=FString::Printf(TEXT("Summoned %d Manifestation%s."),Count,Count==1?TEXT(""):TEXT("s"));

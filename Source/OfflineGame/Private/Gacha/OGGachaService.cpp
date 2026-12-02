@@ -173,6 +173,28 @@ bool FOGGachaService::ValidateBanner(
         }
     }
 
+    for (const FOGGachaSelectorTicket& Ticket : Banner.CompatibleSelectorTickets)
+    {
+        if (!Ticket.ResourceId.IsValid() || Ticket.ResourceId == Banner.CurrencyId ||
+            SeenTickets.Contains(Ticket.ResourceId) || Ticket.DisplayName.IsEmpty() || Ticket.Choices.IsEmpty())
+        {
+            OutError = TEXT("A selector ticket requires a distinct resource and named, authored choices.");
+            return false;
+        }
+        SeenTickets.Add(Ticket.ResourceId);
+        TSet<FOGContentId> Versions;
+        for (const FOGGachaPoolEntry& Choice : Ticket.Choices)
+        {
+            if (!Choice.IdentityId.IsValid() || !Choice.VersionId.IsValid() ||
+                Choice.Rarity.IsNone() || Versions.Contains(Choice.VersionId))
+            {
+                OutError = TEXT("Selector choices require distinct Versions with an Identity and rarity.");
+                return false;
+            }
+            Versions.Add(Choice.VersionId);
+        }
+    }
+
     bool bHasTop = false;
     bool bHasFeaturedTop = false;
     bool bHasUnfeaturedTop = false;
@@ -227,7 +249,8 @@ bool FOGGachaService::PullBatch(const FOGGachaBannerDefinition& Banner,
 
 bool FOGGachaService::PullBatchInternal(const FOGGachaBannerDefinition& Banner,
     const FOGEntityId& RulerId,int64 WorldTick,int64 Seed,int32 Count,
-    TArray<FOGGachaPullResult>& OutResults,FString& OutError,bool bOwnTransaction,const FOGContentId& BatchTicketId)
+    TArray<FOGGachaPullResult>& OutResults,FString& OutError,bool bOwnTransaction,const FOGContentId& BatchTicketId,
+    const FOGContentId& DesignatedVersionId)
 {
     OutResults.Reset();
     OutError.Reset();
@@ -253,6 +276,16 @@ bool FOGGachaService::PullBatchInternal(const FOGGachaBannerDefinition& Banner,
         OutError = TEXT("Ten-pull requires an eligible authored SR pool entry.");
         return false;
     }
+    const FOGGachaPoolEntry* Designation = nullptr;
+    if (!DesignatedVersionId.IsEmpty())
+    {
+        Designation = Banner.FindDesignatedEntry(BatchTicketId, DesignatedVersionId);
+        if (Count != 1 || !Designation)
+        {
+            OutError = TEXT("This ticket does not offer the selected Version.");
+            return false;
+        }
+    }
     if (bOwnTransaction && !Store.BeginTransaction(OutError)) return false;
     auto Fail = [this, &OutResults, &OutError,bOwnTransaction]()
     {
@@ -271,7 +304,7 @@ bool FOGGachaService::PullBatchInternal(const FOGGachaBannerDefinition& Banner,
         const auto* Guaranteed=Banner.CompatibleGuaranteedTickets.FindByPredicate(
             [&](const auto& Row){return Row.ResourceId==BatchTicketId;});
         bool Found=false; int64 Balance=0;
-        if (!(Ticket && Ticket->PullCount==Count) && !(Guaranteed && Count==1))
+        if (!(Ticket && Ticket->PullCount==Count) && !(Guaranteed && Count==1) && !Designation)
         { OutError=TEXT("The selected ticket cannot pay this batch."); return Fail(); }
         if (Guaranteed)
         {
@@ -286,7 +319,7 @@ bool FOGGachaService::PullBatchInternal(const FOGGachaBannerDefinition& Banner,
         }
         if (!Store.TryReadResourceBalance(RulerId,BatchTicketId,Found,Balance,OutError)) return Fail();
         if (!Found || Balance<1)
-        { OutError=TEXT("The selected multi-pull ticket is unavailable."); return Fail(); }
+        { OutError=TEXT("The selected ticket is unavailable."); return Fail(); }
         if (!Store.SetResourceBalance(RulerId,BatchTicketId,Balance-1,OutError)) return Fail();
         PaymentBatchId=FOGEntityId::NewId();
     }
@@ -301,7 +334,8 @@ bool FOGGachaService::PullBatchInternal(const FOGGachaBannerDefinition& Banner,
         const bool bApplyFloor = Count == 10 && Index == 9 &&
             !bAlreadyRolledSrPlus;
         if (!PullInternal(Draw, RulerId, WorldTick, NextSeed, Result,
-                OutError, false, bApplyFloor, BatchTicketId, PaymentBatchId, Index==0, GuaranteedPool.IsSet()))
+                OutError, false, bApplyFloor, BatchTicketId, PaymentBatchId, Index==0,
+                GuaranteedPool.IsSet() || Designation != nullptr, Designation))
             return Fail();
         if (Result.Rarity != FName(TEXT("R"))) bAlreadyRolledSrPlus = true;
         NextSeed = static_cast<int64>(static_cast<uint64>(NextSeed) +
@@ -328,7 +362,7 @@ bool FOGGachaService::PullInternal(
     FString& OutError,
     bool bOwnTransaction,
     bool bUpgradeFinalRToSR,const FOGContentId& BatchTicketId,const FOGEntityId& PaymentBatchId,
-    bool bFirstPrepaidPull,bool bPreserveBannerPity)
+    bool bFirstPrepaidPull,bool bPreserveBannerPity,const FOGGachaPoolEntry* Designation)
 {
     OutResult = FOGGachaPullResult();
     OutError.Reset();
@@ -489,7 +523,7 @@ bool FOGGachaService::PullInternal(
 
     FOGDeterministicRng Rng(static_cast<uint64>(Seed));
     int32 SelectedIndex = INDEX_NONE;
-    if (!SelectWeightedEntry(
+    if (!Designation && !SelectWeightedEntry(
             Banner,
             Rng,
             PullOrdinalSinceTop,
@@ -505,7 +539,7 @@ bool FOGGachaService::PullInternal(
 
     // D03 applies only when the final naturally rolled result is ALSO R,
     // not when the tenth result is already an SR, SSR, UR, LR or MR.
-    if (bUpgradeFinalRToSR &&
+    if (!Designation && bUpgradeFinalRToSR &&
         Banner.Entries[SelectedIndex].Rarity == FName(TEXT("R")))
     {
         if (!SelectWeightedEntry(Banner, Rng, PullOrdinalSinceTop,
@@ -514,12 +548,12 @@ bool FOGGachaService::PullInternal(
     }
 
     const FOGGachaPoolEntry* Selected =
-        &Banner.Entries[SelectedIndex];
+        Designation ? Designation : &Banner.Entries[SelectedIndex];
 
     bool bTopRarity =
         Selected->Rarity == Banner.TopRarity;
 
-    if (bTopRarity && Banner.bFeaturedGuaranteeAfterMiss)
+    if (!Designation && bTopRarity && Banner.bFeaturedGuaranteeAfterMiss)
     {
         // Independent exactly balanced selection AFTER a top-rarity draw.
         const bool bUseFeatured = State.bFeaturedGuarantee ||
@@ -659,7 +693,7 @@ bool FOGGachaService::PullInternal(
         TEXT("\"rarity\":\"%s\",\"featured\":%s,\"duplicate\":%s,")
         TEXT("\"payment_resource\":\"%s\",\"used_ticket\":%s,")
         TEXT("\"payment_amount_exact\":\"%lld\",\"payment_batch_id\":\"%s\",\"advances_banner_pity\":%s,")
-        TEXT("\"seed\":%lld,\"rng_draws\":%llu}"),
+        TEXT("\"designated\":%s,\"seed\":%lld,\"rng_draws\":%llu}"),
         *Banner.BannerId.ToString(),
         *Selected->IdentityId.ToString(),
         *Selected->VersionId.ToString(),
@@ -671,6 +705,7 @@ bool FOGGachaService::PullInternal(
         PaymentAmount,
         *(PaymentBatchId.IsValid()?PaymentBatchId.ToString():FString()),
         bPreserveBannerPity?TEXT("false"):TEXT("true"),
+        Designation ? TEXT("true") : TEXT("false"),
         Seed,
         static_cast<unsigned long long>(Rng.GetDrawCount()));
 

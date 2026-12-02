@@ -6012,6 +6012,9 @@ bool ValidateInstalledPlayableGachaPool(
     for (const auto& Ticket:Banner.CompatibleGuaranteedTickets)
         for (const auto& Pool:Ticket.Entries)
             if (!CheckMember(Pool)) return false;
+    for (const auto& Ticket : Banner.CompatibleSelectorTickets)
+        for (const auto& Choice : Ticket.Choices)
+            if (!CheckMember(Choice)) return false;
     return true;
 }
 }
