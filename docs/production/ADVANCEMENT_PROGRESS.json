@@ -5083,9 +5083,56 @@
       "device_verified": false,
       "owner_accepted": false,
       "saved_utc": "2026-12-01"
+    },
+    {
+      "source_commit": "6087d58533e26dd6f9da96ce7021bf0bf58a57b7",
+      "system_ids": [
+        "M03",
+        "M09",
+        "M14"
+      ],
+      "result": "Native player turn ownership and explicit Auto are now integrated into the existing canonical battle loop. Actual next locally owned combatants can receive manual commands on their bound World actors without changing player possession. Owned participants no longer fall through the autonomous NPC rotation while Auto is disabled; manual target/skill input disables Auto. The existing native UI exposes its on/off state.",
+      "remaining_player_visible_work": "Native UE build, actual party-turn and touch/keyboard tests, interrupted battle and lifecycle verification. Unsupported exact kits or missing native bodies/contact remain genuine dependencies. Global compatible policy library is not implemented by this change.",
+      "source_paths": [
+        "Source/OfflineGame/Public/Runtime/OGGameCoreSubsystem.h",
+        "Source/OfflineGame/Private/Runtime/OGGameCoreSubsystem.cpp",
+        "Source/OfflineGame/Public/World/OGStartingRegionPresentation.h",
+        "Source/OfflineGame/Private/World/OGGate02R1LuminousCombatInput.cpp",
+        "Source/OfflineGame/Private/World/OGGate12OwnedLuminousCombatSurface.cpp",
+        "Source/OfflineGame/Private/UI/OGNativeBattleWidget.cpp",
+        "Source/OfflineGame/Private/World/OGGate12ActualOpponentTurns.cpp"
+      ],
+      "five_star_reused_runtime": "Existing canonical SQLite battle ownership, native command validation, shared motion/contact executor and real game core; existing 6-star schema.",
+      "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
+      "counted_as_completed_system": false,
+      "device_verified": false,
+      "owner_accepted": false,
+      "saved_utc": "2026-12-02"
+    },
+    {
+      "source_commit": "ee02214a0f3621057a94907fa060b658ac4e58b9",
+      "system_ids": [
+        "M03",
+        "M14"
+      ],
+      "result": "Player Auto ranks validated installed actions by tactical utility using actual registered ordinary packet magnitudes, target state and special executor command roles. The normal live validator rejects unavailable skills, costs, cooldowns and wrong targets. Existing native source motion/contact staging performs the only real settlement. A new deterministic automation test covers stronger ordinary packet ranking, illegal/unavailable actions, correct targets, out-of-turn rejection and zero preview side effects.",
+      "remaining_player_visible_work": "Mandatory source preflight submitted as bridge command noworld-20261202-player-auto-preflight-b1f730. UE compilation and native automation test execution not yet verified. Ranked fallback is a heuristic, not exhaustive optimal combat planning. Global policy library and remaining exact kit executors still outstanding.",
+      "source_paths": [
+        "Source/OfflineGame/Public/Combat/OGNativeBattleCommands.h",
+        "Source/OfflineGame/Public/Combat/OGTurnBattle.h",
+        "Source/OfflineGame/Private/Combat/OGNativeBattleCommands.cpp",
+        "Source/OfflineGame/Private/World/OGGate12ActualOpponentTurns.cpp",
+        "Source/OfflineGame/Private/Tests/OGNativeCombatAbilityTests.cpp"
+      ],
+      "five_star_reused_runtime": "Existing canonical SQLite battle ownership, native command validation, shared motion/contact executor and real game core; existing 6-star schema.",
+      "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
+      "counted_as_completed_system": false,
+      "device_verified": false,
+      "owner_accepted": false,
+      "saved_utc": "2026-12-02"
     }
   ],
-  "continuation_last_source_commit": "2a7c075eac7048dc7f091a311dba6ffee83ed6b2",
+  "continuation_last_source_commit": "ee02214a0f3621057a94907fa060b658ac4e58b9",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
