@@ -1,6 +1,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "Core/OGEntityId.h"
+#include "Combat/OGPlayerTurnTactics.h"
 #include "Blueprint/UserWidget.h"
 #include "Components/Button.h"
 #include "OGNativeBattleWidget.generated.h"
@@ -13,6 +14,7 @@ class UScrollBox;
 class UWrapBox;
 class UVerticalBox;
 class UCanvasPanelSlot;
+struct FOGNativeBattleCommandSet;
 
 UCLASS()
 class OFFLINEGAME_API UOGNativeBattleButton : public UButton
@@ -40,6 +42,12 @@ protected:
     virtual void NativeTick(const FGeometry& Geometry,float DeltaSeconds) override;
 private:
     void Refresh();
+    void ShowTurnTactics(const FOGNativeBattleCommandSet& Set, float Width);
+    void EditTurnTactics(FName Command, int32 RuleIndex);
+    bool bEditingTactics = false;
+    int32 TacticHpPercent = 100;
+    TArray<FOGPlayerTurnRule> DisplayedRules;
+    FOGContentId DisplayedTacticsForm;
     void AddButton(class UPanelWidget* Parent,const FString& Label,const FString& Hint,
         FName Command,int32 TargetIndex,bool Enabled,bool Selected,float Width);
     TWeakObjectPtr<AOGWorldPrototypeCharacter> Character;

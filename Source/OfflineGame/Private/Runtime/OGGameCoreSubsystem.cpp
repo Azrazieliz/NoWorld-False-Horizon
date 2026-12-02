@@ -1,4 +1,5 @@
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "Runtime/OGPlayerProfileSettings.h"
 #include "World/OGWorldSimulationReceiver.h"
 #include "World/OGGatheringDispatch.h"
 #include "World/OGStartingRegionPresentation.h"
@@ -46,6 +47,11 @@
 void UOGGameCoreSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
+    FOGPlayerProfileSettings Profile;
+    FString ProfileError;
+    if (FOGPlayerProfileSettingsService::Load(FOGPlayerProfileSettingsService::DefaultProfilePath(), Profile, ProfileError))
+        RefreshPlayerTurnRules(Profile);
+    FOGPlayerProfileSettingsService::OnSettingsChanged().AddUObject(this, &ThisClass::RefreshPlayerTurnRules);
     WorldCombatTickerHandle=FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this,&ThisClass::TickWorldCombat),0.05f);
     OGAndroidMediaVolumeBridge::Start();
 
@@ -905,6 +911,7 @@ bool UOGGameCoreSubsystem::ClearCanonicalWorld(
 
 void UOGGameCoreSubsystem::Deinitialize()
 {
+    FOGPlayerProfileSettingsService::OnSettingsChanged().RemoveAll(this);
     if (WorldStore && WorldStore->IsOpen())
     {
         FString ClockError;
@@ -1016,6 +1023,11 @@ bool UOGGameCoreSubsystem::IsPlayerTurnAutoEnabled() const
         OwnedLuminousTurnBattle->GetState().ExecutionMode==EOGCombatExecutionMode::Turn &&
         PlayerTurnAutoBattleId.IsValid() &&
         PlayerTurnAutoBattleId==OwnedLuminousTurnBattle->GetState().BattleId;
+}
+
+void UOGGameCoreSubsystem::RefreshPlayerTurnRules(const FOGPlayerProfileSettings& Settings)
+{
+    FOGPlayerTurnTactics::Read(Settings.AutoCombatPresetJson, PlayerTurnRules);
 }
 
 void UOGGameCoreSubsystem::SetPlayerTurnAutoEnabled(bool bEnabled)

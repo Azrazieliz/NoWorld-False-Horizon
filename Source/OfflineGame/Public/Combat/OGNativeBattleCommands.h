@@ -1,6 +1,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "Combat/OGCombatTypes.h"
+#include "Combat/OGPlayerTurnTactics.h"
 
 class FOGTurnBattle;
 
@@ -40,7 +41,8 @@ public:
      * Only actions validated by the live canonical battle can enter Out. */
     static void RankLegalAutoActions(const FOGTurnBattle& Battle,
         const FOGCombatUnitState& Source,const FOGNativeBattleCommandSet& Set,
-        TArray<FOGResolvedCombatAction>& Out);
+        TArray<FOGResolvedCombatAction>& Out,
+        const TArray<FOGPlayerTurnRule>& Rules = {});
 
     /** Exact branch/mode motion route for a resolved canonical action.
      * UnbranchedFallback is never applied to a different Ultimate branch. */

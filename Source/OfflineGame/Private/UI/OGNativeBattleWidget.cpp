@@ -56,7 +56,7 @@ bool UOGNativeBattleWidget::IsForCharacter(const AOGWorldPrototypeCharacter* InC
 void UOGNativeBattleWidget::BindCharacter(AOGWorldPrototypeCharacter* InCharacter)
 {
     if (Character.Get()==InCharacter) return;
-    Character=InCharacter; Signature.Reset(); LastActionMessage.Reset(); Refresh();
+    Character=InCharacter; bEditingTactics=false; Signature.Reset(); LastActionMessage.Reset(); Refresh();
 }
 void UOGNativeBattleWidget::NativeConstruct()
 {
@@ -143,6 +143,7 @@ void UOGNativeBattleWidget::Refresh()
     const auto& State=Battle->GetState();
     if (State.Status==EOGTurnBattleStatus::Completed)
     {
+        bEditingTactics=false;
         const auto& Outcome=Core->GetLastNativeBattleOutcome();
         if (Outcome.BattleId!=State.BattleId || !Outcome.CompletionEventId.IsValid() || DismissedResultReceipt==Outcome.CompletionEventId)
         { SetVisibility(ESlateVisibility::Collapsed); return; }
@@ -168,6 +169,7 @@ void UOGNativeBattleWidget::Refresh()
     }
     auto AddRecoveryControls=[&]()
     {
+        bEditingTactics=false;
         const float Width=FMath::Max(200.f,ViewWidth*.96f-32.f);
         Commands->SetWrapSize(Width);
         if (State.ExecutionMode==EOGCombatExecutionMode::Turn)
@@ -212,6 +214,7 @@ void UOGNativeBattleWidget::Refresh()
     if (!Body->ReadOwnedLuminousBattleCommands(Set,Error))
     { Heading->SetText(FText::FromString(TEXT("ENCOUNTER"))); Feedback->SetText(FText::FromString(Error)); Resources->SetText(FText::GetEmpty()); Targets->ClearChildren(); Commands->ClearChildren(); AddRecoveryControls(); return; }
     const bool WorldMode=State.ExecutionMode==EOGCombatExecutionMode::World;
+    if (WorldMode) bEditingTactics=false;
     const int32 Acting=Battle->SelectNextActingUnitIndex();
     const bool Own=(WorldMode || (State.Units.IsValidIndex(Acting) && State.Units[Acting].UnitEntityId==Source->UnitEntityId)) &&
         Source->CanAct() && Body->IsFoundationWorldInputAllowed() &&
@@ -323,6 +326,19 @@ void UOGNativeBattleWidget::Refresh()
     const float Available=FMath::Max(200.f,ViewWidth*.96f-32.f);
     Commands->SetWrapSize(Available);
     const float Width=Portrait?Available:FMath::Max(180.f,(Available-16.f)/3.f);
+    if (bEditingTactics)
+    {
+        Targets->ClearChildren();
+        Heading->SetText(FText::FromString(TEXT("TURN TACTICS")));
+        Feedback->SetText(FText::FromString(LastActionMessage.IsEmpty()
+            ? TEXT("Auto tries matching rules in order, then chooses a legal action. Select an ability to add a rule.")
+            : LastActionMessage));
+        DisplayedTacticsForm=Source->SkillSet.CurrentForm;
+        DisplayedRules=Core->GetPlayerTurnRules();
+        ShowTurnTactics(Set,Width);
+        ActionScroll->SetScrollOffset(ActionOffset);
+        return;
+    }
     TArray<FOGEntityId> Selected=Body->GetSelectedCanonicalTurnTargets();
     if (Selected.IsEmpty() && Body->HasTargetHudProjectionForHud()) Selected.Add(Body->GetTargetHudProjectionForHud().TargetEntityId);
     for (const auto& Command:Set.Commands)
@@ -394,17 +410,103 @@ void UOGNativeBattleWidget::Refresh()
     // authoritative battle transition is responsible for changing modes.
     // Current UMG reflects the canonical execution mode without changing it.
     if (!WorldMode)
+    {
         AddButton(Commands,Core->IsPlayerTurnAutoEnabled()?TEXT("Auto: On"):TEXT("Auto: Off"),
             TEXT("Automatically play your legal turns. Manual input disables Auto."),
             TEXT("screen_auto"),INDEX_NONE,true,Core->IsPlayerTurnAutoEnabled(),Width);
+        AddButton(Commands,TEXT("Tactics"),TEXT("Edit Auto priorities for compatible characters."),
+            TEXT("screen_tactics"),INDEX_NONE,true,false,Width);
+    }
     AddButton(Commands,TEXT("Pause"),TEXT("Open the existing pause controls."),TEXT("screen_pause"),INDEX_NONE,true,false,Width);
     AddButton(Commands,TEXT("Settings"),TEXT("Open the existing game settings."),TEXT("screen_settings"),INDEX_NONE,true,false,Width);
     AddButton(Commands,TEXT("Ruler"),TEXT("Return to the existing Ruler interface."),TEXT("screen_ruler"),INDEX_NONE,true,false,Width);
     Targets->SetScrollOffset(TargetOffset); ActionScroll->SetScrollOffset(ActionOffset);
 }
+
+void UOGNativeBattleWidget::ShowTurnTactics(const FOGNativeBattleCommandSet& Set, float Width)
+{
+    AddButton(Commands,TEXT("Back to battle"),TEXT("Close tactics."),TEXT("screen_tactics"),INDEX_NONE,true,false,Width);
+    const FString Condition=TacticHpPercent==100 ? TEXT("Always") :
+        FString::Printf(TEXT("Own HP at or below %d%%"),TacticHpPercent);
+    AddButton(Commands,Condition,TEXT("Change the condition for the next rule."),
+        TEXT("tactics_condition"),INDEX_NONE,true,false,Width);
+    for (int32 Index=0; Index<DisplayedRules.Num(); ++Index)
+    {
+        const auto& Rule=DisplayedRules[Index];
+        const auto* Compatible=Set.Commands.FindByPredicate([&](const auto& Entry){return Rule.Matches(Entry);});
+        FString Label=FString::Printf(TEXT("%d. %s"),Index+1,Compatible ? *Compatible->Label : *Rule.Label);
+        if (Rule.MaximumOwnHpPercent<100)
+            Label+=FString::Printf(TEXT(" · HP ≤ %d%%"),Rule.MaximumOwnHpPercent);
+        if (!Compatible) Label+=TEXT(" · Other kit");
+        AddButton(Commands,Label+TEXT("\nMove up"),TEXT("Raise the priority of this rule."),
+            TEXT("tactics_up"),Index,Index>0,false,Width);
+        AddButton(Commands,FString::Printf(TEXT("Remove rule %d"),Index+1),TEXT("Remove this rule."),
+            TEXT("tactics_remove"),Index,true,false,Width);
+    }
+    for (const auto& Candidate : Set.Commands)
+        AddButton(Commands,TEXT("Add · ")+Candidate.Label,Candidate.Hint,Candidate.Id,INDEX_NONE,true,false,Width);
+}
+
+void UOGNativeBattleWidget::EditTurnTactics(FName Command, int32 RuleIndex)
+{
+    if (Command==TEXT("tactics_condition"))
+    {
+        TacticHpPercent=TacticHpPercent==25 ? 100 : TacticHpPercent-25;
+        LastActionMessage.Reset();
+        return;
+    }
+    auto Replacement=DisplayedRules;
+    if (Command==TEXT("tactics_remove") || Command==TEXT("tactics_up"))
+    {
+        if (!Replacement.IsValidIndex(RuleIndex)) return;
+        if (Command==TEXT("tactics_remove")) Replacement.RemoveAt(RuleIndex);
+        else if (RuleIndex>0) Replacement.Swap(RuleIndex,RuleIndex-1);
+    }
+    else
+    {
+        FOGNativeBattleCommandSet Set;
+        if (!Character->ReadOwnedLuminousBattleCommands(Set,LastActionMessage) ||
+            Set.ApprovedSkills.CurrentForm!=DisplayedTacticsForm) return;
+        const auto* Candidate=Set.Commands.FindByPredicate([&](const auto& Entry){return Entry.Id==Command;});
+        if (!Candidate) return;
+        FOGPlayerTurnRule Rule;
+        Rule.Skill=Candidate->SkillId;
+        Rule.Command=Candidate->Id;
+        Rule.Label=Candidate->Label;
+        Rule.MaximumOwnHpPercent=TacticHpPercent;
+        if (Replacement.ContainsByPredicate([&](const auto& Entry)
+            {return Entry.Matches(*Candidate) && Entry.MaximumOwnHpPercent==TacticHpPercent;}))
+        {
+            LastActionMessage=TEXT("This rule is already in your tactics.");
+            return;
+        }
+        Replacement.Add(MoveTemp(Rule));
+    }
+    if (FOGPlayerTurnTactics::Save(DisplayedRules,Replacement,LastActionMessage))
+        LastActionMessage=TEXT("Tactics saved.");
+}
+
 void UOGNativeBattleWidget::Activate(FName Command,int32 TargetIndex)
 {
     if (!Character.IsValid()) return;
+    if (Command==TEXT("screen_tactics"))
+    {
+        auto* Game=Character->GetGameInstance();
+        auto* Core=Game ? Game->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
+        const auto* Battle=Core ? Core->GetOwnedLuminousTurnBattle() : nullptr;
+        if (!Battle || Battle->GetState().Status!=EOGTurnBattleStatus::Running ||
+            Battle->GetState().ExecutionMode!=EOGCombatExecutionMode::Turn) return;
+        Core->SetPlayerTurnAutoEnabled(false);
+        bEditingTactics=!bEditingTactics;
+        ActionScroll->SetScrollOffset(0);
+        LastActionMessage.Reset();
+        Signature.Reset(); Refresh(); return;
+    }
+    if (bEditingTactics && Command!=TEXT("screen_settings") && Command!=TEXT("screen_auto") && Command!=TEXT("screen_pause"))
+    {
+        EditTurnTactics(Command,TargetIndex);
+        Signature.Reset(); Refresh(); return;
+    }
     if (Command==TEXT("screen_results_close"))
     {
         const auto* Game=Character->GetGameInstance(); const auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;

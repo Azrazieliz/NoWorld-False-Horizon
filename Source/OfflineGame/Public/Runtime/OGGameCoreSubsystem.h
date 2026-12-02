@@ -7,6 +7,7 @@
 #include "Combat/OGCombatRewardDefinition.h"
 #include "Combat/OGWorldAbilityExecutionComponent.h"
 #include "Combat/OGCombatRecoveryProvider.h"
+#include "Combat/OGPlayerTurnTactics.h"
 #include "Runtime/OGPerformanceTelemetry.h"
 #include "Runtime/OGCanonicalClockRuntime.h"
 #include "Runtime/OGFoundationStrategicRuntime.h"
@@ -19,6 +20,7 @@ class FOGLocallyInstalledPackageProvider;
 class UOGNativeEncounterDefinition;
 struct FOGResolvedEncounterParticipant;
 struct FOGTrustedOptionalPackageInstall;
+struct FOGPlayerProfileSettings;
 
 DECLARE_MULTICAST_DELEGATE(FOGCanonicalRuntimeReleasing);
 // Presentation-only signal AFTER an authentic, successful native turn action.
@@ -194,6 +196,7 @@ public:
     // Player command preference for the current encounter, not a second battle state.
     bool IsPlayerTurnAutoEnabled() const;
     void SetPlayerTurnAutoEnabled(bool bEnabled);
+    const TArray<FOGPlayerTurnRule>& GetPlayerTurnRules() const { return PlayerTurnRules; }
     bool TryIsPlayerBattleParticipant(const FOGEntityId& UnitId,bool& bOwned,FString& Error) const;
 
     /** Available before the existing resolved-action notifications fire. Empty
@@ -235,6 +238,8 @@ public:
     }
 
 private:
+    TArray<FOGPlayerTurnRule> PlayerTurnRules;
+    void RefreshPlayerTurnRules(const FOGPlayerProfileSettings& Settings);
     TMap<FName,FOGCombatRecoveryProvider> CombatRecoveryProviders;
     FName PendingNativeRecoveryProvider;
     FName ActiveNativeRecoveryProvider;

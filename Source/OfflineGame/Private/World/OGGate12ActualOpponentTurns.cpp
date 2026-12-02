@@ -128,7 +128,7 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
     if (bPlayerOwned)
     {
         TArray<FOGResolvedCombatAction> Ranked;
-        FOGNativeBattleCommands::RankLegalAutoActions(*Battle,Acting,NativeCommands,Ranked);
+        FOGNativeBattleCommands::RankLegalAutoActions(*Battle,Acting,NativeCommands,Ranked,Core->GetPlayerTurnRules());
         auto* Motion=OpponentMotion(ExistingSourceBody);
         auto* Staging=ExistingSourceBody->FindComponentByClass<UOGTurnContactActionComponent>();
         if (Motion && !Ranked.IsEmpty())

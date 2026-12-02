@@ -279,19 +279,27 @@ double AutoActionUtility(const FOGTurnBattle& Battle,const FOGCombatUnitState& S
 
 void FOGNativeBattleCommands::RankLegalAutoActions(const FOGTurnBattle& Battle,
     const FOGCombatUnitState& Source,const FOGNativeBattleCommandSet& Set,
-    TArray<FOGResolvedCombatAction>& Out)
+    TArray<FOGResolvedCombatAction>& Out, const TArray<FOGPlayerTurnRule>& Rules)
 {
     Out.Reset();
     const auto& State=Battle.GetState();
     const int32 Next=Battle.SelectNextActingUnitIndex();
     if (State.Status!=EOGTurnBattleStatus::Running || State.ExecutionMode!=EOGCombatExecutionMode::Turn ||
         !State.Units.IsValidIndex(Next) || State.Units[Next].UnitEntityId!=Source.UnitEntityId) return;
-    struct FCandidate { FOGResolvedCombatAction Action; double Score; FString Key; };
+    struct FCandidate { FOGResolvedCombatAction Action; int32 RuleIndex; double Score; FString Key; };
     TArray<FCandidate> Ranked;
+    const auto MaxHp = Battle.GetNativeEffectiveStats(Source.UnitEntityId).MaxHp;
     for (const auto& Command:Set.Commands)
     {
         FString Error;
         if (!Battle.HasNativeActionExecutor(Source,Command.SkillId,Error)) continue;
+        const int32 Match = Rules.IndexOfByPredicate([&](const FOGPlayerTurnRule& Rule)
+        {
+            return Rule.Matches(Command) && (Rule.MaximumOwnHpPercent == 100 ||
+                FOGLargeNumber::Compare(Source.CurrentHp,
+                    FOGLargeNumber::ScaleByBasisPoints(MaxHp, Rule.MaximumOwnHpPercent * 100)) <= 0);
+        });
+        const int32 Priority = Match == INDEX_NONE ? MAX_int32 : Match;
         for (const auto& Focus:State.Units)
         {
             if (Command.bSelfTarget && Focus.UnitEntityId!=Source.UnitEntityId) continue;
@@ -301,10 +309,13 @@ void FOGNativeBattleCommands::RankLegalAutoActions(const FOGTurnBattle& Battle,
             Command.BuildAction(Source,{Focus.UnitEntityId},Proposed);
             if (!Battle.ValidateResolvedAction(Proposed,Expanded,Error)) continue;
             const double Score=AutoActionUtility(Battle,Source,Command,Expanded);
-            Ranked.Add({MoveTemp(Expanded),Score,Command.Id.ToString()+TEXT("|")+Focus.UnitEntityId.ToString()});
+            Ranked.Add({MoveTemp(Expanded),Priority,Score,Command.Id.ToString()+TEXT("|")+Focus.UnitEntityId.ToString()});
         }
     }
     Ranked.Sort([](const FCandidate& A,const FCandidate& B)
-    { return A.Score==B.Score?A.Key<B.Key:A.Score>B.Score; });
+    {
+        if (A.RuleIndex != B.RuleIndex) return A.RuleIndex < B.RuleIndex;
+        return A.Score==B.Score?A.Key<B.Key:A.Score>B.Score;
+    });
     for (auto& Candidate:Ranked) Out.Add(MoveTemp(Candidate.Action));
 }
