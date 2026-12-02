@@ -166,14 +166,20 @@ void UOGNativeBattleWidget::Refresh()
         }
         return;
     }
-    FOGEntityId Controlled; FString ControlError;
-    if (!Body->ReadControlledCanonicalBattleUnit(Controlled,ControlError))
-    { SetVisibility(ESlateVisibility::Collapsed); return; }
+    FOGEntityId Controlled; FString ControlError; AActor* ActualSourceBody=nullptr;
+    if (!Body->ReadPlayerBattleCommandSource(Controlled,ActualSourceBody,ControlError))
+    {
+        SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+        Heading->SetText(FText::FromString(TEXT("ENCOUNTER")));
+        Feedback->SetText(FText::FromString(ControlError));
+        Resources->SetText(FText::GetEmpty()); Targets->ClearChildren(); Commands->ClearChildren();
+        Signature.Reset(); return;
+    }
     const auto* Source=State.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Controlled;});
     if (!Source) { SetVisibility(ESlateVisibility::Collapsed); return; }
     SetVisibility(ESlateVisibility::SelfHitTestInvisible);
     const UOGTurnContactActionComponent* PendingContact =
-        Body->FindComponentByClass<UOGTurnContactActionComponent>();
+        ActualSourceBody->FindComponentByClass<UOGTurnContactActionComponent>();
     const bool bPerformingAuthoredStrike = PendingContact &&
         PendingContact->IsAwaitingAuthoredContact();
     int32 Resource=0,Charge=0,OwnerActions=0;
@@ -186,6 +192,7 @@ void UOGNativeBattleWidget::Refresh()
     for (const auto& Id:Body->GetSelectedCanonicalTurnTargets()) Key+=Id.ToString();
     if (Body->HasTargetHudProjectionForHud()) Key+=Body->GetTargetHudProjectionForHud().TargetEntityId.ToString();
     Key+=Core->NativeEncounterRecoveryStatus;
+    Key+=Core->IsPlayerTurnAutoEnabled()?TEXT("|AUTO_ON"):TEXT("|AUTO_OFF");
     Key+=bPerformingAuthoredStrike ? TEXT("|AUTHORED_CONTACT_PENDING") :
         TEXT("|AUTHORED_CONTACT_IDLE");
     if (Key==Signature) return;
@@ -201,7 +208,7 @@ void UOGNativeBattleWidget::Refresh()
         !bPerformingAuthoredStrike;
     Heading->SetText(FText::FromString(
         bPerformingAuthoredStrike ? TEXT("AUTHORED ACTION IN PROGRESS") :
-        WorldMode ? TEXT("WORLD COMBAT") : Own ? TEXT("YOUR TURN") :
+        WorldMode ? TEXT("WORLD COMBAT") : Core->IsPlayerTurnAutoEnabled()?TEXT("AUTO COMBAT") : Own ? TEXT("YOUR TURN") :
         TEXT("OPPONENT / ALLY TURN")));
     FString ResourceText=FString::Printf(TEXT("HP %s / %s"),*Source->CurrentHp.ToDebugString(),*Source->Stats.MaxHp.ToDebugString());
     if (!Set.ResourceLabel.IsEmpty())
@@ -263,7 +270,7 @@ void UOGNativeBattleWidget::Refresh()
         if (Bodies.Contains(Id)) AmbiguousBodies.Add(Id);
         else Bodies.Add(Id,Actor);
     }
-    if (!Bodies.Contains(Source->UnitEntityId)) Bodies.Add(Source->UnitEntityId,Body);
+    if (!Bodies.Contains(Source->UnitEntityId)) Bodies.Add(Source->UnitEntityId,ActualSourceBody);
     for (int32 I=0;I<State.Units.Num();++I)
     {
         const auto& Unit=State.Units[I];
@@ -350,11 +357,11 @@ void UOGNativeBattleWidget::Refresh()
         if (!WorldMode && Own && Enabled)
         {
             const UOGCharacterAppearanceComponent* Appearance =
-                Body->FindComponentByClass<UOGCharacterAppearanceComponent>();
+                ActualSourceBody->FindComponentByClass<UOGCharacterAppearanceComponent>();
             const UOGSharedMotionControllerComponent* Motion = Appearance
                 ? Appearance->GetMotionController() : nullptr;
             if (!Motion)
-                Motion=Body->FindComponentByClass<UOGSharedMotionControllerComponent>();
+                Motion=ActualSourceBody->FindComponentByClass<UOGSharedMotionControllerComponent>();
             const FName ExactMotion=FOGNativeBattleCommands::MotionForResolvedAction(
                 *Source,Expanded,Battle->ResolveNativeAbilityMotion(*Source,Expanded.SkillId));
             if (!Motion || ExactMotion.IsNone() ||
@@ -375,6 +382,10 @@ void UOGNativeBattleWidget::Refresh()
     // never an unrestricted player button. The boss phase controller/actual
     // authoritative battle transition is responsible for changing modes.
     // Current UMG reflects the canonical execution mode without changing it.
+    if (!WorldMode)
+        AddButton(Commands,Core->IsPlayerTurnAutoEnabled()?TEXT("Auto: On"):TEXT("Auto: Off"),
+            TEXT("Automatically play your legal turns. Manual input disables Auto."),
+            TEXT("screen_auto"),INDEX_NONE,true,Core->IsPlayerTurnAutoEnabled(),Width);
     AddButton(Commands,TEXT("Pause"),TEXT("Open the existing pause controls."),TEXT("screen_pause"),INDEX_NONE,true,false,Width);
     AddButton(Commands,TEXT("Settings"),TEXT("Open the existing game settings."),TEXT("screen_settings"),INDEX_NONE,true,false,Width);
     AddButton(Commands,TEXT("Ruler"),TEXT("Return to the existing Ruler interface."),TEXT("screen_ruler"),INDEX_NONE,true,false,Width);
@@ -407,6 +418,15 @@ void UOGNativeBattleWidget::Activate(FName Command,int32 TargetIndex)
         Signature.Reset();
         Refresh();
         return;
+    }
+    if (Command==TEXT("screen_auto"))
+    {
+        FOGEntityId Local; FString Error;
+        if (Character->ReadControlledCanonicalBattleUnit(Local,Error))
+            if (auto* Game=Character->GetGameInstance())
+                if (auto* Core=Game->GetSubsystem<UOGGameCoreSubsystem>())
+                    Core->SetPlayerTurnAutoEnabled(!Core->IsPlayerTurnAutoEnabled());
+        Signature.Reset(); Refresh(); return;
     }
     if (Command==TEXT("screen_pause")) { Character->SetFoundationPauseMenuOpen(true); return; }
     if (Command==TEXT("screen_settings")) { Character->SetFoundationSettingsOpen(true); return; }

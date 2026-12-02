@@ -80,19 +80,32 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
     const FOGCombatUnitState& Acting = State.Units[NextIndex];
     const FOGEntityId ActingId = Acting.UnitEntityId;
     const FOGEntityId ActualBattleId = State.BattleId;
-    if (Acting.UnitEntityId == Owned->UnitEntityId)
+    bool bPlayerOwned=false; FString OwnershipError;
+    if (!Core->TryIsPlayerBattleParticipant(ActingId,bPlayerOwned,OwnershipError)) return;
+    if (bPlayerOwned)
     {
-        NextCanonicalOpponentActionAt = Now + 0.75;
-        return; // Never auto-play a real player's actions.
+        // Only explicitly enabled native Auto may execute the player's own
+        // turns, including other locally owned active combatants.
+        if (Acting.TeamIndex!=Owned->TeamIndex || !Core->IsPlayerTurnAutoEnabled() ||
+            !IsFoundationWorldInputAllowed() || Core->IsNativeEncounterAwaitingWorldRebind())
+        { NextCanonicalOpponentActionAt=Now+0.75; return; }
+        if (ActingId!=Core->GetOwnedBattleRulerId())
+        {
+            FOGResolvedSkillSet Skills;
+            if (!Core->ReadOwnedCharacterSkills(ActingId,Core->GetOwnedBattleRulerId(),Skills,OwnershipError) ||
+                Skills.CurrentForm!=Acting.SkillSet.CurrentForm) return;
+        }
     }
     if (Now < NextCanonicalOpponentActionAt) return;
     NextCanonicalOpponentActionAt = Now + 1.20;
     AActor* ExistingSourceBody = UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(
         GetWorld(), ActualBattleId, ActingId);
     if (!IsValid(ExistingSourceBody)) return; // Do not execute an invisible, unembodied opponent.
-    if (ExistingSourceBody->FindComponentByClass<UOGNativeTurnAgentComponent>())
+    if (!bPlayerOwned && ExistingSourceBody->FindComponentByClass<UOGNativeTurnAgentComponent>())
         return; // Its exact authored policy owns decisions; never race or bypass it with this fallback.
 
+    if (const auto* Pending=ExistingSourceBody->FindComponentByClass<UOGTurnContactActionComponent>();
+        Pending && Pending->IsAwaitingAuthoredContact()) return;
     const int64 Sequence=Battle->GetLog().GetNextSequence(),Revision=Battle->GetNativeAbilityRevision();
     if (MissingExecutorUnit==ActingId && MissingExecutorSequence==Sequence && MissingExecutorRevision==Revision) return;
     // The non-player uses the SAME executable, source-specific command list

@@ -191,6 +191,10 @@ public:
     FOGEntityId GetLastNativeBattleReceipt() const { return LastNativeBattleReceipt; }
     bool IsNativeOpeningPresentationCurrent() const { return LastNativeOpeningReceipt.IsValid() && LastNativeOpeningReceipt==LastNativeBattleReceipt; }
     FOGEntityId GetOwnedBattleRulerId() const { return OwnedLuminousTurnBattle ? ActiveCombatRulerId : FOGEntityId(); }
+    // Player command preference for the current encounter, not a second battle state.
+    bool IsPlayerTurnAutoEnabled() const;
+    void SetPlayerTurnAutoEnabled(bool bEnabled);
+    bool TryIsPlayerBattleParticipant(const FOGEntityId& UnitId,bool& bOwned,FString& Error) const;
 
     /** Available before the existing resolved-action notifications fire. Empty
      * until an actual journal append succeeds; cleared on canonical release
@@ -278,6 +282,7 @@ private:
     // Owned solely by canonical GameCore; torn down before replacing Store.
     TUniquePtr<FOGTurnBattle> OwnedLuminousTurnBattle;
     FOGEntityId ActiveCombatRulerId;
+    FOGEntityId PlayerTurnAutoBattleId;
     FOGNativeCombatEventProvenance LastNativeCombatEvent;
     FOGEntityId LastNativeBattleReceipt;
     FOGEntityId LastNativeOpeningReceipt;

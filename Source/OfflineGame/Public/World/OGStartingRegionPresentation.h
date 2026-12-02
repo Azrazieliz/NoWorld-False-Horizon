@@ -724,6 +724,8 @@ public:
         FString& OutError);
     /** Resolve controls from the real possessed Ruler or owned Manifestation. */
     bool ReadControlledCanonicalBattleUnit(FOGEntityId& Out,FString& Error) const;
+    /** Turn commands follow the next locally owned participant without changing World possession. */
+    bool ReadPlayerBattleCommandSource(FOGEntityId& Out,AActor*& ActualBody,FString& Error) const;
     bool ReadOwnedLuminousBattleCommands(FOGNativeBattleCommandSet& Out,FString& Error) const;
     UFUNCTION(BlueprintCallable, Category="OfflineGame|World|Luminous")
     bool SubmitApprovedLuminousWorldCommand(FName CommandId,FString& Error);

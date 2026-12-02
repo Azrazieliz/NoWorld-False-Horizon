@@ -46,7 +46,7 @@ bool AOGWorldPrototypeCharacter::SelectOwnedLuminousBattleTarget(
         return false;
     }
     UGameInstance* GI = GetGameInstance();
-    const UOGGameCoreSubsystem* Core = GI
+    UOGGameCoreSubsystem* Core = GI
         ? GI->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
     const UOGGate12RulerSessionSubsystem* Session = GI
         ? GI->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
@@ -58,8 +58,9 @@ bool AOGWorldPrototypeCharacter::SelectOwnedLuminousBattleTarget(
     }
     const FOGTurnBattleState& State = Battle->GetState();
     const int32 ActingIndex = Battle->SelectNextActingUnitIndex();
-    FOGEntityId Controlled;
-    if (!ReadControlledCanonicalBattleUnit(Controlled,OutError)) return false;
+    Core->SetPlayerTurnAutoEnabled(false);
+    FOGEntityId Controlled; AActor* ActualBody=nullptr;
+    if (!ReadPlayerBattleCommandSource(Controlled,ActualBody,OutError)) return false;
     const auto* Source=State.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Controlled;});
     if (State.Status != EOGTurnBattleStatus::Running || !Source ||
         (State.ExecutionMode==EOGCombatExecutionMode::Turn &&
@@ -76,7 +77,7 @@ bool AOGWorldPrototypeCharacter::SelectOwnedLuminousBattleTarget(
     // ability can actually revive the selected participant.
     const bool bDefeatedAlly=Target.Presence==EOGCombatPresence::Defeated &&
         !Target.IsAlive() && Target.TeamIndex==Source->TeamIndex;
-    const bool bLivingBody=Target.CanAct() &&
+    const bool bLivingBody=Target.IsLivingFieldTarget() &&
         UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(
             GetWorld(),State.BattleId,Target.UnitEntityId)!=nullptr;
     if (!Source->CanAct() || (!bLivingBody && !bDefeatedAlly))

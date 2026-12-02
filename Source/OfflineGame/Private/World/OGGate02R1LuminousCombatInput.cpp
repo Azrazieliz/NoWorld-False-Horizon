@@ -57,17 +57,54 @@ bool AOGWorldPrototypeCharacter::ReadControlledCanonicalBattleUnit(FOGEntityId& 
     }
     Out=Id; return true;
 }
+bool AOGWorldPrototypeCharacter::ReadPlayerBattleCommandSource(
+    FOGEntityId& Out,AActor*& ActualBody,FString& Error) const
+{
+    ActualBody=nullptr;
+    if (!ReadControlledCanonicalBattleUnit(Out,Error)) return false;
+    const auto* Core=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>();
+    const auto* Battle=Core->GetOwnedLuminousTurnBattle();
+    if (!Battle) return false;
+    const auto& State=Battle->GetState();
+    ActualBody=const_cast<AOGWorldPrototypeCharacter*>(this);
+    if (State.ExecutionMode!=EOGCombatExecutionMode::Turn ||
+        State.Status!=EOGTurnBattleStatus::Running) return true;
+    const int32 Next=Battle->SelectNextActingUnitIndex();
+    const auto* Controlled=State.Units.FindByPredicate([&](const auto& Unit){return Unit.UnitEntityId==Out;});
+    if (!Controlled || !State.Units.IsValidIndex(Next)) return true;
+    const auto& Acting=State.Units[Next];
+    if (Acting.TeamIndex!=Controlled->TeamIndex || Acting.UnitEntityId==Out) return true;
+    bool Owned=false;
+    if (!Core->TryIsPlayerBattleParticipant(Acting.UnitEntityId,Owned,Error)) return false;
+    if (!Owned) return true;
+    if (Acting.UnitEntityId!=Core->GetOwnedBattleRulerId())
+    {
+        FOGResolvedSkillSet Skills;
+        if (!Core->ReadOwnedCharacterSkills(Acting.UnitEntityId,Core->GetOwnedBattleRulerId(),Skills,Error) ||
+            Skills.CurrentForm!=Acting.SkillSet.CurrentForm)
+        { if (Error.IsEmpty()) Error=TEXT("The next owned participant's registered Version is unavailable."); return false; }
+    }
+    ActualBody=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(
+        GetWorld(),State.BattleId,Acting.UnitEntityId);
+    if (!IsValid(ActualBody))
+    { Error=TEXT("Waiting for your next combatant's actual World body."); return false; }
+    Out=Acting.UnitEntityId;
+    return true;
+}
+
 bool AOGWorldPrototypeCharacter::ReadOwnedLuminousBattleCommands(
     FOGNativeBattleCommandSet& Out,FString& Error) const
 {
-    Out=FOGNativeBattleCommandSet(); FOGEntityId Id;
-    if (!ReadControlledCanonicalBattleUnit(Id,Error)) return false;
+    Out=FOGNativeBattleCommandSet(); FOGEntityId Id; AActor* ActualBody=nullptr;
+    if (!ReadPlayerBattleCommandSource(Id,ActualBody,Error)) return false;
     const auto* Battle=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>()->GetOwnedLuminousTurnBattle();
     const auto* Unit=Battle->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Id;});
     return Unit && FOGNativeBattleCommands::BuildFor(*Unit,Out,Error);
 }
 bool AOGWorldPrototypeCharacter::SubmitApprovedLuminousWorldAction(int32 Slot,FName Branch,FString& Error)
 {
+    if (IsLocallyControlled() && GetGameInstance())
+        if (auto* Core=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>()) Core->SetPlayerTurnAutoEnabled(false);
     FOGNativeBattleCommandSet Set;
     if (!ReadOwnedLuminousBattleCommands(Set,Error)) return false;
     const auto* Choice=Set.Commands.FindByPredicate([Slot,Branch](const FOGNativeBattleCommand& C)
@@ -78,6 +115,8 @@ bool AOGWorldPrototypeCharacter::SubmitApprovedLuminousWorldAction(int32 Slot,FN
 bool AOGWorldPrototypeCharacter::SubmitApprovedLuminousWorldCommand(FName CommandId,FString& Error)
 {
     Error.Reset();
+    if (IsLocallyControlled() && GetGameInstance())
+        if (auto* Core=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>()) Core->SetPlayerTurnAutoEnabled(false);
     if (!IsFoundationWorldInputAllowed())
     { Error=TEXT("World battle input is currently suspended."); return false; }
     FOGNativeBattleCommandSet Set;
@@ -87,8 +126,8 @@ bool AOGWorldPrototypeCharacter::SubmitApprovedLuminousWorldCommand(FName Comman
     auto* Core=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>();
     const auto* Encounter=Core->GetOwnedLuminousTurnBattle();
     const FOGEntityId BattleId=Encounter->GetState().BattleId;
-    FOGEntityId SourceId;
-    if (!ReadControlledCanonicalBattleUnit(SourceId,Error)) return false;
+    FOGEntityId SourceId; AActor* SourceBody=nullptr;
+    if (!ReadPlayerBattleCommandSource(SourceId,SourceBody,Error)) return false;
     const auto* Source=Encounter->GetState().Units.FindByPredicate(
         [&SourceId](const FOGCombatUnitState& U) { return U.UnitEntityId==SourceId; });
     if (!Source) { Error=TEXT("The owned battle participant is unavailable."); return false; }
@@ -130,16 +169,16 @@ bool AOGWorldPrototypeCharacter::SubmitApprovedLuminousWorldCommand(FName Comman
     // animation contact. In World mode UOGWorldAbilityExecutionComponent
     // already owns physical traces and staging, so never duplicate it here.
     UOGTurnContactActionComponent* Contact =
-        FindComponentByClass<UOGTurnContactActionComponent>();
+        SourceBody->FindComponentByClass<UOGTurnContactActionComponent>();
     if (!Contact)
     {
-        Contact = NewObject<UOGTurnContactActionComponent>(this);
+        Contact = NewObject<UOGTurnContactActionComponent>(SourceBody);
         if (!Contact)
         {
             Error = TEXT("Could not attach the authentic turn-contact action.");
             return false;
         }
-        AddInstanceComponent(Contact);
+        SourceBody->AddInstanceComponent(Contact);
         Contact->RegisterComponent();
     }
     // Use the same actual source variant as native opponents, committed

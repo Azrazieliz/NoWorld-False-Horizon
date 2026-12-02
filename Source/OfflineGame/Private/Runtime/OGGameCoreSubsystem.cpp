@@ -1008,6 +1008,40 @@ FOGTurnBattleState UOGGameCoreSubsystem::GetApprovedLuminousEncounterState() con
         : FOGTurnBattleState();
 }
 
+bool UOGGameCoreSubsystem::IsPlayerTurnAutoEnabled() const
+{
+    return bCoreReady && OwnedLuminousTurnBattle &&
+        OwnedLuminousTurnBattle->GetState().Status==EOGTurnBattleStatus::Running &&
+        OwnedLuminousTurnBattle->GetState().ExecutionMode==EOGCombatExecutionMode::Turn &&
+        PlayerTurnAutoBattleId.IsValid() &&
+        PlayerTurnAutoBattleId==OwnedLuminousTurnBattle->GetState().BattleId;
+}
+
+void UOGGameCoreSubsystem::SetPlayerTurnAutoEnabled(bool bEnabled)
+{
+    PlayerTurnAutoBattleId=FOGEntityId();
+    if (bEnabled && bCoreReady && OwnedLuminousTurnBattle &&
+        OwnedLuminousTurnBattle->GetState().Status==EOGTurnBattleStatus::Running &&
+        OwnedLuminousTurnBattle->GetState().ExecutionMode==EOGCombatExecutionMode::Turn)
+        PlayerTurnAutoBattleId=OwnedLuminousTurnBattle->GetState().BattleId;
+}
+
+bool UOGGameCoreSubsystem::TryIsPlayerBattleParticipant(
+    const FOGEntityId& UnitId,bool& bOwned,FString& Error) const
+{
+    bOwned=false; Error.Reset();
+    if (!bCoreReady || !WorldStore || !WorldStore->IsOpen() ||
+        !OwnedLuminousTurnBattle || !ActiveCombatRulerId.IsValid() || !UnitId.IsValid())
+    { Error=TEXT("The local encounter ownership is unavailable."); return false; }
+    if (UnitId==ActiveCombatRulerId) { bOwned=true; return true; }
+    bool Found=false; FOGCharacterManifestationRecord Record;
+    if (!WorldStore->TryReadCharacterManifestation(UnitId,Found,Record,Error)) return false;
+    // Even an incompatible or inactive owned copy must never be treated as
+    // an independent NPC merely because its kit cannot be loaded.
+    bOwned=Found && Record.OwningRulerId==ActiveCombatRulerId;
+    return true;
+}
+
 bool UOGGameCoreSubsystem::ReadOwnedApprovedLuminousSkills(
     const FOGEntityId& ManifestationId,const FOGEntityId& RulerId,
     FOGResolvedSkillSet& OutSkills,FString& OutError) const
