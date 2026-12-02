@@ -265,7 +265,9 @@ bool FOGCombatVitalityService::Commit(const FOGTurnBattleState& Before,const FOG
         }
         if (!Found && Root->HasField(VitalityField) && !Opening)
         { Error=TEXT("Canonical life changed during this encounter; stale effects cannot affect a new life."); return false; }
-        if (Found && FOGLargeNumber::Compare(Previous->CurrentHp,Unit.CurrentHp)==0 &&
+        // Even unchanged opening HP belongs to this encounter and life. Inventory
+        // recovery receipts inherit that provenance when healing a participant.
+        if (!Opening && Found && FOGLargeNumber::Compare(Previous->CurrentHp,Unit.CurrentHp)==0 &&
             FOGLargeNumber::Compare(Prior.CurrentHp,Unit.CurrentHp)==0) continue;
         if (!HasHealthProof(*Proof,Unit.UnitEntityId,Previous->CurrentHp,Unit.CurrentHp,Opening))
         { Error=TEXT("The durable receipt does not prove this actual HP projection."); return false; }
@@ -279,5 +281,48 @@ bool FOGCombatVitalityService::Commit(const FOGTurnBattleState& Before,const FOG
         Writes.Add(MoveTemp(Write));
     }
     for (const auto& Write:Writes) if (!Store.UpsertEntity(Write.Entity,Write.Kind,Receipt.WorldTick,Write.Json,Error)) return false;
+    return true;
+}
+
+bool FOGTurnBattle::ReconcileCommittedHealth(IOGWorldStore& Store,const FOGEntityId& Ruler,int64 LastActionTick,
+    int64 WorldTick,bool& Changed,FString& Error,const FOGWorldEvent* InventoryEvent)
+{
+    Changed=false;
+    if (State.Status!=EOGTurnBattleStatus::Running) return true;
+    if (InventoryEvent && (InventoryEvent->EventType!=TEXT("object_action_applied") ||
+        InventoryEvent->PrimaryEntity!=Ruler)) return true;
+
+    FOGCombatVitalityService Vitality(Store);
+    TMap<int32,FOGLargeNumber> Updates;
+    for (int32 Index=0;Index<State.Units.Num();++Index)
+    {
+        const auto& Unit=State.Units[Index];
+        if (InventoryEvent && !InventoryEvent->RelatedEntities.Contains(Unit.UnitEntityId)) continue;
+        bool Found=false;
+        FOGStoredCombatVitality Saved;
+        if (!Vitality.Read(Unit.UnitEntityId,Found,Saved,Error)) return false;
+        if (!Found)
+        {
+            if (!Saved.EntityId.IsValid()) continue; // Older encounters can predate durable vitality.
+            Error=TEXT("This encounter participant has entered another canonical life.");
+            return false;
+        }
+        if (InventoryEvent && InventoryEvent->EventId!=Saved.ReceiptId) continue;
+        if (Saved.IdentityId!=Unit.IdentityId || Saved.WorldTick>WorldTick)
+        { Error=TEXT("Encounter vitality has incompatible identity or chronology."); return false; }
+        const auto Health=FOGLargeNumber::Compare(Saved.CurrentHp,Unit.Stats.MaxHp)>0
+            ? Unit.Stats.MaxHp : Saved.CurrentHp;
+        if (FOGLargeNumber::Compare(Health,Unit.CurrentHp)==0) continue;
+
+        FOGWorldEvent Source;
+        if (!Store.TryReadWorldEvent(Saved.ReceiptId,Found,Source,Error)) return false;
+        if (!Found || Source.EventType!=TEXT("object_action_applied") || Source.PrimaryEntity!=Ruler ||
+            Saved.BattleId!=State.BattleId || Saved.VersionId!=Unit.SkillSet.CurrentForm || Saved.WorldTick<LastActionTick ||
+            !Unit.IsAlive() || FOGLargeNumber::Compare(Health,Unit.CurrentHp)<0)
+        { Error=TEXT("Stored health differs from the encounter without a matching committed restoration."); return false; }
+        Updates.Add(Index,Health);
+    }
+    for (const auto& Pair:Updates) State.Units[Pair.Key].CurrentHp=Pair.Value;
+    Changed=!Updates.IsEmpty();
     return true;
 }

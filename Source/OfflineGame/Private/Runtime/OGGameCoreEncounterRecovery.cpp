@@ -38,6 +38,22 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
     const bool Supported=Opening?bPendingNativeRecovery:bActiveNativeRecovery;
     if (!WorldStore || !Ruler.IsValid() || !Receipt.EventId.IsValid() || Receipt.WorldTick<0)
     { Error=TEXT("Encounter recovery requires its exact committed owner and receipt."); return false; }
+    if (Opening)
+    {
+        bool Found=false; FName Kind; FString Json; int64 Revision=0;
+        if (!WorldStore->TryReadEntity(RecoveryId(Ruler),Found,Kind,Json,Revision,Error)) return false;
+        if (Found)
+        {
+            TSharedPtr<FJsonObject> Previous; FString State,Schema; FOGEntityId Owner;
+            if (Kind!=TEXT("native_encounter_recovery") ||
+                !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Previous) || !Previous ||
+                !Previous->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.native_encounter_recovery.v1") ||
+                !ReadEncounterRecoveryId(*Previous,TEXT("ruler_id"),Owner) || Owner!=Ruler ||
+                !Previous->TryGetStringField(TEXT("state"),State) ||
+                (State!=TEXT("completed") && State!=TEXT("provider_required")))
+            { Error=TEXT("A saved encounter must be recovered before opening another battle."); return false; }
+        }
+    }
     auto Record=MakeShared<FJsonObject>();
     Record->SetStringField(TEXT("schema"),TEXT("noworld.native_encounter_recovery.v1"));
     Record->SetStringField(TEXT("ruler_id"),Ruler.ToString());
@@ -140,13 +156,30 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
     if (!Found) return true;
     TSharedPtr<FJsonObject> Record; FString Schema,State,Runtime,Rank,Tick;
     FOGEntityId Owner,BattleId,Receipt,Controlled;
+    int64 CheckpointTick=0;
     if (Kind!=TEXT("native_encounter_recovery") || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Record) ||
         !Record || !Record->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.native_encounter_recovery.v1") ||
         !ReadEncounterRecoveryId(*Record,TEXT("ruler_id"),Owner) || Owner!=Ruler || !ReadEncounterRecoveryId(*Record,TEXT("battle_id"),BattleId) ||
         !ReadEncounterRecoveryId(*Record,TEXT("receipt_id"),Receipt) || !ReadEncounterRecoveryId(*Record,TEXT("controlled_entity_id"),Controlled) ||
         !Record->TryGetStringField(TEXT("state"),State) ||
-        !Record->TryGetStringField(TEXT("world_tick_exact"),Tick) || Tick!=LexToString(Revision) || Revision>GetCanonicalWorldTick())
+        !Record->TryGetStringField(TEXT("world_tick_exact"),Tick) || !LexTryParseString(CheckpointTick,*Tick) ||
+        Tick!=LexToString(CheckpointTick) || CheckpointTick<0 || CheckpointTick>GetCanonicalWorldTick())
     { Error=TEXT("Native encounter recovery record is inconsistent; original bytes preserved."); return false; }
+    // Lifecycle saves may occur later than the last combat command. SQLite entity
+    // revisions count writes and have no relationship to either world timestamp.
+    FOGWorldEvent Committed;
+    if (!WorldStore->TryReadWorldEvent(Receipt,Found,Committed,Error)) return false;
+    TSharedPtr<FJsonObject> ActionPayload; FOGEntityId ReceiptBattle;
+    const FName EventType=Committed.EventType;
+    const bool CombatReceipt=EventType==TEXT("combat.encounter_started") || EventType==TEXT("combat.turn_action_resolved") ||
+        EventType==TEXT("combat.world_mode_changed") || EventType==TEXT("combat.world_cast_started") ||
+        EventType==TEXT("combat.world_impact_resolved") || EventType==TEXT("combat.world_cast_cancelled") ||
+        EventType==TEXT("combat.world_clock_advanced");
+    if (!Found || !CombatReceipt || Committed.PrimaryEntity!=Ruler || !Committed.RelatedEntities.Contains(BattleId) ||
+        Committed.WorldTick<0 || Committed.WorldTick>CheckpointTick ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Committed.PayloadJson),ActionPayload) ||
+        !ActionPayload || !ReadEncounterRecoveryId(*ActionPayload,TEXT("battle_id"),ReceiptBattle) || ReceiptBattle!=BattleId)
+    { Error=TEXT("Encounter checkpoint no longer matches its committed combat event."); return false; }
     if (State==TEXT("completed")) { NativeEncounterRecoveryStatus=TEXT("Previous encounter completed; no opening or rewards replayed."); return true; }
     if (State==TEXT("provider_required"))
     { NativeEncounterRecoveryStatus=TEXT("Previous encounter requires its specialized native recovery provider."); return true; }
@@ -178,8 +211,12 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
     if (!RestoreCombatRecoveryProvider(Provider,ProviderVersion,ProviderPayload,Ruler,Bindings,Error)) return false;
     if (!Rank.IsEmpty()) Bindings.Rank=MoveTemp(RankResolver); // Keep the original typed profile when one was admitted.
     auto Candidate=MakeUnique<FOGTurnBattle>();
-    if (!Candidate->RestoreNativeCheckpointWithBindings(Bytes,MoveTemp(Bindings),Error) || Candidate->GetState().BattleId!=BattleId)
+    if (!Candidate->RestoreNativeCheckpointWithBindings(Bytes,MoveTemp(Bindings),Error) ||
+        Candidate->GetState().BattleId!=BattleId || Candidate->GetState().Status!=EOGTurnBattleStatus::Running)
     { if (Error.IsEmpty()) Error=TEXT("Encounter recovery identity differs."); return false; }
+    bool HealthChanged=false;
+    if (!Candidate->ReconcileCommittedHealth(*WorldStore,Ruler,Committed.WorldTick,GetCanonicalWorldTick(),HealthChanged,Error))
+        return false;
     int32 Ranked=0;
     for (const auto& Unit:Candidate->GetState().Units)
     {
@@ -256,15 +293,16 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
         { Error=TEXT("Encounter physical cast checkpoint is inconsistent."); return false; }
         PhysicalCasts.Add(Cast.CastId);
     }
-    NativeWorldCastRequests.Reset();
+    TMap<FOGEntityId,FOGResolvedCombatAction> RestoredRequests;
     TArray<FOGWorldAbilityCastView> Casts; Candidate->GetWorldCasts(Casts);
     for (const auto& Cast:Casts)
     {
         if (!PhysicalCasts.Contains(Cast.CastId)) { Error=TEXT("Accepted cast physical checkpoint is missing."); return false; }
         FOGResolvedCombatAction Root; FOGWorldAbilitySpecification Spec; TSet<int32> Completed; int64 Started=0;
         if (!Candidate->ReadWorldCastRecovery(Cast.CastId,Root,Spec,Completed,Started)) return false;
-        NativeWorldCastRequests.Add(Cast.CastId,MoveTemp(Root));
+        RestoredRequests.Add(Cast.CastId,MoveTemp(Root));
     }
+    NativeWorldCastRequests=MoveTemp(RestoredRequests);
     OwnedLuminousTurnBattle=MoveTemp(Candidate); ActiveCombatRulerId=Ruler;
     CommittedNativeActionIds=MoveTemp(Seen); LastNativeBattleReceipt=Receipt; LastNativeOpeningReceipt=FOGEntityId();
     LastNativeCombatEvent=FOGNativeCombatEventProvenance(); LastNativeBattleOutcome=FOGNativeBattleOutcome();

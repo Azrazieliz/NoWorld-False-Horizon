@@ -140,6 +140,8 @@ using FOGLuminousRegisteredContestEvidence = TFunction<
     bool(const FOGLuminousRegisteredEffectContest&,FString&)>;
 
 class FOGTurnBattle;
+class IOGWorldStore;
+struct FOGWorldEvent;
 /** Fresh native authority supplied by installed code, never deserialized executable callbacks. */
 struct OFFLINEGAME_API FOGCombatRecoveryBindings
 {
@@ -175,6 +177,9 @@ public:
         FOGRankSuppressionResolver Rank,TArray<FOGNativePassiveBinding> Passives,FString& Error);
     /** Complete opening reactions after native ability/resource admission. Atomic on failure. */
     bool ResolveNativeOpeningReactions(FString& Error);
+    /** Project already committed inventory healing into this encounter. Does not execute a second action. */
+    bool ReconcileCommittedHealth(IOGWorldStore& Store,const FOGEntityId& Ruler,int64 LastActionTick,
+        int64 WorldTick,bool& Changed,FString& Error,const FOGWorldEvent* InventoryEvent=nullptr);
     const TArray<FOGNativeReactionRecord>& GetLastNativeReactions() const { return LastNativeReactions; }
     bool CanAdmitNativeAbility(const FOGCombatUnitState& Source,const FOGContentId& Skill) const;
     /** Exact settled runtime image. Presentation and native callback closures are not persisted. */
