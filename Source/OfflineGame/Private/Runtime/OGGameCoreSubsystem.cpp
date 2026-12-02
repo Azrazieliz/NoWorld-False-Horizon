@@ -334,6 +334,7 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
     OnCanonicalRuntimeReleasing.Broadcast();
     // Combat callbacks borrow live canonical Registry/WorldStore authority.
     OwnedLuminousTurnBattle.Reset();
+    PlayerTurnAutoBattleId=FOGEntityId();
     ActiveCombatRulerId = FOGEntityId();
     bReleasingCanonicalRuntime = false;
     if (OptionalPackageHost)
@@ -1250,6 +1251,7 @@ bool UOGGameCoreSubsystem::StartOwnedLuminousTurnBattle(
         !WorldStore->CommitTransaction(OutError)) return RollbackOpening();
     LastNativeBattleOutcome=MoveTemp(OpeningOutcome);
     OwnedLuminousTurnBattle=MoveTemp(Candidate);
+    PlayerTurnAutoBattleId=FOGEntityId();
     ActiveCombatRulerId=RulerId; PendingNativeRecoveryRuler=FOGEntityId();
     bActiveNativeRecovery=bPendingNativeRecovery; ActiveNativeRecoveryProvider=PendingNativeRecoveryProvider;
     ActiveNativeRankRecovery=PendingNativeRankRecovery;

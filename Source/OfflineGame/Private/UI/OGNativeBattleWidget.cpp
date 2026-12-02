@@ -166,6 +166,17 @@ void UOGNativeBattleWidget::Refresh()
         }
         return;
     }
+    auto AddRecoveryControls=[&]()
+    {
+        const float Width=FMath::Max(200.f,ViewWidth*.96f-32.f);
+        Commands->SetWrapSize(Width);
+        if (State.ExecutionMode==EOGCombatExecutionMode::Turn)
+            AddButton(Commands,Core->IsPlayerTurnAutoEnabled()?TEXT("Auto: On"):TEXT("Auto: Off"),
+                TEXT("Toggle native turn automation."),TEXT("screen_auto"),INDEX_NONE,
+                true,Core->IsPlayerTurnAutoEnabled(),Width);
+        AddButton(Commands,TEXT("Pause"),TEXT("Open pause controls."),TEXT("screen_pause"),INDEX_NONE,true,false,Width);
+        AddButton(Commands,TEXT("Settings"),TEXT("Open settings."),TEXT("screen_settings"),INDEX_NONE,true,false,Width);
+    };
     FOGEntityId Controlled; FString ControlError; AActor* ActualSourceBody=nullptr;
     if (!Body->ReadPlayerBattleCommandSource(Controlled,ActualSourceBody,ControlError))
     {
@@ -173,7 +184,7 @@ void UOGNativeBattleWidget::Refresh()
         Heading->SetText(FText::FromString(TEXT("ENCOUNTER")));
         Feedback->SetText(FText::FromString(ControlError));
         Resources->SetText(FText::GetEmpty()); Targets->ClearChildren(); Commands->ClearChildren();
-        Signature.Reset(); return;
+        AddRecoveryControls(); Signature.Reset(); return;
     }
     const auto* Source=State.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Controlled;});
     if (!Source) { SetVisibility(ESlateVisibility::Collapsed); return; }
@@ -199,7 +210,7 @@ void UOGNativeBattleWidget::Refresh()
     Signature=Key;
     FOGNativeBattleCommandSet Set; FString Error;
     if (!Body->ReadOwnedLuminousBattleCommands(Set,Error))
-    { Heading->SetText(FText::FromString(TEXT("ENCOUNTER"))); Feedback->SetText(FText::FromString(Error)); Resources->SetText(FText::GetEmpty()); Targets->ClearChildren(); Commands->ClearChildren(); return; }
+    { Heading->SetText(FText::FromString(TEXT("ENCOUNTER"))); Feedback->SetText(FText::FromString(Error)); Resources->SetText(FText::GetEmpty()); Targets->ClearChildren(); Commands->ClearChildren(); AddRecoveryControls(); return; }
     const bool WorldMode=State.ExecutionMode==EOGCombatExecutionMode::World;
     const int32 Acting=Battle->SelectNextActingUnitIndex();
     const bool Own=(WorldMode || (State.Units.IsValidIndex(Acting) && State.Units[Acting].UnitEntityId==Source->UnitEntityId)) &&
@@ -422,10 +433,15 @@ void UOGNativeBattleWidget::Activate(FName Command,int32 TargetIndex)
     if (Command==TEXT("screen_auto"))
     {
         FOGEntityId Local; FString Error;
-        if (Character->ReadControlledCanonicalBattleUnit(Local,Error))
-            if (auto* Game=Character->GetGameInstance())
-                if (auto* Core=Game->GetSubsystem<UOGGameCoreSubsystem>())
-                    Core->SetPlayerTurnAutoEnabled(!Core->IsPlayerTurnAutoEnabled());
+        if (auto* Game=Character->GetGameInstance())
+            if (auto* Core=Game->GetSubsystem<UOGGameCoreSubsystem>())
+            {
+                // A failed streamed-body rebind must never trap the player
+                // in Auto. Turning it ON still requires real local authority.
+                if (Core->IsPlayerTurnAutoEnabled()) Core->SetPlayerTurnAutoEnabled(false);
+                else if (Character->ReadControlledCanonicalBattleUnit(Local,Error))
+                    Core->SetPlayerTurnAutoEnabled(true);
+            }
         Signature.Reset(); Refresh(); return;
     }
     if (Command==TEXT("screen_pause")) { Character->SetFoundationPauseMenuOpen(true); return; }

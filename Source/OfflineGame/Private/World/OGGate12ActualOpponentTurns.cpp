@@ -80,6 +80,8 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
     const FOGCombatUnitState& Acting = State.Units[NextIndex];
     const FOGEntityId ActingId = Acting.UnitEntityId;
     const FOGEntityId ActualBattleId = State.BattleId;
+    if (Now < NextCanonicalOpponentActionAt) return;
+    NextCanonicalOpponentActionAt = Now + 1.20;
     bool bPlayerOwned=false; FString OwnershipError;
     if (!Core->TryIsPlayerBattleParticipant(ActingId,bPlayerOwned,OwnershipError)) return;
     if (bPlayerOwned)
@@ -96,8 +98,6 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
                 Skills.CurrentForm!=Acting.SkillSet.CurrentForm) return;
         }
     }
-    if (Now < NextCanonicalOpponentActionAt) return;
-    NextCanonicalOpponentActionAt = Now + 1.20;
     AActor* ExistingSourceBody = UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(
         GetWorld(), ActualBattleId, ActingId);
     if (!IsValid(ExistingSourceBody)) return; // Do not execute an invisible, unembodied opponent.
