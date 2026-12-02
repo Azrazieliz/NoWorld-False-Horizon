@@ -269,6 +269,8 @@ public:
     bool HasPendingWorldCasts() const { return !WorldCasts.IsEmpty(); }
     bool RegisterNativeEffect(const FOGNativeEffectDefinition& Definition,FString& Error);
     FOGCombatStats GetNativeEffectiveStats(const FOGEntityId& UnitId) const;
+    const FOGNativeAbilityDefinition* ReadNativeAbilityDefinition(const FOGCombatUnitState& Source,const FOGContentId& Skill) const
+    { return FindNativeAbility(Source,Skill); }
     bool HasNativeEffect(const FOGEntityId& UnitId,const FOGContentId& Id,bool Family=false) const;
     FString DescribeNativeEffects(const FOGEntityId& UnitId) const;
     int64 GetNativeAbilityRevision() const { return NativeAbilityRevision; }

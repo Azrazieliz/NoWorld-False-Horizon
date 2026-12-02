@@ -125,6 +125,39 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
             *ActingId.ToString(), *NativeCommandError);
         return;
     }
+    if (bPlayerOwned)
+    {
+        TArray<FOGResolvedCombatAction> Ranked;
+        FOGNativeBattleCommands::RankLegalAutoActions(*Battle,Acting,NativeCommands,Ranked);
+        auto* Motion=OpponentMotion(ExistingSourceBody);
+        auto* Staging=ExistingSourceBody->FindComponentByClass<UOGTurnContactActionComponent>();
+        if (Motion && !Ranked.IsEmpty())
+        {
+            if (!Staging)
+            {
+                Staging=NewObject<UOGTurnContactActionComponent>(ExistingSourceBody);
+                if (Staging)
+                {
+                    ExistingSourceBody->AddInstanceComponent(Staging);
+                    Staging->RegisterComponent();
+                }
+            }
+            if (Staging)
+                for (const auto& Action:Ranked)
+                {
+                    if (!Core->IsPlayerTurnAutoEnabled()) return;
+                    const FName Semantic=FOGNativeBattleCommands::MotionForResolvedAction(
+                        Acting,Action,Battle->ResolveNativeAbilityMotion(Acting,Action.SkillId));
+                    if (Semantic.IsNone() || !Motion->CanResolveTurnContactAction(Semantic)) continue;
+                    FString Error;
+                    if (Staging->StageActualTurnAction(Action,Semantic,Error)) return;
+                }
+        }
+        // No empty actions or arbitrary turn skipping to conceal missing
+        // executors or original motion/contact dependencies.
+        NextCanonicalOpponentActionAt=Now+2.5;
+        return;
+    }
     TArray<const FOGNativeBattleCommand*> Authored;
     Authored.Reserve(NativeCommands.Commands.Num());
     for (const FOGNativeBattleCommand& Command : NativeCommands.Commands)

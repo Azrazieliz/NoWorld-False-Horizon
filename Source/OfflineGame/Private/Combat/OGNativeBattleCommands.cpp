@@ -1,4 +1,5 @@
 #include "Combat/OGNativeBattleCommands.h"
+#include "Combat/OGTurnBattle.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Combat/OGNativeCombatAbility.h"
 #include "Combat/OGApprovedLuminousSourceKit.h"
@@ -188,4 +189,122 @@ bool FOGNativeBattleCommands::BuildFor(const FOGCombatUnitState& Source,FOGNativ
     if (!SameKit(Source.SkillSet,Set.ApprovedSkills))
     { Error=TEXT("The current Manifestation does not carry this exact approved combat kit."); return false; }
     Out=Set; return true;
+}
+
+namespace
+{
+// Tactical desirability only: these ratios are never submitted as damage,
+// healing, costs, caps or other game rules. No preview consumes combat RNG.
+double AutoHealthRatio(const FOGLargeNumber& Value,const FOGLargeNumber& Max)
+{
+    if (Value.GetSign()<=0 || Max.GetSign()<=0) return 0.;
+    if (FOGLargeNumber::Compare(Value,Max)>=0) return 1.;
+    const int64 Difference=static_cast<int64>(Value.Exponent10)-Max.Exponent10;
+    if (Difference < -38) return 0.;
+    return FMath::Clamp(static_cast<double>(Value.Significand)/Max.Significand*
+        FMath::Pow(10.,static_cast<double>(Difference)),0.,1.);
+}
+
+FOGLargeNumber AutoPacketMagnitude(const FOGNativeAbilityPacket& Packet,const FOGCombatStats& Stats)
+{
+    FOGLargeNumber Value=Packet.FlatAmount;
+    for (const auto& Term:Packet.Scaling)
+    {
+        const auto& Stat=Term.Stat==EOGNativeScaleStat::MaxHp?Stats.MaxHp:
+            Term.Stat==EOGNativeScaleStat::Defense?Stats.Defense:Stats.Attack;
+        Value=FOGLargeNumber::Add(Value,FOGLargeNumber::ScaleByBasisPoints(Stat,Term.MultiplierBps));
+    }
+    return FOGLargeNumber::Multiply(Value,FOGLargeNumber::FromInt64(Packet.Repeats));
+}
+
+double AutoActionUtility(const FOGTurnBattle& Battle,const FOGCombatUnitState& Source,
+    const FOGNativeBattleCommand& Command,const FOGResolvedCombatAction& Action)
+{
+    const auto* Definition=Battle.ReadNativeAbilityDefinition(Source,Command.SkillId);
+    const auto Stats=Battle.GetNativeEffectiveStats(Source.UnitEntityId);
+    double Score=0.;
+    if (Definition)
+    {
+        FOGLargeNumber Damage,Healing;
+        for (const auto& Packet:Definition->Packets)
+        {
+            const auto Magnitude=AutoPacketMagnitude(Packet,Stats);
+            auto& Total=Packet.Effect==EOGNativeAbilityEffect::Healing?Healing:Damage;
+            Total=FOGLargeNumber::Add(Total,Magnitude);
+        }
+        for (const auto& Id:Action.TargetUnitIds)
+        {
+            const auto* Target=Battle.GetState().Units.FindByPredicate(
+                [&Id](const auto& Unit){return Unit.UnitEntityId==Id;});
+            if (!Target) continue;
+            const auto TargetStats=Battle.GetNativeEffectiveStats(Id);
+            const double Hp=AutoHealthRatio(Target->CurrentHp,TargetStats.MaxHp);
+            if (Target->TeamIndex==Source.TeamIndex)
+                Score+=FMath::Min(1.-Hp,AutoHealthRatio(Healing,TargetStats.MaxHp))*(2.-Hp);
+            else
+            {
+                const double Potential=AutoHealthRatio(Damage,TargetStats.MaxHp);
+                Score+=FMath::Min(Hp,Potential);
+                if (Hp>0. && Potential>=Hp) Score+=.5;
+            }
+        }
+        // An authored non-packet support effect remains selectable; it never
+        // becomes a made-up damage or heal packet in the fallback planner.
+        if (!Definition->Effects.IsEmpty()) Score+=.01;
+        return Score;
+    }
+    // Existing special kit executors do not expose generic packet metadata.
+    // Rank their already validated command roles without copying their
+    // old numerical payloads into a second combat engine.
+    if (Command.bFantasm) return 2.;
+    const bool Preparation=Command.Mode==TEXT("covenant") || Command.Mode==TEXT("revival_prepare");
+    for (const auto& Id:Action.TargetUnitIds)
+    {
+        const auto* Target=Battle.GetState().Units.FindByPredicate(
+            [&Id](const auto& Unit){return Unit.UnitEntityId==Id;});
+        if (!Target) continue;
+        const double Hp=AutoHealthRatio(Target->CurrentHp,Battle.GetNativeEffectiveStats(Id).MaxHp);
+        if (Target->TeamIndex==Source.TeamIndex)
+        {
+            if (!Target->IsAlive()) Score+=2.; // canonical validation already proved the revival branch.
+            else if (Preparation) Score+=.05*(1.-Hp);
+            else if (Command.bSelfTarget) Score+=.05;
+            else Score+=(1.-Hp)*(2.-Hp)*(Command.ActiveSlot==INDEX_NONE?1.5:1.);
+        }
+        else Score+=(1.+(1.-Hp)*.5)*(Command.ActiveSlot==INDEX_NONE?1.5:Command.ActiveSlot==0?.5:1.);
+    }
+    return Score;
+}
+}
+
+void FOGNativeBattleCommands::RankLegalAutoActions(const FOGTurnBattle& Battle,
+    const FOGCombatUnitState& Source,const FOGNativeBattleCommandSet& Set,
+    TArray<FOGResolvedCombatAction>& Out)
+{
+    Out.Reset();
+    const auto& State=Battle.GetState();
+    const int32 Next=Battle.SelectNextActingUnitIndex();
+    if (State.Status!=EOGTurnBattleStatus::Running || State.ExecutionMode!=EOGCombatExecutionMode::Turn ||
+        !State.Units.IsValidIndex(Next) || State.Units[Next].UnitEntityId!=Source.UnitEntityId) return;
+    struct FCandidate { FOGResolvedCombatAction Action; double Score; FString Key; };
+    TArray<FCandidate> Ranked;
+    for (const auto& Command:Set.Commands)
+    {
+        FString Error;
+        if (!Battle.HasNativeActionExecutor(Source,Command.SkillId,Error)) continue;
+        for (const auto& Focus:State.Units)
+        {
+            if (Command.bSelfTarget && Focus.UnitEntityId!=Source.UnitEntityId) continue;
+            if (!Focus.IsLivingFieldTarget() &&
+                !(Focus.TeamIndex==Source.TeamIndex && Focus.Presence==EOGCombatPresence::Defeated && !Focus.IsAlive())) continue;
+            FOGResolvedCombatAction Proposed,Expanded;
+            Command.BuildAction(Source,{Focus.UnitEntityId},Proposed);
+            if (!Battle.ValidateResolvedAction(Proposed,Expanded,Error)) continue;
+            const double Score=AutoActionUtility(Battle,Source,Command,Expanded);
+            Ranked.Add({MoveTemp(Expanded),Score,Command.Id.ToString()+TEXT("|")+Focus.UnitEntityId.ToString()});
+        }
+    }
+    Ranked.Sort([](const FCandidate& A,const FCandidate& B)
+    { return A.Score==B.Score?A.Key<B.Key:A.Score>B.Score; });
+    for (auto& Candidate:Ranked) Out.Add(MoveTemp(Candidate.Action));
 }
