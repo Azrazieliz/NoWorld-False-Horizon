@@ -1,8 +1,22 @@
 # NoWorld: False Horizon — 7★ Canonical Game Decisions & Integrated Systems
 **Authority grade: 7/7 — sole entry point for user decisions and complete-game system coverage.**
-**Updated: 2026-11-01. THIS IS CONTINUATION, NOT A REDESIGN.**
+**Updated: 2026-12-02. THIS IS CONTINUATION, NOT A REDESIGN.**
 
 This file is the SINGLE 7★ **index**. It does not supplant or paraphrase away detailed original approved source contracts, artwork, numeric kit payloads, Registry definitions, world anchors or the actual 36 live milestone acceptance requirements. Where a complete original contract is more detailed, read the original. A later explicit user decision takes precedence over earlier project text; do not invent missing decisions.
+
+## Latest explicit owner decisions — 2026-12-02
+
+Source: Creative Director's systems-first instruction and submitted Systems-first Questionnaire, Batch 1 (2026-12-02). These are explicit owner decisions, not implementation or acceptance evidence.
+
+- **Systems first, content last.** Complete the existing gameplay systems and their integration before large-scale new character, lore, environment and asset production. Preserve existing source content and reuse it for validation. Use the latest respective Luminous kit, accounting for actual revision chronology and subsequent canonical corrections; analyze the kits before implementing them. Do not redesign them merely because a legacy approval flag disagrees.
+- **Turn Auto:** when no configured rule is executable, automatically choose the best available legal action through the game's own combat rules. A manual player intervention disables Auto until the player explicitly reactivates it. Maintain a global tactical policy library with automatic compatible assignment. No external application is responsible for these gameplay functions.
+- **Battle recovery:** resume an interrupted direct battle from its committed checkpoint, safely reconciling external consequences in the same canonical world.
+- **Offline reports:** urgent events use nonblocking reports while normal gameplay continues. Autonomous decisions expose both concise reports and expandable knowledge-dependent analysis. Preserve the existing World Director and offline consequence rules.
+- **Strategic orders:** retain the existing order model without an additional pending-amendment queue. Support advanced conditional production and construction plans through the existing Project system; avoid unnecessary management overhead.
+- **Asterion Control:** game-side scope is read-only status at most, optional and subordinate to NoWorld. Control has no authority to issue gameplay commands, execute Auto, manage the game or substitute for native gameplay logic. The separate authorized development/PC bridge remains unchanged. This supersedes any broader game-action request in issue #90; read-only status is not a mandatory gameplay dependency or reason to divert systems development.
+- **Acquisition:** the owner requested a dedicated bulk-acquisition proposal, not a change to the established acquisition rules. Existing banner, ticket, currency, pity, floor and Manifestation semantics remain binding until an explicit amendment.
+- **Open questions:** Batch 1 questions 7 (standing orders) and 9 (additional personal-intervention access) were unanswered. No new functionality is authorized by silence; retain existing approved behavior and do not reopen these questions unless a genuine implementation blocker requires a decision.
+- **Simplicity of play:** the owner has already explained the game. Do not overcomplicate it, add unnecessary systems or repeatedly question settled specifications. Explain genuine decisions clearly; resolve engineering issues independently. Existing approved scope and owner-only acceptance remain binding.
 
 ## Latest explicit production decisions — 2026-11-01
 
