@@ -9,6 +9,38 @@ namespace
 {
 constexpr const TCHAR* PlanField = TEXT("conditional_phase_v1");
 
+bool ValidIds(const TArray<FOGContentId>& Ids)
+{
+    TSet<FOGContentId> Seen;
+    for (const FOGContentId& Id : Ids)
+    {
+        if (!Id.IsValid() || Seen.Contains(Id)) return false;
+        Seen.Add(Id);
+    }
+    return true;
+}
+
+void WriteIds(FJsonObject& Object, const TCHAR* Name, const TArray<FOGContentId>& Ids)
+{
+    TArray<TSharedPtr<FJsonValue>> Rows;
+    for (const FOGContentId& Id : Ids) Rows.Add(MakeShared<FJsonValueString>(Id.ToString()));
+    Object.SetArrayField(Name, MoveTemp(Rows));
+}
+
+bool ReadIds(const FJsonObject& Object, const TCHAR* Name, TArray<FOGContentId>& Out, bool bOptional = false)
+{
+    if (bOptional && !Object.HasField(Name)) return true;
+    const TArray<TSharedPtr<FJsonValue>>* Rows = nullptr;
+    if (!Object.TryGetArrayField(Name, Rows)) return false;
+    for (const auto& Entry : *Rows)
+    {
+        FString Value;
+        if (!Entry || !Entry->TryGetString(Value)) return false;
+        Out.Add(FOGContentId(MoveTemp(Value)));
+    }
+    return true;
+}
+
 bool ValidAmounts(const TArray<FOGProjectResourceCost>& Amounts)
 {
     TSet<FOGContentId> Seen;
@@ -56,20 +88,15 @@ bool ReadAmounts(const FJsonObject& Object, const TCHAR* Name, TArray<FOGProject
 bool FOGProjectPhasePlan::IsConfigured() const
 {
     return bOptional || !RequiredEarlierPhases.IsEmpty() || !MinimumBalances.IsEmpty() ||
-        !Consumes.IsEmpty() || !Produces.IsEmpty();
+        !Consumes.IsEmpty() || !Produces.IsEmpty() || !RequiredFacilityOrders.IsEmpty() || !RequiredAssignmentRoles.IsEmpty();
 }
 
 bool FOGProjectPhasePlan::Validate(FString& Error) const
 {
-    TSet<FOGContentId> Seen;
-    for (const FOGContentId& Phase : RequiredEarlierPhases)
+    if (!ValidIds(RequiredEarlierPhases) || !ValidIds(RequiredFacilityOrders) || !ValidIds(RequiredAssignmentRoles))
     {
-        if (!Phase.IsValid() || Seen.Contains(Phase))
-        {
-            Error = TEXT("A Project phase requires distinct earlier phase IDs.");
-            return false;
-        }
-        Seen.Add(Phase);
+        Error = TEXT("A Project phase requires valid, distinct predecessor, facility and assignment identities.");
+        return false;
     }
     if (!ValidAmounts(MinimumBalances) || !ValidAmounts(Consumes) || !ValidAmounts(Produces))
     {
@@ -84,10 +111,9 @@ void FOGProjectPhasePlan::WriteTo(FJsonObject& Payload) const
     if (!IsConfigured()) return;
     auto Plan = MakeShared<FJsonObject>();
     Plan->SetBoolField(TEXT("optional"), bOptional);
-    TArray<TSharedPtr<FJsonValue>> Earlier;
-    for (const FOGContentId& Phase : RequiredEarlierPhases)
-        Earlier.Add(MakeShared<FJsonValueString>(Phase.ToString()));
-    Plan->SetArrayField(TEXT("earlier_phases"), MoveTemp(Earlier));
+    WriteIds(*Plan, TEXT("earlier_phases"), RequiredEarlierPhases);
+    WriteIds(*Plan, TEXT("facility_orders"), RequiredFacilityOrders);
+    WriteIds(*Plan, TEXT("assignment_roles"), RequiredAssignmentRoles);
     WriteAmounts(*Plan, TEXT("minimum_balances"), MinimumBalances);
     WriteAmounts(*Plan, TEXT("consumes"), Consumes);
     WriteAmounts(*Plan, TEXT("produces"), Produces);
@@ -106,26 +132,17 @@ bool FOGProjectPhasePlan::ReadFrom(const FString& Payload, FOGProjectPhasePlan& 
     }
     if (!Root->HasField(PlanField)) return true;
     const TSharedPtr<FJsonObject>* Plan = nullptr;
-    const TArray<TSharedPtr<FJsonValue>>* Earlier = nullptr;
     if (!Root->TryGetObjectField(PlanField, Plan) || !Plan || !Plan->IsValid() ||
         !(*Plan)->TryGetBoolField(TEXT("optional"), Out.bOptional) ||
-        !(*Plan)->TryGetArrayField(TEXT("earlier_phases"), Earlier) ||
+        !ReadIds(**Plan, TEXT("earlier_phases"), Out.RequiredEarlierPhases) ||
+        !ReadIds(**Plan, TEXT("facility_orders"), Out.RequiredFacilityOrders, true) ||
+        !ReadIds(**Plan, TEXT("assignment_roles"), Out.RequiredAssignmentRoles, true) ||
         !ReadAmounts(**Plan, TEXT("minimum_balances"), Out.MinimumBalances) ||
         !ReadAmounts(**Plan, TEXT("consumes"), Out.Consumes) ||
         !ReadAmounts(**Plan, TEXT("produces"), Out.Produces))
     {
         Error = TEXT("The saved Project phase plan is incomplete.");
         return false;
-    }
-    for (const auto& Entry : *Earlier)
-    {
-        FString Name;
-        if (!Entry || !Entry->TryGetString(Name))
-        {
-            Error = TEXT("The saved Project predecessor is invalid.");
-            return false;
-        }
-        Out.RequiredEarlierPhases.Add(FOGContentId(MoveTemp(Name)));
     }
     return Out.Validate(Error);
 }

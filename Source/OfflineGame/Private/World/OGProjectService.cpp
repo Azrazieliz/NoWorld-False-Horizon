@@ -22,6 +22,46 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
         }
     }
 
+    if (Unmet.IsEmpty() && !Plan.RequiredFacilityOrders.IsEmpty())
+    {
+        TArray<FOGProjectRecord> LocalOrders;
+        if (!FOGProjectService(Store).ListOwnedProjects(Project.OwnerEntityId, Project.LocationId, LocalOrders, Error))
+            return false;
+        for (const FOGContentId& Facility : Plan.RequiredFacilityOrders)
+            if (!LocalOrders.ContainsByPredicate([&](const FOGProjectRecord& Order)
+                {
+                    return Order.ProjectId != Project.ProjectId && Order.ProjectTypeId == Facility &&
+                        Order.Status == EOGProjectStatus::Completed && Order.ResolveWorldTick <= Phase.ResolveWorldTick;
+                }))
+            {
+                Unmet = TEXT("Requires a completed local facility order: ") + Facility.ToString();
+                break;
+            }
+    }
+    if (Unmet.IsEmpty() && !Plan.RequiredAssignmentRoles.IsEmpty())
+    {
+        TArray<FOGProjectAssignmentRecord> Assignments;
+        if (!Store.ListProjectAssignments(Project.ProjectId, Assignments, Error)) return false;
+        TSet<FOGContentId> FilledRoles;
+        for (const auto& Assignment : Assignments)
+        {
+            if (!FOGProjectService::IsActiveAssignment(Assignment) ||
+                !Plan.RequiredAssignmentRoles.Contains(Assignment.RoleId) || FilledRoles.Contains(Assignment.RoleId)) continue;
+            FOGCharacterManifestationRecord Assigned;
+            bool bFound = false;
+            if (!Store.TryReadCharacterManifestation(Assignment.AssigneeEntityId, bFound, Assigned, Error)) return false;
+            if (bFound && Assigned.OwningRulerId == Project.OwnerEntityId && Assigned.LifecycleState == TEXT("active"))
+                FilledRoles.Add(Assignment.RoleId);
+        }
+
+        for (const FOGContentId& Role : Plan.RequiredAssignmentRoles)
+            if (!FilledRoles.Contains(Role))
+            {
+                Unmet = TEXT("Requires a current Manifestation assignment for ") + Role.ToString();
+                break;
+            }
+    }
+
     TMap<FOGContentId, int64> Balances;
     TArray<FOGContentId> ChangedResources;
     auto ReadBalance = [&](const FOGContentId& Id)
@@ -345,6 +385,130 @@ bool FOGProjectService::SetProjectPhase(
     return Store.UpsertProjectPhase(
         Phase,
         OutError);
+}
+
+bool FOGProjectService::ListOwnedProjects(const FOGEntityId& Owner, const FOGEntityId& Location,
+    TArray<FOGProjectRecord>& Out, FString& Error) const
+{
+    Out.Reset();
+    FOGWorldEventCursor Before;
+    TSet<FOGEntityId> Seen;
+    do
+    {
+        TArray<FOGWorldEvent> Events;
+        FOGWorldEventCursor Next;
+        if (!Store.ListWorldEventsPage(Owner, TEXT("foundation.strategy.project_started"), true, 64, Before, Events, Next, Error))
+            return false;
+        for (const FOGWorldEvent& Event : Events)
+        {
+            if (Event.PrimaryEntity != Owner || Event.RelatedEntities.IsEmpty()) continue;
+            const FOGEntityId& Id = Event.RelatedEntities[0];
+            if (!Id.IsValid() || Seen.Contains(Id)) continue;
+            Seen.Add(Id);
+            FOGProjectRecord Project;
+            bool bFound = false;
+            if (!Store.TryReadProject(Id, bFound, Project, Error)) return false;
+            if (bFound && Project.OwnerEntityId == Owner && (!Location.IsValid() || Project.LocationId == Location))
+                Out.Add(MoveTemp(Project));
+        }
+        Before = Next;
+    } while (Before.EventId.IsValid());
+    return true;
+}
+
+bool FOGProjectService::IsActiveAssignment(const FOGProjectAssignmentRecord& Assignment)
+{
+    TSharedPtr<FJsonObject> State;
+    bool bAssigned = true;
+    if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Assignment.StateJson), State) && State)
+        State->TryGetBoolField(TEXT("assigned"), bAssigned);
+    return bAssigned;
+}
+
+bool FOGProjectService::SetOwnedPhaseAssignment(const FOGEntityId& Owner, const FOGEntityId& ProjectId,
+    const FOGContentId& Role, const FOGEntityId& Assignee, bool bAssigned, int64 Tick, FString& Error)
+{
+    Error.Reset();
+    if (!Owner.IsValid() || !ProjectId.IsValid() || !Role.IsValid() || !Assignee.IsValid() || Tick < 0)
+    {
+        Error = TEXT("Project assignment requires a real order, role and Manifestation.");
+        return false;
+    }
+    if (!Store.BeginTransaction(Error)) return false;
+    auto Rollback = [&]()
+    {
+        FString Ignored;
+        Store.RollbackTransaction(Ignored);
+        return false;
+    };
+
+    bool bFound = false;
+    FOGProjectRecord Project;
+    if (!Store.TryReadProject(ProjectId, bFound, Project, Error)) return Rollback();
+    if (!bFound || Project.OwnerEntityId != Owner || Project.Status != EOGProjectStatus::Active)
+    {
+        Error = TEXT("This is not an active owned Project.");
+        return Rollback();
+    }
+    TArray<FOGTerritoryClaimRecord> Claims;
+    if (!Store.ListActiveClaimsForLocation(Project.LocationId, Claims, Error)) return Rollback();
+    if (!Claims.ContainsByPredicate([&](const auto& Claim) { return Claim.RulerId == Owner; }))
+    {
+        Error = TEXT("Effective control of the Project location is required to change its assignments.");
+        return Rollback();
+    }
+    FOGCharacterManifestationRecord Copy;
+    if (!Store.TryReadCharacterManifestation(Assignee, bFound, Copy, Error)) return Rollback();
+    if (!bFound || Copy.OwningRulerId != Owner || (bAssigned && Copy.LifecycleState != TEXT("active")))
+    {
+        Error = TEXT("Select a real active Manifestation owned by this Ruler.");
+        return Rollback();
+    }
+
+    TArray<FOGProjectPhaseRecord> Phases;
+    if (!Store.ListProjectPhases(ProjectId, Phases, Error)) return Rollback();
+    bool bRoleOpen = false;
+    for (const FOGProjectPhaseRecord& Phase : Phases)
+    {
+        if (Tick >= Phase.ResolveWorldTick || (Phase.Status != TEXT("planned") && Phase.Status != TEXT("active"))) continue;
+        FOGProjectPhasePlan Plan;
+        if (!FOGProjectPhasePlan::ReadFrom(Phase.PayloadJson, Plan, Error)) return Rollback();
+        if (Plan.RequiredAssignmentRoles.Contains(Role)) { bRoleOpen = true; break; }
+    }
+    if (!bRoleOpen)
+    {
+        Error = TEXT("This role has no outstanding stage on this order.");
+        return Rollback();
+    }
+
+    TArray<FOGProjectAssignmentRecord> Assignments;
+    if (!Store.ListProjectAssignments(ProjectId, Assignments, Error)) return Rollback();
+    const auto* Previous = Assignments.FindByPredicate([&](const auto& Entry)
+        { return Entry.RoleId == Role && Entry.AssigneeEntityId == Assignee; });
+    if ((!Previous && !bAssigned) || (Previous && IsActiveAssignment(*Previous) == bAssigned))
+    {
+        if (!Store.CommitTransaction(Error)) return Rollback();
+        return true;
+    }
+
+    auto State = MakeShared<FJsonObject>();
+    if (Previous && (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Previous->StateJson), State) || !State))
+    {
+        Error = TEXT("The prior Project assignment state cannot be edited safely.");
+        return Rollback();
+    }
+    State->SetBoolField(TEXT("assigned"), bAssigned);
+    FOGProjectAssignmentRecord Assignment;
+    Assignment.ProjectId = ProjectId;
+    Assignment.AssigneeEntityId = Assignee;
+    Assignment.RoleId = Role;
+    if (!FJsonSerializer::Serialize(State.ToSharedRef(), TJsonWriterFactory<>::Create(&Assignment.StateJson)))
+    {
+        Error = TEXT("Could not save the selected Project assignment.");
+        return Rollback();
+    }
+    if (!AssignProjectRole(Assignment, Error) || !Store.CommitTransaction(Error)) return Rollback();
+    return true;
 }
 
 bool FOGProjectService::AssignProjectRole(
