@@ -5369,9 +5369,34 @@
       "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "3d996945a621abded113f88c4f21d4b279f31a13",
+      "system_ids": [
+        "M09",
+        "M23",
+        "M32",
+        "M33",
+        "M35"
+      ],
+      "result": "The existing Recovery route now mounts a native spatial UMG panel in VR with live snapshot catalog, create, export, import and restore controls. The spatial list reselects an exact backup ID under the existing two-step restore command. Windows uses native document pickers and stages the selected file, while Android keeps the existing document provider. Both route restore through the same validated snapshot and protected-current-World path.",
+      "remaining_player_visible_work": "VR continues to use the current game and save schema. Remaining systemic work includes Ruler-mode spatial turn handoff and any remaining Canvas-only World management actions; headset/device acceptance remains separate.",
+      "source_paths": [
+        "Source/OfflineGame/OfflineGame.Build.cs",
+        "Source/OfflineGame/Private/Runtime/OGAndroidBackupDocumentBridge.cpp",
+        "Source/OfflineGame/Private/UI/OGNativeRecoveryWidget.cpp",
+        "Source/OfflineGame/Private/World/OGSpatialRecoverySurface.cpp",
+        "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp",
+        "Source/OfflineGame/Public/UI/OGNativeRecoveryWidget.h",
+        "Source/OfflineGame/Public/World/OGStartingRegionPresentation.h"
+      ],
+      "five_star_reused_runtime": "Existing World backup and recovery catalog, SQLite snapshot validation and restore, native opening Recovery commands, the platform document bridge and spatial UMG host.",
+      "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "04e70ed02f1106cc91ded1d536c2967a8961a7ba",
+  "continuation_last_source_commit": "3d996945a621abded113f88c4f21d4b279f31a13",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
