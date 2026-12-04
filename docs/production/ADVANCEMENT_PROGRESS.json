@@ -5696,9 +5696,33 @@
       "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "16df9a504f115219a9b93131d5c6766f59595132",
+      "system_ids": [
+        "M03",
+        "M04",
+        "M09",
+        "M10",
+        "M32"
+      ],
+      "result": "Characters has a native editor for all three lines and six succession lanes, with exact owned copy selection and installed portraits where available. Named presets persist in the Ruler's WorldStore and determine the opening active and reserve lanes for compatible encounters with exactly that admitted team. World combat and restored encounters keep their existing assignments.",
+      "remaining_player_visible_work": "Expand the existing native combat HUD to inspect deeper reserves and their exact kits during battle.",
+      "source_paths": [
+        "Source/OfflineGame/Private/Combat/OGTurnFormationPresets.cpp",
+        "Source/OfflineGame/Private/Runtime/OGGameCoreSubsystem.cpp",
+        "Source/OfflineGame/Private/UI/OGGate12NativeRulerFormation.cpp",
+        "Source/OfflineGame/Private/UI/OGGate12NativeRulerWidget.cpp",
+        "Source/OfflineGame/Public/Combat/OGTurnFormationPresets.h",
+        "Source/OfflineGame/Public/UI/OGGate12NativeRulerWidget.h"
+      ],
+      "five_star_reused_runtime": "Ruler roster authority and artwork/privacy selection, canonical six-lane team model, existing native battle initialization and persisted WorldStore.",
+      "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "dd4aca63f1b8cce68e7a1a7fd04023997e13936f",
+  "continuation_last_source_commit": "16df9a504f115219a9b93131d5c6766f59595132",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
