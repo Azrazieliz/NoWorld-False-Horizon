@@ -23,8 +23,20 @@ void Subject(FString& S, const FOGNarrativeSubjectRule& R)
     TArray<FString> Keys; R.StateEquals.GetKeys(Keys); Keys.Sort(); AppendNarrativeFingerprintPart(S,LexToString(Keys.Num()));
     for (const auto& Key : Keys) { AppendNarrativeFingerprintPart(S,Key); AppendNarrativeFingerprintPart(S,R.StateEquals.FindRef(Key)); }
 }
+void SubjectFacts(FString& S, const TCHAR* Label, const TArray<FOGNarrativeSubjectFact>& Facts)
+{
+    if (Facts.IsEmpty()) return;
+    Part(S,Label);
+    Part(S,LexToString(Facts.Num()));
+    for (const auto& Fact : Facts)
+    {
+        Part(S,Fact.FactId.Value);
+        Part(S,Fact.ValueId.Value);
+    }
+}
 void Conditions(FString& S, const FOGNarrativeConditions& C)
 {
+    SubjectFacts(S,TEXT("required_subject_facts.v1"),C.RequiredSubjectFacts);
     AppendNarrativeFingerprintPart(S,LexToString(C.CompletedQuests.Num())); for (const auto& Id : C.CompletedQuests) AppendNarrativeFingerprintPart(S,Id.Value);
     for (const auto* List : {&C.RequiredEvents,&C.ExcludedEvents})
     {
@@ -54,6 +66,7 @@ void Conditions(FString& S, const FOGNarrativeConditions& C)
 }
 void Effects(FString& S, const FOGNarrativeEffects& E)
 {
+    SubjectFacts(S,TEXT("witnessed_facts.v1"),E.WitnessedFacts);
     for (const auto* List : {&E.Costs,&E.Rewards})
     {
         AppendNarrativeFingerprintPart(S,LexToString(List->Num())); for (const auto& R : *List) { AppendNarrativeFingerprintPart(S,R.ResourceId.Value); AppendNarrativeFingerprintPart(S,R.DisplayName); AppendNarrativeFingerprintPart(S,LexToString(R.Amount)); }

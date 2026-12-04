@@ -45,10 +45,46 @@ bool ReadBranches(const FObject& O, const TCHAR* Key, TArray<FOGNarrativeBranch>
     }
     return true;
 }
+bool ReadSubjectFacts(const FObject& O, const TCHAR* Key, TArray<FOGNarrativeSubjectFact>& Out,
+    const FString& At, FString& Error)
+{
+    const FArray* Values = nullptr;
+    if (!Array(O,Key,Values,At,Error,false,64)) return false;
+    for (const auto& Value : *Values)
+    {
+        FObject ObjectValue;
+        FOGNarrativeSubjectFact Fact;
+        if (!Object(Value,ObjectValue,At,Error) ||
+            !Fields(ObjectValue,{TEXT("fact_id"),TEXT("value_id")},At,Error) ||
+            !Id(ObjectValue,TEXT("fact_id"),Fact.FactId,At,Error) ||
+            !Id(ObjectValue,TEXT("value_id"),Fact.ValueId,At,Error)) return false;
+        Out.Add(MoveTemp(Fact));
+    }
+    return true;
+}
+
+bool ValidSubjectFacts(const TArray<FOGNarrativeSubjectFact>& Facts, bool bHasSubject,
+    const FString& At, FString& Error)
+{
+    if (Facts.Num() > 64 || (!bHasSubject && !Facts.IsEmpty()))
+        return Fail(Error,At,TEXT("resident facts require a bound subject and at most 64 entries"));
+    TSet<FOGContentId> Keys;
+    for (const auto& Fact : Facts)
+    {
+        if (!Fact.FactId.IsValid() || Fact.FactId.Value.Len() > 256 || !Fact.ValueId.IsValid() ||
+            Fact.FactId.Value.StartsWith(TEXT("diagnostic:")) || Fact.ValueId.Value.StartsWith(TEXT("diagnostic:")) ||
+            Keys.Contains(Fact.FactId))
+            return Fail(Error,At,TEXT("invalid or duplicate resident fact"));
+        Keys.Add(Fact.FactId);
+    }
+    return true;
+}
+
 bool ReadConditions(const FObject& O, FOGNarrativeConditions& Out, const FString& At, FString& Error)
 {
     if (!Fields(O,{TEXT("completed_quests"),TEXT("required_events"),TEXT("excluded_events"),TEXT("required_branches"),
-        TEXT("required_discoveries"),TEXT("interactor_state_equals")},At,Error)) return false;
+        TEXT("required_discoveries"),TEXT("interactor_state_equals"),TEXT("required_subject_facts")},At,Error) ||
+        !ReadSubjectFacts(O,TEXT("required_subject_facts"),Out.RequiredSubjectFacts,At,Error)) return false;
     const FArray* A = nullptr; if (!Array(O,TEXT("completed_quests"),A,At,Error,false,64)) return false;
     for (const auto& V : *A)
     {
@@ -85,7 +121,8 @@ bool ReadConditions(const FObject& O, FOGNarrativeConditions& Out, const FString
 }
 bool ReadEffects(const FObject& O, FOGNarrativeEffects& Out, const FString& At, FString& Error)
 {
-    if (!Fields(O,{TEXT("costs"),TEXT("rewards"),TEXT("branch_locks"),TEXT("discoveries")},At,Error)) return false;
+    if (!Fields(O,{TEXT("costs"),TEXT("rewards"),TEXT("branch_locks"),TEXT("discoveries"),TEXT("witnessed_facts")},At,Error) ||
+        !ReadSubjectFacts(O,TEXT("witnessed_facts"),Out.WitnessedFacts,At,Error)) return false;
     for (int32 Index = 0; Index < 2; ++Index)
     {
         const FArray* A = nullptr;
@@ -158,6 +195,7 @@ bool ValidBranches(const TArray<FOGNarrativeBranch>& Values, const FString& At, 
 }
 bool ValidConditions(const FOGNarrativeConditions& C, bool HasSubject, const FString& At, FString& Error)
 {
+    if (!ValidSubjectFacts(C.RequiredSubjectFacts,HasSubject,At,Error)) return false;
     if (C.CompletedQuests.Num() > 64 || C.RequiredEvents.Num() > 64 || C.ExcludedEvents.Num() > 64 ||
         C.RequiredDiscoveries.Num() > 64 || C.InteractorStateEquals.Num() > 64 ||
         !ValidBranches(C.RequiredBranches,At,Error)) return Fail(Error,At,TEXT("invalid or oversized conditions"));
@@ -311,6 +349,8 @@ bool FOGNarrativeCatalog::Validate(const FOGNarrativeCatalog& Catalog, FString& 
         if (!Q.QuestId.IsValid() || Q.DisplayName.TrimStartAndEnd().IsEmpty() || ContentIds.Contains(Q.QuestId) ||
             Q.Objectives.IsEmpty() || Q.Objectives.Num() > 64) return Fail(Error,At,TEXT("quest needs a unique ID, name and 1..64 objectives"));
         if (!ValidSubject(Q.Subject,false,At,Error) || !ValidConditions(Q.Conditions,HasSubject,At,Error) ||
+            !ValidSubjectFacts(Q.AcceptEffects.WitnessedFacts,HasSubject,At,Error) ||
+            !ValidSubjectFacts(Q.CompletionEffects.WitnessedFacts,HasSubject && !Q.bAllowRemoteCompletion,At,Error) ||
             !ValidEffects(Q.AcceptEffects,Q.Conditions,At,Error) || !ValidEffects(Q.CompletionEffects,Q.Conditions,At,Error)) return false;
         if (!Q.ExpirationEvent.EventType.IsNone() &&
             (!Token(Q.ExpirationEvent.EventType.ToString()) || (!Q.ExpirationEvent.bSubjectIsRuler && !HasSubject)))
@@ -362,7 +402,9 @@ bool FOGNarrativeCatalog::Validate(const FOGNarrativeCatalog& Catalog, FString& 
             for (const auto& C : N.Choices)
             {
                 if (!C.ChoiceId.IsValid() || Choices.Contains(C.ChoiceId) || C.Text.TrimStartAndEnd().IsEmpty() ||
-                    !C.NextNodeId.IsValid() || !ValidConditions(C.Conditions,true,At,Error) || !ValidEffects(C.Effects,C.Conditions,At,Error) || !Refs(C.Conditions,At))
+                    !C.NextNodeId.IsValid() || !ValidConditions(C.Conditions,true,At,Error) ||
+                    !ValidSubjectFacts(C.Effects.WitnessedFacts,true,At,Error) ||
+                    !ValidEffects(C.Effects,C.Conditions,At,Error) || !Refs(C.Conditions,At))
                     return Fail(Error,At,TEXT("invalid or duplicate dialogue choice"));
                 Choices.Add(C.ChoiceId);
                 for (const auto& Required : D.Conditions.RequiredBranches)

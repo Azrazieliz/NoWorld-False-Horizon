@@ -1,6 +1,7 @@
 #include "Narrative/OGNarrativeKnowledge.h"
 
 #include "Engine/GameInstance.h"
+#include "Narrative/OGNarrativeFingerprint.h"
 #include "Narrative/OGNarrativeJson.h"
 #include "Narrative/OGNarrativeSessionSubsystem.h"
 #include "Runtime/OGGameCoreSubsystem.h"
@@ -11,6 +12,12 @@ namespace
 {
 const TCHAR* DiscoveryKeyPrefix = TEXT("noworld.narrative.codex.");
 const TCHAR* DiscoverySchema = TEXT("noworld.narrative_discovery.v1");
+const TCHAR* WitnessSchema = TEXT("noworld.narrative_witness.v1");
+
+FName WitnessKey(const FOGContentId& Id)
+{
+    return FName(*(FString(TEXT("noworld.narrative.witness.")) + Id.Value));
+}
 
 FName DiscoveryKey(const FOGContentId& EntryId)
 {
@@ -26,6 +33,85 @@ bool IsCodexCategory(FName Category)
 
 namespace OGNarrative
 {
+bool ReadWitnessedFact(IOGWorldStore& Store, const FOGEntityId& Witness, const FOGEntityId& Counterpart,
+    const FOGContentId& Id, int64 Tick, bool& bFound, FOGContentId& Value,
+    FOGKnowledgeFactRecord& Out, FString& Error)
+{
+    Value = FOGContentId();
+    const FName Key = WitnessKey(Id);
+    if (!Store.TryReadKnowledgeFact(Witness,Key,Counterpart,bFound,Out,Error)) return false;
+    if (!bFound) return true;
+    FObject Json;
+    FString Schema;
+    if (Out.OwnerEntityId != Witness || Out.SubjectEntityId != Counterpart || Out.FactKey != Key ||
+        !Out.SourceEventId.IsValid() || Out.BeliefState != TEXT("confirmed") ||
+        Out.LearnedWorldTick < 0 || Out.UpdatedWorldTick < Out.LearnedWorldTick || Out.UpdatedWorldTick > Tick ||
+        !ReadObject(Out.ValueJson,Json,Error) || !Json->TryGetStringField(TEXT("schema"),Schema) ||
+        Schema != WitnessSchema || !Json->TryGetStringField(TEXT("value_id"),Value.Value) || !Value.IsValid())
+        return Fail(Error,TEXT("resident knowledge"),TEXT("invalid saved observation or command tick"));
+    return true;
+}
+
+bool ReviewSubjectFacts(IOGWorldStore& Store, const FOGNarrativeContext& Context,
+    const TArray<FOGNarrativeSubjectFact>& Facts, int64 Tick, FString& Stamp,
+    TArray<FString>* MissingRequired, FString& Error)
+{
+    // Earlier subject/presence checks already make a missing subject ineligible.
+    if (!Context.SubjectId.IsValid()) return true;
+    const auto& Counterpart = Context.InteractorEntityId.IsValid() ? Context.InteractorEntityId : Context.RulerId;
+    for (const auto& Fact : Facts)
+    {
+        FOGKnowledgeFactRecord Row;
+        FOGContentId Value;
+        bool bFound = false;
+        if (!ReadWitnessedFact(Store,Context.SubjectId,Counterpart,Fact.FactId,Tick,bFound,Value,Row,Error))
+            return false;
+        Part(Stamp,Fact.FactId.Value);
+        Part(Stamp,Value.Value);
+        if (bFound)
+        {
+            Part(Stamp,Row.SourceEventId.ToString());
+            Part(Stamp,LexToString(Row.UpdatedWorldTick));
+        }
+        if (MissingRequired && (!bFound || Value != Fact.ValueId))
+            MissingRequired->AddUnique(TEXT("This contact has a different history with the current character."));
+    }
+    return true;
+}
+
+bool RecordWitnessedFacts(IOGWorldStore& Store, const FOGNarrativeContext& Context,
+    const TArray<FOGNarrativeSubjectFact>& Facts, const FOGEntityId& Receipt, int64 Tick, FString& Error)
+{
+    const auto& Counterpart = Context.InteractorEntityId.IsValid() ? Context.InteractorEntityId : Context.RulerId;
+    for (const auto& Fact : Facts)
+    {
+        FOGKnowledgeFactRecord Row;
+        FOGContentId OldValue;
+        bool bFound = false;
+        if (!ReadWitnessedFact(Store,Context.SubjectId,Counterpart,Fact.FactId,Tick,bFound,OldValue,Row,Error))
+            return false;
+        if (bFound && OldValue == Fact.ValueId) continue;
+
+        auto Json = MakeShared<FJsonObject>();
+        Json->SetStringField(TEXT("schema"),WitnessSchema);
+        Json->SetStringField(TEXT("value_id"),Fact.ValueId.Value);
+        Row.OwnerEntityId = Context.SubjectId;
+        Row.SubjectEntityId = Counterpart;
+        Row.FactKey = WitnessKey(Fact.FactId);
+        Row.ValueJson = Write(Json);
+        if (!bFound) Row.LearnedWorldTick = Tick;
+        Row.UpdatedWorldTick = Tick;
+        Row.SourceEntityId = Counterpart;
+        Row.SourceEventId = Receipt;
+        Row.bHasEvidenceWorldTick = true;
+        Row.EvidenceWorldTick = Tick;
+        Row.BeliefState = TEXT("confirmed");
+        Row.ConfidenceBps = 10000;
+        if (!Store.UpsertKnowledgeFact(Row,Error)) return false;
+    }
+    return true;
+}
+
 bool IsNarrativeDiscoveryId(const FOGContentId& Id)
 {
     return Id.IsValid() && Id.Value.Len() <= 256 && !Id.Value.StartsWith(TEXT("diagnostic:"));

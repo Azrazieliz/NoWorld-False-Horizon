@@ -34,6 +34,13 @@ struct OFFLINEGAME_API FOGNarrativeBranch
     FOGContentId ValueId;
 };
 
+/** An authored fact the resident knows about the character they interacted with. */
+struct OFFLINEGAME_API FOGNarrativeSubjectFact
+{
+    FOGContentId FactId;
+    FOGContentId ValueId;
+};
+
 struct OFFLINEGAME_API FOGNarrativeConditions
 {
     TArray<FOGContentId> CompletedQuests;
@@ -42,6 +49,7 @@ struct OFFLINEGAME_API FOGNarrativeConditions
     TArray<FOGNarrativeBranch> RequiredBranches;
     TArray<FOGContentId> RequiredDiscoveries;
     TMap<FString, FString> InteractorStateEquals;
+    TArray<FOGNarrativeSubjectFact> RequiredSubjectFacts;
 };
 
 struct OFFLINEGAME_API FOGNarrativeResource
@@ -68,6 +76,7 @@ struct OFFLINEGAME_API FOGNarrativeEffects
     TArray<FOGNarrativeResource> Rewards;
     TArray<FOGNarrativeBranch> BranchLocks; // immutable, shared per ruler
     TArray<FOGNarrativeDiscovery> Discoveries;
+    TArray<FOGNarrativeSubjectFact> WitnessedFacts;
 };
 
 struct OFFLINEGAME_API FOGNarrativeObjective
