@@ -13,8 +13,7 @@ bool AOGWorldPresentationHud::SynchronizeMobileSettingsOverlay(const AOGWorldPro
 
     if ((!bShowSettingsShortcut && !Caption.bVisible) || !PlayerOwner || !PlayerOwner->IsLocalController() || !PlayerOwner->GetLocalPlayer())
     {
-        if (MobileSettingsOverlay && MobileSettingsOverlay->IsInViewport())
-            MobileSettingsOverlay->RemoveFromParent();
+        DismissNativeWidget(MobileSettingsOverlay);
         return false;
     }
 
@@ -23,7 +22,7 @@ bool AOGWorldPresentationHud::SynchronizeMobileSettingsOverlay(const AOGWorldPro
     if (!MobileSettingsOverlay) return false;
 
     MobileSettingsOverlay->UpdatePresentation(bShowSettingsShortcut, Caption);
-    if (!MobileSettingsOverlay->IsInViewport()) MobileSettingsOverlay->AddToViewport(200);
-    return MobileSettingsOverlay->IsInViewport();
+    PresentNativeWidget(MobileSettingsOverlay, 200);
+    return IsNativeWidgetPresented(MobileSettingsOverlay);
 }
 

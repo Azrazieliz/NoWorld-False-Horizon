@@ -200,10 +200,11 @@ bool AOGWorldPresentationHud::DrawOwnedLuminousCombatSurface(
             if (!NativeBattleWidget)
             {
                 NativeBattleWidget=CreateWidget<UOGNativeBattleWidget>(PlayerOwner,UOGNativeBattleWidget::StaticClass());
-                if (NativeBattleWidget) { NativeBattleWidget->AddToViewport(180); Created=true; }
+                if (NativeBattleWidget) Created = true;
             }
             if (NativeBattleWidget)
             {
+                PresentNativeWidget(NativeBattleWidget, 180);
                 const bool WasHidden=!NativeBattleWidget->IsVisible();
                 NativeBattleWidget->BindCharacter(Character);
                 if (WasHidden && !Created) NativeBattleWidget->RefreshBattle();

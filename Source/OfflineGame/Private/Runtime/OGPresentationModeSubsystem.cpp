@@ -1,4 +1,5 @@
 #include "Runtime/OGPresentationModeSubsystem.h"
+#include "Runtime/OGImmersivePresentationSubsystem.h"
 
 #include "Components/ActorComponent.h"
 #include "Engine/World.h"
@@ -207,6 +208,7 @@ void UOGPresentationModeSubsystem::RestoreWorldPresentation()
 void UOGPresentationModeSubsystem::ApplyOrientationForMode(
     EOGPresentationMode Mode)
 {
+    if (const auto* VR = GetGameInstance()->GetSubsystem<UOGImmersivePresentationSubsystem>(); VR && VR->IsImmersive()) return;
     // FROZEN GATE12 MODE CONTRACT: Ruler is portrait-only, World is
     // landscape-only. This is presentation state, not a mutable preference.
     // Old saved OrientationLock values must NEVER override the game mode.

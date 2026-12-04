@@ -9,6 +9,8 @@
 #include "Components/OverlaySlot.h"
 #include "Components/TextBlock.h"
 #include "GameFramework/PlayerController.h"
+#include "Engine/GameInstance.h"
+#include "Runtime/OGImmersivePresentationSubsystem.h"
 #include "Runtime/OGSemanticAudioRuntime.h"
 #include "Styling/CoreStyle.h"
 #include "World/OGStartingRegionPresentation.h"
@@ -39,6 +41,24 @@ void UOGMobileSettingsOverlay::NativeOnInitialized()
     SettingsSlot->SetSize(FVector2D(116.f, 48.f));
     SettingsButton->SetVisibility(ESlateVisibility::Collapsed);
 
+    if (auto* VR = GetGameInstance() ? GetGameInstance()->GetSubsystem<UOGImmersivePresentationSubsystem>() : nullptr;
+        VR && VR->CanOfferImmersive())
+    {
+        ImmersiveButton = WidgetTree->ConstructWidget<UButton>();
+        auto* VRLabel = WidgetTree->ConstructWidget<UTextBlock>();
+        VRLabel->SetText(NSLOCTEXT("OGMobileSettings", "VR", "Enter VR"));
+        VRLabel->SetFont(FCoreStyle::GetDefaultFontStyle(TEXT("Regular"), 18));
+        VRLabel->SetVisibility(ESlateVisibility::HitTestInvisible);
+        ImmersiveButton->AddChild(VRLabel);
+        ImmersiveButton->OnClicked.AddDynamic(this, &ThisClass::EnterImmersive);
+        auto* VRSlot = Root->AddChildToCanvas(ImmersiveButton);
+        VRSlot->SetAnchors(FAnchors(1.f, 0.f));
+        VRSlot->SetAlignment(FVector2D(1.f, 0.f));
+        VRSlot->SetPosition(FVector2D(-144.f, 16.f));
+        VRSlot->SetSize(FVector2D(116.f, 48.f));
+        ImmersiveButton->SetVisibility(ESlateVisibility::Collapsed);
+    }
+
     auto* CaptionArea = WidgetTree->ConstructWidget<UOverlay>();
     CaptionArea->SetVisibility(ESlateVisibility::HitTestInvisible);
     auto* CaptionSlot = Root->AddChildToCanvas(CaptionArea);
@@ -61,6 +81,13 @@ void UOGMobileSettingsOverlay::UpdatePresentation(bool bShowSettings, const FOGS
 {
     if (!SettingsButton || !CaptionPanel || !CaptionLine) return;
     SettingsButton->SetVisibility(bShowSettings ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+    if (ImmersiveButton)
+    {
+        const auto* VR = GetGameInstance() ? GetGameInstance()->GetSubsystem<UOGImmersivePresentationSubsystem>() : nullptr;
+        ImmersiveButton->SetVisibility(bShowSettings && VR && !VR->IsImmersive() ?
+            ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+        if (VR) ImmersiveButton->SetToolTipText(FText::FromString(VR->GetStatus()));
+    }
     CaptionPanel->SetVisibility(Caption.bVisible ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     if (!Caption.bVisible) return;
 
@@ -83,7 +110,23 @@ void UOGMobileSettingsOverlay::UpdatePresentation(bool bShowSettings, const FOGS
 
 void UOGMobileSettingsOverlay::OpenSettings()
 {
+    if (auto* VR = GetGameInstance() ? GetGameInstance()->GetSubsystem<UOGImmersivePresentationSubsystem>() : nullptr;
+        VR && VR->IsImmersive())
+    {
+        VR->OpenControls();
+        return;
+    }
     if (auto* PC = GetOwningPlayer())
         if (auto* Hud = Cast<AOGWorldPresentationHud>(PC->GetHUD()))
             Hud->NotifyHitBoxClick(TEXT("OG.Settings.Toggle"));
+}
+
+void UOGMobileSettingsOverlay::EnterImmersive()
+{
+    if (auto* VR = GetGameInstance() ? GetGameInstance()->GetSubsystem<UOGImmersivePresentationSubsystem>() : nullptr)
+    {
+        FString Error;
+        if (!VR->RequestDisplayMedium(EOGDisplayMedium::ImmersiveVR, Error) && ImmersiveButton)
+            ImmersiveButton->SetToolTipText(FText::FromString(Error));
+    }
 }

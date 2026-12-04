@@ -1,6 +1,7 @@
 #include "World/OGStartingRegionPresentation.h"
 #include "Gacha/OGSharedGachaBannerDefinition.h"
 #include "UI/OGNativeBattleWidget.h"
+#include "Runtime/OGImmersivePresentationSubsystem.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "HAL/FileManager.h"
@@ -3938,31 +3939,7 @@ void AOGWorldPrototypeCharacter::InteractPressed()
         return;
     }
 
-    if (AActor* Interactable =
-            FindBestInteractable())
-    {
-        if (auto* Encounter = UOGNativeEncounterReceiver::FindWorldInteraction(Interactable, this))
-        {
-            FString Error;
-            if (!Encounter->StartFromWorldInteraction(*this, Error))
-                UE_LOG(LogOfflineGame, Warning, TEXT("World encounter unavailable: %s"), *Error);
-            return;
-        }
-        if (auto* Offers = UOGObjectOfferDefinitionReceiver::FindWorldInteraction(Interactable, this))
-        {
-            FString Error;
-            if (!Offers->OpenFromWorldInteraction(*this, Error))
-                UE_LOG(LogOfflineGame, Warning, TEXT("World offers unavailable: %s"), *Error);
-            return;
-        }
-        if (!Interactable->GetClass()->ImplementsInterface(UOGWorldInteractable::StaticClass())) return;
-        IOGWorldInteractable::Execute_Interact(
-            Interactable,
-            this);
-        if (DiagnosticAnimations && (!InteractionHost || !InteractionHost->IsActive()))
-            DiagnosticAnimations->PresentTimedAction(TEXT("Interact"), .45f);
-        return;
-    }
+    if (UseWorldInteractable(FindBestInteractable())) return;
 
     if (TryBeginClimb())
     {
@@ -4004,6 +3981,49 @@ void AOGWorldPrototypeCharacter::InteractPressed()
     {
         TryBoardCarrier(BestCarrier);
     }
+}
+
+bool AOGWorldPrototypeCharacter::UseWorldInteractable(AActor* Target)
+{
+    if (!IsValid(Target)) return false;
+    if (auto* Encounter = UOGNativeEncounterReceiver::FindWorldInteraction(Target, this))
+    {
+        FString Error;
+        if (!Encounter->StartFromWorldInteraction(*this, Error))
+            UE_LOG(LogOfflineGame, Warning, TEXT("World encounter unavailable: %s"), *Error);
+        return true;
+    }
+    if (auto* Offers = UOGObjectOfferDefinitionReceiver::FindWorldInteraction(Target, this))
+    {
+        FString Error;
+        if (!Offers->OpenFromWorldInteraction(*this, Error))
+            UE_LOG(LogOfflineGame, Warning, TEXT("World offers unavailable: %s"), *Error);
+        return true;
+    }
+    if (!Target->GetClass()->ImplementsInterface(UOGWorldInteractable::StaticClass()) ||
+        !IOGWorldInteractable::Execute_CanInteract(Target, this)) return false;
+    IOGWorldInteractable::Execute_Interact(Target, this);
+    if (DiagnosticAnimations && (!InteractionHost || !InteractionHost->IsActive()))
+        DiagnosticAnimations->PresentTimedAction(TEXT("Interact"), .45f);
+    return true;
+}
+
+void AOGWorldPrototypeCharacter::TriggerImmersiveInteraction(AActor* Target)
+{
+    if (!IsFoundationWorldInputAllowed()) return;
+    if (!CurrentCarrier.IsValid() && IsValid(Target) && Target != this && Target->GetWorld() == GetWorld() &&
+        FVector::DistSquared(GetActorLocation(), Target->GetActorLocation()) <= FMath::Square(450.f) &&
+        IsInteractionLineClear(Target) && UseWorldInteractable(Target)) return;
+    TriggerContextInteract();
+}
+
+void AOGWorldPrototypeCharacter::ApplyImmersiveMovement(FVector2D Axis, FRotator ViewRotation)
+{
+    if (!Controller || !IsFoundationWorldInputAllowed() || Axis.ContainsNaN() || ViewRotation.ContainsNaN()) return;
+    Controller->SetControlRotation(ViewRotation);
+    const FVector2D ClampedAxis = Axis / FMath::Max(1.0, Axis.Size());
+    MoveForward(ClampedAxis.Y);
+    MoveRight(ClampedAxis.X);
 }
 
 void AOGWorldPrototypeCharacter::ToggleLockOn()
@@ -6477,7 +6497,7 @@ bool AOGWorldPresentationHud::ShowNativeInteractionSurface(FString& OutError)
     { OutError = TEXT("Interaction controls close while the combat encounter is active."); return false; }
     auto* Character = PlayerOwner ? Cast<AOGWorldPrototypeCharacter>(PlayerOwner->GetPawn()) : nullptr;
     auto* Host = Character ? Character->FindComponentByClass<UOGFoundationInteractionHost>() : nullptr;
-    if (Host && NativeInteractionWidget && NativeInteractionWidget->IsInViewport()) return true;
+    if (Host && NativeInteractionWidget && IsNativeWidgetPresented(NativeInteractionWidget)) return true;
     if (!Host || !PlayerOwner->GetLocalPlayer() || !Host->Initialize())
     { OutError = Host ? Host->GetStatus() : TEXT("A playable World character is required."); return false; }
     if (!NativeInteractionWidget)
@@ -6488,7 +6508,7 @@ bool AOGWorldPresentationHud::ShowNativeInteractionSurface(FString& OutError)
     }
     bDiagnosticMenuOpen = false; bInteractionMenuOpen = true;
     NativeInteractionWidget->BindHost(Host);
-    if (!NativeInteractionWidget->IsInViewport()) NativeInteractionWidget->AddToViewport(120);
+    if (!IsNativeWidgetPresented(NativeInteractionWidget)) PresentNativeWidget(NativeInteractionWidget, 120);
     FInputModeGameAndUI Mode; Mode.SetHideCursorDuringCapture(false); PlayerOwner->SetInputMode(Mode);
     PlayerOwner->bShowMouseCursor = true;
     return true;
@@ -6497,7 +6517,7 @@ bool AOGWorldPresentationHud::ShowNativeInteractionSurface(FString& OutError)
 void AOGWorldPresentationHud::CloseNativeInteractionSurface()
 {
     bInteractionMenuOpen = false;
-    if (NativeInteractionWidget) NativeInteractionWidget->RemoveFromParent();
+    if (NativeInteractionWidget) DismissNativeWidget(NativeInteractionWidget);
     SetFoundationSurface(FoundationSurface);
     if (PlayerOwner)
     {
@@ -6524,8 +6544,8 @@ void AOGWorldPresentationHud::SynchronizeGate12NativeRulerUMG(bool bShouldShow)
 {
     if (!bShouldShow)
     {
-        if (Gate12NativeRulerWidget && Gate12NativeRulerWidget->IsInViewport())
-            Gate12NativeRulerWidget->RemoveFromParent();
+        if (Gate12NativeRulerWidget && IsNativeWidgetPresented(Gate12NativeRulerWidget))
+            DismissNativeWidget(Gate12NativeRulerWidget);
         return;
     }
     // Engine automation/isolated worlds can own synthetic controllers without
@@ -6556,9 +6576,9 @@ void AOGWorldPresentationHud::SynchronizeGate12NativeRulerUMG(bool bShouldShow)
         Gate12NativeRulerWidget->OnWorldPresentationRequested.AddDynamic(
             this, &AOGWorldPresentationHud::OnGate12NativeWorldRequested);
     }
-    if (!Gate12NativeRulerWidget->IsInViewport())
+    if (!IsNativeWidgetPresented(Gate12NativeRulerWidget))
     {
-        Gate12NativeRulerWidget->AddToViewport(50);
+        PresentNativeWidget(Gate12NativeRulerWidget, 50);
         Gate12NativeRulerWidget->RefreshFromCanonical();
     }
 }
@@ -6578,8 +6598,8 @@ void AOGWorldPresentationHud::SynchronizeGate12NativeOpeningUMG(
     if (!bShouldShow)
     {
         if (Gate12NativeOpeningWidget &&
-            Gate12NativeOpeningWidget->IsInViewport())
-            Gate12NativeOpeningWidget->RemoveFromParent();
+            IsNativeWidgetPresented(Gate12NativeOpeningWidget))
+            DismissNativeWidget(Gate12NativeOpeningWidget);
         return;
     }
     if (!PlayerOwner || !PlayerOwner->IsLocalController() ||
@@ -6599,7 +6619,7 @@ void AOGWorldPresentationHud::SynchronizeGate12NativeOpeningUMG(
     }
 
     const double Now = GetWorld()->GetRealTimeSeconds();
-    if (Gate12NativeOpeningWidget->IsInViewport() &&
+    if (IsNativeWidgetPresented(Gate12NativeOpeningWidget) &&
         Now - LastNativeOpeningRefreshAtSeconds < 0.75)
         return;
     LastNativeOpeningRefreshAtSeconds = Now;
@@ -6638,8 +6658,8 @@ void AOGWorldPresentationHud::SynchronizeGate12NativeOpeningUMG(
     Gate12NativeOpeningWidget->RefreshOpening(
         bActualRuler, bHasWorld, !RecoveryFiles.IsEmpty(),
         !Imports.IsEmpty(), Profile.bReducedMotion, OpeningPage);
-    if (!Gate12NativeOpeningWidget->IsInViewport())
-        Gate12NativeOpeningWidget->AddToViewport(50);
+    if (!IsNativeWidgetPresented(Gate12NativeOpeningWidget))
+        PresentNativeWidget(Gate12NativeOpeningWidget, 50);
 }
 
 void AOGWorldPresentationHud::SetFoundationSurface(FName Surface)
@@ -6700,7 +6720,7 @@ bool AOGWorldPresentationHud::ShowNativeRulerSurface(FString& OutError)
     if (!Session->ReturnToRuler(OutError)) return false;
     SetFoundationSurface(TEXT("ruler"));
     SynchronizeGate12NativeRulerUMG(true);
-    if (!IsValid(Gate12NativeRulerWidget) || !Gate12NativeRulerWidget->IsInViewport())
+    if (!IsValid(Gate12NativeRulerWidget) || !IsNativeWidgetPresented(Gate12NativeRulerWidget))
     {
         SetFoundationSurface(PreviousSurface);
         OutError = TEXT("The native Ruler interface could not be opened.");
@@ -9013,7 +9033,7 @@ void AOGWorldPresentationHud::DrawHUD()
         FoundationSurface == FName(TEXT("opening"));
     SynchronizeGate12NativeOpeningUMG(bNativeOpeningVisible);
     if (bNativeOpeningVisible && Gate12NativeOpeningWidget &&
-        Gate12NativeOpeningWidget->IsInViewport())
+        IsNativeWidgetPresented(Gate12NativeOpeningWidget))
     {
         SynchronizeMobileSettingsOverlay(nullptr, false);
         return;
@@ -9026,7 +9046,7 @@ void AOGWorldPresentationHud::DrawHUD()
         !bRecoveryPanelRequested && FoundationSurface == FName(TEXT("ruler"));
     SynchronizeGate12NativeRulerUMG(bNativeRulerVisible);
     if (bNativeRulerVisible && Gate12NativeRulerWidget &&
-        Gate12NativeRulerWidget->IsInViewport())
+        IsNativeWidgetPresented(Gate12NativeRulerWidget))
     {
         SynchronizeMobileSettingsOverlay(Character, Character != nullptr);
         return;

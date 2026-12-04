@@ -195,6 +195,7 @@ public:
     FOGEntityId GetOwnedBattleRulerId() const { return OwnedLuminousTurnBattle ? ActiveCombatRulerId : FOGEntityId(); }
     // Player command preference for the current encounter, not a second battle state.
     bool IsPlayerTurnAutoEnabled() const;
+    bool PrepareDisplayMediumTransition(FString& Error);
     void SetPlayerTurnAutoEnabled(bool bEnabled);
     const FOGPlayerTurnTactics& GetPlayerTurnTactics() const { return PlayerTurnTactics; }
     bool ReadOwnedBattleTeam(int32 TeamIndex, TArray<FOGEntityId>& Out, FString& Error) const;

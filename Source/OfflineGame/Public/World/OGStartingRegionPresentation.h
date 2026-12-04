@@ -606,6 +606,8 @@ public:
     bool IsFoundationSettingsOpen() const { return bFoundationSettingsOpen; }
     bool IsFoundationPauseMenuOpen() const { return bFoundationPauseMenuOpen; }
     bool IsFoundationWorldInputAllowed() const;
+    void ApplyImmersiveMovement(FVector2D Axis, FRotator ViewRotation);
+    void TriggerImmersiveInteraction(AActor* Target);
     void RefreshFoundationInputState();
     virtual void CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult) override;
 
@@ -931,6 +933,7 @@ private:
     void ValidateWorldSafety();
     bool HasClearCapsuleAt(const FVector& Location, const AActor* IgnoredActor = nullptr) const;
     bool IsInteractionLineClear(AActor* Candidate) const;
+    bool UseWorldInteractable(AActor* Target);
     bool FindDismountLocation(AActor* Carrier, FVector& OutLocation) const;
     void ResetTraversalForRelocation();
     void UpdateClimbSurface();
@@ -1153,6 +1156,9 @@ private:
     UPROPERTY(Transient) TObjectPtr<class UOGNativeInteractionWidget> NativeInteractionWidget;
     UPROPERTY(Transient) TObjectPtr<class UOGNativeBattleWidget> NativeBattleWidget;
     void CloseNativeInteractionSurface();
+    void PresentNativeWidget(class UUserWidget* Widget, int32 ZOrder);
+    void DismissNativeWidget(class UUserWidget* Widget);
+    bool IsNativeWidgetPresented(const class UUserWidget* Widget) const;
     /** Native editable opening: preserves existing Canvas events/saves. */
     void SynchronizeGate12NativeOpeningUMG(bool bShouldShow);
 

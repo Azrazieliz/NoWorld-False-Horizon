@@ -22,8 +22,10 @@ protected:
 
 private:
     UFUNCTION() void OpenSettings();
+    UFUNCTION() void EnterImmersive();
 
     UPROPERTY(Transient) TObjectPtr<UButton> SettingsButton;
+    UPROPERTY(Transient) TObjectPtr<UButton> ImmersiveButton;
     UPROPERTY(Transient) TObjectPtr<UBorder> CaptionPanel;
     UPROPERTY(Transient) TObjectPtr<UTextBlock> CaptionLine;
     float CaptionFontSize = 0.f;

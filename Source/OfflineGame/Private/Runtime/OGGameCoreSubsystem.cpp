@@ -1,4 +1,6 @@
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "Combat/OGTurnContactActionComponent.h"
+#include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Runtime/OGPlayerProfileSettings.h"
 #include "World/OGWorldSimulationReceiver.h"
 #include "World/OGGatheringDispatch.h"
@@ -1014,6 +1016,40 @@ FOGTurnBattleState UOGGameCoreSubsystem::GetApprovedLuminousEncounterState() con
 {
     return OwnedLuminousTurnBattle ? OwnedLuminousTurnBattle->GetState()
         : FOGTurnBattleState();
+}
+
+bool UOGGameCoreSubsystem::PrepareDisplayMediumTransition(FString& Error)
+{
+    Error.Reset();
+    if (!IsInGameThread() || bSubmittingNativeAction || bReleasingCanonicalRuntime ||
+        (WorldStore && WorldStore->IsWriteTransactionActive()))
+    {
+        Error = TEXT("Wait for the current World command to finish saving.");
+        return false;
+    }
+    if (!IsCoreReady()) return true; // The opening interface has no active gameplay command.
+    if (OwnedLuminousTurnBattle && OwnedLuminousTurnBattle->GetState().Status == EOGTurnBattleStatus::Running)
+    {
+        TArray<FOGWorldAbilityCastView> Casts;
+        OwnedLuminousTurnBattle->GetWorldCasts(Casts);
+        if (!Casts.IsEmpty() || bNativeRecoveryAwaitingWorld ||
+            !OwnedLuminousTurnBattle->GetPendingTriggeredActions().IsEmpty())
+        {
+            Error = TEXT("Wait for the committed encounter action to settle.");
+            return false;
+        }
+        const auto& State = OwnedLuminousTurnBattle->GetState();
+        for (const FOGCombatUnitState& Unit : State.Units)
+            if (const auto* Body = UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),
+                State.BattleId, Unit.UnitEntityId))
+                if (const auto* Contact = Body->FindComponentByClass<UOGTurnContactActionComponent>();
+                    Contact && Contact->IsAwaitingAuthoredContact())
+                {
+                    Error = TEXT("Wait for the current turn motion to settle.");
+                    return false;
+                }
+    }
+    return FlushCanonicalClockBoundary(Error);
 }
 
 bool UOGGameCoreSubsystem::IsPlayerTurnAutoEnabled() const

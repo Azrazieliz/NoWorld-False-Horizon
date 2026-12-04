@@ -34,6 +34,8 @@ public class OfflineGame : ModuleRules
             "ApplicationCore",
             "AssetRegistry",
             "InputCore",
+            "HeadMountedDisplay",
+            "XRBase",
             "Json",
             "JsonUtilities",
             "PakFile",
