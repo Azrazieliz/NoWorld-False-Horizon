@@ -5238,9 +5238,40 @@
       "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "d0ba1baf9b9590fd15f7dc2a2bcda7fb2c9cafe8",
+      "system_ids": [
+        "M03",
+        "M09",
+        "M14",
+        "M33"
+      ],
+      "result": "Shared Turn abilities can apply an admitted signed action-value shift to actual eligible recipients, clamped to the current canonical timeline. The native battle strip presents executable actors in actual order, pending and completed interrupts, and recorded advances or delays. The native speed control persists 1×/2×/3× and paces autonomous decisions and original clips with authored contact, without changing canonical action values or the sampling rate of real physical sweeps.",
+      "remaining_player_visible_work": "Integrate the per-character recovery-safe combat recap and independently configurable Ultimate cinematics. Other encounter, AI and battle HUD requirements are still in progress.",
+      "source_paths": [
+        "Source/OfflineGame/Private/Combat/OGNativeCombatAbility.cpp",
+        "Source/OfflineGame/Private/Combat/OGNativeTurnAgentComponent.cpp",
+        "Source/OfflineGame/Private/Combat/OGPlayerTurnTactics.cpp",
+        "Source/OfflineGame/Private/Combat/OGTurnBattle.cpp",
+        "Source/OfflineGame/Private/Combat/OGTurnBattleNativeAbilities.cpp",
+        "Source/OfflineGame/Private/Combat/OGTurnContactActionComponent.cpp",
+        "Source/OfflineGame/Private/UI/OGNativeBattleWidget.cpp",
+        "Source/OfflineGame/Private/UI/OGUiViewModelService.Advanced.cpp",
+        "Source/OfflineGame/Private/World/OGGate12ActualOpponentTurns.cpp",
+        "Source/OfflineGame/Public/Combat/OGCombatLog.h",
+        "Source/OfflineGame/Public/Combat/OGNativeCombatAbility.h",
+        "Source/OfflineGame/Public/Combat/OGPlayerTurnTactics.h",
+        "Source/OfflineGame/Public/Combat/OGTurnBattle.h",
+        "Source/OfflineGame/Public/UI/OGNativeBattleWidget.h"
+      ],
+      "five_star_reused_runtime": "Existing typed native ability executor, command validation, Turn log, registered time projection and native UMG, settings, and shared motion pacing.",
+      "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "bb9eece379f6af24cb910c24f2a9c7efb931a1c0",
+  "continuation_last_source_commit": "d0ba1baf9b9590fd15f7dc2a2bcda7fb2c9cafe8",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
