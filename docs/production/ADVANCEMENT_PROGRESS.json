@@ -5720,9 +5720,35 @@
       "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "03db010cab8c7da85f0547e47a5bf9437b5c2bb7",
+      "system_ids": [
+        "M03",
+        "M04",
+        "M09",
+        "M35"
+      ],
+      "result": "The native battle panel shows the immediate eligible successor of each occupied friendly lane. Formation inspection displays owned active and reserve participants, can open the full depth, and reads their exact current abilities, passives and statuses. A reversible decision pause blocks native player, Auto and opponent actions while inspection is open, and returns input on close or presentation removal.",
+      "remaining_player_visible_work": "Continue other unfinished native systems. Individual kit data remains owned by its original content packages.",
+      "source_paths": [
+        "Source/OfflineGame/Private/Combat/OGNativeTurnAgentComponent.cpp",
+        "Source/OfflineGame/Private/Combat/OGTurnContactActionComponent.cpp",
+        "Source/OfflineGame/Private/Runtime/OGGameCoreSubsystem.cpp",
+        "Source/OfflineGame/Private/UI/OGNativeBattleFormation.cpp",
+        "Source/OfflineGame/Private/UI/OGNativeBattleWidget.cpp",
+        "Source/OfflineGame/Private/World/OGGate12ActualOpponentTurns.cpp",
+        "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp",
+        "Source/OfflineGame/Public/Runtime/OGGameCoreSubsystem.h",
+        "Source/OfflineGame/Public/UI/OGNativeBattleWidget.h"
+      ],
+      "five_star_reused_runtime": "Canonical battle succession lanes and possession authority, current actual action/contact guards, native Battle widget in flat and VR, existing skill and passive definitions.",
+      "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "16df9a504f115219a9b93131d5c6766f59595132",
+  "continuation_last_source_commit": "03db010cab8c7da85f0547e47a5bf9437b5c2bb7",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
