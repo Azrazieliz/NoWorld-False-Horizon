@@ -5168,9 +5168,31 @@
       "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "770a12bca833534066a7dda3144e5fe536211f71",
+      "system_ids": [
+        "M17",
+        "M18",
+        "M19",
+        "M20"
+      ],
+      "result": "Native object-action review reserves exact units from the selected physical item stacks. Confirmation consumes or transfers only the required units, preserves the remaining physical instance and carried item state, and records the units and identities in the existing WorldStore transaction. Inventory confirmation displays the reserved quantities.",
+      "remaining_player_visible_work": "Integrate workshop production, anatomically defined containers, and rewards granted by authored quests and encounters through their existing catalog and gameplay entry points.",
+      "source_paths": [
+        "Source/OfflineGame/Public/World/OGPhysicalItemStack.h",
+        "Source/OfflineGame/Private/World/OGPhysicalItemStack.cpp",
+        "Source/OfflineGame/Public/Objects/OGObjectActionDefinition.h",
+        "Source/OfflineGame/Private/Objects/OGObjectActionService.cpp",
+        "Source/OfflineGame/Private/UI/OGGate12NativeRulerInventory.cpp"
+      ],
+      "five_star_reused_runtime": "Existing object-action review and execution, WorldStore transaction and native inventory UMG.",
+      "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "afd2a1c85735af96c117053e973a1d193dfe141a",
+  "continuation_last_source_commit": "770a12bca833534066a7dda3144e5fe536211f71",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
