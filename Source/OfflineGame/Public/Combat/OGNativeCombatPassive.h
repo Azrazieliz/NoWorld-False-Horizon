@@ -25,6 +25,10 @@ struct OFFLINEGAME_API FOGNativePassiveTrigger
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowReactionOrigin=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 Priority=1;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowReserveSource=false;
+    /** A leadership reaction is admitted only for the team's chosen Turn Leader. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRequiresTeamLeader = false;
+    /** AllAllies leadership reactions include reserves unless their exact rule opts out. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bLeaderIncludesReserves = true;
     /** Explicit behavior for missing live targets, insufficient resources or a cooling-down reaction. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeReactionUnavailable Unavailable=EOGNativeReactionUnavailable::Unspecified;
 };

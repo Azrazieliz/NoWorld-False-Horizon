@@ -126,7 +126,7 @@ void UOGGate12NativeRulerWidget::BuildTurnFormationEditor(const UOGGate12RulerSe
         auto* SlotName = WidgetTree->ConstructWidget<UTextBlock>();
         SlotName->SetFont(FCoreStyle::GetDefaultFontStyle(TEXT("Bold"), 14));
         SlotName->SetColorAndOpacity(Index == FormationSlot ? FLinearColor(1.f, .88f, .55f) : FLinearColor(.78f, .75f, .82f));
-        SlotName->SetText(FText::FromString(Position));
+        SlotName->SetText(FText::FromString(Id.IsValid() && Id == FormationDraft.Leader ? Position + TEXT(" ★") : Position));
         SlotName->SetJustification(ETextJustify::Center);
         Body->AddChildToVerticalBox(SlotName);
 
@@ -156,8 +156,12 @@ void UOGGate12NativeRulerWidget::BuildTurnFormationEditor(const UOGGate12RulerSe
 
     AddAction(Content, TEXT("SAVE AND USE"), TEXT("formation/save"));
     if (!FormationDraft.Slots.IsValidIndex(FormationSlot)) return;
-    if (FormationDraft.Slots[FormationSlot].IsValid())
+    if (const auto& Unit = FormationDraft.Slots[FormationSlot]; Unit.IsValid())
+    {
+        const bool bLeader = Unit == FormationDraft.Leader;
+        AddAction(Content, bLeader ? TEXT("CLEAR LEADER") : TEXT("MAKE LEADER"), TEXT("formation/leader"));
         AddAction(Content, TEXT("CLEAR SELECTED SLOT"), TEXT("formation/clear"));
+    }
     for (const auto& Candidate : Candidates)
         AddAction(Content, Candidate.Name, TEXT("formation/assign/") + Candidate.Id.ToString());
 }
@@ -227,7 +231,12 @@ void UOGGate12NativeRulerWidget::HandleTurnFormationAction(const FString& Action
     }
     else if (FormationDraft.Slots.IsValidIndex(FormationSlot))
     {
-        if (Command == TEXT("clear")) FormationDraft.Slots[FormationSlot] = FOGEntityId();
+        if (Command == TEXT("leader"))
+        {
+            const auto& Unit = FormationDraft.Slots[FormationSlot];
+            FormationDraft.Leader = Unit == FormationDraft.Leader ? FOGEntityId() : Unit;
+        }
+        else if (Command == TEXT("clear")) FormationDraft.Slots[FormationSlot] = FOGEntityId();
         else if (Command.StartsWith(TEXT("assign/")))
         {
             const FString Id = Command.RightChop(7);
@@ -241,6 +250,8 @@ void UOGGate12NativeRulerWidget::HandleTurnFormationAction(const FString& Action
         }
     }
 
+    if (FormationDraft.Leader.IsValid() && !FormationDraft.Slots.Contains(FormationDraft.Leader))
+        FormationDraft.Leader = FOGEntityId();
     FormationFeedback = MoveTemp(Error);
     BuildCurrentPage();
 }

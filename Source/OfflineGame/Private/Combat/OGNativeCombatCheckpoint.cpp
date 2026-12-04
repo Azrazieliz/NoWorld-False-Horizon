@@ -209,6 +209,8 @@ public:
         for (const auto& Team:S.Teams)
         {
             if (Team.GetRosterSize()>FOGTurnTeamState::MaxRosterSize || Team.Lanes.Num()>FOGTurnTeamState::MaxLaneCount) return Bad();
+            if (Team.LeaderUnitId.IsValid() && !Team.Lanes.ContainsByPredicate(
+                [&](const auto& Lane) { return Lane.OrderedUnitIds.Contains(Team.LeaderUnitId); })) return Bad();
             TSet<int32> Lanes;
             for (const auto& Lane:Team.Lanes)
             {

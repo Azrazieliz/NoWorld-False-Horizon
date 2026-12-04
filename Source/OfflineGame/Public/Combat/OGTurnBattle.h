@@ -49,6 +49,9 @@ struct OFFLINEGAME_API FOGTurnTeamState
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     TArray<FOGTurnSuccessionLane> Lanes;
 
+    UPROPERTY(EditAnywhere, BlueprintReadOnly)
+    FOGEntityId LeaderUnitId;
+
     int32 GetRosterSize() const
     {
         int32 Count = 0;
@@ -360,6 +363,8 @@ private:
     bool IsNativeAbilityAuthorized(const FOGCombatUnitState& Source,const FOGContentId& Skill) const;
     bool HasNativeReactionProof(const FOGCombatUnitState& Source,const FOGContentId& Skill) const;
     bool AllowsNativeReactionSource(const FOGCombatUnitState& Source,const FOGResolvedCombatAction& Action) const;
+    bool IsTurnTeamLeader(const FOGCombatUnitState& Unit) const;
+    bool DoesLeaderReactionReachReserves(const FOGCombatUnitState& Unit, const FOGResolvedCombatAction& Action) const;
     bool ResolveNativeReactions(FString& Error,TMap<FString,int32>* RootActivations=nullptr);
     bool SelectNativeReactionTarget(const FOGQueuedTriggeredAction& Queued,const FNativePassiveRule& Rule,
         FOGResolvedCombatAction& Action,FString& Error) const;

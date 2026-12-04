@@ -85,6 +85,15 @@ bool ReadLibrary(IOGWorldStore& Store, const FOGEntityId& Ruler,
             }
             Preset.Slots.Add(Unit);
         }
+        if ((*Row)->HasField(TEXT("leader_id")))
+        {
+            FString Leader;
+            if (!(*Row)->TryGetStringField(TEXT("leader_id"), Leader) || !DecodeId(Leader, Preset.Leader, true))
+            {
+                Error = TEXT("The formation's Leader identity is invalid.");
+                return false;
+            }
+        }
         if (!Preset.Validate(Error)) return false;
         PresetIds.Add(Preset.Id);
         Out.Presets.Add(MoveTemp(Preset));
@@ -127,6 +136,7 @@ bool WriteLibrary(IOGWorldStore& Store, const FOGEntityId& Ruler, int64 Created,
         auto Row = MakeShared<FJsonObject>();
         Row->SetStringField(TEXT("id"), Preset.Id.ToString());
         Row->SetStringField(TEXT("name"), Preset.Name);
+        if (Preset.Leader.IsValid()) Row->SetStringField(TEXT("leader_id"), Preset.Leader.ToString());
         TArray<TSharedPtr<FJsonValue>> Slots;
         for (const FOGEntityId& Unit : Preset.Slots)
             Slots.Add(MakeShared<FJsonValueString>(Unit.IsValid() ? Unit.ToString() : FString()));
@@ -170,6 +180,11 @@ bool FOGTurnFormationPreset::Validate(FString& Error) const
             }
             Units.Add(Unit);
         }
+    }
+    if (Leader.IsValid() && !Units.Contains(Leader))
+    {
+        Error = TEXT("The Leader must occupy a position in this formation.");
+        return false;
     }
     if (Units.IsEmpty())
     {
@@ -279,6 +294,7 @@ bool FOGTurnFormationPresets::ApplyToOpening(IOGWorldStore& Store, const FOGEnti
 
     FOGTurnTeamState Team;
     Team.TeamIndex = ExactTeam;
+    Team.LeaderUnitId = Preset->Leader;
     for (int32 Lane = 0; Lane < FOGTurnTeamState::MaxLaneCount; ++Lane)
     {
         if (!Preset->Slots[Lane].IsValid()) continue;

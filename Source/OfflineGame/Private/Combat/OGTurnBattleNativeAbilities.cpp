@@ -118,7 +118,10 @@ bool FOGTurnBattle::IsNativeAbilityTarget(const FOGResolvedCombatAction& Action,
     const bool SameUnit=Target.UnitEntityId==Source.UnitEntityId;
     const bool ReserveSelf=SameUnit && Target.Presence==EOGCombatPresence::Reserve &&
         Target.IsAlive() && AllowsNativeReactionSource(Source,Action);
-    if (!Target.IsLivingFieldTarget() && !ReserveSelf) return false;
+    const bool bLeaderReserveTarget = Definition.Targets == EOGNativeAbilityTargets::AllAllies &&
+        Target.Presence == EOGCombatPresence::Reserve && Target.IsAlive() &&
+        Target.TeamIndex == Source.TeamIndex && DoesLeaderReactionReachReserves(Source, Action);
+    if (!Target.IsLivingFieldTarget() && !ReserveSelf && !bLeaderReserveTarget) return false;
     if (Definition.Targets==EOGNativeAbilityTargets::Self) return SameUnit;
     if (SameUnit && !Definition.bIncludeSelf) return false;
     const bool Allies=Definition.Targets==EOGNativeAbilityTargets::SingleAlly ||
@@ -137,8 +140,11 @@ bool FOGTurnBattle::ExpandNativeAbilityTargets(const FOGResolvedCombatAction& Or
     Area=Definition->Targets==EOGNativeAbilityTargets::AllEnemies || Definition->Targets==EOGNativeAbilityTargets::AllAllies;
     if (!Area) return true;
     Expanded.TargetUnitIds.Reset();
+    const bool bReserveArea = Definition->Targets == EOGNativeAbilityTargets::AllAllies &&
+        DoesLeaderReactionReachReserves(*Source, Original);
     for (const auto& Unit:State.Units)
-        if (Unit.IsLivingFieldTarget() && IsNativeAbilityTarget(Original,*Source,Unit,*Definition))
+        if ((Unit.IsLivingFieldTarget() || (bReserveArea && Unit.Presence == EOGCombatPresence::Reserve)) &&
+            IsNativeAbilityTarget(Original,*Source,Unit,*Definition))
             Expanded.TargetUnitIds.Add(Unit.UnitEntityId);
     if (Expanded.TargetUnitIds.IsEmpty()) { Error=TEXT("No eligible active targets for this authored field ability."); return false; }
     if (!Original.TargetUnitIds.IsEmpty() && Expanded.TargetUnitIds.Contains(Original.TargetUnitIds[0]))
