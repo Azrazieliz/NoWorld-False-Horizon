@@ -5517,9 +5517,32 @@
       "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "6ce32baf9f597ee03ba0d8e6ecc70d6128004693",
+      "system_ids": [
+        "M13",
+        "M17",
+        "M18",
+        "M32"
+      ],
+      "result": "Personal harvest supports stack-resource credit or physical items defined by the installed rule. Physical rewards use the controlled character's real compartment of the required type and its authored capacity. Item creation, exact unit count, storage placement, ecology removal and receipt commit together. Insufficient containment leaves the ecology source intact, and exact replay preserves the acquired item.",
+      "remaining_player_visible_work": "The personal physical gathering path is closed at source level. Discovery-backed delegated extraction and causal reintroduction remain open in the broader ecology system.",
+      "source_paths": [
+        "Source/OfflineGame/Private/World/OGEcologyHarvest.cpp",
+        "Source/OfflineGame/Private/World/OGGate02R1EcologyMutation.cpp",
+        "Source/OfflineGame/Private/World/OGInventoryStorageService.cpp",
+        "Source/OfflineGame/Public/World/OGEcologyHarvest.h",
+        "Source/OfflineGame/Public/World/OGInventoryStorageService.h",
+        "Source/OfflineGame/Public/World/OGStartingRegionPresentation.h"
+      ],
+      "five_star_reused_runtime": "Existing ecology source mutation and receipt, anatomical storage capacity and item footprints, canonical inventory creation, SQLite savepoints and physical stack records.",
+      "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "4eb3b75a4b62ba9bc4fa604999990fda224fb8b3",
+  "continuation_last_source_commit": "6ce32baf9f597ee03ba0d8e6ecc70d6128004693",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
