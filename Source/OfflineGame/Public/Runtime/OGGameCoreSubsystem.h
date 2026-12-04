@@ -21,6 +21,7 @@ class UOGNativeEncounterDefinition;
 struct FOGResolvedEncounterParticipant;
 struct FOGTrustedOptionalPackageInstall;
 struct FOGPlayerProfileSettings;
+struct FOGRulerTurnCommandView;
 
 DECLARE_MULTICAST_DELEGATE(FOGCanonicalRuntimeReleasing);
 // Presentation-only signal AFTER an authentic, successful native turn action.
@@ -195,6 +196,10 @@ public:
     FOGEntityId GetOwnedBattleRulerId() const { return OwnedLuminousTurnBattle ? ActiveCombatRulerId : FOGEntityId(); }
     // Player command preference for the current encounter, not a second battle state.
     bool IsPlayerTurnAutoEnabled() const;
+    bool ReadRulerTurnCommands(const FOGEntityId& Participant, const FOGEntityId& Focus,
+        TArray<FOGRulerTurnCommandView>& Out, FString& Error) const;
+    bool SubmitRulerTurnCommand(const FOGEntityId& Participant, const FOGEntityId& Focus,
+        const FOGContentId& Id, FString& Error);
     bool IsNativeTurnInspectionPaused() const;
     bool SetNativeTurnInspection(UObject* Owner, bool bPause, FString& Error);
     bool PrepareDisplayMediumTransition(FString& Error);

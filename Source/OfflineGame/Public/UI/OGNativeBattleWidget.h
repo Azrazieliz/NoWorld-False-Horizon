@@ -62,6 +62,9 @@ private:
     void ShowTurnTactics(const FOGNativeBattleCommandSet& Set, float Width);
     void EditTurnTactics(FName Command, int32 RuleIndex);
     bool bEditingTactics = false;
+    bool bShowingRulerCommands = false;
+    FOGEntityId RulerCommandFocus;
+    FOGEntityId RulerCommandBattle;
     int32 TacticHpPercent = 100;
     EOGPlayerTurnFocus TacticFocus = EOGPlayerTurnFocus::Any;
     int32 TacticFocusHpPercent = 100;
