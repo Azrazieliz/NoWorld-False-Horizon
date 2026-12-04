@@ -2,6 +2,7 @@
 #include "Objects/OGObjectOfferDefinition.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "World/OGOwnedEquipmentService.h"
+#include "World/OGPhysicalItemStack.h"
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
 #include "Serialization/JsonReader.h"
@@ -225,6 +226,7 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
         if (!Store.ListEquipmentBindings(C.PracticingManifestationId,Bindings,Error)) return false;
         for (const auto& Binding:Bindings) PractitionerEquipment.Add(Binding.ItemId);
     }
+    TMap<FOGEntityId,int64> ReservedUnits;
     bool SelectedUsed=false;
     for (const auto& Input:D.Inputs)
     {
@@ -240,15 +242,30 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
                 (Input.Disposition==EOGObjectInputDisposition::Retain || !Equipped.Contains(Item.ItemId))) Matches.Add(&Item);
         Matches.Sort([&](const FOGItemInstanceRecord& A,const FOGItemInstanceRecord& B)
         { if ((A.ItemId==C.SelectedItemId)!=(B.ItemId==C.SelectedItemId)) return A.ItemId==C.SelectedItemId; return A.ItemId.ToString()<B.ItemId.ToString(); });
-        if (Matches.Num()<Input.InstanceCount)
-            Out.MissingRequirements.Add(FString::Printf(TEXT("Requires %d available instances of %s with the authored rank/quality."),
-                Input.InstanceCount,*Definition->DisplayName.ToString()));
-        for (int32 I=0;I<FMath::Min(Input.InstanceCount,Matches.Num());++I)
+        int32 Needed=Input.InstanceCount;
+        for (const FOGItemInstanceRecord* Candidate : Matches)
         {
-            const auto& Item=*Matches[I]; Used.Add(Item.ItemId);
+            if (Needed==0) break;
+            const auto& Item=*Candidate;
+            FOGContainerContentRecord Placement;
+            if (!FOGPhysicalItemStack::Read(Store,Item,Placement,Error)) return false;
+            auto& Reserved=ReservedUnits.FindOrAdd(Item.ItemId);
+            const int32 Count=static_cast<int32>(FMath::Min<int64>(Needed,Placement.Amount-Reserved));
+            if (Count<=0) continue;
+            Reserved+=Count;
+            Needed-=Count;
             SelectedUsed|=Item.ItemId==C.SelectedItemId && Input.Disposition==EOGObjectInputDisposition::Consume && Input.From==EOGObjectActionParty::Ruler;
             FOGObjectActionSelectedInput Selection; Selection.Item=Item; Selection.DisplayName=Definition->DisplayName;
             Selection.Disposition=Input.Disposition;
+            Selection.UnitCount=Count;
+            Selection.SourceContainerId=Placement.ContainerId;
+            Selection.StackAmount=Placement.Amount;
+            if (Placement.ContainerId.IsValid())
+            {
+                AppendObjectServicePart(Quote,Placement.ContainerId.ToString());
+                AppendObjectServicePart(Quote,LexToString(Placement.Amount));
+                AppendObjectServicePart(Quote,LexToString(Count));
+            }
             if (Input.Disposition==EOGObjectInputDisposition::Retain) Selection.NewOwnerId=Item.OwnerEntityId;
             else if (Input.Disposition==EOGObjectInputDisposition::Transfer)
                 Selection.NewOwnerId=Input.From==EOGObjectActionParty::Ruler?C.CounterpartyId:C.RulerId;
@@ -259,6 +276,9 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
             { AppendObjectServicePart(Quote,M.ModifierId.ToString()); AppendObjectServicePart(Quote,FString::FromInt(M.Ordinal)); AppendObjectServicePart(Quote,M.StateJson); }
             Out.Inputs.Add(MoveTemp(Selection));
         }
+        if (Needed>0)
+            Out.MissingRequirements.Add(FString::Printf(TEXT("Missing %d of %d required units of %s at the specified rank and quality."),
+                Needed,Input.InstanceCount,*Definition->DisplayName.ToString()));
     }
     if (D.Practice.Gain>0)
     {
@@ -397,18 +417,17 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
     for (const auto& Input:Fresh.Inputs)
     {
         if (Input.Disposition==EOGObjectInputDisposition::Retain) continue;
-        auto Item=Input.Item; TSharedPtr<FJsonObject> History;
-        if (!Object(Item.HistoryStateJson,History)) { Error=TEXT("Stored item provenance is invalid."); return Fail(); }
-        History->SetStringField(TEXT("last_object_action_event"),RequestId.ToString());
-        if (Input.Disposition==EOGObjectInputDisposition::Consume)
-            History->SetStringField(TEXT("consumed_by_object_action_event"),RequestId.ToString());
-        Item.HistoryStateJson=Write(History.ToSharedRef()); Item.OwnerEntityId=Input.NewOwnerId;
-        if (!Store.DeleteContainerContentsForItem(Item.ItemId,Error) || !Store.DeleteEquipmentBindingsForItem(Item.ItemId,Error) ||
-            !Store.UpsertItemInstance(Item,Tick,Error)) return Fail();
-        auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("item_id"),Item.ItemId.ToString());
-        Row->SetStringField(TEXT("definition_id"),Item.DefinitionId.ToString());
+        TArray<FOGEntityId> Received;
+        if (!FOGPhysicalItemStack::Take(Store,Input.Item,Input.NewOwnerId,Input.UnitCount,RequestId,Tick,Received,Error)) return Fail();
+        auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("item_id"),Input.Item.ItemId.ToString());
+        Row->SetStringField(TEXT("definition_id"),Input.Item.DefinitionId.ToString());
         Row->SetStringField(TEXT("owner_before"),Input.Item.OwnerEntityId.ToString());
-        Row->SetStringField(TEXT("owner_after"),Item.OwnerEntityId.IsValid()?Item.OwnerEntityId.ToString():TEXT(""));
+        Row->SetStringField(TEXT("owner_after"),Input.NewOwnerId.IsValid()?Input.NewOwnerId.ToString():TEXT(""));
+        Row->SetStringField(TEXT("units_exact"),LexToString(Input.UnitCount));
+        if (Input.SourceContainerId.IsValid()) Row->SetStringField(TEXT("source_container_id"),Input.SourceContainerId.ToString());
+        TArray<TSharedPtr<FJsonValue>> ReceivedIds;
+        for (const auto& Id:Received) ReceivedIds.Add(MakeShared<FJsonValueString>(Id.ToString()));
+        Row->SetArrayField(TEXT("received_item_ids"),MoveTemp(ReceivedIds));
         Row->SetStringField(TEXT("disposition"),Input.Disposition==EOGObjectInputDisposition::Consume?TEXT("consumed"):TEXT("transferred"));
         Changes.Add(MakeShared<FJsonValueObject>(Row));
     }

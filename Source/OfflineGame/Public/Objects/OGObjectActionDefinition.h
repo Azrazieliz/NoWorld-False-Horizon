@@ -125,6 +125,9 @@ struct OFFLINEGAME_API FOGObjectActionSelectedInput
     UPROPERTY(BlueprintReadOnly) FOGItemInstanceRecord Item;
     UPROPERTY(BlueprintReadOnly) FText DisplayName;
     UPROPERTY(BlueprintReadOnly) EOGObjectInputDisposition Disposition=EOGObjectInputDisposition::Consume;
+    UPROPERTY(BlueprintReadOnly) int32 UnitCount=1;
+    UPROPERTY(BlueprintReadOnly) FOGEntityId SourceContainerId;
+    UPROPERTY(BlueprintReadOnly) int64 StackAmount=1;
     UPROPERTY(BlueprintReadOnly) FOGEntityId NewOwnerId;
 };
 USTRUCT(BlueprintType)
