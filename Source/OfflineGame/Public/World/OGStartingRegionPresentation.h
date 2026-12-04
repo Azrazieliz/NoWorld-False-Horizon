@@ -607,7 +607,9 @@ public:
     bool IsFoundationPauseMenuOpen() const { return bFoundationPauseMenuOpen; }
     bool IsFoundationWorldInputAllowed() const;
     void ApplyImmersiveMovement(FVector2D Axis, FRotator ViewRotation);
-    void TriggerImmersiveInteraction(AActor* Target);
+    void TriggerImmersiveInteraction(const FHitResult& Hit);
+    FString ReadHarvestPrompt() const;
+    FString ReadHarvestFeedback() const;
     bool CanUseImmersiveTeleport() const;
     bool TryImmersiveTeleport(const FHitResult& GroundHit);
     void RefreshFoundationInputState();
@@ -841,6 +843,9 @@ protected:
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "OfflineGame|World|Action")
     TObjectPtr<UOGWorldActionRuntimeComponent> ActionRuntime;
+
+    UPROPERTY(VisibleAnywhere, Category="OfflineGame|World|Action")
+    TObjectPtr<class UOGEcologyHarvestComponent> EcologyHarvest;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "OfflineGame|World|Party")
     TObjectPtr<UOGWorldPartyRuntimeComponent> PartyRuntime;

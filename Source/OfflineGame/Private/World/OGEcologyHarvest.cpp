@@ -1,0 +1,355 @@
+#include "World/OGEcologyHarvest.h"
+
+#include "Animation/OGSharedMotionControllerComponent.h"
+#include "Characters/OGCharacterAppearanceComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Combat/OGWorldActionRuntime.h"
+#include "Engine/GameInstance.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
+#include "Persistence/OGWorldStore.h"
+#include "Runtime/OGGameCoreSubsystem.h"
+#include "Runtime/OGGate12RulerSessionSubsystem.h"
+#include "World/OGStartingRegionPresentation.h"
+
+namespace
+{
+constexpr float MaximumReachCm = 450.f;
+
+UOGSharedMotionControllerComponent* FindMotionController(AActor& Actor)
+{
+    if (const auto* Appearance = Actor.FindComponentByClass<UOGCharacterAppearanceComponent>())
+        if (auto* Motion = Appearance->GetMotionController()) return Motion;
+    return Actor.FindComponentByClass<UOGSharedMotionControllerComponent>();
+}
+
+void ReadSockets(AActor& Actor, FName Socket, TMap<TWeakObjectPtr<USkeletalMeshComponent>, FVector>& Out)
+{
+    Out.Reset();
+    TInlineComponentArray<USkeletalMeshComponent*> Parts(&Actor);
+    for (USkeletalMeshComponent* Part : Parts)
+        if (IsValid(Part) && Part->IsRegistered() && Part->DoesSocketExist(Socket))
+        {
+            const FVector Pose = Part->GetSocketLocation(Socket);
+            if (Pose.IsFinite()) Out.Add(Part, Pose);
+        }
+}
+}
+
+bool UOGEcologyHarvestDefinition::ValidateDefinition_Implementation(FString& Error) const
+{
+    if (!Super::ValidateDefinition_Implementation(Error)) return false;
+    if (System != SystemId() || SourceMesh.IsNull() || DisplayName.IsEmpty() || !RewardResource.IsValid() ||
+        RewardAmount <= 0 || !FMath::IsFinite(ReachCm) || ReachCm <= 0.f || ReachCm > MaximumReachCm ||
+        (!RequiredTool.IsEmpty() && !RequiredTool.IsValid()) || (!RequiredSkill.IsEmpty() && !RequiredSkill.IsValid()) ||
+        (RequiredSkill.IsEmpty() != RequiredSkillState.IsNone()))
+    {
+        Error = TEXT("Ecology collection requires an exact physical mesh, resource reward and reachable contact.");
+        return false;
+    }
+    if (!bDirectCollection && (MotionSemantic.IsNone() || MotionContext.IsNone() || ToolSocket.IsNone() ||
+        !FMath::IsFinite(ContactRadiusCm) || ContactRadiusCm <= 0.f || ContactRadiusCm > ReachCm))
+    {
+        Error = TEXT("A motion-based harvest requires an authored action, socket and contact radius.");
+        return false;
+    }
+    return true;
+}
+
+UOGEcologyHarvestComponent::UOGEcologyHarvestComponent()
+{
+    PrimaryComponentTick.bCanEverTick = true;
+    PrimaryComponentTick.bStartWithTickEnabled = false;
+    PrimaryComponentTick.TickGroup = TG_PostPhysics;
+}
+
+bool UOGEcologyHarvestComponent::TraceAim(FHitResult& Out) const
+{
+    const auto* Pawn = Cast<AOGWorldPrototypeCharacter>(GetOwner());
+    const auto* Controller = Pawn ? Cast<APlayerController>(Pawn->GetController()) : nullptr;
+    if (!Controller || !Controller->IsLocalController() || !Pawn->IsFoundationWorldInputAllowed() || !GetWorld()) return false;
+    FVector Origin;
+    FRotator Direction;
+    Pawn->GetActorEyesViewPoint(Origin, Direction);
+    const FRotator Aim = Controller->GetControlRotation();
+    if (!Origin.IsFinite() || Aim.ContainsNaN()) return false;
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(OGHarvestAim), true, Pawn);
+    return GetWorld()->LineTraceSingleByChannel(Out, Origin, Origin + Aim.Vector() * MaximumReachCm, ECC_Visibility, Params);
+}
+
+UOGEcologyHarvestDefinition* UOGEcologyHarvestComponent::FindDefinition(const FHitResult& Hit) const
+{
+    if (!Hit.bBlockingHit || !Cast<AOGStartingRegionGenerator>(Hit.GetActor())) return nullptr;
+    const auto* Instances = Cast<UInstancedStaticMeshComponent>(Hit.GetComponent());
+    if (!Instances || !Instances->GetStaticMesh()) return nullptr;
+    const auto* Library = UOGDefinitionLibrary::Get();
+    if (!Library) return nullptr;
+    TArray<UDataAsset*> Definitions;
+    Library->List(UOGEcologyHarvestDefinition::SystemId(), UOGEcologyHarvestDefinition::StaticClass(), Definitions);
+    const FSoftObjectPath Mesh(Instances->GetStaticMesh());
+    UOGEcologyHarvestDefinition* Match = nullptr;
+    for (auto* Asset : Definitions)
+    {
+        auto* Definition = Cast<UOGEcologyHarvestDefinition>(Asset);
+        if (!Definition || Definition->SourceMesh.ToSoftObjectPath() != Mesh) continue;
+        if (Match) return nullptr; // Competing recipes for one mesh require an explicit authored selector.
+        Match = Definition;
+    }
+    return Match;
+}
+
+bool UOGEcologyHarvestComponent::CanHarvest(const UOGEcologyHarvestDefinition& Definition,
+    FOGEntityId& Ruler, FOGEntityId& ControlledUnit, FString& Error) const
+{
+    auto* Pawn = Cast<AOGWorldPrototypeCharacter>(GetOwner());
+    auto* Game = Pawn ? Pawn->GetGameInstance() : nullptr;
+    auto* Core = Game ? Game->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
+    auto* Store = Core ? Core->GetWorldStore() : nullptr;
+    auto* Session = Game ? Game->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
+    if (!Core || !Core->IsCoreReady() || !Store || !Store->IsOpen() || Store->IsWriteTransactionActive() ||
+        !Session || !Session->IsBoundToStoredRuler() || !Pawn->IsLocallyControlled() || !Pawn->IsFoundationWorldInputAllowed())
+    {
+        Error = TEXT("Harvest requires the local Ruler and an available World action.");
+        return false;
+    }
+    Ruler = Session->BoundRulerId;
+    ControlledUnit = Ruler;
+    if (const auto* Party = Pawn->FindComponentByClass<UOGWorldPartyRuntimeComponent>())
+    {
+        const auto& Slots = Party->GetSlots();
+        const int32 Index = Party->GetControlledSlot();
+        if (Slots.IsValidIndex(Index) && Slots[Index].Unit.UnitEntityId.IsValid())
+        {
+            if (Slots[Index].bDefeated || !Slots[Index].bAvailable)
+            {
+                Error = TEXT("The controlled character is unavailable.");
+                return false;
+            }
+            ControlledUnit = Slots[Index].Unit.UnitEntityId;
+        }
+    }
+
+    if (ControlledUnit != Ruler)
+    {
+        FOGCharacterManifestationRecord Record;
+        bool bFound = false;
+        if (!Store->TryReadCharacterManifestation(ControlledUnit, bFound, Record, Error)) return false;
+        if (!bFound || Record.OwningRulerId != Ruler || Record.LifecycleState != TEXT("active"))
+        {
+            Error = TEXT("The controlled Manifestation is no longer owned and active.");
+            return false;
+        }
+    }
+    if (Definition.RequiredTool.IsValid())
+    {
+        TArray<FOGEquipmentBindingRecord> Gear;
+        if (!Store->ListEquipmentBindings(ControlledUnit, Gear, Error)) return false;
+        bool bEquipped = false;
+        for (const auto& Binding : Gear)
+        {
+            FOGItemInstanceRecord Tool;
+            bool bFound = false;
+            if (!Store->TryReadItemInstance(Binding.ItemId, bFound, Tool, Error)) return false;
+            if (bFound && (Tool.OwnerEntityId == Ruler || Tool.OwnerEntityId == ControlledUnit) &&
+                Tool.DefinitionId == Definition.RequiredTool) { bEquipped = true; break; }
+        }
+        if (!bEquipped)
+        {
+            Error = TEXT("Equip the required harvesting tool.");
+            return false;
+        }
+    }
+    if (Definition.RequiredSkill.IsValid())
+    {
+        TArray<FOGEntitySkillRecord> Skills;
+        if (!Store->ListEntitySkills(ControlledUnit, Skills, Error)) return false;
+        if (!Skills.ContainsByPredicate([&](const auto& Skill)
+            { return Skill.SkillId == Definition.RequiredSkill && Skill.CurrentState == Definition.RequiredSkillState; }))
+        {
+            Error = TEXT("The controlled character needs the matching harvesting skill.");
+            return false;
+        }
+    }
+    return true;
+}
+
+bool UOGEcologyHarvestComponent::TryHarvestFromView()
+{
+    FHitResult Hit;
+    return TraceAim(Hit) && TryHarvest(Hit);
+}
+
+FString UOGEcologyHarvestComponent::ReadPrompt()
+{
+    if (!GetWorld()) return FString();
+    const double Now = GetWorld()->GetRealTimeSeconds();
+    if (Now < PromptCheck) return Prompt;
+    PromptCheck = Now + .15;
+    Prompt.Reset();
+    if (Request.IsValid()) return Prompt;
+    FHitResult Hit;
+    if (TraceAim(Hit))
+        if (const auto* Definition = FindDefinition(Hit);
+            Definition && FVector::DistSquared(GetOwner()->GetActorLocation(), Hit.ImpactPoint) <= FMath::Square(Definition->ReachCm))
+            Prompt = TEXT("Harvest ") + Definition->DisplayName.ToString();
+    return Prompt;
+}
+
+FString UOGEcologyHarvestComponent::ReadFeedback() const
+{
+    return GetWorld() && GetWorld()->GetRealTimeSeconds() <= FeedbackUntil ? Feedback : FString();
+}
+
+bool UOGEcologyHarvestComponent::TryHarvest(const FHitResult& Hit)
+{
+    auto* Definition = FindDefinition(Hit);
+    auto* Generator = Cast<AOGStartingRegionGenerator>(Hit.GetActor());
+    if (!Definition || !Generator || !GetOwner()) return false;
+    Feedback.Reset();
+    FeedbackUntil = GetWorld() ? GetWorld()->GetRealTimeSeconds() + 3. : 0.;
+    if (Request.IsValid()) { Feedback = TEXT("Harvesting is already in progress."); return true; }
+    if (!Definition->ValidateDefinition(Feedback)) return true;
+    if (!Hit.ImpactPoint.IsFinite() ||
+        FVector::DistSquared(GetOwner()->GetActorLocation(), Hit.ImpactPoint) > FMath::Square(Definition->ReachCm))
+    {
+        Feedback = TEXT("The source is outside harvesting reach.");
+        return true;
+    }
+
+    FOGEntityId Ruler, Unit;
+    FString Source;
+    if (!CanHarvest(*Definition, Ruler, Unit, Feedback) ||
+        !Generator->TryResolveGate02SourceScatterHit(Hit, Source, Feedback)) return true;
+    const auto RequestId = FOGEntityId::NewId();
+    if (Definition->bDirectCollection)
+    {
+        if (Generator->CommitAuthorizedGate02SourceHarvest(Source, Ruler, Definition->RewardResource,
+            Definition->RewardAmount, RequestId, Feedback)) Feedback = TEXT("Harvested ") + Definition->DisplayName.ToString();
+        return true;
+    }
+
+    auto* Motion = FindMotionController(*GetOwner());
+    const auto* ActionState = GetOwner()->FindComponentByClass<UOGWorldActionRuntimeComponent>();
+    ReadSockets(*GetOwner(), Definition->ToolSocket, PriorSockets);
+    if (!Motion || (ActionState && ActionState->HasActiveAction()) || PriorSockets.IsEmpty() ||
+        !Motion->PlayAction(Definition->MotionSemantic, Definition->MotionContext))
+    {
+        Feedback = TEXT("The harvesting action needs its original motion and tool socket.");
+        return true;
+    }
+    if (!Motion->IsCurrentSourceAuthoredContact())
+    {
+        Motion->StopAction();
+        Feedback = TEXT("The original harvesting motion has no authored contact.");
+        return true;
+    }
+
+    SourceMotion = Motion;
+    ActiveDefinition = Definition;
+    TargetGenerator = Generator;
+    PendingSource = MoveTemp(Source);
+    PendingOwner = Ruler;
+    PendingUnit = Unit;
+    Request = RequestId;
+    PlaybackGeneration = Motion->GetPlaybackGeneration();
+    Motion->OnAuthoredContact.AddUniqueDynamic(this, &ThisClass::OnSourceContact);
+    Motion->OnNativeMotionFinished.AddUObject(this, &ThisClass::OnSourceFinished);
+    SetComponentTickEnabled(true);
+    return true;
+}
+
+void UOGEcologyHarvestComponent::OnSourceContact(FName Action, FName MotionId)
+{
+    const auto* Definition = ActiveDefinition.Get();
+    auto* Motion = SourceMotion.Get();
+    auto* Generator = TargetGenerator.Get();
+    if (!Request.IsValid() || !Definition || !Motion || !Generator || Action != Definition->MotionSemantic ||
+        Motion->CurrentMotionId != MotionId || Motion->GetPlaybackGeneration() != PlaybackGeneration)
+        return;
+
+    FOGEntityId Owner, Unit;
+    auto* Library = UOGDefinitionLibrary::Get();
+    const bool bAuthorized = Library &&
+        Library->Resolve(UOGEcologyHarvestDefinition::SystemId(), Definition->DefinitionId) == Definition &&
+        CanHarvest(*Definition, Owner, Unit, Feedback) && Owner == PendingOwner && Unit == PendingUnit;
+    bool bContact = false;
+    if (bAuthorized)
+    {
+        TMap<TWeakObjectPtr<USkeletalMeshComponent>, FVector> Current;
+        ReadSockets(*GetOwner(), Definition->ToolSocket, Current);
+        FCollisionQueryParams Query(SCENE_QUERY_STAT(OGHarvestToolContact), false, GetOwner());
+        for (const auto& Socket : Current)
+        {
+            const FVector* Previous = PriorSockets.Find(Socket.Key);
+            if (!Previous) continue;
+            FHitResult Hit;
+            if (!GetWorld()->SweepSingleByChannel(Hit, *Previous, Socket.Value, FQuat::Identity, ECC_Visibility,
+                FCollisionShape::MakeSphere(Definition->ContactRadiusCm), Query)) continue;
+            FString Source;
+            if (FVector::DistSquared(GetOwner()->GetActorLocation(), Hit.ImpactPoint) <= FMath::Square(Definition->ReachCm) &&
+                Generator->TryResolveGate02SourceScatterHit(Hit, Source, Feedback) && Source == PendingSource)
+            {
+                bContact = true;
+                break;
+            }
+        }
+    }
+    FeedbackUntil = GetWorld()->GetRealTimeSeconds() + 3.;
+    if (bContact && Generator->CommitAuthorizedGate02SourceHarvest(PendingSource, Owner, Definition->RewardResource,
+        Definition->RewardAmount, Request, Feedback))
+        Feedback = TEXT("Harvested ") + Definition->DisplayName.ToString();
+    else if (Feedback.IsEmpty())
+        Feedback = bAuthorized ? TEXT("The tool did not contact the selected source.") : TEXT("The harvest authorization changed.");
+    ClearPending();
+}
+
+void UOGEcologyHarvestComponent::OnSourceFinished(UOGSharedMotionControllerComponent* MotionSource,
+    FName Action, FName MotionId)
+{
+    if (MotionSource != SourceMotion.Get()) return;
+    Feedback = TEXT("The harvesting motion ended before valid contact.");
+    FeedbackUntil = GetWorld() ? GetWorld()->GetRealTimeSeconds() + 3. : 0.;
+    ClearPending();
+}
+
+void UOGEcologyHarvestComponent::TickComponent(float DeltaTime, ELevelTick TickType,
+    FActorComponentTickFunction* ThisTickFunction)
+{
+    Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+    const auto* Definition = ActiveDefinition.Get();
+    const auto* Motion = SourceMotion.Get();
+    const auto* Pawn = Cast<AOGWorldPrototypeCharacter>(GetOwner());
+    if (!Definition || !Motion || !Pawn || !Pawn->IsFoundationWorldInputAllowed() || !Motion->IsPlayingAction() ||
+        Motion->GetPlaybackGeneration() != PlaybackGeneration)
+    {
+        Feedback = TEXT("The harvesting action was interrupted.");
+        FeedbackUntil = GetWorld() ? GetWorld()->GetRealTimeSeconds() + 3. : 0.;
+        ClearPending();
+        return;
+    }
+    ReadSockets(*GetOwner(), Definition->ToolSocket, PriorSockets);
+}
+
+void UOGEcologyHarvestComponent::ClearPending()
+{
+    if (auto* Motion = SourceMotion.Get())
+    {
+        Motion->OnAuthoredContact.RemoveAll(this);
+        Motion->OnNativeMotionFinished.RemoveAll(this);
+    }
+    Request = FOGEntityId();
+    SourceMotion.Reset();
+    TargetGenerator.Reset();
+    ActiveDefinition.Reset();
+    PriorSockets.Reset();
+    PendingSource.Reset();
+    SetComponentTickEnabled(false);
+}
+
+void UOGEcologyHarvestComponent::EndPlay(const EEndPlayReason::Type Reason)
+{
+    ClearPending();
+    Super::EndPlay(Reason);
+}

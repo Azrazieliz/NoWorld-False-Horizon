@@ -3,6 +3,7 @@
 #include "UI/OGNativeBattleWidget.h"
 #include "UI/OGNativeRecoveryWidget.h"
 #include "Runtime/OGImmersivePresentationSubsystem.h"
+#include "World/OGEcologyHarvest.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "HAL/FileManager.h"
@@ -1864,6 +1865,7 @@ AOGWorldPrototypeCharacter::AOGWorldPrototypeCharacter()
     AdaptiveScore = CreateDefaultSubobject<UOGAdaptiveScoreComponent>(TEXT("AdaptiveScore"));
     DiagnosticMenu = CreateDefaultSubobject<UOGFoundationDiagnosticMenu>(TEXT("DiagnosticMenu"));
     InteractionHost = CreateDefaultSubobject<UOGFoundationInteractionHost>(TEXT("InteractionHost"));
+    EcologyHarvest = CreateDefaultSubobject<UOGEcologyHarvestComponent>(TEXT("EcologyHarvest"));
     CreateDefaultSubobject<UOGInteractionParticipantComponent>(TEXT("CanonicalInteractionParticipant"));
     CanonicalPresentation = CreateDefaultSubobject<UOGCanonicalCharacterPresentation>(TEXT("CanonicalCharacterPresentation"));
     CanonicalPresentation->bUseNeutralDiagnosticTint = true;
@@ -3947,6 +3949,7 @@ void AOGWorldPrototypeCharacter::InteractPressed()
         return;
     }
 
+    if (EcologyHarvest && EcologyHarvest->TryHarvestFromView()) return;
     if (UseWorldInteractable(FindBestInteractable())) return;
 
     if (TryBeginClimb())
@@ -4016,13 +4019,25 @@ bool AOGWorldPrototypeCharacter::UseWorldInteractable(AActor* Target)
     return true;
 }
 
-void AOGWorldPrototypeCharacter::TriggerImmersiveInteraction(AActor* Target)
+void AOGWorldPrototypeCharacter::TriggerImmersiveInteraction(const FHitResult& Hit)
 {
     if (!IsFoundationWorldInputAllowed()) return;
+    if (!CurrentCarrier.IsValid() && EcologyHarvest && EcologyHarvest->TryHarvest(Hit)) return;
+    AActor* Target = Hit.GetActor();
     if (!CurrentCarrier.IsValid() && IsValid(Target) && Target != this && Target->GetWorld() == GetWorld() &&
         FVector::DistSquared(GetActorLocation(), Target->GetActorLocation()) <= FMath::Square(450.f) &&
         IsInteractionLineClear(Target) && UseWorldInteractable(Target)) return;
     TriggerContextInteract();
+}
+
+FString AOGWorldPrototypeCharacter::ReadHarvestPrompt() const
+{
+    return EcologyHarvest && !CurrentCarrier.IsValid() ? EcologyHarvest->ReadPrompt() : FString();
+}
+
+FString AOGWorldPrototypeCharacter::ReadHarvestFeedback() const
+{
+    return EcologyHarvest ? EcologyHarvest->ReadFeedback() : FString();
 }
 
 void AOGWorldPrototypeCharacter::ApplyImmersiveMovement(FVector2D Axis, FRotator ViewRotation)
@@ -10643,8 +10658,20 @@ void AOGWorldPresentationHud::DrawHUD()
                 TEXT("OG.World.EndFlight"), true, 110);
         }
 
-        if (AActor* Interactable =
-                Character->GetContextInteractableForHud())
+        const FString Harvest = Character->ReadHarvestPrompt();
+        const FString HarvestFeedback = Character->ReadHarvestFeedback();
+        if (!HarvestFeedback.IsEmpty())
+            DrawGameText(HarvestFeedback, Canvas->ClipX * .32f, Canvas->ClipY * .67f, 18.f * Scale,
+                MainText, Canvas->ClipX * .5f);
+        if (!Harvest.IsEmpty())
+        {
+            const FVector2D At(Canvas->ClipX * .5f - 125.f * Scale, Canvas->ClipY * .72f);
+            const FVector2D Size(250.f * Scale, 56.f * Scale);
+            DrawGamePanel(Button, At.X, At.Y, Size.X, Size.Y);
+            DrawGameText(Harvest, At.X + 12.f * Scale, At.Y + 12.f * Scale, 23.f * Scale, MainText, Size.X - 24.f * Scale);
+            AddFoundationHitBox(At, Size, TEXT("OG.World.Interact"), true, 118);
+        }
+        else if (AActor* Interactable = Character->GetContextInteractableForHud())
         {
             const float PromptX =
                 Canvas->ClipX * 0.5f - 125.0f * Scale;

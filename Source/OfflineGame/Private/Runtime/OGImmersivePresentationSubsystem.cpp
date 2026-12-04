@@ -346,7 +346,11 @@ void UOGImmersivePresentationSubsystem::UpdateTrackedInput(APlayerController& Co
                     if (!Pawn->TryImmersiveTeleport(Hit)) Status = TEXT("Choose a clear, reachable ground point.");
                     else Status.Reset();
                 }
-                else Pawn->TriggerImmersiveInteraction(Hit.GetActor());
+                else
+                {
+                    Pawn->TriggerImmersiveInteraction(Hit);
+                    Status = Pawn->ReadHarvestFeedback();
+                }
             }
         }
         else if (!Select[Hand] && bWidgetDown[Hand])
