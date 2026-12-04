@@ -11,6 +11,13 @@ class UOGSharedMotionControllerComponent;
 class USkeletalMeshComponent;
 class UStaticMesh;
 
+struct FOGEcologyItemYield
+{
+    FOGEntityId Owner;
+    FOGContentId Definition;
+    FOGContentId ContainerType;
+};
+
 /** Authored collection rules for an existing physical ecology mesh. */
 UCLASS(BlueprintType)
 class OFFLINEGAME_API UOGEcologyHarvestDefinition final : public UOGReusableDefinition
@@ -23,6 +30,8 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TSoftObjectPtr<UStaticMesh> SourceMesh;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FText DisplayName;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId RewardResource;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId RewardItem;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId RewardContainerType;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) int64 RewardAmount = 0;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId RequiredTool;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId RequiredSkill;

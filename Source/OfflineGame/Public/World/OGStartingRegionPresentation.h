@@ -41,6 +41,7 @@ class APlayerController;
 enum class EOGActionCancelDestination : uint8;
 enum class EOGTraversalMode : uint8;
 struct FOGEntityId;
+struct FOGEcologyItemYield;
 struct FOGNativeBattleCommandSet;
 
 /** Pure traversal-safety policy shared by runtime and regression tests. */
@@ -124,6 +125,9 @@ public:
         int64 AuthoredAmount,
         const FOGEntityId& RequestId,
         FString& OutError);
+
+    bool CommitAuthorizedGate02ItemHarvest(const FString& Source, const FOGEntityId& Ruler,
+        const FOGEcologyItemYield& Yield, int64 Amount, const FOGEntityId& Request, FString& Error);
 
     /** Resolve an ACTUAL terrain ecology instance hit to its authored stable
      * population ID. Does not award loot or authorize a destructive harvest;
@@ -292,7 +296,7 @@ private:
     bool PersistGate02ScatterMutation(
         const FString& SourceId,const FOGEntityId& Ruler,
         const FOGContentId& Resource,int64 Amount,
-        const FOGEntityId& Request,FString& Error);
+        const FOGEntityId& Request,FString& Error, const FOGEcologyItemYield* ItemYield = nullptr);
 
     static constexpr int32 GeneratorVersion = 1;
 

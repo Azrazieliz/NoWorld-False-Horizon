@@ -25,6 +25,20 @@ UOGSharedMotionControllerComponent* FindMotionController(AActor& Actor)
     return Actor.FindComponentByClass<UOGSharedMotionControllerComponent>();
 }
 
+bool SettleHarvest(AOGStartingRegionGenerator& Generator, const UOGEcologyHarvestDefinition& Definition,
+    const FOGEntityId& Ruler, const FOGEntityId& Unit, const FString& Source, const FOGEntityId& Request, FString& Error)
+{
+    if (Definition.RewardItem.IsValid())
+    {
+        FOGEcologyItemYield Yield;
+        Yield.Owner = Unit;
+        Yield.Definition = Definition.RewardItem;
+        Yield.ContainerType = Definition.RewardContainerType;
+        return Generator.CommitAuthorizedGate02ItemHarvest(Source, Ruler, Yield, Definition.RewardAmount, Request, Error);
+    }
+    return Generator.CommitAuthorizedGate02SourceHarvest(Source, Ruler, Definition.RewardResource, Definition.RewardAmount, Request, Error);
+}
+
 void ReadSockets(AActor& Actor, FName Socket, TMap<TWeakObjectPtr<USkeletalMeshComponent>, FVector>& Out)
 {
     Out.Reset();
@@ -41,7 +55,9 @@ void ReadSockets(AActor& Actor, FName Socket, TMap<TWeakObjectPtr<USkeletalMeshC
 bool UOGEcologyHarvestDefinition::ValidateDefinition_Implementation(FString& Error) const
 {
     if (!Super::ValidateDefinition_Implementation(Error)) return false;
-    if (System != SystemId() || SourceMesh.IsNull() || DisplayName.IsEmpty() || !RewardResource.IsValid() ||
+    const bool bResource = RewardResource.IsValid() && RewardItem.IsEmpty() && RewardContainerType.IsEmpty();
+    const bool bItem = RewardResource.IsEmpty() && RewardItem.IsValid() && RewardContainerType.IsValid() && RewardAmount <= MAX_int32;
+    if (System != SystemId() || SourceMesh.IsNull() || DisplayName.IsEmpty() || (!bResource && !bItem) ||
         RewardAmount <= 0 || !FMath::IsFinite(ReachCm) || ReachCm <= 0.f || ReachCm > MaximumReachCm ||
         (!RequiredTool.IsEmpty() && !RequiredTool.IsValid()) || (!RequiredSkill.IsEmpty() && !RequiredSkill.IsValid()) ||
         (RequiredSkill.IsEmpty() != RequiredSkillState.IsNone()))
@@ -225,8 +241,8 @@ bool UOGEcologyHarvestComponent::TryHarvest(const FHitResult& Hit)
     const auto RequestId = FOGEntityId::NewId();
     if (Definition->bDirectCollection)
     {
-        if (Generator->CommitAuthorizedGate02SourceHarvest(Source, Ruler, Definition->RewardResource,
-            Definition->RewardAmount, RequestId, Feedback)) Feedback = TEXT("Harvested ") + Definition->DisplayName.ToString();
+        if (SettleHarvest(*Generator, *Definition, Ruler, Unit, Source, RequestId, Feedback))
+            Feedback = TEXT("Harvested ") + Definition->DisplayName.ToString();
         return true;
     }
 
@@ -297,8 +313,7 @@ void UOGEcologyHarvestComponent::OnSourceContact(FName Action, FName MotionId)
         }
     }
     FeedbackUntil = GetWorld()->GetRealTimeSeconds() + 3.;
-    if (bContact && Generator->CommitAuthorizedGate02SourceHarvest(PendingSource, Owner, Definition->RewardResource,
-        Definition->RewardAmount, Request, Feedback))
+    if (bContact && SettleHarvest(*Generator, *Definition, Owner, Unit, PendingSource, Request, Feedback))
         Feedback = TEXT("Harvested ") + Definition->DisplayName.ToString();
     else if (Feedback.IsEmpty())
         Feedback = bAuthorized ? TEXT("The tool did not contact the selected source.") : TEXT("The harvest authorization changed.");
