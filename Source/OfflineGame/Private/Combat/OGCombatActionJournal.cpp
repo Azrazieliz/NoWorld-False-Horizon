@@ -158,10 +158,11 @@ bool FOGCombatActionJournal::BuildResolvedActionEvent(
 {
     return BuildResolvedActionEvent(Before,After,Action,{},OwningRulerId,WorldTick,OutEvent,OutError);
 }
-bool FOGCombatActionJournal::BuildResolvedActionEvent(
-    const FOGTurnBattleState& Before,const FOGTurnBattleState& After,const FOGResolvedCombatAction& Action,
+namespace
+{
+bool BuildNativeTurnEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,const FOGResolvedCombatAction& Action,
     const TArray<FOGNativeReactionRecord>& Reactions,const FOGEntityId& OwningRulerId,int64 WorldTick,
-    FOGWorldEvent& OutEvent,FString& OutError)
+    FOGWorldEvent& OutEvent,FString& OutError, bool bRulerCommand)
 {
     OutEvent = FOGWorldEvent();
     OutError.Reset();
@@ -179,8 +180,16 @@ bool FOGCombatActionJournal::BuildResolvedActionEvent(
         return false;
     }
 
-    if (!FindUnit(Before, Action.SourceUnitId) ||
-        !FindUnit(After, Action.SourceUnitId))
+    if (bRulerCommand && (Action.SourceUnitId != OwningRulerId ||
+        !Before.RulerCommandSlots.Contains(Action.SkillId) ||
+        Before.RulerCommandUses.FindRef(Action.SkillId) >= MAX_int32 ||
+        After.RulerCommandUses.FindRef(Action.SkillId) != Before.RulerCommandUses.FindRef(Action.SkillId) + 1))
+    {
+        OutError = TEXT("The receipt requires an executed Ruler Command from the saved encounter loadout.");
+        return false;
+    }
+    if (!bRulerCommand && (!FindUnit(Before, Action.SourceUnitId) ||
+        !FindUnit(After, Action.SourceUnitId)))
     {
         OutError = TEXT("Canonical combat action source is absent from the battle snapshots.");
         return false;
@@ -241,7 +250,7 @@ bool FOGCombatActionJournal::BuildResolvedActionEvent(
     }
 
     OutEvent.EventId = FOGEntityId::NewId();
-    OutEvent.EventType = FName(TEXT("combat.turn_action_resolved"));
+    OutEvent.EventType = FName(bRulerCommand ? TEXT("combat.ruler_command") : TEXT("combat.turn_action_resolved"));
     OutEvent.WorldTick = WorldTick;
     OutEvent.PrimaryEntity = OwningRulerId;
     OutEvent.RelatedEntities.Add(Before.BattleId);
@@ -257,6 +266,22 @@ bool FOGCombatActionJournal::BuildResolvedActionEvent(
     OutEvent.PayloadJson = MoveTemp(PayloadJson);
     OutEvent.bChronicleEligible = true;
     return true;
+}
+
+}
+
+bool FOGCombatActionJournal::BuildResolvedActionEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,
+    const FOGResolvedCombatAction& Action, const TArray<FOGNativeReactionRecord>& Reactions,
+    const FOGEntityId& Ruler, int64 Tick, FOGWorldEvent& Out, FString& Error)
+{
+    return BuildNativeTurnEvent(Before, After, Action, Reactions, Ruler, Tick, Out, Error, false);
+}
+
+bool FOGCombatActionJournal::BuildRulerCommandEvent(const FOGTurnBattleState& Before, const FOGTurnBattleState& After,
+    const FOGResolvedCombatAction& Action, const TArray<FOGNativeReactionRecord>& Reactions,
+    const FOGEntityId& Ruler, int64 Tick, FOGWorldEvent& Out, FString& Error)
+{
+    return BuildNativeTurnEvent(Before, After, Action, Reactions, Ruler, Tick, Out, Error, true);
 }
 
 bool FOGCombatActionJournal::BuildEncounterStartedEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,

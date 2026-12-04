@@ -1,6 +1,9 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 
 #include "Combat/OGRulerTurnCommand.h"
+#include "Combat/OGCanonicalCombatActorBindingComponent.h"
+#include "Combat/OGCombatActionJournal.h"
+#include "Combat/OGCombatVitalityService.h"
 #include "Dom/JsonObject.h"
 #include "Engine/GameInstance.h"
 #include "Persistence/OGWorldStore.h"
@@ -80,15 +83,27 @@ bool ReadCommand(IOGWorldStore& Store, const FOGTurnBattleState& State, const FO
         }
     }
 
-    const bool bAlly = Definition.Targets == EOGRulerTurnCommandTargets::SelectedAlly ||
+    const bool bReserve = Definition.Targets == EOGRulerTurnCommandTargets::SelectedReserveAlly;
+    const bool bAlly = bReserve || Definition.Targets == EOGRulerTurnCommandTargets::SelectedAlly ||
         Definition.Targets == EOGRulerTurnCommandTargets::ActiveAllies;
     const bool bArea = Definition.Targets == EOGRulerTurnCommandTargets::ActiveAllies ||
         Definition.Targets == EOGRulerTurnCommandTargets::ActiveOpponents;
     for (const auto& Unit : State.Units)
-        if (Unit.IsLivingFieldTarget() && (Unit.TeamIndex == Team) == bAlly && (bArea || Unit.UnitEntityId == Focus))
-            Out.Targets.Add(Unit.UnitEntityId);
+    {
+        const bool bPresent = bReserve ? Unit.IsAlive() && Unit.Presence == EOGCombatPresence::Reserve : Unit.IsLivingFieldTarget();
+        if (!bPresent || (Unit.TeamIndex == Team) != bAlly || (!bArea && Unit.UnitEntityId != Focus)) continue;
+        if (Definition.Effect == EOGRulerTurnCommandEffect::RestoreHealth &&
+            FOGLargeNumber::Compare(Unit.CurrentHp, Unit.Stats.MaxHp) >= 0) continue;
+        Out.Targets.Add(Unit.UnitEntityId);
+    }
     Out.bAvailable = !Out.Targets.IsEmpty();
-    if (!Out.bAvailable) Out.Reason = bArea ? TEXT("No eligible field participants.") : TEXT("Select a compatible active target.");
+    if (!Out.bAvailable)
+    {
+        if (Definition.Effect == EOGRulerTurnCommandEffect::RestoreHealth)
+            Out.Reason = TEXT("Select an eligible character needing restoration.");
+        else if (bReserve) Out.Reason = TEXT("Select a living reserve.");
+        else Out.Reason = bArea ? TEXT("No eligible field participants.") : TEXT("Select a compatible active target.");
+    }
     return true;
 }
 }
@@ -118,6 +133,12 @@ bool UOGGameCoreSubsystem::ReadRulerTurnCommands(const FOGEntityId& Participant,
         auto& View = Out.AddDefaulted_GetRef();
         if (!ReadCommand(*WorldStore, State, ActiveCombatRulerId, Source->TeamIndex, *Command, Focus,
             GetCanonicalWorldTick(), View, Error)) return false;
+        if (View.bAvailable && Command->Effect == EOGRulerTurnCommandEffect::DeployReserve &&
+            !UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(), State.BattleId, View.Targets[0]))
+        {
+            View.bAvailable = false;
+            View.Reason = TEXT("The reserve's physical participant is still reconnecting.");
+        }
         if (View.bAvailable && ((Command->bRequireAlliedDecision && !bOwnDecision) || IsNativeTurnInspectionPaused()))
         {
             View.bAvailable = false;
@@ -154,8 +175,9 @@ bool UOGGameCoreSubsystem::SubmitRulerTurnCommand(const FOGEntityId& Participant
         return Rollback();
     }
 
+    const auto Before = Battle->GetState();
     FOGTurnBattle Candidate = *Battle;
-    if (!Candidate.ApplyRulerTimelineCommand(ActiveCombatRulerId, *Command, Offer->Targets, Error)) return Rollback();
+    if (!Candidate.ApplyRulerCommand(ActiveCombatRulerId, *Command, Offer->Targets, Error)) return Rollback();
     if (Command->ResourceAmount > 0)
     {
         bool bFound = false;
@@ -166,28 +188,47 @@ bool UOGGameCoreSubsystem::SubmitRulerTurnCommand(const FOGEntityId& Participant
             return Rollback();
     }
 
-    FOGWorldEvent Event;
-    Event.EventId = FOGEntityId::NewId();
-    Event.EventType = TEXT("combat.ruler_command");
-    Event.WorldTick = GetCanonicalWorldTick();
-    Event.PrimaryEntity = ActiveCombatRulerId;
-    Event.RelatedEntities = Offer->Targets;
-    Event.RelatedEntities.AddUnique(Candidate.GetState().BattleId);
-    Event.bChronicleEligible = true;
+    FOGResolvedCombatAction Action;
+    Action.ActionId = FOGEntityId::NewId();
+    Action.SourceUnitId = ActiveCombatRulerId;
+    Action.SkillId = Id;
+    Action.TargetUnitIds = Offer->Targets;
     auto Payload = MakeShared<FJsonObject>();
-    Payload->SetStringField(TEXT("battle_id"), Candidate.GetState().BattleId.ToString());
-    Payload->SetStringField(TEXT("command_id"), Id.ToString());
     Payload->SetStringField(TEXT("resource_id"), Command->CostsResource.ToString());
     Payload->SetStringField(TEXT("resource_cost"), LexToString(Command->ResourceAmount));
-    if (!FJsonSerializer::Serialize(Payload, TJsonWriterFactory<>::Create(&Event.PayloadJson)) ||
+    FOGWorldEvent Event;
+    FOGNativeBattleOutcome Outcome;
+    const auto& After = Candidate.GetState();
+    if (!FJsonSerializer::Serialize(Payload, TJsonWriterFactory<>::Create(&Action.ResolutionJson)) ||
+        !FOGCombatActionJournal::BuildRulerCommandEvent(Before, After, Action, Candidate.GetLastNativeReactions(),
+            ActiveCombatRulerId, GetCanonicalWorldTick(), Event, Error) ||
         !WorldStore->AppendWorldEvent(Event, Error) ||
-        !PersistNativeEncounter(Candidate, ActiveCombatRulerId, Event, nullptr, false, Error) ||
+        !FOGCombatVitalityService(*WorldStore).Commit(Before, After, ActiveCombatRulerId, Event, Error) ||
+        (After.Status == EOGTurnBattleStatus::Completed &&
+            !FOGCombatRewardService(*WorldStore).ApplyCommittedVictory(After, ActiveCombatRulerId, Event, Outcome, Error)) ||
+        !PersistNativeEncounter(Candidate, ActiveCombatRulerId, Event, &Action, false, Error) ||
         !WorldStore->CommitTransaction(Error)) return Rollback();
 
     *OwnedLuminousTurnBattle = MoveTemp(Candidate);
+    LastNativeBattleOutcome = MoveTemp(Outcome);
     LastNativeBattleReceipt = Event.EventId;
     SetPlayerTurnAutoEnabled(false);
     const auto State = OwnedLuminousTurnBattle->GetState();
+    const auto Reactions = OwnedLuminousTurnBattle->GetLastNativeReactions();
+    CommittedNativeActionIds.Add(Action.ActionId);
+    for (const auto& Reaction : Reactions)
+        if (Reaction.bExecuted) CommittedNativeActionIds.Add(Reaction.Action.ActionId);
+    if (!LastNativeBattleOutcome.RewardEventIds.IsEmpty())
+        if (auto* Session = GetGameInstance() ? GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
+            Session && Session->BoundRulerId == ActiveCombatRulerId)
+        {
+            FString Warning;
+            if (!Session->RefreshCanonicalProjections(Warning))
+                UE_LOG(LogTemp, Warning, TEXT("Ruler Command rewards saved; roster refresh failed: %s"), *Warning);
+        }
     OnNativeBattleStateCommitted.Broadcast(State, Event.EventId);
+    PublishNativeAction(Action, Event, State);
+    for (const auto& Reaction : Reactions)
+        if (Reaction.bExecuted) PublishNativeAction(Reaction.Action, Event, State);
     return true;
 }

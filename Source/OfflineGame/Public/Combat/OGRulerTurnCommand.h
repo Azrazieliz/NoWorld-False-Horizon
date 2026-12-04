@@ -12,7 +12,16 @@ enum class EOGRulerTurnCommandTargets : uint8
     SelectedAlly,
     SelectedOpponent,
     ActiveAllies,
-    ActiveOpponents
+    ActiveOpponents,
+    SelectedReserveAlly
+};
+
+UENUM(BlueprintType)
+enum class EOGRulerTurnCommandEffect : uint8
+{
+    ShiftTimeline,
+    RestoreHealth,
+    DeployReserve
 };
 
 UCLASS(BlueprintType)
@@ -31,7 +40,11 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FName RequiredSkillState;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGEntityId RequiredSecuredLocation;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) EOGRulerTurnCommandTargets Targets = EOGRulerTurnCommandTargets::SelectedAlly;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) EOGRulerTurnCommandEffect Effect = EOGRulerTurnCommandEffect::ShiftTimeline;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) int64 ActionValueDelta = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) int32 RestorationBps = 0;
+    /** A forced deployment can withdraw the occupant of this reserve's exact lane. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bMayReplaceActive = false;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bRequireAlliedDecision = true;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId CostsResource;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) int64 ResourceAmount = 0;

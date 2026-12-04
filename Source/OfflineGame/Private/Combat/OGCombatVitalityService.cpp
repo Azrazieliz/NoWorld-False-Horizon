@@ -101,7 +101,7 @@ bool ValidateSavedReceipt(IOGWorldStore& Store,const FOGStoredCombatVitality& Sa
     const bool Allowed=Opening || Event.EventType==TEXT("combat.turn_action_resolved") ||
         Event.EventType==TEXT("combat.world_mode_changed") || Event.EventType==TEXT("combat.world_cast_started") ||
         Event.EventType==TEXT("combat.world_impact_resolved") || Event.EventType==TEXT("combat.world_cast_cancelled") ||
-        Event.EventType==TEXT("combat.world_clock_advanced");
+        Event.EventType==TEXT("combat.world_clock_advanced") || Event.EventType==TEXT("combat.ruler_command");
     const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr; int32 Matches=0;
     FString Recipient;
     const bool Consumable=Event.EventType==TEXT("object_action_applied") &&
@@ -229,7 +229,7 @@ bool FOGCombatVitalityService::Commit(const FOGTurnBattleState& Before,const FOG
     const bool Allowed=Opening || Receipt.EventType==TEXT("combat.turn_action_resolved") ||
         Receipt.EventType==TEXT("combat.world_mode_changed") || Receipt.EventType==TEXT("combat.world_cast_started") ||
         Receipt.EventType==TEXT("combat.world_impact_resolved") || Receipt.EventType==TEXT("combat.world_cast_cancelled") ||
-        Receipt.EventType==TEXT("combat.world_clock_advanced");
+        Receipt.EventType==TEXT("combat.world_clock_advanced") || Receipt.EventType==TEXT("combat.ruler_command");
     if (!Exists || !Allowed || Durable.EventType!=Receipt.EventType || Durable.PrimaryEntity!=Ruler ||
         Durable.WorldTick!=Receipt.WorldTick || Receipt.WorldTick<0 || Durable.PayloadJson!=Receipt.PayloadJson ||
         !Parse(Durable.PayloadJson,Proof) || !Proof->TryGetStringField(TEXT("battle_id"),Battle) || Battle!=After.BattleId.ToString())

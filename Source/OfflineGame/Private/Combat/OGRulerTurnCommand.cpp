@@ -11,12 +11,33 @@ bool UOGRulerTurnCommand::ValidateDefinition_Implementation(FString& Error) cons
     if (System != SystemId() || DisplayName.IsEmpty() || OriginalSourceReference.TrimStartAndEnd().IsEmpty() ||
         (!RequiredRulerSkill.IsEmpty() && !RequiredRulerSkill.IsValid()) ||
         (RequiredRulerSkill.IsEmpty() != RequiredSkillState.IsNone()) ||
-        static_cast<uint8>(Targets) > static_cast<uint8>(EOGRulerTurnCommandTargets::ActiveOpponents) ||
-        ActionValueDelta == 0 || RechargeTurns < 0 || MaxUses < 0 ||
+        static_cast<uint8>(Targets) > static_cast<uint8>(EOGRulerTurnCommandTargets::SelectedReserveAlly) ||
+        RechargeTurns < 0 || MaxUses < 0 ||
         (!CostsResource.IsEmpty() && (!CostsResource.IsValid() || ResourceAmount <= 0)) ||
         (CostsResource.IsEmpty() && ResourceAmount != 0))
     {
-        Error = TEXT("A Ruler Command needs its original source, target rule, timeline change and any required skill or cost terms.");
+        Error = TEXT("A Ruler Command needs its original source, target rule and any required skill or cost terms.");
+        return false;
+    }
+    bool bValidEffect = false;
+    switch (Effect)
+    {
+    case EOGRulerTurnCommandEffect::ShiftTimeline:
+        bValidEffect = ActionValueDelta != 0 && RestorationBps == 0 && !bMayReplaceActive &&
+            Targets != EOGRulerTurnCommandTargets::SelectedReserveAlly;
+        break;
+    case EOGRulerTurnCommandEffect::RestoreHealth:
+        bValidEffect = ActionValueDelta == 0 && RestorationBps > 0 && RestorationBps <= 10000 && !bMayReplaceActive &&
+            (Targets == EOGRulerTurnCommandTargets::SelectedAlly || Targets == EOGRulerTurnCommandTargets::ActiveAllies ||
+                Targets == EOGRulerTurnCommandTargets::SelectedReserveAlly);
+        break;
+    case EOGRulerTurnCommandEffect::DeployReserve:
+        bValidEffect = ActionValueDelta == 0 && RestorationBps == 0 && Targets == EOGRulerTurnCommandTargets::SelectedReserveAlly;
+        break;
+    }
+    if (!bValidEffect)
+    {
+        Error = TEXT("The command's effect must match its exact targets and magnitude.");
         return false;
     }
     return true;
@@ -34,7 +55,7 @@ bool UOGRulerTurnCommand::IsKnownTo(const IOGWorldStore& Store, const FOGEntityI
     return true;
 }
 
-bool FOGTurnBattle::ApplyRulerTimelineCommand(const FOGEntityId& Ruler,
+bool FOGTurnBattle::ApplyRulerCommand(const FOGEntityId& Ruler,
     const UOGRulerTurnCommand& Definition, const TArray<FOGEntityId>& Targets, FString& Error)
 {
     if (State.Status != EOGTurnBattleStatus::Running || State.ExecutionMode != EOGCombatExecutionMode::Turn ||
@@ -44,27 +65,85 @@ bool FOGTurnBattle::ApplyRulerTimelineCommand(const FOGEntityId& Ruler,
         Error = TEXT("This command requires its authorised Turn decision.");
         return false;
     }
+    LastNativeReactions.Reset();
     FOGCombatLogEvent Event;
     Event.Type = EOGCombatLogEventType::ActionResolved;
     Event.SourceUnitId = Ruler;
     Event.SkillId = Definition.DefinitionId;
     Event.TargetUnitId = Targets[0];
-    for (const FOGEntityId& Target : Targets)
-        if (auto* Unit = FindMutableUnit(Target))
-            ShiftNativeActionValue(*Unit, Definition.ActionValueDelta, Event.TimelineChanges);
-    if (Event.TimelineChanges.IsEmpty())
+    if (Definition.Effect == EOGRulerTurnCommandEffect::ShiftTimeline)
     {
-        Error = TEXT("This command would leave the current timeline unchanged.");
+        for (const FOGEntityId& Target : Targets)
+            if (auto* Unit = FindMutableUnit(Target))
+                ShiftNativeActionValue(*Unit, Definition.ActionValueDelta, Event.TimelineChanges);
+        if (Event.TimelineChanges.IsEmpty())
+        {
+            Error = TEXT("This command would leave the current timeline unchanged.");
+            return false;
+        }
+    }
+    else if (Definition.Effect == EOGRulerTurnCommandEffect::RestoreHealth)
+    {
+        bool bRestored = false;
+        for (const FOGEntityId& Target : Targets)
+        {
+            const auto* Unit = FindUnit(Target);
+            if (!Unit || !Unit->IsAlive() || Unit->Presence == EOGCombatPresence::Removed ||
+                FOGLargeNumber::Compare(Unit->CurrentHp, Unit->Stats.MaxHp) >= 0) continue;
+            const auto Before = Unit->CurrentHp;
+            if (!ApplyHealing(Ruler, Target, FOGLargeNumber::ScaleByBasisPoints(Unit->Stats.MaxHp, Definition.RestorationBps),
+                Definition.DefinitionId, Error)) return false;
+            bRestored |= FOGLargeNumber::Compare(Unit->CurrentHp, Before) > 0;
+        }
+        if (!bRestored)
+        {
+            Error = TEXT("No eligible character needs restoration.");
+            return false;
+        }
+    }
+    else if (Definition.Effect == EOGRulerTurnCommandEffect::DeployReserve)
+    {
+        auto* Unit = FindMutableUnit(Targets[0]);
+        int32 Depth = INDEX_NONE;
+        const auto* Lane = Unit ? FindOriginLane(Unit->TeamIndex, Unit->UnitEntityId, Depth) : nullptr;
+        if (Targets.Num() != 1 || !Unit || !Lane || !Unit->IsAlive() || Unit->Presence != EOGCombatPresence::Reserve)
+        {
+            Error = TEXT("The command needs a living reserve in its actual lane.");
+            return false;
+        }
+
+        auto* Occupant = State.Units.FindByPredicate([&](const auto& Other)
+            { return Other.TeamIndex == Unit->TeamIndex && Other.CanAct() && Other.OccupiedLaneIndex == Lane->LaneIndex; });
+        if (Occupant)
+        {
+            if (!Definition.bMayReplaceActive)
+            {
+                Error = TEXT("The reserve's lane is occupied.");
+                return false;
+            }
+            const FOGEntityId Withdrawn = Occupant->UnitEntityId;
+            if (!ChangePresence(Withdrawn, EOGCombatPresence::Reserve, Error)) return false;
+            QueueTriggerEvent(OGCombatEventNames::ReserveEntry(), Withdrawn, Withdrawn, Definition.DefinitionId,
+                Log.GetNextSequence() - 1);
+        }
+        PromoteIntoLane(*Unit, Lane->LaneIndex, TEXT("ruler_command"));
+    }
+    else
+    {
+        Error = TEXT("The command's effect is unsupported.");
         return false;
     }
+
     auto Context = MakeShared<FJsonObject>();
     Context->SetBoolField(TEXT("ruler_command"), true);
     if (!FJsonSerializer::Serialize(Context, TJsonWriterFactory<>::Create(&Event.PayloadJson)))
     {
-        Error = TEXT("Could not save the Ruler Command timeline event.");
+        Error = TEXT("Could not save the Ruler Command event.");
         return false;
     }
     Log.Append(MoveTemp(Event));
+    FlushTriggerRuntimeQueueToBattleQueue();
+    if (!ResolveNativeReactions(Error)) return false;
     auto& Used = State.RulerCommandUses.FindOrAdd(Definition.DefinitionId);
     ++Used;
     if (Definition.RechargeTurns > 0)
