@@ -218,8 +218,9 @@ bool FOGInventoryStorageService::ReviewPlacement(const FOGEntityId& Ruler, const
 
 bool FOGInventoryStorageService::AcquireStowedItem(const FOGEntityId& Ruler, const FOGEntityId& Owner,
     const FOGContentId& ItemDefinition, const FOGContentId& ContainerType, int32 Units,
-    int64 WorldTick, FOGEntityId& OutItem, FOGEntityId& OutCompartment, FString& Error)
+    int64 WorldTick, FOGEntityId& OutItem, FOGEntityId& OutCompartment, FString& Error, bool* bCompartmentBlocked)
 {
+    if (bCompartmentBlocked) *bCompartmentBlocked = false;
     OutItem = FOGEntityId();
     OutCompartment = FOGEntityId();
     if (!Store.IsWriteTransactionActive() || !Ruler.IsValid() || !Owner.IsValid() || !ItemDefinition.IsValid() ||
@@ -234,7 +235,8 @@ bool FOGInventoryStorageService::AcquireStowedItem(const FOGEntityId& Ruler, con
     Containers.RemoveAll([&](const auto& Container) { return Container.ContainerTypeId != ContainerType; });
     if (Containers.IsEmpty())
     {
-        Error = TEXT("The controlled character needs the required compartment.");
+        if (bCompartmentBlocked) *bCompartmentBlocked = true;
+        Error = TEXT("The character needs the required compartment.");
         return false;
     }
     Containers.Sort([](const auto& A, const auto& B) { return A.ContainerId.ToString() < B.ContainerId.ToString(); });
@@ -265,8 +267,10 @@ bool FOGInventoryStorageService::AcquireStowedItem(const FOGEntityId& Ruler, con
         return true;
     }
 
+    if (!Store.RollbackTransaction(Error)) return false;
+    if (bCompartmentBlocked) *bCompartmentBlocked = true;
     Error = TEXT("The required compartments cannot hold the harvested items.");
-    return Rollback();
+    return false;
 }
 
 bool FOGInventoryStorageService::Move(const FOGInventoryStorageMove& Reviewed,

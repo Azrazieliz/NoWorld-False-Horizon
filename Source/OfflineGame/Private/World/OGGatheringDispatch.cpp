@@ -9,6 +9,9 @@
 #include "World/OGDispatchService.h"
 #include "World/OGDispatchAuthored.h"
 #include "World/OGTerritoryControlService.h"
+#include "World/OGEcologyHarvest.h"
+#include "World/OGEcologySourceState.h"
+#include "World/OGInventoryStorageService.h"
 
 namespace
 {
@@ -22,6 +25,7 @@ struct FGatheringPlan
 {
     FOGContentId Definition,Resource;
     FOGEntityId Territory,Origin;
+    FOGDispatchEcologySource Ecology;
     FString Name,ResourceName;
     int64 Amount=0;
 };
@@ -38,6 +42,39 @@ bool GuidField(const FJsonObject& Json,const TCHAR* Field,FOGEntityId& Out)
     if (!Json.TryGetStringField(Field,Text) || !FGuid::Parse(Text,Guid) || !Guid.IsValid()) return false;
     Out=FOGEntityId(Guid); return true;
 }
+void WriteEcology(FJsonObject& Plan, const FOGDispatchEcologySource& Ecology)
+{
+    Plan.SetStringField(TEXT("ecology_source_id"), Ecology.OriginalId);
+    Plan.SetStringField(TEXT("ecology_rule_id"), Ecology.HarvestRule.ToString());
+    Plan.SetStringField(TEXT("ecology_item_id"), Ecology.RewardItem.ToString());
+    Plan.SetStringField(TEXT("ecology_compartment_type"), Ecology.CompartmentType.ToString());
+}
+
+bool ReadEcology(const FJsonObject& Plan, FOGDispatchEcologySource& Ecology, const FOGContentId& Resource, int64 Amount)
+{
+    if (!Plan.HasField(TEXT("ecology_source_id"))) return Resource.IsValid();
+    if (!Plan.TryGetStringField(TEXT("ecology_source_id"), Ecology.OriginalId) || Ecology.OriginalId.IsEmpty() ||
+        !Plan.TryGetStringField(TEXT("ecology_rule_id"), Ecology.HarvestRule.Value) || !Ecology.HarvestRule.IsValid() ||
+        !Plan.TryGetStringField(TEXT("ecology_item_id"), Ecology.RewardItem.Value) ||
+        !Plan.TryGetStringField(TEXT("ecology_compartment_type"), Ecology.CompartmentType.Value)) return false;
+    if (Resource.IsValid()) return Ecology.RewardItem.IsEmpty() && Ecology.CompartmentType.IsEmpty();
+    return Resource.IsEmpty() && Ecology.RewardItem.IsValid() && Ecology.CompartmentType.IsValid() && Amount <= MAX_int32;
+}
+
+const UOGEcologyHarvestDefinition* FindEcologyRule(const FOGContentId& Id)
+{
+    const auto* Library = UOGDefinitionLibrary::Get();
+    return Library ? Cast<UOGEcologyHarvestDefinition>(Library->Resolve(UOGEcologyHarvestDefinition::SystemId(), Id)) : nullptr;
+}
+
+bool MatchesEcologySite(const UOGEcologyHarvestDefinition& Rule, const FString& OriginalId,
+    const FOGEntityId& Location, const FOGContentId& Resource, int64 Amount)
+{
+    FString RuleError;
+    return Rule.ValidateDefinition(RuleError) && Rule.SurveySites.FindRef(OriginalId) == Location &&
+        Rule.RewardResource == Resource && Rule.RewardAmount == Amount;
+}
+
 bool DecodePlan(const FOGDispatchRecord& Order,FGatheringPlan& Out)
 {
     TSharedPtr<FJsonObject> Json; FString Schema,Definition,Resource,Amount;
@@ -62,7 +99,7 @@ bool DecodePlan(const FOGDispatchRecord& Order,FGatheringPlan& Out)
         !Json->TryGetStringField(TEXT("amount_exact"),Amount) || !LexTryParseString(Out.Amount,*Amount) ||
         Amount!=LexToString(Out.Amount) || Out.Amount<=0) return false;
     Out.Resource=FOGContentId(Resource);
-    return Out.Resource.IsValid();
+    return ReadEcology(*Json, Out.Ecology, Out.Resource, Out.Amount);
 }
 TArray<TSharedPtr<FJsonValue>> DispatchPartyJson(const TArray<FOGEntityId>& Participants)
 {
@@ -114,6 +151,95 @@ bool IsActiveOwned(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntity
     return true;
 }
 
+bool SettleEcologyExtraction(IOGWorldStore& Store, const FOGDispatchRecord& Order, const FGatheringPlan& Plan,
+    int64 Tick, bool bOffline, FOGDispatchResolutionResult& Result, FString& Error)
+{
+    const auto& Participant = Order.ParticipantEntityIds[0];
+    FOGEcologySourceState Source;
+    bool bAccess = false, bOwned = false, bKnown = false;
+    if (!HasHoldingAccess(Store, Order.OwnerEntityId, Plan.Territory, Plan.Origin, Tick, bAccess, Error) ||
+        !IsActiveOwned(Store, Order.OwnerEntityId, Participant, bOwned, Error) ||
+        !Source.Read(Store, Plan.Ecology.OriginalId, Error) ||
+        !Source.IsKnownTo(Store, Order.OwnerEntityId, bKnown, Error))
+        return false;
+
+    const auto* Rule = FindEcologyRule(Plan.Ecology.HarvestRule);
+    FString Unmet;
+    if (!bAccess) Unmet = TEXT("The holding lost control of the source location.");
+    else if (!bOwned) Unmet = TEXT("The assigned character is no longer available.");
+    else if (!bKnown || Source.Location != Plan.Origin || Source.HarvestRule != Plan.Ecology.HarvestRule)
+        Unmet = TEXT("The surveyed source could no longer be reached.");
+    else if (Source.bRemoved) Unmet = TEXT("The source was depleted before the party arrived.");
+    else if (!Rule || !MatchesEcologySite(*Rule, Plan.Ecology.OriginalId, Plan.Origin, Plan.Resource, Plan.Amount) ||
+        Rule->RewardItem != Plan.Ecology.RewardItem || Rule->RewardContainerType != Plan.Ecology.CompartmentType)
+        Unmet = TEXT("The source's harvesting requirements have changed.");
+    else if (!Rule->ReadQualification(Store, Order.OwnerEntityId, Participant, Unmet, Error)) return false;
+
+    FOGEntityId Item, Compartment;
+    if (Unmet.IsEmpty() && Plan.Ecology.RewardItem.IsValid())
+    {
+        bool bCompartmentBlocked = false;
+        FString AcquisitionError;
+        if (!FOGInventoryStorageService(Store).AcquireStowedItem(Order.OwnerEntityId, Participant, Plan.Ecology.RewardItem,
+            Plan.Ecology.CompartmentType, static_cast<int32>(Plan.Amount), Tick, Item, Compartment, AcquisitionError, &bCompartmentBlocked))
+        {
+            if (!bCompartmentBlocked)
+            {
+                Error = MoveTemp(AcquisitionError);
+                return false;
+            }
+            Unmet = MoveTemp(AcquisitionError);
+        }
+    }
+    else if (Unmet.IsEmpty())
+    {
+        int64 Wallet = 0;
+        if (!ReadStock(Store, Order.OwnerEntityId, Plan.Resource, Wallet, Error)) return false;
+        if (Wallet > MAX_int64 - Plan.Amount)
+            Unmet = TEXT("The receiving resource balance is full.");
+        else if (!Store.SetResourceBalance(Order.OwnerEntityId, Plan.Resource, Wallet + Plan.Amount, Error)) return false;
+    }
+
+    const bool bSuccess = Unmet.IsEmpty();
+    auto Details = MakeShared<FJsonObject>();
+    Details->SetStringField(TEXT("source_id"), Plan.Ecology.OriginalId);
+    Details->SetStringField(TEXT("source_entity_id"), Source.Id.ToString());
+    Details->SetStringField(TEXT("delivered_exact"), LexToString(bSuccess ? Plan.Amount : 0));
+    Details->SetStringField(TEXT("summary"), bSuccess
+        ? FText::AsNumber(Plan.Amount).ToString() + TEXT(" ") + Plan.ResourceName +
+            (Item.IsValid() ? TEXT(" returned in the assigned character's compartment.") : TEXT(" delivered."))
+        : Unmet);
+    Details->SetBoolField(TEXT("offline"), bOffline);
+    if (Plan.Resource.IsValid()) Details->SetStringField(TEXT("resource_id"), Plan.Resource.ToString());
+    if (Item.IsValid())
+    {
+        Details->SetStringField(TEXT("item_id"), Item.ToString());
+        Details->SetStringField(TEXT("container_id"), Compartment.ToString());
+    }
+    Result.bMandatoryObjectivesEvaluated = true;
+    Result.bHardConstraintsEvaluated = true;
+    Result.bSurvivalAbortPolicyEvaluated = true;
+    Result.bSucceeded = bSuccess;
+    Result.OutcomeState = bSuccess ? TEXT("resources_delivered") : TEXT("returned_without_stock");
+    Result.ResultJson = Serialize(Details);
+    if (!bSuccess) return true;
+
+    FOGWorldEvent Event;
+    Event.EventId = FOGEntityId::NewId();
+    Event.EventType = TEXT("ecology.source_extracted");
+    Event.PrimaryEntity = Order.OwnerEntityId;
+    Event.RelatedEntities = {Source.Id, Source.Location, Order.DispatchId, Participant};
+    if (Item.IsValid())
+    {
+        Event.RelatedEntities.Add(Item);
+        Event.RelatedEntities.Add(Compartment);
+    }
+    Event.WorldTick = Tick;
+    Event.PayloadJson = Result.ResultJson;
+    Event.bChronicleEligible = true;
+    return Source.Write(Store, true, Error) && Store.AppendWorldEvent(Event, Error);
+}
+
 bool RegisterOrder(IOGWorldStore& Store,FOGCanonicalClockRuntime& Clock,const FOGDispatchRecord& Order,FString& Error)
 {
     TArray<FOGWorldDirectorScheduleRecord> Rows;
@@ -130,9 +256,17 @@ bool UOGGatheringDispatchDefinition::ValidateDefinition_Implementation(FString& 
     if (System!=TEXT("gathering_dispatch") || OriginalSourceReference.TrimStartAndEnd().IsEmpty() ||
         DisplayName.IsEmpty() || !LocationId.IsValid() || DurationTicks<=0)
     { Error=TEXT("Dispatch requires an original source, issuing holding and duration."); return false; }
-    if (DispatchType!=EOGDispatchType::Gathering) return OGDispatchAuthored::Validate(*this,Error);
-    if (ResourceId.IsValid() && !ResourceName.IsEmpty() && Amount>0 &&
-        MinimumPartySize==1 && MaximumPartySize==1) return true;
+    if (DispatchType!=EOGDispatchType::Gathering)
+    {
+        if (!EcologySourceId.IsEmpty())
+        {
+            Error = TEXT("Only a Gathering order can collect a surveyed ecology source.");
+            return false;
+        }
+        return OGDispatchAuthored::Validate(*this,Error);
+    }
+    if ((ResourceId.IsValid() || (!EcologySourceId.IsEmpty() && ResourceId.IsEmpty())) &&
+        !ResourceName.IsEmpty() && Amount>0 && MinimumPartySize==1 && MaximumPartySize==1) return true;
     Error=TEXT("Gathering dispatch requires original stock, quantity and one participant.");
     return false;
 }
@@ -201,6 +335,29 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
     Out.Duration=Definition.DurationTicks;
     if (!bGathering && !OGDispatchAuthored::Prepare(Store,Definition,Out,Error)) return false;
     if (!Out.bVisible) return true;
+    const UOGEcologyHarvestDefinition* EcologyRule = nullptr;
+    const bool bPhysicalSource = bGathering && !Definition.EcologySourceId.IsEmpty();
+    if (bPhysicalSource)
+    {
+        FOGEcologySourceState Source;
+        bool bKnown = false;
+        if (!Source.Read(Store, Definition.EcologySourceId, Error) ||
+            !Source.IsKnownTo(Store, Ruler, bKnown, Error)) return false;
+        Out.bVisible = bKnown && Source.Location == Definition.LocationId;
+        if (!Out.bVisible) return true;
+        EcologyRule = FindEcologyRule(Source.HarvestRule);
+        if (!EcologyRule || !MatchesEcologySite(*EcologyRule, Definition.EcologySourceId, Definition.LocationId,
+            Definition.ResourceId, Definition.Amount))
+        {
+            Out.Reason = TEXT("The surveyed source needs its original matching collection rule.");
+            return true;
+        }
+        Out.Ecology.OriginalId = Definition.EcologySourceId;
+        Out.Ecology.HarvestRule = Source.HarvestRule;
+        Out.Ecology.RewardItem = EcologyRule->RewardItem;
+        Out.Ecology.CompartmentType = EcologyRule->RewardContainerType;
+        Out.Available = Source.bRemoved ? 0 : EcologyRule->RewardAmount;
+    }
     if (Participants.Num()<Out.MinimumPartySize || Participants.Num()>Out.MaximumPartySize)
     {
         Out.Reason=Out.MinimumPartySize==Out.MaximumPartySize
@@ -214,7 +371,7 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
     TSet<FOGEntityId> Assigned;
     if (!HasHoldingAccess(Store,Ruler,Territory,Definition.LocationId,Tick,Access,Error) ||
         !ReadAssignedParticipants(Store,Assigned,Error) ||
-        (Out.Amount>0 && !ReadStock(Store,Definition.LocationId,Definition.ResourceId,Out.Available,Error))) return false;
+        (!bPhysicalSource && Out.Amount>0 && !ReadStock(Store,Definition.LocationId,Definition.ResourceId,Out.Available,Error))) return false;
     if (!Access) Out.Reason=TEXT("This holding no longer controls the issuing location.");
     for (const auto& Participant:Participants)
     {
@@ -232,7 +389,19 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
         }
     }
     if (Out.Reason.IsEmpty() && Out.Available<Out.Amount)
-        Out.Reason=TEXT("The issuing location does not have enough stock.");
+        Out.Reason = bPhysicalSource ? TEXT("The surveyed source is depleted.") : TEXT("The issuing location does not have enough stock.");
+    if (Out.Reason.IsEmpty() && EcologyRule)
+    {
+        if (!EcologyRule->ReadQualification(Store, Ruler, Participants[0], Out.Reason, Error)) return false;
+        if (Out.Reason.IsEmpty() && Out.Ecology.CompartmentType.IsValid())
+        {
+            TArray<FOGInventoryContainerRecord> Compartments;
+            if (!Store.ListInventoryContainersByOwner(Participants[0], Compartments, Error)) return false;
+            if (!Compartments.ContainsByPredicate([&](const auto& Compartment)
+                { return Compartment.ContainerTypeId == Out.Ecology.CompartmentType; }))
+                Out.Reason = TEXT("The assigned character needs the required compartment.");
+        }
+    }
     if (!Out.Reason.IsEmpty()) return true;
     if (!bGathering)
     {
@@ -248,6 +417,13 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
     FString Key=Out.DefinitionId.ToString()+TEXT("|")+Out.RulerId.ToString()+TEXT("|")+Out.TerritoryId.ToString()+
         TEXT("|")+Out.LocationId.ToString()+TEXT("|")+Out.ParticipantId.ToString()+TEXT("|")+Out.ResourceId.ToString()+
         TEXT("|")+LexToString(Out.Amount)+TEXT("|")+LexToString(Out.Duration)+TEXT("|")+LexToString(Out.Available);
+    if (bPhysicalSource)
+    {
+        auto Contract = MakeShared<FJsonObject>();
+        Contract->SetStringField(TEXT("gathering_key"), Key);
+        WriteEcology(*Contract, Out.Ecology);
+        Key = Serialize(Contract);
+    }
     if (!bGathering)
     {
         auto Contract=MakeShared<FJsonObject>();
@@ -274,7 +450,7 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
     Hash.Update(reinterpret_cast<const uint8*>(Text.Get()),Text.Length());
     uint8 Digest[16];
     Hash.Final(Digest);
-    Out.Token=bGathering?FMD5::HashAnsiString(*Key):BytesToHex(Digest,16);
+    Out.Token=bGathering && !bPhysicalSource?FMD5::HashAnsiString(*Key):BytesToHex(Digest,16);
     Out.bCanStart=true;
     return true;
 }
@@ -319,6 +495,7 @@ bool FOGGatheringDispatch::Start(const FOGGatheringDispatchQuote& Quote,const FO
     const bool bGathering=Fresh.Type==EOGDispatchType::Gathering;
     if (bGathering)
     {
+        if (!Fresh.Ecology.OriginalId.IsEmpty()) WriteEcology(*Plan, Fresh.Ecology);
         FOGDispatchObjectiveRecord& Objective=Fresh.Objectives.AddDefaulted_GetRef();
         Objective.ObjectiveId=Fresh.DefinitionId;
         Objective.bMandatory=true;
@@ -424,6 +601,9 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
             Context.MandatoryObjectives[0].ObjectiveId!=Plan.Definition ||
             Context.MandatoryObjectives[0].TargetEntityId!=Order.TargetEntityId)
         { Failure=TEXT("The dispatch objective no longer matches its authored gathering plan."); return false; }
+
+        if (!Plan.Ecology.OriginalId.IsEmpty())
+            return SettleEcologyExtraction(Store, Order, Plan, Tick, bOffline, Result, Failure);
 
         bool Access=false,Owned=false;
         int64 Source=0,Wallet=0;

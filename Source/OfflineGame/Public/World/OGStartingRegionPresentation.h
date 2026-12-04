@@ -42,6 +42,7 @@ enum class EOGActionCancelDestination : uint8;
 enum class EOGTraversalMode : uint8;
 struct FOGEntityId;
 struct FOGEcologyItemYield;
+struct FOGWorldEvent;
 struct FOGNativeBattleCommandSet;
 
 /** Pure traversal-safety policy shared by runtime and regression tests. */
@@ -289,6 +290,7 @@ private:
     int32 R1RoadLoadGeneration = 0;
     void RefreshR1StreamedTiles(bool bForce);
     void ClearR1EcologyProjection();
+    void HandleCommittedR1EcologyEvents(const TArray<FOGWorldEvent>& Events);
     TWeakObjectPtr<UOGGameCoreSubsystem> R1EcologyCore;
     float R1HeightAt(int32 X,int32 Y) const;
     // One shared stable-ID resolver for streaming reads and canonical writes.

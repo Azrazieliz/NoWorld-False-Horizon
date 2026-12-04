@@ -356,6 +356,7 @@ void AOGStartingRegionGenerator::EndPlay(const EEndPlayReason::Type EndPlayReaso
     if (auto* Core = R1EcologyCore.Get())
     {
         Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
+        Core->OnCanonicalWorldEventsCommitted.RemoveAll(this);
     }
     UnloadR1SourceRoads();
     UnloadR1Landmarks();

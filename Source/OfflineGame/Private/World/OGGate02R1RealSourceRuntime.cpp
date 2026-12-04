@@ -268,6 +268,13 @@ void AOGStartingRegionGenerator::ClearR1EcologyProjection()
     }
 }
 
+void AOGStartingRegionGenerator::HandleCommittedR1EcologyEvents(const TArray<FOGWorldEvent>& Events)
+{
+    if (Events.ContainsByPredicate([](const FOGWorldEvent& Event)
+        { return Event.EventType == TEXT("ecology.source_extracted") || Event.EventType == TEXT("ecology.source_reintroduced"); }))
+        LastR1StreamTile = FIntPoint(MIN_int32, MIN_int32);
+}
+
 void AOGStartingRegionGenerator::RefreshR1StreamedTiles(bool bForce)
 {
     if (!bR1DatasetLoaded || !GetWorld()) return;
@@ -285,11 +292,13 @@ void AOGStartingRegionGenerator::RefreshR1StreamedTiles(bool bForce)
         if (auto* PreviousCore = R1EcologyCore.Get())
         {
             PreviousCore->OnCanonicalRuntimeReleasing.RemoveAll(this);
+            PreviousCore->OnCanonicalWorldEventsCommitted.RemoveAll(this);
         }
         R1EcologyCore = Core;
         if (Core)
         {
             Core->OnCanonicalRuntimeReleasing.AddUObject(this, &AOGStartingRegionGenerator::ClearR1EcologyProjection);
+            Core->OnCanonicalWorldEventsCommitted.AddUObject(this, &AOGStartingRegionGenerator::HandleCommittedR1EcologyEvents);
         }
         ClearR1EcologyProjection();
     }
