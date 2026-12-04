@@ -1,6 +1,8 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Combat/OGNativeEncounterDefinition.h"
 #include "Combat/OGNativeTurnAgentComponent.h"
+#include "Combat/OGRulerTurnCommand.h"
+#include "Combat/OGTurnFormationPresets.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Progression/OGRankService.h"
 #include "Dom/JsonObject.h"
@@ -60,6 +62,19 @@ bool UOGGameCoreSubsystem::StartOwnedNativeEncounter(const UOGNativeEncounterDef
     }
     FOGTurnBattleState State;
     if (!Definition.Assemble(Participants,FOGEntityId::NewId(),State,Error)) return false;
+    if (!State.RulerCommandSlots.IsEmpty())
+    {
+        FOGTurnFormationPresets Preparations;
+        FString Warning;
+        if (FOGTurnFormationPresets::Read(*WorldStore, Ruler, Preparations, Warning) && !Preparations.CommandSlots.IsEmpty())
+        {
+            State.RulerCommandSlots = MoveTemp(Preparations.CommandSlots);
+            for (auto& Id : State.RulerCommandSlots)
+                if (!Id.IsEmpty() && !Definition.RulerCommands.ContainsByPredicate([&](const auto& Ref) { return Ref.Id == Id; }))
+                    Id = FOGContentId();
+        }
+        else if (!Warning.IsEmpty()) UE_LOG(LogTemp, Warning, TEXT("Ruler preparation is unavailable. %s"), *Warning);
+    }
     FOGRankSuppressionResolver RankResolver;
     FString RankCheckpoint;
     if (Definition.RankRules.Id.IsValid())

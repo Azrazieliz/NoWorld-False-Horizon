@@ -282,6 +282,7 @@ private:
     void BuildRoster();
     void ResetTurnFormationEditor();
     void BuildTurnFormationEditor(const UOGGate12RulerSessionSubsystem& Session);
+    void BuildRulerCommandLoadout(const UOGGate12RulerSessionSubsystem& Session);
     void HandleTurnFormationAction(const FString& Action, UOGGate12RulerSessionSubsystem& Session);
     UFUNCTION() void UpdateFormationName(const FText& Name);
     bool bTurnFormationOpen = false;
@@ -290,6 +291,9 @@ private:
     FOGTurnFormationPreset FormationDraft;
     int32 FormationSlot = INDEX_NONE;
     FString FormationFeedback;
+    bool bEditingRulerCommandLoadout = false;
+    TArray<FOGContentId> CommandLoadoutDraft;
+    int32 CommandLoadoutSlot = INDEX_NONE;
     void RebuildRosterGrid();
     void BuildDevelopmentQaCharacterViewer();
 

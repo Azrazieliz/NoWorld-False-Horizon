@@ -4,6 +4,8 @@
 #include "Core/OGEntityId.h"
 #include "OGRulerTurnCommand.generated.h"
 
+class IOGWorldStore;
+
 UENUM(BlueprintType)
 enum class EOGRulerTurnCommandTargets : uint8
 {
@@ -37,6 +39,7 @@ public:
     /** Zero means there is no separate encounter use limit. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) int32 MaxUses = 0;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
+    bool IsKnownTo(const IOGWorldStore& Store, const FOGEntityId& Ruler, bool& bKnown, FString& Error) const;
 };
 
 struct OFFLINEGAME_API FOGRulerTurnCommandView

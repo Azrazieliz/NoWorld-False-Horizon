@@ -2,21 +2,35 @@
 
 #include "Combat/OGTurnBattle.h"
 #include "Dom/JsonObject.h"
+#include "Persistence/OGWorldStore.h"
 #include "Serialization/JsonSerializer.h"
 
 bool UOGRulerTurnCommand::ValidateDefinition_Implementation(FString& Error) const
 {
     if (!Super::ValidateDefinition_Implementation(Error)) return false;
     if (System != SystemId() || DisplayName.IsEmpty() || OriginalSourceReference.TrimStartAndEnd().IsEmpty() ||
-        !RequiredRulerSkill.IsValid() || RequiredSkillState.IsNone() ||
+        (!RequiredRulerSkill.IsEmpty() && !RequiredRulerSkill.IsValid()) ||
+        (RequiredRulerSkill.IsEmpty() != RequiredSkillState.IsNone()) ||
         static_cast<uint8>(Targets) > static_cast<uint8>(EOGRulerTurnCommandTargets::ActiveOpponents) ||
         ActionValueDelta == 0 || RechargeTurns < 0 || MaxUses < 0 ||
         (!CostsResource.IsEmpty() && (!CostsResource.IsValid() || ResourceAmount <= 0)) ||
         (CostsResource.IsEmpty() && ResourceAmount != 0))
     {
-        Error = TEXT("A Ruler Command needs its original skill, target rule, timeline change and exact cost terms.");
+        Error = TEXT("A Ruler Command needs its original source, target rule, timeline change and any required skill or cost terms.");
         return false;
     }
+    return true;
+}
+
+bool UOGRulerTurnCommand::IsKnownTo(const IOGWorldStore& Store, const FOGEntityId& Ruler,
+    bool& bKnown, FString& Error) const
+{
+    bKnown = RequiredRulerSkill.IsEmpty();
+    if (bKnown) return true;
+    TArray<FOGEntitySkillRecord> Skills;
+    if (!Store.ListEntitySkills(Ruler, Skills, Error)) return false;
+    bKnown = Skills.ContainsByPredicate([&](const auto& Skill)
+        { return Skill.SkillId == RequiredRulerSkill && Skill.CurrentState == RequiredSkillState; });
     return true;
 }
 
