@@ -5560,9 +5560,34 @@
       "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "1d7fb6fc52e7974def25756cf03258dc3177cf0d",
+      "system_ids": [
+        "M13",
+        "M17",
+        "M28",
+        "M32"
+      ],
+      "result": "Gathering Dispatch can now present exact surveyed sites to the Ruler and send an owned qualified character from the securing holding. Arrival rechecks control, source availability, equipment, skill, and containment. Exact resource units or compartment-stowed physical items, depletion, and Dispatch results settle together. Committed source changes refresh the original streamed population.",
+      "remaining_player_visible_work": "Causal source restoration can reuse this same population and preserve surveyed knowledge across depletion and later returns.",
+      "source_paths": [
+        "Source/OfflineGame/Private/UI/OGGate12NativeRulerGathering.cpp",
+        "Source/OfflineGame/Private/World/OGGate02R1RealSourceRuntime.cpp",
+        "Source/OfflineGame/Private/World/OGGatheringDispatch.cpp",
+        "Source/OfflineGame/Private/World/OGInventoryStorageService.cpp",
+        "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp",
+        "Source/OfflineGame/Public/World/OGGatheringDispatch.h",
+        "Source/OfflineGame/Public/World/OGInventoryStorageService.h",
+        "Source/OfflineGame/Public/World/OGStartingRegionPresentation.h"
+      ],
+      "five_star_reused_runtime": "Native Dispatch Orders review, original Gate02 population, the authoritative clock, effective territory control, world knowledge, shared harvesting rules, canonical item placement and SQLite continuation.",
+      "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "71b8d09b3a173e67625ecdbe22955d9753fd49e1",
+  "continuation_last_source_commit": "1d7fb6fc52e7974def25756cf03258dc3177cf0d",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
