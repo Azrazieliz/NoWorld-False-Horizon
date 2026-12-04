@@ -288,6 +288,7 @@ void UOGNativeBattleWidget::Refresh()
     Key+=Core->NativeEncounterRecoveryStatus;
     Key+=Core->IsPlayerTurnAutoEnabled()?TEXT("|AUTO_ON"):TEXT("|AUTO_OFF");
     Key+=FString::Printf(TEXT("|RATE:%d"), Core->GetPlayerTurnTactics().PlaybackRate);
+    Key+=Body->GetCinematicRepeatPolicy().ToString();
     Key+=bPerformingAuthoredStrike ? TEXT("|AUTHORED_CONTACT_PENDING") :
         TEXT("|AUTHORED_CONTACT_IDLE");
     if (Key==Signature) return;
@@ -507,6 +508,8 @@ void UOGNativeBattleWidget::Refresh()
             TEXT("screen_auto"),INDEX_NONE,true,Core->IsPlayerTurnAutoEnabled(),Width);
         AddButton(Commands, FString::Printf(TEXT("Speed · %d×"), Core->GetPlayerTurnTactics().PlaybackRate),
             TEXT("Cycle turn presentation speed."), TEXT("screen_speed"), INDEX_NONE, true, false, Width);
+        AddButton(Commands, TEXT("Cinematics · ") + Body->GetCinematicPolicyLabel(),
+            TEXT("Change Ultimate camera presentation."), TEXT("screen_cinematics"), INDEX_NONE, true, false, Width);
         AddButton(Commands,TEXT("Tactics"),TEXT("Edit Auto priorities for compatible characters."),
             TEXT("screen_tactics"),INDEX_NONE,true,false,Width);
     }
@@ -860,6 +863,13 @@ void UOGNativeBattleWidget::Activate(FName Command,int32 TargetIndex)
     {
         EditTurnTactics(Command,TargetIndex);
         Signature.Reset(); Refresh(); return;
+    }
+    if (Command == TEXT("screen_cinematics"))
+    {
+        Character->CycleCinematicRepeatPolicy();
+        Signature.Reset();
+        Refresh();
+        return;
     }
     if (Command == TEXT("screen_speed"))
     {

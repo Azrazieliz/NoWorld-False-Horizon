@@ -42,6 +42,7 @@ enum class EOGActionCancelDestination : uint8;
 enum class EOGTraversalMode : uint8;
 struct FOGEntityId;
 struct FOGEcologyItemYield;
+class UOGTurnContactActionComponent;
 struct FOGWorldEvent;
 struct FOGNativeBattleCommandSet;
 
@@ -649,6 +650,9 @@ public:
     bool GetSfwPresentation() const { return bSfwPresentation; }
     FName GetRosterDensity() const { return RosterDensity; }
     FName GetCinematicRepeatPolicy() const { return CinematicRepeatPolicy; }
+    FString GetCinematicPolicyLabel() const;
+    void BeginTurnUltimateCinematic(UOGTurnContactActionComponent& Contact, FString Key, bool bAuto);
+    void FinishTurnUltimateCinematic(const FOGEntityId& Receipt);
     bool GetAutoDownloadEnabled() const { return bAutoDownload; }
     bool GetLargeDownloadsUnmeteredOnly() const
     {
@@ -927,6 +931,8 @@ private:
     void CreateFoundationTouchInterface();
     void RefreshFoundationTouchInterfaceIfNeeded();
     void LoadControlProfile();
+    void ApplyCinematicPreferences(const FString& Json);
+    float ReadUltimateCameraWeight() const;
     bool LoadMutablePlayerProfile(FOGPlayerProfileSettings& OutProfile) const;
     void SaveMutablePlayerProfileAndApply(const FOGPlayerProfileSettings& Profile);
     void ApplyAudioAndSubtitlePresentationSettings();
@@ -982,6 +988,13 @@ private:
     bool bSfwPresentation = false;
     FName RosterDensity = FName(TEXT("dense"));
     FName CinematicRepeatPolicy = FName(TEXT("first_time"));
+    TSet<FString> ViewedUltimateCinematics;
+    TWeakObjectPtr<UOGTurnContactActionComponent> UltimateCameraContact;
+    FOGEntityId UltimateCameraReceipt;
+    FString UltimateCameraKey;
+    float UltimateCameraStart = 0.f;
+    bool bUltimateCameraInAuto = false;
+    bool bUltimateCameraShown = false;
     bool bAutoDownload = true;
     bool bLargeDownloadsUnmeteredOnly = true;
     bool bReducedMotion = false;
