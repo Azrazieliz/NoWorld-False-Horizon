@@ -33,6 +33,11 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FText DisplayName;
     /** Canonical locations for exact original population members that can be surveyed. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TMap<FString, FOGEntityId> SurveySites;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bAllowMigration = false;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bAllowReproduction = false;
+    /** A held resource representing viable stock of this population. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId ReintroductionStock;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) int64 ReintroductionStockAmount = 0;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId RewardResource;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId RewardItem;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId RewardContainerType;

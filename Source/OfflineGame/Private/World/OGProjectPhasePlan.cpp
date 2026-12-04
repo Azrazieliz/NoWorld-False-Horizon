@@ -83,12 +83,49 @@ bool ReadAmounts(const FJsonObject& Object, const TCHAR* Name, TArray<FOGProject
     }
     return true;
 }
+bool ReadRestoration(const FJsonObject& Plan, FOGEcologyRestorationPlan& Out)
+{
+    if (!Plan.HasField(TEXT("ecology_restoration"))) return true;
+    const TSharedPtr<FJsonObject>* Source = nullptr;
+    FString Cause;
+    if (!Plan.TryGetObjectField(TEXT("ecology_restoration"), Source) || !Source || !Source->IsValid() ||
+        !(*Source)->TryGetStringField(TEXT("cause"), Cause) ||
+        !(*Source)->TryGetStringField(TEXT("destination_source_id"), Out.DestinationSourceId) ||
+        !(*Source)->TryGetStringField(TEXT("donor_source_id"), Out.DonorSourceId)) return false;
+    if (Cause == TEXT("migration")) Out.Cause = EOGEcologyRestorationCause::Migration;
+    else if (Cause == TEXT("reproduction")) Out.Cause = EOGEcologyRestorationCause::Reproduction;
+    else if (Cause == TEXT("preserved_stock")) Out.Cause = EOGEcologyRestorationCause::PreservedStock;
+    else return false;
+    return true;
+}
+}
+
+const TCHAR* FOGEcologyRestorationPlan::CauseId() const
+{
+    switch (Cause)
+    {
+    case EOGEcologyRestorationCause::Migration: return TEXT("migration");
+    case EOGEcologyRestorationCause::Reproduction: return TEXT("reproduction");
+    case EOGEcologyRestorationCause::PreservedStock: return TEXT("preserved_stock");
+    default: return TEXT("");
+    }
+}
+
+const TCHAR* FOGEcologyRestorationPlan::ReviewText() const
+{
+    switch (Cause)
+    {
+    case EOGEcologyRestorationCause::Migration: return TEXT("Restore the surveyed site by moving a living population from a secured source.");
+    case EOGEcologyRestorationCause::Reproduction: return TEXT("Restore the surveyed site from a living population at a secured source.");
+    case EOGEcologyRestorationCause::PreservedStock: return TEXT("Restore the surveyed site using viable preserved stock.");
+    default: return TEXT("");
+    }
 }
 
 bool FOGProjectPhasePlan::IsConfigured() const
 {
     return bOptional || !RequiredEarlierPhases.IsEmpty() || !MinimumBalances.IsEmpty() ||
-        !Consumes.IsEmpty() || !Produces.IsEmpty() || !RequiredFacilityOrders.IsEmpty() || !RequiredAssignmentRoles.IsEmpty();
+        !Consumes.IsEmpty() || !Produces.IsEmpty() || !RequiredFacilityOrders.IsEmpty() || !RequiredAssignmentRoles.IsEmpty() || EcologyRestoration.IsConfigured();
 }
 
 bool FOGProjectPhasePlan::Validate(FString& Error) const
@@ -101,6 +138,27 @@ bool FOGProjectPhasePlan::Validate(FString& Error) const
     if (!ValidAmounts(MinimumBalances) || !ValidAmounts(Consumes) || !ValidAmounts(Produces))
     {
         Error = TEXT("Project phase resource requirements and outputs need positive amounts and distinct resource IDs.");
+        return false;
+    }
+    const auto& Restoration = EcologyRestoration;
+    bool bValidRestoration = false;
+    switch (Restoration.Cause)
+    {
+    case EOGEcologyRestorationCause::None:
+        bValidRestoration = Restoration.DestinationSourceId.IsEmpty() && Restoration.DonorSourceId.IsEmpty();
+        break;
+    case EOGEcologyRestorationCause::Migration:
+    case EOGEcologyRestorationCause::Reproduction:
+        bValidRestoration = !Restoration.DestinationSourceId.IsEmpty() && !Restoration.DonorSourceId.IsEmpty() &&
+            Restoration.DonorSourceId != Restoration.DestinationSourceId;
+        break;
+    case EOGEcologyRestorationCause::PreservedStock:
+        bValidRestoration = !Restoration.DestinationSourceId.IsEmpty() && Restoration.DonorSourceId.IsEmpty() && !Consumes.IsEmpty();
+        break;
+    }
+    if (!bValidRestoration)
+    {
+        Error = TEXT("A restoration phase requires a destination and either a different living source or viable stock to consume.");
         return false;
     }
     return true;
@@ -117,6 +175,14 @@ void FOGProjectPhasePlan::WriteTo(FJsonObject& Payload) const
     WriteAmounts(*Plan, TEXT("minimum_balances"), MinimumBalances);
     WriteAmounts(*Plan, TEXT("consumes"), Consumes);
     WriteAmounts(*Plan, TEXT("produces"), Produces);
+    if (EcologyRestoration.IsConfigured())
+    {
+        auto Source = MakeShared<FJsonObject>();
+        Source->SetStringField(TEXT("cause"), EcologyRestoration.CauseId());
+        Source->SetStringField(TEXT("destination_source_id"), EcologyRestoration.DestinationSourceId);
+        Source->SetStringField(TEXT("donor_source_id"), EcologyRestoration.DonorSourceId);
+        Plan->SetObjectField(TEXT("ecology_restoration"), Source);
+    }
     Payload.SetObjectField(PlanField, Plan);
 }
 
@@ -139,7 +205,8 @@ bool FOGProjectPhasePlan::ReadFrom(const FString& Payload, FOGProjectPhasePlan& 
         !ReadIds(**Plan, TEXT("assignment_roles"), Out.RequiredAssignmentRoles, true) ||
         !ReadAmounts(**Plan, TEXT("minimum_balances"), Out.MinimumBalances) ||
         !ReadAmounts(**Plan, TEXT("consumes"), Out.Consumes) ||
-        !ReadAmounts(**Plan, TEXT("produces"), Out.Produces))
+        !ReadAmounts(**Plan, TEXT("produces"), Out.Produces) ||
+        !ReadRestoration(**Plan, Out.EcologyRestoration))
     {
         Error = TEXT("The saved Project phase plan is incomplete.");
         return false;

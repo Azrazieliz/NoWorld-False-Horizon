@@ -198,9 +198,14 @@ void UOGGate12NativeRulerWidget::BuildTerritoryProjectOrders(const UOGGate12Rule
                     Phase.ProgressBps / 100.0), 15);
                 TSharedPtr<FJsonObject> Details;
                 FString Reason;
-                if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Phase.PayloadJson), Details) &&
-                    Details && Details->TryGetStringField(TEXT("outcome_reason"), Reason) && !Reason.IsEmpty())
-                    AddMessage(Content, Reason, 15, ProjectWarning);
+                if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Phase.PayloadJson), Details) && Details)
+                {
+                    if (Details->TryGetStringField(TEXT("outcome_reason"), Reason) && !Reason.IsEmpty())
+                        AddMessage(Content, Reason, 15, ProjectWarning);
+                    FString Summary;
+                    if (Details->TryGetStringField(TEXT("outcome_summary"), Summary) && !Summary.IsEmpty())
+                        AddMessage(Content, Summary, 15, ProjectGold);
+                }
             }
             if (!OpenRoles.IsEmpty())
             {
@@ -327,6 +332,8 @@ void UOGGate12NativeRulerWidget::BuildTerritoryProjectOrders(const UOGGate12Rule
             AddAmounts(TEXT("Minimum balance"), Phase.Plan.MinimumBalances);
             AddAmounts(TEXT("Consumes at resolution"), Phase.Plan.Consumes);
             AddAmounts(TEXT("Produces at resolution"), Phase.Plan.Produces);
+            if (Phase.Plan.EcologyRestoration.IsConfigured())
+                AddMessage(Content, Phase.Plan.EcologyRestoration.ReviewText(), 15);
             AddMessage(Content, Phase.Plan.bOptional ? TEXT("Skipped if requirements are unmet at its deadline.") :
                 TEXT("Order fails if requirements are unmet at this deadline."), 15);
         }
