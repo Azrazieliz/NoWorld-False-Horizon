@@ -13,6 +13,7 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "World/OGStartingRegionPresentation.h"
+#include "World/OGEcologySourceState.h"
 
 namespace
 {
@@ -65,6 +66,12 @@ bool UOGEcologyHarvestDefinition::ValidateDefinition_Implementation(FString& Err
         Error = TEXT("Ecology collection requires an exact physical mesh, resource reward and reachable contact.");
         return false;
     }
+    for (const auto& Site : SurveySites)
+        if (Site.Key.IsEmpty() || !Site.Value.IsValid())
+        {
+            Error = TEXT("A survey requires an original source identity and a canonical location.");
+            return false;
+        }
     if (!bDirectCollection && (MotionSemantic.IsNone() || MotionContext.IsNone() || ToolSocket.IsNone() ||
         !FMath::IsFinite(ContactRadiusCm) || ContactRadiusCm <= 0.f || ContactRadiusCm > ReachCm))
     {
@@ -116,7 +123,7 @@ UOGEcologyHarvestDefinition* UOGEcologyHarvestComponent::FindDefinition(const FH
     return Match;
 }
 
-bool UOGEcologyHarvestComponent::CanHarvest(const UOGEcologyHarvestDefinition& Definition,
+UOGGameCoreSubsystem* UOGEcologyHarvestComponent::ResolveWorldAuthority(
     FOGEntityId& Ruler, FOGEntityId& ControlledUnit, FString& Error) const
 {
     auto* Pawn = Cast<AOGWorldPrototypeCharacter>(GetOwner());
@@ -124,11 +131,11 @@ bool UOGEcologyHarvestComponent::CanHarvest(const UOGEcologyHarvestDefinition& D
     auto* Core = Game ? Game->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
     auto* Store = Core ? Core->GetWorldStore() : nullptr;
     auto* Session = Game ? Game->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
-    if (!Core || !Core->IsCoreReady() || !Store || !Store->IsOpen() || Store->IsWriteTransactionActive() ||
+    if (!Pawn || !Core || !Core->IsCoreReady() || !Store || !Store->IsOpen() || Store->IsWriteTransactionActive() ||
         !Session || !Session->IsBoundToStoredRuler() || !Pawn->IsLocallyControlled() || !Pawn->IsFoundationWorldInputAllowed())
     {
         Error = TEXT("Harvest requires the local Ruler and an available World action.");
-        return false;
+        return nullptr;
     }
     Ruler = Session->BoundRulerId;
     ControlledUnit = Ruler;
@@ -141,7 +148,7 @@ bool UOGEcologyHarvestComponent::CanHarvest(const UOGEcologyHarvestDefinition& D
             if (Slots[Index].bDefeated || !Slots[Index].bAvailable)
             {
                 Error = TEXT("The controlled character is unavailable.");
-                return false;
+                return nullptr;
             }
             ControlledUnit = Slots[Index].Unit.UnitEntityId;
         }
@@ -151,41 +158,60 @@ bool UOGEcologyHarvestComponent::CanHarvest(const UOGEcologyHarvestDefinition& D
     {
         FOGCharacterManifestationRecord Record;
         bool bFound = false;
-        if (!Store->TryReadCharacterManifestation(ControlledUnit, bFound, Record, Error)) return false;
+        if (!Store->TryReadCharacterManifestation(ControlledUnit, bFound, Record, Error)) return nullptr;
         if (!bFound || Record.OwningRulerId != Ruler || Record.LifecycleState != TEXT("active"))
         {
             Error = TEXT("The controlled Manifestation is no longer owned and active.");
-            return false;
+            return nullptr;
         }
     }
-    if (Definition.RequiredTool.IsValid())
+    return Core;
+}
+
+bool UOGEcologyHarvestComponent::CanHarvest(const UOGEcologyHarvestDefinition& Definition,
+    FOGEntityId& Ruler, FOGEntityId& ControlledUnit, FString& Error) const
+{
+    auto* Core = ResolveWorldAuthority(Ruler, ControlledUnit, Error);
+    if (!Core) return false;
+    FString Unmet;
+    if (!Definition.ReadQualification(*Core->GetWorldStore(), Ruler, ControlledUnit, Unmet, Error)) return false;
+    if (Unmet.IsEmpty()) return true;
+    Error = MoveTemp(Unmet);
+    return false;
+}
+
+bool UOGEcologyHarvestDefinition::ReadQualification(IOGWorldStore& Store,
+    const FOGEntityId& Ruler, const FOGEntityId& Unit, FString& Unmet, FString& Error) const
+{
+    Unmet.Reset();
+    if (RequiredTool.IsValid())
     {
         TArray<FOGEquipmentBindingRecord> Gear;
-        if (!Store->ListEquipmentBindings(ControlledUnit, Gear, Error)) return false;
+        if (!Store.ListEquipmentBindings(Unit, Gear, Error)) return false;
         bool bEquipped = false;
         for (const auto& Binding : Gear)
         {
             FOGItemInstanceRecord Tool;
             bool bFound = false;
-            if (!Store->TryReadItemInstance(Binding.ItemId, bFound, Tool, Error)) return false;
-            if (bFound && (Tool.OwnerEntityId == Ruler || Tool.OwnerEntityId == ControlledUnit) &&
-                Tool.DefinitionId == Definition.RequiredTool) { bEquipped = true; break; }
+            if (!Store.TryReadItemInstance(Binding.ItemId, bFound, Tool, Error)) return false;
+            if (bFound && (Tool.OwnerEntityId == Ruler || Tool.OwnerEntityId == Unit) &&
+                Tool.DefinitionId == RequiredTool) { bEquipped = true; break; }
         }
         if (!bEquipped)
         {
-            Error = TEXT("Equip the required harvesting tool.");
-            return false;
+            Unmet = TEXT("The character needs the equipped harvesting tool.");
+            return true;
         }
     }
-    if (Definition.RequiredSkill.IsValid())
+    if (RequiredSkill.IsValid())
     {
         TArray<FOGEntitySkillRecord> Skills;
-        if (!Store->ListEntitySkills(ControlledUnit, Skills, Error)) return false;
+        if (!Store.ListEntitySkills(Unit, Skills, Error)) return false;
         if (!Skills.ContainsByPredicate([&](const auto& Skill)
-            { return Skill.SkillId == Definition.RequiredSkill && Skill.CurrentState == Definition.RequiredSkillState; }))
+            { return Skill.SkillId == RequiredSkill && Skill.CurrentState == RequiredSkillState; }))
         {
-            Error = TEXT("The controlled character needs the matching harvesting skill.");
-            return false;
+            Unmet = TEXT("The character needs the matching harvesting skill.");
+            return true;
         }
     }
     return true;
@@ -206,10 +232,25 @@ FString UOGEcologyHarvestComponent::ReadPrompt()
     Prompt.Reset();
     if (Request.IsValid()) return Prompt;
     FHitResult Hit;
-    if (TraceAim(Hit))
-        if (const auto* Definition = FindDefinition(Hit);
-            Definition && FVector::DistSquared(GetOwner()->GetActorLocation(), Hit.ImpactPoint) <= FMath::Square(Definition->ReachCm))
-            Prompt = TEXT("Harvest ") + Definition->DisplayName.ToString();
+    if (!TraceAim(Hit)) return Prompt;
+    const auto* Definition = FindDefinition(Hit);
+    if (!Definition || FVector::DistSquared(GetOwner()->GetActorLocation(), Hit.ImpactPoint) > FMath::Square(Definition->ReachCm))
+        return Prompt;
+    FString Source, Error;
+    const auto* Generator = Cast<AOGStartingRegionGenerator>(Hit.GetActor());
+    if (!Generator || !Generator->TryResolveGate02SourceScatterHit(Hit, Source, Error)) return Prompt;
+    bool bSurvey = Definition->SurveySites.Contains(Source);
+    if (bSurvey)
+    {
+        FOGEntityId Owner, Unit;
+        auto* Core = ResolveWorldAuthority(Owner, Unit, Error);
+        FOGEcologySourceState State;
+        bool bKnown = false;
+        if (!Core || !State.Read(*Core->GetWorldStore(), Source, Error) ||
+            !State.IsKnownTo(*Core->GetWorldStore(), Owner, bKnown, Error)) return Prompt;
+        bSurvey = !bKnown;
+    }
+    Prompt = FString(bSurvey ? TEXT("Survey ") : TEXT("Harvest ")) + Definition->DisplayName.ToString();
     return Prompt;
 }
 
@@ -236,8 +277,27 @@ bool UOGEcologyHarvestComponent::TryHarvest(const FHitResult& Hit)
 
     FOGEntityId Ruler, Unit;
     FString Source;
-    if (!CanHarvest(*Definition, Ruler, Unit, Feedback) ||
-        !Generator->TryResolveGate02SourceScatterHit(Hit, Source, Feedback)) return true;
+    if (!Generator->TryResolveGate02SourceScatterHit(Hit, Source, Feedback)) return true;
+    if (const auto* Location = Definition->SurveySites.Find(Source))
+    {
+        auto* Core = ResolveWorldAuthority(Ruler, Unit, Feedback);
+        if (!Core) return true;
+        auto& Store = *Core->GetWorldStore();
+        FOGEcologySourceState State;
+        bool bKnown = false;
+        if (!State.Read(Store, Source, Feedback) || !State.IsKnownTo(Store, Ruler, bKnown, Feedback)) return true;
+        if (!bKnown)
+        {
+            if (FOGEcologySourceState::Survey(Store, Source, *Location, Definition->DefinitionId,
+                Ruler, Unit, Core->GetCanonicalWorldTick(), Feedback))
+            {
+                Feedback = TEXT("Surveyed ") + Definition->DisplayName.ToString();
+                PromptCheck = -1.;
+            }
+            return true;
+        }
+    }
+    if (!CanHarvest(*Definition, Ruler, Unit, Feedback)) return true;
     const auto RequestId = FOGEntityId::NewId();
     if (Definition->bDirectCollection)
     {

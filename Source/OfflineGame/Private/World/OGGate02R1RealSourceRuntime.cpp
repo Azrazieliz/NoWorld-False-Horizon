@@ -2,6 +2,7 @@
 // region generator. Uses source metric heights, stable authored scatter IDs,
 // and independently streamed 128m ecology tiles; NO fake NPCs or settlements.
 #include "World/OGStartingRegionPresentation.h"
+#include "World/OGEcologySourceState.h"
 #include "ProceduralMeshComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
@@ -11,7 +12,6 @@
 #include "GameFramework/Pawn.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
-#include "Misc/SecureHash.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -65,23 +65,12 @@ UStaticMesh* R1ActualModule(int32 Type)
     if (Type<0 || Type>=4) return nullptr;
     return LoadObject<UStaticMesh>(nullptr,Paths[Type]);
 }
-FOGEntityId ResolveR1PersistentIdFromOriginalSource(const FString& SourceId)
-{
-    // Namespaced deterministic 128-bit UUID; never share the historical
-    // Registry's IDs or create a random World entity on every stream cycle.
-    const FString Stable=TEXT("gate02.r1.scatter:")+SourceId;
-    const FString Hex=FMD5::HashAnsiString(*Stable);
-    FGuid Parsed;
-    if (FGuid::ParseExact(Hex,EGuidFormats::Digits,Parsed))
-        return FOGEntityId(Parsed);
-    return FOGEntityId();
-}
 }
 
 FOGEntityId AOGStartingRegionGenerator::R1PersistentStateId(
     const FString& SourceId)
 {
-    return ResolveR1PersistentIdFromOriginalSource(SourceId);
+    return FOGEcologySourceState::SourceId(SourceId);
 }
 
 float AOGStartingRegionGenerator::R1HeightAt(int32 X,int32 Y) const

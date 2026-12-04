@@ -9,6 +9,8 @@ class AOGStartingRegionGenerator;
 class AOGWorldPrototypeCharacter;
 class UOGSharedMotionControllerComponent;
 class USkeletalMeshComponent;
+class IOGWorldStore;
+class UOGGameCoreSubsystem;
 class UStaticMesh;
 
 struct FOGEcologyItemYield
@@ -29,6 +31,8 @@ public:
     static FName SystemId() { return TEXT("ecology_harvest"); }
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TSoftObjectPtr<UStaticMesh> SourceMesh;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FText DisplayName;
+    /** Canonical locations for exact original population members that can be surveyed. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) TMap<FString, FOGEntityId> SurveySites;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId RewardResource;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId RewardItem;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId RewardContainerType;
@@ -45,6 +49,8 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly) float ContactRadiusCm = 0.f;
 
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
+    bool ReadQualification(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGEntityId& Unit,
+        FString& Unmet, FString& Error) const;
 };
 
 /** Local physical input adapter. Settlement stays in the original WorldStore harvest transaction. */
@@ -69,6 +75,7 @@ protected:
 private:
     bool TraceAim(FHitResult& Out) const;
     UOGEcologyHarvestDefinition* FindDefinition(const FHitResult& Hit) const;
+    UOGGameCoreSubsystem* ResolveWorldAuthority(FOGEntityId& Ruler, FOGEntityId& Unit, FString& Error) const;
     bool CanHarvest(const UOGEcologyHarvestDefinition& Definition, FOGEntityId& Ruler,
         FOGEntityId& ControlledUnit, FString& Error) const;
     void ClearPending();
