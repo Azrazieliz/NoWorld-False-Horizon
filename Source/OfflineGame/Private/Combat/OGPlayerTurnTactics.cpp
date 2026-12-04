@@ -78,6 +78,8 @@ bool DecodeLibrary(const TSharedPtr<FJsonObject>& Root, FOGPlayerTurnTactics& Ou
         !(*Library)->TryGetArrayField(TEXT("policies"), Policies))
         return false;
     Parsed.Preset = static_cast<EOGPlayerTurnPreset>(Preset);
+    if ((*Library)->HasField(TEXT("playback_rate")) &&
+        !ReadInteger(**Library, TEXT("playback_rate"), 1, 3, Parsed.PlaybackRate)) return false;
 
     TSet<FGuid> PolicyIds;
     for (const auto& Item : *Policies)
@@ -177,6 +179,7 @@ bool FOGPlayerTurnTactics::Save(const FOGPlayerTurnTactics& Displayed,
 
     auto Library = MakeShared<FJsonObject>();
     Library->SetNumberField(TEXT("preset"), static_cast<int32>(Replacement.Preset));
+    Library->SetNumberField(TEXT("playback_rate"), Replacement.PlaybackRate);
     TArray<TSharedPtr<FJsonValue>> Policies;
     for (const FOGPlayerTurnPolicy& Policy : Replacement.Policies)
     {

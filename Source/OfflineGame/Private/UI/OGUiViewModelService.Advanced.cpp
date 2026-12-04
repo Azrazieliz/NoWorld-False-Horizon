@@ -1888,9 +1888,7 @@ bool FOGUiViewModelService::BuildTurnBattlePresentation(
     for (const FOGCombatUnitState& Unit :
          BattleState.Units)
     {
-        if (!Unit.UnitEntityId.IsValid() ||
-            Unit.Presence ==
-                EOGCombatPresence::Defeated)
+        if (!Unit.UnitEntityId.IsValid() || !Unit.CanAct())
         {
             continue;
         }
@@ -1919,10 +1917,13 @@ bool FOGUiViewModelService::BuildTurnBattlePresentation(
             RuntimeEvent);
     }
 
-    OutViewModel.Timeline.Sort(
+    OutViewModel.Timeline.StableSort(
         [](const FOGTurnTimelineEntryViewModel& A,
            const FOGTurnTimelineEntryViewModel& B)
         {
+            const bool AInterrupt = A.Marker == TEXT("interrupt");
+            const bool BInterrupt = B.Marker == TEXT("interrupt");
+            if (AInterrupt || BInterrupt) return AInterrupt && !BInterrupt;
             if (A.ActionValue !=
                 B.ActionValue)
             {

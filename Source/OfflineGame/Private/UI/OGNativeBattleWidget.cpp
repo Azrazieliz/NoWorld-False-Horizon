@@ -1,6 +1,7 @@
 #include "UI/OGNativeBattleWidget.h"
 #include "UI/OGReactiveUiSubsystem.h"
 #include "UI/OGNativeUiStyle.h"
+#include "UI/OGUiViewModelService.h"
 #include "Misc/ScopeExit.h"
 
 #include "World/OGStartingRegionPresentation.h"
@@ -122,6 +123,14 @@ void UOGNativeBattleWidget::NativeConstruct()
     AddMeter(Health,5);AddMeter(Ultimate,3);HealthBar=Health;UltimateBar=Ultimate;
     Targets=WidgetTree->ConstructWidget<UScrollBox>(); Targets->SetOrientation(Orient_Horizontal);
     Column->AddChildToVerticalBox(Targets)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+    UCanvasPanelSlot* TimelineSlot = nullptr;
+    TimelineFrame = Panel(.25f, .34f, TimelineSlot);
+    TimelineFrame->SetPadding(FMargin(12, 4));
+    TimelineFrame->SetVisibility(ESlateVisibility::Collapsed);
+    Timeline = WidgetTree->ConstructWidget<UScrollBox>();
+    Timeline->SetOrientation(Orient_Horizontal);
+    TimelineFrame->AddChild(Timeline);
+
     UCanvasPanelSlot* LowerSlot=nullptr; auto* Lower=Panel(.61f,.98f,LowerSlot); ActionPanelSlot=LowerSlot;
     auto* LowerColumn=WidgetTree->ConstructWidget<UVerticalBox>(); Lower->AddChild(LowerColumn);
     Feedback=WidgetTree->ConstructWidget<UTextBlock>(); Feedback->SetFont(BattleFont(16));
@@ -172,6 +181,7 @@ void UOGNativeBattleWidget::Refresh()
     if (State.Status==EOGTurnBattleStatus::Completed)
     {
         bEditingTactics=false;
+        if (TimelineFrame) TimelineFrame->SetVisibility(ESlateVisibility::Collapsed);
         const auto& Outcome=Core->GetLastNativeBattleOutcome();
         if (Outcome.BattleId!=State.BattleId || !Outcome.CompletionEventId.IsValid() || DismissedResultReceipt==Outcome.CompletionEventId)
         { SetVisibility(ESlateVisibility::Collapsed); return; }
@@ -198,6 +208,7 @@ void UOGNativeBattleWidget::Refresh()
     auto AddRecoveryControls=[&]()
     {
         bEditingTactics=false;
+        if (TimelineFrame) TimelineFrame->SetVisibility(ESlateVisibility::Collapsed);
         const float Width=FMath::Max(200.f,ViewWidth*.96f-32.f);
         Commands->SetWrapSize(Width);
         if (State.ExecutionMode==EOGCombatExecutionMode::Turn)
@@ -234,6 +245,7 @@ void UOGNativeBattleWidget::Refresh()
     if (Body->HasTargetHudProjectionForHud()) Key+=Body->GetTargetHudProjectionForHud().TargetEntityId.ToString();
     Key+=Core->NativeEncounterRecoveryStatus;
     Key+=Core->IsPlayerTurnAutoEnabled()?TEXT("|AUTO_ON"):TEXT("|AUTO_OFF");
+    Key+=FString::Printf(TEXT("|RATE:%d"), Core->GetPlayerTurnTactics().PlaybackRate);
     Key+=bPerformingAuthoredStrike ? TEXT("|AUTHORED_CONTACT_PENDING") :
         TEXT("|AUTHORED_CONTACT_IDLE");
     if (Key==Signature) return;
@@ -243,6 +255,11 @@ void UOGNativeBattleWidget::Refresh()
     { Heading->SetText(FText::FromString(TEXT("ENCOUNTER"))); Feedback->SetText(FText::FromString(Error)); Resources->SetText(FText::GetEmpty()); Targets->ClearChildren(); Commands->ClearChildren(); AddRecoveryControls(); return; }
     const bool WorldMode=State.ExecutionMode==EOGCombatExecutionMode::World;
     if (WorldMode) bEditingTactics=false;
+    if (TimelineFrame)
+    {
+        if (WorldMode || bEditingTactics) TimelineFrame->SetVisibility(ESlateVisibility::Collapsed);
+        else RefreshTurnTimeline(*Battle, *Session, *Source, Core->GetPlayerTurnTactics().PlaybackRate);
+    }
     const int32 Acting=Battle->SelectNextActingUnitIndex();
     const bool Own=(WorldMode || (State.Units.IsValidIndex(Acting) && State.Units[Acting].UnitEntityId==Source->UnitEntityId)) &&
         Source->CanAct() && Body->IsFoundationWorldInputAllowed() &&
@@ -252,7 +269,7 @@ void UOGNativeBattleWidget::Refresh()
         bPerformingAuthoredStrike ? TEXT("AUTHORED ACTION IN PROGRESS") :
         WorldMode ? TEXT("WORLD COMBAT") : Core->IsPlayerTurnAutoEnabled()?TEXT("AUTO COMBAT") : Own ? TEXT("YOUR TURN") :
         TEXT("OPPONENT / ALLY TURN")));
-    FString ResourceText=FString::Printf(TEXT("HP %s / %s"),*Source->CurrentHp.ToDebugString(),*Source->Stats.MaxHp.ToDebugString());
+    FString ResourceText=FString::Printf(TEXT("HP %s / %s"),*FOGUiNumberFormatter::Format(Source->CurrentHp, true, true), *FOGUiNumberFormatter::Format(Source->Stats.MaxHp, true, true));
     if (!Set.ResourceLabel.IsEmpty())
         ResourceText+=FString::Printf(TEXT("   |   %s %d / %d   |   Ultimate %d%% / %d%%"),
             *Set.ResourceLabel,Resource,Set.ResourceCap,Charge,Set.ChargeCap);
@@ -326,7 +343,7 @@ void UOGNativeBattleWidget::Refresh()
             !Embodied?TEXT(" / CHARACTER UNAVAILABLE"):Selected?TEXT(" / SELECTED"):TEXT("");
         FString HpLine=Unit.TeamIndex==Source->TeamIndex
             ?FString::Printf(TEXT("HP %s / %s"),
-                *Unit.CurrentHp.ToDebugString(),*Unit.Stats.MaxHp.ToDebugString())
+                *FOGUiNumberFormatter::Format(Unit.CurrentHp, true, true), *FOGUiNumberFormatter::Format(Unit.Stats.MaxHp, true, true))
             :TEXT("HP Unknown");
         // Never expose unobserved opponent HP from the privileged battle
         // resolver. Use only the actual knowledge-scoped HUD projection.
@@ -446,6 +463,8 @@ void UOGNativeBattleWidget::Refresh()
         AddButton(Commands,Core->IsPlayerTurnAutoEnabled()?TEXT("Auto: On"):TEXT("Auto: Off"),
             TEXT("Automatically play your legal turns. Manual input disables Auto."),
             TEXT("screen_auto"),INDEX_NONE,true,Core->IsPlayerTurnAutoEnabled(),Width);
+        AddButton(Commands, FString::Printf(TEXT("Speed · %d×"), Core->GetPlayerTurnTactics().PlaybackRate),
+            TEXT("Cycle turn presentation speed."), TEXT("screen_speed"), INDEX_NONE, true, false, Width);
         AddButton(Commands,TEXT("Tactics"),TEXT("Edit Auto priorities for compatible characters."),
             TEXT("screen_tactics"),INDEX_NONE,true,false,Width);
     }
@@ -453,6 +472,95 @@ void UOGNativeBattleWidget::Refresh()
     AddButton(Commands,TEXT("Settings"),TEXT("Open the existing game settings."),TEXT("screen_settings"),INDEX_NONE,true,false,Width);
     AddButton(Commands,TEXT("Ruler"),TEXT("Return to the existing Ruler interface."),TEXT("screen_ruler"),INDEX_NONE,true,false,Width);
     Targets->SetScrollOffset(TargetOffset); ActionScroll->SetScrollOffset(ActionOffset);
+}
+
+void UOGNativeBattleWidget::RefreshTurnTimeline(const FOGTurnBattle& Battle,
+    const UOGGate12RulerSessionSubsystem& Session, const FOGCombatUnitState& Source, int32 Rate)
+{
+    if (!Timeline || !TimelineFrame) return;
+
+    const auto& State = Battle.GetState();
+    TArray<FOGTurnTimelineEntryViewModel> Insertions;
+    for (const FOGQueuedTriggeredAction& Queued : Battle.GetPendingTriggeredActions())
+    {
+        FOGTurnTimelineEntryViewModel& Entry = Insertions.AddDefaulted_GetRef();
+        Entry.EntityId = Queued.OwnerUnitId;
+        Entry.ActionValue = State.CurrentActionValue;
+        Entry.Marker = TEXT("interrupt");
+    }
+    FOGTurnBattlePresentationViewModel View;
+    FString Error;
+    if (!FOGUiViewModelService::BuildTurnBattlePresentation(State, static_cast<float>(Rate),
+        Character->GetCinematicRepeatPolicy() != TEXT("never"), Insertions, {}, View, Error))
+    {
+        TimelineFrame->SetVisibility(ESlateVisibility::Collapsed);
+        return;
+    }
+
+    TMap<FOGEntityId, FOGCombatTimelineChange> RecentChanges;
+    TArray<FOGEntityId> ResolvedInterrupts;
+    const auto& Events = Battle.GetLog().GetEvents();
+    for (int32 Index = Events.Num() - 1; Index >= 0; --Index)
+    {
+        const FOGCombatLogEvent& Event = Events[Index];
+        if (Event.Type == EOGCombatLogEventType::ActionResolved)
+        {
+            for (const FOGCombatTimelineChange& Change : Event.TimelineChanges)
+                if (!RecentChanges.Contains(Change.ActorId)) RecentChanges.Add(Change.ActorId, Change);
+            if (Event.bInterrupt) ResolvedInterrupts.AddUnique(Event.SourceUnitId);
+        }
+        if (Event.Type == EOGCombatLogEventType::ActionDeclared && !Event.bInterrupt) break;
+    }
+
+    auto LabelFor = [&](const FOGEntityId& Id)
+    {
+        const int32 Index = State.Units.IndexOfByPredicate([&](const auto& Unit) { return Unit.UnitEntityId == Id; });
+        if (Index == INDEX_NONE) return FString(TEXT("Combatant"));
+        const FOGCombatUnitState& Unit = State.Units[Index];
+        if (Unit.UnitEntityId == Session.BoundRulerId) return FString(TEXT("Ruler"));
+        if (Unit.TeamIndex == Source.TeamIndex)
+        {
+            const auto* Identity = Session.OwnedRoster.FindByPredicate(
+                [&](const auto& Row) { return Row.IdentityId == Unit.IdentityId; });
+            if (Identity && !Identity->DisplayNameKey.IsEmpty()) return Identity->DisplayNameKey;
+        }
+        return FString::Printf(TEXT("%s %d"), Unit.TeamIndex == Source.TeamIndex ? TEXT("Ally") : TEXT("Opponent"), Index + 1);
+    };
+    auto AddEntry = [&](const FString& Label, const FLinearColor& Color)
+    {
+        auto* Text = WidgetTree->ConstructWidget<UTextBlock>();
+        Text->SetFont(BattleFont(15));
+        Text->SetText(FText::FromString(Label));
+        Text->SetColorAndOpacity(Color);
+        Text->SetMargin(FMargin(4, 2, 20, 2));
+        Timeline->AddChild(Text);
+    };
+
+    const float Scroll = Timeline->GetScrollOffset();
+    Timeline->ClearChildren();
+    const int32 Acting = Battle.SelectNextActingUnitIndex();
+    for (const auto& Entry : View.Timeline)
+    {
+        const FString Name = LabelFor(Entry.EntityId);
+        if (Entry.Marker == TEXT("interrupt"))
+        {
+            AddEntry(TEXT("Interrupt · ") + Name, Gold);
+            continue;
+        }
+        const bool bNext = State.Units.IsValidIndex(Acting) && State.Units[Acting].UnitEntityId == Entry.EntityId;
+        FString Text = bNext ? TEXT("Now · ") + Name : FString::Printf(TEXT("%s · AV %lld"), *Name,
+            static_cast<long long>(FMath::Max<int64>(0, Entry.ActionValue - State.CurrentActionValue)));
+        if (const auto* Change = RecentChanges.Find(Entry.EntityId))
+            Text += FString::Printf(TEXT(" · %s %lld"),
+                Change->After < Change->Before ? TEXT("Advance") : TEXT("Delay"),
+                static_cast<long long>(FMath::Abs(Change->After - Change->Before)));
+        AddEntry(Text, bNext ? Gold : Pale);
+    }
+    for (const FOGEntityId& Id : ResolvedInterrupts)
+        AddEntry(TEXT("Interrupt resolved · ") + LabelFor(Id), Gold);
+
+    Timeline->SetScrollOffset(Scroll);
+    TimelineFrame->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
 }
 
 void UOGNativeBattleWidget::ShowTurnTactics(const FOGNativeBattleCommandSet& Set, float Width)
@@ -710,6 +818,20 @@ void UOGNativeBattleWidget::Activate(FName Command,int32 TargetIndex)
     {
         EditTurnTactics(Command,TargetIndex);
         Signature.Reset(); Refresh(); return;
+    }
+    if (Command == TEXT("screen_speed"))
+    {
+        auto* Game = Character->GetGameInstance();
+        const auto* Core = Game ? Game->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
+        if (!Core) return;
+        const auto& Displayed = Core->GetPlayerTurnTactics();
+        auto Replacement = Displayed;
+        Replacement.PlaybackRate = Displayed.PlaybackRate % 3 + 1;
+        if (FOGPlayerTurnTactics::Save(Displayed, Replacement, LastActionMessage))
+            LastActionMessage.Reset();
+        Signature.Reset();
+        Refresh();
+        return;
     }
     if (Command==TEXT("screen_results_close"))
     {

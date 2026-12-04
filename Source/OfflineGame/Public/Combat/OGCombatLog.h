@@ -24,6 +24,16 @@ enum class EOGCombatLogEventType : uint8
 };
 
 USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGCombatTimelineChange
+{
+    GENERATED_BODY()
+
+    UPROPERTY(BlueprintReadOnly) FOGEntityId ActorId;
+    UPROPERTY(BlueprintReadOnly) int64 Before = 0;
+    UPROPERTY(BlueprintReadOnly) int64 After = 0;
+};
+
+USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGCombatLogEvent
 {
     GENERATED_BODY()
@@ -45,6 +55,9 @@ struct OFFLINEGAME_API FOGCombatLogEvent
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FString PayloadJson = TEXT("{}");
+
+    UPROPERTY(BlueprintReadOnly) TArray<FOGCombatTimelineChange> TimelineChanges;
+    UPROPERTY(BlueprintReadOnly) bool bInterrupt = false;
 };
 
 class OFFLINEGAME_API FOGCombatLog

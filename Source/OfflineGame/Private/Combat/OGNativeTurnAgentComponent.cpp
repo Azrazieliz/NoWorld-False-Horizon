@@ -367,7 +367,8 @@ void UOGNativeTurnAgentComponent::TickComponent(float DeltaTime, ELevelTick Tick
     if (IsTurnDecisionBlocked(*Battle)) return;
     const double Now = GetWorld()->GetTimeSeconds();
     if (ObservedSequence != Sequence || ReadyAtSeconds < 0.0)
-    { ObservedSequence = Sequence; ReadyAtSeconds = Now + ActivePolicy->DecisionDelaySeconds; }
+    { ObservedSequence = Sequence; ReadyAtSeconds = Now + ActivePolicy->DecisionDelaySeconds /
+        static_cast<double>(Core->GetPlayerTurnTactics().PlaybackRate); }
     if (Now < ReadyAtSeconds) return;
     FString Error;
     StepOwnTurn(Error);

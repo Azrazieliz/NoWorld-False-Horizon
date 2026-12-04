@@ -57,6 +57,7 @@ struct OFFLINEGAME_API FOGPlayerTurnPolicy
 struct OFFLINEGAME_API FOGPlayerTurnTactics
 {
     EOGPlayerTurnPreset Preset = EOGPlayerTurnPreset::Balanced;
+    int32 PlaybackRate = 1;
     TArray<FOGPlayerTurnPolicy> Policies;
 
     void CollectRules(const TArray<FOGEntityId>& Team, const TArray<FOGNativeBattleCommand>& Commands,
@@ -69,6 +70,6 @@ struct OFFLINEGAME_API FOGPlayerTurnTactics
 
     bool operator==(const FOGPlayerTurnTactics& Other) const
     {
-        return Preset == Other.Preset && Policies == Other.Policies;
+        return Preset == Other.Preset && PlaybackRate == Other.PlaybackRate && Policies == Other.Policies;
     }
 };
