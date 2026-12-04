@@ -5805,9 +5805,36 @@
       "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "1f3c1f52b27812a42640c38913392728dd19be15",
+      "system_ids": [
+        "M03",
+        "M09",
+        "M28",
+        "M32"
+      ],
+      "result": "The native formation area now equips, moves, clears and saves five Ruler Command positions. The preparation persists alongside the Ruler's other battle selections. Actual encounter startup admits only commands in that encounter's authorized set and uses declared defaults if the player did not save a loadout. Execution rechecks the original conditions.",
+      "remaining_player_visible_work": "Additional authored non-timeline command effects and previous-clear replay remain open.",
+      "source_paths": [
+        "Source/OfflineGame/Private/Combat/OGNativeEncounterDefinition.cpp",
+        "Source/OfflineGame/Private/Combat/OGRulerTurnCommand.cpp",
+        "Source/OfflineGame/Private/Combat/OGTurnFormationPresets.cpp",
+        "Source/OfflineGame/Private/Runtime/OGGameCoreNativeEncounters.cpp",
+        "Source/OfflineGame/Private/Runtime/OGGameCoreRulerTurnCommands.cpp",
+        "Source/OfflineGame/Private/UI/OGGate12NativeRulerFormation.cpp",
+        "Source/OfflineGame/Private/UI/OGNativeBattleWidget.cpp",
+        "Source/OfflineGame/Public/Combat/OGRulerTurnCommand.h",
+        "Source/OfflineGame/Public/Combat/OGTurnFormationPresets.h",
+        "Source/OfflineGame/Public/UI/OGGate12NativeRulerWidget.h"
+      ],
+      "five_star_reused_runtime": "Existing Ruler formation editor, canonical WorldStore preparation, installed definition library and real encounter assembly.",
+      "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "352ae030e05a4e9495363b92fefd600b029e52cc",
+  "continuation_last_source_commit": "1f3c1f52b27812a42640c38913392728dd19be15",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
