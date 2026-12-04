@@ -5394,9 +5394,35 @@
       "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "5577075009333c07754b541c133a3cb8830ef979",
+      "system_ids": [
+        "M19",
+        "M20",
+        "M28",
+        "M32"
+      ],
+      "result": "Project orders now preserve an optional typed phase plan with predecessor gates, minimum balances, resource inputs and outputs, and optional or required failure behavior. Canonical Project phase deadlines settle in order online and during offline catch-up. The existing WorldStore transaction records exactly-once costs, output balances, phase outcome and receipt; initial orders and due registrations commit together. Native Territory orders show the phase terms before issuance and the saved outcome afterward.",
+      "remaining_player_visible_work": "Integrate named assignee and location capability conditions through existing assignment and holding records, along with outstanding territory and civilization actions. Authored order sets are independent of this reusable runtime.",
+      "source_paths": [
+        "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+        "Source/OfflineGame/Private/Runtime/OGFoundationStrategicRuntime.cpp",
+        "Source/OfflineGame/Private/UI/OGGate12NativeRulerProjects.cpp",
+        "Source/OfflineGame/Private/World/OGProjectPhasePlan.cpp",
+        "Source/OfflineGame/Private/World/OGProjectService.cpp",
+        "Source/OfflineGame/Private/World/OGTerritoryProjectDefinition.cpp",
+        "Source/OfflineGame/Public/Runtime/OGCanonicalClockRuntime.h",
+        "Source/OfflineGame/Public/World/OGProjectPhasePlan.h",
+        "Source/OfflineGame/Public/World/OGTerritoryProjectDefinition.h"
+      ],
+      "five_star_reused_runtime": "Existing Territory Project definition library and native order review, canonical Clock and World Director, current SQLite Project phases and resource accounts.",
+      "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "3d996945a621abded113f88c4f21d4b279f31a13",
+  "continuation_last_source_commit": "5577075009333c07754b541c133a3cb8830ef979",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
