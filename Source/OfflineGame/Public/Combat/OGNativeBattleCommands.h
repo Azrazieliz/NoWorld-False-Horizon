@@ -42,7 +42,8 @@ public:
     static void RankLegalAutoActions(const FOGTurnBattle& Battle,
         const FOGCombatUnitState& Source,const FOGNativeBattleCommandSet& Set,
         TArray<FOGResolvedCombatAction>& Out,
-        const TArray<FOGPlayerTurnRule>& Rules = {});
+        const TArray<FOGPlayerTurnRule>& Rules = {},
+        EOGPlayerTurnPreset Preset = EOGPlayerTurnPreset::Balanced);
 
     /** Exact branch/mode motion route for a resolved canonical action.
      * UnbranchedFallback is never applied to a different Ultimate branch. */
