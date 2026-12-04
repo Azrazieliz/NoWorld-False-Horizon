@@ -5540,9 +5540,29 @@
       "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "71b8d09b3a173e67625ecdbe22955d9753fd49e1",
+      "system_ids": [
+        "M13",
+        "M19"
+      ],
+      "result": "The actual World interaction can survey an exact original ecology instance whose installed rule binds it to a canonical location. The action records the source, the observing owned character and the Ruler's durable knowledge together, and keeps the source available for harvesting. The contextual HUD switches from Survey to Harvest for that known source.",
+      "remaining_player_visible_work": "Use verified source state and Ruler knowledge in Gathering Dispatch and causal reintroduction.",
+      "source_paths": [
+        "Source/OfflineGame/Private/World/OGEcologyHarvest.cpp",
+        "Source/OfflineGame/Private/World/OGEcologySourceState.cpp",
+        "Source/OfflineGame/Private/World/OGEcologySourceState.h",
+        "Source/OfflineGame/Private/World/OGGate02R1RealSourceRuntime.cpp",
+        "Source/OfflineGame/Public/World/OGEcologyHarvest.h"
+      ],
+      "five_star_reused_runtime": "Original Gate02 source instance hit resolution, deterministic WorldStore IDs, existing World input/HUD and XR interaction, knowledge facts and committed World events.",
+      "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "6ce32baf9f597ee03ba0d8e6ecc70d6128004693",
+  "continuation_last_source_commit": "71b8d09b3a173e67625ecdbe22955d9753fd49e1",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
