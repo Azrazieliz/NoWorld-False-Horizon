@@ -5673,9 +5673,32 @@
       "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "dd4aca63f1b8cce68e7a1a7fd04023997e13936f",
+      "system_ids": [
+        "M03",
+        "M09",
+        "M14",
+        "M26",
+        "M32"
+      ],
+      "result": "The live native Turn HUD can show the action the actual opponent is already staging. An exact skill and branch label becomes available to this Ruler after a committed hostile action is observed by an owned field recipient. The observation and evidence are written with the real combat transaction and survive future encounters.",
+      "remaining_player_visible_work": "Other enemy knowledge acquisition mechanisms and broader differentiated behavior remain separate scope.",
+      "source_paths": [
+        "Source/OfflineGame/Private/Combat/OGCombatIntentKnowledge.cpp",
+        "Source/OfflineGame/Private/Combat/OGCombatIntentKnowledge.h",
+        "Source/OfflineGame/Private/Runtime/OGGameCoreSubsystem.cpp",
+        "Source/OfflineGame/Private/UI/OGNativeBattleWidget.cpp",
+        "Source/OfflineGame/Public/Combat/OGTurnContactActionComponent.h"
+      ],
+      "five_star_reused_runtime": "Original opponent policy and authored contact playback, canonical decisions and action journals, typed skill labels, owned battle projection and existing knowledge facts.",
+      "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "93085bd46200231ea61d319035c58b8fa05e0d9d",
+  "continuation_last_source_commit": "dd4aca63f1b8cce68e7a1a7fd04023997e13936f",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
