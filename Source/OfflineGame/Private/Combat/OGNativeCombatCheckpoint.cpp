@@ -7,7 +7,7 @@
 
 namespace
 {
-constexpr int32 CheckpointVersion=2;
+constexpr int32 CheckpointVersion=3;
 enum ECallbackRequirement : uint32 { IdentityCallback=1,ConditionCallback=2,RankCallback=4,BloodCallback=8,
     RevivalCallback=16,FieldCallback=32,ContestCallback=64 };
 constexpr int32 MaximumCheckpointBytes=16*1024*1024;
@@ -124,7 +124,11 @@ public:
         F.Map(B.LastEffectiveHpDamage);
         F.Array(B.Log.Events); F.Field(B.Log.NextSequence);
         F.Array(B.TriggerRuntime.Bindings); F.Field(B.TriggerRuntime.NextQueueSequence);
-        if (Version<2) return; // Original generic images retain their exact prefix.
+        if (Version<2)
+        {
+            if (Archive.IsLoading()) B.Log.RecoverLegacyContributions();
+            return; // Original generic images retain their exact prefix.
+        }
         F.Field(Required); F.Field(B.AcceptedBleedFamilyId);
         F.MapWith(B.LuminousFields,[&](auto& V)
         {
@@ -158,6 +162,13 @@ public:
         });
         F.ArrayWith(B.LuminousDawnBarriers,[&](auto& V)
         { F.Field(V.GrantingManifestation); F.Field(V.Beneficiary); F.Field(V.Remaining); F.Field(V.ExpiresAfterOwnerAction); });
+        if (Version >= 3)
+        {
+            F.Map(B.Log.Contributions);
+            F.Field(B.Log.bRecapPartial);
+        }
+        else if (Archive.IsLoading())
+            B.Log.RecoverLegacyContributions();
     }
     static bool Validate(const FOGTurnBattle& B,FString& Error)
     {
@@ -227,6 +238,9 @@ public:
             Casters.Add(Owner->UnitEntityId);
             for (int32 Step:C.CompletedSteps) if (!C.Specification.Steps.IsValidIndex(Step)) return Bad();
         }
+        for (const auto& Entry : B.Log.Contributions)
+            if (!Entry.Key.IsValid() || Entry.Value.DirectDamage.GetSign() < 0 ||
+                Entry.Value.PeriodicDamage.GetSign() < 0 || Entry.Value.Healing.GetSign() < 0) return Bad();
         int64 Previous=-1;
         for (const auto& E:B.Log.Events)
         { if (E.Sequence<=Previous || E.Sequence>=B.Log.NextSequence) return Bad(); Previous=E.Sequence; }
@@ -265,7 +279,7 @@ bool FOGTurnBattle::RestoreNativeCheckpointWithBindings(const TArray<uint8>& Byt
     { Error=TEXT("Native encounter checkpoint size is invalid."); return false; }
     FMemoryReader Envelope(Bytes,true); int32 Version=0; uint32 Crc=0;
     Envelope<<Version; Envelope<<Crc;
-    if ((Version!=1 && Version!=CheckpointVersion) || Crc!=FCrc::MemCrc32(Bytes.GetData()+8,Bytes.Num()-8))
+    if ((Version<1 || Version>CheckpointVersion) || Crc!=FCrc::MemCrc32(Bytes.GetData()+8,Bytes.Num()-8))
     { Error=TEXT("Native encounter checkpoint version or integrity differs; saved bytes preserved."); return false; }
     TArray<uint8> Payload; Payload.Append(Bytes.GetData()+8,Bytes.Num()-8);
     FMemoryReader Memory(Payload,true); FObjectAndNameAsStringProxyArchive Archive(Memory,false);

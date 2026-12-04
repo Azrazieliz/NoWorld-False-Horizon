@@ -193,15 +193,57 @@ void UOGNativeBattleWidget::Refresh()
         Resources->SetText(FText::GetEmpty());
         if (HealthBar) HealthBar->SetVisibility(ESlateVisibility::Collapsed);
         if (UltimateBar) UltimateBar->SetVisibility(ESlateVisibility::Collapsed);
-        Feedback->SetText(FText::FromString(Outcome.RewardEventIds.IsEmpty()?TEXT("Encounter complete."):TEXT("Rewards saved.")));
+        FString ResultFeedback = Outcome.RewardEventIds.IsEmpty() ? TEXT("Encounter complete.") : TEXT("Rewards saved.");
+        if (Battle->GetLog().IsRecapPartial())
+            ResultFeedback += TEXT(" Some totals from before recovery are unavailable.");
+        Feedback->SetText(FText::FromString(ResultFeedback));
         const float Width=FMath::Max(200.f,ViewWidth*.90f-32.f); Commands->SetWrapSize(Width);
         AddButton(Commands,TEXT("CONTINUE"),TEXT("Return to the World."),TEXT("screen_results_close"),INDEX_NONE,true,false,Width);
         AddButton(Commands,TEXT("RULER"),TEXT("Open your Ruler screen."),TEXT("screen_ruler"),INDEX_NONE,true,false,Width);
-        for (const auto& Line:Outcome.RewardLines)
+        auto AddResultLine = [&](const FString& Line, const FLinearColor& Color)
         {
-            auto* Bounds=WidgetTree->ConstructWidget<USizeBox>(); Bounds->SetWidthOverride(Width); Bounds->SetMinDesiredHeight(40);
-            auto* Text=WidgetTree->ConstructWidget<UTextBlock>(); Text->SetFont(BattleFont(17)); Text->SetColorAndOpacity(Gold);
-            Text->SetAutoWrapText(true); Text->SetText(FText::FromString(Line)); Bounds->AddChild(Text); Commands->AddChildToWrapBox(Bounds);
+            auto* Bounds = WidgetTree->ConstructWidget<USizeBox>();
+            Bounds->SetWidthOverride(Width);
+            Bounds->SetMinDesiredHeight(40);
+            auto* Text = WidgetTree->ConstructWidget<UTextBlock>();
+            Text->SetFont(BattleFont(17));
+            Text->SetColorAndOpacity(Color);
+            Text->SetAutoWrapText(true);
+            Text->SetText(FText::FromString(Line));
+            Bounds->AddChild(Text);
+            Commands->AddChildToWrapBox(Bounds);
+        };
+        for (const FString& Line : Outcome.RewardLines)
+            AddResultLine(Line, Gold);
+        if (State.ExecutionMode == EOGCombatExecutionMode::Turn)
+        {
+            for (const FOGCombatUnitState& Unit : State.Units)
+            {
+                bool bOwned = false;
+                FString Error;
+                if (!Core->TryIsPlayerBattleParticipant(Unit.UnitEntityId, bOwned, Error) || !bOwned) continue;
+                FString Name = Unit.UnitEntityId == Session->BoundRulerId ? TEXT("Ruler") : TEXT("Manifestation");
+                const auto* Identity = Session->OwnedRoster.FindByPredicate(
+                    [&](const auto& Row) { return Row.IdentityId == Unit.IdentityId; });
+                if (Identity && Unit.UnitEntityId != Session->BoundRulerId)
+                {
+                    if (!Identity->DisplayNameKey.IsEmpty()) Name = Identity->DisplayNameKey;
+                    const int32 CopyIndex = Identity->Manifestations.IndexOfByPredicate(
+                        [&](const auto& Row) { return Row.ManifestationId == Unit.UnitEntityId; });
+                    if (Identity->Manifestations.IsValidIndex(CopyIndex))
+                    {
+                        const FString& Build = Identity->Manifestations[CopyIndex].BuildLabel;
+                        if (!Build.IsEmpty()) Name += TEXT(" · ") + Build;
+                        else if (Identity->ManifestationCount > 1)
+                            Name += FString::Printf(TEXT(" · %d"), CopyIndex + 1);
+                    }
+                }
+                const auto Totals = Battle->GetLog().GetContribution(Unit.UnitEntityId);
+                AddResultLine(FString::Printf(TEXT("%s\nDamage %s   ·   Over time %s   ·   Healing %s"),
+                    *Name, *FOGUiNumberFormatter::Format(Totals.DirectDamage, true, false),
+                    *FOGUiNumberFormatter::Format(Totals.PeriodicDamage, true, false),
+                    *FOGUiNumberFormatter::Format(Totals.Healing, true, false)), Pale);
+            }
         }
         return;
     }

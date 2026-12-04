@@ -726,7 +726,8 @@ bool FOGTurnBattle::ApplyDamage(
     const FOGEntityId& TargetUnitId,
     const FOGLargeNumber& Amount,
     const FOGContentId& SkillId,
-    FString& OutError)
+    FString& OutError,
+    bool bPeriodicContribution)
 {
     OutError.Reset();
 
@@ -814,6 +815,7 @@ bool FOGTurnBattle::ApplyDamage(
         : FString::Printf(TEXT("{\"amount\":\"%s\",\"dawn_barrier_absorbed\":\"%s\",\"native_barrier_absorbed\":\"%s\",\"nominal\":\"%s\"}"),
               *EffectiveAmount.ToDebugString(),*DawnAbsorbed.ToDebugString(),*NativeAbsorbed.ToDebugString(),
               *Amount.ToDebugString());
+    Log.RecordDamage(SourceUnitId, LastEffectiveHpDamage.FindRef(TargetUnitId), bPeriodicContribution);
     const int64 DamageSequence=Log.GetNextSequence();
     Log.Append(MoveTemp(Damage));
 
@@ -932,6 +934,7 @@ bool FOGTurnBattle::ApplyHealing(
     Healing.PayloadJson = FString::Printf(
         TEXT("{\"amount\":\"%s\",\"nominal_healing\":\"%s\"}"),
         *ActuallyRestored.ToDebugString(),*Amount.ToDebugString());
+    Log.RecordHealing(SourceUnitId, ActuallyRestored);
     const int64 HealingSequence=Log.GetNextSequence();
     Log.Append(MoveTemp(Healing));
     if (ActuallyRestored.GetSign()>0)

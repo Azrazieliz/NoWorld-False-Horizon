@@ -321,7 +321,7 @@ bool FOGTurnBattle::ProcessNativeEffectOwnerAction(const FOGEntityId& Owner,FStr
                 int32 Rank=10000;
                 if (!ResolveRankSuppressionMultiplier(Instance.SourceUnitId,Entry.Target,OGRankSuppressionChannels::Damage(),Rank,Error)) return false;
                 Amount=FOGLargeNumber::ScaleByBasisPoints(Amount,Rank);
-                if (!ApplyDamage(Instance.SourceUnitId,Entry.Target,Amount,Instance.SourceSkillId,Error)) return false;
+                if (!ApplyDamage(Instance.SourceUnitId,Entry.Target,Amount,Instance.SourceSkillId,Error,true)) return false;
             }
             else if (!ApplyHealing(Instance.SourceUnitId,Entry.Target,Amount,Instance.SourceSkillId,Error)) return false;
             RecordNativeEffect(EOGCombatLogEventType::EffectTicked,Instance.SourceUnitId,Entry.Target,Instance.SourceSkillId,Instance,TEXT("owner_action_end"));
