@@ -5776,9 +5776,38 @@
       "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "352ae030e05a4e9495363b92fefd600b029e52cc",
+      "system_ids": [
+        "M03",
+        "M09",
+        "M28",
+        "M32"
+      ],
+      "result": "Turn encounters can supply five command slots, and the live battle UI opens those exact commands and selects their actual targets. Timeline commands require the Ruler's owned skill state, any specified secured location, decision window, stated cost and command-specific recharge or use limit. Timeline mutation, cost, receipt, and recovery checkpoint commit together. The Ruler issues commands independently of ordinary roster actions.",
+      "remaining_player_visible_work": "Continue reusable player loadout preparation and other approved Ruler Command effect families.",
+      "source_paths": [
+        "Source/OfflineGame/Private/Combat/OGNativeCombatCheckpoint.cpp",
+        "Source/OfflineGame/Private/Combat/OGNativeEncounterDefinition.cpp",
+        "Source/OfflineGame/Private/Combat/OGRulerTurnCommand.cpp",
+        "Source/OfflineGame/Private/Combat/OGTurnBattle.cpp",
+        "Source/OfflineGame/Private/Runtime/OGGameCoreEncounterRecovery.cpp",
+        "Source/OfflineGame/Private/Runtime/OGGameCoreRulerTurnCommands.cpp",
+        "Source/OfflineGame/Private/UI/OGNativeBattleWidget.cpp",
+        "Source/OfflineGame/Public/Combat/OGNativeEncounterDefinition.h",
+        "Source/OfflineGame/Public/Combat/OGRulerTurnCommand.h",
+        "Source/OfflineGame/Public/Combat/OGTurnBattle.h",
+        "Source/OfflineGame/Public/Runtime/OGGameCoreSubsystem.h",
+        "Source/OfflineGame/Public/UI/OGNativeBattleWidget.h"
+      ],
+      "five_star_reused_runtime": "Canonical encounter definitions and native Turn order, owned skill and territory authority, WorldStore balance and battle snapshots, flat and spatial Battle widget.",
+      "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "6237e2a5f930625e5461b13a6e89f0f128316e06",
+  "continuation_last_source_commit": "352ae030e05a4e9495363b92fefd600b029e52cc",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
