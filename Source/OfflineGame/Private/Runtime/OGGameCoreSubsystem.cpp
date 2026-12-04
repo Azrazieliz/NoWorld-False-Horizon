@@ -1,5 +1,6 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Combat/OGCombatIntentKnowledge.h"
+#include "Combat/OGTurnFormationPresets.h"
 #include "Combat/OGTurnContactActionComponent.h"
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Runtime/OGPlayerProfileSettings.h"
@@ -1225,6 +1226,9 @@ bool UOGGameCoreSubsystem::StartOwnedLuminousTurnBattle(
         if (!FOGOwnedEquipmentService(*WorldStore).ProjectCombatUnit(Unit, OutError) ||
             !FOGCharacterDevelopmentService(*WorldStore).ProjectCombatUnit(Unit, OutError) ||
             !FOGCombatVitalityService(*WorldStore).Project(Unit,OutError)) return false;
+    FString FormationError;
+    if (!FOGTurnFormationPresets::ApplyToOpening(*WorldStore, RulerId, DevelopedState, FormationError))
+        UE_LOG(LogOfflineGame, Warning, TEXT("Turn formation could not be loaded. %s"), *FormationError);
     TArray<FOGNativePassiveBinding> NativePassives;
     auto* Definitions=UOGDefinitionLibrary::Get();
     for (const auto& Unit:DevelopedState.Units)
