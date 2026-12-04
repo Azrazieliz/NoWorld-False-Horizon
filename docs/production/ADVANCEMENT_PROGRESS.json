@@ -5585,9 +5585,31 @@
       "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "f0c5bc0cdf104cb233789c4591ce0adfdc0e8f10",
+      "system_ids": [
+        "M13",
+        "M28",
+        "M32"
+      ],
+      "result": "A native Project phase can reintroduce an exact surveyed depleted source through an enabled migration, reproduction, or preserved-stock rule. Resolution requires originally bound compatible sources, effective control, actual living donor or consumed viable stock, and phase dependencies. Migration transfers occupancy, reproduction preserves the donor, and paired source states, costs and events settle together. The Orders UI presents the mechanism and outcome and the original population streams back from WorldStore.",
+      "remaining_player_visible_work": "Source harvesting, surveying, delegation and causal restoration are implemented. Other ecology, environmental variation and content-specific bindings are separate outstanding scope.",
+      "source_paths": [
+        "Source/OfflineGame/Private/UI/OGGate12NativeRulerProjects.cpp",
+        "Source/OfflineGame/Private/World/OGEcologyHarvest.cpp",
+        "Source/OfflineGame/Private/World/OGProjectPhasePlan.cpp",
+        "Source/OfflineGame/Private/World/OGProjectService.cpp",
+        "Source/OfflineGame/Public/World/OGEcologyHarvest.h",
+        "Source/OfflineGame/Public/World/OGProjectPhasePlan.h"
+      ],
+      "five_star_reused_runtime": "Conditional Project phases and native Orders UI, authoritative claims and control, canonical stocks, original streamed sources and their existing WorldStore identities and knowledge, committed event feed.",
+      "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "1d7fb6fc52e7974def25756cf03258dc3177cf0d",
+  "continuation_last_source_commit": "f0c5bc0cdf104cb233789c4591ce0adfdc0e8f10",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
