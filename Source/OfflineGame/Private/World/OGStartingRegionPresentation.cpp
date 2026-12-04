@@ -10899,7 +10899,8 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 
     if (HandleFoundationDiagnosticClick(BoxName, Character))
     { Character->RefreshFoundationInputState(); return; }
-    Character->FindComponentByClass<UOGSemanticAudioRuntime>()->PlaySemanticEvent(TEXT("ui.activate"), Character->GetActorLocation());
+    if (auto* Audio = Character->FindComponentByClass<UOGSemanticAudioRuntime>())
+        Audio->PlaySemanticEvent(TEXT("ui.activate"), Character->GetActorLocation());
     if (BoxName.ToString().StartsWith(TEXT("OG.Turn.")) &&
         Character->FindComponentByClass<UOGDiagnosticCombatComponent>()->IsInTurn())
     {

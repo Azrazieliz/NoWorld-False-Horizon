@@ -61,7 +61,11 @@ public:
 protected:
     virtual void NativeOnInitialized() override;
 
+    virtual void NativeTick(const FGeometry& MyGeometry, float DeltaSeconds) override;
+
 private:
+    void RefreshWorldActions();
+    float RefreshDelay = 0.f;
     UPROPERTY(Transient) TObjectPtr<UTextBlock> StatusLine;
     UPROPERTY(Transient) TMap<FName, TObjectPtr<UTextBlock>> Labels;
 };

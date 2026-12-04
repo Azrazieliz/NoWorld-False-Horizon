@@ -85,11 +85,11 @@ void UOGImmersiveControls::NativeOnInitialized()
     auto* Body = WidgetTree->ConstructWidget<UVerticalBox>();
     Scroll->AddChild(Body);
 
-    auto Add = [&](const TCHAR* Label, const TCHAR* Command)
+    auto Add = [&](const FString& Label, FName Command)
     {
         auto* Button = WidgetTree->ConstructWidget<UOGImmersiveControlButton>();
         Button->Menu = this;
-        Button->Command = FName(Command);
+        Button->Command = Command;
         Button->OnClicked.AddDynamic(Button, &UOGImmersiveControlButton::Execute);
         auto* Text = WidgetTree->ConstructWidget<UTextBlock>();
         Text->SetText(FText::FromString(Label));
@@ -107,10 +107,20 @@ void UOGImmersiveControls::NativeOnInitialized()
     Add(TEXT("Exit VR"), TEXT("exit"));
     Add(TEXT("Interact"), TEXT("OG.World.Interact"));
     Add(TEXT("Jump or ascend"), TEXT("xr.jump"));
-    Add(TEXT("Descend"), TEXT("OG.World.Descend"));
+    Add(TEXT("Descend"), TEXT("xr.world.descend"));
     Add(TEXT("Dodge"), TEXT("xr.dodge"));
     Add(TEXT("Attack"), TEXT("xr.attack"));
     Add(TEXT("Aim"), TEXT("OG.World.Aim"));
+    Add(TEXT("Target lock"), TEXT("xr.world.lock"));
+    Add(TEXT("Skill 1"), TEXT("xr.world.skill1"));
+    Add(TEXT("Skill 2"), TEXT("xr.world.skill2"));
+    Add(TEXT("Ultimate"), TEXT("xr.world.ultimate"));
+    for (int32 Slot = 0; Slot < 3; ++Slot)
+    {
+        const FString Name = Slot == 0 ? FString(TEXT("Protagonist")) : FString::Printf(TEXT("Companion %d"), Slot);
+        Add(TEXT("Switch to ") + Name, FName(*FString::Printf(TEXT("xr.world.switch.%d"), Slot)));
+        Add(Name + TEXT(" follow-up"), FName(*FString::Printf(TEXT("xr.world.followup.%d"), Slot)));
+    }
     Add(TEXT("Interaction hand"), TEXT("xr.hand"));
     Add(TEXT("Turn mode"), TEXT("xr.turn"));
     Add(TEXT("Movement mode"), TEXT("xr.teleport"));
@@ -121,6 +131,12 @@ void UOGImmersiveControls::NativeOnInitialized()
     Add(TEXT("Panel scale"), TEXT("xr.scale"));
     Add(TEXT("Camera effects"), TEXT("xr.effects"));
     Add(TEXT("Subtitles"), TEXT("xr.subtitles"));
+    Add(TEXT("Subtitle style"), TEXT("xr.captions"));
+    Add(TEXT("Text readability"), TEXT("xr.readability"));
+    Add(TEXT("Color accessibility"), TEXT("xr.colors"));
+    Add(TEXT("Haptics"), TEXT("xr.haptics"));
+    Add(TEXT("Lower volume"), TEXT("xr.volume_down"));
+    Add(TEXT("Raise volume"), TEXT("xr.volume_up"));
 
     StatusLine = WidgetTree->ConstructWidget<UTextBlock>();
     StatusLine->SetAutoWrapText(true);
@@ -135,13 +151,7 @@ void UOGImmersiveControls::RefreshLabels()
     const auto* VR = GetGameInstance() ? GetGameInstance()->GetSubsystem<UOGImmersivePresentationSubsystem>() : nullptr;
     if (!VR) return;
     const auto& Settings = VR->GetSettings();
-    const auto* Mode = GetGameInstance()->GetSubsystem<UOGPresentationModeSubsystem>();
-    const bool bWorld = Mode && Mode->GetMode() == EOGPresentationMode::World;
-    for (const FName Command : {FName(TEXT("OG.World.Interact")), FName(TEXT("xr.jump")),
-        FName(TEXT("OG.World.Descend")), FName(TEXT("xr.dodge")), FName(TEXT("xr.attack")), FName(TEXT("OG.World.Aim")),
-        FName(TEXT("OG.World.Ruler")), FName(TEXT("OG.Pause.Toggle"))})
-        if (auto* Entry = Labels.Find(Command); Entry && *Entry && (*Entry)->GetParent())
-            (*Entry)->GetParent()->SetVisibility(bWorld ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+    RefreshWorldActions();
 
     auto Set = [&](const TCHAR* Command, const FString& Label)
     {
@@ -164,7 +174,59 @@ void UOGImmersiveControls::RefreshLabels()
         {
             Set(TEXT("xr.subtitles"), FString(TEXT("Subtitles · ")) + (Pawn->GetSubtitlesEnabled() ? TEXT("On") : TEXT("Off")));
             Set(TEXT("OG.Pause.Toggle"), Pawn->IsFoundationPauseMenuOpen() ? TEXT("Resume") : TEXT("Pause"));
+            Set(TEXT("xr.captions"), TEXT("Subtitle style · ") + Pawn->GetSubtitlePresentation().ToString().Replace(TEXT("_"), TEXT(" ")));
+            Set(TEXT("xr.readability"), TEXT("Text readability · ") + Pawn->GetUiReadabilityProfile().ToString().Replace(TEXT("_"), TEXT(" ")));
+            Set(TEXT("xr.colors"), TEXT("Color accessibility · ") + Pawn->GetColorVisionProfile().ToString());
+            Set(TEXT("xr.haptics"), FString(TEXT("Haptics · ")) + (Pawn->GetHapticsEnabled() ? TEXT("On") : TEXT("Off")));
+            const int32 Volume = FMath::RoundToInt(Pawn->GetMasterVolume() * 100.f);
+            Set(TEXT("xr.volume_down"), FString::Printf(TEXT("Lower volume · %d%%"), Volume));
+            Set(TEXT("xr.volume_up"), FString::Printf(TEXT("Raise volume · %d%%"), Volume));
         }
+}
+
+void UOGImmersiveControls::NativeTick(const FGeometry& Geometry, float DeltaSeconds)
+{
+    Super::NativeTick(Geometry, DeltaSeconds);
+    RefreshDelay -= DeltaSeconds;
+    if (RefreshDelay > 0.f) return;
+    RefreshDelay = .2f;
+    RefreshWorldActions();
+}
+
+void UOGImmersiveControls::RefreshWorldActions()
+{
+    const auto* Mode = GetGameInstance() ? GetGameInstance()->GetSubsystem<UOGPresentationModeSubsystem>() : nullptr;
+    const auto* Player = GetOwningPlayer();
+    const auto* Pawn = Player ? Cast<AOGWorldPrototypeCharacter>(Player->GetPawn()) : nullptr;
+    const bool bWorld = Mode && Mode->GetMode() == EOGPresentationMode::World && Pawn;
+    const bool bAction = bWorld && Pawn->IsFoundationWorldInputAllowed();
+    const bool bExistingBattlePanel = bWorld && Pawn->HasNativeOwnedLuminousEncounter();
+    const auto Show = [&](FName Command, bool bShow)
+    {
+        const auto* Entry = Labels.Find(Command);
+        if (!Entry || !*Entry) return;
+        auto* Button = (*Entry)->GetParent();
+        const auto Visibility = bShow ? ESlateVisibility::Visible : ESlateVisibility::Collapsed;
+        if (Button && Button->GetVisibility() != Visibility) Button->SetVisibility(Visibility);
+    };
+    for (const FName Command : {FName(TEXT("OG.World.Interact")), FName(TEXT("xr.jump")),
+        FName(TEXT("xr.dodge")), FName(TEXT("xr.attack")), FName(TEXT("OG.World.Aim")), FName(TEXT("xr.world.lock"))})
+        Show(Command, bAction);
+
+    Show(TEXT("OG.World.Ruler"), bWorld);
+    Show(TEXT("OG.Pause.Toggle"), bWorld);
+    Show(TEXT("xr.world.descend"), bAction && Pawn->ShouldShowTraversalDownForHud());
+    Show(TEXT("xr.world.skill1"), bAction && !bExistingBattlePanel && Pawn->HasSkillSlotForHud(0));
+    Show(TEXT("xr.world.skill2"), bAction && !bExistingBattlePanel && Pawn->HasSkillSlotForHud(1));
+    Show(TEXT("xr.world.ultimate"), bAction && !bExistingBattlePanel && Pawn->HasUltimateForHud());
+    for (int32 Slot = 0; Slot < 3; ++Slot)
+    {
+        const bool bOther = bAction && Slot < Pawn->GetPartySlotCountForHud() &&
+            Slot != Pawn->GetControlledPartySlotForHud() && Pawn->IsPartySlotAvailableForHud(Slot) &&
+            !Pawn->IsPartySlotDefeatedForHud(Slot);
+        Show(FName(*FString::Printf(TEXT("xr.world.switch.%d"), Slot)), bOther);
+        Show(FName(*FString::Printf(TEXT("xr.world.followup.%d"), Slot)), bOther && Pawn->IsPartySlotQteReadyForHud(Slot));
+    }
 }
 
 void UOGImmersiveControls::SetPresentationStatus(const FString& Status)

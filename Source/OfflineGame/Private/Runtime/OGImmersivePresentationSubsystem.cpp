@@ -304,6 +304,11 @@ void UOGImmersivePresentationSubsystem::UpdateTrackedInput(APlayerController& Co
     const bool Attack = ControllerPressed(Controller, ActionHand, {TEXT("Grip_Click"), TEXT("Squeeze_Click")}) ||
         ControllerAxis(Controller, ActionHand, TEXT("Squeeze_Axis"), TEXT("Grip_Axis")) > .7f;
     const bool Dodge = ControllerPressed(Controller, MoveHand, {TEXT("A_Click"), TEXT("X_Click"), TEXT("FaceButton1")});
+    const bool Sprint = Rig->Motion(MoveHand)->IsTracked() &&
+        ControllerPressed(Controller, MoveHand, {TEXT("Thumbstick_Click"), TEXT("Trackpad_Click")});
+    const bool Descend = Rig->Motion(MoveHand)->IsTracked() &&
+        (ControllerPressed(Controller, MoveHand, {TEXT("Grip_Click"), TEXT("Squeeze_Click")}) ||
+            ControllerAxis(Controller, MoveHand, TEXT("Squeeze_Axis"), TEXT("Grip_Axis")) > .7f);
     bool Select[2] = {};
     for (int32 Hand = 0; Hand < 2; ++Hand)
     {
@@ -319,7 +324,7 @@ void UOGImmersivePresentationSubsystem::UpdateTrackedInput(APlayerController& Co
 
     if (bAwaitNeutral)
     {
-        bAwaitNeutral = Menu || Jump || Attack || Dodge || Select[0] || Select[1];
+        bAwaitNeutral = Menu || Jump || Attack || Dodge || Sprint || Descend || Select[0] || Select[1];
         if (bAwaitNeutral) return;
     }
     if (Menu && !bMenuDown) SetControlsVisible(!bControlsVisible);
@@ -362,6 +367,12 @@ void UOGImmersivePresentationSubsystem::UpdateTrackedInput(APlayerController& Co
         bSelectDown[Hand] = Select[Hand];
     }
 
+    const bool bSprint = bWorldInput && Sprint;
+    const bool bDescend = bWorldInput && Descend && Pawn->ShouldShowTraversalDownForHud();
+    if (Pawn && bSprint != bSprintDown) Pawn->HandleWorldHudControl(TEXT("OG.World.Sprint"), bSprint);
+    if (Pawn && bDescend != bDescendDown) Pawn->HandleWorldHudControl(TEXT("OG.World.Descend"), bDescend);
+    bSprintDown = bSprint;
+    bDescendDown = bDescend;
     if (Pawn && bJumpDown && (!Jump || !bWorldInput)) Pawn->HandleWorldHudControl(TEXT("OG.World.Jump"), false);
     if (bWorldInput && Jump && !bJumpDown) Pawn->HandleWorldHudControl(TEXT("OG.World.Jump"), true);
     if (bWorldInput && Attack && !bAttackDown) Pawn->HandleWorldHudControl(TEXT("OG.World.Attack"), true);
@@ -452,8 +463,13 @@ bool UOGImmersivePresentationSubsystem::ChangeComfortSetting(FName Command)
 
 void UOGImmersivePresentationSubsystem::ReleaseHeldInput()
 {
-    if (auto* Pawn = InputPawn.Get(); Pawn && (bJumpDown || JumpReleaseAt > 0.))
-        Pawn->HandleWorldHudControl(TEXT("OG.World.Jump"), false);
+    if (auto* Pawn = InputPawn.Get())
+    {
+        if (bJumpDown || JumpReleaseAt > 0.) Pawn->HandleWorldHudControl(TEXT("OG.World.Jump"), false);
+        if (bSprintDown) Pawn->HandleWorldHudControl(TEXT("OG.World.Sprint"), false);
+        if (bDescendDown) Pawn->HandleWorldHudControl(TEXT("OG.World.Descend"), false);
+    }
+    bSprintDown = bDescendDown = false;
     JumpReleaseAt = 0.;
     for (int32 Hand = 0; Hand < 2; ++Hand)
     {
@@ -583,7 +599,48 @@ void UOGImmersivePresentationSubsystem::InvokeWorldControl(FName Command)
         if (Controls) Controls->RefreshLabels();
         return;
     }
+    if (auto* Pawn = InputPawn.Get())
+    {
+        bool bProfileChanged = true;
+        if (Command == TEXT("xr.captions")) Pawn->CycleSubtitlePresentation();
+        else if (Command == TEXT("xr.readability")) Pawn->CycleUiReadabilityProfile();
+        else if (Command == TEXT("xr.colors")) Pawn->CycleColorVisionProfile();
+        else if (Command == TEXT("xr.haptics")) Pawn->ToggleHaptics();
+        else if (Command == TEXT("xr.volume_down")) Pawn->AdjustMasterVolume(-.1f);
+        else if (Command == TEXT("xr.volume_up")) Pawn->AdjustMasterVolume(.1f);
+        else bProfileChanged = false;
+        if (bProfileChanged)
+        {
+            if (Controls) Controls->RefreshLabels();
+            return;
+        }
+    }
     if (ChangeComfortSetting(Command)) return;
+    const FString Action = Command.ToString();
+    if (Action.StartsWith(TEXT("xr.world.")))
+    {
+        auto* Pawn = InputPawn.Get();
+        if (!Pawn || !Pawn->IsFoundationWorldInputAllowed()) return;
+        SetControlsVisible(false);
+        if (Command == TEXT("xr.world.lock")) Pawn->HandleWorldHudControl(TEXT("OG.World.Lock"), true);
+        else if (Command == TEXT("xr.world.descend")) Pawn->TriggerTraversalDownPulse();
+        else if (Command == TEXT("xr.world.skill1")) Pawn->TriggerSkillFromHud(0);
+        else if (Command == TEXT("xr.world.skill2")) Pawn->TriggerSkillFromHud(1);
+        else if (Command == TEXT("xr.world.ultimate")) Pawn->TriggerUltimateFromHud();
+        else
+        {
+            for (int32 Slot = 0; Slot < FMath::Min(3, Pawn->GetPartySlotCountForHud()); ++Slot)
+            {
+                if (!Pawn->IsPartySlotAvailableForHud(Slot) || Pawn->IsPartySlotDefeatedForHud(Slot) ||
+                    Slot == Pawn->GetControlledPartySlotForHud()) continue;
+                if (Action == FString::Printf(TEXT("xr.world.switch.%d"), Slot))
+                    Pawn->TriggerPartySwitchFromHud(Slot);
+                else if (Action == FString::Printf(TEXT("xr.world.followup.%d"), Slot) && Pawn->IsPartySlotQteReadyForHud(Slot))
+                    Pawn->TriggerQteFromHud(Slot);
+            }
+        }
+        return;
+    }
     if (Command == TEXT("xr.jump") || Command == TEXT("xr.dodge") || Command == TEXT("xr.attack"))
     {
         SetControlsVisible(false);

@@ -94,6 +94,8 @@ private:
     bool bWidgetDown[2] = {};
     bool bNeutralHand[2] = {true, true};
     bool bJumpDown = false;
+    bool bSprintDown = false;
+    bool bDescendDown = false;
     bool bAttackDown = false;
     bool bDodgeDown = false;
     bool bTurnHeld = false;
