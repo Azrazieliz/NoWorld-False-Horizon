@@ -130,7 +130,7 @@ void FOGTurnBattle::RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntit
     Json->SetStringField(TEXT("barrier_remaining"),Instance.BarrierRemaining.ToDebugString());
     FOGCombatLogEvent Event; Event.Type=Type; Event.SourceUnitId=Source; Event.TargetUnitId=Target; Event.SkillId=Skill;
     Event.PayloadJson.Reset();
-    FJsonSerializer::Serialize(Json.ToSharedRef(),TJsonWriterFactory<>::Create(&Event.PayloadJson));
+    FJsonSerializer::Serialize(Json,TJsonWriterFactory<>::Create(&Event.PayloadJson));
     const int64 Sequence=Log.GetNextSequence();
     Log.Append(MoveTemp(Event)); ++NativeAbilityRevision;
     const FName Trigger=Type==EOGCombatLogEventType::EffectApplied?FName(TEXT("OnEffectApplied")):
@@ -321,7 +321,7 @@ bool FOGTurnBattle::ProcessNativeEffectOwnerAction(const FOGEntityId& Owner,FStr
                 int32 Rank=10000;
                 if (!ResolveRankSuppressionMultiplier(Instance.SourceUnitId,Entry.Target,OGRankSuppressionChannels::Damage(),Rank,Error)) return false;
                 Amount=FOGLargeNumber::ScaleByBasisPoints(Amount,Rank);
-                if (!ApplyDamage(Instance.SourceUnitId,Entry.Target,Amount,Instance.SourceSkillId,Error)) return false;
+                if (!ApplyDamage(Instance.SourceUnitId,Entry.Target,Amount,Instance.SourceSkillId,Error,true)) return false;
             }
             else if (!ApplyHealing(Instance.SourceUnitId,Entry.Target,Amount,Instance.SourceSkillId,Error)) return false;
             RecordNativeEffect(EOGCombatLogEventType::EffectTicked,Instance.SourceUnitId,Entry.Target,Instance.SourceSkillId,Instance,TEXT("owner_action_end"));

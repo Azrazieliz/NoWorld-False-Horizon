@@ -21,6 +21,7 @@ bool FOGTurnBattle::InitializeNativePassives(const TArray<FOGNativePassiveBindin
         { if (Error.IsEmpty()) Error=TEXT("Native passive requires its actual participant and exact owned passive kit."); return false; }
         for (const auto& Rule:B.Specification.Triggers)
         {
+            if (Rule.bRequiresTeamLeader && !IsTurnTeamLeader(*Owner)) continue;
             const FString Key=PassiveKey(B.OwnerUnitId,Rule.Trigger.TriggerId);
             if (Keys.Contains(Key)) { Error=TEXT("Duplicate owner/trigger registration."); return false; }
             Keys.Add(Key);
@@ -45,12 +46,29 @@ bool FOGTurnBattle::HasNativeReactionProof(const FOGCombatUnitState& Unit,const 
 }
 bool FOGTurnBattle::IsNativeAbilityAuthorized(const FOGCombatUnitState& Unit,const FOGContentId& Skill) const
 { return OrdinaryOwns(Unit,Skill) || HasNativeReactionProof(Unit,Skill); }
+bool FOGTurnBattle::IsTurnTeamLeader(const FOGCombatUnitState& Unit) const
+{
+    const auto* Team = FindTeam(Unit.TeamIndex);
+    return State.ExecutionMode == EOGCombatExecutionMode::Turn && Team && Team->LeaderUnitId == Unit.UnitEntityId;
+}
+
+bool FOGTurnBattle::DoesLeaderReactionReachReserves(const FOGCombatUnitState& Unit,
+    const FOGResolvedCombatAction& Action) const
+{
+    if (!IsTurnTeamLeader(Unit) || !HasNativeReactionProof(Unit, Action.SkillId)) return false;
+    const auto* Rule = NativePassiveRules.Find(PassiveKey(Unit.UnitEntityId, NativeReactionProof.GetValue().TriggerId));
+    return Rule && Rule->Rule.bRequiresTeamLeader && Rule->Rule.bLeaderIncludesReserves;
+}
+
 bool FOGTurnBattle::AllowsNativeReactionSource(const FOGCombatUnitState& Unit,const FOGResolvedCombatAction& Action) const
 {
     if (Action.InterruptPriority<=0 || !HasNativeReactionProof(Unit,Action.SkillId)) return false;
     const auto& Q=NativeReactionProof.GetValue();
     const auto* Rule=NativePassiveRules.Find(PassiveKey(Unit.UnitEntityId,Q.TriggerId));
-    return Unit.IsAlive() && (Unit.CanAct() || (Unit.Presence==EOGCombatPresence::Reserve && Rule->Rule.bAllowReserveSource));
+    const bool bLeader = Rule->Rule.bRequiresTeamLeader && IsTurnTeamLeader(Unit);
+    if (Rule->Rule.bRequiresTeamLeader && !bLeader) return false;
+    return Unit.IsAlive() && (Unit.CanAct() ||
+        (Unit.Presence == EOGCombatPresence::Reserve && (Rule->Rule.bAllowReserveSource || bLeader)));
 }
 bool FOGTurnBattle::EvaluateNativePassiveCondition(const FOGCombatTriggerBinding& B,
     const FOGConditionDefinition& C,const FOGCombatTriggerContext& E) const
@@ -64,6 +82,14 @@ bool FOGTurnBattle::EvaluateNativePassiveCondition(const FOGCombatTriggerBinding
     if (C.Predicate==TEXT("source_is_enemy")) return Source && Source->TeamIndex!=Owner->TeamIndex;
     if (C.Predicate==TEXT("target_is_enemy")) return Target && Target->TeamIndex!=Owner->TeamIndex;
     if (C.Predicate==TEXT("owner_in_reserve")) return Owner->Presence==EOGCombatPresence::Reserve;
+    if (C.Predicate == TEXT("team_identity_count_at_least"))
+    {
+        int32 Count = 0;
+        for (const auto& Unit : State.Units)
+            if (Unit.TeamIndex == Owner->TeamIndex && Unit.IdentityId == C.ContentOperand && Unit.Presence != EOGCombatPresence::Removed)
+                ++Count;
+        return Count >= C.IntegerOperand;
+    }
     if (C.Predicate==TEXT("skill_is")) return E.SkillId==C.ContentOperand;
     if (C.Predicate==TEXT("owner_has_effect")) return HasNativeEffect(B.OwnerUnitId,C.ContentOperand);
     if (C.Predicate==TEXT("owner_has_effect_family")) return HasNativeEffect(B.OwnerUnitId,C.ContentOperand,true);
@@ -109,7 +135,9 @@ bool FOGTurnBattle::SelectNativeReactionTarget(const FOGQueuedTriggeredAction& Q
         });
         if (!Targets.IsEmpty()) Action.TargetUnitIds.Add(Targets[0]->UnitEntityId);
     }
-    if (Action.TargetUnitIds.IsEmpty()) { Error=TEXT("Reaction has no current eligible target."); return false; }
+    if (Action.TargetUnitIds.IsEmpty() &&
+        !(Ability->Targets == EOGNativeAbilityTargets::AllAllies && DoesLeaderReactionReachReserves(*Owner, Action)))
+    { Error=TEXT("Reaction has no current eligible target."); return false; }
     return true;
 }
 bool FOGTurnBattle::ResolveNativeOpeningReactions(FString& Error)
@@ -155,8 +183,14 @@ bool FOGTurnBattle::ResolveNativeReactions(FString& Error,TMap<FString,int32>* R
         const auto* Owner=FindUnit(Q.OwnerUnitId);
         if (!Owner || !FindNativeAbility(*Owner,Q.ActionId))
         { Error=TEXT("Missing admitted native reaction executor: ")+Q.ActionId.ToString(); return false; }
-        if (!Owner || (!Owner->CanAct() && !(Owner->IsAlive() && Owner->Presence==EOGCombatPresence::Reserve && Registered.Rule.bAllowReserveSource)))
-            Unavailable=TEXT("reaction_owner_unavailable");
+        if (Registered.Rule.bRequiresTeamLeader && !IsTurnTeamLeader(*Owner))
+        {
+            OutstandingTriggeredActionSequences.Remove(Q.QueueSequence);
+            continue;
+        }
+        if (!Owner->CanAct() && !(Owner->IsAlive() && Owner->Presence == EOGCombatPresence::Reserve &&
+            (Registered.Rule.bAllowReserveSource || Registered.Rule.bRequiresTeamLeader)))
+            Unavailable = TEXT("reaction_owner_unavailable");
         if (!AcceptedGroups.Contains(Group) && !RejectedGroups.Contains(Group))
         {
             auto& OwnerBound=NativeOwnerActivationCounts.FindOrAdd(Trigger);

@@ -1,5 +1,12 @@
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "Combat/OGCombatIntentKnowledge.h"
+#include "Combat/OGTurnFormationPresets.h"
+#include "Combat/OGTurnContactActionComponent.h"
+#include "Combat/OGCanonicalCombatActorBindingComponent.h"
+#include "Runtime/OGPlayerProfileSettings.h"
 #include "World/OGWorldSimulationReceiver.h"
+#include "World/OGGatheringDispatch.h"
+#include "World/OGStartingRegionPresentation.h"
 
 #include "Combat/OGNativeCombatPassive.h"
 #include "Combat/OGCombatVitalityService.h"
@@ -28,6 +35,7 @@
 #include "HAL/PlatformTime.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
 #include "Misc/DateTime.h"
 #include "Misc/App.h"
 #include "Misc/CoreDelegates.h"
@@ -37,11 +45,17 @@
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "Persistence/OGSnapshotService.h"
 #include "Runtime/OGAndroidMediaVolumeBridge.h"
+#include "Runtime/OGAndroidBackupDocumentBridge.h"
 #include "Persistence/OGWorldBootstrap.h"
 
 void UOGGameCoreSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
+    FOGPlayerProfileSettings Profile;
+    FString ProfileError;
+    if (FOGPlayerProfileSettingsService::Load(FOGPlayerProfileSettingsService::DefaultProfilePath(), Profile, ProfileError))
+        RefreshPlayerTurnRules(Profile);
+    FOGPlayerProfileSettingsService::OnSettingsChanged().AddUObject(this, &ThisClass::RefreshPlayerTurnRules);
     WorldCombatTickerHandle=FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this,&ThisClass::TickWorldCombat),0.05f);
     OGAndroidMediaVolumeBridge::Start();
 
@@ -235,6 +249,11 @@ bool UOGGameCoreSubsystem::InitializeCanonicalClock(FString& OutError)
         }
     }
     StrategicRuntime->RegisterClockResolvers(*CanonicalClock);
+    if (!FOGGatheringDispatch::AttachClock(*WorldStore,*CanonicalClock,OutError))
+    {
+        ReleaseCanonicalRuntime();
+        return false;
+    }
     if (const UOGPresentationModeSubsystem* Modes = GetGameInstance()->GetSubsystem<UOGPresentationModeSubsystem>())
     {
         CanonicalClock->SetMode(Modes->GetMode() == EOGPresentationMode::Ruler
@@ -312,6 +331,8 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
         }
     }
     bReleasingCanonicalRuntime = true;
+    if (auto* Contact = StagedRulerCommand.Get()) Contact->CancelUncommittedTurnAction();
+    StagedRulerCommand.Reset();
     ReleaseWorldEventFeed();
     // Clear causal entry context before consumers observe a world release.
     LastNativeBattleReceipt=LastNativeOpeningReceipt=FOGEntityId();
@@ -325,6 +346,9 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
     OnCanonicalRuntimeReleasing.Broadcast();
     // Combat callbacks borrow live canonical Registry/WorldStore authority.
     OwnedLuminousTurnBattle.Reset();
+    TurnInspectionOwner.Reset();
+    TurnInspectionBattleId = FOGEntityId();
+    PlayerTurnAutoBattleId=FOGEntityId();
     ActiveCombatRulerId = FOGEntityId();
     bReleasingCanonicalRuntime = false;
     if (OptionalPackageHost)
@@ -436,6 +460,67 @@ bool UOGGameCoreSubsystem::TickPerformanceTelemetry(
 }
 
 
+bool UOGGameCoreSubsystem::CheckpointPlayerWorldState(FString& OutError)
+{
+    UWorld* World = GetWorld();
+    if (!World)
+    {
+        return true;
+    }
+
+    // Only the locally possessed body owns the shared Ruler exploration
+    // journal. Flush it before SQLite snapshots or the app goes to sleep.
+    APlayerController* Player = World->GetFirstPlayerController();
+    if (Player && Player->IsLocalController())
+    {
+        if (auto* Character = Cast<AOGWorldPrototypeCharacter>(Player->GetPawn()))
+        {
+            if (!Character->FlushR1ExplorationBeforePossession(OutError))
+            {
+                return false;
+            }
+        }
+    }
+
+    if (auto* Bodies = World->GetSubsystem<UOGWorldSimulationBodyRegistry>())
+    {
+        return Bodies->CheckpointControlledBodies(OutError);
+    }
+    return true;
+}
+
+void UOGGameCoreSubsystem::QueueAutomaticExternalBackup()
+{
+#if PLATFORM_ANDROID
+    auto* Session = GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>();
+    if (!Session || !Session->IsBoundToStoredRuler() || !WorldStore || !WorldStore->IsOpen() ||
+        WorldStore->IsWriteTransactionActive() ||
+        !FOGAndroidBackupDocumentBridge::ShouldQueueAutomaticBackup())
+    {
+        return;
+    }
+
+    const FString Directory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("OfflineGame/AutoRecoveryStaging"));
+    IFileManager& Files = IFileManager::Get();
+    if (!Files.MakeDirectory(*Directory, true) && !Files.DirectoryExists(*Directory))
+    {
+        UE_LOG(LogOfflineGame, Warning, TEXT("Cannot prepare an automatic external recovery snapshot."));
+        return;
+    }
+    const FString Name = FString::Printf(TEXT("NoWorld_Auto_%s_%s.db"),
+        *FDateTime::UtcNow().ToString(TEXT("%Y%m%dT%H%M%SZ")),
+        *FGuid::NewGuid().ToString(EGuidFormats::Digits));
+    const FString Snapshot = FPaths::Combine(Directory, Name);
+    FString Error;
+    if (!WorldStore->BackupTo(Snapshot, Error) ||
+        !FOGAndroidBackupDocumentBridge::QueueAutomaticBackup(Snapshot, Name, Error))
+    {
+        Files.Delete(*Snapshot, false, true, true);
+        UE_LOG(LogOfflineGame, Warning, TEXT("Automatic external backup could not start: %s"), *Error);
+    }
+#endif
+}
+
 void UOGGameCoreSubsystem::CheckpointForLifecycleBoundary(
     const TCHAR* BoundaryName)
 {
@@ -457,6 +542,12 @@ void UOGGameCoreSubsystem::CheckpointForLifecycleBoundary(
             BoundaryName ? BoundaryName : TEXT("unknown"),*Error);
         return;
     }
+    if (!CheckpointPlayerWorldState(Error))
+    {
+        UE_LOG(LogOfflineGame, Error, TEXT("Player World state checkpoint failed at lifecycle boundary %s: %s"),
+            BoundaryName ? BoundaryName : TEXT("unknown"), *Error);
+        return;
+    }
     if (!WorldStore->Checkpoint(Error))
     {
         UE_LOG(
@@ -467,6 +558,8 @@ void UOGGameCoreSubsystem::CheckpointForLifecycleBoundary(
             *Error);
         return;
     }
+
+    QueueAutomaticExternalBackup();
 
     UE_LOG(
         LogOfflineGame,
@@ -505,6 +598,12 @@ void UOGGameCoreSubsystem::VerifyCoreAfterResume(
         Log,
         TEXT("Authoritative game core resumed without reinitialization at lifecycle boundary %s."),
         BoundaryName ? BoundaryName : TEXT("unknown"));
+#if PLATFORM_ANDROID
+    if (bWasBackgrounded && FOGAndroidBackupDocumentBridge::ShouldQueueAutomaticBackup())
+    {
+        CheckpointForLifecycleBoundary(TEXT("external_recovery_resume"));
+    }
+#endif
 }
 
 void UOGGameCoreSubsystem::HandleApplicationWillDeactivate()
@@ -570,9 +669,7 @@ bool UOGGameCoreSubsystem::CreateManualRecoverySnapshot(
         return false;
     }
     if (!FlushCanonicalClockBoundary(OutError) || !CheckpointOwnedNativeEncounter(OutError)) return false;
-    if (auto* World=GetWorld())
-        if (auto* Bodies=World->GetSubsystem<UOGWorldSimulationBodyRegistry>())
-            if (!Bodies->CheckpointControlledBodies(OutError)) return false;
+    if (!CheckpointPlayerWorldState(OutError)) return false;
 
     const FString DatabaseDirectory =
         FPaths::Combine(
@@ -612,9 +709,7 @@ bool UOGGameCoreSubsystem::ExportCanonicalWorldBackup(
         return false;
     }
     if (!FlushCanonicalClockBoundary(OutError) || !CheckpointOwnedNativeEncounter(OutError)) return false;
-    if (auto* World=GetWorld())
-        if (auto* Bodies=World->GetSubsystem<UOGWorldSimulationBodyRegistry>())
-            if (!Bodies->CheckpointControlledBodies(OutError)) return false;
+    if (!CheckpointPlayerWorldState(OutError)) return false;
 
     FString CheckpointError;
     if (!WorldStore->Checkpoint(CheckpointError))
@@ -651,15 +746,14 @@ bool UOGGameCoreSubsystem::ImportCanonicalWorldBackup(
     OutPreservedWorldPath.Reset();
     OutError.Reset();
 
-    if (!WorldStore || !WorldStore->IsOpen())
+    const bool bReadableLiveWorld = bCoreReady && WorldStore && WorldStore->IsOpen();
+    if (bReadableLiveWorld &&
+        (!FlushCanonicalClockBoundary(OutError) ||
+         !CheckpointOwnedNativeEncounter(OutError) ||
+         !CheckpointPlayerWorldState(OutError)))
     {
-        OutError = TEXT("Authoritative game core is not ready.");
         return false;
     }
-    if (!FlushCanonicalClockBoundary(OutError) || !CheckpointOwnedNativeEncounter(OutError)) return false;
-    if (auto* World=GetWorld())
-        if (auto* Bodies=World->GetSubsystem<UOGWorldSimulationBodyRegistry>())
-            if (!Bodies->CheckpointControlledBodies(OutError)) return false;
 
     const FString DatabaseDirectory =
         FPaths::Combine(
@@ -671,7 +765,7 @@ bool UOGGameCoreSubsystem::ImportCanonicalWorldBackup(
             TEXT("WorldState.db"));
 
     FString CheckpointError;
-    if (!WorldStore->Checkpoint(CheckpointError))
+    if (bReadableLiveWorld && !WorldStore->Checkpoint(CheckpointError))
     {
         OutError = FString::Printf(
             TEXT("World checkpoint failed before import: %s"),
@@ -680,7 +774,7 @@ bool UOGGameCoreSubsystem::ImportCanonicalWorldBackup(
     }
 
     if (!ReleaseCanonicalRuntime(&OutError)) return false;
-    WorldStore->Close();
+    if (WorldStore) WorldStore->Close();
     WorldStore.Reset();
     bCoreReady = false;
 
@@ -697,7 +791,8 @@ bool UOGGameCoreSubsystem::ImportCanonicalWorldBackup(
             TEXT("offlinegame:canonical_world"),
             FApp::GetBuildVersion(),
             OutPreservedWorldPath,
-            OutError);
+            OutError,
+            !bReadableLiveWorld);
 
     WorldStore = MakeUnique<FOGSQLiteWorldStore>();
     FString ReopenError;
@@ -824,11 +919,15 @@ bool UOGGameCoreSubsystem::ClearCanonicalWorld(
 
 void UOGGameCoreSubsystem::Deinitialize()
 {
+    FOGPlayerProfileSettingsService::OnSettingsChanged().RemoveAll(this);
     if (WorldStore && WorldStore->IsOpen())
     {
         FString ClockError;
         if (!bApplicationBackgrounded && !FlushCanonicalClockBoundary(ClockError))
             UE_LOG(LogOfflineGame, Error, TEXT("Canonical clock shutdown boundary failed: %s"), *ClockError);
+        FString WorldStateError;
+        if (!CheckpointPlayerWorldState(WorldStateError))
+            UE_LOG(LogOfflineGame, Error, TEXT("Player World state shutdown boundary failed: %s"), *WorldStateError);
     }
     bCoreReady = false;
     if (UOGPresentationModeSubsystem* Modes = GetGameInstance()->GetSubsystem<UOGPresentationModeSubsystem>())
@@ -923,6 +1022,149 @@ FOGTurnBattleState UOGGameCoreSubsystem::GetApprovedLuminousEncounterState() con
 {
     return OwnedLuminousTurnBattle ? OwnedLuminousTurnBattle->GetState()
         : FOGTurnBattleState();
+}
+
+bool UOGGameCoreSubsystem::PrepareDisplayMediumTransition(FString& Error)
+{
+    Error.Reset();
+    if (!IsInGameThread() || bSubmittingNativeAction || bReleasingCanonicalRuntime ||
+        (WorldStore && WorldStore->IsWriteTransactionActive()))
+    {
+        Error = TEXT("Wait for the current World command to finish saving.");
+        return false;
+    }
+    if (!IsCoreReady()) return true; // The opening interface has no active gameplay command.
+    if (OwnedLuminousTurnBattle && OwnedLuminousTurnBattle->GetState().Status == EOGTurnBattleStatus::Running)
+    {
+        TArray<FOGWorldAbilityCastView> Casts;
+        OwnedLuminousTurnBattle->GetWorldCasts(Casts);
+        if (!Casts.IsEmpty() || bNativeRecoveryAwaitingWorld ||
+            !OwnedLuminousTurnBattle->GetPendingTriggeredActions().IsEmpty())
+        {
+            Error = TEXT("Wait for the committed encounter action to settle.");
+            return false;
+        }
+        if (HasStagedTurnMotion(OwnedLuminousTurnBattle->GetState()))
+        {
+            Error = TEXT("Wait for the current turn motion to settle.");
+            return false;
+        }
+    }
+    return FlushCanonicalClockBoundary(Error);
+}
+
+bool UOGGameCoreSubsystem::HasStagedTurnMotion(const FOGTurnBattleState& State) const
+{
+    if (const auto* Contact = StagedRulerCommand.Get(); Contact && Contact->IsRulerCommandStagedFor(State.BattleId))
+        return true;
+    for (const FOGCombatUnitState& Unit : State.Units)
+        if (const auto* Body = UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),
+            State.BattleId, Unit.UnitEntityId))
+            if (const auto* Contact = Body->FindComponentByClass<UOGTurnContactActionComponent>();
+                Contact && Contact->IsAwaitingAuthoredContact()) return true;
+    return false;
+}
+
+bool UOGGameCoreSubsystem::IsNativeTurnInspectionPaused() const
+{
+    const auto* Battle = GetOwnedLuminousTurnBattle();
+    return TurnInspectionOwner.IsValid() && Battle && Battle->GetState().BattleId == TurnInspectionBattleId &&
+        Battle->GetState().Status == EOGTurnBattleStatus::Running &&
+        Battle->GetState().ExecutionMode == EOGCombatExecutionMode::Turn;
+}
+
+bool UOGGameCoreSubsystem::SetNativeTurnInspection(UObject* Owner, bool bPause, FString& Error)
+{
+    Error.Reset();
+    if (!IsInGameThread() || !Owner) return false;
+    if (!bPause)
+    {
+        if (TurnInspectionOwner.Get() == Owner)
+        {
+            TurnInspectionOwner.Reset();
+            TurnInspectionBattleId = FOGEntityId();
+        }
+        return true;
+    }
+    const auto* Battle = GetOwnedLuminousTurnBattle();
+    if (!bCoreReady || bReleasingCanonicalRuntime || !Battle || Battle->GetState().Status != EOGTurnBattleStatus::Running ||
+        Battle->GetState().ExecutionMode != EOGCombatExecutionMode::Turn ||
+        (IsNativeTurnInspectionPaused() && TurnInspectionOwner.Get() != Owner))
+    {
+        Error = TEXT("The current turn formation is unavailable.");
+        return false;
+    }
+    if (bSubmittingNativeAction || bNativeRecoveryAwaitingWorld || (WorldStore && WorldStore->IsWriteTransactionActive()) ||
+        !Battle->GetPendingTriggeredActions().IsEmpty() || HasStagedTurnMotion(Battle->GetState()))
+    {
+        Error = TEXT("The formation can be inspected when the current action settles.");
+        return false;
+    }
+    TurnInspectionOwner = Owner;
+    TurnInspectionBattleId = Battle->GetState().BattleId;
+    return true;
+}
+
+bool UOGGameCoreSubsystem::IsPlayerTurnAutoEnabled() const
+{
+    return bCoreReady && OwnedLuminousTurnBattle &&
+        OwnedLuminousTurnBattle->GetState().Status==EOGTurnBattleStatus::Running &&
+        OwnedLuminousTurnBattle->GetState().ExecutionMode==EOGCombatExecutionMode::Turn &&
+        PlayerTurnAutoBattleId.IsValid() &&
+        PlayerTurnAutoBattleId==OwnedLuminousTurnBattle->GetState().BattleId;
+}
+
+void UOGGameCoreSubsystem::RefreshPlayerTurnRules(const FOGPlayerProfileSettings& Settings)
+{
+    FOGPlayerTurnTactics::Read(Settings.AutoCombatPresetJson, PlayerTurnTactics);
+}
+
+void UOGGameCoreSubsystem::SetPlayerTurnAutoEnabled(bool bEnabled)
+{
+    PlayerTurnAutoBattleId=FOGEntityId();
+    if (bEnabled && bCoreReady && OwnedLuminousTurnBattle &&
+        OwnedLuminousTurnBattle->GetState().Status==EOGTurnBattleStatus::Running &&
+        OwnedLuminousTurnBattle->GetState().ExecutionMode==EOGCombatExecutionMode::Turn)
+        PlayerTurnAutoBattleId=OwnedLuminousTurnBattle->GetState().BattleId;
+}
+
+bool UOGGameCoreSubsystem::ReadOwnedBattleTeam(int32 TeamIndex, TArray<FOGEntityId>& Out, FString& Error) const
+{
+    Out.Reset();
+    Error.Reset();
+    if (!OwnedLuminousTurnBattle || !IsCoreReady())
+    {
+        Error = TEXT("No real encounter team is available.");
+        return false;
+    }
+
+    TArray<FOGEntityId> Members;
+    for (const FOGCombatUnitState& Unit : OwnedLuminousTurnBattle->GetState().Units)
+    {
+        if (Unit.TeamIndex != TeamIndex) continue;
+        bool bOwned = false;
+        if (!TryIsPlayerBattleParticipant(Unit.UnitEntityId, bOwned, Error)) return false;
+        if (bOwned) Members.AddUnique(Unit.UnitEntityId);
+    }
+    Members.Sort([](const FOGEntityId& A, const FOGEntityId& B) { return A.ToString() < B.ToString(); });
+    Out = MoveTemp(Members);
+    return true;
+}
+
+bool UOGGameCoreSubsystem::TryIsPlayerBattleParticipant(
+    const FOGEntityId& UnitId,bool& bOwned,FString& Error) const
+{
+    bOwned=false; Error.Reset();
+    if (!bCoreReady || !WorldStore || !WorldStore->IsOpen() ||
+        !OwnedLuminousTurnBattle || !ActiveCombatRulerId.IsValid() || !UnitId.IsValid())
+    { Error=TEXT("The local encounter ownership is unavailable."); return false; }
+    if (UnitId==ActiveCombatRulerId) { bOwned=true; return true; }
+    bool Found=false; FOGCharacterManifestationRecord Record;
+    if (!WorldStore->TryReadCharacterManifestation(UnitId,Found,Record,Error)) return false;
+    // Even an incompatible or inactive owned copy must never be treated as
+    // an independent NPC merely because its kit cannot be loaded.
+    bOwned=Found && Record.OwningRulerId==ActiveCombatRulerId;
+    return true;
 }
 
 bool UOGGameCoreSubsystem::ReadOwnedApprovedLuminousSkills(
@@ -1035,6 +1277,9 @@ bool UOGGameCoreSubsystem::StartOwnedLuminousTurnBattle(
         if (!FOGOwnedEquipmentService(*WorldStore).ProjectCombatUnit(Unit, OutError) ||
             !FOGCharacterDevelopmentService(*WorldStore).ProjectCombatUnit(Unit, OutError) ||
             !FOGCombatVitalityService(*WorldStore).Project(Unit,OutError)) return false;
+    FString FormationError;
+    if (!FOGTurnFormationPresets::ApplyToOpening(*WorldStore, RulerId, DevelopedState, FormationError))
+        UE_LOG(LogOfflineGame, Warning, TEXT("Turn formation could not be loaded. %s"), *FormationError);
     TArray<FOGNativePassiveBinding> NativePassives;
     auto* Definitions=UOGDefinitionLibrary::Get();
     for (const auto& Unit:DevelopedState.Units)
@@ -1133,6 +1378,7 @@ bool UOGGameCoreSubsystem::StartOwnedLuminousTurnBattle(
         !WorldStore->CommitTransaction(OutError)) return RollbackOpening();
     LastNativeBattleOutcome=MoveTemp(OpeningOutcome);
     OwnedLuminousTurnBattle=MoveTemp(Candidate);
+    PlayerTurnAutoBattleId=FOGEntityId();
     ActiveCombatRulerId=RulerId; PendingNativeRecoveryRuler=FOGEntityId();
     bActiveNativeRecovery=bPendingNativeRecovery; ActiveNativeRecoveryProvider=PendingNativeRecoveryProvider;
     ActiveNativeRankRecovery=PendingNativeRankRecovery;
@@ -1199,6 +1445,8 @@ bool UOGGameCoreSubsystem::ApplyOwnedLuminousTurnAction(
     { OutError=TEXT("Native command requires a fresh request ID; this action is invalid or already committed."); return false; }
     if (OwnedLuminousTurnBattle->GetState().ExecutionMode!=EOGCombatExecutionMode::Turn)
     { OutError=TEXT("World commands execute through their native cast/contact pipeline."); return false; }
+    if (IsNativeTurnInspectionPaused() || IsRulerTurnCommandStaged())
+    { OutError = TEXT("Wait for the current Turn interaction to finish."); return false; }
     const FOGTurnBattleState Before = OwnedLuminousTurnBattle->GetState();
     FOGTurnBattle Candidate = *OwnedLuminousTurnBattle;
     FOGResolvedCombatAction CompleteAction;
@@ -1219,6 +1467,7 @@ bool UOGGameCoreSubsystem::ApplyOwnedLuminousTurnAction(
     FOGNativeBattleOutcome Outcome;
     if (!WorldStore->AppendWorldEvent(ActionEvent,OutError) ||
         !FOGCombatVitalityService(*WorldStore).Commit(Before,Candidate.GetState(),ActiveCombatRulerId,ActionEvent,OutError) ||
+        !OGCombatIntentKnowledge::RecordObservedAction(*WorldStore, Before, ActiveCombatRulerId, CompleteAction, ActionEvent, OutError) ||
         (Candidate.GetState().Status==EOGTurnBattleStatus::Completed &&
          !FOGCombatRewardService(*WorldStore).ApplyCommittedVictory(Candidate.GetState(),ActiveCombatRulerId,ActionEvent,Outcome,OutError)) ||
         !PersistNativeEncounter(Candidate,ActiveCombatRulerId,ActionEvent,&CompleteAction,false,OutError) ||

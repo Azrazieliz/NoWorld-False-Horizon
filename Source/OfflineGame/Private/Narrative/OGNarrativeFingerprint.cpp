@@ -9,6 +9,8 @@ FString Digest(const FString& Text)
     uint8 Result[16]; Hash.Final(Result); return BytesToHex(Result,16).ToLower();
 }
 void AppendNarrativeFingerprintPart(FString& Out, const FString& Value) { Out += FString::Printf(TEXT("%d:"),Value.Len()) + Value; }
+// Preserve the existing canonical fingerprint encoding for narrative callers.
+void Part(FString& Out, const FString& Value) { AppendNarrativeFingerprintPart(Out, Value); }
 namespace
 {
 void Branches(FString& S, const TArray<FOGNarrativeBranch>& B)
@@ -21,8 +23,20 @@ void Subject(FString& S, const FOGNarrativeSubjectRule& R)
     TArray<FString> Keys; R.StateEquals.GetKeys(Keys); Keys.Sort(); AppendNarrativeFingerprintPart(S,LexToString(Keys.Num()));
     for (const auto& Key : Keys) { AppendNarrativeFingerprintPart(S,Key); AppendNarrativeFingerprintPart(S,R.StateEquals.FindRef(Key)); }
 }
+void SubjectFacts(FString& S, const TCHAR* Label, const TArray<FOGNarrativeSubjectFact>& Facts)
+{
+    if (Facts.IsEmpty()) return;
+    Part(S,Label);
+    Part(S,LexToString(Facts.Num()));
+    for (const auto& Fact : Facts)
+    {
+        Part(S,Fact.FactId.Value);
+        Part(S,Fact.ValueId.Value);
+    }
+}
 void Conditions(FString& S, const FOGNarrativeConditions& C)
 {
+    SubjectFacts(S,TEXT("required_subject_facts.v1"),C.RequiredSubjectFacts);
     AppendNarrativeFingerprintPart(S,LexToString(C.CompletedQuests.Num())); for (const auto& Id : C.CompletedQuests) AppendNarrativeFingerprintPart(S,Id.Value);
     for (const auto* List : {&C.RequiredEvents,&C.ExcludedEvents})
     {
@@ -30,14 +44,49 @@ void Conditions(FString& S, const FOGNarrativeConditions& C)
         for (const auto& E : *List) { AppendNarrativeFingerprintPart(S,E.EventType.ToString()); AppendNarrativeFingerprintPart(S,E.bSubjectIsRuler ? TEXT("ruler") : TEXT("subject")); }
     }
     Branches(S,C.RequiredBranches);
+    if (!C.RequiredDiscoveries.IsEmpty())
+    {
+        Part(S,TEXT("required_discoveries.v1"));
+        Part(S,LexToString(C.RequiredDiscoveries.Num()));
+        for (const FOGContentId& Id : C.RequiredDiscoveries) Part(S,Id.Value);
+    }
+    if (!C.InteractorStateEquals.IsEmpty())
+    {
+        Part(S,TEXT("interactor_state_equals.v1"));
+        TArray<FString> Keys;
+        C.InteractorStateEquals.GetKeys(Keys);
+        Keys.Sort();
+        Part(S,LexToString(Keys.Num()));
+        for (const FString& Key : Keys)
+        {
+            Part(S,Key);
+            Part(S,C.InteractorStateEquals.FindChecked(Key));
+        }
+    }
 }
 void Effects(FString& S, const FOGNarrativeEffects& E)
 {
+    SubjectFacts(S,TEXT("witnessed_facts.v1"),E.WitnessedFacts);
     for (const auto* List : {&E.Costs,&E.Rewards})
     {
         AppendNarrativeFingerprintPart(S,LexToString(List->Num())); for (const auto& R : *List) { AppendNarrativeFingerprintPart(S,R.ResourceId.Value); AppendNarrativeFingerprintPart(S,R.DisplayName); AppendNarrativeFingerprintPart(S,LexToString(R.Amount)); }
     }
     Branches(S,E.BranchLocks);
+    // Existing definitions without discoveries retain their persisted fingerprint.
+    if (!E.Discoveries.IsEmpty())
+    {
+        Part(S,TEXT("codex_discoveries.v1"));
+        Part(S,LexToString(E.Discoveries.Num()));
+        for (const FOGNarrativeDiscovery& Discovery : E.Discoveries)
+        {
+            Part(S,Discovery.EntryId.Value);
+            Part(S,Discovery.Category.ToString());
+            Part(S,Discovery.DisplayName);
+            Part(S,Discovery.Summary);
+            Part(S,Discovery.BeliefState.ToString());
+            Part(S,LexToString(Discovery.ConfidenceBps));
+        }
+    }
 }
 }
 FString DefinitionHash(const FOGNarrativeQuestDefinition& Q)
@@ -45,6 +94,12 @@ FString DefinitionHash(const FOGNarrativeQuestDefinition& Q)
     FString S; AppendNarrativeFingerprintPart(S,TEXT("quest.v1"));
     for (const auto& V : {Q.QuestId.Value,Q.DisplayName,Q.Description,LexToString(Q.bAllowRemoteCompletion)}) AppendNarrativeFingerprintPart(S,V);
     Subject(S,Q.Subject); Conditions(S,Q.Conditions); Effects(S,Q.AcceptEffects); Effects(S,Q.CompletionEffects);
+    if (!Q.ExpirationEvent.EventType.IsNone())
+    {
+        Part(S,TEXT("expires_on.v1"));
+        Part(S,Q.ExpirationEvent.EventType.ToString());
+        Part(S,LexToString(Q.ExpirationEvent.bSubjectIsRuler));
+    }
     AppendNarrativeFingerprintPart(S,LexToString(Q.Objectives.Num()));
     for (const auto& O : Q.Objectives)
         for (const auto& V : {O.ObjectiveId.Value,O.DisplayName,O.Event.EventType.ToString(),

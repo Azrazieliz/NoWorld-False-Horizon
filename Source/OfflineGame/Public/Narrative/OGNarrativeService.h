@@ -34,12 +34,22 @@ struct OFFLINEGAME_API FOGNarrativeBranch
     FOGContentId ValueId;
 };
 
+/** An authored fact the resident knows about the character they interacted with. */
+struct OFFLINEGAME_API FOGNarrativeSubjectFact
+{
+    FOGContentId FactId;
+    FOGContentId ValueId;
+};
+
 struct OFFLINEGAME_API FOGNarrativeConditions
 {
     TArray<FOGContentId> CompletedQuests;
     TArray<FOGNarrativeEventRule> RequiredEvents;
     TArray<FOGNarrativeEventRule> ExcludedEvents;
     TArray<FOGNarrativeBranch> RequiredBranches;
+    TArray<FOGContentId> RequiredDiscoveries;
+    TMap<FString, FString> InteractorStateEquals;
+    TArray<FOGNarrativeSubjectFact> RequiredSubjectFacts;
 };
 
 struct OFFLINEGAME_API FOGNarrativeResource
@@ -49,11 +59,24 @@ struct OFFLINEGAME_API FOGNarrativeResource
     int64 Amount = 0;
 };
 
+/** Player-facing reference knowledge explicitly disclosed by a committed effect. */
+struct OFFLINEGAME_API FOGNarrativeDiscovery
+{
+    FOGContentId EntryId;
+    FName Category;
+    FString DisplayName;
+    FString Summary;
+    FName BeliefState;
+    int32 ConfidenceBps = 0;
+};
+
 struct OFFLINEGAME_API FOGNarrativeEffects
 {
     TArray<FOGNarrativeResource> Costs;
     TArray<FOGNarrativeResource> Rewards;
     TArray<FOGNarrativeBranch> BranchLocks; // immutable, shared per ruler
+    TArray<FOGNarrativeDiscovery> Discoveries;
+    TArray<FOGNarrativeSubjectFact> WitnessedFacts;
 };
 
 struct OFFLINEGAME_API FOGNarrativeObjective
@@ -76,6 +99,8 @@ struct OFFLINEGAME_API FOGNarrativeQuestDefinition
     FOGNarrativeEffects AcceptEffects;
     FOGNarrativeEffects CompletionEffects;
     TArray<FOGNarrativeObjective> Objectives;
+    /** An already committed world event may close this opportunity without player action. */
+    FOGNarrativeEventRule ExpirationEvent;
 };
 
 struct OFFLINEGAME_API FOGNarrativeChoiceDefinition
@@ -135,6 +160,7 @@ struct OFFLINEGAME_API FOGNarrativeQuestState
 {
     bool bExists = false;
     bool bCompleted = false;
+    bool bFailed = false;
     FOGEntityId SubjectId;
     int64 StartedWorldTick = 0;
     int64 UpdatedWorldTick = 0;
@@ -191,7 +217,7 @@ struct OFFLINEGAME_API FOGNarrativeConversationView
 };
 
 /** No Actors, UI, migrations or secondary database. Commands atomically update
- * existing projects/resources and append request-ID receipts to world_events.
+ * existing projects, resources and knowledge, with request-ID receipts in world_events.
  * Read-only previews are re-evaluated under the write transaction. */
 class OFFLINEGAME_API FOGNarrativeService
 {
@@ -205,6 +231,18 @@ public:
         bool& bAlreadyApplied, FString& Error);
     bool ReadQuest(const FOGEntityId& RulerId, const FOGContentId& QuestId,
         FOGNarrativeQuestState& Out, FString& Error) const;
+    /** The tracked quest is a per-Ruler journal preference in this WorldStore. */
+    bool ReadTrackedQuestId(const FOGEntityId& RulerId, FOGContentId& OutQuestId, FString& Error) const;
+    bool SetTrackedQuest(const FOGNarrativeCatalog& Catalog, const FOGEntityId& RulerId,
+        const FOGContentId& QuestId, bool bTrack, int64 WorldTick, FString& Error);
+    /** Remember an actually reviewed offer so later missed outcomes reveal only known quests. */
+    bool RememberReviewedQuestOffer(const FOGNarrativeCatalog& Catalog, const FOGNarrativeCommand& Command,
+        const FString& ReviewToken, int64 WorldTick, FString& Error);
+    /** Materialize an authored closing event once, without applying quest completion effects. */
+    bool ReconcileQuestLifecycle(const FOGNarrativeQuestDefinition& Quest, const FOGEntityId& Ruler,
+        int64 WorldTick, FOGNarrativeQuestState& Out, bool& bMissed, FString& Error);
+    bool ReadQuestExpiration(const FOGNarrativeQuestDefinition& Quest, const FOGEntityId& Ruler,
+        const FOGEntityId& Subject, int64 WorldTick, bool& bExpired, FString& Error) const;
     bool ReadDialogue(const FOGNarrativeContext& Context, const FOGContentId& DialogueId,
         FOGNarrativeDialogueState& Out, FString& Error) const;
     bool GetConversation(const FOGNarrativeCatalog& Catalog, const FOGNarrativeContext& Context,

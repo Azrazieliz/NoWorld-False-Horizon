@@ -15,7 +15,8 @@ bool UOGGameCoreSubsystem::RegisterCombatRecoveryProvider(FOGCombatRecoveryProvi
     if (PendingNativeRecoveryRuler.IsValid() && bCoreReady && !OwnedLuminousTurnBattle)
     {
         bool Restored=false; FString RecoveryError;
-        if (!RestoreOwnedNativeEncounter(PendingNativeRecoveryRuler,Restored,RecoveryError))
+        const FOGEntityId Ruler=PendingNativeRecoveryRuler;
+        if (!RestoreOwnedNativeEncounter(Ruler,Restored,RecoveryError))
             NativeEncounterRecoveryStatus=RecoveryError;
     }
     return true;

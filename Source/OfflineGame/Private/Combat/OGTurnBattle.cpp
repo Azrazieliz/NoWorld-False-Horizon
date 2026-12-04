@@ -210,6 +210,13 @@ bool FOGTurnBattle::ValidateInitialState(FString& OutError) const
             return false;
         }
 
+        if (Team.LeaderUnitId.IsValid() && !Team.Lanes.ContainsByPredicate(
+            [&](const auto& Lane) { return Lane.OrderedUnitIds.Contains(Team.LeaderUnitId); }))
+        {
+            OutError = TEXT("The Turn Leader must belong to its own formation.");
+            return false;
+        }
+
         TSet<int32> LaneIndices;
 
         for (const FOGTurnSuccessionLane& Lane : Team.Lanes)
@@ -431,6 +438,27 @@ int32 FOGTurnBattle::SelectNextActingUnitIndex() const
     return BestIndex;
 }
 
+void FOGTurnBattle::ShiftNativeActionValue(FOGCombatUnitState& Target,
+    int64 SignedDelta, TArray<FOGCombatTimelineChange>& Changes)
+{
+    if (!Target.IsLivingFieldTarget() || State.ExecutionMode != EOGCombatExecutionMode::Turn || SignedDelta == 0) return;
+    const int64 From = FMath::Max(Target.NextActionValue, State.CurrentActionValue);
+    const int64 Remaining = From - State.CurrentActionValue;
+    if (SignedDelta < -Remaining)
+        Target.NextActionValue = State.CurrentActionValue;
+    else if (SignedDelta > MAX_int64 - From)
+        Target.NextActionValue = MAX_int64;
+    else
+        Target.NextActionValue = From + SignedDelta;
+    if (From != Target.NextActionValue)
+    {
+        FOGCombatTimelineChange& Change = Changes.AddDefaulted_GetRef();
+        Change.ActorId = Target.UnitEntityId;
+        Change.Before = From;
+        Change.After = Target.NextActionValue;
+    }
+}
+
 bool FOGTurnBattle::ValidateResolvedAction(const FOGResolvedCombatAction& Original,
     FOGResolvedCombatAction& Expanded,FString& OutError) const
 {
@@ -557,10 +585,14 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
     Declared.Type = EOGCombatLogEventType::ActionDeclared;
     Declared.SourceUnitId = Action.SourceUnitId;
     Declared.SkillId = Action.SkillId;
+    Declared.bInterrupt = bInterrupt;
     Declared.PayloadJson = FString::Printf(
         TEXT("{\"interrupt_priority\":%d}"),
         Action.InterruptPriority);
     Log.Append(MoveTemp(Declared));
+
+    TOptional<int64> StandardNext;
+    TArray<FOGCombatTimelineChange> TimelineChanges;
 
     if (!bInterrupt && State.ExecutionMode==EOGCombatExecutionMode::Turn)
     {
@@ -588,6 +620,9 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
                     S->bNextScarletCadenceDelayReduction=false;
                 }
         Source->NextActionValue=AuthoredDelay>MAX_int64-State.CurrentActionValue?MAX_int64:State.CurrentActionValue+AuthoredDelay;
+        const int64 StandardDelay = FMath::Max<int64>(1, Action.ActionDelay);
+        StandardNext = StandardDelay > MAX_int64 - State.CurrentActionValue ?
+            MAX_int64 : State.CurrentActionValue + StandardDelay;
     }
 
     // The ordinary combat executor now dispatches the exact authored Base
@@ -595,7 +630,7 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
     // Non-Luminous actions remain on the existing standard effect pipeline.
     if (!ExecuteApprovedLuminousBaseAction(Action,*Source,OutError) ||
         !ExecuteApprovedLuminousAlterAction(Action,*Source,OutError) ||
-        !ExecuteNativeAbility(Action,*Source,OutError))
+        !ExecuteNativeAbility(Action, *Source, TimelineChanges, OutError))
         return false;
 
     if (!bInterrupt)
@@ -659,11 +694,26 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
         }
     }
 
+    if (!bInterrupt && State.ExecutionMode == EOGCombatExecutionMode::Turn && State.ResolvedOrdinaryTurns < MAX_int64)
+        ++State.ResolvedOrdinaryTurns;
     FOGCombatLogEvent Resolved;
     Resolved.Type = EOGCombatLogEventType::ActionResolved;
     Resolved.SourceUnitId = Action.SourceUnitId;
     Resolved.SkillId = Action.SkillId;
     Resolved.PayloadJson = Action.ResolutionJson;
+    Resolved.bInterrupt = bInterrupt;
+    if (StandardNext.IsSet())
+    {
+        TimelineChanges.RemoveAll([&](const FOGCombatTimelineChange& Change) { return Change.ActorId == Action.SourceUnitId; });
+        if (Source->NextActionValue != StandardNext.GetValue())
+        {
+            FOGCombatTimelineChange& Change = TimelineChanges.AddDefaulted_GetRef();
+            Change.ActorId = Action.SourceUnitId;
+            Change.Before = StandardNext.GetValue();
+            Change.After = Source->NextActionValue;
+        }
+    }
+    Resolved.TimelineChanges = MoveTemp(TimelineChanges);
     const int64 ResolvedSequence=Log.GetNextSequence();
     Log.Append(MoveTemp(Resolved));
     QueueTriggerEvent(TEXT("OnActionResolved"),Action.SourceUnitId,
@@ -685,7 +735,8 @@ bool FOGTurnBattle::ApplyDamage(
     const FOGEntityId& TargetUnitId,
     const FOGLargeNumber& Amount,
     const FOGContentId& SkillId,
-    FString& OutError)
+    FString& OutError,
+    bool bPeriodicContribution)
 {
     OutError.Reset();
 
@@ -773,6 +824,7 @@ bool FOGTurnBattle::ApplyDamage(
         : FString::Printf(TEXT("{\"amount\":\"%s\",\"dawn_barrier_absorbed\":\"%s\",\"native_barrier_absorbed\":\"%s\",\"nominal\":\"%s\"}"),
               *EffectiveAmount.ToDebugString(),*DawnAbsorbed.ToDebugString(),*NativeAbsorbed.ToDebugString(),
               *Amount.ToDebugString());
+    Log.RecordDamage(SourceUnitId, LastEffectiveHpDamage.FindRef(TargetUnitId), bPeriodicContribution);
     const int64 DamageSequence=Log.GetNextSequence();
     Log.Append(MoveTemp(Damage));
 
@@ -891,6 +943,7 @@ bool FOGTurnBattle::ApplyHealing(
     Healing.PayloadJson = FString::Printf(
         TEXT("{\"amount\":\"%s\",\"nominal_healing\":\"%s\"}"),
         *ActuallyRestored.ToDebugString(),*Amount.ToDebugString());
+    Log.RecordHealing(SourceUnitId, ActuallyRestored);
     const int64 HealingSequence=Log.GetNextSequence();
     Log.Append(MoveTemp(Healing));
     if (ActuallyRestored.GetSign()>0)
@@ -1353,13 +1406,9 @@ void FOGTurnBattle::PromoteIntoLane(
     Unit.OccupiedLaneIndex =
         BattlefieldLane;
 
-    Unit.NextActionValue =
-        FMath::Max(
-            Unit.NextActionValue,
-            State.CurrentActionValue +
-                FMath::Max<int64>(
-                    1,
-                    Unit.DefaultActionDelay));
+    const int64 EntryDelay = FMath::Max<int64>(1, Unit.DefaultActionDelay);
+    const int64 EntryValue = State.CurrentActionValue + FMath::Min(EntryDelay, MAX_int64 - State.CurrentActionValue);
+    Unit.NextActionValue = FMath::Max(Unit.NextActionValue, EntryValue);
 
     const int64 EntrySequence =
         Log.GetNextSequence();

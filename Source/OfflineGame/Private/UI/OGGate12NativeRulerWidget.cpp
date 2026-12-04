@@ -1,4 +1,5 @@
 #include "UI/OGGate12NativeRulerWidget.h"
+#include "UI/OGReportPresentation.h"
 #include "UI/OGReactiveUiSubsystem.h"
 #include "UI/OGNativeUiStyle.h"
 #include "Misc/ScopeExit.h"
@@ -151,6 +152,11 @@ void UOGGate12NativeRulerWidget::NativeConstruct()
     {
         Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetGachaUi);
+        Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetDiplomacy);
+        Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetGathering);
+        Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetTurnFormationEditor);
+        Core->OnCanonicalWorldEventsCommitted.RemoveAll(this);
+        Core->OnCanonicalWorldEventsCommitted.AddUObject(this,&UOGGate12NativeRulerWidget::HandleGatheringEvents);
         Core->OnCanonicalRuntimeReleasing.AddUObject(
             this, &UOGGate12NativeRulerWidget::ResetCharacterDevelopment);
         Core->OnCanonicalRuntimeReleasing.AddUObject(
@@ -163,13 +169,19 @@ void UOGGate12NativeRulerWidget::NativeConstruct()
 
 void UOGGate12NativeRulerWidget::NativeDestruct()
 {
+    ResetTurnFormationEditor();
     ResetGachaUi();
     ResetNarrativePage();
     ResetInventoryUi();
+    ResetDiplomacy();
+    ResetGathering();
     ResetCharacterDevelopment();
     if (UOGGameCoreSubsystem* Core = GetGameInstance()
             ? GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>() : nullptr)
+    {
         Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
+        Core->OnCanonicalWorldEventsCommitted.RemoveAll(this);
+    }
     ReleasePreviewStage();
     Super::NativeDestruct();
 }
@@ -179,6 +191,11 @@ void UOGGate12NativeRulerWidget::NativeTick(
 {
     Super::NativeTick(MyGeometry, InDeltaTime);
     SynchronizeGachaUi();
+    if (bGatheringOpen && bGatheringRefresh && !bGatheringBusy)
+    {
+        bGatheringRefresh=false;
+        BuildCurrentPage();
+    }
     const UGameInstance* GI = GetGameInstance();
     const UOGGate12RulerSessionSubsystem* Session =
         GI ? GI->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
@@ -188,7 +205,7 @@ void UOGGate12NativeRulerWidget::NativeTick(
     if (bNarrativeContextChanged) ResetNarrativePage();
     if (SynchronizeDevelopmentContext(Session) || bInventoryContextChanged || bNarrativeContextChanged)
         BuildCurrentPage();
-    if (RosterGrid&&Content&&Session&&Session->CurrentDestination==EOGRulerPrimaryDestination::Characters&&OpenIdentityIndex==INDEX_NONE)
+    if (!bTurnFormationOpen&&RosterGrid&&Content&&Session&&Session->CurrentDestination==EOGRulerPrimaryDestination::Characters&&OpenIdentityIndex==INDEX_NONE)
     {
         const float Width=Content->GetCachedGeometry().GetLocalSize().X;
         if (Width>200.f&&FMath::Abs(Width-LastRosterLayoutWidth)>4.f)
@@ -602,6 +619,7 @@ void UOGGate12NativeRulerWidget::RefreshFromCanonical()
     ClearGachaReview();
     ClearInventoryReview();
     ClearNarrativeReview();
+    ClearTerritoryProjectReview();
     if (!Screen) BuildRoot();
     UGameInstance* GI = GetGameInstance();
     UOGGate12RulerSessionSubsystem* Session = GI
@@ -621,7 +639,10 @@ void UOGGate12NativeRulerWidget::RefreshFromCanonical()
             if (!Session->RefreshCanonicalProjections(Error))
                 LastUiError = Error;
             else
+            {
                 LastUiError.Reset();
+                RestoreTerritoryProjectDeadlines(*Session);
+            }
         }
         else if (!Error.IsEmpty())
         {
@@ -648,6 +669,13 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
         ? GI->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
     SynchronizeDevelopmentContext(Session);
     SynchronizeInventoryContext(Session);
+    if (!Session || !Session->IsBoundToStoredRuler() ||
+        Session->CurrentDestination != EOGRulerPrimaryDestination::Territory)
+    {
+        ResetTerritoryProjectOrders();
+        ResetDiplomacy();
+        ResetGathering();
+    }
     RefreshFrozenScene(Session ? Session->CurrentDestination
                               : EOGRulerPrimaryDestination::Home);
 
@@ -708,7 +736,8 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
         BuildHome();
         break;
     case EOGRulerPrimaryDestination::Characters:
-        if (OpenIdentityIndex == INDEX_NONE) BuildRoster();
+        if (bTurnFormationOpen) BuildTurnFormationEditor(*Session);
+        else if (OpenIdentityIndex == INDEX_NONE) BuildRoster();
         else BuildCharacterDetail();
         break;
     case EOGRulerPrimaryDestination::Gacha:
@@ -860,7 +889,9 @@ void UOGGate12NativeRulerWidget::BuildHome()
     };
     // World is the only Home CTA. Characters/Gacha remain in the permanent
     // five-way nav; duplicate destinations are removed, not merely hidden.
-    NativeAction(TEXT("ENTER WORLD"),TEXT("world"),.735f);
+    const auto* Hud = GetOwningPlayer() ? Cast<AOGWorldPresentationHud>(GetOwningPlayer()->GetHUD()) : nullptr;
+    const bool bCanResume = Hud && Hud->HasRetainedOwnedEncounter();
+    NativeAction(bCanResume ? TEXT("RESUME ENCOUNTER") : TEXT("ENTER WORLD"), TEXT("world"), .735f);
 
     UBorder* Rule=WidgetTree->ConstructWidget<UBorder>(
         UBorder::StaticClass());
@@ -892,6 +923,7 @@ void UOGGate12NativeRulerWidget::BuildRoster()
     {
         AddMessage(Content, TEXT("RULER â€” ORIGINAL PLAYER"), 22, TextMain);
         AddAction(Content, TEXT("CONTROL THE RULER"), TEXT("select-ruler"));
+        AddAction(Content, TEXT("TURN FORMATIONS"), TEXT("formation/open"));
         AddAction(Content, TEXT("INTERACTIONS"), TEXT("interaction/open"));
     }
     if (!Session || Session->OwnedRoster.IsEmpty())
@@ -1386,8 +1418,10 @@ void UOGGate12NativeRulerWidget::BuildTerritory()
         AddMessage(Content,
             TEXT("Known traversed path only. Drag to pan; pinch controls and scroll to zoom. Undiscovered geography remains hidden."),
             12, TextMuted);
+    BuildDiplomacy(*Session);
     if (Territory.Territories.IsEmpty())
     {
+        ResetTerritoryProjectOrders();
         AddMessage(Content,
             TEXT("No territories are owned in this world."),
             17, TextMuted);
@@ -1446,6 +1480,9 @@ void UOGGate12NativeRulerWidget::BuildTerritory()
                     *Chosen->RootLocationId.ToString()), 15, TextMuted);
         if (Chosen->bContested)
             AddMessage(Content, TEXT("Control is contested."), 15, Gate12RulerGold);
+        SelectedTerritoryId = Chosen->TerritoryId;
+        BuildTerritoryProjectOrders(*Session, *Chosen);
+        BuildGathering(*Session,*Chosen);
     }
 
     AddMessage(Content,
@@ -1663,6 +1700,19 @@ void UOGGate12NativeRulerWidget::BuildRecords()
     switch (RecordsSection)
     {
     case 0:
+    {
+        if (ExpandedReportOwner != Session->BoundRulerId)
+        {
+            ExpandedReportOwner = Session->BoundRulerId;
+            ExpandedReportId = FOGEntityId();
+        }
+        auto* Core = GI ? GI->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
+        auto* Store = Core ? Core->GetWorldStore() : nullptr;
+        if (!Core || !Store)
+        {
+            AddMessage(Detail, TEXT("World reports are unavailable."), 16, TextMuted);
+            break;
+        }
         AddMessage(Detail,
             FString::Printf(TEXT("%d verified reports / %d unacknowledged"),
                 Session->RecordsProjection.ReportCount,
@@ -1672,20 +1722,31 @@ void UOGGate12NativeRulerWidget::BuildRecords()
         {
             AddMessage(Detail, TEXT("No reports in this world."), 16, TextMuted);
         }
-        for (int32 Index = 0; Index < Session->ReportProjection.Num(); ++Index)
+        for (const FOGReportRecord& Report : Session->ReportProjection)
         {
-            const FOGReportRecord& Report = Session->ReportProjection[Index];
-            AddMessage(Detail,
-                FString::Printf(TEXT("%s | priority %d | world tick %lld | %s"),
-                    *Report.Category.ToString(), Report.Priority,
-                    Report.CreatedWorldTick,
-                    Report.bAcknowledged ? TEXT("READ") : TEXT("UNREAD")),
-                16, Report.bAcknowledged ? TextMuted : TextMain);
-            if (!Report.bAcknowledged)
-                AddAction(Detail, TEXT("ACKNOWLEDGE REPORT"),
-                    FString::Printf(TEXT("report/ack/%d"), Index));
+            FOGReportPresentation View;
+            const bool bExpanded = ExpandedReportId == Report.ReportId;
+            if (!FOGReportPresentation::Read(*Store, Session->BoundRulerId, Report, Core->GetCanonicalWorldTick(),
+                bExpanded, View, Error)) continue;
+
+            const FString Status = View.bUrgent ? TEXT("Urgent") : Report.bAcknowledged ? TEXT("Read") : TEXT("Unread");
+            AddMessage(Detail, View.Summary, 18, Report.bAcknowledged ? TextMuted : TextMain);
+            AddMessage(Detail, FString::Printf(TEXT("%s · World tick %lld"), *Status,
+                static_cast<long long>(Report.CreatedWorldTick)), 15, TextMuted);
+            if (View.DeadlineWorldTick >= 0)
+                AddMessage(Detail, FString::Printf(TEXT("Reclaim by World tick %lld"),
+                    static_cast<long long>(View.DeadlineWorldTick)), 16, TextMain);
+            if (bExpanded)
+            {
+                if (View.Analysis.IsEmpty()) AddMessage(Detail, TEXT("No further information is known."), 16, TextMuted);
+                for (const FString& Line : View.Analysis) AddMessage(Detail, Line, 16, TextMain);
+            }
+            const FString Key = Report.ReportId.ToString();
+            AddAction(Detail, bExpanded ? TEXT("CLOSE ANALYSIS") : TEXT("ANALYSIS"), TEXT("report/analysis/") + Key);
+            if (!Report.bAcknowledged) AddAction(Detail, TEXT("ACKNOWLEDGE REPORT"), TEXT("report/ack/") + Key);
         }
         break;
+    }
     case 1:
         if (Session->ChronicleProjection.IsEmpty())
             AddMessage(Detail, TEXT("No known Chronicle entries."), 16, TextMuted);
@@ -1696,10 +1757,7 @@ void UOGGate12NativeRulerWidget::BuildRecords()
                 16, TextMain);
         break;
     case 2:
-        AddMessage(Detail,
-            TEXT("No verified installed Codex entries are available. "
-                 "Unknown lore remains unknown."),
-            16, TextMuted);
+        BuildNarrativeCodex(Detail);
         break;
     case 3:
         if (Session->IntelligenceProjection.IsEmpty())
@@ -1976,6 +2034,27 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
         return;
     }
 
+    if (Action.StartsWith(TEXT("formation/")))
+    {
+        HandleTurnFormationAction(Action, *Session);
+        return;
+    }
+    if (Action.StartsWith(TEXT("nav/"))) ResetTurnFormationEditor();
+    if (Action.StartsWith(TEXT("gathering/")))
+    {
+        HandleGatheringAction(Action,*Session);
+        return;
+    }
+    if (Action.StartsWith(TEXT("diplomacy/")))
+    {
+        HandleDiplomacyAction(Action,*Session);
+        return;
+    }
+    if (Action.StartsWith(TEXT("project-orders/")))
+    {
+        HandleTerritoryProjectAction(Action, *Session);
+        return;
+    }
     if (Action.StartsWith(TEXT("gacha")))
     {
         ClearDevelopmentReview(); ResetInventoryUi(); ResetNarrativePage();
@@ -2132,12 +2211,22 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
         }
         else Error = TEXT("A verified character visual catalog is required.");
     }
-    else if (Action.StartsWith(TEXT("report/ack/")))
+    else if (Action.StartsWith(TEXT("report/ack/")) || Action.StartsWith(TEXT("report/analysis/")))
     {
-        const int32 Index = FCString::Atoi(*Action.Mid(11));
-        if (Session->ReportProjection.IsValidIndex(Index))
-            Session->AcknowledgeOwnedReport(
-                Session->ReportProjection[Index].ReportId, Error);
+        const bool bRead = Action.StartsWith(TEXT("report/ack/"));
+        const FString Prefix = bRead ? TEXT("report/ack/") : TEXT("report/analysis/");
+        FGuid Guid;
+        if (FGuid::Parse(Action.Mid(Prefix.Len()), Guid))
+        {
+            const FOGEntityId Id(Guid);
+            if (bRead) Session->AcknowledgeOwnedReport(Id, Error);
+            else if (Session->ReportProjection.ContainsByPredicate([&](const auto& Report)
+                { return Report.ReportId == Id && Report.OwnerEntityId == Session->BoundRulerId; }))
+            {
+                ExpandedReportOwner = Session->BoundRulerId;
+                ExpandedReportId = ExpandedReportId == Id ? FOGEntityId() : Id;
+            }
+        }
     }
     else if (Action == TEXT("records/back"))
     {
@@ -2204,28 +2293,36 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
     }
     else if (Action == TEXT("world"))
     {
-        // A verified local Ruler can explore the world using the existing
-        // prototype Pawn even before acquiring any character. Requiring an
-        // owned Manifestation here made the visible ENTER WORLD button inert
-        // in new empty worlds, although the legacy Canvas path worked.
-        // If a real owned Manifestation IS selected, fail closed unless its
-        // exact approved class/version binding is available.
-        bool bApprovedWorldPawn = !Session->SelectedManifestationId.IsValid();
-        if (!bApprovedWorldPawn)
+        auto* Hud = GetOwningPlayer() ? Cast<AOGWorldPresentationHud>(GetOwningPlayer()->GetHUD()) : nullptr;
+        if (Hud && Hud->HasRetainedOwnedEncounter())
         {
-            TSubclassOf<AOGWorldPrototypeCharacter> ApprovedPlayable;
-            FOGContentId ApprovedVersion;
-            bApprovedWorldPawn = Session->ResolveSelectedOwnedWorldPawn(
-                VisualCatalog, ApprovedPlayable, ApprovedVersion, Error) &&
-                ApprovedPlayable != nullptr;
+            if (Hud->ResumeRetainedOwnedEncounter(Error)) return;
         }
-        if (bApprovedWorldPawn && Session->EnterWorld(Error))
+        else
         {
-            OnWorldPresentationRequested.Broadcast();
-            return;
+            // A verified local Ruler can explore the world using the existing
+            // prototype Pawn even before acquiring any character. Requiring an
+            // owned Manifestation here made the visible ENTER WORLD button inert
+            // in new empty worlds, although the legacy Canvas path worked.
+            // If a real owned Manifestation IS selected, fail closed unless its
+            // exact approved class/version binding is available.
+            bool bApprovedWorldPawn = !Session->SelectedManifestationId.IsValid();
+            if (!bApprovedWorldPawn)
+            {
+                TSubclassOf<AOGWorldPrototypeCharacter> ApprovedPlayable;
+                FOGContentId ApprovedVersion;
+                bApprovedWorldPawn = Session->ResolveSelectedOwnedWorldPawn(
+                    VisualCatalog, ApprovedPlayable, ApprovedVersion, Error) &&
+                    ApprovedPlayable != nullptr;
+            }
+            if (bApprovedWorldPawn && Session->EnterWorld(Error))
+            {
+                OnWorldPresentationRequested.Broadcast();
+                return;
+            }
+            if (!bApprovedWorldPawn && Error.IsEmpty())
+                Error = TEXT("Selected character has no approved World actor.");
         }
-        if (!bApprovedWorldPawn && Error.IsEmpty())
-            Error = TEXT("Selected character has no approved World actor.");
     }
 
     LastUiError = Error;

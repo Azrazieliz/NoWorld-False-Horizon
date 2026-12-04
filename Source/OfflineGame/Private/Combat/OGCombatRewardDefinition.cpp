@@ -72,7 +72,7 @@ bool FOGCombatRewardService::ApplyCommittedVictory(const FOGTurnBattleState& Sta
     if (!Found || Stored.PrimaryEntity!=Ruler || Stored.EventType!=Completion.EventType ||
         (Stored.EventType!=TEXT("combat.turn_action_resolved") && Stored.EventType!=TEXT("combat.encounter_started") &&
          Stored.EventType!=TEXT("combat.world_impact_resolved") && Stored.EventType!=TEXT("combat.world_clock_advanced") &&
-         Stored.EventType!=TEXT("combat.world_cast_cancelled")) ||
+         Stored.EventType!=TEXT("combat.world_cast_cancelled") && Stored.EventType!=TEXT("combat.ruler_command")) ||
         Stored.PayloadJson!=Completion.PayloadJson || !Json(Stored.PayloadJson,Proof) ||
         !Proof->TryGetStringField(TEXT("battle_id"),BattleId) || BattleId!=State.BattleId.ToString() ||
         !Proof->TryGetNumberField(TEXT("battle_status_after"),Status) || Status!=static_cast<uint8>(EOGTurnBattleStatus::Completed))
@@ -185,7 +185,7 @@ bool FOGCombatRewardService::ApplyCommittedVictory(const FOGTurnBattleState& Sta
         FOGWorldEvent Award; Award.EventId=Claim; Award.EventType=TEXT("combat_reward_claimed"); Award.PrimaryEntity=Ruler;
         Award.RelatedEntities={Unit->UnitEntityId,State.BattleId,Completion.EventId,InventoryEvent};
         Award.WorldTick=Completion.WorldTick; Award.bChronicleEligible=true; Award.PayloadJson.Reset();
-        FJsonSerializer::Serialize(Payload.ToSharedRef(),TJsonWriterFactory<>::Create(&Award.PayloadJson));
+        FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Award.PayloadJson));
         if (!Store.AppendWorldEvent(Award,Error)) return false;
         Out.RewardEventIds.Add(Claim); Out.CreatedItemIds.Append(Created);
         for (const auto& Resource:D->Resources)

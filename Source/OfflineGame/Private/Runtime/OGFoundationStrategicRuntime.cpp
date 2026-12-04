@@ -8,6 +8,7 @@
 #include "World/OGDomainCoreService.h"
 #include "World/OGFactionWarService.h"
 #include "World/OGProjectService.h"
+#include "World/OGProjectPhasePlan.h"
 #include "World/OGRealityGraphService.h"
 #include "World/OGTerritoryControlService.h"
 #include "World/OGWorldTimeService.h"
@@ -223,6 +224,21 @@ bool FOGFoundationStrategicRuntime::Execute(FOGFoundationStrategicContext& Conte
         if (!CheckOwnedProject(Store, Context.OwnerId, C.SubjectId, Before, Error)) return false;
         bOk = FOGProjectService(Store).RefreshProject(C.SubjectId, C.WorldTick, After, Error);
         Result.bChanged = Before.Status != After.Status || Before.ProgressBps != After.ProgressBps;
+        if (bOk && Result.bChanged)
+        {
+            auto Outcome = MakeShared<FJsonObject>();
+            FString Label = TEXT("Project");
+            TSharedPtr<FJsonObject> Order;
+            FString AuthoredLabel;
+            if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(After.PayloadJson), Order) && Order &&
+                Order->TryGetStringField(TEXT("display_name"), AuthoredLabel) && !AuthoredLabel.IsEmpty())
+                Label = MoveTemp(AuthoredLabel);
+            const TCHAR* Status = After.Status == EOGProjectStatus::Completed ? TEXT("completed") :
+                After.Status == EOGProjectStatus::Failed ? TEXT("failed") : TEXT("advanced");
+            Outcome->SetStringField(TEXT("summary"), FString::Printf(TEXT("%s %s."), *Label, Status));
+            Outcome->SetNumberField(TEXT("progress_bps"), After.ProgressBps);
+            Result.OutcomeJson = Serialize(Outcome);
+        }
         break;
     }
     case EOGFoundationStrategicAction::StartDispatch:
@@ -850,6 +866,32 @@ bool FOGFoundationStrategicRuntime::BindScheduledActions(const FOGFoundationStra
     return true;
 }
 
+namespace
+{
+FOGContentId StrategicDueContent(FName Kind, const FOGEntityId& Subject, int64 DueTick)
+{
+    FString Value = FString(TEXT("foundation_runtime:due/")) + Kind.ToString() + TEXT("/") + Subject.ToString();
+    if (Kind == TEXT("project_phase")) Value += TEXT("/") + LexToString(DueTick);
+    return FOGContentId(MoveTemp(Value));
+}
+
+bool CheckProjectPhaseDeadline(IOGWorldStore& Store, const FOGProjectRecord& Project, int64 DueTick, FString& Error)
+{
+    if (DueTick <= Project.StartWorldTick || DueTick >= Project.ResolveWorldTick)
+        return Fail(Error, TEXT("A phase deadline must be between Project issuance and resolution."));
+    TArray<FOGProjectPhaseRecord> Phases;
+    if (!Store.ListProjectPhases(Project.ProjectId, Phases, Error)) return false;
+    for (const FOGProjectPhaseRecord& Phase : Phases)
+    {
+        if (Phase.ResolveWorldTick != DueTick) continue;
+        FOGProjectPhasePlan Plan;
+        if (!FOGProjectPhasePlan::ReadFrom(Phase.PayloadJson, Plan, Error)) return false;
+        if (Plan.IsConfigured()) return true;
+    }
+    return Fail(Error, TEXT("No conditional phase is due at this Project deadline."));
+}
+}
+
 bool FOGFoundationStrategicRuntime::ScheduleDueAction(FOGFoundationStrategicContext& Context,
     const FOGEntityId& Subject, FName Kind, int64 Tick, int64 DueTick,
     FOGWorldDirectorScheduleRecord& OutSchedule, FString& Error)
@@ -862,6 +904,12 @@ bool FOGFoundationStrategicRuntime::ScheduleDueAction(FOGFoundationStrategicCont
         if (!CheckOwnedProject(Store, Context.OwnerId, Subject, Project, Error)) return false;
         if (Project.ResolveWorldTick != DueTick) return Fail(Error, TEXT("Project schedule deadline must equal its canonical resolution tick."));
     }
+    else if (Kind == TEXT("project_phase"))
+    {
+        FOGProjectRecord Project;
+        if (!CheckOwnedProject(Store, Context.OwnerId, Subject, Project, Error) ||
+            !CheckProjectPhaseDeadline(Store, Project, DueTick, Error)) return false;
+    }
     else if (Kind == FName(TEXT("dispatch")))
     {
         FOGDispatchRecord Dispatch;
@@ -871,7 +919,7 @@ bool FOGFoundationStrategicRuntime::ScheduleDueAction(FOGFoundationStrategicCont
         if (Dispatch.ResolveWorldTick != DueTick) return Fail(Error, TEXT("Dispatch schedule deadline must equal its canonical resolution tick."));
     }
     else return Fail(Error, TEXT("Unsupported due action kind; provide an authored Director resolver."));
-    const auto Content = FOGContentId(FString(TEXT("foundation_runtime:due/")) + Kind.ToString() + TEXT("/") + Subject.ToString());
+    const auto Content = StrategicDueContent(Kind, Subject, DueTick);
     TArray<FOGWorldDirectorScheduleRecord> Existing;
     if (!Store.ListWorldDirectorSchedulesByContent(Content, Existing, Error)) return false;
     if (!Existing.IsEmpty())
@@ -920,13 +968,18 @@ bool FOGFoundationStrategicRuntime::ResolveDueAction(IOGWorldStore& Store,
     Context.bDiagnostic = Context.OwnerId == DiagnosticOwner();
     FOGFoundationStrategicCommand C; C.SubjectId = FOGEntityId(SubjectGuid);
     C.WorldTick = Schedule.ScheduledStartWorldTick;
-    if (Schedule.ContentId != FOGContentId(FString(TEXT("foundation_runtime:due/")) + Kind + TEXT("/") + C.SubjectId.ToString()))
+    if (Schedule.ContentId != StrategicDueContent(FName(*Kind), C.SubjectId, C.WorldTick))
         return Fail(Error, TEXT("Schedule content ID does not match its canonical action provenance."));
-    if (Kind == TEXT("project"))
+    if (Kind == TEXT("project") || Kind == TEXT("project_phase"))
     {
         FOGProjectRecord Project;
         if (!CheckOwnedProject(Store, Context.OwnerId, C.SubjectId, Project, Error)) return false;
-        if (Project.ResolveWorldTick != C.WorldTick) return Fail(Error, TEXT("Director and Project canonical deadlines disagree."));
+        if (Kind == TEXT("project_phase"))
+        {
+            if (!CheckProjectPhaseDeadline(Store, Project, C.WorldTick, Error)) return false;
+        }
+        else if (Project.ResolveWorldTick != C.WorldTick)
+            return Fail(Error, TEXT("Director and Project canonical deadlines disagree."));
         C.Action = EOGFoundationStrategicAction::RefreshProject;
     }
     else if (Kind == TEXT("dispatch"))

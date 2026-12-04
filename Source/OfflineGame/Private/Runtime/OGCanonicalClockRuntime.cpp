@@ -314,6 +314,30 @@ bool FOGCanonicalClockRuntime::RegisterDueAction(const FOGEntityId& ScheduleId, 
     return true;
 }
 
+bool FOGCanonicalClockRuntime::CommitTransactionWithDueActions(const TArray<FOGEntityId>& ScheduleIds,
+    FName Key, const FOGEntityId& ScopeId, FString& OutError)
+{
+    if (!Store.IsWriteTransactionActive())
+    {
+        OutError = TEXT("Due registration needs the originating World transaction.");
+        return false;
+    }
+
+    auto Previous = DueActions;
+    for (const FOGEntityId& Id : ScheduleIds)
+        if (!RegisterDueAction(Id, Key, ScopeId, 0, 0, false, false, OutError))
+        {
+            DueActions = MoveTemp(Previous);
+            return false;
+        }
+    if (!Store.CommitTransaction(OutError))
+    {
+        DueActions = MoveTemp(Previous);
+        return false;
+    }
+    return true;
+}
+
 bool FOGCanonicalClockRuntime::DrainDueActions(bool bOffline, FString& OutError)
 {
     struct FReady { FDueAction Action; FOGWorldDirectorScheduleRecord Schedule; };

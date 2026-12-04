@@ -7,6 +7,7 @@
 #include "Combat/OGCombatRewardDefinition.h"
 #include "Combat/OGWorldAbilityExecutionComponent.h"
 #include "Combat/OGCombatRecoveryProvider.h"
+#include "Combat/OGPlayerTurnTactics.h"
 #include "Runtime/OGPerformanceTelemetry.h"
 #include "Runtime/OGCanonicalClockRuntime.h"
 #include "Runtime/OGFoundationStrategicRuntime.h"
@@ -17,8 +18,12 @@
 
 class FOGLocallyInstalledPackageProvider;
 class UOGNativeEncounterDefinition;
+class UOGTurnContactActionComponent;
+class UOGRulerTurnCommand;
 struct FOGResolvedEncounterParticipant;
 struct FOGTrustedOptionalPackageInstall;
+struct FOGPlayerProfileSettings;
+struct FOGRulerTurnCommandView;
 
 DECLARE_MULTICAST_DELEGATE(FOGCanonicalRuntimeReleasing);
 // Presentation-only signal AFTER an authentic, successful native turn action.
@@ -191,6 +196,20 @@ public:
     FOGEntityId GetLastNativeBattleReceipt() const { return LastNativeBattleReceipt; }
     bool IsNativeOpeningPresentationCurrent() const { return LastNativeOpeningReceipt.IsValid() && LastNativeOpeningReceipt==LastNativeBattleReceipt; }
     FOGEntityId GetOwnedBattleRulerId() const { return OwnedLuminousTurnBattle ? ActiveCombatRulerId : FOGEntityId(); }
+    // Player command preference for the current encounter, not a second battle state.
+    bool IsPlayerTurnAutoEnabled() const;
+    bool ReadRulerTurnCommands(const FOGEntityId& Participant, const FOGEntityId& Focus,
+        TArray<FOGRulerTurnCommandView>& Out, FString& Error) const;
+    bool SubmitRulerTurnCommand(const FOGEntityId& Participant, const FOGEntityId& Focus,
+        const FOGContentId& Id, FString& Error);
+    bool IsNativeTurnInspectionPaused() const;
+    bool IsRulerTurnCommandStaged() const;
+    bool SetNativeTurnInspection(UObject* Owner, bool bPause, FString& Error);
+    bool PrepareDisplayMediumTransition(FString& Error);
+    void SetPlayerTurnAutoEnabled(bool bEnabled);
+    const FOGPlayerTurnTactics& GetPlayerTurnTactics() const { return PlayerTurnTactics; }
+    bool ReadOwnedBattleTeam(int32 TeamIndex, TArray<FOGEntityId>& Out, FString& Error) const;
+    bool TryIsPlayerBattleParticipant(const FOGEntityId& UnitId,bool& bOwned,FString& Error) const;
 
     /** Available before the existing resolved-action notifications fire. Empty
      * until an actual journal append succeeds; cleared on canonical release
@@ -231,6 +250,14 @@ public:
     }
 
 private:
+    friend class UOGTurnContactActionComponent;
+    bool CommitRulerTurnCommand(const FOGEntityId& Participant, const FOGEntityId& Focus, const FOGContentId& Id,
+        const UOGTurnContactActionComponent* Contact, const FOGResolvedCombatAction* Proof, FString& Error);
+    bool ReadRulerFieldSource(AActor*& OutBody, FOGCombatUnitState& Out, FString& Error) const;
+    TWeakObjectPtr<UOGTurnContactActionComponent> StagedRulerCommand;
+    int64 StagedRulerDefinitionRevision = -1;
+    FOGPlayerTurnTactics PlayerTurnTactics;
+    void RefreshPlayerTurnRules(const FOGPlayerProfileSettings& Settings);
     TMap<FName,FOGCombatRecoveryProvider> CombatRecoveryProviders;
     FName PendingNativeRecoveryProvider;
     FName ActiveNativeRecoveryProvider;
@@ -269,13 +296,19 @@ private:
     void HandleApplicationHasReactivated();
     void HandleApplicationWillEnterBackground();
     void HandleApplicationHasEnteredForeground();
+    bool CheckpointPlayerWorldState(FString& OutError);
     void CheckpointForLifecycleBoundary(const TCHAR* BoundaryName);
+    void QueueAutomaticExternalBackup();
     void VerifyCoreAfterResume(const TCHAR* BoundaryName);
 
     TUniquePtr<IOGWorldStore> WorldStore;
     // Owned solely by canonical GameCore; torn down before replacing Store.
     TUniquePtr<FOGTurnBattle> OwnedLuminousTurnBattle;
     FOGEntityId ActiveCombatRulerId;
+    FOGEntityId PlayerTurnAutoBattleId;
+    FOGEntityId TurnInspectionBattleId;
+    TWeakObjectPtr<UObject> TurnInspectionOwner;
+    bool HasStagedTurnMotion(const FOGTurnBattleState& State) const;
     FOGNativeCombatEventProvenance LastNativeCombatEvent;
     FOGEntityId LastNativeBattleReceipt;
     FOGEntityId LastNativeOpeningReceipt;

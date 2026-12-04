@@ -2,13 +2,19 @@
 // This is not the diagnostic black-screen arena and does not create an enemy,
 // a phantom-owned Manifestation, an animation or a second gameplay executor.
 #include "World/OGStartingRegionPresentation.h"
+#include "Persistence/OGWorldStore.h"
 #include "Koikatsu/OGLuminousV3PlayableCharacter.h"
 #include "Characters/OGContentCharacterActors.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Combat/OGTurnBattle.h"
 #include "UI/OGNativeBattleWidget.h"
+#include "UI/OGMobileSettingsOverlay.h"
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
+#include "Combat/OGNativeBattleCommands.h"
+#include "Combat/OGTurnContactActionComponent.h"
+#include "Animation/OGSharedMotionControllerComponent.h"
+#include "Characters/OGCharacterAppearanceComponent.h"
 #include "EngineUtils.h"
 #include "Engine/Canvas.h"
 #include "Engine/GameInstance.h"
@@ -17,6 +23,27 @@
 
 namespace
 {
+const FOGCombatUnitState* FindRetainedBattleParticipant(const APlayerController* Player, UGameInstance* Game)
+{
+    const auto* Pawn = Player ? Cast<AOGWorldPrototypeCharacter>(Player->GetPawn()) : nullptr;
+    const auto* Binding = Pawn ? Pawn->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>() : nullptr;
+    const auto* Core = Game ? Game->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
+    const auto* Session = Game ? Game->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
+    const auto* Battle = Core && Core->IsCoreReady() ? Core->GetOwnedLuminousTurnBattle() : nullptr;
+    if (!Player || !Player->IsLocalController() || !Pawn || !Binding || !Session ||
+        !Session->IsBoundToStoredRuler() || !Battle || Core->GetOwnedBattleRulerId() != Session->BoundRulerId)
+        return nullptr;
+
+    const auto& State = Battle->GetState();
+    const FOGEntityId UnitId = Binding->GetBoundUnitId();
+    if (State.Status != EOGTurnBattleStatus::Running || !UnitId.IsValid() || !Binding->IsBoundTo(State.BattleId, UnitId))
+        return nullptr;
+    bool bOwned = false;
+    FString Error;
+    if (!Core->TryIsPlayerBattleParticipant(UnitId, bOwned, Error) || !bOwned) return nullptr;
+    return State.Units.FindByPredicate([&](const auto& Unit) { return Unit.UnitEntityId == UnitId; });
+}
+
 bool MatchesActualOwnedLuminousBody(const AOGWorldPrototypeCharacter* Character,
     const UOGGate12RulerSessionSubsystem& Session, const FOGCombatUnitState& Unit)
 {
@@ -30,6 +57,63 @@ bool MatchesActualOwnedLuminousBody(const AOGWorldPrototypeCharacter* Character,
 }
 }
 
+bool AOGWorldPresentationHud::HasRetainedOwnedEncounter() const
+{
+    return FoundationSurface == TEXT("ruler") && FindRetainedBattleParticipant(PlayerOwner, GetGameInstance());
+}
+
+bool AOGWorldPresentationHud::ResumeRetainedOwnedEncounter(FString& OutError)
+{
+    OutError.Reset();
+    auto* Game = GetGameInstance();
+    auto* Session = Game ? Game->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
+    auto* Core = Game ? Game->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
+    auto* Store = Core ? Core->GetWorldStore() : nullptr;
+    const auto* Retained = FindRetainedBattleParticipant(PlayerOwner, Game);
+    auto* Character = PlayerOwner ? Cast<AOGWorldPrototypeCharacter>(PlayerOwner->GetPawn()) : nullptr;
+    if (FoundationSurface != TEXT("ruler") || !Session || !Store || !Store->IsOpen() ||
+        Store->IsWriteTransactionActive() || !Retained || !Character)
+    {
+        OutError = TEXT("The current encounter is no longer available to resume.");
+        return false;
+    }
+
+    const FOGEntityId RetainedId = Retained->UnitEntityId;
+    const FOGContentId RetainedIdentity = Retained->IdentityId;
+    const FOGEntityId Previous = Session->SelectedManifestationId;
+    const FOGContentId PreviousIdentity = Session->SelectedIdentityId;
+    const auto PreviousPage = Session->CurrentDestination;
+    const bool bRuler = RetainedId == Session->BoundRulerId;
+    const bool bChangedSelection = bRuler ? Previous.IsValid() : Previous != RetainedId;
+    if (bChangedSelection)
+    {
+        const bool bSelected = bRuler ? Session->SelectRulerForWorld(OutError) :
+            Session->SelectOwnedManifestation(RetainedIdentity, RetainedId, OutError);
+        if (!bSelected) return false;
+    }
+
+    FOGEntityId Controlled;
+    if (!Character->ReadControlledCanonicalBattleUnit(Controlled, OutError) || Controlled != RetainedId ||
+        !Session->EnterWorld(OutError))
+    {
+        FString RecoveryError;
+        if (bChangedSelection)
+        {
+            if (Previous.IsValid()) Session->SelectOwnedManifestation(PreviousIdentity, Previous, RecoveryError);
+            else Session->SelectRulerForWorld(RecoveryError);
+        }
+        Session->CurrentDestination = PreviousPage;
+        Session->ReturnToRuler(RecoveryError);
+        if (OutError.IsEmpty()) OutError = TEXT("The possessed encounter character could not be restored.");
+        return false;
+    }
+    Session->CurrentDestination = PreviousPage;
+    Character->SetFoundationSettingsOpen(false);
+    Character->SetFoundationPauseMenuOpen(false);
+    SetFoundationSurface(TEXT("world"));
+    return true;
+}
+
 bool AOGWorldPrototypeCharacter::SelectOwnedLuminousBattleTarget(
     int32 UnitIndex, FString& OutError)
 {
@@ -41,7 +125,7 @@ bool AOGWorldPrototypeCharacter::SelectOwnedLuminousBattleTarget(
         return false;
     }
     UGameInstance* GI = GetGameInstance();
-    const UOGGameCoreSubsystem* Core = GI
+    UOGGameCoreSubsystem* Core = GI
         ? GI->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
     const UOGGate12RulerSessionSubsystem* Session = GI
         ? GI->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
@@ -53,8 +137,9 @@ bool AOGWorldPrototypeCharacter::SelectOwnedLuminousBattleTarget(
     }
     const FOGTurnBattleState& State = Battle->GetState();
     const int32 ActingIndex = Battle->SelectNextActingUnitIndex();
-    FOGEntityId Controlled;
-    if (!ReadControlledCanonicalBattleUnit(Controlled,OutError)) return false;
+    Core->SetPlayerTurnAutoEnabled(false);
+    FOGEntityId Controlled; AActor* ActualBody=nullptr;
+    if (!ReadPlayerBattleCommandSource(Controlled,ActualBody,OutError)) return false;
     const auto* Source=State.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Controlled;});
     if (State.Status != EOGTurnBattleStatus::Running || !Source ||
         (State.ExecutionMode==EOGCombatExecutionMode::Turn &&
@@ -65,13 +150,18 @@ bool AOGWorldPrototypeCharacter::SelectOwnedLuminousBattleTarget(
         return false;
     }
     const FOGCombatUnitState& Target = State.Units[UnitIndex];
-    if (!Source->CanAct() || !Target.CanAct() ||
-        !UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),State.BattleId,Target.UnitEntityId))
+    // Revival may target a genuine defeated ally with no living actor.
+    // Never reinterpret a removed unit or an enemy corpse as a player focus.
+    // The canonical skill resolver still decides whether this precise
+    // ability can actually revive the selected participant.
+    const bool bDefeatedAlly=Target.Presence==EOGCombatPresence::Defeated &&
+        !Target.IsAlive() && Target.TeamIndex==Source->TeamIndex;
+    const bool bLivingBody=Target.IsLivingFieldTarget() &&
+        UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(
+            GetWorld(),State.BattleId,Target.UnitEntityId)!=nullptr;
+    if (!Source->CanAct() || (!bLivingBody && !bDefeatedAlly))
     {
-        // Ally, self and enemy targets are all meaningful in the approved
-        // Base/Alter skills. Gate04's exact skill preflight, not this UI,
-        // determines allegiance, number, revival and target eligibility.
-        OutError = TEXT("Select a live canonical battle participant on the actual possessed character's turn.");
+        OutError = TEXT("Select a living field participant or a genuine defeated ally for an approved revival.");
         return false;
     }
     // Tap selects only a PRIMARY focus for primary-specific skill bonuses;
@@ -124,6 +214,10 @@ void AOGWorldPresentationHud::RegisterCanonicalCombatImpact(
 void AOGWorldPresentationHud::DrawNativeCombatImpacts(float Scale)
 {
     if (!Canvas || !PlayerOwner || !GetWorld()) return;
+    const auto* Character = Cast<AOGWorldPrototypeCharacter>(PlayerOwner->GetPawn());
+    const FName DamagePresentation = Character ? Character->GetDamageNumberPresentation() : NAME_None;
+    const bool bCompact = DamagePresentation == TEXT("compact");
+    const bool bReducedMotion = Character && Character->GetReducedMotion();
     const double Now=GetWorld()->GetTimeSeconds();
     for(int32 I=NativeCombatImpacts.Num()-1;I>=0;--I)
     {
@@ -132,13 +226,14 @@ void AOGWorldPresentationHud::DrawNativeCombatImpacts(float Scale)
         const double Age=Now-Cue.StartAt;
         if(!Target || Age>1.5 || Age<0)
         { NativeCombatImpacts.RemoveAtSwap(I);continue; }
+        if (DamagePresentation == TEXT("off")) continue;
         FVector Center,Extents;
         Target->GetActorBounds(false,Center,Extents);
         FVector2D Screen;
         if(PlayerOwner->ProjectWorldLocationToScreen(
             Center+FVector(0,0,Extents.Z+30),Screen,true))
         {
-            Screen.Y-=static_cast<float>(Age)*42.f*Scale;
+            if (!bReducedMotion) Screen.Y -= static_cast<float>(Age) * (bCompact ? 24.f : 42.f) * Scale;
             if(Screen.X>0 && Screen.X<Canvas->ClipX &&
                Screen.Y>0 && Screen.Y<Canvas->ClipY)
             {
@@ -147,7 +242,7 @@ void AOGWorldPresentationHud::DrawNativeCombatImpacts(float Scale)
                     ?FLinearColor(.43f,.94f,.68f,Alpha)
                     :FLinearColor(.95f,.45f,.46f,Alpha);
                 DrawGameText(Cue.Number,Screen.X-32.f*Scale,
-                    Screen.Y,22.f*Scale,ImpactTint,155.f*Scale);
+                    Screen.Y,(bCompact ? 17.f : 22.f)*Scale,ImpactTint,155.f*Scale);
             }
         }
     }
@@ -184,10 +279,11 @@ bool AOGWorldPresentationHud::DrawOwnedLuminousCombatSurface(
             if (!NativeBattleWidget)
             {
                 NativeBattleWidget=CreateWidget<UOGNativeBattleWidget>(PlayerOwner,UOGNativeBattleWidget::StaticClass());
-                if (NativeBattleWidget) { NativeBattleWidget->AddToViewport(180); Created=true; }
+                if (NativeBattleWidget) Created = true;
             }
             if (NativeBattleWidget)
             {
+                PresentNativeWidget(NativeBattleWidget, 180);
                 const bool WasHidden=!NativeBattleWidget->IsVisible();
                 NativeBattleWidget->BindCharacter(Character);
                 if (WasHidden && !Created) NativeBattleWidget->RefreshBattle();
@@ -210,21 +306,16 @@ bool AOGWorldPresentationHud::DrawOwnedLuminousCombatSurface(
         { CompletedCombatBannerId=State.BattleId; CompletedCombatBannerExpires=Now+6.; }
         DrawNativeCombatImpacts(Scale);
         if(Now>CompletedCombatBannerExpires)return false;
-        const bool bOwnedSurvived=State.Units.ContainsByPredicate(
-            [Session](const FOGCombatUnitState& Unit)
-            { return Unit.UnitEntityId==Session->SelectedManifestationId && Unit.IsAlive(); });
-        const bool bEnemySurvived=State.Units.ContainsByPredicate(
-            [Session,&State](const FOGCombatUnitState& Unit)
-            {
-                const FOGCombatUnitState* Owned=State.Units.FindByPredicate(
-                    [Session](const FOGCombatUnitState& O)
-                    { return O.UnitEntityId==Session->SelectedManifestationId; });
-                return Owned && Unit.TeamIndex!=Owned->TeamIndex && Unit.IsAlive() &&
-                    Unit.Presence!=EOGCombatPresence::Removed;
-            });
-        const FString Outcome=bOwnedSurvived && !bEnemySurvived
-            ?TEXT("VICTORY") :!bOwnedSurvived && bEnemySurvived
-            ?TEXT("DEFEAT") :TEXT("ENCOUNTER RESOLVED");
+        // Outcome is already committed by the ONE canonical GameCore
+        // transaction. Do not guess from whether the currently possessed
+        // Manifestation survived: a Ruler can fight alone, be revived, or
+        // win with a different allied member still standing.
+        const auto& Settlement=Core->GetLastNativeBattleOutcome();
+        const bool bRecorded=Settlement.BattleId==State.BattleId &&
+            Settlement.CompletionEventId.IsValid();
+        const FString Outcome=bRecorded && Settlement.bHasPlayerTeam
+            ?(Settlement.bVictory ? TEXT("VICTORY") : TEXT("DEFEAT"))
+            :TEXT("ENCOUNTER RESOLVED");
         const float W=Canvas->ClipX,S=FMath::Clamp(Scale,.52f,1.3f);
         DrawGamePanel(FLinearColor(.02f,.018f,.028f,.86f),
             W*.22f,20.f*S,W*.56f,65.f*S);
@@ -240,11 +331,23 @@ bool AOGWorldPresentationHud::DrawOwnedLuminousCombatSurface(
 
     const FOGCombatUnitState& Acting = State.Units[ActingIndex];
     const FOGCombatUnitState* Owned = State.Units.FindByPredicate(
-        [Session](const FOGCombatUnitState& U)
-        { return U.UnitEntityId == Session->SelectedManifestationId; });
-    if (!Owned || !MatchesActualOwnedLuminousBody(Character, *Session, *Owned)) return false;
+        [&Controlled](const FOGCombatUnitState& U)
+        { return U.UnitEntityId == Controlled; });
+    // ReadControlledCanonicalBattleUnit already proves the actual locally
+    // possessed Ruler's live actor/interaction/battle unit binding. Owned
+    // Manifestations retain their stricter original character/source checks.
+    const bool bActualRuler=Controlled==Session->BoundRulerId &&
+        !Session->SelectedManifestationId.IsValid();
+    if (!Owned || (!bActualRuler &&
+        !MatchesActualOwnedLuminousBody(Character, *Session, *Owned))) return false;
+    const auto* Contact =
+        Character->FindComponentByClass<UOGTurnContactActionComponent>();
+    const bool bWaitingForRealContact =
+        Contact && Contact->IsAwaitingAuthoredContact();
     const bool bOwnTurn =
-        Acting.UnitEntityId == Owned->UnitEntityId && Acting.CanAct();
+        (State.ExecutionMode == EOGCombatExecutionMode::World ||
+         Acting.UnitEntityId == Owned->UnitEntityId) &&
+        Owned->CanAct() && !bWaitingForRealContact;
 
     // Track REAL native visual actors separately from the executor roster.
     // World streaming may replace source actor instances: cache only weak refs.
@@ -289,6 +392,7 @@ bool AOGWorldPresentationHud::DrawOwnedLuminousCombatSurface(
     DrawGameText(FString::Printf(
         TEXT("LIVE ENCOUNTER  |  ACTION VALUE %lld  |  %s"),
         static_cast<long long>(State.CurrentActionValue),
+        bWaitingForRealContact ? TEXT("ACTION IN PROGRESS") :
         bOwnTurn ? TEXT("YOUR TURN") : TEXT("OTHER COMBATANT'S TURN")),
         Edge+16.f*S,Edge+10.f*S,22.f*S,Pale,W*.64f);
     DrawGameText(FString::Printf(TEXT("OWN HP %s / %s"),
@@ -306,7 +410,10 @@ bool AOGWorldPresentationHud::DrawOwnedLuminousCombatSurface(
         const FOGCombatUnitState& Unit = State.Units[I];
         // Never hide an eligible thirteenth (or later) unit from the field
         // just because an earlier prototype assumed two six-member teams.
-        if (Unit.Presence!=EOGCombatPresence::Active)
+        const bool bDefeatedAlly =
+            Unit.Presence==EOGCombatPresence::Defeated &&
+            !Unit.IsAlive() && Unit.TeamIndex==Owned->TeamIndex;
+        if (Unit.Presence!=EOGCombatPresence::Active && !bDefeatedAlly)
             continue;
         const float X = Edge+(ParticipantOrdinal%6)*(CardW+5.f*S);
         const float CardTop = Top+(ParticipantOrdinal/6)*(CardH+7.f*S);
@@ -323,7 +430,8 @@ bool AOGWorldPresentationHud::DrawOwnedLuminousCombatSurface(
         const TWeakObjectPtr<AActor>* Presence=
             NativeBattleWorldActors.Find(Unit.UnitEntityId);
         AActor* ActualBody=Presence ? Presence->Get() : nullptr;
-        DrawGameText(!Unit.IsAlive() ? TEXT("DEFEATED") :
+        DrawGameText(bDefeatedAlly ? TEXT("DEFEATED / REVIVAL") :
+            !Unit.IsAlive() ? TEXT("DEFEATED") :
             !ActualBody ? TEXT("BODY NOT YET BOUND") :
             bSelected ? TEXT("TARGET SELECTED") : TEXT("SELECT TARGET"),
             X+7.f*S,CardTop+35.f*S,12.f*S,Unit.IsAlive()?Border:Dim,CardW-14.f*S);
@@ -350,7 +458,7 @@ bool AOGWorldPresentationHud::DrawOwnedLuminousCombatSurface(
                         true,163);
             }
         }
-        if (bOwnTurn && Unit.CanAct())
+        if (bOwnTurn && (Unit.CanAct() || bDefeatedAlly))
         {
             AddFoundationHitBox(FVector2D(X,CardTop),FVector2D(CardW,CardH),
                 FName(*FString::Printf(TEXT("OG.Battle.Target.%d"),I)),
@@ -359,88 +467,79 @@ bool AOGWorldPresentationHud::DrawOwnedLuminousCombatSurface(
         ++ParticipantOrdinal;
     }
 
-    // Buttons map to the real approved ActiveSkill slots, not diagnostic
-    // Basic/Skill1/Skill2 placeholders. Ultimate selection is always explicit.
-    const int32 ActiveCount = Owned->SkillSet.ActiveSkills.Num();
-    const FString Form = Owned->SkillSet.CurrentForm.ToString();
-    const bool bBase = Form == TEXT("character:luminous_valentine.version_ln_base");
-    const bool bAlter = Form == TEXT("character:luminous_valentine.version_alter_v1");
-    const bool bAwakened = Form == TEXT("character:luminous_valentine.version_awakened_v4");
-    const bool bBerserker = Form == TEXT("character:luminous_valentine.version_berserker_v4");
-    const bool bGrand = Form == TEXT("character:luminous_valentine.version_grand_v4");
-    // Base and Alter have two authored branches on an established executor.
-    // Awakened and Berserker have ONE ultimate each, Grand has THREE distinct
-    // ultimates. Never label all non-Base characters with Alter's two branches.
-    TArray<FName> UltimateControls;
-    TArray<FString> UltimateLabels;
-    if (bBase)
+    // One command source drives both the native UMG widget and the fallback
+    // canvas. Never display form-shaped controls without a real installed
+    // executor, and never translate a button into a different form's skill.
+    FOGNativeBattleCommandSet NativeCommands;
+    FString CommandError;
+    if (!Character->ReadOwnedLuminousBattleCommands(NativeCommands,CommandError))
     {
-        UltimateControls.Add(FName(TEXT("OG.Battle.Ultimate.Day")));
-        UltimateControls.Add(FName(TEXT("OG.Battle.Ultimate.Night")));
-        UltimateLabels = { TEXT("DAY"), TEXT("NIGHT") };
+        DrawGameText(CommandError.IsEmpty()
+            ? TEXT("No executable native combat kit is installed.") : CommandError,
+            Edge+6.f*S,H-85.f*S,17.f*S,Accent,W-2.f*Edge);
+        return true;
     }
-    else if (bAlter)
+    // The fallback canvas and native UMG must agree that an authored turn
+    // contact can actually play on this possessed character's genuine rig.
+    const UOGCharacterAppearanceComponent* Appearance =
+        Character->FindComponentByClass<UOGCharacterAppearanceComponent>();
+    const UOGSharedMotionControllerComponent* SourceMotion =
+        Appearance ? Appearance->GetMotionController() : nullptr;
+    if (!SourceMotion)
+        SourceMotion=Character->FindComponentByClass<UOGSharedMotionControllerComponent>();
+    const bool bTurnMode = State.ExecutionMode==EOGCombatExecutionMode::Turn;
+    const int32 CommandCount=NativeCommands.Commands.Num();
+    if (CommandCount>0)
     {
-        UltimateControls.Add(FName(TEXT("OG.Battle.Ultimate.Ruin")));
-        UltimateControls.Add(FName(TEXT("OG.Battle.Ultimate.Harvest")));
-        UltimateLabels = { TEXT("RUIN"), TEXT("HOLLOW CROWN") };
-    }
-    else if (bAwakened)
-    {
-        UltimateControls.Add(FName(TEXT("OG.Battle.Ultimate.AzureDawn")));
-        UltimateLabels = { TEXT("AZURE DAWN") };
-    }
-    else if (bBerserker)
-    {
-        UltimateControls.Add(FName(TEXT("OG.Battle.Ultimate.CrownBreaks")));
-        UltimateLabels = { TEXT("CROWN BREAKS") };
-    }
-    else if (bGrand)
-    {
-        UltimateControls.Add(FName(TEXT("OG.Battle.Ultimate.GrandGenesis")));
-        UltimateControls.Add(FName(TEXT("OG.Battle.Ultimate.GrandRuin")));
-        UltimateControls.Add(FName(TEXT("OG.Battle.Ultimate.GrandVerdict")));
-        UltimateLabels = { TEXT("GENESIS"), TEXT("RUIN"), TEXT("VERDICT") };
-    }
-    const int32 ButtonCount = ActiveCount + UltimateControls.Num();
-    const float ButtonGap = 8.f*S;
-    const float ButtonW = FMath::Min(140.f*S,
-        (W-2.f*Edge-FMath::Max(0,ButtonCount-1)*ButtonGap)/FMath::Max(1,ButtonCount));
-    const float ButtonH = 54.f*S;
-    const float Bottom = H-ButtonH-Edge;
-    DrawGameText(TEXT("AoE hits ALL eligible field allies/enemies automatically. Tap to set primary."),
-        Edge+6.f*S,Bottom-58.f*S,14.f*S,Accent,W*.85f);
-    for (int32 Slot=0; Slot<ActiveCount; ++Slot)
-    {
-        const FString Label = FString::Printf(TEXT("ACTIVE %d"),Slot+1);
-        DrawGameButton(Label,
-            FName(*FString::Printf(TEXT("OG.Battle.A%d"),Slot+1)),
-            Edge+Slot*(ButtonW+ButtonGap),Bottom,ButtonW,ButtonH,
-            Slot==0,bOwnTurn && Owned->SkillSet.ActiveSkills[Slot].IsValid(),158);
-    }
-    for (int32 U=0; U<UltimateControls.Num(); ++U)
-    {
-        // The shared kit supports multiple distinct Ultimates. Grand's
-        // controls still require its exact registered v4 executors before
-        // this legacy canvas fallback may activate them.
-        // No generic/Alter ultimate is a permissible gameplay substitute.
-        const bool bExecutable = !bGrand && bOwnTurn &&
-            Owned->SkillSet.UltimateSkill.IsValid();
-        DrawGameButton(UltimateLabels[U], UltimateControls[U],
-            Edge+(ActiveCount+U)*(ButtonW+ButtonGap),
-            Bottom,ButtonW,ButtonH,false,bExecutable,158);
+        // Multiple rows retain touch targets on narrow Android displays.
+        const int32 Columns=FMath::Min(4,CommandCount);
+        const int32 Rows=FMath::DivideAndRoundUp(CommandCount,Columns);
+        const float Gap=7.f*S,ButtonH=48.f*S;
+        const float ButtonW=FMath::Max(1.f,
+            (W-2.f*Edge-(Columns-1)*Gap)/Columns);
+        const float CommandGridTop=H-Edge-Rows*(ButtonH+Gap);
+        // Use the reserved guide line for canonical errors. Drawing status
+        // across the bottom row otherwise masks live Android touch buttons.
+        DrawGameText(!FoundationStatusMessage.IsEmpty() ? FoundationStatusMessage :
+            bWaitingForRealContact
+                ? TEXT("Original character action is in motion; contact settles actual results.")
+                : TEXT("Select a real participant. Area effects expand by source rules."),
+            Edge+6.f*S,CommandGridTop-27.f*S,13.f*S,Accent,W-2.f*Edge);
+        for (int32 Index=0;Index<CommandCount;++Index)
+        {
+            const FOGNativeBattleCommand& Command=NativeCommands.Commands[Index];
+            FString ReadyError;
+            bool bExecutable=bOwnTurn && Command.SkillId.IsValid() &&
+                Battle->HasNativeActionExecutor(*Owned,Command.SkillId,ReadyError);
+            if (bExecutable && bTurnMode)
+            {
+                FOGResolvedCombatAction Preview;
+                Command.BuildAction(*Owned,{},Preview);
+                const FName ExactMotion=FOGNativeBattleCommands::MotionForResolvedAction(
+                    *Owned,Preview,Battle->ResolveNativeAbilityMotion(*Owned,Command.SkillId));
+                bExecutable=SourceMotion && !ExactMotion.IsNone() &&
+                    SourceMotion->CanResolveTurnContactAction(ExactMotion);
+            }
+            DrawGameButton(Command.Label,
+                FName(*FString::Printf(TEXT("OG.Battle.Command.%s"),*Command.Id.ToString())),
+                Edge+(Index%Columns)*(ButtonW+Gap),
+                CommandGridTop+(Index/Columns)*(ButtonH+Gap),
+                ButtonW,ButtonH,Command.ActiveSlot==0,bExecutable,158);
+        }
     }
 
-    // Error messages are actual canonical preflight errors, not invented
-    // animation/gameplay consequences.
-    if (!FoundationStatusMessage.IsEmpty())
+    // No command grid exists only when the exact source kit has no actions.
+    // Keep its truthful preflight error readable without covering live buttons.
+    if (CommandCount==0 && !FoundationStatusMessage.IsEmpty())
         DrawGameText(FoundationStatusMessage,Edge+5.f*S,
-            Bottom-35.f*S,18.f*S,Accent,W-2.f*Edge);
+            H-Edge-35.f*S,18.f*S,Accent,W-2.f*Edge);
     return true;
 }
 
 void AOGWorldPresentationHud::EndPlay(const EEndPlayReason::Type Reason)
 {
+    SynchronizeMobileSettingsOverlay(nullptr, false);
+    MobileSettingsOverlay = nullptr;
     if (NativeBattleWidget) { NativeBattleWidget->RemoveFromParent(); NativeBattleWidget=nullptr; }
     Super::EndPlay(Reason);
 }

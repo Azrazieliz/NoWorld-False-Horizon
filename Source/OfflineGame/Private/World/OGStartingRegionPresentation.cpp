@@ -1,6 +1,9 @@
 #include "World/OGStartingRegionPresentation.h"
 #include "Gacha/OGSharedGachaBannerDefinition.h"
 #include "UI/OGNativeBattleWidget.h"
+#include "UI/OGNativeRecoveryWidget.h"
+#include "Runtime/OGImmersivePresentationSubsystem.h"
+#include "World/OGEcologyHarvest.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "HAL/FileManager.h"
@@ -13,6 +16,8 @@
 #include "Camera/CameraComponent.h"
 #include "AudioDevice.h"
 #include "Combat/OGWorldActionRuntime.h"
+#include "Combat/OGNativeEncounterDefinition.h"
+#include "Objects/OGObjectOfferDefinition.h"
 #include "Combat/OGDiagnosticCombatComponent.h"
 #include "World/OGFoundationIntegrationWorld.h"
 #include "Animation/OGDiagnosticAnimationPresentation.h"
@@ -60,6 +65,8 @@
 #include "UI/OGUiViewModelService.h"
 #include "UI/OGGate12NativeRulerWidget.h"
 #include "Koikatsu/OGLuminousV3PlayableCharacter.h"
+#include "Combat/OGTurnContactActionComponent.h"
+#include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "UI/OGGate12NativeOpeningWidget.h"
 
 #include "UI/OGGate12CharacterVisualCatalog.h"
@@ -304,6 +311,17 @@ void AOGStartingRegionGenerator::BeginPlay()
 {
     Super::BeginPlay();
     if (Tags.Contains(TEXT("Gate02R1Source"))) bGate02R1RegionSource = true;
+    // Preplaced StartingWorld actors receive BeginPlay BEFORE GameMode
+    // StartPlay. Configuring them only in StartPlay allowed the legacy
+    // randomized region to generate and persist a fake layout first.
+    // The existing StartingWorld is the source-backed boot carrier.
+    if (UWorld* World=GetWorld())
+        if (World->IsGameWorld() &&
+            World->GetMapName().EndsWith(TEXT("StartingWorld")))
+        {
+            bGate02R1RegionSource=true;
+            Tags.AddUnique(FName(TEXT("Gate02R1Source")));
+        }
 
     if (UGameInstance* GameInstance = GetGameInstance())
     {
@@ -331,6 +349,19 @@ void AOGStartingRegionGenerator::BeginPlay()
         TEXT("Starting region presentation generated. Seed=%d GeneratorVersion=%d"),
         Seed,
         GeneratorVersion);
+}
+
+void AOGStartingRegionGenerator::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+    if (auto* Core = R1EcologyCore.Get())
+    {
+        Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
+        Core->OnCanonicalWorldEventsCommitted.RemoveAll(this);
+    }
+    UnloadR1SourceRoads();
+    UnloadR1Landmarks();
+    UnloadR1MarketSections();
+    Super::EndPlay(EndPlayReason);
 }
 
 void AOGStartingRegionGenerator::RebuildPreview()
@@ -529,6 +560,7 @@ void AOGStartingRegionGenerator::GenerateRegion(int32 Seed)
         BuildR1SourceRiver();
         LoadR1SourceScatter();
         RefreshR1StreamedTiles(true);
+        RequestR1SourceRoads();
         return;
     }
     BuildLayout(Seed);
@@ -549,6 +581,10 @@ void AOGStartingRegionGenerator::ClearGeneratedContent()
     }
     if(R1RiverSurface)
         R1RiverSurface->ClearAllMeshSections();
+    R1PendingTerrainSections.Reset();
+    ClearR1EcologyProjection();
+    UnloadR1SourceRoads();
+    UnloadR1Landmarks();
     UnloadR1MarketSections();
 
     UHierarchicalInstancedStaticMeshComponent* Components[] =
@@ -1830,6 +1866,7 @@ AOGWorldPrototypeCharacter::AOGWorldPrototypeCharacter()
     AdaptiveScore = CreateDefaultSubobject<UOGAdaptiveScoreComponent>(TEXT("AdaptiveScore"));
     DiagnosticMenu = CreateDefaultSubobject<UOGFoundationDiagnosticMenu>(TEXT("DiagnosticMenu"));
     InteractionHost = CreateDefaultSubobject<UOGFoundationInteractionHost>(TEXT("InteractionHost"));
+    EcologyHarvest = CreateDefaultSubobject<UOGEcologyHarvestComponent>(TEXT("EcologyHarvest"));
     CreateDefaultSubobject<UOGInteractionParticipantComponent>(TEXT("CanonicalInteractionParticipant"));
     CanonicalPresentation = CreateDefaultSubobject<UOGCanonicalCharacterPresentation>(TEXT("CanonicalCharacterPresentation"));
     CanonicalPresentation->bUseNeutralDiagnosticTint = true;
@@ -1988,11 +2025,7 @@ void AOGWorldPrototypeCharacter::LoadControlProfile()
         Profile.RosterDensity.IsNone()
             ? FName(TEXT("dense"))
             : Profile.RosterDensity;
-    CinematicRepeatPolicy =
-        FName(*ReadJsonStringPreference(
-            Profile.CinematicPreferencesJson,
-            TEXT("ultimate_cinematics"),
-            TEXT("first_time")));
+    ApplyCinematicPreferences(Profile.CinematicPreferencesJson);
     bAutoDownload = Profile.bAutoDownload;
     bLargeDownloadsUnmeteredOnly =
         ReadJsonStringPreference(
@@ -2002,6 +2035,8 @@ void AOGWorldPrototypeCharacter::LoadControlProfile()
         TEXT("any_network");
     bReducedMotion = Profile.bReducedMotion;
     bReducedCameraShake = Profile.bReducedCameraShake;
+    bMotionBlurEnabled = Profile.bMotionBlurEnabled;
+    UiEffectsIntensity = Profile.UiEffectsIntensity;
     bSubtitlesEnabled = Profile.bSubtitlesEnabled;
     SubtitlePresentation = Profile.SubtitlePresentation;
     UiReadabilityProfile = Profile.UiReadabilityProfile;
@@ -2277,8 +2312,12 @@ bool AOGWorldPrototypeCharacter::IsFoundationWorldInputAllowed() const
         if (const auto* Hud = Cast<AOGWorldPresentationHud>(PC->GetHUD()))
             if (!Hud->AllowsWorldGameplayInput()) return false;
     if (const UGameInstance* Instance = GetGameInstance())
+    {
         if (const auto* Mode = Instance->GetSubsystem<UOGPresentationModeSubsystem>())
             if (Mode->GetMode() != EOGPresentationMode::World) return false;
+        if (const auto* Core = Instance->GetSubsystem<UOGGameCoreSubsystem>(); Core && Core->IsNativeTurnInspectionPaused())
+            return false;
+    }
     return true;
 }
 
@@ -2325,6 +2364,13 @@ void AOGWorldPrototypeCharacter::RefreshFoundationInputState()
 
 void AOGWorldPrototypeCharacter::SetFoundationSettingsOpen(bool bOpen)
 {
+    if (bOpen)
+        if (auto* VR = GetGameInstance() ? GetGameInstance()->GetSubsystem<UOGImmersivePresentationSubsystem>() : nullptr;
+            VR && VR->IsImmersive())
+        {
+            VR->OpenControls();
+            return;
+        }
     bFoundationSettingsOpen = bOpen;
     RefreshFoundationInputState();
 }
@@ -2361,6 +2407,65 @@ void AOGWorldPrototypeCharacter::CameraZoomOutPressed()
 void AOGWorldPrototypeCharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
 {
     Super::CalcCamera(DeltaTime, OutResult);
+    if (IsLocallyControlled() && !bMotionBlurEnabled)
+    {
+        OutResult.PostProcessSettings.bOverride_MotionBlurAmount = true;
+        OutResult.PostProcessSettings.MotionBlurAmount = 0.f;
+    }
+    if (IsLocallyControlled() && !bReducedMotion && GetWorld() && GetWorld()->IsGameWorld())
+    {
+        const auto* Ultimate = UltimateCameraContact.Get();
+        const bool bUltimate = Ultimate && UltimateCameraReceipt.IsValid() &&
+            Ultimate->GetPendingActionReceipt() == UltimateCameraReceipt;
+        const float Weight = bUltimate ? ReadUltimateCameraWeight() : 1.f;
+        const auto* Contact = bUltimate ? Ultimate : FindComponentByClass<UOGTurnContactActionComponent>();
+        if (Contact && Contact->IsAwaitingAuthoredContact() && Weight > 0.f)
+        {
+            const FOGEntityId Battle = Contact->GetPendingBattleId();
+            const FOGEntityId Focus = Contact->GetPendingPrimaryTarget();
+            const AActor* Source = Contact->GetOwner();
+            const AActor* Target = Battle.IsValid() && Focus.IsValid()
+                ? UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(), Battle, Focus) : nullptr;
+            if (Source && (bUltimate || (IsValid(Target) && Target != Source)))
+            {
+                FVector SourceCenter, SourceExtent, Center, Extent;
+                if (bUltimate) Source->GetActorBounds(false, SourceCenter, SourceExtent);
+                else
+                {
+                    SourceCenter = GetActorLocation() + FVector(0.f, 0.f, 86.f);
+                    SourceExtent = FVector::ZeroVector;
+                }
+                if (IsValid(Target)) Target->GetActorBounds(false, Center, Extent);
+                else
+                {
+                    Center = SourceCenter;
+                    Extent = SourceExtent;
+                }
+                const FVector PhysicalFocus = FMath::Lerp(SourceCenter,
+                    Center + FVector(0.f, 0.f, Extent.Z * .35f), .54f);
+                const FVector Aim = PhysicalFocus - OutResult.Location;
+                if (Aim.SizeSquared() > FMath::Square(60.f))
+                {
+                    FRotator Desired = Aim.Rotation();
+                    Desired.Pitch = FMath::Clamp(Desired.Pitch, WorldCameraPitchMin, WorldCameraPitchMax);
+                    if (bUltimate)
+                    {
+                        OutResult.Rotation = FQuat::Slerp(OutResult.Rotation.Quaternion(),
+                            Desired.Quaternion(), .65f * Weight).Rotator();
+                        bUltimateCameraShown = true;
+                    }
+                    else
+                    {
+                        OutResult.Rotation = FMath::RInterpTo(OutResult.Rotation, Desired,
+                            FMath::Max(0.f, DeltaTime), 4.5f);
+                    }
+                    const float Separation = FVector::Dist(SourceCenter, Center);
+                    const float FovDelta = FMath::Clamp((Separation - 350.f) / 300.f, 0.f, 6.f);
+                    OutResult.FOV = FMath::Min(110.f, OutResult.FOV + FovDelta * Weight);
+                }
+            }
+        }
+    }
     // Keep spring-arm collision intact. Hide the owner's body only when the
     // collision-shortened view is inside its silhouette; restore on retreat.
     const FVector RelativeCamera = OutResult.Location - GetActorLocation();
@@ -2554,15 +2659,11 @@ void AOGWorldPrototypeCharacter::CycleCinematicRepeatPolicy()
     FOGPlayerProfileSettings Profile;
     LoadMutablePlayerProfile(Profile);
 
-    FString Next(TEXT("first_time"));
-    if (CinematicRepeatPolicy == FName(TEXT("first_time")))
-    {
-        Next = TEXT("always");
-    }
-    else if (CinematicRepeatPolicy == FName(TEXT("always")))
-    {
-        Next = TEXT("skip_repeats");
-    }
+    FString Next(TEXT("always"));
+    if (CinematicRepeatPolicy == TEXT("always")) Next = TEXT("shortened");
+    else if (CinematicRepeatPolicy == TEXT("shortened")) Next = TEXT("first_time");
+    else if (CinematicRepeatPolicy == TEXT("first_time")) Next = TEXT("skip_auto");
+    else if (CinematicRepeatPolicy == TEXT("skip_auto")) Next = TEXT("never");
 
     Profile.CinematicPreferencesJson =
         WriteJsonStringPreference(
@@ -2607,6 +2708,22 @@ void AOGWorldPrototypeCharacter::ToggleReducedCameraShake()
     FOGPlayerProfileSettings Profile;
     LoadMutablePlayerProfile(Profile);
     Profile.bReducedCameraShake = !bReducedCameraShake;
+    SaveMutablePlayerProfileAndApply(Profile);
+}
+
+void AOGWorldPrototypeCharacter::ToggleMotionBlur()
+{
+    FOGPlayerProfileSettings Profile;
+    if (!LoadMutablePlayerProfile(Profile)) return;
+    Profile.bMotionBlurEnabled = !Profile.bMotionBlurEnabled;
+    SaveMutablePlayerProfileAndApply(Profile);
+}
+
+void AOGWorldPrototypeCharacter::AdjustUiEffectsIntensity(float Delta)
+{
+    FOGPlayerProfileSettings Profile;
+    if (!FMath::IsFinite(Delta) || !LoadMutablePlayerProfile(Profile)) return;
+    Profile.UiEffectsIntensity = FMath::Clamp(Profile.UiEffectsIntensity + Delta, 0.f, 1.f);
     SaveMutablePlayerProfileAndApply(Profile);
 }
 
@@ -3266,16 +3383,7 @@ AActor* AOGWorldPrototypeCharacter::FindBestInteractable(
     for (TActorIterator<AActor> It(World); It; ++It)
     {
         AActor* Candidate = *It;
-        if (!Candidate ||
-            Candidate == this ||
-            !Candidate->GetClass()->ImplementsInterface(
-                UOGWorldInteractable::StaticClass()) ||
-            !IOGWorldInteractable::Execute_CanInteract(
-                Candidate,
-                const_cast<AOGWorldPrototypeCharacter*>(this)))
-        {
-            continue;
-        }
+        if (!IsValid(Candidate) || Candidate == this) continue;
 
         const FVector ToTarget =
             Candidate->GetActorLocation() - Origin;
@@ -3291,10 +3399,13 @@ AActor* AOGWorldPrototypeCharacter::FindBestInteractable(
                     Forward,
                     ToTarget / Distance)
                 : 1.0f;
-        if (Facing < 0.15f || !IsInteractionLineClear(Candidate))
-        {
+        if (Facing < 0.15f) continue;
+        const bool bEncounter = UOGNativeEncounterReceiver::FindWorldInteraction(Candidate, this) != nullptr;
+        if (!bEncounter && !UOGObjectOfferDefinitionReceiver::FindWorldInteraction(Candidate, this) &&
+            (!Candidate->GetClass()->ImplementsInterface(UOGWorldInteractable::StaticClass()) ||
+             !IOGWorldInteractable::Execute_CanInteract(Candidate, const_cast<AOGWorldPrototypeCharacter*>(this))))
             continue;
-        }
+        if (!IsInteractionLineClear(Candidate)) continue;
 
         const float Score =
             Distance * (1.15f - 0.35f * Facing);
@@ -3839,16 +3950,8 @@ void AOGWorldPrototypeCharacter::InteractPressed()
         return;
     }
 
-    if (AActor* Interactable =
-            FindBestInteractable())
-    {
-        IOGWorldInteractable::Execute_Interact(
-            Interactable,
-            this);
-        if (DiagnosticAnimations && (!InteractionHost || !InteractionHost->IsActive()))
-            DiagnosticAnimations->PresentTimedAction(TEXT("Interact"), .45f);
-        return;
-    }
+    if (EcologyHarvest && EcologyHarvest->TryHarvestFromView()) return;
+    if (UseWorldInteractable(FindBestInteractable())) return;
 
     if (TryBeginClimb())
     {
@@ -3890,6 +3993,86 @@ void AOGWorldPrototypeCharacter::InteractPressed()
     {
         TryBoardCarrier(BestCarrier);
     }
+}
+
+bool AOGWorldPrototypeCharacter::UseWorldInteractable(AActor* Target)
+{
+    if (!IsValid(Target)) return false;
+    if (auto* Encounter = UOGNativeEncounterReceiver::FindWorldInteraction(Target, this))
+    {
+        FString Error;
+        if (!Encounter->StartFromWorldInteraction(*this, Error))
+            UE_LOG(LogOfflineGame, Warning, TEXT("World encounter unavailable: %s"), *Error);
+        return true;
+    }
+    if (auto* Offers = UOGObjectOfferDefinitionReceiver::FindWorldInteraction(Target, this))
+    {
+        FString Error;
+        if (!Offers->OpenFromWorldInteraction(*this, Error))
+            UE_LOG(LogOfflineGame, Warning, TEXT("World offers unavailable: %s"), *Error);
+        return true;
+    }
+    if (!Target->GetClass()->ImplementsInterface(UOGWorldInteractable::StaticClass()) ||
+        !IOGWorldInteractable::Execute_CanInteract(Target, this)) return false;
+    IOGWorldInteractable::Execute_Interact(Target, this);
+    if (DiagnosticAnimations && (!InteractionHost || !InteractionHost->IsActive()))
+        DiagnosticAnimations->PresentTimedAction(TEXT("Interact"), .45f);
+    return true;
+}
+
+void AOGWorldPrototypeCharacter::TriggerImmersiveInteraction(const FHitResult& Hit)
+{
+    if (!IsFoundationWorldInputAllowed()) return;
+    if (!CurrentCarrier.IsValid() && EcologyHarvest && EcologyHarvest->TryHarvest(Hit)) return;
+    AActor* Target = Hit.GetActor();
+    if (!CurrentCarrier.IsValid() && IsValid(Target) && Target != this && Target->GetWorld() == GetWorld() &&
+        FVector::DistSquared(GetActorLocation(), Target->GetActorLocation()) <= FMath::Square(450.f) &&
+        IsInteractionLineClear(Target) && UseWorldInteractable(Target)) return;
+    TriggerContextInteract();
+}
+
+FString AOGWorldPrototypeCharacter::ReadHarvestPrompt() const
+{
+    return EcologyHarvest && !CurrentCarrier.IsValid() ? EcologyHarvest->ReadPrompt() : FString();
+}
+
+FString AOGWorldPrototypeCharacter::ReadHarvestFeedback() const
+{
+    return EcologyHarvest ? EcologyHarvest->ReadFeedback() : FString();
+}
+
+void AOGWorldPrototypeCharacter::ApplyImmersiveMovement(FVector2D Axis, FRotator ViewRotation)
+{
+    if (!Controller || !IsFoundationWorldInputAllowed() || Axis.ContainsNaN() || ViewRotation.ContainsNaN()) return;
+    Controller->SetControlRotation(ViewRotation);
+    const FVector2D ClampedAxis = Axis / FMath::Max(1.0, Axis.Size());
+    MoveForward(ClampedAxis.Y);
+    MoveRight(ClampedAxis.X);
+}
+
+bool AOGWorldPrototypeCharacter::CanUseImmersiveTeleport() const
+{
+    if (!IsFoundationWorldInputAllowed() || !TraversalCapabilities || CurrentCarrier.IsValid() ||
+        TraversalCapabilities->GetTraversalMode() != EOGTraversalMode::Ground ||
+        !TraversalCapabilities->HasCapability(FOGTraversalCapabilityIds::Teleport) ||
+        !GetCharacterMovement() || !GetCharacterMovement()->IsMovingOnGround()) return false;
+    const auto* Core = GetGameInstance() ? GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
+    const auto* Battle = Core ? Core->GetOwnedLuminousTurnBattle() : nullptr;
+    return !Battle || Battle->GetState().Status != EOGTurnBattleStatus::Running;
+}
+
+bool AOGWorldPrototypeCharacter::TryImmersiveTeleport(const FHitResult& GroundHit)
+{
+    if (!CanUseImmersiveTeleport() || !GroundHit.bBlockingHit || !GetCharacterMovement()->IsWalkable(GroundHit)) return false;
+    const auto* Capsule = GetCapsuleComponent();
+    if (!Capsule || FVector::DistSquared(GetActorLocation(), GroundHit.ImpactPoint) > FMath::Square(600.f)) return false;
+    const FVector Destination = GroundHit.ImpactPoint + FVector(0., 0., Capsule->GetScaledCapsuleHalfHeight() + 2.5);
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(OGImmersiveTeleport), false, this);
+    FHitResult Blocked;
+    if (GetWorld()->SweepSingleByProfile(Blocked, GetActorLocation(), Destination, GetActorQuat(),
+        Capsule->GetCollisionProfileName(), FCollisionShape::MakeCapsule(Capsule->GetScaledCapsuleRadius(),
+            Capsule->GetScaledCapsuleHalfHeight()), Query)) return false;
+    return TryTeleportWithinCurrentMap(Destination);
 }
 
 void AOGWorldPrototypeCharacter::ToggleLockOn()
@@ -4335,10 +4518,15 @@ void AOGWorldPrototypeCharacter::Tick(float DeltaSeconds)
     RestoreR1ExplorationFromWorldStore();
     const FVector Location = GetActorLocation();
     const FVector2D MapPoint(Location.X, Location.Y);
-    if (!bHasMapTrailSample ||
-        FVector2D::Distance(
-            MapPoint,
-            LastMapTrailSample) >= 280.0f)
+    // Only the locally possessed player owns the Ruler's exploration
+    // journal. Parked former playable bodies, companion AI and streamed NPCs
+    // must never append movement samples to the account's shared map.
+    const bool bActualLocalPlayer =
+        IsLocallyControlled() &&
+        Cast<APlayerController>(GetController()) != nullptr;
+    if (bActualLocalPlayer &&
+        (!bHasMapTrailSample ||
+         FVector2D::Distance(MapPoint,LastMapTrailSample)>=280.0f))
     {
         VisitedMapTrail.Add(MapPoint);
         if(bR1ExplorationLoaded && IsFoundationWorldInputAllowed())
@@ -5145,8 +5333,16 @@ void AOGWorldPrototypeCharacter::TrySnapToGeneratedGround()
     ++GroundSnapAttempts;
 
     const FVector Current = GetActorLocation();
-    const FVector TraceStart(Current.X, Current.Y, 12000.0f);
-    const FVector TraceEnd(Current.X, Current.Y, -12000.0f);
+    // Authored Gate02 R1 relief is -20m to 750m. The old +/-120m
+    // ray could miss legitimate source highlands and leave a player falling.
+    const bool bSourceR1 = StartingRegion.IsValid() &&
+        StartingRegion->bGate02R1RegionSource;
+    const float ProbeTop = bSourceR1
+        ? FMath::Max(Current.Z+5000.f,100000.f)
+        : FMath::Max(Current.Z+5000.f,12000.f);
+    const float ProbeBottom = FMath::Min(Current.Z-10000.f,-12000.f);
+    const FVector TraceStart(Current.X,Current.Y,ProbeTop);
+    const FVector TraceEnd(Current.X,Current.Y,ProbeBottom);
 
     FHitResult Hit;
     FCollisionQueryParams QueryParams(
@@ -5154,12 +5350,10 @@ void AOGWorldPrototypeCharacter::TrySnapToGeneratedGround()
         false,
         this);
 
-    if (World->LineTraceSingleByChannel(
-            Hit,
-            TraceStart,
-            TraceEnd,
-            ECC_Visibility,
-            QueryParams))
+    const bool bGroundHit = bSourceR1
+        ? StartingRegion->TraceR1SourceGround(TraceStart, TraceEnd, Hit)
+        : World->LineTraceSingleByChannel(Hit, TraceStart, TraceEnd, ECC_Visibility, QueryParams);
+    if (bGroundHit && Hit.ImpactNormal.Z > .35f)
     {
         const float HalfHeight =
             GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
@@ -5187,14 +5381,19 @@ void AOGWorldPrototypeCharacter::TrySnapToGeneratedGround()
         return;
     }
 
-    if (GroundSnapAttempts < 30)
+    if (GroundSnapAttempts < 30 || bSourceR1)
     {
+        if (GroundSnapAttempts == 30 && bSourceR1)
+            UE_LOG(LogOfflineGame,Warning,
+                TEXT("Gate02 R1 ground is still streaming; retaining safe spawn until original collision is available."));
+        // Keep genuine source-bound players safe when streamed terrain arrives
+        // after the old 3-second deadline. Never stand on a fixture floor.
         FTimerHandle RetryHandle;
         GetWorldTimerManager().SetTimer(
             RetryHandle,
             this,
             &AOGWorldPrototypeCharacter::TrySnapToGeneratedGround,
-            0.1f,
+            GroundSnapAttempts<30 ? .1f : 1.f,
             false);
         return;
     }
@@ -5585,9 +5784,21 @@ void AOGWorldPresentationGameMode::StartPlay()
             }
             if (!Region)
             {
-                Region = World->SpawnActor<AOGStartingRegionGenerator>(
+                // Spawn deferred so the source mode and original Gate02 tag
+                // exist BEFORE BeginPlay->GenerateRegion. Ordinary SpawnActor
+                // could run BeginPlay immediately, generating the legacy
+                // synthetic region before this method set the source flag.
+                Region = World->SpawnActorDeferred<AOGStartingRegionGenerator>(
                     AOGStartingRegionGenerator::StaticClass(),
-                    FVector::ZeroVector, FRotator::ZeroRotator);
+                    FTransform::Identity, nullptr, nullptr,
+                    ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+                if (Region)
+                {
+                    Region->bGate02R1RegionSource = true;
+                    Region->Tags.AddUnique(FName(TEXT("Gate02R1Source")));
+                    UGameplayStatics::FinishSpawningActor(
+                        Region, FTransform::Identity);
+                }
             }
             if (Region)
             {
@@ -5844,7 +6055,7 @@ bool ValidateInstalledPlayableGachaPool(
         OutError=TEXT("No installed accepted character visual Registry catalog.");
         return false;
     }
-    for (const FOGGachaPoolEntry& Pool:Banner.Entries)
+    auto CheckMember=[&](const FOGGachaPoolEntry& Pool)
     {
         const FOGGate12CharacterVisualEntry* Installed =
             Catalog->FindExact(Pool.IdentityId,Pool.VersionId);
@@ -5863,7 +6074,16 @@ bool ValidateInstalledPlayableGachaPool(
             OutError=TEXT("Banner member lacks an approved exact owned World actor.");
             return false;
         }
-    }
+        return true;
+    };
+    for (const auto& Pool:Banner.Entries)
+        if (!CheckMember(Pool)) return false;
+    for (const auto& Ticket:Banner.CompatibleGuaranteedTickets)
+        for (const auto& Pool:Ticket.Entries)
+            if (!CheckMember(Pool)) return false;
+    for (const auto& Ticket : Banner.CompatibleSelectorTickets)
+        for (const auto& Choice : Ticket.Choices)
+            if (!CheckMember(Choice)) return false;
     return true;
 }
 }
@@ -6126,6 +6346,30 @@ void AOGWorldPresentationHud::OnGate12NativeWorldRequested()
         return;
     }
 
+    if (!Cast<AOGWorldPrototypeCharacter>(PlayerOwner->GetPawn()))
+    {
+        FailAndReturnToRuler(TEXT("The local World character is unavailable."));
+        return;
+    }
+
+    if (!AreFoundationDebugFixturesEnabled())
+    {
+        bool bFoundPlayableSource = false;
+        for (TActorIterator<AOGStartingRegionGenerator> It(GetWorld()); It; ++It)
+        {
+            if (It->IsR1SourceReadyForEntry())
+            {
+                bFoundPlayableSource = true;
+                break;
+            }
+        }
+        if (!bFoundPlayableSource)
+        {
+            FailAndReturnToRuler(TEXT("The original First World could not load. Your local World is preserved."));
+            return;
+        }
+    }
+
     if (!Session->SelectedManifestationId.IsValid())
     {
         AOGWorldPrototypeCharacter* Previous =
@@ -6142,6 +6386,14 @@ void AOGWorldPresentationHud::OnGate12NativeWorldRequested()
                 FailAndReturnToRuler(TEXT("The canonical Ruler's existing physical body is unavailable; current character preserved."));
                 return;
             }
+            FString ExplorationError;
+            if (!Previous->FlushR1ExplorationBeforePossession(ExplorationError))
+            {
+                FailAndReturnToRuler(ExplorationError.IsEmpty()
+                    ? TEXT("Cannot switch Ruler while World exploration is unsaved.")
+                    : ExplorationError);
+                return;
+            }
             PlayerOwner->Possess(OriginalRuler);
             if (PlayerOwner->GetPawn() != OriginalRuler)
             {
@@ -6149,6 +6401,9 @@ void AOGWorldPresentationHud::OnGate12NativeWorldRequested()
                 FailAndReturnToRuler(TEXT("Ruler possession failed; previous pawn preserved."));
                 return;
             }
+            // The parked Ruler's journal may predate exploration performed
+            // by this Manifestation. Load the shared canonical owner record.
+            OriginalRuler->RefreshR1ExplorationAfterPossession();
             // The existing World is already initialized. Preserve its actors,
             // player location and state rather than rebuilding the test course.
             RememberEmbodiedOwnedCharacter(Previous);
@@ -6239,6 +6494,15 @@ void AOGWorldPresentationHud::OnGate12NativeWorldRequested()
                 PreservedRulerWorldPawn = Previous; PreservedRulerOwnerId = Session->BoundRulerId;
             }
         }
+        FString ExplorationError;
+        if (!Previous->FlushR1ExplorationBeforePossession(ExplorationError))
+        {
+            if (!bReusingBody) Replacement->Destroy();
+            FailAndReturnToRuler(ExplorationError.IsEmpty()
+                ? TEXT("Cannot switch character while World exploration is unsaved.")
+                : ExplorationError);
+            return;
+        }
         PlayerOwner->Possess(Replacement);
         if (PlayerOwner->GetPawn() != Replacement)
         {
@@ -6248,6 +6512,7 @@ void AOGWorldPresentationHud::OnGate12NativeWorldRequested()
                 TEXT("Player possession failed; old playable character restored."));
             return;
         }
+        Replacement->RefreshR1ExplorationAfterPossession();
         RememberEmbodiedOwnedCharacter(Replacement);
         if (bPreviousIsOwned && Previous != Replacement) RememberEmbodiedOwnedCharacter(Previous);
     }
@@ -6281,7 +6546,7 @@ bool AOGWorldPresentationHud::ShowNativeInteractionSurface(FString& OutError)
     { OutError = TEXT("Interaction controls close while the combat encounter is active."); return false; }
     auto* Character = PlayerOwner ? Cast<AOGWorldPrototypeCharacter>(PlayerOwner->GetPawn()) : nullptr;
     auto* Host = Character ? Character->FindComponentByClass<UOGFoundationInteractionHost>() : nullptr;
-    if (Host && NativeInteractionWidget && NativeInteractionWidget->IsInViewport()) return true;
+    if (Host && NativeInteractionWidget && IsNativeWidgetPresented(NativeInteractionWidget)) return true;
     if (!Host || !PlayerOwner->GetLocalPlayer() || !Host->Initialize())
     { OutError = Host ? Host->GetStatus() : TEXT("A playable World character is required."); return false; }
     if (!NativeInteractionWidget)
@@ -6292,7 +6557,7 @@ bool AOGWorldPresentationHud::ShowNativeInteractionSurface(FString& OutError)
     }
     bDiagnosticMenuOpen = false; bInteractionMenuOpen = true;
     NativeInteractionWidget->BindHost(Host);
-    if (!NativeInteractionWidget->IsInViewport()) NativeInteractionWidget->AddToViewport(120);
+    if (!IsNativeWidgetPresented(NativeInteractionWidget)) PresentNativeWidget(NativeInteractionWidget, 120);
     FInputModeGameAndUI Mode; Mode.SetHideCursorDuringCapture(false); PlayerOwner->SetInputMode(Mode);
     PlayerOwner->bShowMouseCursor = true;
     return true;
@@ -6301,7 +6566,7 @@ bool AOGWorldPresentationHud::ShowNativeInteractionSurface(FString& OutError)
 void AOGWorldPresentationHud::CloseNativeInteractionSurface()
 {
     bInteractionMenuOpen = false;
-    if (NativeInteractionWidget) NativeInteractionWidget->RemoveFromParent();
+    if (NativeInteractionWidget) DismissNativeWidget(NativeInteractionWidget);
     SetFoundationSurface(FoundationSurface);
     if (PlayerOwner)
     {
@@ -6328,8 +6593,8 @@ void AOGWorldPresentationHud::SynchronizeGate12NativeRulerUMG(bool bShouldShow)
 {
     if (!bShouldShow)
     {
-        if (Gate12NativeRulerWidget && Gate12NativeRulerWidget->IsInViewport())
-            Gate12NativeRulerWidget->RemoveFromParent();
+        if (Gate12NativeRulerWidget && IsNativeWidgetPresented(Gate12NativeRulerWidget))
+            DismissNativeWidget(Gate12NativeRulerWidget);
         return;
     }
     // Engine automation/isolated worlds can own synthetic controllers without
@@ -6360,9 +6625,9 @@ void AOGWorldPresentationHud::SynchronizeGate12NativeRulerUMG(bool bShouldShow)
         Gate12NativeRulerWidget->OnWorldPresentationRequested.AddDynamic(
             this, &AOGWorldPresentationHud::OnGate12NativeWorldRequested);
     }
-    if (!Gate12NativeRulerWidget->IsInViewport())
+    if (!IsNativeWidgetPresented(Gate12NativeRulerWidget))
     {
-        Gate12NativeRulerWidget->AddToViewport(50);
+        PresentNativeWidget(Gate12NativeRulerWidget, 50);
         Gate12NativeRulerWidget->RefreshFromCanonical();
     }
 }
@@ -6382,8 +6647,8 @@ void AOGWorldPresentationHud::SynchronizeGate12NativeOpeningUMG(
     if (!bShouldShow)
     {
         if (Gate12NativeOpeningWidget &&
-            Gate12NativeOpeningWidget->IsInViewport())
-            Gate12NativeOpeningWidget->RemoveFromParent();
+            IsNativeWidgetPresented(Gate12NativeOpeningWidget))
+            DismissNativeWidget(Gate12NativeOpeningWidget);
         return;
     }
     if (!PlayerOwner || !PlayerOwner->IsLocalController() ||
@@ -6403,7 +6668,7 @@ void AOGWorldPresentationHud::SynchronizeGate12NativeOpeningUMG(
     }
 
     const double Now = GetWorld()->GetRealTimeSeconds();
-    if (Gate12NativeOpeningWidget->IsInViewport() &&
+    if (IsNativeWidgetPresented(Gate12NativeOpeningWidget) &&
         Now - LastNativeOpeningRefreshAtSeconds < 0.75)
         return;
     LastNativeOpeningRefreshAtSeconds = Now;
@@ -6442,8 +6707,8 @@ void AOGWorldPresentationHud::SynchronizeGate12NativeOpeningUMG(
     Gate12NativeOpeningWidget->RefreshOpening(
         bActualRuler, bHasWorld, !RecoveryFiles.IsEmpty(),
         !Imports.IsEmpty(), Profile.bReducedMotion, OpeningPage);
-    if (!Gate12NativeOpeningWidget->IsInViewport())
-        Gate12NativeOpeningWidget->AddToViewport(50);
+    if (!IsNativeWidgetPresented(Gate12NativeOpeningWidget))
+        PresentNativeWidget(Gate12NativeOpeningWidget, 50);
 }
 
 void AOGWorldPresentationHud::SetFoundationSurface(FName Surface)
@@ -6504,7 +6769,7 @@ bool AOGWorldPresentationHud::ShowNativeRulerSurface(FString& OutError)
     if (!Session->ReturnToRuler(OutError)) return false;
     SetFoundationSurface(TEXT("ruler"));
     SynchronizeGate12NativeRulerUMG(true);
-    if (!IsValid(Gate12NativeRulerWidget) || !Gate12NativeRulerWidget->IsInViewport())
+    if (!IsValid(Gate12NativeRulerWidget) || !IsNativeWidgetPresented(Gate12NativeRulerWidget))
     {
         SetFoundationSurface(PreviousSurface);
         OutError = TEXT("The native Ruler interface could not be opened.");
@@ -8389,6 +8654,20 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                 TEXT("Export current world to Files..."),
                 FName(TEXT("OG.Recovery.ExportCurrent")),
                 true);
+#if PLATFORM_ANDROID
+            const FName AutomaticBackupState = FOGAndroidBackupDocumentBridge::GetAutomaticBackupState();
+            const TCHAR* AutomaticBackupLabel = AutomaticBackupState == TEXT("backed_up")
+                ? TEXT("Automatic backup saved. Change folder...")
+                : AutomaticBackupState == TEXT("writing")
+                    ? TEXT("Saving automatic backup...")
+                    : AutomaticBackupState == TEXT("folder_ready")
+                        ? TEXT("Automatic backups enabled. Change folder...")
+                        : AutomaticBackupState == TEXT("backup_failed") || AutomaticBackupState == TEXT("folder_unavailable")
+                            ? TEXT("Backup folder unavailable. Choose another...")
+                            : TEXT("Choose folder for automatic backups...");
+            RecoveryAction(AutomaticBackupLabel, TEXT("OG.Recovery.ChooseFolder"),
+                AutomaticBackupState != TEXT("writing"));
+#endif
             RecoveryAction(
                 TEXT("Import backup from Files..."),
                 FName(TEXT("OG.Recovery.PickImport")),
@@ -8401,6 +8680,9 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                 TransferState == FName(TEXT("imported")) &&
                     IFileManager::Get().FileExists(
                         *ImportedBackupPath));
+
+            if (OpeningPage == TEXT("recover") || OpeningPage == TEXT("import"))
+                RecoveryAction(TEXT("Back to opening"), TEXT("OG.Recovery.BackToOpening"), true);
 
             DrawFoundationText(
                 FString::Printf(
@@ -8770,10 +9052,28 @@ void AOGWorldPresentationHud::DrawHUD()
         Character && Character->IsFoundationSettingsOpen();
     const bool bPauseOpen =
         Character && Character->IsFoundationPauseMenuOpen();
+    SynchronizeUrgentReportOverlay(!bSettingsOpen && !bPauseOpen &&
+        FoundationSurface != TEXT("opening"));
     if (NativeBattleWidget && (!Character || !NativeBattleWidget->IsForCharacter(Character) ||
         FoundationSurface!=TEXT("world") || bSettingsOpen || bPauseOpen || bInteractionMenuOpen ||
         !Character->HasNativeOwnedLuminousEncounter()))
+    {
+        const bool bWasBattleVisible=NativeBattleWidget->IsVisible();
+        NativeBattleWidget->CloseTurnInspection();
         NativeBattleWidget->SetVisibility(ESlateVisibility::Collapsed);
+        // Battle's native UMG owns GameAndUI focus only while it is visible.
+        // A hidden combat overlay must not retain pointer focus and prevent
+        // actual camera-drag and mobile input after returning to the World.
+        // Never override the separate Ruler, opening or interaction modals.
+        if (bWasBattleVisible && PlayerOwner && Character &&
+            FoundationSurface==TEXT("world") && !bSettingsOpen &&
+            !bPauseOpen && !bInteractionMenuOpen)
+        {
+            PlayerOwner->SetInputMode(FInputModeGameOnly());
+            PlayerOwner->bShowMouseCursor=false;
+            Character->RefreshFoundationInputState();
+        }
+    }
     if (bInteractionMenuOpen)
         if (const auto* NativeCore = GetGameInstance() ? GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>() : nullptr)
             if (const auto* Battle = NativeCore->GetOwnedLuminousTurnBattle();
@@ -8785,22 +9085,41 @@ void AOGWorldPresentationHud::DrawHUD()
         FoundationSurface == FName(TEXT("opening"));
     SynchronizeGate12NativeOpeningUMG(bNativeOpeningVisible);
     if (bNativeOpeningVisible && Gate12NativeOpeningWidget &&
-        Gate12NativeOpeningWidget->IsInViewport())
+        IsNativeWidgetPresented(Gate12NativeOpeningWidget))
+    {
+        SynchronizeMobileSettingsOverlay(nullptr, false);
         return;
+    }
 
+    const bool bRecoveryPanelRequested = RulerDestination == TEXT("records") &&
+        RecordsDestination == TEXT("recovery") && (OpeningPage == TEXT("recover") || OpeningPage == TEXT("import"));
+    const auto* RecoveryVR = GetGameInstance() ? GetGameInstance()->GetSubsystem<UOGImmersivePresentationSubsystem>() : nullptr;
+    if (SynchronizeSpatialRecovery(RecoveryVR && RecoveryVR->IsImmersive() && bRecoveryPanelRequested && !bPauseOpen && !bSettingsOpen))
+    {
+        SynchronizeGate12NativeRulerUMG(false);
+        SynchronizeMobileSettingsOverlay(Character, false);
+        return;
+    }
     const bool bNativeRulerVisible =
         bGate12NativeRulerUMGEnabled && !bSettingsOpen && !bPauseOpen && !bInteractionMenuOpen &&
-        FoundationSurface == FName(TEXT("ruler"));
+        !bRecoveryPanelRequested && FoundationSurface == FName(TEXT("ruler"));
     SynchronizeGate12NativeRulerUMG(bNativeRulerVisible);
     if (bNativeRulerVisible && Gate12NativeRulerWidget &&
-        Gate12NativeRulerWidget->IsInViewport())
+        IsNativeWidgetPresented(Gate12NativeRulerWidget))
+    {
+        SynchronizeMobileSettingsOverlay(Character, Character != nullptr);
         return;
+    }
 
     if (bInteractionMenuOpen || (Character && Character->FindComponentByClass<UOGFoundationInteractionHost>() &&
         Character->FindComponentByClass<UOGFoundationInteractionHost>()->IsActive()))
     {
         FString InteractionError;
-        if (ShowNativeInteractionSurface(InteractionError)) return;
+        if (ShowNativeInteractionSurface(InteractionError))
+        {
+            SynchronizeMobileSettingsOverlay(Character, false);
+            return;
+        }
         FoundationStatusMessage = InteractionError;
     }
     float Scale =
@@ -8843,10 +9162,22 @@ void AOGWorldPresentationHud::DrawHUD()
         }
     }
 
-    if (!bSettingsOpen && DrawFoundationDiagnosticSurface(Character, Scale, true)) return;
+    if (!bSettingsOpen && DrawFoundationDiagnosticSurface(Character, Scale, true))
+    {
+        SynchronizeMobileSettingsOverlay(nullptr, false);
+        return;
+    }
     if (!bSettingsOpen && !bPauseOpen && FoundationSurface == TEXT("world") &&
-        DrawOwnedLuminousCombatSurface(Character, Scale)) return;
-    if (!bSettingsOpen && !bPauseOpen && FoundationSurface == TEXT("world") && DrawCanonicalTurnSurface(Character, Scale)) return;
+        (DrawOwnedLuminousCombatSurface(Character, Scale) || DrawCanonicalTurnSurface(Character, Scale)))
+    {
+        // The current native battle widget already has a Settings command.
+        // Add only the authored caption projection; never duplicate controls.
+        SynchronizeMobileSettingsOverlay(Character, false);
+        return;
+    }
+    const auto* VR = GetGameInstance() ? GetGameInstance()->GetSubsystem<UOGImmersivePresentationSubsystem>() : nullptr;
+    const bool bImmersive = VR && VR->IsImmersive();
+    SynchronizeMobileSettingsOverlay(bImmersive ? Character : nullptr, bImmersive);
 
     if (!bSettingsOpen &&
         FoundationSurface == FName(TEXT("opening")))
@@ -9240,6 +9571,12 @@ void AOGWorldPresentationHud::DrawHUD()
                 ButtonH,
                 0.48f);
             Y += RowStep;
+            DrawHitButton(
+                FString::Printf(TEXT("Motion blur: %s"),
+                    Character->GetMotionBlurEnabled() ? TEXT("On") : TEXT("Off")),
+                FName(TEXT("OG.Settings.MotionBlur")),
+                Left, Y, RowWidth, ButtonH, 0.52f);
+            Y += RowStep;
             DrawAdjustableRow(
                 TEXT("Control scale"),
                 Character->GetTouchControlScale(),
@@ -9411,6 +9748,11 @@ void AOGWorldPresentationHud::DrawHUD()
                 Character->GetHapticsIntensity(),
                 FName(TEXT("OG.Settings.HapticsIntensity.Minus")),
                 FName(TEXT("OG.Settings.HapticsIntensity.Plus")));
+            DrawAdjustableRow(
+                TEXT("UI effects intensity"),
+                Character->GetUiEffectsIntensity(),
+                FName(TEXT("OG.Settings.UiEffects.Minus")),
+                FName(TEXT("OG.Settings.UiEffects.Plus")));
             DrawHitButton(
                 FString::Printf(
                     TEXT("Damage numbers: %s"),
@@ -9476,8 +9818,8 @@ void AOGWorldPresentationHud::DrawHUD()
 
             DrawHitButton(
                 FString::Printf(
-                    TEXT("Ultimate cinematics: %s"),
-                    *Character->GetCinematicRepeatPolicy().ToString()),
+                    TEXT("Ultimate cinematics · %s"),
+                    *Character->GetCinematicPolicyLabel()),
                 FName(TEXT("OG.Settings.CinematicPolicy")),
                 Left,
                 Y,
@@ -10318,8 +10660,20 @@ void AOGWorldPresentationHud::DrawHUD()
                 TEXT("OG.World.EndFlight"), true, 110);
         }
 
-        if (AActor* Interactable =
-                Character->GetContextInteractableForHud())
+        const FString Harvest = Character->ReadHarvestPrompt();
+        const FString HarvestFeedback = Character->ReadHarvestFeedback();
+        if (!HarvestFeedback.IsEmpty())
+            DrawGameText(HarvestFeedback, Canvas->ClipX * .32f, Canvas->ClipY * .67f, 18.f * Scale,
+                MainText, Canvas->ClipX * .5f);
+        if (!Harvest.IsEmpty())
+        {
+            const FVector2D At(Canvas->ClipX * .5f - 125.f * Scale, Canvas->ClipY * .72f);
+            const FVector2D Size(250.f * Scale, 56.f * Scale);
+            DrawGamePanel(Button, At.X, At.Y, Size.X, Size.Y);
+            DrawGameText(Harvest, At.X + 12.f * Scale, At.Y + 12.f * Scale, 23.f * Scale, MainText, Size.X - 24.f * Scale);
+            AddFoundationHitBox(At, Size, TEXT("OG.World.Interact"), true, 118);
+        }
+        else if (AActor* Interactable = Character->GetContextInteractableForHud())
         {
             const float PromptX =
                 Canvas->ClipX * 0.5f - 125.0f * Scale;
@@ -10327,8 +10681,18 @@ void AOGWorldPresentationHud::DrawHUD()
                 Canvas->ClipY * 0.72f;
             const float PromptW = 250.0f * Scale;
             const float PromptH = 56.0f * Scale;
-            FText Prompt;
-            if (Interactable->GetClass()->ImplementsInterface(UOGWorldInteractable::StaticClass()))
+            FText Prompt, Feedback;
+            if (const auto* Encounter = UOGNativeEncounterReceiver::FindWorldInteraction(Interactable, Character))
+            {
+                Prompt = Encounter->GetWorldInteractionPrompt();
+                Feedback = Encounter->GetWorldInteractionFeedback();
+            }
+            else if (const auto* Offers = UOGObjectOfferDefinitionReceiver::FindWorldInteraction(Interactable, Character))
+            {
+                Prompt = Offers->GetWorldInteractionPrompt();
+                Feedback = Offers->GetWorldInteractionFeedback();
+            }
+            else if (Interactable->GetClass()->ImplementsInterface(UOGWorldInteractable::StaticClass()))
                 Prompt = IOGWorldInteractable::Execute_GetInteractionPrompt(Interactable, Character);
             const FString PromptText =
                 Traversal == TEXT("Mounted") ? FString(TEXT("Dismount")) :
@@ -10355,6 +10719,12 @@ void AOGWorldPresentationHud::DrawHUD()
                 FName(TEXT("OG.World.Interact")),
                 true,
                 105);
+            if (!Feedback.IsEmpty())
+            {
+                const float Width = FMath::Min(Canvas->ClipX * 0.88f, 620.0f * Scale);
+                DrawGameText(Feedback.ToString(), (Canvas->ClipX - Width) * 0.5f,
+                    PromptY + PromptH + 10.0f * Scale, 23.0f * Scale, MainText, Width);
+            }
         }
     }
 
@@ -10456,8 +10826,21 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                     TEXT("Invalid canonical target selection.") : Error;
             else FoundationStatusMessage.Reset();
         }
+        else if (Hit.StartsWith(TEXT("OG.Battle.Command.")))
+        {
+            // Use the exact command identity issued by the approved source
+            // registry, identical to the native UMG command path.
+            const FString Id=Hit.Mid(FCString::Strlen(TEXT("OG.Battle.Command.")));
+            if (Id.IsEmpty() ||
+                !Character->SubmitApprovedLuminousWorldCommand(FName(*Id),Error))
+                FoundationStatusMessage=Error.IsEmpty()
+                    ?TEXT("This exact native combat command is unavailable."):Error;
+            else FoundationStatusMessage.Reset();
+        }
         else
         {
+            // Retain historical saved input aliases; new controls must use
+            // OG.Battle.Command.<source command ID> for every kit and branch.
             // -1 is the valid Ultimate command, so it cannot also mean unknown.
             int32 Slot = MIN_int32;
             FName Branch = NAME_None;
@@ -10521,7 +10904,8 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 
     if (HandleFoundationDiagnosticClick(BoxName, Character))
     { Character->RefreshFoundationInputState(); return; }
-    Character->FindComponentByClass<UOGSemanticAudioRuntime>()->PlaySemanticEvent(TEXT("ui.activate"), Character->GetActorLocation());
+    if (auto* Audio = Character->FindComponentByClass<UOGSemanticAudioRuntime>())
+        Audio->PlaySemanticEvent(TEXT("ui.activate"), Character->GetActorLocation());
     if (BoxName.ToString().StartsWith(TEXT("OG.Turn.")) &&
         Character->FindComponentByClass<UOGDiagnosticCombatComponent>()->IsInTurn())
     {
@@ -10585,6 +10969,25 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                 }
             }
         }
+        return;
+    }
+
+    if (BoxName == TEXT("OG.Recovery.ChooseFolder"))
+    {
+        FString Error;
+        if (!FOGAndroidBackupDocumentBridge::ChooseAutomaticBackupFolder(Error))
+        {
+            FoundationStatusMessage = Error;
+        }
+        return;
+    }
+
+    if (BoxName == TEXT("OG.Recovery.BackToOpening"))
+    {
+        bPendingImportedBackupRestore = false;
+        PendingBackupRestoreId.Reset();
+        OpeningPage = TEXT("main");
+        SetFoundationSurface(TEXT("opening"));
         return;
     }
 
@@ -10669,7 +11072,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                 }
 
                 FoundationStatusMessage =
-                    TEXT("Choose an external backup location in Android Files.");
+                    TEXT("Choose an external backup location in the file picker.");
             }
         }
         return;
@@ -10706,7 +11109,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         else
         {
             FoundationStatusMessage =
-                TEXT("Choose a world backup in Android Files.");
+                TEXT("Choose a world backup in the file picker.");
         }
         return;
     }
@@ -10719,6 +11122,22 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                 TEXT("OfflineGame"),
                 TEXT("Import"),
                 TEXT("selected_import.db"));
+
+#if PLATFORM_ANDROID || PLATFORM_WINDOWS
+        FString TransferDetail;
+        if (FOGAndroidBackupDocumentBridge::GetTransferState(TransferDetail) != TEXT("imported"))
+        {
+            bPendingImportedBackupRestore = false;
+            FoundationStatusMessage = TEXT("Choose and import a backup document before confirming restore.");
+            return;
+        }
+#endif
+        if (!IFileManager::Get().FileExists(*Candidate))
+        {
+            bPendingImportedBackupRestore = false;
+            FoundationStatusMessage = TEXT("The selected backup is no longer available.");
+            return;
+        }
 
         if (!bPendingImportedBackupRestore)
         {
@@ -10768,12 +11187,11 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         const bool bRestore = Click.StartsWith(RestorePrefix);
         if (bExport || bRestore)
         {
-            const FString IndexText =
-                Click.Mid(
-                    bExport
-                        ? ExportPrefix.Len()
-                        : RestorePrefix.Len());
-            const int32 Index = FCString::Atoi(*IndexText);
+            const FString Key = Click.Mid(bExport ? ExportPrefix.Len() : RestorePrefix.Len());
+            const bool bStableKey = Key.StartsWith(TEXT("id/"));
+            const FString BackupId = bStableKey ? Key.Mid(3) : FString();
+            int32 Index = INDEX_NONE;
+            if (!bStableKey && !LexTryParseString(Index, *Key)) return;
             const FString CatalogPath =
                 FPaths::Combine(
                     FPaths::ProjectSavedDir(),
@@ -10781,12 +11199,15 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                     TEXT("RecoveryCatalog.json"));
             TArray<FOGBackupCatalogEntry> Entries;
             FString Error;
-            if (!FOGRecoveryCatalogService::LoadEntries(
-                    CatalogPath,
-                    Entries,
-                    Error) ||
-                !Entries.IsValidIndex(Index))
+            const bool bLoaded = FOGRecoveryCatalogService::LoadEntries(CatalogPath, Entries, Error);
+            if (bLoaded && bStableKey && !BackupId.IsEmpty())
+                Index = Entries.IndexOfByPredicate([&](const auto& Entry)
+                {
+                    return Entry.BackupId.Equals(BackupId, ESearchCase::IgnoreCase);
+                });
+            if (!bLoaded || !Entries.IsValidIndex(Index))
             {
+                PendingBackupRestoreId.Reset();
                 FoundationStatusMessage =
                     Error.IsEmpty()
                         ? TEXT("Selected backup is no longer available.")
@@ -10814,14 +11235,15 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                 else
                 {
                     FoundationStatusMessage =
-                        TEXT("Choose an external backup location in Android Files.");
+                        TEXT("Choose an external backup location in the file picker.");
                 }
                 return;
             }
 
-            if (PendingBackupRestoreIndex != Index)
+            if (bStableKey ? PendingBackupRestoreId != Entry.BackupId : PendingBackupRestoreIndex != Index)
             {
-                PendingBackupRestoreIndex = Index;
+                if (bStableKey) PendingBackupRestoreId = Entry.BackupId;
+                else PendingBackupRestoreIndex = Index;
                 FoundationStatusMessage =
                     TEXT("Restore will replace the current world. Tap Confirm again.");
                 return;
@@ -10839,6 +11261,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                             Error))
                     {
                         PendingBackupRestoreIndex = INDEX_NONE;
+                        PendingBackupRestoreId.Reset();
                         FoundationStatusMessage =
                             TEXT("Backup validated and restored.");
                         UGameplayStatics::OpenLevel(
@@ -10847,6 +11270,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                     }
                     else
                     {
+                        PendingBackupRestoreId.Reset();
                         FoundationStatusMessage =
                             FString::Printf(
                                 TEXT("Restore failed: %s"),
@@ -11000,6 +11424,13 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
     }
     if (BoxName == FName(TEXT("OG.Ruler.World")))
     {
+        if (HasRetainedOwnedEncounter())
+        {
+            FString Error;
+            if (ResumeRetainedOwnedEncounter(Error)) FoundationStatusMessage.Reset();
+            else FoundationStatusMessage = MoveTemp(Error);
+            return;
+        }
         // Canvas and native UMG must share the SAME validated owner and
         // presentation transaction. The old Canvas route bypassed the real
         // Ruler session and allowed an unbound player to enter World Mode.
@@ -11559,6 +11990,18 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
     {
         Character->ToggleReducedCameraShake();
     }
+    else if (BoxName == FName(TEXT("OG.Settings.MotionBlur")))
+    {
+        Character->ToggleMotionBlur();
+    }
+    else if (BoxName == FName(TEXT("OG.Settings.UiEffects.Minus")))
+    {
+        Character->AdjustUiEffectsIntensity(-0.10f);
+    }
+    else if (BoxName == FName(TEXT("OG.Settings.UiEffects.Plus")))
+    {
+        Character->AdjustUiEffectsIntensity(0.10f);
+    }
     else if (BoxName == FName(TEXT("OG.Settings.Subtitles")))
     {
         Character->ToggleSubtitles();
@@ -11687,12 +12130,26 @@ void AOGWorldPrototypeCharacter::InitializeFoundationIntegration()
         {
             if (DiagnosticMenu) DiagnosticMenu->Initialize();
             if (InteractionHost) InteractionHost->Initialize();
+            bMissingNativeWorldSourceReported = false;
             bNativeFirstWorldRuntimeInitialized = true;
             UE_LOG(LogOfflineGame,Display,
                    TEXT("Gate02 R1 first World: genuine gameplay services initialized without diagnostic fixture"));
             return;
         }
 
+    // An absent native R1 actor is a missing production World source, not
+    // permission to replace the real offline game with a diagnostic course.
+    // The course remains available only by explicit native developer opt-in.
+    if (!AreFoundationDebugFixturesEnabled())
+    {
+        if (!bMissingNativeWorldSourceReported)
+        {
+            UE_LOG(LogOfflineGame, Error,
+                TEXT("Gate02 R1 source actor is missing; no diagnostic World will be substituted in production."));
+            bMissingNativeWorldSourceReported = true;
+        }
+        return; // Recheck after World Partition streams the genuine source.
+    }
     if (!IntegrationWorld) IntegrationWorld = GetWorld()->SpawnActor<AOGFoundationIntegrationWorld>(FVector::ZeroVector, FRotator::ZeroRotator);
     if (!IntegrationWorld) return;
     for (TActorIterator<AOGStartingRegionGenerator> It(GetWorld()); It; ++It)

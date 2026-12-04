@@ -47,6 +47,19 @@ void UOGGameCoreSubsystem::FlushCommittedWorldEvents()
     TMap<FOGEntityId,TArray<FOGWorldEvent>> ByEntity;
     for (const auto& Event:Batch)
     {
+        if (OwnedLuminousTurnBattle && Event.EventType==TEXT("object_action_applied") && Event.PrimaryEntity==ActiveCombatRulerId)
+        {
+            bool HealthChanged=false; FString Error;
+            if (!OwnedLuminousTurnBattle->ReconcileCommittedHealth(*WorldStore,ActiveCombatRulerId,Event.WorldTick,
+                GetCanonicalWorldTick(),HealthChanged,Error,&Event))
+                UE_LOG(LogTemp,Warning,TEXT("Encounter health reconciliation: %s"),*Error);
+            if (HealthChanged)
+            {
+                const auto State=OwnedLuminousTurnBattle->GetState();
+                OnNativeBattleStateCommitted.Broadcast(State,Event.EventId);
+                if (!bCoreReady || bReleasingCanonicalRuntime || Generation!=WorldEventFeedGeneration) return;
+            }
+        }
         TSet<FOGEntityId> Subjects; if (Event.PrimaryEntity.IsValid()) Subjects.Add(Event.PrimaryEntity);
         for (const auto& Id:Event.RelatedEntities) if (Id.IsValid()) Subjects.Add(Id);
         for (const auto& Id:Subjects)

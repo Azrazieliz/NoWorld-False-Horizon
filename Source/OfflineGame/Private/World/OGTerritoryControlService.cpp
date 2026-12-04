@@ -1,4 +1,5 @@
 #include "World/OGTerritoryControlService.h"
+#include "Runtime/OGReportService.h"
 
 #include "Events/OGWorldEvent.h"
 
@@ -81,6 +82,13 @@ bool FOGTerritoryControlService::BeginDisplacement(
         return false;
     }
 
+    if (!Store.BeginTransaction(OutError)) return false;
+    auto Rollback = [&]()
+    {
+        FString Ignored;
+        Store.RollbackTransaction(Ignored);
+        return false;
+    };
     bool bFound = false;
     FOGTerritoryClaimRecord Claim;
     if (!Store.TryReadTerritoryClaim(
@@ -89,14 +97,14 @@ bool FOGTerritoryControlService::BeginDisplacement(
             Claim,
             OutError))
     {
-        return false;
+        return Rollback();
     }
 
     if (!bFound)
     {
         OutError =
             TEXT("Cannot displace an unknown Territory claim.");
-        return false;
+        return Rollback();
     }
 
     if (!IsEffectiveState(
@@ -118,22 +126,7 @@ bool FOGTerritoryControlService::BeginDisplacement(
     Claim.UpdatedWorldTick =
         WorldTick;
 
-    if (!Store.BeginTransaction(
-            OutError))
-    {
-        return false;
-    }
-
-    if (!Store.UpsertTerritoryClaim(
-            Claim,
-            Claim.ClaimStartWorldTick,
-            OutError))
-    {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
-        return false;
-    }
+    if (!Store.UpsertTerritoryClaim(Claim, Claim.ClaimStartWorldTick, OutError)) return Rollback();
 
     FOGWorldEvent Event;
     Event.EventId = FOGEntityId::NewId();
@@ -151,25 +144,12 @@ bool FOGTerritoryControlService::BeginDisplacement(
         static_cast<long long>(
             FiveDayReclaimDeadlineWorldTick));
 
-    if (!Store.AppendWorldEvent(
-            Event,
-            OutError))
-    {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
-        return false;
-    }
-
-    if (!Store.CommitTransaction(
-            OutError))
-    {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
-        return false;
-    }
-
+    FOGEntityId ReportId;
+    const FString ReportPayload = TEXT("{\"summary\":\"Control of a territory was displaced.\"}");
+    if (!Store.AppendWorldEvent(Event, OutError) ||
+        !FOGReportService(Store).CreateReport(Claim.RulerId, Event.EventId, TEXT("territory"),
+            FOGReportService::UrgentPriority, WorldTick, ReportPayload, ReportId, OutError) ||
+        !Store.CommitTransaction(OutError)) return Rollback();
     return true;
 }
 

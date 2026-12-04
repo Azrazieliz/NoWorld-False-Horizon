@@ -58,6 +58,7 @@ struct OFFLINEGAME_API FOGResolvedEncounterParticipant
     /** Fresh encounter timeline; retained party snapshots cannot carry an old battle's turn position. */
     UPROPERTY(EditAnywhere,BlueprintReadWrite) int64 OpeningActionValue=0;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) bool bWorldActive=true;
+    UPROPERTY(EditAnywhere,BlueprintReadWrite) bool bTeamLeader=false;
 };
 UCLASS(BlueprintType)
 class OFFLINEGAME_API UOGNativeEncounterDefinition : public UOGReusableDefinition
@@ -69,6 +70,8 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGCombatExecutionMode Mode=EOGCombatExecutionMode::Turn;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGEncounterRolePlan> Roles;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGDefinitionReference RankRules;
+    /** Optional strategic commands granted by this encounter. Slot order is persistent. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> RulerCommands;
     /** Canonical NPC fields; an installed AI policy supplies its own exact field contract when present. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName CanonicalIdentityField=FName(TEXT("identity_id"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName CanonicalVersionField=FName(TEXT("version_id"));
@@ -78,7 +81,31 @@ public:
     bool Assemble(const TArray<FOGResolvedEncounterParticipant>& Participants,const FOGEntityId& BattleId,
         FOGTurnBattleState& Out,FString& Error) const;
 };
-/** A reusable World trigger/actor receiver. The caller supplies existing resolved participants. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGWorldEncounterMember
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Role;
+    /** Empty uses the encounter host. Actor references resolve only when their levels are loaded. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TSoftObjectPtr<AActor> PlacedCharacter;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bUseControlledCharacter=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 FormationIndex=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 OpeningActionValue=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bWorldActive=true;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bTeamLeader=false;
+};
+
+/** A placed encounter's real actor assignments. The shared definition owns role and team rules. */
+UCLASS(ClassGroup=(OfflineGame),meta=(BlueprintSpawnableComponent))
+class OFFLINEGAME_API UOGWorldEncounterRosterComponent : public UActorComponent
+{
+    GENERATED_BODY()
+public:
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Encounter") FText InteractionPrompt;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Encounter") TArray<FOGWorldEncounterMember> Members;
+};
+
+/** A reusable World receiver. Authored script callers may still supply resolved participants. */
 UCLASS(ClassGroup=(OfflineGame),meta=(BlueprintSpawnableComponent))
 class OFFLINEGAME_API UOGNativeEncounterReceiver : public UOGDefinitionReceiverComponent
 {
@@ -92,4 +119,16 @@ public:
     virtual void ReleaseDefinition_Implementation() override { SetActive(false); }
     UFUNCTION(BlueprintCallable,Category="Encounter")
     bool StartEncounter(const TArray<FOGResolvedEncounterParticipant>& Participants,FString& Error);
+
+    static UOGNativeEncounterReceiver* FindWorldInteraction(AActor* Target,const AActor* Interactor);
+    FText GetWorldInteractionPrompt() const;
+    FText GetWorldInteractionFeedback() const;
+    bool StartFromWorldInteraction(AActor& Interactor,FString& Error);
+
+    /** Reconnect existing active participant actors and return the number still missing. */
+    static int32 ReconnectParticipantBodies(UWorld* World,const FOGTurnBattleState& State);
+
+private:
+    bool BuildWorldParticipants(const AActor& Interactor,TArray<FOGResolvedEncounterParticipant>& Out,FString& Error) const;
+    double WorldFeedbackUntil=0.0;
 };

@@ -1,0 +1,18 @@
+#pragma once
+
+#include "World/OGItemKnowledgeCharacterRecords.h"
+
+class IOGWorldStore;
+
+/** Unstowed items are individual instances. A physical placement can aggregate identical units. */
+class OFFLINEGAME_API FOGPhysicalItemStack
+{
+public:
+    static bool Read(IOGWorldStore& Store, const FOGItemInstanceRecord& Item,
+        FOGContainerContentRecord& Placement, FString& Error);
+
+    /** Called inside the consuming action's WorldStore transaction. An empty recipient consumes the units. */
+    static bool Take(IOGWorldStore& Store, const FOGItemInstanceRecord& Item,
+        const FOGEntityId& Recipient, int32 Units, const FOGEntityId& EventId, int64 Tick,
+        TArray<FOGEntityId>& Received, FString& Error);
+};

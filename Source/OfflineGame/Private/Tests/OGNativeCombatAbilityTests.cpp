@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Combat/OGNativeCombatAbility.h"
+#include "Combat/OGNativeBattleCommands.h"
 #include "Combat/OGTurnBattle.h"
 #include "Misc/AutomationTest.h"
 
@@ -307,6 +308,41 @@ bool FOGNativeCallbackRecoveryTest::RunTest(const FString&)
     TestTrue(TEXT("Restoration keeps actual already-resolved damage"),
         Restored.GetState().Units[1].CurrentHp==FOGLargeNumber::FromInt64(800));
     TestEqual(TEXT("Restoration does not replay the action log"),Restored.GetLog().GetNextSequence(),Battle.GetLog().GetNextSequence());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativePlayerAutoRankingTest,
+    "OfflineGame.Combat.PlayerAuto.LegalRankedFallback",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGNativePlayerAutoRankingTest::RunTest(const FString& Parameters)
+{
+    auto Source=NativeTestUnit(0,TEXT("test:auto.actor"));
+    Source.SkillSet.ActiveSkills={FOGContentId(TEXT("test:auto.weak")),FOGContentId(TEXT("test:auto.strong")),
+        FOGContentId(TEXT("test:auto.unavailable"))};
+    const auto Enemy=NativeTestUnit(1,TEXT("test:auto.enemy"));
+    FOGTurnBattle Battle; FString Error;
+    if (!Battle.Initialize(NativeInitial(Source,{Enemy}),Error)) { AddError(Error); return false; }
+    Battle.RequireNativeActionExecutors(true);
+    auto Weak=NativeStrike(Source); Weak.Packets[0].Repeats=1;
+    auto Strong=Weak; Strong.SkillId=Source.SkillSet.ActiveSkills[1];
+    Strong.Packets[0].Scaling[0].MultiplierBps=30000;
+    if (!Battle.RegisterNativeAbility(Weak,Error) || !Battle.RegisterNativeAbility(Strong,Error))
+    { AddError(Error); return false; }
+    FOGNativeBattleCommandSet Set;
+    for (const auto& Skill:Source.SkillSet.ActiveSkills)
+    { FOGNativeBattleCommand C; C.Id=FName(*Skill.ToString()); C.SkillId=Skill; Set.Commands.Add(C); }
+    const auto Sequence=Battle.GetLog().GetNextSequence();
+    TArray<FOGResolvedCombatAction> Ranked;
+    FOGNativeBattleCommands::RankLegalAutoActions(Battle,Source,Set,Ranked);
+    if (!TestEqual(TEXT("Only real legal installed abilities"),Ranked.Num(),2)) return false;
+    TestTrue(TEXT("Higher authored impact is preferred"),Ranked[0].SkillId==Strong.SkillId);
+    TestTrue(TEXT("Enemy is the actual legal target"),Ranked[0].TargetUnitIds.Num()==1 &&
+        Ranked[0].TargetUnitIds[0]==Enemy.UnitEntityId);
+    TestEqual(TEXT("No combat log or turn mutation during selection"),Battle.GetLog().GetNextSequence(),Sequence);
+    TestTrue(TEXT("No speculative damage"),Battle.GetState().Units[1].CurrentHp==Enemy.CurrentHp);
+    TestFalse(TEXT("No preview receipt"),Ranked[0].ActionId.IsValid());
+    FOGNativeBattleCommands::RankLegalAutoActions(Battle,Enemy,Set,Ranked);
+    TestTrue(TEXT("Never chooses an out-of-turn action"),Ranked.IsEmpty());
     return true;
 }
 #endif

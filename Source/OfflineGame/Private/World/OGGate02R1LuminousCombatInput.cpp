@@ -6,6 +6,7 @@
 #include "Combat/OGNativeBattleCommands.h"
 #include "Combat/OGWorldAbilityExecutionComponent.h"
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
+#include "Combat/OGTurnContactActionComponent.h"
 #include "Interaction/OGInteractionParticipantComponent.h"
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Runtime/OGGameCoreSubsystem.h"
@@ -56,17 +57,54 @@ bool AOGWorldPrototypeCharacter::ReadControlledCanonicalBattleUnit(FOGEntityId& 
     }
     Out=Id; return true;
 }
+bool AOGWorldPrototypeCharacter::ReadPlayerBattleCommandSource(
+    FOGEntityId& Out,AActor*& ActualBody,FString& Error) const
+{
+    ActualBody=nullptr;
+    if (!ReadControlledCanonicalBattleUnit(Out,Error)) return false;
+    const auto* Core=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>();
+    const auto* Battle=Core->GetOwnedLuminousTurnBattle();
+    if (!Battle) return false;
+    const auto& State=Battle->GetState();
+    ActualBody=const_cast<AOGWorldPrototypeCharacter*>(this);
+    if (State.ExecutionMode!=EOGCombatExecutionMode::Turn ||
+        State.Status!=EOGTurnBattleStatus::Running) return true;
+    const int32 Next=Battle->SelectNextActingUnitIndex();
+    const auto* Controlled=State.Units.FindByPredicate([&](const auto& Unit){return Unit.UnitEntityId==Out;});
+    if (!Controlled || !State.Units.IsValidIndex(Next)) return true;
+    const auto& Acting=State.Units[Next];
+    if (Acting.TeamIndex!=Controlled->TeamIndex || Acting.UnitEntityId==Out) return true;
+    bool Owned=false;
+    if (!Core->TryIsPlayerBattleParticipant(Acting.UnitEntityId,Owned,Error)) return false;
+    if (!Owned) return true;
+    if (Acting.UnitEntityId!=Core->GetOwnedBattleRulerId())
+    {
+        FOGResolvedSkillSet Skills;
+        if (!Core->ReadOwnedCharacterSkills(Acting.UnitEntityId,Core->GetOwnedBattleRulerId(),Skills,Error) ||
+            Skills.CurrentForm!=Acting.SkillSet.CurrentForm)
+        { if (Error.IsEmpty()) Error=TEXT("The next owned participant's registered Version is unavailable."); return false; }
+    }
+    ActualBody=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(
+        GetWorld(),State.BattleId,Acting.UnitEntityId);
+    if (!IsValid(ActualBody))
+    { Error=TEXT("Waiting for your next combatant's actual World body."); return false; }
+    Out=Acting.UnitEntityId;
+    return true;
+}
+
 bool AOGWorldPrototypeCharacter::ReadOwnedLuminousBattleCommands(
     FOGNativeBattleCommandSet& Out,FString& Error) const
 {
-    Out=FOGNativeBattleCommandSet(); FOGEntityId Id;
-    if (!ReadControlledCanonicalBattleUnit(Id,Error)) return false;
+    Out=FOGNativeBattleCommandSet(); FOGEntityId Id; AActor* ActualBody=nullptr;
+    if (!ReadPlayerBattleCommandSource(Id,ActualBody,Error)) return false;
     const auto* Battle=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>()->GetOwnedLuminousTurnBattle();
     const auto* Unit=Battle->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Id;});
     return Unit && FOGNativeBattleCommands::BuildFor(*Unit,Out,Error);
 }
 bool AOGWorldPrototypeCharacter::SubmitApprovedLuminousWorldAction(int32 Slot,FName Branch,FString& Error)
 {
+    if (IsLocallyControlled() && GetGameInstance())
+        if (auto* Core=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>()) Core->SetPlayerTurnAutoEnabled(false);
     FOGNativeBattleCommandSet Set;
     if (!ReadOwnedLuminousBattleCommands(Set,Error)) return false;
     const auto* Choice=Set.Commands.FindByPredicate([Slot,Branch](const FOGNativeBattleCommand& C)
@@ -77,6 +115,8 @@ bool AOGWorldPrototypeCharacter::SubmitApprovedLuminousWorldAction(int32 Slot,FN
 bool AOGWorldPrototypeCharacter::SubmitApprovedLuminousWorldCommand(FName CommandId,FString& Error)
 {
     Error.Reset();
+    if (IsLocallyControlled() && GetGameInstance())
+        if (auto* Core=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>()) Core->SetPlayerTurnAutoEnabled(false);
     if (!IsFoundationWorldInputAllowed())
     { Error=TEXT("World battle input is currently suspended."); return false; }
     FOGNativeBattleCommandSet Set;
@@ -86,8 +126,8 @@ bool AOGWorldPrototypeCharacter::SubmitApprovedLuminousWorldCommand(FName Comman
     auto* Core=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>();
     const auto* Encounter=Core->GetOwnedLuminousTurnBattle();
     const FOGEntityId BattleId=Encounter->GetState().BattleId;
-    FOGEntityId SourceId;
-    if (!ReadControlledCanonicalBattleUnit(SourceId,Error)) return false;
+    FOGEntityId SourceId; AActor* SourceBody=nullptr;
+    if (!ReadPlayerBattleCommandSource(SourceId,SourceBody,Error)) return false;
     const auto* Source=Encounter->GetState().Units.FindByPredicate(
         [&SourceId](const FOGCombatUnitState& U) { return U.UnitEntityId==SourceId; });
     if (!Source) { Error=TEXT("The owned battle participant is unavailable."); return false; }
@@ -108,56 +148,52 @@ bool AOGWorldPrototypeCharacter::SubmitApprovedLuminousWorldCommand(FName Comman
     {
         const auto* Target=Encounter->GetState().Units.FindByPredicate(
             [&Id](const FOGCombatUnitState& U) { return U.UnitEntityId==Id; });
-        if (!Target || !Target->CanAct())
-        { Error=TEXT("Select a living participant currently on the battlefield."); return false; }
-        if (Id!=SourceId && !UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),BattleId,Id))
-        { Error=TEXT("A required battle character is unavailable in the World."); return false; }
+        // ValidateResolvedAction already verified the exact source-specific
+        // revival window/soul gates. Do not impose an unrelated living-only
+        // UI restriction on its legitimate defeated allied recipients.
+        const bool bDefeatedAlly=Target &&
+            Target->Presence==EOGCombatPresence::Defeated &&
+            !Target->IsAlive() && Target->TeamIndex==Source->TeamIndex;
+        // Whether a participant may ACT does not govern whether it may be
+        // TARGETED. Stunned, bound or otherwise incapacitated living targets
+        // remain eligible for source-authored abilities after battle validation.
+        if (!Target || (!bDefeatedAlly &&
+            (Target->Presence!=EOGCombatPresence::Active || !Target->IsAlive())))
+        { Error=TEXT("Selected participant is not an active living target or defeated ally."); return false; }
+        if (!bDefeatedAlly && Id!=SourceId &&
+            !UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),BattleId,Id))
+        { Error=TEXT("A required living battle character is unavailable in the World."); return false; }
     }
-    const auto BeforeSourceHp=Source->CurrentHp;
-    const FName Semantic=Command->MotionSemantic();
-    const bool UseAuthoredMap=Command->Branch.IsNone() && Command->Mode.IsNone();
-    const FOGContentId Skill=Command->SkillId;
-    Action.ActionId=FOGEntityId::NewId();
-    if (!Core->ApplyApprovedLuminousResolvedAction(Action,Error)) return false;
+    // TURN MODE: the selected original clip is not merely cosmetic.
+    // Commit the authoritative action only on its actual source-authored
+    // animation contact. In World mode UOGWorldAbilityExecutionComponent
+    // already owns physical traces and staging, so never duplicate it here.
+    UOGTurnContactActionComponent* Contact =
+        SourceBody->FindComponentByClass<UOGTurnContactActionComponent>();
+    if (!Contact)
+    {
+        Contact = NewObject<UOGTurnContactActionComponent>(SourceBody);
+        if (!Contact)
+        {
+            Error = TEXT("Could not attach the authentic turn-contact action.");
+            return false;
+        }
+        SourceBody->AddInstanceComponent(Contact);
+        Contact->RegisterComponent();
+    }
+    // Use the same actual source variant as native opponents, committed
+    // visuals and the live UI preflight. A generic Ultimate semantic is not
+    // permitted to silently replace a Day/Night or other authored branch.
+    const FName ExactMotion=FOGNativeBattleCommands::MotionForResolvedAction(
+        *Source,Action,Encounter->ResolveNativeAbilityMotion(*Source,Action.SkillId));
+    if (ExactMotion.IsNone())
+    {
+        Error=TEXT("This exact character skill branch has no original source motion.");
+        return false;
+    }
+    if (!Contact->StageActualTurnAction(
+            Action,ExactMotion, Error))
+        return false;
     ClearSelectedCanonicalTurnTargets();
-    const auto* Updated=Core->GetOwnedLuminousTurnBattle();
-    if (!Updated || Updated->GetState().BattleId!=BattleId) return true;
-    const auto* SurvivingSource=Updated->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==SourceId;});
-    if (!SurvivingSource) return true;
-    const auto* BoundBody=FindComponentByClass<UOGCanonicalCombatActorBindingComponent>();
-    if (BoundBody && BoundBody->IsBoundTo(BattleId,SourceId)) return true;
-    // Preserve the verified owned legacy adapter when no canonical visual binding was installed.
-    auto* Appearance=FindComponentByClass<UOGCharacterAppearanceComponent>();
-    auto* SourceMotion=Appearance?Appearance->GetMotionController():nullptr;
-    if (!SourceMotion) SourceMotion=FindComponentByClass<UOGSharedMotionControllerComponent>();
-    if (BeforeSourceHp!=SurvivingSource->CurrentHp)
-    {
-        if (auto* Player=Cast<APlayerController>(GetController()))
-            if (auto* Hud=Cast<AOGWorldPresentationHud>(Player->GetHUD()))
-                Hud->RegisterCanonicalCombatImpact(this,BeforeSourceHp,SurvivingSource->CurrentHp);
-        if (SourceMotion)
-        {
-            if (!SurvivingSource->IsAlive()) SourceMotion->PlayAction(TEXT("Combat.Reaction.Death"),TEXT("Combat"),false,1);
-            else SourceMotion->EnqueueCombatCue(FOGLargeNumber::Compare(SurvivingSource->CurrentHp,BeforeSourceHp)<0?
-                FName(TEXT("Combat.Reaction.Hit")):FName(TEXT("Combat.Reaction.Heal")),BattleId,Action.ActionId,SourceId);
-        }
-    }
-    if (!SurvivingSource->IsAlive()) return true;
-    for (const auto& TargetId:Action.TargetUnitIds)
-        if (auto* Target=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),BattleId,TargetId); Target && Target!=this)
-        {
-            const FVector Direction=Target->GetActorLocation()-GetActorLocation();
-            if (!Direction.IsNearlyZero()) SetActorRotation(FRotator(0,Direction.Rotation().Yaw,0));
-            break;
-        }
-    if (auto* Legacy=Cast<AOGLuminousV3PlayableCharacter>(this)) Legacy->PlaySharedGameplayAction(Semantic);
-    if (auto* Content=Cast<AOGContentPlayableCharacter>(this); Content && Content->Appearance)
-    {
-        const FName* Authored=UseAuthoredMap?Content->CombatActionSemantics.Find(Skill):nullptr;
-        const FName Key=Authored?*Authored:Semantic;
-        auto* Motion=Content->Appearance->GetMotionController();
-        if (!Motion || !Motion->IsPlayingAction() || Motion->CurrentAction!=Key)
-        { FString MotionError; Content->Appearance->PlaySemanticAction(Key,TEXT("Combat"),false,1,NAME_None,MotionError); }
-    }
     return true;
 }

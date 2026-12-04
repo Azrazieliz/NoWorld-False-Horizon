@@ -472,4 +472,51 @@ bool FOGGachaReviewedStaleAndOuterTransactionTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGGachaDesignatedVersionTest,
+    "OfflineGame.Gacha.NativeReview.DesignatedVersionAndPayment",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOGGachaDesignatedVersionTest::RunTest(const FString&)
+{
+    FNativeGachaQuoteFixture F;
+    if (!F.Open()) { AddError(F.Error); return false; }
+    FOGGachaSelectorTicket Ticket;
+    Ticket.ResourceId = FOGContentId(TEXT("test:ticket.selection"));
+    Ticket.DisplayName = FText::FromString(TEXT("Version selection"));
+    Ticket.Choices.Add(F.Banner.Entries[0]);
+    FOGGachaPoolEntry OtherVersion = Ticket.Choices[0];
+    OtherVersion.VersionId = FOGContentId(TEXT("test:character.alpha.other"));
+    OtherVersion.Rarity = TEXT("SR");
+    OtherVersion.Weight = 0;
+    Ticket.Choices.Add(OtherVersion);
+    F.Banner.CompatibleSelectorTickets.Add(Ticket);
+    if (!F.Store.SetResourceBalance(F.Ruler,Ticket.ResourceId,1,F.Error)) return false;
+
+    FOGGachaService Service(F.Store);
+    FOGGachaBatchPreview Quote;
+    TArray<FOGGachaPullResult> Results;
+    TestFalse(TEXT("Selector ticket requires an exact choice"),
+        Service.PreviewBatch(F.Banner,F.Ruler,10,1,Quote,F.Error,Ticket.ResourceId));
+    if (!Service.PreviewBatch(F.Banner,F.Ruler,10,1,Quote,F.Error,Ticket.ResourceId,OtherVersion.VersionId))
+    { AddError(F.Error); return false; }
+    TestFalse(TEXT("A different eligible choice invalidates the reviewed payment"),
+        Service.PullBatchReviewed(F.Banner,F.Ruler,10,42,1,Quote.ConfirmationToken,Results,F.Error,
+            Ticket.ResourceId,Ticket.Choices[0].VersionId));
+    TestEqual(TEXT("Choice mismatch leaves the ticket intact"),F.Balance(Ticket.ResourceId),int64(1));
+    if (!Service.PullBatchReviewed(F.Banner,F.Ruler,10,42,1,Quote.ConfirmationToken,Results,F.Error,
+        Ticket.ResourceId,OtherVersion.VersionId) || Results.Num()!=1)
+    { AddError(F.Error); return false; }
+    const auto& Result = Results[0];
+    TestTrue(TEXT("Selected Version is awarded even at ordinary hard pity"),
+        Result.IdentityId==OtherVersion.IdentityId && Result.VersionId==OtherVersion.VersionId &&
+        Result.Rarity==OtherVersion.Rarity && Result.ManifestationId.IsValid());
+    TestTrue(TEXT("Selection consumes no draw or ordinary currency"),
+        Result.RngDrawCount==0 && !Result.bAdvancedBannerPity && F.Balance(F.Banner.CurrencyId)==1000);
+    TestEqual(TEXT("The selected ticket is spent once"),F.Balance(Ticket.ResourceId),int64(0));
+    bool Found = false;
+    FOGGachaStateRecord Pity;
+    TestTrue(TEXT("Selection does not even create an ordinary pity record"),
+        F.Store.TryReadGachaState(F.Ruler,F.Banner.PityCategory,Found,Pity,F.Error) && !Found);
+    return true;
+}
+
 #endif

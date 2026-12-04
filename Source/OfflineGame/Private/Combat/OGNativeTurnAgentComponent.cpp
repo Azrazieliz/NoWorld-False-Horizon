@@ -1,9 +1,11 @@
 #include "Combat/OGNativeTurnAgentComponent.h"
+#include "Combat/OGTurnContactActionComponent.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
 
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Combat/OGNativeCombatAbility.h"
+#include "Combat/OGNativeBattleCommands.h"
 #include "Combat/OGWorldAbilityExecutionComponent.h"
 #include "AIController.h"
 #include "Dom/JsonObject.h"
@@ -17,10 +19,8 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
-namespace
-{
-bool ReadActualNpc(IOGWorldStore& Store, const UOGNativeTurnPolicy& Policy,
-    const FOGCombatUnitState& Unit, const FOGEntityId& LocalRuler, bool AllowOwnedCompanion,FName& Phase, FString& Error)
+bool UOGNativeTurnPolicy::ReadCanonicalActorState(IOGWorldStore& Store,const FOGCombatUnitState& Unit,
+    const FOGEntityId& LocalRuler,bool bAllowOwnedCompanion,FName& Phase,FString& Error) const
 {
     Phase = NAME_None;
     bool bFound = false; FName Kind; FString Saved; int64 Revision = 0;
@@ -31,27 +31,26 @@ bool ReadActualNpc(IOGWorldStore& Store, const UOGNativeTurnPolicy& Policy,
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Saved), State) || !State || State->HasField(TEXT("diagnosticFixture")))
     { Error = TEXT("Opponent state is missing, malformed or diagnostic-only."); return false; }
     FString Identity, Version, Life;
-    if (!State->TryGetStringField(Policy.CanonicalIdentityField.ToString(), Identity) || Identity != Unit.IdentityId.ToString() ||
-        !State->TryGetStringField(Policy.CanonicalVersionField.ToString(), Version) || Version != Unit.SkillSet.CurrentForm.ToString() ||
-        !State->TryGetStringField(Policy.CanonicalLifeField.ToString(), Life) || Life != Policy.RequiredLifeValue)
+    if (!State->TryGetStringField(CanonicalIdentityField.ToString(), Identity) || Identity != Unit.IdentityId.ToString() ||
+        !State->TryGetStringField(CanonicalVersionField.ToString(), Version) || Version != Unit.SkillSet.CurrentForm.ToString() ||
+        !State->TryGetStringField(CanonicalLifeField.ToString(), Life) || Life != RequiredLifeValue)
     { Error = TEXT("Canonical opponent identity, kit or life state does not match the authored policy."); return false; }
     FOGCharacterManifestationRecord Copy;
     if (!Store.TryReadCharacterManifestation(Unit.UnitEntityId, bFound, Copy, Error)) return false;
     if (bFound && (Copy.IdentityId != Unit.IdentityId || Copy.ActiveVersionId != Unit.SkillSet.CurrentForm ||
-        Copy.LifecycleState != TEXT("active") || (!AllowOwnedCompanion && LocalRuler.IsValid() && Copy.OwningRulerId == LocalRuler)))
+        Copy.LifecycleState != TEXT("active") || (!bAllowOwnedCompanion && LocalRuler.IsValid() && Copy.OwningRulerId == LocalRuler)))
     { Error = TEXT("An opponent agent cannot control the local Ruler's owned roster or an invalid manifestation."); return false; }
     FOGWorldPresenceRecord Presence;
     if (!Store.TryReadWorldPresence(Unit.UnitEntityId, bFound, Presence, Error) || !bFound)
     { if (Error.IsEmpty()) Error = TEXT("Canonical opponent has no real World presence."); return false; }
-    if (!Policy.CanonicalPhaseField.IsNone())
+    if (!CanonicalPhaseField.IsNone())
     {
         FString SavedPhase;
-        if (!State->TryGetStringField(Policy.CanonicalPhaseField.ToString(), SavedPhase) || SavedPhase.IsEmpty())
+        if (!State->TryGetStringField(CanonicalPhaseField.ToString(), SavedPhase) || SavedPhase.IsEmpty())
         { Error = TEXT("Authored canonical opponent phase is unavailable."); return false; }
         Phase = FName(*SavedPhase);
     }
     return true;
-}
 }
 
 UOGNativeTurnAgentComponent::UOGNativeTurnAgentComponent()
@@ -110,7 +109,7 @@ bool UOGNativeTurnAgentComponent::ConfigureBattleUnit(const FOGEntityId& BattleI
         if (!Unit->SkillSet.ActiveSkills.Contains(Rule.SkillId) && !Unit->SkillSet.IsUltimate(Rule.SkillId))
         { Error = TEXT("An AI rule refers to an ability absent from the source unit's exact kit."); return false; }
     FName Phase;
-    if (!ReadActualNpc(*Runtime->GetWorldStore(), *CandidatePolicy, *Unit,
+    if (!CandidatePolicy->ReadCanonicalActorState(*Runtime->GetWorldStore(), *Unit,
         Session ? Session->BoundRulerId : FOGEntityId(),
         Battle->GetState().ExecutionMode==EOGCombatExecutionMode::World,Phase, Error)) return false;
     TArray<UOGNativeCombatAbility*> Abilities; TArray<FOGContentId> Required;
@@ -142,6 +141,7 @@ void UOGNativeTurnAgentComponent::RetryDecision()
     StopAbilityApproach();
     bAutoBindingEnabled = true;
     FailedSequence = ObservedSequence = -1; FailedAbilityRevision=-1;
+    PendingTurnTargetBodies.Reset();
     ReadyAtSeconds = -1.0;
     LastAutoBattleId = LastAutoUnitId = FOGEntityId(); LastAutoAbilityRevision=-1; LastAutoDefinitionRevision=-1;
 }
@@ -160,9 +160,23 @@ bool UOGNativeTurnAgentComponent::ReadCanonicalPhase(const FOGCombatUnitState& U
     const UOGGate12RulerSessionSubsystem* Session = GetWorld()->GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>();
     if (!Session || !Session->IsBoundToStoredRuler() || Session->BoundRulerId != Core->GetOwnedBattleRulerId())
     { Error = TEXT("The local Ruler no longer owns this actual encounter."); return false; }
-    return ReadActualNpc(*Core->GetWorldStore(), *ActivePolicy, Unit,
+    return ActivePolicy->ReadCanonicalActorState(*Core->GetWorldStore(), Unit,
         Session ? Session->BoundRulerId : FOGEntityId(),
         Core->GetOwnedLuminousTurnBattle() && Core->GetOwnedLuminousTurnBattle()->GetState().ExecutionMode==EOGCombatExecutionMode::World,OutPhase, Error);
+}
+
+bool UOGNativeTurnAgentComponent::IsTurnDecisionBlocked(const FOGTurnBattle& Battle) const
+{
+    if (FailedSequence != Battle.GetLog().GetNextSequence() ||
+        FailedAbilityRevision != Battle.GetNativeAbilityRevision())
+        return false;
+
+    // World streaming may reconnect an actual canonical target without
+    // changing battle sequence or installed ability revision.
+    for (const FOGEntityId& Id : PendingTurnTargetBodies)
+        if (UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(), BoundBattleId, Id))
+            return false;
+    return true;
 }
 
 bool UOGNativeTurnAgentComponent::StepOwnTurn(FString& Error)
@@ -175,6 +189,13 @@ bool UOGNativeTurnAgentComponent::StepOwnTurn(FString& Error)
     { Error = TEXT("No live authored opponent turn is bound."); return false; }
     const UOGPresentationModeSubsystem* Mode = GetWorld()->GetGameInstance()->GetSubsystem<UOGPresentationModeSubsystem>();
     if (Mode && Mode->GetMode()!=EOGPresentationMode::World && Battle->GetState().ExecutionMode!=EOGCombatExecutionMode::World) return false;
+    if (Core->IsNativeTurnInspectionPaused() || Core->IsRulerTurnCommandStaged()) return false;
+    // Do not submit a second action while the source character is
+    // physically performing one that has not reached its contact marker.
+    if (const auto* Pending =
+        GetOwner()->FindComponentByClass<UOGTurnContactActionComponent>();
+        Pending && Pending->IsAwaitingAuthoredContact())
+        return false;
     if (ObserveHumanControl())
     { Error = TEXT("Human control replaced this opponent's AI control."); Status = Error; ReadyAtSeconds = -1.0; return false; }
     const bool WorldMode=Battle->GetState().ExecutionMode==EOGCombatExecutionMode::World;
@@ -182,8 +203,9 @@ bool UOGNativeTurnAgentComponent::StepOwnTurn(FString& Error)
     if (!Battle->GetState().Units.IsValidIndex(Acting) || Battle->GetState().Units[Acting].UnitEntityId != BoundUnitId) return false;
     if (WorldMode && Battle->GetUnitWorldCast(BoundUnitId).IsValid()) return false;
     const int64 Sequence = Battle->GetLog().GetNextSequence();
-    if (!WorldMode && FailedSequence == Sequence && FailedAbilityRevision==Battle->GetNativeAbilityRevision()) { Error = Status; return false; }
+    if (!WorldMode && IsTurnDecisionBlocked(*Battle)) { Error = Status; return false; }
     TGuardValue<bool> Submitting(bSubmitting, true);
+    PendingTurnTargetBodies.Reset();
     FName Phase;
     if (!ReadCanonicalPhase(Battle->GetState().Units[Acting], Phase, Error))
     { FailedSequence = Sequence; FailedAbilityRevision=Battle->GetNativeAbilityRevision(); Status = Error; return false; }
@@ -239,14 +261,59 @@ bool UOGNativeTurnAgentComponent::StepOwnTurn(FString& Error)
             Status.Reset(); ReadyAtSeconds=-1; return true;
         }
         if (!Battle->ValidateResolvedAction(Proposal,Action,LastFailure)) continue;
-        bool MissingBody=false;
+        const auto& Source=Battle->GetState().Units[Acting];
+        const FName OriginalSemantic=FOGNativeBattleCommands::MotionForResolvedAction(
+            Source, Action, Battle->ResolveNativeAbilityMotion(Source, Action.SkillId));
+        if (OriginalSemantic.IsNone())
+        {
+            LastFailure=TEXT("Opponent has no source-authored action animation/contact binding.");
+            continue;
+        }
+
+        bool bTargetsReady=true;
         for (const auto& Id:Action.TargetUnitIds)
-            if (!UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),BoundBattleId,Id))
-            { MissingBody=true; break; }
-        if (MissingBody)
-        { LastFailure=TEXT("An authored turn target has no connected native body."); continue; }
-        if (!Core->ApplyOwnedLuminousTurnAction(Action,LastFailure)) continue;
-        // The bound canonical body receives every accepted root/reaction action from GameCore.
+        {
+            const auto* Target=Battle->GetState().Units.FindByPredicate(
+                [&Id](const auto& Unit){ return Unit.UnitEntityId==Id; });
+            if (!Target)
+            {
+                LastFailure=TEXT("An authored action's canonical target vanished.");
+                bTargetsReady=false;
+                break;
+            }
+            // Canonical ValidateResolvedAction already enforces the exact
+            // source skill's defeated-ally revival and soul/life requirements.
+            const bool bRevivalRecipient=Target->Presence==EOGCombatPresence::Defeated &&
+                !Target->IsAlive() && Target->TeamIndex==Source.TeamIndex;
+            if (!bRevivalRecipient &&
+                !UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(), BoundBattleId, Id))
+            {
+                PendingTurnTargetBodies.Add(Id);
+                LastFailure=TEXT("An authored target is waiting for its actual native body.");
+                bTargetsReady=false;
+                break;
+            }
+        }
+        if (!bTargetsReady) continue;
+        UOGTurnContactActionComponent* Staged =
+            GetOwner()->FindComponentByClass<UOGTurnContactActionComponent>();
+        if (!Staged)
+        {
+            Staged = NewObject<UOGTurnContactActionComponent>(GetOwner());
+            if (!Staged)
+            {
+                LastFailure = TEXT("Could not attach the actual NPC contact action.");
+                continue;
+            }
+            GetOwner()->AddInstanceComponent(Staged);
+            Staged->RegisterComponent();
+        }
+        if (!Staged->StageActualTurnAction(
+                Action, OriginalSemantic, LastFailure))
+            continue;
+        // No damage has occurred yet: authored contact triggers exactly
+        // one canonical GameCore commit, after the actual character moves.
+        PendingTurnTargetBodies.Reset();
         Status.Reset(); FailedSequence = -1; ReadyAtSeconds = -1.0;
         return true;
     }
@@ -263,6 +330,7 @@ void UOGNativeTurnAgentComponent::TickComponent(float DeltaTime, ELevelTick Tick
 {
     Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
     if (!bAutoBindingEnabled || !Core.IsValid() || !Core->IsCoreReady() || bSubmitting) return;
+    if (Core->IsNativeTurnInspectionPaused() || Core->IsRulerTurnCommandStaged()) { ReadyAtSeconds = -1.; return; }
     const UOGPresentationModeSubsystem* Mode = GetWorld()->GetGameInstance()->GetSubsystem<UOGPresentationModeSubsystem>();
     const auto* CurrentBattle=Core->GetOwnedLuminousTurnBattle();
     if (Mode && Mode->GetMode()!=EOGPresentationMode::World &&
@@ -298,10 +366,11 @@ void UOGNativeTurnAgentComponent::TickComponent(float DeltaTime, ELevelTick Tick
     if (!Battle->GetState().Units.IsValidIndex(Acting) || Battle->GetState().Units[Acting].UnitEntityId != BoundUnitId)
     { ReadyAtSeconds = -1.0; return; }
     const int64 Sequence = Battle->GetLog().GetNextSequence();
-    if (FailedSequence == Sequence && FailedAbilityRevision==Battle->GetNativeAbilityRevision()) return;
+    if (IsTurnDecisionBlocked(*Battle)) return;
     const double Now = GetWorld()->GetTimeSeconds();
     if (ObservedSequence != Sequence || ReadyAtSeconds < 0.0)
-    { ObservedSequence = Sequence; ReadyAtSeconds = Now + ActivePolicy->DecisionDelaySeconds; }
+    { ObservedSequence = Sequence; ReadyAtSeconds = Now + ActivePolicy->DecisionDelaySeconds /
+        static_cast<double>(Core->GetPlayerTurnTactics().PlaybackRate); }
     if (Now < ReadyAtSeconds) return;
     FString Error;
     StepOwnTurn(Error);
@@ -321,6 +390,7 @@ bool UOGNativeTurnAgentComponent::ObserveHumanControl()
         StopAbilityApproach();
         ObservedController=Controller;
         FailedSequence=ObservedSequence=-1; FailedAbilityRevision=-1; ReadyAtSeconds=-1.0;
+        PendingTurnTargetBodies.Reset();
     }
     return Cast<APlayerController>(Controller)!=nullptr;
 }

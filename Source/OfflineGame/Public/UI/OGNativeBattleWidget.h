@@ -1,18 +1,25 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "Core/OGEntityId.h"
+#include "Combat/OGNativeBattleCommands.h"
 #include "Blueprint/UserWidget.h"
 #include "Components/Button.h"
 #include "OGNativeBattleWidget.generated.h"
 
 class AOGWorldPrototypeCharacter;
 class UOGNativeBattleWidget;
+class UBorder;
 class UTextBlock;
+class FOGTurnBattle;
+class UOGGate12RulerSessionSubsystem;
+class UOGGameCoreSubsystem;
+struct FOGTurnBattleState;
 class UProgressBar;
 class UScrollBox;
 class UWrapBox;
 class UVerticalBox;
 class UCanvasPanelSlot;
+struct FOGNativeBattleCommandSet;
 
 UCLASS()
 class OFFLINEGAME_API UOGNativeBattleButton : public UButton
@@ -35,11 +42,40 @@ public:
     void RefreshBattle() { Signature.Reset(); Refresh(); }
     bool IsForCharacter(const AOGWorldPrototypeCharacter* InCharacter) const;
     void Activate(FName Command,int32 TargetIndex);
+    void CloseTurnInspection();
 protected:
     virtual void NativeConstruct() override;
+    virtual void NativeDestruct() override;
     virtual void NativeTick(const FGeometry& Geometry,float DeltaSeconds) override;
 private:
     void Refresh();
+    void ActivateFormationInspection(FName Command, int32 UnitIndex);
+    void RenderFormationInspection(const FOGTurnBattle& Battle, const UOGGate12RulerSessionSubsystem& Session,
+        const UOGGameCoreSubsystem& Core);
+    FString ReadImmediateSuccessor(const FOGTurnBattleState& State, const FOGCombatUnitState& Unit,
+        const UOGGate12RulerSessionSubsystem& Session) const;
+    FOGEntityId InspectedBattle, InspectedUnit;
+    int32 InspectedTeam = INDEX_NONE;
+    bool bInspectDeepReserves = false;
+    void RefreshTurnTimeline(const FOGTurnBattle& Battle, const UOGGate12RulerSessionSubsystem& Session,
+        const FOGCombatUnitState& Source, int32 Rate);
+    void ShowTurnTactics(const FOGNativeBattleCommandSet& Set, float Width);
+    void EditTurnTactics(FName Command, int32 RuleIndex);
+    bool bEditingTactics = false;
+    bool bShowingRulerCommands = false;
+    FOGEntityId RulerCommandFocus;
+    FOGEntityId RulerCommandBattle;
+    int32 TacticHpPercent = 100;
+    EOGPlayerTurnFocus TacticFocus = EOGPlayerTurnFocus::Any;
+    int32 TacticFocusHpPercent = 100;
+    int32 EditedRuleIndex = INDEX_NONE;
+    FGuid SelectedTurnPolicy;
+    FOGPlayerTurnTactics DisplayedTactics;
+    TArray<FOGEntityId> DisplayedTeam;
+    TArray<FOGNativeBattleCommand> DisplayedCommands;
+    UFUNCTION() void CommitTurnPolicyName(const FText& Name, ETextCommit::Type CommitMethod);
+    void SaveTurnTactics(const FOGPlayerTurnTactics& Replacement);
+    FOGContentId DisplayedTacticsForm;
     void AddButton(class UPanelWidget* Parent,const FString& Label,const FString& Hint,
         FName Command,int32 TargetIndex,bool Enabled,bool Selected,float Width);
     TWeakObjectPtr<AOGWorldPrototypeCharacter> Character;
@@ -49,6 +85,8 @@ private:
     UPROPERTY(Transient) TObjectPtr<UProgressBar> UltimateBar;
     UPROPERTY(Transient) TObjectPtr<UTextBlock> Feedback;
     UPROPERTY(Transient) TObjectPtr<UScrollBox> Targets;
+    UPROPERTY(Transient) TObjectPtr<UBorder> TimelineFrame;
+    UPROPERTY(Transient) TObjectPtr<UScrollBox> Timeline;
     UPROPERTY(Transient) TObjectPtr<UScrollBox> ActionScroll;
     UPROPERTY(Transient) TObjectPtr<UWrapBox> Commands;
     UPROPERTY(Transient) TObjectPtr<UCanvasPanelSlot> ActionPanelSlot;
@@ -58,4 +96,6 @@ private:
     float RefreshElapsed=0;
     float ViewWidth=0;
     float ViewHeight=0;
+    bool bActionAnchorsApplied=false;
+    bool bActionPortraitLayout=false;
 };

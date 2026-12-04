@@ -1,0 +1,248 @@
+#include "Combat/OGRulerTurnCommand.h"
+
+#include "Combat/OGTurnBattle.h"
+#include "Dom/JsonObject.h"
+#include "Persistence/OGWorldStore.h"
+#include "Random/OGDeterministicRng.h"
+#include "Serialization/JsonSerializer.h"
+
+bool UOGRulerTurnCommand::ValidateDefinition_Implementation(FString& Error) const
+{
+    if (!Super::ValidateDefinition_Implementation(Error)) return false;
+    if (System != SystemId() || DisplayName.IsEmpty() || OriginalSourceReference.TrimStartAndEnd().IsEmpty() ||
+        (!RequiredRulerSkill.IsEmpty() && !RequiredRulerSkill.IsValid()) ||
+        (RequiredRulerSkill.IsEmpty() != RequiredSkillState.IsNone()) ||
+        static_cast<uint8>(Targets) > static_cast<uint8>(EOGRulerTurnCommandTargets::SelectedReserveAlly) ||
+        RechargeTurns < 0 || MaxUses < 0 ||
+        (!CostsResource.IsEmpty() && (!CostsResource.IsValid() || ResourceAmount <= 0)) ||
+        (CostsResource.IsEmpty() && ResourceAmount != 0))
+    {
+        Error = TEXT("A Ruler Command needs its original source, target rule and any required skill or cost terms.");
+        return false;
+    }
+    if (Effect != EOGRulerTurnCommandEffect::FieldAttack && (!SourceMotion.IsNone() || !DamagePackets.IsEmpty()))
+    {
+        Error = TEXT("Only a hostile command uses the Ruler's combat motion and damage packets.");
+        return false;
+    }
+    bool bValidEffect = false;
+    switch (Effect)
+    {
+    case EOGRulerTurnCommandEffect::ShiftTimeline:
+        bValidEffect = ActionValueDelta != 0 && RestorationBps == 0 && !bMayReplaceActive &&
+            Targets != EOGRulerTurnCommandTargets::SelectedReserveAlly;
+        break;
+    case EOGRulerTurnCommandEffect::RestoreHealth:
+        bValidEffect = ActionValueDelta == 0 && RestorationBps > 0 && RestorationBps <= 10000 && !bMayReplaceActive &&
+            (Targets == EOGRulerTurnCommandTargets::SelectedAlly || Targets == EOGRulerTurnCommandTargets::ActiveAllies ||
+                Targets == EOGRulerTurnCommandTargets::SelectedReserveAlly);
+        break;
+    case EOGRulerTurnCommandEffect::DeployReserve:
+        bValidEffect = ActionValueDelta == 0 && RestorationBps == 0 && Targets == EOGRulerTurnCommandTargets::SelectedReserveAlly;
+        break;
+    case EOGRulerTurnCommandEffect::FieldAttack:
+    {
+        const bool bHostile = Targets == EOGRulerTurnCommandTargets::SelectedOpponent ||
+            Targets == EOGRulerTurnCommandTargets::ActiveOpponents;
+        if (!bHostile || ActionValueDelta != 0 || RestorationBps != 0 || bMayReplaceActive ||
+            SourceMotion.IsNone() || DamagePackets.IsEmpty() ||
+            DamagePackets.ContainsByPredicate([](const auto& Packet) { return Packet.Effect != EOGNativeAbilityEffect::Damage; }))
+            break;
+        FOGNativeAbilityDefinition Exact;
+        Exact.SkillId = DefinitionId;
+        Exact.OriginalSourceReference = OriginalSourceReference;
+        Exact.MotionSemantic = SourceMotion;
+        Exact.bNoResourceCost = true;
+        Exact.Targets = Targets == EOGRulerTurnCommandTargets::SelectedOpponent ?
+            EOGNativeAbilityTargets::SingleEnemy : EOGNativeAbilityTargets::AllEnemies;
+        Exact.Packets = DamagePackets;
+        return Exact.Validate(Error);
+    }
+    }
+    if (!bValidEffect)
+    {
+        Error = TEXT("The command's effect must match its exact targets and magnitude.");
+        return false;
+    }
+    return true;
+}
+
+bool UOGRulerTurnCommand::IsKnownTo(const IOGWorldStore& Store, const FOGEntityId& Ruler,
+    bool& bKnown, FString& Error) const
+{
+    bKnown = RequiredRulerSkill.IsEmpty();
+    if (bKnown) return true;
+    TArray<FOGEntitySkillRecord> Skills;
+    if (!Store.ListEntitySkills(Ruler, Skills, Error)) return false;
+    bKnown = Skills.ContainsByPredicate([&](const auto& Skill)
+        { return Skill.SkillId == RequiredRulerSkill && Skill.CurrentState == RequiredSkillState; });
+    return true;
+}
+
+bool FOGTurnBattle::ApplyRulerCommand(const FOGEntityId& Ruler,
+    const UOGRulerTurnCommand& Definition, const TArray<FOGEntityId>& Targets,
+    const FOGCombatUnitState* PowerSource, FString& Error)
+{
+    if (State.Status != EOGTurnBattleStatus::Running || State.ExecutionMode != EOGCombatExecutionMode::Turn ||
+        !Ruler.IsValid() || !State.RulerCommandSlots.Contains(Definition.DefinitionId) || Targets.IsEmpty() ||
+        !PendingTriggeredActions.IsEmpty() || !OutstandingTriggeredActionSequences.IsEmpty())
+    {
+        Error = TEXT("This command requires its authorised Turn decision.");
+        return false;
+    }
+    LastNativeReactions.Reset();
+    FOGCombatLogEvent Event;
+    Event.Type = EOGCombatLogEventType::ActionResolved;
+    Event.SourceUnitId = Ruler;
+    Event.SkillId = Definition.DefinitionId;
+    Event.TargetUnitId = Targets[0];
+    if (Definition.Effect == EOGRulerTurnCommandEffect::ShiftTimeline)
+    {
+        for (const FOGEntityId& Target : Targets)
+            if (auto* Unit = FindMutableUnit(Target))
+                ShiftNativeActionValue(*Unit, Definition.ActionValueDelta, Event.TimelineChanges);
+        if (Event.TimelineChanges.IsEmpty())
+        {
+            Error = TEXT("This command would leave the current timeline unchanged.");
+            return false;
+        }
+    }
+    else if (Definition.Effect == EOGRulerTurnCommandEffect::RestoreHealth)
+    {
+        bool bRestored = false;
+        for (const FOGEntityId& Target : Targets)
+        {
+            const auto* Unit = FindUnit(Target);
+            if (!Unit || !Unit->IsAlive() || Unit->Presence == EOGCombatPresence::Removed ||
+                FOGLargeNumber::Compare(Unit->CurrentHp, Unit->Stats.MaxHp) >= 0) continue;
+            const auto Before = Unit->CurrentHp;
+            if (!ApplyHealing(Ruler, Target, FOGLargeNumber::ScaleByBasisPoints(Unit->Stats.MaxHp, Definition.RestorationBps),
+                Definition.DefinitionId, Error)) return false;
+            bRestored |= FOGLargeNumber::Compare(Unit->CurrentHp, Before) > 0;
+        }
+        if (!bRestored)
+        {
+            Error = TEXT("No eligible character needs restoration.");
+            return false;
+        }
+    }
+    else if (Definition.Effect == EOGRulerTurnCommandEffect::DeployReserve)
+    {
+        auto* Unit = FindMutableUnit(Targets[0]);
+        int32 Depth = INDEX_NONE;
+        const auto* Lane = Unit ? FindOriginLane(Unit->TeamIndex, Unit->UnitEntityId, Depth) : nullptr;
+        if (Targets.Num() != 1 || !Unit || !Lane || !Unit->IsAlive() || Unit->Presence != EOGCombatPresence::Reserve)
+        {
+            Error = TEXT("The command needs a living reserve in its actual lane.");
+            return false;
+        }
+
+        auto* Occupant = State.Units.FindByPredicate([&](const auto& Other)
+            { return Other.TeamIndex == Unit->TeamIndex && Other.CanAct() && Other.OccupiedLaneIndex == Lane->LaneIndex; });
+        if (Occupant)
+        {
+            if (!Definition.bMayReplaceActive)
+            {
+                Error = TEXT("The reserve's lane is occupied.");
+                return false;
+            }
+            const FOGEntityId Withdrawn = Occupant->UnitEntityId;
+            if (!ChangePresence(Withdrawn, EOGCombatPresence::Reserve, Error)) return false;
+            QueueTriggerEvent(OGCombatEventNames::ReserveEntry(), Withdrawn, Withdrawn, Definition.DefinitionId,
+                Log.GetNextSequence() - 1);
+        }
+        PromoteIntoLane(*Unit, Lane->LaneIndex, TEXT("ruler_command"));
+    }
+    else if (Definition.Effect == EOGRulerTurnCommandEffect::FieldAttack)
+    {
+        if (!PowerSource || PowerSource->UnitEntityId != Ruler ||
+            !ApplyRulerFieldAttack(Definition, *PowerSource, Targets, Error))
+        {
+            if (Error.IsEmpty()) Error = TEXT("The command requires the authenticated Ruler's current power.");
+            return false;
+        }
+    }
+    else
+    {
+        Error = TEXT("The command's effect is unsupported.");
+        return false;
+    }
+
+    auto Context = MakeShared<FJsonObject>();
+    Context->SetBoolField(TEXT("ruler_command"), true);
+    if (!FJsonSerializer::Serialize(Context, TJsonWriterFactory<>::Create(&Event.PayloadJson)))
+    {
+        Error = TEXT("Could not save the Ruler Command event.");
+        return false;
+    }
+    Log.Append(MoveTemp(Event));
+    FlushTriggerRuntimeQueueToBattleQueue();
+    if (!ResolveNativeReactions(Error) || !ResolvePendingReplacements(Error)) return false;
+    FlushTriggerRuntimeQueueToBattleQueue();
+    if (!ResolveNativeReactions(Error)) return false;
+    auto& Used = State.RulerCommandUses.FindOrAdd(Definition.DefinitionId);
+    ++Used;
+    if (Definition.RechargeTurns > 0)
+    {
+        const int64 RemainingCapacity = MAX_int64 - State.ResolvedOrdinaryTurns;
+        State.RulerCommandReadyAt.Add(Definition.DefinitionId,
+            State.ResolvedOrdinaryTurns + FMath::Min<int64>(RemainingCapacity, Definition.RechargeTurns));
+    }
+    return true;
+}
+
+
+bool FOGTurnBattle::ApplyRulerFieldAttack(const UOGRulerTurnCommand& Definition, const FOGCombatUnitState& PowerSource,
+    const TArray<FOGEntityId>& Targets, FString& Error)
+{
+    const FString SeedKey = State.BattleId.ToString() + PowerSource.UnitEntityId.ToString() +
+        Definition.DefinitionId.ToString() + LexToString(Log.GetNextSequence());
+    const FTCHARToUTF8 Bytes(*SeedKey);
+    uint64 Seed = 14695981039346656037ull;
+    for (int32 Index = 0; Index < Bytes.Length(); ++Index)
+    {
+        Seed ^= static_cast<uint8>(Bytes.Get()[Index]);
+        Seed *= 1099511628211ull;
+    }
+    FOGDeterministicRng Rng(Seed);
+    const auto& Attacker = PowerSource.Stats;
+    const auto Stat = [&](EOGNativeScaleStat Type)
+    {
+        if (Type == EOGNativeScaleStat::Defense) return Attacker.Defense;
+        if (Type == EOGNativeScaleStat::MaxHp) return Attacker.MaxHp;
+        return Attacker.Attack;
+    };
+    for (const auto& Packet : Definition.DamagePackets)
+    {
+        FOGLargeNumber Amount = Packet.FlatAmount;
+        for (const auto& Scale : Packet.Scaling)
+            Amount = FOGLargeNumber::Add(Amount, FOGLargeNumber::ScaleByBasisPoints(Stat(Scale.Stat), Scale.MultiplierBps));
+        const auto Reference = Packet.DefenseReference == EOGNativeDefenseReference::Defense ? Attacker.Defense :
+            Packet.DefenseReference == EOGNativeDefenseReference::MaxHp ? Attacker.MaxHp : Attacker.Attack;
+        if (Amount.GetSign() < 0 || (Packet.DamageType == EOGBaseDamageType::Physical && Reference.GetSign() <= 0))
+        {
+            Error = TEXT("The Ruler's resolved power does not satisfy this damage packet.");
+            return false;
+        }
+
+        for (int32 Repeat = 0; Repeat < Packet.Repeats; ++Repeat)
+        for (const auto& Id : Targets)
+        {
+            const auto* Target = FindUnit(Id);
+            if (!Target || !Target->IsLivingFieldTarget()) continue;
+            FOGDamageRequest Request;
+            Request.BaseDamage = Amount;
+            Request.DamageType = Packet.DamageType;
+            Request.DefenseReference = Reference;
+            Request.bCanCrit = Packet.bCanCrit;
+            Request.bCanBeBlocked = Packet.bCanBeBlocked;
+            Request.bAllowHitOverflowReplication = Packet.bAllowHitOverflow;
+            if (!FOGCombatRankHooks::ResolveChannelMultiplier(PowerSource, *Target, OGRankSuppressionChannels::Damage(),
+                RankSuppressionResolver, Request.RankSuppressionMultiplierBps, Error)) return false;
+            const auto Hit = FOGCombatMath::ResolveDamage(Request, Attacker, GetNativeEffectiveStats(Id), Rng);
+            if (!Hit.TotalDamage.IsZero() && !ApplyDamage(PowerSource.UnitEntityId, Id, Hit.TotalDamage,
+                Definition.DefinitionId, Error)) return false;
+        }
+    }
+    return true;
+}

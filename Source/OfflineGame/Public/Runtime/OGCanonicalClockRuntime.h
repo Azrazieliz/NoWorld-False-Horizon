@@ -52,6 +52,9 @@ public:
     const FOGCanonicalClockPolicy& GetPolicy() const { return Policy; }
     static FOGEntityId ClockEntityId();
     void RegisterResolver(FName Key, FOGCanonicalDueActionResolver Resolver);
+    /** Commits the caller's root WorldStore write and its no-new-loss due registrations together. */
+    bool CommitTransactionWithDueActions(const TArray<FOGEntityId>& ScheduleIds, FName ResolverKey,
+        const FOGEntityId& ScopeId, FString& OutError);
     bool RegisterDueAction(const FOGEntityId& ScheduleId, FName ResolverKey,
         const FOGEntityId& ScopeId, int32 RequestedLossBps, int32 MaximumLossBps,
         bool bCausallyLocked, bool bProtectedCollapse, FString& OutError);

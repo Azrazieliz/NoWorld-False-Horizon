@@ -1,0 +1,215 @@
+#include "World/OGProjectPhasePlan.h"
+
+#include "Dom/JsonObject.h"
+#include "Misc/LexFromString.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+
+namespace
+{
+constexpr const TCHAR* PlanField = TEXT("conditional_phase_v1");
+
+bool ValidIds(const TArray<FOGContentId>& Ids)
+{
+    TSet<FOGContentId> Seen;
+    for (const FOGContentId& Id : Ids)
+    {
+        if (!Id.IsValid() || Seen.Contains(Id)) return false;
+        Seen.Add(Id);
+    }
+    return true;
+}
+
+void WriteIds(FJsonObject& Object, const TCHAR* Name, const TArray<FOGContentId>& Ids)
+{
+    TArray<TSharedPtr<FJsonValue>> Rows;
+    for (const FOGContentId& Id : Ids) Rows.Add(MakeShared<FJsonValueString>(Id.ToString()));
+    Object.SetArrayField(Name, MoveTemp(Rows));
+}
+
+bool ReadIds(const FJsonObject& Object, const TCHAR* Name, TArray<FOGContentId>& Out, bool bOptional = false)
+{
+    if (bOptional && !Object.HasField(Name)) return true;
+    const TArray<TSharedPtr<FJsonValue>>* Rows = nullptr;
+    if (!Object.TryGetArrayField(Name, Rows)) return false;
+    for (const auto& Entry : *Rows)
+    {
+        FString Value;
+        if (!Entry || !Entry->TryGetString(Value)) return false;
+        Out.Add(FOGContentId(MoveTemp(Value)));
+    }
+    return true;
+}
+
+bool ValidAmounts(const TArray<FOGProjectResourceCost>& Amounts)
+{
+    TSet<FOGContentId> Seen;
+    for (const auto& Row : Amounts)
+    {
+        if (!Row.ResourceId.IsValid() || Row.Amount <= 0 || Seen.Contains(Row.ResourceId)) return false;
+        Seen.Add(Row.ResourceId);
+    }
+    return true;
+}
+
+void WriteAmounts(FJsonObject& Object, const TCHAR* Name, const TArray<FOGProjectResourceCost>& Amounts)
+{
+    TArray<TSharedPtr<FJsonValue>> Rows;
+    for (const auto& Entry : Amounts)
+    {
+        auto Row = MakeShared<FJsonObject>();
+        Row->SetStringField(TEXT("resource_id"), Entry.ResourceId.ToString());
+        Row->SetStringField(TEXT("amount_exact"), LexToString(Entry.Amount));
+        Rows.Add(MakeShared<FJsonValueObject>(Row));
+    }
+    Object.SetArrayField(Name, MoveTemp(Rows));
+}
+
+bool ReadAmounts(const FJsonObject& Object, const TCHAR* Name, TArray<FOGProjectResourceCost>& Out)
+{
+    const TArray<TSharedPtr<FJsonValue>>* Rows = nullptr;
+    if (!Object.TryGetArrayField(Name, Rows)) return false;
+    for (const auto& Entry : *Rows)
+    {
+        const TSharedPtr<FJsonObject>* Row = nullptr;
+        FString Exact;
+        FOGProjectResourceCost Amount;
+        if (!Entry || !Entry->TryGetObject(Row) || !Row || !Row->IsValid() ||
+            !(*Row)->TryGetStringField(TEXT("resource_id"), Amount.ResourceId.Value) ||
+            !(*Row)->TryGetStringField(TEXT("amount_exact"), Exact) ||
+            !LexTryParseString(Amount.Amount, *Exact) || Exact != LexToString(Amount.Amount))
+            return false;
+        Out.Add(MoveTemp(Amount));
+    }
+    return true;
+}
+bool ReadRestoration(const FJsonObject& Plan, FOGEcologyRestorationPlan& Out)
+{
+    if (!Plan.HasField(TEXT("ecology_restoration"))) return true;
+    const TSharedPtr<FJsonObject>* Source = nullptr;
+    FString Cause;
+    if (!Plan.TryGetObjectField(TEXT("ecology_restoration"), Source) || !Source || !Source->IsValid() ||
+        !(*Source)->TryGetStringField(TEXT("cause"), Cause) ||
+        !(*Source)->TryGetStringField(TEXT("destination_source_id"), Out.DestinationSourceId) ||
+        !(*Source)->TryGetStringField(TEXT("donor_source_id"), Out.DonorSourceId)) return false;
+    if (Cause == TEXT("migration")) Out.Cause = EOGEcologyRestorationCause::Migration;
+    else if (Cause == TEXT("reproduction")) Out.Cause = EOGEcologyRestorationCause::Reproduction;
+    else if (Cause == TEXT("preserved_stock")) Out.Cause = EOGEcologyRestorationCause::PreservedStock;
+    else return false;
+    return true;
+}
+}
+
+const TCHAR* FOGEcologyRestorationPlan::CauseId() const
+{
+    switch (Cause)
+    {
+    case EOGEcologyRestorationCause::Migration: return TEXT("migration");
+    case EOGEcologyRestorationCause::Reproduction: return TEXT("reproduction");
+    case EOGEcologyRestorationCause::PreservedStock: return TEXT("preserved_stock");
+    default: return TEXT("");
+    }
+}
+
+const TCHAR* FOGEcologyRestorationPlan::ReviewText() const
+{
+    switch (Cause)
+    {
+    case EOGEcologyRestorationCause::Migration: return TEXT("Restore the surveyed site by moving a living population from a secured source.");
+    case EOGEcologyRestorationCause::Reproduction: return TEXT("Restore the surveyed site from a living population at a secured source.");
+    case EOGEcologyRestorationCause::PreservedStock: return TEXT("Restore the surveyed site using viable preserved stock.");
+    default: return TEXT("");
+    }
+}
+
+bool FOGProjectPhasePlan::IsConfigured() const
+{
+    return bOptional || !RequiredEarlierPhases.IsEmpty() || !MinimumBalances.IsEmpty() ||
+        !Consumes.IsEmpty() || !Produces.IsEmpty() || !RequiredFacilityOrders.IsEmpty() || !RequiredAssignmentRoles.IsEmpty() || EcologyRestoration.IsConfigured();
+}
+
+bool FOGProjectPhasePlan::Validate(FString& Error) const
+{
+    if (!ValidIds(RequiredEarlierPhases) || !ValidIds(RequiredFacilityOrders) || !ValidIds(RequiredAssignmentRoles))
+    {
+        Error = TEXT("A Project phase requires valid, distinct predecessor, facility and assignment identities.");
+        return false;
+    }
+    if (!ValidAmounts(MinimumBalances) || !ValidAmounts(Consumes) || !ValidAmounts(Produces))
+    {
+        Error = TEXT("Project phase resource requirements and outputs need positive amounts and distinct resource IDs.");
+        return false;
+    }
+    const auto& Restoration = EcologyRestoration;
+    bool bValidRestoration = false;
+    switch (Restoration.Cause)
+    {
+    case EOGEcologyRestorationCause::None:
+        bValidRestoration = Restoration.DestinationSourceId.IsEmpty() && Restoration.DonorSourceId.IsEmpty();
+        break;
+    case EOGEcologyRestorationCause::Migration:
+    case EOGEcologyRestorationCause::Reproduction:
+        bValidRestoration = !Restoration.DestinationSourceId.IsEmpty() && !Restoration.DonorSourceId.IsEmpty() &&
+            Restoration.DonorSourceId != Restoration.DestinationSourceId;
+        break;
+    case EOGEcologyRestorationCause::PreservedStock:
+        bValidRestoration = !Restoration.DestinationSourceId.IsEmpty() && Restoration.DonorSourceId.IsEmpty() && !Consumes.IsEmpty();
+        break;
+    }
+    if (!bValidRestoration)
+    {
+        Error = TEXT("A restoration phase requires a destination and either a different living source or viable stock to consume.");
+        return false;
+    }
+    return true;
+}
+
+void FOGProjectPhasePlan::WriteTo(FJsonObject& Payload) const
+{
+    if (!IsConfigured()) return;
+    auto Plan = MakeShared<FJsonObject>();
+    Plan->SetBoolField(TEXT("optional"), bOptional);
+    WriteIds(*Plan, TEXT("earlier_phases"), RequiredEarlierPhases);
+    WriteIds(*Plan, TEXT("facility_orders"), RequiredFacilityOrders);
+    WriteIds(*Plan, TEXT("assignment_roles"), RequiredAssignmentRoles);
+    WriteAmounts(*Plan, TEXT("minimum_balances"), MinimumBalances);
+    WriteAmounts(*Plan, TEXT("consumes"), Consumes);
+    WriteAmounts(*Plan, TEXT("produces"), Produces);
+    if (EcologyRestoration.IsConfigured())
+    {
+        auto Source = MakeShared<FJsonObject>();
+        Source->SetStringField(TEXT("cause"), EcologyRestoration.CauseId());
+        Source->SetStringField(TEXT("destination_source_id"), EcologyRestoration.DestinationSourceId);
+        Source->SetStringField(TEXT("donor_source_id"), EcologyRestoration.DonorSourceId);
+        Plan->SetObjectField(TEXT("ecology_restoration"), Source);
+    }
+    Payload.SetObjectField(PlanField, Plan);
+}
+
+bool FOGProjectPhasePlan::ReadFrom(const FString& Payload, FOGProjectPhasePlan& Out, FString& Error)
+{
+    Out = FOGProjectPhasePlan();
+    TSharedPtr<FJsonObject> Root;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Payload), Root) || !Root)
+    {
+        if (!Payload.Contains(PlanField)) return true;
+        Error = TEXT("The saved Project phase plan could not be decoded.");
+        return false;
+    }
+    if (!Root->HasField(PlanField)) return true;
+    const TSharedPtr<FJsonObject>* Plan = nullptr;
+    if (!Root->TryGetObjectField(PlanField, Plan) || !Plan || !Plan->IsValid() ||
+        !(*Plan)->TryGetBoolField(TEXT("optional"), Out.bOptional) ||
+        !ReadIds(**Plan, TEXT("earlier_phases"), Out.RequiredEarlierPhases) ||
+        !ReadIds(**Plan, TEXT("facility_orders"), Out.RequiredFacilityOrders, true) ||
+        !ReadIds(**Plan, TEXT("assignment_roles"), Out.RequiredAssignmentRoles, true) ||
+        !ReadAmounts(**Plan, TEXT("minimum_balances"), Out.MinimumBalances) ||
+        !ReadAmounts(**Plan, TEXT("consumes"), Out.Consumes) ||
+        !ReadAmounts(**Plan, TEXT("produces"), Out.Produces) ||
+        !ReadRestoration(**Plan, Out.EcologyRestoration))
+    {
+        Error = TEXT("The saved Project phase plan is incomplete.");
+        return false;
+    }
+    return Out.Validate(Error);
+}

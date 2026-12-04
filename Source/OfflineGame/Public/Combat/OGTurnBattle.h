@@ -12,6 +12,9 @@
 #include "Rules/OGRulePriority.h"
 #include "OGTurnBattle.generated.h"
 
+class UOGRulerTurnCommand;
+class UOGGameCoreSubsystem;
+
 UENUM(BlueprintType)
 enum class EOGTurnBattleStatus : uint8
 {
@@ -49,6 +52,9 @@ struct OFFLINEGAME_API FOGTurnTeamState
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     TArray<FOGTurnSuccessionLane> Lanes;
 
+    UPROPERTY(EditAnywhere, BlueprintReadOnly)
+    FOGEntityId LeaderUnitId;
+
     int32 GetRosterSize() const
     {
         int32 Count = 0;
@@ -84,6 +90,11 @@ struct OFFLINEGAME_API FOGTurnBattleState
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     int64 CurrentActionValue = 0;
+
+    UPROPERTY(BlueprintReadOnly) TArray<FOGContentId> RulerCommandSlots;
+    UPROPERTY(BlueprintReadOnly) TMap<FOGContentId, int32> RulerCommandUses;
+    UPROPERTY(BlueprintReadOnly) TMap<FOGContentId, int64> RulerCommandReadyAt;
+    UPROPERTY(BlueprintReadOnly) int64 ResolvedOrdinaryTurns = 0;
 };
 
 /**
@@ -140,6 +151,8 @@ using FOGLuminousRegisteredContestEvidence = TFunction<
     bool(const FOGLuminousRegisteredEffectContest&,FString&)>;
 
 class FOGTurnBattle;
+class IOGWorldStore;
+struct FOGWorldEvent;
 /** Fresh native authority supplied by installed code, never deserialized executable callbacks. */
 struct OFFLINEGAME_API FOGCombatRecoveryBindings
 {
@@ -175,6 +188,9 @@ public:
         FOGRankSuppressionResolver Rank,TArray<FOGNativePassiveBinding> Passives,FString& Error);
     /** Complete opening reactions after native ability/resource admission. Atomic on failure. */
     bool ResolveNativeOpeningReactions(FString& Error);
+    /** Project already committed inventory healing into this encounter. Does not execute a second action. */
+    bool ReconcileCommittedHealth(IOGWorldStore& Store,const FOGEntityId& Ruler,int64 LastActionTick,
+        int64 WorldTick,bool& Changed,FString& Error,const FOGWorldEvent* InventoryEvent=nullptr);
     const TArray<FOGNativeReactionRecord>& GetLastNativeReactions() const { return LastNativeReactions; }
     bool CanAdmitNativeAbility(const FOGCombatUnitState& Source,const FOGContentId& Skill) const;
     /** Exact settled runtime image. Presentation and native callback closures are not persisted. */
@@ -228,6 +244,7 @@ public:
         FString& OutError);
 
     int32 SelectNextActingUnitIndex() const;
+    const TArray<FOGQueuedTriggeredAction>& GetPendingTriggeredActions() const { return PendingTriggeredActions; }
 
     /** Expands authored AoE abilities to every eligible living active field
      * ally/enemy. Caller-selected primary keeps any primary-specific bonuses.
@@ -269,6 +286,8 @@ public:
     bool HasPendingWorldCasts() const { return !WorldCasts.IsEmpty(); }
     bool RegisterNativeEffect(const FOGNativeEffectDefinition& Definition,FString& Error);
     FOGCombatStats GetNativeEffectiveStats(const FOGEntityId& UnitId) const;
+    const FOGNativeAbilityDefinition* ReadNativeAbilityDefinition(const FOGCombatUnitState& Source,const FOGContentId& Skill) const
+    { return FindNativeAbility(Source,Skill); }
     bool HasNativeEffect(const FOGEntityId& UnitId,const FOGContentId& Id,bool Family=false) const;
     FString DescribeNativeEffects(const FOGEntityId& UnitId) const;
     int64 GetNativeAbilityRevision() const { return NativeAbilityRevision; }
@@ -282,7 +301,8 @@ public:
         const FOGEntityId& TargetUnitId,
         const FOGLargeNumber& Amount,
         const FOGContentId& SkillId,
-        FString& OutError);
+        FString& OutError,
+        bool bPeriodicContribution = false);
 
     /** Exactly the HP lost by the most recently resolved damage event,
      * after barriers and overkill but before any defeat-triggered revival.
@@ -333,6 +353,11 @@ public:
 
 private:
     friend class FOGNativeCombatCheckpointCodec;
+    friend class UOGGameCoreSubsystem;
+    bool ApplyRulerCommand(const FOGEntityId& Ruler, const UOGRulerTurnCommand& Definition,
+        const TArray<FOGEntityId>& Targets, const FOGCombatUnitState* PowerSource, FString& Error);
+    bool ApplyRulerFieldAttack(const UOGRulerTurnCommand& Definition, const FOGCombatUnitState& PowerSource,
+        const TArray<FOGEntityId>& Targets, FString& Error);
     bool SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString& Error);
     struct FNativePassiveRule { FOGEntityId OwnerUnitId; FOGContentId PassiveSkillId; FOGNativePassiveTrigger Rule; };
     TMap<FString,FNativePassiveRule> NativePassiveRules;
@@ -351,6 +376,8 @@ private:
     bool IsNativeAbilityAuthorized(const FOGCombatUnitState& Source,const FOGContentId& Skill) const;
     bool HasNativeReactionProof(const FOGCombatUnitState& Source,const FOGContentId& Skill) const;
     bool AllowsNativeReactionSource(const FOGCombatUnitState& Source,const FOGResolvedCombatAction& Action) const;
+    bool IsTurnTeamLeader(const FOGCombatUnitState& Unit) const;
+    bool DoesLeaderReactionReachReserves(const FOGCombatUnitState& Unit, const FOGResolvedCombatAction& Action) const;
     bool ResolveNativeReactions(FString& Error,TMap<FString,int32>* RootActivations=nullptr);
     bool SelectNativeReactionTarget(const FOGQueuedTriggeredAction& Queued,const FNativePassiveRule& Rule,
         FOGResolvedCombatAction& Action,FString& Error) const;
@@ -402,7 +429,8 @@ private:
     bool IsNativeAbilityTarget(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,
         const FOGCombatUnitState& Target,const FOGNativeAbilityDefinition& Definition) const;
     bool ValidateNativeAbility(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,FString& Error) const;
-    bool ExecuteNativeAbility(const FOGResolvedCombatAction& Action,FOGCombatUnitState& Source,FString& Error);
+    bool ExecuteNativeAbility(const FOGResolvedCombatAction& Action, FOGCombatUnitState& Source,
+        TArray<FOGCombatTimelineChange>& TimelineChanges, FString& Error);
     bool ExpandNativeAbilityTargets(const FOGResolvedCombatAction& Original,FOGResolvedCombatAction& Expanded,
         bool& Handled,bool& Area,FString& Error) const;
     // Atomic action transaction: the currently committed Battle must never
@@ -587,6 +615,8 @@ private:
     void TryResolveApprovedLuminousAllyCovenant(
         const FOGEntityId& TargetUnitId);
 
+    void ShiftNativeActionValue(FOGCombatUnitState& Target, int64 SignedDelta,
+        TArray<FOGCombatTimelineChange>& Changes);
     FOGCombatUnitState* FindMutableUnit(const FOGEntityId& UnitId);
     const FOGCombatUnitState* FindUnit(const FOGEntityId& UnitId) const;
     const FOGTurnTeamState* FindTeam(int32 TeamIndex) const;

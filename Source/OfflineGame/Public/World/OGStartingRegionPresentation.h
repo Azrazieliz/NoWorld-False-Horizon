@@ -21,6 +21,7 @@ class UStaticMeshComponent;
 class USkeletalMeshComponent;
 class UTouchInterface;
 class UOGDiagnosticCombatComponent;
+class UOGGameCoreSubsystem;
 class UOGDiagnosticAnimationPresentation;
 class UOGSemanticAudioRuntime;
 class UOGAdaptiveScoreComponent;
@@ -40,6 +41,9 @@ class APlayerController;
 enum class EOGActionCancelDestination : uint8;
 enum class EOGTraversalMode : uint8;
 struct FOGEntityId;
+struct FOGEcologyItemYield;
+class UOGTurnContactActionComponent;
+struct FOGWorldEvent;
 struct FOGNativeBattleCommandSet;
 
 /** Pure traversal-safety policy shared by runtime and regression tests. */
@@ -86,6 +90,7 @@ public:
 
     virtual void OnConstruction(const FTransform& Transform) override;
     virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     virtual void Tick(float DeltaSeconds) override;
 
     virtual bool IsInsidePlayableBoundary_Implementation(
@@ -95,6 +100,9 @@ public:
 
     UFUNCTION(BlueprintCallable, Category = "OfflineGame|World|Generation")
     void RebuildPreview();
+
+    /** Real source terrain exists before the opening flow hands control to World Mode. */
+    bool IsR1SourceReadyForEntry() const;
 
     void SetFoundationIntegrationBoundary(AActor* Provider)
     { FoundationIntegrationBoundary = Provider; if (Provider) ClearGeneratedContent(); }
@@ -107,12 +115,31 @@ public:
         const FString& Gate02StableScatterId,
         FString& OutError);
 
+    /** An already authorized physical harvest: consume exactly one original
+     * source and credit the caller's authored resource in ONE WorldStore
+     * transaction. The caller must have verified live hit, tool, expertise,
+     * resource definition and exact quantity; no rewards are inferred here.
+     * Stable RequestId supplies durable exact-replay protection. */
+    bool CommitAuthorizedGate02SourceHarvest(
+        const FString& Gate02StableScatterId,
+        const FOGEntityId& RulerId,
+        const FOGContentId& AuthoredResourceId,
+        int64 AuthoredAmount,
+        const FOGEntityId& RequestId,
+        FString& OutError);
+
+    bool CommitAuthorizedGate02ItemHarvest(const FString& Source, const FOGEntityId& Ruler,
+        const FOGEcologyItemYield& Yield, int64 Amount, const FOGEntityId& Request, FString& Error);
+
     /** Resolve an ACTUAL terrain ecology instance hit to its authored stable
      * population ID. Does not award loot or authorize a destructive harvest;
      * the game action executor must verify tool/ownership before Persist*. */
     UFUNCTION(BlueprintCallable, Category="OfflineGame|FirstWorld|SourceEcology")
     bool TryResolveGate02SourceScatterHit(
         const FHitResult& Hit,FString& OutStableSourceId,FString& OutError) const;
+
+    /** Initial grounding uses this exact R1 terrain component, even under authored scenery. */
+    bool TraceR1SourceGround(const FVector& TraceStart, const FVector& TraceEnd, FHitResult& OutHit) const;
 
     /** Query the actual 513x513 authored RiverVale mask/relief; no generated
      * global water plane or false volume. Shared with native swimming/hazards. */
@@ -213,11 +240,16 @@ private:
     TArray<float> R1RockMask;
     TArray<float> R1RiverMask;
     TMap<FIntPoint,TArray<FR1Placement>> R1TilePlacements;
+    // Built from the exact 10,454 original source records once, not invented
+    // on interaction. Stable ID -> actual authored prototype index.
+    TMap<FString,int32> R1SourceTypeById;
     // Per-HISM instance index -> actual source record, reconstructed on every
     // streaming window swap. Never infer an instance's identity from position.
     TArray<TArray<FString>> R1VisibleScatterSourceIdByType;
     FIntPoint LastR1StreamTile = FIntPoint(MIN_int32,MIN_int32);
     bool bR1DatasetLoaded = false;
+    // Authentic source collision terrain, queued without a monolithic startup mesh build.
+    TArray<int32> R1PendingTerrainSections;
     UPROPERTY(Transient)
     TArray<TObjectPtr<UStaticMeshComponent>> R1MarketSectionComponents;
     TSharedPtr<struct FStreamableHandle> R1MarketStreamHandle;
@@ -228,6 +260,7 @@ private:
     bool bR1MarketSourceAssetUnavailable = false;
     bool LoadR1MetricData();
     void BuildR1SourceTerrain();
+    void BuildR1SourceTerrainTile(int32 SectionIndex);
     void BuildR1SourceRiver();
     void LoadR1SourceScatter();
     // Exact original Eastern Market assets are loaded on demand by source
@@ -235,10 +268,38 @@ private:
     void UpdateR1MarketStreaming();
     void OnR1MarketSectionLoaded(int32 RequestGeneration,int32 RequestedSection);
     void UnloadR1MarketSections();
+    void RequestR1SourceRoads();
+    void AttachR1SourceRoads(int32 Generation);
+    void UnloadR1SourceRoads();
+    void UpdateR1LandmarkStreaming();
+    void OnR1LandmarkLoaded(int32 Index, int64 Generation);
+    void UnloadR1Landmark(int32 Index);
+    void UnloadR1Landmarks();
+
+    struct FR1LandmarkStreamState
+    {
+        TSharedPtr<struct FStreamableHandle> Handle;
+        TWeakObjectPtr<UStaticMeshComponent> Component;
+        int64 Generation = 0;
+        bool bRequested = false;
+    };
+    TArray<FR1LandmarkStreamState> R1Landmarks;
+    int64 R1LandmarkGeneration = 0;
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<UStaticMeshComponent>> R1SourceRoadComponents;
+    TSharedPtr<struct FStreamableHandle> R1RoadStreamHandle;
+    int32 R1RoadLoadGeneration = 0;
     void RefreshR1StreamedTiles(bool bForce);
+    void ClearR1EcologyProjection();
+    void HandleCommittedR1EcologyEvents(const TArray<FOGWorldEvent>& Events);
+    TWeakObjectPtr<UOGGameCoreSubsystem> R1EcologyCore;
     float R1HeightAt(int32 X,int32 Y) const;
     // One shared stable-ID resolver for streaming reads and canonical writes.
     static FOGEntityId R1PersistentStateId(const FString& SourceId);
+    bool PersistGate02ScatterMutation(
+        const FString& SourceId,const FOGEntityId& Ruler,
+        const FOGContentId& Resource,int64 Amount,
+        const FOGEntityId& Request,FString& Error, const FOGEcologyItemYield* ItemYield = nullptr);
 
     static constexpr int32 GeneratorVersion = 1;
 
@@ -552,6 +613,12 @@ public:
     bool IsFoundationSettingsOpen() const { return bFoundationSettingsOpen; }
     bool IsFoundationPauseMenuOpen() const { return bFoundationPauseMenuOpen; }
     bool IsFoundationWorldInputAllowed() const;
+    void ApplyImmersiveMovement(FVector2D Axis, FRotator ViewRotation);
+    void TriggerImmersiveInteraction(const FHitResult& Hit);
+    FString ReadHarvestPrompt() const;
+    FString ReadHarvestFeedback() const;
+    bool CanUseImmersiveTeleport() const;
+    bool TryImmersiveTeleport(const FHitResult& GroundHit);
     void RefreshFoundationInputState();
     virtual void CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult) override;
 
@@ -583,6 +650,9 @@ public:
     bool GetSfwPresentation() const { return bSfwPresentation; }
     FName GetRosterDensity() const { return RosterDensity; }
     FName GetCinematicRepeatPolicy() const { return CinematicRepeatPolicy; }
+    FString GetCinematicPolicyLabel() const;
+    void BeginTurnUltimateCinematic(UOGTurnContactActionComponent& Contact, FString Key, bool bAuto);
+    void FinishTurnUltimateCinematic(const FOGEntityId& Receipt);
     bool GetAutoDownloadEnabled() const { return bAutoDownload; }
     bool GetLargeDownloadsUnmeteredOnly() const
     {
@@ -590,6 +660,8 @@ public:
     }
     bool GetReducedMotion() const { return bReducedMotion; }
     bool GetReducedCameraShake() const { return bReducedCameraShake; }
+    bool GetMotionBlurEnabled() const { return bMotionBlurEnabled; }
+    float GetUiEffectsIntensity() const { return UiEffectsIntensity; }
     bool GetSubtitlesEnabled() const { return bSubtitlesEnabled; }
     FName GetSubtitlePresentation() const { return SubtitlePresentation; }
     FName GetUiReadabilityProfile() const { return UiReadabilityProfile; }
@@ -639,6 +711,8 @@ public:
     void ToggleLargeDownloadsUnmeteredOnly();
     void ToggleReducedMotion();
     void ToggleReducedCameraShake();
+    void ToggleMotionBlur();
+    void AdjustUiEffectsIntensity(float Delta);
     void ToggleSubtitles();
     void CycleSubtitlePresentation();
     void CycleUiReadabilityProfile();
@@ -666,10 +740,18 @@ public:
         FString& OutError);
     /** Resolve controls from the real possessed Ruler or owned Manifestation. */
     bool ReadControlledCanonicalBattleUnit(FOGEntityId& Out,FString& Error) const;
+    /** Turn commands follow the next locally owned participant without changing World possession. */
+    bool ReadPlayerBattleCommandSource(FOGEntityId& Out,AActor*& ActualBody,FString& Error) const;
     bool ReadOwnedLuminousBattleCommands(FOGNativeBattleCommandSet& Out,FString& Error) const;
     UFUNCTION(BlueprintCallable, Category="OfflineGame|World|Luminous")
     bool SubmitApprovedLuminousWorldCommand(FName CommandId,FString& Error);
     bool HasNativeOwnedLuminousEncounter() const;
+    /** Flush the canonical Ruler's actual exploration before relinquishing
+     * this possessed body, so another body cannot load a stale map journal. */
+    bool FlushR1ExplorationBeforePossession(FString& OutError);
+    /** Invalidate a previously cached per-pawn journal after possession.
+     * The newly controlled pawn restores the current Ruler's shared store. */
+    void RefreshR1ExplorationAfterPossession();
     // Advance non-player participants on the REAL canonical encounter timeline,
     // using their existing approved skills and world actors. Never spawn foes.
     void AdvanceCanonicalNonPlayerBattleTurn();
@@ -772,6 +854,9 @@ protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "OfflineGame|World|Action")
     TObjectPtr<UOGWorldActionRuntimeComponent> ActionRuntime;
 
+    UPROPERTY(VisibleAnywhere, Category="OfflineGame|World|Action")
+    TObjectPtr<class UOGEcologyHarvestComponent> EcologyHarvest;
+
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "OfflineGame|World|Party")
     TObjectPtr<UOGWorldPartyRuntimeComponent> PartyRuntime;
 
@@ -789,6 +874,7 @@ protected:
     UPROPERTY() TObjectPtr<ACharacter> ProtagonistRepresentation;
     UPROPERTY() TObjectPtr<USoundMix> OwnedDynamicRangeMix;
     bool bIntegrationCourseBuilt = false;
+    bool bMissingNativeWorldSourceReported = false;
     // First World needs a real UI/interaction runtime, not fixture actors.
     // Guard against invoking the diagnostic course on every World tick.
     bool bNativeFirstWorldRuntimeInitialized = false;
@@ -845,6 +931,8 @@ private:
     void CreateFoundationTouchInterface();
     void RefreshFoundationTouchInterfaceIfNeeded();
     void LoadControlProfile();
+    void ApplyCinematicPreferences(const FString& Json);
+    float ReadUltimateCameraWeight() const;
     bool LoadMutablePlayerProfile(FOGPlayerProfileSettings& OutProfile) const;
     void SaveMutablePlayerProfileAndApply(const FOGPlayerProfileSettings& Profile);
     void ApplyAudioAndSubtitlePresentationSettings();
@@ -864,6 +952,7 @@ private:
     void ValidateWorldSafety();
     bool HasClearCapsuleAt(const FVector& Location, const AActor* IgnoredActor = nullptr) const;
     bool IsInteractionLineClear(AActor* Candidate) const;
+    bool UseWorldInteractable(AActor* Target);
     bool FindDismountLocation(AActor* Carrier, FVector& OutLocation) const;
     void ResetTraversalForRelocation();
     void UpdateClimbSurface();
@@ -899,10 +988,19 @@ private:
     bool bSfwPresentation = false;
     FName RosterDensity = FName(TEXT("dense"));
     FName CinematicRepeatPolicy = FName(TEXT("first_time"));
+    TSet<FString> ViewedUltimateCinematics;
+    TWeakObjectPtr<UOGTurnContactActionComponent> UltimateCameraContact;
+    FOGEntityId UltimateCameraReceipt;
+    FString UltimateCameraKey;
+    float UltimateCameraStart = 0.f;
+    bool bUltimateCameraInAuto = false;
+    bool bUltimateCameraShown = false;
     bool bAutoDownload = true;
     bool bLargeDownloadsUnmeteredOnly = true;
     bool bReducedMotion = false;
     bool bReducedCameraShake = false;
+    bool bMotionBlurEnabled = true;
+    float UiEffectsIntensity = 1.f;
     bool bSubtitlesEnabled = true;
     FName SubtitlePresentation = FName(TEXT("standard"));
     FName UiReadabilityProfile = FName(TEXT("standard"));
@@ -1025,7 +1123,14 @@ public:
     /** Content-driven World interactions enter the actual native HUD surface. */
     UFUNCTION(BlueprintCallable, Category="OfflineGame|Ruler|UMG")
     bool ShowNativeRulerSurface(FString& OutError);
+    bool HasRetainedOwnedEncounter() const;
+    bool ResumeRetainedOwnedEncounter(FString& OutError);
+    /** Open the existing native transaction surface for a verified World interaction. */
+    bool ShowNativeObjectOffers(const FOGEntityId& Counterparty, FString& OutError);
     FName GetInteractionReturnSurface() const { return FoundationSurface; }
+    const FString& GetRecoveryStatus() const { return FoundationStatusMessage; }
+    const FString& GetBackupAwaitingConfirmation() const { return PendingBackupRestoreId; }
+    bool IsImportedBackupAwaitingConfirmation() const { return bPendingImportedBackupRestore; }
     /** Existing native HUD/presentation transition, without changing possession. */
     void SetInteractionSurface(FName Surface);
     bool ShowNativeInteractionSurface(FString& OutError);
@@ -1060,7 +1165,8 @@ public:
     const FOGGachaBannerDefinition& GetActiveGachaBanner() const { return ActiveGachaBanner; }
     const TArray<FOGGachaPullResult>& GetLastGachaResults() const { return LastGachaResults; }
     bool ExecuteActiveGachaDraw(int32 Count, FString& OutError);
-    bool ExecuteReviewedGachaDraw(int32 Count,const FString& ConfirmationToken,FString& OutError);
+    bool ExecuteReviewedGachaDraw(int32 Count,const FString& ConfirmationToken,FString& OutError,
+        const FOGContentId& BatchTicketId=FOGContentId(),const FOGContentId& DesignatedVersionId=FOGContentId());
     bool LoadInstalledGachaBannerForRuler(FString& OutError);
     bool ListInstalledGachaBanners(TArray<FOGGachaBannerDefinition>& Out,FString& Error) const;
     bool SelectInstalledGachaBanner(const FOGContentId& BannerId,FString& Error);
@@ -1081,6 +1187,14 @@ private:
     UPROPERTY(Transient) TObjectPtr<class UOGNativeInteractionWidget> NativeInteractionWidget;
     UPROPERTY(Transient) TObjectPtr<class UOGNativeBattleWidget> NativeBattleWidget;
     void CloseNativeInteractionSurface();
+    bool SynchronizeSpatialRecovery(bool bShow);
+    void SynchronizeUrgentReportOverlay(bool bShow);
+    UPROPERTY(Transient) TObjectPtr<class UOGUrgentReportWidget> UrgentReportOverlay;
+    UPROPERTY(Transient) TObjectPtr<class UOGNativeRecoveryWidget> NativeRecoveryWidget;
+    FString PendingBackupRestoreId;
+    void PresentNativeWidget(class UUserWidget* Widget, int32 ZOrder);
+    void DismissNativeWidget(class UUserWidget* Widget);
+    bool IsNativeWidgetPresented(const class UUserWidget* Widget) const;
     /** Native editable opening: preserves existing Canvas events/saves. */
     void SynchronizeGate12NativeOpeningUMG(bool bShouldShow);
 
@@ -1103,6 +1217,10 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<class UOGGate12NativeRulerWidget> Gate12NativeRulerWidget;
+
+    UPROPERTY(Transient)
+    TObjectPtr<class UOGMobileSettingsOverlay> MobileSettingsOverlay;
+    bool SynchronizeMobileSettingsOverlay(const AOGWorldPrototypeCharacter* Character, bool bShowSettingsShortcut);
 
     void DrawGamePolygon(const TArray<FVector2D>& Points, FLinearColor Color);
     void DrawGamePanel(FLinearColor Fill, float X, float Y, float W, float H);

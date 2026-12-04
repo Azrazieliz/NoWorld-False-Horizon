@@ -6,6 +6,7 @@
 #include "Engine/DataAsset.h"
 #include "OGNativeTurnAgentComponent.generated.h"
 
+class IOGWorldStore;
 class UOGGameCoreSubsystem;
 class UOGCanonicalCombatActorBindingComponent;
 class UOGNativeCombatAbility;
@@ -58,6 +59,8 @@ public:
 
     bool Validate(FString& Error) const;
     bool MatchesSource(const FOGContentId& Identity,const FOGContentId& Version) const;
+    bool ReadCanonicalActorState(IOGWorldStore& Store,const FOGCombatUnitState& Unit,
+        const FOGEntityId& LocalRuler,bool bAllowOwnedCompanion,FName& Phase,FString& Error) const;
     /** Pure selection. Caller verifies the canonical NPC and native physical body separately. */
     bool BuildDecision(const FOGTurnBattleState& State, const FOGEntityId& SourceId,
         FName CanonicalPhase, FOGResolvedCombatAction& Out, FName& OutRule, FString& Error,
@@ -96,6 +99,7 @@ private:
     int64 LastAutoDefinitionRevision=-1;
     int64 FailedSequence = -1;
     int64 FailedAbilityRevision = -1;
+    TSet<FOGEntityId> PendingTurnTargetBodies;
     double ReadyAtSeconds = -1.0;
     int64 ObservedSequence = -1;
     TWeakObjectPtr<AController> ObservedController;
@@ -103,6 +107,7 @@ private:
     void StopAbilityApproach();
     friend struct FOGNativeCombatExecutionTestAccess;
     bool ObserveHumanControl();
+    bool IsTurnDecisionBlocked(const FOGTurnBattle& Battle) const;
     bool bSubmitting = false;
     bool bAutoBindingEnabled = true;
     bool ReadCanonicalPhase(const FOGCombatUnitState& Unit, FName& OutPhase, FString& Error) const;
