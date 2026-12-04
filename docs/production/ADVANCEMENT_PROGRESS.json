@@ -5629,9 +5629,30 @@
       "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "3e0c98441bf66ab3f89d3e54a19d217e50a7cb35",
+      "system_ids": [
+        "M03",
+        "M09",
+        "M28",
+        "M35"
+      ],
+      "result": "Ruler Home offers Resume Encounter for the active owned encounter when the current physical participant is still bound. The command verifies the matching Ruler, body, encounter and WorldStore, restores selection to that participant when necessary, and reopens the same live battle through the native World display. The shared Ruler control works in flat and immersive presentation.",
+      "remaining_player_visible_work": "This closes retained World-to-Ruler-to-encounter handoff. Startup recovery still uses its separate saved participant rebind path. Other presentation parity remains open.",
+      "source_paths": [
+        "Source/OfflineGame/Private/UI/OGGate12NativeRulerWidget.cpp",
+        "Source/OfflineGame/Private/World/OGGate12OwnedLuminousCombatSurface.cpp",
+        "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp",
+        "Source/OfflineGame/Public/World/OGStartingRegionPresentation.h"
+      ],
+      "five_star_reused_runtime": "Existing canonical battle and physical actor bindings, Ruler World selection, current body and location, native Ruler Home, World orientation transaction and native spatial battle widget.",
+      "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "34c7ff8cefa6b5352f754ada27098bbbadce1f5f",
+  "continuation_last_source_commit": "3e0c98441bf66ab3f89d3e54a19d217e50a7cb35",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
