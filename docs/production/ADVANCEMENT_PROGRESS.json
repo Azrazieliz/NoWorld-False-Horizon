@@ -3,7 +3,7 @@
   "master": "docs/production/ADVANCEMENT_MASTER.md",
   "source_catalog": "Content/NoWorld/Animation/SharedMotionCatalog.json",
   "source_branch": "work/gate12-whole-character-shared-motion-20261031",
-  "last_synchronized": "2026-11-05",
+  "last_synchronized": "2026-12-04",
   "status_convention": {
     "MASTER_CHECKED_SCOPED": "Historical scoped checkbox in the existing master; not a new Android/device acceptance claim.",
     "OPEN": "Unfinished; no new verification claimed.",
@@ -5152,9 +5152,25 @@
       "device_verified": false,
       "owner_accepted": false,
       "saved_utc": "2026-12-02"
+    },
+    {
+      "source_commit": "afd2a1c85735af96c117053e973a1d193dfe141a",
+      "system_ids": [
+        "M06"
+      ],
+      "result": "Alter turn combat now executes the later canonical Gate04 v4 Black Eucharist and Rite of Ruin. It resolves two 150% field strikes, Severing Wounds, the three-seal 250% finisher and actual-damage siphon, plus the five 130% Ruin strikes, Bleed-conditional final hits and one lethal-triggered survivors’ wave. Last Debt applies its two-wound Ultimate modifier.",
+      "remaining_player_visible_work": "Complete the remaining v4 Turn and World action rules, reconcile all forms and their original physical contact sources, and complete matching native character and effects bindings.",
+      "source_paths": [
+        "Source/OfflineGame/Private/Combat/OGTurnBattleLuminousAlterV1.cpp",
+        "Source/OfflineGame/Private/Combat/OGTurnBattleLuminousPreflight.cpp"
+      ],
+      "five_star_reused_runtime": "Existing native Alter kit executor, authored Gate04 v4 dossier, canonical damage resolver and shared motion/contact paths.",
+      "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "159a1e485893929cba783bbf477db5555e51b636",
+  "continuation_last_source_commit": "afd2a1c85735af96c117053e973a1d193dfe141a",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
