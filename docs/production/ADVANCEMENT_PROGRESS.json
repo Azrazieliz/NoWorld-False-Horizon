@@ -5859,9 +5859,37 @@
       "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "ad7533349036c8c82f638c425b1f5febf88d123f",
+      "system_ids": [
+        "M03",
+        "M09",
+        "M28",
+        "M32"
+      ],
+      "result": "Hostile Ruler commands stage on the authenticated Ruler body and wait for original approved contact. The targets and definition must still match at settlement. The actual Ruler's current statistics and rank resolve exact native packets against embodied enemies using the existing damage, barrier, defeat and succession math. The canonical action receipt commits effects, costs and recovery together.",
+      "remaining_player_visible_work": "Resurrection needs the same life and soul authority proof before a Ruler Command may restore a defeated target. Previous-clear setup persistence also remains open.",
+      "source_paths": [
+        "Source/OfflineGame/Private/Combat/OGNativeTurnAgentComponent.cpp",
+        "Source/OfflineGame/Private/Combat/OGRulerTurnCommand.cpp",
+        "Source/OfflineGame/Private/Combat/OGTurnContactActionComponent.cpp",
+        "Source/OfflineGame/Private/Runtime/OGGameCoreRulerTurnCommands.cpp",
+        "Source/OfflineGame/Private/Runtime/OGGameCoreSubsystem.cpp",
+        "Source/OfflineGame/Private/UI/OGNativeBattleWidget.cpp",
+        "Source/OfflineGame/Private/World/OGGate12ActualOpponentTurns.cpp",
+        "Source/OfflineGame/Public/Combat/OGRulerTurnCommand.h",
+        "Source/OfflineGame/Public/Combat/OGTurnBattle.h",
+        "Source/OfflineGame/Public/Combat/OGTurnContactActionComponent.h",
+        "Source/OfflineGame/Public/Runtime/OGGameCoreSubsystem.h"
+      ],
+      "five_star_reused_runtime": "The existing source motion component and receipt guards, canonical character stats, rank suppression, damage engine, battle journal, resource wallet and save checkpoint.",
+      "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "dc188eb5e08195236a1e894393293be355c72c61",
+  "continuation_last_source_commit": "ad7533349036c8c82f638c425b1f5febf88d123f",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
