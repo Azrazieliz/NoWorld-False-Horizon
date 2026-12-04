@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Content/OGDefinitionLibrary.h"
+#include "Combat/OGNativeCombatAbility.h"
 #include "Core/OGEntityId.h"
 #include "OGRulerTurnCommand.generated.h"
 
@@ -21,7 +22,8 @@ enum class EOGRulerTurnCommandEffect : uint8
 {
     ShiftTimeline,
     RestoreHealth,
-    DeployReserve
+    DeployReserve,
+    FieldAttack
 };
 
 UCLASS(BlueprintType)
@@ -43,6 +45,9 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly) EOGRulerTurnCommandEffect Effect = EOGRulerTurnCommandEffect::ShiftTimeline;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) int64 ActionValueDelta = 0;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) int32 RestorationBps = 0;
+    /** The original Ruler motion and canonical packet rules for a hostile command. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName SourceMotion;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGNativeAbilityPacket> DamagePackets;
     /** A forced deployment can withdraw the occupant of this reserve's exact lane. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bMayReplaceActive = false;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bRequireAlliedDecision = true;

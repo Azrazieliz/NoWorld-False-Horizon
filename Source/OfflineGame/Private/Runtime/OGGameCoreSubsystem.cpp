@@ -331,6 +331,8 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
         }
     }
     bReleasingCanonicalRuntime = true;
+    if (auto* Contact = StagedRulerCommand.Get()) Contact->CancelUncommittedTurnAction();
+    StagedRulerCommand.Reset();
     ReleaseWorldEventFeed();
     // Clear causal entry context before consumers observe a world release.
     LastNativeBattleReceipt=LastNativeOpeningReceipt=FOGEntityId();
@@ -1053,6 +1055,8 @@ bool UOGGameCoreSubsystem::PrepareDisplayMediumTransition(FString& Error)
 
 bool UOGGameCoreSubsystem::HasStagedTurnMotion(const FOGTurnBattleState& State) const
 {
+    if (const auto* Contact = StagedRulerCommand.Get(); Contact && Contact->IsRulerCommandStagedFor(State.BattleId))
+        return true;
     for (const FOGCombatUnitState& Unit : State.Units)
         if (const auto* Body = UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),
             State.BattleId, Unit.UnitEntityId))
@@ -1441,8 +1445,8 @@ bool UOGGameCoreSubsystem::ApplyOwnedLuminousTurnAction(
     { OutError=TEXT("Native command requires a fresh request ID; this action is invalid or already committed."); return false; }
     if (OwnedLuminousTurnBattle->GetState().ExecutionMode!=EOGCombatExecutionMode::Turn)
     { OutError=TEXT("World commands execute through their native cast/contact pipeline."); return false; }
-    if (IsNativeTurnInspectionPaused())
-    { OutError = TEXT("Close the formation inspection to resume turn actions."); return false; }
+    if (IsNativeTurnInspectionPaused() || IsRulerTurnCommandStaged())
+    { OutError = TEXT("Wait for the current Turn interaction to finish."); return false; }
     const FOGTurnBattleState Before = OwnedLuminousTurnBattle->GetState();
     FOGTurnBattle Candidate = *OwnedLuminousTurnBattle;
     FOGResolvedCombatAction CompleteAction;

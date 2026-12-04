@@ -37,6 +37,12 @@ public:
     bool StageActualTurnAction(const FOGResolvedCombatAction& Requested,
         FName ApprovedMotionSemantic, FString& OutError);
 
+    bool StageRulerTurnCommand(UOGGameCoreSubsystem& Core, const FOGEntityId& Battle,
+        const FOGResolvedCombatAction& Requested, FName Semantic, const FOGEntityId& Participant,
+        const FOGEntityId& Focus, FString& Error);
+    bool IsRulerCommandStagedFor(const FOGEntityId& Battle) const
+    { return bStaged && bStagedRulerCommand && Battle == BattleId; }
+
     /** Cancel without committing gameplay effects or spending resources. */
     void CancelUncommittedTurnAction();
 
@@ -83,7 +89,9 @@ private:
     // skeletal component, never discard a real limb because another part
     // uses the same bone name.
     TMap<TWeakObjectPtr<USkeletalMeshComponent>,TMap<FName,FVector>> PreviousPhysicalMeleeBones;
+    FOGEntityId RulerCommandParticipant, RulerCommandFocus;
     bool bStaged = false;
+    bool bStagedRulerCommand = false;
     bool bPhysicalMeleeContact = false;
     bool bNaturalCompletionAuthorized = false;
     bool bResolving = false;
