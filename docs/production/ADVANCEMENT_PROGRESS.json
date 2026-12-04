@@ -5420,9 +5420,29 @@
       "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "aba17bed38ff90419076d954acdb85021f7722d3",
+      "system_ids": [
+        "M19",
+        "M28"
+      ],
+      "result": "Native Territory Project orders now bind conditional phase terms to actual completed facility orders at the same location and named Manifestations assigned to required roles. The player can assign or remove the selected owned Manifestation while the phase is open. The phase resolver reads live ownership and active assignment, applies the authored outcome atomically at the canonical deadline, and preserves earlier order and assignment data.",
+      "remaining_player_visible_work": "The conditional Project planning and settlement source is closed. Separate M28 work remains for territory powers, civilization evolution, logistics and other strategic gameplay.",
+      "source_paths": [
+        "Source/OfflineGame/Private/UI/OGGate12NativeRulerProjects.cpp",
+        "Source/OfflineGame/Private/World/OGProjectPhasePlan.cpp",
+        "Source/OfflineGame/Private/World/OGProjectService.cpp",
+        "Source/OfflineGame/Public/World/OGProjectPhasePlan.h",
+        "Source/OfflineGame/Public/World/OGProjectService.h"
+      ],
+      "five_star_reused_runtime": "Existing Territory Project order UMG, Ruler roster and canonical claim identity, SQLite Project assignment and World history queries.",
+      "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "5577075009333c07754b541c133a3cb8830ef979",
+  "continuation_last_source_commit": "aba17bed38ff90419076d954acdb85021f7722d3",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
