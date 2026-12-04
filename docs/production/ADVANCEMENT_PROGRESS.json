@@ -5440,9 +5440,41 @@
       "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "83c3607048d6c9656cdf53945fa307a3538c8a06",
+      "system_ids": [
+        "M09",
+        "M23",
+        "M26",
+        "M28"
+      ],
+      "result": "Territory displacement now creates an urgent report for its affected Ruler in the same claim and history transaction. The native World and Ruler overlay shows live urgent reports and their real deadlines without taking over gameplay. Native Reports displays committed summaries, including Project and Dispatch outcomes, with expandable analysis restricted to the current Ruler's known facts. Acknowledgement uses the stable report ID, and outdated reclamation alerts leave the live overlay.",
+      "remaining_player_visible_work": "The report presentation and urgent reclamation dispatch source is closed. Other narrative and territorial mechanics remain independent open work.",
+      "source_paths": [
+        "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.PackagesReports.cpp",
+        "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.h",
+        "Source/OfflineGame/Private/Runtime/OGFoundationStrategicRuntime.cpp",
+        "Source/OfflineGame/Private/UI/OGGate12NativeRulerWidget.cpp",
+        "Source/OfflineGame/Private/UI/OGReportPresentation.cpp",
+        "Source/OfflineGame/Private/UI/OGUrgentReportWidget.cpp",
+        "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp",
+        "Source/OfflineGame/Private/World/OGTerritoryControlService.cpp",
+        "Source/OfflineGame/Private/World/OGUrgentReportSurface.cpp",
+        "Source/OfflineGame/Public/Persistence/OGWorldStore.h",
+        "Source/OfflineGame/Public/Runtime/OGReportService.h",
+        "Source/OfflineGame/Public/UI/OGGate12NativeRulerWidget.h",
+        "Source/OfflineGame/Public/UI/OGReportPresentation.h",
+        "Source/OfflineGame/Public/UI/OGUrgentReportWidget.h",
+        "Source/OfflineGame/Public/World/OGStartingRegionPresentation.h"
+      ],
+      "five_star_reused_runtime": "Existing WorldStore Report and KnowledgeFact records, canonical territory displacement and reclamation state, native Records, Ruler session ownership and shared UMG surface routing.",
+      "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "aba17bed38ff90419076d954acdb85021f7722d3",
+  "continuation_last_source_commit": "83c3607048d6c9656cdf53945fa307a3538c8a06",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
