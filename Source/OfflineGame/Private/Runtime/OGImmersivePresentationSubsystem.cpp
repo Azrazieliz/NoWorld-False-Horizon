@@ -8,6 +8,7 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/PlatformTime.h"
 #include "IXRTrackingSystem.h"
+#include "HeadMountedDisplayTypes.h"
 #include "InputCoreTypes.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -15,6 +16,8 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGImmersiveView.h"
 #include "Runtime/OGPresentationModeSubsystem.h"
+#include "Runtime/OGPlayerProfileSettings.h"
+#include "Misc/CoreDelegates.h"
 #include "StereoRendering.h"
 #include "UI/OGImmersiveControls.h"
 #include "World/OGStartingRegionPresentation.h"
@@ -76,14 +79,25 @@ bool ControllerPressed(const APlayerController& Controller, int32 Hand, std::ini
 void UOGImmersivePresentationSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
-    bUseHeadsetAtStartup = CanOfferImmersive() && FParse::Param(FCommandLine::Get(), TEXT("NoWorldVR"));
-    if (CanOfferImmersive())
-        Ticker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &ThisClass::Tick));
+    bUseHeadsetAtStartup = CanOfferImmersive() &&
+        (NOWORLD_STANDALONE_XR || FParse::Param(FCommandLine::Get(), TEXT("NoWorldVR")));
+    if (!CanOfferImmersive()) return;
+    FOGPlayerProfileSettings Profile;
+    FString Error;
+    if (FOGPlayerProfileSettingsService::Load(FOGPlayerProfileSettingsService::DefaultProfilePath(), Profile, Error))
+        ReadProfile(Profile);
+    FOGPlayerProfileSettingsService::OnSettingsChanged().AddUObject(this, &ThisClass::ReadProfile);
+    ApplicationInactiveHandle = FCoreDelegates::ApplicationWillDeactivateDelegate.AddUObject(this, &ThisClass::OnApplicationInactive);
+    ApplicationBackgroundHandle = FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddUObject(this, &ThisClass::OnApplicationInactive);
+    Ticker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &ThisClass::Tick));
 }
 
 void UOGImmersivePresentationSubsystem::Deinitialize()
 {
     if (Ticker.IsValid()) FTSTicker::RemoveTicker(Ticker);
+    FOGPlayerProfileSettingsService::OnSettingsChanged().RemoveAll(this);
+    FCoreDelegates::ApplicationWillDeactivateDelegate.Remove(ApplicationInactiveHandle);
+    FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(ApplicationBackgroundHandle);
     LeaveTrackedView(false, false);
     Super::Deinitialize();
 }
@@ -157,6 +171,14 @@ bool UOGImmersivePresentationSubsystem::EnterTrackedView(APlayerController& Cont
     TranslationOffset = FVector::ZeroVector;
     SurfaceSize = FIntPoint::ZeroValue;
     View = NewView;
+    if (GEngine && GEngine->XRSystem.IsValid())
+    {
+        PriorTrackingOrigin = static_cast<uint8>(GEngine->XRSystem->GetTrackingOrigin());
+        GEngine->XRSystem->SetTrackingOrigin(EHMDTrackingOrigin::Floor);
+        bOwnsTrackingOrigin = true;
+    }
+    NewView->SetCameraEffectsReduced(Settings.bReduceCameraEffects);
+    bHeightCalibrated = false;
     Medium = EOGDisplayMedium::ImmersiveVR;
     bRequestedStereo = false;
     Status.Reset();
@@ -226,8 +248,13 @@ bool UOGImmersivePresentationSubsystem::Tick(float DeltaSeconds)
         InputPawn = Pawn;
         bAwaitNeutral = true;
     }
+    if (Pawn && JumpReleaseAt > 0. && FPlatformTime::Seconds() >= JumpReleaseAt)
+    {
+        JumpReleaseAt = 0.;
+        Pawn->HandleWorldHudControl(TEXT("OG.World.Jump"), false);
+    }
     RefreshOrigin(*Controller, Pawn, Position);
-    UpdateTrackedInput(*Controller, Pawn, DeltaSeconds, Orientation);
+    UpdateTrackedInput(*Controller, Pawn, DeltaSeconds, Orientation, Position);
     return true;
 }
 
@@ -243,29 +270,40 @@ void UOGImmersivePresentationSubsystem::RefreshOrigin(APlayerController& Control
     if (Pawn && Pawn->GetCapsuleComponent()) Floor.Z -= Pawn->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
     else if (auto* Flat = FlatViewTarget.Get()) Floor = Flat->GetActorLocation() - FVector(0., 0., 160.);
 
-    Rig->SetActorLocationAndRotation(Floor + TranslationOffset, FRotator(0.f, Yaw, 0.f));
+    if (!bHeightCalibrated)
+    {
+        const bool bEyeOrigin = GEngine && GEngine->XRSystem.IsValid() &&
+            GEngine->XRSystem->GetTrackingOrigin() == EHMDTrackingOrigin::Eye;
+        SeatedCalibration = Settings.bSeated ? 145.f - static_cast<float>(HeadPosition.Z) :
+            bEyeOrigin ? 160.f : 0.f;
+        bHeightCalibrated = true;
+    }
+    const FVector Origin = Floor + TranslationOffset + FVector(0., 0., Settings.HeightOffset + SeatedCalibration);
+    Rig->SetActorLocationAndRotation(Origin, FRotator(0.f, Yaw, 0.f));
     const FIntPoint Size = bRuler ? FIntPoint(1100, 1360) : FIntPoint(1440, 900);
     if (Size != SurfaceSize)
     {
         SurfaceSize = Size;
         PanelHeadOffset = FRotator(0.f, Yaw, 0.f).RotateVector(HeadPosition);
     }
-    const float Scale = bRuler ? .105f : .103f;
-    Rig->SetPanelPlacement(Floor + TranslationOffset + PanelHeadOffset, Yaw, SurfaceSize, Scale);
+    const float Scale = (bRuler ? .105f : .103f) * Settings.UiScale;
+    Rig->SetPanelPlacement(Origin + PanelHeadOffset, Yaw, SurfaceSize, Scale);
 }
 
 void UOGImmersivePresentationSubsystem::UpdateTrackedInput(APlayerController& Controller,
-    AOGWorldPrototypeCharacter* Pawn, float DeltaSeconds, const FQuat& HeadOrientation)
+    AOGWorldPrototypeCharacter* Pawn, float DeltaSeconds, const FQuat& HeadOrientation, const FVector& HeadPosition)
 {
     auto* Rig = View.Get();
     if (!Rig) return;
 
+    const int32 MoveHand = Settings.bLeftHanded ? 1 : 0;
+    const int32 ActionHand = 1 - MoveHand;
     const bool Menu = ControllerPressed(Controller, 1, {TEXT("Menu_Click"), TEXT("B_Click"), TEXT("FaceButton2")}) ||
-        ControllerPressed(Controller, 0, {TEXT("Menu_Click")});
-    const bool Jump = ControllerPressed(Controller, 1, {TEXT("A_Click"), TEXT("FaceButton1")});
-    const bool Attack = ControllerPressed(Controller, 1, {TEXT("Grip_Click"), TEXT("Squeeze_Click")}) ||
-        ControllerAxis(Controller, 1, TEXT("Squeeze_Axis"), TEXT("Grip_Axis")) > .7f;
-    const bool Dodge = ControllerPressed(Controller, 0, {TEXT("X_Click"), TEXT("FaceButton1")});
+        ControllerPressed(Controller, 0, {TEXT("Menu_Click"), TEXT("Y_Click"), TEXT("FaceButton2")});
+    const bool Jump = ControllerPressed(Controller, ActionHand, {TEXT("A_Click"), TEXT("X_Click"), TEXT("FaceButton1")});
+    const bool Attack = ControllerPressed(Controller, ActionHand, {TEXT("Grip_Click"), TEXT("Squeeze_Click")}) ||
+        ControllerAxis(Controller, ActionHand, TEXT("Squeeze_Axis"), TEXT("Grip_Axis")) > .7f;
+    const bool Dodge = ControllerPressed(Controller, MoveHand, {TEXT("A_Click"), TEXT("X_Click"), TEXT("FaceButton1")});
     bool Select[2] = {};
     for (int32 Hand = 0; Hand < 2; ++Hand)
     {
@@ -287,9 +325,13 @@ void UOGImmersivePresentationSubsystem::UpdateTrackedInput(APlayerController& Co
     if (Menu && !bMenuDown) SetControlsVisible(!bControlsVisible);
     bMenuDown = Menu;
     const bool bWorldInput = Pawn && Pawn->IsFoundationWorldInputAllowed() && !bControlsVisible;
+    const bool bTeleport = bWorldInput && Settings.bPreferTeleport && Pawn->CanUseImmersiveTeleport();
     for (int32 Hand = 0; Hand < 2; ++Hand)
     {
         auto* Ray = Rig->Pointer(Hand);
+        const FHitResult Hit = Ray->GetLastHitResult();
+        Rig->UpdateReticle(Hand, Rig->Motion(Hand)->IsTracked() &&
+            (Ray->IsOverHitTestVisibleWidget() || (bTeleport && Hand == MoveHand)), Hit);
         if (Select[Hand] && !bSelectDown[Hand])
         {
             if (Ray->IsOverInteractableWidget())
@@ -299,8 +341,12 @@ void UOGImmersivePresentationSubsystem::UpdateTrackedInput(APlayerController& Co
             }
             else if (bWorldInput)
             {
-                const FHitResult Hit = Ray->GetLastHitResult();
-                Pawn->TriggerImmersiveInteraction(Hit.GetActor());
+                if (bTeleport && Hand == MoveHand)
+                {
+                    if (!Pawn->TryImmersiveTeleport(Hit)) Status = TEXT("Choose a clear, reachable ground point.");
+                    else Status.Reset();
+                }
+                else Pawn->TriggerImmersiveInteraction(Hit.GetActor());
             }
         }
         else if (!Select[Hand] && bWidgetDown[Hand])
@@ -319,32 +365,92 @@ void UOGImmersivePresentationSubsystem::UpdateTrackedInput(APlayerController& Co
     bJumpDown = Jump && bWorldInput;
     bAttackDown = Attack;
     bDodgeDown = Dodge;
-    if (!bWorldInput) return;
-
-    const float Turn = ControllerAxis(Controller, 1, TEXT("Thumbstick_X"), TEXT("Trackpad_X"));
-    if (FMath::Abs(Turn) < .35f) bTurnHeld = false;
-    if (FMath::Abs(Turn) >= .7f && !bTurnHeld)
+    const float StepSeconds = FMath::Clamp(DeltaSeconds, 0.f, .05f);
+    if (!bWorldInput)
     {
-        const float OldYaw = BaseYaw + YawOffset;
-        YawOffset = FRotator::NormalizeAxis(YawOffset + FMath::Sign(Turn) * 30.f);
-        // Keep the head above the same point during a user-requested snap.
-        TranslationOffset += PanelHeadOffset -
-            FRotator(0.f, BaseYaw + YawOffset - OldYaw, 0.f).RotateVector(PanelHeadOffset);
-        SurfaceSize = FIntPoint::ZeroValue;
-        bTurnHeld = true;
+        auto* Pointer = Rig->Pointer(ActionHand);
+        const float Scroll = ControllerAxis(Controller, ActionHand, TEXT("Thumbstick_Y"), TEXT("Trackpad_Y"));
+        if (Pointer->IsOverHitTestVisibleWidget() && FMath::Abs(Scroll) > .3f)
+            Pointer->ScrollWheel(Scroll * StepSeconds * 16.f);
+        return;
     }
 
-    const float Right = ControllerAxis(Controller, 0, TEXT("Thumbstick_X"), TEXT("Trackpad_X"));
-    const float Forward = ControllerAxis(Controller, 0, TEXT("Thumbstick_Y"), TEXT("Trackpad_Y"));
+    const float Turn = ControllerAxis(Controller, ActionHand, TEXT("Thumbstick_X"), TEXT("Trackpad_X"));
+    if (Settings.bSmoothTurn)
+    {
+        if (FMath::Abs(Turn) > .25f) TurnView(Turn * StepSeconds * 70.f, HeadPosition);
+    }
+    else
+    {
+        if (FMath::Abs(Turn) < .35f) bTurnHeld = false;
+        if (FMath::Abs(Turn) >= .7f && !bTurnHeld)
+        {
+            TurnView(FMath::Sign(Turn) * 30.f, HeadPosition);
+            bTurnHeld = true;
+        }
+    }
+
+    FVector2D Axis = FVector2D::ZeroVector;
+    if (!bTeleport)
+    {
+        Axis.X = ControllerAxis(Controller, MoveHand, TEXT("Thumbstick_X"), TEXT("Trackpad_X"));
+        Axis.Y = ControllerAxis(Controller, MoveHand, TEXT("Thumbstick_Y"), TEXT("Trackpad_Y"));
+        Axis *= Settings.MoveScale;
+    }
     const FRotator Head = HeadOrientation.Rotator();
-    Pawn->ApplyImmersiveMovement(FVector2D(Right, Forward),
-        FRotator(Head.Pitch, BaseYaw + YawOffset + Head.Yaw, 0.f));
+    Pawn->ApplyImmersiveMovement(Axis, FRotator(Head.Pitch, BaseYaw + YawOffset + Head.Yaw, 0.f));
+}
+
+void UOGImmersivePresentationSubsystem::TurnView(float DeltaYaw, const FVector& HeadPosition)
+{
+    const FVector LocalPivot(HeadPosition.X, HeadPosition.Y, 0.);
+    const FVector OldPosition = FRotator(0.f, BaseYaw + YawOffset, 0.f).RotateVector(LocalPivot);
+    YawOffset = FRotator::NormalizeAxis(YawOffset + DeltaYaw);
+    TranslationOffset += OldPosition - FRotator(0.f, BaseYaw + YawOffset, 0.f).RotateVector(LocalPivot);
+    SurfaceSize = FIntPoint::ZeroValue;
+}
+
+void UOGImmersivePresentationSubsystem::ReadProfile(const FOGPlayerProfileSettings& Profile)
+{
+    const FOGImmersiveSettings Replacement = FOGImmersiveSettings::FromProfile(Profile);
+    if (Replacement.bSeated != Settings.bSeated) bHeightCalibrated = false;
+    Settings = Replacement;
+    if (View.IsValid()) View->SetCameraEffectsReduced(Settings.bReduceCameraEffects);
+    if (Controls) Controls->RefreshLabels();
+}
+
+void UOGImmersivePresentationSubsystem::OnApplicationInactive()
+{
+    if (IsImmersive() || bRequestedStereo) LeaveTrackedView(true, true);
+}
+
+bool UOGImmersivePresentationSubsystem::ChangeComfortSetting(FName Command)
+{
+    FOGImmersiveSettings Replacement = Settings;
+    if (Command == TEXT("xr.hand")) Replacement.bLeftHanded = !Replacement.bLeftHanded;
+    else if (Command == TEXT("xr.turn")) Replacement.bSmoothTurn = !Replacement.bSmoothTurn;
+    else if (Command == TEXT("xr.teleport")) Replacement.bPreferTeleport = !Replacement.bPreferTeleport;
+    else if (Command == TEXT("xr.seated")) Replacement.bSeated = !Replacement.bSeated;
+    else if (Command == TEXT("xr.effects")) Replacement.bReduceCameraEffects = !Replacement.bReduceCameraEffects;
+    else if (Command == TEXT("xr.move")) Replacement.MoveScale = Replacement.MoveScale >= .99f ?
+        .4f : FMath::Min(1.f, Replacement.MoveScale + .15f);
+    else if (Command == TEXT("xr.scale")) Replacement.UiScale = Replacement.UiScale >= 1.49f ?
+        .8f : FMath::Min(1.5f, Replacement.UiScale + .15f);
+    else if (Command == TEXT("xr.height_down")) Replacement.HeightOffset = FMath::Max(-35.f, Replacement.HeightOffset - 5.f);
+    else if (Command == TEXT("xr.height_up")) Replacement.HeightOffset = FMath::Min(35.f, Replacement.HeightOffset + 5.f);
+    else return false;
+
+    FString Error;
+    const bool bSaved = Replacement.Save(Error);
+    if (Controls) Controls->SetPresentationStatus(bSaved ? FString() : Error);
+    return true;
 }
 
 void UOGImmersivePresentationSubsystem::ReleaseHeldInput()
 {
-    if (auto* Pawn = InputPawn.Get(); Pawn && bJumpDown)
+    if (auto* Pawn = InputPawn.Get(); Pawn && (bJumpDown || JumpReleaseAt > 0.))
         Pawn->HandleWorldHudControl(TEXT("OG.World.Jump"), false);
+    JumpReleaseAt = 0.;
     for (int32 Hand = 0; Hand < 2; ++Hand)
     {
         const bool bWasPressed = bWidgetDown[Hand];
@@ -381,7 +487,9 @@ void UOGImmersivePresentationSubsystem::LeaveTrackedView(bool bReturnToViewport,
             AActor* Restore = OtherPawn && OtherPawn != FlatPawn.Get() ? OtherPawn : FlatViewTarget.Get();
             if (!IsValid(Restore)) Restore = OtherPawn;
             Controller->SetViewTarget(IsValid(Restore) ? Restore : Controller);
-            Controller->bShowMouseCursor = bPriorMouseCursor;
+            const auto* Mode = GetGameInstance()->GetSubsystem<UOGPresentationModeSubsystem>();
+            Controller->bShowMouseCursor = Mode && Mode->GetMode() == EOGPresentationMode::Ruler ?
+                true : (OtherPawn == FlatPawn.Get() && bPriorMouseCursor);
             if (bTrackingLost)
                 if (auto* Pawn = Cast<AOGWorldPrototypeCharacter>(OtherPawn))
                     if (Pawn->IsFoundationWorldInputAllowed()) Pawn->SetFoundationPauseMenuOpen(true);
@@ -393,6 +501,9 @@ void UOGImmersivePresentationSubsystem::LeaveTrackedView(bool bReturnToViewport,
     FlatPawn.Reset();
     FlatViewTarget.Reset();
     InputPawn.Reset();
+    if (bOwnsTrackingOrigin && GEngine && GEngine->XRSystem.IsValid())
+        GEngine->XRSystem->SetTrackingOrigin(static_cast<EHMDTrackingOrigin::Type>(PriorTrackingOrigin));
+    bOwnsTrackingOrigin = false;
     if (bHadXR && GEngine && GEngine->StereoRenderingDevice.IsValid())
         GEngine->StereoRenderingDevice->EnableStereo(false);
     Status = bTrackingLost ? TEXT("Headset tracking ended. The flat interface has been restored.") : FString();
@@ -432,6 +543,7 @@ void UOGImmersivePresentationSubsystem::Recenter()
         YawOffset = 0.f;
         TranslationOffset = -FRotator(0.f, BaseYaw, 0.f).RotateVector(FVector(Position.X, Position.Y, 0.));
         SurfaceSize = FIntPoint::ZeroValue;
+        bHeightCalibrated = false;
     }
 }
 
@@ -452,11 +564,37 @@ void UOGImmersivePresentationSubsystem::SetControlsVisible(bool bVisible)
     }
     if (!Controls) Controls = CreateWidget<UOGImmersiveControls>(Controller);
     bControlsVisible = PresentWidget(Controls, 300);
-    if (Controls) Controls->SetPresentationStatus(Status);
+    if (Controls)
+    {
+        Controls->RefreshLabels();
+        Controls->SetPresentationStatus(Status);
+    }
 }
 
 void UOGImmersivePresentationSubsystem::InvokeWorldControl(FName Command)
 {
+    if (Command == TEXT("xr.subtitles"))
+    {
+        if (auto* Pawn = InputPawn.Get()) Pawn->ToggleSubtitles();
+        if (Controls) Controls->RefreshLabels();
+        return;
+    }
+    if (ChangeComfortSetting(Command)) return;
+    if (Command == TEXT("xr.jump") || Command == TEXT("xr.dodge") || Command == TEXT("xr.attack"))
+    {
+        SetControlsVisible(false);
+        if (auto* Pawn = InputPawn.Get(); Pawn && Pawn->IsFoundationWorldInputAllowed())
+        {
+            if (Command == TEXT("xr.jump"))
+            {
+                Pawn->HandleWorldHudControl(TEXT("OG.World.Jump"), true);
+                JumpReleaseAt = FPlatformTime::Seconds() + .15;
+            }
+            else Pawn->HandleWorldHudControl(Command == TEXT("xr.dodge") ?
+                TEXT("OG.World.Dodge") : TEXT("OG.World.Attack"), true);
+        }
+        return;
+    }
     if (Command == TEXT("exit"))
     {
         bExitRequested = true;
@@ -465,11 +603,15 @@ void UOGImmersivePresentationSubsystem::InvokeWorldControl(FName Command)
     if (Command == TEXT("recenter")) Recenter();
     if (Command == TEXT("close") || Command == TEXT("recenter"))
     {
+        if (Command == TEXT("close"))
+            if (auto* Pawn = InputPawn.Get(); Pawn && Pawn->IsFoundationPauseMenuOpen())
+                Pawn->SetFoundationPauseMenuOpen(false);
         SetControlsVisible(false);
         return;
     }
     if (auto* Controller = ActiveController.Get())
         if (auto* Hud = Cast<AOGWorldPresentationHud>(Controller->GetHUD()))
             Hud->NotifyHitBoxClick(Command);
-    SetControlsVisible(false);
+    if (Command == TEXT("OG.Pause.Toggle")) { if (Controls) Controls->RefreshLabels(); }
+    else SetControlsVisible(false);
 }

@@ -608,6 +608,8 @@ public:
     bool IsFoundationWorldInputAllowed() const;
     void ApplyImmersiveMovement(FVector2D Axis, FRotator ViewRotation);
     void TriggerImmersiveInteraction(AActor* Target);
+    bool CanUseImmersiveTeleport() const;
+    bool TryImmersiveTeleport(const FHitResult& GroundHit);
     void RefreshFoundationInputState();
     virtual void CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult) override;
 

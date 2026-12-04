@@ -27,6 +27,8 @@ public:
     void SetPanelPlacement(const FVector& HeadLocation, float Yaw, FIntPoint Pixels, float Scale);
     bool Mount(UUserWidget* Widget, int32 Z);
     void Unmount(UUserWidget* Widget);
+    void SetCameraEffectsReduced(bool bReduced);
+    void UpdateReticle(int32 Hand, bool bShow, const FHitResult& Hit);
 
 private:
     UPROPERTY(VisibleAnywhere) TObjectPtr<USceneComponent> TrackingRoot;
@@ -36,5 +38,7 @@ private:
     UPROPERTY(VisibleAnywhere) TObjectPtr<UMotionControllerComponent> RightAim;
     UPROPERTY(VisibleAnywhere) TObjectPtr<UWidgetInteractionComponent> LeftPointer;
     UPROPERTY(VisibleAnywhere) TObjectPtr<UWidgetInteractionComponent> RightPointer;
+    UPROPERTY(VisibleAnywhere) TObjectPtr<UWidgetComponent> LeftReticle;
+    UPROPERTY(VisibleAnywhere) TObjectPtr<UWidgetComponent> RightReticle;
     UPROPERTY(Transient) TObjectPtr<UOGImmersiveWidgetHost> Host;
 };

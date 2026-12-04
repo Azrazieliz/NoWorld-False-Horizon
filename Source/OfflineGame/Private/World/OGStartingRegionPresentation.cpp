@@ -2360,6 +2360,13 @@ void AOGWorldPrototypeCharacter::RefreshFoundationInputState()
 
 void AOGWorldPrototypeCharacter::SetFoundationSettingsOpen(bool bOpen)
 {
+    if (bOpen)
+        if (auto* VR = GetGameInstance() ? GetGameInstance()->GetSubsystem<UOGImmersivePresentationSubsystem>() : nullptr;
+            VR && VR->IsImmersive())
+        {
+            VR->OpenControls();
+            return;
+        }
     bFoundationSettingsOpen = bOpen;
     RefreshFoundationInputState();
 }
@@ -4024,6 +4031,31 @@ void AOGWorldPrototypeCharacter::ApplyImmersiveMovement(FVector2D Axis, FRotator
     const FVector2D ClampedAxis = Axis / FMath::Max(1.0, Axis.Size());
     MoveForward(ClampedAxis.Y);
     MoveRight(ClampedAxis.X);
+}
+
+bool AOGWorldPrototypeCharacter::CanUseImmersiveTeleport() const
+{
+    if (!IsFoundationWorldInputAllowed() || !TraversalCapabilities || CurrentCarrier.IsValid() ||
+        TraversalCapabilities->GetTraversalMode() != EOGTraversalMode::Ground ||
+        !TraversalCapabilities->HasCapability(FOGTraversalCapabilityIds::Teleport) ||
+        !GetCharacterMovement() || !GetCharacterMovement()->IsMovingOnGround()) return false;
+    const auto* Core = GetGameInstance() ? GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
+    const auto* Battle = Core ? Core->GetOwnedLuminousTurnBattle() : nullptr;
+    return !Battle || Battle->GetState().Status != EOGTurnBattleStatus::Running;
+}
+
+bool AOGWorldPrototypeCharacter::TryImmersiveTeleport(const FHitResult& GroundHit)
+{
+    if (!CanUseImmersiveTeleport() || !GroundHit.bBlockingHit || !GetCharacterMovement()->IsWalkable(GroundHit)) return false;
+    const auto* Capsule = GetCapsuleComponent();
+    if (!Capsule || FVector::DistSquared(GetActorLocation(), GroundHit.ImpactPoint) > FMath::Square(600.f)) return false;
+    const FVector Destination = GroundHit.ImpactPoint + FVector(0., 0., Capsule->GetScaledCapsuleHalfHeight() + 2.5);
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(OGImmersiveTeleport), false, this);
+    FHitResult Blocked;
+    if (GetWorld()->SweepSingleByProfile(Blocked, GetActorLocation(), Destination, GetActorQuat(),
+        Capsule->GetCollisionProfileName(), FCollisionShape::MakeCapsule(Capsule->GetScaledCapsuleRadius(),
+            Capsule->GetScaledCapsuleHalfHeight()), Query)) return false;
+    return TryTeleportWithinCurrentMap(Destination);
 }
 
 void AOGWorldPrototypeCharacter::ToggleLockOn()
@@ -9116,8 +9148,9 @@ void AOGWorldPresentationHud::DrawHUD()
         SynchronizeMobileSettingsOverlay(Character, false);
         return;
     }
-    // Existing Canvas screens own their own settings shortcut and captions.
-    SynchronizeMobileSettingsOverlay(nullptr, false);
+    const auto* VR = GetGameInstance() ? GetGameInstance()->GetSubsystem<UOGImmersivePresentationSubsystem>() : nullptr;
+    const bool bImmersive = VR && VR->IsImmersive();
+    SynchronizeMobileSettingsOverlay(bImmersive ? Character : nullptr, bImmersive);
 
     if (!bSettingsOpen &&
         FoundationSurface == FName(TEXT("opening")))

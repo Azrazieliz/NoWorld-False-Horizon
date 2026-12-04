@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Containers/Ticker.h"
 #include "Subsystems/GameInstanceSubsystem.h"
+#include "Runtime/OGImmersiveSettings.h"
 #include "OGImmersivePresentationSubsystem.generated.h"
 
 class AOGImmersiveView;
@@ -44,13 +45,18 @@ public:
     void SetControlsVisible(bool bVisible);
     void InvokeWorldControl(FName Command);
     bool AreControlsVisible() const { return bControlsVisible; }
+    const FOGImmersiveSettings& GetSettings() const { return Settings; }
 
 private:
     bool Tick(float DeltaSeconds);
     bool EnterTrackedView(APlayerController& Controller);
     void LeaveTrackedView(bool bReturnToViewport, bool bTrackingLost);
     void UpdateTrackedInput(APlayerController& Controller, AOGWorldPrototypeCharacter* Pawn,
-        float DeltaSeconds, const FQuat& HeadOrientation);
+        float DeltaSeconds, const FQuat& HeadOrientation, const FVector& HeadPosition);
+    void ReadProfile(const FOGPlayerProfileSettings& Profile);
+    void OnApplicationInactive();
+    bool ChangeComfortSetting(FName Command);
+    void TurnView(float DeltaYaw, const FVector& HeadPosition);
     void ReleaseHeldInput();
     void RefreshOrigin(APlayerController& Controller, AOGWorldPrototypeCharacter* Pawn,
         const FVector& HeadPosition);
@@ -66,11 +72,19 @@ private:
     UPROPERTY(Transient) TObjectPtr<UOGImmersiveControls> Controls;
     FIntPoint SurfaceSize = FIntPoint::ZeroValue;
     FString Status;
+    FDelegateHandle ApplicationInactiveHandle;
+    FDelegateHandle ApplicationBackgroundHandle;
+    FOGImmersiveSettings Settings;
+    float SeatedCalibration = 0.f;
+    bool bHeightCalibrated = false;
     FVector PanelHeadOffset = FVector::ZeroVector;
     FVector TranslationOffset = FVector::ZeroVector;
     float BaseYaw = 0.f;
     float YawOffset = 0.f;
     double EntryDeadline = 0.;
+    double JumpReleaseAt = 0.;
+    uint8 PriorTrackingOrigin = 0;
+    bool bOwnsTrackingOrigin = false;
     bool bRequestedStereo = false;
     bool bUseHeadsetAtStartup = false;
     bool bControlsVisible = false;

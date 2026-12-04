@@ -34,17 +34,34 @@ AOGImmersiveView::AOGImmersiveView()
     LeftAim = CreateDefaultSubobject<UMotionControllerComponent>(TEXT("LeftAim"));
     LeftAim->SetupAttachment(TrackingRoot);
     LeftAim->SetTrackingMotionSource(TEXT("LeftAim"));
+    LeftAim->PrimaryComponentTick.bTickEvenWhenPaused = true;
     RightAim = CreateDefaultSubobject<UMotionControllerComponent>(TEXT("RightAim"));
     RightAim->SetupAttachment(TrackingRoot);
     RightAim->SetTrackingMotionSource(TEXT("RightAim"));
+    RightAim->PrimaryComponentTick.bTickEvenWhenPaused = true;
 
     LeftPointer = CreateDefaultSubobject<UWidgetInteractionComponent>(TEXT("LeftPointer"));
     LeftPointer->SetupAttachment(LeftAim);
     RightPointer = CreateDefaultSubobject<UWidgetInteractionComponent>(TEXT("RightPointer"));
     RightPointer->SetupAttachment(RightAim);
+    LeftReticle = CreateDefaultSubobject<UWidgetComponent>(TEXT("LeftReticle"));
+    RightReticle = CreateDefaultSubobject<UWidgetComponent>(TEXT("RightReticle"));
+    for (UWidgetComponent* Reticle : {LeftReticle.Get(), RightReticle.Get()})
+    {
+        Reticle->SetupAttachment(TrackingRoot);
+        Reticle->SetAbsolute(true, true, true);
+        Reticle->SetWidgetClass(UOGImmersiveReticle::StaticClass());
+        Reticle->SetDrawSize(FVector2D(38.f, 44.f));
+        Reticle->SetWidgetSpace(EWidgetSpace::World);
+        Reticle->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Reticle->SetBlendMode(EWidgetBlendMode::Transparent);
+        Reticle->SetWorldScale3D(FVector(.08f));
+        Reticle->SetVisibility(false);
+    }
     for (int32 Hand = 0; Hand < 2; ++Hand)
     {
         auto* Ray = Pointer(Hand);
+        Ray->PrimaryComponentTick.bTickEvenWhenPaused = true;
         Ray->VirtualUserIndex = 1;
         Ray->PointerIndex = Hand;
         Ray->InteractionDistance = 650.f;
@@ -79,6 +96,21 @@ void AOGImmersiveView::SetPanelPlacement(const FVector& HeadLocation, float Yaw,
     const FVector2D DrawSize(Pixels.X, Pixels.Y);
     if (Surface->GetDrawSize() != DrawSize) Surface->SetDrawSize(DrawSize);
     Surface->SetWorldScale3D(FVector(Scale));
+}
+
+void AOGImmersiveView::UpdateReticle(int32 Hand, bool bShow, const FHitResult& Hit)
+{
+    auto* Reticle = Hand == 0 ? LeftReticle.Get() : RightReticle.Get();
+    const bool bVisible = bShow && Hit.bBlockingHit;
+    Reticle->SetVisibility(bVisible);
+    if (!bVisible) return;
+    Reticle->SetWorldLocationAndRotation(Hit.ImpactPoint + Hit.ImpactNormal * .6f, Hit.ImpactNormal.Rotation());
+}
+
+void AOGImmersiveView::SetCameraEffectsReduced(bool bReduced)
+{
+    StereoCamera->PostProcessSettings.bOverride_MotionBlurAmount = bReduced;
+    StereoCamera->PostProcessSettings.MotionBlurAmount = 0.f;
 }
 
 bool AOGImmersiveView::Mount(UUserWidget* Widget, int32 Z)

@@ -8,6 +8,8 @@ public class OfflineGameTarget : TargetRules
         Type = TargetType.Game;
         DefaultBuildSettings = BuildSettingsVersion.Latest;
         IncludeOrderVersion = EngineIncludeOrderVersion.Latest;
+        if (Target.Platform == UnrealTargetPlatform.Android)
+            DisablePlugins.Add("OpenXR");
         ExtraModuleNames.Add("OfflineGame");
     }
 }

@@ -14,7 +14,7 @@
     {
       "Name": "OpenXR",
       "Enabled": true,
-      "PlatformAllowList": ["Win64"]
+      "PlatformAllowList": ["Win64", "Android"]
     },
     {
       "Name": "SQLiteCore",

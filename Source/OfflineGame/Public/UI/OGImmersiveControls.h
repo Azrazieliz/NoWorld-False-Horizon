@@ -28,6 +28,15 @@ private:
 };
 
 UCLASS()
+class OFFLINEGAME_API UOGImmersiveReticle final : public UUserWidget
+{
+    GENERATED_BODY()
+
+protected:
+    virtual void NativeOnInitialized() override;
+};
+
+UCLASS()
 class OFFLINEGAME_API UOGImmersiveControlButton final : public UButton
 {
     GENERATED_BODY()
@@ -46,6 +55,7 @@ class OFFLINEGAME_API UOGImmersiveControls final : public UUserWidget
 
 public:
     void SetPresentationStatus(const FString& Status);
+    void RefreshLabels();
     void Execute(FName Command);
 
 protected:
@@ -53,4 +63,5 @@ protected:
 
 private:
     UPROPERTY(Transient) TObjectPtr<UTextBlock> StatusLine;
+    UPROPERTY(Transient) TMap<FName, TObjectPtr<UTextBlock>> Labels;
 };
