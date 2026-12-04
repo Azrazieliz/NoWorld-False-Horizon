@@ -110,6 +110,8 @@ public class OfflineGame : ModuleRules
                 throw new BuildException("Missing accepted Gate01 original: " + AbsolutePath);
             RuntimeDependencies.Add(AbsolutePath, StagedFileType.UFS);
         }
+        if (Target.Platform == UnrealTargetPlatform.Win64)
+            PublicSystemLibraries.Add("comdlg32.lib");
         bool StandaloneXR = Target.Platform == UnrealTargetPlatform.Android && Target.Name == "OfflineGameXR";
         PrivateDefinitions.Add("NOWORLD_STANDALONE_XR=" + (StandaloneXR ? "1" : "0"));
         if (Target.Platform == UnrealTargetPlatform.Android)

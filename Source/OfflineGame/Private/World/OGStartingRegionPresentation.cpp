@@ -1,6 +1,7 @@
 #include "World/OGStartingRegionPresentation.h"
 #include "Gacha/OGSharedGachaBannerDefinition.h"
 #include "UI/OGNativeBattleWidget.h"
+#include "UI/OGNativeRecoveryWidget.h"
 #include "Runtime/OGImmersivePresentationSubsystem.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -9073,6 +9074,13 @@ void AOGWorldPresentationHud::DrawHUD()
 
     const bool bRecoveryPanelRequested = RulerDestination == TEXT("records") &&
         RecordsDestination == TEXT("recovery") && (OpeningPage == TEXT("recover") || OpeningPage == TEXT("import"));
+    const auto* RecoveryVR = GetGameInstance() ? GetGameInstance()->GetSubsystem<UOGImmersivePresentationSubsystem>() : nullptr;
+    if (SynchronizeSpatialRecovery(RecoveryVR && RecoveryVR->IsImmersive() && bRecoveryPanelRequested && !bPauseOpen && !bSettingsOpen))
+    {
+        SynchronizeGate12NativeRulerUMG(false);
+        SynchronizeMobileSettingsOverlay(Character, false);
+        return;
+    }
     const bool bNativeRulerVisible =
         bGate12NativeRulerUMGEnabled && !bSettingsOpen && !bPauseOpen && !bInteractionMenuOpen &&
         !bRecoveryPanelRequested && FoundationSurface == FName(TEXT("ruler"));
@@ -10945,6 +10953,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
     if (BoxName == TEXT("OG.Recovery.BackToOpening"))
     {
         bPendingImportedBackupRestore = false;
+        PendingBackupRestoreId.Reset();
         OpeningPage = TEXT("main");
         SetFoundationSurface(TEXT("opening"));
         return;
@@ -11031,7 +11040,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                 }
 
                 FoundationStatusMessage =
-                    TEXT("Choose an external backup location in Android Files.");
+                    TEXT("Choose an external backup location in the file picker.");
             }
         }
         return;
@@ -11068,7 +11077,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         else
         {
             FoundationStatusMessage =
-                TEXT("Choose a world backup in Android Files.");
+                TEXT("Choose a world backup in the file picker.");
         }
         return;
     }
@@ -11082,7 +11091,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                 TEXT("Import"),
                 TEXT("selected_import.db"));
 
-#if PLATFORM_ANDROID
+#if PLATFORM_ANDROID || PLATFORM_WINDOWS
         FString TransferDetail;
         if (FOGAndroidBackupDocumentBridge::GetTransferState(TransferDetail) != TEXT("imported"))
         {
@@ -11146,12 +11155,11 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         const bool bRestore = Click.StartsWith(RestorePrefix);
         if (bExport || bRestore)
         {
-            const FString IndexText =
-                Click.Mid(
-                    bExport
-                        ? ExportPrefix.Len()
-                        : RestorePrefix.Len());
-            const int32 Index = FCString::Atoi(*IndexText);
+            const FString Key = Click.Mid(bExport ? ExportPrefix.Len() : RestorePrefix.Len());
+            const bool bStableKey = Key.StartsWith(TEXT("id/"));
+            const FString BackupId = bStableKey ? Key.Mid(3) : FString();
+            int32 Index = INDEX_NONE;
+            if (!bStableKey && !LexTryParseString(Index, *Key)) return;
             const FString CatalogPath =
                 FPaths::Combine(
                     FPaths::ProjectSavedDir(),
@@ -11159,12 +11167,15 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                     TEXT("RecoveryCatalog.json"));
             TArray<FOGBackupCatalogEntry> Entries;
             FString Error;
-            if (!FOGRecoveryCatalogService::LoadEntries(
-                    CatalogPath,
-                    Entries,
-                    Error) ||
-                !Entries.IsValidIndex(Index))
+            const bool bLoaded = FOGRecoveryCatalogService::LoadEntries(CatalogPath, Entries, Error);
+            if (bLoaded && bStableKey && !BackupId.IsEmpty())
+                Index = Entries.IndexOfByPredicate([&](const auto& Entry)
+                {
+                    return Entry.BackupId.Equals(BackupId, ESearchCase::IgnoreCase);
+                });
+            if (!bLoaded || !Entries.IsValidIndex(Index))
             {
+                PendingBackupRestoreId.Reset();
                 FoundationStatusMessage =
                     Error.IsEmpty()
                         ? TEXT("Selected backup is no longer available.")
@@ -11192,14 +11203,15 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                 else
                 {
                     FoundationStatusMessage =
-                        TEXT("Choose an external backup location in Android Files.");
+                        TEXT("Choose an external backup location in the file picker.");
                 }
                 return;
             }
 
-            if (PendingBackupRestoreIndex != Index)
+            if (bStableKey ? PendingBackupRestoreId != Entry.BackupId : PendingBackupRestoreIndex != Index)
             {
-                PendingBackupRestoreIndex = Index;
+                if (bStableKey) PendingBackupRestoreId = Entry.BackupId;
+                else PendingBackupRestoreIndex = Index;
                 FoundationStatusMessage =
                     TEXT("Restore will replace the current world. Tap Confirm again.");
                 return;
@@ -11217,6 +11229,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                             Error))
                     {
                         PendingBackupRestoreIndex = INDEX_NONE;
+                        PendingBackupRestoreId.Reset();
                         FoundationStatusMessage =
                             TEXT("Backup validated and restored.");
                         UGameplayStatics::OpenLevel(
@@ -11225,6 +11238,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                     }
                     else
                     {
+                        PendingBackupRestoreId.Reset();
                         FoundationStatusMessage =
                             FString::Printf(
                                 TEXT("Restore failed: %s"),

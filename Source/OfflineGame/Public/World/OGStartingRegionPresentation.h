@@ -1102,6 +1102,9 @@ public:
     /** Open the existing native transaction surface for a verified World interaction. */
     bool ShowNativeObjectOffers(const FOGEntityId& Counterparty, FString& OutError);
     FName GetInteractionReturnSurface() const { return FoundationSurface; }
+    const FString& GetRecoveryStatus() const { return FoundationStatusMessage; }
+    const FString& GetBackupAwaitingConfirmation() const { return PendingBackupRestoreId; }
+    bool IsImportedBackupAwaitingConfirmation() const { return bPendingImportedBackupRestore; }
     /** Existing native HUD/presentation transition, without changing possession. */
     void SetInteractionSurface(FName Surface);
     bool ShowNativeInteractionSurface(FString& OutError);
@@ -1158,6 +1161,9 @@ private:
     UPROPERTY(Transient) TObjectPtr<class UOGNativeInteractionWidget> NativeInteractionWidget;
     UPROPERTY(Transient) TObjectPtr<class UOGNativeBattleWidget> NativeBattleWidget;
     void CloseNativeInteractionSurface();
+    bool SynchronizeSpatialRecovery(bool bShow);
+    UPROPERTY(Transient) TObjectPtr<class UOGNativeRecoveryWidget> NativeRecoveryWidget;
+    FString PendingBackupRestoreId;
     void PresentNativeWidget(class UUserWidget* Widget, int32 ZOrder);
     void DismissNativeWidget(class UUserWidget* Widget);
     bool IsNativeWidgetPresented(const class UUserWidget* Widget) const;

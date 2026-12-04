@@ -1,5 +1,14 @@
 #include "Runtime/OGAndroidBackupDocumentBridge.h"
 #include "HAL/FileManager.h"
+#include "Misc/Paths.h"
+
+#if PLATFORM_WINDOWS
+#include "Framework/Application/SlateApplication.h"
+#include "Windows/WindowsHWrapper.h"
+#include "Windows/AllowWindowsPlatformTypes.h"
+#include <commdlg.h>
+#include "Windows/HideWindowsPlatformTypes.h"
+#endif
 
 #if PLATFORM_ANDROID
 #include "Android/AndroidApplication.h"
@@ -8,6 +17,88 @@
 
 namespace
 {
+#if PLATFORM_WINDOWS
+FName DesktopTransferState = TEXT("idle");
+FString DesktopTransferDetail;
+
+bool ChooseWindowsBackup(bool bSaving, const FString& SuggestedName, FString& OutPath, FString& Error)
+{
+    TArray<WIDECHAR> Filename;
+    Filename.SetNumZeroed(32768);
+    if (!SuggestedName.IsEmpty()) FCStringWide::Strncpy(Filename.GetData(), *SuggestedName, Filename.Num());
+    constexpr WIDECHAR Filter[] = L"NoWorld backup (*.db)\0*.db\0\0";
+    OPENFILENAMEW Dialog{};
+    Dialog.lStructSize = sizeof(Dialog);
+    if (FSlateApplication::IsInitialized())
+        Dialog.hwndOwner = static_cast<HWND>(FSlateApplication::Get().FindBestParentWindowHandleForDialogs(nullptr));
+    Dialog.lpstrFile = Filename.GetData();
+    Dialog.nMaxFile = Filename.Num();
+    Dialog.lpstrFilter = Filter;
+    Dialog.lpstrDefExt = L"db";
+    Dialog.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_NOFOLLOWLINKS |
+        (bSaving ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+
+    const bool bChosen = bSaving ? !!::GetSaveFileNameW(&Dialog) : !!::GetOpenFileNameW(&Dialog);
+    if (bChosen)
+    {
+        OutPath = Filename.GetData();
+        return true;
+    }
+    const uint32 Failure = ::CommDlgExtendedError();
+    if (Failure != 0)
+    {
+        Error = FString::Printf(TEXT("Windows could not open the backup picker (%u)."), Failure);
+        DesktopTransferState = TEXT("error");
+        DesktopTransferDetail = Error;
+        return false;
+    }
+    DesktopTransferState = TEXT("cancelled");
+    DesktopTransferDetail = TEXT("Backup selection cancelled.");
+    return true;
+}
+
+bool CopyWindowsBackup(const FString& Source, const FString& Destination, FName Success, FString& Error)
+{
+    auto& Files = IFileManager::Get();
+    const FString Canonical = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("OfflineGame"), TEXT("WorldState.db"));
+    if (!Files.FileExists(*Source))
+    {
+        Error = TEXT("The selected backup document is no longer available.");
+        DesktopTransferState = TEXT("error");
+        DesktopTransferDetail = Error;
+        return false;
+    }
+    if (FPaths::IsSamePath(Destination, Canonical) || FPaths::IsSamePath(Source, Canonical) ||
+        FPaths::IsSamePath(Destination, Canonical + TEXT("-wal")) ||
+        FPaths::IsSamePath(Destination, Canonical + TEXT("-shm")) ||
+        FPaths::IsSamePath(Source, Canonical + TEXT("-wal")) ||
+        FPaths::IsSamePath(Source, Canonical + TEXT("-shm")))
+    {
+        Error = TEXT("Select a backup document, outside the live World database.");
+        DesktopTransferState = TEXT("error");
+        DesktopTransferDetail = Error;
+        return false;
+    }
+
+    if (!FPaths::IsSamePath(Source, Destination))
+    {
+        const FString Staging = Destination + TEXT(".") + FGuid::NewGuid().ToString(EGuidFormats::Digits) + TEXT(".tmp");
+        if (Files.Copy(*Staging, *Source, false) != COPY_OK ||
+            !Files.Move(*Destination, *Staging, true))
+        {
+            Files.Delete(*Staging, false, true);
+            Error = TEXT("Could not copy the selected backup document.");
+            DesktopTransferState = TEXT("error");
+            DesktopTransferDetail = Error;
+            return false;
+        }
+    }
+    DesktopTransferState = Success;
+    DesktopTransferDetail = FPaths::GetCleanFilename(Destination);
+    return true;
+}
+#endif
+
 #if PLATFORM_ANDROID
 bool CallPickerMethod(
     const char* MethodName,
@@ -92,8 +183,12 @@ bool FOGAndroidBackupDocumentBridge::LaunchExport(
         "(Ljava/lang/String;Ljava/lang/String;)V",
         { IFileManager::Get().ConvertToAbsolutePathForExternalAppForRead(*SourceBackupPath), SuggestedFileName },
         OutError);
+#elif PLATFORM_WINDOWS
+    FString Destination;
+    if (!ChooseWindowsBackup(true, SuggestedFileName, Destination, OutError)) return false;
+    return Destination.IsEmpty() || CopyWindowsBackup(SourceBackupPath, Destination, TEXT("exported"), OutError);
 #else
-    OutError = TEXT("External document export is available on Android.");
+    OutError = TEXT("External document export requires a supported platform picker.");
     return false;
 #endif
 }
@@ -115,8 +210,12 @@ bool FOGAndroidBackupDocumentBridge::LaunchImport(
         "(Ljava/lang/String;)V",
         { IFileManager::Get().ConvertToAbsolutePathForExternalAppForWrite(*InternalDestinationPath) },
         OutError);
+#elif PLATFORM_WINDOWS
+    FString Source;
+    if (!ChooseWindowsBackup(false, FString(), Source, OutError)) return false;
+    return Source.IsEmpty() || CopyWindowsBackup(Source, InternalDestinationPath, TEXT("imported"), OutError);
 #else
-    OutError = TEXT("External document import is available on Android.");
+    OutError = TEXT("External document import requires a supported platform picker.");
     return false;
 #endif
 }
@@ -169,6 +268,9 @@ FName FOGAndroidBackupDocumentBridge::GetTransferState(
     return State.IsEmpty()
         ? FName(TEXT("idle"))
         : FName(*State);
+#elif PLATFORM_WINDOWS
+    OutDetail = DesktopTransferDetail;
+    return DesktopTransferState;
 #else
     return FName(TEXT("unsupported"));
 #endif
