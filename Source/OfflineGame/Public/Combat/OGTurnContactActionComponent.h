@@ -46,6 +46,10 @@ public:
      * Used only for camera composition, never targeting or damage authority. */
     FOGEntityId GetPendingBattleId() const
     { return bStaged ? BattleId : FOGEntityId(); }
+    const FOGResolvedCombatAction* ReadStagedAction(const FOGEntityId& Encounter, const FOGEntityId& Source) const
+    {
+        return bStaged && BattleId == Encounter && StagedAction.SourceUnitId == Source ? &StagedAction : nullptr;
+    }
     FOGEntityId GetPendingActionReceipt() const
     { return bStaged ? StagedAction.ActionId : FOGEntityId(); }
     FOGEntityId GetPendingPrimaryTarget() const
