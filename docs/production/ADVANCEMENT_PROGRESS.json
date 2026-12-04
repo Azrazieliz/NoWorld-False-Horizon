@@ -5472,9 +5472,31 @@
       "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "ba2e1e4546dcf775ce443ebaa6d7fef48e2a6f7c",
+      "system_ids": [
+        "M02",
+        "M13",
+        "M17",
+        "M18"
+      ],
+      "result": "The live World interact action and VR ray now resolve actual ecology instance hits to stable population IDs and installed reusable harvest definitions. Direct collection uses the original blocking hit. Motion-based collection requires the original authored contact and a physical tool-socket sweep. The current owned character's installed tool and learned-skill state are rechecked before the existing atomic source removal, exact resource credit and durable receipt. The World HUD exposes the action and result.",
+      "remaining_player_visible_work": "Physical item and containment outcomes, discovery-backed delegation and causal population replenishment remain open. No tool, ecosystem yield, or character content was authored.",
+      "source_paths": [
+        "Source/OfflineGame/Private/Runtime/OGImmersivePresentationSubsystem.cpp",
+        "Source/OfflineGame/Private/World/OGEcologyHarvest.cpp",
+        "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp",
+        "Source/OfflineGame/Public/World/OGEcologyHarvest.h",
+        "Source/OfflineGame/Public/World/OGStartingRegionPresentation.h"
+      ],
+      "five_star_reused_runtime": "Existing Gate02 physical instance resolver and SQLite harvest transaction, canonical inventory and skill records, shared original motion events, native World and OpenXR interaction input.",
+      "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "83c3607048d6c9656cdf53945fa307a3538c8a06",
+  "continuation_last_source_commit": "ba2e1e4546dcf775ce443ebaa6d7fef48e2a6f7c",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
