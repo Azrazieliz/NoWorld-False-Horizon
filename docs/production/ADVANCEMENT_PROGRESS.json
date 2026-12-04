@@ -5832,9 +5832,36 @@
       "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "dc188eb5e08195236a1e894393293be355c72c61",
+      "system_ids": [
+        "M03",
+        "M09",
+        "M28",
+        "M32"
+      ],
+      "result": "Eligible Ruler Commands can restore actual missing health or deploy a living, embodied reserve in its true succession lane. Authorized replacements return the current occupant to reserve with its state intact, and the ordinary entry and reserve reactions settle through the existing executor. Costs, changed vitality, reactions, victory outcomes and the recovery checkpoint use the same canonical transaction.",
+      "remaining_player_visible_work": "Hostile field commands and resurrection still require exact source and continuity integration.",
+      "source_paths": [
+        "Source/OfflineGame/Private/Combat/OGCombatActionJournal.cpp",
+        "Source/OfflineGame/Private/Combat/OGCombatRewardDefinition.cpp",
+        "Source/OfflineGame/Private/Combat/OGCombatVitalityService.cpp",
+        "Source/OfflineGame/Private/Combat/OGRulerTurnCommand.cpp",
+        "Source/OfflineGame/Private/Combat/OGTurnBattle.cpp",
+        "Source/OfflineGame/Private/Runtime/OGGameCoreRulerTurnCommands.cpp",
+        "Source/OfflineGame/Private/UI/OGNativeBattleWidget.cpp",
+        "Source/OfflineGame/Public/Combat/OGCombatActionJournal.h",
+        "Source/OfflineGame/Public/Combat/OGRulerTurnCommand.h",
+        "Source/OfflineGame/Public/Combat/OGTurnBattle.h"
+      ],
+      "five_star_reused_runtime": "Existing native healing, real actor bindings, succession and trigger engine, combat action journal, reward and WorldStore vitality persistence.",
+      "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "1f3c1f52b27812a42640c38913392728dd19be15",
+  "continuation_last_source_commit": "dc188eb5e08195236a1e894393293be355c72c61",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
