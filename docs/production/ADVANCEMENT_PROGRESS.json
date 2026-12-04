@@ -5212,9 +5212,35 @@
       "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "bb9eece379f6af24cb910c24f2a9c7efb931a1c0",
+      "system_ids": [
+        "M03",
+        "M09",
+        "M14",
+        "M33"
+      ],
+      "result": "Native battle Tactics now edits an ordered reusable global policy library and scoped policies for an exact owned lineup, including reserves. The existing Auto entry point applies compatible team rules before global rules, supports acting and target HP conditions, and uses the selected Balanced, Pressure or Recovery preset to rank remaining legal actions. Existing saved single-list rules reopen as a global policy. Actions still use the existing validator and shared physical contact stage.",
+      "remaining_player_visible_work": "Integrate the turn timeline, 1×/2×/3× playback and history-backed combat recap, and finish the other pending systemic encounter and HUD functions. This policy slice completes the library, editing, compatibility and legal fallback requirements without freezing their parent milestones.",
+      "source_paths": [
+        "Source/OfflineGame/Private/Combat/OGNativeBattleCommands.cpp",
+        "Source/OfflineGame/Private/Combat/OGPlayerTurnTactics.cpp",
+        "Source/OfflineGame/Private/Runtime/OGGameCoreSubsystem.cpp",
+        "Source/OfflineGame/Private/UI/OGNativeBattleWidget.cpp",
+        "Source/OfflineGame/Private/World/OGGate12ActualOpponentTurns.cpp",
+        "Source/OfflineGame/Public/Combat/OGNativeBattleCommands.h",
+        "Source/OfflineGame/Public/Combat/OGPlayerTurnTactics.h",
+        "Source/OfflineGame/Public/Runtime/OGGameCoreSubsystem.h",
+        "Source/OfflineGame/Public/UI/OGNativeBattleWidget.h"
+      ],
+      "five_star_reused_runtime": "Existing player profile file and settings notification, owned participant authority, native battle commands, canonical combat validation and UMG battle widget.",
+      "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "071e817689820e2749e916acebc67cfe917477e1",
+  "continuation_last_source_commit": "bb9eece379f6af24cb910c24f2a9c7efb931a1c0",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
