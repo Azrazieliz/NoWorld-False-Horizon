@@ -5607,9 +5607,31 @@
       "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "34c7ff8cefa6b5352f754ada27098bbbadce1f5f",
+      "system_ids": [
+        "M03",
+        "M09",
+        "M33"
+      ],
+      "result": "Native Turn combat and Settings expose Full, Shortened, First time, Skip during Auto and Off for Ultimate camera presentation independently of turn speed. Framing uses the real staged combatant and target. Viewed branches persist by approved skill and motion after actual action commitment. Reduced-motion and tracked VR preserve the player's view.",
+      "remaining_player_visible_work": "This closes the generic Turn Ultimate camera control. Remaining cinematic content, tailored shot assets and additional combat presentation scope are open.",
+      "source_paths": [
+        "Source/OfflineGame/Private/Combat/OGTurnContactActionComponent.cpp",
+        "Source/OfflineGame/Private/UI/OGNativeBattleWidget.cpp",
+        "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp",
+        "Source/OfflineGame/Private/World/OGTurnCinematicPresentation.cpp",
+        "Source/OfflineGame/Public/Combat/OGTurnContactActionComponent.h",
+        "Source/OfflineGame/Public/World/OGStartingRegionPresentation.h"
+      ],
+      "five_star_reused_runtime": "Current local profile, original turn contact animation and receipt, canonical typed ultimate skill sets, collision-safe third-person camera, the native battle widget and existing settings action.",
+      "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "f0c5bc0cdf104cb233789c4591ce0adfdc0e8f10",
+  "continuation_last_source_commit": "34c7ff8cefa6b5352f754ada27098bbbadce1f5f",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
