@@ -5269,9 +5269,33 @@
       "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "fb8bd5160424db0edec9f8940a93044f2b41183a",
+      "system_ids": [
+        "M03",
+        "M09",
+        "M32"
+      ],
+      "result": "The existing battle engine records actual HP loss after barriers and overkill, tagged shared periodic damage, and effective restoration by source combatant. The native Turn result panel displays each real owned participant’s direct damage, damage over time and healing. Encounter checkpoint v3 preserves the aggregates through trimmed logs and continues to load v1/v2 checkpoints, recovering legacy actual healing and telling players when historical totals are incomplete.",
+      "remaining_player_visible_work": "Finish independent authored cinematic controls and other native battle presentation behavior. Providers with specialized periodic execution must pass their periodic kind through the shared damage entry point where their existing mechanics supply it.",
+      "source_paths": [
+        "Source/OfflineGame/Private/Combat/OGCombatLog.cpp",
+        "Source/OfflineGame/Private/Combat/OGNativeCombatCheckpoint.cpp",
+        "Source/OfflineGame/Private/Combat/OGTurnBattle.cpp",
+        "Source/OfflineGame/Private/Combat/OGTurnBattleNativeEffects.cpp",
+        "Source/OfflineGame/Private/Combat/OGTurnBattleWorldEffects.cpp",
+        "Source/OfflineGame/Private/UI/OGNativeBattleWidget.cpp",
+        "Source/OfflineGame/Public/Combat/OGCombatLog.h",
+        "Source/OfflineGame/Public/Combat/OGTurnBattle.h"
+      ],
+      "five_star_reused_runtime": "Existing authoritative damage and healing entry points, registered periodic effect dispatch, native battle log and encounter checkpoint codec, UMG result panel and compact number formatter.",
+      "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "d0ba1baf9b9590fd15f7dc2a2bcda7fb2c9cafe8",
+  "continuation_last_source_commit": "fb8bd5160424db0edec9f8940a93044f2b41183a",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
