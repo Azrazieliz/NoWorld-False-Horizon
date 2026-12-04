@@ -5190,9 +5190,31 @@
       "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "071e817689820e2749e916acebc67cfe917477e1",
+      "system_ids": [
+        "M24",
+        "M25",
+        "M26"
+      ],
+      "result": "Subject-bound quest acceptance, local completion and dialogue choices atomically record explicitly authored facts witnessed about the actual interacting Ruler or Manifestation in canonical KnowledgeFact records. Later authored quest and dialogue choices can branch on the resident’s subject-specific knowledge. Review conditions are checked again under the command’s existing transaction.",
+      "remaining_player_visible_work": "Route subject-specific knowledge into the remaining NPC and faction choices where authored policy requires it; expose results in existing native narrative and diplomacy surfaces.",
+      "source_paths": [
+        "Source/OfflineGame/Private/Narrative/OGNarrativeCatalog.cpp",
+        "Source/OfflineGame/Private/Narrative/OGNarrativeFingerprint.cpp",
+        "Source/OfflineGame/Private/Narrative/OGNarrativeKnowledge.cpp",
+        "Source/OfflineGame/Private/Narrative/OGNarrativeKnowledge.h",
+        "Source/OfflineGame/Private/Narrative/OGNarrativeService.cpp",
+        "Source/OfflineGame/Public/Narrative/OGNarrativeService.h"
+      ],
+      "five_star_reused_runtime": "Existing native narrative catalog and fingerprints, contact bindings, WorldStore KnowledgeFact records and narrative transactions.",
+      "status": "SOURCE_IMPLEMENTED_NOT_NATIVE_BUILT_NOT_OWNER_ACCEPTED",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "770a12bca833534066a7dda3144e5fe536211f71",
+  "continuation_last_source_commit": "071e817689820e2749e916acebc67cfe917477e1",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
