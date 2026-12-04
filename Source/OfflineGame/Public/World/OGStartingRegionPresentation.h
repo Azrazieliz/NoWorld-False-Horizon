@@ -1123,6 +1123,8 @@ public:
     /** Content-driven World interactions enter the actual native HUD surface. */
     UFUNCTION(BlueprintCallable, Category="OfflineGame|Ruler|UMG")
     bool ShowNativeRulerSurface(FString& OutError);
+    bool HasRetainedOwnedEncounter() const;
+    bool ResumeRetainedOwnedEncounter(FString& OutError);
     /** Open the existing native transaction surface for a verified World interaction. */
     bool ShowNativeObjectOffers(const FOGEntityId& Counterparty, FString& OutError);
     FName GetInteractionReturnSurface() const { return FoundationSurface; }

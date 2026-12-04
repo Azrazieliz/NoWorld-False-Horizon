@@ -11418,6 +11418,13 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
     }
     if (BoxName == FName(TEXT("OG.Ruler.World")))
     {
+        if (HasRetainedOwnedEncounter())
+        {
+            FString Error;
+            if (ResumeRetainedOwnedEncounter(Error)) FoundationStatusMessage.Reset();
+            else FoundationStatusMessage = MoveTemp(Error);
+            return;
+        }
         // Canvas and native UMG must share the SAME validated owner and
         // presentation transaction. The old Canvas route bypassed the real
         // Ruler session and allowed an unbound player to enter World Mode.

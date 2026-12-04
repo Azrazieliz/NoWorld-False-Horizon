@@ -2,6 +2,7 @@
 // This is not the diagnostic black-screen arena and does not create an enemy,
 // a phantom-owned Manifestation, an animation or a second gameplay executor.
 #include "World/OGStartingRegionPresentation.h"
+#include "Persistence/OGWorldStore.h"
 #include "Koikatsu/OGLuminousV3PlayableCharacter.h"
 #include "Characters/OGContentCharacterActors.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
@@ -22,6 +23,27 @@
 
 namespace
 {
+const FOGCombatUnitState* FindRetainedBattleParticipant(const APlayerController* Player, UGameInstance* Game)
+{
+    const auto* Pawn = Player ? Cast<AOGWorldPrototypeCharacter>(Player->GetPawn()) : nullptr;
+    const auto* Binding = Pawn ? Pawn->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>() : nullptr;
+    const auto* Core = Game ? Game->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
+    const auto* Session = Game ? Game->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
+    const auto* Battle = Core && Core->IsCoreReady() ? Core->GetOwnedLuminousTurnBattle() : nullptr;
+    if (!Player || !Player->IsLocalController() || !Pawn || !Binding || !Session ||
+        !Session->IsBoundToStoredRuler() || !Battle || Core->GetOwnedBattleRulerId() != Session->BoundRulerId)
+        return nullptr;
+
+    const auto& State = Battle->GetState();
+    const FOGEntityId UnitId = Binding->GetBoundUnitId();
+    if (State.Status != EOGTurnBattleStatus::Running || !UnitId.IsValid() || !Binding->IsBoundTo(State.BattleId, UnitId))
+        return nullptr;
+    bool bOwned = false;
+    FString Error;
+    if (!Core->TryIsPlayerBattleParticipant(UnitId, bOwned, Error) || !bOwned) return nullptr;
+    return State.Units.FindByPredicate([&](const auto& Unit) { return Unit.UnitEntityId == UnitId; });
+}
+
 bool MatchesActualOwnedLuminousBody(const AOGWorldPrototypeCharacter* Character,
     const UOGGate12RulerSessionSubsystem& Session, const FOGCombatUnitState& Unit)
 {
@@ -33,6 +55,63 @@ bool MatchesActualOwnedLuminousBody(const AOGWorldPrototypeCharacter* Character,
         (Content && Content->IsBoundToOwnedCombatUnit(Session.BoundRulerId,
             Unit.UnitEntityId, Unit.SkillSet.CurrentForm));
 }
+}
+
+bool AOGWorldPresentationHud::HasRetainedOwnedEncounter() const
+{
+    return FoundationSurface == TEXT("ruler") && FindRetainedBattleParticipant(PlayerOwner, GetGameInstance());
+}
+
+bool AOGWorldPresentationHud::ResumeRetainedOwnedEncounter(FString& OutError)
+{
+    OutError.Reset();
+    auto* Game = GetGameInstance();
+    auto* Session = Game ? Game->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
+    auto* Core = Game ? Game->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
+    auto* Store = Core ? Core->GetWorldStore() : nullptr;
+    const auto* Retained = FindRetainedBattleParticipant(PlayerOwner, Game);
+    auto* Character = PlayerOwner ? Cast<AOGWorldPrototypeCharacter>(PlayerOwner->GetPawn()) : nullptr;
+    if (FoundationSurface != TEXT("ruler") || !Session || !Store || !Store->IsOpen() ||
+        Store->IsWriteTransactionActive() || !Retained || !Character)
+    {
+        OutError = TEXT("The current encounter is no longer available to resume.");
+        return false;
+    }
+
+    const FOGEntityId RetainedId = Retained->UnitEntityId;
+    const FOGContentId RetainedIdentity = Retained->IdentityId;
+    const FOGEntityId Previous = Session->SelectedManifestationId;
+    const FOGContentId PreviousIdentity = Session->SelectedIdentityId;
+    const auto PreviousPage = Session->CurrentDestination;
+    const bool bRuler = RetainedId == Session->BoundRulerId;
+    const bool bChangedSelection = bRuler ? Previous.IsValid() : Previous != RetainedId;
+    if (bChangedSelection)
+    {
+        const bool bSelected = bRuler ? Session->SelectRulerForWorld(OutError) :
+            Session->SelectOwnedManifestation(RetainedIdentity, RetainedId, OutError);
+        if (!bSelected) return false;
+    }
+
+    FOGEntityId Controlled;
+    if (!Character->ReadControlledCanonicalBattleUnit(Controlled, OutError) || Controlled != RetainedId ||
+        !Session->EnterWorld(OutError))
+    {
+        FString RecoveryError;
+        if (bChangedSelection)
+        {
+            if (Previous.IsValid()) Session->SelectOwnedManifestation(PreviousIdentity, Previous, RecoveryError);
+            else Session->SelectRulerForWorld(RecoveryError);
+        }
+        Session->CurrentDestination = PreviousPage;
+        Session->ReturnToRuler(RecoveryError);
+        if (OutError.IsEmpty()) OutError = TEXT("The possessed encounter character could not be restored.");
+        return false;
+    }
+    Session->CurrentDestination = PreviousPage;
+    Character->SetFoundationSettingsOpen(false);
+    Character->SetFoundationPauseMenuOpen(false);
+    SetFoundationSurface(TEXT("world"));
+    return true;
 }
 
 bool AOGWorldPrototypeCharacter::SelectOwnedLuminousBattleTarget(
