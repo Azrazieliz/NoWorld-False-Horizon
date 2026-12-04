@@ -5746,9 +5746,39 @@
       "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
       "counted_as_completed_system": false,
       "saved_date": "2026-12-04"
+    },
+    {
+      "source_commit": "6237e2a5f930625e5461b13a6e89f0f128316e06",
+      "system_ids": [
+        "M03",
+        "M04",
+        "M09",
+        "M32"
+      ],
+      "result": "An exact occupied copy can be selected as the single Leader in an owned Turn formation, and authored encounter rosters can declare a leader. Native leader-only passive triggers use that same team contract, support assembly requirements and resolve allied effects across active characters and living reserves where permitted. Existing tagged saves and default formations remain readable.",
+      "remaining_player_visible_work": "Ruler Command loadout and manual-clear battle setup replay remain open in Turn combat.",
+      "source_paths": [
+        "Source/OfflineGame/Private/Combat/OGNativeCombatCheckpoint.cpp",
+        "Source/OfflineGame/Private/Combat/OGNativeCombatPassive.cpp",
+        "Source/OfflineGame/Private/Combat/OGNativeEncounterDefinition.cpp",
+        "Source/OfflineGame/Private/Combat/OGTurnBattle.cpp",
+        "Source/OfflineGame/Private/Combat/OGTurnBattleNativeAbilities.cpp",
+        "Source/OfflineGame/Private/Combat/OGTurnBattleNativePassives.cpp",
+        "Source/OfflineGame/Private/Combat/OGTurnFormationPresets.cpp",
+        "Source/OfflineGame/Private/UI/OGGate12NativeRulerFormation.cpp",
+        "Source/OfflineGame/Private/UI/OGNativeBattleFormation.cpp",
+        "Source/OfflineGame/Public/Combat/OGNativeCombatPassive.h",
+        "Source/OfflineGame/Public/Combat/OGNativeEncounterDefinition.h",
+        "Source/OfflineGame/Public/Combat/OGTurnBattle.h",
+        "Source/OfflineGame/Public/Combat/OGTurnFormationPresets.h"
+      ],
+      "five_star_reused_runtime": "Saved formation editor, existing native trigger and ability executor, canonical participant and roster state, reserve inspection and tagged battle checkpoints.",
+      "status": "IMPLEMENTED_FROZEN_AWAITING_PHONE_TEST",
+      "counted_as_completed_system": false,
+      "saved_date": "2026-12-04"
     }
   ],
-  "continuation_last_source_commit": "03db010cab8c7da85f0547e47a5bf9437b5c2bb7",
+  "continuation_last_source_commit": "6237e2a5f930625e5461b13a6e89f0f128316e06",
   "continuation_required_read_order": [
     "docs/production/NOWORLD_7STAR_AUTHORITY.md",
     "docs/production/ADVANCEMENT_PROGRESS.json",
