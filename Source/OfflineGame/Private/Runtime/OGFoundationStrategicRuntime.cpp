@@ -224,6 +224,21 @@ bool FOGFoundationStrategicRuntime::Execute(FOGFoundationStrategicContext& Conte
         if (!CheckOwnedProject(Store, Context.OwnerId, C.SubjectId, Before, Error)) return false;
         bOk = FOGProjectService(Store).RefreshProject(C.SubjectId, C.WorldTick, After, Error);
         Result.bChanged = Before.Status != After.Status || Before.ProgressBps != After.ProgressBps;
+        if (bOk && Result.bChanged)
+        {
+            auto Outcome = MakeShared<FJsonObject>();
+            FString Label = TEXT("Project");
+            TSharedPtr<FJsonObject> Order;
+            FString AuthoredLabel;
+            if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(After.PayloadJson), Order) && Order &&
+                Order->TryGetStringField(TEXT("display_name"), AuthoredLabel) && !AuthoredLabel.IsEmpty())
+                Label = MoveTemp(AuthoredLabel);
+            const TCHAR* Status = After.Status == EOGProjectStatus::Completed ? TEXT("completed") :
+                After.Status == EOGProjectStatus::Failed ? TEXT("failed") : TEXT("advanced");
+            Outcome->SetStringField(TEXT("summary"), FString::Printf(TEXT("%s %s."), *Label, Status));
+            Outcome->SetNumberField(TEXT("progress_bps"), After.ProgressBps);
+            Result.OutcomeJson = Serialize(Outcome);
+        }
         break;
     }
     case EOGFoundationStrategicAction::StartDispatch:

@@ -359,6 +359,13 @@ public:
         const FOGEntityId&, bool&, FOGReportRecord&, FString&) const = 0;
     virtual bool ListReportsByOwner(
         const FOGEntityId&, TArray<FOGReportRecord>&, FString&) const = 0;
+    virtual bool ListUnreadReportsByOwner(const FOGEntityId& Owner, int32 MinimumPriority,
+        TArray<FOGReportRecord>& Out, FString& Error) const
+    {
+        if (!ListReportsByOwner(Owner, Out, Error)) return false;
+        Out.RemoveAll([&](const auto& Report) { return Report.bAcknowledged || Report.Priority < MinimumPriority; });
+        return true;
+    }
     virtual bool UpsertReportDelivery(
         const FOGReportDeliveryRecord&, FString&) = 0;
     virtual bool TryReadReportDelivery(

@@ -1162,6 +1162,8 @@ private:
     UPROPERTY(Transient) TObjectPtr<class UOGNativeBattleWidget> NativeBattleWidget;
     void CloseNativeInteractionSurface();
     bool SynchronizeSpatialRecovery(bool bShow);
+    void SynchronizeUrgentReportOverlay(bool bShow);
+    UPROPERTY(Transient) TObjectPtr<class UOGUrgentReportWidget> UrgentReportOverlay;
     UPROPERTY(Transient) TObjectPtr<class UOGNativeRecoveryWidget> NativeRecoveryWidget;
     FString PendingBackupRestoreId;
     void PresentNativeWidget(class UUserWidget* Widget, int32 ZOrder);
