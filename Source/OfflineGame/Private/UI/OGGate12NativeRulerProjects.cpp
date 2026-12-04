@@ -221,6 +221,11 @@ void UOGGate12NativeRulerWidget::BuildTerritoryProjectOrders(const UOGGate12Rule
                 AddMessage(Content, FString::Printf(TEXT("%s / %s / %.2f%%"),
                     *SavedOrderLabel(Phase.PayloadJson, Phase.PhaseId), *Phase.Status.ToString(),
                     Phase.ProgressBps / 100.0), 15);
+                TSharedPtr<FJsonObject> Details;
+                FString Reason;
+                if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Phase.PayloadJson), Details) &&
+                    Details && Details->TryGetStringField(TEXT("outcome_reason"), Reason) && !Reason.IsEmpty())
+                    AddMessage(Content, Reason, 15, ProjectWarning);
             }
         }
     }
@@ -289,6 +294,25 @@ void UOGGate12NativeRulerWidget::BuildTerritoryProjectOrders(const UOGGate12Rule
             AddMessage(Content, FString::Printf(TEXT("%s / ticks %lld–%lld after issuance"),
                 *Phase.DisplayName.ToString(), static_cast<long long>(Phase.StartOffsetWorldTicks),
                 static_cast<long long>(Phase.ResolveOffsetWorldTicks)), 15);
+            if (!Phase.Plan.IsConfigured()) continue;
+            for (const FOGContentId& Prerequisite : Phase.Plan.RequiredEarlierPhases)
+            {
+                const auto* Previous = Definition->Phases.FindByPredicate(
+                    [&](const auto& Row) { return Row.PhaseId == Prerequisite; });
+                const FString Label = Previous ? Previous->DisplayName.ToString() : Prerequisite.ToString();
+                AddMessage(Content, TEXT("Requires completion of ") + Label, 15);
+            }
+            auto AddAmounts = [&](const TCHAR* Label, const TArray<FOGProjectResourceCost>& Amounts)
+            {
+                for (const auto& Row : Amounts)
+                    AddMessage(Content, FString::Printf(TEXT("%s %lld %s"), Label,
+                        static_cast<long long>(Row.Amount), *Row.ResourceId.ToString()), 15);
+            };
+            AddAmounts(TEXT("Minimum balance"), Phase.Plan.MinimumBalances);
+            AddAmounts(TEXT("Consumes at resolution"), Phase.Plan.Consumes);
+            AddAmounts(TEXT("Produces at resolution"), Phase.Plan.Produces);
+            AddMessage(Content, Phase.Plan.bOptional ? TEXT("Skipped if requirements are unmet at its deadline.") :
+                TEXT("Order fails if requirements are unmet at this deadline."), 15);
         }
         AddAction(Content, TEXT("ISSUE ORDER"), TEXT("project-orders/confirm/") + PendingProjectReviewId.ToString(), bAffordable);
         AddAction(Content, TEXT("CANCEL REVIEW"), TEXT("project-orders/cancel"));
@@ -377,17 +401,9 @@ void UOGGate12NativeRulerWidget::HandleTerritoryProjectAction(const FString& Act
             const FString Name = Definition->DisplayName.ToString();
             FOGEntityId ProjectId, ScheduleId;
             if (Definition->Issue(*Runtime.Store, *Runtime.Strategy, Context.OwnerId, Context.TerritoryId,
-                    Runtime.Tick, ProjectId, ScheduleId, Error))
+                    Runtime.Tick, ProjectId, ScheduleId, Error, Runtime.Clock))
             {
                 ProjectOrderFeedback = Name + TEXT(" order saved.");
-                if (ScheduleId.IsValid() &&
-                    !Runtime.Clock->RegisterDueAction(ScheduleId, FOGFoundationStrategicRuntime::DueResolverKey(),
-                        Context.OwnerId, 0, 0, false, false, Error))
-                {
-                    ProjectOrderFeedback += TEXT(" Automatic completion is pending. Refresh project progress to retry.");
-                    if (!Error.IsEmpty()) ProjectOrderFeedback += TEXT(" ") + Error;
-                    Error.Reset();
-                }
             }
         }
     }
