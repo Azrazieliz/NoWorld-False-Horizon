@@ -12,6 +12,8 @@ class UBorder;
 class UTextBlock;
 class FOGTurnBattle;
 class UOGGate12RulerSessionSubsystem;
+class UOGGameCoreSubsystem;
+struct FOGTurnBattleState;
 class UProgressBar;
 class UScrollBox;
 class UWrapBox;
@@ -40,11 +42,21 @@ public:
     void RefreshBattle() { Signature.Reset(); Refresh(); }
     bool IsForCharacter(const AOGWorldPrototypeCharacter* InCharacter) const;
     void Activate(FName Command,int32 TargetIndex);
+    void CloseTurnInspection();
 protected:
     virtual void NativeConstruct() override;
+    virtual void NativeDestruct() override;
     virtual void NativeTick(const FGeometry& Geometry,float DeltaSeconds) override;
 private:
     void Refresh();
+    void ActivateFormationInspection(FName Command, int32 UnitIndex);
+    void RenderFormationInspection(const FOGTurnBattle& Battle, const UOGGate12RulerSessionSubsystem& Session,
+        const UOGGameCoreSubsystem& Core);
+    FString ReadImmediateSuccessor(const FOGTurnBattleState& State, const FOGCombatUnitState& Unit,
+        const UOGGate12RulerSessionSubsystem& Session) const;
+    FOGEntityId InspectedBattle, InspectedUnit;
+    int32 InspectedTeam = INDEX_NONE;
+    bool bInspectDeepReserves = false;
     void RefreshTurnTimeline(const FOGTurnBattle& Battle, const UOGGate12RulerSessionSubsystem& Session,
         const FOGCombatUnitState& Source, int32 Rate);
     void ShowTurnTactics(const FOGNativeBattleCommandSet& Set, float Width);

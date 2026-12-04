@@ -344,6 +344,8 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
     OnCanonicalRuntimeReleasing.Broadcast();
     // Combat callbacks borrow live canonical Registry/WorldStore authority.
     OwnedLuminousTurnBattle.Reset();
+    TurnInspectionOwner.Reset();
+    TurnInspectionBattleId = FOGEntityId();
     PlayerTurnAutoBattleId=FOGEntityId();
     ActiveCombatRulerId = FOGEntityId();
     bReleasingCanonicalRuntime = false;
@@ -1040,18 +1042,63 @@ bool UOGGameCoreSubsystem::PrepareDisplayMediumTransition(FString& Error)
             Error = TEXT("Wait for the committed encounter action to settle.");
             return false;
         }
-        const auto& State = OwnedLuminousTurnBattle->GetState();
-        for (const FOGCombatUnitState& Unit : State.Units)
-            if (const auto* Body = UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),
-                State.BattleId, Unit.UnitEntityId))
-                if (const auto* Contact = Body->FindComponentByClass<UOGTurnContactActionComponent>();
-                    Contact && Contact->IsAwaitingAuthoredContact())
-                {
-                    Error = TEXT("Wait for the current turn motion to settle.");
-                    return false;
-                }
+        if (HasStagedTurnMotion(OwnedLuminousTurnBattle->GetState()))
+        {
+            Error = TEXT("Wait for the current turn motion to settle.");
+            return false;
+        }
     }
     return FlushCanonicalClockBoundary(Error);
+}
+
+bool UOGGameCoreSubsystem::HasStagedTurnMotion(const FOGTurnBattleState& State) const
+{
+    for (const FOGCombatUnitState& Unit : State.Units)
+        if (const auto* Body = UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),
+            State.BattleId, Unit.UnitEntityId))
+            if (const auto* Contact = Body->FindComponentByClass<UOGTurnContactActionComponent>();
+                Contact && Contact->IsAwaitingAuthoredContact()) return true;
+    return false;
+}
+
+bool UOGGameCoreSubsystem::IsNativeTurnInspectionPaused() const
+{
+    const auto* Battle = GetOwnedLuminousTurnBattle();
+    return TurnInspectionOwner.IsValid() && Battle && Battle->GetState().BattleId == TurnInspectionBattleId &&
+        Battle->GetState().Status == EOGTurnBattleStatus::Running &&
+        Battle->GetState().ExecutionMode == EOGCombatExecutionMode::Turn;
+}
+
+bool UOGGameCoreSubsystem::SetNativeTurnInspection(UObject* Owner, bool bPause, FString& Error)
+{
+    Error.Reset();
+    if (!IsInGameThread() || !Owner) return false;
+    if (!bPause)
+    {
+        if (TurnInspectionOwner.Get() == Owner)
+        {
+            TurnInspectionOwner.Reset();
+            TurnInspectionBattleId = FOGEntityId();
+        }
+        return true;
+    }
+    const auto* Battle = GetOwnedLuminousTurnBattle();
+    if (!bCoreReady || bReleasingCanonicalRuntime || !Battle || Battle->GetState().Status != EOGTurnBattleStatus::Running ||
+        Battle->GetState().ExecutionMode != EOGCombatExecutionMode::Turn ||
+        (IsNativeTurnInspectionPaused() && TurnInspectionOwner.Get() != Owner))
+    {
+        Error = TEXT("The current turn formation is unavailable.");
+        return false;
+    }
+    if (bSubmittingNativeAction || bNativeRecoveryAwaitingWorld || (WorldStore && WorldStore->IsWriteTransactionActive()) ||
+        !Battle->GetPendingTriggeredActions().IsEmpty() || HasStagedTurnMotion(Battle->GetState()))
+    {
+        Error = TEXT("The formation can be inspected when the current action settles.");
+        return false;
+    }
+    TurnInspectionOwner = Owner;
+    TurnInspectionBattleId = Battle->GetState().BattleId;
+    return true;
 }
 
 bool UOGGameCoreSubsystem::IsPlayerTurnAutoEnabled() const
@@ -1394,6 +1441,8 @@ bool UOGGameCoreSubsystem::ApplyOwnedLuminousTurnAction(
     { OutError=TEXT("Native command requires a fresh request ID; this action is invalid or already committed."); return false; }
     if (OwnedLuminousTurnBattle->GetState().ExecutionMode!=EOGCombatExecutionMode::Turn)
     { OutError=TEXT("World commands execute through their native cast/contact pipeline."); return false; }
+    if (IsNativeTurnInspectionPaused())
+    { OutError = TEXT("Close the formation inspection to resume turn actions."); return false; }
     const FOGTurnBattleState Before = OwnedLuminousTurnBattle->GetState();
     FOGTurnBattle Candidate = *OwnedLuminousTurnBattle;
     FOGResolvedCombatAction CompleteAction;

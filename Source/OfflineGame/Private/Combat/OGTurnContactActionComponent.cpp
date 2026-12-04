@@ -194,6 +194,11 @@ bool UOGTurnContactActionComponent::StageActualTurnAction(
         OutError = TEXT("A genuine active turn, source skill and authored motion are required.");
         return false;
     }
+    if (Core->IsNativeTurnInspectionPaused())
+    {
+        OutError = TEXT("Close the formation inspection to resume turn actions.");
+        return false;
+    }
     const int32 Acting = Battle->SelectNextActingUnitIndex();
     if (!Battle->GetState().Units.IsValidIndex(Acting) ||
         Battle->GetState().Units[Acting].UnitEntityId != Requested.SourceUnitId)

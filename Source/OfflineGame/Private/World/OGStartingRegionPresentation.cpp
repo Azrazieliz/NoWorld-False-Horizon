@@ -2312,8 +2312,12 @@ bool AOGWorldPrototypeCharacter::IsFoundationWorldInputAllowed() const
         if (const auto* Hud = Cast<AOGWorldPresentationHud>(PC->GetHUD()))
             if (!Hud->AllowsWorldGameplayInput()) return false;
     if (const UGameInstance* Instance = GetGameInstance())
+    {
         if (const auto* Mode = Instance->GetSubsystem<UOGPresentationModeSubsystem>())
             if (Mode->GetMode() != EOGPresentationMode::World) return false;
+        if (const auto* Core = Instance->GetSubsystem<UOGGameCoreSubsystem>(); Core && Core->IsNativeTurnInspectionPaused())
+            return false;
+    }
     return true;
 }
 
@@ -9055,6 +9059,7 @@ void AOGWorldPresentationHud::DrawHUD()
         !Character->HasNativeOwnedLuminousEncounter()))
     {
         const bool bWasBattleVisible=NativeBattleWidget->IsVisible();
+        NativeBattleWidget->CloseTurnInspection();
         NativeBattleWidget->SetVisibility(ESlateVisibility::Collapsed);
         // Battle's native UMG owns GameAndUI focus only while it is visible.
         // A hidden combat overlay must not retain pointer focus and prevent
