@@ -92,6 +92,25 @@ bool FOGOptionalPackageHost::ResolveAndVerify(const FOGContentPackageRecord& Rec
     return Callbacks.VerifyArtifact(Record, Container, Error);
 }
 
+// Comparing complete file indexes also prevents unadvertised loose-file and sidecar
+// collisions. FName canonicalizes native package names; file paths are normalized
+// but retained with their actual case for the platform's filesystem.
+static bool HaveConflictingClaims(const FOGOptionalPackageContainer& A,
+    const FOGOptionalPackageContainer& B,FString& Error)
+{
+    TSet<FName> Packages;
+    for (const auto& Key:A.ClaimedObjectPackages) Packages.Add(Key);
+    for (const auto& Key:B.ClaimedObjectPackages)
+        if (Packages.Contains(Key))
+        { Error=TEXT("Optional containers claim the same native package: ")+Key.ToString(); return true; }
+    TSet<FString> Files;
+    for (const auto& Path:A.ClaimedFiles) Files.Add(Path.ToLower());
+    for (const auto& Path:B.ClaimedFiles)
+        if (Files.Contains(Path.ToLower()))
+        { Error=TEXT("Optional containers claim the same native file: ")+Path; return true; }
+    return false;
+}
+
 bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FString& Error)
 {
     OutLease.Invalidate();
@@ -112,18 +131,13 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
         {
             if (!Container.Filename.IsEmpty() && Existing.Key != Record.PackageId && FPaths::IsSamePath(Existing.Value.Container.Filename, Container.Filename))
             { Error = TEXT("Two package identities cannot own the same mounted container."); return false; }
-            if (Existing.Key!=Record.PackageId)
-                for (const auto& Claim:Container.ClaimedObjectPackages)
-                    if (Existing.Value.Container.ClaimedObjectPackages.Contains(Claim))
-                    { Error=TEXT("Installed package attempts to shadow a mounted definition/map: ")+Claim.ToString(); return false; }
+            if (Existing.Key!=Record.PackageId && HaveConflictingClaims(Existing.Value.Container,Container,Error)) return false;
         }
         for (const FOGOptionalPackageContainer& Previous : Containers)
         {
             if (!Container.Filename.IsEmpty() && FPaths::IsSamePath(Previous.Filename, Container.Filename))
             { Error = TEXT("Dependency closure assigns one container to multiple package identities."); return false; }
-            for (const auto& Claim:Container.ClaimedObjectPackages)
-                if (Previous.ClaimedObjectPackages.Contains(Claim))
-                { Error=TEXT("Dependency closure contains ambiguous native definition/map ownership: ")+Claim.ToString(); return false; }
+            if (HaveConflictingClaims(Previous,Container,Error)) return false;
         }
         if (const FMounted* Existing = Mounted.Find(Record.PackageId))
         {
@@ -134,7 +148,8 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
                 !FPaths::IsSamePath(Existing->Container.Filename, Container.Filename) ||
                 Existing->Container.Format != Container.Format ||
                 Existing->Container.MountOrder != Container.MountOrder ||
-                Existing->Container.ClaimedObjectPackages!=Container.ClaimedObjectPackages)
+                Existing->Container.ClaimedObjectPackages!=Container.ClaimedObjectPackages ||
+                Existing->Container.ClaimedFiles!=Container.ClaimedFiles)
             { Error = TEXT("Mounted package changed; release consumers and unmount before reloading."); return false; }
             TArray<FOGPackageDependencyRecord> CurrentDependencies;
             if (!Store.ListPackageDependencies(Record.PackageId, CurrentDependencies, Error)) return false;

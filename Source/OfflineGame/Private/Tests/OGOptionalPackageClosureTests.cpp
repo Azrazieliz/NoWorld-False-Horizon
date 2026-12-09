@@ -552,6 +552,43 @@ bool FOGOptionalPackageLifecycleReentryTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGOptionalCompleteIndexCollisionTest,
+    "OfflineGame.Runtime.OptionalPackages.CompleteIndexClaimsPreventHiddenCollisions",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGOptionalCompleteIndexCollisionTest::RunTest(const FString&)
+{
+    FOptionalFixture F;
+    if (!F.Open()) return false;
+    FOGContentPackageRecord Dependency,Root;
+    if (!F.Add(TEXT("diagnostic:optional.index_dependency"),Dependency) ||
+        !F.Add(TEXT("diagnostic:optional.index_root"),Root)) return false;
+    FOGPackageDependencyRecord Edge;
+    Edge.PackageId=Root.PackageId; Edge.DependencyPackageId=Dependency.PackageId;
+    if (!F.Store.UpsertPackageDependency(Edge,F.Error)) return false;
+    auto C=F.Callbacks();
+    auto Verify=C.VerifyArtifact;
+    bool bConflict=true;
+    C.VerifyArtifact=[&](const FOGContentPackageRecord& Record,FOGOptionalPackageContainer& Container,FString& Error)
+    {
+        if (!Verify(Record,Container,Error)) return false;
+        Container.ClaimedFiles={Record.PackageId==Dependency.PackageId || bConflict ?
+            TEXT("/native/Content/Packages/shared.data") : TEXT("/native/Content/Packages/unique.data")};
+        return true;
+    };
+    FOGOptionalPackageHost Host(F.Store,MoveTemp(C),F.Engine());
+    FGuid Lease;
+    TestFalse(TEXT("Unadvertised file collision refuses entire closure"),Host.Acquire(Root.PackageId,Lease,F.Error));
+    TestEqual(TEXT("Index collision causes zero mount calls"),F.MountCalls.Num(),0);
+    TestFalse(TEXT("Index collision grants no lease"),Lease.IsValid());
+    bConflict=false;
+    TestTrue(TEXT("Independent full indexes coexist"),Host.Acquire(Root.PackageId,Lease,F.Error));
+    TestTrue(TEXT("Release closure lease"),Host.Release(Lease,F.Error));
+    bConflict=true;
+    TestFalse(TEXT("Changed complete index cannot acquire resident content"),Host.Acquire(Root.PackageId,Lease,F.Error));
+    TestTrue(TEXT("Retire both tracked mounts"),Host.UnmountAll(F.Error));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGWorldRegionManifestTest,
     "OfflineGame.World.Packages.CanonicalLocationMappings",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)

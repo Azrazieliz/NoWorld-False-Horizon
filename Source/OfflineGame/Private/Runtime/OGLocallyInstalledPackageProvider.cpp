@@ -145,6 +145,86 @@ bool PakOwnsAsset(const FPakFile& Pak,const FSoftObjectPath& Path,const TCHAR* E
     return Pak.Find(Candidate,nullptr)==FPakFile::EFindResult::Found ||
         (Under && Pak.Find(FPaths::Combine(Pak.GetMountPoint(),Relative),nullptr)==FPakFile::EFindResult::Found);
 }
+// Only game-content files belong in a content-only update. The application owns
+// engine/configuration/executable files. An optional pack may supply arbitrary
+// authored data under the project Content root, but may never patch base files.
+bool InspectCompletePakIndex(FPakFile& Pak,FOGOptionalPackageContainer& Container,FString& Error)
+{
+    if (!Pak.IsValid() || !Pak.HasFilenames())
+    { Error=TEXT("Optional content requires a complete named pak index; pruned or invalid indexes cannot prove ownership."); return false; }
+    FString ContentRoot=Normalize(FPaths::ProjectContentDir());
+    if (ContentRoot.IsEmpty())
+    { Error=TEXT("Cannot establish the project Content root."); return false; }
+    FPaths::NormalizeDirectoryName(ContentRoot);
+    ContentRoot+=TEXT("/");
+    const FString Mount=Normalize(Pak.GetMountPoint());
+    if (Mount.IsEmpty())
+    { Error=TEXT("Optional pak has an invalid native mount point."); return false; }
+    TArray<FString> Files;
+    TSet<FString> FileKeys;
+    TSet<FName> PackageHeaders,SidecarPackages;
+    {
+        FPakFile::FScopedPakDirectoryIndexAccess Access(Pak);
+        for (FPakFile::FFilenameIterator It(Pak,true); It; ++It)
+        {
+            const FString Relative=It.Filename();
+            if (Relative.IsEmpty() || !FPaths::IsRelative(Relative) || It.Info().IsDeleteRecord())
+            { Error=TEXT("Optional content contains an invalid relative filename or patch deletion record."); return false; }
+            // Validate relative path segments before collapsing them. A mount may
+            // use UE's standard ../../.. prefix; entries themselves cannot escape it.
+            FString Clean=Relative; FPaths::NormalizeFilename(Clean);
+            TArray<FString> Parts; Clean.ParseIntoArray(Parts,TEXT("/"),false);
+            if (Parts.Contains(TEXT("..")) || Parts.Contains(TEXT(".")) || Parts.Contains(TEXT("")) || Clean.Contains(TEXT(":")))
+            { Error=TEXT("Optional content contains an unsafe index path: ")+Relative; return false; }
+            const FString Full=Normalize(FPaths::Combine(Mount,Clean));
+            if (Full.IsEmpty() || !FPaths::IsUnderDirectory(Full,ContentRoot))
+            { Error=TEXT("Content-only pak attempts to address a non-project-content file: ")+Relative; return false; }
+            FString ContentRelative=Full;
+            if (!FPaths::MakePathRelativeTo(ContentRelative,*ContentRoot) || ContentRelative.IsEmpty() ||
+                !FPaths::IsRelative(ContentRelative))
+            { Error=TEXT("Cannot resolve optional file inside project Content: ")+Full; return false; }
+            // Do not admit native-code/engine or nested-container modifications
+            // through the content path. Ordinary non-package authored data is allowed.
+            const FString Ext=FPaths::GetExtension(ContentRelative).ToLower();
+            if (Ext==TEXT("pak") || Ext==TEXT("utoc") || Ext==TEXT("ucas") ||
+                Ext==TEXT("dll") || Ext==TEXT("so") || Ext==TEXT("exe") || Ext==TEXT("apk"))
+            { Error=TEXT("Optional content cannot embed application or container binaries: ")+ContentRelative; return false; }
+            const FString FileKey=Full.ToLower();
+            if (FileKeys.Contains(FileKey))
+            { Error=TEXT("Duplicate or case-aliased file in optional pak: ")+Full; return false; }
+            FileKeys.Add(FileKey); Files.Add(Full);
+            const bool bHeader=Ext==TEXT("uasset") || Ext==TEXT("umap");
+            const bool bSidecar=Ext==TEXT("uexp") || Ext==TEXT("ubulk") || Ext==TEXT("uptnl");
+            if (!bHeader && !bSidecar) continue;
+            FString Stem=FPaths::ChangeExtension(ContentRelative,TEXT(""));
+            if (Ext==TEXT("ubulk") && Stem.EndsWith(TEXT(".m"))) Stem.LeftChopInline(2);
+            const FString LongName=TEXT("/Game/")+Stem;
+            if (!FPackageName::IsValidLongPackageName(LongName))
+            { Error=TEXT("Optional file has no valid native package identity: ")+ContentRelative; return false; }
+            const FName Key(*LongName);
+            if (bHeader)
+            {
+                if (PackageHeaders.Contains(Key))
+                { Error=TEXT("Two package headers claim one native object package: ")+LongName; return false; }
+                PackageHeaders.Add(Key);
+            }
+            else SidecarPackages.Add(Key);
+        }
+    }
+    if (Files.Num()!=Pak.GetNumFiles())
+    { Error=TEXT("Incomplete native pak filename enumeration."); return false; }
+    for (const auto& Key:SidecarPackages)
+        if (!PackageHeaders.Contains(Key))
+        { Error=TEXT("Optional pak contains a native sidecar without its own package header: ")+Key.ToString(); return false; }
+    for (const auto& Key:Container.ClaimedObjectPackages)
+        if (!PackageHeaders.Contains(Key))
+        { Error=TEXT("Manifest native package is absent from the complete pak index: ")+Key.ToString(); return false; }
+    Container.ClaimedObjectPackages=PackageHeaders.Array();
+    Container.ClaimedObjectPackages.Sort(FNameLexicalLess());
+    Files.Sort();
+    Container.ClaimedFiles=MoveTemp(Files);
+    return true;
+}
 bool HasIoStoreCompanion(const FString& Pak)
 {
     const FString Stem = FPaths::ChangeExtension(Pak, TEXT(""));
@@ -208,6 +288,7 @@ bool FOGLocallyInstalledPackageProvider::Resolve(const FOGContentPackageRecord& 
     if (!ParseBundlePaths(Package.ManifestJson,Bundles,Error) ||
         !FOGWorldRegionManifest::Parse(Package.ManifestJson,Regions,Error)) return false;
     Container.ClaimedObjectPackages.Reset();
+    Container.ClaimedFiles.Reset();
     const auto Claim=[&](const FSoftObjectPath& Path)
     {
         const FName Key(*Path.GetLongPackageName());
@@ -227,7 +308,7 @@ bool FOGLocallyInstalledPackageProvider::Resolve(const FOGContentPackageRecord& 
     return true;
 }
 bool FOGLocallyInstalledPackageProvider::Verify(const FOGContentPackageRecord& Package,
-    const FOGOptionalPackageContainer& Container, FString& Error)
+    FOGOptionalPackageContainer& Container, FString& Error)
 {
     FOGOptionalPackageContainer Resolved;
     if (!Resolve(Package, Resolved, Error) || Resolved.VerificationIdentity != Container.VerificationIdentity ||
@@ -254,6 +335,7 @@ bool FOGLocallyInstalledPackageProvider::Verify(const FOGContentPackageRecord& P
     for (const auto& Region:Regions)
         if (!PakOwnsAsset(*Pak,Region.Level,TEXT(".umap")))
         { Error=TEXT("Declared World map is not in the verified pak: ")+Region.Level.ToString(); return false; }
+    if (!InspectCompletePakIndex(*Pak,Container,Error)) return false;
     VerifiedPaths.FindOrAdd(Package.PackageId).Add(Container.Filename);
     return true;
 }
@@ -264,6 +346,11 @@ bool FOGLocallyInstalledPackageProvider::CanTakeOwnership(const FOGOptionalPacka
     for (const FName Key:Container.ClaimedObjectPackages)
         if (FPackageName::DoesPackageExist(Key.ToString()) || FindPackage(nullptr,*Key.ToString()))
         { Error=TEXT("Optional content cannot shadow a resident or base native package: ")+Key.ToString(); return false; }
+    // This includes loose data and sidecars, not just package headers. The
+    // platform file covers already mounted base/foreign paks and loose storage.
+    for (const FString& Path:Container.ClaimedFiles)
+        if (Backend->FileExists(*Path) || IFileManager::Get().FileExists(*Path))
+        { Error=TEXT("Optional content cannot shadow an existing native file: ")+Path; return false; }
     TArray<FString> Mounted;
     Backend->GetMountedPakFilenames(Mounted);
     for (const FString& Filename : Mounted)
@@ -311,7 +398,7 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
     Result.UsesContainer = [](const FOGContentPackageRecord& Package)
     { return !Package.InstallUri.IsEmpty() && !Package.InstallUri.StartsWith(TEXT("embedded:"), ESearchCase::CaseSensitive); };
     Result.ResolveContainer = [this](const auto& P, auto& C, auto& E) { return Resolve(P, C, E); };
-    Result.VerifyArtifact = [this](const auto& P, const auto& C, auto& E) { return Verify(P, C, E); };
+    Result.VerifyArtifact = [this](const auto& P, auto& C, auto& E) { return Verify(P, C, E); };
     Result.CanTakeOwnership = [this](const auto& C, auto& E) { return CanTakeOwnership(C, E); };
     Result.CanUnload = [this](const auto& Id, auto& E) { return CanUnload(Id, E); };
     Result.DidMount = [this](const FOGContentId& Id, const FOGOptionalPackageContainer& Container, IPakFile* Pak)
@@ -441,6 +528,11 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
         if (!PakOwnsAsset(*Pak,Region.Level,TEXT(".umap")))
         { Pak.SafeRelease(); Files.DeleteDirectory(*PayloadDirectory,false,true);
           Error=TEXT("Declared World map is not in the verified installation: ")+Region.Level.ToString(); return false; }
+    FOGOptionalPackageContainer Inspected;
+    for (const auto& Path:BundlePaths) Inspected.ClaimedObjectPackages.AddUnique(FName(*Path.GetLongPackageName()));
+    for (const auto& Region:Regions) Inspected.ClaimedObjectPackages.AddUnique(FName(*Region.Level.GetLongPackageName()));
+    if (!InspectCompletePakIndex(*Pak,Inspected,Error))
+    { Pak.SafeRelease(); Files.DeleteDirectory(*PayloadDirectory,false,true); return false; }
     Pak.SafeRelease();
     // Installation updates byte provenance, not the user's independent management metadata.
     FOGContentPackageRecord Package = Found ? Previous : FOGContentPackageRecord();

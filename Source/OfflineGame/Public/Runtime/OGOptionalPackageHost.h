@@ -14,8 +14,10 @@ struct OFFLINEGAME_API FOGOptionalPackageContainer
     FName Format = FName(TEXT("pak"));
     int32 MountOrder = 0;
     FString VerificationIdentity;
-    /** Exact declared native bundle/map package paths, from trusted installation data. */
+    /** Complete verified native object-package names, including unadvertised/transitive assets. */
     TArray<FName> ClaimedObjectPackages;
+    /** Every normalized full file path in the verified, unpruned container index. */
+    TArray<FString> ClaimedFiles;
 };
 
 struct OFFLINEGAME_API FOGOptionalPackageHostCallbacks
@@ -23,8 +25,8 @@ struct OFFLINEGAME_API FOGOptionalPackageHostCallbacks
     /** Trusted installation authority distinguishes an external container from embedded/base-game content. */
     TFunction<bool(const FOGContentPackageRecord&)> UsesContainer;
     TFunction<bool(const FOGContentPackageRecord&, FOGOptionalPackageContainer&, FString&)> ResolveContainer;
-    /** Read/verify actual bytes against trusted installation provenance. Mandatory on every acquire. */
-    TFunction<bool(const FOGContentPackageRecord&, const FOGOptionalPackageContainer&, FString&)> VerifyArtifact;
+    /** Verify actual bytes, then replace manifest-only claims with the complete inspected index. */
+    TFunction<bool(const FOGContentPackageRecord&, FOGOptionalPackageContainer&, FString&)> VerifyArtifact;
     /** Reject a container already mounted by engine startup or a different owner. */
     TFunction<bool(const FOGOptionalPackageContainer&, FString&)> CanTakeOwnership;
     /** Must account for loaded UObjects, streaming requests and references outside the optional loader. */
