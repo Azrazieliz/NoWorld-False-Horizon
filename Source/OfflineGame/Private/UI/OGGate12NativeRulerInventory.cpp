@@ -533,7 +533,10 @@ void UOGGate12NativeRulerWidget::BuildObjectActions(UVerticalBox* Parent,UOGGate
             {
                 const FString Verb=Input.Disposition==EOGObjectInputDisposition::Consume?TEXT("Use: "):
                     Input.Disposition==EOGObjectInputDisposition::Transfer?(Input.NewOwnerId==Fresh.Context.RulerId?TEXT("Receive: "):TEXT("Give: ")):TEXT("Required tool: ");
-                AddMessage(Parent,Verb+Input.DisplayName.ToString(),16,InventoryText);
+                FString Label=Verb+Input.DisplayName.ToString();
+                if (Input.StackAmount>1 || Input.UnitCount>1)
+                    Label+=FString::Printf(TEXT(" ×%d / %s available"),Input.UnitCount,*LexToString(Input.StackAmount));
+                AddMessage(Parent,Label,16,InventoryText);
             }
             for (const auto& Wallet:Fresh.Wallets)
                 AddMessage(Parent,(Wallet.OwnerId==Fresh.Context.RulerId?TEXT("You / "):TEXT("Counterparty / "))+Wallet.DisplayName.ToString()+TEXT(": ")+LexToString(Wallet.Before)+TEXT(" → ")+LexToString(Wallet.After),

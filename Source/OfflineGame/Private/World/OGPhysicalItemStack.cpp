@@ -1,0 +1,98 @@
+#include "World/OGPhysicalItemStack.h"
+
+#include "Dom/JsonObject.h"
+#include "Persistence/OGWorldStore.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+
+bool FOGPhysicalItemStack::Read(IOGWorldStore& Store, const FOGItemInstanceRecord& Item,
+    FOGContainerContentRecord& Placement, FString& Error)
+{
+    Placement = FOGContainerContentRecord();
+    Placement.ItemId = Item.ItemId;
+    TArray<FOGContainerContentRecord> Locations;
+    if (!Store.ListContainerPlacementsForItem(Item.ItemId, Locations, Error)) return false;
+    if (Locations.IsEmpty()) return true;
+    if (Locations.Num() != 1 || Locations[0].Amount <= 0)
+    {
+        Error = TEXT("The item has conflicting physical storage records.");
+        return false;
+    }
+    bool Found = false;
+    FOGInventoryContainerRecord Container;
+    if (!Store.TryReadInventoryContainer(Locations[0].ContainerId, Found, Container, Error)) return false;
+    if (!Found || Container.OwnerEntityId != Item.OwnerEntityId)
+    {
+        Error = TEXT("The stored item and its compartment have different owners.");
+        return false;
+    }
+    Placement = Locations[0];
+    return true;
+}
+
+bool FOGPhysicalItemStack::Take(IOGWorldStore& Store, const FOGItemInstanceRecord& Item,
+    const FOGEntityId& Recipient, int32 Units, const FOGEntityId& EventId, int64 Tick,
+    TArray<FOGEntityId>& Received, FString& Error)
+{
+    Received.Reset();
+    if (!Store.IsWriteTransactionActive() || Units <= 0 || !EventId.IsValid() ||
+        !Item.OwnerEntityId.IsValid() || Recipient == Item.OwnerEntityId)
+    {
+        Error = TEXT("A physical item change needs a current transaction and distinct owners.");
+        return false;
+    }
+    FOGContainerContentRecord Placement;
+    if (!Read(Store, Item, Placement, Error)) return false;
+    if (Placement.Amount < Units)
+    {
+        Error = TEXT("The physical stack has fewer units than the action requires.");
+        return false;
+    }
+    TSharedPtr<FJsonObject> History;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Item.HistoryStateJson), History) || !History.IsValid())
+    {
+        Error = TEXT("The item's saved provenance is invalid.");
+        return false;
+    }
+    const int64 Remaining = Placement.Amount - Units;
+    const bool bTransfer = Recipient.IsValid();
+    History->SetStringField(TEXT("last_object_action_event"), EventId.ToString());
+    FOGItemInstanceRecord Source = Item;
+    if (Remaining > 0)
+    {
+        Placement.Amount = Remaining;
+        if (!Store.UpsertContainerContent(Placement, Error)) return false;
+    }
+    else
+    {
+        Source.OwnerEntityId = Recipient;
+        if (!bTransfer) History->SetStringField(TEXT("consumed_by_object_action_event"), EventId.ToString());
+        if (!Store.DeleteContainerContentsForItem(Item.ItemId, Error) ||
+            !Store.DeleteEquipmentBindingsForItem(Item.ItemId, Error)) return false;
+        if (bTransfer) Received.Add(Item.ItemId);
+    }
+    if (!FJsonSerializer::Serialize(History.ToSharedRef(), TJsonWriterFactory<>::Create(&Source.HistoryStateJson)) ||
+        !Store.UpsertItemInstance(Source, Tick, Error)) return false;
+
+    // Unstowed stock has one identity per unit. Preserve the aggregate's identity on its last unit.
+    if (!bTransfer || Received.Num() == Units) return true;
+    TArray<FOGItemModifierRecord> Modifiers;
+    if (!Store.ListItemModifiers(Item.ItemId, Modifiers, Error)) return false;
+    History->SetStringField(TEXT("split_from_item_id"), Item.ItemId.ToString());
+    History->SetStringField(TEXT("split_event_id"), EventId.ToString());
+    FOGItemInstanceRecord Split = Item;
+    Split.OwnerEntityId = Recipient;
+    if (!FJsonSerializer::Serialize(History.ToSharedRef(), TJsonWriterFactory<>::Create(&Split.HistoryStateJson))) return false;
+    while (Received.Num() < Units)
+    {
+        Split.ItemId = FOGEntityId::NewId();
+        if (!Store.UpsertItemInstance(Split, Tick, Error)) return false;
+        for (auto Modifier : Modifiers)
+        {
+            Modifier.ItemId = Split.ItemId;
+            if (!Store.UpsertItemModifier(Modifier, Error)) return false;
+        }
+        Received.Add(Split.ItemId);
+    }
+    return true;
+}
