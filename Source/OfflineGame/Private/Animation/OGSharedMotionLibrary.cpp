@@ -231,9 +231,54 @@ const UOGSharedMotionLibrary* FOGSharedMotionResolver::GetInstalledLibrary()
         TArray<FOGSharedMotionEntry> Merged; FString Error;
         if (!ComposeLibraries(*GetBuiltInLibrary(),Extensions,Merged,Error))
         { UE_LOG(LogTemp,Error,TEXT("Shared motion publication rejected: %s"),*Error); return GetBuiltInLibrary(); }
+        Installed->RuntimeOrigins.Reset();
+        Installed->bRuntimeComposite=true;
+        auto RecordOrigins=[&](const UOGSharedMotionLibrary* Source)
+        {
+            for (const auto& Entry:Source->Motions)
+                Installed->RuntimeOrigins.FindOrAdd(Entry.MotionId).Add(
+                    const_cast<UOGSharedMotionLibrary*>(Source));
+        };
+        RecordOrigins(GetBuiltInLibrary());
+        for (const auto* Extension:Extensions) RecordOrigins(Extension);
         Installed->Motions=MoveTemp(Merged); LibraryOwner=Definitions; Revision=Definitions->GetRevision();
     }
     return Installed;
+}
+
+TUniquePtr<FOGDefinitionConsumerLease> FOGSharedMotionResolver::AcquireEntryLease(
+    const UOGSharedMotionLibrary* Library,const FOGSharedMotionEntry& Entry,
+    FOGOptionalPackageHost* Host,FString& Error,const FOGDefinitionConsumerLease* ExplicitAuthority)
+{
+    Error.Reset();
+    if (!IsInGameThread() || !Library || Entry.NativeSequence.IsNull()) return nullptr;
+    TArray<const UOGSharedMotionLibrary*> Origins;
+    if (Library->bRuntimeComposite)
+    {
+        if (const auto* Sources=Library->RuntimeOrigins.Find(Entry.MotionId))
+            for (const auto& Source:*Sources) if (Source.IsValid()) Origins.Add(Source.Get());
+    }
+    else Origins.Add(Library);
+    const auto Path=Entry.NativeSequence.ToSoftObjectPath();
+    for (const auto* Source:Origins)
+    {
+        const auto* Authored=Source->Motions.FindByPredicate([&](const auto& M){return M.MotionId==Entry.MotionId;});
+        if (!Authored || !FOGSharedMotionEntry::StaticStruct()->CompareScriptStruct(Authored,&Entry,0)) continue;
+        TUniquePtr<FOGDefinitionConsumerLease> Lease;
+        if (Source==GetBuiltInLibrary())
+            Lease=FOGDefinitionConsumerLease::ForBase(Host,Path,Error);
+        else if (Source==Library && ExplicitAuthority &&
+            ExplicitAuthority->ValidateAsset(FSoftObjectPath(Source),Error) &&
+            ExplicitAuthority->ValidateAsset(Path,Error))
+            Lease=ExplicitAuthority->Duplicate(Error);
+        else if (auto* Definitions=UOGDefinitionLibrary::Get())
+            Lease=Definitions->AcquireAssetConsumer(const_cast<UOGSharedMotionLibrary*>(Source),Host,Error,!Library->bRuntimeComposite);
+        else if (!Library->bRuntimeComposite)
+            Lease=FOGDefinitionConsumerLease::ForBase(Host,FSoftObjectPath(Source),Error);
+        if (Lease && Lease->ValidateAsset(Path,Error)) return Lease;
+    }
+    if (Error.IsEmpty()) Error=TEXT("Shared motion has no verified authored native asset closure.");
+    return nullptr;
 }
 
 UAnimSequence* FOGSharedMotionResolver::Resolve(
@@ -243,7 +288,8 @@ UAnimSequence* FOGSharedMotionResolver::Resolve(
     const TArray<FName>& Capabilities,
     const TArray<TObjectPtr<USkeletalMeshComponent>>& ActiveParts,
     bool bAdultContextAuthorized, int32 ParticipantCount,
-    const FOGSharedMotionEntry** OutEntry, FName SceneRole, FName RequiredSourceClip)
+    const FOGSharedMotionEntry** OutEntry, FName SceneRole, FName RequiredSourceClip,
+    const FAuthorizeEntry& Authorize)
 {
     if (OutEntry) *OutEntry = nullptr;
     if (!Library || Action.IsNone() || RigProfile.IsNone() ||
@@ -257,7 +303,8 @@ UAnimSequence* FOGSharedMotionResolver::Resolve(
     // Rank real sourced, contextual, exact-rig candidates irrespective of
     // legacy pre-phone-test approval metadata. Skeleton compatibility still
     // prevents assigning a clip to the wrong character/rig.
-    TArray<const FOGSharedMotionEntry*> Candidates;
+    // Copy authored rows before native loading can invoke engine callbacks.
+    TArray<FOGSharedMotionEntry> Candidates;
     for (const FOGSharedMotionEntry& Entry : Library->Motions)
     {
         if (Entry.MotionId.IsNone() ||
@@ -286,7 +333,7 @@ UAnimSequence* FOGSharedMotionResolver::Resolve(
                 break;
             }
         }
-        if (!bMissingCapability) Candidates.Add(&Entry);
+        if (!bMissingCapability) Candidates.Add(Entry);
     }
 
     Candidates.Sort([](const FOGSharedMotionEntry& A, const FOGSharedMotionEntry& B)
@@ -307,19 +354,25 @@ UAnimSequence* FOGSharedMotionResolver::Resolve(
     // without substituting animation on the basis of a display name.
     for (int32 OutfitPass = 0; OutfitPass < 3; ++OutfitPass)
     {
-        for (const FOGSharedMotionEntry* Entry : Candidates)
+        for (const FOGSharedMotionEntry& Entry : Candidates)
         {
-            const int32 Class = Entry->OutfitProfile == OutfitProfile ? 0 :
-                (Entry->OutfitProfile.IsNone() ? 1 : 2);
+            const int32 Class = Entry.OutfitProfile == OutfitProfile ? 0 :
+                (Entry.OutfitProfile.IsNone() ? 1 : 2);
             if (Class != OutfitPass) continue;
-            UAnimSequence* Sequence = Entry->NativeSequence.LoadSynchronous();
-            if (!Sequence || !Sequence->GetSkeleton()) continue;
+            FString AuthorityError;
+            TUniquePtr<FOGDefinitionConsumerLease> BaseLease;
+            if (Authorize) { if (!Authorize(Library,Entry)) continue; }
+            else { BaseLease=AcquireEntryLease(Library,Entry,nullptr,AuthorityError); if (!BaseLease) continue; }
+            UAnimSequence* Sequence = Entry.NativeSequence.LoadSynchronous();
+            if (!Sequence || !Sequence->GetSkeleton() || Sequence->GetPathName()!=Entry.NativeSequence.ToSoftObjectPath().ToString()) continue;
+            const auto* Current=Library->Motions.FindByPredicate([&](const auto& M){return M.MotionId==Entry.MotionId;});
+            if (!Current || !FOGSharedMotionEntry::StaticStruct()->CompareScriptStruct(Current,&Entry,0)) continue;
             for (const TObjectPtr<USkeletalMeshComponent>& Part : ActiveParts)
             {
                 const USkeletalMesh* Mesh = Part ? Part->GetSkeletalMeshAsset() : nullptr;
                 if (Mesh && Mesh->GetSkeleton() == Sequence->GetSkeleton())
                 {
-                    if (OutEntry) *OutEntry = Entry;
+                    if (OutEntry) *OutEntry = Current;
                     return Sequence;
                 }
             }

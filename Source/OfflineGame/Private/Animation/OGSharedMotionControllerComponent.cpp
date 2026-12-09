@@ -11,6 +11,8 @@
 #include "Animation/AnimationAsset.h"
 #include "Animation/AnimSingleNodeInstance.h"
 #include "Animation/OGSharedReferenceAnimInstance.h"
+#include "Engine/GameInstance.h"
+#include "Runtime/OGGameCoreSubsystem.h"
 
 namespace
 {
@@ -148,34 +150,92 @@ void UOGSharedMotionControllerComponent::SetCurrentOutfit(FName InOutfitProfile)
     }
 }
 
+FOGOptionalPackageHost* UOGSharedMotionControllerComponent::GetMotionHost() const
+{
+    auto* Game=GetWorld()?GetWorld()->GetGameInstance():nullptr;
+    auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    return Core?Core->GetOptionalPackageHost():nullptr;
+}
+const UOGSharedMotionLibrary* UOGSharedMotionControllerComponent::ResolveExplicitLibrary(
+    TUniquePtr<FOGDefinitionConsumerLease>& Lease) const
+{
+    Lease.Reset();
+    if (SharedLibrary.IsNull()) return nullptr;
+    FString Error;
+    auto* Host=GetMotionHost();
+    const auto Path=SharedLibrary.ToSoftObjectPath();
+    if (NativeAssetAuthority && NativeAssetAuthority->ValidateAsset(Path,Error))
+        Lease=NativeAssetAuthority->Duplicate(Error);
+    else if (auto* Definitions=UOGDefinitionLibrary::Get(); Definitions && SharedLibrary.Get())
+        Lease=Definitions->AcquireAssetConsumer(SharedLibrary.Get(),Host,Error,true);
+    else Lease=FOGDefinitionConsumerLease::ForBase(Host,Path,Error);
+    if (!Lease || !Lease->ValidateAsset(Path,Error)) return nullptr;
+    auto* Loaded=SharedLibrary.LoadSynchronous();
+    if (!Loaded || Loaded->GetPathName()!=Path.ToString()) { Lease.Reset(); return nullptr; }
+    return Loaded;
+}
+void UOGSharedMotionControllerComponent::ObserveMotionLifetime()
+{
+    auto* Game=GetWorld()?GetWorld()->GetGameInstance():nullptr;
+    auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    if (MotionCore.Get()==Core) return;
+    ReleaseMotionLifetime();
+    MotionCore=Core;
+    if (Core) Core->OnCanonicalRuntimeReleasing.AddUObject(this,&ThisClass::HandleCanonicalRuntimeReleasing);
+}
+void UOGSharedMotionControllerComponent::ReleaseMotionLifetime()
+{
+    if (auto* Core=MotionCore.Get()) Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
+    MotionCore.Reset();
+}
+void UOGSharedMotionControllerComponent::HandleCanonicalRuntimeReleasing()
+{
+    StopAction();
+    NativeAssetAuthority=nullptr;
+    ReleaseMotionLifetime();
+}
 bool UOGSharedMotionControllerComponent::ResolveForPart(
     const UOGSharedMotionLibrary* Library, USkeletalMeshComponent* Part,
     FName Action, FName Context, bool bAuthorizedAdult,
     int32 ParticipantCount, FName ParticipantRole,
-    UAnimSequence*& OutSequence, const FOGSharedMotionEntry*& OutEntry,
+    UAnimSequence*& OutSequence, FOGSharedMotionEntry& OutEntry,
+    TUniquePtr<FOGDefinitionConsumerLease>& OutLease,
     FName RequiredSourceClip, TOptional<bool> RootPolicy) const
 {
     OutSequence = nullptr;
-    OutEntry = nullptr;
+    OutEntry = FOGSharedMotionEntry();
+    OutLease.Reset();
     if (!Part) return false;
     TArray<TObjectPtr<USkeletalMeshComponent>> SearchParts;
     if (bUseIdenticalTopologyLeaderPose)
         SearchParts = RegisteredParts;
     else SearchParts.Add(Part);
+    const FOGSharedMotionEntry* Selected=nullptr;
+    const auto Authorize=[&](const UOGSharedMotionLibrary* Source,const FOGSharedMotionEntry& Entry)
+    {
+        OutLease.Reset();
+        if (Entry.bUsesRootMotion &&
+            !(RootPolicy.Get(bPermitAuthoritativeRootMotion) && GetOwner() &&
+              GetOwner()->HasAuthority() && Cast<ACharacter>(GetOwner()))) return false;
+        FString Error;
+        OutLease=FOGSharedMotionResolver::AcquireEntryLease(Source,Entry,GetMotionHost(),Error,NativeAssetAuthority);
+        return OutLease.IsValid();
+    };
     OutSequence = FOGSharedMotionResolver::Resolve(
         Library, Action, RigProfile, AnatomyProfile, OutfitProfile,
         Context, Capabilities, SearchParts, bAuthorizedAdult,
-        ParticipantCount, &OutEntry, ParticipantRole, RequiredSourceClip);
+        ParticipantCount, &Selected, ParticipantRole, RequiredSourceClip, Authorize);
     if (!OutSequence)
     {
+        OutLease.Reset();
         const auto* Global=FOGSharedMotionResolver::GetInstalledLibrary();
         if (Library!=Global) OutSequence=FOGSharedMotionResolver::Resolve(Global,Action,RigProfile,AnatomyProfile,OutfitProfile,
-            Context,Capabilities,SearchParts,bAuthorizedAdult,ParticipantCount,&OutEntry,ParticipantRole,RequiredSourceClip);
+            Context,Capabilities,SearchParts,bAuthorizedAdult,ParticipantCount,&Selected,ParticipantRole,RequiredSourceClip,Authorize);
     }
-    return OutSequence && OutEntry && OutSequence->GetSkeleton() &&
-        (!OutEntry->bUsesRootMotion ||
-            (RootPolicy.Get(bPermitAuthoritativeRootMotion) && GetOwner() &&
-             GetOwner()->HasAuthority() && Cast<ACharacter>(GetOwner())));
+    if (!OutSequence || !Selected || !OutLease || !OutSequence->GetSkeleton())
+    { OutLease.Reset(); return false; }
+    OutEntry=*Selected;
+    return true;
 }
 
 bool UOGSharedMotionControllerComponent::CanPlayAction(
@@ -204,13 +264,13 @@ bool UOGSharedMotionControllerComponent::CanResolveTurnContactAction(FName Actio
     TArray<USkeletalMeshComponent*> RigDrivers;
     TArray<int32> RigDriverForPart;
     TArray<UAnimSequence*> Sequences;
-    TArray<const FOGSharedMotionEntry*> Entries;
+    TArray<FOGSharedMotionEntry> Entries;
     if (!ResolveNativeRigAction(Action, TEXT("Combat"), false, 1, NAME_None, NAME_None, {},
-            RigDrivers, RigDriverForPart, Sequences, Entries) || Entries[0]->bLoop)
+            RigDrivers, RigDriverForPart, Sequences, Entries) || Entries[0].bLoop)
     {
         return false;
     }
-    const FOGSharedMotionEntry* Entry = Entries[0];
+    const FOGSharedMotionEntry* Entry = &Entries[0];
     const UAnimSequence* Sequence = Sequences[0];
     if (Entry->ContactSeconds>=0.f)
         return Entry->ContactSeconds<=Sequence->GetPlayLength();
@@ -234,11 +294,12 @@ bool UOGSharedMotionControllerComponent::ResolveCoherentNativeAction(
     TOptional<bool> RootPolicy,
     const TArray<USkeletalMeshComponent*>& RigDrivers,
     TArray<UAnimSequence*>& OutSequences,
-    TArray<const FOGSharedMotionEntry*>& OutEntries,
-    FName AvoidPreviousPresentation) const
+    TArray<FOGSharedMotionEntry>& OutEntries,
+    FName AvoidPreviousPresentation,TArray<TUniquePtr<FOGDefinitionConsumerLease>>* OutLeases) const
 {
     OutSequences.Reset();
     OutEntries.Reset();
+    if (OutLeases) OutLeases->Reset();
     if (RigDrivers.IsEmpty() || Action.IsNone()) return false;
 
     struct FCandidate
@@ -343,27 +404,31 @@ bool UOGSharedMotionControllerComponent::ResolveCoherentNativeAction(
     for (const FCandidate& Candidate : Candidates)
     {
         TArray<UAnimSequence*> Sequences;
-        TArray<const FOGSharedMotionEntry*> Entries;
+        TArray<FOGSharedMotionEntry> Entries;
+        TArray<TUniquePtr<FOGDefinitionConsumerLease>> Leases;
         bool bCoherent = true;
         for (USkeletalMeshComponent* Driver : RigDrivers)
         {
             UAnimSequence* Sequence = nullptr;
-            const FOGSharedMotionEntry* Entry = nullptr;
+            FOGSharedMotionEntry Entry;
+            TUniquePtr<FOGDefinitionConsumerLease> Lease;
             if (!ResolveForPart(Library,Driver,Action,Context,bAuthorizedAdult,
-                    ParticipantCount,ParticipantRole,Sequence,Entry,
+                    ParticipantCount,ParticipantRole,Sequence,Entry,Lease,
                     Candidate.Source,RootPolicy) ||
-                !Entry || Entry->SourceClipId != Candidate.Source ||
+                Entry.SourceClipId != Candidate.Source ||
                 (!Entries.IsEmpty() &&
-                 (Entry->bLoop != Entries[0]->bLoop ||
-                  Entry->AuthoredSceneId != Entries[0]->AuthoredSceneId)))
+                 (Entry.bLoop != Entries[0].bLoop ||
+                  Entry.AuthoredSceneId != Entries[0].AuthoredSceneId)))
             { bCoherent = false; break; }
             Sequences.Add(Sequence);
-            Entries.Add(Entry);
+            Entries.Add(MoveTemp(Entry));
+            Leases.Add(MoveTemp(Lease));
         }
         if (bCoherent && Sequences.Num() == RigDrivers.Num())
         {
             OutSequences = MoveTemp(Sequences);
             OutEntries = MoveTemp(Entries);
+            if (OutLeases) *OutLeases=MoveTemp(Leases);
             return true;
         }
     }
@@ -374,8 +439,8 @@ bool UOGSharedMotionControllerComponent::ResolveNativeRigAction(
     FName Action, FName Context, bool bAuthorizedAdult, int32 ParticipantCount,
     FName ParticipantRole, FName RequiredSourceClip, TOptional<bool> RootPolicy,
     TArray<USkeletalMeshComponent*>& RigDrivers, TArray<int32>& RigDriverForPart,
-    TArray<UAnimSequence*>& Sequences, TArray<const FOGSharedMotionEntry*>& Entries,
-    FName AvoidPreviousPresentation) const
+    TArray<UAnimSequence*>& Sequences, TArray<FOGSharedMotionEntry>& Entries,
+    FName AvoidPreviousPresentation,TArray<TUniquePtr<FOGDefinitionConsumerLease>>* OutLeases) const
 {
     RigDrivers.Reset();
     RigDriverForPart.Reset();
@@ -416,14 +481,15 @@ bool UOGSharedMotionControllerComponent::ResolveNativeRigAction(
         RigDrivers.Add(Part);
     }
 
-    const UOGSharedMotionLibrary* Library = SharedLibrary.IsNull() ? nullptr : SharedLibrary.LoadSynchronous();
+    TUniquePtr<FOGDefinitionConsumerLease> ExplicitLease;
+    const UOGSharedMotionLibrary* Library = ResolveExplicitLibrary(ExplicitLease);
     if (!Library)
     {
         Library = FOGSharedMotionResolver::GetInstalledLibrary();
     }
     return ResolveCoherentNativeAction(Library, Action, Context, bAuthorizedAdult,
         ParticipantCount, ParticipantRole, RequiredSourceClip, RootPolicy,
-        RigDrivers, Sequences, Entries, AvoidPreviousPresentation);
+        RigDrivers, Sequences, Entries, AvoidPreviousPresentation,OutLeases);
 }
 
 bool UOGSharedMotionControllerComponent::CanPlayResolvedAction(
@@ -443,7 +509,7 @@ bool UOGSharedMotionControllerComponent::CanPlayResolvedAction(
     TArray<USkeletalMeshComponent*> RigDrivers;
     TArray<int32> RigDriverForPart;
     TArray<UAnimSequence*> Sequences;
-    TArray<const FOGSharedMotionEntry*> Entries;
+    TArray<FOGSharedMotionEntry> Entries;
     return ResolveNativeRigAction(GameplayAction, Context, bAdultContextAuthorized,
         ParticipantCount, ParticipantRole, RequiredSourceClip, RootPolicy,
         RigDrivers, RigDriverForPart, Sequences, Entries);
@@ -475,14 +541,14 @@ bool UOGSharedMotionControllerComponent::PreviewResolvedSource(
     TArray<USkeletalMeshComponent*> RigDrivers;
     TArray<int32> RigDriverForPart;
     TArray<UAnimSequence*> Sequences;
-    TArray<const FOGSharedMotionEntry*> Entries;
+    TArray<FOGSharedMotionEntry> Entries;
     if (!ResolveNativeRigAction(Action, Context, bAuthorizedAdult, ParticipantCount, ParticipantRole,
             NAME_None, RootPolicy, RigDrivers, RigDriverForPart, Sequences, Entries))
     {
         return false;
     }
-    OutSourceClipId = Entries[0]->SourceClipId;
-    OutAuthoredSceneId = Entries[0]->AuthoredSceneId;
+    OutSourceClipId = Entries[0].SourceClipId;
+    OutAuthoredSceneId = Entries[0].AuthoredSceneId;
     return !OutSourceClipId.IsNone();
 }
 
@@ -741,22 +807,24 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
         (Context == TEXT("Interaction") || Context == TEXT("Traversal"));
     const FName AvoidPreviousPresentation = bCanVaryPresentation
         ? LastPresentationSourceByAction.FindRef(GameplayAction) : NAME_None;
+    TArray<TUniquePtr<FOGDefinitionConsumerLease>> ReferenceLeases;
     if (FindReference(GameplayAction, Context, ParticipantCount, ParticipantRole,
-        Shared, Source, Mapping, SharedError, RequiredSourceClip, AvoidPreviousPresentation))
+        Shared, Source, Mapping, SharedError, RequiredSourceClip, AvoidPreviousPresentation,&ReferenceLeases))
     {
-        const bool bStarted=StartReference(Shared, MoveTemp(Source), MoveTemp(Mapping));
+        const bool bStarted=StartReference(Shared, MoveTemp(Source), MoveTemp(Mapping),MoveTemp(ReferenceLeases));
         if (bStarted && bCanVaryPresentation)
             LastPresentationSourceByAction.Add(GameplayAction,Shared.SourceClipId);
         return bStarted;
     }
     TArray<UAnimSequence*> Sequences;
-    TArray<const FOGSharedMotionEntry*> Entries;
+    TArray<FOGSharedMotionEntry> Entries;
+    TArray<TUniquePtr<FOGDefinitionConsumerLease>> CandidateLeases;
     TArray<USkeletalMeshComponent*> RigDrivers;
     TArray<int32> RigDriverForPart;
     USkeletalMeshComponent* Leader = nullptr;
     if (!ResolveNativeRigAction(GameplayAction, Context, bAdultContextAuthorized,
             ParticipantCount, ParticipantRole, RequiredSourceClip, {},
-            RigDrivers, RigDriverForPart, Sequences, Entries, AvoidPreviousPresentation))
+            RigDrivers, RigDriverForPart, Sequences, Entries, AvoidPreviousPresentation,&CandidateLeases))
     {
         return false;
     }
@@ -773,7 +841,9 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
 
     // All checks finish before interrupting an existing action.
     StopAction();
-    const FOGSharedMotionEntry* PrimaryEntry = Entries[0];
+    ActiveMotionLeases=MoveTemp(CandidateLeases);
+    ObserveMotionLifetime();
+    const FOGSharedMotionEntry* PrimaryEntry = &Entries[0];
     CurrentSequence = Sequences[0];
     CurrentLeader = Leader;
     PlayingParts = RegisteredParts;
@@ -873,7 +943,11 @@ void UOGSharedMotionControllerComponent::StopAction()
     }
     for (USkeletalMeshComponent* Part : PlayingParts)
     {
-        if (Part) Part->Stop();
+        if (!Part) continue;
+        Part->Stop();
+        if (auto* Node=Part->GetSingleNodeInstance())
+            if (PlayingSequences.Contains(Cast<UAnimSequence>(Node->GetCurrentAsset())))
+                Part->SetAnimation(nullptr); // Release only assets assigned by this action.
     }
     PlayingParts.Reset();
     PlayingDriverParts.Reset();
@@ -881,6 +955,7 @@ void UOGSharedMotionControllerComponent::StopAction()
     PlayingSequenceLengths.Reset();
     CurrentLeader = nullptr;
     CurrentSequence = nullptr;
+    ActiveMotionLeases.Reset();
     CurrentAction = NAME_None;
     CurrentMotionId = NAME_None;
     CurrentSourceClipId = NAME_None;
@@ -979,9 +1054,15 @@ void UOGSharedMotionControllerComponent::EndPlay(
     for (USkeletalMeshComponent* Part : RegisteredParts)
         if (Part) Part->RemoveTickPrerequisiteComponent(this);
     ReferenceRigs.Reset(); RegisteredParts.Reset();
+    NativeAssetAuthority=nullptr; ReleaseMotionLifetime();
     Super::EndPlay(EndPlayReason);
 }
 
+void UOGSharedMotionControllerComponent::OnComponentDestroyed(bool bDestroyingHierarchy)
+{
+    StopAction(); NativeAssetAuthority=nullptr; ReleaseMotionLifetime();
+    Super::OnComponentDestroyed(bDestroyingHierarchy);
+}
 bool UOGSharedMotionControllerComponent::PrepareReference(const FOGReferenceMotionClip& Clip,
     TArray<TArray<FOGReferenceBoneConnection>>& Out, FString& Error) const
 {
@@ -1002,9 +1083,13 @@ bool UOGSharedMotionControllerComponent::PrepareReference(const FOGReferenceMoti
 bool UOGSharedMotionControllerComponent::FindReference(FName Action,FName Context,int32 Count,FName Role,
     FOGSharedMotionEntry& OutEntry,TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe>& OutClip,
     TArray<TArray<FOGReferenceBoneConnection>>& OutMapping,FString& Error,
-    FName RequiredSourceClip,FName AvoidPreviousPresentation) const
+    FName RequiredSourceClip,FName AvoidPreviousPresentation,
+    TArray<TUniquePtr<FOGDefinitionConsumerLease>>* OutLeases) const
 {
     OutClip.Reset(); OutMapping.Reset();
+    if (OutLeases) OutLeases->Reset();
+    TUniquePtr<FOGDefinitionConsumerLease> ExplicitLease;
+    const auto* Explicit=ResolveExplicitLibrary(ExplicitLease);
     const auto Choices=FOGSharedReferenceLibrary::Find(
         Action,Context,RigProfile,AnatomyProfile,Capabilities,Count,Role);
     // Source-authentic presentation variation is best-effort and scoped to
@@ -1025,7 +1110,6 @@ bool UOGSharedMotionControllerComponent::FindReference(FName Action,FName Contex
         if (Entry.bUsesRootMotion || (!Entry.ContactNotify.IsNone() && Entry.ContactSeconds<0)) continue; // Existing collision-authorized native root path remains authoritative.
         if (!SharedLibrary.IsNull())
         {
-            const auto* Explicit=SharedLibrary.LoadSynchronous();
             if (!Explicit) continue;
             bool Declared=false,DeclaresAction=false;
             for (const auto& Choice:Explicit->Motions)
@@ -1043,18 +1127,24 @@ bool UOGSharedMotionControllerComponent::FindReference(FName Action,FName Contex
             // source semantics require no per-character copy or whitelist entry.
             if (DeclaresAction && !Declared) continue;
         }
-        auto Clip=FOGSharedReferenceLibrary::Load(Entry.SourceClipId,Error);
-        if (Clip && PrepareReference(*Clip,OutMapping,Error))
-        { OutEntry=Entry; OutClip=MoveTemp(Clip); return true; }
+        auto RouteLease=FOGDefinitionConsumerLease::ForCatalogSource(GetMotionHost(),Entry.SourceCatalogOwner,Error);
+        if (!RouteLease) continue;
+        TUniquePtr<FOGDefinitionConsumerLease> ClipLease;
+        auto Clip=FOGSharedReferenceLibrary::Load(Entry.SourceClipId,Error,GetMotionHost(),&ClipLease);
+        if (Clip && ClipLease && PrepareReference(*Clip,OutMapping,Error))
+        {
+            if (OutLeases) { OutLeases->Add(MoveTemp(RouteLease)); OutLeases->Add(MoveTemp(ClipLease)); }
+            OutEntry=Entry; OutClip=MoveTemp(Clip); return true;
+        }
     }
     return false;
 }
 TArray<FName> UOGSharedMotionControllerComponent::GetSharedSourceMotionIds() const
 {
     TArray<FName> Ids=FOGSharedReferenceLibrary::GetClipIds();
+    TUniquePtr<FOGDefinitionConsumerLease> ExplicitLease;
     const UOGSharedMotionLibrary* Libraries[]={
-        SharedLibrary.IsNull()?nullptr:SharedLibrary.LoadSynchronous(),
-        FOGSharedMotionResolver::GetInstalledLibrary()};
+        ResolveExplicitLibrary(ExplicitLease),FOGSharedMotionResolver::GetInstalledLibrary()};
     for (const UOGSharedMotionLibrary* Library:Libraries)
         if (Library) for (const auto& Entry:Library->Motions)
             if (!Entry.SourceClipId.IsNone() && !Entry.NativeSequence.IsNull())
@@ -1066,18 +1156,22 @@ bool UOGSharedMotionControllerComponent::PlaySharedSourceMotion(FName Id,bool Lo
 {
     if (Id.IsNone()) return false;
     FString Error;
-    auto Clip=FOGSharedReferenceLibrary::Load(Id,Error);
+    TUniquePtr<FOGDefinitionConsumerLease> ClipLease;
+    auto Clip=FOGSharedReferenceLibrary::Load(Id,Error,GetMotionHost(),&ClipLease);
     TArray<TArray<FOGReferenceBoneConnection>> Mapping;
     if (Clip && PrepareReference(*Clip,Mapping,Error))
     {
         FOGSharedMotionEntry Entry; Entry.SourceClipId=Id; Entry.MotionId=Id;
         Entry.GameplayAction=FName(*(TEXT("Library.Source.")+Id.ToString()));
         Entry.bLoop=Loop;
-        return StartReference(Entry,MoveTemp(Clip),MoveTemp(Mapping));
+        TArray<TUniquePtr<FOGDefinitionConsumerLease>> Leases;
+        if (!ClipLease) return false;
+        Leases.Add(MoveTemp(ClipLease));
+        return StartReference(Entry,MoveTemp(Clip),MoveTemp(Mapping),MoveTemp(Leases));
     }
+    TUniquePtr<FOGDefinitionConsumerLease> ExplicitLease;
     const UOGSharedMotionLibrary* Libraries[]={
-        SharedLibrary.IsNull()?nullptr:SharedLibrary.LoadSynchronous(),
-        FOGSharedMotionResolver::GetInstalledLibrary()};
+        ResolveExplicitLibrary(ExplicitLease),FOGSharedMotionResolver::GetInstalledLibrary()};
     for (const UOGSharedMotionLibrary* Library:Libraries)
     {
         if (!Library) continue;
@@ -1100,11 +1194,13 @@ bool UOGSharedMotionControllerComponent::PlaySharedSourceMotion(FName Id,bool Lo
     return false;
 }
 bool UOGSharedMotionControllerComponent::StartReference(const FOGSharedMotionEntry& Entry,
-    TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe> Clip,TArray<TArray<FOGReferenceBoneConnection>>&& Mapping)
+    TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe> Clip,TArray<TArray<FOGReferenceBoneConnection>>&& Mapping,
+    TArray<TUniquePtr<FOGDefinitionConsumerLease>>&& Leases)
 {
     if (!Clip || Mapping.Num()!=RegisteredParts.Num()) return false;
     // Every native part is checked before interrupting the previous action.
     StopAction();
+    ActiveMotionLeases=MoveTemp(Leases); ObserveMotionLifetime();
     ReferenceClip=MoveTemp(Clip); ReferenceMappings=MoveTemp(Mapping);
     for (USkeletalMeshComponent* Part:RegisteredParts)
     {

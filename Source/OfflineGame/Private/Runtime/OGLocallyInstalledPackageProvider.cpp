@@ -399,6 +399,7 @@ struct FOGLocallyInstalledPackageProvider::FResidency
     // Snapshot the complete verified native package index at physical mount.
     // Ownership is a package identity, not a reconstructed filesystem path.
     TSet<FName> ClaimedObjectPackages;
+    TSet<FString> ClaimedFiles;
 };
 
 FString FOGLocallyInstalledPackageProvider::DefaultRoot()
@@ -589,6 +590,7 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
         Entry->Filename = Container.Filename;
         Entry->Pak = static_cast<FPakFile*>(Pak);
         for (const FName Key:Container.ClaimedObjectPackages) Entry->ClaimedObjectPackages.Add(Key);
+        for (const auto& File:Container.ClaimedFiles) Entry->ClaimedFiles.Add(File.ToLower());
         Residency.Add(Id, MoveTemp(Entry));
     };
     Result.DidUnmount = [this](const FOGContentId& Id) { Residency.Remove(Id); };
@@ -621,7 +623,32 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
         { Error=TEXT("No verified mounted package owns the optional native asset: ")+Path.ToString(); return false; }
         return true;
     };
-    Result.AdmitContent=[this,Validate=Result.ValidateAssetAccess](const FOGContentPackageRecord& Record,const FOGOptionalPackageContainer& Container,
+    Result.ValidateContentFileAccess=[this](const TArray<FOGContentId>& Allowed,const FString& Path,
+        bool bRequireOwned,FString& Error)
+    {
+        const FString Full=Normalize(Path),RootPath=Normalize(FPaths::ProjectContentDir());
+        if (Full.IsEmpty() || RootPath.IsEmpty() || !FPaths::IsUnderDirectory(Full,RootPath))
+        { Error=TEXT("Authored content file must remain inside project Content."); return false; }
+        const FString Key=Full.ToLower();
+        FOGContentId Owner;
+        for (const auto& Pair:Residency)
+        {
+            if (!Pair.Value->Pak)
+            { Error=TEXT("Cannot establish file ownership without mounted pak identity."); return false; }
+            if (!Pair.Value->ClaimedFiles.Contains(Key)) continue;
+            if (Owner.IsValid()) { Error=TEXT("Ambiguous native file ownership: ")+Full; return false; }
+            Owner=Pair.Key;
+        }
+        if (Owner.IsValid())
+        {
+            if (Allowed.Contains(Owner)) return true;
+            Error=TEXT("Content file owner is outside the verified dependency closure: ")+Full; return false;
+        }
+        if (bRequireOwned)
+        { Error=TEXT("External source declaration has no verified mounted file: ")+Full; return false; }
+        return true;
+    };
+    Result.AdmitContent=[this,Validate=Result.ValidateAssetAccess,ValidateFile=Result.ValidateContentFileAccess](const FOGContentPackageRecord& Record,const FOGOptionalPackageContainer& Container,
         const TArray<FOGContentId>& Allowed,FString& Error)
     {
         TArray<FSoftObjectPath> Paths;
@@ -644,6 +671,27 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
             // Validate direct definition asset ownership before the library loads them.
             for (const auto& Definition:Bundle->Assets)
                 if (!Validate(Closure,Definition.Asset.ToSoftObjectPath(),Error)) return false;
+            // Raw original-motion packets are not UObjects. Validate every newly
+            // declared packet against the exact authenticated file index as well.
+            for (const auto& Fragment:Bundle->Catalogs)
+            {
+                if (Fragment.System!=TEXT("source_motion")) continue;
+                TSharedPtr<FJsonObject> Source;
+                const TArray<TSharedPtr<FJsonValue>>* Clips=nullptr;
+                if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Fragment.Json),Source) ||
+                    !Source || !Source->TryGetArrayField(TEXT("clips"),Clips))
+                { Error=TEXT("Original motion fragment lacks its authored clip declarations."); return false; }
+                for (const auto& Clip:*Clips)
+                {
+                    const auto Row=Clip.IsValid()?Clip->AsObject():nullptr; FString Relative;
+                    if (!Row || !Row->TryGetStringField(TEXT("path"),Relative) ||
+                        !Relative.StartsWith(TEXT("Clips/")) || Relative.Contains(TEXT("..")) ||
+                        Relative.Contains(TEXT(":")) || Relative.Contains(TEXT("\\")) ||
+                        !Relative.EndsWith(TEXT(".nwmotion")))
+                    { Error=TEXT("Invalid original motion packet path."); return false; }
+                    if (!ValidateFile(Closure,FPaths::ProjectContentDir()/TEXT("NoWorld/Animation/SharedSource")/Relative,true,Error)) return false;
+                }
+            }
             Bundles.Add(Bundle);
         }
         return Library->InstallPackageBundles(Record.PackageId,Allowed,Bundles,Error);

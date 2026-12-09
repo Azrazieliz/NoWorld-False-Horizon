@@ -3,6 +3,8 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/Compression.h"
 #include "Misc/Crc.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 #include "Engine/SkeletalMesh.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGSharedReferenceSamplingTest,
@@ -128,6 +130,28 @@ bool FOGSharedSourceManifestSceneTest::RunTest(const FString&)
     FString Wrong=B; Wrong.ReplaceInline(TEXT("test.original_scene"),TEXT("test.unrelated_scene"));
     TestFalse(TEXT("Unrelated originals cannot be paired by semantic name"),
         FOGSharedReferenceLibrary::ValidateManifestJson(Header+A+TEXT(",")+Wrong+TEXT("]}"),Error));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGSharedIndependentCalibrationTest,
+    "OfflineGame.Animation.SharedReference.IndependentOriginalCalibration",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGSharedIndependentCalibrationTest::RunTest(const FString&)
+{
+    FString Json,Error;
+    const FString Source=TEXT("/Game/NoWorld/Characters/Luminous/Alter/NativeOriginalClothed/SK_Luminous_Alter_CLOTHED_OriginalPart_00_Skeleton.SK_Luminous_Alter_CLOTHED_OriginalPart_00_Skeleton");
+    if (!TestTrue(TEXT("Independent calibration bytes are installed"),
+        FFileHelper::LoadFileToString(Json,*(FPaths::ProjectContentDir()/TEXT("NoWorld/Animation/SharedSource/Calibration/KoikatsuOriginalReferenceV1.json"))))) return false;
+    FOGReferenceCalibrationBasis Basis;
+    if (!TestTrue(TEXT("Original basis decodes without loading a character Skeleton"),
+        FOGSharedReferenceLibrary::DecodeCalibration(Json,Source,Basis,Error))) return false;
+    TestEqual(TEXT("All original bone identities are retained"),Basis.Bones.Num(),1131);
+    TestEqual(TEXT("All original parent indices are retained"),Basis.Parents.Num(),1131);
+    TestEqual(TEXT("All original reference orientations are retained"),Basis.ComponentRotations.Num(),1131);
+    TestEqual(TEXT("Root parent"),Basis.Parents[0],INDEX_NONE);
+    TestTrue(TEXT("Center exists"),Basis.Bones.Contains(TEXT("Center")));
+    TestFalse(TEXT("Wrong provenance cannot substitute another source basis"),
+        FOGSharedReferenceLibrary::DecodeCalibration(Json,TEXT("/Game/Other.Other"),Basis,Error));
+    TestEqual(TEXT("Rejected calibration leaves no partial basis"),Basis.Bones.Num(),0);
     return true;
 }
 #endif

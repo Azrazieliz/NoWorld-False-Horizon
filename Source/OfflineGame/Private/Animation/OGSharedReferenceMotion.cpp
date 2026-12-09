@@ -31,11 +31,11 @@ struct FReferenceRegistry
     TWeakObjectPtr<UOGDefinitionLibrary> DefinitionOwner;
     uint64 Clock = 0;
     TMap<FName, FString> Paths;
+    TMap<FName, FOGContentId> ClipOwners;
     TArray<FOGSharedMotionEntry> Routes;
     TMap<FName, TSet<FName>> Aliases;
     TMap<FName, FCachedReference> Cache;
     FString CalibrationPath;
-    TStrongObjectPtr<USkeleton> CalibrationSkeleton;
     TSharedPtr<const FOGReferenceCalibrationBasis, ESPMode::ThreadSafe> Calibration;
     bool Read(const FString& Text,FString& Error)
     {
@@ -149,6 +149,38 @@ struct FReferenceRegistry
             return Fail(Error,TEXT("Original synchronized scene is missing one or more genuine participant tracks."));
         return true;
     }
+    bool BindOrigins(const FString& Base,const TArray<FOGPublishedCatalogFragment>& Fragments,FString& Error)
+    {
+        ClipOwners.Reset(); int32 NextRoute=0;
+        const auto Bind=[&](const FString& Json,const FOGContentId& Owner)
+        {
+            TSharedPtr<FJsonObject> Root; const TArray<TSharedPtr<FJsonValue>>* Clips=nullptr;
+            const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+            if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Root) || !Root ||
+                !Root->TryGetArrayField(TEXT("clips"),Clips) || !Root->TryGetArrayField(TEXT("routes"),Rows)) return false;
+            for (const auto& V:*Clips)
+            {
+                const auto O=V.IsValid()?V->AsObject():nullptr; FString Id,Path;
+                if (!O || !O->TryGetStringField(TEXT("id"),Id) || !O->TryGetStringField(TEXT("path"),Path)) return false;
+                const FName Key(*Id); const auto* Expected=Paths.Find(Key);
+                if (!Expected || *Expected!=Path || ClipOwners.Contains(Key)) return false;
+                ClipOwners.Add(Key,Owner);
+            }
+            for (const auto& V:*Rows)
+            {
+                const auto O=V.IsValid()?V->AsObject():nullptr; FString Id;
+                if (!O || !O->TryGetStringField(TEXT("clip"),Id) || !Routes.IsValidIndex(NextRoute) ||
+                    Routes[NextRoute].SourceClipId!=FName(*Id)) return false;
+                Routes[NextRoute++].SourceCatalogOwner=Owner;
+            }
+            return true;
+        };
+        if (!Bind(Base,FOGContentId())) return Fail(Error,TEXT("Base source-motion provenance mismatch."));
+        for (const auto& Fragment:Fragments)
+            if (!Bind(Fragment.Json,Fragment.Owner)) return Fail(Error,TEXT("Published source-motion provenance mismatch."));
+        return (ClipOwners.Num()==Paths.Num() && NextRoute==Routes.Num()) ||
+            Fail(Error,TEXT("Incomplete source-motion provenance."));
+    }
     void Ensure()
     {
         auto* Definitions=UOGDefinitionLibrary::Get();
@@ -156,21 +188,22 @@ struct FReferenceRegistry
         const int64 Revision=Definitions?Definitions->GetRevision():-1;
         if (bAttempted && DefinitionOwner.Get()==Definitions && DefinitionRevision==Revision) return;
         bAttempted=true; DefinitionOwner=Definitions; DefinitionRevision=Revision;
+        // Never keep a withdrawn declaration or a decoded same-path older revision.
+        // Playing clips retain their own shared pointer and live closure.
+        bLoaded=false; Paths.Reset(); ClipOwners.Reset(); Routes.Reset(); Aliases.Reset(); Cache.Reset();
         FString Base,Text,Error;
         if (!FFileHelper::LoadFileToString(Base,*(LibraryRoot()/TEXT("SharedReferenceLibrary.json")))) return;
         if (!UOGDefinitionLibrary::LoadCatalog(TEXT("source_motion"),Base,Text,Error))
         { UE_LOG(LogTemp,Error,TEXT("Original source catalog could not compose: %s"),*Error); return; }
+        TArray<FOGPublishedCatalogFragment> Fragments;
+        if (Definitions) Definitions->ListPublishedCatalogFragments(TEXT("source_motion"),Fragments);
         FReferenceRegistry Candidate;
-        if (!Candidate.Read(Text,Error))
-        { UE_LOG(LogTemp,Error,TEXT("Original source catalog admission failed; current library retained: %s"),*Error); return; }
-        if (bLoaded && CalibrationPath!=Candidate.CalibrationPath)
+        if (!Candidate.Read(Text,Error) || !Candidate.BindOrigins(Base,Fragments,Error))
+        { UE_LOG(LogTemp,Error,TEXT("Original source catalog admission failed: %s"),*Error); return; }
+        if (!CalibrationPath.IsEmpty() && CalibrationPath!=Candidate.CalibrationPath)
         { UE_LOG(LogTemp,Error,TEXT("An active source library cannot replace its original calibration Skeleton.")); return; }
-        for (auto It=Cache.CreateIterator();It;++It)
-        {
-            const auto* Before=Paths.Find(It.Key()); const auto* After=Candidate.Paths.Find(It.Key());
-            if (!Before || !After || *Before!=*After) It.RemoveCurrent();
-        }
-        Paths=MoveTemp(Candidate.Paths); Routes=MoveTemp(Candidate.Routes); Aliases=MoveTemp(Candidate.Aliases);
+        Paths=MoveTemp(Candidate.Paths); ClipOwners=MoveTemp(Candidate.ClipOwners);
+        Routes=MoveTemp(Candidate.Routes); Aliases=MoveTemp(Candidate.Aliases);
         CalibrationPath=MoveTemp(Candidate.CalibrationPath); bLoaded=true;
     }
 
@@ -200,12 +233,13 @@ TSharedPtr<const FOGReferenceCalibrationBasis, ESPMode::ThreadSafe> CalibrationB
     if (R.Calibration) return R.Calibration;
     if (R.CalibrationPath.IsEmpty())
     { Fail(Error,TEXT("Recorded native source calibration is unavailable.")); return nullptr; }
-    USkeleton* Skeleton=LoadObject<USkeleton>(nullptr,*R.CalibrationPath);
-    if (!Skeleton)
-    { Fail(Error,TEXT("Recorded native calibration Skeleton is not installed.")); return nullptr; }
+    // The catalog's historical Skeleton identity is provenance, not a runtime asset dependency.
+    // These rotations and hierarchy were extracted losslessly from the pinned original UE asset.
+    FString Json;
+    if (!FFileHelper::LoadFileToString(Json,*(LibraryRoot()/TEXT("Calibration/KoikatsuOriginalReferenceV1.json"))))
+    { Fail(Error,TEXT("Independent original source calibration data is not installed.")); return nullptr; }
     auto Basis=MakeShared<FOGReferenceCalibrationBasis,ESPMode::ThreadSafe>();
-    if (!BuildBasis(Skeleton->GetReferenceSkeleton(),*Basis,Error)) return nullptr;
-    R.CalibrationSkeleton=TStrongObjectPtr<USkeleton>(Skeleton);
+    if (!FOGSharedReferenceLibrary::DecodeCalibration(Json,R.CalibrationPath,*Basis,Error)) return nullptr;
     R.Calibration=Basis;
     return R.Calibration;
 }
@@ -247,6 +281,46 @@ bool VectorFrames(const TSharedPtr<FJsonObject>& Track, const TCHAR* Key, int32 
     }
     return true;
 }
+}
+
+bool FOGSharedReferenceLibrary::DecodeCalibration(const FString& Json,const FString& ExpectedSource,
+    FOGReferenceCalibrationBasis& Out,FString& Error)
+{
+    Error.Reset(); Out=FOGReferenceCalibrationBasis();
+    TSharedPtr<FJsonObject> Root;
+    FString Schema,Basis,Source,Blob;
+    const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Root) || !Root ||
+        !Root->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.shared_reference_calibration.v1") ||
+        !Root->TryGetStringField(TEXT("calibration_basis"),Basis) || Basis!=TEXT("koikatsu.native_original.reference_delta.v1") ||
+        !Root->TryGetStringField(TEXT("source_skeleton"),Source) || Source!=ExpectedSource ||
+        !Root->TryGetStringField(TEXT("source_git_blob"),Blob) || Blob.Len()!=40 ||
+        !Root->TryGetArrayField(TEXT("bones"),Rows) || !Rows || Rows->IsEmpty())
+        return Fail(Error,TEXT("Independent reference calibration provenance or schema differs."));
+    for (TCHAR C:Blob) if (!FChar::IsHexDigit(C)) return Fail(Error,TEXT("Calibration source digest is invalid."));
+    FOGReferenceCalibrationBasis Candidate;
+    for (int32 I=0;I<Rows->Num();++I)
+    {
+        const auto Row=(*Rows)[I].IsValid()?(*Rows)[I]->AsObject():nullptr;
+        FString Name; double ParentValue=0;
+        const TArray<TSharedPtr<FJsonValue>>* Q=nullptr;
+        if (!Row || !Row->TryGetStringField(TEXT("name"),Name) || Name.IsEmpty() ||
+            !Row->TryGetNumberField(TEXT("parent"),ParentValue) || !FMath::IsFinite(ParentValue) ||
+            FMath::FloorToDouble(ParentValue)!=ParentValue || ParentValue<INDEX_NONE || ParentValue>=I ||
+            !Row->TryGetArrayField(TEXT("rotation"),Q) || !Q || Q->Num()!=4)
+            return Fail(Error,TEXT("Independent calibration hierarchy is invalid."));
+        const FName Bone(*Name); const int32 Parent=static_cast<int32>(ParentValue);
+        if (Bone.IsNone() || Candidate.Bones.Contains(Bone)) return Fail(Error,TEXT("Duplicate calibration bone identity."));
+        double A[4];
+        for (int32 J=0;J<4;++J)
+            if (!(*Q)[J].IsValid() || !(*Q)[J]->TryGetNumber(A[J]) || !FMath::IsFinite(A[J]))
+                return Fail(Error,TEXT("Invalid calibration quaternion."));
+        const FQuat Rotation(A[0],A[1],A[2],A[3]);
+        if (Rotation.ContainsNaN() || !Rotation.IsNormalized()) return Fail(Error,TEXT("Nonunit calibration quaternion."));
+        Candidate.Bones.Add(Bone,I); Candidate.Parents.Add(Parent);
+        Candidate.ComponentRotations.Add((Parent==INDEX_NONE?Rotation:Candidate.ComponentRotations[Parent]*Rotation).GetNormalized());
+    }
+    Out=MoveTemp(Candidate); return true;
 }
 
 TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> FOGSharedReferenceLibrary::Decode(
@@ -436,21 +510,32 @@ void FOGSharedReferenceLibrary::RefreshInstalledSources()
 {
     check(IsInGameThread()); auto& R=Registry(); R.bAttempted=false; R.Ensure();
 }
-TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> FOGSharedReferenceLibrary::Load(FName Id, FString& Error)
+TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> FOGSharedReferenceLibrary::Load(FName Id, FString& Error,
+    FOGOptionalPackageHost* Host,TUniquePtr<FOGDefinitionConsumerLease>* OutLease)
 {
+    if (OutLease) OutLease->Reset();
     if (!IsInGameThread()) { Fail(Error,TEXT("Shared asset loading requires the game thread.")); return nullptr; }
     auto& R = Registry(); R.Ensure();
     Id = CanonicalId(Id);
-    if (auto* Cached = R.Cache.Find(Id)) { Cached->Used = ++R.Clock; return Cached->Clip; }
     const FString* Path = R.Paths.Find(Id);
-    if (!Path) { Fail(Error,TEXT("Original shared motion is not installed.")); return nullptr; }
+    const auto* Owner=R.ClipOwners.Find(Id);
+    if (!Path || !Owner) { Fail(Error,TEXT("Original shared motion is not installed.")); return nullptr; }
+    const bool bExternal=Owner->IsValid();
+    if (bExternal && !OutLease)
+    { Fail(Error,TEXT("External source motion requires a retained consumer lease.")); return nullptr; }
+    const FString FullPath=LibraryRoot()/ *Path;
+    auto Lease=FOGDefinitionConsumerLease::ForCatalogSource(Host,*Owner,Error);
+    if (!Lease || !Lease->ValidateContentFile(FullPath,bExternal,Error)) return nullptr;
+    if (auto* Cached = R.Cache.Find(Id))
+    { Cached->Used = ++R.Clock; if (OutLease) *OutLease=MoveTemp(Lease); return Cached->Clip; }
     TArray<uint8> Bytes;
-    if (!FFileHelper::LoadFileToArray(Bytes, *(LibraryRoot() / *Path)))
+    if (!FFileHelper::LoadFileToArray(Bytes, *FullPath))
     { Fail(Error,TEXT("Shared source file is unavailable offline.")); return nullptr; }
     auto Clip = Decode(Bytes,Error);
     if (!Clip || Clip->Id!=Id) { if (Error.IsEmpty()) Fail(Error,TEXT("Shared file identity mismatch.")); return nullptr; }
     FCachedReference Item; Item.Clip=Clip; Item.Used=++R.Clock; R.Cache.Add(Id,MoveTemp(Item));
     TrimCache();
+    if (OutLease) *OutLease=MoveTemp(Lease);
     return Clip;
 }
 void FOGSharedReferenceLibrary::TrimCache(int64 Budget)

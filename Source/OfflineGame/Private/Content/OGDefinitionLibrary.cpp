@@ -325,6 +325,49 @@ bool UOGDefinitionLibrary::BuildCandidate(const TArray<FInstalledBundle>& Bundle
         const auto& A=CatalogAdapters[Pair.Key]; FString Base,Merged;
         if (!FFileHelper::LoadFileToString(Base,*(FPaths::ProjectContentDir()/A.BasePath))) Base=A.EmptyJson;
         if (!MergeCatalogDocuments(Base,Pair.Value,A.Arrays,Merged,Error,A.Metadata) || !A.Validate(Merged,Error)) return false;
+        if (Pair.Key==TEXT("source_motion"))
+        {
+            // The merged schema validates all IDs/roles. Additionally retain the
+            // publishing package of each original clip and prove every cross-
+            // fragment semantic route has a declared package dependency.
+            TMap<FName,FOGContentId> ClipOwners;
+            struct FRouteSource { FName Clip; const FInstalledBundle* Bundle=nullptr; };
+            TArray<FRouteSource> Routes;
+            const auto Collect=[&](const FString& Json,const FInstalledBundle* Bundle)
+            {
+                TSharedPtr<FJsonObject> Root; const TArray<TSharedPtr<FJsonValue>>* Clips=nullptr;
+                const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+                if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Root) || !Root ||
+                    !Root->TryGetArrayField(TEXT("clips"),Clips) || !Root->TryGetArrayField(TEXT("routes"),Rows)) return false;
+                for (const auto& V:*Clips)
+                {
+                    const auto O=V.IsValid()?V->AsObject():nullptr; FString Id;
+                    if (!O || !O->TryGetStringField(TEXT("id"),Id) || Id.IsEmpty()) return false;
+                    const FName Key(*Id);
+                    if (ClipOwners.Contains(Key)) return false;
+                    ClipOwners.Add(Key,Bundle?Bundle->PackageOwner:FOGContentId());
+                }
+                for (const auto& V:*Rows)
+                {
+                    const auto O=V.IsValid()?V->AsObject():nullptr; FString Id;
+                    if (!O || !O->TryGetStringField(TEXT("clip"),Id) || Id.IsEmpty()) return false;
+                    FRouteSource Route; Route.Clip=FName(*Id); Route.Bundle=Bundle; Routes.Add(Route);
+                }
+                return true;
+            };
+            if (!Collect(Base,nullptr)) return Fail(Error,TEXT("Invalid base source-motion provenance."));
+            for (const auto& Bundle:Bundles)
+                for (const auto& Fragment:Bundle.Catalogs)
+                    if (Fragment.System==Pair.Key && !Collect(Fragment.Json,&Bundle))
+                        return Fail(Error,TEXT("Invalid package source-motion provenance."));
+            for (const auto& Route:Routes)
+            {
+                const auto* Owner=ClipOwners.Find(Route.Clip);
+                if (!Owner || (Owner->IsValid() && (!Route.Bundle ||
+                    (Route.Bundle->PackageOwner!=*Owner && !Route.Bundle->AllowedPackageOwners.Contains(*Owner)))))
+                    return Fail(Error,TEXT("Original motion route references a clip outside its verified package closure."));
+            }
+        }
     }
     return true;
 }
@@ -485,6 +528,41 @@ bool FOGDefinitionConsumerLease::ValidateAsset(const FSoftObjectPath& Path,FStri
         return Fail(Error,TEXT("Optional definition asset has no native ownership authority."));
     return true;
 }
+bool FOGDefinitionConsumerLease::ValidateContentFile(const FString& Path,bool bRequireOwned,FString& Error) const
+{
+    Error.Reset();
+    if (!IsInGameThread()) return Fail(Error,TEXT("Content file consumers require the game thread."));
+    if (Host) return Host->ValidateContentFileAccess(Lease,Path,bRequireOwned,Error);
+    if (bRequireOwned || Owner.IsValid()) return Fail(Error,TEXT("External source file has no native ownership authority."));
+    FString Full=FPaths::ConvertRelativePathToFull(Path);
+    FPaths::NormalizeFilename(Full);
+    if (!FPaths::CollapseRelativeDirectories(Full) || !FPaths::IsUnderDirectory(Full,FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir())))
+        return Fail(Error,TEXT("Base source file must remain within project Content."));
+    return true;
+}
+TUniquePtr<FOGDefinitionConsumerLease> FOGDefinitionConsumerLease::ForCatalogSource(
+    FOGOptionalPackageHost* Host,const FOGContentId& Owner,FString& Error)
+{
+    Error.Reset();
+    if (!IsInGameThread()) { Error=TEXT("Catalog consumers require game-thread ownership."); return nullptr; }
+    TUniquePtr<FOGDefinitionConsumerLease> Result(new FOGDefinitionConsumerLease(Host));
+    Result->Owner=Owner;
+    if (Owner.IsValid())
+    {
+        if (!Host) { Error=TEXT("Package-owned catalog requires its native host."); return nullptr; }
+        if (!Host->AcquirePublishedConsumer(Owner,Result->Lease,Error)) return nullptr;
+    }
+    return Result;
+}
+TUniquePtr<FOGDefinitionConsumerLease> FOGDefinitionConsumerLease::Duplicate(FString& Error) const
+{
+    Error.Reset();
+    if (!IsInGameThread()) { Error=TEXT("Definition consumers require game-thread ownership."); return nullptr; }
+    TUniquePtr<FOGDefinitionConsumerLease> Result(new FOGDefinitionConsumerLease(Host));
+    Result->Owner=Owner;
+    if (Owner.IsValid() && (!Host || !Host->AcquirePublishedConsumer(Owner,Result->Lease,Error))) return nullptr;
+    return Result;
+}
 TUniquePtr<FOGDefinitionConsumerLease> FOGDefinitionConsumerLease::ForBase(
     FOGOptionalPackageHost* Host,const FSoftObjectPath& Path,FString& Error)
 {
@@ -515,6 +593,7 @@ TUniquePtr<FOGDefinitionConsumerLease> UOGDefinitionLibrary::AcquireConsumer(FNa
     {
         if (!Host) { Error=TEXT("Package-owned definition requires its runtime host."); return nullptr; }
         if (!Host->AcquirePublishedConsumer(Owner,Result->Lease,Error)) return nullptr;
+        Result->Owner=Owner;
         // Reconfirm the exact published identity, not merely the package lease.
         Found=Entries.Find(EntryKey);
         if (!Found || Found->Asset!=Expected || Found->PackageOwner!=Owner)
@@ -551,6 +630,17 @@ void UOGDefinitionLibrary::List(FName System,UClass* Class,TArray<UDataAsset*>& 
 {
     EnsureDiscovered(); Out.Reset(); TArray<FString> Keys; Entries.GetKeys(Keys); Keys.Sort();
     for (const auto& K:Keys) { const auto& E=Entries[K]; if (E.Entry.System==System && (!Class || E.Asset->IsA(Class))) Out.Add(E.Asset); }
+}
+void UOGDefinitionLibrary::ListPublishedCatalogFragments(FName System,TArray<FOGPublishedCatalogFragment>& Out)
+{
+    EnsureDiscovered(); Out.Reset();
+    for (const auto& Bundle:Installed)
+        for (const auto& Fragment:Bundle.Catalogs)
+            if (Fragment.System==System)
+            {
+                FOGPublishedCatalogFragment Source; Source.Owner=Bundle.PackageOwner; Source.Json=Fragment.Json;
+                Out.Add(MoveTemp(Source));
+            }
 }
 bool UOGDefinitionLibrary::LoadCatalog(FName System,const FString& Base,FString& Out,FString& Error)
 {

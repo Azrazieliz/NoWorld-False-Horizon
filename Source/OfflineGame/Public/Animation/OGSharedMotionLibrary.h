@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DataAsset.h"
+#include "Content/OGDefinitionLibrary.h"
 #include "OGSharedMotionLibrary.generated.h"
 
 class UAnimSequence;
@@ -47,6 +48,9 @@ struct OFFLINEGAME_API FOGSharedMotionEntry
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Motion|Identity")
     FName SourceClipId = NAME_None;
+
+    /** Runtime-only provenance for decoded original-source catalog routes. */
+    FOGContentId SourceCatalogOwner;
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Motion|Identity")
     FString SourceObjectHash;
@@ -150,6 +154,10 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Motion")
     TArray<FOGSharedMotionEntry> Motions;
     bool ValidateLibrary(FString& Error) const;
+private:
+    friend class FOGSharedMotionResolver;
+    bool bRuntimeComposite=false;
+    TMap<FName,TArray<TWeakObjectPtr<UOGSharedMotionLibrary>>> RuntimeOrigins;
 };
 
 /** Pure presentation resolution: does not authorize gameplay or change actor state. */
@@ -164,6 +172,11 @@ public:
     static bool ComposeLibraries(const UOGSharedMotionLibrary& Base,const TArray<UOGSharedMotionLibrary*>& Extensions,
         TArray<FOGSharedMotionEntry>& Out,FString& Error);
 
+    /** Resolve the exact authored entry origin and protect its native dependency closure. */
+    static TUniquePtr<FOGDefinitionConsumerLease> AcquireEntryLease(const UOGSharedMotionLibrary* Library,
+        const FOGSharedMotionEntry& Entry,FOGOptionalPackageHost* Host,FString& Error,
+        const FOGDefinitionConsumerLease* ExplicitAuthority=nullptr);
+    using FAuthorizeEntry=TFunction<bool(const UOGSharedMotionLibrary*,const FOGSharedMotionEntry&)>;
     static UAnimSequence* Resolve(
         const UOGSharedMotionLibrary* Library,
         FName Action,
@@ -177,5 +190,6 @@ public:
         int32 ParticipantCount,
         const FOGSharedMotionEntry** OutEntry = nullptr,
         FName SceneRole = NAME_None,
-        FName RequiredSourceClip = NAME_None);
+        FName RequiredSourceClip = NAME_None,
+        const FAuthorizeEntry& Authorize = {});
 };

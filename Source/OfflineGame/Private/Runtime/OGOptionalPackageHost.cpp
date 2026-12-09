@@ -329,6 +329,18 @@ bool FOGOptionalPackageHost::ValidateAssetAccess(const FGuid& Lease,const FSoftO
     return Callbacks.ValidateAssetAccess(*Closure,Path,Error);
 }
 
+bool FOGOptionalPackageHost::ValidateContentFileAccess(const FGuid& Lease,const FString& Path,
+    bool bRequireOwned,FString& Error) const
+{
+    Error.Reset();
+    if (!IsInGameThread() || bMutatingResidency)
+    { Error=TEXT("Content file access requires a stable game-thread package closure."); return false; }
+    TArray<FOGContentId> EmbeddedOnly;
+    const auto* Closure=Lease.IsValid()?Leases.Find(Lease):&EmbeddedOnly;
+    if (!Closure || !Callbacks.ValidateContentFileAccess)
+    { Error=TEXT("No verified mounted-file ownership authority for this consumer."); return false; }
+    return Callbacks.ValidateContentFileAccess(*Closure,Path,bRequireOwned,Error);
+}
 bool FOGOptionalPackageHost::CollectAffectedPackages(const FOGContentId& Id,
     TSet<FOGContentId>& Affected,bool bRequireRegistered,FString& Error) const
 {

@@ -18,12 +18,19 @@ public:
     FOGDefinitionConsumerLease(const FOGDefinitionConsumerLease&)=delete;
     FOGDefinitionConsumerLease& operator=(const FOGDefinitionConsumerLease&)=delete;
     bool ValidateAsset(const FSoftObjectPath& Path,FString& Error) const;
+    /** A nested native consumer independently retains the same verified snapshot. */
+    TUniquePtr<FOGDefinitionConsumerLease> Duplicate(FString& Error) const;
+    bool ValidateContentFile(const FString& Path,bool bRequireOwned,FString& Error) const;
+    /** For non-UObject catalog fragments, whose owner is supplied by the published registry. */
+    static TUniquePtr<FOGDefinitionConsumerLease> ForCatalogSource(FOGOptionalPackageHost* Host,
+        const FOGContentId& Owner,FString& Error);
     static TUniquePtr<FOGDefinitionConsumerLease> ForBase(FOGOptionalPackageHost* Host,
         const FSoftObjectPath& Path,FString& Error);
 private:
     friend class UOGDefinitionLibrary;
     explicit FOGDefinitionConsumerLease(FOGOptionalPackageHost* InHost):Host(InHost) {}
     FOGOptionalPackageHost* Host=nullptr;
+    FOGContentId Owner;
     FGuid Lease;
 };
 
@@ -89,6 +96,11 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionCatalogFragment> Catalogs;
 };
 
+struct OFFLINEGAME_API FOGPublishedCatalogFragment
+{
+    FOGContentId Owner;
+    FString Json;
+};
 using FOGDefinitionCatalogValidator=TFunction<bool(const FString&,FString&)>;
 DECLARE_MULTICAST_DELEGATE_OneParam(FOGDefinitionLibraryChanged,int64);
 
@@ -127,6 +139,8 @@ public:
         const TArray<FString>& ArrayFields,FOGDefinitionCatalogValidator Validator,FString& Error,
         const TArray<FString>& MetadataFields={});
     static bool LoadCatalog(FName System,const FString& BaseJson,FString& Out,FString& Error);
+    /** Exactly the same sorted fragment order used by LoadCatalog. */
+    void ListPublishedCatalogFragments(FName System,TArray<FOGPublishedCatalogFragment>& Out);
     static bool MergeCatalogDocuments(const FString& Base,const TArray<FString>& Fragments,
         const TArray<FString>& ArrayFields,FString& Out,FString& Error,const TArray<FString>& MetadataFields={});
 private:

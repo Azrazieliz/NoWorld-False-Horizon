@@ -15,6 +15,7 @@ class UAnimationAsset;
 class UOGSharedReferenceAnimInstance;
 class USkinnedMeshComponent;
 class UOGSharedMotionControllerComponent;
+class UOGGameCoreSubsystem;
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FOGSharedNativeMotionFinished,UOGSharedMotionControllerComponent*,FName,FName);
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOGSharedMotionSignal, FName, GameplayAction, FName, MotionId);
@@ -35,6 +36,8 @@ public:
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Motion|Shared")
     TSoftObjectPtr<UOGSharedMotionLibrary> SharedLibrary;
+    /** Optional direct library authority owned by a composing appearance for this controller lifetime. */
+    void SetNativeAssetAuthority(const FOGDefinitionConsumerLease* Authority) { NativeAssetAuthority=Authority; }
 
     /** The canonical character is attached ONCE. Versions and wardrobes reuse
      * the same shared source bank; only actual mesh/skeleton compatibility
@@ -216,11 +219,20 @@ public:
 
 protected:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+    virtual void OnComponentDestroyed(bool bDestroyingHierarchy) override;
     virtual void TickComponent(float DeltaSeconds, ELevelTick TickType,
         FActorComponentTickFunction* ThisTickFunction) override;
 
 private:
     friend struct FOGSharedSceneLifecycleTestAccess;
+    const FOGDefinitionConsumerLease* NativeAssetAuthority=nullptr;
+    TArray<TUniquePtr<FOGDefinitionConsumerLease>> ActiveMotionLeases;
+    TWeakObjectPtr<UOGGameCoreSubsystem> MotionCore;
+    FOGOptionalPackageHost* GetMotionHost() const;
+    const UOGSharedMotionLibrary* ResolveExplicitLibrary(TUniquePtr<FOGDefinitionConsumerLease>& Lease) const;
+    void ObserveMotionLifetime();
+    void ReleaseMotionLifetime();
+    void HandleCanonicalRuntimeReleasing();
     UPROPERTY(Transient)
     TArray<TObjectPtr<USkeletalMeshComponent>> RegisteredParts;
 
@@ -310,10 +322,12 @@ private:
         FOGSharedMotionEntry&, TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe>&,
         TArray<TArray<FOGReferenceBoneConnection>>&, FString&,
         FName RequiredSourceClip = NAME_None,
-        FName AvoidPreviousPresentation = NAME_None) const;
+        FName AvoidPreviousPresentation = NAME_None,
+        TArray<TUniquePtr<FOGDefinitionConsumerLease>>* OutLeases=nullptr) const;
     bool StartReference(const FOGSharedMotionEntry&,
         TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe>,
-        TArray<TArray<FOGReferenceBoneConnection>>&&);
+        TArray<TArray<FOGReferenceBoneConnection>>&&,
+        TArray<TUniquePtr<FOGDefinitionConsumerLease>>&& Leases);
     void UpdateReferencePose();
     void RestoreReferencePose();
 
@@ -326,13 +340,15 @@ private:
         TOptional<bool> RootPolicy,
         const TArray<USkeletalMeshComponent*>& RigDrivers,
         TArray<UAnimSequence*>& OutSequences,
-        TArray<const FOGSharedMotionEntry*>& OutEntries,
-        FName AvoidPreviousPresentation = NAME_None) const;
+        TArray<FOGSharedMotionEntry>& OutEntries,
+        FName AvoidPreviousPresentation = NAME_None,
+        TArray<TUniquePtr<FOGDefinitionConsumerLease>>* OutLeases=nullptr) const;
     bool ResolveNativeRigAction(FName Action, FName Context, bool bAuthorizedAdult,
         int32 ParticipantCount, FName ParticipantRole, FName RequiredSourceClip, TOptional<bool> RootPolicy,
         TArray<USkeletalMeshComponent*>& OutRigDrivers, TArray<int32>& OutRigDriverForPart,
-        TArray<UAnimSequence*>& OutSequences, TArray<const FOGSharedMotionEntry*>& OutEntries,
-        FName AvoidPreviousPresentation = NAME_None) const;
+        TArray<UAnimSequence*>& OutSequences, TArray<FOGSharedMotionEntry>& OutEntries,
+        FName AvoidPreviousPresentation = NAME_None,
+        TArray<TUniquePtr<FOGDefinitionConsumerLease>>* OutLeases=nullptr) const;
     bool PreviewResolvedSource(FName Action, FName Context, bool bAuthorizedAdult,
         int32 ParticipantCount, FName ParticipantRole, TOptional<bool> RootPolicy,
         FName& OutSourceClipId, FName& OutAuthoredSceneId) const;
@@ -345,7 +361,8 @@ private:
     bool ResolveForPart(const UOGSharedMotionLibrary* Library,
         USkeletalMeshComponent* Part, FName Action, FName Context,
         bool bAuthorizedAdult, int32 ParticipantCount, FName ParticipantRole,
-        UAnimSequence*& OutSequence, const FOGSharedMotionEntry*& OutEntry,
+        UAnimSequence*& OutSequence, FOGSharedMotionEntry& OutEntry,
+        TUniquePtr<FOGDefinitionConsumerLease>& OutLease,
         FName RequiredSourceClip = NAME_None, TOptional<bool> RootPolicy = {}) const;
     void ApplyAuthoredRootMotion(float PreviousSourceTime, float SourceTime);
 

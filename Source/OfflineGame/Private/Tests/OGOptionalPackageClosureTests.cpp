@@ -472,6 +472,8 @@ bool FOGOptionalVerifiedIndexOwnershipTest::RunTest(const FString&)
     const FString PackageName=TEXT("/Game/NoWorld/OwnershipFixture_")+
         FGuid::NewGuid().ToString(EGuidFormats::Digits);
     Container.ClaimedObjectPackages.Add(FName(*PackageName));
+    const FString Packet=FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir()/TEXT("NoWorld/Animation/SharedSource/Clips/OwnershipFixture.nwmotion"));
+    Container.ClaimedFiles.Add(Packet);
     C.DidMount(Owner,Container,Pak.GetReference());
     const FSoftObjectPath Path(PackageName+TEXT(".Object"));
     const FSoftObjectPath Alias(PackageName.ToLower()+TEXT(".Object"));
@@ -480,7 +482,13 @@ bool FOGOptionalVerifiedIndexOwnershipTest::RunTest(const FString&)
         C.ValidateAssetAccess(Allowed,Path,F.Error));
     TestFalse(TEXT("Case aliases do not escape the same native package ownership"),
         C.ValidateAssetAccess(Allowed,Alias,F.Error));
+    TestFalse(TEXT("Original source packets also require their actual package closure"),
+        C.ValidateContentFileAccess(Allowed,Packet,false,F.Error));
+    TestFalse(TEXT("Unclaimed external packet cannot be presented as installed base bytes"),
+        C.ValidateContentFileAccess(Allowed,Packet+TEXT(".unclaimed"),true,F.Error));
     Allowed.Add(Owner);
+    TestTrue(TEXT("Claimed original packet is authorized by the exact closure"),
+        C.ValidateContentFileAccess(Allowed,Packet,true,F.Error));
     TestTrue(TEXT("A verified owner in the closure grants direct asset access"),
         C.ValidateAssetAccess(Allowed,Path,F.Error));
     TestTrue(TEXT("Case alias remains owned by the same admitted closure"),
@@ -682,7 +690,11 @@ bool FOGDefinitionConsumerLeaseTest::RunTest(const FString&)
     TestEqual(TEXT("Published borrowing performs no new physical mount"),F.MountCalls.Num(),MountedBefore);
     TestFalse(TEXT("Live definition consumer blocks root deactivation"),Host.Deactivate(Root.PackageId,F.Error));
     TestFalse(TEXT("Live definition consumer also blocks dependency deactivation"),Host.Deactivate(Dep.PackageId,F.Error));
+    auto MotionLease=Lease->Duplicate(F.Error);
+    if (!TestTrue(TEXT("A nested consumer retains its own exact closure"),MotionLease.IsValid())) return false;
     Lease.Reset();
+    TestFalse(TEXT("Nested consumer prevents withdrawal after the originating receiver releases"),Host.Deactivate(Dep.PackageId,F.Error));
+    MotionLease.Reset();
     TestTrue(TEXT("Released consumer permits deactivation"),Host.Deactivate(Dep.PackageId,F.Error));
     TestNull(TEXT("Definition withdrawn from registry"),Library->Resolve(TEXT("mesh"),Entry.Id));
     TestFalse(TEXT("Withdrawn definition cannot be recovered as unregistered optional base"),

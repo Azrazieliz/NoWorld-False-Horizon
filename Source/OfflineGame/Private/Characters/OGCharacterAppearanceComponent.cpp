@@ -406,6 +406,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     CandidateController = NewObject<UOGSharedMotionControllerComponent>(Owner, NAME_None, RF_Transient);
     if (!CandidateController) return AppearanceError(Error, TEXT("Could not allocate candidate shared motion controller."));
     CandidateController->SharedLibrary = Definition->SharedMotionLibrary;
+    CandidateController->SetNativeAssetAuthority(CandidateLease.Get());
     // The canonical character identity is attached to the reusable controller
     // BEFORE any Version/wardrobe-specific skeletal parts are installed.
     // A privacy wardrobe or alternate Version never becomes another identity.

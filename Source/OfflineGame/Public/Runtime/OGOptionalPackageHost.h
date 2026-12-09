@@ -41,6 +41,8 @@ struct OFFLINEGAME_API FOGOptionalPackageHostCallbacks
     TFunction<bool(const FOGContentId&,FString&)> WithdrawContent;
     /** Resolve native direct asset ownership against the actual mounted closure, not imported metadata. */
     TFunction<bool(const TArray<FOGContentId>&,const FSoftObjectPath&,FString&)> ValidateAssetAccess;
+    /** Raw authored content has the same exact mounted-file ownership as native objects. */
+    TFunction<bool(const TArray<FOGContentId>&,const FString&,bool,FString&)> ValidateContentFileAccess;
 };
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -79,6 +81,7 @@ public:
     bool Release(const FGuid& Lease, FString& OutError);
     /** Invalid lease means an embedded-only consumer, with no external package authority. */
     bool ValidateAssetAccess(const FGuid& Lease,const FSoftObjectPath& Path,FString& OutError) const;
+    bool ValidateContentFileAccess(const FGuid& Lease,const FString& Path,bool bRequireOwned,FString& OutError) const;
     /** Withdraw definitions and logically deactivate this package and its dependents.
      * Live consumers block the operation; physical residency may remain until safe retirement. */
     bool Deactivate(const FOGContentId& PackageId,FString& OutError);

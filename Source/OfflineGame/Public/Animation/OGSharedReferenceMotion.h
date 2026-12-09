@@ -64,10 +64,14 @@ struct OFFLINEGAME_API FOGReferenceRigAdapter
 class OFFLINEGAME_API FOGSharedReferenceLibrary
 {
 public:
+    /** Read independent, exact original reference-pose provenance without loading character assets. */
+    static bool DecodeCalibration(const FString& Json,const FString& ExpectedSource,
+        FOGReferenceCalibrationBasis& Out,FString& Error);
     static bool ValidateManifestJson(const FString& Json,FString& Error,bool RequireInstalledPackets=false);
     /** Installer hook after original source packets or their mounted catalog become available. */
     static void RefreshInstalledSources();
-    static TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> Load(FName Id, FString& Error);
+    static TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> Load(FName Id, FString& Error,
+        FOGOptionalPackageHost* Host=nullptr,TUniquePtr<FOGDefinitionConsumerLease>* OutLease=nullptr);
     static TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> Decode(
         const TArray<uint8>& Bytes, FString& Error);
     static TArray<FOGSharedMotionEntry> Find(FName Action, FName Context, FName Rig,
