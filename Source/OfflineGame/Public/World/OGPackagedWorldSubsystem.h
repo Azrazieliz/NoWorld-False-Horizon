@@ -23,6 +23,8 @@ public:
     bool PrepareForRuler(const FOGEntityId& Ruler,bool& bHandled,FString& Error);
     bool HasAdmittedRegion(const UWorld* World) const;
     bool IsRegionReady(const UWorld* World) const;
+    /** A native source must belong to the actually admitted streaming instance. */
+    bool OwnsReadyActor(const AActor* Actor) const;
     bool ReleaseRegion(FString& Error);
 private:
     UPROPERTY(Transient)

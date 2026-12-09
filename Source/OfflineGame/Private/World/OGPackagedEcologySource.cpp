@@ -2,7 +2,7 @@
 #include "World/OGEcologyHarvest.h"
 #include "World/OGEcologySourceState.h"
 #include "World/OGInventoryStorageService.h"
-#include "World/OGWorldModeInterfaces.h"
+#include "World/OGPackagedWorldSubsystem.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/GameInstance.h"
 #include "Engine/StaticMesh.h"
@@ -22,6 +22,14 @@ UOGGameCoreSubsystem* GetEcologyCore(const UWorld* World)
     auto* Game=World ? World->GetGameInstance() : nullptr;
     auto* Core=Game ? Game->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
     return Core && Core->IsCoreReady() && Core->GetWorldStore() && Core->GetWorldStore()->IsOpen() ? Core : nullptr;
+}
+
+bool IsAdmittedSourceActor(const AActor* Actor)
+{
+    auto* World=Actor ? Actor->GetWorld() : nullptr;
+    auto* Game=World ? World->GetGameInstance() : nullptr;
+    auto* Packages=Game ? Game->GetSubsystem<UOGPackagedWorldSubsystem>() : nullptr;
+    return Packages && Packages->OwnsReadyActor(Actor);
 }
 
 bool IsOwnedActive(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& Unit,FString& Error)
@@ -83,7 +91,7 @@ bool AOGPackagedEcologySource::ResolveEcologyHit(const FHitResult& Hit,FString& 
     OutSource.Reset(); Error.Reset();
     UWorld* World=GetWorld();
     if (!IsInGameThread() || !World || !World->IsGameWorld() ||
-        !FOGWorldEntryReadiness::HasReadySource(World) || Hit.GetActor()!=this || Hit.GetComponent()!=SourceMesh ||
+        !IsAdmittedSourceActor(this) || Hit.GetActor()!=this || Hit.GetComponent()!=SourceMesh ||
         !Hit.bBlockingHit || !Hit.ImpactPoint.IsFinite() || !GetActorEnableCollision() || !SourceMesh ||
         !SourceMesh->Bounds.GetBox().ExpandBy(25.).IsInsideOrOn(Hit.ImpactPoint))
     { Error=TEXT("No current admitted physical ecology hit."); return false; }
@@ -113,7 +121,7 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
     auto* Core=GetEcologyCore(World);
     auto* Game=World ? World->GetGameInstance() : nullptr;
     const auto* Session=Game ? Game->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
-    if (!IsInGameThread() || !World || !World->IsGameWorld() || !FOGWorldEntryReadiness::HasReadySource(World) ||
+    if (!IsInGameThread() || !World || !World->IsGameWorld() || !IsAdmittedSourceActor(this) ||
         !Core || !Session || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=Ruler ||
         !Unit.IsValid() || !Request.IsValid() || Source!=SourceIdentity.ToString() || ReadBinding(Error)!=&Rule)
     { if (Error.IsEmpty()) Error=TEXT("The selected source or local World authority changed."); return false; }
@@ -202,7 +210,7 @@ void AOGPackagedEcologySource::RefreshCanonicalPresence()
     auto* Core=GetEcologyCore(GetWorld());
     const auto* Rule=ReadBinding(Error);
     bool Available=false;
-    if (Core && Rule && !Core->GetWorldStore()->IsWriteTransactionActive())
+    if (Core && Rule && IsAdmittedSourceActor(this) && !Core->GetWorldStore()->IsWriteTransactionActive())
     {
         FOGEcologySourceState State;
         bool Found=false; FOGLocationRecord Place;

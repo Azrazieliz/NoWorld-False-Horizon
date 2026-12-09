@@ -1,0 +1,69 @@
+#include "World/OGEcologySourceState.h"
+#include "Persistence/OGSQLiteWorldStore.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+#include "HAL/FileManager.h"
+#include "Misc/AutomationTest.h"
+#include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
+#include "Misc/SecureHash.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGEcologySourceIdentityTest,
+    "OfflineGame.WorldState.Ecology.IndependentSourceIdentityAndLegacyMapping",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGEcologySourceIdentityTest::RunTest(const FString&)
+{
+    const FString Legacy=TEXT("legacy_tree_0123");
+    FGuid Expected;
+    if (!FGuid::ParseExact(FMD5::HashAnsiString(*(FString(TEXT("gate02.r1.scatter:"))+Legacy)),
+        EGuidFormats::Digits,Expected)) return false;
+    TestTrue(TEXT("Legacy persistent identity remains exact"),FOGEcologySourceState::SourceId(Legacy)==FOGEntityId(Expected));
+    const FString A=TEXT("ecology:world_a/tree_0123"), B=TEXT("ecology:world_b/tree_0123");
+    TestTrue(TEXT("Independent World source identities are valid"),FOGEcologySourceState::IsQualifiedSource(A));
+    const auto First=FOGEcologySourceState::SourceId(A), Second=FOGEcologySourceState::SourceId(B);
+    TestTrue(TEXT("Independent Worlds do not alias identical local names"),First.IsValid() && Second.IsValid() && First!=Second);
+    TestTrue(TEXT("Qualified identity is deterministic"),First==FOGEcologySourceState::SourceId(A));
+    TestFalse(TEXT("Invalid qualified names cannot be treated as legacy"),FOGEcologySourceState::SourceId(TEXT("ecology:")).IsValid());
+    TestFalse(TEXT("Empty identity is invalid"),FOGEcologySourceState::SourceId(FString()).IsValid());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGEcologySourceTransactionTest,
+    "OfflineGame.WorldState.Ecology.SurveyDepletionAndRestorationTransactions",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGEcologySourceTransactionTest::RunTest(const FString&)
+{
+    const FString Directory=FPaths::Combine(FPaths::ProjectSavedDir(),TEXT("Automation"),FGuid::NewGuid().ToString(EGuidFormats::Digits));
+    IFileManager::Get().MakeDirectory(*Directory,true);
+    FOGSQLiteWorldStore Store;
+    ON_SCOPE_EXIT { Store.Close(); IFileManager::Get().DeleteDirectory(*Directory,false,true); };
+    FString Error;
+    if (!TestTrue(TEXT("Open isolated canonical store"),Store.Open(FPaths::Combine(Directory,TEXT("ecology.db")),Error))) return false;
+    const auto Ruler=FOGEntityId::NewId(), Other=FOGEntityId::NewId(), Location=FOGEntityId::NewId();
+    FOGLocationRecord Place; Place.LocationId=Location; Place.Kind=TEXT("region");
+    if (!TestTrue(TEXT("Seed test owner/location"),Store.UpsertEntity(Ruler,TEXT("ruler"),0,TEXT("{}"),Error) &&
+        Store.UpsertEntity(Other,TEXT("ruler"),0,TEXT("{}"),Error) && Store.UpsertLocation(Place,0,Error))) return false;
+    const FString Source=TEXT("ecology:test_world/source");
+    const FOGContentId Rule(TEXT("test:harvest"));
+    FOGEcologySourceState State;
+    if (!TestTrue(TEXT("Survey exact source"),FOGEcologySourceState::Survey(Store,Source,Location,Rule,Ruler,Ruler,1,Error))) return false;
+    if (!TestTrue(TEXT("Read exact persisted source"),State.Read(Store,Source,Error))) return false;
+    TestTrue(TEXT("Survey retains exact rule and location"),State.Location==Location && State.HarvestRule==Rule);
+    TestTrue(TEXT("New source has independent record kind"),State.RecordKind==TEXT("noworld_ecology_source_v1"));
+    bool Known=false;
+    TestTrue(TEXT("Owner knows surveyed source"),State.IsKnownTo(Store,Ruler,Known,Error) && Known);
+    TestTrue(TEXT("Uninvolved Ruler does not inherit knowledge"),State.IsKnownTo(Store,Other,Known,Error) && !Known);
+    TestFalse(TEXT("Cannot deplete outside a transaction"),State.Write(Store,true,Error));
+    if (!TestTrue(TEXT("Begin depletion"),Store.BeginTransaction(Error))) return false;
+    if (!TestTrue(TEXT("Stage depletion"),State.Write(Store,true,Error))) return false;
+    if (!TestTrue(TEXT("Roll back depletion"),Store.RollbackTransaction(Error))) return false;
+    TestTrue(TEXT("Rollback retains source"),State.Read(Store,Source,Error) && !State.bRemoved);
+    if (!TestTrue(TEXT("Commit depletion"),Store.BeginTransaction(Error) && State.Write(Store,true,Error) && Store.CommitTransaction(Error))) return false;
+    TestTrue(TEXT("Depletion persists"),State.Read(Store,Source,Error) && State.bRemoved);
+    TestFalse(TEXT("Depleted source cannot be surveyed as living"),FOGEcologySourceState::Survey(Store,Source,Location,Rule,Ruler,Ruler,2,Error));
+    if (!TestTrue(TEXT("Commit restoration"),Store.BeginTransaction(Error) && State.Write(Store,false,Error) && Store.CommitTransaction(Error))) return false;
+    TestTrue(TEXT("Restoration keeps stable source and survey identity"),State.Read(Store,Source,Error) && !State.bRemoved && State.Location==Location && State.HarvestRule==Rule);
+    TestFalse(TEXT("Existing source cannot change its authored rule"),FOGEcologySourceState::Survey(Store,Source,Location,FOGContentId(TEXT("test:other_harvest")),Ruler,Ruler,3,Error));
+    return true;
+}
+#endif

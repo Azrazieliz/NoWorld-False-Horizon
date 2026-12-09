@@ -37,6 +37,12 @@ bool UOGPackagedWorldSubsystem::IsRegionReady(const UWorld* World) const
 {
     return HasAdmittedRegion(World) && StreamingLevel->IsLevelLoaded() && StreamingLevel->IsLevelVisible();
 }
+bool UOGPackagedWorldSubsystem::OwnsReadyActor(const AActor* Actor) const
+{
+    return IsValid(Actor) && IsRegionReady(Actor->GetWorld()) &&
+        Actor->GetLevel()==StreamingLevel->GetLoadedLevel();
+}
+
 bool UOGPackagedWorldSubsystem::ReleaseRegion(FString& Error)
 {
     Error.Reset();
