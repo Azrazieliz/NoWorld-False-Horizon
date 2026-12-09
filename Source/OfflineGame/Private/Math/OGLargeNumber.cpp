@@ -2,25 +2,6 @@
 
 namespace
 {
-int64 Pow10Int(int32 Power)
-{
-    static constexpr int64 Powers[] =
-    {
-        1LL,
-        10LL,
-        100LL,
-        1000LL,
-        10000LL,
-        100000LL,
-        1000000LL,
-        10000000LL,
-        100000000LL,
-        1000000000LL
-    };
-
-    return Power >= 0 && Power <= 9 ? Powers[Power] : 0;
-}
-
 uint64 AbsMagnitude(int64 Value)
 {
     return Value < 0
@@ -28,23 +9,80 @@ uint64 AbsMagnitude(int64 Value)
         : static_cast<uint64>(Value);
 }
 
-int64 DivideRounded(int64 Value, int64 Divisor)
+uint64 Pow10Magnitude(int32 Power)
 {
-    if (Divisor <= 1)
+    // 10^19 fits uint64; callers bound Power before entering.
+    uint64 Result = 1;
+    for (int32 Index = 0; Index < Power; ++Index)
     {
-        return Value;
+        Result *= 10;
+    }
+    return Result;
+}
+
+uint64 DivideRoundedMagnitude(uint64 Value, uint64 Divisor)
+{
+    const uint64 Quotient = Value / Divisor;
+    const uint64 Remainder = Value % Divisor;
+    // Compare against the midpoint without overflowing 2 * Remainder.
+    return Quotient + (Remainder >= Divisor - Remainder ? 1ull : 0ull);
+}
+
+FOGLargeNumber FromExactMagnitude(uint64 Magnitude, bool bNegative, int64 Exponent)
+{
+    FOGLargeNumber Result;
+    if (Magnitude == 0)
+    {
+        return Result;
     }
 
-    const int64 Quotient = Value / Divisor;
-    const int64 Remainder = Value % Divisor;
-    const uint64 TwiceRemainder = AbsMagnitude(Remainder) * 2ull;
-
-    if (TwiceRemainder < static_cast<uint64>(Divisor))
+    // Choose the final decimal quantum before rounding. Repeated rounding of
+    // discarded digits, or rounding before alignment, changes actual values.
+    int64 Shift = 0;
+    for (uint64 Probe = Magnitude; Probe > static_cast<uint64>(FOGLargeNumber::MaxSignificand); Probe /= 10)
     {
-        return Quotient;
+        ++Shift;
     }
-
-    return Quotient + (Value >= 0 ? 1 : -1);
+    const int64 UnderflowShift = static_cast<int64>(MIN_int32) - Exponent;
+    if (UnderflowShift > Shift)
+    {
+        Shift = UnderflowShift;
+    }
+    if (Shift > 19)
+    {
+        return Result;
+    }
+    uint64 Divisor = Pow10Magnitude(static_cast<int32>(Shift));
+    uint64 Rounded = DivideRoundedMagnitude(Magnitude, Divisor);
+    if (Rounded > static_cast<uint64>(FOGLargeNumber::MaxSignificand))
+    {
+        // A rounding carry crosses a decimal decade. Round the original
+        // coefficient again at the actual final quantum, not the rounded one.
+        ++Shift;
+        Divisor *= 10;
+        Rounded = DivideRoundedMagnitude(Magnitude, Divisor);
+    }
+    if (Rounded == 0)
+    {
+        return Result;
+    }
+    Exponent += Shift;
+    while (Rounded < static_cast<uint64>(FOGLargeNumber::MinNormalizedAbs) && Exponent > MIN_int32)
+    {
+        Rounded *= 10;
+        --Exponent;
+    }
+    // The existing serialized representation still has int32 exponent bounds.
+    // Preserve its compatibility behavior; this is not an unlimited accumulator.
+    if (Exponent > MAX_int32)
+    {
+        Rounded = static_cast<uint64>(FOGLargeNumber::MaxSignificand);
+        Exponent = MAX_int32;
+    }
+    const int64 Signed = static_cast<int64>(Rounded);
+    Result.Significand = bNegative ? -Signed : Signed;
+    Result.Exponent10 = static_cast<int32>(Exponent);
+    return Result;
 }
 }
 
@@ -62,34 +100,7 @@ FOGLargeNumber FOGLargeNumber::FromInt64(int64 Value)
 
 void FOGLargeNumber::Normalize()
 {
-    if (Significand == 0)
-    {
-        Exponent10 = 0;
-        return;
-    }
-
-    uint64 Absolute = AbsMagnitude(Significand);
-
-    while (Absolute > static_cast<uint64>(MaxSignificand))
-    {
-        if (Exponent10==MAX_int32) { Significand=Significand<0?-MaxSignificand:MaxSignificand; return; }
-        Significand = DivideRounded(Significand, 10);
-        ++Exponent10;
-        Absolute = AbsMagnitude(Significand);
-    }
-
-    while (Absolute < static_cast<uint64>(MinNormalizedAbs) &&
-           Exponent10 > MIN_int32)
-    {
-        if (Absolute > static_cast<uint64>(MaxSignificand / 10))
-        {
-            break;
-        }
-
-        Significand *= 10;
-        --Exponent10;
-        Absolute = AbsMagnitude(Significand);
-    }
+    *this = FromExactMagnitude(AbsMagnitude(Significand), Significand < 0, Exponent10);
 }
 
 int32 FOGLargeNumber::Compare(const FOGLargeNumber& A, const FOGLargeNumber& B)
@@ -134,89 +145,76 @@ FOGLargeNumber FOGLargeNumber::Add(
     const FOGLargeNumber& A,
     const FOGLargeNumber& B)
 {
-    if (A.IsZero())
-    {
-        return B;
-    }
-    if (B.IsZero())
-    {
-        return A;
-    }
-
     FOGLargeNumber Left = A;
     FOGLargeNumber Right = B;
     Left.Normalize();
     Right.Normalize();
-
+    if (Left.IsZero())
+    {
+        return Right;
+    }
+    if (Right.IsZero())
+    {
+        return Left;
+    }
     if (Left.Exponent10 < Right.Exponent10)
     {
         Swap(Left, Right);
     }
 
     const int64 Delta = static_cast<int64>(Left.Exponent10) - Right.Exponent10;
-    if (Delta > 9)
+    // At a decade boundary, subtraction can expose one finer decimal place.
+    // Beyond ten places the smaller operand cannot change even that rounding.
+    if (Delta > 10)
     {
         return Left;
     }
 
-    const int64 Scale = Pow10Int(static_cast<int32>(Delta));
-    const int64 AdjustedRight = DivideRounded(Right.Significand, Scale);
-
-    return FOGLargeNumber(
-        Left.Significand + AdjustedRight,
-        Left.Exponent10);
+    // Align exactly before addition/cancellation. The maximum sum is less than
+    // 10^19, so unsigned magnitude arithmetic remains exact in uint64.
+    const uint64 LeftMagnitude = AbsMagnitude(Left.Significand) * Pow10Magnitude(static_cast<int32>(Delta));
+    const uint64 RightMagnitude = AbsMagnitude(Right.Significand);
+    const bool bLeftNegative = Left.Significand < 0;
+    const bool bRightNegative = Right.Significand < 0;
+    if (bLeftNegative == bRightNegative)
+    {
+        return FromExactMagnitude(LeftMagnitude + RightMagnitude, bLeftNegative, Right.Exponent10);
+    }
+    if (LeftMagnitude >= RightMagnitude)
+    {
+        return FromExactMagnitude(LeftMagnitude - RightMagnitude, bLeftNegative, Right.Exponent10);
+    }
+    return FromExactMagnitude(RightMagnitude - LeftMagnitude, bRightNegative, Right.Exponent10);
 }
 
 FOGLargeNumber FOGLargeNumber::Multiply(
     const FOGLargeNumber& A,
     const FOGLargeNumber& B)
 {
-    if (A.IsZero() || B.IsZero())
-    {
-        return FOGLargeNumber();
-    }
-
     FOGLargeNumber Left = A;
     FOGLargeNumber Right = B;
     Left.Normalize();
     Right.Normalize();
 
-    // Each normalized significand is <= 9 digits, so the product fits int64.
-    int64 Product = Left.Significand * Right.Significand;
-    int64 Exponent=static_cast<int64>(Left.Exponent10)+Right.Exponent10;
-    while (AbsMagnitude(Product)>static_cast<uint64>(MaxSignificand))
-    { Product=DivideRounded(Product,10); ++Exponent; }
-    if (Exponent>MAX_int32) return FOGLargeNumber(Product<0?-MaxSignificand:MaxSignificand,MAX_int32);
-    if (Exponent<MIN_int32)
-    {
-        const int64 Shift=static_cast<int64>(MIN_int32)-Exponent;
-        if (Shift>9) return FOGLargeNumber();
-        Product=DivideRounded(Product,Pow10Int(static_cast<int32>(Shift))); Exponent=MIN_int32;
-    }
-    return FOGLargeNumber(Product,static_cast<int32>(Exponent));
+    return FromExactMagnitude(
+        AbsMagnitude(Left.Significand) * AbsMagnitude(Right.Significand),
+        (Left.Significand < 0) != (Right.Significand < 0),
+        static_cast<int64>(Left.Exponent10) + Right.Exponent10);
 }
 
 FOGLargeNumber FOGLargeNumber::ScaleByBasisPoints(
     const FOGLargeNumber& Value,
     int32 MultiplierBps)
 {
-    if (Value.IsZero() || MultiplierBps == 0)
-    {
-        return FOGLargeNumber();
-    }
-
     FOGLargeNumber Normalized = Value;
     Normalized.Normalize();
 
-    // Normalized significand is <= 9 digits and int32 multiplier <= ~2.1e9,
-    // so the product remains within signed int64.
-    const int64 Product =
-        Normalized.Significand *
-        static_cast<int64>(MultiplierBps);
-
-    return FOGLargeNumber(
-        DivideRounded(Product, 10000),
-        Normalized.Exponent10);
+    // Division by 10,000 is an exact exponent shift; retain all available
+    // significant digits instead of first rounding in the input's quantum.
+    return FromExactMagnitude(
+        AbsMagnitude(Normalized.Significand) * AbsMagnitude(static_cast<int64>(MultiplierBps)),
+        (Normalized.Significand < 0) != (MultiplierBps < 0),
+        static_cast<int64>(Normalized.Exponent10) - 4);
 }
 
 FString FOGLargeNumber::ToDebugString() const

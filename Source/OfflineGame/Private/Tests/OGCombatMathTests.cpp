@@ -244,4 +244,39 @@ bool FOGPositiveDefenseScientificPrecisionTest::RunTest(const FString&)
         Result.TotalDamage == FOGLargeNumber::FromInt64(1));
     return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGLargeNumberSingleRoundingTest,
+    "OfflineGame.Combat.Math.LargeNumberSingleRounding",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGLargeNumberSingleRoundingTest::RunTest(const FString&)
+{
+    TestTrue(TEXT("Normalize rounds original digits once"),
+        FOGLargeNumber(100000000449LL, 0) == FOGLargeNumber(100000000, 3));
+    TestTrue(TEXT("Negative normalization uses the same magnitude rounding"),
+        FOGLargeNumber(-100000000449LL, 0) == FOGLargeNumber(-100000000, 3));
+    TestTrue(TEXT("Cancellation retains digits before normalization"),
+        FOGLargeNumber::Add(FOGLargeNumber(100000000, 0), FOGLargeNumber(-999999999, -1))
+            == FOGLargeNumber(100000000, -9));
+    TestTrue(TEXT("A decade-boundary decrement reaches the finer representable quantum"),
+        FOGLargeNumber::Add(FOGLargeNumber(100000000, 0), FOGLargeNumber(-999999999, -10))
+            == FOGLargeNumber(999999999, -1));
+    TestTrue(TEXT("An opposite-sign midpoint rounds the actual sum away from zero"),
+        FOGLargeNumber::Add(FOGLargeNumber(123456789, 0), FOGLargeNumber(-500000000, -9))
+            == FOGLargeNumber(123456789, 0));
+    TestTrue(TEXT("Exact multiplication coefficient is rounded only once"),
+        FOGLargeNumber::Multiply(FOGLargeNumber(507146800, 0), FOGLargeNumber(669177667, 0))
+            == FOGLargeNumber(339371312, 9));
+    TestTrue(TEXT("One basis point preserves all representable significant digits"),
+        FOGLargeNumber::ScaleByBasisPoints(FOGLargeNumber(100000001, 0), 1)
+            == FOGLargeNumber(100000001, -4));
+    TestTrue(TEXT("Subnormal boundary uses a single rounding at minimum exponent"),
+        FOGLargeNumber::ScaleByBasisPoints(FOGLargeNumber(5, MIN_int32), 1000)
+            == FOGLargeNumber(1, MIN_int32));
+    TestTrue(TEXT("Subnormal value below the midpoint is unrepresentable in legacy format"),
+        FOGLargeNumber::ScaleByBasisPoints(FOGLargeNumber(4, MIN_int32), 1000).IsZero());
+    TestTrue(TEXT("Subnormal comparison preserves magnitude ordering"),
+        FOGLargeNumber::Compare(FOGLargeNumber(999999999, MIN_int32),
+            FOGLargeNumber(100000000, MIN_int32 + 1)) < 0);
+    return true;
+}
 #endif
