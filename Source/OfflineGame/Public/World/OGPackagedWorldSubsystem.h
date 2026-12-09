@@ -1,0 +1,40 @@
+#pragma once
+#include "CoreMinimal.h"
+#include "Subsystems/GameInstanceSubsystem.h"
+#include "Core/OGEntityId.h"
+#include "Content/OGContentId.h"
+#include "UObject/SoftObjectPath.h"
+#include "OGPackagedWorldSubsystem.generated.h"
+
+class ULevelStreamingDynamic;
+class UOGGameCoreSubsystem;
+
+/** Presentation residency for a canonical location, never World simulation
+ * or travel authority. Holds the verified package closure until its level
+ * has actually unloaded. The previous location remains persisted. */
+UCLASS()
+class OFFLINEGAME_API UOGPackagedWorldSubsystem : public UGameInstanceSubsystem
+{
+    GENERATED_BODY()
+public:
+    void Initialize(FSubsystemCollectionBase& Collection) override;
+    void Deinitialize() override;
+    /** false includes pending level streaming; caller stays in Ruler Mode. */
+    bool PrepareForRuler(const FOGEntityId& Ruler,bool& bHandled,FString& Error);
+    bool HasAdmittedRegion(const UWorld* World) const;
+    bool IsRegionReady(const UWorld* World) const;
+    bool ReleaseRegion(FString& Error);
+private:
+    UPROPERTY(Transient)
+    TObjectPtr<ULevelStreamingDynamic> StreamingLevel;
+    TWeakObjectPtr<UWorld> StreamingWorld;
+    TWeakObjectPtr<UOGGameCoreSubsystem> Core;
+    FOGEntityId OwnerId,LocationId;
+    FOGContentId PackageId;
+    FSoftObjectPath LevelPath;
+    FGuid Lease;
+    int32 PackageVersion=0;
+    bool bReleasing=false;
+    bool bEntryPositionApplied=false;
+    void OnCanonicalRuntimeReleasing();
+};

@@ -11,6 +11,7 @@
 #include "UI/OGGate12OwnedWorldCharacterBinding.h"
 #include "World/OGStartingRegionPresentation.h"
 #include "World/OGWorldModeInterfaces.h"
+#include "World/OGPackagedWorldSubsystem.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -810,6 +811,9 @@ bool UOGGate12RulerSessionSubsystem::EnterWorld(FString& OutError)
         OutError = TEXT("Presentation subsystem is unavailable.");
         return false;
     }
+    bool bPackagedRegion=false;
+    if (auto* Packages=GetGameInstance()->GetSubsystem<UOGPackagedWorldSubsystem>())
+        if (!Packages->PrepareForRuler(BoundRulerId,bPackagedRegion,OutError)) return false;
     if (!FOGWorldEntryReadiness::CanEnter(GetWorld()))
     {
         OutError = TEXT("No installed World content is ready for entry. Your local World is preserved.");

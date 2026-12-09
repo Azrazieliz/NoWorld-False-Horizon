@@ -1,5 +1,6 @@
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
 #include "Content/OGDefinitionLibrary.h"
+#include "World/OGWorldRegionManifest.h"
 #include "Runtime/OGPackageManagerService.h"
 #include "Persistence/OGWorldStore.h"
 #include "ContentStreaming.h"
@@ -134,9 +135,9 @@ bool ParseBundlePaths(const FString& Json,TArray<FSoftObjectPath>& Out,FString& 
     }
     return true;
 }
-bool PakOwnsAsset(const FPakFile& Pak,const FSoftObjectPath& Path)
+bool PakOwnsAsset(const FPakFile& Pak,const FSoftObjectPath& Path,const TCHAR* Extension=TEXT(".uasset"))
 {
-    const FString Candidate=FPackageName::LongPackageNameToFilename(Path.GetLongPackageName(),TEXT(".uasset"));
+    const FString Candidate=FPackageName::LongPackageNameToFilename(Path.GetLongPackageName(),Extension);
     FString Relative=Normalize(Candidate), Mount=Normalize(Pak.GetMountPoint());
     FPaths::NormalizeDirectoryName(Mount); Mount+=TEXT("/");
     const bool Under=FPaths::IsUnderDirectory(Relative,Mount) && FPaths::MakePathRelativeTo(Relative,*Mount);
@@ -229,6 +230,11 @@ bool FOGLocallyInstalledPackageProvider::Verify(const FOGContentPackageRecord& P
     for (const auto& Path:Paths)
         if (!PakOwnsAsset(*Pak,Path))
         { Error=TEXT("Declared definition bundle is not in the verified pak: ")+Path.ToString(); return false; }
+    TArray<FOGPackagedWorldRegion> Regions;
+    if (!FOGWorldRegionManifest::Parse(Package.ManifestJson,Regions,Error)) return false;
+    for (const auto& Region:Regions)
+        if (!PakOwnsAsset(*Pak,Region.Level,TEXT(".umap")))
+        { Error=TEXT("Declared World map is not in the verified pak: ")+Region.Level.ToString(); return false; }
     VerifiedPaths.FindOrAdd(Package.PackageId).Add(Container.Filename);
     return true;
 }
@@ -375,6 +381,13 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
         if (!PakOwnsAsset(*Pak,Path))
         { Pak.SafeRelease(); Files.DeleteDirectory(*PayloadDirectory,false,true);
           Error=TEXT("Declared bundle is not in the verified installation: ")+Path.ToString(); return false; }
+    TArray<FOGPackagedWorldRegion> Regions;
+    if (!FOGWorldRegionManifest::Parse(Expected.ManifestJson,Regions,Error))
+    { Pak.SafeRelease(); Files.DeleteDirectory(*PayloadDirectory,false,true); return false; }
+    for (const auto& Region:Regions)
+        if (!PakOwnsAsset(*Pak,Region.Level,TEXT(".umap")))
+        { Pak.SafeRelease(); Files.DeleteDirectory(*PayloadDirectory,false,true);
+          Error=TEXT("Declared World map is not in the verified installation: ")+Region.Level.ToString(); return false; }
     Pak.SafeRelease();
     // Installation updates byte provenance, not the user's independent management metadata.
     FOGContentPackageRecord Package = Found ? Previous : FOGContentPackageRecord();

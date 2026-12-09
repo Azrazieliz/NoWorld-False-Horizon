@@ -1,5 +1,7 @@
 #include "World/OGWorldModeInterfaces.h"
 #include "Engine/World.h"
+#include "Engine/GameInstance.h"
+#include "World/OGPackagedWorldSubsystem.h"
 #include "EngineUtils.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -7,6 +9,8 @@
 bool FOGWorldEntryReadiness::HasAdmittedSource(UWorld* World)
 {
     if (!World) return false;
+    if (auto* GI=World->GetGameInstance())
+        if (auto* Packages=GI->GetSubsystem<UOGPackagedWorldSubsystem>(); Packages && Packages->HasAdmittedRegion(World)) return true;
     for (TActorIterator<AActor> It(World); It; ++It)
         if (IsValid(*It))
             if (const auto* Provider = Cast<IOGWorldEntryProvider>(*It))
@@ -17,6 +21,9 @@ bool FOGWorldEntryReadiness::HasAdmittedSource(UWorld* World)
 bool FOGWorldEntryReadiness::HasReadySource(UWorld* World)
 {
     if (!World) return false;
+    if (auto* GI=World->GetGameInstance())
+        if (auto* Packages=GI->GetSubsystem<UOGPackagedWorldSubsystem>(); Packages && Packages->HasAdmittedRegion(World))
+            return Packages->IsRegionReady(World);
     for (TActorIterator<AActor> It(World); It; ++It)
         if (IsValid(*It))
             if (const auto* Provider = Cast<IOGWorldEntryProvider>(*It))
