@@ -295,6 +295,7 @@ bool AcceptanceBaseline(IOGWorldStore& Store, const FOGNarrativeQuestDefinition&
 bool Conditions(IOGWorldStore& Store, const FOGNarrativeConditions& C, const FOGNarrativeContext& Context,
     const FLocks& Locks, int64 Tick, FString& Stamp, TArray<FString>& Missing, FString& Error)
 {
+    if (!ReviewSubjectFacts(Store,Context,C.RequiredSubjectFacts,Tick,Stamp,&Missing,Error)) return false;
     for (const auto& Id : C.CompletedQuests)
     {
         FOGNarrativeQuestState State; FOGProjectRecord P; FString Hash;
@@ -842,7 +843,8 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
         }
         Out.Dialogue.UpdatedWorldTick = Tick;
     }
-    if (!Resources(Store,C.RulerId,*Effects,Locks,Stamp,Out,Error)) return false;
+    if (!Resources(Store,C.RulerId,*Effects,Locks,Stamp,Out,Error) ||
+        !ReviewSubjectFacts(Store,C,Effects->WitnessedFacts,Tick,Stamp,nullptr,Error)) return false;
     Out.ConfirmationToken = Digest(Stamp); Out.bCanApply = Out.MissingRequirements.IsEmpty(); return true;
 }
 
@@ -979,7 +981,8 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
     const bool bRemoteTurnInAllowed = Q && Command.Kind == EOGNarrativeCommand::CompleteQuest &&
         Q->bAllowRemoteCompletion;
     const FOGEntityId Source = Q ? (bRemoteTurnInAllowed ? FOGEntityId() : Quote.Quest.SubjectId) : C.SubjectId;
-    if (!RecordDiscoveries(Store,Effects->Discoveries,C.RulerId,Source,RequestId,Tick,Error)) return false;
+    if (!RecordDiscoveries(Store,Effects->Discoveries,C.RulerId,Source,RequestId,Tick,Error) ||
+        !RecordWitnessedFacts(Store,C,Effects->WitnessedFacts,RequestId,Tick,Error)) return false;
     return Transaction.Commit();
 }
 
