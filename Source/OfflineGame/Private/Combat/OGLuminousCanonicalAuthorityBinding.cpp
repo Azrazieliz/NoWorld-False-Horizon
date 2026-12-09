@@ -1,4 +1,5 @@
 #include "Combat/OGLuminousCanonicalAuthorityBinding.h"
+#include "Combat/OGNativeCombatMechanism.h"
 #include "Persistence/OGWorldStore.h"
 #include "Combat/OGApprovedLuminousSourceKit.h"
 #include "Combat/OGLuminousAlterV1Projection.h"
@@ -50,19 +51,31 @@ bool FOGLuminousCanonicalAuthorityBinding::Bind(
     // A unit may never borrow the other approved version's actions, resource
     // account or World Fantasm. The immutable design is a validation source,
     // not an unregistered package grant.
+    const FOGContentId BaseVersion(TEXT("character:luminous_valentine.version_ln_base"));
+    const FOGContentId AlterVersion(TEXT("character:luminous_valentine.version_alter_v1"));
     FOGApprovedLuminousSourceKitView BaseKit;
     FOGLuminousAlterV1Projection AlterKit;
-    if(!FOGApprovedLuminousSourceKit::LoadBaseV6(BaseKit,OutError) ||
-       !FOGLuminousAlterV1Projection::LoadApprovedV1(AlterKit,OutError))
-        return false;
-
-    // Gate 11 was dissolved. The user-approved locked Base/Alter designs
-    // supply their own real identity, Version, skillset and Fantasm mapping;
-    // no missing package install or synthesized Registry record is required.
-    const TMap<FOGContentId,FOGContentId> AuthoredFantasmByVersion={
-        {BaseKit.VersionId,BaseKit.WorldFantasmId},
-        {AlterKit.NativeVersionId,AlterKit.WorldFantasmId}
-    };
+    TMap<FOGContentId,FOGContentId> AuthoredFantasmByVersion;
+    for (const auto& Unit:Battle.GetState().Units)
+    {
+        const auto* M=FOGNativeCombatMechanisms::Find(Unit);
+        if (!M || M->AuthorityId!=AuthorityId()) continue;
+        const auto Version=Unit.SkillSet.CurrentForm;
+        if (AuthoredFantasmByVersion.Contains(Version)) continue;
+        if (Version==BaseVersion)
+        {
+            if (!FOGApprovedLuminousSourceKit::LoadBaseV6(BaseKit,OutError) || BaseKit.VersionId!=Version) return false;
+            AuthoredFantasmByVersion.Add(Version,BaseKit.WorldFantasmId);
+        }
+        else if (Version==AlterVersion)
+        {
+            if (!FOGLuminousAlterV1Projection::LoadApprovedV1(AlterKit,OutError) || AlterKit.NativeVersionId!=Version) return false;
+            AuthoredFantasmByVersion.Add(Version,AlterKit.WorldFantasmId);
+        }
+        else { OutError=TEXT("Unsupported Version in this legacy authority family."); return false; }
+    }
+    if (AuthoredFantasmByVersion.IsEmpty())
+    { OutError=TEXT("No admitted participant requires this native authority."); return false; }
     if(Sources.FantasmByRegisteredVersion.IsEmpty())
         Sources.FantasmByRegisteredVersion=AuthoredFantasmByVersion;
     else
@@ -77,7 +90,7 @@ bool FOGLuminousCanonicalAuthorityBinding::Bind(
     }
     if(!Sources.ReadInstalledIdentity)
     {
-        Sources.ReadInstalledIdentity=[IdentityId=BaseKit.IdentityId](
+        Sources.ReadInstalledIdentity=[IdentityId=LuminousIdentity](
             const FOGContentId& Query,FOGCharacterIdentityDefinition& Identity,
             FString& Error)
         {
@@ -198,7 +211,8 @@ bool FOGLuminousCanonicalAuthorityBinding::Bind(
     bool bFoundLuminous=false;
     for(const FOGCombatUnitState& Unit: Battle.GetState().Units)
     {
-        if(Unit.IdentityId!=LuminousIdentity)continue;
+        const auto* Mechanism=FOGNativeCombatMechanisms::Find(Unit);
+        if(!Mechanism || Mechanism->AuthorityId!=AuthorityId())continue;
         bFoundLuminous=true;
         FOGCharacterManifestationRecord Record;
         if(!ReadOwnedActiveManifestation(Store,OwningRulerId,Unit,Record))

@@ -2,6 +2,7 @@
 #include "Combat/OGNativeBattleCommands.h"
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGNativeCombatMechanism.h"
+#include "Combat/OGLuminousCanonicalAuthorityBinding.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Combat/OGApprovedLuminousSourceKit.h"
 #include "Combat/OGLuminousAlterV1Projection.h"
@@ -109,7 +110,7 @@ struct FOGLegacyLuminousCombatMechanism
     static FOGNativeCombatMechanism Make(bool bBase)
     {
         FOGNativeCombatMechanism M; M.Identity=Identity; M.Version=bBase?BaseVersion:AlterVersion;
-        M.AuthorityId=TEXT("core.luminous");
+        M.AuthorityId=FOGLuminousCanonicalAuthorityBinding::AuthorityId();
         const auto Version=M.Version;
         M.ValidateKit=[Version](const FOGResolvedSkillSet& Actual,FString& Error)
         {
@@ -193,6 +194,16 @@ bool RegisterLuminousBattleCommandProviders()
         UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(Identity,AlterVersion);
         return false;
     }
+    FOGNativeCombatAuthority Authority;
+    Authority.Id=FOGLuminousCanonicalAuthorityBinding::AuthorityId();
+    Authority.bLegacySingleProviderCheckpoint=true;
+    Authority.Bind=[](FOGTurnBattle& Battle,IOGWorldStore& Store,const FOGEntityId& Ruler,FString& Error)
+    { return FOGLuminousCanonicalAuthorityBinding::Bind(Battle,Store,Ruler,{},Error); };
+    if (!FOGNativeCombatMechanisms::RegisterAuthority(MoveTemp(Authority)))
+    {
+        UnregisterLuminousBattleCommandProviders();
+        return false;
+    }
     if (!FOGNativeCombatMechanisms::Register(FOGLegacyLuminousCombatMechanism::Make(true)))
     {
         UnregisterLuminousBattleCommandProviders();
@@ -211,6 +222,7 @@ void UnregisterLuminousBattleCommandProviders()
 {
     FOGNativeCombatMechanisms::Unregister(Identity,BaseVersion);
     FOGNativeCombatMechanisms::Unregister(Identity,AlterVersion);
+    FOGNativeCombatMechanisms::UnregisterAuthority(FOGLuminousCanonicalAuthorityBinding::AuthorityId());
     FOGNativeBattleCommands::UnregisterNativeProvider(Identity,BaseVersion);
     FOGNativeBattleCommands::UnregisterNativeProvider(Identity,AlterVersion);
     UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(Identity,BaseVersion);

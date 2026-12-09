@@ -27,8 +27,12 @@ bool UOGGameCoreSubsystem::StartOwnedNativeEncounter(const UOGNativeEncounterDef
         if (!Exists || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Entity) ||
             !Entity || Entity->HasField(TEXT("diagnosticFixture")))
         { Error=TEXT("Encounter participant has no existing canonical entity."); return false; }
-        const auto* Kit=UOGCharacterGameplayDefinition::Find(Unit.IdentityId,Unit.SkillSet.CurrentForm,Error);
-        if (!Kit) return false;
+        FOGResolvedSkillSet InstalledKit;
+        if (!UOGCharacterGameplayDefinition::ResolveInstalledKit(Unit.IdentityId,Unit.SkillSet.CurrentForm,InstalledKit,Error)) return false;
+        const auto* Mechanism=FOGNativeCombatMechanisms::Find(Unit);
+        const auto* Kit=Mechanism?nullptr:UOGCharacterGameplayDefinition::Find(Unit.IdentityId,Unit.SkillSet.CurrentForm,Error);
+        if (!Mechanism && !Kit) return false;
+        if (Mechanism && !Mechanism->ValidateKit(InstalledKit,Error)) return false;
         bool HasCopy=false; FOGCharacterManifestationRecord Copy;
         if (!WorldStore->TryReadCharacterManifestation(Unit.UnitEntityId,HasCopy,Copy,Error)) return false;
         if (HasCopy)
@@ -43,7 +47,7 @@ bool UOGGameCoreSubsystem::StartOwnedNativeEncounter(const UOGNativeEncounterDef
         else
         {
             FName IdentityField=Definition.CanonicalIdentityField,VersionField=Definition.CanonicalVersionField;
-            if (Kit->TurnPolicy.Id.IsValid())
+            if (Kit && Kit->TurnPolicy.Id.IsValid())
             {
                 const auto* Policy=Library?Cast<UOGNativeTurnPolicy>(Library->Resolve(Kit->TurnPolicy.System,Kit->TurnPolicy.Id)):nullptr;
                 if (!Policy || !Policy->Validate(Error)) { if (Error.IsEmpty()) Error=TEXT("Canonical NPC policy is not installed."); return false; }
@@ -54,7 +58,7 @@ bool UOGGameCoreSubsystem::StartOwnedNativeEncounter(const UOGNativeEncounterDef
                 !Entity->TryGetStringField(VersionField.ToString(),Version) || Version!=Unit.SkillSet.CurrentForm.ToString())
             { Error=TEXT("NPC encounter source differs from its canonical identity/version fields."); return false; }
         }
-        Unit.SkillSet=Kit->Skills; bool HasRank=false;
+        Unit.SkillSet=MoveTemp(InstalledKit); bool HasRank=false;
         if (!FOGRankService(*WorldStore).ResolveEffectiveRank(Unit.UnitEntityId,HasRank,Unit.RankProjection,Error)) return false;
         if (!HasRank) Unit.RankProjection=FOGResolvedRankProjection();
     }
@@ -77,5 +81,5 @@ bool UOGGameCoreSubsystem::StartOwnedNativeEncounter(const UOGNativeEncounterDef
     int32 Ranked=0; for (const auto& Unit:State.Units) if (Unit.RankProjection.RankId.IsValid()) ++Ranked;
     if (Ranked>1 && !RankResolver) { Error=TEXT("Ranked encounter participants require their original shared suppression profile."); return false; }
     TGuardValue<FString> RankScope(PendingNativeRankRecovery,RankCheckpoint);
-    return StartOwnedLuminousTurnBattle(State,{}, {},MoveTemp(IdentityContext),MoveTemp(RankResolver),Ruler,{},Error,RecoveryProvider);
+    return StartOwnedMechanismEncounter(State,{}, {},MoveTemp(IdentityContext),MoveTemp(RankResolver),Ruler,{},Error,RecoveryProvider);
 }

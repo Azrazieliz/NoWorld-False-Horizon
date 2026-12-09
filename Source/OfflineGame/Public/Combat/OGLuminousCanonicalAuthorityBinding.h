@@ -31,6 +31,7 @@ struct OFFLINEGAME_API FOGLuminousCanonicalSources
 class OFFLINEGAME_API FOGLuminousCanonicalAuthorityBinding
 {
 public:
+    static FName AuthorityId() { return FName(TEXT("core.luminous")); }
     static bool Bind(
         FOGTurnBattle& Battle,
         IOGWorldStore& Store,

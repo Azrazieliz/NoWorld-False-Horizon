@@ -261,7 +261,7 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
             { Error=TEXT("Recovered NPC no longer matches its actual canonical identity/version."); return false; }
         }
     }
-    if (Ranked>1 && Rank.IsEmpty() && Provider==TEXT("core.native"))
+    if (Ranked>1 && Rank.IsEmpty() && (Provider==TEXT("core.native") || Provider==TEXT("core.mechanisms")))
     { Error=TEXT("Ranked encounter recovery has no original suppression profile."); return false; }
     const TArray<TSharedPtr<FJsonValue>>* SavedIds=nullptr; TSet<FOGEntityId> Seen;
     if (!Record->TryGetArrayField(TEXT("committed_action_ids"),SavedIds)) { Error=TEXT("Encounter request receipts are absent."); return false; }

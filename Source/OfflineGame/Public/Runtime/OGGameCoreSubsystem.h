@@ -7,6 +7,7 @@
 #include "Combat/OGCombatRewardDefinition.h"
 #include "Combat/OGWorldAbilityExecutionComponent.h"
 #include "Combat/OGCombatRecoveryProvider.h"
+#include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGPlayerTurnTactics.h"
 #include "Runtime/OGPerformanceTelemetry.h"
 #include "Runtime/OGCanonicalClockRuntime.h"
@@ -157,6 +158,13 @@ public:
         FOGRankSuppressionResolver RankResolver,
         const FOGEntityId& RulerId,
         FOGLuminousCanonicalSources TrustedProviders,
+        FString& OutError,FName RecoveryProvider=NAME_None);
+    /** General encounter transaction. Authority is provided by installed execution
+     * families, with explicitly trusted overrides only when required. */
+    bool StartOwnedMechanismEncounter(const FOGTurnBattleState& InitialState,
+        TArray<FOGCombatTriggerBinding> RegisteredTriggers,FOGCombatConditionEvaluator NativeConditions,
+        FOGIdentityExclusivityContext IdentityContext,FOGRankSuppressionResolver RankResolver,
+        const FOGEntityId& RulerId,FOGNativeCombatAuthorityOverrides AuthorityOverrides,
         FString& OutError,FName RecoveryProvider=NAME_None);
     /** Admit only installed authored assets for one existing participant, atomically. No command JSON can register effects. */
     bool ConfigureOwnedNativeAbilities(const FOGEntityId& UnitId,

@@ -16,7 +16,6 @@
 #include "Progression/OGCharacterDevelopmentService.h"
 #include "World/OGOwnedEquipmentService.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
-#include "Combat/OGLuminousCanonicalAuthorityBinding.h"
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGCombatActionJournal.h"
 
@@ -1000,7 +999,7 @@ bool UOGGameCoreSubsystem::StartApprovedLuminousEncounter(
     const FOGTurnBattleState& InitialState,
     const FOGEntityId& RulerId,FString& OutError)
 {
-    return StartOwnedLuminousTurnBattle(InitialState,{}, {},{}, {},RulerId,FOGLuminousCanonicalSources(),OutError);
+    return StartOwnedMechanismEncounter(InitialState,{}, {},{}, {},RulerId,{},OutError);
 }
 
 bool UOGGameCoreSubsystem::ApplyApprovedLuminousResolvedAction(
@@ -1076,31 +1075,16 @@ bool UOGGameCoreSubsystem::ReadOwnedCharacterSkills(
         Record.IdentityId,Record.ActiveVersionId,OutSkills,OutError);
 }
 
-bool UOGGameCoreSubsystem::BindOwnedLuminousCombatAuthority(
-    FOGTurnBattle& Battle,
-    const FOGEntityId& RulerId,
-    FOGLuminousCanonicalSources TrustedProviders,
-    FString& OutError)
-{
-    if(!bCoreReady || bReleasingCanonicalRuntime || !WorldStore || !WorldStore->IsOpen())
-    {
-        OutError=TEXT("Canonical GameCore is unavailable for combat binding.");
-        return false;
-    }
-    return FOGLuminousCanonicalAuthorityBinding::Bind(
-        Battle,*WorldStore,RulerId,MoveTemp(TrustedProviders),OutError);
-}
-
 // Production GameCore owns only the session; all combat actions execute in the
 // EXISTING FOGTurnBattle and registered content providers.
-bool UOGGameCoreSubsystem::StartOwnedLuminousTurnBattle(
+bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     const FOGTurnBattleState& InitialState,
     TArray<FOGCombatTriggerBinding> RegisteredTriggers,
     FOGCombatConditionEvaluator NativeConditions,
     FOGIdentityExclusivityContext IdentityContext,
     FOGRankSuppressionResolver RankResolver,
     const FOGEntityId& RulerId,
-    FOGLuminousCanonicalSources TrustedProviders,
+    FOGNativeCombatAuthorityOverrides AuthorityOverrides,
     FString& OutError,FName RecoveryProvider)
 {
     if (!IsInGameThread() || bSubmittingNativeAction) { OutError=TEXT("Native encounter replacement cannot reenter an action transaction."); return false; }
@@ -1108,7 +1092,7 @@ bool UOGGameCoreSubsystem::StartOwnedLuminousTurnBattle(
     if(OwnedLuminousTurnBattle &&
        OwnedLuminousTurnBattle->GetState().Status==EOGTurnBattleStatus::Running)
     {
-        OutError=TEXT("Cannot replace a running canonical Luminous encounter.");
+        OutError=TEXT("Cannot replace a running canonical encounter.");
         return false;
     }
     if(!bCoreReady || bReleasingCanonicalRuntime || !WorldStore ||
@@ -1118,19 +1102,14 @@ bool UOGGameCoreSubsystem::StartOwnedLuminousTurnBattle(
         return false;
     }
     const bool ExternalCallbacks=NativeConditions || IdentityContext.Override ||
-        (RankResolver && PendingNativeRankRecovery.IsEmpty()) ||
-        TrustedProviders.ReadInstalledIdentity || TrustedProviders.ReadNativeBloodEligibility ||
-        TrustedProviders.ReadNativeSoulContinuity || TrustedProviders.ValidateRegisteredEffectContest ||
-        TrustedProviders.CheckRegisteredWorldFieldOwnership || !TrustedProviders.FantasmByRegisteredVersion.IsEmpty() ||
-        TrustedProviders.WorldNegationGradeId.IsValid() || TrustedProviders.RegisteredBleedFamilyId.IsValid();
-    const bool Specialized=InitialState.Units.ContainsByPredicate([](const auto& Unit)
-        {return FOGNativeCombatMechanisms::Has(Unit);});
+        (RankResolver && PendingNativeRankRecovery.IsEmpty()) || !AuthorityOverrides.IsEmpty();
+    TArray<FOGNativeCombatAuthorityRequirement> AuthorityRequirements;
+    if (!FOGNativeCombatMechanisms::CollectAuthorities(InitialState.Units,AuthorityRequirements,OutError)) return false;
     if (RecoveryProvider.IsNone() && !ExternalCallbacks)
-        RecoveryProvider=Specialized?FName(TEXT("core.luminous")):FName(TEXT("core.native"));
-    if ((!RecoveryProvider.IsNone() && RecoveryProvider!=TEXT("core.native") && RecoveryProvider!=TEXT("core.luminous") &&
-         !CombatRecoveryProviders.Contains(RecoveryProvider)) ||
-        (ExternalCallbacks && (RecoveryProvider==TEXT("core.native") || RecoveryProvider==TEXT("core.luminous"))) ||
-        (RecoveryProvider==TEXT("core.native") && Specialized) || (RecoveryProvider==TEXT("core.luminous") && !Specialized))
+        RecoveryProvider=AuthorityRequirements.IsEmpty()?FName(TEXT("core.native")):FName(TEXT("core.mechanisms"));
+    const bool Builtin=FOGNativeCombatMechanisms::IsBuiltinRecoveryProvider(RecoveryProvider);
+    if ((!RecoveryProvider.IsNone() && !Builtin && !CombatRecoveryProviders.Contains(RecoveryProvider)) ||
+        (Builtin && (ExternalCallbacks || !FOGNativeCombatMechanisms::IsCompatibleBuiltinRecovery(RecoveryProvider,AuthorityRequirements))))
     { OutError=TEXT("Encounter recovery provider does not match its installed native callback source."); return false; }
     TGuardValue<bool> RecoveryEnabled(bPendingNativeRecovery,!RecoveryProvider.IsNone());
     TGuardValue<FName> RecoveryFactory(PendingNativeRecoveryProvider,RecoveryProvider);
@@ -1166,10 +1145,8 @@ bool UOGGameCoreSubsystem::StartOwnedLuminousTurnBattle(
         MoveTemp(RankResolver),NativePassives,OutError))
         return false;
     Candidate->RequireNativeActionExecutors(true);
-    const bool HasSpecializedUnits=Candidate->GetState().Units.ContainsByPredicate([](const auto& Unit)
-        { return FOGNativeCombatMechanisms::Has(Unit); });
-    if (HasSpecializedUnits && !BindOwnedLuminousCombatAuthority(
-        *Candidate,RulerId,MoveTemp(TrustedProviders),OutError)) return false;
+    if (!FOGNativeCombatMechanisms::BindAuthorities(*Candidate,*WorldStore,RulerId,
+        AuthorityRequirements,AuthorityOverrides,OutError)) return false;
     if (auto* Library=UOGDefinitionLibrary::Get())
         for (const auto& Unit:Candidate->GetState().Units)
         {
