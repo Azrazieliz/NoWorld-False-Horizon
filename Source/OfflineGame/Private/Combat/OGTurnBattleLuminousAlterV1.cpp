@@ -141,7 +141,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
     const int32 CostCharge=bUlt?(Branch==TEXT("ruin")?100:150):0;
     const int32 SelfCostBps=bA1?200:bA2?400:bA3?800:
         bUlt?(Branch==TEXT("ruin")?500:800):0;
-    const int32 MinRemainingBps=bA1||bA2?800:0;
+    const int32 MinRemainingBps=bA1?800:0;
     const FOGLargeNumber SelfCost=FOGLargeNumber::ScaleByBasisPoints(
         Source.Stats.MaxHp,SelfCostBps);
     const FOGLargeNumber PostPayment=FOGLargeNumber::Add(
@@ -330,7 +330,10 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
         // Martyr Crown is already included in Attacker's actual ATK,
         // CritRate, Speed and conditional Bleed penetration; don't apply
         // a second duplicate +26% damage multiplier.
-        if(Own.SeveringWounds.FindRef(Id)>=2)
+        if (bUlt && Own.SeveringWounds.FindRef(Id) >= 2 &&
+            Own.WoundExpiryOwnerAction.FindRef(Id) >= Current)
+            Req.AdditionalMultiplierBps.Add(13000);
+        else if (!bUlt && Own.SeveringWounds.FindRef(Id) >= 2)
             Req.AdditionalMultiplierBps.Add(11400);
         if(FOGLargeNumber::Compare(Source.CurrentHp,
             FOGLargeNumber::ScaleByBasisPoints(Source.Stats.MaxHp,4000))<=0 &&
@@ -403,44 +406,86 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
             Own.MomentumExpiresOwnerAction=Current+2;
         }
     }
-    else if(bA2)
+    else if (bA2)
     {
-        const bool bFinisher=Own.RuptureSeals.FindRef(Action.TargetUnitIds[0])>=3;
-        if(bFinisher)
+        for (const FOGEntityId& Id : Action.TargetUnitIds)
         {
-            Own.RuptureSeals.Remove(Action.TargetUnitIds[0]);
-            Own.SealExpiryOwnerAction.Remove(Action.TargetUnitIds[0]);
-        }
-        for(const FOGEntityId& Id:Action.TargetUnitIds)
-        {
-            if(!Strike(Id,9800,1800,false,true) ||
-               !Strike(Id,11200,1800,false,false))return false;
-        }
-        if(bFinisher && !Strike(Action.TargetUnitIds[0],
-                               10000,1800,false,false))return false;
-    }
-    else if(bUlt && Branch==TEXT("ruin"))
-    {
-        // Approved Ruin branch grants +10 Tithe once ONLY if its primary
-        // genuinely suffered at least one Ruin hit and died from the cast.
-        const FOGEntityId Primary=Action.TargetUnitIds[0];
-        const FOGCombatUnitState* PrimaryBefore=FindUnit(Primary);
-        const bool bPrimaryAliveBeforeRuin=PrimaryBefore && PrimaryBefore->IsAlive();
-        bool bPrimaryRuinHpHit=false;
-        constexpr int32 Steps[]={14500,14500,8000};
-        for(const FOGEntityId& Id:Action.TargetUnitIds)
-            for(const int32 Step:Steps)
+            const bool bThreeSeals = Own.RuptureSeals.FindRef(Id) == 3;
+            bool bDamaged = false;
+            for (int32 Hit = 0; Hit < 2; ++Hit)
             {
-                if(!Strike(Id,Step,1800,false,Step==8000))return false;
-                if(Id==Primary &&
-                   FOGLargeNumber::Compare(GetLastEffectiveHpDamage(Id),
-                                             FOGLargeNumber())>0)
-                    bPrimaryRuinHpHit=true;
+                if (!Strike(Id, 15000, 2500, false, false)) return false;
+                bDamaged |= GetLastEffectiveHpDamage(Id).GetSign() > 0;
             }
-        const FOGCombatUnitState* PrimaryAfter=FindUnit(Primary);
-        if(bPrimaryAliveBeforeRuin && bPrimaryRuinHpHit && PrimaryAfter &&
-           !PrimaryAfter->IsAlive())
-            Own.RedTithe=FMath::Min(100,Own.RedTithe+10);
+            if (bDamaged && Eligible.Contains(Id))
+            {
+                Own.SeveringWounds.Add(Id, 2);
+                Own.WoundExpiryOwnerAction.Add(Id, Current + 2);
+            }
+            const auto* Target = FindUnit(Id);
+            if (bThreeSeals && Target && Target->IsLivingFieldTarget())
+            {
+                Own.RuptureSeals.Remove(Id);
+                Own.SealExpiryOwnerAction.Remove(Id);
+                if (!Strike(Id, 25000, 2500, false, false)) return false;
+            }
+        }
+    }
+    else if (bUlt && Branch == TEXT("ruin"))
+    {
+        auto WasBleeding = [&](const FOGEntityId& Id)
+        {
+            if (LegacyLuminousState().AcceptedBleedFamilyId.IsValid() && HasNativeEffect(Id, LegacyLuminousState().AcceptedBleedFamilyId, true))
+                return true;
+            for (const auto& Entry : LegacyLuminousState().LuminousBaseStates)
+                if (Entry.Value.HemorrhageStacks.FindRef(Id) > 0 &&
+                    Entry.Value.HemorrhageEndOwnerAction.FindRef(Id) >= Entry.Value.OwnerActions)
+                    return true;
+            for (const auto& Entry : LegacyLuminousState().LuminousAlterStates)
+                if (Entry.Value.SeveringWounds.FindRef(Id) > 0 &&
+                    Entry.Value.WoundExpiryOwnerAction.FindRef(Id) >= Entry.Value.OwnerActions)
+                    return true;
+            return false;
+        };
+
+        bool bKilledByCast = false;
+        for (const FOGEntityId& Id : Action.TargetUnitIds)
+        {
+            const auto* Target = FindUnit(Id);
+            if (!Target || !Target->IsLivingFieldTarget()) continue;
+            const bool bAlreadyBleeding = WasBleeding(Id);
+            bool bDamaged = false;
+            for (int32 Hit = 0; Hit < 5; ++Hit)
+            {
+                const int32 Power = Hit >= 3 && bAlreadyBleeding ? 19500 : 13000;
+                if (!Strike(Id, Power, 1800, false, false)) return false;
+                if (GetLastEffectiveHpDamage(Id).GetSign() <= 0) continue;
+                bDamaged = true;
+                Target=FindUnit(Id);
+                if (!Target || !Target->IsAlive())
+                {
+                    bKilledByCast = true;
+                    break;
+                }
+            }
+            Target=FindUnit(Id);
+            if (bDamaged && Target && Target->IsLivingFieldTarget() && Eligible.Contains(Id))
+            {
+                Own.SeveringWounds.Add(Id, 2);
+                Own.WoundExpiryOwnerAction.Add(Id, Current + 2);
+            }
+        }
+        if (bKilledByCast)
+        {
+            // Apply one wave to the enemies still on the field. A wave kill
+            // cannot recursively generate a second wave.
+            TArray<FOGEntityId> Survivors;
+            for (const FOGCombatUnitState& Unit : State.Units)
+                if (Unit.TeamIndex != Source.TeamIndex && Unit.IsLivingFieldTarget())
+                    Survivors.Add(Unit.UnitEntityId);
+            for (const FOGEntityId& Id : Survivors)
+                if (!Strike(Id, 30000, 1800, false, false)) return false;
+        }
     }
     else if(bUlt)
     {

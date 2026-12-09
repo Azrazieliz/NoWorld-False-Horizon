@@ -168,8 +168,11 @@ FOGLargeNumber AutoPacketMagnitude(const FOGNativeAbilityPacket& Packet,const FO
 }
 
 double AutoActionUtility(const FOGTurnBattle& Battle,const FOGCombatUnitState& Source,
-    const FOGNativeBattleCommand& Command,const FOGResolvedCombatAction& Action)
+    const FOGNativeBattleCommand& Command, const FOGResolvedCombatAction& Action,
+    EOGPlayerTurnPreset Preset)
 {
+    const double DamageBias = Preset == EOGPlayerTurnPreset::Pressure ? 2. : 1.;
+    const double RecoveryBias = Preset == EOGPlayerTurnPreset::Recovery ? 2. : 1.;
     const auto* Definition=Battle.ReadNativeAbilityDefinition(Source,Command.SkillId);
     const auto Stats=Battle.GetNativeEffectiveStats(Source.UnitEntityId);
     double Score=0.;
@@ -190,12 +193,12 @@ double AutoActionUtility(const FOGTurnBattle& Battle,const FOGCombatUnitState& S
             const auto TargetStats=Battle.GetNativeEffectiveStats(Id);
             const double Hp=AutoHealthRatio(Target->CurrentHp,TargetStats.MaxHp);
             if (Target->TeamIndex==Source.TeamIndex)
-                Score+=FMath::Min(1.-Hp,AutoHealthRatio(Healing,TargetStats.MaxHp))*(2.-Hp);
+                Score += FMath::Min(1.-Hp,AutoHealthRatio(Healing,TargetStats.MaxHp)) * (2.-Hp) * RecoveryBias;
             else
             {
                 const double Potential=AutoHealthRatio(Damage,TargetStats.MaxHp);
-                Score+=FMath::Min(Hp,Potential);
-                if (Hp>0. && Potential>=Hp) Score+=.5;
+                Score += FMath::Min(Hp, Potential) * DamageBias;
+                if (Hp > 0. && Potential >= Hp) Score += .5 * DamageBias;
             }
         }
         // An authored non-packet support effect remains selectable; it never
@@ -216,20 +219,42 @@ double AutoActionUtility(const FOGTurnBattle& Battle,const FOGCombatUnitState& S
         const double Hp=AutoHealthRatio(Target->CurrentHp,Battle.GetNativeEffectiveStats(Id).MaxHp);
         if (Target->TeamIndex==Source.TeamIndex)
         {
-            if (!Target->IsAlive()) Score+=2.; // canonical validation already proved the revival branch.
-            else if (Preparation) Score+=.05*(1.-Hp);
-            else if (Command.bSelfTarget) Score+=.05;
-            else Score+=(1.-Hp)*(2.-Hp)*(Command.ActiveSlot==INDEX_NONE?1.5:1.);
+            if (!Target->IsAlive()) Score += 2. * RecoveryBias;
+            else if (Preparation) Score += .05 * (1.-Hp) * RecoveryBias;
+            else if (Command.bSelfTarget) Score += .05;
+            else Score += (1.-Hp) * (2.-Hp) * (Command.ActiveSlot==INDEX_NONE?1.5:1.) * RecoveryBias;
         }
-        else Score+=(1.+(1.-Hp)*.5)*(Command.ActiveSlot==INDEX_NONE?1.5:Command.ActiveSlot==0?.5:1.);
+        else Score += (1.+(1.-Hp)*.5) * (Command.ActiveSlot==INDEX_NONE?1.5:Command.ActiveSlot==0?.5:1.) * DamageBias;
     }
     return Score;
+}
+
+bool MatchesAutoFocus(EOGPlayerTurnFocus Focus, const FOGCombatUnitState& Source,
+    const FOGCombatUnitState& Target)
+{
+    switch (Focus)
+    {
+    case EOGPlayerTurnFocus::Any: return true;
+    case EOGPlayerTurnFocus::Self: return Target.UnitEntityId == Source.UnitEntityId;
+    case EOGPlayerTurnFocus::Ally:
+        return Target.TeamIndex == Source.TeamIndex && Target.UnitEntityId != Source.UnitEntityId && Target.IsAlive();
+    case EOGPlayerTurnFocus::Opponent: return Target.TeamIndex != Source.TeamIndex && Target.IsAlive();
+    case EOGPlayerTurnFocus::DefeatedAlly:
+        return Target.TeamIndex == Source.TeamIndex && Target.Presence == EOGCombatPresence::Defeated && !Target.IsAlive();
+    }
+    return false;
+}
+
+bool WithinAutoHealth(const FOGLargeNumber& Current, const FOGLargeNumber& Maximum, int32 Percent)
+{
+    return Percent == 100 || (Maximum.GetSign() > 0 &&
+        FOGLargeNumber::Compare(Current, FOGLargeNumber::ScaleByBasisPoints(Maximum, Percent * 100)) <= 0);
 }
 }
 
 void FOGNativeBattleCommands::RankLegalAutoActions(const FOGTurnBattle& Battle,
     const FOGCombatUnitState& Source,const FOGNativeBattleCommandSet& Set,
-    TArray<FOGResolvedCombatAction>& Out, const TArray<FOGPlayerTurnRule>& Rules)
+    TArray<FOGResolvedCombatAction>& Out, const TArray<FOGPlayerTurnRule>& Rules, EOGPlayerTurnPreset Preset)
 {
     Out.Reset();
     const auto& State=Battle.GetState();
@@ -243,13 +268,6 @@ void FOGNativeBattleCommands::RankLegalAutoActions(const FOGTurnBattle& Battle,
     {
         FString Error;
         if (!Battle.HasNativeActionExecutor(Source,Command.SkillId,Error)) continue;
-        const int32 Match = Rules.IndexOfByPredicate([&](const FOGPlayerTurnRule& Rule)
-        {
-            return Rule.Matches(Command) && (Rule.MaximumOwnHpPercent == 100 ||
-                FOGLargeNumber::Compare(Source.CurrentHp,
-                    FOGLargeNumber::ScaleByBasisPoints(MaxHp, Rule.MaximumOwnHpPercent * 100)) <= 0);
-        });
-        const int32 Priority = Match == INDEX_NONE ? MAX_int32 : Match;
         for (const auto& Focus:State.Units)
         {
             if (Command.bSelfTarget && Focus.UnitEntityId!=Source.UnitEntityId) continue;
@@ -258,8 +276,19 @@ void FOGNativeBattleCommands::RankLegalAutoActions(const FOGTurnBattle& Battle,
             FOGResolvedCombatAction Proposed,Expanded;
             Command.BuildAction(Source,{Focus.UnitEntityId},Proposed);
             if (!Battle.ValidateResolvedAction(Proposed,Expanded,Error)) continue;
-            const double Score=AutoActionUtility(Battle,Source,Command,Expanded);
-            Ranked.Add({MoveTemp(Expanded),Priority,Score,Command.Id.ToString()+TEXT("|")+Focus.UnitEntityId.ToString()});
+            const int32 Match = Rules.IndexOfByPredicate([&](const FOGPlayerTurnRule& Rule)
+            {
+                if (!Rule.Matches(Command) ||
+                    !WithinAutoHealth(Source.CurrentHp, MaxHp, Rule.MaximumOwnHpPercent)) return false;
+                if (Rule.Focus == EOGPlayerTurnFocus::Any && Rule.MaximumFocusHpPercent == 100) return true;
+                return Expanded.TargetUnitIds.Contains(Focus.UnitEntityId) &&
+                    MatchesAutoFocus(Rule.Focus, Source, Focus) &&
+                    WithinAutoHealth(Focus.CurrentHp, Battle.GetNativeEffectiveStats(Focus.UnitEntityId).MaxHp,
+                        Rule.MaximumFocusHpPercent);
+            });
+            const int32 Priority = Match == INDEX_NONE ? MAX_int32 : Match;
+            const double Score = AutoActionUtility(Battle, Source, Command, Expanded, Preset);
+            Ranked.Add({MoveTemp(Expanded), Priority, Score, Command.Id.ToString()+TEXT("|")+Focus.UnitEntityId.ToString()});
         }
     }
     Ranked.Sort([](const FCandidate& A,const FCandidate& B)

@@ -128,7 +128,13 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
     if (bPlayerOwned)
     {
         TArray<FOGResolvedCombatAction> Ranked;
-        FOGNativeBattleCommands::RankLegalAutoActions(*Battle,Acting,NativeCommands,Ranked,Core->GetPlayerTurnRules());
+        const FOGPlayerTurnTactics& Tactics = Core->GetPlayerTurnTactics();
+        TArray<FOGEntityId> Team;
+        FString TeamError;
+        if (!Core->ReadOwnedBattleTeam(Acting.TeamIndex, Team, TeamError)) Team.Reset();
+        TArray<FOGPlayerTurnRule> Rules;
+        Tactics.CollectRules(Team, NativeCommands.Commands, Rules);
+        FOGNativeBattleCommands::RankLegalAutoActions(*Battle, Acting, NativeCommands, Ranked, Rules, Tactics.Preset);
         auto* Motion=OpponentMotion(ExistingSourceBody);
         auto* Staging=ExistingSourceBody->FindComponentByClass<UOGTurnContactActionComponent>();
         if (Motion && !Ranked.IsEmpty())

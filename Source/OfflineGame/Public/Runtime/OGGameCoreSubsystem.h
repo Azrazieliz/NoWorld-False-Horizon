@@ -204,7 +204,8 @@ public:
     // Player command preference for the current encounter, not a second battle state.
     bool IsPlayerTurnAutoEnabled() const;
     void SetPlayerTurnAutoEnabled(bool bEnabled);
-    const TArray<FOGPlayerTurnRule>& GetPlayerTurnRules() const { return PlayerTurnRules; }
+    const FOGPlayerTurnTactics& GetPlayerTurnTactics() const { return PlayerTurnTactics; }
+    bool ReadOwnedBattleTeam(int32 TeamIndex, TArray<FOGEntityId>& Out, FString& Error) const;
     bool TryIsPlayerBattleParticipant(const FOGEntityId& UnitId,bool& bOwned,FString& Error) const;
 
     /** Available before the existing resolved-action notifications fire. Empty
@@ -250,7 +251,7 @@ public:
     }
 
 private:
-    TArray<FOGPlayerTurnRule> PlayerTurnRules;
+    FOGPlayerTurnTactics PlayerTurnTactics;
     void RefreshPlayerTurnRules(const FOGPlayerProfileSettings& Settings);
     TMap<FName,FOGCombatRecoveryProvider> CombatRecoveryProviders;
     FName PendingNativeRecoveryProvider;

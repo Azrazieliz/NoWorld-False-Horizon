@@ -1110,7 +1110,9 @@ bool UOGGameCoreSubsystem::IsPlayerTurnAutoEnabled() const
 
 void UOGGameCoreSubsystem::RefreshPlayerTurnRules(const FOGPlayerProfileSettings& Settings)
 {
-    FOGPlayerTurnTactics::Read(Settings.AutoCombatPresetJson, PlayerTurnRules);
+    FOGPlayerTurnTactics Parsed;
+    if (FOGPlayerTurnTactics::Read(Settings.AutoCombatPresetJson,Parsed)) PlayerTurnTactics=MoveTemp(Parsed);
+    else PlayerTurnTactics=FOGPlayerTurnTactics();
 }
 
 void UOGGameCoreSubsystem::SetPlayerTurnAutoEnabled(bool bEnabled)
@@ -1120,6 +1122,29 @@ void UOGGameCoreSubsystem::SetPlayerTurnAutoEnabled(bool bEnabled)
         OwnedLuminousTurnBattle->GetState().Status==EOGTurnBattleStatus::Running &&
         OwnedLuminousTurnBattle->GetState().ExecutionMode==EOGCombatExecutionMode::Turn)
         PlayerTurnAutoBattleId=OwnedLuminousTurnBattle->GetState().BattleId;
+}
+
+bool UOGGameCoreSubsystem::ReadOwnedBattleTeam(int32 TeamIndex, TArray<FOGEntityId>& Out, FString& Error) const
+{
+    Out.Reset();
+    Error.Reset();
+    if (!OwnedLuminousTurnBattle || !IsCoreReady())
+    {
+        Error = TEXT("No real encounter team is available.");
+        return false;
+    }
+
+    TArray<FOGEntityId> Members;
+    for (const FOGCombatUnitState& Unit : OwnedLuminousTurnBattle->GetState().Units)
+    {
+        if (Unit.TeamIndex != TeamIndex) continue;
+        bool bOwned = false;
+        if (!TryIsPlayerBattleParticipant(Unit.UnitEntityId, bOwned, Error)) return false;
+        if (bOwned) Members.AddUnique(Unit.UnitEntityId);
+    }
+    Members.Sort([](const FOGEntityId& A, const FOGEntityId& B) { return A.ToString() < B.ToString(); });
+    Out = MoveTemp(Members);
+    return true;
 }
 
 bool UOGGameCoreSubsystem::TryIsPlayerBattleParticipant(

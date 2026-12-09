@@ -1,7 +1,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "Core/OGEntityId.h"
-#include "Combat/OGPlayerTurnTactics.h"
+#include "Combat/OGNativeBattleCommands.h"
 #include "Blueprint/UserWidget.h"
 #include "Components/Button.h"
 #include "OGNativeBattleWidget.generated.h"
@@ -46,7 +46,15 @@ private:
     void EditTurnTactics(FName Command, int32 RuleIndex);
     bool bEditingTactics = false;
     int32 TacticHpPercent = 100;
-    TArray<FOGPlayerTurnRule> DisplayedRules;
+    EOGPlayerTurnFocus TacticFocus = EOGPlayerTurnFocus::Any;
+    int32 TacticFocusHpPercent = 100;
+    int32 EditedRuleIndex = INDEX_NONE;
+    FGuid SelectedTurnPolicy;
+    FOGPlayerTurnTactics DisplayedTactics;
+    TArray<FOGEntityId> DisplayedTeam;
+    TArray<FOGNativeBattleCommand> DisplayedCommands;
+    UFUNCTION() void CommitTurnPolicyName(const FText& Name, ETextCommit::Type CommitMethod);
+    void SaveTurnTactics(const FOGPlayerTurnTactics& Replacement);
     FOGContentId DisplayedTacticsForm;
     void AddButton(class UPanelWidget* Parent,const FString& Label,const FString& Hint,
         FName Command,int32 TargetIndex,bool Enabled,bool Selected,float Width);
