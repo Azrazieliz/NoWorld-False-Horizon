@@ -563,6 +563,72 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
     return Result;
 }
 
+bool FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(IOGWorldStore& Store,
+    const FOGTrustedOptionalPackageInstall& Expected,FString& Uri,FString& Error)
+{
+    Uri.Reset(); Error.Reset();
+    if (!IsInGameThread() || !Store.IsOpen() || Store.IsWriteTransactionActive() ||
+        !Expected.PackageId.IsValid() || Expected.Version<1 || !IsSha256(Expected.Sha256) ||
+        Expected.MountOrder<0 || Expected.MountOrder>100 || Residency.Contains(Expected.PackageId))
+    { Error=TEXT("Retained revision selection requires an inactive package and an exact trusted identity."); return false; }
+    bool Found=false;
+    FOGContentPackageRecord Previous;
+    if (!Store.TryReadContentPackageRecord(Expected.PackageId,Found,Previous,Error)) return false;
+    if (Found && Previous.bActivated)
+    { Error=TEXT("Deactivate the current package revision before restoring a retained revision."); return false; }
+    if (const auto* Existing=VerifiedPaths.Find(Expected.PackageId))
+        if (auto* Backend=PakBackend())
+        {
+            TArray<FString> Mounted; Backend->GetMountedPakFilenames(Mounted);
+            for (const auto& Filename:Mounted)
+                if (Existing->Contains(Normalize(Filename)))
+                { Error=TEXT("Unmount the current native revision before rollback."); return false; }
+        }
+    FOGContentPackageRecord Package=Found?Previous:FOGContentPackageRecord();
+    Package.PackageId=Expected.PackageId; Package.Version=Expected.Version;
+    Package.ContentHash=TEXT("sha256:")+Expected.Sha256.ToLower();
+    Package.ManifestJson=Expected.ManifestJson;
+    Package.bInstalled=true; Package.bValidated=true; Package.bActivated=false;
+    Package.DownloadState=FName(TEXT("installed"));
+    if (!Found) Package.Category=FName(TEXT("optional"));
+    TArray<FOGPackageDependencyRecord> Dependencies;
+    if (!ParseTrustedDependencies(Package.ManifestJson,Package.PackageId,Dependencies,Error)) return false;
+    const FString Filename=ReceiptFile(Root,Package);
+    TSharedPtr<FJsonObject> Stored;
+    FString Raw;
+    if (!SafePath(Filename,Root,Error) || !FFileHelper::LoadFileToString(Raw,*Filename) ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Raw),Stored) || !Stored)
+    { if (Error.IsEmpty()) Error=TEXT("Retained native revision receipt is unavailable."); return false; }
+    // Paths originate only in the native receipt; imported World metadata
+    // cannot redirect selection. An interrupted storage transition has two
+    // authorized candidates, each still subjected to exact byte verification.
+    TArray<FString> Candidates;
+    FString Candidate;
+    if (Found && Previous.Version==Package.Version && Previous.ContentHash==Package.ContentHash &&
+        Previous.ManifestJson==Package.ManifestJson)
+        Candidates.Add(Previous.InstallUri);
+    if (Stored->TryGetStringField(TEXT("path"),Candidate)) Candidates.AddUnique(Candidate);
+    if (Stored->TryGetStringField(TEXT("move_previous_path"),Candidate)) Candidates.AddUnique(Candidate);
+    for (const FString& Path:Candidates)
+    {
+        Package.InstallUri=Path;
+        FOGOptionalPackageContainer Container;
+        FString Failure;
+        if (!Resolve(Package,Container,Failure) || Container.MountOrder!=Expected.MountOrder ||
+            !Verify(Package,Container,Failure))
+        { Error=Failure.IsEmpty()?TEXT("Retained revision mount order differs from trusted selection."):Failure; continue; }
+        Package.InstallUri=Container.Filename;
+        const FString FullSaved=Normalize(FPaths::ProjectSavedDir());
+        Package.StorageClass=FName((FPaths::IsUnderDirectory(Package.InstallUri,Root) ||
+            FPaths::IsUnderDirectory(Package.InstallUri,FullSaved))?TEXT("local_hot"):TEXT("managed_external"));
+        if (!FOGPackageManagerService(Store).RegisterPackageWithDependencies(Package,Dependencies,Error)) return false;
+        Uri=Package.InstallUri; Error.Reset();
+        return true;
+    }
+    if (Error.IsEmpty()) Error=TEXT("No byte-verified copy of the exact retained revision is available.");
+    return false;
+}
+
 bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store,
     const FOGTrustedOptionalPackageInstall& Expected, const FString& SourcePak, FString& Uri, FString& Error)
 {
@@ -598,6 +664,13 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     if (!HashFileSha256(SourcePak, Hash, Error)) return false;
     if (!Hash.Equals(Expected.Sha256, ESearchCase::IgnoreCase))
     { Error = TEXT("Source pak SHA256 does not match the native installer decision."); return false; }
+    // A receipt key is immutable installation provenance. Re-select a verified
+    // retained copy instead of overwriting its receipt before the DB commits.
+    FOGContentPackageRecord ReceiptIdentity;
+    ReceiptIdentity.PackageId=Expected.PackageId; ReceiptIdentity.Version=Expected.Version;
+    ReceiptIdentity.ContentHash=TEXT("sha256:")+Hash;
+    if (IFileManager::Get().FileExists(*ReceiptFile(Root,ReceiptIdentity)))
+        return RestoreVerifiedRevision(Store,Expected,Uri,Error);
     const FString PayloadDirectory = FPaths::Combine(Root, TEXT("Artifacts"), FGuid::NewGuid().ToString(EGuidFormats::Digits));
     const FString Destination = FPaths::Combine(PayloadDirectory, TEXT("content.pak"));
     if (!SafePath(Destination, Root, Error)) return false;
@@ -635,7 +708,8 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     Package.ContentHash = TEXT("sha256:") + Hash; Package.ManifestJson = Expected.ManifestJson;
     Package.InstallUri = Destination; Package.bInstalled = true; Package.bValidated = true;
     Package.DownloadState = FName(TEXT("installed"));
-    if (!Found) { Package.Category = FName(TEXT("optional")); Package.StorageClass = FName(TEXT("local_hot")); }
+    if (!Found) Package.Category=FName(TEXT("optional"));
+    Package.StorageClass=FName(TEXT("local_hot"));
     auto Receipt = MakeShared<FJsonObject>();
     Receipt->SetNumberField(TEXT("receipt_version"), 1);
     Receipt->SetStringField(TEXT("package_id"), Expected.PackageId.ToString());
@@ -646,18 +720,16 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     Receipt->SetStringField(TEXT("managed_root"), Root);
     Receipt->SetNumberField(TEXT("mount_order"), Expected.MountOrder);
     const FString ReceiptFilename = ReceiptFile(Root, Package);
-    FString OldJson;
-    const bool HadReceipt = Files.FileExists(*ReceiptFilename);
-    if (HadReceipt && !FFileHelper::LoadFileToString(OldJson, *ReceiptFilename))
-    { Files.DeleteDirectory(*PayloadDirectory, false, true); Error = TEXT("Cannot preserve existing installation receipt."); return false; }
+    if (Files.FileExists(*ReceiptFilename))
+    { Files.DeleteDirectory(*PayloadDirectory,false,true); Error=TEXT("Native receipt changed during installation; retain the existing revision."); return false; }
     if (!SafePath(ReceiptFilename, Root, Error) || !WriteReceipt(ReceiptFilename, SerializeReceipt(Receipt), Error))
     { Files.DeleteDirectory(*PayloadDirectory, false, true); return false; }
     if (!FOGPackageManagerService(Store).RegisterPackageWithDependencies(Package,Dependencies,Error))
     {
-        FString CleanupError;
-        const bool Restored = HadReceipt ? WriteReceipt(ReceiptFilename, OldJson, CleanupError) : Files.Delete(*ReceiptFilename);
-        Files.DeleteDirectory(*PayloadDirectory, false, true);
-        if (!Restored) Error += TEXT(" Receipt rollback failed: ") + CleanupError;
+        // No previous receipt was overwritten. If the canonical write fails,
+        // retain the newly verified native receipt and bytes as an inactive
+        // candidate; the old canonical revision and its receipt remain intact.
+        Error+=TEXT(" Verified candidate retained; previous canonical revision unchanged.");
         return false;
     }
     Uri = Destination;

@@ -329,6 +329,19 @@ bool UOGGameCoreSubsystem::InstallVerifiedOptionalPackage(
         *WorldStore, Expected, SourcePak, OutInstallUri, OutError);
 }
 
+bool UOGGameCoreSubsystem::RestoreVerifiedOptionalPackageRevision(const FOGTrustedOptionalPackageInstall& Expected,
+    FString& Uri,FString& Error)
+{
+    Uri.Reset(); Error.Reset();
+    if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !WorldStore ||
+        !WorldStore->IsOpen() || !InstalledPackageProvider || !OptionalPackageHost)
+    { Error=TEXT("Retained revision restoration requires the ready native content authority."); return false; }
+    if (!OptionalPackageHost->RetireInactive(Expected.PackageId,Error)) return false;
+    if (!InstalledPackageProvider->RestoreVerifiedRevision(*WorldStore,Expected,Uri,Error)) return false;
+    DefinitionPackageRestoreFailures.Remove(Expected.PackageId);
+    return true;
+}
+
 bool UOGGameCoreSubsystem::RestoreActivatedDefinitionPackages(FString& Error)
 {
     DefinitionPackageRestoreFailures.Reset();

@@ -251,6 +251,9 @@ public:
     // installation data, never from an imported world/package record.
     bool InstallVerifiedOptionalPackage(const FOGTrustedOptionalPackageInstall& Expected,
         const FString& SourcePak, FString& OutInstallUri, FString& OutError);
+    /** Restore a retained native-authorized revision and its dependency declaration; no save replacement. */
+    bool RestoreVerifiedOptionalPackageRevision(const FOGTrustedOptionalPackageInstall& Expected,
+        FString& OutInstallUri,FString& OutError);
     /** Explicit activation, independent of byte installation and owned history. */
     bool ActivateInstalledDefinitionPackage(const FOGContentId& PackageId,FString& OutError);
     bool DeactivateInstalledDefinitionPackage(const FOGContentId& PackageId,FString& OutError);

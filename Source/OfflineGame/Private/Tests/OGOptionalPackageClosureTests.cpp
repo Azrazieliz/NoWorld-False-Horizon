@@ -723,6 +723,28 @@ bool FOGTrustedPackageDependenciesTest::RunTest(const FString&)
     TestTrue(TEXT("Read exact replacement record"),F.Read(Expected.PackageId,Root));
     TestTrue(TEXT("Resolve replacement receipt"),C.ResolveContainer(Root,Container,F.Error));
     TestTrue(TEXT("Verify replacement dependency graph"),C.VerifyArtifact(Root,Container,F.Error));
+    // Roll back to the original native revision without recopying its bytes.
+    // Reconstruct its exact trusted installer decision (not imported metadata).
+    FOGTrustedOptionalPackageInstall Rollback;
+    Rollback.PackageId=FOGContentId(TEXT("diagnostic:optional.trusted_root"));
+    Rollback.Version=1;
+    Rollback.ManifestJson=TEXT("{\"dependencies\":[{\"package_id\":\"diagnostic:optional.trusted_dep\",\"minimum_version\":2}]}");
+    if (!FOGLocallyInstalledPackageProvider::HashFileSha256(Source,Rollback.Sha256,F.Error)) return false;
+    FString Restored;
+    TestTrue(TEXT("Select retained exact native revision"),Provider.RestoreVerifiedRevision(F.Store,Rollback,Restored,F.Error));
+    FOGContentPackageRecord RestoredRecord;
+    TestTrue(TEXT("Read selected rollback record"),F.Read(Rollback.PackageId,RestoredRecord));
+    TestEqual(TEXT("Rollback reselects original content version"),RestoredRecord.Version,1);
+    TArray<FOGPackageDependencyRecord> RestoredEdges;
+    TestTrue(TEXT("Read restored dependency declaration"),F.Store.ListPackageDependencies(Rollback.PackageId,RestoredEdges,F.Error));
+    TestTrue(TEXT("Rollback restores original declared dependency"),RestoredEdges.ContainsByPredicate([&](const auto& Edge)
+    { return Edge.DependencyPackageId==Dep.PackageId && Edge.MinimumVersion==2; }));
+    FString SameUri;
+    TestTrue(TEXT("Reinstall exact retained revision without replacing its receipt"),Provider.InstallVerifiedPak(F.Store,Rollback,Source,SameUri,F.Error));
+    TestTrue(TEXT("Exact reinstall reuses the authenticated file"),FPaths::IsSamePath(SameUri,Restored));
+    FOGTrustedOptionalPackageInstall ForgedRollback=Rollback;
+    ForgedRollback.ManifestJson=TEXT("{}");
+    TestFalse(TEXT("Revision selection cannot rewrite native manifest provenance"),Provider.RestoreVerifiedRevision(F.Store,ForgedRollback,SameUri,F.Error));
     return true;
 }
 

@@ -37,6 +37,9 @@ public:
     FOGOptionalPackageHostCallbacks MakeCallbacks(IOGWorldStore& Store);
     bool InstallVerifiedPak(IOGWorldStore& Store, const FOGTrustedOptionalPackageInstall& Expected,
         const FString& SourcePak, FString& OutInstallUri, FString& OutError);
+    /** Select a retained exact revision using native receipt/bytes, without copying or changing owned World history. */
+    bool RestoreVerifiedRevision(IOGWorldStore& Store,const FOGTrustedOptionalPackageInstall& Expected,
+        FString& OutInstallUri,FString& OutError);
     /** File management must verify native installation provenance, not an imported URI. */
     bool ResolveVerifiedInstalledFile(IOGWorldStore& Store,const FOGContentPackageRecord& Package,
         FString& OutPath,FString& OutError);
