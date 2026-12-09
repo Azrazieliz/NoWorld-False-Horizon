@@ -4,12 +4,51 @@
 #include "Runtime/OGOptionalPackageHost.h"
 #include "Content/OGDefinitionLibrary.h"
 
-FOGOptionalAssetRuntime::~FOGOptionalAssetRuntime() { ReleaseAll(); }
+FOGOptionalAssetRuntime::~FOGOptionalAssetRuntime()
+{
+    ReleaseAll();
+    if (!Leases.IsEmpty() || HasPendingReleases())
+        UE_LOG(LogTemp,Error,TEXT("Optional asset loader destroyed with unresolved container leases; host residency remains blocked."));
+}
+
+void FOGOptionalAssetRuntime::ReleaseContainerOrRetain(const FGuid& Lease)
+{
+    if (!Lease.IsValid()) return;
+    FString Error;
+    if (ContainerHost && ContainerHost->Release(Lease,Error))
+    {
+        PendingReleases.Remove(Lease);
+        return;
+    }
+    PendingReleases.Add(Lease);
+    UE_LOG(LogTemp,Error,TEXT("Optional asset lease release retained for recovery: %s"),*Error);
+}
+
+bool FOGOptionalAssetRuntime::FlushPendingReleases(FString& Reason)
+{
+    Reason.Reset();
+    if (!IsInGameThread()) { Reason=TEXT("Optional asset releases require the game thread."); return false; }
+    TArray<FGuid> Retry;
+    for (const FGuid& Lease:PendingReleases) Retry.Add(Lease);
+    for (const FGuid& Lease:Retry)
+    {
+        FString Error;
+        if (!ContainerHost || !ContainerHost->Release(Lease,Error))
+        {
+            if (Reason.IsEmpty()) Reason=Error.IsEmpty()?TEXT("Optional container host unavailable for retained lease."):Error;
+            continue;
+        }
+        PendingReleases.Remove(Lease);
+    }
+    return PendingReleases.IsEmpty();
+}
 
 bool FOGOptionalAssetRuntime::SetContainerHost(FOGOptionalPackageHost* InHost, FString& Reason)
 {
     Reason.Reset();
+    if (!IsInGameThread()) { Reason=TEXT("Optional container host replacement requires the game thread."); return false; }
     if (!Leases.IsEmpty()) { Reason = TEXT("Release optional assets before replacing their container host."); return false; }
+    if (!FlushPendingReleases(Reason)) return false;
     ContainerHost = InHost;
     return true;
 }
@@ -103,8 +142,7 @@ bool FOGOptionalAssetRuntime::ActivateAndLoad(const FOGOptionalAssetReference& R
     // dependency lease, including an embedded-only consumer.
     if (ContainerHost && !ContainerHost->ValidateAssetAccess(ContainerLease,Ref.AssetPath,Reason))
     {
-        if (ContainerLease.IsValid())
-        { FString ReleaseError; ContainerHost->Release(ContainerLease,ReleaseError); }
+        ReleaseContainerOrRetain(ContainerLease);
         return false;
     }
     if (auto* Existing = ResidentAssets.Find(Ref.AssetPath)) Asset = Existing->Get();
@@ -114,8 +152,7 @@ bool FOGOptionalAssetRuntime::ActivateAndLoad(const FOGOptionalAssetReference& R
         if (!Asset || FSoftObjectPath(Asset)!=Ref.AssetPath)
         {
             Asset=nullptr;
-            if (ContainerHost && ContainerLease.IsValid())
-            { FString ReleaseError; ContainerHost->Release(ContainerLease, ReleaseError); }
+            ReleaseContainerOrRetain(ContainerLease);
             Reason = TEXT("Optional asset is not locally resolvable at its exact authored path; retain logical presentation.");
             return false;
         }
@@ -130,6 +167,8 @@ bool FOGOptionalAssetRuntime::ActivateAndLoad(const FOGOptionalAssetReference& R
 
 void FOGOptionalAssetRuntime::Release(const FOGOptionalAssetReference& Ref)
 {
+    if (!IsInGameThread()) { UE_LOG(LogTemp,Error,TEXT("Optional asset release requires the game thread.")); return; }
+    FString RetryError; FlushPendingReleases(RetryError);
     TArray<FAssetLease>* PathLeases = Leases.Find(Ref.AssetPath);
     if (!PathLeases) return;
     const int32 Index = PathLeases->IndexOfByPredicate([&](const FAssetLease& Lease) { return Lease.PackageId == Ref.PackageId; });
@@ -138,17 +177,16 @@ void FOGOptionalAssetRuntime::Release(const FOGOptionalAssetReference& Ref)
     PathLeases->RemoveAt(Index);
     if (PathLeases->IsEmpty()) { Leases.Remove(Ref.AssetPath); ResidentAssets.Remove(Ref.AssetPath); }
     // Drop our strong asset reference before releasing its physical-container lease.
-    if (ContainerHost && ContainerLease.IsValid())
-    { FString ReleaseError; ContainerHost->Release(ContainerLease, ReleaseError); }
+    ReleaseContainerOrRetain(ContainerLease);
 }
 
 void FOGOptionalAssetRuntime::ReleaseAll()
 {
+    if (!IsInGameThread()) { UE_LOG(LogTemp,Error,TEXT("Optional asset shutdown requires the game thread.")); return; }
+    FString RetryError; FlushPendingReleases(RetryError);
     ResidentAssets.Reset();
-    if (ContainerHost)
-        for (const auto& Path : Leases)
-            for (const FAssetLease& Lease : Path.Value)
-                if (Lease.ContainerLease.IsValid())
-                { FString ReleaseError; ContainerHost->Release(Lease.ContainerLease, ReleaseError); }
+    for (const auto& Path : Leases)
+        for (const FAssetLease& Lease : Path.Value)
+            ReleaseContainerOrRetain(Lease.ContainerLease);
     Leases.Reset();
 }

@@ -24,6 +24,9 @@ public:
     bool ActivateAndLoad(const FOGOptionalAssetReference& Reference, UObject*& OutAsset, FString& OutReason);
     void Release(const FOGOptionalAssetReference& Reference);
     void ReleaseAll();
+    /** Retry a retained failed container release before discarding this loader. */
+    bool FlushPendingReleases(FString& OutReason);
+    bool HasPendingReleases() const { return !PendingReleases.IsEmpty(); }
 private:
     struct FAssetLease { FOGContentId PackageId; FGuid ContainerLease; };
     bool CheckDependencies(const FOGContentId&, TSet<FOGContentId>& Visiting, TSet<FOGContentId>& Complete, bool bRequireActivated, FString&) const;
@@ -31,4 +34,6 @@ private:
     FOGOptionalPackageHost* ContainerHost = nullptr;
     TMap<FSoftObjectPath, TStrongObjectPtr<UObject>> ResidentAssets;
     TMap<FSoftObjectPath, TArray<FAssetLease>> Leases;
+    TSet<FGuid> PendingReleases;
+    void ReleaseContainerOrRetain(const FGuid& Lease);
 };
