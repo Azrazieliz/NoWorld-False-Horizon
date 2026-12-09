@@ -12,7 +12,7 @@ bool FOGNativeAbilityDefinition::operator==(const FOGNativeAbilityDefinition& V)
     return IdentityId==V.IdentityId && VersionId==V.VersionId && SkillId==V.SkillId &&
         OriginalSourceReference==V.OriginalSourceReference && MotionSemantic==V.MotionSemantic &&
         bNoResourceCost==V.bNoResourceCost && ResourceCosts==V.ResourceCosts && ResourceChanges==V.ResourceChanges && CooldownOwnerActions==V.CooldownOwnerActions && Targets==V.Targets &&
-        bIncludeSelf==V.bIncludeSelf && Packets==V.Packets && Effects==V.Effects;
+        bIncludeSelf==V.bIncludeSelf && Packets==V.Packets && Effects==V.Effects && TurnActionValueDelta==V.TurnActionValueDelta;
 }
 bool FOGNativeAbilityDefinition::MatchesSource(const FOGContentId& Identity,const FOGContentId& Version) const
 { return (IdentityId.IsEmpty() || IdentityId==Identity) && (VersionId.IsEmpty() || VersionId==Version); }
@@ -23,7 +23,8 @@ bool FOGNativeAbilityDefinition::Validate(FString& Error) const
         IdentityId.Value.StartsWith(TEXT("diagnostic:")) || VersionId.Value.StartsWith(TEXT("diagnostic:")) ||
         SkillId.Value.StartsWith(TEXT("diagnostic:")) || OriginalSourceReference.TrimStartAndEnd().IsEmpty() ||
         static_cast<uint8>(Targets)>static_cast<uint8>(EOGNativeAbilityTargets::AllAllies) ||
-        (Packets.IsEmpty() && ResourceChanges.IsEmpty() && Effects.IsEmpty()) || Packets.Num()>4096 || Effects.Num()>4096)
+        (Packets.IsEmpty() && ResourceChanges.IsEmpty() && Effects.IsEmpty() && TurnActionValueDelta==0) ||
+        TurnActionValueDelta==MIN_int64 || Packets.Num()>4096 || Effects.Num()>4096)
     { Error=TEXT("Native ability needs valid optional source restrictions, skill, provenance and packets."); return false; }
     if (!IdentityId.IsEmpty() && !VersionId.IsEmpty() && FOGNativeCombatMechanisms::Find(IdentityId,VersionId))
     { Error=TEXT("This exact Version has an installed specialized executor; ordinary packets cannot replace it."); return false; }

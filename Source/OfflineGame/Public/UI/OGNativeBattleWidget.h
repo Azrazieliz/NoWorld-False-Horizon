@@ -8,7 +8,10 @@
 
 class AOGWorldPrototypeCharacter;
 class UOGNativeBattleWidget;
+class UBorder;
 class UTextBlock;
+class FOGTurnBattle;
+class UOGGate12RulerSessionSubsystem;
 class UProgressBar;
 class UScrollBox;
 class UWrapBox;
@@ -42,6 +45,8 @@ protected:
     virtual void NativeTick(const FGeometry& Geometry,float DeltaSeconds) override;
 private:
     void Refresh();
+    void RefreshTurnTimeline(const FOGTurnBattle& Battle, const UOGGate12RulerSessionSubsystem& Session,
+        const FOGCombatUnitState& Source, int32 Rate);
     void ShowTurnTactics(const FOGNativeBattleCommandSet& Set, float Width);
     void EditTurnTactics(FName Command, int32 RuleIndex);
     bool bEditingTactics = false;
@@ -65,6 +70,8 @@ private:
     UPROPERTY(Transient) TObjectPtr<UProgressBar> UltimateBar;
     UPROPERTY(Transient) TObjectPtr<UTextBlock> Feedback;
     UPROPERTY(Transient) TObjectPtr<UScrollBox> Targets;
+    UPROPERTY(Transient) TObjectPtr<UBorder> TimelineFrame;
+    UPROPERTY(Transient) TObjectPtr<UScrollBox> Timeline;
     UPROPERTY(Transient) TObjectPtr<UScrollBox> ActionScroll;
     UPROPERTY(Transient) TObjectPtr<UWrapBox> Commands;
     UPROPERTY(Transient) TObjectPtr<UCanvasPanelSlot> ActionPanelSlot;

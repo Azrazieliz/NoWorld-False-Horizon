@@ -80,6 +80,8 @@ struct OFFLINEGAME_API FOGNativeAbilityDefinition
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeAbilityPacket> Packets;
     /** Ordered effects share the global library; no per-character effect assets. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeAbilityEffectOperation> Effects;
+    /** Signed action-value change to each eligible resolved Turn recipient. Zero leaves timing untouched. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 TurnActionValueDelta = 0;
     bool MatchesSource(const FOGContentId& Identity,const FOGContentId& Version) const;
     bool Validate(FString& Error) const;
     bool operator==(const FOGNativeAbilityDefinition& V) const;

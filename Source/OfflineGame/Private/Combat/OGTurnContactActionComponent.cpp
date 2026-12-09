@@ -312,6 +312,10 @@ bool UOGTurnContactActionComponent::StageActualTurnAction(
             return false;
         }
     }
+    // Source-marker and natural-completion clips support native rate control.
+    // Unmarked physical sweeps keep the original sampling rate for real contact.
+    if (!bPhysicalMeleeContact)
+        Motion->SetExternalPacing(static_cast<float>(Core->GetPlayerTurnTactics().PlaybackRate));
     PreviousPhysicalMeleeBones.Reset();
     SetComponentTickEnabled(bPhysicalMeleeContact);
     return true;

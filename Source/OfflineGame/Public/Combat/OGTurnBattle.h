@@ -222,6 +222,7 @@ public:
         FString& OutError);
 
     int32 SelectNextActingUnitIndex() const;
+    const TArray<FOGQueuedTriggeredAction>& GetPendingTriggeredActions() const { return PendingTriggeredActions; }
 
     /** Expands authored AoE abilities to every eligible living active field
      * ally/enemy. Caller-selected primary keeps any primary-specific bonuses.
@@ -402,7 +403,8 @@ private:
     bool IsNativeAbilityTarget(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,
         const FOGCombatUnitState& Target,const FOGNativeAbilityDefinition& Definition) const;
     bool ValidateNativeAbility(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,FString& Error) const;
-    bool ExecuteNativeAbility(const FOGResolvedCombatAction& Action,FOGCombatUnitState& Source,FString& Error);
+    bool ExecuteNativeAbility(const FOGResolvedCombatAction& Action, FOGCombatUnitState& Source,
+        TArray<FOGCombatTimelineChange>& TimelineChanges, FString& Error);
     bool ExpandNativeAbilityTargets(const FOGResolvedCombatAction& Original,FOGResolvedCombatAction& Expanded,
         bool& Handled,bool& Area,FString& Error) const;
     // Atomic action transaction: the currently committed Battle must never
@@ -483,6 +485,8 @@ private:
     void TryResolveApprovedLuminousAllyCovenant(
         const FOGEntityId& TargetUnitId);
 
+    void ShiftNativeActionValue(FOGCombatUnitState& Target, int64 SignedDelta,
+        TArray<FOGCombatTimelineChange>& Changes);
     FOGCombatUnitState* FindMutableUnit(const FOGEntityId& UnitId);
     const FOGCombatUnitState* FindUnit(const FOGEntityId& UnitId) const;
     const FOGTurnTeamState* FindTeam(int32 TeamIndex) const;

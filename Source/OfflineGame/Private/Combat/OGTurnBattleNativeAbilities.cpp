@@ -136,6 +136,12 @@ bool FOGTurnBattle::ValidateNativeAbility(const FOGResolvedCombatAction& Action,
 {
     const auto* Definition=FindNativeAbility(Source,Action.SkillId);
     if (!Definition) return true;
+    if (State.ExecutionMode == EOGCombatExecutionMode::World && Definition->TurnActionValueDelta != 0 &&
+        Definition->Packets.IsEmpty() && Definition->Effects.IsEmpty() && Definition->ResourceChanges.IsEmpty())
+    {
+        Error = TEXT("This ability changes the Turn timeline only.");
+        return false;
+    }
     const FString CooldownKey=Source.UnitEntityId.ToString()+TEXT("|")+Action.SkillId.ToString();
     const FWorldCast* PaidCast=WorldExecutionProof.IsSet()?WorldCasts.Find(WorldExecutionProof.GetValue().ActionId):nullptr;
     const bool Continuation=PaidCast && PaidCast->Root.SourceUnitId==Source.UnitEntityId &&
@@ -257,7 +263,8 @@ bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Act
     }
     return true;
 }
-bool FOGTurnBattle::ExecuteNativeAbility(const FOGResolvedCombatAction& Action,FOGCombatUnitState& Source,FString& Error)
+bool FOGTurnBattle::ExecuteNativeAbility(const FOGResolvedCombatAction& Action, FOGCombatUnitState& Source,
+    TArray<FOGCombatTimelineChange>& TimelineChanges, FString& Error)
 {
     const auto* Definition=FindNativeAbility(Source,Action.SkillId); if (!Definition) return true;
     const uint64 Seed=AbilitySeed(State,Action,Log.GetNextSequence()); FOGDeterministicRng Effects(Seed);
@@ -267,6 +274,12 @@ bool FOGTurnBattle::ExecuteNativeAbility(const FOGResolvedCombatAction& Action,F
     if (!SpendNativeAbilityCosts(Action,Source,Error) || !ExecuteNativeEffects(Action,true,Effects,Error) ||
         !ExecuteNativePacketSlices(Action,Source,Slices,Effects,Error) ||
         !ExecuteNativeEffects(Action,false,Effects,Error) || !GrantNativeAbilityResources(Action,Source,Error)) return false;
+    if (State.ExecutionMode == EOGCombatExecutionMode::Turn && Definition->TurnActionValueDelta != 0)
+    {
+        for (const FOGEntityId& Id : Action.TargetUnitIds)
+            if (auto* Target = FindMutableUnit(Id); Target && IsNativeAbilityTarget(Action, Source, *Target, *Definition))
+                ShiftNativeActionValue(*Target, Definition->TurnActionValueDelta, TimelineChanges);
+    }
     if (State.ExecutionMode==EOGCombatExecutionMode::World && FindWorldAbility(Source,Action.SkillId))
     {
         const int64 Cooldown=FindWorldAbility(Source,Action.SkillId)->CooldownMilliseconds;

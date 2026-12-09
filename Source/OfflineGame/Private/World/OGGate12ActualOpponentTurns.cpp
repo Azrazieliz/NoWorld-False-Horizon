@@ -70,10 +70,11 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
     if (!Owned) return;
 
     const double Now = GetWorld()->GetTimeSeconds();
+    const double PlaybackRate = Core->GetPlayerTurnTactics().PlaybackRate;
     if (AutonomousCombatBattleId != State.BattleId)
     {
         AutonomousCombatBattleId = State.BattleId;
-        NextCanonicalOpponentActionAt = Now + 0.75;
+        NextCanonicalOpponentActionAt = Now + 0.75 / PlaybackRate;
     }
     const int32 NextIndex = Battle->SelectNextActingUnitIndex();
     if (!State.Units.IsValidIndex(NextIndex)) return;
@@ -81,7 +82,7 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
     const FOGEntityId ActingId = Acting.UnitEntityId;
     const FOGEntityId ActualBattleId = State.BattleId;
     if (Now < NextCanonicalOpponentActionAt) return;
-    NextCanonicalOpponentActionAt = Now + 1.20;
+    NextCanonicalOpponentActionAt = Now + 1.20 / PlaybackRate;
     bool bPlayerOwned=false; FString OwnershipError;
     if (!Core->TryIsPlayerBattleParticipant(ActingId,bPlayerOwned,OwnershipError)) return;
     if (bPlayerOwned)
@@ -90,7 +91,7 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
         // turns, including other locally owned active combatants.
         if (Acting.TeamIndex!=Owned->TeamIndex || !Core->IsPlayerTurnAutoEnabled() ||
             !IsFoundationWorldInputAllowed() || Core->IsNativeEncounterAwaitingWorldRebind())
-        { NextCanonicalOpponentActionAt=Now+0.75; return; }
+        { NextCanonicalOpponentActionAt=Now+0.75/PlaybackRate; return; }
         if (ActingId!=Core->GetOwnedBattleRulerId())
         {
             FOGResolvedSkillSet Skills;
