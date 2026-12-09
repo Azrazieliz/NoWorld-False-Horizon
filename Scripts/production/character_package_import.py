@@ -174,6 +174,58 @@ def _sha256(path):
     return digest.hexdigest()
 
 
+def _validate_asterion_export(binding, provenance, source, verified):
+    """Check direct byte lineage, not trust or independent semantic acceptance.
+
+    The native intake is produced separately by a trusted host. A receipt is
+    never an installation authorization. Converted outputs require independent
+    adapter evidence and must not be presented as exact direct exports.
+    """
+    sid = binding["receipt_source_id"]
+    _require(sid in provenance["evidence_source_ids"], "Asterion receipt must be an explicit evidence source")
+    evidence = verified.get(sid, {})
+    _require(evidence.get("role") == "provenance", "Missing Asterion evidence source")
+    try:
+        raw = Path(evidence["resolved_path"]).read_bytes()
+        _require(hashlib.sha256(raw).hexdigest() == evidence["sha256"], "Asterion receipt bytes changed")
+        receipt = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_json_pairs, parse_constant=_bad_constant)
+        _require(receipt["schema"] == "noworld.asterion.intake-receipt/1" and
+                 receipt["state"] == "candidate-needs-independent-review" and receipt["published"] is False
+                 and receipt["runtime_verified"] is False, "Not a retained Asterion intake candidate")
+        runtime = receipt["runtime_identity"]
+        _require(all(isinstance(runtime.get(field), str) and re.fullmatch("[0-9a-f]{64}", runtime[field])
+                     for field in ("native_library_sha256", "trust_file_sha256")), "Missing pinned native host identity")
+        pins = {}
+        for row in receipt["sources"]:
+            pin = (row["namespace"], row["revision"])
+            _require(pin not in pins and row["closure"]["complete"] is True and
+                     row["closure"]["report"]["authority"] == "authorized-for-observation" and
+                     (row["closure"]["report"]["namespace"], row["closure"]["report"]["revision"]) == pin and
+                     re.fullmatch("[0-9a-f]{64}", row["sha256"]), "Invalid or duplicate native source observation")
+            pins[pin] = row
+        wanted = (binding["namespace"], binding["revision"])
+        _require(wanted in pins, "Asterion artifact producer is not pinned")
+        matches = [row for row in receipt["artifacts"] if
+                   (row["namespace"], row["revision"], row["resource"]) == (*wanted, binding["resource"])]
+        _require(len(matches) == 1, "Missing or ambiguous exact Asterion artifact")
+        artifact = matches[0]
+        _require(artifact["published"] is False and artifact["sha256"] == source["sha256"] and
+                 type(artifact["size"]) is int and artifact["size"] == Path(source["resolved_path"]).stat().st_size,
+                 "Asterion direct export differs from the selected import source bytes")
+        records = [row["record"] for row in receipt["semantic_records"] if
+                   (row["namespace"], row["revision"], row["record"]["id"]) == (*wanted, binding["resource"])]
+        _require(len(records) == 1 and records[0]["type"] == "native:resource", "Missing exact native semantic resource")
+        payload = records[0]["payload"]
+        _require("export" in payload["outputRights"]["modes"] and
+                 payload["outputRights"]["originRevision"] == wanted[1], "Asterion record does not permit export")
+        _require(isinstance(payload["consumption"], list), "Missing native consumption lineage")
+        for consumed in payload["consumption"]:
+            _require((consumed["namespace"], consumed["revision"]) in pins and "export" in consumed["retention"],
+                     "Asterion source lineage is unpinned or does not permit export")
+    except (OSError, UnicodeError, KeyError, TypeError, AttributeError, ValueError) as exc:
+        raise ValidationError("Invalid Asterion direct export evidence: " + str(exc)) from exc
+
+
 def validate_manifest(manifest, source_roots):
     """Return a deterministic plan; no Unreal, writes, discovery or source execution.
 
@@ -202,6 +254,7 @@ def validate_manifest(manifest, source_roots):
         _require(digest == source["sha256"], "SHA256 mismatch: " + source["id"])
         verified.append(dict(source, resolved_path=str(path),
                              resolved_root=str(Path(source_roots[source["root"]]).resolve(strict=True))))
+    verified_by_id = {row["id"]: row for row in verified}
     proof_rows = _unique(doc["provenance"], "source_id", "provenance source")
     for row in doc["provenance"]:
         _require(row["source_id"] in sources and sources[row["source_id"]]["role"] != "provenance",
@@ -210,6 +263,8 @@ def validate_manifest(manifest, source_roots):
             _require(sid in sources and sources[sid]["role"] == "provenance",
                      "Evidence reference must name a provenance source")
             used_sources.add(sid)
+        if "asterion_export" in row:
+            _validate_asterion_export(row["asterion_export"], row, verified_by_id[row["source_id"]], verified_by_id)
     _require(set(proof_rows) == {s["id"] for s in doc["sources"] if s["role"] != "provenance"},
              "Every import source requires provenance")
 

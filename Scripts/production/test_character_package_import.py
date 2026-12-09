@@ -102,6 +102,43 @@ class CharacterPackageTests(unittest.TestCase):
         self.assertEqual(len(plan["assets"]), 7)
         self.assertEqual(self.doc, plan["manifest"])
 
+    def test_direct_asterion_export_joins_existing_provenance(self):
+        # Synthetic evidence exercises the importer contract only.
+        source = next(row for row in self.doc["sources"] if row["id"] == "color")
+        evidence = next(row for row in self.doc["sources"] if row["id"] == "proof")
+        proof = next(row for row in self.doc["provenance"] if row["source_id"] == "color")
+        proof["asterion_export"] = {"receipt_source_id": "proof", "namespace": "fixture",
+                                    "revision": "fixture-revision", "resource": "fixture:color"}
+        pin = {"namespace": "fixture", "revision": "fixture-revision"}
+        receipt = {"schema": "noworld.asterion.intake-receipt/1",
+                   "state": "candidate-needs-independent-review", "published": False, "runtime_verified": False,
+                   "runtime_identity": {"native_library_sha256": "1"*64, "trust_file_sha256": "2"*64},
+                   "sources": [dict(pin, sha256="3"*64, closure={"complete": True,
+                               "report": dict(pin, authority="authorized-for-observation")})],
+                   "artifacts": [dict(pin, resource="fixture:color", published=False, sha256=source["sha256"],
+                                      size=(self.root / source["path"]).stat().st_size)],
+                   "semantic_records": [dict(pin, record={"id": "fixture:color", "type": "native:resource",
+                       "payload": {"outputRights": {"modes": ["export"], "originRevision": pin["revision"]},
+                                   "consumption": []}})]}
+
+        def write_receipt():
+            data = json.dumps(receipt).encode("utf-8")
+            (self.root / evidence["path"]).write_bytes(data)
+            evidence["sha256"] = hashlib.sha256(data).hexdigest()
+
+        write_receipt()
+        plan = self.validate()
+        self.assertEqual(next(row for row in plan["manifest"]["provenance"] if row["source_id"] == "color"), proof)
+        receipt["artifacts"][0]["sha256"] = "0"*64
+        write_receipt()
+        with self.assertRaisesRegex(self.mod.ValidationError, "direct export"):
+            self.validate()
+        receipt["artifacts"][0]["sha256"] = source["sha256"]
+        receipt["semantic_records"][0]["record"]["payload"]["outputRights"]["modes"] = ["local"]
+        write_receipt()
+        with self.assertRaisesRegex(self.mod.ValidationError, "permit export"):
+            self.validate()
+
     def test_hashes_use_exact_bytes_and_detect_source_changes(self):
         (self.root / "cloth.fbx").write_bytes(b"modified")
         with self.assertRaisesRegex(self.mod.ValidationError, "SHA256"):

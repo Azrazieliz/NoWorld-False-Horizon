@@ -42,7 +42,17 @@
       "properties": {
         "source_id": {"$ref": "#/$defs/id"},
         "evidence_source_ids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
-        "statement": {"$ref": "#/$defs/text"}
+        "statement": {"$ref": "#/$defs/text"},
+        "asterion_export": {
+          "type": "object", "additionalProperties": false,
+          "required": ["receipt_source_id", "namespace", "revision", "resource"],
+          "properties": {
+            "receipt_source_id": {"$ref": "#/$defs/id"},
+            "namespace": {"$ref": "#/$defs/text"},
+            "revision": {"$ref": "#/$defs/text"},
+            "resource": {"$ref": "#/$defs/text"}
+          }
+        }
       }
     },
     "settings": {

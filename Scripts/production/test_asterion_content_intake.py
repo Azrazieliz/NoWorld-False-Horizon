@@ -1,0 +1,120 @@
+"""Protocol-seam tests only; no Asterion runtime, acquisition, or native content."""
+import copy
+import hashlib
+from pathlib import Path
+import tempfile
+import unittest
+from contextlib import contextmanager
+
+from asterion_content_intake import stage, digest, read_json
+
+
+class FakeLibrary:
+    def __init__(self, *, flaw=None):
+        self.flaw = flaw
+        self.calls = []
+        self.raw = b"NONCANONICAL TEST BYTES"
+        self.pin = {"namespace": "root", "revision": "r1"}
+        self.sha = hashlib.sha256(self.raw).hexdigest()
+
+    @contextmanager
+    def open(self, path, **options):
+        self.path = path
+        self.options = options
+        self.calls.append(("open", copy.deepcopy(options)))
+        yield self
+
+    def request(self, q):
+        self.calls.append((q["method"], copy.deepcopy(q)))
+        method = q["method"]
+        pin = dict(self.pin)
+        if method == "capabilities":
+            return dict(pin, protocol="asterion.native/1", authority="VerifiedOriginOnly" if self.flaw == "untrusted" else "Authorized",
+                        edit=False, compute=self.options["compute"])
+        if method == "verifyClosure":
+            return dict(complete=self.flaw != "incomplete", closure={"complete": True},
+                        report=dict(pin, authority="authorized-for-observation"))
+        if method == "derivativeInvoke":
+            handle = dict(pin, id="root:out", resource="root:out", mime="image/png", size=len(self.raw),
+                          sha256=self.sha, outputView=False)
+            if self.flaw == "stale":
+                pin["revision"] = "r2"
+            return dict(pin, published=False, inputBinding=dict(self.pin, seed=q["seed"], inputsDigest="actual-binding"),
+                        invocation={"fuel": 12}, artifacts=[handle], objects=[], state="unaccepted-candidate")
+        if method == "nativeExport":
+            if self.flaw == "denied":
+                raise ValueError("Native export denied")
+            return dict(pin, resource="root:out", mime="image/png", size=len(self.raw), sha256=self.sha, published=False)
+        if method == "nativeQuery":
+            rights = {"modes": ["local"] if self.flaw == "rights" else ["local", "export"], "originRevision": "r1"}
+            consumption = [] if self.flaw != "unbound" else [{"namespace": "unknown", "revision": "r3", "retention": ["export"]}]
+            return dict(pin, complete=True, records=[{"id": "root:out", "type": "native:resource",
+                "payload": {"outputRights": rights, "consumption": consumption}}])
+        if method == "nativeResourceRead":
+            raw = self.raw if self.flaw != "corrupt" else b"x" * len(self.raw)
+            if self.flaw == "mutation":
+                self.path.write_bytes(b"CHANGED SOURCE")
+            return dict(pin, resource="root:out", mime="image/png", sha256=self.sha,
+                        start=q["start"], end=q["end"], bytes=list(raw[q["start"]:q["end"]]))
+        raise AssertionError(q)
+
+
+class IntakeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.source = self.root / "source.asterion"
+        self.source.write_bytes(b"NONCANONICAL SOURCE")
+        self.plan = {"schema": "noworld.asterion.intake/1", "source": {"path": str(self.source),
+            "namespace": "root", "revision": "r1", "sha256": digest(self.source)},
+            "operation": "fixture", "inputs": {"typed": True}, "seed": 42, "budget": {"work": 100000}}
+        self.out = self.root / "candidate"
+
+    def run_stage(self, flaw=None, **options):
+        library = FakeLibrary(flaw=flaw)
+        receipt = stage(self.plan, library, {"fixture": "key"}, self.out, chunk_bytes=5, **options)
+        return receipt, library
+
+    def test_exact_native_operations_and_hash_preservation(self):
+        receipt, library = self.run_stage(runtime_identity={"fixture": True}, verify_runtime=lambda: None)
+        self.assertEqual(receipt, read_json(self.out / "receipt.json"))
+        self.assertEqual(receipt["artifacts"][0]["sha256"], digest(self.out / receipt["artifacts"][0]["file"]))
+        self.assertFalse(receipt["published"])
+        self.assertFalse(receipt["runtime_verified"])
+        self.assertEqual(receipt["semantic_records"][0]["record"]["id"], "root:out")
+        methods = [method for method, _ in library.calls]
+        self.assertEqual(methods.count("derivativeInvoke"), 1)
+        self.assertGreater(methods.count("nativeResourceRead"), 1)
+        self.assertTrue(all(q["retention"] == "export" for method, q in library.calls if method == "nativeResourceRead"))
+        self.assertTrue(all(q["edit"] is False for method, q in library.calls if method == "open"))
+
+    def test_rejects_untrusted_incomplete_stale_denied_unbound_and_corrupt(self):
+        for flaw in ("untrusted", "incomplete", "stale", "denied", "rights", "unbound", "corrupt", "mutation"):
+            with self.subTest(flaw=flaw):
+                with self.assertRaises(ValueError):
+                    self.run_stage(flaw)
+                self.assertFalse(self.out.exists())
+                self.source.write_bytes(b"NONCANONICAL SOURCE")
+
+    def test_no_overwrite_and_pre_execution_digest(self):
+        self.out.mkdir()
+        marker = self.out / "existing"
+        marker.write_bytes(b"preserve")
+        with self.assertRaises(FileExistsError):
+            self.run_stage()
+        self.assertEqual(marker.read_bytes(), b"preserve")
+        self.source.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "Source bytes"):
+            self.run_stage()
+
+    def test_runtime_identity_check_failure_leaves_no_receipt(self):
+        def fail():
+            raise ValueError("Runtime replaced")
+        with self.assertRaisesRegex(ValueError, "Runtime replaced"):
+            self.run_stage(runtime_identity={"fixture": True}, verify_runtime=fail)
+        self.assertFalse(self.out.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
