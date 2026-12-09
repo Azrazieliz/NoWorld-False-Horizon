@@ -6,6 +6,31 @@
 
 class FJsonObject;
 
+UENUM(BlueprintType)
+enum class EOGEcologyRestorationCause : uint8
+{
+    None,
+    Migration,
+    Reproduction,
+    PreservedStock
+};
+
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGEcologyRestorationPlan
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) EOGEcologyRestorationCause Cause = EOGEcologyRestorationCause::None;
+    /** Exact original population member in the Project's canonical location. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FString DestinationSourceId;
+    /** A different known, living member for migration or reproduction. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FString DonorSourceId;
+
+    bool IsConfigured() const { return Cause != EOGEcologyRestorationCause::None; }
+    const TCHAR* CauseId() const;
+    const TCHAR* ReviewText() const;
+};
+
 /** An optional conditional stage in an existing Project order. */
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGProjectPhasePlan
@@ -18,6 +43,7 @@ struct OFFLINEGAME_API FOGProjectPhasePlan
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGProjectResourceCost> MinimumBalances;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGProjectResourceCost> Consumes;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGProjectResourceCost> Produces;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGEcologyRestorationPlan EcologyRestoration;
     /** An optional phase may be skipped when its conditions are unmet at its authored deadline. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bOptional = false;
 

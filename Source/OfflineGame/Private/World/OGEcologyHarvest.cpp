@@ -66,6 +66,13 @@ bool UOGEcologyHarvestDefinition::ValidateDefinition_Implementation(FString& Err
             Error = TEXT("A survey requires an original source identity and a canonical location.");
             return false;
         }
+    if ((!ReintroductionStock.IsEmpty() && (!ReintroductionStock.IsValid() || ReintroductionStockAmount <= 0)) ||
+        (ReintroductionStock.IsEmpty() && ReintroductionStockAmount != 0) ||
+        (SurveySites.IsEmpty() && (bAllowMigration || bAllowReproduction || ReintroductionStock.IsValid())))
+    {
+        Error = TEXT("Ecology restoration requires a binding to the original surveyed population and viable stock when used.");
+        return false;
+    }
     if (!bDirectCollection && (MotionSemantic.IsNone() || MotionContext.IsNone() || ToolSocket.IsNone() ||
         !FMath::IsFinite(ContactRadiusCm) || ContactRadiusCm <= 0.f || ContactRadiusCm > ReachCm))
     {

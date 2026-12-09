@@ -5,9 +5,129 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "World/OGProjectPhasePlan.h"
+#include "World/OGEcologyHarvest.h"
+#include "World/OGEcologySourceState.h"
+#include "World/OGTerritoryControlService.h"
 
 namespace
 {
+bool ControlsEcologyLocation(IOGWorldStore& Store, const FOGEntityId& Ruler,
+    const FOGEntityId& Location, int64 Tick, bool& bControlled, FString& Error)
+{
+    bControlled = false;
+    TArray<FOGTerritoryClaimRecord> Claims;
+    if (!Store.ListActiveClaimsForLocation(Location, Claims, Error)) return false;
+    for (const auto& Claim : Claims)
+    {
+        if (Claim.RulerId != Ruler) continue;
+        FOGTerritoryEffectiveControlResult Control;
+        if (!FOGTerritoryControlService(Store).EvaluateEffectiveControl(Claim.TerritoryId, Tick, Control, Error))
+            return false;
+        if (!Control.bContested && Control.EffectiveRulerIds.Contains(Ruler))
+        {
+            bControlled = true;
+            break;
+        }
+    }
+    return true;
+}
+
+bool ReadRestorationOutcome(IOGWorldStore& Store, const FOGProjectRecord& Project, const FOGProjectPhaseRecord& Phase,
+    const FOGProjectPhasePlan& Plan, FOGEcologySourceState& Destination, FOGEcologySourceState& Donor,
+    FString& Unmet, FString& Error)
+{
+    const auto& Restoration = Plan.EcologyRestoration;
+    bool bKnown = false;
+    if (!Destination.Read(Store, Restoration.DestinationSourceId, Error) ||
+        !Destination.IsKnownTo(Store, Project.OwnerEntityId, bKnown, Error)) return false;
+    if (!bKnown || Destination.Location != Project.LocationId)
+    {
+        Unmet = TEXT("The Project needs its exact surveyed source at this location.");
+        return true;
+    }
+    if (!Destination.bRemoved)
+    {
+        Unmet = TEXT("The destination source is already inhabited.");
+        return true;
+    }
+    bool bControlled = false;
+    if (!ControlsEcologyLocation(Store, Project.OwnerEntityId, Destination.Location, Phase.ResolveWorldTick, bControlled, Error))
+        return false;
+    if (!bControlled)
+    {
+        Unmet = TEXT("The destination is no longer secured.");
+        return true;
+    }
+    const auto* Library = UOGDefinitionLibrary::Get();
+    const auto* Rule = Library ? Cast<UOGEcologyHarvestDefinition>(
+        Library->Resolve(UOGEcologyHarvestDefinition::SystemId(), Destination.HarvestRule)) : nullptr;
+    FString RuleError;
+    if (!Rule || !Rule->ValidateDefinition(RuleError) || Rule->SurveySites.FindRef(Restoration.DestinationSourceId) != Destination.Location)
+    {
+        Unmet = TEXT("The destination's original ecology rule is unavailable.");
+        return true;
+    }
+
+    if (Restoration.Cause == EOGEcologyRestorationCause::PreservedStock)
+    {
+        if (!Rule->ReintroductionStock.IsValid() || !Plan.Consumes.ContainsByPredicate([&](const auto& Cost)
+            {
+                return Cost.ResourceId == Rule->ReintroductionStock && Cost.Amount >= Rule->ReintroductionStockAmount;
+            }))
+            Unmet = TEXT("The phase does not consume the required viable stock.");
+        return true;
+    }
+
+    if ((Restoration.Cause == EOGEcologyRestorationCause::Migration && !Rule->bAllowMigration) ||
+        (Restoration.Cause == EOGEcologyRestorationCause::Reproduction && !Rule->bAllowReproduction))
+    {
+        Unmet = TEXT("This population cannot return through the selected mechanism.");
+        return true;
+    }
+    if (!Donor.Read(Store, Restoration.DonorSourceId, Error) ||
+        !Donor.IsKnownTo(Store, Project.OwnerEntityId, bKnown, Error)) return false;
+    if (!bKnown || Donor.bRemoved || Donor.HarvestRule != Destination.HarvestRule || Donor.Id == Destination.Id ||
+        Rule->SurveySites.FindRef(Restoration.DonorSourceId) != Donor.Location)
+    {
+        Unmet = TEXT("There is no eligible living population at the supplying source.");
+        return true;
+    }
+    if (!ControlsEcologyLocation(Store, Project.OwnerEntityId, Donor.Location, Phase.ResolveWorldTick, bControlled, Error))
+        return false;
+    if (!bControlled) Unmet = TEXT("The supplying source is no longer secured.");
+    return true;
+}
+
+bool ApplyRestoration(IOGWorldStore& Store, const FOGProjectRecord& Project, const FOGProjectPhaseRecord& Phase,
+    const FOGEcologyRestorationPlan& Restoration, FOGEcologySourceState& Destination,
+    FOGEcologySourceState& Donor, FString& Error)
+{
+    FOGWorldEvent Event;
+    Event.EventId = FOGEntityId::NewId();
+    Event.EventType = TEXT("ecology.source_reintroduced");
+    Event.PrimaryEntity = Project.OwnerEntityId;
+    Event.RelatedEntities = {Project.ProjectId, Destination.Id, Destination.Location};
+    if (Donor.Id.IsValid())
+    {
+        Event.RelatedEntities.AddUnique(Donor.Id);
+        Event.RelatedEntities.AddUnique(Donor.Location);
+    }
+    Event.WorldTick = Phase.ResolveWorldTick;
+    Event.bChronicleEligible = true;
+    auto Receipt = MakeShared<FJsonObject>();
+    Receipt->SetStringField(TEXT("cause"), Restoration.CauseId());
+    Receipt->SetStringField(TEXT("source_id"), Restoration.DestinationSourceId);
+    Receipt->SetStringField(TEXT("phase_id"), Phase.PhaseId.ToString());
+    if (Donor.Id.IsValid()) Receipt->SetStringField(TEXT("donor_source_id"), Restoration.DonorSourceId);
+    if (!FJsonSerializer::Serialize(Receipt, TJsonWriterFactory<>::Create(&Event.PayloadJson)))
+    {
+        Error = TEXT("Could not save the ecology restoration event.");
+        return false;
+    }
+    if (Restoration.Cause == EOGEcologyRestorationCause::Migration && !Donor.Write(Store, true, Error)) return false;
+    return Destination.Write(Store, false, Error) && Store.AppendWorldEvent(Event, Error);
+}
+
 bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Project,
     FOGProjectPhaseRecord& Phase, const FOGProjectPhasePlan& Plan,
     const TMap<FOGContentId, FName>& PhaseStates, FString& Error)
@@ -61,6 +181,10 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
                 break;
             }
     }
+
+    FOGEcologySourceState Destination, Donor;
+    if (Unmet.IsEmpty() && Plan.EcologyRestoration.IsConfigured() &&
+        !ReadRestorationOutcome(Store, Project, Phase, Plan, Destination, Donor, Unmet, Error)) return false;
 
     TMap<FOGContentId, int64> Balances;
     TArray<FOGContentId> ChangedResources;
@@ -122,6 +246,8 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
         for (const FOGContentId& Resource : ChangedResources)
             if (!Store.SetResourceBalance(Project.OwnerEntityId, Resource, Balances.FindChecked(Resource), Error))
                 return false;
+        if (Plan.EcologyRestoration.IsConfigured() &&
+            !ApplyRestoration(Store, Project, Phase, Plan.EcologyRestoration, Destination, Donor, Error)) return false;
     }
 
     Phase.Status = Unmet.IsEmpty() ? TEXT("completed") : Plan.bOptional ? TEXT("skipped") : TEXT("failed");
@@ -133,6 +259,8 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
         return false;
     }
     Payload->SetStringField(TEXT("outcome_reason"), Unmet);
+    if (Unmet.IsEmpty() && Plan.EcologyRestoration.IsConfigured())
+        Payload->SetStringField(TEXT("outcome_summary"), TEXT("The surveyed source has been restored."));
     Payload->SetStringField(TEXT("resolved_world_tick_exact"), LexToString(Phase.ResolveWorldTick));
     if (!FJsonSerializer::Serialize(Payload.ToSharedRef(), TJsonWriterFactory<>::Create(&Phase.PayloadJson)))
     {
