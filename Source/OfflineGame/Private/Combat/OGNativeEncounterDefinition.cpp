@@ -1,4 +1,5 @@
 #include "Combat/OGNativeEncounterDefinition.h"
+#include "Combat/OGRulerTurnCommand.h"
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Interaction/OGInteractionParticipantComponent.h"
 #include "EngineUtils.h"
@@ -80,12 +81,42 @@ bool UOGNativeEncounterDefinition::ValidateDefinition_Implementation(FString& Er
     if (Teams.Num()<2) { Error=TEXT("An encounter needs at least two authored teams."); return false; }
     if (!RankRules.Id.IsEmpty() && (RankRules.System!=TEXT("rank_suppression") || RankRules.MinimumVersion<1))
     { Error=TEXT("Encounter rank rules must reference their shared native subsystem."); return false; }
+    if (RulerCommands.Num() > UOGRulerTurnCommand::SlotCount ||
+        (Mode != EOGCombatExecutionMode::Turn && !RulerCommands.IsEmpty()))
+    {
+        Error = TEXT("Only Turn encounters have five Ruler Command slots.");
+        return false;
+    }
+    TSet<FOGContentId> CommandIds;
+    for (const auto& Command : RulerCommands)
+    {
+        if (Command.System != UOGRulerTurnCommand::SystemId() || !Command.Id.IsValid() ||
+            Command.MinimumVersion < 1 || CommandIds.Contains(Command.Id))
+        {
+            Error = TEXT("Each encounter command needs a distinct original definition.");
+            return false;
+        }
+        CommandIds.Add(Command.Id);
+    }
     return true;
 }
 void UOGNativeEncounterDefinition::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
-{ Super::CollectRequiredDefinitions(Out); if (RankRules.Id.IsValid()) Out.Add(RankRules); }
+{
+    Super::CollectRequiredDefinitions(Out);
+    if (RankRules.Id.IsValid()) Out.Add(RankRules);
+    Out.Append(RulerCommands);
+}
 bool UOGNativeEncounterDefinition::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
 {
+    for (const auto& Ref : RulerCommands)
+    {
+        const auto* Command = Cast<UOGRulerTurnCommand>(Resolve(Ref.System, Ref.Id));
+        if (!Command || !Command->ValidateDefinition(Error))
+        {
+            if (Error.IsEmpty()) Error = TEXT("An encounter command has no compatible native definition.");
+            return false;
+        }
+    }
     if (RankRules.Id.IsEmpty()) return true;
     const auto* Rules=Cast<UOGEncounterRankDefinition>(Resolve(RankRules.System,RankRules.Id));
     if (!Rules) { Error=TEXT("Encounter rank rules have no installed native definition."); return false; }
@@ -97,6 +128,12 @@ bool UOGNativeEncounterDefinition::Assemble(const TArray<FOGResolvedEncounterPar
     Out=FOGTurnBattleState(); if (!ValidateDefinition(Error)) return false;
     if (!Id.IsValid()) { Error=TEXT("An encounter requires its own valid session identity."); return false; }
     FOGTurnBattleState Candidate; Candidate.BattleId=Id; Candidate.ExecutionMode=Mode; Candidate.EncounterDefinitionId=DefinitionId;
+    if (!RulerCommands.IsEmpty())
+    {
+        Candidate.RulerCommandSlots.SetNum(UOGRulerTurnCommand::SlotCount);
+        for (int32 Slot = 0; Slot < RulerCommands.Num(); ++Slot)
+            Candidate.RulerCommandSlots[Slot] = RulerCommands[Slot].Id;
+    }
     TSet<FOGEntityId> Entities; TMap<FName,int32> Counts; TMap<int32,TMap<int32,FOGEntityId>> Formations;
     TMap<int32,int32> Rosters;
     TMap<int32,FOGEntityId> Leaders;

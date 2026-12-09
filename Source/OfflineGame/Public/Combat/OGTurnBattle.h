@@ -13,6 +13,9 @@
 #include "Rules/OGRulePriority.h"
 #include "OGTurnBattle.generated.h"
 
+class UOGRulerTurnCommand;
+class UOGGameCoreSubsystem;
+
 UENUM(BlueprintType)
 enum class EOGTurnBattleStatus : uint8
 {
@@ -88,6 +91,11 @@ struct OFFLINEGAME_API FOGTurnBattleState
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     int64 CurrentActionValue = 0;
+
+    UPROPERTY(BlueprintReadOnly) TArray<FOGContentId> RulerCommandSlots;
+    UPROPERTY(BlueprintReadOnly) TMap<FOGContentId, int32> RulerCommandUses;
+    UPROPERTY(BlueprintReadOnly) TMap<FOGContentId, int64> RulerCommandReadyAt;
+    UPROPERTY(BlueprintReadOnly) int64 ResolvedOrdinaryTurns = 0;
 };
 
 /**
@@ -338,6 +346,9 @@ public:
 
 private:
     friend class FOGNativeCombatCheckpointCodec;
+    friend class UOGGameCoreSubsystem;
+    bool ApplyRulerTimelineCommand(const FOGEntityId& Ruler, const UOGRulerTurnCommand& Definition,
+        const TArray<FOGEntityId>& Targets, FString& Error);
     bool SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString& Error);
     struct FNativePassiveRule { FOGEntityId OwnerUnitId; FOGContentId PassiveSkillId; FOGNativePassiveTrigger Rule; };
     TMap<FString,FNativePassiveRule> NativePassiveRules;

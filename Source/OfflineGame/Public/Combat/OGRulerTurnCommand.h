@@ -1,0 +1,48 @@
+#pragma once
+
+#include "Content/OGDefinitionLibrary.h"
+#include "Core/OGEntityId.h"
+#include "OGRulerTurnCommand.generated.h"
+
+UENUM(BlueprintType)
+enum class EOGRulerTurnCommandTargets : uint8
+{
+    SelectedAlly,
+    SelectedOpponent,
+    ActiveAllies,
+    ActiveOpponents
+};
+
+UCLASS(BlueprintType)
+class OFFLINEGAME_API UOGRulerTurnCommand final : public UOGReusableDefinition
+{
+    GENERATED_BODY()
+
+public:
+    UOGRulerTurnCommand() { System = SystemId(); }
+    static FName SystemId() { return TEXT("ruler_turn_command"); }
+    static constexpr int32 SlotCount = 5;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FText DisplayName;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FString OriginalSourceReference;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId RequiredRulerSkill;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName RequiredSkillState;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGEntityId RequiredSecuredLocation;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) EOGRulerTurnCommandTargets Targets = EOGRulerTurnCommandTargets::SelectedAlly;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) int64 ActionValueDelta = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bRequireAlliedDecision = true;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId CostsResource;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) int64 ResourceAmount = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) int32 RechargeTurns = 0;
+    /** Zero means there is no separate encounter use limit. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) int32 MaxUses = 0;
+    virtual bool ValidateDefinition_Implementation(FString& Error) const override;
+};
+
+struct OFFLINEGAME_API FOGRulerTurnCommandView
+{
+    FOGContentId Id;
+    FString Name, Reason;
+    TArray<FOGEntityId> Targets;
+    bool bAvailable = false;
+};

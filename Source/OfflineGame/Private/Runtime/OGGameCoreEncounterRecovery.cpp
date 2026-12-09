@@ -175,7 +175,7 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
     const bool CombatReceipt=EventType==TEXT("combat.encounter_started") || EventType==TEXT("combat.turn_action_resolved") ||
         EventType==TEXT("combat.world_mode_changed") || EventType==TEXT("combat.world_cast_started") ||
         EventType==TEXT("combat.world_impact_resolved") || EventType==TEXT("combat.world_cast_cancelled") ||
-        EventType==TEXT("combat.world_clock_advanced");
+        EventType==TEXT("combat.world_clock_advanced") || EventType==TEXT("combat.ruler_command");
     if (!Found || !CombatReceipt || Committed.PrimaryEntity!=Ruler || !Committed.RelatedEntities.Contains(BattleId) ||
         Committed.WorldTick<0 || Committed.WorldTick>CheckpointTick ||
         !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Committed.PayloadJson),ActionPayload) ||

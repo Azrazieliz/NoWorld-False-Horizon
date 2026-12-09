@@ -1,4 +1,5 @@
 #include "Combat/OGTurnBattle.h"
+#include "Combat/OGRulerTurnCommand.h"
 #include "Combat/OGNativeCombatMechanism.h"
 #include "OGCombatCheckpointFields.h"
 #include "Serialization/MemoryReader.h"
@@ -133,6 +134,19 @@ public:
             (S.ExecutionMode!=EOGCombatExecutionMode::Turn && S.ExecutionMode!=EOGCombatExecutionMode::World) ||
             S.WorldElapsedMilliseconds<0 || S.CurrentActionValue<0 ||
             B.Log.NextSequence<0 || B.TriggerRuntime.NextQueueSequence<0) return Bad();
+        if (S.ResolvedOrdinaryTurns < 0 || (!S.RulerCommandSlots.IsEmpty() &&
+            S.RulerCommandSlots.Num() != UOGRulerTurnCommand::SlotCount)) return Bad();
+        TSet<FOGContentId> Commands;
+        for (const auto& Id : S.RulerCommandSlots)
+        {
+            if (Id.IsEmpty()) continue;
+            if (!Id.IsValid() || Commands.Contains(Id)) return Bad();
+            Commands.Add(Id);
+        }
+        for (const auto& Usage : S.RulerCommandUses)
+            if (!Commands.Contains(Usage.Key) || Usage.Value < 0) return Bad();
+        for (const auto& Cooldown : S.RulerCommandReadyAt)
+            if (!Commands.Contains(Cooldown.Key) || Cooldown.Value < 0) return Bad();
         TSet<int32> Teams; TSet<FOGEntityId> Units; TSet<FString> Occupied;
         for (const auto& T:S.Teams) { if (Teams.Contains(T.TeamIndex)) return Bad(); Teams.Add(T.TeamIndex); }
         for (const auto& U:S.Units)

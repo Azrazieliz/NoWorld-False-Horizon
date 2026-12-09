@@ -70,6 +70,8 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGCombatExecutionMode Mode=EOGCombatExecutionMode::Turn;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGEncounterRolePlan> Roles;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGDefinitionReference RankRules;
+    /** Optional strategic commands granted by this encounter. Slot order is persistent. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> RulerCommands;
     /** Canonical NPC fields; an installed AI policy supplies its own exact field contract when present. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName CanonicalIdentityField=FName(TEXT("identity_id"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName CanonicalVersionField=FName(TEXT("version_id"));

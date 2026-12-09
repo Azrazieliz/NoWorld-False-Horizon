@@ -6,6 +6,7 @@
 
 #include "World/OGStartingRegionPresentation.h"
 #include "Combat/OGNativeBattleCommands.h"
+#include "Combat/OGRulerTurnCommand.h"
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGCombatIntentKnowledge.h"
 #include "Persistence/OGWorldStore.h"
@@ -88,6 +89,8 @@ void UOGNativeBattleWidget::BindCharacter(AOGWorldPrototypeCharacter* InCharacte
 {
     if (Character.Get()==InCharacter) return;
     CloseTurnInspection();
+    bShowingRulerCommands = false;
+    RulerCommandFocus = RulerCommandBattle = FOGEntityId();
     Character=InCharacter; bEditingTactics=false; Signature.Reset(); LastActionMessage.Reset(); Refresh();
 }
 void UOGNativeBattleWidget::NativeConstruct()
@@ -148,6 +151,8 @@ void UOGNativeBattleWidget::NativeConstruct()
 void UOGNativeBattleWidget::NativeDestruct()
 {
     CloseTurnInspection();
+    bShowingRulerCommands = false;
+    RulerCommandFocus = RulerCommandBattle = FOGEntityId();
     Super::NativeDestruct();
 }
 
@@ -187,6 +192,12 @@ void UOGNativeBattleWidget::Refresh()
         Battle->GetState().Status==EOGTurnBattleStatus::NotStarted)
     { CloseTurnInspection(); SetVisibility(ESlateVisibility::Collapsed); return; }
     const auto& State=Battle->GetState();
+    if (RulerCommandBattle != State.BattleId || State.ExecutionMode != EOGCombatExecutionMode::Turn)
+    {
+        bShowingRulerCommands = false;
+        RulerCommandFocus = FOGEntityId();
+        RulerCommandBattle = State.BattleId;
+    }
     if (InspectedBattle.IsValid())
     {
         if (State.BattleId == InspectedBattle && Core->IsNativeTurnInspectionPaused())
@@ -317,6 +328,7 @@ void UOGNativeBattleWidget::Refresh()
     Key+=Core->IsPlayerTurnAutoEnabled()?TEXT("|AUTO_ON"):TEXT("|AUTO_OFF");
     Key+=FString::Printf(TEXT("|RATE:%d"), Core->GetPlayerTurnTactics().PlaybackRate);
     Key+=Body->GetCinematicRepeatPolicy().ToString();
+    if (bShowingRulerCommands) Key += TEXT("|RULER_COMMANDS|") + RulerCommandFocus.ToString();
     Key+=bPerformingAuthoredStrike ? TEXT("|AUTHORED_CONTACT_PENDING") :
         TEXT("|AUTHORED_CONTACT_IDLE");
     if (StagedIntent) Key += StagedIntent->ActionId.ToString();
@@ -414,7 +426,8 @@ void UOGNativeBattleWidget::Refresh()
         const bool bDefeatedAlly=Unit.Presence==EOGCombatPresence::Defeated &&
             !Unit.IsAlive() && Unit.TeamIndex==Source->TeamIndex;
         if (Unit.Presence!=EOGCombatPresence::Active && !bDefeatedAlly) continue;
-        const bool Selected=Body->IsOwnedBattleTargetSelected(Unit.UnitEntityId);
+        const bool Selected = bShowingRulerCommands ? RulerCommandFocus == Unit.UnitEntityId :
+            Body->IsOwnedBattleTargetSelected(Unit.UnitEntityId);
         const FString Side=Unit.UnitEntityId==Source->UnitEntityId?TEXT("SELF"):Unit.TeamIndex==Source->TeamIndex?TEXT("ALLY"):TEXT("OPPONENT");
         const bool Embodied=Bodies.Contains(Unit.UnitEntityId) && !AmbiguousBodies.Contains(Unit.UnitEntityId);
         const FString Suffix=bDefeatedAlly?TEXT(" / DEFEATED - REVIVAL ELIGIBILITY CHECKED ON CAST"):
@@ -446,14 +459,36 @@ void UOGNativeBattleWidget::Refresh()
             const FString Next = ReadImmediateSuccessor(State, Unit, *Session);
             if (!Next.IsEmpty()) Label += TEXT("\nNext · ") + Next;
         }
-        AddButton(Targets, Label,
+        AddButton(Targets, Label, bShowingRulerCommands ? TEXT("Select the focus for a Ruler Command.") :
             TEXT("Select an actual participant; the canonical ability still checks target and revival eligibility."),
-            NAME_None,I,Own && (bDefeatedAlly || (Unit.IsAlive() && Embodied)),Selected,176);
+            bShowingRulerCommands ? FName(TEXT("ruler_command_target")) : NAME_None, I,
+            bShowingRulerCommands ? Unit.IsLivingFieldTarget() : Own && (bDefeatedAlly || (Unit.IsAlive() && Embodied)),
+            Selected, 176);
     }
     const bool Portrait=ViewWidth<ViewHeight;
     const float Available=FMath::Max(200.f,ViewWidth*.96f-32.f);
     Commands->SetWrapSize(Available);
     const float Width=Portrait?Available:FMath::Max(180.f,(Available-16.f)/3.f);
+    if (bShowingRulerCommands)
+    {
+        TArray<FOGRulerTurnCommandView> Views;
+        if (!Core->ReadRulerTurnCommands(Source->UnitEntityId, RulerCommandFocus, Views, Error))
+            Feedback->SetText(FText::FromString(Error));
+        Heading->SetText(FText::FromString(TEXT("RULER COMMANDS")));
+        AddButton(Commands, TEXT("Return to battle actions"), FString(), TEXT("ruler_commands_toggle"),
+            INDEX_NONE, true, false, Width);
+        for (int32 Slot = 0; Slot < State.RulerCommandSlots.Num(); ++Slot)
+        {
+            const auto* Offer = Views.FindByPredicate([&](const auto& Row) { return Row.Id == State.RulerCommandSlots[Slot]; });
+            const FString Label = Offer ? Offer->Name : FString(TEXT("Empty command slot"));
+            AddButton(Commands, Offer && !Offer->Reason.IsEmpty() ? Label + TEXT("\n") + Offer->Reason : Label,
+                Offer ? Offer->Reason : FString(), TEXT("ruler_command_issue"), Slot,
+                Offer && Offer->bAvailable && !bPerformingAuthoredStrike && !StagedIntent, false, Width);
+        }
+        Targets->SetScrollOffset(TargetOffset);
+        ActionScroll->SetScrollOffset(ActionOffset);
+        return;
+    }
     if (bEditingTactics)
     {
         Targets->ClearChildren();
@@ -554,6 +589,9 @@ void UOGNativeBattleWidget::Refresh()
             TEXT("screen_tactics"),INDEX_NONE,true,false,Width);
         AddButton(Commands, TEXT("Formation"), TEXT("Pause turn decisions and inspect your reserves."),
             TEXT("formation_open"), INDEX_NONE, !bPerformingAuthoredStrike && !StagedIntent, false, Width);
+        if (!State.RulerCommandSlots.IsEmpty())
+            AddButton(Commands, TEXT("Ruler Commands"), TEXT("Show the commands prepared for this encounter."),
+                TEXT("ruler_commands_toggle"), INDEX_NONE, true, false, Width);
     }
     AddButton(Commands,TEXT("Pause"),TEXT("Open the existing pause controls."),TEXT("screen_pause"),INDEX_NONE,true,false,Width);
     AddButton(Commands,TEXT("Settings"),TEXT("Open the existing game settings."),TEXT("screen_settings"),INDEX_NONE,true,false,Width);
@@ -893,6 +931,48 @@ void UOGNativeBattleWidget::Activate(FName Command,int32 TargetIndex)
         return;
     }
     if (InspectedBattle.IsValid()) return;
+    if (Command == TEXT("ruler_commands_toggle") || Command == TEXT("ruler_command_target") ||
+        Command == TEXT("ruler_command_issue"))
+    {
+        auto* Core = GetGameInstance() ? GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
+        const auto* Battle = Core ? Core->GetOwnedLuminousTurnBattle() : nullptr;
+        if (!Battle || Battle->GetState().Status != EOGTurnBattleStatus::Running ||
+            Battle->GetState().ExecutionMode != EOGCombatExecutionMode::Turn || Battle->GetState().RulerCommandSlots.IsEmpty()) return;
+        const auto& State = Battle->GetState();
+        if (Command == TEXT("ruler_commands_toggle"))
+        {
+            bShowingRulerCommands = !bShowingRulerCommands;
+            bEditingTactics = false;
+            RulerCommandFocus = FOGEntityId();
+            RulerCommandBattle = State.BattleId;
+            LastActionMessage.Reset();
+            ActionScroll->SetScrollOffset(0.f);
+        }
+        else if (bShowingRulerCommands && RulerCommandBattle == State.BattleId && Character->IsFoundationWorldInputAllowed())
+        {
+            if (Command == TEXT("ruler_command_target") && State.Units.IsValidIndex(TargetIndex) &&
+                State.Units[TargetIndex].IsLivingFieldTarget())
+            {
+                RulerCommandFocus = State.Units[TargetIndex].UnitEntityId;
+                LastActionMessage.Reset();
+            }
+            else if (Command == TEXT("ruler_command_issue") && State.RulerCommandSlots.IsValidIndex(TargetIndex))
+            {
+                const FOGContentId Id = State.RulerCommandSlots[TargetIndex];
+                FOGEntityId Controlled;
+                AActor* Source = nullptr;
+                FString Error;
+                if (Id.IsValid() && Character->ReadPlayerBattleCommandSource(Controlled, Source, Error) &&
+                    !Core->SubmitRulerTurnCommand(Controlled, RulerCommandFocus, Id, Error) && Error.IsEmpty())
+                    Error = TEXT("This Ruler Command could not be issued.");
+                LastActionMessage = MoveTemp(Error);
+            }
+        }
+        Signature.Reset();
+        Refresh();
+        return;
+    }
+    if (bShowingRulerCommands) return;
     if (Command==TEXT("screen_tactics"))
     {
         auto* Game=Character->GetGameInstance();

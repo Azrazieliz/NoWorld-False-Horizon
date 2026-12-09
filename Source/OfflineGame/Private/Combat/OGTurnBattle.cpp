@@ -622,6 +622,8 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
             if (M->ObserveAction) M->ObserveAction(*this,Action,*Source,*Observer);
     }
 
+    if (!bInterrupt && State.ExecutionMode == EOGCombatExecutionMode::Turn && State.ResolvedOrdinaryTurns < MAX_int64)
+        ++State.ResolvedOrdinaryTurns;
     FOGCombatLogEvent Resolved;
     Resolved.Type = EOGCombatLogEventType::ActionResolved;
     Resolved.SourceUnitId = Action.SourceUnitId;
