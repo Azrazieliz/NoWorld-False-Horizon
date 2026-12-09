@@ -512,7 +512,7 @@ bool FOGTurnBattle::ValidateResolvedAction(const FOGResolvedCombatAction& Origin
     // action log, resource, HP or timeline mutation.
     if (const auto* Mechanism=FOGNativeCombatMechanisms::Find(*Source))
         if (!Mechanism->ValidateKit(Source->SkillSet,OutError) ||
-            !Mechanism->Preflight(*this,Action,*Source,OutError)) return false;
+            (Mechanism->Claims(Action.SkillId) && !Mechanism->Preflight(*this,Action,*Source,OutError))) return false;
 
 
     return true;
@@ -592,9 +592,10 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
             MAX_int64 : State.CurrentActionValue + StandardDelay;
     }
 
-    // Execute the admitted mechanism on the detached candidate, never by
-    // testing a character identity in the shared action transaction.
-    if (const auto* Mechanism=FOGNativeCombatMechanisms::Find(*Source))
+    // Action ownership and owner-wide mechanism state are separate. Shared
+    // authored skills execute in this same detached transaction; native hooks
+    // still apply to the owning unit irrespective of the selected executor.
+    if (const auto* Mechanism=FOGNativeCombatMechanisms::FindForSkill(*Source,Action.SkillId))
     {
         if (!Mechanism->Execute(*this,Action,*Source,OutError)) return false;
     }

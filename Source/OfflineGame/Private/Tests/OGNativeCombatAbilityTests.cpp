@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Combat/OGNativeCombatAbility.h"
+#include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGNativeBattleCommands.h"
 #include "Combat/OGTurnBattle.h"
 #include "Misc/AutomationTest.h"
@@ -103,6 +104,71 @@ bool FOGNativeAbilityAreaRollbackTest::RunTest(const FString& Parameters)
         FOGLargeNumber::Compare(Rollback.GetState().Units[I].CurrentHp,FOGLargeNumber::FromInt64(1000))==0);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGComposableNativeMechanismTest,
+    "OfflineGame.Combat.NativeAbility.ExclusiveAndSharedSkillComposition",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGComposableNativeMechanismTest::RunTest(const FString&)
+{
+    auto Source=NativeTestUnit(0,TEXT("test:composition.actor"));
+    Source.SkillSet.CurrentForm=FOGContentId(TEXT("test:composition.version"));
+    const FOGContentId Exclusive(TEXT("test:composition.native")), Shared(TEXT("test:composition.shared"));
+    Source.SkillSet.ActiveSkills={Exclusive,Shared};
+    FOGResolvedSkillSet Required=Source.SkillSet; Required.ActiveSkills={Exclusive};
+    auto Enemy=NativeTestUnit(1,TEXT("test:composition.enemy"));
+    Enemy.SkillSet.ActiveSkills={Exclusive};
+    const FName AuthorityId(TEXT("test.composable.ability.authority"));
+    FOGNativeCombatAuthority Authority; Authority.Id=AuthorityId;
+    Authority.Bind=[](FOGTurnBattle&,IOGWorldStore&,const FOGEntityId&,FString&){return true;};
+    if (!TestTrue(TEXT("Register independent authority"),FOGNativeCombatMechanisms::RegisterAuthority(MoveTemp(Authority)))) return false;
+    ON_SCOPE_EXIT { FOGNativeCombatMechanisms::UnregisterAuthority(AuthorityId); };
+    FOGNativeCombatMechanism Mechanism; Mechanism.Identity=Source.IdentityId; Mechanism.Version=Source.SkillSet.CurrentForm;
+    Mechanism.AuthorityId=AuthorityId;
+    Mechanism.ClaimsSkill=[Exclusive](const auto& Skill){return Skill==Exclusive;};
+    Mechanism.ValidateKit=[Required](const auto& Actual,FString& Error)
+    {
+        if (FOGNativeCombatMechanisms::ContainsKit(Actual,Required)) return true;
+        Error=TEXT("Required native skill missing."); return false;
+    };
+    Mechanism.SupportsAction=[Exclusive](const auto&,const auto& Skill,FString&){return Skill==Exclusive;};
+    Mechanism.Preflight=[](const FOGTurnBattle&,const auto& Action,const auto&,FString& Error)
+    {
+        if (Action.ResolutionJson==TEXT("{}")) return true;
+        Error=TEXT("Native preflight rejected."); return false;
+    };
+    Mechanism.Execute=[](FOGTurnBattle& B,const auto& Action,auto& Unit,FString& Error)
+    { return B.ApplyDamage(Unit.UnitEntityId,Action.TargetUnitIds[0],FOGLargeNumber::FromInt64(13),Action.SkillId,Error); };
+    Mechanism.BeforeSchedule=[](FOGTurnBattle&,const auto&,auto&,int64& Delay){Delay+=7;};
+    if (!TestTrue(TEXT("Register skill-scoped native executor"),FOGNativeCombatMechanisms::Register(MoveTemp(Mechanism)))) return false;
+    ON_SCOPE_EXIT { FOGNativeCombatMechanisms::Unregister(Source.IdentityId,Source.SkillSet.CurrentForm); };
+    FOGTurnBattle Battle; FString Error;
+    if (!Battle.Initialize(NativeInitial(Source,{Enemy}),Error)) return false;
+    Battle.RequireNativeActionExecutors(true);
+    auto Ordinary=NativeStrike(Source); Ordinary.SkillId=Shared;
+    auto ExclusiveDefinition=NativeStrike(Source);
+    TestFalse(TEXT("Exact exclusive skill cannot be replaced by ordinary packets"),Battle.RegisterNativeAbility(ExclusiveDefinition,Error));
+    ExclusiveDefinition.IdentityId=FOGContentId(); ExclusiveDefinition.VersionId=FOGContentId();
+    if (!TestTrue(TEXT("Shared skill with same ID remains available to a non-claiming owner"),
+        Battle.RegisterNativeAbility(ExclusiveDefinition,Error))) return false;
+    TestNull(TEXT("Claiming source cannot borrow wildcard ordinary mechanics"),Battle.ReadNativeAbilityDefinition(Source,Exclusive));
+    TestNotNull(TEXT("Non-claiming source resolves its shared ability"),Battle.ReadNativeAbilityDefinition(Enemy,Exclusive));
+    if (!TestTrue(TEXT("Shared ability on the same native Version is admitted"),
+        Battle.RegisterNativeAbility(Ordinary,Error))) return false;
+    auto Action=NativeAction(Source,Enemy.UnitEntityId); Action.SkillId=Shared; Action.ResolutionJson=TEXT("{}");
+    if (!TestTrue(TEXT("Shared executor runs in the native transaction"),Battle.ApplyResolvedAction(Action,Error))) return false;
+    TestTrue(TEXT("Shared skill applies actual packets"),
+        FOGLargeNumber::Compare(Battle.GetState().Units[1].CurrentHp,FOGLargeNumber::FromInt64(800))==0);
+    TestEqual(TEXT("Owner-wide native timing still applies to shared action"),Battle.GetState().Units[0].NextActionValue,int64(107));
+    const auto Sequence=Battle.GetLog().GetNextSequence();
+    Action.SkillId=Exclusive; Action.ResolutionJson=TEXT("{\"deny\":true}");
+    TestFalse(TEXT("Native refusal cannot fall back to wildcard packets"),Battle.ApplyResolvedAction(Action,Error));
+    TestEqual(TEXT("Rejected action leaves journal unchanged"),Battle.GetLog().GetNextSequence(),Sequence);
+    Action.ResolutionJson=TEXT("{}");
+    if (!TestTrue(TEXT("Exclusive native mechanism still executes"),Battle.ApplyResolvedAction(Action,Error))) return false;
+    TestTrue(TEXT("Exclusive source applies only its native damage"),
+        FOGLargeNumber::Compare(Battle.GetState().Units[1].CurrentHp,FOGLargeNumber::FromInt64(787))==0);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeAbilityHealingTest,
     "OfflineGame.Combat.NativeAbility.HealingAndDefinitionBoundaries",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)

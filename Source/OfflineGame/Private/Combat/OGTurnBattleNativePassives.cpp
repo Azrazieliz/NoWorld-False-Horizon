@@ -18,11 +18,14 @@ bool FOGTurnBattle::InitializeNativePassives(const TArray<FOGNativePassiveBindin
     {
         const auto* Owner=FindUnit(B.OwnerUnitId);
         if (!Owner || !B.Specification.Validate(Error) || !B.Specification.MatchesSource(*Owner) ||
-            FOGNativeCombatMechanisms::Has(*Owner))
+            FOGNativeCombatMechanisms::FindForSkill(*Owner,B.Specification.PassiveSkillId))
         { if (Error.IsEmpty()) Error=TEXT("Native passive requires its actual participant and exact owned passive kit."); return false; }
         for (const auto& Rule:B.Specification.Triggers)
         {
             if (Rule.bRequiresTeamLeader && !IsTurnTeamLeader(*Owner)) continue;
+            for (const auto& Action:Rule.Trigger.ActionIds)
+                if (FOGNativeCombatMechanisms::FindForSkill(*Owner,Action))
+                { Error=TEXT("A shared reaction needs its own admitted target-selection/execution definition, not an exclusive native action."); return false; }
             const FString Key=PassiveKey(B.OwnerUnitId,Rule.Trigger.TriggerId);
             if (Keys.Contains(Key)) { Error=TEXT("Duplicate owner/trigger registration."); return false; }
             Keys.Add(Key);

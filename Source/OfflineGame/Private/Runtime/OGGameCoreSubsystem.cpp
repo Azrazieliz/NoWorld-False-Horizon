@@ -1367,12 +1367,10 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     for (const auto& Unit:DevelopedState.Units)
     {
         if (const auto* Mechanism=FOGNativeCombatMechanisms::Find(Unit))
-        {
             if (!Mechanism->ValidateKit(Unit.SkillSet,OutError)) return false;
-            continue;
-        }
         for (const auto& Skill:Unit.SkillSet.PassiveSkills)
         {
+            if (FOGNativeCombatMechanisms::FindForSkill(Unit,Skill)) continue;
             const auto* Passive=Definitions?Cast<UOGNativeCombatPassive>(Definitions->Resolve(TEXT("passive"),Skill)):nullptr;
             if (!Passive || !Passive->ValidateDefinition(OutError) || !Passive->Specification.MatchesSource(Unit))
             { if (OutError.IsEmpty()) OutError=TEXT("Missing compatible native passive: ")+Skill.ToString(); return false; }
@@ -1391,7 +1389,8 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
         for (const auto& Unit:Candidate->GetState().Units)
         {
             const auto* Kit=Cast<UOGCharacterGameplayDefinition>(Library->Resolve(TEXT("character"),Unit.SkillSet.CurrentForm));
-            if (!Kit || FOGNativeCombatMechanisms::Has(Unit)) continue;
+            const auto* Mechanism=FOGNativeCombatMechanisms::Find(Unit);
+            if (!Kit || (Mechanism && !Mechanism->ClaimsSkill)) continue;
             if (Kit->IdentityId!=Unit.IdentityId || !Kit->MatchesKit(Unit.SkillSet))
             { OutError=TEXT("A battle participant does not match its shared character definition."); return false; }
             for (const auto& Ref:Kit->BattleResources)
@@ -1405,12 +1404,12 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     if (auto* Library=UOGDefinitionLibrary::Get())
         for (const auto& Unit:Candidate->GetState().Units)
         {
-            if (FOGNativeCombatMechanisms::Has(Unit)) continue;
             TArray<FOGContentId> Skills=Unit.SkillSet.ActiveSkills;
             Skills.Append(Unit.SkillSet.GetUltimateSkills());
             for (const auto& Skill:Skills)
-                if (auto* Ability=Cast<UOGNativeCombatAbility>(Library->Resolve(TEXT("ability"),Skill)))
-                    SharedAbilities.AddUnique(Ability);
+                if (!FOGNativeCombatMechanisms::FindForSkill(Unit,Skill))
+                    if (auto* Ability=Cast<UOGNativeCombatAbility>(Library->Resolve(TEXT("ability"),Skill)))
+                        SharedAbilities.AddUnique(Ability);
         }
     if (Definitions)
         for (const auto& Binding:NativePassives) for (const auto& Rule:Binding.Specification.Triggers)
@@ -1429,7 +1428,7 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
         const auto& D=Ability->Definition;
         const bool Used=Candidate->GetState().Units.ContainsByPredicate([&](const FOGCombatUnitState& U)
         {
-            return !FOGNativeCombatMechanisms::Has(U) &&
+            return !FOGNativeCombatMechanisms::FindForSkill(U,D.SkillId) &&
                 D.MatchesSource(U.IdentityId,U.SkillSet.CurrentForm) &&
                 Candidate->CanAdmitNativeAbility(U,D.SkillId);
         });
@@ -1442,7 +1441,8 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
         {
             const auto* D=CastChecked<UOGWorldAbilityDefinition>(Asset);
             if (Candidate->GetState().Units.ContainsByPredicate([&](const auto& Unit)
-                { return D->Specification.Matches(Unit) && Candidate->CanAdmitNativeAbility(Unit,D->Specification.SkillId); }) &&
+                { return D->Specification.Matches(Unit) && Candidate->CanAdmitNativeAbility(Unit,D->Specification.SkillId) &&
+                    !FOGNativeCombatMechanisms::FindForSkill(Unit,D->Specification.SkillId); }) &&
                 (!D->ValidateDefinition(OutError) || !Candidate->RegisterWorldAbility(D->Specification,OutError))) return false;
         }
     }

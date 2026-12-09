@@ -2,6 +2,7 @@
 #include "Combat/OGTurnBattle.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Combat/OGNativeCombatAbility.h"
+#include "Combat/OGNativeCombatMechanism.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -22,11 +23,29 @@ TMap<FOGContentId,FRegisteredNativeCommandProvider>& NativeProviders()
 
 bool SameKit(const FOGResolvedSkillSet& A,const FOGResolvedSkillSet& B)
 {
-    if (A.CurrentForm!=B.CurrentForm || A.ActiveSkills.Num()!=B.ActiveSkills.Num() ||
-        A.PassiveSkills.Num()!=B.PassiveSkills.Num() || !A.HasSameUltimates(B) ||
-        A.HasDuplicateSkills()) return false;
-    for (const auto& Id:B.ActiveSkills) if (!A.ActiveSkills.Contains(Id)) return false;
-    for (const auto& Id:B.PassiveSkills) if (!A.PassiveSkills.Contains(Id)) return false;
+    return FOGNativeCombatMechanisms::MatchesKit(A,B);
+}
+bool AppendSharedCommands(const FOGCombatUnitState& Source,FOGNativeBattleCommandSet& Out,FString& Error)
+{
+    auto* Library=UOGDefinitionLibrary::Get();
+    TArray<FOGContentId> Skills=Source.SkillSet.ActiveSkills;
+    Skills.Append(Source.SkillSet.GetUltimateSkills());
+    for (int32 Index=0;Index<Skills.Num();++Index)
+    {
+        if (FOGNativeCombatMechanisms::FindForSkill(Source,Skills[Index])) continue;
+        const auto* Ability=Library?Cast<UOGNativeCombatAbility>(Library->Resolve(TEXT("ability"),Skills[Index])):nullptr;
+        if (!Ability || !Ability->ValidateInstalled(Error) ||
+            !Ability->Definition.MatchesSource(Source.IdentityId,Source.SkillSet.CurrentForm))
+        { if (Error.IsEmpty()) Error=TEXT("A kit command has no compatible registered skill definition."); return false; }
+        FOGNativeBattleCommand C; C.Id=FName(*Skills[Index].ToString()); C.SkillId=Skills[Index];
+        if (Out.Commands.ContainsByPredicate([&](const auto& Existing){return Existing.Id==C.Id;}))
+        { Error=TEXT("Native and shared command identities collide."); return false; }
+        C.Label=Ability->DisplayName.IsEmpty()?Skills[Index].ToString():Ability->DisplayName.ToString();
+        C.Hint=Ability->Description.ToString(); C.AuthoredMotion=Ability->Definition.MotionSemantic;
+        C.bSelfTarget=Ability->Definition.Targets==EOGNativeAbilityTargets::Self;
+        C.ActiveSlot=Index<Source.SkillSet.ActiveSkills.Num()?Index:INDEX_NONE;
+        Out.Commands.Add(MoveTemp(C));
+    }
     return true;
 }
 }
@@ -110,34 +129,45 @@ bool FOGNativeBattleCommands::BuildFor(const FOGCombatUnitState& Source,FOGNativ
         if (Entry->Identity!=Source.IdentityId)
         { Error=TEXT("Native command provider does not match this Identity/Version."); return false; }
         FOGNativeBattleCommandSet Candidate;
-        if (!Entry->Build(Source,Candidate,Error) || !SameKit(Source.SkillSet,Candidate.ApprovedSkills))
+        const auto* Mechanism=FOGNativeCombatMechanisms::Find(Source);
+        const bool bComposable=Mechanism && Mechanism->ClaimsSkill;
+        if (!Entry->Build(Source,Candidate,Error) ||
+            !(bComposable ? FOGNativeCombatMechanisms::ContainsKit(Source.SkillSet,Candidate.ApprovedSkills) &&
+                Mechanism->ValidateKit(Source.SkillSet,Error) : SameKit(Source.SkillSet,Candidate.ApprovedSkills)))
         {
-            if (Error.IsEmpty()) Error=TEXT("The current Manifestation does not carry this exact approved combat kit.");
+            if (Error.IsEmpty()) Error=TEXT("The current Manifestation does not carry this approved native combat kit.");
             return false;
+        }
+        if (bComposable)
+        {
+            for (auto& Command:Candidate.Commands)
+            {
+                if (!Mechanism->Claims(Command.SkillId))
+                { Error=TEXT("Native command provider claims a shared skill it does not own."); return false; }
+                if (Command.ActiveSlot!=INDEX_NONE)
+                {
+                    Command.ActiveSlot=Source.SkillSet.ActiveSkills.Find(Command.SkillId);
+                    if (Command.ActiveSlot==INDEX_NONE)
+                    { Error=TEXT("Native active command no longer belongs to the actual kit."); return false; }
+                }
+            }
+            Candidate.ApprovedSkills=Source.SkillSet;
+            if (!AppendSharedCommands(Source,Candidate,Error)) return false;
         }
         Out=MoveTemp(Candidate); return true;
     }
     const auto* Definition=UOGCharacterGameplayDefinition::Find(Source.IdentityId,Source.SkillSet.CurrentForm,Error);
     if (!Definition || !Definition->MatchesKit(Source.SkillSet))
     { if (Error.IsEmpty()) Error=TEXT("The current character does not carry its exact registered kit."); return false; }
-    auto* Library=UOGDefinitionLibrary::Get();
-    Out.ApprovedSkills=Definition->Skills;
-    TArray<FOGContentId> Skills=Source.SkillSet.ActiveSkills;
-    Skills.Append(Source.SkillSet.GetUltimateSkills());
-    for (int32 Index=0;Index<Skills.Num();++Index)
+    if (const auto* Mechanism=FOGNativeCombatMechanisms::Find(Source))
     {
-        const auto* Ability=Cast<UOGNativeCombatAbility>(Library->Resolve(TEXT("ability"),Skills[Index]));
-        if (!Ability || !Ability->ValidateInstalled(Error) ||
-            !Ability->Definition.MatchesSource(Source.IdentityId,Source.SkillSet.CurrentForm))
-        { if (Error.IsEmpty()) Error=TEXT("A kit command has no compatible registered skill definition."); Out=FOGNativeBattleCommandSet(); return false; }
-        FOGNativeBattleCommand C; C.Id=FName(*Skills[Index].ToString()); C.SkillId=Skills[Index];
-        C.Label=Ability->DisplayName.IsEmpty()?Skills[Index].ToString():Ability->DisplayName.ToString();
-        C.Hint=Ability->Description.ToString(); C.AuthoredMotion=Ability->Definition.MotionSemantic;
-        C.bSelfTarget=Ability->Definition.Targets==EOGNativeAbilityTargets::Self;
-        C.ActiveSlot=Index<Source.SkillSet.ActiveSkills.Num()?Index:INDEX_NONE;
-        Out.Commands.Add(MoveTemp(C));
+        TArray<FOGContentId> Skills=Source.SkillSet.ActiveSkills; Skills.Append(Source.SkillSet.GetUltimateSkills());
+        if (Skills.ContainsByPredicate([&](const auto& Skill){return Mechanism->Claims(Skill);}))
+        { Error=TEXT("An exclusive native skill requires its registered command provider."); return false; }
     }
-    return true;
+    FOGNativeBattleCommandSet Candidate; Candidate.ApprovedSkills=Definition->Skills;
+    if (!AppendSharedCommands(Source,Candidate,Error)) return false;
+    Out=MoveTemp(Candidate); return true;
 
 }
 

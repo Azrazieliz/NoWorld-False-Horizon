@@ -76,6 +76,13 @@ struct OFFLINEGAME_API FOGNativeCombatMechanism
     FOGContentId Version;
     FName AuthorityId;
     TFunction<bool(const FOGResolvedSkillSet&,FString&)> ValidateKit;
+    // Explicit, stable exclusive ownership of authored Skill IDs (including
+    // passives and other native-only action IDs), independent of readiness.
+    // Legacy mechanisms without this callback retain their exclusive kit
+    // behavior. A composable provider must validate its required native
+    // subset and all of its own invariants without resolving itself recursively.
+    TFunction<bool(const FOGContentId&)> ClaimsSkill;
+    bool Claims(const FOGContentId& Skill) const { return !ClaimsSkill || ClaimsSkill(Skill); }
     TFunction<bool(const FOGCombatUnitState&,const FOGContentId&,FString&)> SupportsAction;
     TFunction<bool(const FOGTurnBattle&,const FOGResolvedCombatAction&,const FOGCombatUnitState&,FString&)> Preflight;
     TFunction<bool(FOGTurnBattle&,const FOGResolvedCombatAction&,FOGCombatUnitState&,FString&)> Execute;
@@ -110,5 +117,11 @@ public:
     static const FOGNativeCombatMechanism* Find(const FOGCombatUnitState& Unit)
     { return Find(Unit.IdentityId,Unit.SkillSet.CurrentForm); }
     static bool Has(const FOGCombatUnitState& Unit) { return Find(Unit)!=nullptr; }
+    static const FOGNativeCombatMechanism* FindForSkill(const FOGContentId& Identity,const FOGContentId& Version,
+        const FOGContentId& Skill)
+    { const auto* M=Find(Identity,Version); return M && M->Claims(Skill)?M:nullptr; }
+    static const FOGNativeCombatMechanism* FindForSkill(const FOGCombatUnitState& Unit,const FOGContentId& Skill)
+    { return FindForSkill(Unit.IdentityId,Unit.SkillSet.CurrentForm,Skill); }
+    static bool ContainsKit(const FOGResolvedSkillSet& Actual,const FOGResolvedSkillSet& Required);
     static bool MatchesKit(const FOGResolvedSkillSet& Actual,const FOGResolvedSkillSet& Expected);
 };

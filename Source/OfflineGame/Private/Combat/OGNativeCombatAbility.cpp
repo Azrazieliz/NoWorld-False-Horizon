@@ -26,8 +26,8 @@ bool FOGNativeAbilityDefinition::Validate(FString& Error) const
         (Packets.IsEmpty() && ResourceChanges.IsEmpty() && Effects.IsEmpty() && TurnActionValueDelta==0) ||
         TurnActionValueDelta==MIN_int64 || Packets.Num()>4096 || Effects.Num()>4096)
     { Error=TEXT("Native ability needs valid optional source restrictions, skill, provenance and packets."); return false; }
-    if (!IdentityId.IsEmpty() && !VersionId.IsEmpty() && FOGNativeCombatMechanisms::Find(IdentityId,VersionId))
-    { Error=TEXT("This exact Version has an installed specialized executor; ordinary packets cannot replace it."); return false; }
+    if (!IdentityId.IsEmpty() && !VersionId.IsEmpty() && FOGNativeCombatMechanisms::FindForSkill(IdentityId,VersionId,SkillId))
+    { Error=TEXT("This exact skill has an installed specialized executor; ordinary packets cannot replace it."); return false; }
     if (bNoResourceCost!=ResourceCosts.IsEmpty() || CooldownOwnerActions<0)
     { Error=TEXT("Declare either no resource cost or exact typed costs, with a valid own-action cooldown."); return false; }
     for (const auto* Rows:{&ResourceCosts,&ResourceChanges})

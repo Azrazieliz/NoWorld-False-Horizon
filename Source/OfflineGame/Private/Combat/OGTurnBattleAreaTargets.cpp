@@ -23,7 +23,7 @@ bool FOGTurnBattle::ExpandApprovedFieldTargets(
     if (!Source || !Source->CanAct())
         return true; // Normal action validator retains its own error.
 
-    const auto* Mechanism=FOGNativeCombatMechanisms::Find(*Source);
+    const auto* Mechanism=FOGNativeCombatMechanisms::FindForSkill(*Source,Original.SkillId);
     return !Mechanism || !Mechanism->ExpandTargets ||
         Mechanism->ExpandTargets(*this,Original,Expanded,bOutArea,OutError);
 }

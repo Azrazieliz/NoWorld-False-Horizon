@@ -21,7 +21,7 @@ uint64 AbilitySeed(const FOGTurnBattleState& State,const FOGResolvedCombatAction
 }
 const FOGNativeAbilityDefinition* FOGTurnBattle::FindNativeAbility(const FOGCombatUnitState& Source,const FOGContentId& Skill) const
 {
-    if (FOGNativeCombatMechanisms::Has(Source)) return nullptr;
+    if (FOGNativeCombatMechanisms::FindForSkill(Source,Skill)) return nullptr;
     const FOGContentId Any;
     for (const FString& Key:{AbilityKey(Source.IdentityId,Source.SkillSet.CurrentForm,Skill),
         AbilityKey(Source.IdentityId,Any,Skill),AbilityKey(Any,Source.SkillSet.CurrentForm,Skill),AbilityKey(Any,Any,Skill)})
@@ -61,10 +61,10 @@ bool FOGTurnBattle::RegisterNativeAbility(const FOGNativeAbilityDefinition& Defi
     if (!Definition.Validate(Error)) return false;
     if (!State.Units.ContainsByPredicate([this,&Definition](const FOGCombatUnitState& U)
         { return Definition.MatchesSource(U.IdentityId,U.SkillSet.CurrentForm) &&
-            !FOGNativeCombatMechanisms::Has(U) && CanAdmitNativeAbility(U,Definition.SkillId); }))
+            !FOGNativeCombatMechanisms::FindForSkill(U,Definition.SkillId) && CanAdmitNativeAbility(U,Definition.SkillId); }))
     { Error=TEXT("Native ability has no matching actual battle participant/owned kit."); return false; }
     for (const auto& Unit:State.Units)
-        if (!FOGNativeCombatMechanisms::Has(Unit) &&
+        if (!FOGNativeCombatMechanisms::FindForSkill(Unit,Definition.SkillId) &&
             Definition.MatchesSource(Unit.IdentityId,Unit.SkillSet.CurrentForm) && CanAdmitNativeAbility(Unit,Definition.SkillId))
             for (const auto* Rows:{&Definition.ResourceCosts,&Definition.ResourceChanges})
                 for (const auto& Resource:*Rows)
@@ -83,7 +83,8 @@ bool FOGTurnBattle::RegisterNativeAbility(const FOGNativeAbilityDefinition& Defi
         if (Pair.Value.SkillId==Definition.SkillId)
             for (const auto& Unit:State.Units)
                 if (Definition.MatchesSource(Unit.IdentityId,Unit.SkillSet.CurrentForm) &&
-                    Pair.Value.MatchesSource(Unit.IdentityId,Unit.SkillSet.CurrentForm) && CanAdmitNativeAbility(Unit,Definition.SkillId))
+                    Pair.Value.MatchesSource(Unit.IdentityId,Unit.SkillSet.CurrentForm) &&
+                    !FOGNativeCombatMechanisms::FindForSkill(Unit,Definition.SkillId) && CanAdmitNativeAbility(Unit,Definition.SkillId))
                 { Error=TEXT("Overlapping source scopes cannot replace an admitted shared ability."); return false; }
     NativeAbilities.Add(Key,Definition); ++NativeAbilityRevision; return true;
 }
@@ -93,10 +94,14 @@ bool FOGTurnBattle::HasNativeActionExecutor(const FOGCombatUnitState& Source,con
     if (const auto* Mechanism=FOGNativeCombatMechanisms::Find(Source))
     {
         if (!Mechanism->ValidateKit(Source.SkillSet,Error)) return false;
-        if (Mechanism->SupportsAction(Source,Skill,Error)) return true;
-        if (!Error.IsEmpty()) return false;
+        if (Mechanism->Claims(Skill))
+        {
+            if (Mechanism->SupportsAction(Source,Skill,Error)) return true;
+            if (Error.IsEmpty()) Error=TEXT("The owning native mechanism does not admit this action.");
+            return false; // Readiness failure never falls through to another executor.
+        }
     }
-    else if (IsNativeAbilityAuthorized(Source,Skill) && FindNativeAbility(Source,Skill)) return true;
+    if (IsNativeAbilityAuthorized(Source,Skill) && FindNativeAbility(Source,Skill)) return true;
     Error=TEXT("No real native executor is registered for this exact source Version and ability."); return false;
 }
 bool FOGTurnBattle::IsNativeAbilityTarget(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,

@@ -1,5 +1,6 @@
 #include "UObject/Class.h"
 #include "Combat/OGTurnBattle.h"
+#include "Combat/OGNativeCombatMechanism.h"
 #include "Random/OGDeterministicRng.h"
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
@@ -18,16 +19,17 @@ uint64 WorldSeed(const FOGEntityId& Battle,const FOGEntityId& Unit,const FOGCont
 }
 }
 const FOGWorldAbilitySpecification* FOGTurnBattle::FindWorldAbility(const FOGCombatUnitState& Unit,const FOGContentId& Skill) const
-{ const auto* Found=WorldAbilities.Find(Skill); return Found && Found->Matches(Unit)?Found:nullptr; }
+{ const auto* Found=WorldAbilities.Find(Skill); return Found && Found->Matches(Unit) && !FOGNativeCombatMechanisms::FindForSkill(Unit,Skill)?Found:nullptr; }
 bool FOGTurnBattle::RegisterWorldAbility(const FOGWorldAbilitySpecification& Spec,FString& Error)
 {
     if (State.Status!=EOGTurnBattleStatus::Running || !Spec.Validate(Error)) return false;
     bool Used=false;
-    for (const auto& Unit:State.Units) if (Spec.Matches(Unit) && CanAdmitNativeAbility(Unit,Spec.SkillId))
+    for (const auto& Unit:State.Units) if (Spec.Matches(Unit) && CanAdmitNativeAbility(Unit,Spec.SkillId) &&
+        !FOGNativeCombatMechanisms::FindForSkill(Unit,Spec.SkillId))
     {
         const auto* Ability=FindNativeAbility(Unit,Spec.SkillId);
         if (!Ability)
-        { Error=TEXT("This specialized kit requires its exact World executor; shared packet staging cannot replace it."); return false; }
+        { Error=TEXT("World staging requires an admitted shared ability for this exact source and skill."); return false; }
         if (!Spec.ValidatePackets(*Ability,Error)) return false;
         Used=true;
     }

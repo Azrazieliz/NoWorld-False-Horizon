@@ -236,7 +236,9 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
         {
             if (!Mechanism->ValidateKit(Unit.SkillSet,Error)) return false;
         }
-        else
+        auto* InstalledDefinitions=UOGDefinitionLibrary::Get();
+        if (!Mechanism || (Mechanism->ClaimsSkill && InstalledDefinitions &&
+            InstalledDefinitions->Resolve(TEXT("character"),Unit.SkillSet.CurrentForm)))
         {
             Kit=UOGCharacterGameplayDefinition::Find(Unit.IdentityId,Unit.SkillSet.CurrentForm,Error);
             if (!Kit || !Kit->MatchesKit(Unit.SkillSet))

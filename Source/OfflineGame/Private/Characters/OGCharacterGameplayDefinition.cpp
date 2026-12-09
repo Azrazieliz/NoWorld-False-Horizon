@@ -59,14 +59,16 @@ void UOGCharacterGameplayDefinition::CollectRequiredDefinitions(TArray<FOGDefini
     Super::CollectRequiredDefinitions(Out); Out.Append(BattleResources);
     if (TurnPolicy.Id.IsValid()) Out.Add(TurnPolicy);
     if (SystemBinding.Id.IsValid()) Out.Add(SystemBinding);
-    // Exact installed executable providers validate their own kit closure.
-    // No character Identity can bypass dependency admission.
-    if (FOGNativeCombatMechanisms::Find(IdentityId,DefinitionId)) return;
+    // Only the exclusive skills of a compiled mechanism belong to it.
+    // Additional authored abilities/passives retain normal dependency admission.
     TArray<FOGContentId> Commands=Skills.ActiveSkills;
     Commands.Append(Skills.GetUltimateSkills());
     for (const auto& Skill:Skills.PassiveSkills)
-    { FOGDefinitionReference R; R.System=TEXT("passive"); R.Id=Skill; Out.Add(R); }
-    for (const auto& Skill:Commands) { FOGDefinitionReference R; R.System=TEXT("ability"); R.Id=Skill; Out.Add(R); }
+        if (!FOGNativeCombatMechanisms::FindForSkill(IdentityId,DefinitionId,Skill))
+        { FOGDefinitionReference R; R.System=TEXT("passive"); R.Id=Skill; Out.Add(R); }
+    for (const auto& Skill:Commands)
+        if (!FOGNativeCombatMechanisms::FindForSkill(IdentityId,DefinitionId,Skill))
+        { FOGDefinitionReference R; R.System=TEXT("ability"); R.Id=Skill; Out.Add(R); }
 }
 bool UOGCharacterGameplayDefinition::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
 {
@@ -89,20 +91,27 @@ bool UOGCharacterGameplayDefinition::ValidateResolvedReferences(const FOGDefinit
         ResourceIds.Add(Ref.Id);
     }
     if (const auto* Mechanism=FOGNativeCombatMechanisms::Find(IdentityId,DefinitionId))
-        return Mechanism->ValidateKit(Skills,Error);
+        if (!Mechanism->ValidateKit(Skills,Error)) return false;
     TArray<FOGContentId> Commands=Skills.ActiveSkills;
     Commands.Append(Skills.GetUltimateSkills());
     FOGCombatUnitState Source; Source.IdentityId=IdentityId; Source.SkillSet=Skills;
     for (const auto& Skill:Skills.PassiveSkills)
     {
+        if (FOGNativeCombatMechanisms::FindForSkill(Source,Skill)) continue;
         const auto* Passive=Cast<UOGNativeCombatPassive>(Resolve(TEXT("passive"),Skill));
         if (!Passive || !Passive->Specification.MatchesSource(Source))
         { Error=TEXT("Every generic passive must resolve to its compatible shared native definition."); return false; }
         for (const auto& Rule:Passive->Specification.Triggers)
-            for (const auto& Action:Rule.Trigger.ActionIds) Commands.AddUnique(Action);
+            for (const auto& Action:Rule.Trigger.ActionIds)
+            {
+                if (FOGNativeCombatMechanisms::FindForSkill(Source,Action))
+                { Error=TEXT("Shared passive reaction cannot borrow an exclusive native action without its own executor contract."); return false; }
+                Commands.AddUnique(Action);
+            }
     }
     for (const auto& Skill:Commands)
     {
+        if (FOGNativeCombatMechanisms::FindForSkill(Source,Skill)) continue;
         const auto* Ability=Cast<UOGNativeCombatAbility>(Resolve(TEXT("ability"),Skill));
         if (!Ability || !Ability->Definition.MatchesSource(IdentityId,DefinitionId))
         { Error=TEXT("A character command must resolve to a compatible installed shared skill."); return false; }
@@ -159,6 +168,22 @@ bool UOGCharacterGameplayDefinition::ResolveInstalledKit(const FOGContentId& Ide
         for (const auto& Skill:All)
             if (!Skill.IsValid() || Skill.Value.StartsWith(TEXT("diagnostic:")))
             { Error=TEXT("Native kit source contains an invalid gameplay skill."); return false; }
+        // A composed Version, when actually published, owns the complete
+        // authored kit. The native provider remains the required subset and
+        // does not generate or grant additional skills by itself.
+        if (const auto* Mechanism=FOGNativeCombatMechanisms::Find(Identity,Version);
+            Mechanism && Mechanism->ClaimsSkill)
+        {
+            if (auto* Library=UOGDefinitionLibrary::Get(); Library && Library->Resolve(TEXT("character"),Version))
+            {
+                const auto* Definition=Find(Identity,Version,Error);
+                if (!Definition || !FOGNativeCombatMechanisms::ContainsKit(Definition->Skills,Candidate) ||
+                    !Mechanism->ValidateKit(Definition->Skills,Error))
+                { if (Error.IsEmpty()) Error=TEXT("Published composition does not preserve the required native kit."); return false; }
+                OutSkills=Definition->Skills; return true;
+            }
+            if (!Mechanism->ValidateKit(Candidate,Error)) return false;
+        }
         OutSkills=MoveTemp(Candidate); return true;
     }
     const auto* Definition=Find(Identity,Version,Error);

@@ -197,3 +197,15 @@ bool FOGNativeCombatMechanisms::MatchesKit(const FOGResolvedSkillSet& A,const FO
     for (const auto& Skill:B.PassiveSkills) if (!A.PassiveSkills.Contains(Skill)) return false;
     return true;
 }
+
+bool FOGNativeCombatMechanisms::ContainsKit(const FOGResolvedSkillSet& Actual,const FOGResolvedSkillSet& Required)
+{
+    if (!Actual.CurrentForm.IsValid() || Actual.CurrentForm!=Required.CurrentForm ||
+        Actual.HasDuplicateSkills() || Required.HasDuplicateSkills()) return false;
+    for (const auto& Skill:Actual.ActiveSkills) if (!Skill.IsValid()) return false;
+    for (const auto& Skill:Actual.PassiveSkills) if (!Skill.IsValid()) return false;
+    for (const auto& Skill:Required.ActiveSkills) if (!Skill.IsValid() || !Actual.ActiveSkills.Contains(Skill)) return false;
+    for (const auto& Skill:Required.PassiveSkills) if (!Skill.IsValid() || !Actual.PassiveSkills.Contains(Skill)) return false;
+    for (const auto& Skill:Required.GetUltimateSkills()) if (!Actual.IsUltimate(Skill)) return false;
+    return true;
+}

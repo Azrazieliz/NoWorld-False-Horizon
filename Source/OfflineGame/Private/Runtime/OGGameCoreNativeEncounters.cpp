@@ -32,8 +32,11 @@ bool UOGGameCoreSubsystem::StartOwnedNativeEncounter(const UOGNativeEncounterDef
         FOGResolvedSkillSet InstalledKit;
         if (!UOGCharacterGameplayDefinition::ResolveInstalledKit(Unit.IdentityId,Unit.SkillSet.CurrentForm,InstalledKit,Error)) return false;
         const auto* Mechanism=FOGNativeCombatMechanisms::Find(Unit);
-        const auto* Kit=Mechanism?nullptr:UOGCharacterGameplayDefinition::Find(Unit.IdentityId,Unit.SkillSet.CurrentForm,Error);
-        if (!Mechanism && !Kit) return false;
+        const bool bPublishedComposition=Mechanism && Mechanism->ClaimsSkill && Library &&
+            Library->Resolve(TEXT("character"),Unit.SkillSet.CurrentForm);
+        const auto* Kit=(!Mechanism || bPublishedComposition)?
+            UOGCharacterGameplayDefinition::Find(Unit.IdentityId,Unit.SkillSet.CurrentForm,Error):nullptr;
+        if ((!Mechanism || bPublishedComposition) && !Kit) return false;
         if (Mechanism && !Mechanism->ValidateKit(InstalledKit,Error)) return false;
         bool HasCopy=false; FOGCharacterManifestationRecord Copy;
         if (!WorldStore->TryReadCharacterManifestation(Unit.UnitEntityId,HasCopy,Copy,Error)) return false;
