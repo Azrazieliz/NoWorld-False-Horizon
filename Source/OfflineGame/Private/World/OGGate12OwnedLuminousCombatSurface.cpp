@@ -3,8 +3,6 @@
 // a phantom-owned Manifestation, an animation or a second gameplay executor.
 #include "World/OGStartingRegionPresentation.h"
 #include "Persistence/OGWorldStore.h"
-#include "Koikatsu/OGLuminousV3PlayableCharacter.h"
-#include "Characters/OGContentCharacterActors.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Combat/OGTurnBattle.h"
@@ -44,17 +42,6 @@ const FOGCombatUnitState* FindRetainedBattleParticipant(const APlayerController*
     return State.Units.FindByPredicate([&](const auto& Unit) { return Unit.UnitEntityId == UnitId; });
 }
 
-bool MatchesActualOwnedLuminousBody(const AOGWorldPrototypeCharacter* Character,
-    const UOGGate12RulerSessionSubsystem& Session, const FOGCombatUnitState& Unit)
-{
-    if (!Character || Unit.UnitEntityId != Session.SelectedManifestationId) return false;
-    const AOGLuminousV3PlayableCharacter* Legacy = Cast<AOGLuminousV3PlayableCharacter>(Character);
-    const AOGContentPlayableCharacter* Content = Cast<AOGContentPlayableCharacter>(Character);
-    return (Legacy && Legacy->IsBoundToOwnedLuminousCombatUnit(Session.BoundRulerId,
-        Unit.UnitEntityId, Unit.SkillSet.CurrentForm)) ||
-        (Content && Content->IsBoundToOwnedCombatUnit(Session.BoundRulerId,
-            Unit.UnitEntityId, Unit.SkillSet.CurrentForm));
-}
 }
 
 bool AOGWorldPresentationHud::HasRetainedOwnedEncounter() const
@@ -329,23 +316,21 @@ bool AOGWorldPresentationHud::DrawOwnedLuminousCombatSurface(
         return false;
 
     const FOGCombatUnitState& Acting = State.Units[ActingIndex];
-    const FOGCombatUnitState* Owned = State.Units.FindByPredicate(
-        [&Controlled](const FOGCombatUnitState& U)
-        { return U.UnitEntityId == Controlled; });
-    // ReadControlledCanonicalBattleUnit already proves the actual locally
-    // possessed Ruler's live actor/interaction/battle unit binding. Owned
-    // Manifestations retain their stricter original character/source checks.
-    const bool bActualRuler=Controlled==Session->BoundRulerId &&
-        !Session->SelectedManifestationId.IsValid();
-    if (!Owned || (!bActualRuler &&
-        !MatchesActualOwnedLuminousBody(Character, *Session, *Owned))) return false;
-    const auto* Contact =
-        Character->FindComponentByClass<UOGTurnContactActionComponent>();
-    const bool bWaitingForRealContact =
-        Contact && Contact->IsAwaitingAuthoredContact();
-    const bool bOwnTurn =
-        (State.ExecutionMode == EOGCombatExecutionMode::World ||
-         Acting.UnitEntityId == Owned->UnitEntityId) &&
+    // Exactly the same actual owned source proof as native UMG. Possession
+    // is not necessarily the next party member entitled to execute a turn.
+    FOGEntityId CommandSource;
+    AActor* SourceBody=nullptr;
+    FString SourceError;
+    bool bSourceReady=Character->ReadPlayerBattleCommandSource(CommandSource,SourceBody,SourceError) &&
+        IsValid(SourceBody);
+    const auto* Owned=State.Units.FindByPredicate([&](const auto& U)
+        { return U.UnitEntityId==(bSourceReady?CommandSource:Controlled); });
+    if (!Owned) return false;
+    if (!bSourceReady) SourceBody=nullptr;
+    const auto* Contact=SourceBody?SourceBody->FindComponentByClass<UOGTurnContactActionComponent>():nullptr;
+    const bool bWaitingForRealContact=Contact && Contact->IsAwaitingAuthoredContact();
+    const bool bOwnTurn=bSourceReady &&
+        (State.ExecutionMode==EOGCombatExecutionMode::World || Acting.UnitEntityId==Owned->UnitEntityId) &&
         Owned->CanAct() && !bWaitingForRealContact;
 
     // Track REAL native visual actors separately from the executor roster.
@@ -470,8 +455,8 @@ bool AOGWorldPresentationHud::DrawOwnedLuminousCombatSurface(
     // canvas. Never display form-shaped controls without a real installed
     // executor, and never translate a button into a different form's skill.
     FOGNativeBattleCommandSet NativeCommands;
-    FString CommandError;
-    if (!Character->ReadOwnedLuminousBattleCommands(NativeCommands,CommandError))
+    FString CommandError=SourceError;
+    if (!bSourceReady || !FOGNativeBattleCommands::BuildFor(*Owned,NativeCommands,CommandError))
     {
         DrawGameText(CommandError.IsEmpty()
             ? TEXT("No executable native combat kit is installed.") : CommandError,
@@ -481,11 +466,11 @@ bool AOGWorldPresentationHud::DrawOwnedLuminousCombatSurface(
     // The fallback canvas and native UMG must agree that an authored turn
     // contact can actually play on this possessed character's genuine rig.
     const UOGCharacterAppearanceComponent* Appearance =
-        Character->FindComponentByClass<UOGCharacterAppearanceComponent>();
+        SourceBody->FindComponentByClass<UOGCharacterAppearanceComponent>();
     const UOGSharedMotionControllerComponent* SourceMotion =
         Appearance ? Appearance->GetMotionController() : nullptr;
     if (!SourceMotion)
-        SourceMotion=Character->FindComponentByClass<UOGSharedMotionControllerComponent>();
+        SourceMotion=SourceBody->FindComponentByClass<UOGSharedMotionControllerComponent>();
     const bool bTurnMode = State.ExecutionMode==EOGCombatExecutionMode::Turn;
     const int32 CommandCount=NativeCommands.Commands.Num();
     if (CommandCount>0)

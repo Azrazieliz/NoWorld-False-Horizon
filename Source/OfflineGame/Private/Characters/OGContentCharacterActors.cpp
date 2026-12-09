@@ -109,7 +109,13 @@ void AOGContentPlayableCharacter::HandleResolvedCombatAction(const FOGResolvedCo
     if (bUltimate && !Branch.IsEmpty()) Key += TEXT(".") + Branch.ToLower();
     if (!Mode.IsEmpty()) Key += TEXT(".") + Mode.ToLower();
     const FName Registered=Battle->ResolveNativeAbilityMotion(*Unit,Action.SkillId);
-    const FName Semantic = Authored ? *Authored : !Registered.IsNone() ? Registered : FName(*Key);
+    const FName Unbranched=Authored?*Authored:!Registered.IsNone()?Registered:FName(*Key);
+    const FName Semantic=FOGNativeBattleCommands::MotionForResolvedAction(*Unit,Action,Unbranched);
+    if (Semantic.IsNone())
+    {
+        UE_LOG(LogTemp,Warning,TEXT("Accepted combat action has no exact authored motion variant."));
+        return;
+    }
     FString Error;
     UOGSharedMotionControllerComponent* ActionMotion = Appearance->GetMotionController();
     if (!ActionMotion || !ActionMotion->EnqueueCombatAction(Semantic,Battle->GetState().BattleId,Action.ActionId))

@@ -116,7 +116,8 @@ bool FOGRegisteredNativeBattleCommandProviderTest::RunTest(const FString& Parame
     const FOGContentId Identity(TEXT("test:independent.identity"));
     const FOGContentId Version(TEXT("test:independent.version"));
     const FOGContentId Skill(TEXT("test:independent.skill"));
-    FOGCombatUnitState Source; Source.IdentityId=Identity; Source.SkillSet.CurrentForm=Version;
+    FOGCombatUnitState Source; Source.UnitEntityId=FOGEntityId::NewId();
+    Source.IdentityId=Identity; Source.SkillSet.CurrentForm=Version;
     Source.SkillSet.ActiveSkills.Add(Skill);
     const auto Kit=Source.SkillSet;
     auto Provider=[Kit,Skill](const FOGCombatUnitState&,FOGNativeBattleCommandSet& Set,FString&)
@@ -132,6 +133,21 @@ bool FOGRegisteredNativeBattleCommandProviderTest::RunTest(const FString& Parame
     TestFalse(TEXT("Duplicate Version cannot replace its owner"),FOGNativeBattleCommands::RegisterNativeProvider(Identity,Version,Provider));
     TestTrue(TEXT("Independent kit exposes its registered command"),FOGNativeBattleCommands::BuildFor(Source,Set,Error));
     TestEqual(TEXT("One genuine provider command"),Set.Commands.Num(),1);
+    FOGResolvedCombatAction Motion;
+    if (!Set.Commands.IsEmpty())
+    {
+        Set.Commands[0].BuildAction(Source,{},Motion);
+        const FName ExactFallback(TEXT("Combat.Independent.Unbranched"));
+        TestEqual(TEXT("Unbranched authored source keeps its own motion"),
+            FOGNativeBattleCommands::MotionForResolvedAction(Source,Motion,ExactFallback),ExactFallback);
+        Motion.ResolutionJson=TEXT("{\"branch\":\"different\"}");
+        TestTrue(TEXT("A different branch cannot borrow the unbranched motion"),
+            FOGNativeBattleCommands::MotionForResolvedAction(Source,Motion,ExactFallback).IsNone());
+        Motion.ResolutionJson=TEXT("{}");
+        Motion.SourceUnitId=FOGEntityId::NewId();
+        TestTrue(TEXT("A different participant cannot borrow this native motion"),
+            FOGNativeBattleCommands::MotionForResolvedAction(Source,Motion,ExactFallback).IsNone());
+    }
     Source.IdentityId=FOGContentId(TEXT("test:unrelated.identity"));
     TestFalse(TEXT("A different Identity cannot borrow a provider"),FOGNativeBattleCommands::BuildFor(Source,Set,Error));
     TestTrue(TEXT("Failed resolution exposes no commands"),Set.Commands.IsEmpty());
