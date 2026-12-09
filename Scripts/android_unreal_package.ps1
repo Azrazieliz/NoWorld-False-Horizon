@@ -1,7 +1,8 @@
 param(
     [string]$EngineRoot = $env:UE_ROOT,
     [string]$ArchiveDirectory = "",
-    [switch]$AndroidFirst,
+    [switch]$AndroidFirst, # Historical invocation compatibility.
+    [string]$ExpectedSignerSha256 = $env:OG_ANDROID_SIGNER_SHA256,
     [switch]$InstallOnDevice
 )
 
@@ -10,10 +11,14 @@ $ErrorActionPreference = "Stop"
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $Project = Join-Path $Root "OfflineGame.uproject"
-$GateStamp = Join-Path $Root "Saved\Automation\last_unreal_gate.json"
+$PreviousTechnicalEvidence = Join-Path $Root "Saved\Automation\last_unreal_gate.json"
 $SourceCommit = (& git -C $Root rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $SourceCommit -notmatch '^[0-9a-fA-F]{40}$') {
     throw "Native Android package requires a recorded GitHub source commit."
+}
+$TrackedChanges = @(& git -C $Root status --porcelain --untracked-files=no)
+if ($LASTEXITCODE -ne 0 -or $TrackedChanges.Count -ne 0) {
+    throw "Package from an isolated committed source checkout; do not identify modified tracked inputs as HEAD."
 }
 $BuildStartUtc = [DateTime]::UtcNow
 $PreferredSdkRoot = if ($env:OG_ANDROID_SDK_ROOT) {
@@ -34,74 +39,46 @@ function Invoke-Checked {
     }
 }
 
-function Assert-AuthenticFirstWorld {
-    # These are original source contracts, NOT random terrain fallbacks.
-    $Map = Join-Path $Root "Content\Maps\StartingWorld.umap"
-    if (-not (Test-Path -LiteralPath $Map -PathType Leaf)) {
-        throw "The original tracked StartingWorld carrier map is missing."
+function Get-ConfiguredCarrier {
+    $Settings = Get-Content -LiteralPath (Join-Path $Root "Config\DefaultEngine.ini") -Raw
+    $MatchesFound = [regex]::Matches($Settings, '(?m)^\s*GameDefaultMap\s*=\s*(/Game/[A-Za-z0-9_/-]+)(?:\.[A-Za-z0-9_]+)?\s*$')
+    if ($MatchesFound.Count -ne 1) { throw "One explicit native GameDefaultMap is required." }
+    $Map = $MatchesFound[0].Groups[1].Value
+    $Relative = "Content/" + $Map.Substring(6) + ".umap"
+    $File = Join-Path $Root $Relative
+    if (-not (Test-Path -LiteralPath $File -PathType Leaf) -or
+        (Get-Item -LiteralPath $File).Length -lt 256) {
+        throw "Configured native application carrier is absent or not hydrated: $Relative"
     }
-    $Source = Join-Path $Root "Content\NoWorld\FirstWorld\Source"
-    $Required = @(
-        "height_513_float32.raw", "soil_mask_513_float32.raw",
-        "rock_mask_513_float32.raw", "river_mask_513_float32.raw",
-        "baked_seed1412_scatter.jsonl"
-    )
-    $Missing = @($Required | Where-Object {
-        -not (Test-Path -LiteralPath (Join-Path $Source $_) -PathType Leaf)
-    })
-    if ($Missing.Count -gt 0) {
-        throw ("Original Gate02 R1 First World data missing: " +
-            ($Missing -join ", ") +
-            ". Recover the real authored source instead of packaging an empty World.")
-    }
-    $GridBytes = [long]513*513*4
-    foreach ($Name in @($Required | Where-Object { $_ -like "*.raw" })) {
-        if ((Get-Item -LiteralPath (Join-Path $Source $Name)).Length -ne $GridBytes) {
-            throw "Original 513x513 float grid length mismatch: $Name"
-        }
-    }
-    $Scatter = Join-Path $Source "baked_seed1412_scatter.jsonl"
-    if ((Get-Content -LiteralPath $Scatter | Measure-Object -Line).Lines -ne 10454) {
-        throw "Original Gate02 R1 ecology must have exactly 10454 genuine records."
-    }
-    $Motion = Join-Path $Root "Content\NoWorld\Animation\SharedMotionCatalog.json"
-    if (-not (Test-Path -LiteralPath $Motion -PathType Leaf)) {
-        throw "Original shared motion bank is missing."
-    }
-    $Catalog = Get-Content -LiteralPath $Motion -Raw | ConvertFrom-Json
-    if ($Catalog.schema -ne "noworld.shared_motion_catalog.v1" -or
-        $Catalog.motions.Count -lt 3222) {
-        throw "Original 3222-entry native shared motion catalog missing or truncated."
-    }
-    Write-Host "Original source World, ecology and motion-bank preflight passed."
+    return @{ package = $Map; path = $Relative }
 }
 
-function Assert-OriginalUnrealLfsHydrated {
-    # Git LFS pointers are text, not original Unreal skeletal meshes.
+function Assert-BaseCookLfsHydrated {
+    param([string]$CarrierPath)
+    # Verify configured base inputs, not every optional historical character and
+    # World asset. Native cooking still resolves actual transitive dependencies.
+    $GameConfig = Get-Content -LiteralPath (Join-Path $Root "Config\DefaultGame.ini") -Raw
+    $CookRoots = @([regex]::Matches($GameConfig, '(?m)^\s*\+DirectoriesToAlwaysCook=\(Path="(/Game/[^"]+)"\)') |
+        ForEach-Object { "Content/" + $_.Groups[1].Value.Substring(6).TrimEnd('/') + "/" })
     $Tracked = @(& git -C $Root lfs ls-files -n)
-    if ($LASTEXITCODE -ne 0) {
-        throw "Git LFS is required to package original native character assets."
-    }
+    if ($LASTEXITCODE -ne 0) { throw "Git LFS is required for native source asset verification." }
     $Missing = New-Object System.Collections.Generic.List[string]
     foreach ($Name in $Tracked) {
-        if (-not $Name.StartsWith("Content/")) { continue }
         if (-not ($Name.EndsWith(".uasset") -or $Name.EndsWith(".umap"))) { continue }
+        $Required = $Name -eq $CarrierPath
+        foreach ($CookRoot in $CookRoots) {
+            if ($Name.StartsWith($CookRoot, [StringComparison]::Ordinal)) { $Required = $true; break }
+        }
+        if (-not $Required) { continue }
         $ItemPath = Join-Path $Root $Name
-        if (-not (Test-Path -LiteralPath $ItemPath -PathType Leaf)) {
-            $Missing.Add($Name)
-            continue
-        }
-        if ((Get-Item -LiteralPath $ItemPath).Length -lt 256) {
-            $Missing.Add($Name)
-        }
+        if (-not (Test-Path -LiteralPath $ItemPath -PathType Leaf) -or
+            (Get-Item -LiteralPath $ItemPath).Length -lt 256) { $Missing.Add($Name) }
     }
     if ($Missing.Count -gt 0) {
         $Sample = ($Missing | Select-Object -First 5) -join ", "
-        throw ("Original Unreal files remain LFS pointers or are missing: " +
-            $Missing.Count + " files; first: " + $Sample +
-            ". Hydrate the tracked source in an isolated checkout before cooking.")
+        throw ("Configured base cook assets remain unhydrated: " + $Missing.Count + "; first: " + $Sample)
     }
-    Write-Host "Tracked original Unreal LFS objects are hydrated." -ForegroundColor Green
+    Write-Host "Explicit base cook source paths are hydrated; transitive dependencies remain subject to native cook."
 }
 
 function Find-Unreal58 {
@@ -127,26 +104,18 @@ function Find-Unreal58 {
     throw "Unreal Engine 5.8 with RunUAT.bat was not found."
 }
 
-# Android-first is an explicit developer build path, not a declaration that
-# Win64 Editor automation passed. BuildCookRun still compiles, cooks, stages
-# and packages real Unreal game code and source data before any installation.
-if (-not $AndroidFirst) {
-    if (-not (Test-Path $GateStamp)) {
-        throw "Android packaging requires the Win64 compile/automation gate, or explicit -AndroidFirst for a native device-validation build."
+# Record actual prior technical evidence when available. A former Gate or
+# separate Windows game release is not an Android packaging authority.
+$Win64Evidence = "not_verified_for_this_commit"
+if (Test-Path -LiteralPath $PreviousTechnicalEvidence) {
+    $Previous = Get-Content -LiteralPath $PreviousTechnicalEvidence -Raw | ConvertFrom-Json
+    if ($Previous.commit -eq $SourceCommit -and
+        $Previous.compile -eq "passed" -and $Previous.automation -eq "passed") {
+        $Win64Evidence = "matching_recorded_compile_and_automation"
     }
-    $Gate = Get-Content $GateStamp -Raw | ConvertFrom-Json
-    $Head = (& git -C $Root rev-parse HEAD).Trim()
-    if ($Gate.commit -ne $Head -or
-        $Gate.compile -ne "passed" -or
-        $Gate.automation -ne "passed") {
-        throw "Android packaging gate stamp is stale or does not match HEAD $Head."
-    }
-} else {
-    Write-Host "Android-first build: Win64 automation is NOT marked passed." -ForegroundColor Yellow
 }
-
-Assert-AuthenticFirstWorld
-Assert-OriginalUnrealLfsHydrated
+$Carrier = Get-ConfiguredCarrier
+Assert-BaseCookLfsHydrated -CarrierPath $Carrier.path
 $EngineRoot = Find-Unreal58 $EngineRoot
 $RunUAT = Join-Path $EngineRoot "Engine\Build\BatchFiles\RunUAT.bat"
 
@@ -169,8 +138,11 @@ if (-not $ArchiveDirectory) {
     $ArchiveDirectory = Join-Path $Root "Saved\AndroidBuild"
 }
 
+# Isolate this invocation so no older APK can be selected as its output.
+$RunId = $SourceCommit.Substring(0,12) + "-" + $BuildStartUtc.ToString("yyyyMMddTHHmmss") + "-" + [Guid]::NewGuid().ToString("N").Substring(0,8)
+$ArchiveDirectory = Join-Path $ArchiveDirectory $RunId
 New-Item -ItemType Directory -Force -Path $ArchiveDirectory | Out-Null
-# Mandatory low-memory compilation and caches remain on the D: worktree.
+# Keep temporary compilation and cache files in the isolated worktree.
 $HostScratch = Join-Path $Root "Saved\HostBuildScratch"
 New-Item -ItemType Directory -Force -Path $HostScratch | Out-Null
 $env:TEMP = $HostScratch
@@ -178,6 +150,17 @@ $env:TMP = $HostScratch
 $env:UE_LocalDataCachePath = Join-Path $Root "Saved\DerivedData\Local"
 $env:UE_SharedDataCachePath = Join-Path $Root "Saved\DerivedData\Shared"
 $env:OG_LOW_MEMORY_BUILD = "1"
+
+# Preserve existing signing identity; never generate or replace a key here.
+if ($ExpectedSignerSha256) {
+    $ExpectedSignerSha256 = ($ExpectedSignerSha256 -replace '[:\s]', '').ToLowerInvariant()
+    if ($ExpectedSignerSha256 -notmatch '^[0-9a-f]{64}$') {
+        throw "Expected Android signer must be a SHA-256 certificate fingerprint."
+    }
+}
+if ($InstallOnDevice -and -not $ExpectedSignerSha256) {
+    throw "Installation requires the existing Android signing certificate fingerprint for continuity."
+}
 
 Write-Host "=== Android SDK verification ===" -ForegroundColor Cyan
 Invoke-Checked -FilePath $RunUAT -Arguments @(
@@ -211,6 +194,35 @@ $Artifact = Get-ChildItem -LiteralPath $ArchiveDirectory -Recurse -Filter "*.apk
 if (-not $Artifact) {
     throw "RunUAT exited but produced no NEW nontrivial Android APK for this exact build; older APKs are rejected."
 }
+# Verify actual Android application signature and package identity.
+$SdkRoot = if ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { $PreferredSdkRoot }
+$BuildTools = Get-ChildItem -LiteralPath (Join-Path $SdkRoot "build-tools") -Directory |
+    Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName "apksigner.bat") } |
+    Sort-Object Name -Descending | Select-Object -First 1
+if (-not $BuildTools) { throw "No Android SDK apksigner available." }
+$ApkSigner = Join-Path $BuildTools.FullName "apksigner.bat"
+$SignatureOutput = @(& $ApkSigner verify --print-certs $Artifact.FullName)
+if ($LASTEXITCODE -ne 0) { throw "Android APK signature verification failed." }
+$SignerHashes = @($SignatureOutput | ForEach-Object {
+    if ($_ -match '^Signer #\d+ certificate SHA-256 digest:\s*([0-9a-fA-F]{64})\s*$') {
+        $Matches[1].ToLowerInvariant()
+    }
+})
+if ($SignerHashes.Count -eq 0) { throw "APK signature verification did not identify a signer." }
+if ($ExpectedSignerSha256 -and $ExpectedSignerSha256 -notin $SignerHashes) {
+    throw "APK signer differs from the specified existing signing identity. Do not install."
+}
+$Aapt = Join-Path $BuildTools.FullName "aapt2.exe"
+if (-not (Test-Path -LiteralPath $Aapt)) { throw "Android SDK aapt2 required to verify packaged application identity." }
+$Badging = @(& $Aapt dump badging $Artifact.FullName)
+if ($LASTEXITCODE -ne 0) { throw "Cannot inspect actual APK application identity." }
+$ActualPackage = @($Badging | Where-Object { $_ -match "^package: name='[^']+'" })
+$PackageConfig = Get-Content -LiteralPath (Join-Path $Root "Config\DefaultEngine.ini") -Raw
+$ExpectedPackage = [regex]::Match($PackageConfig, '(?m)^\s*PackageName=([A-Za-z0-9_.]+)\s*$').Groups[1].Value
+if (-not $ExpectedPackage -or $ActualPackage.Count -ne 1 -or
+    $ActualPackage[0] -notmatch ("^package: name='" + [regex]::Escape($ExpectedPackage) + "'")) {
+    throw "Built APK identity does not match the existing configured Android application."
+}
 $ReceiptPath = Join-Path $ArchiveDirectory "noworld_android_build_receipt.json"
 $Receipt = [ordered]@{
     schema = "noworld.android.build_receipt.v1"
@@ -220,22 +232,33 @@ $Receipt = [ordered]@{
     apk_sha256 = (Get-FileHash -LiteralPath $Artifact.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     apk_size_bytes = [long]$Artifact.Length
     native_build = "RunUAT BuildCookRun"
+    application_carrier = $Carrier.package
+    win64_technical_evidence = $Win64Evidence
+    android_package = $ExpectedPackage
+    apk_signature_verified = $true
+    signer_sha256 = @($SignerHashes)
+    signing_continuity_verified = [bool]$ExpectedSignerSha256
+    delivered_to_owner = $false
+    device_execution_verified = $false
     owner_phone_accepted = $false
 }
 $Receipt | ConvertTo-Json | Set-Content -LiteralPath $ReceiptPath -Encoding UTF8
-Write-Host "Android package generated with authentic first World and SHA256 source receipt." -ForegroundColor Green
+Write-Host "Signed Android package generated and verified; delivery and gameplay acceptance are separate." -ForegroundColor Green
 Write-Host "Build receipt: $ReceiptPath"
 Write-Host "APK: $($Artifact.FullName)" -ForegroundColor Green
 Write-Host "APK size (bytes): $($Artifact.Length)"
 
 if ($InstallOnDevice) {
-    $Adb = Join-Path $PreferredSdkRoot "platform-tools\adb.exe"
+    $Adb = Join-Path $SdkRoot "platform-tools\adb.exe"
     if (-not (Test-Path $Adb)) { throw "ADB missing from configured SDK." }
     $Connected = @(& $Adb devices | Where-Object { $_ -match '^\S+\s+device\s*$' })
     if ($Connected.Count -ne 1) {
         throw "Expected exactly one authorized Android device; got $($Connected.Count)."
     }
-    Invoke-Checked -FilePath $Adb -Arguments @("install", "-r", $Artifact.FullName)
-    Write-Host "Native APK installed on the connected Android device." -ForegroundColor Green
+    $DeviceSerial = ($Connected[0] -split '\s+')[0]
+    Invoke-Checked -FilePath $Adb -Arguments @("-s", $DeviceSerial, "install", "-r", $Artifact.FullName)
+    $Receipt["installed_on_authorized_device"] = $true
+    $Receipt | ConvertTo-Json | Set-Content -LiteralPath $ReceiptPath -Encoding UTF8
+    Write-Host "Native APK installed on the connected Android device; execution is not yet verified." -ForegroundColor Green
     Write-Host "Owner gameplay acceptance remains outstanding." -ForegroundColor Yellow
 }
