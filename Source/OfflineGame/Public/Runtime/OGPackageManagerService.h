@@ -21,6 +21,10 @@ public:
         const FOGContentPackageRecord& Package,
         FString& OutError);
 
+    /** Replace the installed revision and its complete trusted dependency declaration atomically. */
+    bool RegisterPackageWithDependencies(const FOGContentPackageRecord& Package,
+        const TArray<FOGPackageDependencyRecord>& Dependencies,FString& OutError);
+
     bool SetDependency(
         const FOGPackageDependencyRecord& Dependency,
         FString& OutError);
@@ -45,7 +49,7 @@ public:
 
 private:
     bool ValidateDependencyGraphInternal(
-        const FOGContentId* ActivationTarget,
+        const FOGContentId* GraphRoot,bool bRequireActivation,
         FString& OutError) const;
 
     bool DeactivatePackageAndDependents(

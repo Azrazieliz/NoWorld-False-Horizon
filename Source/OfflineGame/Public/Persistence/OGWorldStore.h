@@ -350,6 +350,9 @@ public:
         TArray<FOGContentPackageRecord>&, FString&) const = 0;
     virtual bool UpsertPackageDependency(
         const FOGPackageDependencyRecord&, FString&) = 0;
+    /** Replacement is only legal within the native installation transaction. */
+    virtual bool ClearPackageDependencies(const FOGContentId&,FString& Error)
+    { Error=TEXT("This store does not support transactional dependency replacement."); return false; }
     virtual bool ListPackageDependencies(
         const FOGContentId&, TArray<FOGPackageDependencyRecord>&, FString&) const = 0;
 

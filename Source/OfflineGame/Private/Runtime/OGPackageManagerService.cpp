@@ -47,6 +47,32 @@ bool FOGPackageManagerService::RegisterPackage(
     return true;
 }
 
+bool FOGPackageManagerService::RegisterPackageWithDependencies(const FOGContentPackageRecord& Package,
+    const TArray<FOGPackageDependencyRecord>& Dependencies,FString& Error)
+{
+    Error.Reset();
+    TSet<FOGContentId> Seen;
+    for (const auto& Edge:Dependencies)
+    {
+        if (Edge.PackageId!=Package.PackageId || !Edge.DependencyPackageId.IsValid() ||
+            Edge.DependencyPackageId==Package.PackageId || Edge.MinimumVersion<=0 || Seen.Contains(Edge.DependencyPackageId))
+        { Error=TEXT("Invalid or duplicate trusted installation dependency."); return false; }
+        Seen.Add(Edge.DependencyPackageId);
+    }
+    if (!Store.BeginTransaction(Error)) return false;
+    const auto Rollback=[&]()
+    {
+        FString Failure;
+        if (!Store.RollbackTransaction(Failure)) Error+=TEXT(" Dependency replacement rollback failed: ")+Failure;
+        return false;
+    };
+    if (!RegisterPackage(Package,Error) || !Store.ClearPackageDependencies(Package.PackageId,Error)) return Rollback();
+    for (const auto& Edge:Dependencies)
+        if (!Store.UpsertPackageDependency(Edge,Error)) return Rollback();
+    if (!ValidateDependencyGraphInternal(&Package.PackageId,false,Error) || !Store.CommitTransaction(Error)) return Rollback();
+    return true;
+}
+
 bool FOGPackageManagerService::SetDependency(
     const FOGPackageDependencyRecord& Dependency,
     FString& OutError)
@@ -60,8 +86,7 @@ bool FOGPackageManagerService::SetDependency(
     if (!Store.UpsertPackageDependency(
             Dependency,
             OutError) ||
-        !ValidateDependencyGraph(
-            OutError))
+        !ValidateDependencyGraphInternal(&Dependency.PackageId,false,OutError))
     {
         FString RollbackError;
         Store.RollbackTransaction(
@@ -323,12 +348,12 @@ bool FOGPackageManagerService::ValidateDependencyGraph(
     FString& OutError) const
 {
     return ValidateDependencyGraphInternal(
-        nullptr,
+        nullptr,false,
         OutError);
 }
 
 bool FOGPackageManagerService::ValidateDependencyGraphInternal(
-    const FOGContentId* ActivationTarget,
+    const FOGContentId* GraphRoot,bool bRequireActivation,
     FString& OutError) const
 {
     OutError.Reset();
@@ -423,23 +448,23 @@ bool FOGPackageManagerService::ValidateDependencyGraphInternal(
             return true;
         };
 
-    for (const FOGContentPackageRecord& Package :
-         Packages)
+    // Activation and dependency edits validate their own closure. An inactive
+    // broken/unavailable unrelated package cannot disable the rest of the game.
+    // The explicit whole-graph validator remains available for diagnostics.
+    if (GraphRoot)
     {
-        if (!VisitForCycle(
-                Package.PackageId))
-        {
-            return false;
-        }
+        if (!VisitForCycle(*GraphRoot)) return false;
     }
-
-    if (!ActivationTarget)
+    else
     {
-        return true;
+        for (const auto& Package:Packages)
+            if (!VisitForCycle(Package.PackageId)) return false;
     }
+    if (!bRequireActivation) return true;
+    if (!GraphRoot) { OutError=TEXT("Activation requires a graph root."); return false; }
 
     const FOGContentPackageRecord* Target =
-        ById.Find(*ActivationTarget);
+        ById.Find(*GraphRoot);
     if (!Target)
     {
         OutError =
@@ -504,7 +529,7 @@ bool FOGPackageManagerService::ValidateDependencyGraphInternal(
         };
 
     return ValidateReady(
-        *ActivationTarget);
+        *GraphRoot);
 }
 
 bool FOGPackageManagerService::DeactivatePackageAndDependents(
@@ -590,7 +615,7 @@ bool FOGPackageManagerService::ActivatePackage(
     }
 
     if (!ValidateDependencyGraphInternal(
-            &PackageId,
+            &PackageId,true,
             OutError))
     {
         return false;

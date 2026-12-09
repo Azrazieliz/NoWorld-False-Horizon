@@ -315,6 +315,20 @@ bool FOGSQLiteWorldStore::UpsertPackageDependency(
     return bSucceeded;
 }
 
+bool FOGSQLiteWorldStore::ClearPackageDependencies(const FOGContentId& Id,FString& Error)
+{
+    Error.Reset();
+    if (!Id.IsValid() || !IsWriteTransactionActive())
+    { Error=TEXT("Package dependency replacement requires a valid identity and an active installation transaction."); return false; }
+    sqlite3_stmt* Statement=nullptr;
+    if (sqlite3_prepare_v2(Database,"DELETE FROM package_dependencies WHERE package_id=?;",-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare package dependency replacement")); return false; }
+    const bool bOk=BindP14Text(Statement,1,Id.ToString()) && sqlite3_step(Statement)==SQLITE_DONE;
+    if (!bOk) Error=LastError(TEXT("Clear package dependencies for replacement"));
+    sqlite3_finalize(Statement);
+    return bOk;
+}
+
 bool FOGSQLiteWorldStore::ListPackageDependencies(
     const FOGContentId& PackageId,
     TArray<FOGPackageDependencyRecord>& OutDependencies,

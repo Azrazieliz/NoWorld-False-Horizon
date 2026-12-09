@@ -111,6 +111,57 @@ FPakPlatformFile* PakBackend()
 {
     return static_cast<FPakPlatformFile*>(FPlatformFileManager::Get().FindPlatformFile(FPakPlatformFile::GetTypeName()));
 }
+// Serialized form of the existing FOGContentPackageManifest::Dependencies.
+// Native receipt binds the entire JSON, including these exact minimum versions.
+// A missing declaration means no dependencies, never an imported wildcard.
+bool ParseTrustedDependencies(const FString& Json,const FOGContentId& PackageId,
+    TArray<FOGPackageDependencyRecord>& Out,FString& Error)
+{
+    Out.Reset();
+    TSharedPtr<FJsonObject> Root;
+    if (!PackageId.IsValid() || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Root) || !Root)
+    { Error=TEXT("Invalid trusted package dependency manifest."); return false; }
+    if (!Root->HasField(TEXT("dependencies"))) return true;
+    const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+    if (!Root->TryGetArrayField(TEXT("dependencies"),Rows) || !Rows)
+    { Error=TEXT("Package dependencies must be an array."); return false; }
+    TSet<FOGContentId> Seen;
+    for (const auto& Value:*Rows)
+    {
+        const TSharedPtr<FJsonObject>* Row=nullptr;
+        FString Id;
+        double Minimum=0.;
+        if (!Value || !Value->TryGetObject(Row) || !Row || !Row->IsValid() ||
+            !(*Row)->TryGetStringField(TEXT("package_id"),Id) ||
+            !(*Row)->TryGetNumberField(TEXT("minimum_version"),Minimum) ||
+            !FMath::IsFinite(Minimum) || Minimum<1. || Minimum>MAX_int32 ||
+            Minimum!=static_cast<int32>(Minimum))
+        { Error=TEXT("A trusted dependency requires package_id and an exact positive minimum_version."); return false; }
+        FOGPackageDependencyRecord Edge;
+        Edge.PackageId=PackageId; Edge.DependencyPackageId=FOGContentId(MoveTemp(Id)); Edge.MinimumVersion=static_cast<int32>(Minimum);
+        if (!Edge.DependencyPackageId.IsValid() || Edge.DependencyPackageId==PackageId || Seen.Contains(Edge.DependencyPackageId))
+        { Error=TEXT("Invalid, duplicate or self-referential package dependency."); return false; }
+        Seen.Add(Edge.DependencyPackageId); Out.Add(MoveTemp(Edge));
+    }
+    return true;
+}
+
+bool VerifyTrustedDependencies(IOGWorldStore& Store,const FOGContentPackageRecord& Package,FString& Error)
+{
+    TArray<FOGPackageDependencyRecord> Expected,Actual;
+    if (!ParseTrustedDependencies(Package.ManifestJson,Package.PackageId,Expected,Error) ||
+        !Store.ListPackageDependencies(Package.PackageId,Actual,Error)) return false;
+    TMap<FOGContentId,int32> ById;
+    for (const auto& Edge:Expected) ById.Add(Edge.DependencyPackageId,Edge.MinimumVersion);
+    if (Actual.Num()==Expected.Num() && !Actual.ContainsByPredicate([&](const auto& Edge)
+        {
+            const int32* Required=ById.Find(Edge.DependencyPackageId);
+            return !Required || *Required!=Edge.MinimumVersion;
+        })) return true;
+    Error=TEXT("Canonical dependency records do not match the native-approved package manifest.");
+    return false;
+}
+
 bool ParseBundlePaths(const FString& Json,TArray<FSoftObjectPath>& Out,FString& Error)
 {
     Out.Reset();
@@ -150,7 +201,7 @@ bool PakOwnsAsset(const FPakFile& Pak,const FSoftObjectPath& Path,const TCHAR* E
 // authored data under the project Content root, but may never patch base files.
 bool InspectCompletePakIndex(FPakFile& Pak,FOGOptionalPackageContainer& Container,FString& Error)
 {
-    if (!Pak.IsValid() || !Pak.HasFilenames())
+    if (!Pak.IsValid() || (!Pak.HasFilenames() && Pak.GetNumFiles()!=0))
     { Error=TEXT("Optional content requires a complete named pak index; pruned or invalid indexes cannot prove ownership."); return false; }
     FString ContentRoot=Normalize(FPaths::ProjectContentDir());
     if (ContentRoot.IsEmpty())
@@ -196,7 +247,7 @@ bool InspectCompletePakIndex(FPakFile& Pak,FOGOptionalPackageContainer& Containe
             const bool bHeader=Ext==TEXT("uasset") || Ext==TEXT("umap");
             const bool bSidecar=Ext==TEXT("uexp") || Ext==TEXT("ubulk") || Ext==TEXT("uptnl");
             if (!bHeader && !bSidecar) continue;
-            FString Stem=FPaths::ChangeExtension(ContentRelative,TEXT(""));
+            FString Stem=ContentRelative.LeftChop(Ext.Len()+1);
             if (Ext==TEXT("ubulk") && Stem.EndsWith(TEXT(".m"))) Stem.LeftChopInline(2);
             const FString LongName=TEXT("/Game/")+Stem;
             if (!FPackageName::IsValidLongPackageName(LongName))
@@ -313,8 +364,7 @@ bool FOGLocallyInstalledPackageProvider::Verify(const FOGContentPackageRecord& P
     FOGOptionalPackageContainer Resolved;
     if (!Resolve(Package, Resolved, Error) || Resolved.VerificationIdentity != Container.VerificationIdentity ||
         !FPaths::IsSamePath(Resolved.Filename, Container.Filename) ||
-        Resolved.Format!=Container.Format || Resolved.MountOrder!=Container.MountOrder ||
-        Resolved.ClaimedObjectPackages!=Container.ClaimedObjectPackages)
+        Resolved.Format!=Container.Format || Resolved.MountOrder!=Container.MountOrder)
     { if (Error.IsEmpty()) Error = TEXT("Installation provenance changed during optional acquisition."); return false; }
     if (HasIoStoreCompanion(Container.Filename))
     { Error = TEXT("IoStore companions are unsupported by the optional pak host."); return false; }
@@ -335,6 +385,10 @@ bool FOGLocallyInstalledPackageProvider::Verify(const FOGContentPackageRecord& P
     for (const auto& Region:Regions)
         if (!PakOwnsAsset(*Pak,Region.Level,TEXT(".umap")))
         { Error=TEXT("Declared World map is not in the verified pak: ")+Region.Level.ToString(); return false; }
+    // Claims are derived anew from the trusted manifest and actual bytes, not
+    // from a caller's cached or imported enumeration.
+    Container.ClaimedObjectPackages=Resolved.ClaimedObjectPackages;
+    Container.ClaimedFiles.Reset();
     if (!InspectCompletePakIndex(*Pak,Container,Error)) return false;
     VerifiedPaths.FindOrAdd(Package.PackageId).Add(Container.Filename);
     return true;
@@ -392,13 +446,13 @@ bool FOGLocallyInstalledPackageProvider::CanUnload(const FOGContentId& Id, FStri
 }
 FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallbacks(IOGWorldStore& Store)
 {
-    (void)Store; // Callbacks use native receipts; the host retains the canonical lifecycle authority.
     FOGOptionalPackageHostCallbacks Result;
     // This classification grants no mount authority: only already engine/cooked embedded assets resolve.
     Result.UsesContainer = [](const FOGContentPackageRecord& Package)
     { return !Package.InstallUri.IsEmpty() && !Package.InstallUri.StartsWith(TEXT("embedded:"), ESearchCase::CaseSensitive); };
     Result.ResolveContainer = [this](const auto& P, auto& C, auto& E) { return Resolve(P, C, E); };
-    Result.VerifyArtifact = [this](const auto& P, auto& C, auto& E) { return Verify(P, C, E); };
+    Result.VerifyArtifact = [this,&Store](const auto& P, auto& C, auto& E)
+    { return VerifyTrustedDependencies(Store,P,E) && Verify(P,C,E); };
     Result.CanTakeOwnership = [this](const auto& C, auto& E) { return CanTakeOwnership(C, E); };
     Result.CanUnload = [this](const auto& Id, auto& E) { return CanUnload(Id, E); };
     Result.DidMount = [this](const FOGContentId& Id, const FOGOptionalPackageContainer& Container, IPakFile* Pak)
@@ -481,6 +535,8 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     TSharedPtr<FJsonObject> Manifest;
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Expected.ManifestJson), Manifest) || !Manifest)
     { Error = TEXT("Trusted optional installation manifest is invalid."); return false; }
+    TArray<FOGPackageDependencyRecord> Dependencies;
+    if (!ParseTrustedDependencies(Expected.ManifestJson,Expected.PackageId,Dependencies,Error)) return false;
     if (HasIoStoreCompanion(SourcePak))
     { Error = TEXT("IoStore installation is unsupported; supply a standalone pak."); return false; }
     bool Found = false;
@@ -557,7 +613,7 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     { Files.DeleteDirectory(*PayloadDirectory, false, true); Error = TEXT("Cannot preserve existing installation receipt."); return false; }
     if (!SafePath(ReceiptFilename, Root, Error) || !WriteReceipt(ReceiptFilename, SerializeReceipt(Receipt), Error))
     { Files.DeleteDirectory(*PayloadDirectory, false, true); return false; }
-    if (!FOGPackageManagerService(Store).RegisterPackage(Package, Error))
+    if (!FOGPackageManagerService(Store).RegisterPackageWithDependencies(Package,Dependencies,Error))
     {
         FString CleanupError;
         const bool Restored = HadReceipt ? WriteReceipt(ReceiptFilename, OldJson, CleanupError) : Files.Delete(*ReceiptFilename);

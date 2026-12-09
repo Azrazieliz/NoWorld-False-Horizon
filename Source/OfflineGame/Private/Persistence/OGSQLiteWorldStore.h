@@ -364,6 +364,7 @@ public:
         TArray<FOGContentPackageRecord>&, FString&) const override;
     virtual bool UpsertPackageDependency(
         const FOGPackageDependencyRecord&, FString&) override;
+    virtual bool ClearPackageDependencies(const FOGContentId&,FString&) override;
     virtual bool ListPackageDependencies(
         const FOGContentId&, TArray<FOGPackageDependencyRecord>&, FString&) const override;
 

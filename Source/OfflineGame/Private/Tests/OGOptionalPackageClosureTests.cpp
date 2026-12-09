@@ -647,6 +647,51 @@ bool FOGOptionalDeactivationLifecycleTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGTrustedPackageDependenciesTest,
+    "OfflineGame.Runtime.OptionalPackages.TrustedDependencyReplacementAndIndependentActivation",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGTrustedPackageDependenciesTest::RunTest(const FString&)
+{
+    FOptionalFixture F;
+    if (!F.Open()) return false;
+    FOGContentPackageRecord Dep,Independent;
+    if (!F.Add(TEXT("diagnostic:optional.trusted_dep"),Dep,false,2) ||
+        !F.Add(TEXT("diagnostic:optional.unrelated"),Independent,false)) return false;
+    const FString Source=FPaths::Combine(F.Root,TEXT("dependency-manifest.pak"));
+    if (!WriteEmptyIndexedPak(Source)) return false;
+    FOGLocallyInstalledPackageProvider Provider(FPaths::Combine(F.Root,TEXT("trusted-dependencies")));
+    FOGTrustedOptionalPackageInstall Expected;
+    Expected.PackageId=FOGContentId(TEXT("diagnostic:optional.trusted_root"));
+    Expected.ManifestJson=TEXT("{\"dependencies\":[{\"package_id\":\"diagnostic:optional.trusted_dep\",\"minimum_version\":2}]}");
+    if (!FOGLocallyInstalledPackageProvider::HashFileSha256(Source,Expected.Sha256,F.Error)) return false;
+    FString Uri;
+    TestTrue(TEXT("Install records complete trusted dependencies"),Provider.InstallVerifiedPak(F.Store,Expected,Source,Uri,F.Error));
+    FOGContentPackageRecord Root;
+    if (!F.Read(Expected.PackageId,Root)) return false;
+    TArray<FOGPackageDependencyRecord> Edges;
+    TestTrue(TEXT("Read exact persisted manifest dependency"),F.Store.ListPackageDependencies(Root.PackageId,Edges,F.Error));
+    TestEqual(TEXT("One dependency recorded"),Edges.Num(),1);
+    if (Edges.Num()!=1) return false;
+    TestTrue(TEXT("Exact minimum version preserved"),Edges[0].MinimumVersion==2 && Edges[0].DependencyPackageId==Dep.PackageId);
+    auto C=Provider.MakeCallbacks(F.Store);
+    FOGOptionalPackageContainer Container;
+    TestTrue(TEXT("Resolve authentic native receipt"),C.ResolveContainer(Root,Container,F.Error));
+    TestTrue(TEXT("Verify byte and dependency provenance"),C.VerifyArtifact(Root,Container,F.Error));
+    Edges[0].MinimumVersion=99;
+    TestTrue(TEXT("Simulate changed imported dependency record"),F.Store.UpsertPackageDependency(Edges[0],F.Error));
+    TestFalse(TEXT("Imported graph cannot change trusted dependency authority"),C.VerifyArtifact(Root,Container,F.Error));
+    TestTrue(TEXT("Unrelated package activates despite invalid optional dependency"),FOGPackageManagerService(F.Store).ActivatePackage(Independent.PackageId,F.Error));
+    TestFalse(TEXT("Explicit global graph diagnostic still detects invalid edge"),FOGPackageManagerService(F.Store).ValidateDependencyGraph(F.Error));
+    Expected.Version=2; Expected.ManifestJson=TEXT("{\"dependencies\":[]}");
+    TestTrue(TEXT("Inactive revision replacement removes obsolete dependency edge"),Provider.InstallVerifiedPak(F.Store,Expected,Source,Uri,F.Error));
+    TestTrue(TEXT("Read replacement graph"),F.Store.ListPackageDependencies(Root.PackageId,Edges,F.Error));
+    TestEqual(TEXT("Old dependencies do not survive revision replacement"),Edges.Num(),0);
+    TestTrue(TEXT("Read exact replacement record"),F.Read(Expected.PackageId,Root));
+    TestTrue(TEXT("Resolve replacement receipt"),C.ResolveContainer(Root,Container,F.Error));
+    TestTrue(TEXT("Verify replacement dependency graph"),C.VerifyArtifact(Root,Container,F.Error));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGWorldRegionManifestTest,
     "OfflineGame.World.Packages.CanonicalLocationMappings",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
