@@ -131,9 +131,13 @@ bool FOGNativeBattleCommands::BuildFor(const FOGCombatUnitState& Source,FOGNativ
         FOGNativeBattleCommandSet Candidate;
         const auto* Mechanism=FOGNativeCombatMechanisms::Find(Source);
         const bool bComposable=Mechanism && Mechanism->ClaimsSkill;
+        // Command metadata is not execution authority. Revalidate the exact
+        // installed mechanism even for legacy exclusive kits: a cached provider
+        // must not expose commands after its authored source is withdrawn.
         if (!Entry->Build(Source,Candidate,Error) ||
-            !(bComposable ? FOGNativeCombatMechanisms::ContainsKit(Source.SkillSet,Candidate.ApprovedSkills) &&
-                Mechanism->ValidateKit(Source.SkillSet,Error) : SameKit(Source.SkillSet,Candidate.ApprovedSkills)))
+            !(bComposable ? FOGNativeCombatMechanisms::ContainsKit(Source.SkillSet,Candidate.ApprovedSkills) :
+                SameKit(Source.SkillSet,Candidate.ApprovedSkills)) ||
+            (Mechanism && !Mechanism->ValidateKit(Source.SkillSet,Error)))
         {
             if (Error.IsEmpty()) Error=TEXT("The current Manifestation does not carry this approved native combat kit.");
             return false;

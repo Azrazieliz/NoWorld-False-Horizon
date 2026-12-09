@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Combat/OGNativeBattleCommands.h"
+#include "Combat/OGNativeCombatMechanism.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Combat/OGApprovedLuminousSourceKit.h"
 #include "Combat/OGLuminousAlterV1Projection.h"
@@ -181,5 +182,60 @@ bool FOGIndependentNativeKitSourceTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Native kit provider can be removed"),
         UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(Identity,Version));
     return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeCommandAuthorityRevalidationTest,
+    "OfflineGame.Combat.NativeCommands.ExclusiveProviderRevalidatesAuthority",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGNativeCommandAuthorityRevalidationTest::RunTest(const FString& Parameters)
+{
+    const FOGContentId Identity(TEXT("test:command.revalidation.identity"));
+    const FOGContentId Version(TEXT("test:command.revalidation.version"));
+    const FOGContentId Skill(TEXT("test:command.revalidation.skill"));
+    const FName AuthorityId(TEXT("test.command.revalidation"));
+    FOGCombatUnitState Source; Source.UnitEntityId=FOGEntityId::NewId();
+    Source.IdentityId=Identity; Source.SkillSet.CurrentForm=Version;
+    Source.SkillSet.ActiveSkills.Add(Skill);
+    const auto Kit=Source.SkillSet;
+    bool bSourceAdmitted=true;
+    FOGNativeCombatAuthority Authority; Authority.Id=AuthorityId;
+    Authority.Bind=[](FOGTurnBattle&,IOGWorldStore&,const FOGEntityId&,FString&){return true;};
+    if (!TestTrue(TEXT("Independent test authority registered"),FOGNativeCombatMechanisms::RegisterAuthority(MoveTemp(Authority))))
+        return false;
+    FOGNativeCombatMechanism M; M.Identity=Identity; M.Version=Version; M.AuthorityId=AuthorityId;
+    M.ValidateKit=[&bSourceAdmitted,Kit](const FOGResolvedSkillSet& Actual,FString& Error)
+    {
+        if (!bSourceAdmitted) { Error=TEXT("Authored source is no longer admitted."); return false; }
+        return FOGNativeCombatMechanisms::MatchesKit(Actual,Kit);
+    };
+    M.SupportsAction=[Skill](const FOGCombatUnitState&,const FOGContentId& Id,FString&){return Id==Skill;};
+    M.Preflight=[](const FOGTurnBattle&,const FOGResolvedCombatAction&,const FOGCombatUnitState&,FString&){return true;};
+    M.Execute=[](FOGTurnBattle&,const FOGResolvedCombatAction&,FOGCombatUnitState&,FString&){return false;};
+    if (!TestTrue(TEXT("Exclusive mechanism registered"),FOGNativeCombatMechanisms::Register(MoveTemp(M))))
+    {
+        FOGNativeCombatMechanisms::UnregisterAuthority(AuthorityId); return false;
+    }
+    const bool bRegistered=FOGNativeBattleCommands::RegisterNativeProvider(Identity,Version,
+        [Kit,Skill](const FOGCombatUnitState&,FOGNativeBattleCommandSet& Set,FString&)
+        {
+            Set.ApprovedSkills=Kit;
+            FOGNativeBattleCommand C; C.Id=TEXT("cached"); C.SkillId=Skill; C.ActiveSlot=0;
+            Set.Commands.Add(C); return true;
+        });
+    if (TestTrue(TEXT("Cached presentation provider registered"),bRegistered))
+    {
+        FOGNativeBattleCommandSet Set; FString Error;
+        TestTrue(TEXT("Admitted mechanism exposes its command"),FOGNativeBattleCommands::BuildFor(Source,Set,Error));
+        TestEqual(TEXT("One command is available"),Set.Commands.Num(),1);
+        bSourceAdmitted=false;
+        TestFalse(TEXT("Cached command data cannot bypass failed authority"),FOGNativeBattleCommands::BuildFor(Source,Set,Error));
+        TestTrue(TEXT("Failure clears commands"),Set.Commands.IsEmpty());
+        TestTrue(TEXT("Authority error retained"),Error.Contains(TEXT("no longer admitted")));
+        bSourceAdmitted=true;
+        TestTrue(TEXT("Restored authority exposes its command"),FOGNativeBattleCommands::BuildFor(Source,Set,Error));
+        FOGNativeBattleCommands::UnregisterNativeProvider(Identity,Version);
+    }
+    FOGNativeCombatMechanisms::Unregister(Identity,Version);
+    FOGNativeCombatMechanisms::UnregisterAuthority(AuthorityId);
+    return bRegistered;
 }
 #endif
