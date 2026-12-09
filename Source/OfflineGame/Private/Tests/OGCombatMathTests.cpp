@@ -316,4 +316,32 @@ bool FOGExtremeHitCritRepresentationTest::RunTest(const FString&)
         Replicated.TotalDamage==FOGLargeNumber(246913578,2));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNegativeDefenseDeterministicScientificTest,
+    "OfflineGame.Combat.Math.NegativeDefenseDeterministicScientific",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGNegativeDefenseDeterministicScientificTest::RunTest(const FString&)
+{
+    const auto One=FOGLargeNumber::FromInt64(1);
+    TestTrue(TEXT("Exact irrational half power at existing precision"),
+        FOGCombatMath::ResolveDefenseMultiplier(FOGLargeNumber::FromInt64(2),FOGLargeNumber::FromInt64(-1),0)
+            ==FOGLargeNumber(141421356,-8));
+    TestTrue(TEXT("Exact irrational third power at existing precision"),
+        FOGCombatMath::ResolveDefenseMultiplier(FOGLargeNumber::FromInt64(3),FOGLargeNumber::FromInt64(-1),0)
+            ==FOGLargeNumber(125992105,-8));
+    TestTrue(TEXT("Sub-quantum negative DEF preserves the existing rounding rule"),
+        FOGCombatMath::ResolveDefenseMultiplier(One,FOGLargeNumber(-100000000,-20),0)==One);
+    TestTrue(TEXT("Large in-range exponent retains all nine deterministic digits"),
+        FOGCombatMath::ResolveDefenseMultiplier(One,FOGLargeNumber(-713378626,1),0)
+            ==FOGLargeNumber(823319928,2147483638));
+    TestTrue(TEXT("Near maximum serialized exponent is still representable"),
+        FOGCombatMath::ResolveDefenseMultiplier(One,FOGLargeNumber(-713378629,1),0)
+            ==FOGLargeNumber(884033041,MAX_int32));
+    TestTrue(TEXT("Existing representation boundary saturates without a new gameplay cap"),
+        FOGCombatMath::ResolveDefenseMultiplier(One,FOGLargeNumber(-713378630,1),0)
+            ==FOGLargeNumber(FOGLargeNumber::MaxSignificand,MAX_int32));
+    TestEqual(TEXT("UI basis-point projection rounds the canonical decimal factor"),
+        FOGCombatMath::ResolveDefenseMultiplierBps(FOGLargeNumber::FromInt64(2),FOGLargeNumber::FromInt64(-1),0),14142);
+    return true;
+}
+
 #endif

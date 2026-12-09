@@ -1,5 +1,5 @@
 #include "Combat/OGCombatMath.h"
-#include <cmath>
+#include "Math/OGDeterministicPowerOfTwo.h"
 
 namespace
 {
@@ -286,16 +286,10 @@ FOGLargeNumber FOGCombatMath::ResolveDefenseMultiplier(
 
     auto Magnitude=Effective; Magnitude.Significand=-Magnitude.Significand; Magnitude.Normalize();
     auto Reference=DefenseReference; Reference.Normalize();
-    const double LogRatio=std::log10(static_cast<double>(Magnitude.Significand)/Reference.Significand)+
-        (static_cast<int64>(Magnitude.Exponent10)-Reference.Exponent10);
-    constexpr double Log10Two=0.30102999566398119521;
-    const double MaximumLog10=static_cast<double>(MAX_int32)+std::log10(static_cast<double>(FOGLargeNumber::MaxSignificand));
-    if (LogRatio>=std::log10(MaximumLog10/Log10Two))
-        return FOGLargeNumber(FOGLargeNumber::MaxSignificand,MAX_int32);
-    const double LogFactor=std::pow(10.0,LogRatio)*Log10Two;
-    const double DecimalOrder=std::floor(LogFactor);
-    const int64 Mantissa=static_cast<int64>(std::llround(std::pow(10.0,LogFactor-DecimalOrder+8.0)));
-    return FOGLargeNumber(Mantissa,static_cast<int32>(DecimalOrder-8.0));
+    const auto Factor=OGDeterministicPowerOfTwo::Evaluate(
+        static_cast<uint64>(Magnitude.Significand),static_cast<uint64>(Reference.Significand),
+        static_cast<int64>(Magnitude.Exponent10)-Reference.Exponent10);
+    return FOGLargeNumber(Factor.Significand,Factor.Exponent10);
 }
 int32 FOGCombatMath::ResolveDefenseMultiplierBps(
     const FOGLargeNumber& DefenseReference,const FOGLargeNumber& DefenderDefense,int32 DefensePenetrationBps)
@@ -304,9 +298,17 @@ int32 FOGCombatMath::ResolveDefenseMultiplierBps(
     if (Factor.GetSign()<=0) return 0;
     const int64 Order=static_cast<int64>(Factor.Exponent10)+4;
     if (Order>9) return MAX_int32;
-    if (Order < -18) return 0;
-    const double Value=static_cast<double>(Factor.Significand)*std::pow(10.0,static_cast<double>(Order));
-    return Value>=MAX_int32?MAX_int32:static_cast<int32>(std::llround(Value));
+    if (Order<-9) return 0;
+    uint64 Coefficient=static_cast<uint64>(Factor.Significand);
+    if (Order>=0)
+    {
+        for (int64 I=0;I<Order;++I) Coefficient*=10;
+        return Coefficient>=static_cast<uint64>(MAX_int32)?MAX_int32:static_cast<int32>(Coefficient);
+    }
+    uint64 Divisor=1;
+    for (int64 I=0;I<-Order;++I) Divisor*=10;
+    const uint64 Rounded=Coefficient/Divisor+((Coefficient%Divisor)>=Divisor-(Coefficient%Divisor)?1:0);
+    return static_cast<int32>(Rounded);
 }
 
 FOGDamageResolution FOGCombatMath::ResolveDamage(
