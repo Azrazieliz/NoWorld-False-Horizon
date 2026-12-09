@@ -7,6 +7,7 @@
 #include "Serialization/JsonSerializer.h"
 #include "World/OGTerritoryControlService.h"
 #include "World/OGTerritoryProjectDefinition.h"
+#include "World/OGProjectService.h"
 
 namespace
 {
@@ -53,40 +54,6 @@ const TCHAR* ProjectStatus(EOGProjectStatus Status)
     case EOGProjectStatus::Cancelled: return TEXT("Cancelled");
     }
     return TEXT("Unknown");
-}
-
-bool ReadProjectOrders(IOGWorldStore& Store, const FOGEntityId& RulerId, const FOGEntityId& LocationId,
-    TArray<FOGProjectRecord>& Out, FString& Error)
-{
-    Out.Reset();
-    FOGWorldEventCursor Before;
-    TSet<FOGEntityId> Seen;
-    do
-    {
-        TArray<FOGWorldEvent> Events;
-        FOGWorldEventCursor Next;
-        if (!Store.ListWorldEventsPage(RulerId, FName(TEXT("foundation.strategy.project_started")),
-                true, 64, Before, Events, Next, Error))
-            return false;
-        for (const FOGWorldEvent& Event : Events)
-        {
-            if (Event.PrimaryEntity != RulerId || Event.RelatedEntities.IsEmpty())
-                continue;
-            const FOGEntityId& ProjectId = Event.RelatedEntities[0];
-            if (!ProjectId.IsValid() || Seen.Contains(ProjectId))
-                continue;
-            Seen.Add(ProjectId);
-            bool bFound = false;
-            FOGProjectRecord Project;
-            if (!Store.TryReadProject(ProjectId, bFound, Project, Error))
-                return false;
-            if (bFound && Project.OwnerEntityId == RulerId &&
-                (!LocationId.IsValid() || Project.LocationId == LocationId))
-                Out.Add(MoveTemp(Project));
-        }
-        Before = Next;
-    } while (Before.EventId.IsValid());
-    return true;
 }
 
 bool CanIssueProject(const FProjectOrdersRuntime& Runtime, const FOGEntityId& RulerId,
@@ -146,7 +113,7 @@ void UOGGate12NativeRulerWidget::RestoreTerritoryProjectDeadlines(const UOGGate1
 
     FString Error;
     TArray<FOGProjectRecord> Orders;
-    if (!ReadProjectOrders(*Runtime.Store, Session.BoundRulerId, FOGEntityId(), Orders, Error))
+    if (!FOGProjectService(*Runtime.Store).ListOwnedProjects(Session.BoundRulerId, FOGEntityId(), Orders, Error))
     {
         UE_LOG(LogTemp, Warning, TEXT("Territory project restore: %s"), *Error);
         return;
@@ -201,7 +168,7 @@ void UOGGate12NativeRulerWidget::BuildTerritoryProjectOrders(const UOGGate12Rule
     AddAction(Content, TEXT("REFRESH PROJECT PROGRESS"), TEXT("project-orders/refresh"));
     FString Error;
     TArray<FOGProjectRecord> Orders;
-    if (ReadProjectOrders(*Runtime.Store, Session.BoundRulerId, Holding.RootLocationId, Orders, Error))
+    if (FOGProjectService(*Runtime.Store).ListOwnedProjects(Session.BoundRulerId, Holding.RootLocationId, Orders, Error))
     {
         AddMessage(Content, TEXT("ISSUED ORDERS"), 18, ProjectGold);
         if (Orders.IsEmpty()) AddMessage(Content, TEXT("No orders have been issued here."), 16);
@@ -216,11 +183,56 @@ void UOGGate12NativeRulerWidget::BuildTerritoryProjectOrders(const UOGGate12Rule
                 AddMessage(Content, Error, 15, ProjectWarning);
                 continue;
             }
+            TSet<FOGContentId> OpenRoles;
             for (const FOGProjectPhaseRecord& Phase : Phases)
             {
+                if (Project.Status == EOGProjectStatus::Active && Runtime.Tick < Phase.ResolveWorldTick &&
+                    (Phase.Status == TEXT("planned") || Phase.Status == TEXT("active")))
+                {
+                    FOGProjectPhasePlan Plan;
+                    if (FOGProjectPhasePlan::ReadFrom(Phase.PayloadJson, Plan, Error))
+                        for (const FOGContentId& Role : Plan.RequiredAssignmentRoles) OpenRoles.Add(Role);
+                }
                 AddMessage(Content, FString::Printf(TEXT("%s / %s / %.2f%%"),
                     *SavedOrderLabel(Phase.PayloadJson, Phase.PhaseId), *Phase.Status.ToString(),
                     Phase.ProgressBps / 100.0), 15);
+                TSharedPtr<FJsonObject> Details;
+                FString Reason;
+                if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Phase.PayloadJson), Details) &&
+                    Details && Details->TryGetStringField(TEXT("outcome_reason"), Reason) && !Reason.IsEmpty())
+                    AddMessage(Content, Reason, 15, ProjectWarning);
+            }
+            if (!OpenRoles.IsEmpty())
+            {
+                TArray<FOGProjectAssignmentRecord> Assignments;
+                if (!Runtime.Store->ListProjectAssignments(Project.ProjectId, Assignments, Error))
+                {
+                    AddMessage(Content, Error, 15, ProjectWarning);
+                    continue;
+                }
+                auto Roles = OpenRoles.Array();
+                Roles.Sort([](const FOGContentId& A, const FOGContentId& B) { return A.ToString() < B.ToString(); });
+                for (const FOGContentId& Role : Roles)
+                {
+                    int32 AssignedCount = 0;
+                    bool bSelectedAssigned = false;
+                    for (const auto& Assignment : Assignments)
+                    {
+                        if (Assignment.RoleId != Role || !FOGProjectService::IsActiveAssignment(Assignment)) continue;
+                        ++AssignedCount;
+                        bSelectedAssigned |= Assignment.AssigneeEntityId == Session.SelectedManifestationId;
+                    }
+                    AddMessage(Content, FString::Printf(TEXT("%s · %d assigned"), *Role.ToString(), AssignedCount), 15);
+                    if (Session.SelectedManifestationId.IsValid())
+                    {
+                        AddAction(Content, bSelectedAssigned ? TEXT("Remove selected Manifestation from role") :
+                            TEXT("Assign selected Manifestation"), TEXT("project-orders/") +
+                            FString(bSelectedAssigned ? TEXT("unassign/") : TEXT("assign/")) +
+                            Project.ProjectId.ToString() + TEXT("/") + Session.SelectedManifestationId.ToString() +
+                            TEXT("/") + Role.ToString());
+                    }
+                    else AddMessage(Content, TEXT("Select a Manifestation in the Roster to assign this role."), 15);
+                }
             }
         }
     }
@@ -289,6 +301,34 @@ void UOGGate12NativeRulerWidget::BuildTerritoryProjectOrders(const UOGGate12Rule
             AddMessage(Content, FString::Printf(TEXT("%s / ticks %lld–%lld after issuance"),
                 *Phase.DisplayName.ToString(), static_cast<long long>(Phase.StartOffsetWorldTicks),
                 static_cast<long long>(Phase.ResolveOffsetWorldTicks)), 15);
+            if (!Phase.Plan.IsConfigured()) continue;
+            for (const FOGContentId& Prerequisite : Phase.Plan.RequiredEarlierPhases)
+            {
+                const auto* Previous = Definition->Phases.FindByPredicate(
+                    [&](const auto& Row) { return Row.PhaseId == Prerequisite; });
+                const FString Label = Previous ? Previous->DisplayName.ToString() : Prerequisite.ToString();
+                AddMessage(Content, TEXT("Requires completion of ") + Label, 15);
+            }
+            auto AddAmounts = [&](const TCHAR* Label, const TArray<FOGProjectResourceCost>& Amounts)
+            {
+                for (const auto& Row : Amounts)
+                    AddMessage(Content, FString::Printf(TEXT("%s %lld %s"), Label,
+                        static_cast<long long>(Row.Amount), *Row.ResourceId.ToString()), 15);
+            };
+            for (const FOGContentId& Facility : Phase.Plan.RequiredFacilityOrders)
+            {
+                const auto* Installed = Library ? Cast<UOGTerritoryProjectDefinition>(
+                    Library->Resolve(UOGTerritoryProjectDefinition::DefinitionSystem(), Facility)) : nullptr;
+                AddMessage(Content, TEXT("Requires a completed local facility: ") +
+                    (Installed ? Installed->DisplayName.ToString() : Facility.ToString()), 15);
+            }
+            for (const FOGContentId& Role : Phase.Plan.RequiredAssignmentRoles)
+                AddMessage(Content, TEXT("Requires a Manifestation assigned to ") + Role.ToString(), 15);
+            AddAmounts(TEXT("Minimum balance"), Phase.Plan.MinimumBalances);
+            AddAmounts(TEXT("Consumes at resolution"), Phase.Plan.Consumes);
+            AddAmounts(TEXT("Produces at resolution"), Phase.Plan.Produces);
+            AddMessage(Content, Phase.Plan.bOptional ? TEXT("Skipped if requirements are unmet at its deadline.") :
+                TEXT("Order fails if requirements are unmet at this deadline."), 15);
         }
         AddAction(Content, TEXT("ISSUE ORDER"), TEXT("project-orders/confirm/") + PendingProjectReviewId.ToString(), bAffordable);
         AddAction(Content, TEXT("CANCEL REVIEW"), TEXT("project-orders/cancel"));
@@ -342,7 +382,24 @@ void UOGGate12NativeRulerWidget::HandleTerritoryProjectAction(const FString& Act
     Context.LocationId = Holding->RootLocationId;
     const FString ReviewPrefix = TEXT("project-orders/review/");
     auto* Library = UOGDefinitionLibrary::Get();
-    if (Action == TEXT("project-orders/cancel"))
+    const FString AssignPrefix = TEXT("project-orders/assign/");
+    const FString RemovePrefix = TEXT("project-orders/unassign/");
+    if (Action.StartsWith(AssignPrefix) || Action.StartsWith(RemovePrefix))
+    {
+        const bool bAssign = Action.StartsWith(AssignPrefix);
+        FString ProjectString, Assignment, AssigneeString, RoleString;
+        FGuid ProjectGuid, AssigneeGuid;
+        if (!Action.Mid(bAssign ? AssignPrefix.Len() : RemovePrefix.Len()).Split(TEXT("/"), &ProjectString, &Assignment) ||
+            !Assignment.Split(TEXT("/"), &AssigneeString, &RoleString) ||
+            !FGuid::Parse(ProjectString, ProjectGuid) || !FGuid::Parse(AssigneeString, AssigneeGuid) ||
+            FOGEntityId(AssigneeGuid) != Session.SelectedManifestationId)
+            Error = TEXT("The chosen Project role or Manifestation changed.");
+        else if (CanIssueProject(Runtime, Context.OwnerId, *Holding, Error) &&
+            FOGProjectService(*Runtime.Store).SetOwnedPhaseAssignment(Context.OwnerId, FOGEntityId(ProjectGuid),
+                FOGContentId(RoleString), FOGEntityId(AssigneeGuid), bAssign, Runtime.Tick, Error))
+            ProjectOrderFeedback = bAssign ? TEXT("Manifestation assigned.") : TEXT("Manifestation assignment removed.");
+    }
+    else if (Action == TEXT("project-orders/cancel"))
     {
         ClearTerritoryProjectReview();
     }
@@ -377,17 +434,9 @@ void UOGGate12NativeRulerWidget::HandleTerritoryProjectAction(const FString& Act
             const FString Name = Definition->DisplayName.ToString();
             FOGEntityId ProjectId, ScheduleId;
             if (Definition->Issue(*Runtime.Store, *Runtime.Strategy, Context.OwnerId, Context.TerritoryId,
-                    Runtime.Tick, ProjectId, ScheduleId, Error))
+                    Runtime.Tick, ProjectId, ScheduleId, Error, Runtime.Clock))
             {
                 ProjectOrderFeedback = Name + TEXT(" order saved.");
-                if (ScheduleId.IsValid() &&
-                    !Runtime.Clock->RegisterDueAction(ScheduleId, FOGFoundationStrategicRuntime::DueResolverKey(),
-                        Context.OwnerId, 0, 0, false, false, Error))
-                {
-                    ProjectOrderFeedback += TEXT(" Automatic completion is pending. Refresh project progress to retry.");
-                    if (!Error.IsEmpty()) ProjectOrderFeedback += TEXT(" ") + Error;
-                    Error.Reset();
-                }
             }
         }
     }
@@ -395,7 +444,7 @@ void UOGGate12NativeRulerWidget::HandleTerritoryProjectAction(const FString& Act
     {
         ClearTerritoryProjectReview();
         TArray<FOGProjectRecord> Orders;
-        if (ReadProjectOrders(*Runtime.Store, Context.OwnerId, Context.LocationId, Orders, Error))
+        if (FOGProjectService(*Runtime.Store).ListOwnedProjects(Context.OwnerId, Context.LocationId, Orders, Error))
         {
             TArray<FString> Warnings;
             for (const FOGProjectRecord& Order : Orders)

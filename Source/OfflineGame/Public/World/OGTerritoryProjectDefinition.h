@@ -2,9 +2,11 @@
 
 #include "Content/OGDefinitionLibrary.h"
 #include "World/OGTerritoryStateRecords.h"
+#include "World/OGProjectPhasePlan.h"
 #include "OGTerritoryProjectDefinition.generated.h"
 
 class FOGFoundationStrategicRuntime;
+class FOGCanonicalClockRuntime;
 class IOGWorldStore;
 
 USTRUCT(BlueprintType)
@@ -23,6 +25,9 @@ struct OFFLINEGAME_API FOGTerritoryProjectPhaseDefinition
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     int64 ResolveOffsetWorldTicks = 0;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly)
+    FOGProjectPhasePlan Plan;
 };
 
 /** A source-backed order for an exact canonical location. The shared definition
@@ -61,8 +66,9 @@ public:
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
 
     /** Atomically spend, issue, save phases and persist the Director schedule.
-     * The caller registers the returned schedule with the loaded canonical clock. */
+     * A supplied canonical clock registers every deadline in the same root transaction. */
     bool Issue(IOGWorldStore& Store, FOGFoundationStrategicRuntime& Runtime,
         const FOGEntityId& RulerId, const FOGEntityId& TerritoryId, int64 WorldTick,
-        FOGEntityId& OutProjectId, FOGEntityId& OutScheduleId, FString& Error) const;
+        FOGEntityId& OutProjectId, FOGEntityId& OutScheduleId, FString& Error,
+        FOGCanonicalClockRuntime* Clock = nullptr) const;
 };

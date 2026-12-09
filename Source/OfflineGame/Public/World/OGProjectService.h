@@ -40,6 +40,12 @@ public:
         const FOGProjectPhaseRecord& Phase,
         FString& OutError);
 
+    bool ListOwnedProjects(const FOGEntityId& Owner, const FOGEntityId& Location,
+        TArray<FOGProjectRecord>& Out, FString& Error) const;
+    bool SetOwnedPhaseAssignment(const FOGEntityId& Owner, const FOGEntityId& ProjectId,
+        const FOGContentId& Role, const FOGEntityId& Assignee, bool bAssigned, int64 Tick, FString& Error);
+    static bool IsActiveAssignment(const FOGProjectAssignmentRecord& Assignment);
+
     bool AssignProjectRole(
         const FOGProjectAssignmentRecord& Assignment,
         FString& OutError);

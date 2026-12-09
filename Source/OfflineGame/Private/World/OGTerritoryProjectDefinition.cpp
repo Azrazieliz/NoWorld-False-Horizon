@@ -2,17 +2,19 @@
 
 #include "Dom/JsonObject.h"
 #include "Runtime/OGFoundationStrategicRuntime.h"
+#include "Runtime/OGCanonicalClockRuntime.h"
 #include "Serialization/JsonSerializer.h"
 #include "World/OGProjectService.h"
 
 namespace
 {
-FString SaveProjectLabel(const FText& Label, const FString* Source = nullptr)
+FString SaveProjectLabel(const FText& Label, const FString* Source = nullptr, const FOGProjectPhasePlan* Plan = nullptr)
 {
     auto Payload = MakeShared<FJsonObject>();
     Payload->SetStringField(TEXT("display_name"), Label.ToString());
     if (Source)
         Payload->SetStringField(TEXT("original_source_reference"), *Source);
+    if (Plan) Plan->WriteTo(*Payload);
     FString Json;
     FJsonSerializer::Serialize(Payload, TJsonWriterFactory<>::Create(&Json));
     return Json;
@@ -40,10 +42,10 @@ bool UOGTerritoryProjectDefinition::ValidateDefinition_Implementation(FString& E
         }
         Resources.Add(Cost.ResourceId);
     }
-    TSet<FOGContentId> PhaseIds;
+    TMap<FOGContentId, int64> EarlierPhaseDeadlines;
     for (const auto& Phase : Phases)
     {
-        if (!Phase.PhaseId.IsValid() || PhaseIds.Contains(Phase.PhaseId) ||
+        if (!Phase.PhaseId.IsValid() || EarlierPhaseDeadlines.Contains(Phase.PhaseId) ||
             Phase.DisplayName.ToString().TrimStartAndEnd().IsEmpty() || Phase.StartOffsetWorldTicks < 0 ||
             Phase.ResolveOffsetWorldTicks < Phase.StartOffsetWorldTicks ||
             Phase.ResolveOffsetWorldTicks > DurationWorldTicks)
@@ -51,14 +53,25 @@ bool UOGTerritoryProjectDefinition::ValidateDefinition_Implementation(FString& E
             Error = TEXT("Project phases require distinct IDs, names and dates within the project duration.");
             return false;
         }
-        PhaseIds.Add(Phase.PhaseId);
+        if (!Phase.Plan.Validate(Error)) return false;
+        for (const FOGContentId& Prerequisite : Phase.Plan.RequiredEarlierPhases)
+        {
+            const int64* Due = EarlierPhaseDeadlines.Find(Prerequisite);
+            if (!Due || *Due > Phase.ResolveOffsetWorldTicks)
+            {
+                Error = TEXT("Each Project prerequisite must be an earlier phase due by this stage.");
+                return false;
+            }
+        }
+        EarlierPhaseDeadlines.Add(Phase.PhaseId, Phase.ResolveOffsetWorldTicks);
     }
     return true;
 }
 
 bool UOGTerritoryProjectDefinition::Issue(IOGWorldStore& Store, FOGFoundationStrategicRuntime& Runtime,
     const FOGEntityId& RulerId, const FOGEntityId& TerritoryId, int64 WorldTick,
-    FOGEntityId& OutProjectId, FOGEntityId& OutScheduleId, FString& Error) const
+    FOGEntityId& OutProjectId, FOGEntityId& OutScheduleId, FString& Error,
+    FOGCanonicalClockRuntime* Clock) const
 {
     OutProjectId = FOGEntityId();
     OutScheduleId = FOGEntityId();
@@ -72,6 +85,11 @@ bool UOGTerritoryProjectDefinition::Issue(IOGWorldStore& Store, FOGFoundationStr
     if (!RulerId.IsValid() || !TerritoryId.IsValid() || WorldTick < 0 || DurationWorldTicks > MAX_int64 - WorldTick)
     {
         Error = TEXT("The selected holding or project timing is unavailable.");
+        return false;
+    }
+    if (Clock && Store.IsWriteTransactionActive())
+    {
+        Error = TEXT("Issuing a Project requires its own transaction for the order and deadlines.");
         return false;
     }
     if (!Store.BeginTransaction(Error))
@@ -109,6 +127,7 @@ bool UOGTerritoryProjectDefinition::Issue(IOGWorldStore& Store, FOGFoundationStr
         return Rollback();
 
     FOGProjectService Projects(Store);
+    TArray<int64> PhaseDeadlines;
     for (int32 Index = 0; Index < Phases.Num(); ++Index)
     {
         const auto& Authored = Phases[Index];
@@ -118,7 +137,15 @@ bool UOGTerritoryProjectDefinition::Issue(IOGWorldStore& Store, FOGFoundationStr
         Phase.Sequence = Index;
         Phase.StartWorldTick = WorldTick + Authored.StartOffsetWorldTicks;
         Phase.ResolveWorldTick = WorldTick + Authored.ResolveOffsetWorldTicks;
-        Phase.PayloadJson = SaveProjectLabel(Authored.DisplayName);
+        Phase.PayloadJson = SaveProjectLabel(Authored.DisplayName, nullptr, &Authored.Plan);
+        if (Phase.PayloadJson.IsEmpty())
+        {
+            Error = TEXT("Could not save an authored Project phase.");
+            return Rollback();
+        }
+        if (Authored.Plan.IsConfigured() && Phase.ResolveWorldTick > WorldTick &&
+            Phase.ResolveWorldTick < Command.DueWorldTick)
+            PhaseDeadlines.AddUnique(Phase.ResolveWorldTick);
         if (!Projects.SetProjectPhase(Phase, Error))
             return Rollback();
     }
@@ -131,8 +158,20 @@ bool UOGTerritoryProjectDefinition::Issue(IOGWorldStore& Store, FOGFoundationStr
         !Runtime.ScheduleDueAction(Context, Result.EntityId, FName(TEXT("project")),
             WorldTick, Command.DueWorldTick, Schedule, Error))
         return Rollback();
-    if (!Store.CommitTransaction(Error))
-        return Rollback();
+    TArray<FOGEntityId> PhaseSchedules;
+    PhaseDeadlines.Sort();
+    for (const int64 Due : PhaseDeadlines)
+    {
+        FOGWorldDirectorScheduleRecord PhaseSchedule;
+        if (!Runtime.ScheduleDueAction(Context, Result.EntityId, TEXT("project_phase"),
+            WorldTick, Due, PhaseSchedule, Error)) return Rollback();
+        PhaseSchedules.Add(PhaseSchedule.ScheduleId);
+    }
+    if (Schedule.ScheduleId.IsValid()) PhaseSchedules.Add(Schedule.ScheduleId);
+    const bool bCommitted = Clock && !PhaseSchedules.IsEmpty() ?
+        Clock->CommitTransactionWithDueActions(PhaseSchedules, FOGFoundationStrategicRuntime::DueResolverKey(), RulerId, Error) :
+        Store.CommitTransaction(Error);
+    if (!bCommitted) return Rollback();
 
     OutProjectId = Result.EntityId;
     OutScheduleId = Schedule.ScheduleId;
