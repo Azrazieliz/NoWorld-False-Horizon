@@ -199,6 +199,12 @@ public:
             BoundOwnedVersion==VersionId;
     }
 
+    bool MatchesOwnedCombatBody(const FOGEntityId& Ruler,const FOGEntityId& Manifestation,
+        const FOGContentId& Version) const override
+    { return IsBoundToOwnedLuminousCombatUnit(Ruler,Manifestation,Version); }
+    void ListWorldEmotes(TArray<FText>& Out) const override;
+    bool PlayWorldEmote(int32 Index,FString& Error) override;
+
     /** Explicit visual refresh; never writes the canonical store or alters actual clothing. */
     UFUNCTION(BlueprintCallable, Category="OfflineGame|Luminous|Presentation")
     bool RefreshPrivacyRenderedAppearance();

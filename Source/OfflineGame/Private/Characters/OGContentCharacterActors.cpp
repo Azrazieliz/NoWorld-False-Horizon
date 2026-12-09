@@ -194,3 +194,25 @@ bool AOGContentCharacterPreviewActor::ConfigureOwnedPreview_Implementation(
     if (!Result) UE_LOG(LogTemp, Warning, TEXT("Character preview binding failed: %s"), *Error);
     return Result;
 }
+
+void AOGContentPlayableCharacter::ListWorldEmotes(TArray<FText>& Out) const
+{
+    Out.Reset();
+    if (!Appearance || !Appearance->MatchesOwnedManifestation(BoundRuler,BoundManifestation) ||
+        WorldEmoteActions.Num()!=WorldEmoteLabels.Num()) return;
+    const auto* Motion=FindComponentByClass<UOGSharedMotionControllerComponent>();
+    if (!Motion) return;
+    // Keep source indices stable: publication is all-or-none for a declared list.
+    for (int32 I=0;I<WorldEmoteActions.Num();++I)
+        if (WorldEmoteActions[I].IsNone() || WorldEmoteLabels[I].IsEmpty()) return;
+    Out=WorldEmoteLabels;
+}
+bool AOGContentPlayableCharacter::PlayWorldEmote(int32 Index,FString& Error)
+{
+    TArray<FText> Available; ListWorldEmotes(Available);
+    auto* Motion=FindComponentByClass<UOGSharedMotionControllerComponent>();
+    if (!Available.IsValidIndex(Index) || !Motion ||
+        !Motion->PlayAction(WorldEmoteActions[Index],TEXT("world")))
+    { Error=TEXT("No compatible authored motion for this pose."); return false; }
+    Error.Reset(); return true;
+}

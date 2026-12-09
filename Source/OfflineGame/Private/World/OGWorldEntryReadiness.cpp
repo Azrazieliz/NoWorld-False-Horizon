@@ -38,3 +38,26 @@ bool FOGWorldEntryReadiness::CanEnter(UWorld* World)
 {
     return World && (HasReadySource(World) || AllowsDevelopmentFixtures());
 }
+
+AActor* FOGWorldEntryReadiness::FindEnvironment(UWorld* World,const FVector& Position,bool bAllowRecoveryFallback)
+{
+    if (!World) return nullptr;
+    AActor* Matching=nullptr; AActor* Fallback=nullptr; bool bAmbiguous=false,bFallbackAmbiguous=false;
+    for (TActorIterator<AActor> It(World);It;++It)
+        if (IsValid(*It))
+            if (const auto* Environment=Cast<IOGWorldEnvironmentProvider>(*It))
+            {
+                if (const auto* Entry=Cast<IOGWorldEntryProvider>(*It); Entry && !Entry->HasAdmittedWorldContent()) continue;
+                if (Environment->CoversWorldPosition(Position))
+                { bAmbiguous |= Matching!=nullptr; Matching=*It; }
+                if (bAllowRecoveryFallback)
+                {
+                    FVector Recovery;
+                    if (Environment->ResolveRecoveryPosition(Recovery))
+                    { bFallbackAmbiguous |= Fallback!=nullptr; Fallback=*It; }
+                }
+            }
+    // Never choose an arbitrary environment if content overlaps ambiguously.
+    if (bAmbiguous) return nullptr;
+    return Matching ? Matching : (!bFallbackAmbiguous ? Fallback : nullptr);
+}

@@ -79,7 +79,8 @@ UCLASS(BlueprintType)
 class OFFLINEGAME_API AOGStartingRegionGenerator
     : public AActor,
       public IOGPlayableBoundaryProvider,
-      public IOGWorldEntryProvider
+      public IOGWorldEntryProvider,
+      public IOGWorldEnvironmentProvider
 {
     GENERATED_BODY()
 
@@ -103,6 +104,20 @@ public:
     bool IsR1SourceReadyForEntry() const;
     bool HasAdmittedWorldContent() const override { return bGate02R1RegionSource; }
     bool IsWorldContentReadyForEntry() const override { return IsR1SourceReadyForEntry(); }
+    bool CoversWorldPosition(const FVector& Position) const override
+    { return bGate02R1RegionSource && IsInsidePlayableBoundary_Implementation(Position); }
+    bool ResolveRecoveryPosition(FVector& Out) const override
+    { if (!bGate02R1RegionSource) return false; Out=GetActorLocation()+FVector(0,0,2500); return true; }
+    bool TraceEnvironmentGround(const FVector& Position,FHitResult& OutHit) const override
+    {
+        if (!bGate02R1RegionSource) return false;
+        FVector Start(Position.X,Position.Y,FMath::Max(Position.Z+5000.,100000.));
+        FVector End(Position.X,Position.Y,FMath::Min(Position.Z-10000.,-12000.));
+        return TraceR1SourceGround(Start,End,OutHit);
+    }
+    bool QueryEnvironmentWater(const FVector& Position,float& OutSurfaceZ) const override
+    { return bGate02R1RegionSource && QueryGate02R1SourceWaterSurface(Position,OutSurfaceZ); }
+    bool IsGroundStreaming() const override { return bGate02R1RegionSource && !IsR1SourceReadyForEntry(); }
 
     void SetFoundationIntegrationBoundary(AActor* Provider)
     { FoundationIntegrationBoundary = Provider; if (Provider) ClearGeneratedContent(); }
@@ -861,7 +876,7 @@ protected:
     bool bMissingNativeWorldSourceReported = false;
     // First World needs a real UI/interaction runtime, not fixture actors.
     // Guard against invoking the diagnostic course on every World tick.
-    bool bNativeFirstWorldRuntimeInitialized = false;
+    bool bNativeWorldRuntimeInitialized = false;
     float LastDiagnosticFacingYaw = 0.0f;
     bool bHasDiagnosticFacingSample = false;
 
@@ -941,10 +956,9 @@ private:
         const FVector& WorldLocation,
         bool* bOutStableGroundRegion = nullptr) const;
     void RecoverToLastSafeGround(const TCHAR* Reason);
-    void CacheStartingRegion();
 
     int32 GroundSnapAttempts = 0;
-    TWeakObjectPtr<AOGStartingRegionGenerator> StartingRegion;
+
     bool bClimbTopBlocked = false;
     TWeakObjectPtr<AActor> CurrentClimbSurfaceActor;
     TWeakObjectPtr<UPrimitiveComponent> CurrentClimbSurfaceComponent;
@@ -1024,9 +1038,8 @@ private:
     void RestoreR1ExplorationFromWorldStore();
     void RecordR1ExplorationAndSaveIfDue(const FVector& WorldLocation);
     bool SaveR1ExplorationToWorldStore(FString& OutError);
-    TWeakObjectPtr<AOGStartingRegionGenerator> R1SourceWaterActor;
-    bool bR1SourceWaterSwimActive = false;
-    void UpdateNativeGate02R1WaterTraversal();
+    bool bEnvironmentWaterSwimActive = false;
+    void UpdateNativeEnvironmentWaterTraversal();
     bool bControlledResourceVisible = false;
     FName ControlledResourceLabel = NAME_None;
     float ControlledResourceCurrent = 0.0f;
@@ -1203,7 +1216,7 @@ private:
     bool bInteractionMenuOpen = false;
     // Visible genuine Koikatsu motions for the actually possessed Luminous,
     // not a standalone costume-test pawn or fictional approved animation.
-    bool bLuminousAuthoredEmotesExpanded = false;
+    bool bAuthoredEmotesExpanded = false;
     bool DrawCanonicalTurnSurface(AOGWorldPrototypeCharacter* Character, float Scale);
     /** Live canonical Luminous battle controls over visible 3D World, never a
      * diagnostic stand-in render or second independent battle state. */

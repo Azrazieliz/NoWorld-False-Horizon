@@ -83,6 +83,23 @@ public:
     virtual bool IsWorldContentReadyForEntry() const = 0;
 };
 
+/** Terrain/water and recovery are supplied by the admitted environment,
+ * not by a particular World generator. */
+UINTERFACE(meta=(CannotImplementInterfaceInBlueprint))
+class OFFLINEGAME_API UOGWorldEnvironmentProvider : public UInterface
+{
+    GENERATED_BODY()
+};
+class OFFLINEGAME_API IOGWorldEnvironmentProvider
+{
+    GENERATED_BODY()
+public:
+    virtual bool CoversWorldPosition(const FVector& Position) const=0;
+    virtual bool ResolveRecoveryPosition(FVector& Out) const=0;
+    virtual bool TraceEnvironmentGround(const FVector& Position,FHitResult& OutHit) const=0;
+    virtual bool QueryEnvironmentWater(const FVector& Position,float& OutSurfaceZ) const=0;
+    virtual bool IsGroundStreaming() const { return false; }
+};
 class UWorld;
 
 struct OFFLINEGAME_API FOGWorldEntryReadiness
@@ -91,4 +108,5 @@ struct OFFLINEGAME_API FOGWorldEntryReadiness
     static bool HasReadySource(UWorld* World);
     static bool AllowsDevelopmentFixtures();
     static bool CanEnter(UWorld* World);
+    static AActor* FindEnvironment(UWorld* World,const FVector& Position,bool bAllowRecoveryFallback=false);
 };

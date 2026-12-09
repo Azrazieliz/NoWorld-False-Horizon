@@ -62,7 +62,7 @@
 #include "OfflineGame.h"
 #include "UI/OGUiViewModelService.h"
 #include "UI/OGGate12NativeRulerWidget.h"
-#include "Koikatsu/OGLuminousV3PlayableCharacter.h"
+#include "UI/OGGate12OwnedWorldCharacterBinding.h"
 #include "Combat/OGTurnContactActionComponent.h"
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "UI/OGGate12NativeOpeningWidget.h"
@@ -1942,7 +1942,6 @@ void AOGWorldPrototypeCharacter::BeginPlay()
             Core->OnCanonicalRuntimeReleasing.AddUObject(this, &AOGWorldPrototypeCharacter::ShutdownFoundationRuntime);
     DiagnosticCombat->OnControlledCharacterChanged.AddUObject(this, &AOGWorldPrototypeCharacter::UpdateProtagonistRepresentation);
     DiagnosticCombat->OnCombatPoseRequested.AddUObject(this, &AOGWorldPrototypeCharacter::PresentAcceptedCombatAction);
-    CacheStartingRegion();
     LoadControlProfile();
     // Diagnostic party IDs/companions may exist only in explicit fixture runs.
     // A new persistent Ruler explores as the controlled Pawn without a
@@ -4388,7 +4387,7 @@ void AOGWorldPrototypeCharacter::Tick(float DeltaSeconds)
     Super::Tick(DeltaSeconds);
 
     RefreshFoundationInputState();
-    if (!IntegrationWorld && !bNativeFirstWorldRuntimeInitialized)
+    if (!IntegrationWorld && !bNativeWorldRuntimeInitialized)
         InitializeFoundationIntegration();
     UpdateDiagnosticAnimationState();
     // Real non-player combatants act using only their existing native skills
@@ -4416,7 +4415,7 @@ void AOGWorldPrototypeCharacter::Tick(float DeltaSeconds)
         }
     }
     UpdateClimbSurface();
-    UpdateNativeGate02R1WaterTraversal();
+    UpdateNativeEnvironmentWaterTraversal();
 
     if (TraversalCapabilities)
     {
@@ -4962,20 +4961,6 @@ void AOGWorldPrototypeCharacter::TraversalDownReleased()
     }
 }
 
-void AOGWorldPrototypeCharacter::CacheStartingRegion()
-{
-    if (StartingRegion.IsValid())
-    {
-        return;
-    }
-
-    TActorIterator<AOGStartingRegionGenerator> It(GetWorld());
-    if (It)
-    {
-        StartingRegion = *It;
-    }
-}
-
 bool AOGWorldPrototypeCharacter::IsWithinDeclaredPlayableBoundary(
     const FVector& WorldLocation,
     bool* bOutStableGroundRegion) const
@@ -5213,11 +5198,13 @@ void AOGWorldPrototypeCharacter::RecoverToLastSafeGround(const TCHAR* Reason)
     UCharacterMovementComponent* Movement = GetCharacterMovement();
     if (!bHasLastSafeGroundedLocation)
     {
-        CacheStartingRegion();
-        if (AOGStartingRegionGenerator* Region = StartingRegion.Get())
+        const auto* Environment=Cast<IOGWorldEnvironmentProvider>(
+            FOGWorldEntryReadiness::FindEnvironment(GetWorld(),GetActorLocation(),true));
+        FVector RecoveryPosition;
+        if (Environment && Environment->ResolveRecoveryPosition(RecoveryPosition))
         {
             SetActorLocation(
-                Region->GetActorLocation() + FVector(0.0f, 0.0f, 2500.0f),
+                RecoveryPosition,
                 false,
                 nullptr,
                 ETeleportType::TeleportPhysics);
@@ -5267,26 +5254,15 @@ void AOGWorldPrototypeCharacter::TrySnapToGeneratedGround()
     ++GroundSnapAttempts;
 
     const FVector Current = GetActorLocation();
-    // Authored Gate02 R1 relief is -20m to 750m. The old +/-120m
-    // ray could miss legitimate source highlands and leave a player falling.
-    const bool bSourceR1 = StartingRegion.IsValid() &&
-        StartingRegion->bGate02R1RegionSource;
-    const float ProbeTop = bSourceR1
-        ? FMath::Max(Current.Z+5000.f,100000.f)
-        : FMath::Max(Current.Z+5000.f,12000.f);
-    const float ProbeBottom = FMath::Min(Current.Z-10000.f,-12000.f);
-    const FVector TraceStart(Current.X,Current.Y,ProbeTop);
-    const FVector TraceEnd(Current.X,Current.Y,ProbeBottom);
-
+    const auto* Environment=Cast<IOGWorldEnvironmentProvider>(
+        FOGWorldEntryReadiness::FindEnvironment(World,Current));
+    const bool bStreamingGround=Environment && Environment->IsGroundStreaming();
     FHitResult Hit;
-    FCollisionQueryParams QueryParams(
-        FName(TEXT("OGStartingRegionGroundSnap")),
-        false,
-        this);
-
-    const bool bGroundHit = bSourceR1
-        ? StartingRegion->TraceR1SourceGround(TraceStart, TraceEnd, Hit)
-        : World->LineTraceSingleByChannel(Hit, TraceStart, TraceEnd, ECC_Visibility, QueryParams);
+    FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(OGWorldGroundSnap),false,this);
+    const FVector TraceStart(Current.X,Current.Y,FMath::Max(Current.Z+5000.,12000.));
+    const FVector TraceEnd(Current.X,Current.Y,FMath::Min(Current.Z-10000.,-12000.));
+    const bool bGroundHit=Environment ? Environment->TraceEnvironmentGround(Current,Hit)
+        : World->LineTraceSingleByChannel(Hit,TraceStart,TraceEnd,ECC_Visibility,QueryParams);
     if (bGroundHit && Hit.ImpactNormal.Z > .35f)
     {
         const float HalfHeight =
@@ -5315,11 +5291,11 @@ void AOGWorldPrototypeCharacter::TrySnapToGeneratedGround()
         return;
     }
 
-    if (GroundSnapAttempts < 30 || bSourceR1)
+    if (GroundSnapAttempts < 30 || bStreamingGround)
     {
-        if (GroundSnapAttempts == 30 && bSourceR1)
+        if (GroundSnapAttempts == 30 && bStreamingGround)
             UE_LOG(LogOfflineGame,Warning,
-                TEXT("Gate02 R1 ground is still streaming; retaining safe spawn until original collision is available."));
+                TEXT("World ground is still streaming; retaining safe spawn until authored collision is available."));
         // Keep genuine source-bound players safe when streamed terrain arrives
         // after the old 3-second deadline. Never stand on a fixture floor.
         FTimerHandle RetryHandle;
@@ -10533,30 +10509,26 @@ void AOGWorldPresentationHud::DrawHUD()
         }
     }
 
-    // Source-authentic Gate09 clips now reachable from the REAL World HUD
-    // only when the exact native Luminous playable pawn is possessed. The
-    // four clips never play on the Ruler or a non-compatible body/skeleton.
-    if (bWorldSurface && Cast<AOGLuminousV3PlayableCharacter>(Character))
+    // Presentation commands are contributed by the actually possessed content body.
+    TArray<FText> AuthoredEmotes;
+    if (bWorldSurface)
+        if (const auto* Provider=Cast<IOGGate12OwnedWorldCharacterBinding>(Character))
+            Provider->ListWorldEmotes(AuthoredEmotes);
+    if (!AuthoredEmotes.IsEmpty())
     {
         const float W=FMath::Min(156.f*Scale,Canvas->ClipX*.24f);
         const float X=18.f*Scale;
         const float Y=Canvas->ClipY*.26f;
         DrawGameButton(
-            bLuminousAuthoredEmotesExpanded ? TEXT("CLOSE POSES") : TEXT("POSES"),
-            TEXT("OG.Gate09.Emotes.Toggle"),X,Y,W,46.f*Scale,false,true,112);
-        if (bLuminousAuthoredEmotesExpanded)
-        {
-            static const TCHAR* Names[] = {
-                TEXT("Thoughtful"),TEXT("Greeting"),TEXT("Expressive"),
-                TEXT("Bow"),TEXT("Dance")
-            };
-            for(int32 I=0;I<UE_ARRAY_COUNT(Names);++I)
-                DrawGameButton(Names[I],
-                    FName(*FString::Printf(TEXT("OG.Gate09.Emote.%d"),I)),
+            bAuthoredEmotesExpanded ? TEXT("CLOSE POSES") : TEXT("POSES"),
+            TEXT("OG.World.Emotes.Toggle"),X,Y,W,46.f*Scale,false,true,112);
+        if (bAuthoredEmotesExpanded)
+            for(int32 I=0;I<AuthoredEmotes.Num();++I)
+                DrawGameButton(AuthoredEmotes[I].ToString(),
+                    FName(*FString::Printf(TEXT("OG.World.Emote.%d"),I)),
                     X,Y+(I+1)*50.f*Scale,W,44.f*Scale,false,true,112);
-        }
     }
-    else bLuminousAuthoredEmotesExpanded=false;
+    else bAuthoredEmotesExpanded=false;
 
     DrawFoundationDiagnosticSurface(Character, Scale, false);
     if (Character)
@@ -10671,31 +10643,29 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         return;
     }
     if (FoundationSurface == FName(TEXT("world")) &&
-        BoxName == TEXT("OG.Gate09.Emotes.Toggle"))
+        BoxName == TEXT("OG.World.Emotes.Toggle"))
     {
-        bLuminousAuthoredEmotesExpanded =
-            Cast<AOGLuminousV3PlayableCharacter>(Character) &&
-            !bLuminousAuthoredEmotesExpanded;
+        TArray<FText> Available;
+        if (const auto* Provider=Cast<IOGGate12OwnedWorldCharacterBinding>(Character))
+            Provider->ListWorldEmotes(Available);
+        bAuthoredEmotesExpanded=!Available.IsEmpty() && !bAuthoredEmotesExpanded;
         return;
     }
     if (FoundationSurface == FName(TEXT("world")) &&
-        BoxName.ToString().StartsWith(TEXT("OG.Gate09.Emote.")))
+        BoxName.ToString().StartsWith(TEXT("OG.World.Emote.")))
     {
-        if (AOGLuminousV3PlayableCharacter* Luminous =
-            Cast<AOGLuminousV3PlayableCharacter>(Character))
+        if (auto* Provider=Cast<IOGGate12OwnedWorldCharacterBinding>(Character))
         {
-            const FString Suffix=BoxName.ToString().Mid(16);
-            int32 Index=INDEX_NONE;
-            if (LexTryParseString(Index,*Suffix) && Index>=0 &&
-                Index<=static_cast<int32>(EOGLuminousV3AuthoredEmote::DancePerformance))
+            const FString Prefix=TEXT("OG.World.Emote.");
+            int32 Index=INDEX_NONE; FString Error;
+            TArray<FText> Available; Provider->ListWorldEmotes(Available);
+            if (LexTryParseString(Index,*BoxName.ToString().Mid(Prefix.Len())) && Available.IsValidIndex(Index))
             {
-                if (!Luminous->PlayGate09AuthoredEmote(
-                    static_cast<EOGLuminousV3AuthoredEmote>(Index)))
-                    FoundationStatusMessage=Luminous->GetLastLuminousError();
+                if (!Provider->PlayWorldEmote(Index,Error)) FoundationStatusMessage=Error;
                 else FoundationStatusMessage.Reset();
             }
         }
-        bLuminousAuthoredEmotesExpanded=false;
+        bAuthoredEmotesExpanded=false;
         return;
     }
 
@@ -11919,7 +11889,7 @@ void AOGWorldPrototypeCharacter::InitializeFoundationIntegration()
         if (DiagnosticMenu) DiagnosticMenu->Initialize();
         if (InteractionHost) InteractionHost->Initialize();
         bMissingNativeWorldSourceReported = false;
-        bNativeFirstWorldRuntimeInitialized = true;
+        bNativeWorldRuntimeInitialized = true;
         return;
     }
 
@@ -12186,7 +12156,7 @@ void AOGWorldPrototypeCharacter::ShutdownFoundationRuntime()
     // boundary rather than retaining old store references after import/clear.
     if (IntegrationWorld) { IntegrationWorld->Destroy(); IntegrationWorld = nullptr; }
     bIntegrationCourseBuilt = false;
-    bNativeFirstWorldRuntimeInitialized = false;
+    bNativeWorldRuntimeInitialized = false;
     bHasDiagnosticFacingSample = false;
     if (DiagnosticCombat) DiagnosticCombat->ReleaseCanonicalStore();
     if (ProtagonistRepresentation) { ProtagonistRepresentation->Destroy(); ProtagonistRepresentation = nullptr; }

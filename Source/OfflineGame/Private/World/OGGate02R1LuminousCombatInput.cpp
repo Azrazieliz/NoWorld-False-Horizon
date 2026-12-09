@@ -1,7 +1,6 @@
 // Native commands for the actual owned character in the rendered World encounter.
 #include "World/OGStartingRegionPresentation.h"
-#include "Koikatsu/OGLuminousV3PlayableCharacter.h"
-#include "Characters/OGContentCharacterActors.h"
+#include "UI/OGGate12OwnedWorldCharacterBinding.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
 #include "Combat/OGNativeBattleCommands.h"
 #include "Combat/OGWorldAbilityExecutionComponent.h"
@@ -34,8 +33,7 @@ bool AOGWorldPrototypeCharacter::ReadControlledCanonicalBattleUnit(FOGEntityId& 
     const auto Id=Session->SelectedManifestationId.IsValid()?Session->SelectedManifestationId:Session->BoundRulerId;
     const auto* Unit=Battle->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Id;});
     if (!Unit) { Error=TEXT("The controlled canonical participant is absent from this encounter."); return false; }
-    const auto* Legacy=Cast<AOGLuminousV3PlayableCharacter>(this);
-    const auto* Content=Cast<AOGContentPlayableCharacter>(this);
+    const auto* OwnedBody=Cast<IOGGate12OwnedWorldCharacterBinding>(this);
     if (Id==Session->BoundRulerId && !Session->SelectedManifestationId.IsValid())
     {
         const auto* Participant=FindComponentByClass<UOGInteractionParticipantComponent>();
@@ -48,8 +46,7 @@ bool AOGWorldPrototypeCharacter::ReadControlledCanonicalBattleUnit(FOGEntityId& 
     }
     else
     {
-        if (!((Legacy && Legacy->IsBoundToOwnedLuminousCombatUnit(Session->BoundRulerId,Id,Unit->SkillSet.CurrentForm)) ||
-            (Content && Content->IsBoundToOwnedCombatUnit(Session->BoundRulerId,Id,Unit->SkillSet.CurrentForm))))
+        if (!OwnedBody || !OwnedBody->MatchesOwnedCombatBody(Session->BoundRulerId,Id,Unit->SkillSet.CurrentForm))
         { Error=TEXT("Battle controls require the actual possessed owned character."); return false; }
         FOGResolvedSkillSet Owned;
         if (!Core->ReadOwnedCharacterSkills(Id,Session->BoundRulerId,Owned,Error) || Owned.CurrentForm!=Unit->SkillSet.CurrentForm)

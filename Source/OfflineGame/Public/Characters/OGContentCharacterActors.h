@@ -34,6 +34,14 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Character|Combat")
     TMap<FOGContentId, FName> CombatActionSemantics;
 
+    /** Ordered, content-authored optional presentation commands. */
+    UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Character|Motion")
+    TArray<FName> WorldEmoteActions;
+    UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Character|Motion")
+    TArray<FText> WorldEmoteLabels;
+    void ListWorldEmotes(TArray<FText>& Out) const override;
+    bool PlayWorldEmote(int32 Index,FString& Error) override;
+
     /** Zero disables Run selection until the authored locomotion threshold exists. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Character|Motion", meta=(ClampMin="0"))
     float RunAnimationSpeedCmPerSecond = 0.f;
@@ -43,6 +51,9 @@ public:
         const FOGEntityId& ManifestationId, bool bSfwPresentation) override;
     bool IsBoundToOwnedCombatUnit(const FOGEntityId& Ruler,
         const FOGEntityId& Manifestation, const FOGContentId& Version) const;
+    bool MatchesOwnedCombatBody(const FOGEntityId& Ruler,const FOGEntityId& Manifestation,
+        const FOGContentId& Version) const override
+    { return IsBoundToOwnedCombatUnit(Ruler,Manifestation,Version); }
 
 protected:
     virtual void Tick(float DeltaSeconds) override;

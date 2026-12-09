@@ -29,4 +29,12 @@ public:
         const FOGContentId& VersionId,
         const FOGEntityId& ManifestationId,
         bool bSfwPresentation);
+
+    /** Live native proof used by generic combat input; a selected portrait is not proof. */
+    virtual bool MatchesOwnedCombatBody(const FOGEntityId& RulerId,
+        const FOGEntityId& ManifestationId,const FOGContentId& VersionId) const { return false; }
+    /** Optional authored presentation commands, not gameplay authority. */
+    virtual void ListWorldEmotes(TArray<FText>& Out) const { Out.Reset(); }
+    virtual bool PlayWorldEmote(int32 Index,FString& Error)
+    { Error=TEXT("This body has no authored emote for that selection."); return false; }
 };
