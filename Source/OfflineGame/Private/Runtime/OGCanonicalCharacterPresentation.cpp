@@ -316,7 +316,12 @@ void UOGCanonicalCharacterPresentation::ApplyBinding(const FOGCharacterVisualBin
         const UAnimBlueprintGeneratedClass* AnimBlueprint = Cast<UAnimBlueprintGeneratedClass>(AnimationClass);
         const bool AnimationCompatible = AnimBlueprint && Body->GetSkeleton() &&
             AnimBlueprint->GetTargetSkeleton() == Body->GetSkeleton();
-        if (Binding.RigFamily.IsNone() || (!(SameSkeleton && SameFamily) && !AnimationCompatible))
+        // A neutral unmaterialized component may accept its first exact authored
+        // rig without manufacturing a preexisting humanoid or animation blueprint.
+        // An explicitly authored animation must still match that new skeleton.
+        const bool bInitialAuthoredBody=!Current && Body->GetSkeleton() &&
+            (!Binding.AnimationClass.AssetPath.IsValid() || AnimationCompatible);
+        if (Binding.RigFamily.IsNone() || (!(SameSkeleton && SameFamily) && !AnimationCompatible && !bInitialAuthoredBody))
         {
             AssetStatus += TEXT(" Body rig requires declared family and compatible animation; current body retained.");
             AnimationClass = nullptr;

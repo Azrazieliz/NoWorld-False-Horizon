@@ -569,6 +569,7 @@ public:
         AActor* DamageCauser) override;
     virtual void OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 PreviousCustomMode) override;
     virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
+    virtual void PossessedBy(AController* NewController) override;
 
     UFUNCTION(BlueprintPure, Category = "OfflineGame|World|Action")
     bool IsSprinting() const { return bSprinting; }
@@ -949,6 +950,13 @@ private:
     void QtePressed();
     void PausePressed();
     void CreateFoundationTouchInterface();
+#if !UE_BUILD_SHIPPING
+    /** Explicit diagnostic fixture only; never part of the production carrier CDO. */
+    static bool InstallDiagnosticFixtureRig(USkeletalMeshComponent* Mesh);
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FOGFoundationHumanoidRigTest;
+#endif
+#endif
     void RefreshFoundationTouchInterfaceIfNeeded();
     void LoadControlProfile();
     void ApplyCinematicPreferences(const FString& Json);

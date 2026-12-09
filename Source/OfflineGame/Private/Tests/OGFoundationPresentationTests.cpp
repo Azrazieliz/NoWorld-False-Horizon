@@ -3,9 +3,11 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
 #include "GameFramework/HUDHitBox.h"
+#include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FOGFoundationHumanoidRigTest,
@@ -15,9 +17,20 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FOGFoundationHumanoidRigTest::RunTest(const FString& Parameters)
 {
-    const AOGWorldPrototypeCharacter* Pawn =
-        GetDefault<AOGWorldPrototypeCharacter>();
+    const auto* Default=GetDefault<AOGWorldPrototypeCharacter>();
+    if (!TestNotNull(TEXT("Neutral carrier has its own mesh component"),Default->GetMesh())) return false;
+    TestNull(TEXT("Production carrier CDO does not load a tutorial humanoid"),Default->GetMesh()->GetSkeletalMeshAsset());
+    TestNull(TEXT("Production carrier CDO does not depend on tutorial locomotion"),Default->GetMesh()->GetAnimClass());
+    UWorld::InitializationValues Init;
+    Init.AllowAudioPlayback(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+    UWorld* World=UWorld::CreateWorld(EWorldType::Game,true,NAME_None,nullptr,true,ERHIFeatureLevel::SM5,&Init,false);
+    if (!TestNotNull(TEXT("Isolated explicit fixture world"),World)) return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(true); };
+    auto* Pawn=World->SpawnActor<AOGWorldPrototypeCharacter>();
+    if (!TestNotNull(TEXT("Fixture pawn"),Pawn)) return false;
     USkeletalMeshComponent* Mesh = Pawn->GetMesh();
+    if (!TestTrue(TEXT("Explicit diagnostic fixture loads genuine tutorial assets only on request"),
+        AOGWorldPrototypeCharacter::InstallDiagnosticFixtureRig(Mesh))) return false;
     if (!TestNotNull(TEXT("Diagnostic skeletal mesh component"), Mesh))
     {
         return false;

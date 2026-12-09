@@ -457,6 +457,30 @@ bool FOGCanonicalVisualRigTest::RunTest(const FString& Parameters)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCanonicalVisualNeutralCarrierTest,
+    "OfflineGame.Foundation.Presentation.NeutralCarrierAdmitsFirstAuthoredRig",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGCanonicalVisualNeutralCarrierTest::RunTest(const FString&)
+{
+    FCanonicalVisualFixture F;
+    if (!F.Open()) return false;
+    F.Mesh->EmptyOverrideMaterials();
+    F.Mesh->SetSkeletalMeshAsset(nullptr);
+    F.Mesh->SetAnimInstanceClass(nullptr);
+    TStrongObjectPtr<USkeleton> AuthoredSkeleton(NewObject<USkeleton>());
+    TStrongObjectPtr<USkeletalMesh> Authored(F.NewBody(AuthoredSkeleton.Get()));
+    FOGCharacterVisualBinding Binding;
+    Binding.RigFamily=FName(TEXT("independent_authored_rig"));
+    Binding.Body=F.Reference(Authored.Get());
+    F.Presenter->SetVisualResolver([&](const auto&,bool,auto& Out,FString&){Out=Binding;return true;});
+    if (!TestTrue(TEXT("Neutral owner binds its first exact authored body without a prior rig"),
+        F.Presenter->ConfigureFromCanonicalStore(F.Context,F.Mesh,NAME_None,F.Store,nullptr,F.Error))) return false;
+    TestTrue(TEXT("Actual independent body is materialized"),F.Mesh->GetSkeletalMeshAsset()==Authored.Get());
+    F.Presenter->ClearBinding();
+    TestNull(TEXT("Clear restores a neutral carrier, not a diagnostic body"),F.Mesh->GetSkeletalMeshAsset());
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCanonicalVisualMaterialTest,
     "OfflineGame.Foundation.Presentation.InjuryOutfitEquipmentRestorationAndPrivacyAreDerived",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)

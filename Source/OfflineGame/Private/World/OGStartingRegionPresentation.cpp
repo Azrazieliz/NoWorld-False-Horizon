@@ -1921,24 +1921,40 @@ AOGWorldPrototypeCharacter::AOGWorldPrototypeCharacter()
     FollowCamera->PostProcessSettings.bOverride_AutoExposureApplyPhysicalCameraExposure = true;
     FollowCamera->PostProcessSettings.AutoExposureApplyPhysicalCameraExposure = false;
 
-    // Engine-supplied articulated proof rig. Capsule remains the only pawn
-    // collision body; rig proportions and facing must stay stable for diagnosis.
+    // A neutral carrier owns a component, not a particular native character.
+    // The exact authored presentation supplies its geometry and animation.
     PrototypeBody = GetMesh();
     PrototypeBody->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-    PrototypeBody->SetRelativeLocation(FVector(0.0f, 0.0f, -96.0f));
-    PrototypeBody->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
     PrototypeBody->SetRelativeScale3D(FVector::OneVector);
-    static ConstructorHelpers::FObjectFinder<USkeletalMesh> DiagnosticRig(
+}
+
+#if !UE_BUILD_SHIPPING
+bool AOGWorldPrototypeCharacter::InstallDiagnosticFixtureRig(USkeletalMeshComponent* Mesh)
+{
+    if (!IsValid(Mesh) || Mesh->GetSkeletalMeshAsset()) return false;
+    auto* Rig=LoadObject<USkeletalMesh>(nullptr,
         TEXT("/Engine/Tutorial/SubEditors/TutorialAssets/Character/TutorialTPP.TutorialTPP"));
-    static ConstructorHelpers::FClassFinder<UAnimInstance> DiagnosticLocomotion(
-        TEXT("/Engine/Tutorial/SubEditors/TutorialAssets/Character/TutorialTPP_AnimBlueprint"));
-    if (DiagnosticRig.Succeeded())
+    auto* Locomotion=LoadClass<UAnimInstance>(nullptr,
+        TEXT("/Engine/Tutorial/SubEditors/TutorialAssets/Character/TutorialTPP_AnimBlueprint.TutorialTPP_AnimBlueprint_C"));
+    if (!Rig || !Rig->GetSkeleton() || !Locomotion) return false;
+    Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Mesh->SetRelativeLocation(FVector(0.0f,0.0f,-96.0f));
+    Mesh->SetRelativeRotation(FRotator(0.0f,-90.0f,0.0f));
+    Mesh->SetRelativeScale3D(FVector::OneVector);
+    Mesh->SetSkeletalMeshAsset(Rig);
+    Mesh->SetAnimInstanceClass(Locomotion);
+    return true;
+}
+#endif
+
+void AOGWorldPrototypeCharacter::PossessedBy(AController* NewController)
+{
+    Super::PossessedBy(NewController);
+    if (HasActorBegunPlay() && IsLocallyControlled())
     {
-        PrototypeBody->SetSkeletalMesh(DiagnosticRig.Object);
-    }
-    if (DiagnosticLocomotion.Succeeded())
-    {
-        PrototypeBody->SetAnimInstanceClass(DiagnosticLocomotion.Class);
+        LoadControlProfile();
+        LastTouchViewportSize=FIntPoint::ZeroValue;
+        RefreshFoundationTouchInterfaceIfNeeded();
     }
 }
 
@@ -1957,6 +1973,11 @@ void AOGWorldPrototypeCharacter::BeginPlay()
 
     DiagnosticMenu->OnCanonicalCharacterChanged.AddUObject(this, &AOGWorldPrototypeCharacter::RefreshCanonicalPresentation);
     InteractionHost->OnCharacterPresentation.AddUObject(this, &AOGWorldPrototypeCharacter::ApplyInteractionCharacterPresentation);
+    // Only the explicit non-shipping fixture may introduce the tutorial rig.
+#if !UE_BUILD_SHIPPING
+    if (AreFoundationDebugFixturesEnabled() && !GetMesh()->GetSkeletalMeshAsset())
+        ensureMsgf(InstallDiagnosticFixtureRig(GetMesh()),TEXT("Requested diagnostic fixture rig is unavailable."));
+#endif
     DiagnosticAnimations->BindMesh(GetMesh());
     if (auto* GI = GetGameInstance())
         if (auto* Core = GI->GetSubsystem<UOGGameCoreSubsystem>())
@@ -1994,10 +2015,8 @@ void AOGWorldPrototypeCharacter::BeginPlay()
         }
     }
 
-    ensureMsgf(
-        PrototypeBody && PrototypeBody->GetSkeletalMeshAsset() &&
-            PrototypeBody->GetAnimInstance(),
-        TEXT("Foundation diagnostic humanoid and locomotion must be available."));
+    // Missing authored visual content is not a failure of the neutral application carrier.
+    // No tutorial skeletal mesh or locomotion instance is required in production.
 }
 
 
@@ -2906,169 +2925,50 @@ void AOGWorldPrototypeCharacter::CycleDamageNumberPresentation()
 
 void AOGWorldPrototypeCharacter::CreateFoundationTouchInterface()
 {
-#if PLATFORM_ANDROID || PLATFORM_IOS
-    APlayerController* PlayerController =
-        Cast<APlayerController>(Controller);
-    if (!PlayerController)
-    {
-        return;
-    }
+#if PLATFORM_ANDROID
+    auto* PC=Cast<APlayerController>(Controller);
+    if (!PC || !PC->IsLocalController()) return;
+    int32 Width=0,Height=0;
+    PC->GetViewportSize(Width,Height);
+    if (Width<=0 || Height<=0) return;
 
     JumpReleased(); TraversalDownReleased(); SprintReleased();
-    bCameraTouchActive = false;
-    FoundationTouchInterface =
-        NewObject<UTouchInterface>(this);
-    if (!FoundationTouchInterface)
-    {
-        return;
-    }
+    bCameraTouchActive=bCameraPinchActive=bCameraPinchUsed=false;
+    LastCameraPinchDistance=0.f;
+    auto* Next=NewObject<UTouchInterface>(this);
+    if (!Next) return;
 
-    UTexture2D* Thumb = LoadObject<UTexture2D>(
-        nullptr,
+    const float Size=FMath::Min(Width,Height)*TouchControlScale;
+    const FVector2D Square(Size/Width,Size/Height);
+    FTouchInputControl Stick;
+    Stick.Image1=LoadObject<UTexture2D>(nullptr,
         TEXT("/Engine/MobileResources/HUD/VirtualJoystick_Thumb.VirtualJoystick_Thumb"));
-    UTexture2D* Background = LoadObject<UTexture2D>(
-        nullptr,
+    Stick.Image2=LoadObject<UTexture2D>(nullptr,
         TEXT("/Engine/MobileResources/HUD/VirtualJoystick_Background.VirtualJoystick_Background"));
+    Stick.InteractionSize=Square*.20f;
+    Stick.VisualSize=Square*.15f;
+    Stick.ThumbSize=Square*.065f;
+    // Use the same authored profile ranges already persisted by the settings service.
+    const float InsetX=FMath::Clamp(MovementStickInset,Stick.InteractionSize.X*.5f+.015f,.34f);
+    const float InsetY=FMath::Clamp(MovementStickBottom,Stick.InteractionSize.Y*.5f+.015f,.36f);
+    Stick.Center=FVector2D(bLeftHandedControls?-InsetX:InsetX,-InsetY);
+    Stick.InputScale=FVector2D(1.f,1.f);
+    Stick.MainInputKey=EKeys::Gamepad_LeftX;
+    Stick.AltInputKey=EKeys::Gamepad_LeftY;
 
-    int32 ViewWidth = 0;
-    int32 ViewHeight = 0;
-    PlayerController->GetViewportSize(ViewWidth, ViewHeight);
-    const float RelativeXForSquare =
-        ViewWidth > 0 && ViewHeight > 0
-            ? static_cast<float>(ViewHeight) / static_cast<float>(ViewWidth)
-            : 1.0f;
-
-    const float ShortSideFraction = ViewHeight > 0
-        ? static_cast<float>(FMath::Min(ViewWidth, ViewHeight)) / ViewHeight : 1.0f;
-    auto SquareRelative =
-        [RelativeXForSquare, ShortSideFraction, this](float RelativeSize)
-        {
-            const float ScaledSize =
-                RelativeSize * ShortSideFraction * FMath::Clamp(TouchControlScale, 0.9f, 1.1f);
-            return FVector2D(
-                ScaledSize * RelativeXForSquare,
-                ScaledSize);
-        };
-
-    auto ActionCenter =
-        [this](float HorizontalInset, float BottomInset)
-        {
-            const float X =
-                FMath::Clamp(
-                    HorizontalInset + ActionClusterHorizontalOffset,
-                    0.06f,
-                    0.46f);
-            const float Y =
-                FMath::Clamp(
-                    BottomInset + ActionClusterVerticalOffset,
-                    0.08f,
-                    0.48f);
-            return FVector2D(
-                bLeftHandedControls ? X : -X,
-                -Y);
-        };
-
-    auto MakeButton =
-        [&](int32 TextureIndex,
-            const FVector2D& Center,
-            const FKey& Key,
-            float VisualSize = 0.055f,
-            float InteractionSize = 0.034f)
-        {
-            // The engine MobileHUDButton textures are very wide pills on modern
-            // ultrawide phones. Reuse the circular joystick art for compact,
-            // aspect-ratio-stable Foundation action controls instead.
-            (void)TextureIndex;
-            FTouchInputControl Button;
-            Button.bTreatAsButton = true;
-            Button.Image1 = Background;
-            Button.Image2 = Thumb;
-            Button.Center = Center;
-            Button.VisualSize = SquareRelative(VisualSize);
-            Button.ThumbSize = SquareRelative(VisualSize);
-            Button.InteractionSize = SquareRelative(InteractionSize);
-            Button.InputScale = FVector2D(1.0f, 1.0f);
-            Button.MainInputKey = Key;
-            return Button;
-        };
-
-    FTouchInputControl LeftStick;
-    LeftStick.Image1 = Thumb;
-    LeftStick.Image2 = Background;
-    const FVector2D StickTouchSize = SquareRelative(0.20f);
-    const float StickInsetX = FMath::Clamp(MovementStickInset,
-        StickTouchSize.X * 0.5f + 0.015f, 0.30f);
-    const float StickInsetY = FMath::Clamp(MovementStickBottom,
-        StickTouchSize.Y * 0.5f + 0.015f, 0.30f);
-    LeftStick.Center = FVector2D(
-        bLeftHandedControls ? -StickInsetX : StickInsetX, -StickInsetY);
-    // TouchInterface relative X and Y sizes are measured against different
-    // viewport dimensions. Aspect-correct them so the movement stick is a true
-    // screen-space X/Y circle instead of a landscape-stretched X/Z-looking oval.
-    LeftStick.VisualSize = SquareRelative(0.15f);
-    LeftStick.ThumbSize = SquareRelative(0.065f);
-    LeftStick.InteractionSize = SquareRelative(0.20f);
-    LeftStick.InputScale = FVector2D(1.0f, 1.0f);
-    LeftStick.MainInputKey = EKeys::Gamepad_LeftX;
-    LeftStick.AltInputKey = EKeys::Gamepad_LeftY;
-
-    const FTouchInputControl AttackButton =
-        MakeButton(
-            1,
-            ActionCenter(0.105f, 0.125f),
-            EKeys::Gamepad_RightTrigger,
-            0.064f,
-            0.038f);
-    const FTouchInputControl DodgeButton =
-        MakeButton(
-            2,
-            ActionCenter(0.185f, 0.195f),
-            EKeys::Gamepad_FaceButton_Right);
-    const FTouchInputControl JumpButton =
-        MakeButton(
-            3,
-            ActionCenter(0.105f, 0.245f),
-            EKeys::Gamepad_FaceButton_Bottom);
-    const FTouchInputControl LockButton =
-        MakeButton(
-            2,
-            ActionCenter(0.285f, 0.205f),
-            EKeys::Gamepad_RightThumbstick,
-            0.047f,
-            0.032f);
-    const FTouchInputControl SprintButton =
-        MakeButton(
-            3,
-            ActionCenter(0.265f, 0.285f),
-            EKeys::Gamepad_LeftThumbstick,
-            0.047f,
-            0.032f);
-
-    // Keep only actions that are universally meaningful in the Foundation
-    // shell. Contextual actions (Interact, traversal-down, QTE, party switch,
-    // skills, Ultimate and Aim) are drawn as HUD controls only when the
-    // current state actually supports them; dead permanent buttons are not
-    // allowed on mobile.
-    FoundationTouchInterface->Controls.Reset();
-    FoundationTouchInterface->Controls.Add(LeftStick);
-    FoundationTouchInterface->ActiveOpacity = TouchControlOpacity;
-    FoundationTouchInterface->InactiveOpacity =
-        FMath::Clamp(TouchControlOpacity * 0.45f, 0.18f, 0.50f);
-    FoundationTouchInterface->TimeUntilDeactive = 0.25f;
-    FoundationTouchInterface->TimeUntilReset = 0.0f;
-    FoundationTouchInterface->ActivationDelay = 0.0f;
-    FoundationTouchInterface->StartupDelay = 0.0f;
-    FoundationTouchInterface->bPreventRecenter = true;
-    LastTouchViewportSize = FIntPoint(ViewWidth, ViewHeight);
-
-    PlayerController->ActivateTouchInterface(FoundationTouchInterface);
-
+    // Contextual actions are owned by the HUD; do not build dead native buttons.
+    Next->Controls.Add(Stick);
+    Next->ActiveOpacity=TouchControlOpacity;
+    Next->InactiveOpacity=FMath::Clamp(TouchControlOpacity*.45f,.18f,.50f);
+    Next->TimeUntilDeactive=.25f;
+    Next->TimeUntilReset=0.f;
+    Next->ActivationDelay=0.f;
+    Next->StartupDelay=0.f;
+    Next->bPreventRecenter=true;
+    FoundationTouchInterface=Next;
+    LastTouchViewportSize=FIntPoint(Width,Height);
+    PC->ActivateTouchInterface(FoundationTouchInterface);
     RefreshFoundationInputState();
-
-    UE_LOG(
-        LogOfflineGame,
-        Log,
-        TEXT("Foundation mobile touch profile activated: fixed X/Y movement, camera drag and only universally valid actions."));
 #endif
 }
 
@@ -3135,18 +3035,15 @@ bool AOGWorldPrototypeCharacter::IsCameraDragTouch(
         return false;
     }
 
-    // The old hard-coded half-screen, upper-55%-only strip caused the
-    // unusable camera demonstrated on the S26. Permit all unoccupied look
-    // surface, while reserving joystick, action cluster and top HUD areas.
-    // Exact UMG controls are excluded by GetHitBoxAtCoordinates above.
-    const bool bTopUi = NormalizedY < 0.11f;
-    const bool bMovementZone = NormalizedY > 0.54f &&
-        (bLeftHandedControls ? NormalizedX > 0.67f
-                            : NormalizedX < 0.33f);
-    const bool bActionZone = NormalizedY > 0.62f &&
-        (bLeftHandedControls ? NormalizedX < 0.35f
-                            : NormalizedX > 0.65f);
-    return !bTopUi && !bMovementZone && !bActionZone;
+    if (AHUD* Hud=PlayerController->GetHUD())
+        if (Hud->GetHitBoxAtCoordinates(FVector2D(ScreenLocation.X,ScreenLocation.Y),true)) return false;
+    if (NormalizedY<.11f || NormalizedY>1.f || NormalizedX<0.f || NormalizedX>1.f) return false;
+    if (!FoundationTouchInterface || FoundationTouchInterface->Controls.IsEmpty()) return true;
+    const FTouchInputControl& Stick=FoundationTouchInterface->Controls[0];
+    const FVector2D Center(Stick.Center.X<0.f?1.f+Stick.Center.X:Stick.Center.X,
+        Stick.Center.Y<0.f?1.f+Stick.Center.Y:Stick.Center.Y);
+    return FMath::Abs(NormalizedX-Center.X)>Stick.InteractionSize.X*.5f ||
+        FMath::Abs(NormalizedY-Center.Y)>Stick.InteractionSize.Y*.5f;
 }
 
 void AOGWorldPrototypeCharacter::TouchPressed(
@@ -12193,22 +12090,32 @@ void AOGWorldPrototypeCharacter::UpdateProtagonistRepresentation(const FOGEntity
         ProtagonistRepresentation->GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
         ProtagonistRepresentation->GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
         auto* Body = ProtagonistRepresentation->GetMesh();
-        Body->SetSkeletalMesh(GetMesh()->GetSkeletalMeshAsset());
-        Body->SetRelativeTransform(GetMesh()->GetRelativeTransform());
-        Body->SetAnimInstanceClass(GetMesh()->GetAnimClass());
+        // The Ruler is a different canonical entity. Never borrow the newly
+        // controlled character's geometry, material, animation or asset lease.
         Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+#if !UE_BUILD_SHIPPING
+        if (AreFoundationDebugFixturesEnabled()) InstallDiagnosticFixtureRig(Body);
+#endif
         ProtagonistRepresentation->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+        auto* Canonical = NewObject<UOGCanonicalCharacterPresentation>(ProtagonistRepresentation);
+        ProtagonistRepresentation->AddInstanceComponent(Canonical); Canonical->RegisterComponent();
+        Canonical->bUseNeutralDiagnosticTint = AreFoundationDebugFixturesEnabled();
+        FOGFoundationCharacterContext RulerContext; RulerContext.EntityId = DiagnosticCombat->GetRulerId(); RulerContext.OwnerEntityId = RulerContext.EntityId;
+        Canonical->SetPrivacyPresentation(bSfwPresentation);
+        FName InitialRig=NAME_None;
+        if (const auto* InitialBody=Body->GetSkeletalMeshAsset(); InitialBody && InitialBody->GetSkeleton())
+            InitialRig=FName(*(FString(TEXT("rig:"))+InitialBody->GetSkeleton()->GetPathName().ToLower()));
+        if (!Canonical->Configure(RulerContext,Body,InitialRig,PresentationError))
+        {
+            UE_LOG(LogOfflineGame,Warning,TEXT("Ruler presentation unavailable: %s"),*PresentationError);
+            ProtagonistRepresentation->Destroy(); ProtagonistRepresentation=nullptr; return;
+        }
         auto* Presenter = NewObject<UOGDiagnosticAnimationPresentation>(ProtagonistRepresentation);
         ProtagonistRepresentation->AddInstanceComponent(Presenter); Presenter->RegisterComponent();
         Presenter->BindMesh(Body); Presenter->SetPresentedState(TEXT("Idle"));
-        auto* Canonical = NewObject<UOGCanonicalCharacterPresentation>(ProtagonistRepresentation);
-        ProtagonistRepresentation->AddInstanceComponent(Canonical); Canonical->RegisterComponent();
-        Canonical->bUseNeutralDiagnosticTint = true;
-        FOGFoundationCharacterContext RulerContext; RulerContext.EntityId = DiagnosticCombat->GetRulerId(); RulerContext.OwnerEntityId = RulerContext.EntityId;
-        Canonical->Configure(RulerContext, Body, FName(*(FString(TEXT("rig:")) + Body->GetSkeletalMeshAsset()->GetSkeleton()->GetPathName().ToLower())), PresentationError);
-        Canonical->SetPrivacyPresentation(bSfwPresentation);
-        if (auto* Mode = GetGameInstance()->GetSubsystem<UOGPresentationModeSubsystem>())
-            Mode->RegisterWorldPresentationActor(ProtagonistRepresentation);
+        if (auto* GI=GetGameInstance())
+            if (auto* Mode = GI->GetSubsystem<UOGPresentationModeSubsystem>())
+                Mode->RegisterWorldPresentationActor(ProtagonistRepresentation);
         DiagnosticCombat->RegisterScenarioActor(ProtagonistRepresentation);
     }
     DiagnosticCombat->SetProtagonistWorldActor(ProtagonistRepresentation);
@@ -12456,9 +12363,23 @@ void AOGWorldPrototypeCharacter::RefreshCanonicalPresentation(const FOGFoundatio
     FOGCharacterManifestationRecord Manifestation; FString Error;
     if (DiagnosticCombat->TryGetControlledContext(Controlled, Identity, bManifestation, Manifestation, Error) && Controlled == Context.EntityId)
     {
+        const bool bNewEntity=CanonicalPresentation->HasProjection() &&
+            CanonicalPresentation->GetProjection().Context.EntityId!=Context.EntityId;
+        if (bNewEntity)
+        {
+            if (DiagnosticAnimations) DiagnosticAnimations->UnbindMesh();
+            CanonicalPresentation->ClearBinding();
+        }
         if (!CanonicalPresentation->HasProjection())
-            CanonicalPresentation->Configure(Context, GetMesh(), FName(*(FString(TEXT("rig:")) + GetMesh()->GetSkeletalMeshAsset()->GetSkeleton()->GetPathName().ToLower())), Error);
-        else CanonicalPresentation->Refresh(Context, Error);
+        {
+            FName InitialRig=NAME_None;
+            if (const auto* InitialBody=GetMesh()->GetSkeletalMeshAsset(); InitialBody && InitialBody->GetSkeleton())
+                InitialRig=FName(*(FString(TEXT("rig:"))+InitialBody->GetSkeleton()->GetPathName().ToLower()));
+            CanonicalPresentation->SetPrivacyPresentation(bSfwPresentation);
+            if (CanonicalPresentation->Configure(Context,GetMesh(),InitialRig,Error) && DiagnosticAnimations)
+                DiagnosticAnimations->BindMesh(GetMesh());
+        }
+        else CanonicalPresentation->Refresh(Context,Error);
         CanonicalPresentation->SetPrivacyPresentation(bSfwPresentation);
     }
     if (Context.EntityId == DiagnosticCombat->GetRulerId() && ProtagonistRepresentation)
