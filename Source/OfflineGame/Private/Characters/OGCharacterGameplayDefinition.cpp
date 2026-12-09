@@ -1,4 +1,5 @@
 #include "Characters/OGCharacterGameplayDefinition.h"
+#include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGNativeCombatPassive.h"
 #include "Combat/OGNativeTurnAgentComponent.h"
 #include "Combat/OGCombatResourceDefinition.h"
@@ -54,8 +55,9 @@ void UOGCharacterGameplayDefinition::CollectRequiredDefinitions(TArray<FOGDefini
 {
     Super::CollectRequiredDefinitions(Out); Out.Append(BattleResources);
     if (TurnPolicy.Id.IsValid()) Out.Add(TurnPolicy);
-    // Existing specialized canonical kits keep their native executors.
-    if (IdentityId==FOGContentId(TEXT("character:luminous_valentine.identity"))) return;
+    // Exact installed executable providers validate their own kit closure.
+    // No character Identity can bypass dependency admission.
+    if (FOGNativeCombatMechanisms::Find(IdentityId,DefinitionId)) return;
     TArray<FOGContentId> Commands=Skills.ActiveSkills;
     Commands.Append(Skills.GetUltimateSkills());
     for (const auto& Skill:Skills.PassiveSkills)
@@ -80,7 +82,8 @@ bool UOGCharacterGameplayDefinition::ValidateResolvedReferences(const FOGDefinit
         { Error=TEXT("Character resource must resolve to the native resource definition class."); return false; }
         ResourceIds.Add(Ref.Id);
     }
-    if (IdentityId==FOGContentId(TEXT("character:luminous_valentine.identity"))) return true;
+    if (const auto* Mechanism=FOGNativeCombatMechanisms::Find(IdentityId,DefinitionId))
+        return Mechanism->ValidateKit(Skills,Error);
     TArray<FOGContentId> Commands=Skills.ActiveSkills;
     Commands.Append(Skills.GetUltimateSkills());
     FOGCombatUnitState Source; Source.IdentityId=IdentityId; Source.SkillSet=Skills;

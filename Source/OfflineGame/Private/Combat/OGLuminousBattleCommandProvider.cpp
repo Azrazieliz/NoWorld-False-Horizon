@@ -1,5 +1,7 @@
 #include "OGLuminousBattleCommandProvider.h"
 #include "Combat/OGNativeBattleCommands.h"
+#include "Combat/OGTurnBattle.h"
+#include "Combat/OGNativeCombatMechanism.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Combat/OGApprovedLuminousSourceKit.h"
 #include "Combat/OGLuminousAlterV1Projection.h"
@@ -99,6 +101,57 @@ bool BuildLuminousCommands(const FOGCombatUnitState& Source,FOGNativeBattleComma
 }
 }
 
+// All authored execution functions are bound here, independently of command
+// presentation. Existing specialized storage/checkpoint compatibility is
+// retained until its versioned migration, not duplicated in the new registry.
+struct FOGLegacyLuminousCombatMechanism
+{
+    static FOGNativeCombatMechanism Make(bool bBase)
+    {
+        FOGNativeCombatMechanism M; M.Identity=Identity; M.Version=bBase?BaseVersion:AlterVersion;
+        M.AuthorityId=TEXT("core.luminous");
+        const auto Version=M.Version;
+        M.ValidateKit=[Version](const FOGResolvedSkillSet& Actual,FString& Error)
+        {
+            FOGResolvedSkillSet Expected;
+            if (!UOGCharacterGameplayDefinition::ResolveInstalledKit(Identity,Version,Expected,Error)) return false;
+            if (!FOGNativeCombatMechanisms::MatchesKit(Actual,Expected))
+            { Error=TEXT("Exact installed native mechanism kit differs."); return false; }
+            return true;
+        };
+        M.SupportsAction=[bBase](const FOGCombatUnitState& Source,const FOGContentId& Skill,FString& Error)
+        {
+            FOGContentId Fantasm;
+            if (bBase)
+            {
+                FOGApprovedLuminousSourceKitView Kit;
+                if (!FOGApprovedLuminousSourceKit::LoadBaseV6(Kit,Error)) return false;
+                Fantasm=Kit.WorldFantasmId;
+            }
+            else
+            {
+                FOGLuminousAlterV1Projection Kit;
+                if (!FOGLuminousAlterV1Projection::LoadApprovedV1(Kit,Error)) return false;
+                Fantasm=Kit.WorldFantasmId;
+            }
+            return Source.SkillSet.ActiveSkills.Contains(Skill) || Source.SkillSet.IsUltimate(Skill) || Skill==Fantasm;
+        };
+        M.Preflight=[](const FOGTurnBattle& Battle,const FOGResolvedCombatAction& Action,
+            const FOGCombatUnitState& Source,FString& Error)
+        { return Battle.PrevalidateLuminousActionWithoutSideEffects(Action,Source,Error); };
+        M.Execute=[bBase](FOGTurnBattle& Battle,const FOGResolvedCombatAction& Action,
+            FOGCombatUnitState& Source,FString& Error)
+        {
+            return bBase?Battle.ExecuteApprovedLuminousBaseAction(Action,Source,Error):
+                Battle.ExecuteApprovedLuminousAlterAction(Action,Source,Error);
+        };
+        M.ExpandTargets=[](const FOGTurnBattle& Battle,const FOGResolvedCombatAction& Action,
+            FOGResolvedCombatAction& Expanded,bool& Area,FString& Error)
+        { return Battle.ExpandLuminousFieldTargets(Action,Expanded,Area,Error); };
+        return M;
+    }
+};
+
 bool RegisterLuminousBattleCommandProviders()
 {
     if (!UOGCharacterGameplayDefinition::RegisterNativeKitProvider(Identity,BaseVersion,
@@ -140,11 +193,24 @@ bool RegisterLuminousBattleCommandProviders()
         UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(Identity,AlterVersion);
         return false;
     }
+    if (!FOGNativeCombatMechanisms::Register(FOGLegacyLuminousCombatMechanism::Make(true)))
+    {
+        UnregisterLuminousBattleCommandProviders();
+        return false;
+    }
+    if (!FOGNativeCombatMechanisms::Register(FOGLegacyLuminousCombatMechanism::Make(false)))
+    {
+        FOGNativeCombatMechanisms::Unregister(Identity,BaseVersion);
+        UnregisterLuminousBattleCommandProviders();
+        return false;
+    }
     return true;
 }
 
 void UnregisterLuminousBattleCommandProviders()
 {
+    FOGNativeCombatMechanisms::Unregister(Identity,BaseVersion);
+    FOGNativeCombatMechanisms::Unregister(Identity,AlterVersion);
     FOGNativeBattleCommands::UnregisterNativeProvider(Identity,BaseVersion);
     FOGNativeBattleCommands::UnregisterNativeProvider(Identity,AlterVersion);
     UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(Identity,BaseVersion);

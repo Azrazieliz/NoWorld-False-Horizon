@@ -579,6 +579,11 @@ private:
         const FOGContentId& ResurrectionSkill,
         FString& OutError);
 
+    // Compatibility adapter owns these character-specific algorithms, not shared dispatch.
+    friend struct FOGLegacyLuminousCombatMechanism;
+    bool ExpandLuminousFieldTargets(const FOGResolvedCombatAction& Original,
+        FOGResolvedCombatAction& Expanded,bool& bOutArea,FString& OutError) const;
+
     // Dry legal-action check before writing any timeline, battle log or HP.
     bool PrevalidateLuminousActionWithoutSideEffects(
         const FOGResolvedCombatAction& Action,

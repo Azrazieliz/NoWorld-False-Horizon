@@ -1,4 +1,5 @@
 #include "Combat/OGTurnBattle.h"
+#include "Combat/OGNativeCombatMechanism.h"
 #include "Misc/SecureHash.h"
 
 namespace
@@ -17,7 +18,7 @@ bool FOGTurnBattle::InitializeNativePassives(const TArray<FOGNativePassiveBindin
     {
         const auto* Owner=FindUnit(B.OwnerUnitId);
         if (!Owner || !B.Specification.Validate(Error) || !B.Specification.MatchesSource(*Owner) ||
-            Owner->IdentityId==FOGContentId(TEXT("character:luminous_valentine.identity")))
+            FOGNativeCombatMechanisms::Has(*Owner))
         { if (Error.IsEmpty()) Error=TEXT("Native passive requires its actual participant and exact owned passive kit."); return false; }
         for (const auto& Rule:B.Specification.Triggers)
         {

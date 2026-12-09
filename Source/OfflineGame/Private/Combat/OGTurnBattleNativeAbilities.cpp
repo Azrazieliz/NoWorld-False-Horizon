@@ -1,6 +1,5 @@
 #include "Combat/OGTurnBattle.h"
-#include "Combat/OGApprovedLuminousSourceKit.h"
-#include "Combat/OGLuminousAlterV1Projection.h"
+#include "Combat/OGNativeCombatMechanism.h"
 #include "Random/OGDeterministicRng.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
@@ -10,15 +9,6 @@ namespace
 {
 FString AbilityKey(const FOGContentId& Identity,const FOGContentId& Version,const FOGContentId& Skill)
 { return Identity.ToString()+TEXT("|")+Version.ToString()+TEXT("|")+Skill.ToString(); }
-bool CompleteKit(const FOGResolvedSkillSet& Source,const FOGResolvedSkillSet& Approved)
-{
-    if (Source.CurrentForm!=Approved.CurrentForm || Source.ActiveSkills.Num()!=Approved.ActiveSkills.Num() ||
-        Source.PassiveSkills.Num()!=Approved.PassiveSkills.Num() || !Source.HasSameUltimates(Approved) ||
-        Source.HasDuplicateSkills()) return false;
-    for (const auto& Skill:Approved.ActiveSkills) if (!Source.ActiveSkills.Contains(Skill)) return false;
-    for (const auto& Skill:Approved.PassiveSkills) if (!Source.PassiveSkills.Contains(Skill)) return false;
-    return true;
-}
 FOGLargeNumber StatValue(const FOGCombatStats& S,EOGNativeScaleStat Stat)
 { return Stat==EOGNativeScaleStat::Attack?S.Attack:Stat==EOGNativeScaleStat::MaxHp?S.MaxHp:S.Defense; }
 uint64 AbilitySeed(const FOGTurnBattleState& State,const FOGResolvedCombatAction& Action,int64 Sequence)
@@ -31,7 +21,7 @@ uint64 AbilitySeed(const FOGTurnBattleState& State,const FOGResolvedCombatAction
 }
 const FOGNativeAbilityDefinition* FOGTurnBattle::FindNativeAbility(const FOGCombatUnitState& Source,const FOGContentId& Skill) const
 {
-    if (Source.IdentityId==FOGContentId(TEXT("character:luminous_valentine.identity"))) return nullptr;
+    if (FOGNativeCombatMechanisms::Has(Source)) return nullptr;
     const FOGContentId Any;
     for (const FString& Key:{AbilityKey(Source.IdentityId,Source.SkillSet.CurrentForm,Skill),
         AbilityKey(Source.IdentityId,Any,Skill),AbilityKey(Any,Source.SkillSet.CurrentForm,Skill),AbilityKey(Any,Any,Skill)})
@@ -71,10 +61,10 @@ bool FOGTurnBattle::RegisterNativeAbility(const FOGNativeAbilityDefinition& Defi
     if (!Definition.Validate(Error)) return false;
     if (!State.Units.ContainsByPredicate([this,&Definition](const FOGCombatUnitState& U)
         { return Definition.MatchesSource(U.IdentityId,U.SkillSet.CurrentForm) &&
-            U.IdentityId!=FOGContentId(TEXT("character:luminous_valentine.identity")) && CanAdmitNativeAbility(U,Definition.SkillId); }))
+            !FOGNativeCombatMechanisms::Has(U) && CanAdmitNativeAbility(U,Definition.SkillId); }))
     { Error=TEXT("Native ability has no matching actual battle participant/owned kit."); return false; }
     for (const auto& Unit:State.Units)
-        if (Unit.IdentityId!=FOGContentId(TEXT("character:luminous_valentine.identity")) &&
+        if (!FOGNativeCombatMechanisms::Has(Unit) &&
             Definition.MatchesSource(Unit.IdentityId,Unit.SkillSet.CurrentForm) && CanAdmitNativeAbility(Unit,Definition.SkillId))
             for (const auto* Rows:{&Definition.ResourceCosts,&Definition.ResourceChanges})
                 for (const auto& Resource:*Rows)
@@ -100,14 +90,11 @@ bool FOGTurnBattle::RegisterNativeAbility(const FOGNativeAbilityDefinition& Defi
 bool FOGTurnBattle::HasNativeActionExecutor(const FOGCombatUnitState& Source,const FOGContentId& Skill,FString& Error) const
 {
     Error.Reset();
-    if (Source.IdentityId==FOGContentId(TEXT("character:luminous_valentine.identity")))
+    if (const auto* Mechanism=FOGNativeCombatMechanisms::Find(Source))
     {
-        FOGApprovedLuminousSourceKitView Base; FOGLuminousAlterV1Projection Alter;
-        if (!FOGApprovedLuminousSourceKit::LoadBaseV6(Base,Error) || !FOGLuminousAlterV1Projection::LoadApprovedV1(Alter,Error)) return false;
-        if (CompleteKit(Source.SkillSet,Base.CoreSkills) &&
-            (Base.CoreSkills.ActiveSkills.Contains(Skill) || Base.CoreSkills.UltimateSkill==Skill || Base.WorldFantasmId==Skill)) return true;
-        if (CompleteKit(Source.SkillSet,Alter.Skills) &&
-            (Alter.Skills.ActiveSkills.Contains(Skill) || Alter.Skills.UltimateSkill==Skill || Alter.WorldFantasmId==Skill)) return true;
+        if (!Mechanism->ValidateKit(Source.SkillSet,Error)) return false;
+        if (Mechanism->SupportsAction(Source,Skill,Error)) return true;
+        if (!Error.IsEmpty()) return false;
     }
     else if (IsNativeAbilityAuthorized(Source,Skill) && FindNativeAbility(Source,Skill)) return true;
     Error=TEXT("No real native executor is registered for this exact source Version and ability."); return false;

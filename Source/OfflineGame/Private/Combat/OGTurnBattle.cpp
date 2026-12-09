@@ -1,4 +1,5 @@
 #include "Combat/OGTurnBattle.h"
+#include "Combat/OGNativeCombatMechanism.h"
 
 namespace
 {
@@ -483,11 +484,11 @@ bool FOGTurnBattle::ValidateResolvedAction(const FOGResolvedCombatAction& Origin
     if (bRequireNativeExecutors && !HasNativeActionExecutor(*Source,Action.SkillId,OutError)) return false;
     if (!ValidateNativeAbility(Action,*Source,OutError)) return false;
 
-    // Validate the approved 3A/6P action BEFORE writing the declared event
-    // or advancing the action-value timeline. A rejected cast must not
-    // consume a player turn or leave a false combat event in the log.
-    if(!PrevalidateLuminousActionWithoutSideEffects(Action,*Source,OutError))
-        return false;
+    // Installed native mechanisms perform read-only preflight before any
+    // action log, resource, HP or timeline mutation.
+    if (const auto* Mechanism=FOGNativeCombatMechanisms::Find(*Source))
+        if (!Mechanism->ValidateKit(Source->SkillSet,OutError) ||
+            !Mechanism->Preflight(*this,Action,*Source,OutError)) return false;
 
 
     return true;
@@ -590,13 +591,13 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
         Source->NextActionValue=AuthoredDelay>MAX_int64-State.CurrentActionValue?MAX_int64:State.CurrentActionValue+AuthoredDelay;
     }
 
-    // The ordinary combat executor now dispatches the exact authored Base
-    // active/ultimate actions instead of only logging their resolution JSON.
-    // Non-Luminous actions remain on the existing standard effect pipeline.
-    if (!ExecuteApprovedLuminousBaseAction(Action,*Source,OutError) ||
-        !ExecuteApprovedLuminousAlterAction(Action,*Source,OutError) ||
-        !ExecuteNativeAbility(Action,*Source,OutError))
-        return false;
+    // Execute the admitted mechanism on the detached candidate, never by
+    // testing a character identity in the shared action transaction.
+    if (const auto* Mechanism=FOGNativeCombatMechanisms::Find(*Source))
+    {
+        if (!Mechanism->Execute(*this,Action,*Source,OutError)) return false;
+    }
+    else if (!ExecuteNativeAbility(Action,*Source,OutError)) return false;
 
     if (!bInterrupt)
     {

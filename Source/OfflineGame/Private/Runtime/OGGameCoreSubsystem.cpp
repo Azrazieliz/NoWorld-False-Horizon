@@ -17,6 +17,7 @@
 #include "World/OGOwnedEquipmentService.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
 #include "Combat/OGLuminousCanonicalAuthorityBinding.h"
+#include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGCombatActionJournal.h"
 
 #if PLATFORM_ANDROID
@@ -1123,7 +1124,7 @@ bool UOGGameCoreSubsystem::StartOwnedLuminousTurnBattle(
         TrustedProviders.CheckRegisteredWorldFieldOwnership || !TrustedProviders.FantasmByRegisteredVersion.IsEmpty() ||
         TrustedProviders.WorldNegationGradeId.IsValid() || TrustedProviders.RegisteredBleedFamilyId.IsValid();
     const bool Specialized=InitialState.Units.ContainsByPredicate([](const auto& Unit)
-        {return Unit.IdentityId==FOGContentId(TEXT("character:luminous_valentine.identity"));});
+        {return FOGNativeCombatMechanisms::Has(Unit);});
     if (RecoveryProvider.IsNone() && !ExternalCallbacks)
         RecoveryProvider=Specialized?FName(TEXT("core.luminous")):FName(TEXT("core.native"));
     if ((!RecoveryProvider.IsNone() && RecoveryProvider!=TEXT("core.native") && RecoveryProvider!=TEXT("core.luminous") &&
@@ -1146,7 +1147,11 @@ bool UOGGameCoreSubsystem::StartOwnedLuminousTurnBattle(
     auto* Definitions=UOGDefinitionLibrary::Get();
     for (const auto& Unit:DevelopedState.Units)
     {
-        if (Unit.IdentityId==FOGContentId(TEXT("character:luminous_valentine.identity"))) continue;
+        if (const auto* Mechanism=FOGNativeCombatMechanisms::Find(Unit))
+        {
+            if (!Mechanism->ValidateKit(Unit.SkillSet,OutError)) return false;
+            continue;
+        }
         for (const auto& Skill:Unit.SkillSet.PassiveSkills)
         {
             const auto* Passive=Definitions?Cast<UOGNativeCombatPassive>(Definitions->Resolve(TEXT("passive"),Skill)):nullptr;
@@ -1162,14 +1167,14 @@ bool UOGGameCoreSubsystem::StartOwnedLuminousTurnBattle(
         return false;
     Candidate->RequireNativeActionExecutors(true);
     const bool HasSpecializedUnits=Candidate->GetState().Units.ContainsByPredicate([](const auto& Unit)
-        { return Unit.IdentityId==FOGContentId(TEXT("character:luminous_valentine.identity")); });
+        { return FOGNativeCombatMechanisms::Has(Unit); });
     if (HasSpecializedUnits && !BindOwnedLuminousCombatAuthority(
         *Candidate,RulerId,MoveTemp(TrustedProviders),OutError)) return false;
     if (auto* Library=UOGDefinitionLibrary::Get())
         for (const auto& Unit:Candidate->GetState().Units)
         {
             const auto* Kit=Cast<UOGCharacterGameplayDefinition>(Library->Resolve(TEXT("character"),Unit.SkillSet.CurrentForm));
-            if (!Kit || Unit.IdentityId==FOGContentId(TEXT("character:luminous_valentine.identity"))) continue;
+            if (!Kit || FOGNativeCombatMechanisms::Has(Unit)) continue;
             if (Kit->IdentityId!=Unit.IdentityId || !Kit->MatchesKit(Unit.SkillSet))
             { OutError=TEXT("A battle participant does not match its shared character definition."); return false; }
             for (const auto& Ref:Kit->BattleResources)
@@ -1183,7 +1188,7 @@ bool UOGGameCoreSubsystem::StartOwnedLuminousTurnBattle(
     if (auto* Library=UOGDefinitionLibrary::Get())
         for (const auto& Unit:Candidate->GetState().Units)
         {
-            if (Unit.IdentityId==FOGContentId(TEXT("character:luminous_valentine.identity"))) continue;
+            if (FOGNativeCombatMechanisms::Has(Unit)) continue;
             TArray<FOGContentId> Skills=Unit.SkillSet.ActiveSkills;
             Skills.Append(Unit.SkillSet.GetUltimateSkills());
             for (const auto& Skill:Skills)
@@ -1207,7 +1212,7 @@ bool UOGGameCoreSubsystem::StartOwnedLuminousTurnBattle(
         const auto& D=Ability->Definition;
         const bool Used=Candidate->GetState().Units.ContainsByPredicate([&](const FOGCombatUnitState& U)
         {
-            return U.IdentityId!=FOGContentId(TEXT("character:luminous_valentine.identity")) &&
+            return !FOGNativeCombatMechanisms::Has(U) &&
                 D.MatchesSource(U.IdentityId,U.SkillSet.CurrentForm) &&
                 Candidate->CanAdmitNativeAbility(U,D.SkillId);
         });

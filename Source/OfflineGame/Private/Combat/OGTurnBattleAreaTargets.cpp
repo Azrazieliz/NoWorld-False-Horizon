@@ -4,6 +4,7 @@
 // the player cannot reduce an AoE to a manually picked subset.
 // This is a pure, read-only preparation step before the battle's atomic copy.
 #include "Combat/OGTurnBattle.h"
+#include "Combat/OGNativeCombatMechanism.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonReader.h"
 
@@ -24,9 +25,16 @@ bool FOGTurnBattle::ExpandApprovedFieldTargets(
     if (!Source || !Source->CanAct())
         return true; // Normal action validator retains its own error.
 
-    const FOGContentId Luminous(TEXT("character:luminous_valentine.identity"));
-    if (Source->IdentityId!=Luminous)
-        return true; // Other skills stay owned by their established executor.
+    const auto* Mechanism=FOGNativeCombatMechanisms::Find(*Source);
+    return !Mechanism || !Mechanism->ExpandTargets ||
+        Mechanism->ExpandTargets(*this,Original,Expanded,bOutArea,OutError);
+}
+
+bool FOGTurnBattle::ExpandLuminousFieldTargets(const FOGResolvedCombatAction& Original,
+    FOGResolvedCombatAction& Expanded,bool& bOutArea,FString& OutError) const
+{
+    const auto* Source=FindUnit(Original.SourceUnitId);
+    if (!Source || !Source->CanAct()) return true;
     const auto& Skills=Source->SkillSet;
     const bool bBase=Skills.ActiveSkills.Contains(
         FOGContentId(TEXT("combat:luminous_valentine.base.skill.scarlet_cadence")));

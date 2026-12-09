@@ -1,4 +1,5 @@
 #include "Combat/OGTurnBattle.h"
+#include "Combat/OGNativeCombatMechanism.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
@@ -275,7 +276,7 @@ bool FOGTurnBattle::RestoreNativeCheckpointWithBindings(const TArray<uint8>& Byt
     { Error=TEXT("Native encounter checkpoint could not be decoded atomically."); return false; }
     const bool SpecializedState=!Candidate.LuminousBaseStates.IsEmpty() || !Candidate.LuminousAlterStates.IsEmpty() ||
         !Candidate.LuminousFields.IsEmpty() || !Candidate.LuminousDawnBarriers.IsEmpty() ||
-        Candidate.State.Units.ContainsByPredicate([](const auto& U){return U.IdentityId==FOGContentId(TEXT("character:luminous_valentine.identity"));});
+        Candidate.State.Units.ContainsByPredicate([](const auto& U){return FOGNativeCombatMechanisms::Has(U);});
     if ((SpecializedState && !Bindings.RebindSpecialized) ||
         ((Required&IdentityCallback) && !Bindings.Identity.Override) ||
         ((Required&ConditionCallback) && !Bindings.Conditions) ||

@@ -1,4 +1,5 @@
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "Combat/OGNativeCombatMechanism.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Combat/OGNativeEncounterDefinition.h"
@@ -224,14 +225,18 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
         if (!WorldStore->TryReadEntity(Unit.UnitEntityId,Found,Kind,Json,Revision,Error)) return false;
         if (!Found || Json.Contains(TEXT("\"diagnosticFixture\"")))
         { Error=TEXT("Recovered encounter participant has no actual canonical entity."); return false; }
-        const bool SpecializedUnit=Unit.IdentityId==FOGContentId(TEXT("character:luminous_valentine.identity"));
+        const auto* Mechanism=FOGNativeCombatMechanisms::Find(Unit);
         const UOGCharacterGameplayDefinition* Kit=nullptr;
-        if (!SpecializedUnit)
+        if (Mechanism)
+        {
+            if (!Mechanism->ValidateKit(Unit.SkillSet,Error)) return false;
+        }
+        else
         {
             Kit=UOGCharacterGameplayDefinition::Find(Unit.IdentityId,Unit.SkillSet.CurrentForm,Error);
             if (!Kit || !Kit->MatchesKit(Unit.SkillSet))
             { if (Error.IsEmpty()) Error=TEXT("Recovered participant's installed kit changed; checkpoint preserved."); return false; }
-        } // Specialized binding above validates its original source kit and actual owned Manifestation.
+        }
         bool HasCopy=false; FOGCharacterManifestationRecord Copy;
         if (!WorldStore->TryReadCharacterManifestation(Unit.UnitEntityId,HasCopy,Copy,Error)) return false;
         if (HasCopy && (Copy.IdentityId!=Unit.IdentityId || Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm ||
