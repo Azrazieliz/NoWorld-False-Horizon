@@ -12,35 +12,139 @@ int32 ClampToInt32(int64 Value)
             static_cast<int64>(MAX_int32)));
 }
 
-int64 Pow10Int64(int32 Power)
+// The canonical positive-DEF rule is R/(R+D), not a basis-point
+// fraction. Preserve the existing nine significant decimal digits without
+// a floating-point conversion, overflowing an aligned sum, or imposing a
+// new minimum damage factor. Only the existing number type's representable
+// exponent range limits the result.
+FOGLargeNumber PositiveMitigationRatio(
+    const FOGLargeNumber& Reference,
+    const FOGLargeNumber& EffectiveDefense)
 {
-    static constexpr int64 Values[] =
-    {
-        1LL,
-        10LL,
-        100LL,
-        1000LL,
-        10000LL,
-        100000LL,
-        1000000LL,
-        10000000LL,
-        100000000LL,
-        1000000000LL
-    };
+    FOGLargeNumber A = Reference;
+    FOGLargeNumber B = EffectiveDefense;
+    A.Normalize();
+    B.Normalize();
+    const uint64 a = static_cast<uint64>(A.Significand);
+    const uint64 b = static_cast<uint64>(B.Significand);
+    constexpr uint64 MinMantissa =
+        static_cast<uint64>(FOGLargeNumber::MinNormalizedAbs);
+    const int64 Delta = static_cast<int64>(A.Exponent10) - B.Exponent10;
 
-    return Power >= 0 && Power <= 9 ? Values[Power] : 0;
-}
-
-int64 DivideRoundedNonNegative(
-    int64 Value,
-    int64 Divisor)
-{
-    if (Divisor <= 1)
+    // At this separation a positive reference dominates the denominator
+    // sufficiently for the existing nine-digit rounding to yield exactly 1.
+    if (Delta >= 11)
     {
-        return Value;
+        return FOGLargeNumber::FromInt64(1);
     }
 
-    return (Value + Divisor / 2) / Divisor;
+    if (Delta <= -11)
+    {
+        // Find the decimal place of the ninth significant digit of R/D.
+        // R/(R+D) is strictly smaller, by less than 0.1 unit at that
+        // place. Use the actual denominator correction when rounding,
+        // including midpoint ties, instead of treating R/D as the rule.
+        uint64 Scaled = a;
+        int32 Scale = 0;
+        while (Scaled < b * MinMantissa)
+        {
+            Scaled *= 10;
+            ++Scale;
+        }
+
+        // If the result falls near the existing exponent boundary, round
+        // once at the smallest representable decimal place.
+        const int64 Exponent = FMath::Max<int64>(
+            MIN_int32, Delta - Scale);
+        const int64 Places = Delta - Exponent;
+        if (Places < -1)
+        {
+            return FOGLargeNumber(); // Existing representation underflow.
+        }
+
+        uint64 Numerator = a;
+        uint64 Denominator = b;
+        int64 CorrectionGap = -Delta;
+        if (Places >= 0)
+        {
+            for (int64 i = 0; i < Places; ++i)
+            {
+                Numerator *= 10;
+            }
+        }
+        else
+        {
+            Denominator *= 10;
+            --CorrectionGap;
+        }
+
+        uint64 Mantissa = Numerator / Denominator;
+        const uint64 TwiceRemainder = (Numerator % Denominator) * 2;
+        if (TwiceRemainder > Denominator)
+        {
+            // Compare against the exact midpoint:
+            // (2*remainder-denominator)*10^gap >= (2*m+1)*a.
+            // Ceiling-divide the right side instead of expanding a
+            // potentially enormous exponent on the left side.
+            uint64 Needed = (2 * Mantissa + 1) * a;
+            for (int64 i = 0; i < CorrectionGap && Needed > 1; ++i)
+            {
+                Needed = (Needed + 9) / 10;
+            }
+            if (TwiceRemainder - Denominator >= Needed)
+            {
+                ++Mantissa;
+            }
+        }
+        return FOGLargeNumber(
+            static_cast<int64>(Mantissa), static_cast<int32>(Exponent));
+    }
+
+    // Align exactly for exponent gaps through ten. Nine-digit mantissas
+    // scaled by at most 10^10, and their sum, fit uint64.
+    uint64 Numerator = a;
+    uint64 Other = b;
+    for (int64 i = 0; i < Delta; ++i)
+    {
+        Numerator *= 10;
+    }
+    for (int64 i = 0; i < -Delta; ++i)
+    {
+        Other *= 10;
+    }
+    const uint64 Denominator = Numerator + Other;
+    uint64 Remainder = Numerator;
+    uint64 Mantissa = 0;
+    int32 Exponent = 0;
+    do
+    {
+        // Long division: compute ten times the remainder by modular
+        // addition, avoiding uint64 overflow for the aligned denominator.
+        const uint64 Previous = Remainder;
+        Remainder = 0;
+        uint64 Digit = 0;
+        for (int32 i = 0; i < 10; ++i)
+        {
+            if (Remainder >= Denominator - Previous)
+            {
+                Remainder -= Denominator - Previous;
+                ++Digit;
+            }
+            else
+            {
+                Remainder += Previous;
+            }
+        }
+        Mantissa = Mantissa * 10 + Digit;
+        --Exponent;
+    }
+    while (Mantissa < MinMantissa);
+
+    if (Remainder >= Denominator - Remainder)
+    {
+        ++Mantissa;
+    }
+    return FOGLargeNumber(static_cast<int64>(Mantissa), Exponent);
 }
 }
 
@@ -180,76 +284,6 @@ FOGBlockResolution FOGCombatMath::ResolveBlock(
     return Result;
 }
 
-int32 FOGCombatMath::RatioBps(
-    const FOGLargeNumber& Numerator,
-    const FOGLargeNumber& OtherPositiveTerm)
-{
-    if (Numerator.GetSign() <= 0)
-    {
-        return 0;
-    }
-
-    if (OtherPositiveTerm.GetSign() <= 0)
-    {
-        return 10000;
-    }
-
-    FOGLargeNumber A = Numerator;
-    FOGLargeNumber B = OtherPositiveTerm;
-    A.Normalize();
-    B.Normalize();
-
-    const int64 ExponentDelta =
-        static_cast<int64>(A.Exponent10) - B.Exponent10;
-
-    // More than 9 decimal orders apart is below our stored significand precision.
-    if (ExponentDelta > 9)
-    {
-        return 10000;
-    }
-
-    if (ExponentDelta < -9)
-    {
-        return 0;
-    }
-
-    int64 AlignedA = A.Significand;
-    int64 AlignedB = B.Significand;
-
-    if (ExponentDelta > 0)
-    {
-        AlignedB =
-            DivideRoundedNonNegative(
-                AlignedB,
-                Pow10Int64(static_cast<int32>(ExponentDelta)));
-    }
-    else if (ExponentDelta < 0)
-    {
-        AlignedA =
-            DivideRoundedNonNegative(
-                AlignedA,
-                Pow10Int64(static_cast<int32>(-ExponentDelta)));
-    }
-
-    const int64 Denominator =
-        AlignedA + AlignedB;
-
-    if (Denominator <= 0)
-    {
-        return 10000;
-    }
-
-    const int64 Scaled =
-        (AlignedA * 10000LL + Denominator / 2) /
-        Denominator;
-
-    return static_cast<int32>(
-        FMath::Clamp<int64>(
-            Scaled,
-            0,
-            10000));
-}
-
 FOGLargeNumber FOGCombatMath::ResolveDefenseMultiplier(
     const FOGLargeNumber& DefenseReference,const FOGLargeNumber& DefenderDefense,int32 DefensePenetrationBps)
 {
@@ -258,7 +292,7 @@ FOGLargeNumber FOGCombatMath::ResolveDefenseMultiplier(
     const int64 Remaining=10000LL-static_cast<int64>(DefensePenetrationBps);
     const auto Effective=FOGLargeNumber::Multiply(DefenderDefense,FOGLargeNumber(Remaining,-4));
     if (Effective.GetSign()==0) return FOGLargeNumber::FromInt64(1);
-    if (Effective.GetSign()>0) return FOGLargeNumber(RatioBps(DefenseReference,Effective),-4);
+    if (Effective.GetSign()>0) return PositiveMitigationRatio(DefenseReference,Effective);
 
     auto Magnitude=Effective; Magnitude.Significand=-Magnitude.Significand; Magnitude.Normalize();
     auto Reference=DefenseReference; Reference.Normalize();

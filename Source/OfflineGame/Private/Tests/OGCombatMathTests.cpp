@@ -205,4 +205,43 @@ bool FOGApprovedNegativeDefenseTest::RunTest(const FString&)
         FOGCombatMath::ResolveDamage(R,A,D,Rng).TotalDamage==FOGLargeNumber::FromInt64(800));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGPositiveDefenseScientificPrecisionTest,
+    "OfflineGame.Combat.Math.PositiveDefenseScientificPrecision",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGPositiveDefenseScientificPrecisionTest::RunTest(const FString&)
+{
+    const auto Ref = FOGLargeNumber::FromInt64(1);
+    const auto Defense = FOGLargeNumber::FromInt64(20000);
+    TestTrue(TEXT("Positive DEF preserves the scientific value of 1/20001"),
+        FOGCombatMath::ResolveDefenseMultiplier(Ref, Defense, 0)
+            == FOGLargeNumber(499975001, -13));
+    TestEqual(TEXT("Only the display projection may round down to zero"),
+        FOGCombatMath::ResolveDefenseMultiplierBps(Ref, Defense, 0), 0);
+    TestTrue(TEXT("A very large positive DEF retains a representable nonzero factor"),
+        FOGCombatMath::ResolveDefenseMultiplier(Ref, FOGLargeNumber(100000000, 92), 0)
+            == FOGLargeNumber(100000000, -108));
+    const auto Largest = FOGLargeNumber(FOGLargeNumber::MaxSignificand, MAX_int32);
+    TestTrue(TEXT("Equal large terms resolve to one half without summation overflow"),
+        FOGCombatMath::ResolveDefenseMultiplier(Largest, Largest, 0)
+            == FOGLargeNumber(500000000, -9));
+    TestTrue(TEXT("Dominant positive reference rounds to one at existing precision"),
+        FOGCombatMath::ResolveDefenseMultiplier(Largest, Ref, 0)
+            == FOGLargeNumber::FromInt64(1));
+
+    FOGCombatStats Attacker, Defender;
+    Attacker.HitBps = 10000;
+    Attacker.DamageDealtMultiplierBps = 10000;
+    Defender.Defense = Defense;
+    Defender.DamageTakenMultiplierBps = 10000;
+    FOGDamageRequest Request;
+    Request.BaseDamage = FOGLargeNumber::FromInt64(20001);
+    Request.DefenseReference = Ref;
+    Request.bCanCrit = false;
+    Request.bCanBeBlocked = false;
+    FOGDeterministicRng Rng(92);
+    const auto Result = FOGCombatMath::ResolveDamage(Request, Attacker, Defender, Rng);
+    TestTrue(TEXT("Actual damage uses the full nonzero defense factor"),
+        Result.TotalDamage == FOGLargeNumber::FromInt64(1));
+    return true;
+}
 #endif

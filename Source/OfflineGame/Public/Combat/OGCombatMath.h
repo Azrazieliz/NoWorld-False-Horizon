@@ -132,6 +132,7 @@ struct OFFLINEGAME_API FOGDamageResolution
     UPROPERTY(BlueprintReadOnly)
     FOGBlockResolution Block;
 
+    /** Bounded presentation projection only; it can round a nonzero factor to zero. */
     UPROPERTY(BlueprintReadOnly)
     int32 DefenseMultiplierBps = 10000;
     /** Full scientific factor. The basis-point field remains a bounded display projection. */
@@ -198,8 +199,4 @@ public:
         int32 ChanceBps,
         FOGDeterministicRng& Rng);
 
-private:
-    static int32 RatioBps(
-        const FOGLargeNumber& Numerator,
-        const FOGLargeNumber& OtherPositiveTerm);
 };
