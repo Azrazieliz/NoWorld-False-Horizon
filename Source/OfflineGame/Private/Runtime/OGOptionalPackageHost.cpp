@@ -246,6 +246,18 @@ bool FOGOptionalPackageHost::Release(const FGuid& Lease, FString& Error)
     return true;
 }
 
+bool FOGOptionalPackageHost::ValidateAssetAccess(const FGuid& Lease,const FSoftObjectPath& Path,FString& Error) const
+{
+    Error.Reset();
+    if (!IsInGameThread() || bMutatingResidency)
+    { Error=TEXT("Asset access requires a stable game-thread package closure."); return false; }
+    TArray<FOGContentId> EmbeddedOnly;
+    const auto* Closure=Lease.IsValid()?Leases.Find(Lease):&EmbeddedOnly;
+    if (!Closure || !Callbacks.ValidateAssetAccess)
+    { Error=TEXT("No verified native asset ownership authority for this consumer."); return false; }
+    return Callbacks.ValidateAssetAccess(*Closure,Path,Error);
+}
+
 bool FOGOptionalPackageHost::Unmount(const FOGContentId& Id, FString& Error)
 {
     Error.Reset();

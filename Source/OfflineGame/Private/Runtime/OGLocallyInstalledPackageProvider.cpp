@@ -322,7 +322,33 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
         Residency.Add(Id, MoveTemp(Entry));
     };
     Result.DidUnmount = [this](const FOGContentId& Id) { Residency.Remove(Id); };
-    Result.AdmitContent=[this](const FOGContentPackageRecord& Record,const FOGOptionalPackageContainer& Container,
+    Result.ValidateAssetAccess=[this](const TArray<FOGContentId>& Allowed,const FSoftObjectPath& Path,FString& Error)
+    {
+        if (!Path.IsValid() || !FPackageName::IsValidLongPackageName(Path.GetLongPackageName()))
+        { Error=TEXT("Invalid native asset path."); return false; }
+        FOGContentId Owner;
+        for (const auto& Pair:Residency)
+        {
+            if (!Pair.Value->Pak)
+            { Error=TEXT("Cannot establish native asset ownership without mounted pak identity."); return false; }
+            const auto& Pak=*Pair.Value->Pak;
+            if (!PakOwnsAsset(Pak,Path) && !PakOwnsAsset(Pak,Path,TEXT(".umap"))) continue;
+            if (Owner.IsValid())
+            { Error=TEXT("Ambiguous native asset ownership between mounted packages: ")+Path.ToString(); return false; }
+            Owner=Pair.Key;
+        }
+        if (Owner.IsValid())
+        {
+            if (Allowed.Contains(Owner)) return true;
+            Error=TEXT("Native asset owner is outside the verified dependency closure: ")+Path.ToString(); return false;
+        }
+        // Non-package paths may resolve ordinary shared/base assets. An optional
+        // namespace cannot fall back to loose or unrelated native content.
+        if (UOGDefinitionLibrary::IsOptionalBundlePath(Path.GetLongPackageName()))
+        { Error=TEXT("No verified mounted package owns the optional native asset: ")+Path.ToString(); return false; }
+        return true;
+    };
+    Result.AdmitContent=[this,Validate=Result.ValidateAssetAccess](const FOGContentPackageRecord& Record,const FOGOptionalPackageContainer& Container,
         const TArray<FOGContentId>& Allowed,FString& Error)
     {
         TArray<FSoftObjectPath> Paths;
@@ -340,6 +366,11 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
             auto* Bundle=Cast<UOGDefinitionBundle>(Path.TryLoad());
             if (!Bundle || Bundle->GetPathName()!=Path.ToString())
             { Error=TEXT("Declared package definition bundle could not be loaded exactly: ")+Path.ToString(); return false; }
+            TArray<FOGContentId> Closure=Allowed;
+            Closure.AddUnique(Record.PackageId);
+            // Validate direct definition asset ownership before the library loads them.
+            for (const auto& Definition:Bundle->Assets)
+                if (!Validate(Closure,Definition.Asset.ToSoftObjectPath(),Error)) return false;
             Bundles.Add(Bundle);
         }
         return Library->InstallPackageBundles(Record.PackageId,Allowed,Bundles,Error);

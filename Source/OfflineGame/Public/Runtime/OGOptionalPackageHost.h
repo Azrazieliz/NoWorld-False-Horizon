@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "UObject/SoftObjectPath.h"
 #include "Runtime/OGPackageReportManagementRecords.h"
 
 class IOGWorldStore;
@@ -35,6 +36,8 @@ struct OFFLINEGAME_API FOGOptionalPackageHostCallbacks
     TFunction<bool(const FOGContentPackageRecord&,const FOGOptionalPackageContainer&,
         const TArray<FOGContentId>&,FString&)> AdmitContent;
     TFunction<bool(const FOGContentId&,FString&)> WithdrawContent;
+    /** Resolve native direct asset ownership against the actual mounted closure, not imported metadata. */
+    TFunction<bool(const TArray<FOGContentId>&,const FSoftObjectPath&,FString&)> ValidateAssetAccess;
 };
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -66,6 +69,8 @@ public:
     bool EnsureMounted(const FOGContentId& PackageId, FGuid& OutLease, FString& OutError)
     { return Acquire(PackageId, OutLease, OutError); }
     bool Release(const FGuid& Lease, FString& OutError);
+    /** Invalid lease means an embedded-only consumer, with no external package authority. */
+    bool ValidateAssetAccess(const FGuid& Lease,const FSoftObjectPath& Path,FString& OutError) const;
     bool Unmount(const FOGContentId& PackageId, FString& OutError);
     bool UnmountAll(FString& OutError);
     bool Reload(const FOGContentId& PackageId, FGuid& OutLease, FString& OutError);

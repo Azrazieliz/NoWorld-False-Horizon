@@ -85,6 +85,7 @@ struct FOptionalFixture
         };
         C.CanUnload = [this](const auto&, auto& E)
         { if (!bSafeUnload) E = TEXT("Fixture external object/stream still references the package."); return bSafeUnload; };
+        C.ValidateAssetAccess=[](const TArray<FOGContentId>&,const FSoftObjectPath&,FString&) { return true; };
         return C;
     }
     FOGOptionalPackageEngineAdapter Engine()
@@ -301,7 +302,16 @@ bool FOGOptionalAssetLeaseTest::RunTest(const FString&)
     if (!F.Open()) return false;
     FOGContentPackageRecord Package;
     if (!F.Add(TEXT("diagnostic:optional.asset_lease"), Package)) return false;
-    FOGOptionalPackageHost Host(F.Store, F.Callbacks(), F.Engine());
+    FOGContentPackageRecord Unrelated;
+    if (!F.Add(TEXT("diagnostic:optional.unrelated_asset"),Unrelated)) return false;
+    auto Callbacks=F.Callbacks();
+    Callbacks.ValidateAssetAccess=[&](const TArray<FOGContentId>& Allowed,const FSoftObjectPath&,FString& Error)
+    {
+        if (Allowed.Contains(Package.PackageId)) return true;
+        Error=TEXT("Fixture direct native asset belongs to another package.");
+        return false;
+    };
+    FOGOptionalPackageHost Host(F.Store, MoveTemp(Callbacks), F.Engine());
     FOGOptionalPackageHost Replacement(F.Store, F.Callbacks(), F.Engine());
     FOGOptionalAssetRuntime Loader(F.Store, &Host);
     FOGOptionalAssetReference Missing{Package.PackageId, FSoftObjectPath(TEXT("/Game/__ClosureMissing__/NoAsset.NoAsset"))};
@@ -318,6 +328,10 @@ bool FOGOptionalAssetLeaseTest::RunTest(const FString&)
     FOGOptionalAssetReference Ref{Package.PackageId, FSoftObjectPath(Existing.Get())};
     TestTrue(TEXT("Load already-resolvable fixture asset"), Loader.ActivateAndLoad(Ref, Asset, F.Error));
     TestTrue(TEXT("Asset residency owns physical lease"), Host.HasOutstandingLeases());
+    FOGOptionalAssetReference WrongOwner{Unrelated.PackageId,Ref.AssetPath};
+    TestFalse(TEXT("Cached native asset cannot bypass another package closure"),Loader.ActivateAndLoad(WrongOwner,Asset,F.Error));
+    TestNull(TEXT("Denied native access has no asset"),Asset);
+    TestTrue(TEXT("Denied consumer's lease was released"),Host.Unmount(Unrelated.PackageId,F.Error));
     TestFalse(TEXT("Replacing a leased host is refused"), Loader.SetContainerHost(&Replacement, F.Error));
     TestFalse(TEXT("Destroying/unmounting leased host is refused"), Host.UnmountAll(F.Error));
     Loader.Release(Ref);

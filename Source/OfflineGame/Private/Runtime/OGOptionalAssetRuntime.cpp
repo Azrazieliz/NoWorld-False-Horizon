@@ -2,6 +2,7 @@
 #include "Persistence/OGWorldStore.h"
 #include "Runtime/OGPackageManagerService.h"
 #include "Runtime/OGOptionalPackageHost.h"
+#include "Content/OGDefinitionLibrary.h"
 
 FOGOptionalAssetRuntime::~FOGOptionalAssetRuntime() { ReleaseAll(); }
 
@@ -76,6 +77,8 @@ bool FOGOptionalAssetRuntime::ActivateAndLoad(const FOGOptionalAssetReference& R
             { Reason = TEXT("External optional packages require the configured trusted container host."); return false; }
         }
     }
+    if (!ContainerHost && UOGDefinitionLibrary::IsOptionalBundlePath(Ref.AssetPath.GetLongPackageName()))
+    { Reason=TEXT("Optional native asset paths require verified container ownership."); return false; }
     FGuid ContainerLease;
     if (bNeedsHost)
     {
@@ -96,15 +99,24 @@ bool FOGOptionalAssetRuntime::ActivateAndLoad(const FOGOptionalAssetReference& R
         };
         if (!Activate(Ref.PackageId)) return false;
     }
+    // Do not let a path cached by another consumer bypass this consumer's
+    // dependency lease, including an embedded-only consumer.
+    if (ContainerHost && !ContainerHost->ValidateAssetAccess(ContainerLease,Ref.AssetPath,Reason))
+    {
+        if (ContainerLease.IsValid())
+        { FString ReleaseError; ContainerHost->Release(ContainerLease,ReleaseError); }
+        return false;
+    }
     if (auto* Existing = ResidentAssets.Find(Ref.AssetPath)) Asset = Existing->Get();
     else
     {
         Asset = Ref.AssetPath.TryLoad();
-        if (!Asset)
+        if (!Asset || FSoftObjectPath(Asset)!=Ref.AssetPath)
         {
+            Asset=nullptr;
             if (ContainerHost && ContainerLease.IsValid())
             { FString ReleaseError; ContainerHost->Release(ContainerLease, ReleaseError); }
-            Reason = TEXT("Optional asset is not locally resolvable; retain logical presentation.");
+            Reason = TEXT("Optional asset is not locally resolvable at its exact authored path; retain logical presentation.");
             return false;
         }
         ResidentAssets.Add(Ref.AssetPath, TStrongObjectPtr<UObject>(Asset));
