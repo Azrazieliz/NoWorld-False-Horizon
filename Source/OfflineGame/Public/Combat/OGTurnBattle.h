@@ -348,6 +348,8 @@ private:
     friend class FOGNativeCombatCheckpointCodec;
     friend class UOGGameCoreSubsystem;
     bool ApplyRulerCommand(const FOGEntityId& Ruler, const UOGRulerTurnCommand& Definition,
+        const TArray<FOGEntityId>& Targets, const FOGCombatUnitState* PowerSource, FString& Error);
+    bool ApplyRulerFieldAttack(const UOGRulerTurnCommand& Definition, const FOGCombatUnitState& PowerSource,
         const TArray<FOGEntityId>& Targets, FString& Error);
     bool SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString& Error);
     struct FNativePassiveRule { FOGEntityId OwnerUnitId; FOGContentId PassiveSkillId; FOGNativePassiveTrigger Rule; };

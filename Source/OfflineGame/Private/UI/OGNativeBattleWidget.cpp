@@ -326,6 +326,8 @@ void UOGNativeBattleWidget::Refresh()
     if (Body->HasTargetHudProjectionForHud()) Key+=Body->GetTargetHudProjectionForHud().TargetEntityId.ToString();
     Key+=Core->NativeEncounterRecoveryStatus;
     Key+=Core->IsPlayerTurnAutoEnabled()?TEXT("|AUTO_ON"):TEXT("|AUTO_OFF");
+    const bool bRulerCommandInProgress = Core->IsRulerTurnCommandStaged();
+    if (bRulerCommandInProgress) Key += TEXT("|RULER_CONTACT");
     Key+=FString::Printf(TEXT("|RATE:%d"), Core->GetPlayerTurnTactics().PlaybackRate);
     Key+=Body->GetCinematicRepeatPolicy().ToString();
     if (bShowingRulerCommands) Key += TEXT("|RULER_COMMANDS|") + RulerCommandFocus.ToString();
@@ -346,7 +348,7 @@ void UOGNativeBattleWidget::Refresh()
     const bool Own=(WorldMode || (State.Units.IsValidIndex(Acting) && State.Units[Acting].UnitEntityId==Source->UnitEntityId)) &&
         Source->CanAct() && Body->IsFoundationWorldInputAllowed() &&
         !Core->IsNativeEncounterAwaitingWorldRebind() &&
-        !bPerformingAuthoredStrike;
+        !bPerformingAuthoredStrike && !bRulerCommandInProgress;
     Heading->SetText(FText::FromString(
         bPerformingAuthoredStrike ? TEXT("AUTHORED ACTION IN PROGRESS") :
         WorldMode ? TEXT("WORLD COMBAT") : Core->IsPlayerTurnAutoEnabled()?TEXT("AUTO COMBAT") : Own ? TEXT("YOUR TURN") :
@@ -478,6 +480,8 @@ void UOGNativeBattleWidget::Refresh()
         if (!Core->ReadRulerTurnCommands(Source->UnitEntityId, RulerCommandFocus, Views, Error))
             Feedback->SetText(FText::FromString(Error));
         Heading->SetText(FText::FromString(TEXT("RULER COMMANDS")));
+        if (bRulerCommandInProgress)
+            Feedback->SetText(FText::FromString(TEXT("The Ruler is performing the original command motion.")));
         AddButton(Commands, TEXT("Return to battle actions"), FString(), TEXT("ruler_commands_toggle"),
             INDEX_NONE, true, false, Width);
         for (int32 Slot = 0; Slot < State.RulerCommandSlots.Num(); ++Slot)
@@ -486,7 +490,7 @@ void UOGNativeBattleWidget::Refresh()
             const FString Label = Offer ? Offer->Name : FString(TEXT("Empty command slot"));
             AddButton(Commands, Offer && !Offer->Reason.IsEmpty() ? Label + TEXT("\n") + Offer->Reason : Label,
                 Offer ? Offer->Reason : FString(), TEXT("ruler_command_issue"), Slot,
-                Offer && Offer->bAvailable && !bPerformingAuthoredStrike && !StagedIntent, false, Width);
+                Offer && Offer->bAvailable && !bPerformingAuthoredStrike && !StagedIntent && !bRulerCommandInProgress, false, Width);
         }
         Targets->SetScrollOffset(TargetOffset);
         ActionScroll->SetScrollOffset(ActionOffset);

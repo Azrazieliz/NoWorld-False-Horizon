@@ -189,7 +189,7 @@ bool UOGNativeTurnAgentComponent::StepOwnTurn(FString& Error)
     { Error = TEXT("No live authored opponent turn is bound."); return false; }
     const UOGPresentationModeSubsystem* Mode = GetWorld()->GetGameInstance()->GetSubsystem<UOGPresentationModeSubsystem>();
     if (Mode && Mode->GetMode()!=EOGPresentationMode::World && Battle->GetState().ExecutionMode!=EOGCombatExecutionMode::World) return false;
-    if (Core->IsNativeTurnInspectionPaused()) return false;
+    if (Core->IsNativeTurnInspectionPaused() || Core->IsRulerTurnCommandStaged()) return false;
     // Do not submit a second action while the source character is
     // physically performing one that has not reached its contact marker.
     if (const auto* Pending =
@@ -330,7 +330,7 @@ void UOGNativeTurnAgentComponent::TickComponent(float DeltaTime, ELevelTick Tick
 {
     Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
     if (!bAutoBindingEnabled || !Core.IsValid() || !Core->IsCoreReady() || bSubmitting) return;
-    if (Core->IsNativeTurnInspectionPaused()) { ReadyAtSeconds = -1.; return; }
+    if (Core->IsNativeTurnInspectionPaused() || Core->IsRulerTurnCommandStaged()) { ReadyAtSeconds = -1.; return; }
     const UOGPresentationModeSubsystem* Mode = GetWorld()->GetGameInstance()->GetSubsystem<UOGPresentationModeSubsystem>();
     const auto* CurrentBattle=Core->GetOwnedLuminousTurnBattle();
     if (Mode && Mode->GetMode()!=EOGPresentationMode::World &&

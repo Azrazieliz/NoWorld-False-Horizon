@@ -5,6 +5,7 @@
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Combat/OGTurnBattle.h"
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "Runtime/OGPresentationModeSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -36,6 +37,12 @@ void UOGTurnContactActionComponent::TickComponent(
     FActorComponentTickFunction* ThisTickFunction)
 {
     Super::TickComponent(DeltaSeconds,TickType,ThisTickFunction);
+    if (bStaged && bStagedRulerCommand && !bResolving)
+    {
+        FString Error;
+        if (!IsSameLiveTurn(Error)) DropStagedAction(true);
+        return;
+    }
     if(!bStaged || !bPhysicalMeleeContact || bResolving || !GetWorld() ||
        !GetOwner() || DeltaSeconds<=0.f) return;
 
@@ -142,19 +149,31 @@ bool UOGTurnContactActionComponent::IsSameLiveTurn(
         Error = TEXT("The character was unpossessed or reassigned before contact.");
         return false;
     }
-    const int32 Acting = Battle->SelectNextActingUnitIndex();
-    if (!Battle->GetState().Units.IsValidIndex(Acting) ||
-        Battle->GetState().Units[Acting].UnitEntityId != StagedAction.SourceUnitId)
+    if (bStagedRulerCommand)
     {
-        Error = TEXT("The original turn actor changed before animation contact.");
-        return false;
+        const auto* Mode = World->GetGameInstance()->GetSubsystem<UOGPresentationModeSubsystem>();
+        if (Core->StagedRulerCommand.Get() != this || (Mode && Mode->GetMode() != EOGPresentationMode::World))
+        {
+            Error = TEXT("The staged Ruler Command lost its active encounter presentation.");
+            return false;
+        }
     }
-    const auto* Body =
-        GetOwner()->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>();
-    if (!Body || !Body->IsBoundTo(BattleId, StagedAction.SourceUnitId))
+    else
     {
-        Error = TEXT("The staged action no longer belongs to its actual World character.");
-        return false;
+        const int32 Acting = Battle->SelectNextActingUnitIndex();
+        if (!Battle->GetState().Units.IsValidIndex(Acting) ||
+            Battle->GetState().Units[Acting].UnitEntityId != StagedAction.SourceUnitId)
+        {
+            Error = TEXT("The original turn actor changed before animation contact.");
+            return false;
+        }
+        const auto* Body =
+            GetOwner()->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>();
+        if (!Body || !Body->IsBoundTo(BattleId, StagedAction.SourceUnitId))
+        {
+            Error = TEXT("The staged action no longer belongs to its actual World character.");
+            return false;
+        }
     }
     UOGSharedMotionControllerComponent* Motion = BoundMotion.Get();
     if (!Motion || Motion->GetOwner() != GetOwner() ||
@@ -166,6 +185,56 @@ bool UOGTurnContactActionComponent::IsSameLiveTurn(
         Error = TEXT("The approved character motion was replaced before its authored contact.");
         return false;
     }
+    return true;
+}
+
+bool UOGTurnContactActionComponent::StageRulerTurnCommand(UOGGameCoreSubsystem& Core, const FOGEntityId& Battle,
+    const FOGResolvedCombatAction& Requested, FName Semantic, const FOGEntityId& Participant,
+    const FOGEntityId& Focus, FString& Error)
+{
+    auto* Actor = GetOwner();
+    if (bStaged || bResolving || !Actor || Semantic.IsNone() || !Requested.ActionId.IsValid() ||
+        !Requested.SourceUnitId.IsValid() || Core.StagedRulerCommand.Get() != this)
+    {
+        Error = TEXT("The Ruler's source motion is unavailable for this command.");
+        return false;
+    }
+    const auto* Appearance = Actor->FindComponentByClass<UOGCharacterAppearanceComponent>();
+    auto* Motion = Appearance ? Appearance->GetMotionController() : nullptr;
+    if (!Motion) Motion = Actor->FindComponentByClass<UOGSharedMotionControllerComponent>();
+    if (!Motion || !Motion->CanResolveTurnContactAction(Semantic))
+    {
+        Error = TEXT("The original Ruler motion for this command is unavailable.");
+        return false;
+    }
+
+    BattleId = Battle;
+    StagedAction = Requested;
+    SourceSemantic = Semantic;
+    BoundCore = &Core;
+    BoundMotion = Motion;
+    OriginalPawnController = Cast<APawn>(Actor) ? Cast<APawn>(Actor)->GetController() : nullptr;
+    RulerCommandParticipant = Participant;
+    RulerCommandFocus = Focus;
+    bStaged = bStagedRulerCommand = true;
+    Motion->OnAuthoredContact.AddUniqueDynamic(this, &ThisClass::HandleSourceContact);
+    Motion->OnNativeMotionFinished.AddUObject(this, &ThisClass::HandleSourceMotionFinished);
+    if (!Motion->StartImmediateCombatAction(Semantic, BattleId, StagedAction.ActionId))
+    {
+        Error = TEXT("The original Ruler command motion could not start.");
+        DropStagedAction(false);
+        return false;
+    }
+    StagedMotionId = Motion->CurrentMotionId;
+    bNaturalCompletionAuthorized = Motion->IsCurrentNaturalCompletionContact();
+    if (StagedMotionId.IsNone() || (!bNaturalCompletionAuthorized && !Motion->IsCurrentSourceAuthoredContact()))
+    {
+        Error = TEXT("The original Ruler motion needs authored field contact.");
+        DropStagedAction(true);
+        return false;
+    }
+    Motion->SetExternalPacing(static_cast<float>(Core.GetPlayerTurnTactics().PlaybackRate));
+    SetComponentTickEnabled(true);
     return true;
 }
 
@@ -194,9 +263,9 @@ bool UOGTurnContactActionComponent::StageActualTurnAction(
         OutError = TEXT("A genuine active turn, source skill and authored motion are required.");
         return false;
     }
-    if (Core->IsNativeTurnInspectionPaused())
+    if (Core->IsNativeTurnInspectionPaused() || Core->IsRulerTurnCommandStaged())
     {
-        OutError = TEXT("Close the formation inspection to resume turn actions.");
+        OutError = TEXT("Wait for the current Turn interaction to finish.");
         return false;
     }
     const int32 Acting = Battle->SelectNextActingUnitIndex();
@@ -369,6 +438,20 @@ void UOGTurnContactActionComponent::ResolveSourceMotionEvent(
         DropStagedAction(true);
         return;
     }
+    if (bStagedRulerCommand)
+    {
+        TGuardValue<bool> Guard(bResolving, true);
+        const FOGEntityId Scope = BattleId;
+        const FOGEntityId Receipt = StagedAction.ActionId;
+        auto* Motion = BoundMotion.Get();
+        const bool bCommitted = Core->CommitRulerTurnCommand(RulerCommandParticipant, RulerCommandFocus,
+            StagedAction.SkillId, this, &StagedAction, Error);
+        if (!bCommitted)
+            UE_LOG(LogTemp, Warning, TEXT("Ruler Command contact was rejected. %s"), *Error);
+        DropStagedAction(!bCommitted);
+        if (bCommitted && Motion && !bSourceFinished) Motion->CompleteCombatAction(Scope, Receipt);
+        return;
+    }
     const FOGTurnBattle* Battle = Core->GetOwnedLuminousTurnBattle();
     FOGResolvedCombatAction Expanded;
     if (!Battle || !Battle->ValidateResolvedAction(
@@ -456,6 +539,8 @@ void UOGTurnContactActionComponent::DropStagedAction(bool bStopSourcePlayback)
     const FOGEntityId OldScope = BattleId;
     const FOGEntityId OldReceipt = StagedAction.ActionId;
     bStaged = false;
+    bStagedRulerCommand = false;
+    RulerCommandParticipant = RulerCommandFocus = FOGEntityId();
     bNaturalCompletionAuthorized = false;
     bPhysicalMeleeContact = false;
     PreviousPhysicalMeleeBones.Reset();

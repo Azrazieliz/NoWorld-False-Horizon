@@ -4,6 +4,17 @@
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Combat/OGCombatActionJournal.h"
 #include "Combat/OGCombatVitalityService.h"
+#include "Combat/OGNativeEncounterDefinition.h"
+#include "Combat/OGTurnContactActionComponent.h"
+#include "Characters/OGCharacterGameplayDefinition.h"
+#include "EngineUtils.h"
+#include "Interaction/OGInteractionParticipantComponent.h"
+#include "Progression/OGCharacterDevelopmentService.h"
+#include "Progression/OGRankService.h"
+#include "Runtime/OGFoundationCharacterRuntime.h"
+#include "Serialization/JsonReader.h"
+#include "World/OGOwnedEquipmentService.h"
+#include "World/OGStartingRegionPresentation.h"
 #include "Dom/JsonObject.h"
 #include "Engine/GameInstance.h"
 #include "Persistence/OGWorldStore.h"
@@ -149,9 +160,89 @@ bool UOGGameCoreSubsystem::ReadRulerTurnCommands(const FOGEntityId& Participant,
     return true;
 }
 
+bool UOGGameCoreSubsystem::IsRulerTurnCommandStaged() const
+{
+    const auto* Contact = StagedRulerCommand.Get();
+    const auto* Battle = GetOwnedLuminousTurnBattle();
+    return Contact && Battle && Contact->IsRulerCommandStagedFor(Battle->GetState().BattleId);
+}
+
+bool UOGGameCoreSubsystem::ReadRulerFieldSource(AActor*& OutBody, FOGCombatUnitState& Out, FString& Error) const
+{
+    OutBody = nullptr;
+    Out = FOGCombatUnitState();
+    const auto* Battle = GetOwnedLuminousTurnBattle();
+    if (!Battle || !GetWorld() || !WorldStore || !ActiveCombatRulerId.IsValid()) return false;
+    FOGFoundationCharacterProjection Projection;
+    for (TActorIterator<AOGWorldPrototypeCharacter> It(GetWorld()); It; ++It)
+    {
+        auto* Actor = *It;
+        const auto* Body = IsValid(Actor) ? Actor->FindComponentByClass<UOGInteractionParticipantComponent>() : nullptr;
+        if (!Body || Body->GetBoundCanonicalEntityId() != ActiveCombatRulerId || Actor->IsActorBeingDestroyed() ||
+            !UOGCanonicalCombatActorBindingComponent::HasNativeSkeletalBody(*Actor)) continue;
+        if (OutBody)
+        {
+            Error = TEXT("The Ruler Command requires one unambiguous original source body.");
+            return false;
+        }
+        if (!Body->GetCurrentProjection(Projection, Error) || Projection.Context.EntityId != ActiveCombatRulerId)
+            return false;
+        OutBody = Actor;
+    }
+    if (!OutBody)
+    {
+        Error = TEXT("The original Ruler body is unavailable.");
+        return false;
+    }
+
+    if (const auto* Existing = Battle->GetState().Units.FindByPredicate(
+        [&](const auto& Unit) { return Unit.UnitEntityId == ActiveCombatRulerId; }))
+    {
+        Out = *Existing;
+        Out.Stats = Battle->GetNativeEffectiveStats(ActiveCombatRulerId);
+    }
+    else
+    {
+        const auto* Library = UOGDefinitionLibrary::Get();
+        const auto* Encounter = Library ? Cast<UOGNativeEncounterDefinition>(
+            Library->Resolve(TEXT("encounter"), Battle->GetState().EncounterDefinitionId)) : nullptr;
+        TSharedPtr<FJsonObject> Saved;
+        FString Identity, Version;
+        if (!Encounter || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Projection.EntityStateJson), Saved) || !Saved ||
+            !Saved->TryGetStringField(Encounter->CanonicalIdentityField.ToString(), Identity) ||
+            !Saved->TryGetStringField(Encounter->CanonicalVersionField.ToString(), Version))
+        {
+            Error = TEXT("The Ruler's original combat identity and Version are unavailable.");
+            return false;
+        }
+        Out.UnitEntityId = ActiveCombatRulerId;
+        Out.IdentityId = FOGContentId(MoveTemp(Identity));
+        const auto* Kit = UOGCharacterGameplayDefinition::Find(Out.IdentityId, FOGContentId(MoveTemp(Version)), Error);
+        if (!Kit) return false;
+        Out.SkillSet = Kit->Skills;
+        Out.Stats = Kit->EncounterBaseStats;
+        Out.CurrentHp = Out.Stats.MaxHp;
+        bool bRanked = false;
+        if (!FOGRankService(*WorldStore).ResolveEffectiveRank(Out.UnitEntityId, bRanked, Out.RankProjection, Error) ||
+            !FOGOwnedEquipmentService(*WorldStore).ProjectCombatUnit(Out, Error) ||
+            !FOGCharacterDevelopmentService(*WorldStore).ProjectCombatUnit(Out, Error) ||
+            !FOGCombatVitalityService(*WorldStore).Project(Out, Error)) return false;
+    }
+    if (!Out.IsAlive() || Out.Presence == EOGCombatPresence::Removed)
+    {
+        Error = TEXT("The Ruler's current body cannot perform this command.");
+        return false;
+    }
+    return true;
+}
+
 bool UOGGameCoreSubsystem::SubmitRulerTurnCommand(const FOGEntityId& Participant, const FOGEntityId& Focus,
     const FOGContentId& Id, FString& Error)
 {
+    const auto* Command = FindCommand(Id);
+    if (!Command || Command->Effect != EOGRulerTurnCommandEffect::FieldAttack)
+        return CommitRulerTurnCommand(Participant, Focus, Id, nullptr, nullptr, Error);
+
     Error.Reset();
     const auto* Battle = GetOwnedLuminousTurnBattle();
     if (!IsInGameThread() || !IsCoreReady() || bReleasingCanonicalRuntime || bSubmittingNativeAction ||
@@ -159,6 +250,70 @@ bool UOGGameCoreSubsystem::SubmitRulerTurnCommand(const FOGEntityId& Participant
         HasStagedTurnMotion(Battle->GetState()) || !Battle->GetPendingTriggeredActions().IsEmpty())
     {
         Error = TEXT("Wait for the current battle action to settle.");
+        return false;
+    }
+    TArray<FOGRulerTurnCommandView> Views;
+    if (!ReadRulerTurnCommands(Participant, Focus, Views, Error)) return false;
+    const auto* Offer = Views.FindByPredicate([&](const auto& View) { return View.Id == Id; });
+    if (!Offer || !Offer->bAvailable)
+    {
+        Error = Offer && !Offer->Reason.IsEmpty() ? Offer->Reason : TEXT("This Ruler Command is unavailable.");
+        return false;
+    }
+
+    AActor* Body = nullptr;
+    FOGCombatUnitState Source;
+    if (!ReadRulerFieldSource(Body, Source, Error)) return false;
+    for (const auto& Target : Offer->Targets)
+        if (!UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(), Battle->GetState().BattleId, Target))
+        {
+            Error = TEXT("The target's actual World body is still reconnecting.");
+            return false;
+        }
+
+    auto* Contact = Body->FindComponentByClass<UOGTurnContactActionComponent>();
+    if (!Contact)
+    {
+        Contact = NewObject<UOGTurnContactActionComponent>(Body);
+        Body->AddInstanceComponent(Contact);
+        Contact->RegisterComponent();
+    }
+    FOGResolvedCombatAction Action;
+    Action.ActionId = FOGEntityId::NewId();
+    Action.SourceUnitId = ActiveCombatRulerId;
+    Action.SkillId = Id;
+    Action.TargetUnitIds = Offer->Targets;
+    StagedRulerCommand = Contact;
+    const auto* Library = UOGDefinitionLibrary::Get();
+    StagedRulerDefinitionRevision = Library ? Library->GetRevision() : -1;
+    if (!Contact->StageRulerTurnCommand(*this, Battle->GetState().BattleId, Action, Command->SourceMotion,
+        Participant, Focus, Error))
+    {
+        StagedRulerCommand.Reset();
+        return false;
+    }
+    SetPlayerTurnAutoEnabled(false);
+    return true;
+}
+
+bool UOGGameCoreSubsystem::CommitRulerTurnCommand(const FOGEntityId& Participant, const FOGEntityId& Focus,
+    const FOGContentId& Id, const UOGTurnContactActionComponent* Contact, const FOGResolvedCombatAction* Proof, FString& Error)
+{
+    Error.Reset();
+    const auto* Battle = GetOwnedLuminousTurnBattle();
+    if (!IsInGameThread() || !IsCoreReady() || bReleasingCanonicalRuntime || bSubmittingNativeAction ||
+        !Battle || !WorldStore || WorldStore->IsWriteTransactionActive() || bNativeRecoveryAwaitingWorld ||
+        (!Contact && HasStagedTurnMotion(Battle->GetState())) || !Battle->GetPendingTriggeredActions().IsEmpty())
+    {
+        Error = TEXT("Wait for the current battle action to settle.");
+        return false;
+    }
+    if (Contact && (!Proof || StagedRulerCommand.Get() != Contact || !IsRulerTurnCommandStaged() ||
+        Proof->ActionId != Contact->GetPendingActionReceipt() || CommittedNativeActionIds.Contains(Proof->ActionId) ||
+        Proof->SourceUnitId != ActiveCombatRulerId || Proof->SkillId != Id ||
+        !UOGDefinitionLibrary::Get() || UOGDefinitionLibrary::Get()->GetRevision() != StagedRulerDefinitionRevision))
+    {
+        Error = TEXT("The hostile command requires its exact original contact and current source.");
         return false;
     }
     TGuardValue<bool> Submitting(bSubmittingNativeAction, true);
@@ -176,8 +331,27 @@ bool UOGGameCoreSubsystem::SubmitRulerTurnCommand(const FOGEntityId& Participant
     }
 
     const auto Before = Battle->GetState();
+    const bool bField = Command->Effect == EOGRulerTurnCommandEffect::FieldAttack;
+    if (bField != (Contact != nullptr) || (Proof && Proof->TargetUnitIds != Offer->Targets))
+    {
+        Error = TEXT("The Ruler Command targets or contact no longer match the staged action.");
+        return Rollback();
+    }
+    FOGCombatUnitState Source;
+    if (bField)
+    {
+        AActor* Body = nullptr;
+        if (!ReadRulerFieldSource(Body, Source, Error) || Body != Contact->GetOwner()) return Rollback();
+        for (const auto& Target : Offer->Targets)
+            if (!UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(), Before.BattleId, Target))
+            {
+                Error = TEXT("The field target is no longer embodied.");
+                return Rollback();
+            }
+    }
     FOGTurnBattle Candidate = *Battle;
-    if (!Candidate.ApplyRulerCommand(ActiveCombatRulerId, *Command, Offer->Targets, Error)) return Rollback();
+    if (!Candidate.ApplyRulerCommand(ActiveCombatRulerId, *Command, Offer->Targets, bField ? &Source : nullptr, Error))
+        return Rollback();
     if (Command->ResourceAmount > 0)
     {
         bool bFound = false;
@@ -189,7 +363,7 @@ bool UOGGameCoreSubsystem::SubmitRulerTurnCommand(const FOGEntityId& Participant
     }
 
     FOGResolvedCombatAction Action;
-    Action.ActionId = FOGEntityId::NewId();
+    Action.ActionId = Proof ? Proof->ActionId : FOGEntityId::NewId();
     Action.SourceUnitId = ActiveCombatRulerId;
     Action.SkillId = Id;
     Action.TargetUnitIds = Offer->Targets;

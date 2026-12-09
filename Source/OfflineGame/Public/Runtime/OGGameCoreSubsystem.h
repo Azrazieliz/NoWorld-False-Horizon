@@ -19,6 +19,8 @@
 
 class FOGLocallyInstalledPackageProvider;
 class UOGNativeEncounterDefinition;
+class UOGTurnContactActionComponent;
+class UOGRulerTurnCommand;
 struct FOGResolvedEncounterParticipant;
 struct FOGTrustedOptionalPackageInstall;
 struct FOGPlayerProfileSettings;
@@ -209,6 +211,7 @@ public:
     bool SubmitRulerTurnCommand(const FOGEntityId& Participant, const FOGEntityId& Focus,
         const FOGContentId& Id, FString& Error);
     bool IsNativeTurnInspectionPaused() const;
+    bool IsRulerTurnCommandStaged() const;
     bool SetNativeTurnInspection(UObject* Owner, bool bPause, FString& Error);
     void SetPlayerTurnAutoEnabled(bool bEnabled);
     const FOGPlayerTurnTactics& GetPlayerTurnTactics() const { return PlayerTurnTactics; }
@@ -258,6 +261,12 @@ public:
     }
 
 private:
+    friend class UOGTurnContactActionComponent;
+    bool CommitRulerTurnCommand(const FOGEntityId& Participant, const FOGEntityId& Focus, const FOGContentId& Id,
+        const UOGTurnContactActionComponent* Contact, const FOGResolvedCombatAction* Proof, FString& Error);
+    bool ReadRulerFieldSource(AActor*& OutBody, FOGCombatUnitState& Out, FString& Error) const;
+    TWeakObjectPtr<UOGTurnContactActionComponent> StagedRulerCommand;
+    int64 StagedRulerDefinitionRevision = -1;
     FOGPlayerTurnTactics PlayerTurnTactics;
     void RefreshPlayerTurnRules(const FOGPlayerProfileSettings& Settings);
     TMap<FName,FOGCombatRecoveryProvider> CombatRecoveryProviders;
