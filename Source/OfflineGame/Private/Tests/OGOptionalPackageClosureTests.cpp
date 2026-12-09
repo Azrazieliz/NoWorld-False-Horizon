@@ -372,6 +372,14 @@ bool FOGOptionalNativeReceiptTest::RunTest(const FString&)
     TestTrue(TEXT("External native record needs physical container"), Callbacks.UsesContainer(Record));
     TestTrue(TEXT("Native receipt resolves exact managed path"), Callbacks.ResolveContainer(Record, Container, F.Error));
     TestTrue(TEXT("Real byte verifier approves native-installed artifact"), Callbacks.VerifyArtifact(Record, Container, F.Error));
+    FOGOptionalPackageHost DeclarationHost(F.Store,Provider.MakeCallbacks(F.Store));
+    TestTrue(TEXT("World declaration may resolve exact native receipt without a mount"),
+        DeclarationHost.AuthenticateExternalDeclaration(Record,F.Error));
+    TestFalse(TEXT("Declaration lookup grants no residency"),DeclarationHost.IsMounted(Record.PackageId));
+    FOGContentPackageRecord FalseWorld=Record;
+    FalseWorld.ManifestJson=TEXT("{\"purpose\":\"false-world-mapping\"}");
+    TestFalse(TEXT("An imported manifest cannot authorize a competing World declaration"),
+        DeclarationHost.AuthenticateExternalDeclaration(FalseWorld,F.Error));
     FString ManagedPath;
     TestTrue(TEXT("Verified file management resolves the native receipt"),Provider.ResolveVerifiedInstalledFile(F.Store,Record,ManagedPath,F.Error));
     TestTrue(TEXT("File management returns the approved installed file"),FPaths::IsSamePath(ManagedPath,Uri));
@@ -393,6 +401,8 @@ bool FOGOptionalNativeReceiptTest::RunTest(const FString&)
     TestTrue(TEXT("Resolve original after provenance refusal checks"), Callbacks.ResolveContainer(Record, Container, F.Error));
     TestTrue(TEXT("Mutate installed bytes after registration"), FFileHelper::SaveStringToFile(TEXT("tampered bytes"), *Uri));
     TestFalse(TEXT("Receipt metadata alone cannot authorize changed bytes"), Callbacks.VerifyArtifact(Record, Container, F.Error));
+    TestTrue(TEXT("Declaration provenance remains distinct from damaged-byte qualification"),
+        DeclarationHost.AuthenticateExternalDeclaration(Record,F.Error));
     const FString DamagedUri=Uri;
     TestFalse(TEXT("Imported fake SHA256 cannot mint native install authority"), Provider.InstallVerifiedPak(
         F.Store, FOGTrustedOptionalPackageInstall{Expected.PackageId, 4, FString::ChrN(64, TEXT('0')), TEXT("{}"), 0},
@@ -822,6 +832,57 @@ bool FOGTrustedPackageDependenciesTest::RunTest(const FString&)
     FOGTrustedOptionalPackageInstall ForgedRollback=Rollback;
     ForgedRollback.ManifestJson=TEXT("{}");
     TestFalse(TEXT("Revision selection cannot rewrite native manifest provenance"),Provider.RestoreVerifiedRevision(F.Store,ForgedRollback,SameUri,F.Error));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGExactTrustedDependencyTest,
+    "OfflineGame.Runtime.OptionalPackages.ExactNativeDependencyCompatibility",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGExactTrustedDependencyTest::RunTest(const FString&)
+{
+    FOptionalFixture F;
+    if (!F.Open()) return false;
+    const FString Source=FPaths::Combine(F.Root,TEXT("exact-dependency.pak"));
+    if (!WriteEmptyIndexedPak(Source)) return false;
+    FOGLocallyInstalledPackageProvider Provider(FPaths::Combine(F.Root,TEXT("exact-dependencies")));
+    FOGTrustedOptionalPackageInstall Dependency;
+    Dependency.PackageId=FOGContentId(TEXT("diagnostic:optional.exact_dep"));
+    Dependency.Version=2;
+    Dependency.ManifestJson=TEXT("{}");
+    if (!FOGLocallyInstalledPackageProvider::HashFileSha256(Source,Dependency.Sha256,F.Error)) return false;
+    FString Uri;
+    if (!TestTrue(TEXT("Install dependency revision"),Provider.InstallVerifiedPak(F.Store,Dependency,Source,Uri,F.Error))) return false;
+    FOGTrustedOptionalPackageInstall Root=Dependency;
+    Root.PackageId=FOGContentId(TEXT("diagnostic:optional.exact_root"));
+    Root.Version=1;
+    Root.ManifestJson=TEXT("{\"dependencies\":[{\"package_id\":\"diagnostic:optional.exact_dep\",\"minimum_version\":1,\"exact_version\":2,\"exact_content_hash\":\"sha256:")+Dependency.Sha256+TEXT("\"}]}");
+    if (!TestTrue(TEXT("Install an authored exact dependency declaration"),Provider.InstallVerifiedPak(F.Store,Root,Source,Uri,F.Error))) return false;
+    FOGContentPackageRecord RootRecord,DependencyRecord;
+    if (!F.Read(Root.PackageId,RootRecord) || !F.Read(Dependency.PackageId,DependencyRecord)) return false;
+    auto C=Provider.MakeCallbacks(F.Store);
+    FOGOptionalPackageContainer Container;
+    if (!C.ResolveContainer(RootRecord,Container,F.Error)) return false;
+    TestTrue(TEXT("Exact revision and content digest match"),C.VerifyArtifact(RootRecord,Container,F.Error));
+    FOGContentPackageRecord Different=DependencyRecord;
+    Different.Version=3;
+    if (!F.Store.UpsertContentPackageRecord(Different,F.Error)) return false;
+    TestFalse(TEXT("A newer minimum-compatible dependency cannot replace an exact revision"),C.VerifyArtifact(RootRecord,Container,F.Error));
+    FString Managed;
+    TestTrue(TEXT("Inactive artifact management does not depend on selected dependency revision"),
+        Provider.ResolveVerifiedInstalledFile(F.Store,RootRecord,Managed,F.Error));
+    Different=DependencyRecord;
+    Different.ContentHash=TEXT("sha256:")+FString::ChrN(64,TEXT('0'));
+    if (!F.Store.UpsertContentPackageRecord(Different,F.Error)) return false;
+    TestFalse(TEXT("Same revision with different bytes cannot satisfy an exact digest"),C.VerifyArtifact(RootRecord,Container,F.Error));
+    if (!F.Store.UpsertContentPackageRecord(DependencyRecord,F.Error)) return false;
+    TestTrue(TEXT("Restoring selected exact dependency reestablishes compatibility"),C.VerifyArtifact(RootRecord,Container,F.Error));
+    Root.PackageId=FOGContentId(TEXT("diagnostic:optional.invalid_pin"));
+    Root.ManifestJson=TEXT("{\"dependencies\":[{\"package_id\":\"diagnostic:optional.exact_dep\",\"minimum_version\":2,\"exact_version\":1}]}");
+    TestFalse(TEXT("Contradictory version pin rejected before installation"),
+        Provider.InstallVerifiedPak(F.Store,Root,Source,Uri,F.Error));
+    Root.ManifestJson=TEXT("{\"dependencies\":[{\"package_id\":\"diagnostic:optional.exact_dep\",\"minimum_version\":1,\"exact_content_hash\":\"invalid\"}]}");
+    TestFalse(TEXT("Malformed digest rejected before installation"),
+        Provider.InstallVerifiedPak(F.Store,Root,Source,Uri,F.Error));
     return true;
 }
 

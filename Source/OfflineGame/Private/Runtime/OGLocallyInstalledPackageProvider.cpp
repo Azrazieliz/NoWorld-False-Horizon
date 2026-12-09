@@ -173,10 +173,18 @@ bool ReadRetainedRevisionCandidates(const FString& Root,const FOGContentPackageR
 // Serialized form of the existing FOGContentPackageManifest::Dependencies.
 // Native receipt binds the entire JSON, including these exact minimum versions.
 // A missing declaration means no dependencies, never an imported wildcard.
+struct FTrustedDependencyPin
+{
+    FOGContentId Id;
+    int32 ExactVersion=0;
+    FString ExactContentHash;
+};
+
 bool ParseTrustedDependencies(const FString& Json,const FOGContentId& PackageId,
-    TArray<FOGPackageDependencyRecord>& Out,FString& Error)
+    TArray<FOGPackageDependencyRecord>& Out,FString& Error,TArray<FTrustedDependencyPin>* Pins=nullptr)
 {
     Out.Reset();
+    if (Pins) Pins->Reset();
     TSharedPtr<FJsonObject> Root;
     if (!PackageId.IsValid() || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Root) || !Root)
     { Error=TEXT("Invalid trusted package dependency manifest."); return false; }
@@ -200,25 +208,66 @@ bool ParseTrustedDependencies(const FString& Json,const FOGContentId& PackageId,
         Edge.PackageId=PackageId; Edge.DependencyPackageId=FOGContentId(MoveTemp(Id)); Edge.MinimumVersion=static_cast<int32>(Minimum);
         if (!Edge.DependencyPackageId.IsValid() || Edge.DependencyPackageId==PackageId || Seen.Contains(Edge.DependencyPackageId))
         { Error=TEXT("Invalid, duplicate or self-referential package dependency."); return false; }
+        FTrustedDependencyPin Pin;
+        Pin.Id=Edge.DependencyPackageId;
+        if ((*Row)->HasField(TEXT("exact_version")))
+        {
+            double Exact=0.;
+            if (!(*Row)->TryGetNumberField(TEXT("exact_version"),Exact) ||
+                !FMath::IsFinite(Exact) || Exact<Minimum || Exact>MAX_int32 ||
+                Exact!=static_cast<int32>(Exact))
+            { Error=TEXT("A dependency exact_version must be an integer at least minimum_version."); return false; }
+            Pin.ExactVersion=static_cast<int32>(Exact);
+        }
+        if ((*Row)->HasField(TEXT("exact_content_hash")))
+        {
+            if (!(*Row)->TryGetStringField(TEXT("exact_content_hash"),Pin.ExactContentHash) ||
+                !Pin.ExactContentHash.StartsWith(TEXT("sha256:"),ESearchCase::CaseSensitive) ||
+                !IsSha256(Pin.ExactContentHash.RightChop(7)))
+            { Error=TEXT("A dependency exact_content_hash must identify SHA256 bytes."); return false; }
+            Pin.ExactContentHash=Pin.ExactContentHash.ToLower();
+        }
+        if (Pins && (Pin.ExactVersion>0 || !Pin.ExactContentHash.IsEmpty())) Pins->Add(MoveTemp(Pin));
         Seen.Add(Edge.DependencyPackageId); Out.Add(MoveTemp(Edge));
     }
     return true;
 }
 
-bool VerifyTrustedDependencies(IOGWorldStore& Store,const FOGContentPackageRecord& Package,FString& Error)
+bool VerifyTrustedDependencies(IOGWorldStore& Store,const FOGContentPackageRecord& Package,FString& Error,
+    bool bRequireExactCompatibility=false)
 {
     TArray<FOGPackageDependencyRecord> Expected,Actual;
-    if (!ParseTrustedDependencies(Package.ManifestJson,Package.PackageId,Expected,Error) ||
+    TArray<FTrustedDependencyPin> Pins;
+    if (!ParseTrustedDependencies(Package.ManifestJson,Package.PackageId,Expected,Error,&Pins) ||
         !Store.ListPackageDependencies(Package.PackageId,Actual,Error)) return false;
     TMap<FOGContentId,int32> ById;
     for (const auto& Edge:Expected) ById.Add(Edge.DependencyPackageId,Edge.MinimumVersion);
-    if (Actual.Num()==Expected.Num() && !Actual.ContainsByPredicate([&](const auto& Edge)
+    if (Actual.Num()!=Expected.Num() || Actual.ContainsByPredicate([&](const auto& Edge)
         {
             const int32* Required=ById.Find(Edge.DependencyPackageId);
             return !Required || *Required!=Edge.MinimumVersion;
-        })) return true;
-    Error=TEXT("Canonical dependency records do not match the native-approved package manifest.");
-    return false;
+        }))
+    { Error=TEXT("Canonical dependency records do not match the native-approved package manifest."); return false; }
+    // The full authored declaration is already authenticated by the native
+    // receipt. Persisted minimum-version edges remain the graph index; exact
+    // constraints need no duplicate or independently editable save authority.
+    // Inactive installation/repair/export may precede dependency availability.
+    if (!bRequireExactCompatibility) return true;
+    for (const auto& Pin:Pins)
+    {
+        bool Found=false;
+        FOGContentPackageRecord Dependency;
+        if (!Store.TryReadContentPackageRecord(Pin.Id,Found,Dependency,Error)) return false;
+        if (!Found || (Pin.ExactVersion>0 && Dependency.Version!=Pin.ExactVersion))
+        { Error=TEXT("Exact dependency revision is unavailable: ")+Pin.Id.ToString(); return false; }
+        if (!Pin.ExactContentHash.IsEmpty() &&
+            (Dependency.InstallUri.IsEmpty() || Dependency.InstallUri.StartsWith(TEXT("embedded:"),ESearchCase::CaseSensitive) ||
+             Dependency.ContentHash!=Pin.ExactContentHash))
+        { Error=TEXT("Exact external dependency artifact is unavailable: ")+Pin.Id.ToString(); return false; }
+        // Acquire verifies the actual native receipt and bytes of every
+        // external dependency in this same closure before mounting anything.
+    }
+    return true;
 }
 
 bool ParseBundlePaths(const FString& Json,TArray<FSoftObjectPath>& Out,FString& Error)
@@ -531,7 +580,7 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
     { return !Package.InstallUri.IsEmpty() && !Package.InstallUri.StartsWith(TEXT("embedded:"), ESearchCase::CaseSensitive); };
     Result.ResolveContainer = [this](const auto& P, auto& C, auto& E) { return Resolve(P, C, E); };
     Result.VerifyArtifact = [this,&Store](const auto& P, auto& C, auto& E)
-    { return VerifyTrustedDependencies(Store,P,E) && Verify(P,C,E); };
+    { return VerifyTrustedDependencies(Store,P,E,true) && Verify(P,C,E); };
     Result.CanTakeOwnership = [this](const auto& C, auto& E) { return CanTakeOwnership(C, E); };
     Result.CanUnload = [this](const auto& Id, auto& E) { return CanUnload(Id, E); };
     Result.DidMount = [this](const FOGContentId& Id, const FOGOptionalPackageContainer& Container, IPakFile* Pak)

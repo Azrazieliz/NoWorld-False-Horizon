@@ -24,6 +24,7 @@ struct OFFLINEGAME_API FOGOptionalPackageHostCallbacks
 {
     /** Trusted installation authority distinguishes an external container from embedded/base-game content. */
     TFunction<bool(const FOGContentPackageRecord&)> UsesContainer;
+    /** Authenticate the exact external declaration against installation provenance, without mounting. */
     TFunction<bool(const FOGContentPackageRecord&, FOGOptionalPackageContainer&, FString&)> ResolveContainer;
     /** Verify actual bytes, then replace manifest-only claims with the complete inspected index. */
     TFunction<bool(const FOGContentPackageRecord&, FOGOptionalPackageContainer&, FString&)> VerifyArtifact;
@@ -68,6 +69,8 @@ public:
 #endif
     bool Acquire(const FOGContentId& PackageId, FGuid& OutLease, FString& OutError);
     bool RequiresContainer(const FOGContentId& PackageId, bool& OutRequired, FString& OutError) const;
+    /** Declaration provenance only: no residency, activation, or byte-verification grant. */
+    bool AuthenticateExternalDeclaration(const FOGContentPackageRecord& Record,FString& OutError) const;
     bool EnsureMounted(const FOGContentId& PackageId, FGuid& OutLease, FString& OutError)
     { return Acquire(PackageId, OutLease, OutError); }
     bool Release(const FGuid& Lease, FString& OutError);

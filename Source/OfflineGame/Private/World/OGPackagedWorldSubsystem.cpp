@@ -95,6 +95,7 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
     TArray<FOGContentPackageRecord> Packages;
     if (!Store->ListContentPackageRecords(Packages,Error)) return false;
     FOGContentPackageRecord Selected; FOGPackagedWorldRegion Region;
+    FString UntrustedClaim;
     for (const auto& P:Packages)
     {
         if (!P.bInstalled || !P.bValidated || P.DownloadState!=FName(TEXT("installed")) ||
@@ -106,8 +107,14 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
             if (Candidate.LocationId==Presence.LocationId)
             {
                 bHandled=true;
+                // An imported save's manifest is only a lookup hint.
+                // Authenticate declarations before counting competing claims.
+                // Missing bytes still fail in Acquire, not by inventing a World.
+                FString ProvenanceError;
+                if (!Host->AuthenticateExternalDeclaration(P,ProvenanceError))
+                { UntrustedClaim=MoveTemp(ProvenanceError); continue; }
                 if (Selected.PackageId.IsValid())
-                { Error=TEXT("Multiple installed packages claim the same canonical World location."); return false; }
+                { Error=TEXT("Multiple authenticated packages claim the same canonical World location."); return false; }
                 Selected=P; Region=Candidate;
             }
     }
@@ -115,6 +122,12 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
     {
         if (Lease.IsValid() && !ReleaseRegion(Error)) return false;
         return true; // Explicit historical/embedded providers may still be used.
+    }
+
+    if (!Selected.PackageId.IsValid())
+    {
+        Error=TEXT("No authenticated package declaration for the canonical World location. ")+UntrustedClaim;
+        return false;
     }
 
     FOGLocationRecord Location;

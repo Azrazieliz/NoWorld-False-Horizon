@@ -69,6 +69,22 @@ bool FOGOptionalPackageHost::BuildClosure(const FOGContentId& Id, TSet<FOGConten
     return true;
 }
 
+bool FOGOptionalPackageHost::AuthenticateExternalDeclaration(const FOGContentPackageRecord& Record,FString& Error) const
+{
+    Error.Reset();
+    if (!IsInGameThread() || bMutatingResidency || !Record.PackageId.IsValid() ||
+        !Record.bInstalled || !Record.bValidated || Record.DownloadState!=FName(TEXT("installed")) ||
+        !Callbacks.UsesContainer || !Callbacks.ResolveContainer || !Callbacks.UsesContainer(Record))
+    { Error=TEXT("A ready external installation declaration is required."); return false; }
+    FOGOptionalPackageContainer Container;
+    if (!Callbacks.ResolveContainer(Record,Container,Error)) return false;
+    if (Container.Format!=FName(TEXT("pak")) || FPaths::GetExtension(Container.Filename).ToLower()!=TEXT("pak") ||
+        Container.Filename.IsEmpty() || FPaths::IsRelative(Container.Filename) ||
+        Container.VerificationIdentity.IsEmpty() || Container.MountOrder<0 || Container.MountOrder>100)
+    { Error=TEXT("External installation declaration lacks exact supported container provenance."); return false; }
+    return true;
+}
+
 bool FOGOptionalPackageHost::ResolveAndVerify(const FOGContentPackageRecord& Record,
     FOGOptionalPackageContainer& Container, FString& Error)
 {

@@ -316,7 +316,7 @@ bool UOGGameCoreSubsystem::InstallVerifiedOptionalPackage(
 {
     OutInstallUri.Reset();
     OutError.Reset();
-    if (!IsInGameThread() || !bCoreReady || !WorldStore || !WorldStore->IsOpen() ||
+    if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !WorldStore || !WorldStore->IsOpen() ||
         !InstalledPackageProvider || !OptionalPackageHost)
     {
         OutError = TEXT("Trusted optional installation requires the ready project installation authority.");
@@ -325,8 +325,10 @@ bool UOGGameCoreSubsystem::InstallVerifiedOptionalPackage(
     // The provider also rejects active or physically resident replacement.
     // Retire the entire affected closure through the owner of the actual mounts.
     if (!OptionalPackageHost->RetireInactive(Expected.PackageId,OutError)) return false;
-    return InstalledPackageProvider->InstallVerifiedPak(
-        *WorldStore, Expected, SourcePak, OutInstallUri, OutError);
+    if (!InstalledPackageProvider->InstallVerifiedPak(
+        *WorldStore, Expected, SourcePak, OutInstallUri, OutError)) return false;
+    DefinitionPackageRestoreFailures.Remove(Expected.PackageId);
+    return true;
 }
 
 bool UOGGameCoreSubsystem::RestoreVerifiedOptionalPackageRevision(const FOGTrustedOptionalPackageInstall& Expected,
