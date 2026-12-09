@@ -414,3 +414,7 @@ The approved exponential rule 2^(-effective DEF/reference) is unchanged. The nat
 ### Continuation: committed World interruption
 
 A proven loss of an authored source capability now interrupts an accepted World cast at its committed clock even when no contact has arrived. An unavailable authority aborts the candidate without advancing the authoritative clock or fabricating a cancellation. The existing authored cancellation/refund policy is reused. Extended `OfflineGame.Combat.World.CommittedConstitutionAtStartImpactAndCompletion` to cover incomplete contacts, unavailable authority, clock preservation, exact authored refund and absence of invented damage. Native regression source only; execution remains outstanding.
+
+### Reproducible portable numerical qualification
+
+Run `python Scripts/production/qualification/verify_negative_def.py` using a GNU-compatible C++17 compiler with UBSan (default `g++`, overridable via `CXX`). The script compiles the actual repository header in an isolated temporary directory and compares all outputs with an independent Decimal oracle. The exact script blob `26c04dd166354288f139b54d28ae6405a4cfe7c5` was executed against header blob `20524e55808259ac6537e098c215f792f3400f0c` with g++ 14.2.0: 90 independent 125-digit constant checks and 27,362 100-digit numerical comparisons passed; UBSan clean. This reproduces the preceding numerical qualification, not an additional distinct 27,362 cases or an Unreal execution.
