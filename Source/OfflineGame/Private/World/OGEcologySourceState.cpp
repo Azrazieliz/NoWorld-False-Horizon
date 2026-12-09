@@ -8,7 +8,8 @@
 
 namespace
 {
-const FName EcologyKind(TEXT("gate02_r1_ecology_v1"));
+const FName LegacyEcologyKind(TEXT("gate02_r1_ecology_v1"));
+const FName QualifiedEcologyKind(TEXT("noworld_ecology_source_v1"));
 const FName SurveyFact(TEXT("ecology.source_surveyed"));
 
 bool Decode(const FString& Text, TSharedPtr<FJsonObject>& Object)
@@ -22,10 +23,15 @@ bool Encode(const TSharedRef<FJsonObject>& Object, FString& Text)
 }
 }
 
+bool FOGEcologySourceState::IsQualifiedSource(const FString& OriginalId)
+{
+    return OriginalId.StartsWith(TEXT("ecology:"),ESearchCase::CaseSensitive) && FOGContentId(OriginalId).IsValid();
+}
+
 FOGEntityId FOGEcologySourceState::SourceId(const FString& OriginalId)
 {
-    if (OriginalId.IsEmpty()) return FOGEntityId();
-    const FString Key = TEXT("gate02.r1.scatter:") + OriginalId;
+    if (OriginalId.IsEmpty() || (OriginalId.StartsWith(TEXT("ecology:"),ESearchCase::IgnoreCase) && !IsQualifiedSource(OriginalId))) return FOGEntityId();
+    const FString Key = (IsQualifiedSource(OriginalId) ? TEXT("noworld.ecology.source:") : TEXT("gate02.r1.scatter:")) + OriginalId;
     FGuid Guid;
     if (!FGuid::ParseExact(FMD5::HashAnsiString(*Key), EGuidFormats::Digits, Guid)) return FOGEntityId();
     return FOGEntityId(Guid);
@@ -35,6 +41,7 @@ bool FOGEcologySourceState::Read(IOGWorldStore& Store, const FString& OriginalId
 {
     *this = FOGEcologySourceState();
     Id = SourceId(OriginalId);
+    RecordKind = IsQualifiedSource(OriginalId) ? QualifiedEcologyKind : LegacyEcologyKind;
     if (!Id.IsValid())
     {
         Error = TEXT("An original ecology source identity is required.");
@@ -46,12 +53,13 @@ bool FOGEcologySourceState::Read(IOGWorldStore& Store, const FString& OriginalId
     if (!Store.TryReadEntity(Id, bFound, Kind, Text, CreatedAt, Error)) return false;
     if (!bFound) return true;
 
-    if (Kind != EcologyKind || !Decode(Text, Payload) || !Payload->TryGetBoolField(TEXT("removed"), bRemoved))
+    if (Kind != RecordKind || !Decode(Text, Payload) || !Payload->TryGetBoolField(TEXT("removed"), bRemoved))
     {
         Error = TEXT("The saved record does not belong to this ecology source.");
         return false;
     }
-    if (!Payload->HasField(TEXT("survey_location_id")) && !Payload->HasField(TEXT("harvest_rule_id"))) return true;
+    if (RecordKind == LegacyEcologyKind && !Payload->HasField(TEXT("survey_location_id")) &&
+        !Payload->HasField(TEXT("harvest_rule_id"))) return true;
     FString SavedLocation, SavedSource;
     FGuid LocationGuid;
     if (!Payload->TryGetStringField(TEXT("survey_location_id"), SavedLocation) ||
@@ -68,7 +76,9 @@ bool FOGEcologySourceState::Read(IOGWorldStore& Store, const FString& OriginalId
 
 bool FOGEcologySourceState::Write(IOGWorldStore& Store, bool bRemove, FString& Error)
 {
-    if (!Store.IsWriteTransactionActive() || !Id.IsValid() || !Payload)
+    if (!Store.IsWriteTransactionActive() || !Id.IsValid() || !Payload ||
+        (RecordKind != LegacyEcologyKind && RecordKind != QualifiedEcologyKind) ||
+        (RecordKind == QualifiedEcologyKind && (!Location.IsValid() || !HarvestRule.IsValid())))
     {
         Error = TEXT("Ecology changes require the exact source and its current World transaction.");
         return false;
@@ -80,7 +90,7 @@ bool FOGEcologySourceState::Write(IOGWorldStore& Store, bool bRemove, FString& E
         Error = TEXT("Could not save the current ecology source.");
         return false;
     }
-    return Store.UpsertEntity(Id, EcologyKind, CreatedAt, Json, Error);
+    return Store.UpsertEntity(Id, RecordKind, CreatedAt, Json, Error);
 }
 
 bool FOGEcologySourceState::IsKnownTo(IOGWorldStore& Store, const FOGEntityId& Ruler, bool& bKnown, FString& Error) const
@@ -137,6 +147,8 @@ bool FOGEcologySourceState::Survey(IOGWorldStore& Store, const FString& Original
         Source.Payload = MakeShared<FJsonObject>();
         Source.CreatedAt = Tick;
     }
+    Source.Location=Location;
+    Source.HarvestRule=Rule;
     Source.Payload->SetStringField(TEXT("original_source_id"), OriginalId);
     Source.Payload->SetStringField(TEXT("survey_location_id"), Location.ToString());
     Source.Payload->SetStringField(TEXT("harvest_rule_id"), Rule.ToString());

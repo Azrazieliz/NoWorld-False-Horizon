@@ -1,0 +1,217 @@
+#include "World/OGPackagedEcologySource.h"
+#include "World/OGEcologyHarvest.h"
+#include "World/OGEcologySourceState.h"
+#include "World/OGInventoryStorageService.h"
+#include "World/OGWorldModeInterfaces.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/GameInstance.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "Persistence/OGWorldStore.h"
+#include "Runtime/OGGameCoreSubsystem.h"
+#include "Runtime/OGGate12RulerSessionSubsystem.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+
+namespace
+{
+UOGGameCoreSubsystem* GetEcologyCore(const UWorld* World)
+{
+    auto* Game=World ? World->GetGameInstance() : nullptr;
+    auto* Core=Game ? Game->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
+    return Core && Core->IsCoreReady() && Core->GetWorldStore() && Core->GetWorldStore()->IsOpen() ? Core : nullptr;
+}
+
+bool IsOwnedActive(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& Unit,FString& Error)
+{
+    if (Unit==Ruler) return true;
+    bool Found=false; FOGCharacterManifestationRecord Record;
+    if (!Store.TryReadCharacterManifestation(Unit,Found,Record,Error)) return false;
+    if (Found && Record.OwningRulerId==Ruler && Record.LifecycleState==TEXT("active")) return true;
+    Error=TEXT("The collecting character is not an active owned participant.");
+    return false;
+}
+
+bool SameReceipt(const FOGWorldEvent& Event,const FOGEntityId& Ruler,const FOGEntityId& Unit,
+    const FString& Source,const FOGEntityId& SourceId,const UOGEcologyHarvestDefinition& Rule)
+{
+    TSharedPtr<FJsonObject> Payload;
+    if (Event.EventType!=TEXT("ecology.source_harvested") || Event.PrimaryEntity!=Ruler ||
+        !Event.RelatedEntities.Contains(SourceId) ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Payload) || !Payload) return false;
+    const auto Match=[&](const TCHAR* Key,const FString& Expected)
+    { FString Value; return Payload->TryGetStringField(Key,Value) && Value==Expected; };
+    return Match(TEXT("source_id"),Source) && Match(TEXT("source_entity_id"),SourceId.ToString()) &&
+        Match(TEXT("unit_id"),Unit.ToString()) && Match(TEXT("harvest_rule_id"),Rule.DefinitionId.ToString()) &&
+        Match(TEXT("amount_exact"),LexToString(Rule.RewardAmount)) &&
+        Match(TEXT("resource_id"),Rule.RewardResource.ToString()) &&
+        Match(TEXT("item_definition_id"),Rule.RewardItem.ToString()) &&
+        Match(TEXT("container_type_id"),Rule.RewardContainerType.ToString());
+}
+}
+
+AOGPackagedEcologySource::AOGPackagedEcologySource()
+{
+    SourceMesh=CreateDefaultSubobject<UStaticMeshComponent>(TEXT("SourceMesh"));
+    SetRootComponent(SourceMesh);
+    PrimaryActorTick.bCanEverTick=true;
+    // Technical projection refresh only; no ecology simulation runs here.
+    PrimaryActorTick.TickInterval=.25f;
+}
+
+const UOGEcologyHarvestDefinition* AOGPackagedEcologySource::ReadBinding(FString& Error) const
+{
+    const auto* Library=UOGDefinitionLibrary::Get();
+    const auto* Rule=Library ? Cast<UOGEcologyHarvestDefinition>(Library->Resolve(
+        UOGEcologyHarvestDefinition::SystemId(),HarvestDefinitionId)) : nullptr;
+    if (!FOGEcologySourceState::IsQualifiedSource(SourceIdentity.ToString()) ||
+        !Rule || !Rule->ValidateDefinition(Error) ||
+        !Rule->SurveySites.FindRef(SourceIdentity.ToString()).IsValid() ||
+        !SourceMesh || !SourceMesh->IsRegistered() || !SourceMesh->GetStaticMesh() ||
+        Rule->SourceMesh.ToSoftObjectPath()!=FSoftObjectPath(SourceMesh->GetStaticMesh()))
+    {
+        if (Error.IsEmpty()) Error=TEXT("The physical source has no exact admitted mesh, rule and canonical location binding.");
+        return nullptr;
+    }
+    return Rule;
+}
+
+bool AOGPackagedEcologySource::ResolveEcologyHit(const FHitResult& Hit,FString& OutSource,FString& Error) const
+{
+    OutSource.Reset(); Error.Reset();
+    UWorld* World=GetWorld();
+    if (!IsInGameThread() || !World || !World->IsGameWorld() ||
+        !FOGWorldEntryReadiness::HasReadySource(World) || Hit.GetActor()!=this || Hit.GetComponent()!=SourceMesh ||
+        !Hit.bBlockingHit || !Hit.ImpactPoint.IsFinite() || !GetActorEnableCollision() || !SourceMesh ||
+        !SourceMesh->Bounds.GetBox().ExpandBy(25.).IsInsideOrOn(Hit.ImpactPoint))
+    { Error=TEXT("No current admitted physical ecology hit."); return false; }
+    const auto* Rule=ReadBinding(Error);
+    auto* Core=GetEcologyCore(World);
+    if (!Rule || !Core || Core->GetWorldStore()->IsWriteTransactionActive()) return false;
+    for (TActorIterator<AOGPackagedEcologySource> It(World); It; ++It)
+        if (*It!=this && It->SourceIdentity==SourceIdentity)
+        { Error=TEXT("Two streamed actors claim the same exact ecology source."); return false; }
+    FOGEcologySourceState State;
+    const FString Id=SourceIdentity.ToString();
+    const auto Location=Rule->SurveySites.FindRef(Id);
+    bool Found=false; FOGLocationRecord Place;
+    auto& Store=*Core->GetWorldStore();
+    if (!Store.TryReadLocation(Location,Found,Place,Error) || !Found ||
+        !State.Read(Store,Id,Error) || State.bRemoved ||
+        (State.Location.IsValid() && (State.Location!=Location || State.HarvestRule!=Rule->DefinitionId))) return false;
+    OutSource=Id;
+    return true;
+}
+
+bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const UOGEcologyHarvestDefinition& Rule,
+    const FOGEntityId& Ruler,const FOGEntityId& Unit,const FOGEntityId& Request,FString& Error)
+{
+    Error.Reset();
+    auto* World=GetWorld();
+    auto* Core=GetEcologyCore(World);
+    auto* Game=World ? World->GetGameInstance() : nullptr;
+    const auto* Session=Game ? Game->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
+    if (!IsInGameThread() || !World || !World->IsGameWorld() || !FOGWorldEntryReadiness::HasReadySource(World) ||
+        !Core || !Session || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=Ruler ||
+        !Unit.IsValid() || !Request.IsValid() || Source!=SourceIdentity.ToString() || ReadBinding(Error)!=&Rule)
+    { if (Error.IsEmpty()) Error=TEXT("The selected source or local World authority changed."); return false; }
+    for (TActorIterator<AOGPackagedEcologySource> It(World); It; ++It)
+        if (*It!=this && It->SourceIdentity==SourceIdentity)
+        { Error=TEXT("Two streamed actors claim the same exact ecology source."); return false; }
+
+    auto& Store=*Core->GetWorldStore();
+    const int64 Tick=Core->GetCanonicalWorldTick();
+    if (Tick<0 || Store.IsWriteTransactionActive() || !Store.BeginTransaction(Error)) return false;
+    const auto Rollback=[&]() { FString Ignored; Store.RollbackTransaction(Ignored); return false; };
+    FOGEcologySourceState State;
+    if (!State.Read(Store,Source,Error)) return Rollback();
+    bool Found=false; FOGWorldEvent Previous;
+    if (!Store.TryReadWorldEvent(Request,Found,Previous,Error)) return Rollback();
+    if (Found)
+    {
+        if (!SameReceipt(Previous,Ruler,Unit,Source,State.Id,Rule))
+        { Error=TEXT("The harvest request belongs to a different committed action."); return Rollback(); }
+        if (!Store.CommitTransaction(Error)) return Rollback();
+        RefreshCanonicalPresence();
+        return true;
+    }
+    const auto Location=Rule.SurveySites.FindRef(Source);
+    bool LocationFound=false,Known=false; FOGLocationRecord Place;
+    if (!Store.TryReadLocation(Location,LocationFound,Place,Error) ||
+        !State.IsKnownTo(Store,Ruler,Known,Error) || !IsOwnedActive(Store,Ruler,Unit,Error)) return Rollback();
+    if (!LocationFound || !Known || State.bRemoved || State.Location!=Location || State.HarvestRule!=Rule.DefinitionId)
+    { Error=TEXT("The surveyed source is depleted or its exact binding changed."); return Rollback(); }
+    FString Unmet;
+    if (!Rule.ReadQualification(Store,Ruler,Unit,Unmet,Error)) return Rollback();
+    if (!Unmet.IsEmpty()) { Error=MoveTemp(Unmet); return Rollback(); }
+    FOGEntityId Item,Compartment;
+    if (Rule.RewardItem.IsValid())
+    {
+        if (!FOGInventoryStorageService(Store).AcquireStowedItem(Ruler,Unit,Rule.RewardItem,
+            Rule.RewardContainerType,static_cast<int32>(Rule.RewardAmount),Tick,Item,Compartment,Error)) return Rollback();
+    }
+    else
+    {
+        bool BalanceFound=false; int64 Balance=0;
+        if (!Store.TryReadResourceBalance(Ruler,Rule.RewardResource,BalanceFound,Balance,Error)) return Rollback();
+        if (!BalanceFound) Balance=0;
+        if (Balance<0 || Balance>MAX_int64-Rule.RewardAmount)
+        { Error=TEXT("The canonical resource quantity would overflow."); return Rollback(); }
+        if (!Store.SetResourceBalance(Ruler,Rule.RewardResource,Balance+Rule.RewardAmount,Error)) return Rollback();
+    }
+    if (!State.Write(Store,true,Error)) return Rollback();
+    auto Payload=MakeShared<FJsonObject>();
+    Payload->SetStringField(TEXT("source_id"),Source);
+    Payload->SetStringField(TEXT("source_entity_id"),State.Id.ToString());
+    Payload->SetStringField(TEXT("unit_id"),Unit.ToString());
+    Payload->SetStringField(TEXT("harvest_rule_id"),Rule.DefinitionId.ToString());
+    Payload->SetStringField(TEXT("amount_exact"),LexToString(Rule.RewardAmount));
+    Payload->SetStringField(TEXT("resource_id"),Rule.RewardResource.ToString());
+    Payload->SetStringField(TEXT("item_definition_id"),Rule.RewardItem.ToString());
+    Payload->SetStringField(TEXT("container_type_id"),Rule.RewardContainerType.ToString());
+    FOGWorldEvent Event;
+    Event.EventId=Request; Event.EventType=TEXT("ecology.source_harvested");
+    Event.WorldTick=Tick; Event.PrimaryEntity=Ruler;
+    Event.RelatedEntities={State.Id,Location}; Event.RelatedEntities.AddUnique(Unit);
+    if (Item.IsValid())
+    {
+        Event.RelatedEntities.AddUnique(Item); Event.RelatedEntities.AddUnique(Compartment);
+        Payload->SetStringField(TEXT("item_id"),Item.ToString());
+        Payload->SetStringField(TEXT("container_id"),Compartment.ToString());
+    }
+    Event.bChronicleEligible=true;
+    if (!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Event.PayloadJson)) ||
+        !Store.AppendWorldEvent(Event,Error) || !Store.CommitTransaction(Error)) return Rollback();
+    RefreshCanonicalPresence();
+    return true;
+}
+
+void AOGPackagedEcologySource::BeginPlay()
+{
+    Super::BeginPlay(); RefreshCanonicalPresence();
+}
+void AOGPackagedEcologySource::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds); RefreshCanonicalPresence();
+}
+void AOGPackagedEcologySource::RefreshCanonicalPresence()
+{
+    FString Error;
+    auto* Core=GetEcologyCore(GetWorld());
+    const auto* Rule=ReadBinding(Error);
+    bool Available=false;
+    if (Core && Rule && !Core->GetWorldStore()->IsWriteTransactionActive())
+    {
+        FOGEcologySourceState State;
+        bool Found=false; FOGLocationRecord Place;
+        auto& Store=*Core->GetWorldStore();
+        const auto Location=Rule->SurveySites.FindRef(SourceIdentity.ToString());
+        Available=Store.TryReadLocation(Location,Found,Place,Error) && Found &&
+            State.Read(Store,SourceIdentity.ToString(),Error) && !State.bRemoved &&
+            (!State.Location.IsValid() || (State.Location==Location && State.HarvestRule==Rule->DefinitionId));
+    }
+    SetActorHiddenInGame(!Available);
+    SetActorEnableCollision(Available);
+}

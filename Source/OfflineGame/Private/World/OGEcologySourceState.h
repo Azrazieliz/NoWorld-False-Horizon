@@ -6,7 +6,7 @@
 class FJsonObject;
 class IOGWorldStore;
 
-/** WorldStore state for an exact member of the original region population. */
+/** WorldStore state for one exact authored population member. Legacy source IDs keep their original UUID mapping. */
 struct FOGEcologySourceState
 {
     FOGEntityId Id, Location;
@@ -14,7 +14,9 @@ struct FOGEcologySourceState
     TSharedPtr<FJsonObject> Payload;
     int64 CreatedAt = 0;
     bool bRemoved = false;
+    FName RecordKind;
 
+    static bool IsQualifiedSource(const FString& OriginalId);
     static FOGEntityId SourceId(const FString& OriginalId);
     bool Read(IOGWorldStore& Store, const FString& OriginalId, FString& Error);
     bool Write(IOGWorldStore& Store, bool bRemove, FString& Error);
