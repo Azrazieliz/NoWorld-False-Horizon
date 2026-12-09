@@ -41,15 +41,25 @@ bool FOGPhysicalItemStack::Take(IOGWorldStore& Store, const FOGItemInstanceRecor
         Error = TEXT("A physical item change needs a current transaction and distinct owners.");
         return false;
     }
+    // Multiple requirements in one action may consume or transfer portions of
+    // the same stack. Read the current transactional record, not the preview copy.
+    bool Found = false;
+    FOGItemInstanceRecord Current;
+    if (!Store.TryReadItemInstance(Item.ItemId, Found, Current, Error)) return false;
+    if (!Found || Current.OwnerEntityId != Item.OwnerEntityId || Current.DefinitionId != Item.DefinitionId)
+    {
+        Error = TEXT("The reserved item changed identity or owner during this action.");
+        return false;
+    }
     FOGContainerContentRecord Placement;
-    if (!Read(Store, Item, Placement, Error)) return false;
+    if (!Read(Store, Current, Placement, Error)) return false;
     if (Placement.Amount < Units)
     {
         Error = TEXT("The physical stack has fewer units than the action requires.");
         return false;
     }
     TSharedPtr<FJsonObject> History;
-    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Item.HistoryStateJson), History) || !History.IsValid())
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Current.HistoryStateJson), History) || !History.IsValid())
     {
         Error = TEXT("The item's saved provenance is invalid.");
         return false;
@@ -57,7 +67,7 @@ bool FOGPhysicalItemStack::Take(IOGWorldStore& Store, const FOGItemInstanceRecor
     const int64 Remaining = Placement.Amount - Units;
     const bool bTransfer = Recipient.IsValid();
     History->SetStringField(TEXT("last_object_action_event"), EventId.ToString());
-    FOGItemInstanceRecord Source = Item;
+    FOGItemInstanceRecord Source = Current;
     if (Remaining > 0)
     {
         Placement.Amount = Remaining;
@@ -80,7 +90,7 @@ bool FOGPhysicalItemStack::Take(IOGWorldStore& Store, const FOGItemInstanceRecor
     if (!Store.ListItemModifiers(Item.ItemId, Modifiers, Error)) return false;
     History->SetStringField(TEXT("split_from_item_id"), Item.ItemId.ToString());
     History->SetStringField(TEXT("split_event_id"), EventId.ToString());
-    FOGItemInstanceRecord Split = Item;
+    FOGItemInstanceRecord Split = Current;
     Split.OwnerEntityId = Recipient;
     if (!FJsonSerializer::Serialize(History.ToSharedRef(), TJsonWriterFactory<>::Create(&Split.HistoryStateJson))) return false;
     while (Received.Num() < Units)
