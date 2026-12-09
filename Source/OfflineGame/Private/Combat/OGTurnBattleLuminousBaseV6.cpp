@@ -684,7 +684,7 @@ void FOGTurnBattle::TryResolveApprovedLuminousBaseRevival(
     const FOGLargeNumber Restoration=FOGLargeNumber::ScaleByBasisPoints(
         Unit->Stats.MaxHp,2200);
     FString Error;
-    if(Restoration.IsZero() || !ApplyApprovedLuminousRevivalHealing(
+    if(Restoration.IsZero() || !ApplyAuthorizedRevivalHealing(
             UnitId,UnitId,Restoration,
             FOGContentId(TEXT("combat:luminous_valentine.base.skill.crimson_reconstitution")),
             Error))
@@ -729,7 +729,7 @@ void FOGTurnBattle::TryResolveApprovedLuminousAllyCovenant(
             Target->Stats.MaxHp,bUltPrepared?3000:1800);
         if(Restore.IsZero())return;
         FString Error;
-        if(!ApplyApprovedLuminousRevivalHealing(OwnerId,TargetUnitId,Restore,
+        if(!ApplyAuthorizedRevivalHealing(OwnerId,TargetUnitId,Restore,
                 bUltPrepared
                     ? FOGContentId(TEXT("combat:luminous_valentine.base.ultimate.twin_principles"))
                     : FOGContentId(TEXT("combat:luminous_valentine.base.skill.crimson_benediction")),

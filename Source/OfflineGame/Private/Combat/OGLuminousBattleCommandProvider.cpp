@@ -149,7 +149,32 @@ struct FOGLegacyLuminousCombatMechanism
         M.ExpandTargets=[](const FOGTurnBattle& Battle,const FOGResolvedCombatAction& Action,
             FOGResolvedCombatAction& Expanded,bool& Area,FString& Error)
         { return Battle.ExpandLuminousFieldTargets(Action,Expanded,Area,Error); };
+        M.BeforeSchedule=[](FOGTurnBattle& B,const FOGResolvedCombatAction& A,FOGCombatUnitState& U,int64& D)
+        { B.ApplyLuminousBeforeSchedule(A,U,D); };
+        M.AfterOwnerAction=[](FOGTurnBattle& B,const FOGResolvedCombatAction& A,FOGCombatUnitState& U)
+        { B.ApplyLuminousAfterOwnerAction(A,U); };
+        M.ObserveAction=[](FOGTurnBattle& B,const FOGResolvedCombatAction& A,const FOGCombatUnitState& S,const FOGCombatUnitState& O)
+        { B.ObserveLuminousAction(A,S,O); };
+        M.ReadCommandResources=[](const FOGTurnBattle& B,const FOGEntityId& U,int32& R,int32& C,int32& A)
+        { return B.ReadLuminousResourceProjection(U,R,C,A); };
         return M;
+    }
+    static FOGNativeCombatAuthority MakeAuthority()
+    {
+        FOGNativeCombatAuthority A;
+        A.Id=FOGLuminousCanonicalAuthorityBinding::AuthorityId();
+        A.bLegacySingleProviderCheckpoint=true;
+        A.Bind=[](FOGTurnBattle& Battle,IOGWorldStore& Store,const FOGEntityId& Ruler,FString& Error)
+        { return FOGLuminousCanonicalAuthorityBinding::Bind(Battle,Store,Ruler,{},Error); };
+        A.BarrierReceiptKey=TEXT("dawn_barrier_absorbed");
+        A.ModifyIncomingDamage=[](FOGTurnBattle& B,const FOGEntityId& U,FOGLargeNumber& Amount,FOGLargeNumber& Absorbed)
+        { B.ApplyLuminousDamageModifiers(U,Amount,Absorbed); };
+        A.ModifyIncomingHealing=[](const FOGTurnBattle& B,const FOGEntityId& U,FOGLargeNumber& Amount)
+        { B.ApplyLuminousHealingModifiers(U,Amount); };
+        A.ProjectOffensiveStats=[](const FOGTurnBattle& B,const FOGEntityId& U,FOGCombatStats& Stats)
+        { B.ApplyLuminousOffensiveModifiers(U,Stats); };
+        A.OnDefeat=[](FOGTurnBattle& B,const FOGEntityId& U){ B.ResolveLuminousDefeat(U); };
+        return A;
     }
 };
 
@@ -194,12 +219,7 @@ bool RegisterLuminousBattleCommandProviders()
         UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(Identity,AlterVersion);
         return false;
     }
-    FOGNativeCombatAuthority Authority;
-    Authority.Id=FOGLuminousCanonicalAuthorityBinding::AuthorityId();
-    Authority.bLegacySingleProviderCheckpoint=true;
-    Authority.Bind=[](FOGTurnBattle& Battle,IOGWorldStore& Store,const FOGEntityId& Ruler,FString& Error)
-    { return FOGLuminousCanonicalAuthorityBinding::Bind(Battle,Store,Ruler,{},Error); };
-    if (!FOGNativeCombatMechanisms::RegisterAuthority(MoveTemp(Authority)))
+    if (!FOGNativeCombatMechanisms::RegisterAuthority(FOGLegacyLuminousCombatMechanism::MakeAuthority()))
     {
         UnregisterLuminousBattleCommandProviders();
         return false;

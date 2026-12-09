@@ -234,9 +234,8 @@ bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Act
         auto* Target=FindMutableUnit(Id);
         if (!Target || !IsNativeAbilityTarget(Action,Source,*Target,*Definition)) continue;
         FOGCombatStats Attacker=GetNativeEffectiveStats(Source.UnitEntityId);
-        int32 Attack=0,Speed=0,Healing=0,Reduction=0;
-        GetApprovedDawnBlessingBps(Source.UnitEntityId,Attack,Speed,Healing,Reduction);
-        if (Attack>0) Attacker.Attack=FOGLargeNumber::ScaleByBasisPoints(Attacker.Attack,10000+Attack);
+        for (const auto* Family:FOGNativeCombatMechanisms::ActiveAuthorities(State.Units))
+            if (Family->ProjectOffensiveStats) Family->ProjectOffensiveStats(*this,Source.UnitEntityId,Attacker);
         FOGLargeNumber Amount=Packet.FlatAmount;
         for (const auto& Term:Packet.Scaling)
             Amount=FOGLargeNumber::Add(Amount,FOGLargeNumber::ScaleByBasisPoints(StatValue(Attacker,Term.Stat),Term.MultiplierBps));

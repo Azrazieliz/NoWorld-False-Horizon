@@ -99,7 +99,7 @@ public:
     }
     static bool Supported(const FOGTurnBattle& B,FString& Error)
     {
-        if (B.NativeReactionProof.IsSet() || B.WorldExecutionProof.IsSet() || B.bApprovedRevivalHealInProgress ||
+        if (B.NativeReactionProof.IsSet() || B.WorldExecutionProof.IsSet() || B.bAuthorizedRevivalHealInProgress ||
             !B.PendingTriggeredActions.IsEmpty() || !B.OutstandingTriggeredActionSequences.IsEmpty() ||
             !B.PendingDefeatedUnitIds.IsEmpty() || !B.TriggerRuntime.QueuedActions.IsEmpty())
         { Error=TEXT("Encounter checkpoint requires a fully settled action boundary."); return false; }

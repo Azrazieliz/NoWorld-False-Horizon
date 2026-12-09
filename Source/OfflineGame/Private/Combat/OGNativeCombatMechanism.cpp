@@ -24,6 +24,13 @@ bool FOGNativeCombatMechanisms::RegisterAuthority(FOGNativeCombatAuthority A)
     if (A.Id.IsNone() || A.Id==TEXT("core.native") || A.Id==TEXT("core.mechanisms") ||
         A.Version<1 || A.MinimumReadableVersion<1 || A.MinimumReadableVersion>A.Version ||
         !A.Bind || Authorities().Contains(A.Id)) return false;
+    if (A.ModifyIncomingDamage)
+    {
+        if (A.BarrierReceiptKey.IsNone() || A.BarrierReceiptKey==TEXT("amount") ||
+            A.BarrierReceiptKey==TEXT("nominal") || A.BarrierReceiptKey==TEXT("native_barrier_absorbed")) return false;
+        for (const auto& Pair:Authorities())
+            if (Pair.Value.BarrierReceiptKey==A.BarrierReceiptKey) return false;
+    }
     const auto Key=A.Id; Authorities().Add(Key,MoveTemp(A)); return true;
 }
 bool FOGNativeCombatMechanisms::UnregisterAuthority(FName Id)
@@ -34,6 +41,16 @@ bool FOGNativeCombatMechanisms::UnregisterAuthority(FName Id)
 const FOGNativeCombatAuthority* FOGNativeCombatMechanisms::FindAuthority(FName Id)
 { return Authorities().Find(Id); }
 
+TArray<const FOGNativeCombatAuthority*> FOGNativeCombatMechanisms::ActiveAuthorities(const TArray<FOGCombatUnitState>& Units)
+{
+    TArray<const FOGNativeCombatAuthority*> Out;
+    for (const auto& Unit:Units)
+        if (const auto* M=Find(Unit))
+            if (const auto* A=FindAuthority(M->AuthorityId)) Out.AddUnique(A);
+    Out.Sort([](const FOGNativeCombatAuthority& A,const FOGNativeCombatAuthority& B)
+    { return A.Id.ToString()<B.Id.ToString(); });
+    return Out;
+}
 bool FOGNativeCombatMechanisms::CollectAuthorities(const TArray<FOGCombatUnitState>& Units,
     TArray<FOGNativeCombatAuthorityRequirement>& Out,FString& Error)
 {

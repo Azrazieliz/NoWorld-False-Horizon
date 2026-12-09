@@ -1,5 +1,7 @@
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGNativeCombatMechanism.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonSerializer.h"
 
 namespace
 {
@@ -89,7 +91,7 @@ bool FOGTurnBattle::Initialize(
     LuminousRegisteredContestEvidence=FOGLuminousRegisteredContestEvidence();
     LuminousBloodEligibility=FOGLuminousNativeBloodEligibility();
     LuminousRevivalEligibility=FOGLuminousNativeRevivalEligibility();
-    bApprovedRevivalHealInProgress=false;
+    bAuthorizedRevivalHealInProgress=false;
     AcceptedBleedFamilyId=FOGContentId();
     IdentityContext =
         MoveTemp(InIdentityContext);
@@ -494,27 +496,12 @@ bool FOGTurnBattle::ValidateResolvedAction(const FOGResolvedCombatAction& Origin
     return true;
 }
 
-bool FOGTurnBattle::ReadLuminousCommandResources(const FOGEntityId& UnitId,
-    int32& Resource,int32& Charge,int32& OwnerActions) const
+bool FOGTurnBattle::ReadMechanismCommandResources(const FOGEntityId& UnitId,int32& Resource,int32& Charge,int32& OwnerActions) const
 {
     Resource=Charge=OwnerActions=0;
     const auto* Unit=FindUnit(UnitId);
-    if (!Unit || Unit->IdentityId!=FOGContentId(TEXT("character:luminous_valentine.identity"))) return false;
-    if (Unit->SkillSet.ActiveSkills.Contains(FOGContentId(TEXT("combat:luminous_valentine.base.skill.scarlet_cadence"))))
-    {
-        const FLuminousBaseBattleRuntime Default;
-        const auto* Stored=LuminousBaseStates.Find(UnitId);
-        const auto& Runtime=Stored?*Stored:Default;
-        Resource=Runtime.ScarletReserve; Charge=Runtime.UltimateChargePercent; OwnerActions=Runtime.OwnerActions; return true;
-    }
-    if (Unit->SkillSet.ActiveSkills.Contains(FOGContentId(TEXT("combat:luminous_valentine.alter.active_1"))))
-    {
-        const FLuminousAlterBattleRuntime Default;
-        const auto* Stored=LuminousAlterStates.Find(UnitId);
-        const auto& Runtime=Stored?*Stored:Default;
-        Resource=Runtime.RedTithe; Charge=Runtime.UltimateChargePercent; OwnerActions=Runtime.OwnerActions; return true;
-    }
-    return false;
+    const auto* M=Unit?FOGNativeCombatMechanisms::Find(*Unit):nullptr;
+    return M && M->ReadCommandResources && M->ReadCommandResources(*this,UnitId,Resource,Charge,OwnerActions);
 }
 
 bool FOGTurnBattle::ApplyResolvedAction(
@@ -571,23 +558,8 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
                 Source->NextActionValue);
 
         int64 AuthoredDelay=NativeEffectActionDelay(*Source,FMath::Max<int64>(1,Action.ActionDelay));
-        // Base v6 Queen of Nightfall P3 is an 8% owner Speed bonus while
-        // the owner's Night attunement is active. Apply it to the actual
-        // next-action timeline, never merely to a temporary damage stat.
-        if(const FLuminousBaseBattleRuntime* S=
-               LuminousBaseStates.Find(Source->UnitEntityId))
-            if(S->bAttunementActive && !S->bDayAttunement)
-                AuthoredDelay=FMath::Max<int64>(1,AuthoredDelay*10000/10800);
-        if(Action.SkillId==FOGContentId(
-                TEXT("combat:luminous_valentine.base.skill.scarlet_cadence")))
-            if(FLuminousBaseBattleRuntime* S=
-                   LuminousBaseStates.Find(Source->UnitEntityId))
-                if(S->bNextScarletCadenceDelayReduction)
-                {
-                    AuthoredDelay=FMath::Max<int64>(1,
-                        AuthoredDelay*9000/10000);
-                    S->bNextScarletCadenceDelayReduction=false;
-                }
+        if (const auto* M=FOGNativeCombatMechanisms::Find(*Source))
+            if (M->BeforeSchedule) M->BeforeSchedule(*this,Action,*Source,AuthoredDelay);
         Source->NextActionValue=AuthoredDelay>MAX_int64-State.CurrentActionValue?MAX_int64:State.CurrentActionValue+AuthoredDelay;
     }
 
@@ -607,57 +579,18 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
         if (!ProcessNativeEffectOwnerAction(Source->UnitEntityId,OutError)) return false;
     }
 
-    // Alter v1 Eclipse Harrier P4: apply only after verified final HP damage
-    // by Alter to an actively source-bleeding enemy, once per owner action.
-    // The executor runs after timeline scheduling: adjust the real recorded
-    // NextActionValue here (never a cosmetic Cobalt speed variable).
-    if(!bInterrupt)
-        if(FLuminousAlterBattleRuntime* Alter=
-               LuminousAlterStates.Find(Source->UnitEntityId))
-            if(Alter->bPursuitDelayPending)
-            {
-                const int64 Remaining=FMath::Max<int64>(
-                    1,Source->NextActionValue-State.CurrentActionValue);
-                Source->NextActionValue=State.CurrentActionValue+
-                    FMath::Max<int64>(1,Remaining*9200/10000);
-                Alter->bPursuitDelayPending=false;
-            }
+    if (!bInterrupt)
+        if (const auto* M=FOGNativeCombatMechanisms::Find(*Source))
+            if (M->AfterOwnerAction) M->AfterOwnerAction(*this,Action,*Source);
 
-    // P6 observed-technique ledger: only actually resolved, enemy-owned,
-    // explicitly targeting actions. Never infer invisible casts from a
-    // globally enumerated skill library or observe on a rejected action.
-    // An observed ContentId confers neither copying permission nor victory.
-    for(const FOGEntityId& BeneficiaryId:Action.TargetUnitIds)
+    // Only the actual targeted, living opposing observer's installed
+    // mechanism may record the resolved action.
+    for (const auto& Id:Action.TargetUnitIds)
     {
-        const FOGCombatUnitState* Observer=FindUnit(BeneficiaryId);
-        if(!Observer || !Observer->IsAlive() ||
-           Observer->TeamIndex==Source->TeamIndex ||
-           !Action.SkillId.IsValid() ||
-           Observer->IdentityId!=FOGContentId(
-               TEXT("character:luminous_valentine.identity")))
-            continue;
-        TArray<FOGContentId>* Witnessed=nullptr;
-        int32 Capacity=0;
-        if(Observer->SkillSet.ActiveSkills.Contains(FOGContentId(
-            TEXT("combat:luminous_valentine.base.skill.scarlet_cadence"))))
-        {
-            Witnessed=&LuminousBaseStates.FindOrAdd(
-                BeneficiaryId).ObservedEnemyContentIds;
-            Capacity=16; // Observation capacity != copied-technique limit 1.
-        }
-        else if(Observer->SkillSet.ActiveSkills.Contains(FOGContentId(
-            TEXT("combat:luminous_valentine.alter.active_1"))))
-        {
-            Witnessed=&LuminousAlterStates.FindOrAdd(
-                BeneficiaryId).ObservedEnemyContentIds;
-            Capacity=3;
-        }
-        if(Witnessed && !Witnessed->Contains(Action.SkillId))
-        {
-            Witnessed->Add(Action.SkillId);
-            if(Witnessed->Num()>Capacity)
-                Witnessed->RemoveAt(0,Witnessed->Num()-Capacity);
-        }
+        const auto* Observer=FindUnit(Id);
+        if (!Observer || !Observer->IsAlive() || Observer->TeamIndex==Source->TeamIndex || !Action.SkillId.IsValid()) continue;
+        if (const auto* M=FOGNativeCombatMechanisms::Find(*Observer))
+            if (M->ObserveAction) M->ObserveAction(*this,Action,*Source,*Observer);
     }
 
     FOGCombatLogEvent Resolved;
@@ -707,45 +640,17 @@ bool FOGTurnBattle::ApplyDamage(
         return false;
     }
 
-    // Dawn Sanctification P5 is a specific, source-owned 40% overheal
-    // barrier capped at 8% target MaxHP, NOT a generic shield added to all
-    // actors. Consume only live, unexpired layers; sorted per source GUID for
-    // deterministic replay when two distinct Base Manifestations buff one ally.
-    int32 DawnAtk=0,DawnSpeed=0,DawnHealing=0,DawnReduction=0;
-    GetApprovedDawnBlessingBps(TargetUnitId,
-        DawnAtk,DawnSpeed,DawnHealing,DawnReduction);
-    // Day Ultimate typed 14% mitigation acts before Dawn barriers.
-    FOGLargeNumber EffectiveAmount=DawnReduction>0
-        ?FOGLargeNumber::ScaleByBasisPoints(Amount,10000-DawnReduction):Amount;
-    FOGLargeNumber Absorbed;
-    TArray<int32> BarrierIndices;
-    for(int32 I=0;I<LuminousDawnBarriers.Num();++I)
-        if(LuminousDawnBarriers[I].Beneficiary==TargetUnitId)
-            BarrierIndices.Add(I);
-    BarrierIndices.Sort([this](int32 A,int32 B)
-    {
-        return LuminousDawnBarriers[A].GrantingManifestation.ToString() <
-               LuminousDawnBarriers[B].GrantingManifestation.ToString();
-    });
-    for(const int32 I:BarrierIndices)
-    {
-        FLuminousDawnBarrier& Barrier=LuminousDawnBarriers[I];
-        const FLuminousBaseBattleRuntime* OwnerState=
-            LuminousBaseStates.Find(Barrier.GrantingManifestation);
-        if(!OwnerState || OwnerState->OwnerActions>Barrier.ExpiresAfterOwnerAction ||
-           FOGLargeNumber::Compare(Barrier.Remaining,FOGLargeNumber())<=0 ||
-           EffectiveAmount.IsZero())
-            continue;
-        const FOGLargeNumber Used=
-            FOGLargeNumber::Compare(EffectiveAmount,Barrier.Remaining)<0
-                ?EffectiveAmount:Barrier.Remaining;
-        Barrier.Remaining=FOGLargeNumber::Add(
-            Barrier.Remaining,FOGLargeNumber(-Used.Significand,Used.Exponent10));
-        EffectiveAmount=FOGLargeNumber::Add(
-            EffectiveAmount,FOGLargeNumber(-Used.Significand,Used.Exponent10));
-        Absorbed=FOGLargeNumber::Add(Absorbed,Used);
-    }
-    const FOGLargeNumber DawnAbsorbed=Absorbed;
+    FOGLargeNumber EffectiveAmount=Amount,Absorbed;
+    TArray<TPair<FName,FOGLargeNumber>> MechanismReceipts;
+    const auto Families=FOGNativeCombatMechanisms::ActiveAuthorities(State.Units);
+    for (const auto* Family:Families)
+        if (Family->ModifyIncomingDamage)
+        {
+            FOGLargeNumber LayerAbsorbed;
+            Family->ModifyIncomingDamage(*this,TargetUnitId,EffectiveAmount,LayerAbsorbed);
+            Absorbed=FOGLargeNumber::Add(Absorbed,LayerAbsorbed);
+            MechanismReceipts.Emplace(Family->BarrierReceiptKey,LayerAbsorbed);
+        }
     const FOGLargeNumber NativeAbsorbed=AbsorbNativeBarriers(TargetUnitId,EffectiveAmount);
     Absorbed=FOGLargeNumber::Add(Absorbed,NativeAbsorbed);
     // Snapshot actual HP loss BEFORE the OnDefeat trigger fires. Overkill
@@ -768,12 +673,16 @@ bool FOGTurnBattle::ApplyDamage(
     Damage.SourceUnitId = SourceUnitId;
     Damage.TargetUnitId = TargetUnitId;
     Damage.SkillId = SkillId;
-    Damage.PayloadJson = Absorbed.IsZero()
-        ? FString::Printf(TEXT("{\"amount\":\"%s\"}"),
-              *EffectiveAmount.ToDebugString())
-        : FString::Printf(TEXT("{\"amount\":\"%s\",\"dawn_barrier_absorbed\":\"%s\",\"native_barrier_absorbed\":\"%s\",\"nominal\":\"%s\"}"),
-              *EffectiveAmount.ToDebugString(),*DawnAbsorbed.ToDebugString(),*NativeAbsorbed.ToDebugString(),
-              *Amount.ToDebugString());
+    auto DamageReceipt=MakeShared<FJsonObject>();
+    DamageReceipt->SetStringField(TEXT("amount"),EffectiveAmount.ToDebugString());
+    if (!Absorbed.IsZero())
+    {
+        for (const auto& Receipt:MechanismReceipts)
+            DamageReceipt->SetStringField(Receipt.Key.ToString(),Receipt.Value.ToDebugString());
+        DamageReceipt->SetStringField(TEXT("native_barrier_absorbed"),NativeAbsorbed.ToDebugString());
+        DamageReceipt->SetStringField(TEXT("nominal"),Amount.ToDebugString());
+    }
+    FJsonSerializer::Serialize(DamageReceipt,TJsonWriterFactory<>::Create(&Damage.PayloadJson));
     const int64 DamageSequence=Log.GetNextSequence();
     Log.Append(MoveTemp(Damage));
 
@@ -810,11 +719,9 @@ bool FOGTurnBattle::ApplyDamage(
             TargetUnitId,
             SkillId,
             DefeatSequence);
-        // Revive before ordinary succession, only with verified source/soul
-        // eligibility, required Scarlet Reserve and once-encounter ledger.
-        TryResolveApprovedLuminousBaseRevival(TargetUnitId);
-        TryResolveApprovedLuminousAllyCovenant(TargetUnitId);
-        TryResolveApprovedLuminousAlterRevival(TargetUnitId);
+        // All admitted defeat reactions run before ordinary succession.
+        for (const auto* Family:Families)
+            if (Family->OnDefeat) Family->OnDefeat(*this,TargetUnitId);
     }
 
     if (LastEffectiveHpDamage.FindRef(TargetUnitId).GetSign()>0)
@@ -851,30 +758,26 @@ bool FOGTurnBattle::ApplyHealing(
         OutError = TEXT("Healing target is missing or removed.");
         return false;
     }
-    // Plain healing cannot create a living-HP/defeated-presence zombie or
-    // sidestep Soul/Authority proof. All three approved Luminous revivals
-    // must pass through the internal one-call restoration scope.
+    // Ordinary healing cannot bypass an admitted resurrection proof.
+    // Only the narrow internal authorized restoration scope can heal defeat.
     if(Target->Presence == EOGCombatPresence::Defeated &&
-       !bApprovedRevivalHealInProgress)
+       !bAuthorizedRevivalHealInProgress)
     {
         OutError=TEXT("Defeated target requires authorized resurrection, not ordinary healing.");
         return false;
     }
 
-    // Shared canonical healing must never make HP exceed actual resolved
-    // MaxHP. Base v6 overheal is an independently owned Dawn barrier,
-    // not invisible uncapped HP; normal healing logs only real restored HP.
+    // Ordinary healing restores actual HP. Authored overflow mechanisms
+    // retain their separate state and effects rather than inventing HP here.
     if (FOGLargeNumber::Compare(Target->Stats.MaxHp,FOGLargeNumber())<=0)
     {
         OutError=TEXT("Resolved healing target has no valid positive MaxHP.");
         return false;
     }
     const FOGLargeNumber HpBefore=Target->CurrentHp;
-    int32 DawnAtk=0,DawnSpeed=0,DawnHealing=0,DawnReduction=0;
-    GetApprovedDawnBlessingBps(TargetUnitId,
-        DawnAtk,DawnSpeed,DawnHealing,DawnReduction);
-    const FOGLargeNumber Received=DawnHealing>0
-        ?FOGLargeNumber::ScaleByBasisPoints(Amount,10000+DawnHealing):Amount;
+    FOGLargeNumber Received=Amount;
+    for (const auto* Family:FOGNativeCombatMechanisms::ActiveAuthorities(State.Units))
+        if (Family->ModifyIncomingHealing) Family->ModifyIncomingHealing(*this,TargetUnitId,Received);
     const FOGLargeNumber NominalRestored=FOGLargeNumber::Add(HpBefore,Received);
     Target->CurrentHp=FOGLargeNumber::Compare(
         NominalRestored,Target->Stats.MaxHp)>0

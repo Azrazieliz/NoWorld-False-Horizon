@@ -244,8 +244,12 @@ public:
     /** Read-only command readiness: same expansion, actor/timeline and approved preflight used on submission. */
     bool ValidateResolvedAction(const FOGResolvedCombatAction& Action,
         FOGResolvedCombatAction& Expanded, FString& OutError) const;
+    bool ReadMechanismCommandResources(const FOGEntityId& UnitId,
+        int32& Resource,int32& Charge,int32& OwnerActions) const;
+    // Historical API retained for existing Blueprint/native presentation callers.
     bool ReadLuminousCommandResources(const FOGEntityId& UnitId,
-        int32& Resource, int32& Charge, int32& OwnerActions) const;
+        int32& Resource, int32& Charge, int32& OwnerActions) const
+    { return ReadMechanismCommandResources(UnitId,Resource,Charge,OwnerActions); }
 
     /** Production sessions require an actual executor; isolated timeline/replay adapters opt in explicitly. */
     void RequireNativeActionExecutors(bool Required) { bRequireNativeExecutors=Required; }
@@ -571,8 +575,8 @@ private:
 
     // Normal healing cannot revive defeated units; only already-authorized
     // Base or Alter resurrection handlers enter this narrow restoration scope.
-    bool bApprovedRevivalHealInProgress = false;
-    bool ApplyApprovedLuminousRevivalHealing(
+    bool bAuthorizedRevivalHealInProgress = false;
+    bool ApplyAuthorizedRevivalHealing(
         const FOGEntityId& SourceId,
         const FOGEntityId& DefeatedTargetId,
         const FOGLargeNumber& Amount,
@@ -581,6 +585,14 @@ private:
 
     // Compatibility adapter owns these character-specific algorithms, not shared dispatch.
     friend struct FOGLegacyLuminousCombatMechanism;
+    bool ReadLuminousResourceProjection(const FOGEntityId& UnitId,int32& Resource,int32& Charge,int32& OwnerActions) const;
+    void ApplyLuminousBeforeSchedule(const FOGResolvedCombatAction& Action,FOGCombatUnitState& Source,int64& Delay);
+    void ApplyLuminousAfterOwnerAction(const FOGResolvedCombatAction& Action,FOGCombatUnitState& Source);
+    void ObserveLuminousAction(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,const FOGCombatUnitState& Observer);
+    void ApplyLuminousDamageModifiers(const FOGEntityId& Target,FOGLargeNumber& Amount,FOGLargeNumber& Absorbed);
+    void ApplyLuminousHealingModifiers(const FOGEntityId& Target,FOGLargeNumber& Amount) const;
+    void ApplyLuminousOffensiveModifiers(const FOGEntityId& Source,FOGCombatStats& Stats) const;
+    void ResolveLuminousDefeat(const FOGEntityId& Target);
     bool ExpandLuminousFieldTargets(const FOGResolvedCombatAction& Original,
         FOGResolvedCombatAction& Expanded,bool& bOutArea,FString& OutError) const;
 

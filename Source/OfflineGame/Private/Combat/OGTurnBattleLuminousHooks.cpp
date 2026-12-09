@@ -1,0 +1,229 @@
+#include "Combat/OGTurnBattle.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonReader.h"
+
+bool FOGTurnBattle::ReadLuminousResourceProjection(const FOGEntityId& UnitId,
+    int32& Resource,int32& Charge,int32& OwnerActions) const
+{
+    Resource=Charge=OwnerActions=0;
+    const auto* Unit=FindUnit(UnitId);
+    if (!Unit || Unit->IdentityId!=FOGContentId(TEXT("character:luminous_valentine.identity"))) return false;
+    if (Unit->SkillSet.ActiveSkills.Contains(FOGContentId(TEXT("combat:luminous_valentine.base.skill.scarlet_cadence"))))
+    {
+        const FLuminousBaseBattleRuntime Default;
+        const auto* Stored=LuminousBaseStates.Find(UnitId);
+        const auto& Runtime=Stored?*Stored:Default;
+        Resource=Runtime.ScarletReserve; Charge=Runtime.UltimateChargePercent; OwnerActions=Runtime.OwnerActions; return true;
+    }
+    if (Unit->SkillSet.ActiveSkills.Contains(FOGContentId(TEXT("combat:luminous_valentine.alter.active_1"))))
+    {
+        const FLuminousAlterBattleRuntime Default;
+        const auto* Stored=LuminousAlterStates.Find(UnitId);
+        const auto& Runtime=Stored?*Stored:Default;
+        Resource=Runtime.RedTithe; Charge=Runtime.UltimateChargePercent; OwnerActions=Runtime.OwnerActions; return true;
+    }
+    return false;
+}
+
+
+void FOGTurnBattle::ApplyLuminousBeforeSchedule(const FOGResolvedCombatAction& Action,
+    FOGCombatUnitState& Source,int64& AuthoredDelay)
+{
+    // Base v6 Queen of Nightfall P3 is an 8% owner Speed bonus while
+    // the owner's Night attunement is active. Apply it to the actual
+    // next-action timeline, never merely to a temporary damage stat.
+    if(const FLuminousBaseBattleRuntime* S=
+           LuminousBaseStates.Find(Source.UnitEntityId))
+        if(S->bAttunementActive && !S->bDayAttunement)
+            AuthoredDelay=FMath::Max<int64>(1,AuthoredDelay*10000/10800);
+    if(Action.SkillId==FOGContentId(
+            TEXT("combat:luminous_valentine.base.skill.scarlet_cadence")))
+        if(FLuminousBaseBattleRuntime* S=
+               LuminousBaseStates.Find(Source.UnitEntityId))
+            if(S->bNextScarletCadenceDelayReduction)
+            {
+                AuthoredDelay=FMath::Max<int64>(1,
+                    AuthoredDelay*9000/10000);
+                S->bNextScarletCadenceDelayReduction=false;
+            }
+}
+
+void FOGTurnBattle::ApplyLuminousAfterOwnerAction(const FOGResolvedCombatAction& Action,FOGCombatUnitState& Source)
+{
+    // Alter v1 Eclipse Harrier P4: apply only after verified final HP damage
+    // by Alter to an actively source-bleeding enemy, once per owner action.
+    // The executor runs after timeline scheduling: adjust the real recorded
+    // NextActionValue here (never a cosmetic Cobalt speed variable).
+        if(FLuminousAlterBattleRuntime* Alter=
+               LuminousAlterStates.Find(Source.UnitEntityId))
+            if(Alter->bPursuitDelayPending)
+            {
+                const int64 Remaining=FMath::Max<int64>(
+                    1,Source.NextActionValue-State.CurrentActionValue);
+                Source.NextActionValue=State.CurrentActionValue+
+                    FMath::Max<int64>(1,Remaining*9200/10000);
+                Alter->bPursuitDelayPending=false;
+            }
+}
+
+void FOGTurnBattle::ObserveLuminousAction(const FOGResolvedCombatAction& Action,
+    const FOGCombatUnitState& Source,const FOGCombatUnitState& Observer)
+{
+    // P6 observed-technique ledger: only actually resolved, enemy-owned,
+    // explicitly targeting actions. Never infer invisible casts from a
+    // globally enumerated skill library or observe on a rejected action.
+    // An observed ContentId confers neither copying permission nor victory.
+    const FOGEntityId BeneficiaryId=Observer.UnitEntityId;
+    TArray<FOGContentId>* Witnessed=nullptr;
+    int32 Capacity=0;
+    if(Observer.SkillSet.ActiveSkills.Contains(FOGContentId(
+        TEXT("combat:luminous_valentine.base.skill.scarlet_cadence"))))
+    {
+        Witnessed=&LuminousBaseStates.FindOrAdd(
+            BeneficiaryId).ObservedEnemyContentIds;
+        Capacity=16; // Observation capacity != copied-technique limit 1.
+    }
+    else if(Observer.SkillSet.ActiveSkills.Contains(FOGContentId(
+        TEXT("combat:luminous_valentine.alter.active_1"))))
+    {
+        Witnessed=&LuminousAlterStates.FindOrAdd(
+            BeneficiaryId).ObservedEnemyContentIds;
+        Capacity=3;
+    }
+    if(Witnessed && !Witnessed->Contains(Action.SkillId))
+    {
+        Witnessed->Add(Action.SkillId);
+        if(Witnessed->Num()>Capacity)
+            Witnessed->RemoveAt(0,Witnessed->Num()-Capacity);
+    }
+
+}
+
+void FOGTurnBattle::ApplyLuminousDamageModifiers(const FOGEntityId& TargetUnitId,FOGLargeNumber& Amount,FOGLargeNumber& Absorbed)
+{
+    // Dawn Sanctification P5 is a specific, source-owned 40% overheal
+    // barrier capped at 8% target MaxHP, NOT a generic shield added to all
+    // actors. Consume only live, unexpired layers; sorted per source GUID for
+    // deterministic replay when two distinct Base Manifestations buff one ally.
+    int32 DawnAtk=0,DawnSpeed=0,DawnHealing=0,DawnReduction=0;
+    GetApprovedDawnBlessingBps(TargetUnitId,
+        DawnAtk,DawnSpeed,DawnHealing,DawnReduction);
+    // Day Ultimate typed 14% mitigation acts before Dawn barriers.
+    if (DawnReduction>0) Amount=FOGLargeNumber::ScaleByBasisPoints(Amount,10000-DawnReduction);
+    Absorbed=FOGLargeNumber();
+    TArray<int32> BarrierIndices;
+    for(int32 I=0;I<LuminousDawnBarriers.Num();++I)
+        if(LuminousDawnBarriers[I].Beneficiary==TargetUnitId)
+            BarrierIndices.Add(I);
+    BarrierIndices.Sort([this](int32 A,int32 B)
+    {
+        return LuminousDawnBarriers[A].GrantingManifestation.ToString() <
+               LuminousDawnBarriers[B].GrantingManifestation.ToString();
+    });
+    for(const int32 I:BarrierIndices)
+    {
+        FLuminousDawnBarrier& Barrier=LuminousDawnBarriers[I];
+        const FLuminousBaseBattleRuntime* OwnerState=
+            LuminousBaseStates.Find(Barrier.GrantingManifestation);
+        if(!OwnerState || OwnerState->OwnerActions>Barrier.ExpiresAfterOwnerAction ||
+           FOGLargeNumber::Compare(Barrier.Remaining,FOGLargeNumber())<=0 ||
+           Amount.IsZero())
+            continue;
+        const FOGLargeNumber Used=
+            FOGLargeNumber::Compare(Amount,Barrier.Remaining)<0
+                ?Amount:Barrier.Remaining;
+        Barrier.Remaining=FOGLargeNumber::Add(
+            Barrier.Remaining,FOGLargeNumber(-Used.Significand,Used.Exponent10));
+        Amount=FOGLargeNumber::Add(
+            Amount,FOGLargeNumber(-Used.Significand,Used.Exponent10));
+        Absorbed=FOGLargeNumber::Add(Absorbed,Used);
+    }
+
+}
+
+void FOGTurnBattle::ApplyLuminousHealingModifiers(const FOGEntityId& TargetUnitId,FOGLargeNumber& Amount) const
+{
+    int32 Atk=0,Speed=0,Healing=0,Reduction=0;
+    GetApprovedDawnBlessingBps(TargetUnitId,Atk,Speed,Healing,Reduction);
+    if (Healing>0) Amount=FOGLargeNumber::ScaleByBasisPoints(Amount,10000+Healing);
+}
+
+void FOGTurnBattle::ApplyLuminousOffensiveModifiers(const FOGEntityId& Source,FOGCombatStats& Stats) const
+{
+    int32 Attack=0,Speed=0,Healing=0,Reduction=0;
+    GetApprovedDawnBlessingBps(Source,Attack,Speed,Healing,Reduction);
+    if (Attack>0) Stats.Attack=FOGLargeNumber::ScaleByBasisPoints(Stats.Attack,10000+Attack);
+}
+
+void FOGTurnBattle::ResolveLuminousDefeat(const FOGEntityId& Target)
+{
+    TryResolveApprovedLuminousBaseRevival(Target);
+    TryResolveApprovedLuminousAllyCovenant(Target);
+    TryResolveApprovedLuminousAlterRevival(Target);
+}
+
+bool FOGTurnBattle::ExpandLuminousFieldTargets(const FOGResolvedCombatAction& Original,
+    FOGResolvedCombatAction& Expanded,bool& bOutArea,FString& OutError) const
+{
+    const auto* Source=FindUnit(Original.SourceUnitId);
+    if (!Source || !Source->CanAct()) return true;
+    const auto& Skills=Source->SkillSet;
+    const bool bBase=Skills.ActiveSkills.Contains(
+        FOGContentId(TEXT("combat:luminous_valentine.base.skill.scarlet_cadence")));
+    const bool bAlter=Skills.ActiveSkills.Contains(
+        FOGContentId(TEXT("combat:luminous_valentine.alter.active_1")));
+    if (bBase==bAlter || Skills.ActiveSkills.Num()!=3)
+        return true;
+    const bool bA2=Original.SkillId==Skills.ActiveSkills[1];
+    const bool bA3=Original.SkillId==Skills.ActiveSkills[2];
+    const bool bUlt=Original.SkillId==Skills.UltimateSkill;
+    if (!bA2 && !bA3 && !bUlt) return true;
+
+    FString Branch,Mode;
+    if (bUlt || (bBase && bA3))
+    {
+        TSharedPtr<FJsonObject> Context;
+        if (!FJsonSerializer::Deserialize(
+                TJsonReaderFactory<>::Create(Original.ResolutionJson),
+                Context) || !Context.IsValid())
+            return true; // Canonical preflight rejects invalid branch context.
+        Context->TryGetStringField(TEXT("branch"),Branch);
+        Context->TryGetStringField(TEXT("mode"),Mode);
+    }
+    // All-in-field applies to authentic AoE branches, never to:
+    // Base A3 covenant, Base Day revival preparation, Alter self A3,
+    // or Alter Harvest's single-target execution.
+    const bool bAllies=bBase &&
+        ((bA3 && Mode!=TEXT("covenant")) ||
+         (bUlt && Branch==TEXT("day") && Mode!=TEXT("revival_prepare")));
+    const bool bEnemies=bA2 ||
+        (bBase && bUlt && Branch==TEXT("night")) ||
+        (bAlter && bUlt && Branch==TEXT("ruin"));
+    if (!bAllies && !bEnemies) return true;
+    bOutArea=true;
+
+    // If a primary is supplied, retain its intrinsic primary/bonus damage
+    // role, but NEVER discard the remaining active opponents or allies.
+    const FOGEntityId Primary=Original.TargetUnitIds.IsEmpty()
+        ?FOGEntityId():Original.TargetUnitIds[0];
+    TArray<FOGEntityId> All;
+    All.Reserve(State.Units.Num());
+    for (const FOGCombatUnitState& Target:State.Units)
+    {
+        if (!Target.IsLivingFieldTarget()) continue; // Reserve/off-field excluded; inability to act is not immunity.
+        if (bAllies != (Target.TeamIndex==Source->TeamIndex)) continue;
+        All.Add(Target.UnitEntityId);
+    }
+    if (All.IsEmpty())
+    {
+        OutError=TEXT("No eligible active field participants for this area skill.");
+        return false;
+    }
+    if (All.Contains(Primary))
+    {
+        All.Remove(Primary);
+        All.Insert(Primary,0);
+    }
+    Expanded.TargetUnitIds=MoveTemp(All);
+    return true;
+}
