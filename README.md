@@ -30,7 +30,7 @@ Development continues on `work/noworld-architecture-reconciliation-20261209`. Re
 
 These are collaborating responsibilities, not separate Gates or prescribed delivery batches. Keep Ruler and World modes on the same persistent state. Preserve full creative scope, including the mature-content pillar, and the original approved mechanics. Do not invent restrictions, substitute assets, narrow the game, or change numerical rules without owner discussion.
 
-Luminous is independent authored content, not the foundation. The historical First World is optional; its artistic result need not be retained in the eventual product. The application must eventually be able to start, load saves, execute generic gameplay and admit valid content without either. Present source still has legacy presentation, boot and asset-cooking dependencies; see the reconciliation record.
+Luminous is independent authored content, not the foundation. The historical First World is optional; its artistic result need not be retained in the eventual product. The application must eventually be able to start, load saves, execute generic gameplay and admit valid content without either. Source configuration now selects the neutral engine Entry map, and package-native World entry, independent ecology, shared combat mechanisms and registry-based appearance are implemented in source. Native startup, transitive asset cooking, independent package qualification and legacy presentation/ownership audit remain open; see the reconciliation record.
 
 ## Content and delivery
 
