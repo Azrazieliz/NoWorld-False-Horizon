@@ -119,7 +119,7 @@ def stage(plan, library, trust, output, *, chunk_bytes=65536, runtime_identity=N
 
     output = Path(output).resolve()
     output.mkdir(parents=False, exist_ok=False)
-    artifacts, records, seen = [], [], set()
+    artifacts, records, seen, exported = [], [], {}, {}
     try:
         with library.open(selected[key(root)], **options(root, True)) as session:
             check_session(session, root, True)
@@ -134,6 +134,8 @@ def stage(plan, library, trust, output, *, chunk_bytes=65536, runtime_identity=N
                     "Native invocation did not return exact retained candidate provenance")
 
             def route(handle):
+                require(isinstance(handle, dict) and isinstance(handle.get("id"), str)
+                        and handle["id"].strip(), "Missing exact retained handle identity")
                 identity = key(handle)
                 require(identity in selected, "Output producer is not an explicitly verified native source")
                 foreign = identity != key(root)
@@ -144,15 +146,17 @@ def stage(plan, library, trust, output, *, chunk_bytes=65536, runtime_identity=N
                 scope = route(handle)
                 identity = (*key(handle), handle["id"])
                 if identity in seen:
+                    require("type" not in handle or seen[identity] == handle["type"],
+                            "Conflicting retained object type")
                     return
-                seen.add(identity)
                 result = session.request({"method": "nativeQuery", "operation": "get", "kind": "objects",
                                           "id": handle["id"], **scope})
                 require(key(result) == key(handle) and result.get("complete") is True
                         and len(result.get("records", [])) == 1, "Missing exact retained semantic record")
                 value = result["records"][0]
-                require(value.get("id") == handle["id"] and
-                        ("type" not in handle or value.get("type") == handle["type"]), "Retained object identity changed")
+                require(value.get("id") == handle["id"] and isinstance(value.get("type"), str)
+                        and value["type"].strip() and
+                        ("type" not in handle or value["type"] == handle["type"]), "Retained object identity changed")
                 payload = value["payload"]
                 rights = payload.get("outputRights", {})
                 require("export" in rights.get("modes", []) and rights.get("originRevision") == handle["revision"],
@@ -162,6 +166,7 @@ def stage(plan, library, trust, output, *, chunk_bytes=65536, runtime_identity=N
                 for consumed in consumption:
                     require(key(consumed) in selected and "export" in consumed.get("retention", []),
                             "Consumed dependency is unpinned or denies export")
+                seen[identity] = value["type"]
                 records.append({"namespace": scope["namespace"], "revision": scope["revision"], "record": value})
 
             def export(handle):
@@ -169,14 +174,18 @@ def stage(plan, library, trust, output, *, chunk_bytes=65536, runtime_identity=N
                 require(handle.get("resource") == handle["id"], "Artifact is not a retained resource")
                 proof = session.request({"method": "nativeExport", "format": "retained-artifact",
                                          "object": handle["id"], **scope})
-                require(key(proof) == key(handle) and proof.get("published") is False and
-                        all(proof.get(field) == handle.get(field) for field in ("resource", "mime", "size", "sha256")),
+                require(key(proof) == key(handle) and proof.get("published") is False
+                        and proof.get("outputView") is scope["outputView"] and
+                        all(proof.get(field) == handle.get(field) for field in ("resource", "mime", "size", "sha256", "filename")),
                         "Actual native export descriptor differs")
                 size, expected = proof["size"], proof["sha256"]
                 require(type(size) is int and size >= 0 and isinstance(expected, str) and
-                        re.fullmatch("[0-9a-f]{64}", expected), "Invalid native resource extent/digest")
-                if any((row["namespace"], row["revision"], row["resource"]) == (*key(handle), handle["id"])
-                       for row in artifacts):
+                        re.fullmatch("[0-9a-f]{64}", expected) and isinstance(proof.get("mime"), str)
+                        and proof["mime"].strip(), "Invalid native resource extent/digest")
+                identity = (*key(handle), handle["id"])
+                if identity in exported:
+                    require(exported[identity] == proof, "Conflicting retained resource descriptor")
+                    record(handle)
                     return
                 suffix = {"model/gltf-binary": ".glb", "image/png": ".png", "image/jpeg": ".jpg",
                           "audio/wav": ".wav", "audio/flac": ".flac", "video/mp4": ".mp4"}.get(proof["mime"], ".bin")
@@ -199,17 +208,33 @@ def stage(plan, library, trust, output, *, chunk_bytes=65536, runtime_identity=N
                         hashed.update(data)
                 require(hashed.hexdigest() == expected, "Exported bytes differ from native digest")
                 artifacts.append(dict(proof, file=name))
+                exported[identity] = proof
                 record(handle)
 
             def collect(result):
-                require(result.get("published") is False, "Unexpected native publication")
+                require(isinstance(result, dict) and result.get("published") is False,
+                        "Unexpected native publication or malformed retained production")
+                require(key(result) in selected, "Retained production source is not explicitly verified")
+                for field in ("artifacts", "objects", "outputs"):
+                    require(isinstance(result.get(field, []), list), "Malformed retained production " + field)
                 for handle in result.get("artifacts", []):
                     export(handle)
                 for handle in result.get("objects", []):
+                    require(isinstance(handle, dict) and handle.get("object") == handle.get("id"),
+                            "Native object handle has no exact object reference")
                     record(handle)
                 for child in result.get("outputs", []):
-                    if isinstance(child, dict) and "production" in child:
+                    require(isinstance(child, dict), "Malformed retained output reference")
+                    if "production" in child:
                         collect(child["production"])
+                    else:
+                        # Current native_production.rs returns direct retained
+                        # object references here, including earlier objects not
+                        # repeated in this production's objects array.
+                        require(isinstance(child.get("object"), str) and
+                                ("id" not in child or child["id"] == child["object"]),
+                                "Missing exact retained output object")
+                        record(dict(child, id=child["object"]))
 
             collect(reply)
             require(records, "Native output must retain exportable typed objects or artifacts")

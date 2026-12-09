@@ -39,16 +39,34 @@ class FakeLibrary:
                           sha256=self.sha, outputView=False)
             if self.flaw == "stale":
                 pin["revision"] = "r2"
+            objects = [dict(self.pin, id="root:out", object="root:out", type="native:resource", outputView=False)]
+            outputs = [dict(self.pin, object="root:semantic", outputView=False)]
+            if self.flaw == "alias-type":
+                objects[0]["type"] = "native:incorrect"
+            if self.flaw == "alias-resource":
+                # A second export for the same ID falsely changes its descriptor.
+                return dict(pin, published=False, inputBinding=dict(self.pin, seed=q["seed"], inputsDigest="actual-binding"),
+                            invocation={"fuel": 12}, artifacts=[handle, dict(handle, sha256="0"*64)], objects=objects)
+            if self.flaw == "unbound-output":
+                outputs[0]["namespace"] = "unknown"
+            if self.flaw == "malformed-output":
+                outputs = ["not a retained handle"]
+            if self.flaw == "nested":
+                outputs.append({"index": 1, "production": dict(self.pin, published=False, artifacts=[],
+                    objects=[dict(self.pin, id="root:nested", object="root:nested", type="native:concept", outputView=False)],
+                    outputs=[dict(self.pin, object="root:semantic", outputView=False)])})
             return dict(pin, published=False, inputBinding=dict(self.pin, seed=q["seed"], inputsDigest="actual-binding"),
-                        invocation={"fuel": 12}, artifacts=[handle], objects=[], state="unaccepted-candidate")
+                        invocation={"fuel": 12}, artifacts=[handle], objects=objects, outputs=outputs, state="unaccepted-candidate")
         if method == "nativeExport":
             if self.flaw == "denied":
                 raise ValueError("Native export denied")
-            return dict(pin, resource="root:out", mime="image/png", size=len(self.raw), sha256=self.sha, published=False)
+            return dict(pin, resource="root:out", mime="image/png", size=len(self.raw),
+                        sha256=self.sha, published=False, outputView=self.flaw == "wrong-view")
         if method == "nativeQuery":
             rights = {"modes": ["local"] if self.flaw == "rights" else ["local", "export"], "originRevision": "r1"}
             consumption = [] if self.flaw != "unbound" else [{"namespace": "unknown", "revision": "r3", "retention": ["export"]}]
-            return dict(pin, complete=True, records=[{"id": "root:out", "type": "native:resource",
+            return dict(pin, complete=True, records=[{"id": q["id"],
+                "type": "native:resource" if q["id"] == "root:out" else "native:concept",
                 "payload": {"outputRights": rights, "consumption": consumption}}])
         if method == "nativeResourceRead":
             raw = self.raw if self.flaw != "corrupt" else b"x" * len(self.raw)
@@ -82,7 +100,7 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(receipt["artifacts"][0]["sha256"], digest(self.out / receipt["artifacts"][0]["file"]))
         self.assertFalse(receipt["published"])
         self.assertFalse(receipt["runtime_verified"])
-        self.assertEqual(receipt["semantic_records"][0]["record"]["id"], "root:out")
+        self.assertEqual([x["record"]["id"] for x in receipt["semantic_records"]], ["root:out", "root:semantic"])
         methods = [method for method, _ in library.calls]
         self.assertEqual(methods.count("derivativeInvoke"), 1)
         self.assertGreater(methods.count("nativeResourceRead"), 1)
@@ -96,6 +114,22 @@ class IntakeTests(unittest.TestCase):
                     self.run_stage(flaw)
                 self.assertFalse(self.out.exists())
                 self.source.write_bytes(b"NONCANONICAL SOURCE")
+
+    def test_retained_aliases_and_nested_outputs(self):
+        receipt, library = self.run_stage("nested")
+        self.assertEqual({x["record"]["id"] for x in receipt["semantic_records"]},
+                         {"root:out", "root:semantic", "root:nested"})
+        queried = [q["id"] for method, q in library.calls if method == "nativeQuery"]
+        self.assertEqual(queried.count("root:out"), 1)
+        self.assertEqual(queried.count("root:semantic"), 1)
+        self.assertEqual(queried.count("root:nested"), 1)
+
+    def test_rejects_conflicting_or_unbound_retained_references(self):
+        for flaw in ("alias-type", "alias-resource", "unbound-output", "malformed-output", "wrong-view"):
+            with self.subTest(flaw=flaw):
+                with self.assertRaises(ValueError):
+                    self.run_stage(flaw)
+                self.assertFalse(self.out.exists())
 
     def test_no_overwrite_and_pre_execution_digest(self):
         self.out.mkdir()
