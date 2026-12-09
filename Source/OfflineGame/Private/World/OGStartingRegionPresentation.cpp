@@ -1,4 +1,5 @@
 #include "World/OGStartingRegionPresentation.h"
+#include "Misc/ConfigCacheIni.h"
 #include "Gacha/OGSharedGachaBannerDefinition.h"
 #include "UI/OGNativeBattleWidget.h"
 #include "Misc/FileHelper.h"
@@ -308,17 +309,19 @@ void AOGStartingRegionGenerator::BeginPlay()
 {
     Super::BeginPlay();
     if (Tags.Contains(TEXT("Gate02R1Source"))) bGate02R1RegionSource = true;
-    // Preplaced StartingWorld actors receive BeginPlay BEFORE GameMode
-    // StartPlay. Configuring them only in StartPlay allowed the legacy
-    // randomized region to generate and persist a fake layout first.
-    // The existing StartingWorld is the source-backed boot carrier.
-    if (UWorld* World=GetWorld())
-        if (World->IsGameWorld() &&
-            World->GetMapName().EndsWith(TEXT("StartingWorld")))
-        {
-            bGate02R1RegionSource=true;
-            Tags.AddUnique(FName(TEXT("Gate02R1Source")));
-        }
+    // The historical generator is optional content. A map filename cannot
+    // authorize its source or synthesize production locations.
+    bool bEnableLegacyRegion = false;
+    if (GConfig)
+        GConfig->GetBool(TEXT("NoWorld.LegacyContent"), TEXT("bEnableR1Region"), bEnableLegacyRegion, GEngineIni);
+    if (!FOGWorldEntryReadiness::AllowsDevelopmentFixtures() &&
+        (!bGate02R1RegionSource || !bEnableLegacyRegion))
+    {
+        bGate02R1RegionSource = false;
+        ClearGeneratedContent();
+        Destroy();
+        return;
+    }
 
     if (UGameInstance* GameInstance = GetGameInstance())
     {
@@ -5664,112 +5667,18 @@ void AOGWorldPresentationGameMode::StartPlay()
     // orientation is applied before the player chooses Continue.
     if (GetWorld() && GetWorld()->GetWorldSettings()) GetWorld()->GetWorldSettings()->bEnableWorldBoundsChecks = false;
 
-    // The existing tracked StartingWorld level is the boot carrier until the
-    // authored FirstWorld streaming .umap is integrated. In that carrier, use
-    // the ORIGINAL Gate02 R1 height/scatter source and native generator; never
-    // generate random Foundation settlements as a substitute for authored R1.
-    // An already-authored Gate02 generator is kept intact in any other level.
-    if (UWorld* World = GetWorld())
-    {
-        if (World->GetMapName().EndsWith(TEXT("StartingWorld")))
-        {
-            const FString SourceRoot = FPaths::Combine(
-                FPaths::ProjectContentDir(), TEXT("NoWorld/FirstWorld/Source"));
-            const TCHAR* RequiredSources[] =
-            {
-                TEXT("height_513_float32.raw"),
-                TEXT("soil_mask_513_float32.raw"),
-                TEXT("rock_mask_513_float32.raw"),
-                TEXT("river_mask_513_float32.raw"),
-                TEXT("baked_seed1412_scatter.jsonl")
-            };
-            bool bAllOriginalSourcesPresent = true;
-            for (const TCHAR* SourceName : RequiredSources)
-            {
-                const FString SourcePath = FPaths::Combine(SourceRoot, SourceName);
-                if (!IFileManager::Get().FileExists(*SourcePath))
-                {
-                    UE_LOG(LogOfflineGame, Error,
-                        TEXT("Playable First World requires original Gate02 R1 source: %s"),
-                        *SourcePath);
-                    bAllOriginalSourcesPresent = false;
-                }
-            }
-            if (!bAllOriginalSourcesPresent)
-            {
-                UE_LOG(LogOfflineGame, Error,
-                    TEXT("First World R1 source unavailable. Native generator will refuse diagnostic terrain and settlements."));
-            }
-            // Configure the carrier for SOURCE mode even if data is missing:
-            // otherwise its old generator would render legacy random fixtures
-            // and falsely appear to be the approved First World.
-            AOGStartingRegionGenerator* Region = nullptr;
-            for (TActorIterator<AOGStartingRegionGenerator> It(World); It; ++It)
-            {
-                if (It->bGate02R1RegionSource)
-                {
-                    Region = *It;
-                    break;
-                }
-                if (!Region) Region = *It;
-            }
-            if (!Region)
-            {
-                // Spawn deferred so the source mode and original Gate02 tag
-                // exist BEFORE BeginPlay->GenerateRegion. Ordinary SpawnActor
-                // could run BeginPlay immediately, generating the legacy
-                // synthetic region before this method set the source flag.
-                Region = World->SpawnActorDeferred<AOGStartingRegionGenerator>(
-                    AOGStartingRegionGenerator::StaticClass(),
-                    FTransform::Identity, nullptr, nullptr,
-                    ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
-                if (Region)
-                {
-                    Region->bGate02R1RegionSource = true;
-                    Region->Tags.AddUnique(FName(TEXT("Gate02R1Source")));
-                    UGameplayStatics::FinishSpawningActor(
-                        Region, FTransform::Identity);
-                }
-            }
-            if (Region)
-            {
-                Region->bGate02R1RegionSource = true;
-                Region->Tags.AddUnique(FName(TEXT("Gate02R1Source")));
-                if (bAllOriginalSourcesPresent)
-                    UE_LOG(LogOfflineGame, Log,
-                        TEXT("Native startup bound original authored Gate02 R1 source to the playable World."));
-            }
-            else
-            {
-                UE_LOG(LogOfflineGame, Error,
-                    TEXT("Native First World R1 generator could not be spawned."));
-            }
-
-        }
-    }
+    // Do not infer or spawn content from the startup map name. Authored
+    // World providers are responsible for their own admission and readiness.
     Super::StartPlay();
 
     if (UWorld* World = GetWorld())
     {
-        // Real first World is selected explicitly by its source-backed R1
-        // generator. Never spawn the old box/fake-NPC/flight-station fixture
-        // into a production environment. Preserve StartingWorld itself for
-        // non-destructive regression/reference use until full World signoff.
-        bool bHasGate02FirstWorld = false;
-        for (TActorIterator<AOGStartingRegionGenerator> It(World); It; ++It)
-            if (It->bGate02R1RegionSource)
-            {
-                bHasGate02FirstWorld = true;
-                break;
-            }
-        // The native character initializer now distinguishes the authored
-        // Gate02 World from the diagnostic fixture. Always initialize the
-        // real runtime, HUD interaction host and canonical presentation;
-        // never silently abandon these services in the production World.
+        const bool bHasAdmittedWorld = FOGWorldEntryReadiness::HasAdmittedSource(World);
+        // Initialize shared gameplay services independently of World identity.
         if (AOGWorldPrototypeCharacter* Character =
                 Cast<AOGWorldPrototypeCharacter>(UGameplayStatics::GetPlayerCharacter(World,0)))
             Character->InitializeFoundationIntegration();
-        if (!bHasGate02FirstWorld && AreFoundationDebugFixturesEnabled() && !UGameplayStatics::GetPlayerCharacter(World, 0))
+        if (!bHasAdmittedWorld && AreFoundationDebugFixturesEnabled() && !UGameplayStatics::GetPlayerCharacter(World, 0))
         {
             if (AOGWorldPrototypeCharacter* Character =
                     Cast<AOGWorldPrototypeCharacter>(
@@ -6283,22 +6192,10 @@ void AOGWorldPresentationHud::OnGate12NativeWorldRequested()
         return;
     }
 
-    if (!AreFoundationDebugFixturesEnabled())
+    if (!FOGWorldEntryReadiness::CanEnter(GetWorld()))
     {
-        bool bFoundPlayableSource = false;
-        for (TActorIterator<AOGStartingRegionGenerator> It(GetWorld()); It; ++It)
-        {
-            if (It->IsR1SourceReadyForEntry())
-            {
-                bFoundPlayableSource = true;
-                break;
-            }
-        }
-        if (!bFoundPlayableSource)
-        {
-            FailAndReturnToRuler(TEXT("The original First World could not load. Your local World is preserved."));
-            return;
-        }
+        FailAndReturnToRuler(TEXT("No installed World content is ready for entry. Your local World is preserved."));
+        return;
     }
 
     if (!Session->SelectedManifestationId.IsValid())
@@ -12015,31 +11912,23 @@ void AOGWorldPrototypeCharacter::InitializeFoundationIntegration()
     if (DiagnosticAnimations) DiagnosticAnimations->BindMesh(GetMesh());
     bHasDiagnosticFacingSample = false;
 
-    // Native First World: retain the same persistent Ruler, actual ground
-    // snapping, movement, camera, Gate10 UI and interaction services.
-    // No integration test obstacle course, artificial party/NPC, forced
-    // teleport, or synthetic opening combat is permitted in this map.
-    for(TActorIterator<AOGStartingRegionGenerator> It(GetWorld());It;++It)
-        if(It->bGate02R1RegionSource)
-        {
-            if (DiagnosticMenu) DiagnosticMenu->Initialize();
-            if (InteractionHost) InteractionHost->Initialize();
-            bMissingNativeWorldSourceReported = false;
-            bNativeFirstWorldRuntimeInitialized = true;
-            UE_LOG(LogOfflineGame,Display,
-                   TEXT("Gate02 R1 first World: genuine gameplay services initialized without diagnostic fixture"));
-            return;
-        }
+    // Shared presentation and interaction services initialize for any
+    // admitted native World. Diagnostic fixtures are explicitly opt-in.
+    if (FOGWorldEntryReadiness::HasAdmittedSource(GetWorld()))
+    {
+        if (DiagnosticMenu) DiagnosticMenu->Initialize();
+        if (InteractionHost) InteractionHost->Initialize();
+        bMissingNativeWorldSourceReported = false;
+        bNativeFirstWorldRuntimeInitialized = true;
+        return;
+    }
 
-    // An absent native R1 actor is a missing production World source, not
-    // permission to replace the real offline game with a diagnostic course.
-    // The course remains available only by explicit native developer opt-in.
     if (!AreFoundationDebugFixturesEnabled())
     {
         if (!bMissingNativeWorldSourceReported)
         {
             UE_LOG(LogOfflineGame, Error,
-                TEXT("Gate02 R1 source actor is missing; no diagnostic World will be substituted in production."));
+                TEXT("No admitted World source is present; no diagnostic World will be substituted in production."));
             bMissingNativeWorldSourceReported = true;
         }
         return; // Recheck after World Partition streams the genuine source.

@@ -10,6 +10,7 @@
 #include "UI/OGGate12CharacterVisualCatalog.h"
 #include "UI/OGGate12OwnedWorldCharacterBinding.h"
 #include "World/OGStartingRegionPresentation.h"
+#include "World/OGWorldModeInterfaces.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -807,6 +808,11 @@ bool UOGGate12RulerSessionSubsystem::EnterWorld(FString& OutError)
     if (!Presentation)
     {
         OutError = TEXT("Presentation subsystem is unavailable.");
+        return false;
+    }
+    if (!FOGWorldEntryReadiness::CanEnter(GetWorld()))
+    {
+        OutError = TEXT("No installed World content is ready for entry. Your local World is preserved.");
         return false;
     }
     Presentation->SetMode(EOGPresentationMode::World);

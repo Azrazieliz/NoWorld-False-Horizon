@@ -78,7 +78,8 @@ struct OFFLINEGAME_API FOGWorldSafetyPolicy
 UCLASS(BlueprintType)
 class OFFLINEGAME_API AOGStartingRegionGenerator
     : public AActor,
-      public IOGPlayableBoundaryProvider
+      public IOGPlayableBoundaryProvider,
+      public IOGWorldEntryProvider
 {
     GENERATED_BODY()
 
@@ -100,6 +101,8 @@ public:
 
     /** Real source terrain exists before the opening flow hands control to World Mode. */
     bool IsR1SourceReadyForEntry() const;
+    bool HasAdmittedWorldContent() const override { return bGate02R1RegionSource; }
+    bool IsWorldContentReadyForEntry() const override { return IsR1SourceReadyForEntry(); }
 
     void SetFoundationIntegrationBoundary(AActor* Provider)
     { FoundationIntegrationBoundary = Provider; if (Provider) ClearGeneratedContent(); }

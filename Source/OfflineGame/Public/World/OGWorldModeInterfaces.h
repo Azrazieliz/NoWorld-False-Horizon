@@ -66,3 +66,29 @@ public:
     UFUNCTION(BlueprintNativeEvent, BlueprintCallable, Category="OfflineGame|World|Safety")
     bool IsInsideStableGroundRegion(const FVector& WorldLocation) const;
 };
+
+// A native World content adapter reports admission and actual entry readiness.
+// The opening flow neither names a World nor manufactures one from a fixture.
+UINTERFACE(meta=(CannotImplementInterfaceInBlueprint))
+class OFFLINEGAME_API UOGWorldEntryProvider : public UInterface
+{
+    GENERATED_BODY()
+};
+
+class OFFLINEGAME_API IOGWorldEntryProvider
+{
+    GENERATED_BODY()
+public:
+    virtual bool HasAdmittedWorldContent() const = 0;
+    virtual bool IsWorldContentReadyForEntry() const = 0;
+};
+
+class UWorld;
+
+struct OFFLINEGAME_API FOGWorldEntryReadiness
+{
+    static bool HasAdmittedSource(UWorld* World);
+    static bool HasReadySource(UWorld* World);
+    static bool AllowsDevelopmentFixtures();
+    static bool CanEnter(UWorld* World);
+};
