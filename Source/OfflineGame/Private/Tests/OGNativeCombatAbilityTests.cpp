@@ -129,7 +129,9 @@ bool FOGNativeAbilityHealingTest::RunTest(const FString& Parameters)
     auto Invalid=NativeStrike(Source); Invalid.Packets[0].DefenseReference=EOGNativeDefenseReference::Unspecified;
     TestFalse(TEXT("Physical damage never gets an invented default DEF reference"),Invalid.Validate(Error));
     Invalid=D; Invalid.IdentityId=FOGContentId(TEXT("character:luminous_valentine.identity"));
-    TestFalse(TEXT("Ordinary definitions cannot masquerade as complete Luminous kits"),Invalid.Validate(Error));
+    Invalid.VersionId=FOGContentId(TEXT("character:luminous_valentine.version_ln_base"));
+    if (FOGNativeCombatMechanisms::Find(Invalid.IdentityId,Invalid.VersionId))
+        TestFalse(TEXT("Ordinary definitions cannot overwrite an exact installed specialized executor"),Invalid.Validate(Error));
     auto* Transient=NewObject<UOGNativeCombatAbility>(); Transient->Definition=D;
     TestFalse(TEXT("Transient command objects cannot enter production admission"),Transient->ValidateInstalled(Error));
     return true;

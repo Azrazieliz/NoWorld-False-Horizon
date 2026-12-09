@@ -1,4 +1,5 @@
 #include "Combat/OGNativeCombatAbility.h"
+#include "Combat/OGNativeCombatMechanism.h"
 
 bool FOGNativeAbilityPacket::operator==(const FOGNativeAbilityPacket& V) const
 {
@@ -24,8 +25,8 @@ bool FOGNativeAbilityDefinition::Validate(FString& Error) const
         static_cast<uint8>(Targets)>static_cast<uint8>(EOGNativeAbilityTargets::AllAllies) ||
         (Packets.IsEmpty() && ResourceChanges.IsEmpty() && Effects.IsEmpty()) || Packets.Num()>4096 || Effects.Num()>4096)
     { Error=TEXT("Native ability needs valid optional source restrictions, skill, provenance and packets."); return false; }
-    if (IdentityId==FOGContentId(TEXT("character:luminous_valentine.identity")))
-    { Error=TEXT("Luminous requires its complete specialized kit executor; ordinary packets cannot replace it."); return false; }
+    if (!IdentityId.IsEmpty() && !VersionId.IsEmpty() && FOGNativeCombatMechanisms::Find(IdentityId,VersionId))
+    { Error=TEXT("This exact Version has an installed specialized executor; ordinary packets cannot replace it."); return false; }
     if (bNoResourceCost!=ResourceCosts.IsEmpty() || CooldownOwnerActions<0)
     { Error=TEXT("Declare either no resource cost or exact typed costs, with a valid own-action cooldown."); return false; }
     for (const auto* Rows:{&ResourceCosts,&ResourceChanges})

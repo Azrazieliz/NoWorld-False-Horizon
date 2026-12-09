@@ -14,99 +14,11 @@
 
 namespace
 {
-void RegisterInstalled(FOGSharedMotionEntry& Entry, UOGSharedMotionLibrary* Library,
-    const TCHAR* MotionId, const TCHAR* SourceId, const TCHAR* Action,
-    const TCHAR* Context, const TCHAR* Wardrobe, const FString& NativePath,
-    bool bLoop, const TCHAR* Capability)
-{
-    Entry.MotionId = FName(MotionId);
-    Entry.SourceClipId = FName(SourceId);
-    Entry.GameplayAction = FName(Action);
-    Entry.GameplayContext = FName(Context);
-    Entry.MotionCategory = FName(Context);
-    Entry.CompatibleRigProfile = TEXT("koikatsu_original");
-    Entry.AnatomyProfile = TEXT("humanoid");
-    Entry.OutfitProfile = FName(Wardrobe);
-    if (Capability && *Capability)
-        Entry.RequiredCapabilities.Add(FName(Capability));
-    Entry.NativeSequence = TSoftObjectPtr<UAnimSequence>(FSoftObjectPath(NativePath));
-    Entry.bLoop = bLoop;
-    // Original source-installed clips need no pre-phone-test approval flag.
-    Library->Motions.Add(MoveTemp(Entry));
-}
-
-void Install(UOGSharedMotionLibrary* Library)
-{
-    // Only source-backed native files already present in the production checkout.
-    // Alter's wardrobe derivatives keep ONE canonical CMU source identity per
-    // action. They never imply that the three skeletons are interchangeable.
-    for (const TCHAR* Wardrobe : {TEXT("CLOTHED"), TEXT("UNDERWEAR"), TEXT("NUDE")})
-    {
-        for (const TCHAR* Action : {TEXT("Walk"), TEXT("Run"), TEXT("Jump")})
-        {
-            const FString Stem = FString::Printf(
-                TEXT("AN_G12_Alter_%s_RealCMU_%s"), Wardrobe, Action);
-            const FString Asset = FString::Printf(
-                TEXT("/Game/NoWorld/Characters/Luminous/Alter/NativeMocapRealCMU/%s.%s"),
-                *Stem, *Stem);
-            const FString Semantic = FString::Printf(TEXT("Traversal.%s"), Action);
-            const FString Identifier = FString::Printf(
-                TEXT("cmu.alter.%s.%s"), Wardrobe, Action);
-            const FString Origin = FString::Printf(TEXT("cmu.humanoid.%s"), Action);
-            FOGSharedMotionEntry Entry;
-            RegisterInstalled(Entry, Library, *Identifier, *Origin, *Semantic,
-                TEXT("Traversal"), Wardrobe, Asset, FCString::Strcmp(Action, TEXT("Jump")) != 0,
-                TEXT("grounded"));
-        }
-    }
-
-    const FString Root = TEXT("/Game/Gate12NativeKoikatsu20261020/FlightDanceSwimming/");
-    for (const auto& Motion : {
-        TPair<const TCHAR*, const TCHAR*>(TEXT("Flight_Hover"), TEXT("Traversal.FlightHover")),
-        TPair<const TCHAR*, const TCHAR*>(TEXT("Flight_Start"), TEXT("Traversal.FlightTakeoff")),
-        TPair<const TCHAR*, const TCHAR*>(TEXT("Swimming_Stroke"), TEXT("Traversal.Swim"))})
-    {
-        const FString Name = FString::Printf(TEXT("G12_LuminousV3_Koikatsu_%s"), Motion.Key);
-        const bool bSwimming = FCString::Strcmp(Motion.Key, TEXT("Swimming_Stroke")) == 0;
-        const bool bTakeoff = FCString::Strcmp(Motion.Key, TEXT("Flight_Start")) == 0;
-        FOGSharedMotionEntry Entry;
-        const FString Identifier = FString::Printf(TEXT("kk.base.%s"), Motion.Key);
-        const FString Origin = FString::Printf(TEXT("koikatsu.%s"), Motion.Key);
-        RegisterInstalled(Entry, Library, *Identifier, *Origin, Motion.Value,
-            TEXT("Traversal"), TEXT("CLOTHED"), Root + Name + TEXT(".") + Name,
-            !bTakeoff, bSwimming ? TEXT("swimming") : TEXT("flying"));
-    }
-
-    struct FEmoteAsset { const TCHAR* Semantic; const TCHAR* Stem; const TCHAR* Folder; };
-    const FEmoteAsset Emotes[] = {
-        {TEXT("Emote.Thoughtful"), TEXT("G09_LuminousV3_Idle_01_Thoughtful"), TEXT("TestSingle")},
-        {TEXT("Emote.Greeting"), TEXT("G09_LuminousV3_Idle_02_Greeting"), TEXT("NativeKoikatsu")},
-        {TEXT("Emote.Expressive"), TEXT("G09_LuminousV3_Idle_03_Expressive"), TEXT("NativeKoikatsu")},
-        {TEXT("Emote.Bow"), TEXT("G09_LuminousV3_Emote_Bow_Source"), TEXT("NativeKoikatsu")}
-    };
-    for (const FEmoteAsset& Asset : Emotes)
-    {
-        const FString Path = FString::Printf(
-            TEXT("/Game/Gate09_QA_20261019/%s/%s.%s"),
-            Asset.Folder, Asset.Stem, Asset.Stem);
-        FOGSharedMotionEntry Entry;
-        const FString Id = FString::Printf(TEXT("kk.base.%s"), Asset.Stem);
-        RegisterInstalled(Entry, Library, *Id, *Id, Asset.Semantic,
-            TEXT("Interaction"), TEXT("CLOTHED"), Path, false, TEXT("emote"));
-    }
-
-    // Source compatibility and authentic native assets determine whether a clip
-    // can render. Only the owner may reject a presented game result after a
-    // real phone test; legacy QA booleans do not constitute that decision.
-}
-
-// Packaged, editable shared catalog. New converted source derivatives can be
-// registered here without adding per-Version hardcoded C++ bindings. The
-// built-in registrations above remain a recovery fallback for this checkout.
-void ReadPackagedCatalog(UOGSharedMotionLibrary* Library)
+// Read authored motion derivatives as content, not compiled character-specific paths.
+void ReadPackagedCatalog(UOGSharedMotionLibrary* Library,const TCHAR* RelativePath)
 {
     const FString ManifestPath = FPaths::Combine(FPaths::ProjectContentDir(),
-        TEXT("NoWorld/Animation/SharedMotionCatalog.json"));
+        RelativePath);
     FString Source;
     if (!FFileHelper::LoadFileToString(Source, *ManifestPath)) return;
     TSharedPtr<FJsonObject> Root;
@@ -243,8 +155,8 @@ const UOGSharedMotionLibrary* FOGSharedMotionResolver::GetBuiltInLibrary()
     {
         Installed = NewObject<UOGSharedMotionLibrary>(GetTransientPackageAsObject());
         Installed->AddToRoot();
-        Install(Installed);
-        ReadPackagedCatalog(Installed);
+        ReadPackagedCatalog(Installed,TEXT("NoWorld/Animation/LegacyInstalledMotionDerivatives.json"));
+        ReadPackagedCatalog(Installed,TEXT("NoWorld/Animation/SharedMotionCatalog.json"));
     }
     return Installed;
 }
