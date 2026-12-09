@@ -5299,5 +5299,26 @@
     "packaging_memory_mode_commit": "85a1e564027c3b5ab370e48e99a1e724bd8f64c6",
     "owner_phone_acceptance": false,
     "notes": "Read-only PC inventory and Android Accessibility semantic state; no native new build, no device APK install and no changes to protected original sources."
+  },
+  "architectural_reconciliation_20261209": {
+    "date": "2026-12-09",
+    "status": "PARTIAL_SOURCE_RECONCILIATION",
+    "branch": "work/noworld-architecture-reconciliation-20261209",
+    "base": "9874b19a9ce759f7f4d8e25c0b9e4129391ac4e5",
+    "source_commits": [
+      "be677c0975a65bba218c0823503003a2d8a84b17",
+      "fe44e97edac25991490c9b72bea567c943ba305a",
+      "ba0ece5c397014edb3717a7a9f916443e882686d",
+      "0472f44b61ff530c4895b0795597655012ede399"
+    ],
+    "record": "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md",
+    "organization": "ARCHITECTURAL_DOMAINS_NOT_GATES",
+    "platform": "ANDROID_ONLY",
+    "source_changes": "Native command and kit provider boundaries; optional legacy asset build prerequisites; World entry readiness and legacy R1 disabled by default",
+    "remaining": "Specialized execution/recovery, character admission, hard references, package-driven World and runtime lifecycle; complete requirement reconciliation",
+    "native_compiled": false,
+    "tests_executed": false,
+    "apk_delivered": false,
+    "owner_acceptance": "FOUNDATION_HISTORICAL_ONLY; LATER_GAMEPLAY_NOT_OWNER_TESTED_NO_USABLE_APP_DELIVERED"
   }
 }

@@ -1,5 +1,7 @@
 # NoWorld: False Horizon — ADVANCEMENT MASTER
 
+> **Superseded execution organization (2026-12-09).** This is retained historical advancement evidence, not the operative assignment sequence. See [architectural reconciliation](ARCHITECTURAL_RECONCILIATION_20261209.md). Do not organize work by Gates, Luminous or the 36 historical milestones; no Windows game release. Preserve verified source and unresolved obligations; no owner gameplay acceptance after Foundation without a delivered usable app.
+
 **Current production priority register — 23 October 2026.**
 **Authority:** Director's Gate 00 → Gate 12 full-production instruction, 23 October 2026; later direct instructions take precedence. Prior binding Gate 00 approval overlay of 20 October governs Gate07, Gate11 retirement, First World ownership and the four-clip Android qualification. This is an **engineering completion tracker**, not a new design, Registry activation or creative approval.
 

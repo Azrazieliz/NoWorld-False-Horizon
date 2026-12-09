@@ -4,6 +4,8 @@
 
 This file is the SINGLE 7★ **index**. It does not supplant or paraphrase away detailed original approved source contracts, artwork, numeric kit payloads, Registry definitions, world anchors or the actual 36 live milestone acceptance requirements. Where a complete original contract is more detailed, read the original. A later explicit user decision takes precedence over earlier project text; do not invent missing decisions.
 
+> **Current owner override — 2026-12-09:** [Architectural reconciliation and structural reorganization](ARCHITECTURAL_RECONCILIATION_20261209.md) controls organization, Android-only platform, content independence, First World discard authorization, Asterion production boundary and acceptance history. Former Gates, Windows release obligations, mandatory original First World anchors and the 36-milestone exhaustive-scope assumption are superseded. Earlier creative mechanics remain binding unless explicitly amended. Later gameplay was not owner-tested because a usable application was not delivered. The reconciliation record is partial source evidence, not completion.
+
 ## Latest explicit owner decisions — 2026-12-02
 
 Source: Creative Director's systems-first instruction and submitted Systems-first Questionnaire, Batch 1 (2026-12-02). These are explicit owner decisions, not implementation or acceptance evidence.
