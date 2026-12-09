@@ -18,6 +18,8 @@ struct OFFLINEGAME_API FOGNativeBattleCommand
     FName AuthoredMotion;
     bool bFantasm = false;
     bool bSelfTarget = false;
+    /** Authored preparation behavior for read-only tactical ranking. */
+    bool bPreparation = false;
 
     void BuildAction(const FOGCombatUnitState& Source,
         const TArray<FOGEntityId>& Selected, FOGResolvedCombatAction& Out) const;
@@ -31,9 +33,18 @@ struct OFFLINEGAME_API FOGNativeBattleCommandSet
     int32 ResourceCap = 0;
     int32 ChargeCap = 0;
 };
+/** Registered native command projection; it never replaces canonical action validation/execution.
+ * Installed native modules register/unregister on the game thread, outside command dispatch. */
+using FOGNativeBattleCommandProvider = TFunction<bool(const FOGCombatUnitState&,FOGNativeBattleCommandSet&,FString&)>;
+
 class OFFLINEGAME_API FOGNativeBattleCommands
 {
 public:
+    /** Unique Version ownership, with exact Identity matching; absent providers use installed declarative kits. */
+    static bool RegisterNativeProvider(const FOGContentId& Identity,const FOGContentId& Version,
+        FOGNativeBattleCommandProvider Provider);
+    static bool UnregisterNativeProvider(const FOGContentId& Identity,const FOGContentId& Version);
+
     /** Exact frozen kit identity and full owned skill set are verified before exposure. */
     static bool BuildFor(const FOGCombatUnitState& Source, FOGNativeBattleCommandSet& Out, FString& Error);
 

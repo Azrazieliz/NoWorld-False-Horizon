@@ -1,0 +1,120 @@
+#include "OGLuminousBattleCommandProvider.h"
+#include "Combat/OGNativeBattleCommands.h"
+#include "Combat/OGApprovedLuminousSourceKit.h"
+#include "Combat/OGLuminousAlterV1Projection.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+
+namespace
+{
+const FOGContentId Identity(TEXT("character:luminous_valentine.identity"));
+const FOGContentId BaseVersion(TEXT("character:luminous_valentine.version_ln_base"));
+const FOGContentId AlterVersion(TEXT("character:luminous_valentine.version_alter_v1"));
+
+bool ReadNames(const FString& Text, bool Base, TArray<FString>& Actives, FString& Ultimate, FString& Field, FString& Error)
+{
+    TSharedPtr<FJsonObject> Root;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text),Root) || !Root)
+    { Error=TEXT("Approved combat labels are unavailable."); return false; }
+    const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+    if (!Root->TryGetArrayField(Base?TEXT("core_skills"):TEXT("actives"),Rows)) return false;
+    for (const auto& Value:*Rows)
+    {
+        const auto Row=Value.IsValid()?Value->AsObject():nullptr; FString Name,Slot;
+        if (!Row || !Row->TryGetStringField(TEXT("name"),Name) || Name.IsEmpty()) return false;
+        if (Base && (!Row->TryGetStringField(TEXT("slot_type"),Slot) || Slot!=TEXT("active"))) continue;
+        Actives.Add(Name);
+    }
+    const TSharedPtr<FJsonObject>* U=nullptr; const TSharedPtr<FJsonObject>* F=nullptr;
+    if (Actives.Num()!=3 || !Root->TryGetObjectField(TEXT("ultimate"),U) ||
+        !Root->TryGetObjectField(TEXT("world_fantasm"),F) ||
+        !(*U)->TryGetStringField(TEXT("name"),Ultimate) ||
+        !(*F)->TryGetStringField(TEXT("name"),Field)) return false;
+    return true;
+}
+
+bool BuildLuminousCommands(const FOGCombatUnitState& Source,FOGNativeBattleCommandSet& Out,FString& Error,bool Base)
+{
+    static TMap<FOGContentId,FOGNativeBattleCommandSet> Cached;
+    if (!Cached.Contains(Source.SkillSet.CurrentForm))
+    {
+        FOGNativeBattleCommandSet Set; FOGContentId Field; FString Original;
+        if (Base)
+        {
+            FOGApprovedLuminousSourceKitView Kit;
+            if (!FOGApprovedLuminousSourceKit::LoadBaseV6(Kit,Error)) return false;
+            Set.ApprovedSkills=Kit.CoreSkills; Field=Kit.WorldFantasmId;
+            Set.ResourceLabel=TEXT("Scarlet Reserve"); Set.ResourceCap=Kit.ScarletReserveMax;
+            Set.ChargeCap=Kit.UltimateChargeCapPercent; Original=MoveTemp(Kit.AuthoritativeSourceJson);
+        }
+        else
+        {
+            FOGLuminousAlterV1Projection Kit;
+            if (!FOGLuminousAlterV1Projection::LoadApprovedV1(Kit,Error)) return false;
+            Set.ApprovedSkills=Kit.Skills; Field=Kit.WorldFantasmId;
+            Set.ResourceLabel=TEXT("Red Tithe"); Set.ResourceCap=Kit.RedTitheMaximum;
+            Set.ChargeCap=Kit.UltimateChargeCapPercent; Original=MoveTemp(Kit.AuthoritativeSourceJson);
+        }
+        TArray<FString> Names; FString Ultimate,Fantasm;
+        if (!ReadNames(Original,Base,Names,Ultimate,Fantasm,Error))
+        { if (Error.IsEmpty()) Error=TEXT("Exact approved ability names are unavailable."); return false; }
+        auto Add=[&Set](FName Id,const FString& Label,const FString& Hint,int32 Slot,
+            FOGContentId Skill,FName Branch=NAME_None,FName Mode=NAME_None,bool Field=false,bool Self=false)
+        {
+            FOGNativeBattleCommand C; C.Id=Id; C.Label=Label; C.Hint=Hint;
+            C.ActiveSlot=Slot; C.SkillId=Skill; C.Branch=Branch; C.Mode=Mode;
+            C.bFantasm=Field; C.bSelfTarget=Self;
+            C.bPreparation=Mode==TEXT("covenant") || Mode==TEXT("revival_prepare");
+            Set.Commands.Add(MoveTemp(C));
+        };
+        for (int32 I=0;I<3;++I)
+            Add(FName(*FString::Printf(TEXT("active_%d"),I+1)),Names[I],
+                Alter&&I==2?TEXT("Applies to this Manifestation."):TEXT("Select a primary target; field-wide effects expand automatically."),
+                I,Set.ApprovedSkills.ActiveSkills[I],NAME_None,NAME_None,false,Alter&&I==2);
+        if (Base)
+        {
+            Add(TEXT("covenant"),Names[2]+TEXT(" / Covenant"),TEXT("Prepare the approved covenant on one living ally."),
+                2,Set.ApprovedSkills.ActiveSkills[2],NAME_None,TEXT("covenant"));
+            Add(TEXT("ultimate_day"),Ultimate+TEXT(" / Day"),TEXT("The approved allied field restoration."),
+                INDEX_NONE,Set.ApprovedSkills.UltimateSkill,TEXT("day"));
+            Add(TEXT("revival_prepare"),Ultimate+TEXT(" / Prepare Revival"),TEXT("Prepare revival on one living ally before defeat."),
+                INDEX_NONE,Set.ApprovedSkills.UltimateSkill,TEXT("day"),TEXT("revival_prepare"));
+            Add(TEXT("ultimate_night"),Ultimate+TEXT(" / Night"),TEXT("The approved hostile field branch."),
+                INDEX_NONE,Set.ApprovedSkills.UltimateSkill,TEXT("night"));
+        }
+        else
+        {
+            Add(TEXT("ultimate_ruin"),Ultimate+TEXT(" / Ruin"),TEXT("The approved hostile field branch."),
+                INDEX_NONE,Set.ApprovedSkills.UltimateSkill,TEXT("ruin"));
+            Add(TEXT("ultimate_harvest"),Ultimate+TEXT(" / Hollow Crown"),TEXT("Select one living enemy."),
+                INDEX_NONE,Set.ApprovedSkills.UltimateSkill,TEXT("harvest"));
+        }
+        Add(TEXT("fantasm"),Fantasm,TEXT("Activate the authored World field with its actual resource and Authority requirements."),
+            INDEX_NONE,Field,NAME_None,NAME_None,true,true);
+        Cached.Add(Source.SkillSet.CurrentForm,MoveTemp(Set));
+    }
+    Out=Cached[Source.SkillSet.CurrentForm]; return true;
+}
+}
+
+bool RegisterLuminousBattleCommandProviders()
+{
+    if (!FOGNativeBattleCommands::RegisterNativeProvider(Identity,BaseVersion,
+        [](const FOGCombatUnitState& Source,FOGNativeBattleCommandSet& Out,FString& Error)
+        { return BuildLuminousCommands(Source,Out,Error,true); })) return false;
+    if (!FOGNativeBattleCommands::RegisterNativeProvider(Identity,AlterVersion,
+        [](const FOGCombatUnitState& Source,FOGNativeBattleCommandSet& Out,FString& Error)
+        { return BuildLuminousCommands(Source,Out,Error,false); }))
+    {
+        FOGNativeBattleCommands::UnregisterNativeProvider(Identity,BaseVersion);
+        return false;
+    }
+    return true;
+}
+
+void UnregisterLuminousBattleCommandProviders()
+{
+    FOGNativeBattleCommands::UnregisterNativeProvider(Identity,BaseVersion);
+    FOGNativeBattleCommands::UnregisterNativeProvider(Identity,AlterVersion);
+}

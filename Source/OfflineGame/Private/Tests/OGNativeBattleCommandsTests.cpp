@@ -32,6 +32,7 @@ bool FOGNativeBattleCommandModesTest::RunTest(const FString& Parameters)
     const FOGEntityId Ally=FOGEntityId::NewId();
     const auto* Preparation=Set.Commands.FindByPredicate([](const FOGNativeBattleCommand& C){return C.Id==TEXT("revival_prepare");});
     if (!TestNotNull(TEXT("Day preparation is reachable"),Preparation)) return false;
+    TestTrue(TEXT("Preparation ranking is provided by the native adapter"),Preparation->bPreparation);
     FOGNativeBattleCommand CaseVariant=*Preparation;
     CaseVariant.Branch=TEXT("DAY"); CaseVariant.Mode=TEXT("REVIVAL_PREPARE");
     FOGResolvedCombatAction Action; CaseVariant.BuildAction(Source,{Ally},Action);
@@ -104,6 +105,41 @@ bool FOGNativeBattleReadinessTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Readiness does not advance owner actions"),AfterActions,Actions);
     Proposal.SourceUnitId=Enemy.UnitEntityId;
     TestFalse(TEXT("Readiness rejects out-of-turn commands"),Battle.ValidateResolvedAction(Proposal,Expanded,Error));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGRegisteredNativeBattleCommandProviderTest,
+    "OfflineGame.Combat.NativeCommands.IndependentRegisteredProvider",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGRegisteredNativeBattleCommandProviderTest::RunTest(const FString& Parameters)
+{
+    const FOGContentId Identity(TEXT("test:independent.identity"));
+    const FOGContentId Version(TEXT("test:independent.version"));
+    const FOGContentId Skill(TEXT("test:independent.skill"));
+    FOGCombatUnitState Source; Source.IdentityId=Identity; Source.SkillSet.CurrentForm=Version;
+    Source.SkillSet.ActiveSkills.Add(Skill);
+    const auto Kit=Source.SkillSet;
+    auto Provider=[Kit,Skill](const FOGCombatUnitState&,FOGNativeBattleCommandSet& Set,FString&)
+    {
+        Set.ApprovedSkills=Kit;
+        FOGNativeBattleCommand Command; Command.Id=TEXT("independent"); Command.SkillId=Skill;
+        Command.Label=TEXT("Independent native command"); Command.ActiveSlot=0; Set.Commands.Add(Command);
+        return true;
+    };
+    if (!TestTrue(TEXT("Independent native provider registers"),FOGNativeBattleCommands::RegisterNativeProvider(Identity,Version,Provider)))
+        return false;
+    FString Error; FOGNativeBattleCommandSet Set;
+    TestFalse(TEXT("Duplicate Version cannot replace its owner"),FOGNativeBattleCommands::RegisterNativeProvider(Identity,Version,Provider));
+    TestTrue(TEXT("Independent kit exposes its registered command"),FOGNativeBattleCommands::BuildFor(Source,Set,Error));
+    TestEqual(TEXT("One genuine provider command"),Set.Commands.Num(),1);
+    Source.IdentityId=FOGContentId(TEXT("test:unrelated.identity"));
+    TestFalse(TEXT("A different Identity cannot borrow a provider"),FOGNativeBattleCommands::BuildFor(Source,Set,Error));
+    TestTrue(TEXT("Failed resolution exposes no commands"),Set.Commands.IsEmpty());
+    TestFalse(TEXT("A different Identity cannot unregister the provider"),FOGNativeBattleCommands::UnregisterNativeProvider(Source.IdentityId,Version));
+    Source.IdentityId=Identity; Source.SkillSet.ActiveSkills.Reset();
+    TestFalse(TEXT("A partial kit cannot borrow provider commands"),FOGNativeBattleCommands::BuildFor(Source,Set,Error));
+    TestTrue(TEXT("Provider can be unloaded"),FOGNativeBattleCommands::UnregisterNativeProvider(Identity,Version));
+    Source.SkillSet=Kit;
+    TestFalse(TEXT("Uninstalled provider cannot resolve absent declarative content"),FOGNativeBattleCommands::BuildFor(Source,Set,Error));
     return true;
 }
 #endif
