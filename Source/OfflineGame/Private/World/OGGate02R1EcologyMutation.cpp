@@ -1,4 +1,6 @@
 #include "World/OGStartingRegionPresentation.h"
+#include "World/OGEcologyHarvest.h"
+#include "World/OGInventoryStorageService.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Persistence/OGWorldStore.h"
@@ -47,13 +49,50 @@ bool AOGStartingRegionGenerator::CommitAuthorizedGate02SourceHarvest(
         RulerId,AuthoredResourceId,AuthoredAmount,RequestId,OutError);
 }
 
+namespace
+{
+bool MatchesHarvestReceipt(const FOGWorldEvent& Event, const FOGEntityId& Ruler, const FString& Source,
+    const FOGContentId& Resource, int64 Amount, const FOGEcologyItemYield* Item)
+{
+    TSharedPtr<FJsonObject> Receipt;
+    FString RecordedSource, RecordedAmount, RecordedResource;
+    if (Event.EventType != TEXT("ecology.source_harvested") || Event.PrimaryEntity != Ruler ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson), Receipt) || !Receipt ||
+        !Receipt->TryGetStringField(TEXT("source_id"), RecordedSource) || RecordedSource != Source ||
+        !Receipt->TryGetStringField(TEXT("amount_exact"), RecordedAmount) || RecordedAmount != LexToString(Amount))
+        return false;
+    if (!Item)
+        return !Receipt->HasField(TEXT("item_definition_id")) &&
+            Receipt->TryGetStringField(TEXT("resource_id"), RecordedResource) && RecordedResource == Resource.ToString();
+    FString Definition, Owner, ContainerType;
+    return Receipt->TryGetStringField(TEXT("item_definition_id"), Definition) && Definition == Item->Definition.ToString() &&
+        Receipt->TryGetStringField(TEXT("item_owner_id"), Owner) && Owner == Item->Owner.ToString() &&
+        Receipt->TryGetStringField(TEXT("container_type_id"), ContainerType) && ContainerType == Item->ContainerType.ToString();
+}
+}
+
+bool AOGStartingRegionGenerator::CommitAuthorizedGate02ItemHarvest(const FString& Source, const FOGEntityId& Ruler,
+    const FOGEcologyItemYield& Yield, int64 Amount, const FOGEntityId& Request, FString& Error)
+{
+    const auto* Game = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+    const auto* Session = Game ? Game->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
+    if (!Session || !Session->IsBoundToStoredRuler() || Session->BoundRulerId != Ruler ||
+        !Yield.Owner.IsValid() || !Yield.Definition.IsValid() || !Yield.ContainerType.IsValid() ||
+        Amount <= 0 || Amount > MAX_int32 || !Request.IsValid())
+    {
+        Error = TEXT("Physical harvest requires the current owner, exact item and compartment, and a unique request.");
+        return false;
+    }
+    return PersistGate02ScatterMutation(Source, Ruler, FOGContentId(), Amount, Request, Error, &Yield);
+}
+
 bool AOGStartingRegionGenerator::PersistGate02ScatterMutation(
     const FString& Gate02StableScatterId,
     const FOGEntityId& RulerId,
     const FOGContentId& ResourceId,
     int64 Amount,
     const FOGEntityId& RequestId,
-    FString& OutError)
+    FString& OutError, const FOGEcologyItemYield* ItemYield)
 {
     OutError.Reset();
     if(!IsInGameThread() || !GetWorld() || !GetWorld()->IsGameWorld())
@@ -102,21 +141,9 @@ bool AOGStartingRegionGenerator::PersistGate02ScatterMutation(
             return false;
         if(bReceiptFound)
         {
-            TSharedPtr<FJsonObject> Receipt;
-            FString Source,Resource,AmountExact;
-            if(Previous.EventType!=FName(TEXT("ecology.source_harvested")) ||
-               Previous.PrimaryEntity!=RulerId ||
-               !FJsonSerializer::Deserialize(
-                    TJsonReaderFactory<>::Create(Previous.PayloadJson),Receipt) ||
-               !Receipt.IsValid() ||
-               !Receipt->TryGetStringField(TEXT("source_id"),Source) ||
-               !Receipt->TryGetStringField(TEXT("resource_id"),Resource) ||
-               !Receipt->TryGetStringField(TEXT("amount_exact"),AmountExact) ||
-               Source!=Gate02StableScatterId ||
-               Resource!=ResourceId.ToString() ||
-               AmountExact!=LexToString(Amount))
+            if (!MatchesHarvestReceipt(Previous, RulerId, Gate02StableScatterId, ResourceId, Amount, ItemYield))
             {
-                OutError=TEXT("Harvest request ID is already committed to another action.");
+                OutError = TEXT("Harvest request ID is already committed to another action.");
                 return false;
             }
             RefreshR1StreamedTiles(true);
@@ -177,20 +204,7 @@ bool AOGStartingRegionGenerator::PersistGate02ScatterMutation(
         }
         if(bReceiptNowFound)
         {
-            TSharedPtr<FJsonObject> ReceiptJson;
-            FString ReceiptSource,ReceiptResource,ReceiptAmount;
-            const bool bExactReplay=
-                ReceiptNow.EventType==FName(TEXT("ecology.source_harvested")) &&
-                ReceiptNow.PrimaryEntity==RulerId &&
-                FJsonSerializer::Deserialize(
-                    TJsonReaderFactory<>::Create(ReceiptNow.PayloadJson),ReceiptJson) &&
-                ReceiptJson.IsValid() &&
-                ReceiptJson->TryGetStringField(TEXT("source_id"),ReceiptSource) &&
-                ReceiptJson->TryGetStringField(TEXT("resource_id"),ReceiptResource) &&
-                ReceiptJson->TryGetStringField(TEXT("amount_exact"),ReceiptAmount) &&
-                ReceiptSource==Gate02StableScatterId &&
-                ReceiptResource==ResourceId.ToString() &&
-                ReceiptAmount==LexToString(Amount);
+            const bool bExactReplay = MatchesHarvestReceipt(ReceiptNow, RulerId, Gate02StableScatterId, ResourceId, Amount, ItemYield);
             FString Ignored; Store->RollbackTransaction(Ignored);
             if(!bExactReplay)
             {
@@ -271,40 +285,68 @@ bool AOGStartingRegionGenerator::PersistGate02ScatterMutation(
     }
     if(bWithReward)
     {
-        // Reuse the same canonical balance path as existing Gathering Dispatch.
-        // The required resource identity and quantity come from the caller's
-        // authored tool/action definition, never the generic mesh prototype.
-        bool bBalanceFound=false;
-        int64 Balance=0;
-        if(!Store->TryReadResourceBalance(
-                RulerId,ResourceId,bBalanceFound,Balance,OutError))
+        FOGEntityId AcquiredItem, Compartment;
+        if (ItemYield)
         {
-            FString Ignored; Store->RollbackTransaction(Ignored);
-            return false;
+            if (!FOGInventoryStorageService(*Store).AcquireStowedItem(RulerId, ItemYield->Owner, ItemYield->Definition,
+                ItemYield->ContainerType, static_cast<int32>(Amount), CanonicalTick, AcquiredItem, Compartment, OutError))
+            {
+                FString Ignored;
+                Store->RollbackTransaction(Ignored);
+                return false;
+            }
         }
-        if(!bBalanceFound) Balance=0;
-        if(Balance<0 || Balance>MAX_int64-Amount)
+        else
         {
-            OutError=TEXT("Harvest resource balance is invalid or would overflow.");
-            FString Ignored; Store->RollbackTransaction(Ignored);
-            return false;
+            // Reuse the same canonical balance path as existing Gathering Dispatch.
+            // The required resource identity and quantity come from the caller's
+            // authored tool/action definition, never the generic mesh prototype.
+            bool bBalanceFound=false;
+            int64 Balance=0;
+            if(!Store->TryReadResourceBalance(
+                    RulerId,ResourceId,bBalanceFound,Balance,OutError))
+            {
+                FString Ignored; Store->RollbackTransaction(Ignored);
+                return false;
+            }
+            if(!bBalanceFound) Balance=0;
+            if(Balance<0 || Balance>MAX_int64-Amount)
+            {
+                OutError=TEXT("Harvest resource balance is invalid or would overflow.");
+                FString Ignored; Store->RollbackTransaction(Ignored);
+                return false;
+            }
+            if(!Store->SetResourceBalance(RulerId,ResourceId,Balance+Amount,OutError))
+            {
+                FString Ignored; Store->RollbackTransaction(Ignored);
+                return false;
+            }
         }
-        if(!Store->SetResourceBalance(RulerId,ResourceId,Balance+Amount,OutError))
+
+        auto Receipt = MakeShared<FJsonObject>();
+        Receipt->SetStringField(TEXT("source_id"), Gate02StableScatterId);
+        Receipt->SetStringField(TEXT("amount_exact"), LexToString(Amount));
+        Receipt->SetStringField(TEXT("source_entity_id"), StableEntityId.ToString());
+        if (ItemYield)
         {
-            FString Ignored; Store->RollbackTransaction(Ignored);
-            return false;
+            Receipt->SetStringField(TEXT("item_definition_id"), ItemYield->Definition.ToString());
+            Receipt->SetStringField(TEXT("item_owner_id"), ItemYield->Owner.ToString());
+            Receipt->SetStringField(TEXT("container_type_id"), ItemYield->ContainerType.ToString());
+            Receipt->SetStringField(TEXT("item_id"), AcquiredItem.ToString());
+            Receipt->SetStringField(TEXT("container_id"), Compartment.ToString());
         }
-        TSharedPtr<FJsonObject> Receipt=MakeShared<FJsonObject>();
-        Receipt->SetStringField(TEXT("source_id"),Gate02StableScatterId);
-        Receipt->SetStringField(TEXT("resource_id"),ResourceId.ToString());
-        Receipt->SetStringField(TEXT("amount_exact"),LexToString(Amount));
-        Receipt->SetStringField(TEXT("source_entity_id"),StableEntityId.ToString());
+        else Receipt->SetStringField(TEXT("resource_id"), ResourceId.ToString());
         FOGWorldEvent Event;
         Event.EventId=RequestId;
         Event.EventType=TEXT("ecology.source_harvested");
         Event.WorldTick=CanonicalTick;
         Event.PrimaryEntity=RulerId;
         Event.RelatedEntities.Add(StableEntityId);
+        if (ItemYield)
+        {
+            Event.RelatedEntities.Add(AcquiredItem);
+            Event.RelatedEntities.Add(Compartment);
+        }
         Event.bChronicleEligible=true;
         if(!FJsonSerializer::Serialize(
                Receipt.ToSharedRef(),
@@ -464,4 +506,16 @@ bool AOGStartingRegionGenerator::TryResolveGate02SourceScatterHit(
     }
     OutError=TEXT("Hit component is not one of the four real Gate02 ecology components.");
     return false;
+}
+
+bool AOGStartingRegionGenerator::CommitEcologyHarvest(const FString& Source,const UOGEcologyHarvestDefinition& Rule,
+    const FOGEntityId& Ruler,const FOGEntityId& Unit,const FOGEntityId& Request,FString& Error)
+{
+    if (Rule.RewardItem.IsValid())
+    {
+        FOGEcologyItemYield Yield;
+        Yield.Owner=Unit; Yield.Definition=Rule.RewardItem; Yield.ContainerType=Rule.RewardContainerType;
+        return CommitAuthorizedGate02ItemHarvest(Source,Ruler,Yield,Rule.RewardAmount,Request,Error);
+    }
+    return CommitAuthorizedGate02SourceHarvest(Source,Ruler,Rule.RewardResource,Rule.RewardAmount,Request,Error);
 }

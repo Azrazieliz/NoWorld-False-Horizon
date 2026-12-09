@@ -4,6 +4,7 @@
 #include "Misc/PackageName.h"
 #include "Gacha/OGSharedGachaBannerDefinition.h"
 #include "UI/OGNativeBattleWidget.h"
+#include "World/OGEcologyHarvest.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "HAL/FileManager.h"
@@ -374,6 +375,7 @@ void AOGStartingRegionGenerator::EndPlay(const EEndPlayReason::Type EndPlayReaso
     if (auto* Core = R1EcologyCore.Get())
     {
         Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
+        Core->OnCanonicalWorldEventsCommitted.RemoveAll(this);
     }
     UnloadR1SourceRoads();
     UnloadR1Landmarks();
@@ -1883,6 +1885,7 @@ AOGWorldPrototypeCharacter::AOGWorldPrototypeCharacter()
     AdaptiveScore = CreateDefaultSubobject<UOGAdaptiveScoreComponent>(TEXT("AdaptiveScore"));
     DiagnosticMenu = CreateDefaultSubobject<UOGFoundationDiagnosticMenu>(TEXT("DiagnosticMenu"));
     InteractionHost = CreateDefaultSubobject<UOGFoundationInteractionHost>(TEXT("InteractionHost"));
+    EcologyHarvest = CreateDefaultSubobject<UOGEcologyHarvestComponent>(TEXT("EcologyHarvest"));
     CreateDefaultSubobject<UOGInteractionParticipantComponent>(TEXT("CanonicalInteractionParticipant"));
     CanonicalPresentation = CreateDefaultSubobject<UOGCanonicalCharacterPresentation>(TEXT("CanonicalCharacterPresentation"));
     CanonicalPresentation->bUseNeutralDiagnosticTint = true;
@@ -3949,6 +3952,16 @@ void AOGWorldPrototypeCharacter::TriggerContextInteract()
     InteractPressed();
 }
 
+FString AOGWorldPrototypeCharacter::ReadHarvestPrompt() const
+{
+    return EcologyHarvest && !CurrentCarrier.IsValid() ? EcologyHarvest->ReadPrompt() : FString();
+}
+
+FString AOGWorldPrototypeCharacter::ReadHarvestFeedback() const
+{
+    return EcologyHarvest ? EcologyHarvest->ReadFeedback() : FString();
+}
+
 void AOGWorldPrototypeCharacter::InteractPressed()
 {
     if (!IsFoundationWorldInputAllowed()) return;
@@ -3958,6 +3971,7 @@ void AOGWorldPrototypeCharacter::InteractPressed()
         return;
     }
 
+    if (EcologyHarvest && EcologyHarvest->TryHarvestFromView()) return;
     if (AActor* Interactable =
             FindBestInteractable())
     {
@@ -10486,8 +10500,20 @@ void AOGWorldPresentationHud::DrawHUD()
                 TEXT("OG.World.EndFlight"), true, 110);
         }
 
-        if (AActor* Interactable =
-                Character->GetContextInteractableForHud())
+        const FString Harvest = Character->ReadHarvestPrompt();
+        const FString HarvestFeedback = Character->ReadHarvestFeedback();
+        if (!HarvestFeedback.IsEmpty())
+            DrawGameText(HarvestFeedback, Canvas->ClipX * .32f, Canvas->ClipY * .67f, 18.f * Scale,
+                MainText, Canvas->ClipX * .5f);
+        if (!Harvest.IsEmpty())
+        {
+            const FVector2D At(Canvas->ClipX * .5f - 125.f * Scale, Canvas->ClipY * .72f);
+            const FVector2D Size(250.f * Scale, 56.f * Scale);
+            DrawGamePanel(Button, At.X, At.Y, Size.X, Size.Y);
+            DrawGameText(Harvest, At.X + 12.f * Scale, At.Y + 12.f * Scale, 23.f * Scale, MainText, Size.X - 24.f * Scale);
+            AddFoundationHitBox(At, Size, TEXT("OG.World.Interact"), true, 118);
+        }
+        else if (AActor* Interactable = Character->GetContextInteractableForHud())
         {
             const float PromptX =
                 Canvas->ClipX * 0.5f - 125.0f * Scale;

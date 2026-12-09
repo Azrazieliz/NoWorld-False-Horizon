@@ -8,6 +8,7 @@
 #include "UI/OGUiViewModels.h"
 #include "World/OGTraversalFramework.h"
 #include "World/OGWorldModeInterfaces.h"
+#include "World/OGEcologySourceProvider.h"
 #include "OGStartingRegionPresentation.generated.h"
 
 class UCameraComponent;
@@ -41,6 +42,8 @@ class APlayerController;
 enum class EOGActionCancelDestination : uint8;
 enum class EOGTraversalMode : uint8;
 struct FOGEntityId;
+struct FOGEcologyItemYield;
+struct FOGWorldEvent;
 class UOGTurnContactActionComponent;
 struct FOGNativeBattleCommandSet;
 
@@ -81,7 +84,8 @@ class OFFLINEGAME_API AOGStartingRegionGenerator
     : public AActor,
       public IOGPlayableBoundaryProvider,
       public IOGWorldEntryProvider,
-      public IOGWorldEnvironmentProvider
+      public IOGWorldEnvironmentProvider,
+      public IOGEcologySourceProvider
 {
     GENERATED_BODY()
 
@@ -104,6 +108,10 @@ public:
     /** Real source terrain exists before the opening flow hands control to World Mode. */
     bool IsR1SourceReadyForEntry() const;
     bool HasAdmittedWorldContent() const override { return bGate02R1RegionSource; }
+    bool ResolveEcologyHit(const FHitResult& Hit,FString& OutSource,FString& Error) const override
+    { return TryResolveGate02SourceScatterHit(Hit,OutSource,Error); }
+    bool CommitEcologyHarvest(const FString& Source,const UOGEcologyHarvestDefinition& Rule,
+        const FOGEntityId& Ruler,const FOGEntityId& Unit,const FOGEntityId& Request,FString& Error) override;
     bool IsWorldContentReadyForEntry() const override { return IsR1SourceReadyForEntry(); }
     bool CoversWorldPosition(const FVector& Position) const override
     { return bGate02R1RegionSource && IsInsidePlayableBoundary_Implementation(Position); }
@@ -143,6 +151,9 @@ public:
         int64 AuthoredAmount,
         const FOGEntityId& RequestId,
         FString& OutError);
+
+    bool CommitAuthorizedGate02ItemHarvest(const FString& Source, const FOGEntityId& Ruler,
+        const FOGEcologyItemYield& Yield, int64 Amount, const FOGEntityId& Request, FString& Error);
 
     /** Resolve an ACTUAL terrain ecology instance hit to its authored stable
      * population ID. Does not award loot or authorize a destructive harvest;
@@ -304,6 +315,7 @@ private:
     int32 R1RoadLoadGeneration = 0;
     void RefreshR1StreamedTiles(bool bForce);
     void ClearR1EcologyProjection();
+    void HandleCommittedR1EcologyEvents(const TArray<FOGWorldEvent>& Events);
     TWeakObjectPtr<UOGGameCoreSubsystem> R1EcologyCore;
     float R1HeightAt(int32 X,int32 Y) const;
     // One shared stable-ID resolver for streaming reads and canonical writes.
@@ -311,7 +323,7 @@ private:
     bool PersistGate02ScatterMutation(
         const FString& SourceId,const FOGEntityId& Ruler,
         const FOGContentId& Resource,int64 Amount,
-        const FOGEntityId& Request,FString& Error);
+        const FOGEntityId& Request,FString& Error, const FOGEcologyItemYield* ItemYield = nullptr);
 
     static constexpr int32 GeneratorVersion = 1;
 
@@ -625,6 +637,8 @@ public:
     bool IsFoundationSettingsOpen() const { return bFoundationSettingsOpen; }
     bool IsFoundationPauseMenuOpen() const { return bFoundationPauseMenuOpen; }
     bool IsFoundationWorldInputAllowed() const;
+    FString ReadHarvestPrompt() const;
+    FString ReadHarvestFeedback() const;
     void RefreshFoundationInputState();
     virtual void CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult) override;
 
@@ -859,6 +873,9 @@ protected:
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "OfflineGame|World|Action")
     TObjectPtr<UOGWorldActionRuntimeComponent> ActionRuntime;
+
+    UPROPERTY(VisibleAnywhere, Category="OfflineGame|World|Action")
+    TObjectPtr<class UOGEcologyHarvestComponent> EcologyHarvest;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "OfflineGame|World|Party")
     TObjectPtr<UOGWorldPartyRuntimeComponent> PartyRuntime;

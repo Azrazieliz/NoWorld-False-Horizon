@@ -42,6 +42,8 @@ public:
     /** LocationId remains the issuing holding. Gathering retains its existing stock collection path. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) EOGDispatchType DispatchType = EOGDispatchType::Gathering;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGEntityId TargetLocationId;
+    /** For physical Gathering, identifies an exact surveyed population member at LocationId. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FString EcologySourceId;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FText Briefing;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FText RiskDescription;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) int32 RiskBps = -1;
@@ -67,12 +69,19 @@ public:
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
 };
 
+struct FOGDispatchEcologySource
+{
+    FString OriginalId;
+    FOGContentId HarvestRule, RewardItem, CompartmentType;
+};
+
 struct OFFLINEGAME_API FOGGatheringDispatchQuote
 {
     FOGContentId DefinitionId,ResourceId;
     FOGEntityId RulerId,ParticipantId,TerritoryId,LocationId;
     TArray<FOGEntityId> ParticipantIds;
     FString Name,ResourceName,Token,Reason;
+    FOGDispatchEcologySource Ecology;
     int64 Amount=0,Duration=0,Available=0;
     bool bCanStart=false;
     bool bVisible=true;

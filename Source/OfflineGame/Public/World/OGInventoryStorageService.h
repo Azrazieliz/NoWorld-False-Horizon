@@ -49,6 +49,12 @@ public:
     bool Review(const FOGEntityId& Ruler,const FOGEntityId& Item,const FOGEntityId& Destination,
         FOGInventoryStorageMove& Out,FString& Error) const;
     bool Move(const FOGInventoryStorageMove& Reviewed,const FOGEntityId& Request,int64 Tick,FString& Error);
+    /** Called by the canonical acquisition inside its WorldStore transaction. */
+    bool AcquireStowedItem(const FOGEntityId& Ruler, const FOGEntityId& Owner,
+        const FOGContentId& ItemDefinition, const FOGContentId& ContainerType, int32 Units,
+        int64 WorldTick, FOGEntityId& OutItem, FOGEntityId& OutCompartment, FString& Error, bool* bCompartmentBlocked = nullptr);
 private:
+    bool ReviewPlacement(const FOGEntityId& Ruler, const FOGEntityId& Item, const FOGEntityId& Destination,
+        int32 UnstowedAmount, FOGInventoryStorageMove& Out, FString& Error) const;
     IOGWorldStore& Store;
 };

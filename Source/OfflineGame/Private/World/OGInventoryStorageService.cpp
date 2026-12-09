@@ -3,6 +3,7 @@
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
 #include "Persistence/OGWorldStore.h"
+#include "World/OGInventoryEquipmentService.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
@@ -133,7 +134,14 @@ bool FOGInventoryStorageService::ReadDestinations(const FOGEntityId& Ruler,const
 bool FOGInventoryStorageService::Review(const FOGEntityId& Ruler,const FOGEntityId& ItemId,
     const FOGEntityId& Destination,FOGInventoryStorageMove& Out,FString& Error) const
 {
+    return ReviewPlacement(Ruler, ItemId, Destination, 1, Out, Error);
+}
+
+bool FOGInventoryStorageService::ReviewPlacement(const FOGEntityId& Ruler, const FOGEntityId& ItemId,
+    const FOGEntityId& Destination, int32 UnstowedAmount, FOGInventoryStorageMove& Out, FString& Error) const
+{
     Error.Reset(); Out=FOGInventoryStorageMove();
+    Out.Amount = UnstowedAmount;
     FOGItemInstanceRecord Item;
     if (!ReadOwnedItem(Store,Ruler,ItemId,Item,Error)) return false;
     FOGInventoryContainerRecord Container; bool Found=false;
@@ -206,6 +214,63 @@ bool FOGInventoryStorageService::Review(const FOGEntityId& Ruler,const FOGEntity
         { Out.Reason=TEXT("Insufficient capacity for ")+Limit.Key.ToString()+TEXT("."); return true; }
     Out.bCanMove=true; Out.ConfirmationToken=StorageToken(Out);
     return true;
+}
+
+bool FOGInventoryStorageService::AcquireStowedItem(const FOGEntityId& Ruler, const FOGEntityId& Owner,
+    const FOGContentId& ItemDefinition, const FOGContentId& ContainerType, int32 Units,
+    int64 WorldTick, FOGEntityId& OutItem, FOGEntityId& OutCompartment, FString& Error, bool* bCompartmentBlocked)
+{
+    if (bCompartmentBlocked) *bCompartmentBlocked = false;
+    OutItem = FOGEntityId();
+    OutCompartment = FOGEntityId();
+    if (!Store.IsWriteTransactionActive() || !Ruler.IsValid() || !Owner.IsValid() || !ItemDefinition.IsValid() ||
+        !ContainerType.IsValid() || Units <= 0 || WorldTick < 0)
+    {
+        Error = TEXT("Physical acquisition requires its current transaction, exact compartment, item and quantity.");
+        return false;
+    }
+
+    TArray<FOGInventoryContainerRecord> Containers;
+    if (!Store.ListInventoryContainersByOwner(Owner, Containers, Error)) return false;
+    Containers.RemoveAll([&](const auto& Container) { return Container.ContainerTypeId != ContainerType; });
+    if (Containers.IsEmpty())
+    {
+        if (bCompartmentBlocked) *bCompartmentBlocked = true;
+        Error = TEXT("The character needs the required compartment.");
+        return false;
+    }
+    Containers.Sort([](const auto& A, const auto& B) { return A.ContainerId.ToString() < B.ContainerId.ToString(); });
+
+    if (!Store.BeginTransaction(Error)) return false;
+    auto Rollback = [&]()
+    {
+        FString Ignored;
+        Store.RollbackTransaction(Ignored);
+        return false;
+    };
+
+    FOGEntityId ItemId;
+    if (!FOGInventoryEquipmentService(Store).CreateItem(Owner, ItemDefinition, {}, {}, WorldTick, ItemId, Error))
+        return Rollback();
+    for (const auto& Container : Containers)
+    {
+        FOGInventoryStorageMove Review;
+        if (!ReviewPlacement(Ruler, ItemId, Container.ContainerId, Units, Review, Error)) return Rollback();
+        if (!Review.bCanMove) continue;
+        FOGContainerContentRecord Placement;
+        Placement.ContainerId = Container.ContainerId;
+        Placement.ItemId = ItemId;
+        Placement.Amount = Units;
+        if (!Store.UpsertContainerContent(Placement, Error) || !Store.CommitTransaction(Error)) return Rollback();
+        OutItem = ItemId;
+        OutCompartment = Container.ContainerId;
+        return true;
+    }
+
+    if (!Store.RollbackTransaction(Error)) return false;
+    if (bCompartmentBlocked) *bCompartmentBlocked = true;
+    Error = TEXT("The required compartments cannot hold the harvested items.");
+    return false;
 }
 
 bool FOGInventoryStorageService::Move(const FOGInventoryStorageMove& Reviewed,

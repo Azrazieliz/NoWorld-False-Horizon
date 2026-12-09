@@ -53,8 +53,10 @@ void UOGGate12NativeRulerWidget::ResetGathering()
 void UOGGate12NativeRulerWidget::HandleGatheringEvents(const TArray<FOGWorldEvent>& Events)
 {
     if (bGatheringOpen && Events.ContainsByPredicate([&](const auto& Event)
-    { return Event.PrimaryEntity==GatheringRulerId &&
-        (Event.EventType==TEXT("dispatch.gathering_resolved") || Event.EventType==TEXT("dispatch.authored_resolved")); }))
+    { return (Event.PrimaryEntity==GatheringRulerId &&
+        (Event.EventType==TEXT("dispatch.gathering_resolved") || Event.EventType==TEXT("dispatch.authored_resolved") ||
+        Event.EventType==TEXT("ecology.source_surveyed"))) || Event.EventType==TEXT("ecology.source_extracted") ||
+        Event.EventType==TEXT("ecology.source_harvested") || Event.EventType==TEXT("ecology.source_reintroduced"); }))
         bGatheringRefresh=true;
 }
 
@@ -105,7 +107,9 @@ void UOGGate12NativeRulerWidget::BuildGathering(UOGGate12RulerSessionSubsystem& 
             AddMessage(Content,TEXT("Duration: ")+FText::AsNumber(Fresh.Duration).ToString()+
                 TEXT(" world ticks."),16,GatheringMuted);
             if (Fresh.Type==EOGDispatchType::Gathering)
-                AddMessage(Content,TEXT("Collection depends on the holding and its remaining stock at arrival."),16,GatheringMuted);
+                AddMessage(Content, Fresh.Ecology.OriginalId.IsEmpty()
+                    ? TEXT("Collection depends on the holding and its remaining stock at arrival.")
+                    : TEXT("The party will collect from the surveyed source if it remains secured and available."),16,GatheringMuted);
             else
             {
                 AddMessage(Content,Fresh.Briefing,17,GatheringText);
