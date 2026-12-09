@@ -154,6 +154,7 @@ void UOGGate12NativeRulerWidget::NativeConstruct()
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetGachaUi);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetDiplomacy);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetGathering);
+        Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetTurnFormationEditor);
         Core->OnCanonicalWorldEventsCommitted.RemoveAll(this);
         Core->OnCanonicalWorldEventsCommitted.AddUObject(this,&UOGGate12NativeRulerWidget::HandleGatheringEvents);
         Core->OnCanonicalRuntimeReleasing.AddUObject(
@@ -168,6 +169,7 @@ void UOGGate12NativeRulerWidget::NativeConstruct()
 
 void UOGGate12NativeRulerWidget::NativeDestruct()
 {
+    ResetTurnFormationEditor();
     ResetGachaUi();
     ResetNarrativePage();
     ResetInventoryUi();
@@ -203,7 +205,7 @@ void UOGGate12NativeRulerWidget::NativeTick(
     if (bNarrativeContextChanged) ResetNarrativePage();
     if (SynchronizeDevelopmentContext(Session) || bInventoryContextChanged || bNarrativeContextChanged)
         BuildCurrentPage();
-    if (RosterGrid&&Content&&Session&&Session->CurrentDestination==EOGRulerPrimaryDestination::Characters&&OpenIdentityIndex==INDEX_NONE)
+    if (!bTurnFormationOpen&&RosterGrid&&Content&&Session&&Session->CurrentDestination==EOGRulerPrimaryDestination::Characters&&OpenIdentityIndex==INDEX_NONE)
     {
         const float Width=Content->GetCachedGeometry().GetLocalSize().X;
         if (Width>200.f&&FMath::Abs(Width-LastRosterLayoutWidth)>4.f)
@@ -734,7 +736,8 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
         BuildHome();
         break;
     case EOGRulerPrimaryDestination::Characters:
-        if (OpenIdentityIndex == INDEX_NONE) BuildRoster();
+        if (bTurnFormationOpen) BuildTurnFormationEditor(*Session);
+        else if (OpenIdentityIndex == INDEX_NONE) BuildRoster();
         else BuildCharacterDetail();
         break;
     case EOGRulerPrimaryDestination::Gacha:
@@ -920,6 +923,7 @@ void UOGGate12NativeRulerWidget::BuildRoster()
     {
         AddMessage(Content, TEXT("RULER â€” ORIGINAL PLAYER"), 22, TextMain);
         AddAction(Content, TEXT("CONTROL THE RULER"), TEXT("select-ruler"));
+        AddAction(Content, TEXT("TURN FORMATIONS"), TEXT("formation/open"));
         AddAction(Content, TEXT("INTERACTIONS"), TEXT("interaction/open"));
     }
     if (!Session || Session->OwnedRoster.IsEmpty())
@@ -2030,6 +2034,12 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
         return;
     }
 
+    if (Action.StartsWith(TEXT("formation/")))
+    {
+        HandleTurnFormationAction(Action, *Session);
+        return;
+    }
+    if (Action.StartsWith(TEXT("nav/"))) ResetTurnFormationEditor();
     if (Action.StartsWith(TEXT("gathering/")))
     {
         HandleGatheringAction(Action,*Session);

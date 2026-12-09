@@ -13,6 +13,7 @@
 #include "World/OGRulerDiplomacyService.h"
 #include "World/OGGatheringDispatch.h"
 #include "Gacha/OGGachaService.h"
+#include "Combat/OGTurnFormationPresets.h"
 #include "OGGate12NativeRulerWidget.generated.h"
 
 class UVerticalBox;
@@ -279,6 +280,16 @@ private:
     void SynchronizeGachaUi();
     void HandleGachaEvents(const TArray<FOGWorldEvent>& Events);
     void BuildRoster();
+    void ResetTurnFormationEditor();
+    void BuildTurnFormationEditor(const UOGGate12RulerSessionSubsystem& Session);
+    void HandleTurnFormationAction(const FString& Action, UOGGate12RulerSessionSubsystem& Session);
+    UFUNCTION() void UpdateFormationName(const FText& Name);
+    bool bTurnFormationOpen = false;
+    FOGEntityId FormationRuler;
+    FOGTurnFormationPresets FormationLibrary;
+    FOGTurnFormationPreset FormationDraft;
+    int32 FormationSlot = INDEX_NONE;
+    FString FormationFeedback;
     void RebuildRosterGrid();
     void BuildDevelopmentQaCharacterViewer();
 
