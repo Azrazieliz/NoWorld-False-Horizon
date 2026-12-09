@@ -244,6 +244,16 @@ bool UOGDefinitionLibrary::BuildCandidate(const TArray<FInstalledBundle>& Bundle
         Visiting.Remove(B->BundleId); Done.Add(B->BundleId); return true;
     };
     for (const auto& B:Bundles) if (!Visit(&B)) return false;
+    const auto CanReference=[](const FInstalledBundle& From,const FInstalledBundle& To)
+    {
+        return !To.PackageOwner.IsValid() || From.PackageOwner==To.PackageOwner ||
+            (From.PackageOwner.IsValid() && From.AllowedPackageOwners.Contains(To.PackageOwner));
+    };
+    for (const auto& B:Bundles)
+        for (const auto& D:B.Dependencies)
+            if (!CanReference(B,*ById.FindChecked(D.BundleId)))
+                return Fail(Error,TEXT("Bundle dependency has no verified package dependency lease."));
+    TMap<FString,const FInstalledBundle*> DefinitionOwners;
     for (const auto& B:Bundles)
     {
         for (const auto& E:B.Assets)
@@ -254,6 +264,7 @@ bool UOGDefinitionLibrary::BuildCandidate(const TArray<FInstalledBundle>& Bundle
             auto* A=E.Asset.LoadSynchronous();
             if (!ValidateAsset(E,A,Error)) return false;
             FResolvedEntry R; R.Entry=E; R.Asset=A; OutEntries.Add(K,R); OutAssets.AddUnique(A);
+            DefinitionOwners.Add(K,&B);
         }
         for (const auto& C:B.Catalogs)
         { if (!CatalogAdapters.Contains(C.System)) return Fail(Error,TEXT("No registered catalog adapter: ")+C.System.ToString()); OutCatalogs.FindOrAdd(C.System).Add(C.Json); }
@@ -267,6 +278,8 @@ bool UOGDefinitionLibrary::BuildCandidate(const TArray<FInstalledBundle>& Bundle
             const auto* Target=OutEntries.Find(Key(Ref.System,Ref.Id));
             if (Ref.System.IsNone() || !Ref.Id.IsValid() || Ref.MinimumVersion<1 || !Target || Target->Entry.Version<Ref.MinimumVersion)
                 return Fail(Error,TEXT("Missing or outdated definition dependency for ")+Pair.Key);
+            if (!CanReference(*DefinitionOwners.FindChecked(Pair.Key),*DefinitionOwners.FindChecked(Key(Ref.System,Ref.Id))))
+                return Fail(Error,TEXT("Definition dependency has no verified package dependency lease: ")+Pair.Key);
         }
     }
     // Reject definition cycles independently of bundle load ordering.
@@ -325,13 +338,15 @@ bool UOGDefinitionLibrary::Publish(const TArray<FInstalledBundle>& Input,FString
 bool UOGDefinitionLibrary::InstallBundle(UOGDefinitionBundle* Bundle,FString& Error)
 {
     if (!IsInGameThread() || bPublishing || !Bundle || !Bundle->BundleId.IsValid() || Bundle->Version<1 ||
-        Bundle->HasAnyFlags(RF_Transient|RF_ClassDefaultObject) || !Bundle->GetPathName().StartsWith(TEXT("/Game/")))
+        Bundle->HasAnyFlags(RF_Transient|RF_ClassDefaultObject) || !Bundle->GetPathName().StartsWith(TEXT("/Game/")) ||
+        IsOptionalBundlePath(Bundle->GetPathName()))
         return Fail(Error,TEXT("A definition bundle must be an installed asset, published on the game thread without reentry."));
     auto Candidate=Installed;
     const int32 Existing=Candidate.IndexOfByPredicate([&](const auto& B){return B.BundleId==Bundle->BundleId;});
     if (Existing!=INDEX_NONE)
     {
         const auto& Previous=Candidate[Existing];
+        if (Previous.PackageOwner.IsValid()) return Fail(Error,TEXT("Package-owned definitions require host admission."));
         if (Previous.Source==Bundle && Previous.Version==Bundle->Version) { Error.Reset(); return true; }
         if (Bundle->Version<=Previous.Version) return Fail(Error,TEXT("Definition bundle updates require a newer version."));
         Candidate.RemoveAt(Existing);
@@ -343,8 +358,50 @@ bool UOGDefinitionLibrary::InstallBundle(UOGDefinitionBundle* Bundle,FString& Er
 bool UOGDefinitionLibrary::RemoveBundle(const FOGContentId& Id,FString& Error)
 {
     auto Candidate=Installed;
+    if (Candidate.ContainsByPredicate([&](const auto& B){return B.BundleId==Id && B.PackageOwner.IsValid();}))
+        return Fail(Error,TEXT("Package-owned definitions require host withdrawal."));
     if (!Candidate.RemoveAll([&](const auto& B){return B.BundleId==Id;}))
         return Fail(Error,TEXT("Definition bundle is not installed."));
+    return Publish(Candidate,Error);
+}
+bool UOGDefinitionLibrary::IsOptionalBundlePath(const FString& Path)
+{
+    return Path.StartsWith(TEXT("/Game/NoWorld/Packages/"),ESearchCase::CaseSensitive);
+}
+bool UOGDefinitionLibrary::InstallPackageBundles(const FOGContentId& PackageId,
+    const TArray<FOGContentId>& AllowedPackages,const TArray<UOGDefinitionBundle*>& Bundles,FString& Error)
+{
+    Error.Reset();
+    if (!IsInGameThread() || bPublishing || !PackageId.IsValid())
+        return Fail(Error,TEXT("Invalid package definition admission transaction."));
+    if (Bundles.IsEmpty()) return true;
+    EnsureDiscovered();
+    auto Candidate=Installed;
+    if (Candidate.ContainsByPredicate([&](const auto& B){return B.PackageOwner==PackageId;}))
+        return Fail(Error,TEXT("Withdraw the previous package publication before readmission."));
+    TSet<FOGContentId> Seen;
+    for (auto* Bundle:Bundles)
+    {
+        if (!Bundle || Bundle->HasAnyFlags(RF_Transient|RF_ClassDefaultObject) ||
+            !Bundle->BundleId.IsValid() || Bundle->Version<1 || !IsOptionalBundlePath(Bundle->GetPathName()) ||
+            Seen.Contains(Bundle->BundleId) ||
+            Candidate.ContainsByPredicate([&](const auto& B){return B.BundleId==Bundle->BundleId;}))
+            return Fail(Error,TEXT("Invalid, colliding or non-package definition bundle."));
+        Seen.Add(Bundle->BundleId);
+        FInstalledBundle B; B.BundleId=Bundle->BundleId; B.PackageOwner=PackageId;
+        for (const auto& Id:AllowedPackages) if (Id.IsValid() && Id!=PackageId) B.AllowedPackageOwners.Add(Id);
+        B.Version=Bundle->Version; B.Source=Bundle; B.Dependencies=Bundle->Dependencies;
+        B.Assets=Bundle->Assets; B.Catalogs=Bundle->Catalogs; Candidate.Add(MoveTemp(B));
+    }
+    return Publish(Candidate,Error);
+}
+bool UOGDefinitionLibrary::RemovePackageBundles(const FOGContentId& PackageId,FString& Error)
+{
+    Error.Reset();
+    if (!IsInGameThread() || bPublishing || !PackageId.IsValid())
+        return Fail(Error,TEXT("Invalid package definition withdrawal transaction."));
+    auto Candidate=Installed;
+    if (!Candidate.RemoveAll([&](const auto& B){return B.PackageOwner==PackageId;})) return true;
     return Publish(Candidate,Error);
 }
 void UOGDefinitionLibrary::RefreshDiscovery()
@@ -370,7 +427,7 @@ void UOGDefinitionLibrary::EnsureDiscovered()
     for (auto* B:Pending)
     {
         const int32 Index=Complete.IndexOfByPredicate([&](const auto& Old){return Old.BundleId==B->BundleId;});
-        if (Index!=INDEX_NONE && Complete[Index].Version>=B->Version) continue;
+        if (Index!=INDEX_NONE && (Complete[Index].PackageOwner.IsValid() || Complete[Index].Version>=B->Version)) continue;
         if (Index!=INDEX_NONE) Complete.RemoveAt(Index);
         FInstalledBundle Snapshot; Snapshot.BundleId=B->BundleId; Snapshot.Version=B->Version; Snapshot.Source=B;
         Snapshot.Dependencies=B->Dependencies; Snapshot.Assets=B->Assets; Snapshot.Catalogs=B->Catalogs;

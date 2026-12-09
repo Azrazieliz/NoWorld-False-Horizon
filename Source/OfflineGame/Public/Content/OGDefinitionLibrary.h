@@ -85,6 +85,11 @@ public:
     UFUNCTION(BlueprintCallable,Category="Definitions") void RefreshDiscovery();
     UFUNCTION(BlueprintCallable,Category="Definitions") bool InstallBundle(UOGDefinitionBundle* Bundle,FString& Error);
     UFUNCTION(BlueprintCallable,Category="Definitions") bool RemoveBundle(const FOGContentId& BundleId,FString& Error);
+    /** Host-only batch publication of a verified package's exact bundle assets. */
+    bool InstallPackageBundles(const FOGContentId& PackageId,const TArray<FOGContentId>& AllowedPackages,
+        const TArray<UOGDefinitionBundle*>& Bundles,FString& Error);
+    bool RemovePackageBundles(const FOGContentId& PackageId,FString& Error);
+    static bool IsOptionalBundlePath(const FString& Path);
     UFUNCTION(BlueprintCallable,Category="Definitions") UDataAsset* Resolve(FName System,const FOGContentId& Id);
     void List(FName System,UClass* RequiredClass,TArray<UDataAsset*>& Out);
     int64 GetRevision() const { return Revision; }
@@ -106,6 +111,8 @@ private:
     struct FInstalledBundle
     {
         FOGContentId BundleId;
+        FOGContentId PackageOwner;
+        TSet<FOGContentId> AllowedPackageOwners;
         int32 Version=0;
         UOGDefinitionBundle* Source=nullptr;
         TArray<FOGDefinitionBundleDependency> Dependencies;

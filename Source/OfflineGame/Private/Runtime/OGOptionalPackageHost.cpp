@@ -136,20 +136,28 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
         Containers.Add(MoveTemp(Container));
     }
     TArray<FOGContentId> NewlyMounted;
+    TArray<FOGContentId> NewlyAdmitted;
+    auto Rollback=[&]()
+    {
+        RollbackContent(NewlyAdmitted,Error);
+        RollbackMounts(NewlyMounted,Error);
+        return false;
+    };
     for (int32 Index = 0; Index < Ordered.Num(); ++Index)
     {
         const auto& Record = Ordered[Index];
-        if (Mounted.Contains(Record.PackageId)) continue;
+        if (!Mounted.Contains(Record.PackageId))
+        {
         TArray<FOGPackageDependencyRecord> Dependencies;
         if (!Store.ListPackageDependencies(Record.PackageId, Dependencies, Error))
-        { RollbackMounts(NewlyMounted, Error); return false; }
+        { return Rollback(); }
         const bool bEmbedded = Containers[Index].Format == FName(TEXT("embedded"));
         if (!bEmbedded && !Callbacks.CanTakeOwnership(Containers[Index], Error))
-        { RollbackMounts(NewlyMounted, Error); return false; }
+        { return Rollback(); }
         if (!bEmbedded && !BackendAvailable())
-        { Error = TEXT("Engine pak mount/unmount backend is unavailable on this host."); RollbackMounts(NewlyMounted, Error); return false; }
+        { Error = TEXT("Engine pak mount/unmount backend is unavailable on this host."); return Rollback(); }
         if (!bEmbedded && !MountContainer(Record.PackageId, Containers[Index]))
-        { Error = TEXT("Engine rejected optional pak mount."); RollbackMounts(NewlyMounted, Error); return false; }
+        { Error = TEXT("Engine rejected optional pak mount."); return Rollback(); }
         FMounted Entry;
         Entry.Record = Record;
         Entry.Container = Containers[Index];
@@ -157,8 +165,24 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
         Mounted.Add(Record.PackageId, MoveTemp(Entry));
         MountSequence.Add(Record.PackageId);
         NewlyMounted.Add(Record.PackageId);
+        }
+        auto& Entry=Mounted.FindChecked(Record.PackageId);
+        if (!Entry.bContentAdmitted && Callbacks.AdmitContent && Containers[Index].Format!=FName(TEXT("embedded")))
+        {
+            if (!Callbacks.WithdrawContent)
+            { Error=TEXT("Optional content publication requires a withdrawal callback."); return Rollback(); }
+            TSet<FOGContentId> LocalVisiting,LocalComplete;
+            TArray<FOGContentPackageRecord> LocalOrdered;
+            if (!BuildClosure(Record.PackageId,LocalVisiting,LocalComplete,LocalOrdered,Error)) return Rollback();
+            TArray<FOGContentId> Allowed;
+            for (const auto& Dependency:LocalOrdered)
+                if (Dependency.PackageId!=Record.PackageId) Allowed.Add(Dependency.PackageId);
+            if (!Callbacks.AdmitContent(Record,Containers[Index],Allowed,Error)) return Rollback();
+            Entry.bContentAdmitted=true;
+            NewlyAdmitted.Add(Record.PackageId);
+        }
     }
-    if (!Store.BeginTransaction(Error)) { RollbackMounts(NewlyMounted, Error); return false; }
+    if (!Store.BeginTransaction(Error)) { return Rollback(); }
     FOGPackageManagerService Manager(Store);
     for (const auto& Record : Ordered)
     {
@@ -167,8 +191,7 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
             FString RollbackError;
             Store.RollbackTransaction(RollbackError);
             if (!RollbackError.IsEmpty()) Error += TEXT(" Store rollback: ") + RollbackError;
-            RollbackMounts(NewlyMounted, Error);
-            return false;
+            return Rollback();
         }
     }
     if (!Store.CommitTransaction(Error))
@@ -176,8 +199,7 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
         FString RollbackError;
         Store.RollbackTransaction(RollbackError);
         if (!RollbackError.IsEmpty()) Error += TEXT(" Store rollback: ") + RollbackError;
-        RollbackMounts(NewlyMounted, Error);
-        return false;
+        return Rollback();
     }
     TArray<FOGContentId> Closure;
     for (const auto& Record : Ordered)
@@ -213,6 +235,14 @@ bool FOGOptionalPackageHost::Unmount(const FOGContentId& Id, FString& Error)
         if (Other.Key != Id && Other.Value.Dependencies.Contains(Id))
         { Error = TEXT("Unmount optional dependents before their dependency."); return false; }
     }
+    // Withdraw registry-owned references before proving physical unload safety.
+    // If streaming/UObjects retain the mounted bytes, keep residency tracked;
+    // a later Acquire re-admits the exact manifest before granting a lease.
+    if (Entry->bContentAdmitted)
+    {
+        if (!Callbacks.WithdrawContent || !Callbacks.WithdrawContent(Id,Error)) return false;
+        Entry->bContentAdmitted=false;
+    }
     if (!Callbacks.CanUnload || !Callbacks.CanUnload(Id, Error)) return false;
     if (Entry->Container.Format != FName(TEXT("embedded")) &&
         !UnmountContainer(Entry->Container.Filename))
@@ -234,6 +264,18 @@ bool FOGOptionalPackageHost::UnmountAll(FString& Error)
     return true;
 }
 
+void FOGOptionalPackageHost::RollbackContent(const TArray<FOGContentId>& NewlyAdmitted,FString& Error)
+{
+    for (int32 I=NewlyAdmitted.Num()-1;I>=0;--I)
+    {
+        auto* Entry=Mounted.Find(NewlyAdmitted[I]);
+        if (!Entry || !Entry->bContentAdmitted) continue;
+        FString WithdrawalError;
+        if (Callbacks.WithdrawContent && Callbacks.WithdrawContent(NewlyAdmitted[I],WithdrawalError))
+            Entry->bContentAdmitted=false;
+        else Error+=TEXT(" Definition withdrawal failed: ")+WithdrawalError;
+    }
+}
 void FOGOptionalPackageHost::RollbackMounts(const TArray<FOGContentId>& New, FString& Error)
 {
     for (int32 Index = New.Num() - 1; Index >= 0; --Index)

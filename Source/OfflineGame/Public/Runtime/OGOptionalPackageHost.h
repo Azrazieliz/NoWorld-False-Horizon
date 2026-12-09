@@ -29,6 +29,10 @@ struct OFFLINEGAME_API FOGOptionalPackageHostCallbacks
     /** Production residency observers retain the actual engine pak so external IO references are visible. */
     TFunction<void(const FOGContentId&, const FOGOptionalPackageContainer&, IPakFile*)> DidMount;
     TFunction<void(const FOGContentId&)> DidUnmount;
+    /** Publish only manifest-declared definitions after verified physical mounting. */
+    TFunction<bool(const FOGContentPackageRecord&,const FOGOptionalPackageContainer&,
+        const TArray<FOGContentId>&,FString&)> AdmitContent;
+    TFunction<bool(const FOGContentId&,FString&)> WithdrawContent;
 };
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -73,11 +77,13 @@ private:
         FOGOptionalPackageContainer Container;
         TArray<FOGContentId> Dependencies;
         int32 LeaseCount = 0;
+        bool bContentAdmitted = false;
     };
     bool BuildClosure(const FOGContentId&, TSet<FOGContentId>& Visiting,
         TSet<FOGContentId>& Complete, TArray<FOGContentPackageRecord>& Ordered, FString&);
     bool ResolveAndVerify(const FOGContentPackageRecord&, FOGOptionalPackageContainer&, FString&);
     void RollbackMounts(const TArray<FOGContentId>& NewlyMounted, FString& InOutError);
+    void RollbackContent(const TArray<FOGContentId>& NewlyAdmitted,FString& InOutError);
     bool BackendAvailable() const;
     bool MountContainer(const FOGContentId&, const FOGOptionalPackageContainer&);
     bool UnmountContainer(const FString&);

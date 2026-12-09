@@ -1,4 +1,5 @@
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
+#include "Content/OGDefinitionLibrary.h"
 #include "Runtime/OGPackageManagerService.h"
 #include "Persistence/OGWorldStore.h"
 #include "ContentStreaming.h"
@@ -108,6 +109,40 @@ FPakPlatformFile* PakBackend()
 {
     return static_cast<FPakPlatformFile*>(FPlatformFileManager::Get().FindPlatformFile(FPakPlatformFile::GetTypeName()));
 }
+bool ParseBundlePaths(const FString& Json,TArray<FSoftObjectPath>& Out,FString& Error)
+{
+    Out.Reset();
+    TSharedPtr<FJsonObject> Root;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Root) || !Root)
+    { Error=TEXT("Invalid trusted package manifest."); return false; }
+    if (!Root->HasField(TEXT("definition_bundles"))) return true;
+    const TArray<TSharedPtr<FJsonValue>>* Paths=nullptr;
+    if (!Root->TryGetArrayField(TEXT("definition_bundles"),Paths) || !Paths)
+    { Error=TEXT("definition_bundles must be an array of exact cooked object paths."); return false; }
+    TSet<FString> Seen;
+    for (const auto& Value:*Paths)
+    {
+        FString Name;
+        if (!Value || !Value->TryGetString(Name) || !UOGDefinitionLibrary::IsOptionalBundlePath(Name) ||
+            Seen.Contains(Name))
+        { Error=TEXT("Duplicate or invalid optional definition bundle path."); return false; }
+        FSoftObjectPath Path(Name);
+        if (!Path.IsValid() || !Path.GetSubPathString().IsEmpty() ||
+            !FPackageName::IsValidLongPackageName(Path.GetLongPackageName()))
+        { Error=TEXT("Invalid cooked bundle object identity."); return false; }
+        Seen.Add(Name); Out.Add(MoveTemp(Path));
+    }
+    return true;
+}
+bool PakOwnsAsset(const FPakFile& Pak,const FSoftObjectPath& Path)
+{
+    const FString Candidate=FPackageName::LongPackageNameToFilename(Path.GetLongPackageName(),TEXT(".uasset"));
+    FString Relative=Normalize(Candidate), Mount=Normalize(Pak.GetMountPoint());
+    FPaths::NormalizeDirectoryName(Mount); Mount+=TEXT("/");
+    const bool Under=FPaths::IsUnderDirectory(Relative,Mount) && FPaths::MakePathRelativeTo(Relative,*Mount);
+    return Pak.Find(Candidate,nullptr)==FPakFile::EFindResult::Found ||
+        (Under && Pak.Find(FPaths::Combine(Pak.GetMountPoint(),Relative),nullptr)==FPakFile::EFindResult::Found);
+}
 bool HasIoStoreCompanion(const FString& Pak)
 {
     const FString Stem = FPaths::ChangeExtension(Pak, TEXT(""));
@@ -189,6 +224,11 @@ bool FOGLocallyInstalledPackageProvider::Verify(const FOGContentPackageRecord& P
     TRefCountPtr<FPakFile> Pak = new FPakFile(&FPlatformFileManager::Get().GetPlatformFile(), *Container.Filename, false);
     if (!Pak->IsValid())
     { Error = TEXT("Verified optional artifact is not a valid indexed pak."); return false; }
+    TArray<FSoftObjectPath> Paths;
+    if (!ParseBundlePaths(Package.ManifestJson,Paths,Error)) return false;
+    for (const auto& Path:Paths)
+        if (!PakOwnsAsset(*Pak,Path))
+        { Error=TEXT("Declared definition bundle is not in the verified pak: ")+Path.ToString(); return false; }
     VerifiedPaths.FindOrAdd(Package.PackageId).Add(Container.Filename);
     return true;
 }
@@ -254,6 +294,33 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
         Residency.Add(Id, MoveTemp(Entry));
     };
     Result.DidUnmount = [this](const FOGContentId& Id) { Residency.Remove(Id); };
+    Result.AdmitContent=[this](const FOGContentPackageRecord& Record,const FOGOptionalPackageContainer& Container,
+        const TArray<FOGContentId>& Allowed,FString& Error)
+    {
+        TArray<FSoftObjectPath> Paths;
+        if (!ParseBundlePaths(Record.ManifestJson,Paths,Error)) return false;
+        if (Paths.IsEmpty()) return true;
+        auto* Library=UOGDefinitionLibrary::Get();
+        const auto* Entry=Residency.Find(Record.PackageId);
+        if (!Library || !Entry || !(*Entry)->Pak || !FPaths::IsSamePath((*Entry)->Filename,Container.Filename))
+        { Error=TEXT("Verified mounted package and definition library are required."); return false; }
+        TArray<UOGDefinitionBundle*> Bundles;
+        for (const auto& Path:Paths)
+        {
+            if (!PakOwnsAsset(*(*Entry)->Pak,Path))
+            { Error=TEXT("Mounted pak does not own its declared definition bundle."); return false; }
+            auto* Bundle=Cast<UOGDefinitionBundle>(Path.TryLoad());
+            if (!Bundle || Bundle->GetPathName()!=Path.ToString())
+            { Error=TEXT("Declared package definition bundle could not be loaded exactly: ")+Path.ToString(); return false; }
+            Bundles.Add(Bundle);
+        }
+        return Library->InstallPackageBundles(Record.PackageId,Allowed,Bundles,Error);
+    };
+    Result.WithdrawContent=[](const FOGContentId& Id,FString& Error)
+    {
+        auto* Library=UOGDefinitionLibrary::Get();
+        return Library ? Library->RemovePackageBundles(Id,Error) : true;
+    };
     return Result;
 }
 
@@ -301,6 +368,13 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     TRefCountPtr<FPakFile> Pak = new FPakFile(&FPlatformFileManager::Get().GetPlatformFile(), *Destination, false);
     if (!Pak->IsValid())
     { Pak.SafeRelease(); Files.DeleteDirectory(*PayloadDirectory, false, true); Error = TEXT("Native optional installation requires a valid indexed pak."); return false; }
+    TArray<FSoftObjectPath> BundlePaths;
+    if (!ParseBundlePaths(Expected.ManifestJson,BundlePaths,Error))
+    { Pak.SafeRelease(); Files.DeleteDirectory(*PayloadDirectory,false,true); return false; }
+    for (const auto& Path:BundlePaths)
+        if (!PakOwnsAsset(*Pak,Path))
+        { Pak.SafeRelease(); Files.DeleteDirectory(*PayloadDirectory,false,true);
+          Error=TEXT("Declared bundle is not in the verified installation: ")+Path.ToString(); return false; }
     Pak.SafeRelease();
     // Installation updates byte provenance, not the user's independent management metadata.
     FOGContentPackageRecord Package = Found ? Previous : FOGContentPackageRecord();
