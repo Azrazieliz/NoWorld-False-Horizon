@@ -220,12 +220,12 @@ public:
     UFUNCTION(BlueprintPure, Category = "OfflineGame|Core")
     int64 GetCanonicalWorldTick() const
     {
-        return (bCoreReady || bReleasingCanonicalRuntime) && CanonicalClock ? CanonicalClock->GetCanonicalWorldTick() : -1;
+        return (bCoreReady || (bReleasingCanonicalRuntime && bCanonicalReleaseCallInProgress)) && CanonicalClock ? CanonicalClock->GetCanonicalWorldTick() : -1;
     }
 
     FOGCanonicalClockRuntime* GetCanonicalClockRuntime() const
     {
-        return (bCoreReady || bReleasingCanonicalRuntime) ? CanonicalClock.Get() : nullptr;
+        return (bCoreReady || (bReleasingCanonicalRuntime && bCanonicalReleaseCallInProgress)) ? CanonicalClock.Get() : nullptr;
     }
 
     FOGFoundationStrategicRuntime* GetFoundationStrategicRuntime() const
@@ -340,7 +340,9 @@ private:
     FDelegateHandle WillEnterBackgroundHandle;
     FDelegateHandle HasEnteredForegroundHandle;
     bool bCoreReady = false;
+    // Retained across a failed teardown: no live simulation until the old runtime is fully released.
     bool bReleasingCanonicalRuntime = false;
+    bool bCanonicalReleaseCallInProgress = false;
     bool bApplicationBackgrounded = false;
     bool bCanonicalClockNeedsCatchup = false;
 };

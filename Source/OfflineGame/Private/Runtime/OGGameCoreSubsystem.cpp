@@ -370,6 +370,12 @@ bool UOGGameCoreSubsystem::ActivateInstalledDefinitionPackage(const FOGContentId
 
 bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
 {
+    if (bCanonicalReleaseCallInProgress)
+    {
+        if (OutError) *OutError=TEXT("Canonical runtime release cannot reenter an active teardown.");
+        return false;
+    }
+    TGuardValue<bool> ReleasingCall(bCanonicalReleaseCallInProgress,true);
     if (OwnedLuminousTurnBattle && WorldStore && WorldStore->IsOpen())
     {
         FString CheckpointError;
@@ -381,6 +387,7 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
         }
     }
     bReleasingCanonicalRuntime = true;
+    bCoreReady = false;
     ReleaseWorldEventFeed();
     // Clear causal entry context before consumers observe a world release.
     LastNativeBattleReceipt=LastNativeOpeningReceipt=FOGEntityId();
@@ -396,7 +403,8 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
     OwnedLuminousTurnBattle.Reset();
     PlayerTurnAutoBattleId=FOGEntityId();
     ActiveCombatRulerId = FOGEntityId();
-    bReleasingCanonicalRuntime = false;
+    // The release remains pending if any residency cannot be retired. Do not
+    // resume the clock or expose a partially torn-down runtime in that state.
     if (OptionalPackageHost)
     {
         FString UnmountError;
@@ -420,11 +428,18 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
     StrategicRuntime.Reset();
     CanonicalClock.Reset();
     bCanonicalClockNeedsCatchup = false;
+    bReleasingCanonicalRuntime = false;
     return true;
 }
 
 bool UOGGameCoreSubsystem::PumpCanonicalClock(FString& OutError)
 {
+    if (bReleasingCanonicalRuntime)
+    {
+        bCoreReady = false;
+        OutError = TEXT("Canonical runtime release is pending; simulation cannot resume before safe teardown.");
+        return false;
+    }
     if (!WorldStore || !WorldStore->IsOpen() || !CanonicalClock)
     {
         OutError = TEXT("Authoritative canonical clock is unavailable.");
@@ -456,7 +471,7 @@ bool UOGGameCoreSubsystem::FlushCanonicalClockBoundary(FString& OutError)
 
 bool UOGGameCoreSubsystem::TickCanonicalClock(float DeltaSeconds)
 {
-    if (!bApplicationBackgrounded && CanonicalClock)
+    if (!bReleasingCanonicalRuntime && !bApplicationBackgrounded && CanonicalClock)
     {
         FString Error;
         if (!PumpCanonicalClock(Error))
@@ -475,7 +490,7 @@ bool UOGGameCoreSubsystem::TickCanonicalClock(float DeltaSeconds)
 
 void UOGGameCoreSubsystem::HandlePresentationModeChanged(EOGPresentationMode NewMode)
 {
-    if (!CanonicalClock) return;
+    if (bReleasingCanonicalRuntime || !CanonicalClock) return;
     FString Error;
     // The previous runtime mode consumes its elapsed interval before applying the new rate.
     if (bApplicationBackgrounded)
@@ -571,6 +586,7 @@ void UOGGameCoreSubsystem::QueueAutomaticExternalBackup()
 void UOGGameCoreSubsystem::CheckpointForLifecycleBoundary(
     const TCHAR* BoundaryName)
 {
+    if (bReleasingCanonicalRuntime) return; // Canonical state is already quiesced for release.
     if (!WorldStore || !WorldStore->IsOpen())
     {
         return;
@@ -620,6 +636,7 @@ void UOGGameCoreSubsystem::VerifyCoreAfterResume(
 {
     const bool bWasBackgrounded = bApplicationBackgrounded;
     bApplicationBackgrounded = false;
+    if (bReleasingCanonicalRuntime) return;
 
     if (!WorldStore || !WorldStore->IsOpen())
     {
@@ -715,8 +732,17 @@ bool UOGGameCoreSubsystem::CreateManualRecoverySnapshot(
         OutError = TEXT("Authoritative game core is not ready.");
         return false;
     }
-    if (!FlushCanonicalClockBoundary(OutError) || !CheckpointOwnedNativeEncounter(OutError)) return false;
-    if (!CheckpointPlayerWorldState(OutError)) return false;
+    if (bCanonicalReleaseCallInProgress)
+    { OutError=TEXT("Cannot snapshot while canonical teardown callbacks are executing."); return false; }
+    // On a refused teardown the store is still open, but live consumers have
+    // already released. A retry may snapshot the committed store, not pump a
+    // partially destroyed simulation or recreate released presentation state.
+    if (!bReleasingCanonicalRuntime)
+    {
+        if (!FlushCanonicalClockBoundary(OutError) || !CheckpointOwnedNativeEncounter(OutError)) return false;
+        if (!CheckpointPlayerWorldState(OutError)) return false;
+    }
+    else if (!WorldStore->Checkpoint(OutError)) return false;
 
     const FString DatabaseDirectory =
         FPaths::Combine(
@@ -876,7 +902,9 @@ bool UOGGameCoreSubsystem::ClearCanonicalWorld(
         OutError = TEXT("Authoritative game core is not ready.");
         return false;
     }
-    if (!FlushCanonicalClockBoundary(OutError)) return false;
+    if (bCanonicalReleaseCallInProgress)
+    { OutError=TEXT("Cannot clear the world while canonical teardown callbacks are executing."); return false; }
+    if (!bReleasingCanonicalRuntime && !FlushCanonicalClockBoundary(OutError)) return false;
 
     FString SafetySnapshot;
     if (!CreateManualRecoverySnapshot(
@@ -967,7 +995,7 @@ bool UOGGameCoreSubsystem::ClearCanonicalWorld(
 void UOGGameCoreSubsystem::Deinitialize()
 {
     FOGPlayerProfileSettingsService::OnSettingsChanged().RemoveAll(this);
-    if (WorldStore && WorldStore->IsOpen())
+    if (!bReleasingCanonicalRuntime && WorldStore && WorldStore->IsOpen())
     {
         FString ClockError;
         if (!bApplicationBackgrounded && !FlushCanonicalClockBoundary(ClockError))
