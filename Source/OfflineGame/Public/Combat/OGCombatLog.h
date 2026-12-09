@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Content/OGContentId.h"
 #include "Core/OGEntityId.h"
+#include "Math/OGLargeNumber.h"
 #include "OGCombatLog.generated.h"
 
 UENUM(BlueprintType)
@@ -60,10 +61,28 @@ struct OFFLINEGAME_API FOGCombatLogEvent
     UPROPERTY(BlueprintReadOnly) bool bInterrupt = false;
 };
 
+USTRUCT()
+struct OFFLINEGAME_API FOGCombatContributionTotals
+{
+    GENERATED_BODY()
+
+    UPROPERTY() FOGLargeNumber DirectDamage;
+    UPROPERTY() FOGLargeNumber PeriodicDamage;
+    UPROPERTY() FOGLargeNumber Healing;
+};
+
 class OFFLINEGAME_API FOGCombatLog
 {
 public:
     void Append(FOGCombatLogEvent Event);
+    void RecordDamage(const FOGEntityId& Source, const FOGLargeNumber& Actual, bool bPeriodic);
+    void RecordHealing(const FOGEntityId& Source, const FOGLargeNumber& Actual);
+
+    FOGCombatContributionTotals GetContribution(const FOGEntityId& Source) const
+    {
+        return Contributions.FindRef(Source);
+    }
+    bool IsRecapPartial() const { return bRecapPartial; }
 
     const TArray<FOGCombatLogEvent>& GetEvents() const { return Events; }
 
@@ -72,11 +91,16 @@ public:
     void Reset()
     {
         Events.Reset();
+        Contributions.Reset();
+        bRecapPartial = false;
         NextSequence = 0;
     }
 
 private:
     friend class FOGNativeCombatCheckpointCodec;
     TArray<FOGCombatLogEvent> Events;
+    TMap<FOGEntityId, FOGCombatContributionTotals> Contributions;
+    bool bRecapPartial = false;
+    void RecoverLegacyContributions();
     int64 NextSequence = 0;
 };

@@ -283,7 +283,8 @@ public:
         const FOGEntityId& TargetUnitId,
         const FOGLargeNumber& Amount,
         const FOGContentId& SkillId,
-        FString& OutError);
+        FString& OutError,
+        bool bPeriodicContribution = false);
 
     /** Exactly the HP lost by the most recently resolved damage event,
      * after barriers and overkill but before any defeat-triggered revival.

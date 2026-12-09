@@ -9,7 +9,7 @@
 
 namespace
 {
-constexpr int32 CheckpointVersion=3;
+constexpr int32 CheckpointVersion=4;
 enum ECallbackRequirement : uint32 { IdentityCallback=1,ConditionCallback=2,RankCallback=4 };
 constexpr int32 MaximumCheckpointBytes=16*1024*1024;
 }
@@ -62,6 +62,7 @@ public:
         F.Map(B.LastEffectiveHpDamage);
         F.Array(B.Log.Events); F.Field(B.Log.NextSequence);
         F.Array(B.TriggerRuntime.Bindings); F.Field(B.TriggerRuntime.NextQueueSequence);
+        if (Archive.IsLoading() && Version<4) B.Log.RecoverLegacyContributions();
         if (Version<2) return !Archive.IsError(); // Original generic images retain their exact prefix.
         F.Field(Required);
         if (Version==2)
@@ -115,6 +116,11 @@ public:
                 F.Field(Id); F.Field(StateVersion); F.Field(Length);
                 if (Length) Archive.Serialize(Bytes.GetData(),Length);
             }
+        }
+        if (Version>=4)
+        {
+            F.Map(B.Log.Contributions);
+            F.Field(B.Log.bRecapPartial);
         }
         return !Archive.IsError();
     }
@@ -186,6 +192,9 @@ public:
             Casters.Add(Owner->UnitEntityId);
             for (int32 Step:C.CompletedSteps) if (!C.Specification.Steps.IsValidIndex(Step)) return Bad();
         }
+        for (const auto& Entry:B.Log.Contributions)
+            if (!Entry.Key.IsValid() || Entry.Value.DirectDamage.GetSign()<0 ||
+                Entry.Value.PeriodicDamage.GetSign()<0 || Entry.Value.Healing.GetSign()<0) return Bad();
         int64 Previous=-1;
         for (const auto& E:B.Log.Events)
         { if (E.Sequence<=Previous || E.Sequence>=B.Log.NextSequence) return Bad(); Previous=E.Sequence; }

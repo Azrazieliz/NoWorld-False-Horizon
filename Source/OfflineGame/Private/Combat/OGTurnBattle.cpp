@@ -654,7 +654,8 @@ bool FOGTurnBattle::ApplyDamage(
     const FOGEntityId& TargetUnitId,
     const FOGLargeNumber& Amount,
     const FOGContentId& SkillId,
-    FString& OutError)
+    FString& OutError,
+    bool bPeriodicContribution)
 {
     OutError.Reset();
 
@@ -718,6 +719,7 @@ bool FOGTurnBattle::ApplyDamage(
         DamageReceipt->SetStringField(TEXT("nominal"),Amount.ToDebugString());
     }
     FJsonSerializer::Serialize(DamageReceipt,TJsonWriterFactory<>::Create(&Damage.PayloadJson));
+    Log.RecordDamage(SourceUnitId, LastEffectiveHpDamage.FindRef(TargetUnitId), bPeriodicContribution);
     const int64 DamageSequence=Log.GetNextSequence();
     Log.Append(MoveTemp(Damage));
 
@@ -830,6 +832,7 @@ bool FOGTurnBattle::ApplyHealing(
     Healing.PayloadJson = FString::Printf(
         TEXT("{\"amount\":\"%s\",\"nominal_healing\":\"%s\"}"),
         *ActuallyRestored.ToDebugString(),*Amount.ToDebugString());
+    Log.RecordHealing(SourceUnitId, ActuallyRestored);
     const int64 HealingSequence=Log.GetNextSequence();
     Log.Append(MoveTemp(Healing));
     if (ActuallyRestored.GetSign()>0)

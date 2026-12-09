@@ -57,7 +57,7 @@ bool FOGTurnBattle::ProcessNativeWorldEffectClock(int64 At,FString& Error)
                 int32 Rank=10000;
                 if (!ResolveRankSuppressionMultiplier(Instance.SourceUnitId,TargetId,OGRankSuppressionChannels::Damage(),Rank,Error)) return false;
                 Amount=FOGLargeNumber::ScaleByBasisPoints(Amount,Rank);
-                if (!ApplyDamage(Instance.SourceUnitId,TargetId,Amount,Instance.SourceSkillId,Error)) return false;
+                if (!ApplyDamage(Instance.SourceUnitId,TargetId,Amount,Instance.SourceSkillId,Error,true)) return false;
             }
             else if (D->Mechanic==EOGNativeEffectMechanic::PeriodicHealing)
             { if (!ApplyHealing(Instance.SourceUnitId,TargetId,Amount,Instance.SourceSkillId,Error)) return false; }
