@@ -77,13 +77,16 @@ private:
     {
         FOGContentPackageRecord Record;
         FOGOptionalPackageContainer Container;
-        TArray<FOGContentId> Dependencies;
+        TMap<FOGContentId,int32> Dependencies;
         int32 LeaseCount = 0;
         bool bContentAdmitted = false;
     };
     bool BuildClosure(const FOGContentId&, TSet<FOGContentId>& Visiting,
         TSet<FOGContentId>& Complete, TArray<FOGContentPackageRecord>& Ordered, FString&);
     bool ResolveAndVerify(const FOGContentPackageRecord&, FOGOptionalPackageContainer&, FString&);
+    // Only the guarded public lifecycle operations and their rollback may change mounted residency.
+    bool UnmountInternal(const FOGContentId&, FString&);
+    bool bMutatingResidency = false;
     void RollbackMounts(const TArray<FOGContentId>& NewlyMounted, FString& InOutError);
     void RollbackContent(const TArray<FOGContentId>& NewlyAdmitted,FString& InOutError);
     bool BackendAvailable() const;

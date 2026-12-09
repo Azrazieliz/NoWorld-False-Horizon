@@ -232,6 +232,7 @@ bool FOGLocallyInstalledPackageProvider::Verify(const FOGContentPackageRecord& P
     FOGOptionalPackageContainer Resolved;
     if (!Resolve(Package, Resolved, Error) || Resolved.VerificationIdentity != Container.VerificationIdentity ||
         !FPaths::IsSamePath(Resolved.Filename, Container.Filename) ||
+        Resolved.Format!=Container.Format || Resolved.MountOrder!=Container.MountOrder ||
         Resolved.ClaimedObjectPackages!=Container.ClaimedObjectPackages)
     { if (Error.IsEmpty()) Error = TEXT("Installation provenance changed during optional acquisition."); return false; }
     if (HasIoStoreCompanion(Container.Filename))

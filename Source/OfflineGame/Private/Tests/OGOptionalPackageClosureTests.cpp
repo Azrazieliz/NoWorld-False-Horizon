@@ -225,6 +225,13 @@ bool FOGOptionalPackageClosureOrderTest::RunTest(const FString&)
     TestEqual(TEXT("Dependency is mounted first"), F.MountCalls[0], Dep.InstallUri);
     TestEqual(TEXT("Dependent is mounted second"), F.MountCalls[1], Parent.InstallUri);
     TestTrue(TEXT("Release closure lease"), Host.Release(Lease, F.Error));
+    Edge.MinimumVersion=1;
+    TestTrue(TEXT("Change minimum version without changing dependency identity"),F.Store.UpsertPackageDependency(Edge,F.Error));
+    TestFalse(TEXT("Mounted closure cannot silently adopt changed dependency requirements"),Host.Acquire(Parent.PackageId,Lease,F.Error));
+    TestFalse(TEXT("Changed requirements grant no lease"),Lease.IsValid());
+    TestEqual(TEXT("Changed requirements do not mount another container"),F.MountCalls.Num(),2);
+    Edge.MinimumVersion=2;
+    TestTrue(TEXT("Restore the original dependency requirement"),F.Store.UpsertPackageDependency(Edge,F.Error));
     TestFalse(TEXT("Dependency cannot unmount ahead of mounted dependent"), Host.Unmount(Dep.PackageId, F.Error));
     if (!TestTrue(TEXT("Reverse dependency shutdown succeeds"), Host.UnmountAll(F.Error)) ||
         !TestEqual(TEXT("Reverse shutdown unmounted exactly two containers"), F.UnmountCalls.Num(), 2)) return false;
@@ -468,6 +475,66 @@ bool FOGOptionalDefinitionAdmissionTest::RunTest(const FString&)
     TestTrue(TEXT("Withdraw before unmount"),Host.UnmountAll(F.Error));
     TestTrue(TEXT("Reverse withdrawal order"),Withdrawn.Num()==3 && Withdrawn[1]==Root.PackageId && Withdrawn[2]==Dep.PackageId);
     TestTrue(TEXT("All definitions withdrawn"),Published.IsEmpty());
+    return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGOptionalPackageLifecycleReentryTest,
+    "OfflineGame.Runtime.OptionalPackages.NonreentrantLifecycleAndFailedWithdrawalRecovery",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGOptionalPackageLifecycleReentryTest::RunTest(const FString&)
+{
+    FOptionalFixture F;
+    if (!F.Open()) return false;
+    FOGContentPackageRecord A,B;
+    if (!F.Add(TEXT("diagnostic:reentry.a"),A) || !F.Add(TEXT("diagnostic:reentry.b"),B)) return false;
+    auto C=F.Callbacks();
+    FOGOptionalPackageHost* ActiveHost=nullptr;
+    TSet<FOGContentId> Published;
+    bool bReentryRejected=true;
+    C.AdmitContent=[&](const FOGContentPackageRecord& P,const FOGOptionalPackageContainer&,
+        const TArray<FOGContentId>&,FString&)
+    {
+        if (P.PackageId==A.PackageId)
+        {
+            FGuid Nested; FString Error;
+            const bool Acquired=ActiveHost->Acquire(B.PackageId,Nested,Error);
+            bReentryRejected &= !Acquired && !Nested.IsValid() && Error.Contains(TEXT("reenter"));
+            if (Acquired) ActiveHost->Release(Nested,Error);
+            bReentryRejected &= !ActiveHost->UnmountAll(Error) && Error.Contains(TEXT("reenter"));
+        }
+        Published.Add(P.PackageId);
+        return true;
+    };
+    C.WithdrawContent=[&](const FOGContentId& Id,FString&)
+    {
+        FGuid Nested; FString Error;
+        const bool Acquired=ActiveHost->Acquire(B.PackageId,Nested,Error);
+        bReentryRejected &= !Acquired && !Nested.IsValid() && Error.Contains(TEXT("reenter"));
+        if (Acquired) ActiveHost->Release(Nested,Error);
+        return Published.Remove(Id)==1;
+    };
+    FOGOptionalPackageHost Host(F.Store,MoveTemp(C),F.Engine());
+    ActiveHost=&Host;
+    FGuid Lease;
+    if (!TestTrue(TEXT("Acquire first package"),Host.Acquire(A.PackageId,Lease,F.Error))) return false;
+    TestTrue(TEXT("Nested mount and shutdown rejected during admission"),bReentryRejected);
+    TestEqual(TEXT("Only one physical mount"),F.MountCalls.Num(),1);
+    TestTrue(TEXT("Release first lease"),Host.Release(Lease,F.Error));
+    F.RejectUnmount=A.InstallUri;
+    TestFalse(TEXT("Physical withdrawal rejection retains exact residency"),Host.Unmount(A.PackageId,F.Error));
+    TestTrue(TEXT("Nested acquisition rejected during withdrawal"),bReentryRejected);
+    TestTrue(TEXT("Failed unmount retains package bookkeeping"),Host.IsMounted(A.PackageId));
+    TestFalse(TEXT("Withdrawn definitions are not falsely published"),Published.Contains(A.PackageId));
+    TestFalse(TEXT("Unrelated package never mounted"),Host.IsMounted(B.PackageId));
+    F.RejectUnmount.Reset();
+    if (!TestTrue(TEXT("Reacquire exact retained package and republish"),Host.Acquire(A.PackageId,Lease,F.Error))) return false;
+    TestTrue(TEXT("Definitions were readmitted"),Published.Contains(A.PackageId));
+    TestEqual(TEXT("Readmission does not mount a second copy"),F.MountCalls.Num(),1);
+    TestTrue(TEXT("Release retry lease"),Host.Release(Lease,F.Error));
+    TestTrue(TEXT("Final withdrawal succeeds"),Host.UnmountAll(F.Error));
+    TestTrue(TEXT("Callbacks remained nonreentrant"),bReentryRejected);
+    TestTrue(TEXT("No publications or mounts remain"),Published.IsEmpty() && !Host.HasMountedContainers());
     return true;
 }
 

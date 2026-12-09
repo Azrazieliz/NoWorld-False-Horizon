@@ -97,6 +97,8 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
     OutLease.Invalidate();
     Error.Reset();
     if (!IsInGameThread()) { Error = TEXT("Optional container operations require the game thread."); return false; }
+    if (bMutatingResidency) { Error = TEXT("Optional residency mutation cannot reenter an active lifecycle operation."); return false; }
+    TGuardValue<bool> Mutating(bMutatingResidency,true);
     TSet<FOGContentId> Visiting, Complete;
     TArray<FOGContentPackageRecord> Ordered;
     if (!BuildClosure(Id, Visiting, Complete, Ordered, Error)) return false;
@@ -130,6 +132,7 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
                 Existing->Record.InstallUri != Record.InstallUri ||
                 Existing->Container.VerificationIdentity != Container.VerificationIdentity ||
                 !FPaths::IsSamePath(Existing->Container.Filename, Container.Filename) ||
+                Existing->Container.Format != Container.Format ||
                 Existing->Container.MountOrder != Container.MountOrder ||
                 Existing->Container.ClaimedObjectPackages!=Container.ClaimedObjectPackages)
             { Error = TEXT("Mounted package changed; release consumers and unmount before reloading."); return false; }
@@ -138,8 +141,11 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
             if (CurrentDependencies.Num() != Existing->Dependencies.Num())
             { Error = TEXT("Mounted package dependency graph changed; release and reload it."); return false; }
             for (const auto& Dependency : CurrentDependencies)
-                if (!Existing->Dependencies.Contains(Dependency.DependencyPackageId))
-                { Error = TEXT("Mounted package dependency graph changed; release and reload it."); return false; }
+            {
+                const int32* MountedMinimum = Existing->Dependencies.Find(Dependency.DependencyPackageId);
+                if (!MountedMinimum || *MountedMinimum != Dependency.MinimumVersion)
+                { Error = TEXT("Mounted package dependency requirements changed; release and reload it."); return false; }
+            }
         }
         Containers.Add(MoveTemp(Container));
     }
@@ -169,7 +175,7 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
         FMounted Entry;
         Entry.Record = Record;
         Entry.Container = Containers[Index];
-        for (const auto& Dependency : Dependencies) Entry.Dependencies.Add(Dependency.DependencyPackageId);
+        for (const auto& Dependency : Dependencies) Entry.Dependencies.Add(Dependency.DependencyPackageId,Dependency.MinimumVersion);
         Mounted.Add(Record.PackageId, MoveTemp(Entry));
         MountSequence.Add(Record.PackageId);
         NewlyMounted.Add(Record.PackageId);
@@ -226,6 +232,15 @@ bool FOGOptionalPackageHost::Release(const FGuid& Lease, FString& Error)
     if (!IsInGameThread()) { Error = TEXT("Optional container operations require the game thread."); return false; }
     const TArray<FOGContentId>* Closure = Leases.Find(Lease);
     if (!Closure) { Error = TEXT("Unknown or already released optional container lease."); return false; }
+    // Release is intentionally allowed during publication/withdrawal callbacks: existing
+    // consumers may drop their references, but cannot change the mounted graph. Validate
+    // the whole closure before changing any count.
+    for (const FOGContentId& Id : *Closure)
+    {
+        const FMounted* Entry = Mounted.Find(Id);
+        if (!Entry || Entry->LeaseCount <= 0)
+        { Error = TEXT("Optional lease residency invariant failed; retain the lease for recovery."); return false; }
+    }
     for (const FOGContentId& Id : *Closure) --Mounted.FindChecked(Id).LeaseCount;
     Leases.Remove(Lease);
     return true;
@@ -235,6 +250,13 @@ bool FOGOptionalPackageHost::Unmount(const FOGContentId& Id, FString& Error)
 {
     Error.Reset();
     if (!IsInGameThread()) { Error = TEXT("Optional container operations require the game thread."); return false; }
+    if (bMutatingResidency) { Error = TEXT("Optional residency mutation cannot reenter an active lifecycle operation."); return false; }
+    TGuardValue<bool> Mutating(bMutatingResidency,true);
+    return UnmountInternal(Id,Error);
+}
+
+bool FOGOptionalPackageHost::UnmountInternal(const FOGContentId& Id,FString& Error)
+{
     FMounted* Entry = Mounted.Find(Id);
     if (!Entry) return true;
     if (Entry->LeaseCount != 0) { Error = TEXT("Optional container is still leased by a consumer."); return false; }
@@ -265,10 +287,13 @@ bool FOGOptionalPackageHost::Unmount(const FOGContentId& Id, FString& Error)
 bool FOGOptionalPackageHost::UnmountAll(FString& Error)
 {
     Error.Reset();
+    if (!IsInGameThread()) { Error = TEXT("Optional container operations require the game thread."); return false; }
+    if (bMutatingResidency) { Error = TEXT("Optional residency mutation cannot reenter an active lifecycle operation."); return false; }
+    TGuardValue<bool> Mutating(bMutatingResidency,true);
     if (HasOutstandingLeases()) { Error = TEXT("Release optional consumers before host shutdown."); return false; }
     const TArray<FOGContentId> Order = MountSequence;
     for (int32 Index = Order.Num() - 1; Index >= 0; --Index)
-        if (!Unmount(Order[Index], Error)) return false;
+        if (!UnmountInternal(Order[Index], Error)) return false;
     return true;
 }
 
@@ -289,7 +314,7 @@ void FOGOptionalPackageHost::RollbackMounts(const TArray<FOGContentId>& New, FSt
     for (int32 Index = New.Num() - 1; Index >= 0; --Index)
     {
         FString CleanupError;
-        if (!Unmount(New[Index], CleanupError)) Error += TEXT(" Mount rollback retained residency: ") + CleanupError;
+        if (!UnmountInternal(New[Index], CleanupError)) Error += TEXT(" Mount rollback retained residency: ") + CleanupError;
     }
 }
 
