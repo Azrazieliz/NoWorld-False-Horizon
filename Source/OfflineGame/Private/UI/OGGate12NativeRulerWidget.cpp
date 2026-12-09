@@ -1,4 +1,5 @@
 #include "UI/OGGate12NativeRulerWidget.h"
+#include "UI/OGReportPresentation.h"
 #include "UI/OGReactiveUiSubsystem.h"
 #include "UI/OGNativeUiStyle.h"
 #include "Misc/ScopeExit.h"
@@ -1693,6 +1694,19 @@ void UOGGate12NativeRulerWidget::BuildRecords()
     switch (RecordsSection)
     {
     case 0:
+    {
+        if (ExpandedReportOwner != Session->BoundRulerId)
+        {
+            ExpandedReportOwner = Session->BoundRulerId;
+            ExpandedReportId = FOGEntityId();
+        }
+        auto* Core = GI ? GI->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
+        auto* Store = Core ? Core->GetWorldStore() : nullptr;
+        if (!Core || !Store)
+        {
+            AddMessage(Detail, TEXT("World reports are unavailable."), 16, TextMuted);
+            break;
+        }
         AddMessage(Detail,
             FString::Printf(TEXT("%d verified reports / %d unacknowledged"),
                 Session->RecordsProjection.ReportCount,
@@ -1702,20 +1716,31 @@ void UOGGate12NativeRulerWidget::BuildRecords()
         {
             AddMessage(Detail, TEXT("No reports in this world."), 16, TextMuted);
         }
-        for (int32 Index = 0; Index < Session->ReportProjection.Num(); ++Index)
+        for (const FOGReportRecord& Report : Session->ReportProjection)
         {
-            const FOGReportRecord& Report = Session->ReportProjection[Index];
-            AddMessage(Detail,
-                FString::Printf(TEXT("%s | priority %d | world tick %lld | %s"),
-                    *Report.Category.ToString(), Report.Priority,
-                    Report.CreatedWorldTick,
-                    Report.bAcknowledged ? TEXT("READ") : TEXT("UNREAD")),
-                16, Report.bAcknowledged ? TextMuted : TextMain);
-            if (!Report.bAcknowledged)
-                AddAction(Detail, TEXT("ACKNOWLEDGE REPORT"),
-                    FString::Printf(TEXT("report/ack/%d"), Index));
+            FOGReportPresentation View;
+            const bool bExpanded = ExpandedReportId == Report.ReportId;
+            if (!FOGReportPresentation::Read(*Store, Session->BoundRulerId, Report, Core->GetCanonicalWorldTick(),
+                bExpanded, View, Error)) continue;
+
+            const FString Status = View.bUrgent ? TEXT("Urgent") : Report.bAcknowledged ? TEXT("Read") : TEXT("Unread");
+            AddMessage(Detail, View.Summary, 18, Report.bAcknowledged ? TextMuted : TextMain);
+            AddMessage(Detail, FString::Printf(TEXT("%s · World tick %lld"), *Status,
+                static_cast<long long>(Report.CreatedWorldTick)), 15, TextMuted);
+            if (View.DeadlineWorldTick >= 0)
+                AddMessage(Detail, FString::Printf(TEXT("Reclaim by World tick %lld"),
+                    static_cast<long long>(View.DeadlineWorldTick)), 16, TextMain);
+            if (bExpanded)
+            {
+                if (View.Analysis.IsEmpty()) AddMessage(Detail, TEXT("No further information is known."), 16, TextMuted);
+                for (const FString& Line : View.Analysis) AddMessage(Detail, Line, 16, TextMain);
+            }
+            const FString Key = Report.ReportId.ToString();
+            AddAction(Detail, bExpanded ? TEXT("CLOSE ANALYSIS") : TEXT("ANALYSIS"), TEXT("report/analysis/") + Key);
+            if (!Report.bAcknowledged) AddAction(Detail, TEXT("ACKNOWLEDGE REPORT"), TEXT("report/ack/") + Key);
         }
         break;
+    }
     case 1:
         if (Session->ChronicleProjection.IsEmpty())
             AddMessage(Detail, TEXT("No known Chronicle entries."), 16, TextMuted);
@@ -2174,12 +2199,22 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
         }
         else Error = TEXT("A verified character visual catalog is required.");
     }
-    else if (Action.StartsWith(TEXT("report/ack/")))
+    else if (Action.StartsWith(TEXT("report/ack/")) || Action.StartsWith(TEXT("report/analysis/")))
     {
-        const int32 Index = FCString::Atoi(*Action.Mid(11));
-        if (Session->ReportProjection.IsValidIndex(Index))
-            Session->AcknowledgeOwnedReport(
-                Session->ReportProjection[Index].ReportId, Error);
+        const bool bRead = Action.StartsWith(TEXT("report/ack/"));
+        const FString Prefix = bRead ? TEXT("report/ack/") : TEXT("report/analysis/");
+        FGuid Guid;
+        if (FGuid::Parse(Action.Mid(Prefix.Len()), Guid))
+        {
+            const FOGEntityId Id(Guid);
+            if (bRead) Session->AcknowledgeOwnedReport(Id, Error);
+            else if (Session->ReportProjection.ContainsByPredicate([&](const auto& Report)
+                { return Report.ReportId == Id && Report.OwnerEntityId == Session->BoundRulerId; }))
+            {
+                ExpandedReportOwner = Session->BoundRulerId;
+                ExpandedReportId = ExpandedReportId == Id ? FOGEntityId() : Id;
+            }
+        }
     }
     else if (Action == TEXT("records/back"))
     {

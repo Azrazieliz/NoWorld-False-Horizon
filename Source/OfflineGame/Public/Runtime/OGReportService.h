@@ -23,6 +23,9 @@ public:
 class OFFLINEGAME_API FOGReportService
 {
 public:
+    /** Existing dispatch and strategy priorities occupy 0 and 1. */
+    static constexpr int32 UrgentPriority = 2;
+
     explicit FOGReportService(IOGWorldStore& InStore)
         : Store(InStore)
     {

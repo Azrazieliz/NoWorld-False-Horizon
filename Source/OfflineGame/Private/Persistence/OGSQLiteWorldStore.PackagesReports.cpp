@@ -610,6 +610,57 @@ bool FOGSQLiteWorldStore::ListReportsByOwner(
     return true;
 }
 
+bool FOGSQLiteWorldStore::ListUnreadReportsByOwner(const FOGEntityId& Owner, int32 MinimumPriority,
+    TArray<FOGReportRecord>& Out, FString& Error) const
+{
+    Out.Reset();
+    Error.Reset();
+    if (!Owner.IsValid())
+    {
+        Error = TEXT("Unread reports require a valid local owner.");
+        return false;
+    }
+    sqlite3_stmt* Statement = nullptr;
+    const char* Sql = "SELECT report_entity_id FROM reports "
+        "WHERE owner_entity_id=? AND acknowledged_world_tick IS NULL AND priority>=? "
+        "ORDER BY priority DESC, created_world_tick DESC, report_entity_id ASC;";
+    if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
+    {
+        Error = LastError(TEXT("Prepare unread reports"));
+        return false;
+    }
+    if (!BindP14Text(Statement, 1, Owner.ToString()) || sqlite3_bind_int(Statement, 2, MinimumPriority) != SQLITE_OK)
+    {
+        Error = LastError(TEXT("Bind unread reports"));
+        sqlite3_finalize(Statement);
+        return false;
+    }
+
+    TArray<FOGEntityId> Ids;
+    int32 Step;
+    while ((Step = sqlite3_step(Statement)) == SQLITE_ROW)
+        Ids.Add(P14Entity(P14Text(Statement, 0)));
+    sqlite3_finalize(Statement);
+    if (Step != SQLITE_DONE)
+    {
+        Error = LastError(TEXT("Read unread reports"));
+        return false;
+    }
+    for (const FOGEntityId& Id : Ids)
+    {
+        bool bFound = false;
+        FOGReportRecord Report;
+        if (!Id.IsValid() || !TryReadReport(Id, bFound, Report, Error) || !bFound)
+        {
+            if (Error.IsEmpty()) Error = TEXT("An unread report became unavailable.");
+            Out.Reset();
+            return false;
+        }
+        Out.Add(MoveTemp(Report));
+    }
+    return true;
+}
+
 bool FOGSQLiteWorldStore::UpsertReportDelivery(
     const FOGReportDeliveryRecord& Delivery,
     FString& OutError)

@@ -8873,6 +8873,8 @@ void AOGWorldPresentationHud::DrawHUD()
         Character && Character->IsFoundationSettingsOpen();
     const bool bPauseOpen =
         Character && Character->IsFoundationPauseMenuOpen();
+    SynchronizeUrgentReportOverlay(!bSettingsOpen && !bPauseOpen &&
+        FoundationSurface != TEXT("opening"));
     if (NativeBattleWidget && (!Character || !NativeBattleWidget->IsForCharacter(Character) ||
         FoundationSurface!=TEXT("world") || bSettingsOpen || bPauseOpen || bInteractionMenuOpen ||
         !Character->HasNativeOwnedLuminousEncounter()))

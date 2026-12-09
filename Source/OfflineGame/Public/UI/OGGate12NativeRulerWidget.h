@@ -165,6 +165,8 @@ private:
     bool bDevelopmentQaViewerOpen = false;
     // -1 is the four-destination Records hub; selecting a card opens a full page.
     int32 RecordsSection = -1;
+    FOGEntityId ExpandedReportId;
+    FOGEntityId ExpandedReportOwner;
     FOGEntityId GachaContextRulerId;
     FOGContentId GachaContextBannerId;
     TArray<FOGContentId> VisibleGachaBannerIds;

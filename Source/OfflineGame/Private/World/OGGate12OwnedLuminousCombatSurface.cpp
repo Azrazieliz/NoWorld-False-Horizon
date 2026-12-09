@@ -460,6 +460,8 @@ void AOGWorldPresentationHud::EndPlay(const EEndPlayReason::Type Reason)
 {
     SynchronizeMobileSettingsOverlay(nullptr, false);
     MobileSettingsOverlay = nullptr;
+    SynchronizeUrgentReportOverlay(false);
+    UrgentReportOverlay = nullptr;
     if (NativeBattleWidget) { NativeBattleWidget->RemoveFromParent(); NativeBattleWidget=nullptr; }
     Super::EndPlay(Reason);
 }

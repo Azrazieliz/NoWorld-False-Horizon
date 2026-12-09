@@ -1169,6 +1169,8 @@ private:
     UPROPERTY(Transient) TObjectPtr<class UOGNativeInteractionWidget> NativeInteractionWidget;
     UPROPERTY(Transient) TObjectPtr<class UOGNativeBattleWidget> NativeBattleWidget;
     void CloseNativeInteractionSurface();
+    void SynchronizeUrgentReportOverlay(bool bShow);
+    UPROPERTY(Transient) TObjectPtr<class UOGUrgentReportWidget> UrgentReportOverlay;
     /** Native editable opening: preserves existing Canvas events/saves. */
     void SynchronizeGate12NativeOpeningUMG(bool bShouldShow);
 

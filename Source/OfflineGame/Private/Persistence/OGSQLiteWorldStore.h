@@ -373,6 +373,8 @@ public:
         const FOGEntityId&, bool&, FOGReportRecord&, FString&) const override;
     virtual bool ListReportsByOwner(
         const FOGEntityId&, TArray<FOGReportRecord>&, FString&) const override;
+    virtual bool ListUnreadReportsByOwner(const FOGEntityId& Owner, int32 MinimumPriority,
+        TArray<FOGReportRecord>& Out, FString& Error) const override;
     virtual bool UpsertReportDelivery(
         const FOGReportDeliveryRecord&, FString&) override;
     virtual bool TryReadReportDelivery(
