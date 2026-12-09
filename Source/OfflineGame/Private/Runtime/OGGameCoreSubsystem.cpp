@@ -1,4 +1,7 @@
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "Runtime/OGPlayerProfileSettings.h"
 #include "World/OGWorldSimulationReceiver.h"
 #include "World/OGGatheringDispatch.h"
@@ -242,6 +245,13 @@ bool UOGGameCoreSubsystem::InitializeCanonicalClock(FString& OutError)
             return false;
         }
     }
+    // Definition publication must precede offline simulation and ordinary
+    // gameplay consumers. Missing optional bytes preserve their saved history.
+    if (!RestoreActivatedDefinitionPackages(OutError))
+    {
+        ReleaseCanonicalRuntime();
+        return false;
+    }
     StrategicRuntime->RegisterClockResolvers(*CanonicalClock);
     if (!FOGGatheringDispatch::AttachClock(*WorldStore,*CanonicalClock,OutError))
     {
@@ -312,6 +322,52 @@ bool UOGGameCoreSubsystem::InstallVerifiedOptionalPackage(
         *WorldStore, Expected, SourcePak, OutInstallUri, OutError);
 }
 
+bool UOGGameCoreSubsystem::RestoreActivatedDefinitionPackages(FString& Error)
+{
+    DefinitionPackageRestoreFailures.Reset();
+    TArray<FOGContentPackageRecord> Packages;
+    if (!WorldStore || !OptionalPackageHost || !WorldStore->ListContentPackageRecords(Packages,Error)) return false;
+    Packages.Sort([](const FOGContentPackageRecord& A,const FOGContentPackageRecord& B)
+    {return A.PackageId.ToString()<B.PackageId.ToString();});
+    for (const auto& Package:Packages)
+    {
+        if (!Package.bActivated || Package.InstallUri.IsEmpty() || Package.InstallUri.StartsWith(TEXT("embedded:"))) continue;
+        TSharedPtr<FJsonObject> Root;
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Package.ManifestJson),Root) || !Root)
+        {
+            DefinitionPackageRestoreFailures.Add(Package.PackageId,TEXT("Activated package manifest is unreadable."));
+            continue;
+        }
+        const TArray<TSharedPtr<FJsonValue>>* Bundles=nullptr;
+        if (!Root->HasField(TEXT("definition_bundles"))) continue;
+        if (!Root->TryGetArrayField(TEXT("definition_bundles"),Bundles) || !Bundles)
+        {
+            DefinitionPackageRestoreFailures.Add(Package.PackageId,TEXT("Activated definition bundle manifest is invalid."));
+            continue;
+        }
+        if (Bundles->IsEmpty()) continue;
+        FString Failure; FGuid Lease;
+        if (!OptionalPackageHost->Acquire(Package.PackageId,Lease,Failure) ||
+            !OptionalPackageHost->Release(Lease,Failure))
+            DefinitionPackageRestoreFailures.Add(Package.PackageId,Failure);
+    }
+    for (const auto& Pair:DefinitionPackageRestoreFailures)
+        UE_LOG(LogOfflineGame,Warning,TEXT("Optional definition publication unavailable for %s: %s"),
+            *Pair.Key.ToString(),*Pair.Value);
+    Error.Reset(); return true;
+}
+
+bool UOGGameCoreSubsystem::ActivateInstalledDefinitionPackage(const FOGContentId& Id,FString& Error)
+{
+    Error.Reset();
+    if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !OptionalPackageHost)
+    { Error=TEXT("Definition activation requires the ready canonical content host."); return false; }
+    FGuid Lease;
+    if (!OptionalPackageHost->Acquire(Id,Lease,Error) || !OptionalPackageHost->Release(Lease,Error))
+    { DefinitionPackageRestoreFailures.Add(Id,Error); return false; }
+    DefinitionPackageRestoreFailures.Remove(Id); return true;
+}
+
 bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
 {
     if (OwnedLuminousTurnBattle && WorldStore && WorldStore->IsOpen())
@@ -352,6 +408,7 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
         }
         OptionalPackageHost.Reset();
     }
+    DefinitionPackageRestoreFailures.Reset();
     if (InstalledPackageProvider)
     {
         // Callbacks borrow this provider. Clear them only after safe unmount and

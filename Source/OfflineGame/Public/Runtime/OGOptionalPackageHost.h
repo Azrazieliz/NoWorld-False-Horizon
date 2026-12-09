@@ -13,6 +13,8 @@ struct OFFLINEGAME_API FOGOptionalPackageContainer
     FName Format = FName(TEXT("pak"));
     int32 MountOrder = 0;
     FString VerificationIdentity;
+    /** Exact declared native bundle/map package paths, from trusted installation data. */
+    TArray<FName> ClaimedObjectPackages;
 };
 
 struct OFFLINEGAME_API FOGOptionalPackageHostCallbacks

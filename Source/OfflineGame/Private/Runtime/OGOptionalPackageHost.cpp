@@ -110,11 +110,18 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
         {
             if (!Container.Filename.IsEmpty() && Existing.Key != Record.PackageId && FPaths::IsSamePath(Existing.Value.Container.Filename, Container.Filename))
             { Error = TEXT("Two package identities cannot own the same mounted container."); return false; }
+            if (Existing.Key!=Record.PackageId)
+                for (const auto& Claim:Container.ClaimedObjectPackages)
+                    if (Existing.Value.Container.ClaimedObjectPackages.Contains(Claim))
+                    { Error=TEXT("Installed package attempts to shadow a mounted definition/map: ")+Claim.ToString(); return false; }
         }
         for (const FOGOptionalPackageContainer& Previous : Containers)
         {
             if (!Container.Filename.IsEmpty() && FPaths::IsSamePath(Previous.Filename, Container.Filename))
             { Error = TEXT("Dependency closure assigns one container to multiple package identities."); return false; }
+            for (const auto& Claim:Container.ClaimedObjectPackages)
+                if (Previous.ClaimedObjectPackages.Contains(Claim))
+                { Error=TEXT("Dependency closure contains ambiguous native definition/map ownership: ")+Claim.ToString(); return false; }
         }
         if (const FMounted* Existing = Mounted.Find(Record.PackageId))
         {
@@ -123,7 +130,8 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
                 Existing->Record.InstallUri != Record.InstallUri ||
                 Existing->Container.VerificationIdentity != Container.VerificationIdentity ||
                 !FPaths::IsSamePath(Existing->Container.Filename, Container.Filename) ||
-                Existing->Container.MountOrder != Container.MountOrder)
+                Existing->Container.MountOrder != Container.MountOrder ||
+                Existing->Container.ClaimedObjectPackages!=Container.ClaimedObjectPackages)
             { Error = TEXT("Mounted package changed; release consumers and unmount before reloading."); return false; }
             TArray<FOGPackageDependencyRecord> CurrentDependencies;
             if (!Store.ListPackageDependencies(Record.PackageId, CurrentDependencies, Error)) return false;

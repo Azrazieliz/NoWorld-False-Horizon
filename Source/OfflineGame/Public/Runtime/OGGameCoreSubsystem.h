@@ -240,6 +240,10 @@ public:
     // installation data, never from an imported world/package record.
     bool InstallVerifiedOptionalPackage(const FOGTrustedOptionalPackageInstall& Expected,
         const FString& SourcePak, FString& OutInstallUri, FString& OutError);
+    /** Explicit activation, independent of byte installation and owned history. */
+    bool ActivateInstalledDefinitionPackage(const FOGContentId& PackageId,FString& OutError);
+    /** Packages that could not be re-admitted on reopening; canonical records are preserved. */
+    const TMap<FOGContentId,FString>& GetDefinitionPackageRestoreFailures() const { return DefinitionPackageRestoreFailures; }
     FOGOptionalPackageHost* GetOptionalPackageHost() const
     {
         return (bCoreReady || bReleasingCanonicalRuntime) ? OptionalPackageHost.Get() : nullptr;
@@ -324,6 +328,8 @@ private:
     TUniquePtr<FOGFoundationStrategicRuntime> StrategicRuntime;
     TSharedPtr<FOGLocallyInstalledPackageProvider> InstalledPackageProvider;
     TUniquePtr<FOGOptionalPackageHost> OptionalPackageHost;
+    TMap<FOGContentId,FString> DefinitionPackageRestoreFailures;
+    bool RestoreActivatedDefinitionPackages(FString& Error);
     FOGOptionalPackageHostCallbacks OptionalPackageCallbacks;
     bool bOptionalPackageHostConfigured = false;
     FOGPerformanceTelemetry PerformanceTelemetry;

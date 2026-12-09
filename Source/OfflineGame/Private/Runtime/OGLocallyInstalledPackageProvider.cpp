@@ -1,4 +1,5 @@
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
+#include "UObject/UObjectGlobals.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "World/OGWorldRegionManifest.h"
 #include "Runtime/OGPackageManagerService.h"
@@ -202,6 +203,22 @@ bool FOGLocallyInstalledPackageProvider::Resolve(const FOGContentPackageRecord& 
     TSharedPtr<FJsonObject> Receipt;
     FString Json;
     if (!ReadReceipt(Root, Package, Receipt, Json, Error)) return false;
+    TArray<FSoftObjectPath> Bundles;
+    TArray<FOGPackagedWorldRegion> Regions;
+    if (!ParseBundlePaths(Package.ManifestJson,Bundles,Error) ||
+        !FOGWorldRegionManifest::Parse(Package.ManifestJson,Regions,Error)) return false;
+    Container.ClaimedObjectPackages.Reset();
+    const auto Claim=[&](const FSoftObjectPath& Path)
+    {
+        const FName Key(*Path.GetLongPackageName());
+        if (Container.ClaimedObjectPackages.Contains(Key)) return false;
+        Container.ClaimedObjectPackages.Add(Key); return true;
+    };
+    for (const auto& Path:Bundles) if (!Claim(Path))
+    { Error=TEXT("Duplicate native object package claim in trusted definition manifest."); return false; }
+    for (const auto& Region:Regions)
+        Container.ClaimedObjectPackages.AddUnique(FName(*Region.Level.GetLongPackageName()));
+    Container.ClaimedObjectPackages.Sort(FNameLexicalLess());
     Container.Filename = Receipt->GetStringField(TEXT("path"));
     Container.Format = FName(TEXT("pak"));
     Container.MountOrder = Receipt->GetIntegerField(TEXT("mount_order"));
@@ -214,7 +231,8 @@ bool FOGLocallyInstalledPackageProvider::Verify(const FOGContentPackageRecord& P
 {
     FOGOptionalPackageContainer Resolved;
     if (!Resolve(Package, Resolved, Error) || Resolved.VerificationIdentity != Container.VerificationIdentity ||
-        !FPaths::IsSamePath(Resolved.Filename, Container.Filename))
+        !FPaths::IsSamePath(Resolved.Filename, Container.Filename) ||
+        Resolved.ClaimedObjectPackages!=Container.ClaimedObjectPackages)
     { if (Error.IsEmpty()) Error = TEXT("Installation provenance changed during optional acquisition."); return false; }
     if (HasIoStoreCompanion(Container.Filename))
     { Error = TEXT("IoStore companions are unsupported by the optional pak host."); return false; }
@@ -242,6 +260,9 @@ bool FOGLocallyInstalledPackageProvider::CanTakeOwnership(const FOGOptionalPacka
 {
     FPakPlatformFile* Backend = PakBackend();
     if (!Backend) { Error = TEXT("Engine pak platform file is unavailable."); return false; }
+    for (const FName Key:Container.ClaimedObjectPackages)
+        if (FPackageName::DoesPackageExist(Key.ToString()) || FindPackage(nullptr,*Key.ToString()))
+        { Error=TEXT("Optional content cannot shadow a resident or base native package: ")+Key.ToString(); return false; }
     TArray<FString> Mounted;
     Backend->GetMountedPakFilenames(Mounted);
     for (const FString& Filename : Mounted)
