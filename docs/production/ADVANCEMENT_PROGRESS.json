@@ -5302,23 +5302,38 @@
   },
   "architectural_reconciliation_20261209": {
     "date": "2026-12-09",
-    "status": "PARTIAL_SOURCE_RECONCILIATION",
+    "status": "SUBSTANTIAL_SOURCE_RECONCILIATION_OPEN",
     "branch": "work/noworld-architecture-reconciliation-20261209",
     "base": "9874b19a9ce759f7f4d8e25c0b9e4129391ac4e5",
     "source_commits": [
       "be677c0975a65bba218c0823503003a2d8a84b17",
       "fe44e97edac25991490c9b72bea567c943ba305a",
       "ba0ece5c397014edb3717a7a9f916443e882686d",
-      "0472f44b61ff530c4895b0795597655012ede399"
+      "0472f44b61ff530c4895b0795597655012ede399",
+      "f519638298ee3ef615f928f4be64e287c028d17e",
+      "319898f11eaa65dfc56f70c86a9acadafc7588e5",
+      "8ec4c03b44a690f1f20f414bf4e7d772b52f1600",
+      "43ade76f573af2355714c9606967b5969d00ea5c",
+      "27f8255d60fec80a4489ae586c0b55458b35fc72",
+      "c50e45a51b55eb3b91c73cc785c55150fb1be83d",
+      "956e16e1d8d2d03a31eea73c3144781ae4162c44",
+      "08e043bb6c65735395b0fe27a7812fde7b439d6f",
+      "d9dee2193f9000b7895535dfe49a6ab164887364",
+      "9012050f7e0330c39e19e27c24090dd7ab3ca0ce",
+      "73a6e164bdad0b9782da128bcc673318badaf7b2",
+      "2017577329bde65e0e65177a45a28f838a435cfb"
     ],
     "record": "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md",
     "organization": "ARCHITECTURAL_DOMAINS_NOT_GATES",
     "platform": "ANDROID_ONLY",
-    "source_changes": "Native command and kit provider boundaries; optional legacy asset build prerequisites; World entry readiness and legacy R1 disabled by default",
-    "remaining": "Specialized execution/recovery, character admission, hard references, package-driven World and runtime lifecycle; complete requirement reconciliation",
+    "source_changes": "Exact-version native dispatch and family authority/state/checkpoints; generic owned-body and environment providers; verified optional definition/map admission and residency; externalized visual and motion declarations; separated legacy cook/staging; configured boot carrier; regression source.",
+    "remaining": "Full clause-by-clause authority reconciliation, Constitution/capability causal integration, universal mechanical content execution and remaining legacy UI/World/consumer dependencies; complete native asset ownership/residency and update/rollback closure; separate native compilation/package/device qualification.",
     "native_compiled": false,
     "tests_executed": false,
     "apk_delivered": false,
-    "owner_acceptance": "FOUNDATION_HISTORICAL_ONLY; LATER_GAMEPLAY_NOT_OWNER_TESTED_NO_USABLE_APP_DELIVERED"
+    "owner_acceptance": "FOUNDATION_HISTORICAL_ONLY; LATER_GAMEPLAY_NOT_OWNER_TESTED_NO_USABLE_APP_DELIVERED",
+    "source_checkpoint": "2017577329bde65e0e65177a45a28f838a435cfb",
+    "source_assets_deleted": false,
+    "numerical_rules_changed": false
   }
 }
