@@ -100,8 +100,30 @@ public:
         FOGCharacterConstitutionProjection& Out,FString& Error) const;
 };
 
+/** Value-only committed constitution plus exact published definition consumers.
+ * No Actor, skeletal mesh or traversal component is necessary. A caller retaining
+ * this snapshot must release its consumers before the optional package host ends.
+ * A successful query with bHasConstitution=false means no authored constitution
+ * was declared by available source; an unavailable required source is an error. */
+struct OFFLINEGAME_API FOGCommittedCharacterConstitution
+{
+    FOGContentId ProfileId, DefinitionId;
+    FName EntityKind;
+    bool bHasConstitution=false;
+    FOGCharacterConstitutionProjection Projection;
+    TArray<TUniquePtr<FOGDefinitionConsumerLease>> Consumers;
+};
+
+class OFFLINEGAME_API FOGCharacterConstitutionQuery
+{
+public:
+    static bool ResolveCommitted(IOGWorldStore& Store,const FOGFoundationCharacterContext& Context,
+        FOGOptionalPackageHost* Host,FOGCommittedCharacterConstitution& Out,FString& Error);
+};
+
 /** The existing system binding owns the package closure. This receiver projects
- * committed physical state into the actor's existing native traversal component. */
+ * committed physical state independently of movement and attaches the existing
+ * native traversal consumer when the authored actor actually has one. */
 UCLASS(ClassGroup=(OfflineGame))
 class OFFLINEGAME_API UOGCharacterConstitutionReceiver : public UOGDefinitionReceiverComponent
 {
@@ -125,6 +147,6 @@ private:
     FOGCanonicalReadStamp CachedStamp;
     int64 CachedLibraryRevision=-1;
     FOGCharacterConstitutionProjection Cached;
-    bool bHasCache=false,bActive=false;
+    bool bHasCache=false,bActive=false,bTraversalExpected=false;
     bool RefreshProjection(FString& Error);
 };

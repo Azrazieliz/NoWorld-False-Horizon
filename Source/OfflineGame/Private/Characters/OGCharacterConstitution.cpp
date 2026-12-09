@@ -7,6 +7,7 @@
 #include "Serialization/JsonSerializer.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "UObject/StrongObjectPtr.h"
 
 namespace
 {
@@ -254,6 +255,61 @@ bool UOGCharacterConstitutionDefinition::Evaluate(const FOGFoundationCharacterPh
     Out=MoveTemp(Candidate); return true;
 }
 
+bool FOGCharacterConstitutionQuery::ResolveCommitted(IOGWorldStore& Store,
+    const FOGFoundationCharacterContext& Context,FOGOptionalPackageHost* Host,
+    FOGCommittedCharacterConstitution& Out,FString& Error)
+{
+    Out=FOGCommittedCharacterConstitution(); Error.Reset();
+    if (!IsInGameThread() || !Store.IsOpen() || Store.IsWriteTransactionActive())
+        return Fail(Error,TEXT("Constitution requires a committed canonical read on the game thread."));
+    auto* Library=UOGDefinitionLibrary::Get();
+    if (Library) Library->EnsureDiscovered();
+    const int64 Revision=Library?Library->GetRevision():-1;
+    FOGCanonicalReadStamp Stamp;
+    const bool HasStamp=Store.TryGetCanonicalReadStamp(Stamp);
+    FOGFoundationCharacterPhysicalProjection Physical;
+    FOGCommittedCharacterConstitution Candidate;
+    if (!FOGFoundationCharacterRuntime(Store).ProjectPhysicalState(Context,Physical,Error)) return false;
+    Candidate.EntityKind=Physical.EntityKind;
+    bool SourceAvailable=false;
+    if (!UOGSystemBindingComponent::ResolveCanonicalProfile(Store,Physical.Context.EntityId,
+        Physical.EntityStateJson,Candidate.ProfileId,Error,&SourceAvailable)) return false;
+    if (!SourceAvailable)
+        return Fail(Error,TEXT("Exact canonical character composition source is unavailable."));
+    if (Candidate.ProfileId.IsValid())
+    {
+        if (!Library) return Fail(Error,TEXT("Published constitution library is unavailable."));
+        TStrongObjectPtr<UOGSystemBindingDefinition> Profile(
+            Cast<UOGSystemBindingDefinition>(Library->Resolve(TEXT("binding"),Candidate.ProfileId)));
+        if (!Profile.IsValid() || !Profile->ValidateDefinition(Error))
+            return Fail(Error,TEXT("Declared canonical composition is unavailable or invalid."));
+        auto ProfileLease=Library->AcquireConsumer(TEXT("binding"),Candidate.ProfileId,Profile.Get(),Host,Error);
+        if (!ProfileLease) return false;
+        Candidate.Consumers.Add(MoveTemp(ProfileLease));
+        for (const auto& Entry:Profile->Bindings)
+        {
+            if (Entry.Definition.System!=TEXT("constitution")) continue;
+            if (Candidate.bHasConstitution || !Entry.ReceiverClass ||
+                !Entry.ReceiverClass->IsChildOf(UOGCharacterConstitutionReceiver::StaticClass()))
+                return Fail(Error,TEXT("Canonical composition has ambiguous or incompatible constitution authority."));
+            TStrongObjectPtr<UOGCharacterConstitutionDefinition> Definition(
+                Cast<UOGCharacterConstitutionDefinition>(Library->Resolve(TEXT("constitution"),Entry.Definition.Id)));
+            if (!Definition.IsValid())
+                return Fail(Error,TEXT("Declared canonical constitution is unavailable."));
+            auto Lease=Library->AcquireConsumer(TEXT("constitution"),Entry.Definition.Id,Definition.Get(),Host,Error);
+            if (!Lease || !Definition->Evaluate(Physical,Candidate.Projection,Error)) return false;
+            Candidate.Consumers.Add(MoveTemp(Lease));
+            Candidate.DefinitionId=Entry.Definition.Id; Candidate.bHasConstitution=true;
+        }
+    }
+    FOGCanonicalReadStamp After;
+    if (!Store.IsOpen() || Store.IsWriteTransactionActive() ||
+        (Library && Library->GetRevision()!=Revision) ||
+        (HasStamp && (!Store.TryGetCanonicalReadStamp(After) || After!=Stamp)))
+        return Fail(Error,TEXT("Canonical state or published definitions changed during constitution evaluation."));
+    Out=MoveTemp(Candidate); return true;
+}
+
 UOGCharacterConstitutionReceiver::UOGCharacterConstitutionReceiver()
 {
     AcceptedSystem=TEXT("constitution"); ExclusiveChannels.Add(TEXT("character.constitution"));
@@ -268,26 +324,28 @@ bool UOGCharacterConstitutionReceiver::PrepareDefinition_Implementation(UDataAss
         !Runtime || !Runtime->IsCoreReady() || !Store || !Store->IsOpen() || Store->IsWriteTransactionActive())
         return Fail(Error,TEXT("Constitution preparation requires committed canonical state and its authored definition."));
     TArray<UOGTraversalCapabilityComponent*> Components; Owner->GetComponents(Components);
-    if (Components.Num()!=1 || !IsValid(Components[0]))
-        return Fail(Error,TEXT("Constitution receiver requires one actual native traversal capability component."));
+    if (Components.Num()>1 || (Components.Num()==1 && !IsValid(Components[0])))
+        return Fail(Error,TEXT("Constitution receiver cannot choose between ambiguous native traversal consumers."));
     FOGFoundationCharacterContext Selected; Selected.EntityId=Context.EntityId;
     FOGFoundationCharacterPhysicalProjection Physical;
     FOGCharacterConstitutionProjection Projection;
     if (!FOGFoundationCharacterRuntime(*Store).ProjectPhysicalState(Selected,Physical,Error) ||
         Physical.EntityKind!=Context.EntityKind || !Definition->Evaluate(Physical,Projection,Error)) return false;
-    Prepared=Definition; Traversal=Components[0]; Core=Runtime;
+    Prepared=Definition; Core=Runtime; bTraversalExpected=Components.Num()==1;
+    Traversal=bTraversalExpected?Components[0]:nullptr;
     BoundContext=Context; Cached=MoveTemp(Projection); bHasCache=false; return true;
 }
 void UOGCharacterConstitutionReceiver::ActivateDefinition_Implementation()
 {
-    if (!Prepared || !Traversal.IsValid() || !Core.IsValid()) return;
-    bActive=Traversal->AttachConstitution(this);
+    if (!Prepared || !Core.IsValid() || (bTraversalExpected && !Traversal.IsValid())) return;
+    bActive=!bTraversalExpected || Traversal->AttachConstitution(this);
     FString Error;
     if (bActive && !RefreshProjection(Error))
-    { Traversal->DetachConstitution(this); bActive=false; }
+    { if (Traversal.IsValid()) Traversal->DetachConstitution(this); bActive=false; }
 }
 bool UOGCharacterConstitutionReceiver::IsConstitutionActive() const
-{ return bActive && IsRegistered() && Traversal.IsValid() && Traversal->OwnsConstitution(this); }
+{ return bActive && IsRegistered() &&
+    (!bTraversalExpected || (Traversal.IsValid() && Traversal->OwnsConstitution(this))); }
 bool UOGCharacterConstitutionReceiver::RefreshProjection(FString& Error)
 {
     Error.Reset();
@@ -312,19 +370,17 @@ bool UOGCharacterConstitutionReceiver::RefreshProjection(FString& Error)
         return true;
     bHasCache=false;
     FOGFoundationCharacterContext Selected; Selected.EntityId=BoundContext.EntityId;
-    FOGFoundationCharacterPhysicalProjection Physical;
-    FOGContentId ProfileId;
-    if (!FOGFoundationCharacterRuntime(*Store).ProjectPhysicalState(Selected,Physical,Error) ||
-        Physical.EntityKind!=BoundContext.EntityKind ||
-        !UOGSystemBindingComponent::ResolveCanonicalProfile(*Store,Selected.EntityId,Physical.EntityStateJson,ProfileId,Error))
+    FOGCommittedCharacterConstitution Resolved;
+    if (!FOGCharacterConstitutionQuery::ResolveCommitted(*Store,Selected,Core->GetOptionalPackageHost(),Resolved,Error))
         return false;
-    if (ProfileId!=BoundContext.ProfileId)
+    if (!Resolved.bHasConstitution || Resolved.EntityKind!=BoundContext.EntityKind ||
+        Resolved.ProfileId!=BoundContext.ProfileId || Resolved.DefinitionId!=Prepared->DefinitionId)
     {
         if (auto* Binding=GetOwner()->FindComponentByClass<UOGSystemBindingComponent>())
             Binding->RequestCanonicalRefresh();
         return Fail(Error,TEXT("Canonical body composition changed; rebind before using its capabilities."));
     }
-    if (!Prepared->Evaluate(Physical,Cached,Error)) return false;
+    Cached=MoveTemp(Resolved.Projection);
     if (!Core.IsValid() || Core->GetWorldStore()!=Store || !Core->IsCoreReady() || Store->IsWriteTransactionActive() ||
         Library->GetRevision()!=Revision)
         return Fail(Error,TEXT("Canonical constitution changed during projection."));
@@ -353,7 +409,7 @@ TArray<FName> UOGCharacterConstitutionReceiver::ReadCapabilities()
 void UOGCharacterConstitutionReceiver::ReleaseDefinition_Implementation()
 {
     if (Traversal.IsValid()) Traversal->DetachConstitution(this);
-    bActive=false; bHasCache=false; Cached={}; CachedStore=nullptr;
+    bActive=false; bHasCache=false; bTraversalExpected=false; Cached={}; CachedStore=nullptr;
     Prepared=nullptr; Traversal.Reset(); Core.Reset();
 }
 void UOGCharacterConstitutionReceiver::EndPlay(const EEndPlayReason::Type Reason)

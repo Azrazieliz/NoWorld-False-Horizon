@@ -7,6 +7,8 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
 #include "UObject/StrongObjectPtr.h"
+#include "UObject/Package.h"
+#include "Misc/ScopeExit.h"
 
 namespace
 {
@@ -168,6 +170,65 @@ bool FOGCanonicalConstitutionTraversalFallbackTest::RunTest(const FString&)
     Native->UseLegacyCapabilitySource();
     TestTrue(TEXT("Explicit legacy selection restores previous authored baseline"),Native->HasCapability(FOGTraversalCapabilityIds::Climb));
     TestFalse(TEXT("Rejected grant did not mutate fallback source"),Native->HasCapability(FOGTraversalCapabilityIds::Flight));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCommittedConstitutionWithoutActorTest,
+    "OfflineGame.Foundation.Character.Constitution.CommittedQueryWithoutActor",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOGCommittedConstitutionWithoutActorTest::RunTest(const FString&)
+{
+    FConstitutionFixture F; if (!F.Open()) return false;
+    auto* Library=UOGDefinitionLibrary::Get();
+    if (!TestNotNull(TEXT("Published definition library"),Library)) return false;
+    Library->EnsureDiscovered();
+    FOGCommittedCharacterConstitution Result;
+    TestTrue(TEXT("No invented constitution for an individual with no authored profile"),
+        FOGCharacterConstitutionQuery::ResolveCommitted(F.Store,F.Context,nullptr,Result,F.Error));
+    TestFalse(TEXT("Absence is not a fabricated body"),Result.bHasConstitution);
+    const FString Suffix=FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    auto* Package=CreatePackage(*(TEXT("/Game/NoWorldQualification/Constitution_")+Suffix));
+    auto* Body=NewObject<UOGCharacterConstitutionDefinition>(Package,TEXT("Body"),RF_Public|RF_Standalone);
+    Body->DefinitionId=FOGContentId(TEXT("test:constitution.body.")+Suffix);
+    Body->BodyPlanId=FOGContentId(TEXT("test:constitution.plan.")+Suffix);
+    Body->OriginalSourceReference=TEXT("isolated headless constitution regression");
+    FOGConstitutionPart Part; Part.PartId=Id(TEXT("test:headless.part"));
+    Part.ProvidedCapabilities.Add(TEXT("Test.HeadlessFunction")); Body->Parts.Add(Part);
+    auto Disable=Claim(TEXT("test:headless.injury"),TEXT("Test.HeadlessFunction"),false);
+    FOGConstitutionCondition Injury; Injury.Kind=EOGConstitutionConditionKind::InjurySeverity;
+    Injury.MinimumInjuryBps=5000; Disable.Conditions.Add(Injury); Body->Claims.Add(Disable);
+    auto* Profile=NewObject<UOGSystemBindingDefinition>(Package,TEXT("Profile"),RF_Public|RF_Standalone);
+    Profile->DefinitionId=FOGContentId(TEXT("test:constitution.profile.")+Suffix);
+    FOGSystemBindingEntry Binding; Binding.Slot=TEXT("body"); Binding.Definition.System=TEXT("constitution");
+    Binding.Definition.Id=Body->DefinitionId; Binding.ReceiverClass=UOGCharacterConstitutionReceiver::StaticClass();
+    Profile->Bindings.Add(Binding);
+    auto* Bundle=NewObject<UOGDefinitionBundle>(Package,TEXT("Bundle"),RF_Public|RF_Standalone);
+    Bundle->BundleId=FOGContentId(TEXT("test:constitution.bundle.")+Suffix);
+    FOGDefinitionAssetEntry B; B.System=TEXT("constitution"); B.Id=Body->DefinitionId; B.Asset=Body;
+    FOGDefinitionAssetEntry P; P.System=TEXT("binding"); P.Id=Profile->DefinitionId; P.Asset=Profile;
+    Bundle->Assets={B,P};
+    if (!TestTrue(TEXT("Publish shared body and binding"),Library->InstallBundle(Bundle,F.Error))) return false;
+    bool bPublished=true;
+    ON_SCOPE_EXIT { if (bPublished) { FString Cleanup; Library->RemoveBundle(Bundle->BundleId,Cleanup); } };
+    FString State=FString::Printf(TEXT("{\"system_binding_id\":\"%s\"}"),*Profile->DefinitionId.ToString());
+    if (!F.Store.UpsertEntity(F.Entity,TEXT("ruler"),1,State,F.Error)) return false;
+    if (!TestTrue(TEXT("Actual canonical body resolves with no Actor"),FOGCharacterConstitutionQuery::ResolveCommitted(
+        F.Store,F.Context,nullptr,Result,F.Error))) return false;
+    TestTrue(TEXT("Exact definition and committed capability retained"),Result.bHasConstitution &&
+        Result.DefinitionId==Body->DefinitionId && Result.Projection.Capabilities.Contains(TEXT("Test.HeadlessFunction")));
+    TestEqual(TEXT("Both exact published consumers are owned"),Result.Consumers.Num(),2);
+    Result=FOGCommittedCharacterConstitution();
+    FOGFoundationCharacterRuntime Runtime(F.Store);
+    if (!Runtime.SetInjury(F.Context,TEXT("wounded"),8000,F.Witness,4,F.Error)) return false;
+    if (!TestTrue(TEXT("Recompute committed physical state without Actor"),FOGCharacterConstitutionQuery::ResolveCommitted(
+        F.Store,F.Context,nullptr,Result,F.Error))) return false;
+    TestFalse(TEXT("Injury affects shared capability regardless of actor streaming"),
+        Result.Projection.Capabilities.Contains(TEXT("Test.HeadlessFunction")));
+    Result=FOGCommittedCharacterConstitution();
+    if (!TestTrue(TEXT("Withdraw shared test definitions"),Library->RemoveBundle(Bundle->BundleId,F.Error))) return false;
+    bPublished=false;
+    TestFalse(TEXT("Declared but withdrawn body must not silently become absent"),
+        FOGCharacterConstitutionQuery::ResolveCommitted(F.Store,F.Context,nullptr,Result,F.Error));
+    TestTrue(TEXT("Failed query publishes no projection or consumers"),!Result.bHasConstitution && Result.Consumers.IsEmpty());
     return true;
 }
 #endif
