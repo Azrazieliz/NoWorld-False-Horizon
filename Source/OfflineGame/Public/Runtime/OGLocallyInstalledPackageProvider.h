@@ -36,6 +36,9 @@ public:
     FOGOptionalPackageHostCallbacks MakeCallbacks(IOGWorldStore& Store);
     bool InstallVerifiedPak(IOGWorldStore& Store, const FOGTrustedOptionalPackageInstall& Expected,
         const FString& SourcePak, FString& OutInstallUri, FString& OutError);
+    /** File management must verify native installation provenance, not an imported URI. */
+    bool ResolveVerifiedInstalledFile(IOGWorldStore& Store,const FOGContentPackageRecord& Package,
+        FString& OutPath,FString& OutError);
     static bool HashFileSha256(const FString& Filename, FString& OutHash, FString& OutError);
     /** Called directly by the existing package manager; legacy unreceipted files gain no trust. */
     static bool PrepareStorageMove(const FOGContentPackageRecord& Package,

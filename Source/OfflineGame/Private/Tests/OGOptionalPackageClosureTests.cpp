@@ -371,6 +371,9 @@ bool FOGOptionalNativeReceiptTest::RunTest(const FString&)
     TestTrue(TEXT("External native record needs physical container"), Callbacks.UsesContainer(Record));
     TestTrue(TEXT("Native receipt resolves exact managed path"), Callbacks.ResolveContainer(Record, Container, F.Error));
     TestTrue(TEXT("Real byte verifier approves native-installed artifact"), Callbacks.VerifyArtifact(Record, Container, F.Error));
+    FString ManagedPath;
+    TestTrue(TEXT("Verified file management resolves the native receipt"),Provider.ResolveVerifiedInstalledFile(F.Store,Record,ManagedPath,F.Error));
+    TestTrue(TEXT("File management returns the approved installed file"),FPaths::IsSamePath(ManagedPath,Uri));
     FOGContentPackageRecord Forged = Record;
     Forged.PackageId = FOGContentId(TEXT("diagnostic:optional.forged"));
     TestFalse(TEXT("Imported ID cannot borrow another native receipt"), Callbacks.ResolveContainer(Forged, Container, F.Error));
@@ -380,6 +383,8 @@ bool FOGOptionalNativeReceiptTest::RunTest(const FString&)
     TestFalse(TEXT("Imported manifest must match native content expectation"), Callbacks.ResolveContainer(Forged, Container, F.Error));
     Forged = Record; Forged.InstallUri = Source;
     TestFalse(TEXT("Imported local path cannot redirect approved bytes"), Callbacks.ResolveContainer(Forged, Container, F.Error));
+    TestFalse(TEXT("Imported local path cannot authorize export or relocation"),Provider.ResolveVerifiedInstalledFile(F.Store,Forged,ManagedPath,F.Error));
+    TestTrue(TEXT("Rejected file management never exposes a path"),ManagedPath.IsEmpty());
     Forged = Record; Forged.InstallUri = FPaths::ChangeExtension(Uri, TEXT("utoc"));
     TestFalse(TEXT("IoStore external URI is explicitly unsupported"), Callbacks.ResolveContainer(Forged, Container, F.Error));
     FOGContentPackageRecord Embedded = Record; Embedded.InstallUri = TEXT("embedded:foundation_character_visuals");

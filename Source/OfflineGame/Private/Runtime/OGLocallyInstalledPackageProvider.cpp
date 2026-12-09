@@ -444,6 +444,20 @@ bool FOGLocallyInstalledPackageProvider::CanUnload(const FOGContentId& Id, FStri
     }
     return true;
 }
+bool FOGLocallyInstalledPackageProvider::ResolveVerifiedInstalledFile(IOGWorldStore& Store,
+    const FOGContentPackageRecord& Package,FString& OutPath,FString& Error)
+{
+    OutPath.Reset(); Error.Reset();
+    if (!IsInGameThread() || !Store.IsOpen() || !Package.bInstalled || !Package.bValidated ||
+        Package.DownloadState!=FName(TEXT("installed")))
+    { Error=TEXT("A ready, installed and validated native package is required."); return false; }
+    FOGOptionalPackageContainer Container;
+    if (!VerifyTrustedDependencies(Store,Package,Error) ||
+        !Resolve(Package,Container,Error) || !Verify(Package,Container,Error)) return false;
+    OutPath=Container.Filename;
+    return true;
+}
+
 FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallbacks(IOGWorldStore& Store)
 {
     FOGOptionalPackageHostCallbacks Result;

@@ -254,6 +254,8 @@ public:
     /** Explicit activation, independent of byte installation and owned history. */
     bool ActivateInstalledDefinitionPackage(const FOGContentId& PackageId,FString& OutError);
     bool DeactivateInstalledDefinitionPackage(const FOGContentId& PackageId,FString& OutError);
+    /** Re-check the current canonical record and native receipt before file export or relocation. */
+    bool ResolveInstalledPackageFile(const FOGContentId& PackageId,FString& OutPath,FString& OutError);
     bool MoveInstalledPackageStorage(const FOGContentId& PackageId,const FString& DestinationRoot,
         FName DestinationStorageClass,FString& OutNewUri,FString& OutError);
     /** Packages that could not be re-admitted on reopening; canonical records are preserved. */

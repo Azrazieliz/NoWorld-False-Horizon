@@ -1503,7 +1503,9 @@ void UOGGate12NativeRulerWidget::BuildRecords()
         BuildNarrativeJournal();
         return;
     }
+    if (RecordsSection==4) { BuildContentPackages(*Session); return; }
     AddAction(Content, TEXT("QUEST JOURNAL"), TEXT("narrative/open"));
+    if (RecordsSection<0) AddAction(Content,TEXT("CONTENT PACKAGES"),TEXT("records/packages"));
 
     // Frozen Gate10 Records: a 2x2 native UMG section board with independent
     // real buttons and a canonical detail panel. The illustrated mockup
@@ -2034,6 +2036,11 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
         return;
     }
 
+    if (Action.StartsWith(TEXT("package/")))
+    {
+        HandleContentPackageAction(Action,*Session);
+        return;
+    }
     if (Action.StartsWith(TEXT("formation/")))
     {
         HandleTurnFormationAction(Action, *Session);
@@ -2231,6 +2238,12 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
     else if (Action == TEXT("records/back"))
     {
         RecordsSection = -1;
+        VisibleContentPackages.Reset(); ContentPackageFeedback.Reset();
+    }
+    else if (Action == TEXT("records/packages"))
+    {
+        RecordsSection=4;
+        VisibleContentPackages.Reset(); ContentPackageFeedback.Reset();
     }
     else if (Action.StartsWith(TEXT("records/")))
     {

@@ -42,6 +42,7 @@
 #include "Misc/App.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/Paths.h"
+#include "Misc/SecureHash.h"
 #include "OfflineGame.h"
 #include "Persistence/OGRecoveryCatalogService.h"
 #include "Persistence/OGSQLiteWorldStore.h"
@@ -384,6 +385,20 @@ bool UOGGameCoreSubsystem::DeactivateInstalledDefinitionPackage(const FOGContent
     return true;
 }
 
+bool UOGGameCoreSubsystem::ResolveInstalledPackageFile(const FOGContentId& Id,FString& OutPath,FString& Error)
+{
+    OutPath.Reset(); Error.Reset();
+    if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !WorldStore ||
+        !WorldStore->IsOpen() || !InstalledPackageProvider || !OptionalPackageHost)
+    { Error=TEXT("Package file management requires the ready native installation authority."); return false; }
+    bool bFound=false;
+    FOGContentPackageRecord Record;
+    if (!WorldStore->TryReadContentPackageRecord(Id,bFound,Record,Error)) return false;
+    if (!bFound || Record.bActivated)
+    { Error=TEXT("Select a known inactive external package before managing its files."); return false; }
+    return InstalledPackageProvider->ResolveVerifiedInstalledFile(*WorldStore,Record,OutPath,Error);
+}
+
 bool UOGGameCoreSubsystem::MoveInstalledPackageStorage(const FOGContentId& Id,const FString& DestinationRoot,
     FName DestinationStorageClass,FString& NewUri,FString& Error)
 {
@@ -391,8 +406,21 @@ bool UOGGameCoreSubsystem::MoveInstalledPackageStorage(const FOGContentId& Id,co
     if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !WorldStore ||
         !WorldStore->IsOpen() || !OptionalPackageHost)
     { Error=TEXT("Package storage changes require the ready canonical content host."); return false; }
+    FString VerifiedPath;
+    if (!ResolveInstalledPackageFile(Id,VerifiedPath,Error)) return false;
+    if (DestinationRoot.IsEmpty() || DestinationStorageClass.IsNone())
+    { Error=TEXT("Choose a managed package destination."); return false; }
+    bool bFound=false;
+    FOGContentPackageRecord Record;
+    if (!WorldStore->TryReadContentPackageRecord(Id,bFound,Record,Error) || !bFound ||
+        !FPaths::IsSamePath(Record.InstallUri,VerifiedPath))
+    { if (Error.IsEmpty()) Error=TEXT("Package changed during storage review."); return false; }
     if (!OptionalPackageHost->RetireInactive(Id,Error)) return false;
-    return FOGPackageManagerService(*WorldStore).MovePackageStorage(Id,DestinationRoot,DestinationStorageClass,NewUri,Error);
+    // Installers intentionally use content.pak for every artifact. Allocate a
+    // package/revision-specific directory so independent artifacts cannot collide.
+    const FString ArtifactKey=Id.ToString()+TEXT("|")+FString::FromInt(Record.Version)+TEXT("|")+Record.ContentHash;
+    const FString ArtifactRoot=FPaths::Combine(DestinationRoot,TEXT("Artifacts"),FMD5::HashAnsiString(*ArtifactKey));
+    return FOGPackageManagerService(*WorldStore).MovePackageStorage(Id,ArtifactRoot,DestinationStorageClass,NewUri,Error);
 }
 
 bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)

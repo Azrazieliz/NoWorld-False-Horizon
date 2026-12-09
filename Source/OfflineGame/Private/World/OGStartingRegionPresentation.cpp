@@ -11591,9 +11591,17 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 
             if (bArchive)
             {
-                FString Error;
+                FString Error,VerifiedPath;
+                UGameInstance* GI=GetGameInstance();
+                auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+                if (!Core || !Core->ResolveInstalledPackageFile(Entry.PackageId,VerifiedPath,Error) ||
+                    !FPaths::IsSamePath(VerifiedPath,Entry.InstallUri))
+                {
+                    FoundationStatusMessage=Error.IsEmpty()?TEXT("Package file review is stale or unavailable."):Error;
+                    return;
+                }
                 FString SuggestedName =
-                    FPaths::GetCleanFilename(Entry.InstallUri);
+                    FPaths::GetCleanFilename(VerifiedPath);
                 if (SuggestedName.IsEmpty())
                 {
                     SuggestedName =
@@ -11603,7 +11611,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                 }
 
                 if (FOGAndroidBackupDocumentBridge::LaunchExport(
-                        Entry.InstallUri,
+                        VerifiedPath,
                         SuggestedName,
                         Error))
                 {

@@ -14,6 +14,7 @@
 #include "World/OGGatheringDispatch.h"
 #include "Gacha/OGGachaService.h"
 #include "Combat/OGTurnFormationPresets.h"
+#include "Runtime/OGPackageReportManagementRecords.h"
 #include "OGGate12NativeRulerWidget.generated.h"
 
 class UVerticalBox;
@@ -164,8 +165,12 @@ private:
     bool bPrefer3DCharacterPresentation = false;
     // Diagnostic artwork viewer only; not a real owned Manifestation.
     bool bDevelopmentQaViewerOpen = false;
-    // -1 is the four-destination Records hub; selecting a card opens a full page.
+    // -1 is the four-destination Records hub; 4 is independent content management.
     int32 RecordsSection = -1;
+    TMap<FOGContentId,FOGContentPackageRecord> VisibleContentPackages;
+    FOGEntityId ContentPackageRulerId;
+    FString ContentPackageFeedback;
+    bool bContentPackageCommandInFlight=false;
     FOGEntityId ExpandedReportId;
     FOGEntityId ExpandedReportOwner;
     FOGEntityId GachaContextRulerId;
@@ -323,6 +328,8 @@ private:
     void ReleaseRosterPreviewStages();
     void LoadSelectedPresentationPreference(const UOGGate12RulerSessionSubsystem* Session, FString& OutError);
     void BuildRecords();
+    void BuildContentPackages(UOGGate12RulerSessionSubsystem& Session);
+    void HandleContentPackageAction(const FString& Action,UOGGate12RulerSessionSubsystem& Session);
     void BuildNarrativeJournal();
     void BuildNarrativeCodex(UVerticalBox* Parent);
     void RebuildNarrativeCodexRows();
