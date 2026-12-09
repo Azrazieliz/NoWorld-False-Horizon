@@ -88,15 +88,20 @@ bool ApplyLegacyVisual(const FOGContentId& Identity,const FOGContentId& Version,
 }
 }
 
+UOGGate12CharacterVisualCatalog* UOGGate12CharacterVisualCatalog::GetRuntimeCatalog()
+{
+    // Do not require the historical character catalog merely to consult the
+    // installed definition registry. Preserve optional authored legacy data.
+    if (auto* Legacy=LoadObject<UOGGate12CharacterVisualCatalog>(nullptr,
+        TEXT("/Game/NoWorld/UI/DA_NoWorld_CharacterVisuals.DA_NoWorld_CharacterVisuals"),nullptr,LOAD_NoWarn))
+        return Legacy;
+    return GetMutableDefault<UOGGate12CharacterVisualCatalog>();
+}
+
 const FOGGate12CharacterVisualEntry* UOGGate12CharacterVisualCatalog::FindExact(
     const FOGContentId& IdentityId,const FOGContentId& VersionId) const
 {
     if (!IdentityId.IsValid() || !VersionId.IsValid()) return nullptr;
-    const FOGGate12CharacterVisualEntry* Declared=nullptr;
-    for (const auto& Candidate:Entries)
-        if (Candidate.IdentityId==IdentityId && Candidate.VersionId==VersionId)
-        { if (Declared) return nullptr; Declared=&Candidate; }
-
     auto* Library=UOGDefinitionLibrary::Get();
     if (Library)
         if (auto* PackageCatalog=Cast<UOGGate12CharacterVisualCatalog>(Library->Resolve(TEXT("character_visual"),VersionId)))
@@ -106,6 +111,11 @@ const FOGGate12CharacterVisualEntry* UOGGate12CharacterVisualCatalog::FindExact(
                 PackageCatalog->Entries[0].VersionId!=VersionId) return nullptr;
             return &PackageCatalog->Entries[0];
         }
+
+    const FOGGate12CharacterVisualEntry* Declared=nullptr;
+    for (const auto& Candidate:Entries)
+        if (Candidate.IdentityId==IdentityId && Candidate.VersionId==VersionId)
+        { if (Declared) return nullptr; Declared=&Candidate; }
 
     FOGGate12CharacterVisualEntry Entry=Declared?*Declared:FOGGate12CharacterVisualEntry();
     Entry.IdentityId=IdentityId; Entry.VersionId=VersionId;

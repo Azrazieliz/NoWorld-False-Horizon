@@ -40,17 +40,25 @@ function Invoke-Checked {
 }
 
 function Get-ConfiguredCarrier {
+    param([string]$NativeEngineRoot)
     $Settings = Get-Content -LiteralPath (Join-Path $Root "Config\DefaultEngine.ini") -Raw
-    $MatchesFound = [regex]::Matches($Settings, '(?m)^\s*GameDefaultMap\s*=\s*(/Game/[A-Za-z0-9_/-]+)(?:\.[A-Za-z0-9_]+)?\s*$')
+    $MatchesFound = [regex]::Matches($Settings, '(?m)^\s*GameDefaultMap\s*=\s*(/(?:Game|Engine)/[A-Za-z0-9_/-]+)(?:\.[A-Za-z0-9_]+)?\s*$')
     if ($MatchesFound.Count -ne 1) { throw "One explicit native GameDefaultMap is required." }
     $Map = $MatchesFound[0].Groups[1].Value
-    $Relative = "Content/" + $Map.Substring(6) + ".umap"
-    $File = Join-Path $Root $Relative
+    if ($Map.StartsWith("/Engine/", [StringComparison]::Ordinal)) {
+        $Relative = "Engine/Content/" + $Map.Substring(8) + ".umap"
+        $File = Join-Path $NativeEngineRoot $Relative
+        $ProjectRelative = ""
+    } else {
+        $Relative = "Content/" + $Map.Substring(6) + ".umap"
+        $File = Join-Path $Root $Relative
+        $ProjectRelative = $Relative
+    }
     if (-not (Test-Path -LiteralPath $File -PathType Leaf) -or
         (Get-Item -LiteralPath $File).Length -lt 256) {
-        throw "Configured native application carrier is absent or not hydrated: $Relative"
+        throw "Configured native application carrier is absent or not hydrated: $File"
     }
-    return @{ package = $Map; path = $Relative }
+    return @{ package = $Map; path = $ProjectRelative; sha256 = (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant() }
 }
 
 function Assert-BaseCookLfsHydrated {
@@ -114,9 +122,9 @@ if (Test-Path -LiteralPath $PreviousTechnicalEvidence) {
         $Win64Evidence = "matching_recorded_compile_and_automation"
     }
 }
-$Carrier = Get-ConfiguredCarrier
-Assert-BaseCookLfsHydrated -CarrierPath $Carrier.path
 $EngineRoot = Find-Unreal58 $EngineRoot
+$Carrier = Get-ConfiguredCarrier -NativeEngineRoot $EngineRoot
+Assert-BaseCookLfsHydrated -CarrierPath $Carrier.path
 $RunUAT = Join-Path $EngineRoot "Engine\Build\BatchFiles\RunUAT.bat"
 
 if (Test-Path $PreferredSdkRoot) {
@@ -179,6 +187,7 @@ Invoke-Checked -FilePath $RunUAT -Arguments @(
     "-clientconfig=Development",
     "-build",
     "-cook",
+    "-map=$($Carrier.package)",
     "-stage",
     "-package",
     "-archive",
@@ -233,6 +242,7 @@ $Receipt = [ordered]@{
     apk_size_bytes = [long]$Artifact.Length
     native_build = "RunUAT BuildCookRun"
     application_carrier = $Carrier.package
+    application_carrier_sha256 = $Carrier.sha256
     win64_technical_evidence = $Win64Evidence
     android_package = $ExpectedPackage
     apk_signature_verified = $true

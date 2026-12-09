@@ -50,6 +50,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "Camera/PlayerCameraManager.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerStart.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "GameFramework/TouchInterface.h"
 #include "Gacha/OGGachaService.h"
@@ -5653,6 +5654,23 @@ AOGWorldPresentationGameMode::AOGWorldPresentationGameMode()
     HUDClass = AOGWorldPresentationHud::StaticClass();
 }
 
+AActor* AOGWorldPresentationGameMode::ChoosePlayerStart_Implementation(AController* Player)
+{
+    if (AActor* Authored=Super::ChoosePlayerStart_Implementation(Player)) return Authored;
+    UWorld* World=GetWorld();
+    if (!World || !Player || FOGWorldEntryReadiness::HasAdmittedSource(World)) return nullptr;
+    const FString Carrier=FPackageName::ObjectPathToPackageName(UGameMapsSettings::GetGameDefaultMap());
+    if (!FPackageName::IsValidLongPackageName(Carrier) || World->GetOutermost()->GetName()!=Carrier)
+        return nullptr;
+    // The local shell needs a controller/body before any authored region exists.
+    // This transient spawn point has no canonical location, terrain or content
+    // authority; CanEnter still requires a genuine admitted World.
+    FActorSpawnParameters Params;
+    Params.ObjectFlags|=RF_Transient;
+    Params.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    return World->SpawnActor<APlayerStart>(APlayerStart::StaticClass(),FVector::ZeroVector,FRotator::ZeroRotator,Params);
+}
+
 void AOGWorldPresentationGameMode::StartPlay()
 {
     // The title/opening surface is the first player-visible state. It uses the
@@ -5671,7 +5689,7 @@ void AOGWorldPresentationGameMode::StartPlay()
         if (AOGWorldPrototypeCharacter* Character =
                 Cast<AOGWorldPrototypeCharacter>(UGameplayStatics::GetPlayerCharacter(World,0)))
             Character->InitializeFoundationIntegration();
-        if (!bHasAdmittedWorld && AreFoundationDebugFixturesEnabled() && !UGameplayStatics::GetPlayerCharacter(World, 0))
+        if (!bHasAdmittedWorld && AreFoundationDebugFixturesEnabled())
         {
             if (AOGWorldPrototypeCharacter* Character =
                     Cast<AOGWorldPrototypeCharacter>(
@@ -5879,10 +5897,7 @@ bool ValidateInstalledPlayableGachaPool(
     // A syntactically valid weighted pool is not D04 eligibility.
     // Never charge the Ruler for a nonexistent/unauthorized Version or
     // grant an empty placeholder Manifestation with no real World actor.
-    UOGGate12CharacterVisualCatalog* Catalog =
-        LoadObject<UOGGate12CharacterVisualCatalog>(nullptr,
-            TEXT("/Game/NoWorld/UI/DA_NoWorld_CharacterVisuals."
-                 "DA_NoWorld_CharacterVisuals"));
+    UOGGate12CharacterVisualCatalog* Catalog = UOGGate12CharacterVisualCatalog::GetRuntimeCatalog();
     if (!Catalog)
     {
         OutError=TEXT("No installed accepted character visual Registry catalog.");
@@ -6233,7 +6248,7 @@ void AOGWorldPresentationHud::OnGate12NativeWorldRequested()
     else
     {
         UOGGate12CharacterVisualCatalog* Catalog = Gate12NativeRulerWidget
-            ? Gate12NativeRulerWidget->GetVisualCatalog() : nullptr;
+            ? Gate12NativeRulerWidget->GetVisualCatalog() : UOGGate12CharacterVisualCatalog::GetRuntimeCatalog();
         TSubclassOf<AOGWorldPrototypeCharacter> Class;
         FOGContentId VersionId;
         FString Error;
@@ -6437,9 +6452,7 @@ void AOGWorldPresentationHud::SynchronizeGate12NativeRulerUMG(bool bShouldShow)
             PlayerOwner, ScreenClass);
         if (!Gate12NativeRulerWidget)
             return;
-        if (UOGGate12CharacterVisualCatalog* Catalog =
-            LoadObject<UOGGate12CharacterVisualCatalog>(nullptr,
-                TEXT("/Game/NoWorld/UI/DA_NoWorld_CharacterVisuals.DA_NoWorld_CharacterVisuals")))
+        if (UOGGate12CharacterVisualCatalog* Catalog = UOGGate12CharacterVisualCatalog::GetRuntimeCatalog())
         {
             Gate12NativeRulerWidget->SetVisualCatalog(Catalog);
         }

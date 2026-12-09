@@ -60,6 +60,9 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Character Presentation")
     TArray<FOGGate12CharacterVisualEntry> Entries;
 
+    /** Registry-first resolver; legacy embedded visual data is optional. */
+    static UOGGate12CharacterVisualCatalog* GetRuntimeCatalog();
+
     /** Fails closed for missing and duplicate entries. */
     const FOGGate12CharacterVisualEntry* FindExact(
         const FOGContentId& IdentityId, const FOGContentId& VersionId) const;

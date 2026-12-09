@@ -1084,6 +1084,7 @@ class OFFLINEGAME_API AOGWorldPresentationGameMode : public AGameModeBase
 
 public:
     AOGWorldPresentationGameMode();
+    virtual AActor* ChoosePlayerStart_Implementation(AController* Player) override;
     virtual void StartPlay() override;
 };
 
