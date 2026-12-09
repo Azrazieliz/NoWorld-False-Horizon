@@ -10,6 +10,7 @@ struct OFFLINEGAME_API FOGTurnFormationPreset
     FOGEntityId Id;
     FString Name;
     TArray<FOGEntityId> Slots;
+    FOGEntityId Leader;
 
     bool Validate(FString& Error) const;
 };

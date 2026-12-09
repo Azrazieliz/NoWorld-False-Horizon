@@ -176,8 +176,9 @@ void UOGNativeBattleWidget::RenderFormationInspection(const FOGTurnBattle& Battl
                 bool bOwned = false;
                 FString Error;
                 if (!Core.TryIsPlayerBattleParticipant(Unit.UnitEntityId, bOwned, Error)) continue;
-                const FString Label = FString::Printf(TEXT("Lane %d · %s\n%s"), Lane.LaneIndex + 1,
-                    PresenceName(Unit.Presence), *FormationName(Unit, Session));
+                const FString Leading = Unit.UnitEntityId == Team->LeaderUnitId ? TEXT(" · Leader") : TEXT("");
+                const FString Label = FString::Printf(TEXT("Lane %d · %s%s\n%s"), Lane.LaneIndex + 1,
+                    PresenceName(Unit.Presence), *Leading, *FormationName(Unit, Session));
                 AddButton(Targets, Label, TEXT("Inspect this owned participant's battle kit."),
                     TEXT("formation_unit"), Index, bOwned, Unit.UnitEntityId == InspectedUnit, 178.f);
             }
@@ -223,7 +224,8 @@ void UOGNativeBattleWidget::RenderFormationInspection(const FOGTurnBattle& Battl
         for (const auto& Reaction : Passive->Specification.Triggers)
         {
             FString Line = Reaction.Trigger.EventType.ToString();
-            if (Reaction.bAllowReserveSource) Line += TEXT(" · Can activate in reserve");
+            if (Reaction.bRequiresTeamLeader) Line += TEXT(" · Leader effect");
+            if (Reaction.bAllowReserveSource || Reaction.bRequiresTeamLeader) Line += TEXT(" · Can activate in reserve");
             for (const FOGContentId& Ability : Reaction.Trigger.ActionIds)
             {
                 const auto* Command = Kit.Commands.FindByPredicate([&](const auto& Row) { return Row.SkillId == Ability; });

@@ -99,6 +99,7 @@ bool UOGNativeEncounterDefinition::Assemble(const TArray<FOGResolvedEncounterPar
     FOGTurnBattleState Candidate; Candidate.BattleId=Id; Candidate.ExecutionMode=Mode; Candidate.EncounterDefinitionId=DefinitionId;
     TSet<FOGEntityId> Entities; TMap<FName,int32> Counts; TMap<int32,TMap<int32,FOGEntityId>> Formations;
     TMap<int32,int32> Rosters;
+    TMap<int32,FOGEntityId> Leaders;
     for (const auto& Input:Inputs)
     {
         const auto* Plan=Roles.FindByPredicate([&](const auto& R){return R.Role==Input.Role;});
@@ -116,6 +117,12 @@ bool UOGNativeEncounterDefinition::Assemble(const TArray<FOGResolvedEncounterPar
                 Formations.FindOrAdd(Plan->TeamIndex).Contains(Input.FormationIndex))
             { Error=TEXT("Turn formation slots must be distinct within the existing 18-unit team contract."); return false; }
             Formations.FindChecked(Plan->TeamIndex).Add(Input.FormationIndex,U.UnitEntityId);
+            if (Input.bTeamLeader)
+            {
+                if (Leaders.Contains(Plan->TeamIndex))
+                { Error = TEXT("A Turn formation can name only one Leader."); return false; }
+                Leaders.Add(Plan->TeamIndex, U.UnitEntityId);
+            }
             Unit.Presence=Unit.IsAlive()?(Input.FormationIndex<FOGTurnTeamState::MaxActiveSize?
                 EOGCombatPresence::Active:EOGCombatPresence::Reserve):EOGCombatPresence::Defeated;
             Unit.OccupiedLaneIndex=Unit.CanAct()?Input.FormationIndex%FOGTurnTeamState::MaxActiveSize:INDEX_NONE;
@@ -141,6 +148,7 @@ bool UOGNativeEncounterDefinition::Assemble(const TArray<FOGResolvedEncounterPar
         if (Mode==EOGCombatExecutionMode::Turn)
         {
             if (Rosters.FindChecked(TeamId)>FOGTurnTeamState::MaxRosterSize) { Error=TEXT("Turn roster exceeds its canonical team capacity."); return false; }
+            Team.LeaderUnitId = Leaders.FindRef(TeamId);
             const auto& Formation=Formations.FindChecked(TeamId);
             for (int32 Lane=0;Lane<FOGTurnTeamState::MaxLaneCount;++Lane)
             {
@@ -343,6 +351,7 @@ bool UOGNativeEncounterReceiver::BuildWorldParticipants(const AActor& Interactor
 
         Entry.Role=Member.Role;
         Entry.FormationIndex=Member.FormationIndex;
+        Entry.bTeamLeader = Member.bTeamLeader;
         Entry.OpeningActionValue=Member.OpeningActionValue;
         Entry.bWorldActive=Member.bWorldActive;
         Out.Add(MoveTemp(Entry));

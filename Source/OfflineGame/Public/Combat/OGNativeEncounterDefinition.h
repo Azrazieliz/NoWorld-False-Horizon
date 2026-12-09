@@ -58,6 +58,7 @@ struct OFFLINEGAME_API FOGResolvedEncounterParticipant
     /** Fresh encounter timeline; retained party snapshots cannot carry an old battle's turn position. */
     UPROPERTY(EditAnywhere,BlueprintReadWrite) int64 OpeningActionValue=0;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) bool bWorldActive=true;
+    UPROPERTY(EditAnywhere,BlueprintReadWrite) bool bTeamLeader=false;
 };
 UCLASS(BlueprintType)
 class OFFLINEGAME_API UOGNativeEncounterDefinition : public UOGReusableDefinition
@@ -89,6 +90,7 @@ struct OFFLINEGAME_API FOGWorldEncounterMember
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 FormationIndex=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 OpeningActionValue=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bWorldActive=true;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bTeamLeader=false;
 };
 
 /** A placed encounter's real actor assignments. The shared definition owns role and team rules. */

@@ -207,6 +207,13 @@ bool FOGTurnBattle::ValidateInitialState(FString& OutError) const
             return false;
         }
 
+        if (Team.LeaderUnitId.IsValid() && !Team.Lanes.ContainsByPredicate(
+            [&](const auto& Lane) { return Lane.OrderedUnitIds.Contains(Team.LeaderUnitId); }))
+        {
+            OutError = TEXT("The Turn Leader must belong to its own formation.");
+            return false;
+        }
+
         TSet<int32> LaneIndices;
 
         for (const FOGTurnSuccessionLane& Lane : Team.Lanes)

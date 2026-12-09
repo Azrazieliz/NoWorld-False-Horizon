@@ -1,5 +1,6 @@
 #include "Combat/OGNativeCombatPassive.h"
 #include "Combat/OGNativeCombatAbility.h"
+#include "Combat/OGTurnBattle.h"
 
 bool OGNativePassivePredicates::IsSupported(FName Name)
 {
@@ -8,7 +9,8 @@ bool OGNativePassivePredicates::IsSupported(FName Name)
         Name==TEXT("owner_hp_at_most_bps") || Name==TEXT("owner_hp_at_least_bps") ||
         Name==TEXT("skill_is") || Name==TEXT("owner_in_reserve") ||
         Name==TEXT("owner_has_effect") || Name==TEXT("owner_has_effect_family") ||
-        Name==TEXT("source_has_effect") || Name==TEXT("target_has_effect");
+        Name==TEXT("source_has_effect") || Name==TEXT("target_has_effect") ||
+        Name==TEXT("team_identity_count_at_least");
 }
 bool FOGNativePassiveSpecification::MatchesSource(const FOGCombatUnitState& Unit) const
 {
@@ -51,13 +53,15 @@ bool FOGNativePassiveSpecification::Validate(FString& Error) const
             const bool Hp=C.Predicate==TEXT("owner_hp_at_most_bps") || C.Predicate==TEXT("owner_hp_at_least_bps");
             const bool Effect=C.Predicate==TEXT("owner_has_effect") || C.Predicate==TEXT("owner_has_effect_family") ||
                 C.Predicate==TEXT("source_has_effect") || C.Predicate==TEXT("target_has_effect");
-            const bool Content=Effect || C.Predicate==TEXT("skill_is");
+            const bool Composition = C.Predicate == TEXT("team_identity_count_at_least");
+            const bool Content=Effect || C.Predicate==TEXT("skill_is") || Composition;
             const bool OwnerOnly=C.Predicate==TEXT("owner_has_effect") || C.Predicate==TEXT("owner_has_effect_family");
             if (!OGNativePassivePredicates::IsSupported(C.Predicate) || !C.NameOperand.IsNone() ||
-                (!Hp && C.IntegerOperand!=0) || (!Content && !C.ContentOperand.IsEmpty()) ||
+                (!Hp && !Composition && C.IntegerOperand!=0) || (!Content && !C.ContentOperand.IsEmpty()) ||
                 (Hp && (C.IntegerOperand<0 || C.IntegerOperand>10000)) ||
+                (Composition && (C.IntegerOperand < 1 || C.IntegerOperand > FOGTurnTeamState::MaxRosterSize)) ||
                 (Content && !C.ContentOperand.IsValid()) ||
-                (T.EventType==TEXT("OnBattleStart") && !Hp && !OwnerOnly && C.Predicate!=TEXT("owner_in_reserve")))
+                (T.EventType==TEXT("OnBattleStart") && !Hp && !OwnerOnly && !Composition && C.Predicate!=TEXT("owner_in_reserve")))
             { Error=TEXT("Passive condition is unsupported, invalid or requires context absent from BattleStart."); return false; }
         }
     }
