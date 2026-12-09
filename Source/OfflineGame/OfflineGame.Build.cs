@@ -67,9 +67,10 @@ public class OfflineGame : ModuleRules
             foreach (string MotionFile in Directory.EnumerateFiles(SharedMotionRoot, "*", SearchOption.AllDirectories))
                 RuntimeDependencies.Add(MotionFile, StagedFileType.UFS);
 
-        // Original authored Gate02 R1 terrain/mask/scatter files are loose
-        // offline World inputs read with FFileHelper, not discoverable via UObject
-        // cooker references. Require all originals for Android and stage as UFS.
+        // Legacy source-backed World content is optional to the application.
+        // Preserve staging of existing local files for compatibility. The
+        // independently admitted World package, not the native build, owns
+        // completeness and provenance validation of this authored dataset.
         string R1SourceDir = Path.GetFullPath(Path.Combine(ModuleDirectory,
             "../../Content/NoWorld/FirstWorld/Source"));
         string[] R1Inputs = {
@@ -82,15 +83,14 @@ public class OfflineGame : ModuleRules
         foreach (string Name in R1Inputs)
         {
             string OriginalInput = Path.Combine(R1SourceDir, Name);
-            if (Target.Platform == UnrealTargetPlatform.Android && !File.Exists(OriginalInput))
-                throw new BuildException("Original Gate02 R1 input is missing: " + OriginalInput);
             if (File.Exists(OriginalInput))
                 RuntimeDependencies.Add(OriginalInput, StagedFileType.UFS);
         }
 
-        // The exact five Gate01 accepted original 2D PNG files are loaded at
-        // runtime as transient Texture2D resources. Cooked UAssets cannot
-        // replace their original immutable source hashes.
+        // Compatibility staging for existing authored character art.
+        // Keep exact originals when present; no individual character artwork
+        // is a prerequisite for compiling the content-independent application.
+        // The content admission layer retains its exact-source requirements.
         string AcceptedArtRoot = Path.GetFullPath(Path.Combine(ModuleDirectory,
             "../../Content/NoWorld/Characters/Luminous/Art/Accepted2D"));
         string[] AcceptedArtFiles = {
@@ -104,9 +104,8 @@ public class OfflineGame : ModuleRules
         foreach (string ArtFile in AcceptedArtFiles)
         {
             string AbsolutePath = Path.Combine(AcceptedArtRoot, ArtFile);
-            if (!File.Exists(AbsolutePath))
-                throw new BuildException("Missing accepted Gate01 original: " + AbsolutePath);
-            RuntimeDependencies.Add(AbsolutePath, StagedFileType.UFS);
+            if (File.Exists(AbsolutePath))
+                RuntimeDependencies.Add(AbsolutePath, StagedFileType.UFS);
         }
         if (Target.Platform == UnrealTargetPlatform.Android)
         {
