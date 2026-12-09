@@ -23,6 +23,7 @@
 #include "Progression/OGCharacterDevelopmentService.h"
 #include "World/OGOwnedEquipmentService.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
+#include "Runtime/OGPackageManagerService.h"
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGCombatActionJournal.h"
 
@@ -320,8 +321,9 @@ bool UOGGameCoreSubsystem::InstallVerifiedOptionalPackage(
         OutError = TEXT("Trusted optional installation requires the ready project installation authority.");
         return false;
     }
-    // The provider also rejects an active or physically resident replacement.
-    // Consumers must release their leases and deactivate before an update.
+    // The provider also rejects active or physically resident replacement.
+    // Retire the entire affected closure through the owner of the actual mounts.
+    if (!OptionalPackageHost->RetireInactive(Expected.PackageId,OutError)) return false;
     return InstalledPackageProvider->InstallVerifiedPak(
         *WorldStore, Expected, SourcePak, OutInstallUri, OutError);
 }
@@ -370,6 +372,27 @@ bool UOGGameCoreSubsystem::ActivateInstalledDefinitionPackage(const FOGContentId
     if (!OptionalPackageHost->Acquire(Id,Lease,Error) || !OptionalPackageHost->Release(Lease,Error))
     { DefinitionPackageRestoreFailures.Add(Id,Error); return false; }
     DefinitionPackageRestoreFailures.Remove(Id); return true;
+}
+
+bool UOGGameCoreSubsystem::DeactivateInstalledDefinitionPackage(const FOGContentId& Id,FString& Error)
+{
+    Error.Reset();
+    if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !OptionalPackageHost)
+    { Error=TEXT("Definition deactivation requires the ready canonical content host."); return false; }
+    if (!OptionalPackageHost->Deactivate(Id,Error)) return false;
+    DefinitionPackageRestoreFailures.Remove(Id);
+    return true;
+}
+
+bool UOGGameCoreSubsystem::MoveInstalledPackageStorage(const FOGContentId& Id,const FString& DestinationRoot,
+    FName DestinationStorageClass,FString& NewUri,FString& Error)
+{
+    NewUri.Reset(); Error.Reset();
+    if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !WorldStore ||
+        !WorldStore->IsOpen() || !OptionalPackageHost)
+    { Error=TEXT("Package storage changes require the ready canonical content host."); return false; }
+    if (!OptionalPackageHost->RetireInactive(Id,Error)) return false;
+    return FOGPackageManagerService(*WorldStore).MovePackageStorage(Id,DestinationRoot,DestinationStorageClass,NewUri,Error);
 }
 
 bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)

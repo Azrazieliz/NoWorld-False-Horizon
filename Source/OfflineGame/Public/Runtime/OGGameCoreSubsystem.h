@@ -253,6 +253,9 @@ public:
         const FString& SourcePak, FString& OutInstallUri, FString& OutError);
     /** Explicit activation, independent of byte installation and owned history. */
     bool ActivateInstalledDefinitionPackage(const FOGContentId& PackageId,FString& OutError);
+    bool DeactivateInstalledDefinitionPackage(const FOGContentId& PackageId,FString& OutError);
+    bool MoveInstalledPackageStorage(const FOGContentId& PackageId,const FString& DestinationRoot,
+        FName DestinationStorageClass,FString& OutNewUri,FString& OutError);
     /** Packages that could not be re-admitted on reopening; canonical records are preserved. */
     const TMap<FOGContentId,FString>& GetDefinitionPackageRestoreFailures() const { return DefinitionPackageRestoreFailures; }
     FOGOptionalPackageHost* GetOptionalPackageHost() const

@@ -589,6 +589,64 @@ bool FOGOptionalCompleteIndexCollisionTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGOptionalDeactivationLifecycleTest,
+    "OfflineGame.Runtime.OptionalPackages.AtomicDeactivationAndInactiveRetirement",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGOptionalDeactivationLifecycleTest::RunTest(const FString&)
+{
+    FOptionalFixture F;
+    if (!F.Open()) return false;
+    FOGContentPackageRecord Dep,Root;
+    if (!F.Add(TEXT("diagnostic:optional.deactivate_dep"),Dep) ||
+        !F.Add(TEXT("diagnostic:optional.deactivate_root"),Root)) return false;
+    FOGPackageDependencyRecord Edge;
+    Edge.PackageId=Root.PackageId; Edge.DependencyPackageId=Dep.PackageId;
+    if (!F.Store.UpsertPackageDependency(Edge,F.Error)) return false;
+    auto C=F.Callbacks();
+    TSet<FOGContentId> Published;
+    bool bRejectWithdrawal=false;
+    C.AdmitContent=[&](const auto& R,const auto&,const auto&,FString&)
+    { Published.Add(R.PackageId); return true; };
+    C.WithdrawContent=[&](const FOGContentId& Id,FString& Error)
+    {
+        if (bRejectWithdrawal && Id==Dep.PackageId) { Error=TEXT("Fixture withdrawal failure"); return false; }
+        Published.Remove(Id); return true;
+    };
+    FOGOptionalPackageHost Host(F.Store,MoveTemp(C),F.Engine());
+    FGuid Lease;
+    TestTrue(TEXT("Begin outer gameplay transaction"),F.Store.BeginTransaction(F.Error));
+    TestFalse(TEXT("Acquire may not publish beneath a caller transaction"),Host.Acquire(Root.PackageId,Lease,F.Error));
+    TestTrue(TEXT("Rollback unrelated outer transaction"),F.Store.RollbackTransaction(F.Error));
+    TestEqual(TEXT("No mounts beneath outer transaction"),F.MountCalls.Num(),0);
+    TestTrue(TEXT("Acquire activated dependency closure"),Host.Acquire(Root.PackageId,Lease,F.Error));
+    TestFalse(TEXT("Dependent lease prevents logical deactivation"),Host.Deactivate(Dep.PackageId,F.Error));
+    TestFalse(TEXT("Activated closure cannot retire for replacement"),Host.RetireInactive(Dep.PackageId,F.Error));
+    TestTrue(TEXT("Release live consumer"),Host.Release(Lease,F.Error));
+    bRejectWithdrawal=true;
+    TestFalse(TEXT("Failed registry withdrawal rolls back deactivation"),Host.Deactivate(Dep.PackageId,F.Error));
+    FOGContentPackageRecord SavedRoot,SavedDep;
+    TestTrue(TEXT("Read preserved root"),F.Read(Root.PackageId,SavedRoot));
+    TestTrue(TEXT("Read preserved dependency"),F.Read(Dep.PackageId,SavedDep));
+    TestTrue(TEXT("Root and dependency remain active"),SavedRoot.bActivated && SavedDep.bActivated);
+    TestEqual(TEXT("Already withdrawn dependent publication restored"),Published.Num(),2);
+    bRejectWithdrawal=false;
+    TestTrue(TEXT("Deactivate entire dependent graph"),Host.Deactivate(Dep.PackageId,F.Error));
+    TestTrue(TEXT("Read deactivated root"),F.Read(Root.PackageId,SavedRoot));
+    TestTrue(TEXT("Read deactivated dependency"),F.Read(Dep.PackageId,SavedDep));
+    TestFalse(TEXT("Both canonical records inactive"),SavedRoot.bActivated || SavedDep.bActivated);
+    TestEqual(TEXT("No definitions remain published"),Published.Num(),0);
+    F.bSafeUnload=false;
+    TestFalse(TEXT("Physical residency may remain safely blocked"),Host.RetireInactive(Dep.PackageId,F.Error));
+    TestTrue(TEXT("Blocked mount is retained"),Host.IsMounted(Root.PackageId));
+    F.bSafeUnload=true;
+    TestTrue(TEXT("Retire dependent-first after native references release"),Host.RetireInactive(Dep.PackageId,F.Error));
+    TestFalse(TEXT("No remaining mounts"),Host.HasMountedContainers());
+    TestTrue(TEXT("Explicit reactivation remains possible"),Host.Acquire(Root.PackageId,Lease,F.Error));
+    TestTrue(TEXT("Release reactivated closure"),Host.Release(Lease,F.Error));
+    TestTrue(TEXT("End isolated test host"),Host.UnmountAll(F.Error));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGWorldRegionManifestTest,
     "OfflineGame.World.Packages.CanonicalLocationMappings",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)

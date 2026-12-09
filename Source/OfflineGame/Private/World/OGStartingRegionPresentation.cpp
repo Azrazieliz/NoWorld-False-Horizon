@@ -11645,10 +11645,9 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                                 ? FName(TEXT("managed_external"))
                                 : FName(TEXT("local_hot"));
 
-                        FOGPackageManagerService PackageManager(*Store);
                         FString NewInstallUri;
                         FString Error;
-                        if (PackageManager.MovePackageStorage(
+                        if (Core->MoveInstalledPackageStorage(
                                 Entry.PackageId,
                                 DestinationRoot,
                                 DestinationClass,

@@ -73,6 +73,12 @@ public:
     bool Release(const FGuid& Lease, FString& OutError);
     /** Invalid lease means an embedded-only consumer, with no external package authority. */
     bool ValidateAssetAccess(const FGuid& Lease,const FSoftObjectPath& Path,FString& OutError) const;
+    /** Withdraw definitions and logically deactivate this package and its dependents.
+     * Live consumers block the operation; physical residency may remain until safe retirement. */
+    bool Deactivate(const FOGContentId& PackageId,FString& OutError);
+    /** Installation/storage replacement may proceed only after all affected packages are inactive
+     * and their mounted containers have been safely retired. */
+    bool RetireInactive(const FOGContentId& PackageId,FString& OutError);
     bool Unmount(const FOGContentId& PackageId, FString& OutError);
     bool UnmountAll(FString& OutError);
     bool Reload(const FOGContentId& PackageId, FGuid& OutLease, FString& OutError);
@@ -93,6 +99,8 @@ private:
     bool ResolveAndVerify(const FOGContentPackageRecord&, FOGOptionalPackageContainer&, FString&);
     // Only the guarded public lifecycle operations and their rollback may change mounted residency.
     bool UnmountInternal(const FOGContentId&, FString&);
+    bool CollectAffectedPackages(const FOGContentId&,TSet<FOGContentId>&,bool bRequireRegistered,FString&) const;
+    bool RestorePublication(const FOGContentId&,FString&);
     bool bMutatingResidency = false;
     void RollbackMounts(const TArray<FOGContentId>& NewlyMounted, FString& InOutError);
     void RollbackContent(const TArray<FOGContentId>& NewlyAdmitted,FString& InOutError);

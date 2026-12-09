@@ -94,16 +94,6 @@ bool FOGOptionalAssetRuntime::ActivateAndLoad(const FOGOptionalAssetReference& R
     if (!Ref.AssetPath.IsValid()) { Reason = TEXT("Optional asset path absent."); return false; }
     TSet<FOGContentId> Visiting, Complete;
     if (!CheckDependencies(Ref.PackageId, Visiting, Complete, false, Reason)) return false;
-    bool bNeedsHost = false;
-    if (ContainerHost)
-    {
-        for (const FOGContentId& Id : Complete)
-        {
-            bool Required = false;
-            if (!ContainerHost->RequiresContainer(Id, Required, Reason)) return false;
-            bNeedsHost |= Required;
-        }
-    }
     if (!ContainerHost)
     {
         // An absent host cannot reclassify imported external-package metadata as embedded content.
@@ -119,13 +109,17 @@ bool FOGOptionalAssetRuntime::ActivateAndLoad(const FOGOptionalAssetReference& R
     if (!ContainerHost && UOGDefinitionLibrary::IsOptionalBundlePath(Ref.AssetPath.GetLongPackageName()))
     { Reason=TEXT("Optional native asset paths require verified container ownership."); return false; }
     FGuid ContainerLease;
-    if (bNeedsHost)
+    if (ContainerHost)
     {
+        // Track embedded consumers as well: deactivation/replacement must
+        // never bypass a live lease simply because no external pak is needed.
         if (!ContainerHost->EnsureMounted(Ref.PackageId, ContainerLease, Reason)) return false;
     }
     else
     {
-        // Embedded assets retain the existing dependency-aware package authority.
+        if (Store.IsWriteTransactionActive() || !Store.BeginTransaction(Reason))
+        { if (Reason.IsEmpty()) Reason=TEXT("Embedded activation requires its own transaction."); return false; }
+        // Standalone embedded-only compatibility path, atomically activate the closure.
         TSet<FOGContentId> Activated;
         TFunction<bool(const FOGContentId&)> Activate = [&](const FOGContentId& Id)
         {
@@ -136,7 +130,12 @@ bool FOGOptionalAssetRuntime::ActivateAndLoad(const FOGOptionalAssetReference& R
             if (!FOGPackageManagerService(Store).ActivatePackage(Id, Reason)) return false;
             Activated.Add(Id); return true;
         };
-        if (!Activate(Ref.PackageId)) return false;
+        if (!Activate(Ref.PackageId) || !Store.CommitTransaction(Reason))
+        {
+            FString Failure;
+            if (!Store.RollbackTransaction(Failure)) Reason+=TEXT(" Activation rollback failed: ")+Failure;
+            return false;
+        }
     }
     // Do not let a path cached by another consumer bypass this consumer's
     // dependency lease, including an embedded-only consumer.

@@ -486,8 +486,8 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     bool Found = false;
     FOGContentPackageRecord Previous;
     if (!Store.TryReadContentPackageRecord(Expected.PackageId, Found, Previous, Error)) return false;
-    if (Found && Previous.bActivated)
-    { Error = TEXT("Deactivate and release optional consumers before replacing their installation."); return false; }
+    if ((Found && Previous.bActivated) || Residency.Contains(Expected.PackageId) || Store.IsWriteTransactionActive())
+    { Error = TEXT("Deactivate, retire optional consumers and complete the current transaction before replacing their installation."); return false; }
     if (const TSet<FString>* Existing = VerifiedPaths.Find(Expected.PackageId))
     {
         FPakPlatformFile* Backend = PakBackend();

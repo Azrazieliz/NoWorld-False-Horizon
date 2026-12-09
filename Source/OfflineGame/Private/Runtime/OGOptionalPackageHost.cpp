@@ -117,6 +117,8 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
     Error.Reset();
     if (!IsInGameThread()) { Error = TEXT("Optional container operations require the game thread."); return false; }
     if (bMutatingResidency) { Error = TEXT("Optional residency mutation cannot reenter an active lifecycle operation."); return false; }
+    if (Store.IsWriteTransactionActive())
+    { Error=TEXT("Optional publication and activation must own their outermost transaction."); return false; }
     TGuardValue<bool> Mutating(bMutatingResidency,true);
     TSet<FOGContentId> Visiting, Complete;
     TArray<FOGContentPackageRecord> Ordered;
@@ -271,6 +273,142 @@ bool FOGOptionalPackageHost::ValidateAssetAccess(const FGuid& Lease,const FSoftO
     if (!Closure || !Callbacks.ValidateAssetAccess)
     { Error=TEXT("No verified native asset ownership authority for this consumer."); return false; }
     return Callbacks.ValidateAssetAccess(*Closure,Path,Error);
+}
+
+bool FOGOptionalPackageHost::CollectAffectedPackages(const FOGContentId& Id,
+    TSet<FOGContentId>& Affected,bool bRequireRegistered,FString& Error) const
+{
+    Affected.Reset();
+    if (!Id.IsValid()) { Error=TEXT("Invalid package lifecycle target."); return false; }
+    TArray<FOGContentPackageRecord> Records;
+    if (!Store.ListContentPackageRecords(Records,Error)) return false;
+    if (bRequireRegistered && !Records.ContainsByPredicate([&](const auto& R){return R.PackageId==Id;}))
+    { Error=TEXT("Package lifecycle target is not registered."); return false; }
+    // Consider both current logical edges and the exact resident snapshot.
+    // A changed/imported graph must not hide an older mounted dependent.
+    TMap<FOGContentId,TArray<FOGContentId>> Dependents;
+    for (const auto& Record:Records)
+    {
+        TArray<FOGPackageDependencyRecord> Edges;
+        if (!Store.ListPackageDependencies(Record.PackageId,Edges,Error)) return false;
+        for (const auto& Edge:Edges) Dependents.FindOrAdd(Edge.DependencyPackageId).AddUnique(Record.PackageId);
+    }
+    for (const auto& Pair:Mounted)
+        for (const auto& Edge:Pair.Value.Dependencies)
+            Dependents.FindOrAdd(Edge.Key).AddUnique(Pair.Key);
+    TArray<FOGContentId> Pending{Id};
+    while (!Pending.IsEmpty())
+    {
+        const FOGContentId Current=Pending.Pop();
+        if (Affected.Contains(Current)) continue;
+        Affected.Add(Current);
+        if (const auto* Parents=Dependents.Find(Current)) Pending.Append(*Parents);
+    }
+    return true;
+}
+
+bool FOGOptionalPackageHost::RestorePublication(const FOGContentId& Id,FString& Error)
+{
+    auto* Entry=Mounted.Find(Id);
+    if (!Entry || Entry->bContentAdmitted) return Entry!=nullptr;
+    if (!Callbacks.AdmitContent)
+    { Error=TEXT("Missing optional registry restoration authority."); return false; }
+    TSet<FOGContentId> Seen;
+    TArray<FOGContentId> Pending,Allowed;
+    for (const auto& Edge:Entry->Dependencies) Pending.Add(Edge.Key);
+    while (!Pending.IsEmpty())
+    {
+        const auto Current=Pending.Pop();
+        if (Current==Id) { Error=TEXT("Resident dependency cycle during publication restoration."); return false; }
+        if (Seen.Contains(Current)) continue;
+        Seen.Add(Current); Allowed.Add(Current);
+        const auto* Dep=Mounted.Find(Current);
+        if (!Dep) { Error=TEXT("A resident dependency vanished during publication restoration."); return false; }
+        for (const auto& Edge:Dep->Dependencies) Pending.Add(Edge.Key);
+    }
+    if (!Callbacks.AdmitContent(Entry->Record,Entry->Container,Allowed,Error)) return false;
+    Entry->bContentAdmitted=true;
+    return true;
+}
+
+bool FOGOptionalPackageHost::Deactivate(const FOGContentId& Id,FString& Error)
+{
+    Error.Reset();
+    if (!IsInGameThread() || bMutatingResidency || Store.IsWriteTransactionActive())
+    { Error=TEXT("Package deactivation needs a stable game-thread lifecycle and its own transaction."); return false; }
+    TGuardValue<bool> Mutating(bMutatingResidency,true);
+    TSet<FOGContentId> Affected;
+    if (!CollectAffectedPackages(Id,Affected,true,Error)) return false;
+    for (const auto& Key:Affected)
+        if (const auto* Entry=Mounted.Find(Key); Entry && Entry->LeaseCount!=0)
+        { Error=TEXT("Release live package consumers before deactivation: ")+Key.ToString(); return false; }
+    if (!Store.BeginTransaction(Error)) return false;
+    TArray<FOGContentId> Withdrawn;
+    const auto Rollback=[&]()
+    {
+        FString Failure;
+        if (!Store.RollbackTransaction(Failure)) Error+=TEXT(" Canonical rollback failed: ")+Failure;
+        // Restore dependency definitions before dependent publications. If a
+        // native restoration fails, keep the exact containers tracked and
+        // explicitly report the recovery requirement rather than discard bytes.
+        for (int32 I=Withdrawn.Num()-1;I>=0;--I)
+        {
+            Failure.Reset();
+            if (!RestorePublication(Withdrawn[I],Failure)) Error+=TEXT(" Registry restoration failed: ")+Failure;
+        }
+        return false;
+    };
+    // Persist the authoritative logical transition in an enclosing transaction.
+    // No outer caller may later roll it back beneath the registry.
+    FOGPackageManagerService Manager(Store);
+    if (!Manager.DeactivatePackage(Id,Error)) return Rollback();
+    // A mounted snapshot can still contain dependents whose logical edges
+    // have since changed. Invalidate those records as well.
+    for (const auto& Key:Affected)
+    {
+        if (Key==Id) continue;
+        bool Found=false; FOGContentPackageRecord Record;
+        if (!Store.TryReadContentPackageRecord(Key,Found,Record,Error)) return Rollback();
+        if (Found && Record.bActivated && !Manager.DeactivatePackage(Key,Error)) return Rollback();
+    }
+    for (int32 I=MountSequence.Num()-1;I>=0;--I)
+    {
+        const auto& Key=MountSequence[I];
+        if (!Affected.Contains(Key)) continue;
+        auto& Entry=Mounted.FindChecked(Key);
+        if (!Entry.bContentAdmitted) continue;
+        if (!Callbacks.WithdrawContent || !Callbacks.WithdrawContent(Key,Error))
+        { if (Error.IsEmpty()) Error=TEXT("Optional registry withdrawal failed."); return Rollback(); }
+        Entry.bContentAdmitted=false;
+        Withdrawn.Add(Key);
+    }
+    if (!Store.CommitTransaction(Error)) return Rollback();
+    return true;
+}
+
+bool FOGOptionalPackageHost::RetireInactive(const FOGContentId& Id,FString& Error)
+{
+    Error.Reset();
+    if (!IsInGameThread() || bMutatingResidency || Store.IsWriteTransactionActive())
+    { Error=TEXT("Package replacement needs a stable game-thread lifecycle."); return false; }
+    TGuardValue<bool> Mutating(bMutatingResidency,true);
+    TSet<FOGContentId> Affected;
+    if (!CollectAffectedPackages(Id,Affected,false,Error)) return false;
+    // Do not partially retire a dependency graph while any target remains
+    // activated or leased. Logical deactivation is a separate explicit action.
+    for (const auto& Key:Affected)
+    {
+        bool Found=false; FOGContentPackageRecord Record;
+        if (!Store.TryReadContentPackageRecord(Key,Found,Record,Error)) return false;
+        if (Found && Record.bActivated)
+        { Error=TEXT("Deactivate the package and its dependents before replacement: ")+Key.ToString(); return false; }
+        if (const auto* Entry=Mounted.Find(Key); Entry && (Entry->LeaseCount!=0 || Entry->bContentAdmitted))
+        { Error=TEXT("Release and withdraw optional consumers before replacement: ")+Key.ToString(); return false; }
+    }
+    const auto Order=MountSequence;
+    for (int32 I=Order.Num()-1;I>=0;--I)
+        if (Affected.Contains(Order[I]) && !UnmountInternal(Order[I],Error)) return false;
+    return true;
 }
 
 bool FOGOptionalPackageHost::Unmount(const FOGContentId& Id, FString& Error)
