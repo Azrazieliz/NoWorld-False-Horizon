@@ -33,6 +33,7 @@ public class OfflineGame : ModuleRules
             "AndroidPermission",
             "ApplicationCore",
             "AssetRegistry",
+            "EngineSettings",
             "InputCore",
             "Json",
             "JsonUtilities",

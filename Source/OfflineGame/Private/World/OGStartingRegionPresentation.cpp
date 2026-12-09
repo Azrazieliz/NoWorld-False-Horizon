@@ -1,5 +1,7 @@
 #include "World/OGStartingRegionPresentation.h"
 #include "Misc/ConfigCacheIni.h"
+#include "EngineSettings/GameMapsSettings.h"
+#include "Misc/PackageName.h"
 #include "Gacha/OGSharedGachaBannerDefinition.h"
 #include "UI/OGNativeBattleWidget.h"
 #include "Misc/FileHelper.h"
@@ -99,6 +101,21 @@ constexpr float SiteClearRadius = 5000.0f;
 constexpr float WorldCameraPitchMin = -42.0f;
 constexpr float WorldCameraPitchMax = 28.0f;
 constexpr float PerfectDodgePerceptionSlowdownSeconds = 2.5f;
+
+// Save replacement reopens the configured application carrier, never a
+// particular authored World. Canonical location and optional region selection
+// are resolved separately by the session subsystem.
+void ReloadConfiguredApplicationCarrier(const UObject* Context)
+{
+    const FString Map=UGameMapsSettings::GetGameDefaultMap();
+    const FString Package=FPackageName::ObjectPathToPackageName(Map);
+    if (!FPackageName::IsValidLongPackageName(Package))
+    {
+        UE_LOG(LogOfflineGame,Error,TEXT("Application carrier map is not configured correctly."));
+        return;
+    }
+    UGameplayStatics::OpenLevel(Context,FName(*Package));
+}
 
 bool AreFoundationDebugFixturesEnabled()
 {
@@ -10730,9 +10747,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                 {
                     FoundationStatusMessage =
                         TEXT("World cleared safely; recovery copy preserved.");
-                    UGameplayStatics::OpenLevel(
-                        this,
-                        FName(TEXT("StartingWorld")));
+                    ReloadConfiguredApplicationCarrier(this);
                 }
                 else
                 {
@@ -10935,9 +10950,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                     bPendingImportedBackupRestore = false;
                     FoundationStatusMessage =
                         TEXT("Imported backup validated and restored.");
-                    UGameplayStatics::OpenLevel(
-                        this,
-                        FName(TEXT("StartingWorld")));
+                    ReloadConfiguredApplicationCarrier(this);
                 }
                 else
                 {
@@ -11033,9 +11046,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                         PendingBackupRestoreIndex = INDEX_NONE;
                         FoundationStatusMessage =
                             TEXT("Backup validated and restored.");
-                        UGameplayStatics::OpenLevel(
-                            this,
-                            FName(TEXT("StartingWorld")));
+                        ReloadConfiguredApplicationCarrier(this);
                     }
                     else
                     {
