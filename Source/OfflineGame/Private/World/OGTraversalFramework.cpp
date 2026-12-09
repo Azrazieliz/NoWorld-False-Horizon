@@ -1,4 +1,5 @@
 #include "World/OGTraversalFramework.h"
+#include "Characters/OGCharacterConstitution.h"
 
 const FName FOGTraversalCapabilityIds::Sprint(TEXT("traversal.sprint"));
 const FName FOGTraversalCapabilityIds::Climb(TEXT("traversal.climb"));
@@ -40,17 +41,46 @@ UOGTraversalCapabilityComponent::UOGTraversalCapabilityComponent()
 
 void UOGTraversalCapabilityComponent::SetTraversalMode(EOGTraversalMode NewMode)
 {
+    const FName Required=RequiredCapabilityForMode(NewMode);
+    if (bCanonicalConstitutionRequired && !Required.IsNone() && !HasCapability(Required)) return;
     CurrentMode = NewMode;
 }
 
 bool UOGTraversalCapabilityComponent::HasCapability(FName CapabilityId) const
 {
-    return !CapabilityId.IsNone() && Capabilities.Contains(CapabilityId);
+    if (CapabilityId.IsNone()) return false;
+    if (!bCanonicalConstitutionRequired) return Capabilities.Contains(CapabilityId);
+    auto* Source=Constitution.Get();
+    return Source && Source->HasProjectedCapability(CapabilityId);
 }
 
+TArray<FName> UOGTraversalCapabilityComponent::GetEffectiveCapabilities() const
+{
+    if (!bCanonicalConstitutionRequired) return Capabilities;
+    auto* Source=Constitution.Get();
+    return Source?Source->ReadCapabilities():TArray<FName>();
+}
+bool UOGTraversalCapabilityComponent::AttachConstitution(UOGCharacterConstitutionReceiver* Source)
+{
+    if (!IsValid(Source) || Source->GetOwner()!=GetOwner() ||
+        (Constitution.IsValid() && Constitution.Get()!=Source)) return false;
+    bCanonicalConstitutionRequired=true; Constitution=Source; return true;
+}
+bool UOGTraversalCapabilityComponent::OwnsConstitution(const UOGCharacterConstitutionReceiver* Source) const
+{ return bCanonicalConstitutionRequired && Constitution.Get()==Source; }
+void UOGTraversalCapabilityComponent::DetachConstitution(const UOGCharacterConstitutionReceiver* Source)
+{
+    if (Constitution.Get()==Source) Constitution.Reset();
+    // A withdrawn or temporarily unavailable required profile does not
+    // silently restore mortal defaults.
+}
+void UOGTraversalCapabilityComponent::UseLegacyCapabilitySource()
+{
+    if (!Constitution.IsValid()) bCanonicalConstitutionRequired=false;
+}
 void UOGTraversalCapabilityComponent::GrantCapability(FName CapabilityId)
 {
-    if (!CapabilityId.IsNone())
+    if (!bCanonicalConstitutionRequired && !CapabilityId.IsNone())
     {
         Capabilities.AddUnique(CapabilityId);
     }
@@ -58,15 +88,16 @@ void UOGTraversalCapabilityComponent::GrantCapability(FName CapabilityId)
 
 void UOGTraversalCapabilityComponent::RevokeCapability(FName CapabilityId)
 {
-    Capabilities.Remove(CapabilityId);
+    if (!bCanonicalConstitutionRequired) Capabilities.Remove(CapabilityId);
 }
 
 bool UOGTraversalCapabilityComponent::SatisfiesRequirement(
     const FOGTraversalRequirement& Requirement) const
 {
+    const TArray<FName> Effective=GetEffectiveCapabilities();
     for (const FName Capability : Requirement.RequiredAll)
     {
-        if (!HasCapability(Capability))
+        if (Capability.IsNone() || !Effective.Contains(Capability))
         {
             return false;
         }
@@ -79,7 +110,7 @@ bool UOGTraversalCapabilityComponent::SatisfiesRequirement(
 
     for (const FName Capability : Requirement.RequiredAny)
     {
-        if (HasCapability(Capability))
+        if (!Capability.IsNone() && Effective.Contains(Capability))
         {
             return true;
         }

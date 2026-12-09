@@ -19,6 +19,8 @@ struct OFFLINEGAME_API FOGDefinitionBindingContext
     UPROPERTY(BlueprintReadOnly) FOGEntityId EntityId;
     UPROPERTY(BlueprintReadOnly) FName EntityKind;
     UPROPERTY(BlueprintReadOnly) int64 EntityRevision=0;
+    UPROPERTY(BlueprintReadOnly) FOGContentId ProfileId;
+    UPROPERTY(BlueprintReadOnly) int64 DefinitionLibraryRevision=-1;
 };
 /** One receiver implementation per subsystem; definitions can be shared by any number of real entities. */
 UCLASS(Abstract,Blueprintable,ClassGroup=(OfflineGame))
@@ -78,6 +80,10 @@ public:
     bool BindCanonicalEntity(const FOGEntityId& EntityId,FString& Error);
     UFUNCTION(BlueprintCallable,Category="Definitions") bool RefreshBinding(FString& Error);
     UFUNCTION(BlueprintCallable,Category="Definitions") void ReleaseBinding();
+    /** Resolve canonical explicit composition first, then an exact registered Version's authored default. */
+    static bool ResolveCanonicalProfile(IOGWorldStore& Store,const FOGEntityId& Entity,
+        const FString& State,FOGContentId& Out,FString& Error,bool* bOutSourceAvailable=nullptr);
+    void RequestCanonicalRefresh() { QueueRefresh(); }
 protected:
     virtual void BeginPlay() override;
     virtual void TickComponent(float, ELevelTick, FActorComponentTickFunction*) override;

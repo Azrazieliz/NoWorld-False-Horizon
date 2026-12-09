@@ -24,7 +24,9 @@ struct OFFLINEGAME_API FOGFoundationEquippedItemProjection
     bool bBroken = false;
 };
 
-struct OFFLINEGAME_API FOGFoundationCharacterProjection
+/** Physical/progression inputs shared by embodiment, capability and combat projection.
+ * These are canonical reads, not a second mutable character record. */
+struct OFFLINEGAME_API FOGFoundationCharacterPhysicalProjection
 {
     FOGFoundationCharacterContext Context;
     FName EntityKind;
@@ -40,15 +42,25 @@ struct OFFLINEGAME_API FOGFoundationCharacterProjection
     TArray<FOGFactorInstanceRecord> Factors;
     TArray<FOGEntityClassRecord> Classes;
     TArray<FOGEntitySkillRecord> Skills;
-    TArray<FOGSkillProvenanceRecord> SkillProvenance;
     TArray<FOGManifestationRouteNodeRecord> Routes;
     TArray<FOGManifestationFormRecord> Forms;
     bool bHasReinforcement = false;
     FOGManifestationReinforcementRecord Reinforcement;
-    TArray<FOGCharacterConvergenceRecord> Convergences;
-    TArray<FOGItemInstanceRecord> Inventory;
     TArray<FOGFoundationEquippedItemProjection> Equipment;
     TArray<FOGEquipmentProficiencyRecord> Proficiencies;
+    bool bHasTranscendence=false;
+    FOGEntityTranscendenceStateRecord Transcendence;
+    bool bHasWorldFantasm=false;
+    FOGManifestationWorldFantasmStateRecord WorldFantasm;
+    bool bHasWorldManifestation=false;
+    FOGProtagonistWorldManifestationStateRecord WorldManifestation;
+};
+
+struct OFFLINEGAME_API FOGFoundationCharacterProjection : public FOGFoundationCharacterPhysicalProjection
+{
+    TArray<FOGSkillProvenanceRecord> SkillProvenance;
+    TArray<FOGCharacterConvergenceRecord> Convergences;
+    TArray<FOGItemInstanceRecord> Inventory;
     bool bHasPresentation = false;
     FOGManifestationPresentationStateRecord Presentation;
     bool bHasAdultContext = false;
@@ -123,6 +135,7 @@ class OFFLINEGAME_API FOGFoundationCharacterRuntime
 public:
     explicit FOGFoundationCharacterRuntime(IOGWorldStore& InStore) : Store(InStore) {}
 
+    bool ProjectPhysicalState(const FOGFoundationCharacterContext&,FOGFoundationCharacterPhysicalProjection&,FString&) const;
     bool Project(const FOGFoundationCharacterContext&, FOGFoundationCharacterProjection&, FString&) const;
     bool ProjectEquipmentFunctions(const FOGFoundationCharacterContext&,
         const FOGFoundationEquipmentResolver&, FOGFoundationEquipmentFunctions&, FString&) const;

@@ -1,4 +1,7 @@
 #include "Content/OGSystemBindingComponent.h"
+#include "Characters/OGCharacterConstitution.h"
+#include "Characters/OGCharacterGameplayDefinition.h"
+#include "World/OGTraversalFramework.h"
 #include "World/OGWorldSimulationReceiver.h"
 #include "Runtime/OGAdaptiveScoreComponent.h"
 #include "Components/SceneComponent.h"
@@ -70,6 +73,8 @@ bool UOGSystemBindingDefinition::ValidateResolvedReferences(const FOGDefinitionR
                 ReplacedParts.Add(Part);
             }
         }
+        if (B.ReceiverClass->IsChildOf(UOGCharacterConstitutionReceiver::StaticClass()) && !Cast<UOGCharacterConstitutionDefinition>(Asset))
+            return FailBinding(Error,TEXT("Native constitution receivers require the shared constitution definition class."));
         if (B.ReceiverClass->IsChildOf(UOGWorldSimulationReceiver::StaticClass()) && !Cast<UOGWorldSimulationDefinition>(Asset))
             return FailBinding(Error,TEXT("Native World simulation receivers require a shared World simulation definition."));
         if (B.ReceiverClass->IsChildOf(UOGScoreDefinitionReceiver::StaticClass()) && !Cast<UOGAdaptiveScoreDefinition>(Asset))
@@ -179,6 +184,39 @@ void UOGSystemBindingComponent::HandleLibraryChanged(int64)
 { if (bBinding) ++BindingGeneration; QueueRefresh(); }
 bool UOGSystemBindingComponent::RefreshBinding(FString& Error)
 { return BindCanonicalEntity(CanonicalEntityId,Error); }
+bool UOGSystemBindingComponent::ResolveCanonicalProfile(IOGWorldStore& Store,const FOGEntityId& Entity,
+    const FString& State,FOGContentId& Out,FString& Error,bool* bOutSourceAvailable)
+{
+    Out=FOGContentId(); Error.Reset();
+    if (bOutSourceAvailable) *bOutSourceAvailable=false;
+    TSharedPtr<FJsonObject> Json;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(State),Json) || !Json ||
+        Json->HasField(TEXT("diagnosticFixture")))
+        return FailBinding(Error,TEXT("Composition requires an actual canonical entity."));
+    FString ProfileText;
+    if (Json->HasField(TEXT("system_binding_id")) && !Json->TryGetStringField(TEXT("system_binding_id"),ProfileText))
+        return FailBinding(Error,TEXT("Canonical system_binding_id must be an exact content ID string."));
+    if (!ProfileText.IsEmpty())
+    {
+        Out=FOGContentId(ProfileText);
+        if (!Out.IsValid()) return FailBinding(Error,TEXT("Canonical system binding identity is invalid."));
+        if (bOutSourceAvailable) *bOutSourceAvailable=true;
+        return true;
+    }
+    bool Found=false; FOGCharacterManifestationRecord M;
+    if (!Store.TryReadCharacterManifestation(Entity,Found,M,Error)) return false;
+    if (!Found)
+    { if (bOutSourceAvailable) *bOutSourceAvailable=true; return true; }
+    auto* Library=UOGDefinitionLibrary::Get();
+    auto* Asset=Library?Library->Resolve(TEXT("character"),M.ActiveVersionId):nullptr;
+    if (!Asset) return true; // Existing compiled/legacy content may have no registry kit.
+    const auto* Kit=Cast<UOGCharacterGameplayDefinition>(Asset);
+    if (!Kit || Kit->IdentityId!=M.IdentityId || Kit->DefinitionId!=M.ActiveVersionId || !Kit->ValidateDefinition(Error))
+        return FailBinding(Error,TEXT("Canonical Version composition does not match the published character kit."));
+    if (Kit->SystemBinding.Id.IsValid()) Out=Kit->SystemBinding.Id;
+    if (bOutSourceAvailable) *bOutSourceAvailable=true;
+    return true;
+}
 bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FString& Error)
 {
     Error.Reset();
@@ -206,29 +244,39 @@ bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FS
     }
     if (!CanonicalEntityId.IsValid() || CanonicalEntityId==Entity)
     { CanonicalEntityId=Entity; ObserveCanonicalEntity(*Core,Entity); }
-    FString ProfileText;
-    if (Json->HasField(TEXT("system_binding_id")) && !Json->TryGetStringField(TEXT("system_binding_id"),ProfileText))
+    FOGContentId ProfileId; bool bSourceAvailable=false;
+    if (!ResolveCanonicalProfile(*Store,Entity,State,ProfileId,Error,&bSourceAvailable))
     {
         if (CanonicalEntityId==Entity) { RetainWorldBodyFlags(); ReleaseActiveReceivers(); }
-        return FailBinding(Error,TEXT("Canonical system_binding_id must be an exact content ID string."));
+        return false;
     }
+    auto* Traversal=GetOwner()->FindComponentByClass<UOGTraversalCapabilityComponent>();
     // An existing entity may legitimately have no optional subsystem composition.
-    if (ProfileText.IsEmpty())
+    // Missing previously required content must not restore its legacy defaults.
+    if (ProfileId.IsEmpty())
     {
         ReleaseActiveReceivers(); RestoreWorldBodyFlags(); CanonicalEntityId=Entity;
+        if (Traversal && bSourceAvailable) Traversal->UseLegacyCapabilitySource();
+        if (Traversal && Traversal->RequiresCanonicalConstitution())
+            return FailBinding(Error,TEXT("Previously required canonical body composition is unavailable."));
         ObserveCanonicalEntity(*Core,Entity); bAwaitingCanonicalRuntime=false; Status.Reset(); return true;
     }
-    const FOGContentId ProfileId(ProfileText);
+    Context.ProfileId=ProfileId;
     auto* Library=UOGDefinitionLibrary::Get();
     TStrongObjectPtr<UOGSystemBindingDefinition> Profile(Library?Cast<UOGSystemBindingDefinition>(Library->Resolve(TEXT("binding"),ProfileId)):nullptr);
     if (!ProfileId.IsValid() || !Profile.IsValid() || !Profile->ValidateDefinition(Error))
     {
+        if (Traversal) Traversal->RequireCanonicalConstitution();
         if (CanonicalEntityId==Entity && (BoundProfile!=ProfileId || BoundEntityKind!=Context.EntityKind))
         { RetainWorldBodyFlags(); ReleaseActiveReceivers(); }
         if (Error.IsEmpty()) Error=TEXT("Canonical binding profile is not installed."); return false;
     }
+    const bool bConstitution=Profile->Bindings.ContainsByPredicate([](const auto& Entry){
+        return Entry.ReceiverClass && Entry.ReceiverClass->IsChildOf(UOGCharacterConstitutionReceiver::StaticClass()); });
+    if (bConstitution && Traversal) Traversal->RequireCanonicalConstitution();
+    Context.DefinitionLibraryRevision=Library->GetRevision();
     if (CanonicalEntityId==Entity && BoundCore.Get()==Core && BoundEntityKind==Context.EntityKind &&
-        BoundProfile==ProfileId && BoundLibraryRevision==Library->GetRevision()) return true;
+        BoundProfile==ProfileId && BoundLibraryRevision==Context.DefinitionLibraryRevision) return true;
     auto CandidateLease=Library->AcquireConsumer(TEXT("binding"),ProfileId,Profile.Get(),Core->GetOptionalPackageHost(),Error);
     if (!CandidateLease) return false;
     TArray<TStrongObjectPtr<UOGDefinitionReceiverComponent>> Staged;
@@ -260,8 +308,11 @@ bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FS
         return FailBinding(Error,TEXT("Canonical binding changed during preparation; staged receivers were released."));
     }
     bool CurrentFound=false; FName CurrentKind; FString CurrentState; int64 CurrentRevision=0;
+    FOGContentId CurrentProfile;
     if (!Store->TryReadEntity(Entity,CurrentFound,CurrentKind,CurrentState,CurrentRevision,Error) ||
-        !CurrentFound || CurrentKind!=Context.EntityKind || CurrentState!=State || CurrentRevision!=Context.EntityRevision)
+        !CurrentFound || CurrentKind!=Context.EntityKind || CurrentState!=State || CurrentRevision!=Context.EntityRevision ||
+        !ResolveCanonicalProfile(*Store,Entity,CurrentState,CurrentProfile,Error) || CurrentProfile!=ProfileId ||
+        Library->GetRevision()!=Context.DefinitionLibraryRevision)
     {
         for (auto& Pending:Staged) { Pending->ReleaseDefinition(); Pending->NativeAssetAuthority=nullptr; Pending->BoundDefinition=nullptr; } QueueRefresh();
         if (Error.IsEmpty()) Error=TEXT("Canonical entity changed during preparation; review the current profile.");
@@ -275,8 +326,12 @@ bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FS
         return FailBinding(Error,TEXT("Canonical binding changed during release; installation was deferred."));
     }
     UOGWorldSimulationReceiver* NextBody=nullptr;
+    UOGCharacterConstitutionReceiver* NextConstitution=nullptr;
     for (const auto& Receiver:Staged)
+    {
         if (auto* Body=Cast<UOGWorldSimulationReceiver>(Receiver.Get())) NextBody=Body;
+        if (auto* Constitution=Cast<UOGCharacterConstitutionReceiver>(Receiver.Get())) NextConstitution=Constitution;
+    }
     if (bHoldingWorldBody && NextBody)
         NextBody->AdoptOriginalBodyFlags(bWorldBodyHidden,bWorldBodyCollision);
     else RestoreWorldBodyFlags();
@@ -299,6 +354,12 @@ bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FS
         bAwaitingCanonicalRuntime=true; SetComponentTickEnabled(true);
         return FailBinding(Error,TEXT("Canonical World body activation did not acquire its physical claim."));
     }
+    if (NextConstitution && !NextConstitution->IsConstitutionActive())
+    {
+        RetainWorldBodyFlags(); ReleaseActiveReceivers(); ObserveCanonicalEntity(*Core,Entity);
+        return FailBinding(Error,TEXT("Canonical constitution did not acquire its native capability receiver."));
+    }
+    if (!bConstitution && Traversal) Traversal->UseLegacyCapabilitySource();
     ActiveDefinitionLease=MoveTemp(CandidateLease);
     if (NextBody) bHoldingWorldBody=false; // The receiver retains flags until canonical rehydration succeeds.
     ObserveCanonicalEntity(*Core,Entity); bAwaitingCanonicalRuntime=false;

@@ -17,6 +17,16 @@
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOGWorldStoreCommittedEvents,const TArray<FOGWorldEvent>&);
 
+/** Non-persisted cache invalidation token, never a gameplay counter. */
+struct FOGCanonicalReadStamp
+{
+    uint64 DatabaseEpoch=0;
+    int64 LocalChanges=0;
+    bool operator==(const FOGCanonicalReadStamp& Other) const
+    { return DatabaseEpoch==Other.DatabaseEpoch && LocalChanges==Other.LocalChanges; }
+    bool operator!=(const FOGCanonicalReadStamp& Other) const { return !(*this==Other); }
+};
+
 class OFFLINEGAME_API IOGWorldStore
 {
 public:
@@ -28,6 +38,9 @@ public:
 
     /** Backends explicitly expose transaction ownership for cross-system atomic commands. */
     virtual bool IsWriteTransactionActive() const { return false; }
+    /** Optional connection-local stamp for read projections. False means read afresh.
+     * Only valid outside write transactions, and never compares different Store objects. */
+    virtual bool TryGetCanonicalReadStamp(FOGCanonicalReadStamp& Out) const { Out={}; return false; }
     /** Actual successful outer commits/autocommit only. Feed lifetime is independent of the Store pointer. */
     virtual TSharedPtr<FOGWorldStoreCommittedEvents> GetCommittedEventFeed() { return nullptr; }
     virtual bool BeginTransaction(FString& OutError) = 0;

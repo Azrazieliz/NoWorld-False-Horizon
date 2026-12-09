@@ -1,4 +1,5 @@
 #include "Characters/OGCharacterGameplayDefinition.h"
+#include "Content/OGSystemBindingComponent.h"
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGNativeCombatPassive.h"
 #include "Combat/OGNativeTurnAgentComponent.h"
@@ -19,6 +20,8 @@ bool UOGCharacterGameplayDefinition::ValidateDefinition_Implementation(FString& 
         { Error=TEXT("Invalid skill in shared character definition."); return false; }
     if (!TurnPolicy.Id.IsEmpty() && (TurnPolicy.System!=TEXT("agent") || !TurnPolicy.Id.IsValid() || TurnPolicy.MinimumVersion<1))
     { Error=TEXT("Character turn policy requires a valid shared agent reference."); return false; }
+    if (!SystemBinding.Id.IsEmpty() && (SystemBinding.System!=TEXT("binding") || !SystemBinding.Id.IsValid() || SystemBinding.MinimumVersion<1))
+    { Error=TEXT("Character body composition requires an exact shared binding reference."); return false; }
     if (EncounterActionDelay<0 || (EncounterActionDelay>0 &&
         (EncounterBaseStats.MaxHp.GetSign()<=0 || EncounterBaseStats.Attack.GetSign()<0 ||
          EncounterBaseStats.Defense.GetSign()<0 || EncounterBaseStats.Speed<=0)))
@@ -55,6 +58,7 @@ void UOGCharacterGameplayDefinition::CollectRequiredDefinitions(TArray<FOGDefini
 {
     Super::CollectRequiredDefinitions(Out); Out.Append(BattleResources);
     if (TurnPolicy.Id.IsValid()) Out.Add(TurnPolicy);
+    if (SystemBinding.Id.IsValid()) Out.Add(SystemBinding);
     // Exact installed executable providers validate their own kit closure.
     // No character Identity can bypass dependency admission.
     if (FOGNativeCombatMechanisms::Find(IdentityId,DefinitionId)) return;
@@ -66,6 +70,8 @@ void UOGCharacterGameplayDefinition::CollectRequiredDefinitions(TArray<FOGDefini
 }
 bool UOGCharacterGameplayDefinition::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
 {
+    if (SystemBinding.Id.IsValid() && !Cast<UOGSystemBindingDefinition>(Resolve(SystemBinding.System,SystemBinding.Id)))
+    { Error=TEXT("Character composition must resolve to its shared native binding class."); return false; }
     if (TurnPolicy.Id.IsValid())
     {
         const auto* Policy=Cast<UOGNativeTurnPolicy>(Resolve(TurnPolicy.System,TurnPolicy.Id));

@@ -1,0 +1,360 @@
+#include "Characters/OGCharacterConstitution.h"
+#include "World/OGTraversalFramework.h"
+#include "Runtime/OGGameCoreSubsystem.h"
+#include "Rules/OGRuleResolver.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+
+namespace
+{
+bool Fail(FString& Error,const TCHAR* Message) { Error=Message; return false; }
+bool UniqueNames(const TArray<FName>& Names)
+{
+    TSet<FName> Seen;
+    for (FName Name:Names)
+    { if (Name.IsNone() || Seen.Contains(Name)) return false; Seen.Add(Name); }
+    return true;
+}
+bool PartOrder(const TArray<FOGConstitutionPart>& Parts,TArray<int32>& Out,FString& Error)
+{
+    Out.Reset();
+    TMap<FOGContentId,int32> ById;
+    TMap<FOGContentId,TArray<int32>> Children;
+    for (int32 I=0;I<Parts.Num();++I)
+    {
+        const auto& P=Parts[I];
+        if (!P.PartId.IsValid() || ById.Contains(P.PartId) ||
+            (!P.ParentPartId.IsEmpty() && !P.ParentPartId.IsValid()) ||
+            (!P.MaterialId.IsEmpty() && !P.MaterialId.IsValid()) ||
+            !UniqueNames(P.ProvidedCapabilities))
+            return Fail(Error,TEXT("Constitution parts require unique valid identities and authored capabilities."));
+        ById.Add(P.PartId,I);
+    }
+    for (int32 I=0;I<Parts.Num();++I)
+    {
+        const auto& P=Parts[I];
+        if (P.ParentPartId.IsEmpty()) Out.Add(I);
+        else if (!ById.Contains(P.ParentPartId) || P.ParentPartId==P.PartId)
+            return Fail(Error,TEXT("Constitution part parent does not resolve."));
+        else Children.FindOrAdd(P.ParentPartId).Add(I);
+    }
+    for (int32 Cursor=0;Cursor<Out.Num();++Cursor)
+        if (const auto* Next=Children.Find(Parts[Out[Cursor]].PartId)) Out.Append(*Next);
+    if (Out.Num()!=Parts.Num()) return Fail(Error,TEXT("Constitution anatomy contains a parent cycle."));
+    return true;
+}
+bool ValidCondition(const FOGConstitutionCondition& C,FString& Error)
+{
+    const bool Factor=C.Kind==EOGConstitutionConditionKind::Factor;
+    for (int32 V:{C.MinimumPurityBps,C.MinimumMaturityBps,C.MinimumCompletenessBps,C.MinimumExpressionBps})
+        if (V < -1 || V>10000 || (!Factor && V!=-1))
+            return Fail(Error,TEXT("Factor thresholds must be explicit canonical basis points."));
+    if (C.MinimumInjuryBps<0 || C.MaximumInjuryBps>10000 ||
+        C.MinimumInjuryBps>C.MaximumInjuryBps ||
+        (C.Kind!=EOGConstitutionConditionKind::InjurySeverity &&
+         (C.MinimumInjuryBps!=0 || C.MaximumInjuryBps!=10000)))
+        return Fail(Error,TEXT("Invalid authored injury interval."));
+    const bool Entity=C.Kind==EOGConstitutionConditionKind::EntityState;
+    const bool Injury=C.Kind==EOGConstitutionConditionKind::InjurySeverity;
+    if (Entity ? (C.EntityField.IsNone() || !C.Id.IsEmpty()) :
+        (!C.EntityField.IsNone() || !C.ExpectedValue.IsEmpty()))
+        return Fail(Error,TEXT("Entity-state selectors must specify only their exact state field."));
+    if (Injury ? !C.Id.IsEmpty() : (!Entity && !C.Id.IsValid()))
+        return Fail(Error,TEXT("Constitution source predicate requires its exact source identity."));
+    const bool Secondary=C.Kind==EOGConstitutionConditionKind::Equipment ||
+        C.Kind==EOGConstitutionConditionKind::WorldFantasm || C.Kind==EOGConstitutionConditionKind::RouteNode;
+    if ((!C.SecondaryId.IsEmpty() && (!Secondary || !C.SecondaryId.IsValid())) ||
+        (C.Kind==EOGConstitutionConditionKind::RouteNode && !C.SecondaryId.IsValid()))
+        return Fail(Error,TEXT("Invalid secondary constitution source identity."));
+    const bool Stateful=C.Kind==EOGConstitutionConditionKind::Class ||
+        C.Kind==EOGConstitutionConditionKind::Skill || C.Kind==EOGConstitutionConditionKind::Form ||
+        C.Kind==EOGConstitutionConditionKind::RouteNode;
+    if (!Stateful && !C.State.IsNone()) return Fail(Error,TEXT("Unexpected constitution source state."));
+    if ((C.Kind==EOGConstitutionConditionKind::Form || C.Kind==EOGConstitutionConditionKind::RouteNode) && C.State.IsNone())
+        return Fail(Error,TEXT("A form or route claim must name its actual required state."));
+    return true;
+}
+bool ConditionMatches(const FOGConstitutionCondition& C,const FOGFoundationCharacterPhysicalProjection& P,
+    const FJsonObject& Entity,bool& Out,FString& Error)
+{
+    bool Match=false;
+    switch (C.Kind)
+    {
+    case EOGConstitutionConditionKind::Identity:
+        Match=P.bHasManifestation && P.Manifestation.IdentityId==C.Id; break;
+    case EOGConstitutionConditionKind::Version:
+        Match=P.bHasManifestation && P.Manifestation.ActiveVersionId==C.Id; break;
+    case EOGConstitutionConditionKind::Factor:
+        Match=P.Factors.ContainsByPredicate([&](const auto& F){
+            return F.FactorId==C.Id && F.PurityBps>=C.MinimumPurityBps &&
+                F.MaturityBps>=C.MinimumMaturityBps && F.CompletenessBps>=C.MinimumCompletenessBps &&
+                F.ExpressionWeightBps>=C.MinimumExpressionBps; }); break;
+    case EOGConstitutionConditionKind::Class:
+        Match=P.Classes.ContainsByPredicate([&](const auto& R){ return R.ClassId==C.Id &&
+            (C.State.IsNone() || R.CurrentExpressionState==C.State); }); break;
+    case EOGConstitutionConditionKind::Skill:
+        Match=P.Skills.ContainsByPredicate([&](const auto& R){ return R.SkillId==C.Id &&
+            (C.State.IsNone() || R.CurrentState==C.State); }); break;
+    case EOGConstitutionConditionKind::Form:
+        Match=P.Forms.ContainsByPredicate([&](const auto& R){ return R.FormId==C.Id && R.State==C.State; }); break;
+    case EOGConstitutionConditionKind::Equipment:
+        Match=P.Equipment.ContainsByPredicate([&](const auto& R){ return !R.bBroken &&
+            R.Item.DefinitionId==C.Id && (C.SecondaryId.IsEmpty() || R.Binding.SlotId==C.SecondaryId); }); break;
+    case EOGConstitutionConditionKind::EffectiveRank:
+        Match=P.bHasRank && P.EffectiveRank.RankId==C.Id; break;
+    case EOGConstitutionConditionKind::RouteNode:
+        Match=P.Routes.ContainsByPredicate([&](const auto& R){ return R.RouteId==C.Id &&
+            R.NodeId==C.SecondaryId && R.State==C.State; }); break;
+    case EOGConstitutionConditionKind::Transcendence:
+        Match=P.bHasTranscendence && P.Transcendence.GradeId==C.Id; break;
+    case EOGConstitutionConditionKind::WorldFantasm:
+        Match=P.bHasWorldFantasm && P.WorldFantasm.GradeId==C.Id &&
+            (C.SecondaryId.IsEmpty() || P.WorldFantasm.ExpressionProfileId==C.SecondaryId); break;
+    case EOGConstitutionConditionKind::WorldManifestation:
+        Match=P.bHasWorldManifestation && P.WorldManifestation.ExpressionProfileId==C.Id; break;
+    case EOGConstitutionConditionKind::EntityState:
+        if (Entity.HasField(C.EntityField.ToString()))
+        {
+            FString Value;
+            if (!Entity.TryGetStringField(C.EntityField.ToString(),Value))
+                return Fail(Error,TEXT("Canonical constitution state field is not its declared string type."));
+            Match=Value.Equals(C.ExpectedValue,ESearchCase::CaseSensitive);
+        }
+        break;
+    case EOGConstitutionConditionKind::InjurySeverity:
+        {
+            double Severity=0;
+            if (Entity.HasField(TEXT("injury_severity_bps")) &&
+                (!Entity.TryGetNumberField(TEXT("injury_severity_bps"),Severity) ||
+                 !FMath::IsFinite(Severity) || Severity<0 || Severity>10000 || FMath::FloorToDouble(Severity)!=Severity))
+                return Fail(Error,TEXT("Invalid canonical injury severity."));
+            Match=Severity>=C.MinimumInjuryBps && Severity<=C.MaximumInjuryBps;
+        }
+        break;
+    default: return Fail(Error,TEXT("Unknown constitution source predicate."));
+    }
+    Out=C.bNegate?!Match:Match;
+    return true;
+}
+const FOGConstitutionClaim* Winner(const TArray<const FOGConstitutionClaim*>& Claims)
+{
+    TArray<FOGRulePriority> Priorities;
+    for (const auto* C:Claims) Priorities.Add(C->Priority);
+    const int32 Index=FOGRuleResolver::SelectWinningIndex(Priorities);
+    return Claims.IsValidIndex(Index)?Claims[Index]:nullptr;
+}
+UOGGameCoreSubsystem* CurrentCore(const UActorComponent* Component)
+{
+    auto* Game=Component->GetWorld()?Component->GetWorld()->GetGameInstance():nullptr;
+    return Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+}
+}
+UOGCharacterConstitutionDefinition::UOGCharacterConstitutionDefinition() { System=TEXT("constitution"); }
+bool UOGCharacterConstitutionDefinition::ValidateDefinition_Implementation(FString& Error) const
+{
+    if (!Super::ValidateDefinition_Implementation(Error)) return false;
+    if (System!=TEXT("constitution") || !BodyPlanId.IsValid() ||
+        OriginalSourceReference.TrimStartAndEnd().IsEmpty() || !UniqueNames(IntrinsicCapabilities))
+        return Fail(Error,TEXT("Constitution requires a sourced body plan and distinct intrinsic capabilities."));
+    TArray<int32> Order;
+    if (!PartOrder(Parts,Order,Error)) return false;
+    TSet<FOGContentId> PartIds,ClaimIds;
+    for (const auto& Part:Parts) PartIds.Add(Part.PartId);
+    for (const auto& Claim:Claims)
+    {
+        const auto& Id=Claim.Priority.SourceRuleId;
+        if (!Id.IsValid() || ClaimIds.Contains(Id))
+            return Fail(Error,TEXT("Constitution claims require distinct stable rule identities."));
+        ClaimIds.Add(Id);
+        if (Claim.Target==EOGConstitutionClaimTarget::Part)
+        {
+            if (!PartIds.Contains(Claim.PartId) || !Claim.Capability.IsNone() || !Claim.RequiredParts.IsEmpty())
+                return Fail(Error,TEXT("An anatomical claim must target one declared part before functional evaluation."));
+        }
+        else if (Claim.Target==EOGConstitutionClaimTarget::Capability)
+        {
+            if (Claim.Capability.IsNone() || !Claim.PartId.IsEmpty())
+                return Fail(Error,TEXT("A functional claim must target an authored capability."));
+        }
+        else return Fail(Error,TEXT("Unknown constitution claim target."));
+        TSet<FOGContentId> Seen;
+        for (const auto& Part:Claim.RequiredParts)
+        {
+            if (!PartIds.Contains(Part) || Seen.Contains(Part))
+                return Fail(Error,TEXT("Functional claim has a missing or repeated required part."));
+            Seen.Add(Part);
+        }
+        for (const auto& Condition:Claim.Conditions) if (!ValidCondition(Condition,Error)) return false;
+    }
+    return true;
+}
+bool UOGCharacterConstitutionDefinition::Evaluate(const FOGFoundationCharacterPhysicalProjection& State,
+    FOGCharacterConstitutionProjection& Out,FString& Error) const
+{
+    Out={}; Error.Reset();
+    if (!ValidateDefinition(Error)) return false;
+    if (!State.Context.EntityId.IsValid() ||
+        (State.bHasManifestation && State.Manifestation.LifecycleState!=TEXT("active")))
+        return Fail(Error,TEXT("Constitution requires an active canonical individual."));
+    TSharedPtr<FJsonObject> Entity;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(State.EntityStateJson),Entity) ||
+        !Entity || Entity->HasField(TEXT("diagnosticFixture")))
+        return Fail(Error,TEXT("Constitution requires actual canonical entity state."));
+    TMap<FOGContentId,TArray<const FOGConstitutionClaim*>> PartClaims;
+    TArray<const FOGConstitutionClaim*> FunctionClaims;
+    for (const auto& Claim:Claims)
+    {
+        bool Applicable=true;
+        for (const auto& Condition:Claim.Conditions)
+        {
+            bool Matches=false;
+            if (!ConditionMatches(Condition,State,*Entity,Matches,Error)) return false;
+            Applicable &= Matches;
+        }
+        if (!Applicable) continue;
+        if (Claim.Target==EOGConstitutionClaimTarget::Part) PartClaims.FindOrAdd(Claim.PartId).Add(&Claim);
+        else FunctionClaims.Add(&Claim);
+    }
+    FOGCharacterConstitutionProjection Candidate;
+    Candidate.BodyPlanId=BodyPlanId;
+    TSet<FOGContentId> Present;
+    TSet<FName> Capabilities;
+    for (FName Id:IntrinsicCapabilities) Capabilities.Add(Id);
+    TArray<int32> Order;
+    if (!PartOrder(Parts,Order,Error)) return false;
+    for (int32 I:Order)
+    {
+        const auto& Part=Parts[I];
+        const auto* Options=PartClaims.Find(Part.PartId);
+        const auto* Claim=Options?Winner(*Options):nullptr;
+        if (Claim) Candidate.PartCauses.Add(Part.PartId,Claim->Priority.SourceRuleId);
+        if (!(Claim?Claim->bEnable:Part.bInitiallyPresent) ||
+            (!Part.ParentPartId.IsEmpty() && !Present.Contains(Part.ParentPartId))) continue;
+        Present.Add(Part.PartId);
+        for (FName Id:Part.ProvidedCapabilities) Capabilities.Add(Id);
+    }
+    TMap<FName,TArray<const FOGConstitutionClaim*>> ByCapability;
+    for (const auto* Claim:FunctionClaims)
+    {
+        bool Complete=true;
+        for (const auto& Part:Claim->RequiredParts) if (!Present.Contains(Part)) { Complete=false; break; }
+        if (Complete) ByCapability.FindOrAdd(Claim->Capability).Add(Claim);
+    }
+    for (const auto& Pair:ByCapability)
+        if (const auto* Claim=Winner(Pair.Value))
+        {
+            Candidate.CapabilityCauses.Add(Pair.Key,Claim->Priority.SourceRuleId);
+            if (Claim->bEnable) Capabilities.Add(Pair.Key); else Capabilities.Remove(Pair.Key);
+        }
+    Candidate.PresentParts=Present.Array(); Candidate.PresentParts.Sort([](const auto& A,const auto& B){return A.Value<B.Value;});
+    Candidate.Capabilities=Capabilities.Array(); Candidate.Capabilities.Sort(FNameLexicalLess());
+    Out=MoveTemp(Candidate); return true;
+}
+
+UOGCharacterConstitutionReceiver::UOGCharacterConstitutionReceiver()
+{
+    AcceptedSystem=TEXT("constitution"); ExclusiveChannels.Add(TEXT("character.constitution"));
+}
+bool UOGCharacterConstitutionReceiver::PrepareDefinition_Implementation(UDataAsset* Asset,
+    const FOGDefinitionBindingContext& Context,FString& Error)
+{
+    auto* Definition=Cast<UOGCharacterConstitutionDefinition>(Asset);
+    auto* Owner=GetOwner(); auto* Runtime=CurrentCore(this);
+    auto* Store=Runtime?Runtime->GetWorldStore():nullptr;
+    if (!Definition || !Definition->ValidateDefinition(Error) || !Owner ||
+        !Runtime || !Runtime->IsCoreReady() || !Store || !Store->IsOpen() || Store->IsWriteTransactionActive())
+        return Fail(Error,TEXT("Constitution preparation requires committed canonical state and its authored definition."));
+    TArray<UOGTraversalCapabilityComponent*> Components; Owner->GetComponents(Components);
+    if (Components.Num()!=1 || !IsValid(Components[0]))
+        return Fail(Error,TEXT("Constitution receiver requires one actual native traversal capability component."));
+    FOGFoundationCharacterContext Selected; Selected.EntityId=Context.EntityId;
+    FOGFoundationCharacterPhysicalProjection Physical;
+    FOGCharacterConstitutionProjection Projection;
+    if (!FOGFoundationCharacterRuntime(*Store).ProjectPhysicalState(Selected,Physical,Error) ||
+        Physical.EntityKind!=Context.EntityKind || !Definition->Evaluate(Physical,Projection,Error)) return false;
+    Prepared=Definition; Traversal=Components[0]; Core=Runtime;
+    BoundContext=Context; Cached=MoveTemp(Projection); bHasCache=false; return true;
+}
+void UOGCharacterConstitutionReceiver::ActivateDefinition_Implementation()
+{
+    if (!Prepared || !Traversal.IsValid() || !Core.IsValid()) return;
+    bActive=Traversal->AttachConstitution(this);
+    FString Error;
+    if (bActive && !RefreshProjection(Error))
+    { Traversal->DetachConstitution(this); bActive=false; }
+}
+bool UOGCharacterConstitutionReceiver::IsConstitutionActive() const
+{ return bActive && IsRegistered() && Traversal.IsValid() && Traversal->OwnsConstitution(this); }
+bool UOGCharacterConstitutionReceiver::RefreshProjection(FString& Error)
+{
+    Error.Reset();
+    if (!IsInGameThread() || !IsConstitutionActive() || !Prepared || Core.Get()!=CurrentCore(this) ||
+        !Core.IsValid() || !Core->IsCoreReady())
+        return Fail(Error,TEXT("Canonical constitution is not active."));
+    auto* Store=Core->GetWorldStore();
+    if (!Store || !Store->IsOpen() || Store->IsWriteTransactionActive())
+        return Fail(Error,TEXT("Constitution reads require committed canonical state."));
+    auto* Library=UOGDefinitionLibrary::Get();
+    if (Library) Library->EnsureDiscovered();
+    const int64 Revision=Library?Library->GetRevision():-1;
+    if (!Library || Revision!=BoundContext.DefinitionLibraryRevision ||
+        Library->Resolve(TEXT("constitution"),Prepared->DefinitionId)!=Prepared.Get())
+    {
+        if (auto* Binding=GetOwner()->FindComponentByClass<UOGSystemBindingComponent>()) Binding->RequestCanonicalRefresh();
+        return Fail(Error,TEXT("Constitution definition publication changed; refresh the exact composition."));
+    }
+    FOGCanonicalReadStamp Stamp;
+    const bool HasStamp=Store->TryGetCanonicalReadStamp(Stamp);
+    if (HasStamp && bHasCache && CachedStore==Store && CachedStamp==Stamp && CachedLibraryRevision==Revision)
+        return true;
+    bHasCache=false;
+    FOGFoundationCharacterContext Selected; Selected.EntityId=BoundContext.EntityId;
+    FOGFoundationCharacterPhysicalProjection Physical;
+    FOGContentId ProfileId;
+    if (!FOGFoundationCharacterRuntime(*Store).ProjectPhysicalState(Selected,Physical,Error) ||
+        Physical.EntityKind!=BoundContext.EntityKind ||
+        !UOGSystemBindingComponent::ResolveCanonicalProfile(*Store,Selected.EntityId,Physical.EntityStateJson,ProfileId,Error))
+        return false;
+    if (ProfileId!=BoundContext.ProfileId)
+    {
+        if (auto* Binding=GetOwner()->FindComponentByClass<UOGSystemBindingComponent>())
+            Binding->RequestCanonicalRefresh();
+        return Fail(Error,TEXT("Canonical body composition changed; rebind before using its capabilities."));
+    }
+    if (!Prepared->Evaluate(Physical,Cached,Error)) return false;
+    if (!Core.IsValid() || Core->GetWorldStore()!=Store || !Core->IsCoreReady() || Store->IsWriteTransactionActive() ||
+        Library->GetRevision()!=Revision)
+        return Fail(Error,TEXT("Canonical constitution changed during projection."));
+    FOGCanonicalReadStamp After;
+    if (HasStamp && (!Store->TryGetCanonicalReadStamp(After) || After!=Stamp))
+        return Fail(Error,TEXT("Canonical state changed during constitution projection."));
+    CachedStore=Store; CachedStamp=Stamp; CachedLibraryRevision=Revision; bHasCache=HasStamp;
+    return true;
+}
+bool UOGCharacterConstitutionReceiver::ReadProjection(FOGCharacterConstitutionProjection& Out,FString& Error)
+{
+    Out={};
+    if (!RefreshProjection(Error)) return false;
+    Out=Cached; return true;
+}
+bool UOGCharacterConstitutionReceiver::HasProjectedCapability(FName Capability)
+{
+    FString Error;
+    return !Capability.IsNone() && RefreshProjection(Error) && Cached.Capabilities.Contains(Capability);
+}
+TArray<FName> UOGCharacterConstitutionReceiver::ReadCapabilities()
+{
+    FString Error;
+    return RefreshProjection(Error)?Cached.Capabilities:TArray<FName>();
+}
+void UOGCharacterConstitutionReceiver::ReleaseDefinition_Implementation()
+{
+    if (Traversal.IsValid()) Traversal->DetachConstitution(this);
+    bActive=false; bHasCache=false; Cached={}; CachedStore=nullptr;
+    Prepared=nullptr; Traversal.Reset(); Core.Reset();
+}
+void UOGCharacterConstitutionReceiver::EndPlay(const EEndPlayReason::Type Reason)
+{ ReleaseDefinition(); Super::EndPlay(Reason); }

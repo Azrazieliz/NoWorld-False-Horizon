@@ -1,6 +1,7 @@
 #include "Characters/OGContentCharacterActors.h"
 #include "Combat/OGNativeTurnAgentComponent.h"
 #include "Content/OGSystemBindingComponent.h"
+#include "World/OGTraversalFramework.h"
 
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Animation/OGSharedAnimationRoutes.h"
@@ -58,7 +59,16 @@ bool AOGContentPlayableCharacter::BindOwnedWorldCharacter_Implementation(
         { UE_LOG(LogTemp, Warning, TEXT("Native participant binding unavailable: %s"), *Error); return false; }
     }
     if (SystemBindings && !SystemBindings->BindCanonicalEntity(Manifestation,Error))
-        UE_LOG(LogTemp,Warning,TEXT("Optional shared character bindings unavailable: %s"),*Error);
+    {
+        UE_LOG(LogTemp,Warning,TEXT("Shared character bindings unavailable: %s"),*Error);
+        // No composition is a successful binding result for legacy bodies. A
+        // failed explicit or Version-authored composition must not admit gameplay.
+        SystemBindings->ReleaseBinding();
+        if (auto* Capabilities=GetTraversalCapabilities()) Capabilities->RequireCanonicalConstitution();
+        if (BoundCore.IsValid()) BoundCore->OnNativeCombatActionResolved.RemoveAll(this);
+        BoundCore.Reset(); BoundManifestation={}; BoundRuler={}; BoundIdentity={}; BoundVersion={};
+        return false;
+    }
     return true;
 }
 

@@ -26,6 +26,9 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> BattleResources;
     /** Optional shared decision policy for an actual non-player body. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGDefinitionReference TurnPolicy;
+    /** Exact Version's default shared body/system composition. Existing canonical
+     * individual composition may explicitly override it. No visual inference. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGDefinitionReference SystemBinding;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
     virtual void CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const override;
     virtual bool ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const override;

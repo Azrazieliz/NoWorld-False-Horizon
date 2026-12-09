@@ -110,39 +110,66 @@ bool FOGFoundationCharacterRuntime::RequireManifestation(const FOGFoundationChar
     return true;
 }
 
-bool FOGFoundationCharacterRuntime::Project(const FOGFoundationCharacterContext& Context,
-    FOGFoundationCharacterProjection& Out, FString& Error) const
+bool FOGFoundationCharacterRuntime::ProjectPhysicalState(const FOGFoundationCharacterContext& Context,
+    FOGFoundationCharacterPhysicalProjection& Out,FString& Error) const
 {
-    Out = FOGFoundationCharacterProjection();
-    FOGFoundationCharacterProjection P;
+    Out=FOGFoundationCharacterPhysicalProjection();
+    FOGFoundationCharacterPhysicalProjection P;
     if (!Resolve(Context, P.Context, 0, Error)) return false;
     bool Found = false;
-    if (!Store.TryReadEntity(P.Context.EntityId, Found, P.EntityKind, P.EntityStateJson, P.EntityRevision, Error) ||
-        !Store.TryReadCharacterManifestation(P.Context.EntityId, P.bHasManifestation, P.Manifestation, Error) ||
+    if (!Store.TryReadEntity(P.Context.EntityId, Found, P.EntityKind, P.EntityStateJson, P.EntityRevision, Error)) return false;
+    if (!Found) { Error=TEXT("Canonical character entity disappeared during projection."); return false; }
+    if (!Store.TryReadCharacterManifestation(P.Context.EntityId, P.bHasManifestation, P.Manifestation, Error) ||
         !Store.TryReadWorldPresence(P.Context.EntityId, P.bHasPresence, P.Presence, Error) ||
         !Store.TryReadEntityRankState(P.Context.EntityId, P.bHasRank, P.Rank, Error) ||
         !FOGRankService(Store).ResolveEffectiveRank(P.Context.EntityId, Found, P.EffectiveRank, Error) ||
         !Store.ListFactorInstancesByOwner(P.Context.EntityId, P.Factors, Error) ||
         !Store.ListEntityClasses(P.Context.EntityId, P.Classes, Error) ||
         !Store.ListEntitySkills(P.Context.EntityId, P.Skills, Error) ||
-        !Store.ListItemInstancesByOwner(P.Context.OwnerEntityId, P.Inventory, Error) ||
         !Store.ListEquipmentProficienciesByOwner(P.Context.EntityId, P.Proficiencies, Error) ||
-        !Store.TryReadManifestationPresentationState(P.Context.EntityId, P.bHasPresentation, P.Presentation, Error) ||
-        !Store.TryReadCharacterAdultRuntimeState(P.Context.EntityId, P.bHasAdultContext, P.AdultContext, Error) ||
-        !Store.TryReadNpcPromotionState(P.Context.EntityId, P.bHasNpcPromotion, P.NpcPromotion, Error) ||
-        !Store.ListKnowledgeFactsByOwner(P.Context.EntityId, P.Knowledge, Error) ||
-        !Store.ListSemanticMemoriesByOwner(P.Context.EntityId, P.Memories, Error)) return false;
+        !Store.TryReadEntityTranscendenceState(P.Context.EntityId,P.bHasTranscendence,P.Transcendence,Error) ||
+        !Store.TryReadProtagonistWorldManifestationState(P.Context.EntityId,P.bHasWorldManifestation,P.WorldManifestation,Error)) return false;
+    if (P.bHasManifestation &&
+        (!Store.ListManifestationRouteNodes(P.Context.EntityId,P.Routes,Error) ||
+         !Store.ListManifestationForms(P.Context.EntityId,P.Forms,Error) ||
+         !Store.TryReadManifestationReinforcement(P.Context.EntityId,P.bHasReinforcement,P.Reinforcement,Error) ||
+         !Store.TryReadManifestationWorldFantasmState(P.Context.EntityId,P.bHasWorldFantasm,P.WorldFantasm,Error))) return false;
+    TArray<FOGEquipmentBindingRecord> Bindings;
+    if (!Store.ListEquipmentBindings(P.Context.EntityId, Bindings, Error)) return false;
+    for (const FOGEquipmentBindingRecord& Binding : Bindings)
+    {
+        FOGFoundationEquippedItemProjection Item;
+        Item.Binding = Binding;
+        if (!Store.TryReadItemInstance(Binding.ItemId, Found, Item.Item, Error)) return false;
+        if (!Found) { Error = TEXT("Canonical equipment binding references a missing item."); return false; }
+        if (!Store.ListItemModifiers(Binding.ItemId, Item.Modifiers, Error) ||
+            !Store.TryReadItemOwnerAffinity(Binding.ItemId, P.Context.EntityId,
+                Item.bHasAffinity, Item.Affinity, Error)) return false;
+        Item.bBroken = IsBroken(Item.Item);
+        P.Equipment.Add(Item);
+    }
+    Out=MoveTemp(P); return true;
+}
+
+bool FOGFoundationCharacterRuntime::Project(const FOGFoundationCharacterContext& Context,
+    FOGFoundationCharacterProjection& Out,FString& Error) const
+{
+    Out=FOGFoundationCharacterProjection();
+    FOGFoundationCharacterProjection P;
+    if (!ProjectPhysicalState(Context,P,Error)) return false;
+    if (!Store.ListItemInstancesByOwner(P.Context.OwnerEntityId,P.Inventory,Error) ||
+        !Store.TryReadManifestationPresentationState(P.Context.EntityId,P.bHasPresentation,P.Presentation,Error) ||
+        !Store.TryReadCharacterAdultRuntimeState(P.Context.EntityId,P.bHasAdultContext,P.AdultContext,Error) ||
+        !Store.TryReadNpcPromotionState(P.Context.EntityId,P.bHasNpcPromotion,P.NpcPromotion,Error) ||
+        !Store.ListKnowledgeFactsByOwner(P.Context.EntityId,P.Knowledge,Error) ||
+        !Store.ListSemanticMemoriesByOwner(P.Context.EntityId,P.Memories,Error)) return false;
     for (const FOGEntitySkillRecord& Skill : P.Skills)
     {
         TArray<FOGSkillProvenanceRecord> Sources;
         if (!Store.ListSkillProvenance(P.Context.EntityId, Skill.SkillId, Sources, Error)) return false;
         P.SkillProvenance.Append(Sources);
     }
-    if (P.bHasManifestation &&
-        (!Store.ListManifestationRouteNodes(P.Context.EntityId, P.Routes, Error) ||
-         !Store.ListManifestationForms(P.Context.EntityId, P.Forms, Error) ||
-         !Store.TryReadManifestationReinforcement(P.Context.EntityId, P.bHasReinforcement, P.Reinforcement, Error) ||
-         !Store.ListCharacterConvergencesByIdentity(P.Manifestation.IdentityId, P.Convergences, Error))) return false;
+    if (P.bHasManifestation && !Store.ListCharacterConvergencesByIdentity(P.Manifestation.IdentityId,P.Convergences,Error)) return false;
     if (!P.bHasManifestation)
     {
         TSharedPtr<FJsonObject> EntityState;
@@ -162,22 +189,7 @@ bool FOGFoundationCharacterRuntime::Project(const FOGFoundationCharacterContext&
                 LexTryParseString(P.Presentation.UpdatedWorldTick, *Tick);
         }
     }
-    TArray<FOGEquipmentBindingRecord> Bindings;
-    if (!Store.ListEquipmentBindings(P.Context.EntityId, Bindings, Error)) return false;
-    for (const FOGEquipmentBindingRecord& Binding : Bindings)
-    {
-        FOGFoundationEquippedItemProjection Item;
-        Item.Binding = Binding;
-        if (!Store.TryReadItemInstance(Binding.ItemId, Found, Item.Item, Error)) return false;
-        if (!Found) { Error = TEXT("Canonical equipment binding references a missing item."); return false; }
-        if (!Store.ListItemModifiers(Binding.ItemId, Item.Modifiers, Error) ||
-            !Store.TryReadItemOwnerAffinity(Binding.ItemId, P.Context.EntityId,
-                Item.bHasAffinity, Item.Affinity, Error)) return false;
-        Item.bBroken = IsBroken(Item.Item);
-        P.Equipment.Add(Item);
-    }
-    Out = MoveTemp(P);
-    return true;
+    Out=MoveTemp(P); return true;
 }
 
 bool FOGFoundationCharacterRuntime::ProjectEquipmentFunctions(const FOGFoundationCharacterContext& Context,

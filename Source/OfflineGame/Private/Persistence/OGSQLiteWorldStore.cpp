@@ -634,8 +634,20 @@ bool FOGSQLiteWorldStore::Open(const FString& AbsoluteDatabasePath, FString& Out
     return true;
 }
 
+bool FOGSQLiteWorldStore::TryGetCanonicalReadStamp(FOGCanonicalReadStamp& Out) const
+{
+    Out={};
+    if (!Database || bTransactionActive || !sqlite3_get_autocommit(Database)) return false;
+    Out.DatabaseEpoch=DatabaseReadEpoch;
+    // SQLite counts even rolled-back local changes. That conservatively invalidates
+    // cached projections but never grants uncommitted canonical state.
+    Out.LocalChanges=sqlite3_total_changes64(Database);
+    return true;
+}
+
 void FOGSQLiteWorldStore::Close()
 {
+    ++DatabaseReadEpoch;
     PendingCommittedEvents.Reset(); EventSavepoints.Reset();
     if (Database == nullptr)
     {
@@ -1610,6 +1622,8 @@ bool FOGSQLiteWorldStore::RestoreFrom(const FString& AbsoluteBackupPath, FString
         return false;
     }
 
+    // Backup APIs need not advance SQLite's local mutation counter.
+    ++DatabaseReadEpoch;
     const int32 StepResult = sqlite3_backup_step(Restore, -1);
     const int32 FinishResult = sqlite3_backup_finish(Restore);
     sqlite3_close_v2(BackupDatabase);

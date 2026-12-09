@@ -7,6 +7,7 @@
 
 class ACharacter;
 class APawn;
+class UOGCharacterConstitutionReceiver;
 
 UENUM(BlueprintType)
 enum class EOGTraversalMode : uint8
@@ -78,6 +79,16 @@ public:
     UFUNCTION(BlueprintPure, Category="OfflineGame|Traversal")
     bool HasCapability(FName CapabilityId) const;
 
+    /** Effective gameplay capabilities, never inferred from visible wardrobe. */
+    UFUNCTION(BlueprintPure,Category="OfflineGame|Traversal")
+    TArray<FName> GetEffectiveCapabilities() const;
+    bool AttachConstitution(UOGCharacterConstitutionReceiver* Source);
+    bool OwnsConstitution(const UOGCharacterConstitutionReceiver* Source) const;
+    void DetachConstitution(const UOGCharacterConstitutionReceiver* Source);
+    void RequireCanonicalConstitution() { bCanonicalConstitutionRequired=true; }
+    bool RequiresCanonicalConstitution() const { return bCanonicalConstitutionRequired; }
+    void UseLegacyCapabilitySource();
+
     UFUNCTION(BlueprintCallable, Category="OfflineGame|Traversal")
     void GrantCapability(FName CapabilityId);
 
@@ -94,6 +105,8 @@ public:
     TArray<FName> Capabilities;
 
 private:
+    TWeakObjectPtr<UOGCharacterConstitutionReceiver> Constitution;
+    bool bCanonicalConstitutionRequired=false;
     UPROPERTY(VisibleAnywhere, Category="OfflineGame|Traversal")
     EOGTraversalMode CurrentMode = EOGTraversalMode::Ground;
 };
