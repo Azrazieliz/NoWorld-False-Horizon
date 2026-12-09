@@ -1,0 +1,128 @@
+[
+  {
+    "status": "OFFLINE_FIXTURE_PREFLIGHT_PASS",
+    "source_commit": "7cccfc9104758ff912743d5ec568b2a387abea3a",
+    "packages": {
+      "kit:package.motion": 1
+    },
+    "dependency_order": [
+      "kit:package.motion"
+    ],
+    "location_claims": {},
+    "native_packages": 4,
+    "native_admission_verified": false,
+    "android_verified": false
+  },
+  {
+    "status": "OFFLINE_FIXTURE_PREFLIGHT_PASS",
+    "source_commit": "7cccfc9104758ff912743d5ec568b2a387abea3a",
+    "packages": {
+      "kit:package.motion": 1,
+      "kit:package.orion": 1
+    },
+    "dependency_order": [
+      "kit:package.motion",
+      "kit:package.orion"
+    ],
+    "location_claims": {},
+    "native_packages": 12,
+    "native_admission_verified": false,
+    "android_verified": false
+  },
+  {
+    "status": "OFFLINE_FIXTURE_PREFLIGHT_PASS",
+    "source_commit": "7cccfc9104758ff912743d5ec568b2a387abea3a",
+    "packages": {
+      "kit:package.terrace": 1
+    },
+    "dependency_order": [
+      "kit:package.terrace"
+    ],
+    "location_claims": {
+      "62db5fe8-7124-4f90-b65c-c79fa84683ca": "kit:package.terrace"
+    },
+    "native_packages": 4,
+    "native_admission_verified": false,
+    "android_verified": false
+  },
+  {
+    "status": "OFFLINE_FIXTURE_PREFLIGHT_PASS",
+    "source_commit": "7cccfc9104758ff912743d5ec568b2a387abea3a",
+    "packages": {
+      "kit:package.motion": 1,
+      "kit:package.orion": 1,
+      "kit:package.terrace": 1
+    },
+    "dependency_order": [
+      "kit:package.motion",
+      "kit:package.orion",
+      "kit:package.terrace"
+    ],
+    "location_claims": {
+      "62db5fe8-7124-4f90-b65c-c79fa84683ca": "kit:package.terrace"
+    },
+    "native_packages": 14,
+    "native_admission_verified": false,
+    "android_verified": false
+  },
+  {
+    "status": "OFFLINE_FIXTURE_PREFLIGHT_PASS",
+    "source_commit": "7cccfc9104758ff912743d5ec568b2a387abea3a",
+    "packages": {
+      "kit:package.motion": 1,
+      "kit:package.orion": 2,
+      "kit:package.terrace": 1
+    },
+    "dependency_order": [
+      "kit:package.motion",
+      "kit:package.orion",
+      "kit:package.terrace"
+    ],
+    "location_claims": {
+      "62db5fe8-7124-4f90-b65c-c79fa84683ca": "kit:package.terrace"
+    },
+    "native_packages": 14,
+    "native_admission_verified": false,
+    "android_verified": false
+  },
+  {
+    "status": "OFFLINE_FIXTURE_PREFLIGHT_PASS",
+    "source_commit": "7cccfc9104758ff912743d5ec568b2a387abea3a",
+    "packages": {
+      "kit:package.motion": 1,
+      "kit:package.orion": 1,
+      "kit:package.terrace": 2
+    },
+    "dependency_order": [
+      "kit:package.motion",
+      "kit:package.orion",
+      "kit:package.terrace"
+    ],
+    "location_claims": {
+      "62db5fe8-7124-4f90-b65c-c79fa84683ca": "kit:package.terrace"
+    },
+    "native_packages": 14,
+    "native_admission_verified": false,
+    "android_verified": false
+  },
+  {
+    "status": "OFFLINE_FIXTURE_PREFLIGHT_PASS",
+    "source_commit": "7cccfc9104758ff912743d5ec568b2a387abea3a",
+    "packages": {
+      "kit:package.motion": 1,
+      "kit:package.orion": 2,
+      "kit:package.terrace": 2
+    },
+    "dependency_order": [
+      "kit:package.motion",
+      "kit:package.orion",
+      "kit:package.terrace"
+    ],
+    "location_claims": {
+      "62db5fe8-7124-4f90-b65c-c79fa84683ca": "kit:package.terrace"
+    },
+    "native_packages": 14,
+    "native_admission_verified": false,
+    "android_verified": false
+  }
+]

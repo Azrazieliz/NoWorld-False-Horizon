@@ -1,0 +1,27 @@
+{
+  "/Game/NoWorld/Packages/Validation/Character/Appearance": [
+    "/Game/NoWorld/Packages/Validation/Character/Body",
+    "/Game/NoWorld/Packages/Validation/Character/Skeleton",
+    "/Game/NoWorld/Packages/Validation/Shared/Motion"
+  ],
+  "/Game/NoWorld/Packages/Validation/Character/Body": [
+    "/Game/NoWorld/Packages/Validation/Character/Skeleton"
+  ],
+  "/Game/NoWorld/Packages/Validation/Character/Bundle": [
+    "/Game/NoWorld/Packages/Validation/Character/Visual",
+    "/Game/NoWorld/Packages/Validation/Character/Appearance"
+  ],
+  "/Game/NoWorld/Packages/Validation/Character/Pawn": [
+    "/Game/NoWorld/Packages/Validation/Character/Body"
+  ],
+  "/Game/NoWorld/Packages/Validation/Character/Portrait": [],
+  "/Game/NoWorld/Packages/Validation/Character/Preview": [
+    "/Game/NoWorld/Packages/Validation/Character/Body"
+  ],
+  "/Game/NoWorld/Packages/Validation/Character/Skeleton": [],
+  "/Game/NoWorld/Packages/Validation/Character/Visual": [
+    "/Game/NoWorld/Packages/Validation/Character/Portrait",
+    "/Game/NoWorld/Packages/Validation/Character/Preview",
+    "/Game/NoWorld/Packages/Validation/Character/Pawn"
+  ]
+}

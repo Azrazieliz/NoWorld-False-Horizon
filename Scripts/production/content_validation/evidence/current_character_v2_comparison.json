@@ -1,0 +1,11 @@
+{
+  "status": "INDEPENDENT_UPDATE_PLAN_PASS",
+  "changed_package": "kit:package.orion",
+  "operation": "update",
+  "untouched_packages": [
+    "kit:package.motion",
+    "kit:package.terrace"
+  ],
+  "base_apk_sha256": "196caf436beb87dafa67fa84564ad0fba3b61b258e71b7b7fbf0534e97c1536d",
+  "native_verified": false
+}

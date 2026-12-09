@@ -1,0 +1,81 @@
+> **Historical baseline with current reconciliation overlay.** Read `docs/RECONCILIATION_20261209.md` at the kit root (or `RECONCILIATION_20261209.md` in docs) first. Its trusted manifest, lifecycle, revision and provenance instructions supersede all conflicting operations below. The original evidence remains tied to bdfe426b6b8852dbc6dd7ca033cc11f9b501ea12.
+
+# Reproducible content-only cooking and Pak production
+
+**Unexecuted native procedure.** No editor, matching UE binaries, hydrated native assets, base-release registry or Android APK was available in the local environment used to assemble this kit. Use a disposable authorized host copy, not the live repository or phone. Commands below are Windows PowerShell examples. They deliberately do not invoke UBT, compilation, BuildCookRun, deployment or device tools. Unreal flags and local environment must be confirmed on the actual 5.8 installation. A successful cook or Pak index check does not prove runtime compatibility.
+
+## A. Freeze the application baseline once
+
+1. Verify the pinned repository objects with `python scripts/source_verify.py D:/NoWorldCheckout`. For the actual baseline, also verify the working source tree, binaries, project configuration and native assets against that commit. The repo's `OfflineGame.uproject` has EngineAssociation `5.8`; use the exact installed engine build (historical source mentions 5.8.3, not proof of installed build), changelist, custom versions, plugins and serialization ABI. Save engine `Build.version`, build receipts and binary hashes. Preserve Android arm64, Vulkan/ES3.1, ASTC and material/shader settings of the shipped base. `DefaultGame.ini`: Pak true, IoStore false, ZenStore false. `DefaultEngine.ini`: `com.azrazieliz.OfflineGame`, API 26 minimum / 36 target, embedded base data and external-files directory enabled. Do not treat this configuration as a delivered APK.
+2. Obtain an existing **qualified** APK for this baseline or obtain explicit authorization for the one-time base build. Preserve signed APK and certificate fingerprint, application versionCode/package identity, APK SHA256 and `lib/arm64-v8a` executable/library hashes; preserve exact base cooked payload, `AssetRegistry.bin` / release registry, release manifest and full base Pak index including engine/plugin imports. Keep the release registry and original cooked content immutable. No subsequent character or territory update may replace or re-sign the APK or its native libraries. If optional installation lacks an authorized runtime entry point, it must be implemented/qualified once in the application before subsequent package-only releases; no assumption that a current app can install arbitrary local Paks.
+3. The final source selects `/Engine/Maps/Entry` (EditorStartupMap, GameDefaultMap and MapsToCook); R1 generation defaults off. Audit binary references and boot with optional content absent; shared motion paths under historical character directories may be legitimate base assets. Do not delete shared technical inputs. The earlier project-carrier generator is superseded for this baseline; the Android wrapper now hashes the hydrated Engine Entry map. Source selection is not physical proof; building a baseline requires separate authorization. Save/recovery must use configured carrier. Any baseline change resets qualification, not a content-only update.
+4. Store a complete base `/Game` content inventory (`["/Game/NoWorld/Definitions/SomeBaseBundle.uasset", ...]`) using all released Pak listings and other base cooked stores, not a selective listing. Inventory must include main files and sidecars. Keep a second complete index for `/Engine`, plugins, global shaders, localization, config and native binaries. The kit's additional collision policy requires optional content to live under `/Game/NoWorld/Packages/`; optional package assets may not already exist in the base. This does not require deleting original historical source art.
+
+## B. Prepare native source content for five packages
+
+Use distinct source and cook workspaces for revisions with the same stable paths; never have v1 and v2 loose assets together at the same path. Use approved source content (not the JSON stand-ins) and validate the native classes in the editor. Suggested qualification fixture roots are:
+
+| Package | Root | Payload |
+|---|---|---|
+| `kit:package.motion` v1 | `/Game/NoWorld/Packages/Validation/Shared` | Genuine compatible shared library/motion/rig data, native definition bundle |
+| `kit:package.orion` v1/v2 | `/Game/NoWorld/Packages/Validation/Character` | Unrelated character, real exact visual/appearance + gameplay definitions, mesh/rig/wardrobe/pawn and all required ability/passive/resource content, one shared-package dependency |
+| `kit:package.terrace` v1/v2 | `/Game/NoWorld/Packages/Validation/Territory` | Independent authored map and dependencies, stable canonical location GUID; v2 changes a verifiable visual/geometric feature without invalidating persisted position |
+
+Use a new approved test character and territory rather than Luminous or R1. The kit names and IDs are examples, not canon or artistic design decisions. Pick harmless measurable differences between revisions (e.g. identifiable authored wardrobe visual/material or visible landmark) with stable IDs and compatible gameplay state. Use genuine meshes/rig/animation, physical geometry and navmesh as appropriate, not a diagnostic mannequin. Each revision has its own immutable manifest, source archive, cooked data and hash; shared dependencies are not copied into each package. Make a change to the actual cooked content, not only a revision integer. Keep the previous revision.
+
+Asterion: use actual pinned source files and conversion outputs, not the synthetic JSON. For character ingestion, the repository's existing dry-run command is:
+
+```powershell
+python -B D:/NoWorldCheckout/Scripts/production/character_package_import.py D:/Inputs/approved_character.json --source-root exported=D:/ApprovedExports --source-root evidence=D:/SourceReceipts
+```
+
+Only after approval, run the native import adapter in a disposable Unreal Editor project as described by `docs/production/CHARACTER_ASSET_PACKAGE.md`. Create exact native `UOGDefinitionBundle`/`UOGGate12CharacterVisualCatalog`/`UOGCharacterAppearanceDefinition`/`UOGCharacterGameplayDefinition` data assets through editor property authoring. The JSON sidecars document the mapping; they are not an automatic serializer. Use actual `FOGContentId.Value` strings, typed soft object pointers, complete rig metadata and actual mechanics/authoring validation. In v2 retain stable IDs and only change compatible authored data. For territory, author a non-World-Partition qualification map for this initial test so external actor package topology is not conflated with basic optional-map support. Larger World Partition or additional payload formats require their own real native inventory and compatibility audit, not a gameplay limitation. The actual location GUID must be provisioned by canonical services in the test world; do not generate or insert live save IDs from a Pak.
+
+## C. Local content cook (no compilation)
+
+Use a fully hydrated, disposable source copy for each revision. Restore the exact base release assets and registry as reference; verify required LFS binaries, source hashes and native classes. Precompiled `UnrealEditor-Cmd.exe` for the same project and 5.8 engine build must already exist. Do not start editor auto-compile or hot reload. Save logs and keep output isolated, use a fresh cook sandbox per revision. Confirm `Android_ASTC` is available on the installed engine/SDK. Do not use `-SkipHardReferences`, `-SkipSoftReferences`, `-Unversioned`, `-cookall`, or a desktop cook to pretend an Android payload is valid. In a disposable copy, run the documented cook commandlet, choosing explicit directory root and map only as needed:
+
+```powershell
+$Editor = 'D:/UE_5.8/Engine/Binaries/Win64/UnrealEditor-Cmd.exe'
+$Project = 'D:/NoWorldScratch/CharacterV1/OfflineGame.uproject'
+$Content = 'D:/NoWorldScratch/CharacterV1/Content/NoWorld/Packages/Validation/Character'
+& $Editor $Project '-run=Cook' '-TargetPlatform=Android_ASTC' "-CookDir=$Content" '-NoDefaultMaps' '-NoGameAlwaysCook' '-unattended' '-nop4' '-stdout' '-FullStdOutLogOutput' 2>&1 | Tee-Object 'D:/NoWorldEvidence/character_v1_cook.log'
+if ($LASTEXITCODE -ne 0) { throw 'Cook failed' }
+```
+
+For territory substitute its isolated project and directory and also pass `'-Map=/Game/NoWorld/Packages/Validation/Territory/Terrace'`. Repeat for shared and both v2 revisions. These are candidate 5.8 commandlet arguments (the project's Android wrapper historically uses Android ASTC; direct commandlet platform and `-CookDir` spelling must be checked against the installed engine). `-NoDefaultMaps`/`-NoGameAlwaysCook` avoid unconditional base roots; audit dependency completeness and remove those flags if the actual cooker requires them. Never package base files accidentally cooked as dependency. Verify exact release compatibility and cooker output, native class resolution, full transitive hard and soft dependencies, references through dynamic strings, materials/shaders, bulk sidecars and map data. If new shader libraries/global metadata are required by the runtime, establish an independently supported package path or report blocked; do not ship a partial Pak. The ordinary Epic release-based patch/DLC flow is a useful reference for pinned release assets, but a generic priority-based patch or plugin mount path is NOT this host's contract. This host forbids shadowing base and expects `/Game/NoWorld/Packages/...`; do not assert Android generic patching is supported. If using the installed UE release-aware DLC cooker, verify its generated mount paths and registry and do not silently substitute `/PluginName/` for `/Game/`. The commandlet-only route is an independent content-cook candidate, not an already qualified DLC product.
+
+Official references (latest site may display a later version, verify actual 5.8 flags): [Epic cooking commandlet](https://dev.epicgames.com/documentation/en-us/unreal-engine/cooking-content-in-unreal-engine), [Epic patching](https://dev.epicgames.com/documentation/en-us/unreal-engine/how-to-create-a-patch-in-unreal-engine), [Project Launcher release/DLC settings](https://dev.epicgames.com/documentation/en-us/unreal-engine/using-the-project-launcher-in-unreal-engine). The pinned repository's `Scripts/Gate12Koikatsu/package_cooked_character_pak.ps1` demonstrates the historical `../../../OfflineGame/Content/...` mount mapping, UnrealPak response/create/list; it is branch-specific and **not** to be executed as the current production procedure.
+
+## D. Inventory, graph, pack and verify
+
+Locate the actual successful cook output (commonly `Saved/Cooked/Android_ASTC/OfflineGame/Content`, verify log). For each package only, use the actual cooked files. Commands below assume the kit root is current directory and `D:/NoWorldEvidence` already exists. The new Pak output directory must not exist.
+
+```powershell
+$Cooked = 'D:/NoWorldScratch/CharacterV1/Saved/Cooked/Android_ASTC/OfflineGame/Content'
+python -B scripts/cooked_inventory.py --cooked-content $Cooked --root '/Game/NoWorld/Packages/Validation/Character' --output D:/NoWorldEvidence/character_v1_inventory.json
+python -B scripts/package_cooked.py --cooked-content $Cooked --inventory D:/NoWorldEvidence/character_v1_inventory.json --base-inventory D:/NoWorldEvidence/base_inventory.json --output D:/NoWorldEvidence/character_v1_pak
+```
+
+The second command is a read-only dry-run (no output directory, no UnrealPak invocation). Review the generated exact response mappings `../../../OfflineGame/Content/...`, selected files and byte hashes. Only with explicit local authorization:
+
+```powershell
+python -B scripts/package_cooked.py --cooked-content $Cooked --inventory D:/NoWorldEvidence/character_v1_inventory.json --base-inventory D:/NoWorldEvidence/base_inventory.json --output D:/NoWorldEvidence/character_v1_pak --unrealpak 'D:/UE_5.8/Engine/Binaries/Win64/UnrealPak.exe' --execute-local
+```
+
+The script uses matching UnrealPak `-Create`, `-List`, `-Test`, records logs, hashes output, verifies exact listed files and refuses missing companions, collisions, unknown index layout, IoStore companions, or overwritten output. It does not validate real shader/native load compatibility. Do not bypass a listing parser failure: update parser for observed UE 5.8 output and rerun. If multiple package roots are needed, create an explicit combined inventory and audit full closure. Include all cooked companion files; this kit's inventory supports standard `.uasset`, `.umap`, `.uexp`, `.ubulk`, `.uptnl`. Additional formats need an explicit native audit and extension; do not silently drop files. Reproducibility means pinned inputs/settings/commands and verifiable output; bit-identical UE cooking is not claimed. For each v1/v2, run twice in clean sandboxes and compare native file hashes and Pak indexes; explain any nondeterministic metadata, never normalize it away without analysis.
+
+For dependency graph, export source AssetRegistry via the optional `native/export_asset_graph.py` in an authorized editor Python session (env vars `NOWORLD_KIT_INVENTORY`, `NOWORLD_KIT_GRAPH`, `NOWORLD_KIT_EXTERNAL_IMPORTS`). Verify exported graph against actual cooked imports and manually include dynamic soft references and cross-package dependencies. Review all non-Game imports against the pinned base engine/plugin inventory. The exporter is unexecuted and does not guarantee complete cooked dependency discovery. Full graph must cover every main package in each inventory; every `/Game` reference must resolve to the package, its declared dependency closure or the base. `definitions.json` must be a reviewed export of actual cooked bundles/asset properties; populate typed entries and edges from Unreal, not imaginary descriptors. For base definition dependencies, the offline graph currently requires explicit described optional bundles/definitions; either choose the supplied shared-package scenario or extend the validator to consume a reviewed pinned base-definition registry export. Native source permits base-owned definitions. Keep this limitation explicit.
+
+## E. Real artifact plan
+
+Use `fixtures/both_v1.json` only as a **shape template**. Create a new evidence directory, copy reviewed real artifacts, native manifest text, provenance closure, graph, definition descriptors, verified Pak reports and actual base files into relative paths under that directory. Set `release.fixture=false`, `package.fixture=false`, specify `release.apk`, `engine_build_id_file`, `release_registry`, `base_inventory`, and `pak_verification` for each package. Retain the source commit, target, format and engine association; use the same release metadata for all revision plans. The engine build ID file can be a signed build receipt that pins all engine/plugin/ABI inputs; use actual source evidence, never a placeholder. Each Asterion source entry needs `fixture=false` and actual source bytes, SHA256, ID, derivative and revision; retain full dependency closure and original adapter receipts in evidence. `release` and per-package hashes are filled by `seal_artifact_plan.py`; it does not authenticate content.
+
+```powershell
+python -B scripts/seal_artifact_plan.py D:/Evidence/actual_v1_draft.json D:/Evidence/actual_v1.json
+python -B scripts/validate.py D:/Evidence/actual_v1.json --mode artifact
+python -B scripts/compare_revisions.py D:/Evidence/actual_v1.json D:/Evidence/actual_character_v2.json kit:package.orion --mode artifact
+python -B scripts/compare_revisions.py D:/Evidence/actual_v1.json D:/Evidence/actual_territory_v2.json kit:package.terrace --mode artifact
+```
+
+Preserve exact native manifest text when constructing `FOGTrustedOptionalPackageInstall`; don't reserialize it after receipt creation. A passing offline artifact plan means the supplied byte/report/descriptor evidence is internally consistent, not that it is authenticated or that the Pak loads on Android. Rerun real UnrealPak list/test on receipt artifacts if provenance is in doubt. Only the native authority creates actual installation receipts. See next document for native/device qualification.

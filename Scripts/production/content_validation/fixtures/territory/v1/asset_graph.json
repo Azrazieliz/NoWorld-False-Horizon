@@ -1,0 +1,6 @@
+{
+  "/Game/NoWorld/Packages/Validation/Territory/Ground": [],
+  "/Game/NoWorld/Packages/Validation/Territory/Terrace": [
+    "/Game/NoWorld/Packages/Validation/Territory/Ground"
+  ]
+}

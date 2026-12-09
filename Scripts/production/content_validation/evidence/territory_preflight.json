@@ -1,0 +1,16 @@
+{
+  "status": "OFFLINE_FIXTURE_PREFLIGHT_PASS",
+  "source_commit": "bdfe426b6b8852dbc6dd7ca033cc11f9b501ea12",
+  "packages": {
+    "kit:package.terrace": 1
+  },
+  "dependency_order": [
+    "kit:package.terrace"
+  ],
+  "location_claims": {
+    "62db5fe8-7124-4f90-b65c-c79fa84683ca": "kit:package.terrace"
+  },
+  "native_packages": 4,
+  "native_admission_verified": false,
+  "android_verified": false
+}

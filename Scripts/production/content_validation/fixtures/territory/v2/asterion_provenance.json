@@ -1,0 +1,21 @@
+{
+  "adapter_version": "kit.synthetic.1",
+  "mappings": [
+    {
+      "definition_id": "kit:territory.terrace",
+      "native_asset": "/Game/NoWorld/Packages/Validation/Territory/Terrace.Terrace",
+      "source_id": "kit:source.territory"
+    }
+  ],
+  "sources": [
+    {
+      "file": "territory/v2/synthetic_source.json",
+      "fixture": true,
+      "revision": "fixture-2",
+      "sha256": "2db31a6ecd41df6cd864ca2d91370574698a9821336f1521919ee425520bc1de",
+      "source_id": "kit:source.territory",
+      "type": "K02"
+    }
+  ],
+  "spec_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8"
+}

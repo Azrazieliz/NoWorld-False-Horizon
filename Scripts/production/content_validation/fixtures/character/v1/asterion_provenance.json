@@ -1,0 +1,21 @@
+{
+  "adapter_version": "kit.synthetic.1",
+  "mappings": [
+    {
+      "definition_id": "kit:character.orion.base",
+      "native_asset": "/Game/NoWorld/Packages/Validation/Character/Appearance.Appearance",
+      "source_id": "kit:source.character"
+    }
+  ],
+  "sources": [
+    {
+      "file": "character/v1/synthetic_source.json",
+      "fixture": true,
+      "revision": "fixture-1",
+      "sha256": "271acd7ac8c6f738c683a57b0f89880475a20936265da82e1757cb755e4075aa",
+      "source_id": "kit:source.character",
+      "type": "K01"
+    }
+  ],
+  "spec_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8"
+}

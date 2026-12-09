@@ -1,0 +1,10 @@
+{
+  "definition_bundles": [],
+  "dependencies": [],
+  "world_regions": [
+    {
+      "level": "/Game/NoWorld/Packages/Validation/Territory/Terrace.Terrace",
+      "location_id": "62db5fe8-7124-4f90-b65c-c79fa84683ca"
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "bundles": [
+    {
+      "asset": "/Game/NoWorld/Packages/Validation/Shared/Bundle.Bundle",
+      "assets": [
+        {
+          "asset": "/Game/NoWorld/Packages/Validation/Shared/Motion.Motion",
+          "class": "OGSharedMotionLibrary",
+          "dependencies": [],
+          "fields": {},
+          "id": "kit:motion.shared",
+          "system": "motion",
+          "version": 1
+        }
+      ],
+      "bundle_id": "kit:bundle.shared",
+      "catalogs": [],
+      "dependencies": [],
+      "version": 1
+    }
+  ]
+}

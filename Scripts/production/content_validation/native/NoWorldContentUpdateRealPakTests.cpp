@@ -1,0 +1,197 @@
+// OPTIONAL TEST HARNESS, NOT COMPILED IN THIS KIT.
+// Copy ONLY into an authorized disposable test project, compile once before
+// qualifying the fixed native baseline. Never embed a fixture trust path in Shipping.
+#include "Persistence/OGSQLiteWorldStore.h"
+#include "Runtime/OGLocallyInstalledPackageProvider.h"
+#include "Runtime/OGOptionalPackageHost.h"
+#include "Runtime/OGPackageManagerService.h"
+#include "Content/OGDefinitionLibrary.h"
+#include "UI/OGGate12CharacterVisualCatalog.h"
+#include "Characters/OGCharacterAppearanceDefinition.h"
+#include "Characters/OGCharacterGameplayDefinition.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+#include "Misc/Paths.h"
+#include "Misc/FileHelper.h"
+#include "HAL/FileManager.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "UObject/GarbageCollection.h"
+#include "Engine/World.h"
+
+namespace
+{
+struct FKitPak
+{
+    FOGTrustedOptionalPackageInstall Expected;
+    FString Pak;
+    FString ManifestFile;
+};
+static bool ReadKitPak(const TSharedPtr<FJsonObject>& Root, const FString& Directory, const TCHAR* Key, FKitPak& P)
+{
+    const TSharedPtr<FJsonObject>* Row=nullptr;
+    FString Id;
+    if (!Root->TryGetObjectField(Key,Row) || !Row || !*Row ||
+        !(*Row)->TryGetStringField(TEXT("package_id"),Id) ||
+        !(*Row)->TryGetNumberField(TEXT("version"),P.Expected.Version) ||
+        !(*Row)->TryGetStringField(TEXT("sha256"),P.Expected.Sha256) ||
+        !(*Row)->TryGetNumberField(TEXT("mount_order"),P.Expected.MountOrder) ||
+        !(*Row)->TryGetStringField(TEXT("pak"),P.Pak) ||
+        !(*Row)->TryGetStringField(TEXT("manifest_file"),P.ManifestFile)) return false;
+    auto Resolve=[&](FString& File)
+    {
+        if (!FPaths::IsRelative(File) || File.Contains(TEXT("..")) || File.Contains(TEXT("\\")) || File.Contains(TEXT(":"))) return false;
+        File=FPaths::ConvertRelativePathToFull(FPaths::Combine(Directory,File));
+        FPaths::NormalizeFilename(File);return FPaths::IsUnderDirectory(File,Directory);
+    };
+    if (!Resolve(P.Pak) || !Resolve(P.ManifestFile) || !FFileHelper::LoadFileToString(P.Expected.ManifestJson,*P.ManifestFile)) return false;
+    P.Expected.PackageId=FOGContentId(Id);
+    return P.Expected.PackageId.IsValid();
+}
+struct FKitRuntime
+{
+    FString Root=FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(),
+        TEXT("Automation/NoWorldKit"),FGuid::NewGuid().ToString(EGuidFormats::Digits)));
+    FOGSQLiteWorldStore Store;
+    FOGLocallyInstalledPackageProvider Provider{FPaths::Combine(Root,TEXT("Authority"))};
+    TUniquePtr<FOGOptionalPackageHost> Host;
+    bool Open(FString& Error)
+    {
+        IFileManager::Get().MakeDirectory(*Root,true);
+        if (!Store.Open(FPaths::Combine(Root,TEXT("world.db")),Error)) return false;
+        Host=MakeUnique<FOGOptionalPackageHost>(Store,Provider.MakeCallbacks(Store));return true;
+    }
+    bool Install(const FKitPak& P,FString& Error)
+    {
+        FString Uri;
+        return Host->RetireInactive(P.Expected.PackageId,Error) &&
+            Provider.InstallVerifiedPak(Store,P.Expected,P.Pak,Uri,Error);
+    }
+    bool Deactivate(const FKitPak& P,FString& Error)
+    {
+        if (!Host->Deactivate(P.Expected.PackageId,Error)) return false;
+        if (!Host->RetireInactive(P.Expected.PackageId,Error))
+        { CollectGarbage(RF_NoFlags); if (!Host->RetireInactive(P.Expected.PackageId,Error)) return false; }
+        return true;
+    }
+    bool Restore(const FKitPak& P,FString& Error)
+    {
+        FString Uri;
+        return Host->RetireInactive(P.Expected.PackageId,Error) &&
+            Provider.RestoreVerifiedRevision(Store,P.Expected,Uri,Error);
+    }
+    bool IsExactActive(const FKitPak& P,FString& Error)
+    {
+        bool Found=false;FOGContentPackageRecord R;
+        return Store.TryReadContentPackageRecord(P.Expected.PackageId,Found,R,Error) && Found &&
+            R.bActivated && R.Version==P.Expected.Version &&
+            R.ContentHash.Equals(TEXT("sha256:")+P.Expected.Sha256,ESearchCase::IgnoreCase) &&
+            R.ManifestJson==P.Expected.ManifestJson;
+    }
+};
+// Retain a failed test fixture until isolated process exit instead of destroying
+// a host that may still own mounted content. Never execute in a user session. Use a target-compatible disposable Development test process.
+static FKitRuntime* RetainedOnFailure=nullptr;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNoWorldKitRealPakIndependentRevisions,
+    "OfflineGame.Kit.RealPak.IndependentRevisions",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FNoWorldKitRealPakIndependentRevisions::RunTest(const FString&)
+{
+    if (RetainedOnFailure) { AddError(TEXT("Previous failure retained native residency; restart isolated process.")); return false; }
+    FString Scenario,Json,Error,IdentityText,VersionText,Map1,Map2;
+    TSharedPtr<FJsonObject> Root;
+    if (!FParse::Value(FCommandLine::Get(),TEXT("NoWorldKitScenario="),Scenario) || FPaths::IsRelative(Scenario) ||
+        !FFileHelper::LoadFileToString(Json,*Scenario) ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Root) || !Root ||
+        !Root->TryGetStringField(TEXT("identity_id"),IdentityText) || !Root->TryGetStringField(TEXT("version_id"),VersionText) ||
+        !Root->TryGetStringField(TEXT("map_v1"),Map1) || !Root->TryGetStringField(TEXT("map_v2"),Map2))
+    { AddError(TEXT("No valid explicitly supplied real-artifact scenario."));return false; }
+    const FString Directory=FPaths::GetPath(Scenario);
+    FKitPak S,C1,C2,W1,W2;
+    if (!ReadKitPak(Root,Directory,TEXT("shared"),S) || !ReadKitPak(Root,Directory,TEXT("character_v1"),C1) ||
+        !ReadKitPak(Root,Directory,TEXT("character_v2"),C2) || !ReadKitPak(Root,Directory,TEXT("territory_v1"),W1) ||
+        !ReadKitPak(Root,Directory,TEXT("territory_v2"),W2) || C1.Expected.PackageId!=C2.Expected.PackageId ||
+        W1.Expected.PackageId!=W2.Expected.PackageId || S.Expected.PackageId==C1.Expected.PackageId ||
+        S.Expected.PackageId==W1.Expected.PackageId || C1.Expected.PackageId==W1.Expected.PackageId ||
+        C1.Expected.Version>=C2.Expected.Version || W1.Expected.Version>=W2.Expected.Version)
+    { AddError(TEXT("Invalid independent package scenario."));return false; }
+    const FOGContentId Identity(IdentityText),Version(VersionText);
+    if (!Identity.IsValid() || !Version.IsValid()) return false;
+    TUniquePtr<FKitRuntime> R=MakeUnique<FKitRuntime>();
+    if (!R->Open(Error)) { AddError(Error);return false; }
+    AddInfo(TEXT("Disposable native DB and receipts: ")+R->Root);
+    FGuid CharacterLease,WorldLease;
+    auto Step=[&](const TCHAR* Name,bool b)
+    { if (!b) AddError(FString(Name)+TEXT(": ")+Error);return b; };
+    auto ExactCharacter=[&]()
+    {
+        auto* L=UOGDefinitionLibrary::Get();if (!L) return false;
+        const auto* Visual=Cast<UOGGate12CharacterVisualCatalog>(L->Resolve(TEXT("character_visual"),Version));
+        const auto* Appearance=Cast<UOGCharacterAppearanceDefinition>(L->Resolve(TEXT("appearance"),Version));
+        const auto* Kit=UOGCharacterGameplayDefinition::Find(Identity,Version,Error);
+        const auto* Runtime=UOGGate12CharacterVisualCatalog::GetRuntimeCatalog();
+        const auto* Resolved=Runtime?Runtime->FindExact(Identity,Version):nullptr;
+        return Resolved && Resolved->IdentityId==Identity && Resolved->VersionId==Version && Visual && Visual->Entries.Num()==1 && Visual->Entries[0].IdentityId==Identity &&
+            Visual->Entries[0].VersionId==Version && Appearance && Appearance->IdentityId==Identity &&
+            Appearance->VersionId==Version && Appearance->ValidateContract(Error) && Kit;
+    };
+    auto CheckMap=[&](const FString& Path)
+    {
+        // Exact asset access and UWorld load only; NOT actual gameplay level streaming.
+        const FSoftObjectPath Soft(Path);
+        return R->Host->ValidateAssetAccess(WorldLease,Soft,Error) && Cast<UWorld>(Soft.TryLoad())!=nullptr;
+    };
+    bool Ok=[&]()
+    {
+        auto& H=*R->Host;
+        if (!Step(TEXT("Install shared"),R->Install(S,Error)) || !Step(TEXT("Install character v1"),R->Install(C1,Error))) return false;
+        // The native receipt's exact manifest installs the dependency graph.
+        // Never inject a second canonical edge from test-owned metadata.
+        if (!Step(TEXT("Acquire character v1"),H.Acquire(C1.Expected.PackageId,CharacterLease,Error)) ||
+            !Step(TEXT("Shared dependency actually mounted"),H.IsMounted(S.Expected.PackageId)) ||
+            !Step(TEXT("Exact native character v1"),ExactCharacter()) ||
+            !Step(TEXT("World not required by character"),!H.IsMounted(W1.Expected.PackageId))) return false;
+        if (!Step(TEXT("Install independent territory"),R->Install(W1,Error)) ||
+            !Step(TEXT("Acquire territory v1"),H.Acquire(W1.Expected.PackageId,WorldLease,Error)) ||
+            !Step(TEXT("Exact cooked map v1"),CheckMap(Map1))) return false;
+        if (!Step(TEXT("Reject leased replacement"),!R->Install(C2,Error)) ||
+            !Step(TEXT("Reject leased unmount"),!H.Unmount(C1.Expected.PackageId,Error))) return false;
+        if (!Step(TEXT("Release char v1"),H.Release(CharacterLease,Error))) return false;CharacterLease.Invalidate();
+        if (!Step(TEXT("Deactivate char v1"),R->Deactivate(C1,Error)) ||
+            !Step(TEXT("Install char v2"),R->Install(C2,Error)) ||
+            !Step(TEXT("Acquire char v2"),H.Acquire(C2.Expected.PackageId,CharacterLease,Error)) ||
+            !Step(TEXT("Exact native character v2"),ExactCharacter()) ||
+            !Step(TEXT("Territory v1 unchanged"),R->IsExactActive(W1,Error))) return false;
+        if (!Step(TEXT("Release territory v1"),H.Release(WorldLease,Error))) return false;WorldLease.Invalidate();
+        if (!Step(TEXT("Deactivate territory v1"),R->Deactivate(W1,Error)) ||
+            !Step(TEXT("Install territory v2"),R->Install(W2,Error)) ||
+            !Step(TEXT("Acquire territory v2"),H.Acquire(W2.Expected.PackageId,WorldLease,Error)) ||
+            !Step(TEXT("Exact cooked map v2"),CheckMap(Map2)) ||
+            !Step(TEXT("Character v2 unchanged"),R->IsExactActive(C2,Error))) return false;
+        if (!Step(TEXT("Release char v2"),H.Release(CharacterLease,Error))) return false;CharacterLease.Invalidate();
+        if (!Step(TEXT("Deactivate char v2"),R->Deactivate(C2,Error))) return false;
+        FKitPak Bad=C1;Bad.Expected.Sha256=FString::ChrN(64,TEXT('0'));
+        if (!Step(TEXT("Reject bad rollback bytes"),!R->Install(Bad,Error)) ||
+            !Step(TEXT("Restore retained trusted char v1"),R->Restore(C1,Error)) ||
+            !Step(TEXT("Acquire restored char v1"),H.Acquire(C1.Expected.PackageId,CharacterLease,Error)) ||
+            !Step(TEXT("Exact char rollback"),ExactCharacter() && R->IsExactActive(C1,Error)) ||
+            !Step(TEXT("Territory v2 still unchanged"),R->IsExactActive(W2,Error))) return false;
+        if (!Step(TEXT("Release territory v2"),H.Release(WorldLease,Error))) return false;WorldLease.Invalidate();
+        if (!Step(TEXT("Deactivate territory v2"),R->Deactivate(W2,Error)) ||
+            !Step(TEXT("Restore retained trusted territory v1"),R->Restore(W1,Error)) ||
+            !Step(TEXT("Acquire restored territory v1"),H.Acquire(W1.Expected.PackageId,WorldLease,Error)) ||
+            !Step(TEXT("Exact territory rollback"),CheckMap(Map1) && R->IsExactActive(W1,Error))) return false;
+        return true;
+    }();
+    if (CharacterLease.IsValid() && !R->Host->Release(CharacterLease,Error)) Ok=false;
+    if (WorldLease.IsValid() && !R->Host->Release(WorldLease,Error)) Ok=false;
+    if (!R->Host->UnmountAll(Error))
+    { CollectGarbage(RF_NoFlags); if (!R->Host->UnmountAll(Error)) { AddError(TEXT("Native unload blocked; fixture retained: ")+Error);RetainedOnFailure=R.Release();return false; } }
+    R->Store.Close(); // Leave disposable database and receipt/artifact evidence for inspection.
+    return Ok;
+}
+#endif

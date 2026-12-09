@@ -1,0 +1,7 @@
+{
+  "definition_bundles": [
+    "/Game/NoWorld/Packages/Validation/Shared/Bundle.Bundle"
+  ],
+  "dependencies": [],
+  "world_regions": []
+}

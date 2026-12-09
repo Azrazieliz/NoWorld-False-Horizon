@@ -1,0 +1,39 @@
+{
+  "kit_schema": 1,
+  "packages": [
+    {
+      "artifact": "shared/v1/mock_payload.bin",
+      "asset_graph": "shared/v1/asset_graph.json",
+      "asset_graph_sha256": "782ec064293f7bfe5467db4e5ea7fade20332b100fc0d3a0d7c2c5f86e753a9f",
+      "definitions": "shared/v1/definitions.json",
+      "definitions_sha256": "3c1cebea2e977a4a735bc80e9106fb97229e6820677c4317292e5f41966d5c46",
+      "dependencies": [],
+      "engine_build_id_sha256": "d97d9afc1625d18b62f4493012e2142ed54631a4833bfb34988a2be8a96366c4",
+      "fixture": true,
+      "inventory": "shared/v1/inventory.json",
+      "inventory_sha256": "573ec734cf9119b41daced3a6792139f0765ab1de4e56a80e005545616691fe7",
+      "manifest": "shared/v1/manifest.json",
+      "manifest_sha256": "b0a0299d672f39467be759104c2f5a2e7feb260626bd6ad7b22da7e601f1e1d9",
+      "mount_order": 0,
+      "package_id": "kit:package.motion",
+      "provenance": "shared/v1/asterion_provenance.json",
+      "provenance_sha256": "79b9ec394c180ab13b0e5c810ea4270c3c127684a4f3b3cbaae67f288e785afc",
+      "release_apk_sha256": "196caf436beb87dafa67fa84564ad0fba3b61b258e71b7b7fbf0534e97c1536d",
+      "release_registry_sha256": "f283cda36a8df588e0be6093a7c5cd0db25e27060990ea723e241bea81a04a69",
+      "sha256": "2664fd541f4aae3ba0fa82acb01ee352165cab21548796224af64d79236d1164",
+      "version": 1
+    }
+  ],
+  "release": {
+    "apk_sha256": "196caf436beb87dafa67fa84564ad0fba3b61b258e71b7b7fbf0534e97c1536d",
+    "base_inventory": "base_inventory.json",
+    "base_inventory_sha256": "3a770aa320282dbe1568468a135f2b38770c7d7edf8eccbe192755a0300c1b96",
+    "container_format": "pak",
+    "engine_association": "5.8",
+    "engine_build_id_sha256": "d97d9afc1625d18b62f4493012e2142ed54631a4833bfb34988a2be8a96366c4",
+    "fixture": true,
+    "release_registry_sha256": "f283cda36a8df588e0be6093a7c5cd0db25e27060990ea723e241bea81a04a69",
+    "source_commit": "7cccfc9104758ff912743d5ec568b2a387abea3a",
+    "target_platform": "Android_ASTC"
+  }
+}

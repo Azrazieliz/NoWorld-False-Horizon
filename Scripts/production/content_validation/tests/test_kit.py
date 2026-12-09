@@ -1,0 +1,165 @@
+import copy,json,sqlite3,sys,tempfile,shutil,unittest
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT/'scripts'))
+from validate import *
+from compare_revisions import compare_plans
+from save_check import snapshot,compare,backup,PACKAGE_TABLES
+from package_cooked import prepare,parse_list
+from lifecycle_model import Model
+from generate_fixtures import CHAR,WORLD,SHARED,LOC
+
+class FixtureTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name)/'fixtures';shutil.copytree(ROOT/'fixtures',self.root);self.path=self.root/'both_v1.json';self.plan=read_json(self.path)
+    def tearDown(self):self.tmp.cleanup()
+    def write(self,path,value):path.write_text(json.dumps(value),encoding='utf-8')
+    def save(self):self.write(self.path,self.plan)
+    def change_file(self,pidx,key,mutate):
+        p=self.plan['packages'][pidx];path=self.root/p[key];d=read_json(path);mutate(d);self.write(path,d);p[key+'_sha256']=digest(path);self.save()
+    def reject(self,pattern):
+        self.save()
+        with self.assertRaisesRegex((Rejected,ValueError),pattern):validate_plan(self.path)
+    def test_all_seven_plans(self):
+        for p in self.root.glob('*.json'):
+            if p.name not in ('base_inventory.json','world_seed_spec.json'):
+                with self.subTest(p=p.name):self.assertEqual(validate_plan(p)['status'],'OFFLINE_FIXTURE_PREFLIGHT_PASS')
+    def test_add_character_and_world_independently(self):
+        self.assertEqual(compare_plans(self.root/'baseline.json',self.root/'character_only.json',CHAR)['operation'],'addition');self.assertEqual(compare_plans(self.root/'character_only.json',self.path,WORLD)['operation'],'addition')
+    def test_update_character_and_territory_independently(self):
+        for kind,pid in [('character',CHAR),('territory',WORLD)]:self.assertEqual(compare_plans(self.path,self.root/(kind+'_v2.json'),pid)['operation'],'update')
+    def test_reject_two_changes(self):
+        with self.assertRaisesRegex(Rejected,'unrelated'):compare_plans(self.path,self.root/'both_v2.json',CHAR)
+    def test_fixture_cannot_pass_real_mode(self):
+        with self.assertRaisesRegex(Rejected,'fixture release'):validate_plan(self.path,'artifact')
+    def test_hash_corruption(self):
+        (self.root/self.plan['packages'][1]['artifact']).write_bytes(b'tampered');self.reject('artifact byte mismatch')
+    def test_manifest_exact_byte_corruption(self):
+        p=self.root/self.plan['packages'][2]['manifest'];p.write_bytes(p.read_bytes()+b' ');self.reject('manifest byte hash mismatch')
+    def test_missing_dependency(self):self.plan['packages'].pop(0);self.reject('missing package dependency')
+    def set_dependencies(self,index,rows):
+        self.plan['packages'][index]['dependencies']=copy.deepcopy(rows)
+        self.change_file(index,'manifest',lambda m:m.update(dependencies=rows))
+    def test_old_dependency(self):self.set_dependencies(1,[{'package_id':SHARED,'minimum_version':2}]);self.reject('outdated package')
+    def test_package_cycle(self):self.set_dependencies(0,[{'package_id':CHAR,'minimum_version':1}]);self.reject('dependency cycle')
+    def test_plan_cannot_override_trusted_dependencies(self):
+        self.plan['packages'][1]['dependencies']=[];self.reject('manifest/plan dependency mismatch')
+    def test_exact_native_dependency_version(self):
+        self.set_dependencies(1,[{'package_id':SHARED,'minimum_version':1,'exact_version':1}])
+        self.assertEqual(validate_plan(self.path)['status'],'OFFLINE_FIXTURE_PREFLIGHT_PASS')
+        self.plan['packages'][0]['version']=2;self.reject('exact dependency revision unavailable')
+    def test_exact_native_dependency_hash(self):
+        h=self.plan['packages'][0]['sha256']
+        self.set_dependencies(1,[{'package_id':SHARED,'minimum_version':1,'exact_content_hash':'sha256:'+h.upper()}])
+        self.assertEqual(validate_plan(self.path)['status'],'OFFLINE_FIXTURE_PREFLIGHT_PASS')
+        self.set_dependencies(1,[{'package_id':SHARED,'minimum_version':1,'exact_content_hash':'sha256:'+'0'*64}])
+        self.reject('exact dependency artifact unavailable')
+    def test_invalid_exact_native_dependency(self):
+        self.set_dependencies(1,[{'package_id':SHARED,'minimum_version':2,'exact_version':1}]);self.reject('invalid exact dependency version')
+    def test_invalid_native_dependency_hash(self):
+        self.set_dependencies(1,[{'package_id':SHARED,'minimum_version':1,'exact_content_hash':'bad'}]);self.reject('invalid exact dependency hash')
+    def test_duplicate_revision(self):self.plan['packages'].append(copy.deepcopy(self.plan['packages'][1]));self.reject('multiple simultaneous')
+    def test_unrelated_asset_access(self):self.set_dependencies(1,[]);self.reject('outside package closure')
+    def test_wrong_platform(self):self.plan['release']['target_platform']='Windows';self.reject('wrong target')
+    def test_wrong_engine_identity(self):self.plan['packages'][1]['engine_build_id_sha256']='a'*64;self.reject('baseline drift')
+    def test_duplicate_location(self):self.change_file(2,'manifest',lambda m:m['world_regions'].append(m['world_regions'][0]));self.reject('ambiguous canonical location')
+    def test_bad_location_guid(self):self.change_file(2,'manifest',lambda m:m['world_regions'][0].update(location_id='invalid'));self.reject('invalid canonical location')
+    def test_world_path_outside_namespace(self):self.change_file(2,'manifest',lambda m:m['world_regions'][0].update(level='/Game/Maps/StartingWorld.StartingWorld'));self.reject('outside optional')
+    def test_map_wrong_object(self):self.change_file(2,'manifest',lambda m:m['world_regions'][0].update(level='/Game/NoWorld/Packages/Validation/Territory/Terrace.Other'));self.reject('object name mismatch')
+    def test_map_missing(self):self.change_file(2,'manifest',lambda m:m['world_regions'][0].update(level='/Game/NoWorld/Packages/Validation/Territory/Missing.Missing'));self.reject('declared map absent')
+    def test_bundle_missing(self):self.change_file(1,'manifest',lambda m:m['definition_bundles'].append('/Game/NoWorld/Packages/Validation/Character/Missing.Missing'));self.reject('declared bundle absent')
+    def test_native_collision(self):
+        shared=read_json(self.root/self.plan['packages'][0]['inventory'])[0];self.change_file(1,'inventory',lambda m:m.append(shared));self.reject('native package collision')
+    def test_case_collision(self):
+        self.change_file(1,'inventory',lambda m:m.append(m[0].replace('/Body','/BODY')));self.reject('case-insensitive file collision')
+    def test_visual_exact_version(self):self.change_file(1,'definitions',lambda m:m['bundles'][0]['assets'][0]['fields']['entries'][0].update(version_id='kit:wrong'));self.reject('visual identity/version mismatch')
+    def test_duplicate_visual_rows(self):self.change_file(1,'definitions',lambda m:m['bundles'][0]['assets'][0]['fields']['entries'].append(m['bundles'][0]['assets'][0]['fields']['entries'][0]));self.reject('exactly one entry')
+    def test_appearance_topology(self):self.change_file(1,'definitions',lambda m:m['bundles'][0]['assets'][1]['fields']['wardrobes'][0]['parts'][0].update(bone_parent_indices=[-1,1]));self.reject('invalid bone hierarchy')
+    def test_appearance_privacy_fallback(self):self.change_file(1,'definitions',lambda m:m['bundles'][0]['assets'][1]['fields']['wardrobes'][0].update(safe_privacy_fallback='absent'));self.reject('invalid privacy fallback')
+    def test_definition_dependency_outdated(self):self.change_file(1,'definitions',lambda m:m['bundles'][0]['assets'][1]['dependencies'][0].update(minimum_version=2));self.reject('outdated definition')
+    def test_bundle_dependency_outdated(self):self.change_file(1,'definitions',lambda m:m['bundles'][0]['dependencies'][0].update(minimum_version=2));self.reject('outdated bundle')
+    def test_transitive_native_reference_missing(self):self.change_file(2,'asset_graph',lambda m:next(iter(m.values())).append('/Game/NoWorld/Packages/Unknown'));self.reject('unresolved or undeclared asset owner')
+    def test_provenance_source_corruption(self):
+        p=read_json(self.root/self.plan['packages'][1]['provenance'])['sources'][0]['file'];(self.root/p).write_text('altered');self.reject('Asterion source byte mismatch')
+    def test_asterion_type_not_in_checkpoint19(self):self.change_file(2,'provenance',lambda m:m['sources'][0].update(type='K08'));self.reject('unapproved Asterion derivative')
+    def test_unsafe_inventory(self):self.change_file(2,'inventory',lambda m:m.append('/Game/NoWorld/Packages/../escape.uasset'));self.reject('invalid cooked entry')
+    def test_symlink_input(self):
+        p=self.root/self.plan['packages'][0]['artifact'];data=p.read_bytes();p.unlink();target=self.root/'outside.bin';target.write_bytes(data);p.symlink_to(target);self.reject('symlink forbidden')
+    def test_duplicate_json_keys(self):
+        self.path.write_text('{"kit_schema":1,"kit_schema":1}');
+        with self.assertRaisesRegex(Rejected,'duplicate JSON key'):validate_plan(self.path)
+
+class PakPlanTest(unittest.TestCase):
+    def test_response_and_dry_run(self):
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t)/'Content';path=root/'NoWorld/Packages/Example/Bundle.uasset';path.parent.mkdir(parents=True);path.write_bytes(b'fake-cooked-test');inv=['/Game/NoWorld/Packages/Example/Bundle.uasset'];lines,source=prepare(root,inv,[],Path(t)/'out');self.assertIn('../../../OfflineGame/Content/NoWorld/Packages/Example/Bundle.uasset',lines[0]);self.assertEqual(source[0]['sha256'],digest(path));self.assertFalse((Path(t)/'out').exists())
+            path.with_suffix('.uexp').write_bytes(b'sidecar')
+            with self.assertRaisesRegex(Rejected,'missing companion'):prepare(root,inv,[],Path(t)/'out')
+    def test_listing_relative_and_absolute(self):
+        l='LogPakFile: Display: Mount point ../../../OfflineGame/Content/\nLogPakFile: Display: "NoWorld/Packages/Example/B.uasset" offset: 0, size: 2\n';self.assertEqual(parse_list(l),['/Game/NoWorld/Packages/Example/B.uasset']);self.assertEqual(parse_list('LogPakFile: Display: "../../../OfflineGame/Content/NoWorld/Packages/Example/B.uasset" offset: 1'),['/Game/NoWorld/Packages/Example/B.uasset'])
+    def test_listing_invalid_mount(self):
+        with self.assertRaisesRegex(Rejected,'unexpected Pak mount'):parse_list('LogPakFile: Display: "../../../Other/Content/X.uasset" offset: 1')
+    def test_collision_with_base(self):
+        with tempfile.TemporaryDirectory() as t:
+            p='/Game/NoWorld/Packages/Example/B.uasset';
+            with self.assertRaisesRegex(Rejected,'collision with base'):prepare(t,[p],[p],Path(t).parent/'nonexistent_kit_output')
+
+class LifecycleTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.path=Path(self.tmp.name)/'world.db';self.m=Model(self.path);self.before=snapshot(self.path);self.v1={p['package_id']:p for p in read_json(ROOT/'fixtures/both_v1.json')['packages']};self.v2={p['package_id']:p for p in read_json(ROOT/'fixtures/both_v2.json')['packages']}
+    def tearDown(self):self.m.close();self.tmp.cleanup()
+    def init(self):
+        for p in self.v1.values():self.m.install(p)
+    def assertPreserved(self):self.assertEqual(compare(self.before,snapshot(self.path),PACKAGE_TABLES),[])
+    def test_install_independent_and_preserve(self):
+        self.init();a=self.m.acquire(CHAR);self.assertEqual(self.m.trace[:2],[('mount',SHARED),('mount',CHAR)]);self.assertNotIn(WORLD,self.m.mounted);b=self.m.acquire(WORLD);self.assertFalse(self.m.region_ready(WORLD,LOC,True,False));self.assertTrue(self.m.region_ready(WORLD,LOC,True,True));self.m.release(b);self.m.release(a);self.assertPreserved()
+    def test_update_char_while_world_live(self):
+        self.init();a=self.m.acquire(CHAR);b=self.m.acquire(WORLD);self.m.release(a);self.m.unmount(CHAR);self.m.deactivate(CHAR);self.m.install(self.v2[CHAR]);a=self.m.acquire(CHAR);self.assertEqual(self.m.record(CHAR)[0],2);self.assertEqual(self.m.record(WORLD)[0],1);self.assertTrue(self.m.region_ready(WORLD,LOC,True,True));self.m.release(a);self.m.release(b);self.assertPreserved()
+    def test_update_world_while_character_live(self):
+        self.init();a=self.m.acquire(CHAR);b=self.m.acquire(WORLD);self.m.release(b);self.m.unmount(WORLD);self.m.deactivate(WORLD);self.m.install(self.v2[WORLD]);b=self.m.acquire(WORLD);self.assertEqual(self.m.record(WORLD)[0],2);self.assertEqual(self.m.record(CHAR)[0],1);self.m.release(b);self.m.release(a);self.assertPreserved()
+    def test_mount_and_publication_failure_rollback(self):
+        self.init()
+        for key in ('fail_mount','fail_admit'):
+            with self.assertRaisesRegex(ValueError,'injected'):self.m.acquire(CHAR,**{key:CHAR})
+            self.assertFalse(self.m.mounted);self.assertFalse(self.m.leases);self.assertEqual(self.m.record(SHARED)[2],0);self.assertEqual(self.m.record(CHAR)[2],0)
+        self.assertPreserved()
+    def test_in_use_and_failed_unmount(self):
+        self.init();a=self.m.acquire(CHAR);b=self.m.acquire(CHAR);self.m.release(a)
+        with self.assertRaisesRegex(Rejected,'outstanding lease'):self.m.unmount(CHAR)
+        self.m.release(b)
+        with self.assertRaisesRegex(Rejected,'dependent still mounted'):self.m.unmount(SHARED)
+        with self.assertRaisesRegex(Rejected,'physical unload failed'):self.m.unmount(CHAR,True)
+        self.assertIn(CHAR,self.m.mounted)
+        with self.assertRaisesRegex(Rejected,'before replacement'):self.m.install(self.v2[CHAR])
+        self.m.unmount(CHAR);self.m.deactivate(CHAR);self.m.install(self.v2[CHAR]);self.assertPreserved()
+    def test_deactivate_then_retire_dependency_closure(self):
+        self.init();a=self.m.acquire(CHAR);b=self.m.acquire(WORLD)
+        with self.assertRaisesRegex(Rejected,'outstanding lease'):self.m.deactivate(SHARED)
+        self.m.release(a)
+        with self.assertRaisesRegex(ValueError,'withdrawal failure'):self.m.deactivate(SHARED,True)
+        self.assertEqual(self.m.record(CHAR)[2],1)
+        self.m.deactivate(SHARED)
+        self.assertEqual(self.m.record(CHAR)[2],0);self.assertEqual(self.m.record(SHARED)[2],0)
+        self.assertIn(CHAR,self.m.mounted);self.assertEqual(self.m.record(WORLD)[2],1)
+        with self.assertRaisesRegex(Rejected,'physical unload failed'):self.m.retire_inactive(SHARED,CHAR)
+        self.assertIn(CHAR,self.m.mounted);self.assertIn(SHARED,self.m.mounted)
+        self.m.retire_inactive(SHARED);self.assertNotIn(CHAR,self.m.mounted);self.assertNotIn(SHARED,self.m.mounted)
+        self.assertEqual(self.m.trace[-2:],[('unmount',CHAR),('unmount',SHARED)])
+        self.assertIn(WORLD,self.m.mounted);self.m.release(b);self.assertPreserved()
+    def test_reference_model_rejects_imported_graph(self):
+        self.init();self.m.db.execute('DELETE FROM package_dependencies WHERE package_id=?',(CHAR,));self.m.db.commit()
+        with self.assertRaisesRegex(Rejected,'untrusted dependency graph'):self.m.acquire(CHAR)
+        self.assertFalse(self.m.mounted);self.assertPreserved()
+    def test_rollback_to_exact_old_revision(self):
+        self.init();a=self.m.acquire(CHAR);self.m.release(a);self.m.unmount(CHAR);self.m.deactivate(CHAR);self.m.install(self.v2[CHAR]);
+        with self.assertRaises(ValueError):self.m.acquire(CHAR,fail_admit=CHAR)
+        self.m.install(self.v1[CHAR]);a=self.m.acquire(CHAR);self.m.release(a);self.assertEqual(self.m.record(CHAR)[:2],(1,self.v1[CHAR]['sha256']));self.assertPreserved()
+    def test_install_failure_preserves_previous_record(self):
+        self.init();old=self.m.record(WORLD)
+        with self.assertRaisesRegex(ValueError,'transaction failure'):self.m.install(self.v2[WORLD],True)
+        self.assertEqual(self.m.record(WORLD),old);self.assertPreserved()
+    def test_reopen_and_missing_package(self):
+        self.init();a=self.m.acquire(CHAR);self.m.release(a);self.assertFalse(self.m.reopen());self.m.catalog[CHAR]=dict(self.m.catalog[CHAR],sha256='forged');self.assertIn(CHAR,self.m.reopen());self.assertPreserved()
+    def test_backup_and_detect_save_mutation(self):
+        backup(self.path,Path(self.tmp.name)/'copy.db');self.assertEqual(compare(snapshot(self.path),snapshot(Path(self.tmp.name)/'copy.db')),[]);self.m.db.execute('UPDATE character_manifestations SET progression=\'{}\'');self.m.db.commit();self.assertIn('character_manifestations',compare(self.before,snapshot(self.path),PACKAGE_TABLES))
+
+if __name__=='__main__':unittest.main()

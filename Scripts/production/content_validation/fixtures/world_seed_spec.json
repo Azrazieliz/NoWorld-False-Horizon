@@ -1,0 +1,13 @@
+{
+  "fixture": true,
+  "local_position": [
+    0,
+    0,
+    120
+  ],
+  "location_id": "62db5fe8-7124-4f90-b65c-c79fa84683ca",
+  "note": "Seed ONLY via canonical native services in a disposable test world. Not a package manifest and not a save import.",
+  "physically_accessible": true,
+  "ruler_id": "c9c563c1-21ba-4595-ad48-9e2cd4b17f9a",
+  "territory_id": "85ff6a8b-4471-428d-b216-c39947edc6a9"
+}

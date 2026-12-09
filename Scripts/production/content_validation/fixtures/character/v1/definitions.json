@@ -1,0 +1,107 @@
+{
+  "bundles": [
+    {
+      "asset": "/Game/NoWorld/Packages/Validation/Character/Bundle.Bundle",
+      "assets": [
+        {
+          "asset": "/Game/NoWorld/Packages/Validation/Character/Visual.Visual",
+          "class": "OGGate12CharacterVisualCatalog",
+          "dependencies": [],
+          "fields": {
+            "entries": [
+              {
+                "approved_sfw_artwork_2d": "/Game/NoWorld/Packages/Validation/Character/Portrait.Portrait",
+                "approved_wardrobe_choices": [
+                  "field"
+                ],
+                "approved_world_playable_class": "/Game/NoWorld/Packages/Validation/Character/Pawn.Pawn_C",
+                "genuine_character_preview_class": "/Game/NoWorld/Packages/Validation/Character/Preview.Preview_C",
+                "identity_id": "kit:character.orion",
+                "original_artwork_2d": "/Game/NoWorld/Packages/Validation/Character/Portrait.Portrait",
+                "version_id": "kit:character.orion.base",
+                "wardrobe_state_json_field": "wardrobe"
+              }
+            ]
+          },
+          "id": "kit:character.orion.base",
+          "system": "character_visual",
+          "version": 1
+        },
+        {
+          "asset": "/Game/NoWorld/Packages/Validation/Character/Appearance.Appearance",
+          "class": "OGCharacterAppearanceDefinition",
+          "dependencies": [
+            {
+              "id": "kit:motion.shared",
+              "minimum_version": 1,
+              "system": "motion"
+            }
+          ],
+          "fields": {
+            "identity_id": "kit:character.orion",
+            "safe_default_wardrobe": "field",
+            "shared_motion_library": "/Game/NoWorld/Packages/Validation/Shared/Motion.Motion",
+            "version_id": "kit:character.orion.base",
+            "wardrobe_state_json_field": "wardrobe",
+            "wardrobes": [
+              {
+                "anatomy_profile": "orion_anatomy",
+                "capabilities": [
+                  "walk"
+                ],
+                "expected_part_count": 1,
+                "expressions": [
+                  {
+                    "morphs": [
+                      {
+                        "morph": "smile",
+                        "part_id": "body",
+                        "scale": 1.0
+                      }
+                    ],
+                    "semantic": "smile"
+                  }
+                ],
+                "mature_appearance": false,
+                "outfit_profile": "field",
+                "parts": [
+                  {
+                    "bone_names": [
+                      "root",
+                      "pelvis"
+                    ],
+                    "bone_parent_indices": [
+                      -1,
+                      0
+                    ],
+                    "mesh": "/Game/NoWorld/Packages/Validation/Character/Body.Body",
+                    "morph_targets": [
+                      "smile"
+                    ],
+                    "native_skeleton": "/Game/NoWorld/Packages/Validation/Character/Skeleton.Skeleton",
+                    "part_id": "body"
+                  }
+                ],
+                "rig_profile": "orion_rig",
+                "safe_privacy_fallback": "field",
+                "wardrobe_id": "field"
+              }
+            ]
+          },
+          "id": "kit:character.orion.base",
+          "system": "appearance",
+          "version": 1
+        }
+      ],
+      "bundle_id": "kit:bundle.character",
+      "catalogs": [],
+      "dependencies": [
+        {
+          "bundle_id": "kit:bundle.shared",
+          "minimum_version": 1
+        }
+      ],
+      "version": 1
+    }
+  ]
+}

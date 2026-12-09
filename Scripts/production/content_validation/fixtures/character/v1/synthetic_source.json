@@ -1,0 +1,6 @@
+{
+  "description": "Synthetic stand-in for an Asterion source; NOT a native Asterion file or competence result.",
+  "fixture": true,
+  "revision": "fixture-1",
+  "type": "K01"
+}

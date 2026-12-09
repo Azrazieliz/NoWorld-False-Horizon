@@ -1,0 +1,16 @@
+{
+  "status": "OFFLINE_FIXTURE_PREFLIGHT_PASS",
+  "source_commit": "bdfe426b6b8852dbc6dd7ca033cc11f9b501ea12",
+  "packages": {
+    "kit:package.motion": 1,
+    "kit:package.orion": 1
+  },
+  "dependency_order": [
+    "kit:package.motion",
+    "kit:package.orion"
+  ],
+  "location_claims": {},
+  "native_packages": 12,
+  "native_admission_verified": false,
+  "android_verified": false
+}

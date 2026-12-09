@@ -1,0 +1,12 @@
+{
+  "definition_bundles": [
+    "/Game/NoWorld/Packages/Validation/Character/Bundle.Bundle"
+  ],
+  "dependencies": [
+    {
+      "minimum_version": 1,
+      "package_id": "kit:package.motion"
+    }
+  ],
+  "world_regions": []
+}
