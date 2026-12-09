@@ -1,5 +1,7 @@
 # Detailed Finalization Register
 
+> **Continuation note (2026-12-09):** retain the approved system contracts and original decisions below. The historical implementation scope, sequence and completeness statements are not current production authority. [Current project entry](../README.md) and [architectural reconciliation](production/ARCHITECTURAL_RECONCILIATION_20261209.md) govern active source work; no mandatory Gate, vertical slice or Windows game release. Do not mistake design freeze for implemented gameplay.
+
 STATUS: BROAD ARCHITECTURE FROZEN FOR TUNING AND CODE RECONCILIATION.
 
 A system is design-final when its player-facing rules, authoritative state transitions, content-authoring contract, failure/edge behavior and UI exposure are specified. Numerical values remain provisional until deterministic simulation or S26 Ultra profiling validates them. Ongoing content catalogs remain open-ended by design.

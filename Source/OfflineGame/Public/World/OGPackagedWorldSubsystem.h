@@ -34,7 +34,10 @@ private:
     FSoftObjectPath LevelPath;
     FGuid Lease;
     int32 PackageVersion=0;
+    FString PackageHash,PackageManifest,PackageInstallUri;
     bool bReleasing=false;
+    // A failed unload remains a pending release, not an available region.
+    bool bRegionReleasePending=false;
     bool bEntryPositionApplied=false;
     void OnCanonicalRuntimeReleasing();
 };

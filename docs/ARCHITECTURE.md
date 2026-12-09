@@ -1,5 +1,7 @@
 # Runtime Architecture v0
 
+> **Continuation note (2026-12-09):** retain the approved system contracts and original decisions below. The historical implementation scope, sequence and completeness statements are not current production authority. [Current project entry](../README.md) and [architectural reconciliation](production/ARCHITECTURAL_RECONCILIATION_20261209.md) govern active source work; no mandatory Gate, vertical slice or Windows game release. Do not mistake design freeze for implemented gameplay.
+
 This document is the first implementation architecture derived from the current master design baseline. It is intentionally smaller than the full game design.
 
 ## 1. Architectural objective

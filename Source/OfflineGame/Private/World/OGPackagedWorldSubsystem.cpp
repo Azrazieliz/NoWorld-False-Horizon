@@ -31,7 +31,7 @@ void UOGPackagedWorldSubsystem::OnCanonicalRuntimeReleasing()
 }
 bool UOGPackagedWorldSubsystem::HasAdmittedRegion(const UWorld* World) const
 {
-    return !bReleasing && World && StreamingWorld.Get()==World && IsValid(StreamingLevel) && Lease.IsValid();
+    return !bReleasing && !bRegionReleasePending && World && StreamingWorld.Get()==World && IsValid(StreamingLevel) && Lease.IsValid();
 }
 bool UOGPackagedWorldSubsystem::IsRegionReady(const UWorld* World) const
 {
@@ -39,14 +39,18 @@ bool UOGPackagedWorldSubsystem::IsRegionReady(const UWorld* World) const
 }
 bool UOGPackagedWorldSubsystem::ReleaseRegion(FString& Error)
 {
-    Error.Reset(); TGuardValue<bool> Releasing(bReleasing,true);
+    Error.Reset();
+    if (!IsInGameThread() || bReleasing)
+    { Error=TEXT("World region release requires a non-reentrant game-thread operation."); return false; }
+    TGuardValue<bool> Releasing(bReleasing,true);
+    bRegionReleasePending=true;
     if (IsValid(StreamingLevel))
     {
         StreamingLevel->SetShouldBeVisible(false);
         StreamingLevel->SetShouldBeLoaded(false);
         StreamingLevel->SetIsRequestingUnloadAndRemoval(true);
         if (UWorld* World=StreamingWorld.Get()) World->FlushLevelStreaming(EFlushLevelStreamingType::Full);
-        if (StreamingLevel->IsLevelLoaded() || StreamingLevel->IsLevelVisible())
+        if (IsValid(StreamingLevel) && (StreamingLevel->IsLevelLoaded() || StreamingLevel->IsLevelVisible()))
         { Error=TEXT("The previous cooked World level is still resident."); return false; }
         StreamingLevel=nullptr;
     }
@@ -58,7 +62,9 @@ bool UOGPackagedWorldSubsystem::ReleaseRegion(FString& Error)
         Lease.Invalidate();
     }
     StreamingWorld.Reset(); OwnerId=FOGEntityId(); LocationId=FOGEntityId();
-    PackageId=FOGContentId(); LevelPath.Reset(); PackageVersion=0; bEntryPositionApplied=false;
+    PackageId=FOGContentId(); LevelPath.Reset(); PackageVersion=0;
+    PackageHash.Reset(); PackageManifest.Reset(); PackageInstallUri.Reset();
+    bEntryPositionApplied=false; bRegionReleasePending=false;
     return true;
 }
 
@@ -111,7 +117,9 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
     { Error=TEXT("The actual canonical World location is unavailable or inaccessible."); return false; }
 
     const bool Same=HasAdmittedRegion(World) && OwnerId==Ruler && LocationId==Presence.LocationId &&
-        PackageId==Selected.PackageId && PackageVersion==Selected.Version && LevelPath==Region.Level;
+        PackageId==Selected.PackageId && PackageVersion==Selected.Version && LevelPath==Region.Level &&
+        PackageHash==Selected.ContentHash && PackageManifest==Selected.ManifestJson &&
+        PackageInstallUri==Selected.InstallUri && Selected.bActivated;
     if (!Same)
     {
         if (Lease.IsValid() && !ReleaseRegion(Error)) return false;
@@ -119,18 +127,29 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
         // installation receipt, exact bytes and complete dependency closure.
         FGuid NewLease;
         if (!Host->Acquire(Selected.PackageId,NewLease,Error)) return false;
+        // Keep ownership even when initiating streaming or releasing it fails.
+        Lease=NewLease; StreamingWorld=World;
+        OwnerId=Ruler; LocationId=Presence.LocationId; PackageId=Selected.PackageId;
+        PackageVersion=Selected.Version; LevelPath=Region.Level;
+        PackageHash=Selected.ContentHash; PackageManifest=Selected.ManifestJson;
+        PackageInstallUri=Selected.InstallUri; bEntryPositionApplied=false;
+        if (!Host->ValidateAssetAccess(Lease,Region.Level,Error))
+        {
+            FString ReleaseError;
+            if (!ReleaseRegion(ReleaseError)) Error+=TEXT(" Release pending: ")+ReleaseError;
+            return false;
+        }
         bool Loaded=false;
         auto* Level=ULevelStreamingDynamic::LoadLevelInstanceBySoftObjectPtr(
             World,TSoftObjectPtr<UWorld>(Region.Level),FVector::ZeroVector,FRotator::ZeroRotator,Loaded);
+        StreamingLevel=Level;
         if (!Loaded || !IsValid(Level))
         {
-            FString ReleaseError; Host->Release(NewLease,ReleaseError);
-            Error=TEXT("The verified cooked level could not begin streaming. ")+ReleaseError;
+            FString ReleaseError;
+            Error=TEXT("The verified cooked level could not begin streaming.");
+            if (!ReleaseRegion(ReleaseError)) Error+=TEXT(" Release pending: ")+ReleaseError;
             return false;
         }
-        StreamingLevel=Level; StreamingWorld=World; Lease=NewLease;
-        OwnerId=Ruler; LocationId=Presence.LocationId; PackageId=Selected.PackageId;
-        PackageVersion=Selected.Version; LevelPath=Region.Level; bEntryPositionApplied=false;
     }
     if (!IsRegionReady(World))
     { Error=TEXT("The selected World is loading. Remain in Ruler Mode until the level is ready."); return false; }

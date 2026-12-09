@@ -1,5 +1,7 @@
 # Implementation Order
 
+> **Historical implementation record.** The previous branch, sequencing, Gate/phase assignments and completion claims below are provenance only. Start from the [current project authority](../README.md) and [architectural reconciliation](production/ARCHITECTURAL_RECONCILIATION_20261209.md); follow actual current branch HEAD and the approved full-game scope.
+
 ## Phase A - Repository and contracts
 - [x] initialize repository
 - [x] establish Unreal project shell
