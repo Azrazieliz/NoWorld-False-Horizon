@@ -1,4 +1,7 @@
 # NoWorld: False Horizon — continuation and work left
+
+> Historical production record. The original task descriptions and receipts remain useful evidence, but the Gate organization, branch assignments, milestones as a scope ceiling, Windows release obligations and previous sequencing directives are superseded by the current [project authority](../../README.md) and [architectural reconciliation](ARCHITECTURAL_RECONCILIATION_20261209.md). Do not resume work from this document as an active directive.
+
 Recorded 2026-10-30. This is a handoff, not a completion certificate.
 
 ## Start here

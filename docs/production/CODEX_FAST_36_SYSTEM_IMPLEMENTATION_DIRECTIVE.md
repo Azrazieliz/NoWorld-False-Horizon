@@ -1,4 +1,7 @@
 # NoWorld — Codex accelerated 36-system implementation directive
+
+> Historical production record. The original task descriptions and receipts remain useful evidence, but the Gate organization, branch assignments, milestones as a scope ceiling, Windows release obligations and previous sequencing directives are superseded by the current [project authority](../../README.md) and [architectural reconciliation](ARCHITECTURAL_RECONCILIATION_20261209.md). Do not resume work from this document as an active directive.
+
 **Effective:** 2026-11-05. **Priority:** current owner's explicit execution instruction, superseding older assistant-defined verification gates. **Scope:** complete the existing game; this is not a redesign, a reset or a new feature request.
 
 ## The non-negotiable working rule

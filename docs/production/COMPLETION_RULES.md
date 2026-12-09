@@ -1,34 +1,23 @@
-# NoWorld — mandatory completion evidence
+# NoWorld — evidence and implementation status
 
-Effective date: 2026-10-16. Applies to every Gate, issue, production report, handoff, commit, acceptance notice and release summary.
+Current authority: [project README](../../README.md), [7★ canon](NOWORLD_7STAR_AUTHORITY.md), and [architectural reconciliation](ARCHITECTURAL_RECONCILIATION_20261209.md). The former Gate organization is retired. No separate Gate authority, owning-Gate approval or Gate assignment is required to implement the game. Do not narrow the approved game to the historic milestone register.
 
-## One meaning for DONE
+## Distinguish evidence levels
 
-**DONE = all exact frozen upstream requirements implemented, integrated, tested, visually accepted where specified, and committed to the designated Git branch with independent reproducible evidence.** Nothing else is DONE.
+- Source present: code/assets/definitions exist; not a claim of integration.
+- Source implemented or source linked: specific behavior and actual source paths/commit identified; native execution may still be unverified.
+- Native compiled: actual toolchain/build output at the exact source revision.
+- Runtime verified: a named test or observed execution actually ran; this establishes only its tested behavior.
+- Android packaged and delivered: actual signed, usable APK exists and was handed to the owner, with revision and artifact identity.
+- Device verified: actual physical target execution with observed results.
+- Owner accepted: explicit owner verdict on real gameplay tested on their phone.
+- Blocked/open: concrete unmet requirement, affected ownership and required correction.
 
-- **SOURCE_IMPLEMENTED** means source exists, not compiled, usable or accepted.
-- **RUNTIME_VERIFIED** means the specified test actually ran on the cited build with an observable result. It does not assert that the original frozen visual design is reproduced.
-- **VISUAL_VERIFIED** means real renderer evidence exists; it does not assert the screenshot *matches* a frozen approved image until the gate acceptance explicitly says so.
-- **ACCEPTED** is an explicit independent Gate authority decision against the actual source/version. It does not imply downstream packaging, Android tests or full game completion.
-- **DONE** requires every frozen requirement for that exact task, and no remaining requirements.
-- **BLOCKED** preserves exact unmet requirements, their owner and input. Do not generate simulated ownership, currency, character art or animation as a workaround.
+Preserve original approved requirements, genuine design decisions, and original evidence. Never fabricate source, animation contacts, acceptance, build delivery or device results. The owner previously tested Foundation; subsequent integrated gameplay was not tested by the owner because the usable application was not delivered.
 
-A gate may report a smaller, precisely-scoped subtask DONE once all requirements of *that subtask* pass, but cannot rewrite task requirements after the fact to erase uncompleted items.
+## Historic evidence integrity
 
-## Machine enforcement
-
-Canonical `docs/production/ACCEPTANCE_LEDGER.json`. The checks fail closed:
-
-```text
-python Scripts/production/verify_completion_contract.py
-python -m unittest discover -s Scripts/production -p test_completion_contract.py -v
-```
-
-New CI `.github/workflows/completion-contract.yml` runs on production branches, pull requests and main. A claimed DONE requires the full matching requirement list, zero unresolved blockers, SHA256-addressed committed source + actual native-test + separate owning-Gate approval evidence, fixed tested acceptance commit; for visuals additionally raw source-art, real visual comparison, user design approval; for Android final additionally real device testing and user approval.
-
-**Do not fabricate approval files.** Source hashes and a GitHub issue/acceptance response must actually derive from the relevant Gate/user decision. The checker prevents incomplete formal ledger claims but cannot independently authenticate a person or replace real testing and human comparison. Branch protection must require the check to prevent override; a green workflow alone is not release approval.
-
-All user-visible reports should cite the ledger task id, source commit and test evidence with their limited status. A build/green unit test or image lookup is NEVER authority to claim an approved opening/World HUD/character animation.
+`ACCEPTANCE_LEDGER.json`, `ADVANCEMENT_PROGRESS.json`, archived issue IDs and the existing verification scripts retain original records. Their historic Gate-qualified IDs, evidence formats, hashes and prior acceptance requirements remain interpretable as provenance. The existing CI checks validate that historic record, not a current approval process or an exhaustive definition of the game. Do not promote legacy statuses or create artificial Gate approvals. Record current implementation against actual system ownership, approved requirements, exact source revision and evidence in the reconciliation register.
 
 ## Frozen Gate 10 exact reference hashes (SHA256)
 
@@ -45,6 +34,6 @@ Supplied original `Gate10_FINAL_Gate00_Handoff_2026-10-13.zip` SHA256: `b92074ca
 
 User supersedes older documentation that proposed **character chips**: no chips; a repeat acquisition represents an independently owned Manifestation. Keep frozen Identity/Version/Manifestation, Privacy rendering vs actual state, six thin-line rarity frames and character-specific Absolute. **Sword/melee** is the required World combat visual, never firearm character default. Gate09 actual sword animations/rig, Gate01 authentic character visuals, Gate02 world, Gate07 item equip, Gate11 provenance, Gate10 visual targets, Gate12 runtime integration remain distinct. Foundation frozen, PR#16 unmerged.
 
-## Current truth
+## Historical status at the former production checkpoint
 
-Full game release: BLOCKED. Gate10 art-direction match: BLOCKED. Gate12 native Ruler/World round-trip: RUNTIME_VERIFIED, not final visual. Gate12 isolated genuine 45-piece Luminous viewer: RUNTIME_VERIFIED, not accepted P0 fidelity. Android: not newly cooked or installed (explicit stop). The ledger is the machine authority for statuses; this text is not an acceptance certificate.
+Full game release: BLOCKED. Gate10 art-direction match: BLOCKED. Gate12 native Ruler/World round-trip: RUNTIME_VERIFIED, not final visual. Gate12 isolated genuine 45-piece Luminous viewer: RUNTIME_VERIFIED, not accepted P0 fidelity. Android: not newly cooked or installed (explicit stop). These are archived status descriptions, not present-day authority or an acceptance certificate.

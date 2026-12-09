@@ -2,7 +2,7 @@
   "FileVersion": 3,
   "EngineAssociation": "5.8",
   "Category": "Games",
-  "Description": "Provisional Unreal project shell for Offline-Game.",
+  "Description": "NoWorld: False Horizon - offline Android game",
   "Modules": [
     {
       "Name": "OfflineGame",

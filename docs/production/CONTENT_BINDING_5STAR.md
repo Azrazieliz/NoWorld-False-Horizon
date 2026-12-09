@@ -1,4 +1,6 @@
 # NoWorld 5★ — Permanent Native Character / Action / Animation / Koikatsu Binding
+
+> **Current pipeline decision (2026-12-09):** Asterion is the primary creation architecture. The Koikatsu, Blender, Unreal, import, native action and packaging tools indexed here are reusable technical adapters, not an alternative production authority. Do not mandate Luminous, the historical First World, Gate assignments or a legacy 36-milestone ledger update for new content. Follow [current project authority](../../README.md) and record actual evidence in the [reconciliation register](ARCHITECTURAL_RECONCILIATION_20261209.md). The original procedures below remain available where compatible with current contracts.
 **Importance: 5/7 — critical reusable production interface.**
 **Date: 2026-11-01.** Required read after the [sole 7★ game authority](NOWORLD_7STAR_AUTHORITY.md) and [6★ advancement](ADVANCEMENT_PROGRESS.json). Preserve and reuse; never reimplement a new motion catalog per character or per form.
 

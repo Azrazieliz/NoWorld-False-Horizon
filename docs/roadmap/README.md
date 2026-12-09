@@ -1,10 +1,6 @@
-# NoWorld: False Horizon — Full-Game Milestone Register
+# NoWorld: False Horizon — historical milestone register
 
-> **LIVE STATUS:** [All 36 integrated-system milestones in GitHub Issues](https://github.com/Azrazieliz/Offline-Game/issues?q=is%3Aissue+label%3Agame-milestone). The issue labels and acceptance evidence are authoritative and change as the producing Gates update them.
-
-**Player acceptance:** only the owner, testing real Android gameplay on their own phone. No PC gameplay approval and no Gate self-acceptance. **UI:** Gate10 discarded; Gate12 owns premium native UE UI drawing from approved sources and high-quality gacha visual conventions. **Canon:** Base, Alter, Awakened, Berserker, exceptional Grand Convergence; no fifth ordinary lineage.
-
-**A milestone is a complete integrated system/subsystem** in the actual running Unreal game with linked implementation and proof. A successful source/script test or imported asset is progress within a milestone, never an additional completion milestone. Issue acceptance status is live on GitHub, not copied into this static register.
+> This is the original 36-milestone register, retained as evidence and a source of requirements. The former Gate ownership, priority sequences, mandatory historical character/World implementation, Windows release and issue labels are not current directives. The [project authority](../../README.md) and [reconciliation register](../production/ARCHITECTURAL_RECONCILIATION_20261209.md) govern current work. Full approved scope exceeds this list. Only actual owner phone review can establish owner gameplay acceptance.
 
 ## P0 — First phone play
 
@@ -62,12 +58,6 @@
 | [M35](https://github.com/Azrazieliz/Offline-Game/issues/62) | **Windows standalone parity and reproducible native packaging** — Current standalone Windows release builds from production code with the full World, native UI, correct assets and save compatibility; compilation alone cannot close mobile gameplay acceptance. | 12 |
 | [M36](https://github.com/Azrazieliz/Offline-Game/issues/63) | **Complete integrated full-game phone acceptance** — Owner plays current Android release through open World, all forms, combat, quests, NPCs, economy, gacha, interactions, UI, persistence, visuals and audio and explicitly confirms the complete approved playable game. | 12+all |
 
-## How to update progress
+## Current use
 
-When a producer completes or advances a subsystem, update that milestone issue with: (1) the **actual merged/merge-ready game source and asset commit**, (2) the **targeted real native build/package proof**, (3) whether a current **Android APK is ready for the owner's phone testing**, and (4) any concrete blocker. Change its label from `status:backlog` to `status:building`, `status:phone-ready`, or `status:blocked` as applicable. **Only after explicit owner phone acceptance**, set `status:owner-accepted` and close the issue. Do not close an issue based on source work, headless BeginPlay or a PC test.
-
-For M35 (Windows packaging), attach reproducible Windows build/launch evidence; no owner PC testing is requested. Final acceptance of the full game still requires the owner's phone verification of gameplay.
-
-Gate12 owns integration and the playable native UI; Gate00 can maintain status only, not block work. Each Gate can open the linked milestone from a phone without editing this document.
-
-[Original 26 Oct recovery archive](https://github.com/Azrazieliz/Offline-Game/issues/25) · [GitHub-first restart authority](../production/PLAYABLE_FIRST_GATE_RESTART_20261027.md) · [Machine-readable manifest](milestones.json) · [Dashboard source](index.html)
+Read original descriptions as historical requirements and source references, applying the latest explicit owner decisions. Do not use the producing-Gate column to allocate new work or treat the original release sequence as mandatory. Do not change historical issue status to simulate progress. Current implementation evidence belongs in the reconciliation register; the historical milestone and issue evidence remain intact.

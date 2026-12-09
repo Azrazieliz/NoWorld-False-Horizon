@@ -1,4 +1,4 @@
-name: Production Completion Contract
+name: Historical Evidence Integrity
 on:
   push:
     branches:
@@ -20,9 +20,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Reject unsupported DONE claims
+      - name: Validate archived completion evidence
         run: python Scripts/production/verify_completion_contract.py
-      - name: Match progression to canonical advancement master
+      - name: Preserve historical advancement correspondence
         run: python Scripts/production/verify_advancement_progress.py
-      - name: Exercise fail-closed completion regressions
+      - name: Exercise historic evidence validation regressions
         run: python -m unittest discover -s Scripts/production -p "test_completion_contract.py" -v

@@ -1,4 +1,7 @@
 # NoWorld: False Horizon — GitHub-first playable-game restart
+
+> Historical production record. The original task descriptions and receipts remain useful evidence, but the Gate organization, branch assignments, milestones as a scope ceiling, Windows release obligations and previous sequencing directives are superseded by the current [project authority](../../README.md) and [architectural reconciliation](ARCHITECTURAL_RECONCILIATION_20261209.md). Do not resume work from this document as an active directive.
+
 **Issued 27 October 2026. Updated for OWNER-ONLY PHONE GAMEPLAY ACCEPTANCE and GATE10 DISMISSAL.**
 **Purpose:** Start the new active gates and finish the existing game, not restart it. This overrides conflicting startup orders in the 26 October recovery ZIP and older GitHub issues. This is an execution contract, not a claim that gameplay is complete.
 
