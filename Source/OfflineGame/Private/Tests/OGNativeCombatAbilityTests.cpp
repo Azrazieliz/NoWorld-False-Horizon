@@ -3,6 +3,8 @@
 #include "Combat/OGNativeBattleCommands.h"
 #include "Combat/OGTurnBattle.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
+#include "Serialization/Archive.h"
 
 namespace
 {
@@ -345,4 +347,101 @@ bool FOGNativePlayerAutoRankingTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Never chooses an out-of-turn action"),Ranked.IsEmpty());
     return true;
 }
+namespace
+{
+class FIndependentMechanismState final : public FOGNativeCombatExtensionState
+{
+public:
+    int32 Actions=0;
+    TUniquePtr<FOGNativeCombatExtensionState> Clone() const override
+    { return MakeUnique<FIndependentMechanismState>(*this); }
+    bool SerializeCheckpoint(FArchive& Ar,int32 Version,FString& Error) override
+    { if (Version!=1) return false; Ar<<Actions; return !Ar.IsError(); }
+    bool Validate(const FOGTurnBattle&,FString&) const override { return Actions>=0; }
+};
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGIndependentMechanismsTest,
+    "OfflineGame.Combat.Mechanisms.IndependentFamiliesAndCheckpoint",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGIndependentMechanismsTest::RunTest(const FString&)
+{
+    auto A=NativeTestUnit(0,TEXT("test:mechanism.a"));
+    auto B=NativeTestUnit(1,TEXT("test:mechanism.b"));
+    A.SkillSet.CurrentForm=FOGContentId(TEXT("test:mechanism.a.version"));
+    B.SkillSet.CurrentForm=FOGContentId(TEXT("test:mechanism.b.version"));
+    A.SkillSet.ActiveSkills={FOGContentId(TEXT("test:mechanism.a.strike"))};
+    B.SkillSet.ActiveSkills={FOGContentId(TEXT("test:mechanism.b.strike"))};
+    const FName FamilyA(TEXT("test.mechanism.a")),FamilyB(TEXT("test.mechanism.b"));
+    bool Reject=false;
+    const auto Register=[&](const FOGCombatUnitState& Unit,FName Family)
+    {
+        FOGNativeCombatAuthority Authority;
+        Authority.Id=Family;
+        Authority.Bind=[](FOGTurnBattle&,IOGWorldStore&,const FOGEntityId&,FString&){return true;};
+        Authority.CreateState=[]()->TUniquePtr<FOGNativeCombatExtensionState>
+        {return MakeUnique<FIndependentMechanismState>();};
+        if (!FOGNativeCombatMechanisms::RegisterAuthority(MoveTemp(Authority))) return false;
+        FOGNativeCombatMechanism M;
+        M.Identity=Unit.IdentityId; M.Version=Unit.SkillSet.CurrentForm; M.AuthorityId=Family;
+        M.ValidateKit=[Kit=Unit.SkillSet](const FOGResolvedSkillSet& Actual,FString&)
+        {return FOGNativeCombatMechanisms::MatchesKit(Actual,Kit);};
+        M.SupportsAction=[Skill=Unit.SkillSet.ActiveSkills[0]](const FOGCombatUnitState&,const FOGContentId& Id,FString&)
+        {return Id==Skill;};
+        M.Preflight=[](const FOGTurnBattle&,const FOGResolvedCombatAction&,const FOGCombatUnitState&,FString&){return true;};
+        M.Execute=[Family,&Reject](FOGTurnBattle& Battle,const FOGResolvedCombatAction& Action,FOGCombatUnitState& Source,FString& Error)
+        {
+            auto* State=static_cast<FIndependentMechanismState*>(Battle.FindMechanismState(Family));
+            if (!State || Action.TargetUnitIds.Num()!=1) return false;
+            ++State->Actions;
+            if (Reject) { Error=TEXT("Intentional fixture rollback"); return false; }
+            return Battle.ApplyDamage(Source.UnitEntityId,Action.TargetUnitIds[0],FOGLargeNumber::FromInt64(123),Action.SkillId,Error);
+        };
+        return FOGNativeCombatMechanisms::Register(MoveTemp(M));
+    };
+    ON_SCOPE_EXIT
+    {
+        FOGNativeCombatMechanisms::Unregister(A.IdentityId,A.SkillSet.CurrentForm);
+        FOGNativeCombatMechanisms::Unregister(B.IdentityId,B.SkillSet.CurrentForm);
+        FOGNativeCombatMechanisms::UnregisterAuthority(FamilyA);
+        FOGNativeCombatMechanisms::UnregisterAuthority(FamilyB);
+    };
+    if (!TestTrue(TEXT("Register unrelated exact mechanisms"),Register(B,FamilyB) && Register(A,FamilyA))) return false;
+    FOGTurnBattle Battle; FString Error;
+    if (!TestTrue(TEXT("Initialize with two independently authored mechanisms"),Battle.Initialize(NativeInitial(A,{B}),Error))) return false;
+    Battle.RequireNativeActionExecutors(true);
+    TArray<FOGNativeCombatAuthorityRequirement> Required,Decoded;
+    FString Manifest;
+    if (!FOGNativeCombatMechanisms::CollectAuthorities(Battle.GetState().Units,Required,Error) ||
+        !FOGNativeCombatMechanisms::EncodeAuthorities(Required,Manifest,Error) ||
+        !FOGNativeCombatMechanisms::DecodeAuthorities(Manifest,Decoded,Error)) return false;
+    if (!TestEqual(TEXT("Both authority families retained"),Decoded.Num(),2)) return false;
+    TestTrue(TEXT("Authority order independent of registration"),Decoded[0].Id==FamilyA && Decoded[1].Id==FamilyB);
+    const auto Count=[](const FOGTurnBattle& Target,FName Family)
+    {
+        const auto* State=static_cast<const FIndependentMechanismState*>(Target.FindMechanismState(Family));
+        return State?State->Actions:-1;
+    };
+    const int64 Sequence=Battle.GetLog().GetNextSequence();
+    Reject=true;
+    TestFalse(TEXT("Rejected mechanism mutation rolls back"),Battle.ApplyResolvedAction(NativeAction(A,B.UnitEntityId),Error));
+    TestEqual(TEXT("Candidate state clone did not leak"),Count(Battle,FamilyA),0);
+    TestEqual(TEXT("Rejected action did not publish events"),Battle.GetLog().GetNextSequence(),Sequence);
+    Reject=false;
+    if (!TestTrue(TEXT("Independent mechanism executes"),Battle.ApplyResolvedAction(NativeAction(A,B.UnitEntityId),Error))) return false;
+    TestEqual(TEXT("Only acting family state changed"),Count(Battle,FamilyA),1);
+    TestEqual(TEXT("Other family state preserved"),Count(Battle,FamilyB),0);
+    TestTrue(TEXT("Actual shared HP mutation"),Battle.GetState().Units[1].CurrentHp==FOGLargeNumber::FromInt64(877));
+    TArray<uint8> Bytes;
+    if (!TestTrue(TEXT("Export versioned mechanism blocks"),Battle.ExportNativeCheckpoint(Bytes,Error))) return false;
+    FOGTurnBattle Restored;
+    TestFalse(TEXT("Saved data cannot grant its own authority"),Restored.RestoreNativeCheckpoint(Bytes,{},Error));
+    FOGCombatRecoveryBindings Bindings;
+    Bindings.RebindSpecialized=[](FOGTurnBattle&,FString&){return true;};
+    if (!TestTrue(TEXT("Restore with installed binding authority"),Restored.RestoreNativeCheckpointWithBindings(Bytes,MoveTemp(Bindings),Error))) return false;
+    TestEqual(TEXT("First family checkpoint retained"),Count(Restored,FamilyA),1);
+    TestEqual(TEXT("Second family checkpoint retained"),Count(Restored,FamilyB),0);
+    TestTrue(TEXT("HP restored without replay"),Restored.GetState().Units[1].CurrentHp==Battle.GetState().Units[1].CurrentHp);
+    return true;
+}
+
 #endif

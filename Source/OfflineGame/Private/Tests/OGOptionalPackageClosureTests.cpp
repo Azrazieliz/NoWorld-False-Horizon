@@ -7,6 +7,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
+#include "World/OGWorldRegionManifest.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/SecureHash.h"
@@ -422,6 +423,71 @@ bool FOGOptionalNativeStorageMoveTest::RunTest(const FString&)
     TestTrue(TEXT("Independent authority resolves migrated receipt"), Callbacks.ResolveContainer(Moved, Container, F.Error));
     TestTrue(TEXT("Migrated bytes preserve native hash verification"), Callbacks.VerifyArtifact(Moved, Container, F.Error));
     TestFalse(TEXT("Imported old URI cannot redirect the migrated receipt"), Callbacks.ResolveContainer(Original, Container, F.Error));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGOptionalDefinitionAdmissionTest,
+    "OfflineGame.Runtime.OptionalPackages.DefinitionPublicationAndRollback",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGOptionalDefinitionAdmissionTest::RunTest(const FString&)
+{
+    FOptionalFixture F;
+    if (!F.Open()) return false;
+    FOGContentPackageRecord Dep,Root;
+    if (!F.Add(TEXT("diagnostic:admission.dep"),Dep) || !F.Add(TEXT("diagnostic:admission.root"),Root)) return false;
+    FOGPackageDependencyRecord Edge;
+    Edge.PackageId=Root.PackageId; Edge.DependencyPackageId=Dep.PackageId; Edge.MinimumVersion=1;
+    if (!F.Store.UpsertPackageDependency(Edge,F.Error)) return false;
+    auto C=F.Callbacks();
+    TArray<FOGContentId> Published,Withdrawn;
+    bool RejectRoot=true;
+    C.AdmitContent=[&](const FOGContentPackageRecord& P,const FOGOptionalPackageContainer&,
+        const TArray<FOGContentId>& Allowed,FString& Error)
+    {
+        if (P.PackageId==Root.PackageId)
+        {
+            if (!Allowed.Contains(Dep.PackageId) || !Published.Contains(Dep.PackageId))
+            { Error=TEXT("Missing admitted dependency"); return false; }
+            if (RejectRoot) { Error=TEXT("Fixture rejects root definitions"); return false; }
+        }
+        Published.Add(P.PackageId); return true;
+    };
+    C.WithdrawContent=[&](const FOGContentId& Id,FString&)
+    { Withdrawn.Add(Id); return Published.Remove(Id)==1; };
+    FOGOptionalPackageHost Host(F.Store,MoveTemp(C),F.Engine());
+    FGuid Lease;
+    TestFalse(TEXT("Rejected definition prevents lease"),Host.Acquire(Root.PackageId,Lease,F.Error));
+    TestFalse(TEXT("No lease published on failure"),Lease.IsValid());
+    TestTrue(TEXT("Previously admitted dependency withdrawn"),Published.IsEmpty());
+    TestTrue(TEXT("Mount rollback leaves no residency"),F.Mounted.IsEmpty());
+    RejectRoot=false;
+    if (!TestTrue(TEXT("Retry admits dependency then root"),Host.Acquire(Root.PackageId,Lease,F.Error))) return false;
+    TestTrue(TEXT("Both definitions resident"),Published.Num()==2 && Published[0]==Dep.PackageId && Published[1]==Root.PackageId);
+    TestFalse(TEXT("Leased root cannot withdraw"),Host.Unmount(Root.PackageId,F.Error));
+    TestTrue(TEXT("Release package closure"),Host.Release(Lease,F.Error));
+    TestTrue(TEXT("Withdraw before unmount"),Host.UnmountAll(F.Error));
+    TestTrue(TEXT("Reverse withdrawal order"),Withdrawn.Num()==3 && Withdrawn[1]==Root.PackageId && Withdrawn[2]==Dep.PackageId);
+    TestTrue(TEXT("All definitions withdrawn"),Published.IsEmpty());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGWorldRegionManifestTest,
+    "OfflineGame.World.Packages.CanonicalLocationMappings",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGWorldRegionManifestTest::RunTest(const FString&)
+{
+    const FString Row=TEXT("{\"location_id\":\"62db5fe8-7124-4f90-b65c-c79fa84683ca\",\"level\":\"/Game/NoWorld/Packages/Independent/Region.Region\"}");
+    TArray<FOGPackagedWorldRegion> Regions; FString Error;
+    TestTrue(TEXT("Optional map uses a canonical location mapping"),
+        FOGWorldRegionManifest::Parse(TEXT("{\"world_regions\":[")+Row+TEXT("]}"),Regions,Error));
+    TestEqual(TEXT("Exactly one mapping"),Regions.Num(),1);
+    TestFalse(TEXT("Duplicate canonical location is ambiguous"),
+        FOGWorldRegionManifest::Parse(TEXT("{\"world_regions\":[")+Row+TEXT(",")+Row+TEXT("]}"),Regions,Error));
+    FString Outside=Row.Replace(TEXT("/Game/NoWorld/Packages/Independent/"),TEXT("/Game/Maps/"));
+    TestFalse(TEXT("Cannot claim a base-application map"),
+        FOGWorldRegionManifest::Parse(TEXT("{\"world_regions\":[")+Outside+TEXT("]}"),Regions,Error));
+    TestTrue(TEXT("Non-World package can omit map mappings"),FOGWorldRegionManifest::Parse(TEXT("{}"),Regions,Error));
+    TestTrue(TEXT("No invented location"),Regions.IsEmpty());
     return true;
 }
 
