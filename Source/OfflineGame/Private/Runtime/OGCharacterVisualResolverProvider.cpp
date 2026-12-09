@@ -1,4 +1,5 @@
 #include "Runtime/OGCharacterVisualResolverProvider.h"
+#include "Runtime/OGOptionalPackageHost.h"
 #include <cfloat>
 
 #include "Dom/JsonObject.h"
@@ -262,7 +263,7 @@ bool Binding(const FObject& Object, const FOGContentId& Owner, FOGCharacterVisua
 
 bool FOGCharacterVisualResolverProvider::Resolve(const IOGWorldStore& Store,
     const FOGFoundationCharacterProjection& Projection, bool bPrivacy,
-    FOGCharacterVisualBinding& Out, FString& Reason)
+    FOGCharacterVisualBinding& Out, FString& Reason, const FOGOptionalPackageHost* Host)
 {
     Out = FOGCharacterVisualBinding();
     Reason.Reset();
@@ -272,11 +273,18 @@ bool FOGCharacterVisualResolverProvider::Resolve(const IOGWorldStore& Store,
     if (!Store.ListContentPackageRecords(Packages, Reason)) return false;
     FObject Selected;
     FOGContentId Owner;
+    bool bExternalOwner = false;
     double BestPriority = -DBL_MAX;
     bool Ambiguous = false, Found = false;
     for (const auto& Package : Packages)
     {
-        if (!Package.bValidated) continue;
+        if (!Package.PackageId.IsValid() || !Package.bInstalled || !Package.bValidated || !Package.bActivated ||
+            Package.DownloadState != FName(TEXT("installed"))) continue;
+        const bool bExternal = !Package.InstallUri.IsEmpty() &&
+            !Package.InstallUri.StartsWith(TEXT("embedded:"), ESearchCase::CaseSensitive);
+        FString AuthenticationError;
+        // Imported external metadata cannot compete with an admitted authored declaration.
+        if (bExternal && (!Host || !Host->AuthenticateExternalDeclaration(Package, AuthenticationError))) continue;
         const auto Manifest = Read(Package.ManifestJson);
         const TArray<TSharedPtr<FJsonValue>>* Rows = nullptr;
         if (!Manifest || !Manifest->TryGetArrayField(TEXT("character_visual_bindings"), Rows)) continue;
@@ -292,6 +300,7 @@ bool FOGCharacterVisualResolverProvider::Resolve(const IOGWorldStore& Store,
             Found = true;
             Selected = Child(Row, TEXT("binding"));
             Owner = Package.PackageId;
+            bExternalOwner = bExternal;
             BestPriority = Priority;
             Ambiguous = false;
         }
@@ -301,6 +310,33 @@ bool FOGCharacterVisualResolverProvider::Resolve(const IOGWorldStore& Store,
     FOGCharacterVisualBinding Result;
     if (!Binding(Selected, Owner, Result))
     { Reason = TEXT("Malformed exact visual metadata; current body retained."); return false; }
+    if (bExternalOwner)
+    {
+        // Membership is a preflight of the stored graph, not mount authority.
+        // The native host independently authenticates the complete closure on load.
+        TSet<FOGContentId> Closure;
+        TArray<FOGContentId> Pending{Owner};
+        while (!Pending.IsEmpty())
+        {
+            const FOGContentId Id = Pending.Pop();
+            if (Closure.Contains(Id)) continue;
+            Closure.Add(Id);
+            TArray<FOGPackageDependencyRecord> Dependencies;
+            if (!Store.ListPackageDependencies(Id, Dependencies, Reason)) return false;
+            for (const auto& Edge : Dependencies) Pending.Add(Edge.DependencyPackageId);
+        }
+        const auto Allowed = [&Closure](const FOGOptionalAssetReference& Ref)
+        {
+            return !Ref.AssetPath.IsValid() || Closure.Contains(Ref.PackageId);
+        };
+        bool bAllowed = Allowed(Result.Body) && Allowed(Result.PrivacyBody) && Allowed(Result.AnimationClass);
+        for (const auto& Entry : Result.Materials) bAllowed = bAllowed && Allowed(Entry.Value);
+        for (const auto& Entry : Result.PrivacyMaterials) bAllowed = bAllowed && Allowed(Entry.Value);
+        for (const auto& Part : Result.Parts) bAllowed = bAllowed && Allowed(Part.Asset) && Allowed(Part.PrivacyAsset);
+        if (!bAllowed)
+        { Reason = TEXT("External visual declaration references an undeclared package; current body retained."); return false; }
+        Result.ExternalDeclarationOwner = Owner;
+    }
     Out = MoveTemp(Result);
     return true;
 }

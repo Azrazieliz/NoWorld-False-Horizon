@@ -38,6 +38,8 @@ struct OFFLINEGAME_API FOGCharacterVisualBinding
     TMap<int32, FOGOptionalAssetReference> Materials;
     TMap<int32, FOGOptionalAssetReference> PrivacyMaterials;
     TArray<FOGCharacterVisualPart> Parts;
+    /** External authored declarations load through their own verified closure. */
+    FOGContentId ExternalDeclarationOwner;
 };
 
 /** Derived values only; the complete canonical payload remains in GetProjection(). */
@@ -132,6 +134,7 @@ private:
     FOGCharacterVisualState VisualState;
     FOGCharacterVisualResolver VisualResolver;
     IOGWorldStore* DefaultResolverStore = nullptr;
+    FOGOptionalPackageHost* DefaultResolverHost = nullptr;
     bool bHasExplicitVisualResolver = false;
     TUniquePtr<FOGOptionalAssetRuntime> OptionalAssets;
     IOGWorldStore* OptionalAssetStore = nullptr;

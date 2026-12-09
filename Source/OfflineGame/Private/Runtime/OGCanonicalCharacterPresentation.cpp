@@ -88,7 +88,8 @@ void UOGCanonicalCharacterPresentation::InstallDefaultVisualResolver()
         const auto* Presenter = WeakThis.Get();
         if (!Presenter || !Presenter->DefaultResolverStore)
         { Reason = TEXT("Canonical visual metadata store unavailable; current body retained."); return false; }
-        return FOGCharacterVisualResolverProvider::Resolve(*Presenter->DefaultResolverStore, P, Privacy, Binding, Reason);
+        return FOGCharacterVisualResolverProvider::Resolve(*Presenter->DefaultResolverStore, P, Privacy, Binding, Reason,
+            Presenter->DefaultResolverHost);
     };
 }
 
@@ -154,6 +155,7 @@ bool UOGCanonicalCharacterPresentation::RefreshFromCanonicalStore(const FOGFound
     DeriveVisualState();
     AssetStatus.Reset();
     TGuardValue<IOGWorldStore*> ResolverScope(DefaultResolverStore, &Store);
+    TGuardValue<FOGOptionalPackageHost*> ResolverHostScope(DefaultResolverHost, Host);
     if (VisualResolver)
     {
         FOGCharacterVisualBinding Binding;
@@ -260,12 +262,14 @@ void UOGCanonicalCharacterPresentation::ApplyBinding(const FOGCharacterVisualBin
     auto Load = [&](const FOGOptionalAssetReference& Ref) -> UObject*
     {
         if (!Ref.AssetPath.IsValid()) return nullptr;
-        const FString Key = Ref.PackageId.ToString() + TEXT("|") + Ref.AssetPath.ToString();
+        FOGOptionalAssetReference RootedRef = Ref;
+        if (Binding.ExternalDeclarationOwner.IsValid()) RootedRef.PackageId = Binding.ExternalDeclarationOwner;
+        const FString Key = RootedRef.PackageId.ToString() + TEXT("|") + RootedRef.AssetPath.ToString();
         if (const auto* Existing = CachedVisualAssets.Find(Key); Existing && Existing->IsValid())
             return Existing->Get();
         UObject* Object = nullptr;
         FString Reason;
-        if (!Assets.IsAvailable(Ref.PackageId, Reason) || !Assets.ActivateAndLoad(Ref, Object, Reason))
+        if (!Assets.IsAvailable(RootedRef.PackageId, Reason) || !Assets.ActivateAndLoad(RootedRef, Object, Reason))
         {
             if (!AssetStatus.IsEmpty()) AssetStatus += TEXT("; ");
             AssetStatus += Reason;
@@ -442,6 +446,7 @@ void UOGCanonicalCharacterPresentation::ClearBinding()
     OptionalAssetStore = nullptr;
     OptionalAssetHost = nullptr;
     DefaultResolverStore = nullptr;
+    DefaultResolverHost = nullptr;
     if (BoundCore.IsValid()) BoundCore->OnCanonicalRuntimeReleasing.Remove(ReleaseHandle);
     ReleaseHandle.Reset();
     BoundCore.Reset();

@@ -16,5 +16,6 @@ public:
         const FString& RowJson, FString& OutReason);
     static bool Resolve(const IOGWorldStore& Store,
         const FOGFoundationCharacterProjection& Projection, bool bPrivacy,
-        FOGCharacterVisualBinding& OutBinding, FString& OutReason);
+        FOGCharacterVisualBinding& OutBinding, FString& OutReason,
+        const FOGOptionalPackageHost* Host = nullptr);
 };

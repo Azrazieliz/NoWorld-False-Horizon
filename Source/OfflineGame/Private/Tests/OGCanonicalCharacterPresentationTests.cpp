@@ -1,6 +1,7 @@
 #include "Runtime/OGCanonicalCharacterPresentation.h"
 #include "Runtime/OGCharacterVisualResolverProvider.h"
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "Runtime/OGOptionalPackageHost.h"
 #include "Persistence/OGSQLiteWorldStore.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -331,6 +332,54 @@ bool FOGCanonicalVisualDefaultProviderTest::RunTest(const FString& Parameters)
     const FString ManifestBefore = F.Package.ManifestJson;
     TestTrue(TEXT("Diagnostic reseed is idempotent"), F.Diagnostic());
     TestEqual(TEXT("Reseed preserves legitimate metadata"), F.Package.ManifestJson, ManifestBefore);
+    FOGFoundationCharacterProjection P;
+    if (!TestTrue(TEXT("Project exact diagnostic entity"), FOGFoundationCharacterRuntime(F.Store).Project(F.Context, P, F.Error))) return false;
+    FOGContentPackageRecord Inactive = F.Package;
+    Inactive.PackageId = FOGContentId(TEXT("test:package.inactive_visual"));
+    Inactive.bActivated = false;
+    TestTrue(TEXT("Register inactive duplicate"), F.Store.UpsertContentPackageRecord(Inactive, F.Error));
+    FOGContentPackageRecord External = F.Package;
+    External.PackageId = FOGContentId(TEXT("test:package.external_visual"));
+    External.InstallUri = FPaths::Combine(F.Directory, TEXT("external.pak"));
+    TestTrue(TEXT("Register untrusted external duplicate"), F.Store.UpsertContentPackageRecord(External, F.Error));
+    FOGCharacterVisualBinding Chosen;
+    TestTrue(TEXT("Inactive and untrusted declarations cannot make active embedded binding ambiguous"),
+        FOGCharacterVisualResolverProvider::Resolve(F.Store, P, false, Chosen, F.Error));
+    TestFalse(TEXT("Embedded binding does not acquire external declaration authority"), Chosen.ExternalDeclarationOwner.IsValid());
+    F.Package.bActivated = false;
+    TestTrue(TEXT("Deactivate embedded declaration"), F.Store.UpsertContentPackageRecord(F.Package, F.Error));
+    TestFalse(TEXT("No active trusted declaration without the native host"),
+        FOGCharacterVisualResolverProvider::Resolve(F.Store, P, false, Chosen, F.Error));
+
+    // Declaration-only seam: never mount a container or pretend these are real Pak bytes.
+    FOGOptionalPackageHostCallbacks Callbacks;
+    Callbacks.UsesContainer = [](const FOGContentPackageRecord& Row) { return !Row.InstallUri.IsEmpty(); };
+    Callbacks.ResolveContainer = [&External](const FOGContentPackageRecord& Row, FOGOptionalPackageContainer& Container, FString& Reason)
+    {
+        if (Row.PackageId != External.PackageId || Row.ManifestJson != External.ManifestJson)
+        { Reason = TEXT("Untrusted declaration"); return false; }
+        Container.Filename = FPaths::ConvertRelativePathToFull(External.InstallUri);
+        Container.VerificationIdentity = TEXT("test_declaration_only");
+        return true;
+    };
+    FOGOptionalPackageHost Host(F.Store, MoveTemp(Callbacks));
+    TestTrue(TEXT("Authenticated external declaration selects its own lease root"),
+        FOGCharacterVisualResolverProvider::Resolve(F.Store, P, false, Chosen, F.Error, &Host));
+    TestEqual(TEXT("External lease root is the actual declaration owner"), Chosen.ExternalDeclarationOwner.ToString(), External.PackageId.ToString());
+    TSharedPtr<FJsonObject> ExternalManifest;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(External.ManifestJson), ExternalManifest) || !ExternalManifest) return false;
+    const auto ExternalRow = ExternalManifest->GetArrayField(TEXT("character_visual_bindings"))[0]->AsObject();
+    ExternalRow->GetObjectField(TEXT("binding"))->GetObjectField(TEXT("materials"))->GetObjectField(TEXT("0"))->SetStringField(
+        TEXT("package_id"), TEXT("test:package.undeclared"));
+    External.ManifestJson.Reset();
+    FJsonSerializer::Serialize(ExternalManifest.ToSharedRef(), TJsonWriterFactory<>::Create(&External.ManifestJson));
+    TestTrue(TEXT("Register changed authored declaration with undeclared reference"), F.Store.UpsertContentPackageRecord(External, F.Error));
+    TestFalse(TEXT("External declaration cannot use an unrelated package even with trusted metadata"),
+        FOGCharacterVisualResolverProvider::Resolve(F.Store, P, false, Chosen, F.Error, &Host));
+    External.bActivated = false;
+    TestTrue(TEXT("Deactivate external declaration"), F.Store.UpsertContentPackageRecord(External, F.Error));
+    F.Package.bActivated = true;
+    TestTrue(TEXT("Restore actual active embedded declaration"), F.Store.UpsertContentPackageRecord(F.Package, F.Error));
     TestTrue(TEXT("Configure auto-installs provider"), F.Configure());
     TestFalse(TEXT("Provider finds actual metadata without SetVisualResolver"), F.Presenter->GetAssetStatus().Contains(TEXT("No exact")));
     int32 Calls = 0;
