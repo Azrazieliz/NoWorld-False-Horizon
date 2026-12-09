@@ -130,6 +130,11 @@ bool FOGPackageManagerService::MovePackageStorage(
     OutNewInstallUri.Reset();
     OutError.Reset();
 
+    if (Store.IsWriteTransactionActive())
+    {
+        OutError=TEXT("Package relocation must own its durable persistence boundary.");
+        return false;
+    }
     if (!PackageId.IsValid() ||
         DestinationRoot.IsEmpty() ||
         DestinationStorageClass.IsNone())
@@ -329,6 +334,15 @@ bool FOGPackageManagerService::MovePackageStorage(
     }
 
     OutNewInstallUri = DestinationPath;
+    // The transitional receipt already authorizes either exact verified copy.
+    // If finalization fails, retain both copies: reopening resolves the path
+    // selected by the durable canonical record, without losing the source.
+    FString FinalizeError;
+    if (!FOGLocallyInstalledPackageProvider::FinalizeStorageMove(ReceiptMove,FinalizeError))
+    {
+        OutError=TEXT("Package destination committed; transitional receipt and original bytes retained: ")+FinalizeError;
+        return false;
+    }
     const bool bRemovedOriginal = bSourceFile
         ? PlatformFile.DeleteFile(*SourcePath)
         : PlatformFile.DeleteDirectoryRecursively(*SourcePath);

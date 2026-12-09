@@ -427,6 +427,35 @@ bool FOGOptionalNativeStorageMoveTest::RunTest(const FString&)
     };
     auto Callbacks = Provider.MakeCallbacks(F.Store);
     FOGOptionalPackageContainer Container;
+    const FString InterruptedRoot=FPaths::Combine(F.Root,TEXT("interrupted-storage"));
+    const FString InterruptedCopy=FPaths::Combine(InterruptedRoot,FPaths::GetCleanFilename(OriginalUri));
+    if (!IFileManager::Get().MakeDirectory(*InterruptedRoot,true) ||
+        IFileManager::Get().Copy(*InterruptedCopy,*OriginalUri,false,false)!=COPY_OK) return false;
+    FOGOptionalPackageStorageReceiptMove Interrupted;
+    TestTrue(TEXT("Prepare both verified relocation locations"),Provider.PrepareStorageMove(
+        Original,InterruptedCopy,InterruptedRoot,Interrupted,F.Error));
+    TestTrue(TEXT("Publish crash-recoverable transition"),Provider.PublishStorageMove(Interrupted,F.Error));
+    FOGLocallyInstalledPackageProvider ReopenedProvider;
+    FString RecoveredPath;
+    TestTrue(TEXT("Interrupted move before DB commit resolves old canonical location"),
+        ReopenedProvider.ResolveVerifiedInstalledFile(F.Store,Original,RecoveredPath,F.Error));
+    TestTrue(TEXT("Old canonical bytes remain available"),FPaths::IsSamePath(RecoveredPath,OriginalUri));
+    FOGContentPackageRecord InterruptedCommitted=Original;
+    InterruptedCommitted.InstallUri=InterruptedCopy;
+    InterruptedCommitted.StorageClass=FName(TEXT("managed_external"));
+    TestTrue(TEXT("Simulate durable DB switch before receipt finalization"),
+        F.Store.UpsertContentPackageRecord(InterruptedCommitted,F.Error));
+    TestTrue(TEXT("Interrupted move after DB commit resolves new canonical location"),
+        ReopenedProvider.ResolveVerifiedInstalledFile(F.Store,InterruptedCommitted,RecoveredPath,F.Error));
+    TestTrue(TEXT("New canonical bytes remain available"),FPaths::IsSamePath(RecoveredPath,InterruptedCopy));
+    FOGContentPackageRecord Untrusted=Original;
+    Untrusted.InstallUri=Source;
+    TestFalse(TEXT("Transition does not authorize an arbitrary third path"),
+        ReopenedProvider.ResolveVerifiedInstalledFile(F.Store,Untrusted,RecoveredPath,F.Error));
+    TestTrue(TEXT("Restore fixture's original DB outcome"),F.Store.UpsertContentPackageRecord(Original,F.Error));
+    TestTrue(TEXT("Restore fixture receipt"),Provider.RollbackStorageMove(Interrupted,F.Error));
+    TestFalse(TEXT("Finalized rollback rejects abandoned alternate location"),
+        ReopenedProvider.ResolveVerifiedInstalledFile(F.Store,InterruptedCommitted,RecoveredPath,F.Error));
     const FString DestinationRoot = FPaths::Combine(F.Root, TEXT("moved-storage"));
     FString NewUri;
     TestTrue(TEXT("Install canonical storage persistence failure trigger"), F.Trigger(

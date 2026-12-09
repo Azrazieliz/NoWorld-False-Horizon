@@ -64,6 +64,7 @@ FString ReceiptFile(const FString& Root, const FOGContentPackageRecord& Package)
     const FString Key = Package.PackageId.ToString() + TEXT("|") + FString::FromInt(Package.Version) + TEXT("|") + Package.ContentHash;
     return FPaths::Combine(Root, TEXT("Receipts"), FMD5::HashAnsiString(*Key) + TEXT(".json"));
 }
+FString SerializeReceipt(const TSharedPtr<FJsonObject>& Object);
 bool ReadReceipt(const FString& Root, const FOGContentPackageRecord& Package,
     TSharedPtr<FJsonObject>& Receipt, FString& Json, FString& Error)
 {
@@ -83,11 +84,35 @@ bool ReadReceipt(const FString& Root, const FOGContentPackageRecord& Package,
         !Receipt->TryGetStringField(TEXT("path"), Path) ||
         !Receipt->TryGetStringField(TEXT("managed_root"), ManagedRoot) ||
         !Receipt->TryGetNumberField(TEXT("mount_order"), Order) || Order < 0 || Order > 100 ||
-        Package.InstallUri.IsEmpty() || FPaths::IsRelative(Package.InstallUri) ||
-        !FPaths::IsSamePath(Normalize(Package.InstallUri), Path) ||
-        Path != Normalize(Path) || ManagedRoot != Normalize(ManagedRoot) ||
-        !SafePath(Path, ManagedRoot, Error))
+        Package.InstallUri.IsEmpty() || FPaths::IsRelative(Package.InstallUri))
     { if (Error.IsEmpty()) Error = TEXT("Imported package metadata does not match native installation provenance."); return false; }
+    const FString Requested=Normalize(Package.InstallUri);
+    const bool bTransition=Receipt->HasField(TEXT("move_previous_path")) || Receipt->HasField(TEXT("move_previous_root"));
+    FString PreviousPath,PreviousRoot;
+    if (bTransition &&
+        (!Receipt->TryGetStringField(TEXT("move_previous_path"),PreviousPath) ||
+         !Receipt->TryGetStringField(TEXT("move_previous_root"),PreviousRoot) ||
+         PreviousPath!=Normalize(PreviousPath) || PreviousRoot!=Normalize(PreviousRoot) ||
+         !SafePath(PreviousPath,PreviousRoot,Error)))
+    { if (Error.IsEmpty()) Error=TEXT("Invalid interrupted package relocation receipt."); return false; }
+    if (Path!=Normalize(Path) || ManagedRoot!=Normalize(ManagedRoot) || !SafePath(Path,ManagedRoot,Error))
+    { if (Error.IsEmpty()) Error=TEXT("Invalid native receipt destination."); return false; }
+    if (!FPaths::IsSamePath(Requested,Path))
+    {
+        if (!bTransition || !FPaths::IsSamePath(Requested,PreviousPath))
+        { Error=TEXT("Imported package URI does not match either native-authorized location."); return false; }
+        Path=PreviousPath; ManagedRoot=PreviousRoot;
+    }
+    // A native-authored transitional receipt permits either durable DB outcome,
+    // never an arbitrary imported path. Return the selected stable identity.
+    if (bTransition)
+    {
+        Receipt->SetStringField(TEXT("path"),Path);
+        Receipt->SetStringField(TEXT("managed_root"),ManagedRoot);
+        Receipt->RemoveField(TEXT("move_previous_path"));
+        Receipt->RemoveField(TEXT("move_previous_root"));
+        Json=SerializeReceipt(Receipt);
+    }
     return true;
 }
 FString SerializeReceipt(const TSharedPtr<FJsonObject>& Object)
@@ -661,14 +686,22 @@ bool FOGLocallyInstalledPackageProvider::PrepareStorageMove(const FOGContentPack
     if (!HashFileSha256(Package.InstallUri, Hash, Error) || Package.ContentHash != TEXT("sha256:") + Hash ||
         !HashFileSha256(Destination, Hash, Error) || Package.ContentHash != TEXT("sha256:") + Hash)
     { if (Error.IsEmpty()) Error = TEXT("Package move bytes do not match native installation provenance."); return false; }
+    const FString OriginalRoot=Receipt->GetStringField(TEXT("managed_root"));
     Receipt->SetStringField(TEXT("path"), Normalize(Destination));
     Receipt->SetStringField(TEXT("managed_root"), Normalize(DestinationRoot));
     Move.ReceiptFilename = ReceiptFilename; Move.OriginalJson = Json; Move.DestinationJson = SerializeReceipt(Receipt);
+    Receipt->SetStringField(TEXT("move_previous_path"),Normalize(Package.InstallUri));
+    Receipt->SetStringField(TEXT("move_previous_root"),OriginalRoot);
+    Move.TransitionJson=SerializeReceipt(Receipt);
     return true;
 }
 bool FOGLocallyInstalledPackageProvider::PublishStorageMove(const FOGOptionalPackageStorageReceiptMove& Move, FString& Error)
 {
-    return Move.ReceiptFilename.IsEmpty() || WriteReceipt(Move.ReceiptFilename, Move.DestinationJson, Error);
+    return Move.ReceiptFilename.IsEmpty() || WriteReceipt(Move.ReceiptFilename, Move.TransitionJson, Error);
+}
+bool FOGLocallyInstalledPackageProvider::FinalizeStorageMove(const FOGOptionalPackageStorageReceiptMove& Move,FString& Error)
+{
+    return Move.ReceiptFilename.IsEmpty() || WriteReceipt(Move.ReceiptFilename,Move.DestinationJson,Error);
 }
 bool FOGLocallyInstalledPackageProvider::RollbackStorageMove(const FOGOptionalPackageStorageReceiptMove& Move, FString& Error)
 {

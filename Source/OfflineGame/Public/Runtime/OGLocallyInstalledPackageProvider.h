@@ -21,6 +21,7 @@ struct OFFLINEGAME_API FOGOptionalPackageStorageReceiptMove
     FString ReceiptFilename;
     FString OriginalJson;
     FString DestinationJson;
+    FString TransitionJson;
 };
 
 /**
@@ -45,6 +46,8 @@ public:
         const FString& Destination, const FString& DestinationRoot,
         FOGOptionalPackageStorageReceiptMove& OutMove, FString& OutError);
     static bool PublishStorageMove(const FOGOptionalPackageStorageReceiptMove& Move, FString& OutError);
+    /** Narrow receipt to the committed destination before deleting original bytes. */
+    static bool FinalizeStorageMove(const FOGOptionalPackageStorageReceiptMove& Move,FString& OutError);
     static bool RollbackStorageMove(const FOGOptionalPackageStorageReceiptMove& Move, FString& OutError);
 private:
     struct FResidency;
