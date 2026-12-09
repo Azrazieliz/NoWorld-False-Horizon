@@ -21,6 +21,7 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "UObject/StrongObjectPtr.h"
@@ -546,6 +547,59 @@ bool FOGCanonicalVisualReleaseTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Core release restores captured material"), F.Mesh->GetMaterial(0) == F.Material.Get());
     CollectGarbage(RF_NoFlags);
     TestFalse(TEXT("No component/cache/optional runtime retains released body"), WeakOptional.IsValid());
+
+    // Embedded records exercise real lease bookkeeping, without a fake claim
+    // of an external Pak mount. The transient assets belong to this isolated world.
+    FOGContentPackageRecord Next = F.Package;
+    Next.PackageId = FOGContentId(TEXT("test:package.next_visual"));
+    FOGContentPackageRecord Rejected = F.Package;
+    Rejected.PackageId = FOGContentId(TEXT("test:package.rejected_visual"));
+    if (!F.Store.UpsertContentPackageRecord(Next, F.Error) ||
+        !F.Store.UpsertContentPackageRecord(Rejected, F.Error)) return false;
+    FOGOptionalPackageHostCallbacks Callbacks;
+    Callbacks.UsesContainer = [](const auto&) { return false; };
+    Callbacks.ResolveContainer = [](const auto&, auto&, auto&) { return false; };
+    Callbacks.VerifyArtifact = [](const auto&, auto&, auto&) { return false; };
+    Callbacks.CanTakeOwnership = [](const auto&, auto&) { return false; };
+    Callbacks.CanUnload = [](const auto&, auto&) { return true; };
+    Callbacks.ValidateAssetAccess = [](const auto&, const auto&, auto&) { return true; };
+    FOGOptionalPackageHost Host(F.Store, MoveTemp(Callbacks));
+    ON_SCOPE_EXIT { F.Presenter->ClearBinding(); FString Error; Host.UnmountAll(Error); };
+    TStrongObjectPtr<USkeletalMesh> First(F.NewBody(F.Skeleton.Get()));
+    TStrongObjectPtr<USkeletalMesh> Second(F.NewBody(F.Skeleton.Get()));
+    TStrongObjectPtr<USkeleton> OtherRig(NewObject<USkeleton>());
+    TStrongObjectPtr<USkeletalMesh> Bad(F.NewBody(OtherRig.Get()));
+    FOGCharacterVisualBinding Current;
+    Current.RigFamily = FName(TEXT("test_rig"));
+    Current.Body = F.Reference(First.Get());
+    FOGCharacterVisualPart Part;
+    Part.PartId = FName(TEXT("shared_part"));
+    Part.RigFamily = Current.RigFamily;
+    Part.Asset = Current.Body;
+    Current.Parts.Add(Part);
+    F.Presenter->SetVisualResolver([&](const auto&, bool, auto& Out, auto&) { Out = Current; return true; });
+    if (!TestTrue(TEXT("Acquire visual and shared part through real embedded host"),
+        F.Presenter->ConfigureFromCanonicalStore(F.Context, F.Mesh, Current.RigFamily, F.Store, &Host, F.Error))) return false;
+    TestTrue(TEXT("First body assigned"), F.Mesh->GetSkeletalMeshAsset() == First.Get());
+    TestFalse(TEXT("Live body and part prevent withdrawal"), Host.Deactivate(F.PackageId, F.Error));
+    Current.Parts.Reset();
+    Current.Body.PackageId = Next.PackageId;
+    Current.Body.AssetPath = FSoftObjectPath(Second.Get());
+    if (!TestTrue(TEXT("Replace body and remove old part"),
+        F.Presenter->RefreshFromCanonicalStore(F.Context, F.Store, &Host, F.Error))) return false;
+    TestTrue(TEXT("Second body assigned"), F.Mesh->GetSkeletalMeshAsset() == Second.Get());
+    TestTrue(TEXT("Superseded body and part no longer retain old logical package lease"), Host.Deactivate(F.PackageId, F.Error));
+    TestFalse(TEXT("Current body still prevents withdrawal"), Host.Deactivate(Next.PackageId, F.Error));
+    Current.Body.PackageId = Rejected.PackageId;
+    Current.Body.AssetPath = FSoftObjectPath(Bad.Get());
+    TestTrue(TEXT("Reject incompatible candidate without losing current body"),
+        F.Presenter->RefreshFromCanonicalStore(F.Context, F.Store, &Host, F.Error));
+    TestTrue(TEXT("Previous compatible body retained"), F.Mesh->GetSkeletalMeshAsset() == Second.Get());
+    TestTrue(TEXT("Rejected asset does not retain a package lease"), Host.Deactivate(Rejected.PackageId, F.Error));
+    TestFalse(TEXT("Retained compatible body still owns its lease"), Host.Deactivate(Next.PackageId, F.Error));
+    F.Presenter->ClearBinding();
+    TestTrue(TEXT("Clear releases current logical package lease"), Host.Deactivate(Next.PackageId, F.Error));
+    TestTrue(TEXT("All consumer leases released"), !Host.HasOutstandingLeases());
     return true;
 }
 #endif

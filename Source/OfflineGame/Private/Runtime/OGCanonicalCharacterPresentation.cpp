@@ -14,6 +14,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInstance.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -167,6 +168,7 @@ bool UOGCanonicalCharacterPresentation::RefreshFromCanonicalStore(const FOGFound
         }
     }
     ApplyMaterialState();
+    PruneUnusedVisualAssets();
     OnProjectionChanged.Broadcast(Projection, bPrivacyPresentation);
     Error.Reset();
     return true;
@@ -259,14 +261,23 @@ void UOGCanonicalCharacterPresentation::ApplyBinding(const FOGCharacterVisualBin
         OptionalAssets = MakeUnique<FOGOptionalAssetRuntime>(Store, Host);
     }
     FOGOptionalAssetRuntime& Assets = *OptionalAssets;
-    auto Load = [&](const FOGOptionalAssetReference& Ref) -> UObject*
+    auto Load = [&](const FOGOptionalAssetReference& Ref, FString& OutKey) -> UObject*
     {
+        OutKey.Reset();
         if (!Ref.AssetPath.IsValid()) return nullptr;
         FOGOptionalAssetReference RootedRef = Ref;
         if (Binding.ExternalDeclarationOwner.IsValid()) RootedRef.PackageId = Binding.ExternalDeclarationOwner;
         const FString Key = RootedRef.PackageId.ToString() + TEXT("|") + RootedRef.AssetPath.ToString();
-        if (const auto* Existing = CachedVisualAssets.Find(Key); Existing && Existing->IsValid())
-            return Existing->Get();
+        if (const auto* Existing = CachedVisualAssets.Find(Key); Existing && Existing->Object.IsValid())
+        {
+            OutKey = Key;
+            return Existing->Object.Get();
+        }
+        if (const auto* Expired = CachedVisualAssets.Find(Key))
+        {
+            Assets.Release(Expired->Reference);
+            CachedVisualAssets.Remove(Key);
+        }
         UObject* Object = nullptr;
         FString Reason;
         if (!Assets.IsAvailable(RootedRef.PackageId, Reason) || !Assets.ActivateAndLoad(RootedRef, Object, Reason))
@@ -275,10 +286,15 @@ void UOGCanonicalCharacterPresentation::ApplyBinding(const FOGCharacterVisualBin
             AssetStatus += Reason;
             return nullptr;
         }
-        CachedVisualAssets.Add(Key, Object);
+        FCachedVisualAsset Entry;
+        Entry.Reference = RootedRef;
+        Entry.Object = Object;
+        CachedVisualAssets.Add(Key, MoveTemp(Entry));
+        OutKey = Key;
         return Object;
     };
-    UClass* AnimationClass = Cast<UClass>(Load(Binding.AnimationClass));
+    FString AnimationKey, BodyKey;
+    UClass* AnimationClass = Cast<UClass>(Load(Binding.AnimationClass, AnimationKey));
     if (AnimationClass && !AnimationClass->IsChildOf(UAnimInstance::StaticClass()))
     {
         AnimationClass = nullptr;
@@ -286,7 +302,7 @@ void UOGCanonicalCharacterPresentation::ApplyBinding(const FOGCharacterVisualBin
     }
     const bool SubstituteBody = bPrivacyPresentation && Binding.bSubstituteBodyForPrivacy;
     const auto& BodyRef = SubstituteBody ? Binding.PrivacyBody : Binding.Body;
-    USkeletalMesh* Body = Cast<USkeletalMesh>(Load(BodyRef));
+    USkeletalMesh* Body = Cast<USkeletalMesh>(Load(BodyRef, BodyKey));
     if (SubstituteBody && !Body)
     {
         AssetStatus += TEXT(" Privacy body unavailable; current exact body retained with material masking.");
@@ -308,21 +324,39 @@ void UOGCanonicalCharacterPresentation::ApplyBinding(const FOGCharacterVisualBin
         }
         else
         {
+            // Do not carry override slots from a different authored body.
+            // Its default materials and explicitly supplied overrides own the
+            // new surface. Clear the component references before their leases.
+            BoundMesh->EmptyOverrideMaterials();
+            DynamicMaterials.Reset();
+            RemoveVisualRoles(TEXT("material|"));
             BoundMesh->SetSkeletalMeshAsset(Body);
             CurrentRigFamily = Binding.RigFamily;
-            DynamicMaterials.Reset();
+            const auto* PreviousAnimation = Cast<UAnimBlueprintGeneratedClass>(BoundMesh->GetAnimClass());
+            if (PreviousAnimation && PreviousAnimation->GetTargetSkeleton() != Body->GetSkeleton())
+            {
+                BoundMesh->SetAnimInstanceClass(nullptr);
+                ActiveVisualRoles.Remove(TEXT("animation"));
+            }
         }
     }
+    if (Body && !bBodyRejected && Body == BoundMesh->GetSkeletalMeshAsset() &&
+        !BodyKey.IsEmpty() && (Binding.RigFamily.IsNone() || Binding.RigFamily == CurrentRigFamily))
+        ActiveVisualRoles.Add(TEXT("body"), BodyKey);
+    if (bBodyRejected || (!Binding.RigFamily.IsNone() && Binding.RigFamily != CurrentRigFamily)) return;
     if (AnimationClass)
     {
         const auto* AnimBlueprint = Cast<UAnimBlueprintGeneratedClass>(AnimationClass);
         if (!AnimBlueprint || !BoundMesh->GetSkeletalMeshAsset() ||
             AnimBlueprint->GetTargetSkeleton() == BoundMesh->GetSkeletalMeshAsset()->GetSkeleton())
+        {
             BoundMesh->SetAnimInstanceClass(AnimationClass);
+            if (BoundMesh->GetAnimClass() == AnimationClass && !AnimationKey.IsEmpty())
+                ActiveVisualRoles.Add(TEXT("animation"), AnimationKey);
+        }
         else AssetStatus += TEXT(" Animation skeleton differs from the retained body.");
     }
-    // Material/part overrides for another rig cannot leak onto the retained body.
-    if (bBodyRejected || (!Binding.RigFamily.IsNone() && Binding.RigFamily != CurrentRigFamily)) return;
+    // Material/part overrides now apply only to the compatible retained or replacement rig.
     TSet<int32> MaterialSlots;
     for (const auto& Entry : Binding.Materials) MaterialSlots.Add(Entry.Key);
     for (const auto& Entry : Binding.PrivacyMaterials) MaterialSlots.Add(Entry.Key);
@@ -331,9 +365,14 @@ void UOGCanonicalCharacterPresentation::ApplyBinding(const FOGCharacterVisualBin
         const auto* Privacy = bPrivacyPresentation ? Binding.PrivacyMaterials.Find(Slot) : nullptr;
         const auto* Normal = Binding.Materials.Find(Slot);
         const auto* Reference = Privacy ? Privacy : Normal;
-        UMaterialInterface* Material = Reference ? Cast<UMaterialInterface>(Load(*Reference)) : nullptr;
+        FString MaterialKey;
+        UMaterialInterface* Material = Reference ? Cast<UMaterialInterface>(Load(*Reference, MaterialKey)) : nullptr;
         if (Material && Slot >= 0 && Slot < BoundMesh->GetNumMaterials())
+        {
             BoundMesh->SetMaterial(Slot, Material);
+            if (BoundMesh->GetMaterial(Slot) == Material && !MaterialKey.IsEmpty())
+                ActiveVisualRoles.Add(FString::Printf(TEXT("material|%d"), Slot), MaterialKey);
+        }
         // Missing optional references preserve the valid current material rather than
         // applying a baseline slot authored for a different body/form.
     }
@@ -350,7 +389,8 @@ void UOGCanonicalCharacterPresentation::ApplyBinding(const FOGCharacterVisualBin
         Seen.Add(Part.PartId);
         if (!Part.RigFamily.IsNone() && Part.RigFamily != CurrentRigFamily)
         { AssetStatus += TEXT(" Modular rig incompatible; part omitted."); continue; }
-        UObject* Asset = Load(bPrivacyPresentation && Part.bSubstituteForPrivacy ? Part.PrivacyAsset : Part.Asset);
+        FString PartKey;
+        UObject* Asset = Load(bPrivacyPresentation && Part.bSubstituteForPrivacy ? Part.PrivacyAsset : Part.Asset, PartKey);
         UMeshComponent* Component = nullptr;
         if (USkeletalMesh* PartMesh = Cast<USkeletalMesh>(Asset))
         {
@@ -380,7 +420,15 @@ void UOGCanonicalCharacterPresentation::ApplyBinding(const FOGCharacterVisualBin
         Component->SetRelativeTransform(Part.RelativeTransform);
         GetOwner()->AddInstanceComponent(Component);
         Component->RegisterComponent();
+        if (!Component->IsRegistered())
+        {
+            GetOwner()->RemoveInstanceComponent(Component);
+            Component->DestroyComponent();
+            AssetStatus += TEXT(" Modular native component registration failed.");
+            continue;
+        }
         VisualParts.Add(Component);
+        if (!PartKey.IsEmpty()) ActiveVisualRoles.Add(TEXT("part|") + Part.PartId.ToString(), PartKey);
     }
 }
 
@@ -414,10 +462,73 @@ void UOGCanonicalCharacterPresentation::ApplyMaterialState()
     }
 }
 
+void UOGCanonicalCharacterPresentation::RemoveVisualRoles(const FString& Prefix)
+{
+    for (auto It = ActiveVisualRoles.CreateIterator(); It; ++It)
+        if (It.Key().StartsWith(Prefix, ESearchCase::CaseSensitive)) It.RemoveCurrent();
+}
+
+void UOGCanonicalCharacterPresentation::PruneUnusedVisualAssets()
+{
+    if (!OptionalAssets) return;
+    // Material instances generated by ApplyMaterialState still depend on their
+    // authored parents. Inspect the actual assignment, not only the latest
+    // request (which may have been rejected or be temporarily unavailable).
+    for (auto It = ActiveVisualRoles.CreateIterator(); It; ++It)
+    {
+        const auto* Entry = CachedVisualAssets.Find(It.Value());
+        UObject* Object = Entry ? Entry->Object.Get() : nullptr;
+        bool bUsed = false;
+        if (Object && IsValid(BoundMesh))
+        {
+            if (It.Key() == TEXT("body")) bUsed = Object == BoundMesh->GetSkeletalMeshAsset();
+            else if (It.Key() == TEXT("animation")) bUsed = Object == BoundMesh->GetAnimClass();
+            else if (It.Key().StartsWith(TEXT("material|")))
+            {
+                int32 Slot = INDEX_NONE;
+                if (LexTryParseString(Slot, *It.Key().RightChop(9)) && Slot >= 0 && Slot < BoundMesh->GetNumMaterials())
+                {
+                    auto* Authored = Cast<UMaterialInterface>(Object);
+                    auto* Current = BoundMesh->GetMaterial(Slot);
+                    bUsed = Authored && Current && (Current == Authored || Current->IsDependent(Authored));
+                }
+            }
+            else if (It.Key().StartsWith(TEXT("part|")))
+            {
+                for (const auto& Part : VisualParts)
+                {
+                    if (const auto* Skeletal = Cast<USkeletalMeshComponent>(Part.Get()); IsValid(Skeletal) && Skeletal->GetSkeletalMeshAsset() == Object)
+                    { bUsed = true; break; }
+                    if (const auto* Static = Cast<UStaticMeshComponent>(Part.Get()); IsValid(Static) && Static->GetStaticMesh() == Object)
+                    { bUsed = true; break; }
+                }
+            }
+        }
+        if (!bUsed) It.RemoveCurrent();
+    }
+    TSet<FString> UsedKeys;
+    for (const auto& Role : ActiveVisualRoles) UsedKeys.Add(Role.Value);
+    for (auto It = CachedVisualAssets.CreateIterator(); It; ++It)
+    {
+        if (UsedKeys.Contains(It.Key())) continue;
+        OptionalAssets->Release(It.Value().Reference);
+        It.RemoveCurrent();
+    }
+    FString Failure;
+    if (!OptionalAssets->FlushPendingReleases(Failure))
+        AssetStatus += TEXT(" Optional lease release pending: ") + Failure;
+}
+
 void UOGCanonicalCharacterPresentation::RemoveParts()
 {
-    for (const auto& Part : VisualParts) if (IsValid(Part.Get())) Part->DestroyComponent();
+    for (const auto& Part : VisualParts)
+        if (IsValid(Part.Get()))
+        {
+            if (auto* Owner = Part->GetOwner()) Owner->RemoveInstanceComponent(Part.Get());
+            Part->DestroyComponent();
+        }
     VisualParts.Reset();
+    RemoveVisualRoles(TEXT("part|"));
 }
 
 void UOGCanonicalCharacterPresentation::RestoreBaseline()
@@ -427,10 +538,12 @@ void UOGCanonicalCharacterPresentation::RestoreBaseline()
     {
         if (BoundMesh->GetSkeletalMeshAsset() != BaselineMesh) BoundMesh->SetSkeletalMeshAsset(BaselineMesh);
         if (BoundMesh->GetAnimClass() != BaselineAnimationClass.Get()) BoundMesh->SetAnimInstanceClass(BaselineAnimationClass);
+        BoundMesh->EmptyOverrideMaterials();
         for (int32 Index = 0; Index < BaselineMaterials.Num(); ++Index)
             BoundMesh->SetMaterial(Index, BaselineMaterials[Index]);
     }
     DynamicMaterials.Reset();
+    ActiveVisualRoles.Reset();
     CurrentRigFamily = BoundRigFamily;
 }
 
@@ -442,6 +555,7 @@ void UOGCanonicalCharacterPresentation::ClearBinding()
     BaselineAnimationClass = nullptr;
     BaselineMaterials.Reset();
     CachedVisualAssets.Reset();
+    ActiveVisualRoles.Reset();
     OptionalAssets.Reset();
     OptionalAssetStore = nullptr;
     OptionalAssetHost = nullptr;

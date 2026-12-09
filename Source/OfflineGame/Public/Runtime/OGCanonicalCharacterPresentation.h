@@ -109,6 +109,8 @@ private:
     void InstallDefaultVisualResolver();
     void RestoreBaseline();
     void RemoveParts();
+    void RemoveVisualRoles(const FString& Prefix);
+    void PruneUnusedVisualAssets();
     void DeriveVisualState();
     void ApplyMaterialState();
     void ApplyBinding(const FOGCharacterVisualBinding&, IOGWorldStore& Store, FOGOptionalPackageHost* Host);
@@ -139,7 +141,15 @@ private:
     TUniquePtr<FOGOptionalAssetRuntime> OptionalAssets;
     IOGWorldStore* OptionalAssetStore = nullptr;
     FOGOptionalPackageHost* OptionalAssetHost = nullptr;
-    TMap<FString, TWeakObjectPtr<UObject>> CachedVisualAssets;
+    struct FCachedVisualAsset
+    {
+        FOGOptionalAssetReference Reference;
+        TWeakObjectPtr<UObject> Object;
+    };
+    // One acquired reference per distinct rooted asset, shared by actual
+    // renderer roles. Roles change only after the component assignment.
+    TMap<FString, FCachedVisualAsset> CachedVisualAssets;
+    TMap<FString, FString> ActiveVisualRoles;
     TWeakObjectPtr<UOGGameCoreSubsystem> BoundCore;
     FDelegateHandle ReleaseHandle;
     FString AssetStatus;
