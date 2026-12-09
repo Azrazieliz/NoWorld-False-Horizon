@@ -303,11 +303,18 @@ bool FOGTurnBattle::AdvanceWorldCombatClock(int64 Target,FString& Error)
         TArray<FOGEntityId> CastIds; Candidate.WorldCasts.GetKeys(CastIds);
         CastIds.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
         FOGEntityId ReadyCast; int64 NextCast=MAX_int64;
+        TSet<FOGEntityId> RevokedCasts;
         for (const auto& Id:CastIds)
         {
             const auto& Cast=Candidate.WorldCasts.FindChecked(Id);
             const auto* Owner=Candidate.FindUnit(Cast.Root.SourceUnitId);
-            const int64 Due=(!Owner || !Owner->CanAct())?Candidate.State.WorldElapsedMilliseconds:
+            bool Allowed=true;
+            if (Owner && Owner->CanAct() &&
+                !Candidate.QueryNativeSourceCapabilities(*Owner,Cast.Root.SkillId,Allowed,Error)) return false;
+            if (!Allowed) RevokedCasts.Add(Id);
+            // A proven loss interrupts an in-flight cast even when not all contacts arrived.
+            // Unknown authority aborts this candidate instead of inventing completion or cancellation.
+            const int64 Due=(!Owner || !Owner->CanAct() || !Allowed)?Candidate.State.WorldElapsedMilliseconds:
                 (Cast.CompletedSteps.Num()==Cast.Specification.Steps.Num()?Cast.StartedAt+Cast.Specification.DurationMilliseconds:MAX_int64);
             if (!ReadyCast.IsValid() || Due<NextCast) { ReadyCast=Id; NextCast=Due; }
         }
@@ -322,7 +329,7 @@ bool FOGTurnBattle::AdvanceWorldCombatClock(int64 Target,FString& Error)
         {
             const auto* Cast=Candidate.WorldCasts.Find(ReadyCast);
             const auto* Owner=Cast?Candidate.FindUnit(Cast->Root.SourceUnitId):nullptr;
-            if (!Owner || !Owner->CanAct())
+            if (!Owner || !Owner->CanAct() || RevokedCasts.Contains(ReadyCast))
             { if (!Candidate.CancelWorldAbilityMutating(ReadyCast,Error)) return false; }
             else if (!Candidate.FinishWorldAbility(ReadyCast,Error)) return false;
         }

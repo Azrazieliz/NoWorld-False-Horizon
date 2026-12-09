@@ -291,6 +291,23 @@ bool FOGSharedWorldConstitutionAuthorityTest::RunTest(const FString&)
     TestFalse(TEXT("Cancelled cast released"),F.Battle.GetUnitWorldCast(F.A).IsValid());
     TestEqual(TEXT("Revoked completion does not grant resources or invent refund"),F.Energy(),int64(0));
     TestTrue(TEXT("Earlier accepted contacts remain committed"),F.Battle.GetState().Units[1].CurrentHp==FOGLargeNumber::FromInt64(70));
+
+    FSharedWorldFixture Interrupted;
+    if (!Interrupted.Open(EOGWorldAbilityCostTiming::AcceptedStart,true,false,false,true)) return false;
+    const auto InterruptedRoot=Interrupted.Root();
+    if (!Interrupted.Battle.BeginWorldAbility(InterruptedRoot,Interrupted.Error)) return false;
+    Interrupted.AuthorityAvailable=false;
+    const auto Before=Interrupted.Battle.GetState().WorldElapsedMilliseconds;
+    TestFalse(TEXT("Unknown physical authority does not consume elapsed time"),
+        Interrupted.Battle.AdvanceWorldCombatClock(100,Interrupted.Error));
+    TestEqual(TEXT("Clock remains committed"),Interrupted.Battle.GetState().WorldElapsedMilliseconds,Before);
+    TestTrue(TEXT("Uncertain in-flight cast stays admitted"),Interrupted.Battle.GetUnitWorldCast(Interrupted.A).IsValid());
+    Interrupted.AuthorityAvailable=true; Interrupted.Granted=false;
+    if (!TestTrue(TEXT("Proven loss interrupts before the first contact"),
+        Interrupted.Battle.AdvanceWorldCombatClock(100,Interrupted.Error))) return false;
+    TestFalse(TEXT("Interrupted cast releases without missing contacts"),Interrupted.Battle.GetUnitWorldCast(Interrupted.A).IsValid());
+    TestEqual(TEXT("Interrupted cast uses only its authored refund"),Interrupted.Energy(),int64(20));
+    TestTrue(TEXT("Interruption invents no target damage"),Interrupted.Battle.GetState().Units[1].CurrentHp==FOGLargeNumber::FromInt64(100));
     return true;
 }
 #endif

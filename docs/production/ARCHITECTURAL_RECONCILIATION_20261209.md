@@ -410,3 +410,7 @@ The approved exponential rule 2^(-effective DEF/reference) is unchanged. The nat
 ### Whole-authority source inventory and implementation register (2026-12-10)
 
 [Current requirement-source register](REQUIREMENT_SOURCE_REGISTER_20261210.md) and its JSON inventory cover all 15 primary authority documents (10728 source lines, 704 sections, 1853 nonblank blocks) and 67 additional detailed references. Every authority line is retained by exact source range and every domain reference is tied to a source blob at the reviewed commit. This extends coverage beyond the 36 historical milestones without pretending that path linkage is an exhaustive clause-level implementation audit. Semantic reconciliation of individual requirements, current supersession, and concrete native behavior remain separate, explicit outstanding statuses. No original authority or existing historical evidence rewritten.
+
+### Continuation: committed World interruption
+
+A proven loss of an authored source capability now interrupts an accepted World cast at its committed clock even when no contact has arrived. An unavailable authority aborts the candidate without advancing the authoritative clock or fabricating a cancellation. The existing authored cancellation/refund policy is reused. Extended `OfflineGame.Combat.World.CommittedConstitutionAtStartImpactAndCompletion` to cover incomplete contacts, unavailable authority, clock preservation, exact authored refund and absence of invented damage. Native regression source only; execution remains outstanding.
