@@ -9,190 +9,146 @@
 #include "Serialization/JsonSerializer.h"
 #include "Characters/OGCharacterAppearanceDefinition.h"
 #include "Characters/OGContentCharacterActors.h"
+#include "Content/OGDefinitionLibrary.h"
 
-// Gate01's five 2026-10-20 user-accepted PNG files are original immutable
-// 2D art, not separate characters, newly invented character models, or
-// replacements for the approved live 3D classes. One identity, five forms.
-// The original package manifest and artwork files are shipped unchanged.
 namespace
 {
-struct FOGAcceptedLuminousArt
+// Compatibility data is local authored content; no particular identity is a
+// required member of the native catalog. Ambiguous source keys fail closed.
+TSharedPtr<FJsonObject> ReadExactRow(const TCHAR* Filename,const TCHAR* SchemaName,
+    const FOGContentId& Identity,const FOGContentId& Version)
 {
-    const TCHAR* VersionId;
-    const TCHAR* Filename;
-    // Existing installed native actor only; nullptr until the genuine model
-    // has actually been imported. This does NOT create a motion library.
-    const TCHAR* InstalledNativePreviewClass;
-};
-
-// One identity, one shared semantic motion bank, five separate source forms.
-// Only Base/Alter/Berserker have native Blueprint packages in this checkout;
-// preserve their exact packages and never manufacture the missing ones.
-constexpr FOGAcceptedLuminousArt LuminousAcceptedArt[] =
+    FString Manifest;
+    if (!FFileHelper::LoadFileToString(Manifest,*FPaths::Combine(FPaths::ProjectContentDir(),Filename))) return nullptr;
+    TSharedPtr<FJsonObject> Root;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Manifest),Root) || !Root) return nullptr;
+    FString Schema; const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+    if (!Root->TryGetStringField(TEXT("schema"),Schema) || Schema!=SchemaName ||
+        !Root->TryGetArrayField(TEXT("characters"),Rows) || !Rows) return nullptr;
+    TSharedPtr<FJsonObject> Exact;
+    for (const auto& Value:*Rows)
+    {
+        const auto Row=Value.IsValid()?Value->AsObject():nullptr; FString Id,V;
+        if (!Row || !Row->TryGetStringField(TEXT("identity"),Id) ||
+            !Row->TryGetStringField(TEXT("version"),V) ||
+            Id!=Identity.ToString() || V!=Version.ToString()) continue;
+        if (Exact) return nullptr;
+        Exact=Row;
+    }
+    return Exact;
+}
+void ApplyAppearance(FOGGate12CharacterVisualEntry& Entry,const UOGCharacterAppearanceDefinition& Native)
 {
-    { TEXT("character:luminous_valentine.version_ln_base"), TEXT("01_BASE.png"),
-      TEXT("/Game/NoWorld/Characters/Luminous/Base/BP_Luminous_Base_Production.BP_Luminous_Base_Production_C") },
-    { TEXT("character:luminous_valentine.version_alter_v1"), TEXT("02_ALTER.png"),
-      TEXT("/Game/NoWorld/Characters/Luminous/Alter/BP_Luminous_Alter_Production.BP_Luminous_Alter_Production_C") },
-    { TEXT("character:luminous_valentine.version_awakened_v4"), TEXT("03_AWAKENED.png"), nullptr },
-    { TEXT("character:luminous_valentine.version_berserker_v4"), TEXT("04_BERSERKER.png"),
-      TEXT("/Game/NoWorld/Characters/Luminous/Berserker/BP_Luminous_Berserker_OriginalSourceNative.BP_Luminous_Berserker_OriginalSourceNative_C") },
-    { TEXT("character:luminous_valentine.version_grand_v4"), TEXT("05_GRAND_CONVERGENCE.png"), nullptr }
-};
+    Entry.WardrobeStateJsonField=Native.WardrobeStateJsonField;
+    Entry.ApprovedWardrobeChoices.Reset();
+    for (const auto& Row:Native.Wardrobes) Entry.ApprovedWardrobeChoices.Add(Row.WardrobeId);
+    Entry.ApprovedWorldPlayableClass=TSoftClassPtr<AOGWorldPrototypeCharacter>(AOGContentPlayableCharacter::StaticClass());
+}
+bool ApplyLegacyVisual(const FOGContentId& Identity,const FOGContentId& Version,
+    FOGGate12CharacterVisualEntry& Entry,bool HasDeclared)
+{
+    const auto Row=ReadExactRow(TEXT("NoWorld/ContentFactory/LegacyCharacterVisuals.json"),
+        TEXT("noworld.character_visual_compatibility.v1"),Identity,Version);
+    if (!Row) return false;
+    FString Source;
+    if (!Row->TryGetStringField(TEXT("artwork_source"),Source) ||
+        !Source.StartsWith(TEXT("NoWorld/"),ESearchCase::CaseSensitive) ||
+        Source.Contains(TEXT("..")) || Source.Contains(TEXT(":")) || Source.Contains(TEXT("\\"))) return false;
+    const FString File=FPaths::Combine(FPaths::ProjectContentDir(),Source);
+    // An absent compatibility payload cannot invent a new roster presentation.
+    if (!HasDeclared && !FPaths::FileExists(File)) return false;
+    FString Preview,World;
+    Row->TryGetStringField(TEXT("native_preview_class"),Preview);
+    Row->TryGetStringField(TEXT("native_world_class"),World);
+    if (!World.IsEmpty())
+    {
+        Entry.ApprovedWorldPlayableClass=TSoftClassPtr<AOGWorldPrototypeCharacter>(FSoftObjectPath(World));
+        if (!Preview.IsEmpty()) Entry.GenuineCharacterPreviewClass=TSoftClassPtr<AActor>(FSoftObjectPath(Preview));
+    }
+    else if (!Preview.IsEmpty() && Entry.GenuineCharacterPreviewClass.IsNull())
+        Entry.GenuineCharacterPreviewClass=TSoftClassPtr<AActor>(FSoftObjectPath(Preview));
+    Entry.OriginalArtwork2D.Reset(); Entry.ApprovedSfwArtwork2D.Reset();
+    // Base-embedded compatibility originals only. Independent packages use
+    // typed soft asset references and their own residency leases.
+    static TMap<FString,TWeakObjectPtr<UTexture2D>> Imported;
+    UTexture2D* Texture=Imported.FindRef(File).Get();
+    if (!Texture && FPaths::FileExists(File))
+    {
+        Texture=FImageUtils::ImportFileAsTexture2D(File);
+        if (Texture) { Texture->AddToRoot(); Imported.Add(File,Texture); }
+    }
+    if (Texture)
+    {
+        Entry.OriginalArtwork2D=TSoftObjectPtr<UTexture2D>(Texture);
+        bool bPrivacySafe=false;
+        if (Row->TryGetBoolField(TEXT("privacy_safe_artwork"),bPrivacySafe) && bPrivacySafe)
+            Entry.ApprovedSfwArtwork2D=TSoftObjectPtr<UTexture2D>(Texture);
+    }
+    return true;
+}
 }
 
 const FOGGate12CharacterVisualEntry* UOGGate12CharacterVisualCatalog::FindExact(
-    const FOGContentId& IdentityId, const FOGContentId& VersionId) const
+    const FOGContentId& IdentityId,const FOGContentId& VersionId) const
 {
     if (!IdentityId.IsValid() || !VersionId.IsValid()) return nullptr;
+    const FOGGate12CharacterVisualEntry* Declared=nullptr;
+    for (const auto& Candidate:Entries)
+        if (Candidate.IdentityId==IdentityId && Candidate.VersionId==VersionId)
+        { if (Declared) return nullptr; Declared=&Candidate; }
 
-    const FOGGate12CharacterVisualEntry* Declared = nullptr;
-    for (const FOGGate12CharacterVisualEntry& Candidate : Entries)
-    {
-        if (Candidate.IdentityId == IdentityId &&
-            Candidate.VersionId == VersionId)
+    auto* Library=UOGDefinitionLibrary::Get();
+    if (Library)
+        if (auto* PackageCatalog=Cast<UOGGate12CharacterVisualCatalog>(Library->Resolve(TEXT("character_visual"),VersionId)))
         {
-            // Never choose arbitrary duplicate definitions.
-            if (Declared) return nullptr;
-            Declared = &Candidate;
+            // Definition admission validates a single exact entry for its Version.
+            if (PackageCatalog->Entries.Num()!=1 || PackageCatalog->Entries[0].IdentityId!=IdentityId ||
+                PackageCatalog->Entries[0].VersionId!=VersionId) return nullptr;
+            return &PackageCatalog->Entries[0];
         }
-    }
 
-    if (IdentityId != FOGContentId(TEXT("character:luminous_valentine.identity")))
-    {
-        // Only new exact content-factory registrations are discovered here.
-        // Existing user-authored visual catalog entries always take priority.
-        if (Declared) return Declared;
-        static TMap<FString, FOGGate12CharacterVisualEntry> FactoryEntries;
-        const FString Key=IdentityId.ToString()+TEXT("|")+VersionId.ToString();
-        if (const FOGGate12CharacterVisualEntry* Cached=FactoryEntries.Find(Key))
-            return Cached;
-        FString Manifest;
-        const FString Source=FPaths::Combine(FPaths::ProjectContentDir(),
-            TEXT("NoWorld/ContentFactory/Characters.json"));
-        if (!FFileHelper::LoadFileToString(Manifest,*Source)) return nullptr;
-        TSharedPtr<FJsonObject> Root;
-        if (!FJsonSerializer::Deserialize(
-                TJsonReaderFactory<>::Create(Manifest),Root) || !Root) return nullptr;
-        FString Schema;
-        const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
-        if (!Root->TryGetStringField(TEXT("schema"),Schema) ||
-            Schema!=TEXT("noworld.content_factory.index.v1") ||
-            !Root->TryGetArrayField(TEXT("characters"),Rows) || !Rows) return nullptr;
-        TSharedPtr<FJsonObject> Exact;
-        for (const auto& Value:*Rows)
+    FOGGate12CharacterVisualEntry Entry=Declared?*Declared:FOGGate12CharacterVisualEntry();
+    Entry.IdentityId=IdentityId; Entry.VersionId=VersionId;
+    bool Resolved=false;
+    if (Library)
+        if (auto* Appearance=Cast<UOGCharacterAppearanceDefinition>(Library->Resolve(TEXT("appearance"),VersionId)))
         {
-            const auto Row=Value.IsValid()?Value->AsObject():nullptr;
-            FString Id,Version;
-            if(!Row || !Row->TryGetStringField(TEXT("identity"),Id) ||
-               !Row->TryGetStringField(TEXT("version"),Version) ||
-               Id!=IdentityId.ToString() || Version!=VersionId.ToString()) continue;
-            if(Exact) return nullptr; // Reject ambiguous runtime source registry.
-            Exact=Row;
+            FString Error;
+            if (Appearance->IdentityId!=IdentityId || Appearance->VersionId!=VersionId ||
+                !Appearance->ValidateContract(Error)) return nullptr;
+            ApplyAppearance(Entry,*Appearance);
+            Resolved=true;
         }
+    if (!Resolved)
+        Resolved=ApplyLegacyVisual(IdentityId,VersionId,Entry,Declared!=nullptr);
+    if (!Resolved && Declared) return Declared;
+    if (!Resolved)
+    {
+        const auto Exact=ReadExactRow(TEXT("NoWorld/ContentFactory/Characters.json"),
+            TEXT("noworld.content_factory.index.v1"),IdentityId,VersionId);
         FString Asset;
-        if(!Exact || !Exact->TryGetStringField(TEXT("appearance"),Asset) ||
-           !Asset.StartsWith(TEXT("/Game/NoWorld/ContentFactory/Appearances/")))
-            return nullptr;
+        if (!Exact || !Exact->TryGetStringField(TEXT("appearance"),Asset) ||
+            !Asset.StartsWith(TEXT("/Game/NoWorld/ContentFactory/Appearances/"))) return nullptr;
         auto* Native=LoadObject<UOGCharacterAppearanceDefinition>(nullptr,*Asset);
-        if(!Native || Native->GetPathName()!=Asset ||
-           Native->IdentityId!=IdentityId || Native->VersionId!=VersionId)
-            return nullptr;
         FString Error;
-        if(!Native->ValidateContract(Error)) return nullptr;
-        FOGGate12CharacterVisualEntry Entry;
-        Entry.IdentityId=IdentityId;
-        Entry.VersionId=VersionId;
-        Entry.WardrobeStateJsonField=Native->WardrobeStateJsonField;
-        for(const auto& Row:Native->Wardrobes)
-            Entry.ApprovedWardrobeChoices.Add(Row.WardrobeId);
+        if (!Native || Native->GetPathName()!=Asset || Native->IdentityId!=IdentityId ||
+            Native->VersionId!=VersionId || !Native->ValidateContract(Error)) return nullptr;
+        ApplyAppearance(Entry,*Native);
         FString Artwork;
-        if(Exact->TryGetStringField(TEXT("artwork"),Artwork) &&
-           Artwork.StartsWith(TEXT("/Game/NoWorld/ContentFactory/Art/")))
-            Entry.OriginalArtwork2D=
-                TSoftObjectPtr<UTexture2D>(FSoftObjectPath(Artwork));
-        // Existing real native generic pawn projects exact owned source
-        // meshes and uses the game's canonical actor/battle bindings.
-        Entry.ApprovedWorldPlayableClass=
-            TSoftClassPtr<AOGWorldPrototypeCharacter>(
-                AOGContentPlayableCharacter::StaticClass());
-        // Do not fabricate a preview actor, fake ownership, or assume the
-        // source 2D artwork is eligible for a privacy/SFW presentation.
-        return &FactoryEntries.Add(Key,MoveTemp(Entry));
+        if (Exact->TryGetStringField(TEXT("artwork"),Artwork) &&
+            Artwork.StartsWith(TEXT("/Game/NoWorld/ContentFactory/Art/")))
+            Entry.OriginalArtwork2D=TSoftObjectPtr<UTexture2D>(FSoftObjectPath(Artwork));
     }
 
-    const TCHAR* AcceptedFile = nullptr;
-    const TCHAR* InstalledNativePreview = nullptr;
-    const FString RequestedVersion = VersionId.ToString();
-    for (const FOGAcceptedLuminousArt& Form : LuminousAcceptedArt)
-        if (RequestedVersion == Form.VersionId)
-        {
-            AcceptedFile = Form.Filename;
-            InstalledNativePreview = Form.InstalledNativePreviewClass;
-            break;
-        }
-    if (!AcceptedFile) return Declared;
-
-    // Keep all pre-existing genuine 3D, wardrobe and world-playable class
-    // bindings. Only replace the 2D artwork slots with the exact accepted
-    // original files; the five source PNGs are staged unchanged as UFS.
-    static TMap<FString, FOGGate12CharacterVisualEntry> AcceptedByVersion;
-    if (FOGGate12CharacterVisualEntry* Cached = AcceptedByVersion.Find(RequestedVersion))
-        return Cached;
-
-    FOGGate12CharacterVisualEntry Exact = Declared
-        ? *Declared : FOGGate12CharacterVisualEntry();
-    Exact.IdentityId = IdentityId;
-    Exact.VersionId = VersionId;
-    Exact.OriginalArtwork2D.Reset();
-    Exact.ApprovedSfwArtwork2D.Reset();
-    // Bind only genuinely installed preview Blueprints. Original Registry
-    // entries take precedence, and World possession still requires a separately
-    // verified playable pawn. No substitute mesh and no per-Version animation.
-    if (InstalledNativePreview && Exact.GenuineCharacterPreviewClass.IsNull())
-        Exact.GenuineCharacterPreviewClass =
-            TSoftClassPtr<AActor>(FSoftObjectPath(InstalledNativePreview));
-    // Bind original Koikatsu-card-native form sources through one shared
-    // character motion system. Grand is an exceptional final manifestation,
-    // not a fifth ordinary lineage, and uses its complete source-renderer
-    // set rather than the earlier unrelated Grand candidate model.
-    if (RequestedVersion ==
-            TEXT("character:luminous_valentine.version_awakened_v4") ||
-        RequestedVersion ==
-            TEXT("character:luminous_valentine.version_berserker_v4") ||
-        RequestedVersion ==
-            TEXT("character:luminous_valentine.version_grand_v4"))
+    // Only soft references are cached. A new publication revision rebuilds
+    // derived entries rather than keeping stale definitions after withdrawal.
+    static int64 Revision=-1;
+    static TWeakObjectPtr<UOGDefinitionLibrary> Owner;
+    static TMap<FString,FOGGate12CharacterVisualEntry> Cache;
+    if (Owner.Get()!=Library || Revision!=(Library?Library->GetRevision():0))
     {
-        Exact.GenuineCharacterPreviewClass =
-            TSoftClassPtr<AActor>(FSoftObjectPath(
-                TEXT("/Script/OfflineGame.OGLuminousExactOriginalPreviewActor")));
-        const TCHAR* NativeWorld = RequestedVersion ==
-            TEXT("character:luminous_valentine.version_awakened_v4")
-                ? TEXT("/Script/OfflineGame.OGLuminousAwakenedOriginalWorldCharacter")
-                : RequestedVersion == TEXT("character:luminous_valentine.version_berserker_v4")
-                ? TEXT("/Script/OfflineGame.OGLuminousBerserkerOriginalWorldCharacter")
-                : TEXT("/Script/OfflineGame.OGLuminousGrandOriginalWorldCharacter");
-        Exact.ApprovedWorldPlayableClass =
-            TSoftClassPtr<AOGWorldPrototypeCharacter>(
-                FSoftObjectPath(NativeWorld));
+        Cache.Reset(); Owner=Library; Revision=Library?Library->GetRevision():0;
     }
-
-    const FString File = FPaths::Combine(
-        FPaths::ProjectContentDir(),
-        TEXT("NoWorld/Characters/Luminous/Art/Accepted2D"), AcceptedFile);
-    UTexture2D* Texture = FImageUtils::ImportFileAsTexture2D(File);
-    if (Texture)
-    {
-        // A runtime imported transient texture cannot be discovered by
-        // Unreal's cooker. The source PNG is deliberately staged as UFS.
-        // Keep the texture alive across UMG/Slate widget reconstruction.
-        Texture->AddToRoot();
-        Exact.OriginalArtwork2D = TSoftObjectPtr<UTexture2D>(Texture);
-        // All five accepted compositions are clothed; the same original
-        // illustration is valid in both existing presentation settings.
-        // This is only a render choice, never an authorization decision.
-        Exact.ApprovedSfwArtwork2D = TSoftObjectPtr<UTexture2D>(Texture);
-    }
-    // Even if staging fails, never silently display rejected earlier art.
-    return &AcceptedByVersion.Add(RequestedVersion, MoveTemp(Exact));
+    const FString Key=GetPathName()+TEXT("|")+IdentityId.ToString()+TEXT("|")+VersionId.ToString();
+    return &Cache.Add(Key,MoveTemp(Entry));
 }

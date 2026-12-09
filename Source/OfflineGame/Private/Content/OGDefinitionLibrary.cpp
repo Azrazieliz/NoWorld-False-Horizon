@@ -3,6 +3,7 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/AssetData.h"
 #include "Characters/OGCharacterAppearanceDefinition.h"
+#include "UI/OGGate12CharacterVisualCatalog.h"
 #include "Combat/OGNativeCombatAbility.h"
 #include "Effects/OGNativeCombatEffect.h"
 #include "Interaction/OGInteractionDefinition.h"
@@ -105,6 +106,10 @@ bool ValidateAsset(const FOGDefinitionAssetEntry& E,UDataAsset* A,FString& Error
 {
     if (!A || A->HasAnyFlags(RF_Transient|RF_ClassDefaultObject) || !A->GetPathName().StartsWith(TEXT("/Game/")) ||
         A->GetPathName()!=E.Asset.ToSoftObjectPath().ToString()) return Fail(Error,TEXT("Definition asset is missing, redirected or not installed."));
+    if (const auto* Catalog=Cast<UOGGate12CharacterVisualCatalog>(A))
+        return (E.System==TEXT("character_visual") && Catalog->Entries.Num()==1 &&
+            Catalog->Entries[0].IdentityId.IsValid() && Catalog->Entries[0].VersionId==E.Id) ||
+            Fail(Error,TEXT("Character visual bundle must declare a single exact Identity/Version entry."));
     if (const auto* D=Cast<UOGCharacterAppearanceDefinition>(A))
         return (E.System==TEXT("appearance") && E.Id==D->VersionId && D->ValidateContract(Error)) || Fail(Error,Error.IsEmpty()?TEXT("Appearance definition key mismatch."):Error);
     if (const auto* D=Cast<UOGNativeCombatAbility>(A))

@@ -1,0 +1,43 @@
+{
+  "schema": "noworld.character_visual_compatibility.v1",
+  "characters": [
+    {
+      "identity": "character:luminous_valentine.identity",
+      "version": "character:luminous_valentine.version_ln_base",
+      "artwork_source": "NoWorld/Characters/Luminous/Art/Accepted2D/01_BASE.png",
+      "native_preview_class": "/Game/NoWorld/Characters/Luminous/Base/BP_Luminous_Base_Production.BP_Luminous_Base_Production_C",
+      "privacy_safe_artwork": true
+    },
+    {
+      "identity": "character:luminous_valentine.identity",
+      "version": "character:luminous_valentine.version_alter_v1",
+      "artwork_source": "NoWorld/Characters/Luminous/Art/Accepted2D/02_ALTER.png",
+      "native_preview_class": "/Game/NoWorld/Characters/Luminous/Alter/BP_Luminous_Alter_Production.BP_Luminous_Alter_Production_C",
+      "privacy_safe_artwork": true
+    },
+    {
+      "identity": "character:luminous_valentine.identity",
+      "version": "character:luminous_valentine.version_awakened_v4",
+      "artwork_source": "NoWorld/Characters/Luminous/Art/Accepted2D/03_AWAKENED.png",
+      "native_preview_class": "/Script/OfflineGame.OGLuminousExactOriginalPreviewActor",
+      "native_world_class": "/Script/OfflineGame.OGLuminousAwakenedOriginalWorldCharacter",
+      "privacy_safe_artwork": true
+    },
+    {
+      "identity": "character:luminous_valentine.identity",
+      "version": "character:luminous_valentine.version_berserker_v4",
+      "artwork_source": "NoWorld/Characters/Luminous/Art/Accepted2D/04_BERSERKER.png",
+      "native_preview_class": "/Script/OfflineGame.OGLuminousExactOriginalPreviewActor",
+      "native_world_class": "/Script/OfflineGame.OGLuminousBerserkerOriginalWorldCharacter",
+      "privacy_safe_artwork": true
+    },
+    {
+      "identity": "character:luminous_valentine.identity",
+      "version": "character:luminous_valentine.version_grand_v4",
+      "artwork_source": "NoWorld/Characters/Luminous/Art/Accepted2D/05_GRAND_CONVERGENCE.png",
+      "native_preview_class": "/Script/OfflineGame.OGLuminousExactOriginalPreviewActor",
+      "native_world_class": "/Script/OfflineGame.OGLuminousGrandOriginalWorldCharacter",
+      "privacy_safe_artwork": true
+    }
+  ]
+}
