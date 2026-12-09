@@ -45,6 +45,7 @@ bool UOGGameCoreSubsystem::CommitWorldCombatCandidate(FOGTurnBattle&& Candidate,
     OnNativeBattleStateCommitted.Broadcast(State,Event.EventId);
     if (Cause && PublishRoot) PublishNativeAction(*Cause,Event,State);
     for (const auto& R:Reactions) if (R.bExecuted) PublishNativeAction(R.Action,Event,State);
+    ReleaseCompletedEncounterDefinitions();
     return true;
 }
 bool UOGGameCoreSubsystem::SetOwnedCombatExecutionMode(EOGCombatExecutionMode Mode,FString& Error)

@@ -79,6 +79,8 @@ public:
     bool EnsureMounted(const FOGContentId& PackageId, FGuid& OutLease, FString& OutError)
     { return Acquire(PackageId, OutLease, OutError); }
     bool Release(const FGuid& Lease, FString& OutError);
+    /** Read the exact verified snapshot retained by an existing consumer, including dependencies. */
+    bool DescribeLease(const FGuid& Lease,TArray<FOGContentPackageRecord>& Out,FString& Error) const;
     /** Invalid lease means an embedded-only consumer, with no external package authority. */
     bool ValidateAssetAccess(const FGuid& Lease,const FSoftObjectPath& Path,FString& OutError) const;
     bool ValidateContentFileAccess(const FGuid& Lease,const FString& Path,bool bRequireOwned,FString& OutError) const;

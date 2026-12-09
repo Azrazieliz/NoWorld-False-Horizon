@@ -34,7 +34,8 @@ bool ReadEncounterRecoveryId(const FJsonObject& O,const TCHAR* Key,FOGEntityId& 
 }
 }
 bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate,const FOGEntityId& Ruler,
-    const FOGWorldEvent& Receipt,const FOGResolvedCombatAction* Root,bool Opening,FString& Error)
+    const FOGWorldEvent& Receipt,const FOGResolvedCombatAction* Root,bool Opening,FString& Error,
+    const TArray<TUniquePtr<FOGDefinitionConsumerLease>>* OpeningConsumers)
 {
     const bool Supported=Opening?bPendingNativeRecovery:bActiveNativeRecovery;
     if (!WorldStore || !Ruler.IsValid() || !Receipt.EventId.IsValid() || Receipt.WorldTick<0)
@@ -70,6 +71,10 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
     Record->SetStringField(TEXT("state"),Complete?TEXT("completed"):(Supported?TEXT("available"):TEXT("provider_required")));
     if (Supported && !Complete)
     {
+        FString DefinitionClosure;
+        if (!EncodeEncounterDefinitionClosure(Opening && OpeningConsumers?*OpeningConsumers:
+            ActiveEncounterDefinitionConsumers,DefinitionClosure,Error)) return false;
+        Record->SetStringField(TEXT("definition_package_closure"),DefinitionClosure);
         const FName Provider=Opening?PendingNativeRecoveryProvider:ActiveNativeRecoveryProvider;
         int32 ProviderVersion=0; FString ProviderPayload;
         if (!CaptureCombatRecoveryProvider(Provider,Candidate,Ruler,ProviderVersion,ProviderPayload,Error)) return false;
@@ -307,8 +312,18 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
         if (!Candidate->ReadWorldCastRecovery(Cast.CastId,Root,Spec,Completed,Started)) return false;
         RestoredRequests.Add(Cast.CastId,MoveTemp(Root));
     }
+    TArray<TUniquePtr<FOGDefinitionConsumerLease>> RecoveredConsumers;
+    if (!PinEncounterDefinitions(*Candidate,RecoveredConsumers,Error)) return false;
+    if (Record->HasField(TEXT("definition_package_closure")))
+    {
+        FString Required,Actual;
+        if (!Record->TryGetStringField(TEXT("definition_package_closure"),Required) ||
+            !EncodeEncounterDefinitionClosure(RecoveredConsumers,Actual,Error) || Required!=Actual)
+        { if (Error.IsEmpty()) Error=TEXT("Recovered encounter requires its exact retained content revisions; checkpoint preserved."); return false; }
+    }
     NativeWorldCastRequests=MoveTemp(RestoredRequests);
-    OwnedLuminousTurnBattle=MoveTemp(Candidate); ActiveCombatRulerId=Ruler;
+    OwnedLuminousTurnBattle=MoveTemp(Candidate);
+    ActiveEncounterDefinitionConsumers=MoveTemp(RecoveredConsumers); ActiveCombatRulerId=Ruler;
     CommittedNativeActionIds=MoveTemp(Seen); LastNativeBattleReceipt=Receipt; LastNativeOpeningReceipt=FOGEntityId();
     LastNativeCombatEvent=FOGNativeCombatEventProvenance(); LastNativeBattleOutcome=FOGNativeBattleOutcome();
     bActiveNativeRecovery=true; bNativeEncounterRestored=true; ActiveNativeRecoveryProvider=Provider; ActiveNativeRankRecovery=Rank;

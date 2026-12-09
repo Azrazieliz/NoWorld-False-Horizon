@@ -294,7 +294,8 @@ private:
     FString PendingNativeRankRecovery;
     FString ActiveNativeRankRecovery;
     bool PersistNativeEncounter(const FOGTurnBattle& Candidate,const FOGEntityId& Ruler,
-        const FOGWorldEvent& Receipt,const FOGResolvedCombatAction* Root,bool Opening,FString& Error);
+        const FOGWorldEvent& Receipt,const FOGResolvedCombatAction* Root,bool Opening,FString& Error,
+        const TArray<TUniquePtr<FOGDefinitionConsumerLease>>* OpeningConsumers=nullptr);
     bool bSubmittingNativeAction=false;
     TSet<FOGEntityId> CommittedNativeActionIds;
     void PublishNativeAction(const FOGResolvedCombatAction& Action,const FOGWorldEvent& Event,const FOGTurnBattleState& Accepted);
@@ -323,6 +324,12 @@ private:
     TUniquePtr<IOGWorldStore> WorldStore;
     // Owned solely by canonical GameCore; torn down before replacing Store.
     TUniquePtr<FOGTurnBattle> OwnedLuminousTurnBattle;
+    TArray<TUniquePtr<FOGDefinitionConsumerLease>> ActiveEncounterDefinitionConsumers;
+    bool PinEncounterDefinitions(const FOGTurnBattle& Battle,
+        TArray<TUniquePtr<FOGDefinitionConsumerLease>>& Out,FString& Error);
+    bool EncodeEncounterDefinitionClosure(const TArray<TUniquePtr<FOGDefinitionConsumerLease>>& Consumers,
+        FString& Out,FString& Error) const;
+    void ReleaseCompletedEncounterDefinitions();
     FOGEntityId ActiveCombatRulerId;
     FOGEntityId PlayerTurnAutoBattleId;
     FOGEntityId TurnInspectionBattleId;

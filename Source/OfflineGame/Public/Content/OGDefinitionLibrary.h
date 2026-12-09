@@ -7,6 +7,7 @@
 #include "OGDefinitionLibrary.generated.h"
 
 class FOGOptionalPackageHost;
+struct FOGContentPackageRecord;
 class UOGDefinitionLibrary;
 
 /** A game-thread consumer of the published definition closure. The runtime host
@@ -20,6 +21,7 @@ public:
     bool ValidateAsset(const FSoftObjectPath& Path,FString& Error) const;
     /** A nested native consumer independently retains the same verified snapshot. */
     TUniquePtr<FOGDefinitionConsumerLease> Duplicate(FString& Error) const;
+    bool DescribeClosure(TArray<FOGContentPackageRecord>& Out,FString& Error) const;
     bool ValidateContentFile(const FString& Path,bool bRequireOwned,FString& Error) const;
     /** For non-UObject catalog fragments, whose owner is supplied by the published registry. */
     static TUniquePtr<FOGDefinitionConsumerLease> ForCatalogSource(FOGOptionalPackageHost* Host,

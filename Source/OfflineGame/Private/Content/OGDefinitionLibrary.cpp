@@ -554,6 +554,13 @@ TUniquePtr<FOGDefinitionConsumerLease> FOGDefinitionConsumerLease::ForCatalogSou
     }
     return Result;
 }
+bool FOGDefinitionConsumerLease::DescribeClosure(TArray<FOGContentPackageRecord>& Out,FString& Error) const
+{
+    Out.Reset(); Error.Reset();
+    if (!Owner.IsValid()) return true; // Embedded definition, no independent package revision.
+    if (!Host || !Lease.IsValid()) return Fail(Error,TEXT("Definition source lease is unavailable."));
+    return Host->DescribeLease(Lease,Out,Error);
+}
 TUniquePtr<FOGDefinitionConsumerLease> FOGDefinitionConsumerLease::Duplicate(FString& Error) const
 {
     Error.Reset();

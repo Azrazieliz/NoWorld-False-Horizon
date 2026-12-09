@@ -687,6 +687,13 @@ bool FOGDefinitionConsumerLeaseTest::RunTest(const FString&)
     auto Lease=Library->AcquireAssetConsumer(Definition.Get(),&Host,F.Error);
     if (!TestTrue(TEXT("Resolve definition owner and acquire actual dependency closure"),Lease.IsValid())) return false;
     TestTrue(TEXT("Consumer may use its declared native asset"),Lease->ValidateAsset(FSoftObjectPath(Definition.Get()),F.Error));
+    TArray<FOGContentPackageRecord> Pinned;
+    TestTrue(TEXT("Live consumer exposes its exact verified dependency snapshots"),Lease->DescribeClosure(Pinned,F.Error));
+    TestEqual(TEXT("Both exact source revisions remain retained"),Pinned.Num(),2);
+    TestTrue(TEXT("Root snapshot retains authenticated content identity"),Pinned.ContainsByPredicate([&](const auto& P)
+        {return P.PackageId==Root.PackageId && P.Version==Root.Version && P.ContentHash==Root.ContentHash;}));
+    TestTrue(TEXT("Dependency snapshot retains authenticated content identity"),Pinned.ContainsByPredicate([&](const auto& P)
+        {return P.PackageId==Dep.PackageId && P.Version==Dep.Version && P.ContentHash==Dep.ContentHash;}));
     TestEqual(TEXT("Published borrowing performs no new physical mount"),F.MountCalls.Num(),MountedBefore);
     TestFalse(TEXT("Live definition consumer blocks root deactivation"),Host.Deactivate(Root.PackageId,F.Error));
     TestFalse(TEXT("Live definition consumer also blocks dependency deactivation"),Host.Deactivate(Dep.PackageId,F.Error));

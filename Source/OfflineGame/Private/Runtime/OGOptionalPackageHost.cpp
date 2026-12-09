@@ -297,6 +297,23 @@ bool FOGOptionalPackageHost::AcquirePublishedConsumer(const FOGContentId& Id,FGu
     Leases.Add(OutLease,MoveTemp(Closure)); return true;
 }
 
+bool FOGOptionalPackageHost::DescribeLease(const FGuid& Lease,TArray<FOGContentPackageRecord>& Out,FString& Error) const
+{
+    Out.Reset(); Error.Reset();
+    if (!IsInGameThread() || bMutatingResidency)
+    { Error=TEXT("Cannot describe a package lease during residency mutation."); return false; }
+    const auto* Closure=Leases.Find(Lease);
+    if (!Closure) { Error=TEXT("Unknown package consumer lease."); return false; }
+    for (const auto& Id:*Closure)
+    {
+        const auto* Item=Mounted.Find(Id);
+        if (!Item || Item->LeaseCount<=0)
+        { Out.Reset(); Error=TEXT("Consumer package snapshot is unavailable."); return false; }
+        Out.Add(Item->Record);
+    }
+    return true;
+}
+
 bool FOGOptionalPackageHost::Release(const FGuid& Lease, FString& Error)
 {
     Error.Reset();

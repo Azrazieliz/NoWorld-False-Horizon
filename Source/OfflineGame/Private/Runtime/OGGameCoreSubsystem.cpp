@@ -473,6 +473,7 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
     OnCanonicalRuntimeReleasing.Broadcast();
     // Combat callbacks borrow live canonical Registry/WorldStore authority.
     OwnedLuminousTurnBattle.Reset();
+    ActiveEncounterDefinitionConsumers.Reset();
     TurnInspectionOwner.Reset();
     TurnInspectionBattleId = FOGEntityId();
     PlayerTurnAutoBattleId=FOGEntityId();
@@ -1446,6 +1447,8 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
         }
     }
     if (RequestedMode!=EOGCombatExecutionMode::Turn && !Candidate->SetExecutionMode(RequestedMode,OutError)) return false;
+    TArray<TUniquePtr<FOGDefinitionConsumerLease>> CandidateConsumers;
+    if (!PinEncounterDefinitions(*Candidate,CandidateConsumers,OutError)) return false;
     if (!Candidate->ResolveNativeOpeningReactions(OutError)) return false;
     FOGWorldEvent OpeningEvent;
     if (!FOGCombatActionJournal::BuildEncounterStartedEvent(DevelopedState,Candidate->GetState(),
@@ -1457,10 +1460,11 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
         !FOGCombatVitalityService(*WorldStore).Commit(DevelopedState,Candidate->GetState(),RulerId,OpeningEvent,OutError) ||
         (Candidate->GetState().Status==EOGTurnBattleStatus::Completed &&
          !FOGCombatRewardService(*WorldStore).ApplyCommittedVictory(Candidate->GetState(),RulerId,OpeningEvent,OpeningOutcome,OutError)) ||
-        !PersistNativeEncounter(*Candidate,RulerId,OpeningEvent,nullptr,true,OutError) ||
+        !PersistNativeEncounter(*Candidate,RulerId,OpeningEvent,nullptr,true,OutError,&CandidateConsumers) ||
         !WorldStore->CommitTransaction(OutError)) return RollbackOpening();
     LastNativeBattleOutcome=MoveTemp(OpeningOutcome);
     OwnedLuminousTurnBattle=MoveTemp(Candidate);
+    ActiveEncounterDefinitionConsumers=MoveTemp(CandidateConsumers);
     PlayerTurnAutoBattleId=FOGEntityId();
     ActiveCombatRulerId=RulerId; PendingNativeRecoveryRuler=FOGEntityId();
     bActiveNativeRecovery=bPendingNativeRecovery; ActiveNativeRecoveryProvider=PendingNativeRecoveryProvider;
@@ -1483,6 +1487,7 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     OnNativeBattleStateCommitted.Broadcast(OpeningState,OpeningEvent.EventId);
     for (const auto& Reaction:OpeningReactions)
         if (Reaction.bExecuted) PublishNativeAction(Reaction.Action,OpeningEvent,OpeningState);
+    ReleaseCompletedEncounterDefinitions();
     return true;
 }
 
@@ -1494,12 +1499,20 @@ bool UOGGameCoreSubsystem::ConfigureOwnedNativeAbilities(const FOGEntityId& Unit
         OwnedLuminousTurnBattle->GetState().Status!=EOGTurnBattleStatus::Running || RequiredSkills.IsEmpty())
     { Error=TEXT("No live owned encounter is available for native ability admission."); return false; }
     FOGTurnBattle Candidate=*OwnedLuminousTurnBattle;
+    TGuardValue<bool> Admitting(bSubmittingNativeAction,true);
+    TArray<TUniquePtr<FOGDefinitionConsumerLease>> NewConsumers;
     const auto* Unit=Candidate.GetState().Units.FindByPredicate(
         [&UnitId](const FOGCombatUnitState& U) { return U.UnitEntityId==UnitId; });
     if (!Unit || !Unit->CanAct()) { Error=TEXT("Native ability source is not an active real battle participant."); return false; }
     for (const auto* Ability:Abilities)
     {
         if (!Ability || !Ability->ValidateInstalled(Error)) return false;
+        auto* Library=UOGDefinitionLibrary::Get();
+        auto Lease=Library?Library->AcquireAssetConsumer(const_cast<UOGNativeCombatAbility*>(Ability),
+            OptionalPackageHost.Get(),Error,true):
+            FOGDefinitionConsumerLease::ForBase(OptionalPackageHost.Get(),FSoftObjectPath(Ability),Error);
+        if (!Lease) return false;
+        NewConsumers.Add(MoveTemp(Lease));
         const auto& D=Ability->Definition;
         if (!D.MatchesSource(Unit->IdentityId,Unit->SkillSet.CurrentForm) || !RequiredSkills.Contains(D.SkillId))
         { Error=TEXT("An authored ability asset belongs to a different source kit or policy."); return false; }
@@ -1507,7 +1520,12 @@ bool UOGGameCoreSubsystem::ConfigureOwnedNativeAbilities(const FOGEntityId& Unit
     }
     for (const auto& Skill:RequiredSkills)
         if (!Candidate.HasNativeActionExecutor(*Unit,Skill,Error)) return false;
+    TArray<TUniquePtr<FOGDefinitionConsumerLease>> PublishedConsumers;
+    if (!PinEncounterDefinitions(Candidate,PublishedConsumers,Error)) return false;
     *OwnedLuminousTurnBattle=MoveTemp(Candidate);
+    // Published consumers cover every registered accepted ability. Temporary direct-source
+    // leases protect admission only; replacing the complete snapshot avoids duplicate leases.
+    ActiveEncounterDefinitionConsumers=MoveTemp(PublishedConsumers);
     return true;
 }
 
@@ -1572,6 +1590,7 @@ bool UOGGameCoreSubsystem::ApplyOwnedLuminousTurnAction(
     PublishNativeAction(CompleteAction,ActionEvent,AcceptedState);
     for (const auto& Reaction:Reactions) if (Reaction.bExecuted)
         PublishNativeAction(Reaction.Action,ActionEvent,AcceptedState);
+    ReleaseCompletedEncounterDefinitions();
     return true;
 }
 

@@ -404,5 +404,6 @@ bool UOGGameCoreSubsystem::CommitRulerTurnCommand(const FOGEntityId& Participant
     PublishNativeAction(Action, Event, State);
     for (const auto& Reaction : Reactions)
         if (Reaction.bExecuted) PublishNativeAction(Reaction.Action, Event, State);
+    ReleaseCompletedEncounterDefinitions();
     return true;
 }
