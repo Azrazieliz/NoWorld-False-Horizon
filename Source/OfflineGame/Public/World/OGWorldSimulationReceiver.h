@@ -33,6 +33,8 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FName MovementContext;
     /** All entries must match to execute a schedule. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TMap<FName, FString> RequiredStateValues;
+    /** Optional exact constitution capabilities for AI movement. Empty preserves authored legacy policy. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FName> RequiredMovementCapabilities;
     /** A nonempty, fully matching selector suppresses the real body's collision/visibility. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TMap<FName, FString> AbsentStateValues;
     /** Optional authored state transition at arrival; unrelated JSON is retained. */

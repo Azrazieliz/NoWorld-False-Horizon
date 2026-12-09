@@ -53,11 +53,18 @@ bool UOGWorldSimulationDefinition::ValidateDefinition_Implementation(FString& Er
     if (bControlledPresence)
     {
         if (!ScheduleIdField.IsNone() || !ArrivalStateField.IsNone() || !ArrivalStateValue.IsEmpty() ||
-            AcceptanceRadiusCm != 0.f)
+            AcceptanceRadiusCm != 0.f || !RequiredMovementCapabilities.IsEmpty())
             return FailBody(Error, TEXT("Controlled presence must omit AI schedule, arrival and acceptance-radius policy."));
     }
     else if (ScheduleIdField.IsNone() || !FMath::IsFinite(AcceptanceRadiusCm) || AcceptanceRadiusCm <= 0.f)
         return FailBody(Error, TEXT("AI schedules require source-authored schedule identity and positive physical acceptance radius."));
+    TSet<FName> Capabilities;
+    for (const FName Capability : RequiredMovementCapabilities)
+    {
+        if (Capability.IsNone() || Capabilities.Contains(Capability))
+            return FailBody(Error, TEXT("Movement capabilities must be exact, nonempty and unique."));
+        Capabilities.Add(Capability);
+    }
     for (const auto& Entry : RequiredStateValues)
         if (Entry.Key.IsNone()) return FailBody(Error, TEXT("Availability selectors need exact canonical field names."));
     for (const auto& Entry : AbsentStateValues)
@@ -175,7 +182,7 @@ bool UOGWorldSimulationReceiver::PrepareDefinition_Implementation(UDataAsset* As
     // must not turn malformed ownership/schema into an automatic retry.
     if (!Core || !Core->IsCoreReady() || !Store || !Store->IsOpen() || Store->IsWriteTransactionActive())
         return FailBody(Error, TEXT("Canonical World is not ready for body binding."));
-    if (!FOGFoundationWorldSimulationRuntime(*Store).Read(*D, Context.EntityId,
+    if (!FOGFoundationWorldSimulationRuntime(*Store, Core->GetOptionalPackageHost()).Read(*D, Context.EntityId,
         Core->GetCanonicalWorldTick(), Accepted, Error)) return false;
     if (!Pawn || !Pawn->GetMovementComponent())
     { bWaitingForNativePrerequisites = true; return FailBody(Error, TEXT("World presence needs its existing physical pawn and movement component.")); }
@@ -309,7 +316,7 @@ bool UOGWorldSimulationReceiver::SavePhysicalCheckpoint(bool Arrived, FString& E
         Path->GetStatus()==EPathFollowingStatus::Idle))
     { bRestoreRequired=true; return FailBody(Error, TEXT("A superseded native movement request cannot checkpoint this body.")); }
     const int64 Tick = Core->GetCanonicalWorldTick();
-    bool Changed = false; FOGFoundationWorldSimulationRuntime Runtime(*Store);
+    bool Changed = false; FOGFoundationWorldSimulationRuntime Runtime(*Store, Core->GetOptionalPackageHost());
     if (!Runtime.Checkpoint(*Prepared, Accepted,
         Frame->GetComponentTransform().InverseTransformPosition(Pawn->GetActorLocation()),
         Tick, Arrived, Changed, Error)) return false;
@@ -335,7 +342,7 @@ bool UOGWorldSimulationReceiver::TryReadResidentNpcPresence(FOGWorldPresenceReco
 
     // Read again so a committed absence or relocation takes effect even before the next receiver tick.
     FOGFoundationWorldBodyState Current;
-    if (!FOGFoundationWorldSimulationRuntime(*Store).Read(*Prepared, BoundContext.EntityId,
+    if (!FOGFoundationWorldSimulationRuntime(*Store, Core->GetOptionalPackageHost()).Read(*Prepared, BoundContext.EntityId,
         Core->GetCanonicalWorldTick(), Current, Error)) return false;
     if (Current.bAbsent || Frame->LocationId != Current.Presence.LocationId ||
         !SamePosition(Accepted.Presence, Current.Presence))
@@ -357,7 +364,7 @@ void UOGWorldSimulationReceiver::Refresh()
     { StopOwnedMove(); Status = TEXT("Current canonical AI body authority is unavailable."); return; }
     const int64 Tick = Core->GetCanonicalWorldTick();
     FOGFoundationWorldBodyState Current; FString Error;
-    if (!FOGFoundationWorldSimulationRuntime(*Store).Read(*Prepared, BoundContext.EntityId, Tick, Current, Error) ||
+    if (!FOGFoundationWorldSimulationRuntime(*Store, Core->GetOptionalPackageHost()).Read(*Prepared, BoundContext.EntityId, Tick, Current, Error) ||
         !FindLocationFrame(Current.Presence.LocationId, Error))
     { StopOwnedMove(); SetBodySuppressed(true); bHasAccepted = false; Status = Error; return; }
     WatchSchedule(Current.bHasSchedule ? Current.Schedule.ScheduleId : FOGEntityId());
@@ -392,12 +399,12 @@ void UOGWorldSimulationReceiver::Refresh()
     SetBodySuppressed(Accepted.bAbsent);
     if (!Accepted.bAvailable || !Accepted.bHasSchedule || Tick < Accepted.Schedule.ScheduledStartWorldTick ||
         Accepted.Schedule.Status == TEXT("completed"))
-    { StopOwnedMove(); Status.Reset(); return; }
+    { StopOwnedMove(); Status = Accepted.MovementAuthorityError; return; }
     if (!AI || !CurrentPath)
     { StopOwnedMove(); Status = TEXT("Existing NPC AI controller/path follower is unavailable."); return; }
     if (Accepted.Schedule.Status == TEXT("scheduled"))
     {
-        FOGFoundationWorldSimulationRuntime Runtime(*Store);
+        FOGFoundationWorldSimulationRuntime Runtime(*Store, Core->GetOptionalPackageHost());
         if (!Runtime.ActivateDue(*Prepared, Accepted, Tick, Error) ||
             !Runtime.Read(*Prepared, BoundContext.EntityId, Tick, Accepted, Error))
         { StopOwnedMove(); Status = Error; return; }
@@ -609,7 +616,7 @@ bool UOGWorldSimulationReceiver::SaveControlledCheckpoint(AController* Departing
     }
     TStrongObjectPtr<UOGWorldSimulationDefinition> Definition(Prepared.Get());
     const auto Entity = BoundContext.EntityId;
-    FOGFoundationWorldSimulationRuntime Runtime(*Store); bool Changed = false;
+    FOGFoundationWorldSimulationRuntime Runtime(*Store, Core->GetOptionalPackageHost()); bool Changed = false;
     const int64 Tick = Core->GetCanonicalWorldTick();
     if (!Runtime.CheckpointControlled(*Definition, Accepted,
         Frame->GetComponentTransform().InverseTransformPosition(Pawn->GetActorLocation()), Tick, Changed, Error))
@@ -664,7 +671,7 @@ void UOGWorldSimulationReceiver::RefreshControlled()
     { InvalidateControlledPresence(); Status = TEXT("Existing movement, interaction or encounter owns the physical pose."); return; }
     const int64 Tick = Core->GetCanonicalWorldTick(); FString Error;
     FOGFoundationWorldBodyState Current;
-    if (!FOGFoundationWorldSimulationRuntime(*Store).Read(*Prepared, BoundContext.EntityId, Tick, Current, Error))
+    if (!FOGFoundationWorldSimulationRuntime(*Store, Core->GetOptionalPackageHost()).Read(*Prepared, BoundContext.EntityId, Tick, Current, Error))
     { InvalidateControlledPresence(); Status = Error; return; }
     const bool PresenceChanged = !bHasAccepted || !SamePosition(Accepted.Presence, Current.Presence) ||
         Accepted.LocalRulerId != Current.LocalRulerId ||

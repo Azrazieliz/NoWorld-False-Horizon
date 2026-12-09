@@ -1,4 +1,5 @@
 #include "Runtime/OGFoundationWorldSimulationRuntime.h"
+#include "Characters/OGCharacterConstitution.h"
 #include "World/OGWorldSimulationReceiver.h"
 #include "Runtime/OGGate12LocalRulerBootstrap.h"
 #include "World/OGSharedWorldStateService.h"
@@ -76,6 +77,7 @@ bool FOGFoundationWorldSimulationRuntime::SameAuthority(
         A.ControlledManifestation.ActiveVersionId == B.ControlledManifestation.ActiveVersionId &&
         A.ControlledManifestation.LifecycleState == B.ControlledManifestation.LifecycleState)) &&
         SamePresence(A.Presence, B.Presence) && A.bAvailable == B.bAvailable &&
+        A.MovementProfileId == B.MovementProfileId && A.MovementDefinitionId == B.MovementDefinitionId &&
         A.bAbsent == B.bAbsent && A.bHasSchedule == B.bHasSchedule &&
         (!A.bHasSchedule || (A.Schedule.ScheduleId == B.Schedule.ScheduleId &&
         A.Schedule.Status == B.Schedule.Status && A.Schedule.ContentId == B.Schedule.ContentId &&
@@ -85,7 +87,43 @@ bool FOGFoundationWorldSimulationRuntime::SameAuthority(
         A.Schedule.DecisionProvenanceJson == B.Schedule.DecisionProvenanceJson));
 }
 
+bool FOGFoundationWorldSimulationRuntime::ReadMovementAuthority(const UOGWorldSimulationDefinition& D,
+    const FOGEntityId& Entity, FOGCommittedCharacterConstitution& Proof, FString& Error) const
+{
+    Error.Reset();
+    if (D.RequiredMovementCapabilities.IsEmpty()) return true;
+    FOGFoundationCharacterContext Context; Context.EntityId = Entity;
+    if (!FOGCharacterConstitutionQuery::ResolveCommitted(Store, Context, Host, Proof, Error)) return false;
+    if (!Proof.bHasConstitution)
+        return FailFoundationWorldSimulation(Error, TEXT("Authored movement requires a canonical constitution."));
+    for (const FName Capability : D.RequiredMovementCapabilities)
+        if (!Proof.Projection.Capabilities.Contains(Capability))
+        { Error = FString::Printf(TEXT("Canonical movement capability unavailable: %s"), *Capability.ToString()); return false; }
+    return true;
+}
+
+namespace
+{
+void ApplyMovementAuthority(FOGFoundationWorldBodyState& State, const FOGCommittedCharacterConstitution& Proof,
+    bool bPermitted, const FString& Error)
+{
+    State.MovementProfileId = Proof.ProfileId; State.MovementDefinitionId = Proof.DefinitionId;
+    State.MovementAuthorityError = Error;
+    State.bAvailable = State.bAvailable && bPermitted;
+}
+}
+
 bool FOGFoundationWorldSimulationRuntime::Read(const UOGWorldSimulationDefinition& D,
+    const FOGEntityId& Entity, int64 Tick, FOGFoundationWorldBodyState& Out, FString& Error) const
+{
+    if (!ReadCanonical(D, Entity, Tick, Out, Error)) return false;
+    FOGCommittedCharacterConstitution Proof; FString MovementError;
+    const bool bPermitted = ReadMovementAuthority(D, Entity, Proof, MovementError);
+    ApplyMovementAuthority(Out, Proof, bPermitted, MovementError);
+    return true;
+}
+
+bool FOGFoundationWorldSimulationRuntime::ReadCanonical(const UOGWorldSimulationDefinition& D,
     const FOGEntityId& Entity, int64 Tick, FOGFoundationWorldBodyState& Out, FString& Error) const
 {
     Out = FOGFoundationWorldBodyState(); Error.Reset();
@@ -172,10 +210,16 @@ bool FOGFoundationWorldSimulationRuntime::ActivateDue(const UOGWorldSimulationDe
 {
     Error.Reset();
     if (D.bControlledPresence) return FailFoundationWorldSimulation(Error, TEXT("Controlled presence cannot activate AI schedules."));
+    // Resolve the committed projection before the root transaction; retain the exact
+    // definition consumers across the write. The canonical body fence is then reread.
+    FOGCommittedCharacterConstitution Proof; FString MovementError;
+    const bool bPermitted = ReadMovementAuthority(D, Expected.EntityId, Proof, MovementError);
     FBodyTransaction Transaction(Store);
     if (!Transaction.Begin(Error)) return false;
     FOGFoundationWorldBodyState Current;
-    if (!Read(D, Expected.EntityId, Tick, Current, Error)) return false;
+    if (!ReadCanonical(D, Expected.EntityId, Tick, Current, Error)) return false;
+    ApplyMovementAuthority(Current, Proof, bPermitted, MovementError);
+    if (!bPermitted) { Error = MovementError; return false; }
     if (!SameAuthority(Current, Expected) || !Current.bAvailable || !Current.bHasSchedule ||
         Tick < Current.Schedule.ScheduledStartWorldTick)
         return FailFoundationWorldSimulation(Error, TEXT("Canonical state changed, is unavailable, or the NPC schedule is not due."));
@@ -191,14 +235,20 @@ bool FOGFoundationWorldSimulationRuntime::Checkpoint(const UOGWorldSimulationDef
     bChanged = false; Error.Reset();
     if (D.bControlledPresence) return FailFoundationWorldSimulation(Error, TEXT("Controlled presence cannot checkpoint AI movement or arrival."));
     if (Actual.ContainsNaN()) return FailFoundationWorldSimulation(Error, TEXT("Actual body position must be finite."));
+    // Resolve the committed projection before the root transaction; retain the exact
+    // definition consumers across the write. The canonical body fence is then reread.
+    FOGCommittedCharacterConstitution Proof; FString MovementError;
+    const bool bPermitted = ReadMovementAuthority(D, Expected.EntityId, Proof, MovementError);
     FBodyTransaction Transaction(Store);
     if (!Transaction.Begin(Error)) return false;
     FOGFoundationWorldBodyState Current;
-    if (!Read(D, Expected.EntityId, Tick, Current, Error)) return false;
+    if (!ReadCanonical(D, Expected.EntityId, Tick, Current, Error)) return false;
+    ApplyMovementAuthority(Current, Proof, bPermitted, MovementError);
     // Status is the canonical replay fence, not the lifetime of a component or event callback.
     if (Current.bHasSchedule && Expected.bHasSchedule &&
         Current.Schedule.ScheduleId == Expected.Schedule.ScheduleId && Current.Schedule.Status == TEXT("completed"))
         return Transaction.Commit(Error);
+    if (!bPermitted) { Error = MovementError; return false; }
     if (!SameAuthority(Current, Expected) || !Current.bAvailable || !Current.bHasSchedule ||
         Current.Schedule.Status != TEXT("active") || Tick < Current.Schedule.ScheduledStartWorldTick)
         return FailFoundationWorldSimulation(Error, TEXT("Obsolete or unavailable World body cannot overwrite canonical presence or activity."));

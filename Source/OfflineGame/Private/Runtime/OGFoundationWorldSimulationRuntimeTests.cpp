@@ -1,5 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Runtime/OGFoundationWorldSimulationRuntime.h"
+#include "Characters/OGCharacterConstitution.h"
+#include "Misc/ScopeExit.h"
 #include "World/OGWorldSimulationReceiver.h"
 #include "World/OGWorldDirectorService.h"
 #include "World/OGSharedWorldStateService.h"
@@ -165,4 +167,72 @@ bool FOGWorldBodyProvenanceAndTransactionTest::RunTest(const FString&)
     TestEqual(TEXT("Rejected bindings never activate a schedule"), Persisted.Status, FName(TEXT("scheduled")));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGWorldBodyConstitutionAuthorityTest,
+    "OfflineGame.Foundation.WorldBody.CommittedConstitutionMovementAuthority",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOGWorldBodyConstitutionAuthorityTest::RunTest(const FString&)
+{
+    FWorldBodyFixture F; if (!F.Open()) return false;
+    F.Definition->RequiredMovementCapabilities.Add(TEXT("Test.WorldMovement"));
+    FOGFoundationWorldSimulationRuntime Runtime(F.Store);
+    FOGFoundationWorldBodyState Before, Active, Unavailable;
+    if (!TestTrue(TEXT("Read existing body without inventing constitution"), Runtime.Read(*F.Definition,F.Entity,10,Before,F.Error))) return false;
+    TestTrue(TEXT("Missing constitution denies movement but not body existence"), !Before.bAvailable && !Before.bAbsent);
+    TestFalse(TEXT("Cannot activate without exact capability"),Runtime.ActivateDue(*F.Definition,Before,10,F.Error));
+
+    auto* Library=UOGDefinitionLibrary::Get(); if (!Library) return false;
+    Library->EnsureDiscovered();
+    const FString Suffix=FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    auto* Package=CreatePackage(*(TEXT("/Game/NoWorldQualification/WorldMovement_")+Suffix));
+    auto* Body=NewObject<UOGCharacterConstitutionDefinition>(Package,TEXT("Body"),RF_Public|RF_Standalone);
+    Body->DefinitionId=FOGContentId(TEXT("test:movement.body.")+Suffix);
+    Body->BodyPlanId=FOGContentId(TEXT("test:movement.plan.")+Suffix);
+    Body->OriginalSourceReference=TEXT("isolated canonical World movement regression");
+    FOGConstitutionPart Part; Part.PartId=FOGContentId(TEXT("test:movement.part"));
+    Part.ProvidedCapabilities.Add(TEXT("Test.WorldMovement")); Body->Parts.Add(Part);
+    FOGConstitutionClaim Disable; Disable.Priority.SourceRuleId=FOGContentId(TEXT("test:movement.disable"));
+    Disable.Target=EOGConstitutionClaimTarget::Capability; Disable.Capability=TEXT("Test.WorldMovement"); Disable.bEnable=false;
+    FOGConstitutionCondition Condition; Condition.Kind=EOGConstitutionConditionKind::EntityState;
+    Condition.EntityField=TEXT("locomotion"); Condition.ExpectedValue=TEXT("disabled"); Disable.Conditions.Add(Condition);
+    Body->Claims.Add(Disable);
+    auto* Profile=NewObject<UOGSystemBindingDefinition>(Package,TEXT("Profile"),RF_Public|RF_Standalone);
+    Profile->DefinitionId=FOGContentId(TEXT("test:movement.profile.")+Suffix);
+    FOGSystemBindingEntry Binding; Binding.Slot=TEXT("body"); Binding.Definition.System=TEXT("constitution");
+    Binding.Definition.Id=Body->DefinitionId; Binding.ReceiverClass=UOGCharacterConstitutionReceiver::StaticClass();
+    Profile->Bindings.Add(Binding);
+    auto* Bundle=NewObject<UOGDefinitionBundle>(Package,TEXT("Bundle"),RF_Public|RF_Standalone);
+    Bundle->BundleId=FOGContentId(TEXT("test:movement.bundle.")+Suffix);
+    FOGDefinitionAssetEntry B; B.System=TEXT("constitution"); B.Id=Body->DefinitionId; B.Asset=Body;
+    FOGDefinitionAssetEntry P; P.System=TEXT("binding"); P.Id=Profile->DefinitionId; P.Asset=Profile;
+    Bundle->Assets={B,P};
+    if (!TestTrue(TEXT("Publish exact movement constitution"),Library->InstallBundle(Bundle,F.Error))) return false;
+    bool bPublished=true;
+    ON_SCOPE_EXIT { if (bPublished) { FString Cleanup; Library->RemoveBundle(Bundle->BundleId,Cleanup); } };
+    auto EntityState=[&](const TCHAR* Locomotion)
+    {
+        FString State=F.State(); State.LeftChopInline(1);
+        State+=FString::Printf(TEXT(",\"system_binding_id\":\"%s\",\"locomotion\":\"%s\"}"),
+            *Profile->DefinitionId.ToString(),Locomotion);
+        return State;
+    };
+    if (!F.Store.UpsertEntity(F.Entity,F.Definition->EntityKind,10,EntityState(TEXT("enabled")),F.Error) ||
+        !Runtime.Read(*F.Definition,F.Entity,10,Before,F.Error)) return false;
+    TestTrue(TEXT("Committed authored capability enables exact movement"),Before.bAvailable && Before.MovementDefinitionId==Body->DefinitionId);
+    if (!TestTrue(TEXT("Activate with actual authority"),Runtime.ActivateDue(*F.Definition,Before,10,F.Error)) ||
+        !Runtime.Read(*F.Definition,F.Entity,10,Active,F.Error)) return false;
+    if (!F.Store.UpsertEntity(F.Entity,F.Definition->EntityKind,11,EntityState(TEXT("disabled")),F.Error) ||
+        !Runtime.Read(*F.Definition,F.Entity,11,Unavailable,F.Error)) return false;
+    TestTrue(TEXT("Canonical capability loss stops movement without hiding body"),!Unavailable.bAvailable && !Unavailable.bAbsent);
+    bool Changed=false;
+    TestFalse(TEXT("Old movement authority cannot fabricate arrival"),Runtime.Checkpoint(*F.Definition,Active,FVector(100,0,0),11,true,Changed,F.Error));
+    TestFalse(TEXT("No rejected movement consequence"),Changed);
+    TestEqual(TEXT("Canonical presence retained"),Unavailable.Presence.LocalPosition,FVector::ZeroVector);
+    if (!TestTrue(TEXT("Withdraw source definition after scoped consumers release"),Library->RemoveBundle(Bundle->BundleId,F.Error))) return false;
+    bPublished=false;
+    if (!Runtime.Read(*F.Definition,F.Entity,12,Unavailable,F.Error)) return false;
+    TestTrue(TEXT("Unavailable declared source denies movement without erasing body"),!Unavailable.bAvailable && !Unavailable.bAbsent);
+    TestFalse(TEXT("Withdrawn source cannot checkpoint"),Runtime.Checkpoint(*F.Definition,Active,FVector(50,0,0),12,false,Changed,F.Error));
+    return true;
+}
+
 #endif

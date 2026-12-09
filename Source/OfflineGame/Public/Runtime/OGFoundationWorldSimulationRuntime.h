@@ -4,6 +4,8 @@
 #include "Persistence/OGWorldStore.h"
 
 class UOGWorldSimulationDefinition;
+class FOGOptionalPackageHost;
+struct FOGCommittedCharacterConstitution;
 
 /** Read fence only. Canonical records remain in the shared Store. */
 struct OFFLINEGAME_API FOGFoundationWorldBodyState
@@ -18,6 +20,9 @@ struct OFFLINEGAME_API FOGFoundationWorldBodyState
     bool bHasControlledManifestation = false;
     FOGCharacterManifestationRecord ControlledManifestation;
     bool bAvailable = false;
+    /** Movement-only authority; a missing capability must not erase physical presence. */
+    FOGContentId MovementProfileId, MovementDefinitionId;
+    FString MovementAuthorityError;
     bool bAbsent = false;
     bool bHasSchedule = false;
     FOGWorldDirectorScheduleRecord Schedule;
@@ -31,7 +36,8 @@ struct OFFLINEGAME_API FOGFoundationWorldBodyState
 class OFFLINEGAME_API FOGFoundationWorldSimulationRuntime
 {
 public:
-    explicit FOGFoundationWorldSimulationRuntime(IOGWorldStore& InStore) : Store(InStore) {}
+    explicit FOGFoundationWorldSimulationRuntime(IOGWorldStore& InStore, FOGOptionalPackageHost* InHost = nullptr)
+        : Store(InStore), Host(InHost) {}
     static FName ResolverKey();
     static FName ArrivalEventType();
     static FName ControlledCheckpointEventType();
@@ -53,5 +59,9 @@ public:
         const FOGFoundationWorldBodyState& Expected, const FVector& ActualLocalPosition,
         int64 Tick, bool& bChanged, FString& Error);
 private:
+    bool ReadCanonical(const UOGWorldSimulationDefinition&,const FOGEntityId&,int64,FOGFoundationWorldBodyState&,FString&) const;
+    bool ReadMovementAuthority(const UOGWorldSimulationDefinition&,const FOGEntityId&,
+        FOGCommittedCharacterConstitution&,FString&) const;
     IOGWorldStore& Store;
+    FOGOptionalPackageHost* Host;
 };
