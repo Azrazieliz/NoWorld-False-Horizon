@@ -203,6 +203,8 @@ public:
     FOGEntityId GetOwnedBattleRulerId() const { return OwnedLuminousTurnBattle ? ActiveCombatRulerId : FOGEntityId(); }
     // Player command preference for the current encounter, not a second battle state.
     bool IsPlayerTurnAutoEnabled() const;
+    bool IsNativeTurnInspectionPaused() const;
+    bool SetNativeTurnInspection(UObject* Owner, bool bPause, FString& Error);
     void SetPlayerTurnAutoEnabled(bool bEnabled);
     const FOGPlayerTurnTactics& GetPlayerTurnTactics() const { return PlayerTurnTactics; }
     bool ReadOwnedBattleTeam(int32 TeamIndex, TArray<FOGEntityId>& Out, FString& Error) const;
@@ -301,6 +303,9 @@ private:
     TUniquePtr<FOGTurnBattle> OwnedLuminousTurnBattle;
     FOGEntityId ActiveCombatRulerId;
     FOGEntityId PlayerTurnAutoBattleId;
+    FOGEntityId TurnInspectionBattleId;
+    TWeakObjectPtr<UObject> TurnInspectionOwner;
+    bool HasStagedTurnMotion(const FOGTurnBattleState& State) const;
     FOGNativeCombatEventProvenance LastNativeCombatEvent;
     FOGEntityId LastNativeBattleReceipt;
     FOGEntityId LastNativeOpeningReceipt;

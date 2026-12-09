@@ -50,7 +50,7 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
         GI->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
     UOGGate12RulerSessionSubsystem* Session = GI ?
         GI->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
-    if (!Core || !Session || !Session->IsBoundToStoredRuler()) return;
+    if (!Core || !Session || !Session->IsBoundToStoredRuler() || Core->IsNativeTurnInspectionPaused()) return;
     const FOGTurnBattle* Battle = Core->GetOwnedLuminousTurnBattle();
     if (!Battle || Battle->GetState().Status != EOGTurnBattleStatus::Running)
         return;

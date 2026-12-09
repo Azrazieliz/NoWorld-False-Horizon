@@ -87,6 +87,7 @@ bool UOGNativeBattleWidget::IsForCharacter(const AOGWorldPrototypeCharacter* InC
 void UOGNativeBattleWidget::BindCharacter(AOGWorldPrototypeCharacter* InCharacter)
 {
     if (Character.Get()==InCharacter) return;
+    CloseTurnInspection();
     Character=InCharacter; bEditingTactics=false; Signature.Reset(); LastActionMessage.Reset(); Refresh();
 }
 void UOGNativeBattleWidget::NativeConstruct()
@@ -144,6 +145,12 @@ void UOGNativeBattleWidget::NativeConstruct()
     Commands->SetInnerSlotPadding(FVector2D(8,8)); ActionScroll->AddChild(Commands);
     Refresh();
 }
+void UOGNativeBattleWidget::NativeDestruct()
+{
+    CloseTurnInspection();
+    Super::NativeDestruct();
+}
+
 void UOGNativeBattleWidget::AddButton(UPanelWidget* Parent,const FString& Label,const FString& Hint,
     FName Command,int32 TargetIndex,bool Enabled,bool Selected,float Width)
 {
@@ -178,8 +185,17 @@ void UOGNativeBattleWidget::Refresh()
     if (!Core || !Core->IsCoreReady() || !Battle || !Session ||
         Core->GetOwnedBattleRulerId()!=Session->BoundRulerId ||
         Battle->GetState().Status==EOGTurnBattleStatus::NotStarted)
-    { SetVisibility(ESlateVisibility::Collapsed); return; }
+    { CloseTurnInspection(); SetVisibility(ESlateVisibility::Collapsed); return; }
     const auto& State=Battle->GetState();
+    if (InspectedBattle.IsValid())
+    {
+        if (State.BattleId == InspectedBattle && Core->IsNativeTurnInspectionPaused())
+        {
+            RenderFormationInspection(*Battle, *Session, *Core);
+            return;
+        }
+        CloseTurnInspection();
+    }
     if (State.Status==EOGTurnBattleStatus::Completed)
     {
         bEditingTactics=false;
@@ -424,8 +440,13 @@ void UOGNativeBattleWidget::Refresh()
         // Targetability is not turn eligibility: a living incapacitated or
         // stunned opponent is still a valid target for an authored ability.
         // The canonical action validator determines actual ability targets.
-        AddButton(Targets,FString::Printf(TEXT("%s %d%s\n%s"),
-                *Side,I+1,*Suffix,*HpLine),
+        FString Label = FString::Printf(TEXT("%s %d%s\n%s"), *Side, I+1, *Suffix, *HpLine);
+        if (!WorldMode && Unit.TeamIndex == Source->TeamIndex && Unit.CanAct())
+        {
+            const FString Next = ReadImmediateSuccessor(State, Unit, *Session);
+            if (!Next.IsEmpty()) Label += TEXT("\nNext · ") + Next;
+        }
+        AddButton(Targets, Label,
             TEXT("Select an actual participant; the canonical ability still checks target and revival eligibility."),
             NAME_None,I,Own && (bDefeatedAlly || (Unit.IsAlive() && Embodied)),Selected,176);
     }
@@ -531,6 +552,8 @@ void UOGNativeBattleWidget::Refresh()
             TEXT("Change Ultimate camera presentation."), TEXT("screen_cinematics"), INDEX_NONE, true, false, Width);
         AddButton(Commands,TEXT("Tactics"),TEXT("Edit Auto priorities for compatible characters."),
             TEXT("screen_tactics"),INDEX_NONE,true,false,Width);
+        AddButton(Commands, TEXT("Formation"), TEXT("Pause turn decisions and inspect your reserves."),
+            TEXT("formation_open"), INDEX_NONE, !bPerformingAuthoredStrike && !StagedIntent, false, Width);
     }
     AddButton(Commands,TEXT("Pause"),TEXT("Open the existing pause controls."),TEXT("screen_pause"),INDEX_NONE,true,false,Width);
     AddButton(Commands,TEXT("Settings"),TEXT("Open the existing game settings."),TEXT("screen_settings"),INDEX_NONE,true,false,Width);
@@ -862,6 +885,14 @@ void UOGNativeBattleWidget::EditTurnTactics(FName Command, int32 RuleIndex)
 void UOGNativeBattleWidget::Activate(FName Command,int32 TargetIndex)
 {
     if (!Character.IsValid()) return;
+    if (Command.ToString().StartsWith(TEXT("formation_")))
+    {
+        ActivateFormationInspection(Command, TargetIndex);
+        Signature.Reset();
+        Refresh();
+        return;
+    }
+    if (InspectedBattle.IsValid()) return;
     if (Command==TEXT("screen_tactics"))
     {
         auto* Game=Character->GetGameInstance();
