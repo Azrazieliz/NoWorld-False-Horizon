@@ -81,10 +81,9 @@ bool UOGNativeEncounterDefinition::ValidateDefinition_Implementation(FString& Er
     if (Teams.Num()<2) { Error=TEXT("An encounter needs at least two authored teams."); return false; }
     if (!RankRules.Id.IsEmpty() && (RankRules.System!=TEXT("rank_suppression") || RankRules.MinimumVersion<1))
     { Error=TEXT("Encounter rank rules must reference their shared native subsystem."); return false; }
-    if (RulerCommands.Num() > UOGRulerTurnCommand::SlotCount ||
-        (Mode != EOGCombatExecutionMode::Turn && !RulerCommands.IsEmpty()))
+    if (Mode != EOGCombatExecutionMode::Turn && !RulerCommands.IsEmpty())
     {
-        Error = TEXT("Only Turn encounters have five Ruler Command slots.");
+        Error = TEXT("Ruler Commands are available in Turn encounters.");
         return false;
     }
     TSet<FOGContentId> CommandIds;
@@ -131,7 +130,7 @@ bool UOGNativeEncounterDefinition::Assemble(const TArray<FOGResolvedEncounterPar
     if (!RulerCommands.IsEmpty())
     {
         Candidate.RulerCommandSlots.SetNum(UOGRulerTurnCommand::SlotCount);
-        for (int32 Slot = 0; Slot < RulerCommands.Num(); ++Slot)
+        for (int32 Slot = 0; Slot < FMath::Min(RulerCommands.Num(), UOGRulerTurnCommand::SlotCount); ++Slot)
             Candidate.RulerCommandSlots[Slot] = RulerCommands[Slot].Id;
     }
     TSet<FOGEntityId> Entities; TMap<FName,int32> Counts; TMap<int32,TMap<int32,FOGEntityId>> Formations;

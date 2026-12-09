@@ -36,10 +36,9 @@ bool ReadCommand(IOGWorldStore& Store, const FOGTurnBattleState& State, const FO
         return true;
     }
 
-    TArray<FOGEntitySkillRecord> Skills;
-    if (!Store.ListEntitySkills(Ruler, Skills, Error)) return false;
-    if (!Skills.ContainsByPredicate([&](const auto& Skill)
-        { return Skill.SkillId == Definition.RequiredRulerSkill && Skill.CurrentState == Definition.RequiredSkillState; }))
+    bool bKnown = false;
+    if (!Definition.IsKnownTo(Store, Ruler, bKnown, Error)) return false;
+    if (!bKnown)
     {
         Out.Reason = TEXT("The Ruler needs the required skill state.");
         return true;

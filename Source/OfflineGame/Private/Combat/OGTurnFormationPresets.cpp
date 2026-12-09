@@ -1,6 +1,7 @@
 #include "Combat/OGTurnFormationPresets.h"
 
 #include "Combat/OGTurnBattle.h"
+#include "Combat/OGRulerTurnCommand.h"
 #include "Dom/JsonObject.h"
 #include "Misc/LexFromString.h"
 #include "Misc/SecureHash.h"
@@ -27,6 +28,28 @@ bool DecodeId(const FString& Text, FOGEntityId& Out, bool bAllowEmpty)
     FGuid Guid;
     if (!FGuid::Parse(Text, Guid) || !Guid.IsValid()) return false;
     Out = FOGEntityId(Guid);
+    return true;
+}
+
+bool ValidateCommandSlots(const TArray<FOGContentId>& Slots, FString& Error)
+{
+    if (Slots.IsEmpty()) return true;
+    if (Slots.Num() != UOGRulerTurnCommand::SlotCount)
+    {
+        Error = TEXT("Prepare all five Ruler Command positions.");
+        return false;
+    }
+    TSet<FOGContentId> Commands;
+    for (const auto& Id : Slots)
+    {
+        if (Id.IsEmpty()) continue;
+        if (!Id.IsValid() || Commands.Contains(Id))
+        {
+            Error = TEXT("Each equipped Ruler Command must be valid and distinct.");
+            return false;
+        }
+        Commands.Add(Id);
+    }
     return true;
 }
 
@@ -58,6 +81,26 @@ bool ReadLibrary(IOGWorldStore& Store, const FOGEntityId& Ruler,
     {
         Error = TEXT("The saved formations could not be opened.");
         return false;
+    }
+    if (Root->HasField(TEXT("ruler_commands")))
+    {
+        const TArray<TSharedPtr<FJsonValue>>* Slots = nullptr;
+        if (!Root->TryGetArrayField(TEXT("ruler_commands"), Slots))
+        {
+            Error = TEXT("Saved Ruler Commands could not be opened.");
+            return false;
+        }
+        for (const auto& Value : *Slots)
+        {
+            FString Id;
+            if (!Value || !Value->TryGetString(Id))
+            {
+                Error = TEXT("A saved Ruler Command has an invalid identity.");
+                return false;
+            }
+            Out.CommandSlots.Add(FOGContentId(MoveTemp(Id)));
+        }
+        if (!ValidateCommandSlots(Out.CommandSlots, Error)) return false;
     }
     TSet<FOGEntityId> PresetIds;
     for (const auto& Value : *Rows)
@@ -130,6 +173,12 @@ bool WriteLibrary(IOGWorldStore& Store, const FOGEntityId& Ruler, int64 Created,
     Root->SetStringField(TEXT("owner_id"), Ruler.ToString());
     Root->SetStringField(TEXT("active_id"), Library.Active.IsValid() ? Library.Active.ToString() : FString());
     Root->SetStringField(TEXT("revision"), LexToString(Library.Revision));
+    if (!Library.CommandSlots.IsEmpty())
+    {
+        TArray<TSharedPtr<FJsonValue>> Commands;
+        for (const auto& Id : Library.CommandSlots) Commands.Add(MakeShared<FJsonValueString>(Id.ToString()));
+        Root->SetArrayField(TEXT("ruler_commands"), MoveTemp(Commands));
+    }
     TArray<TSharedPtr<FJsonValue>> Rows;
     for (const auto& Preset : Library.Presets)
     {
@@ -254,6 +303,45 @@ bool FOGTurnFormationPresets::Save(IOGWorldStore& Store, const FOGEntityId& Rule
     }
     else Current.Active = FOGEntityId();
 
+    if (Current.Revision == 0) Created = Tick;
+    ++Current.Revision;
+    if (!WriteLibrary(Store, Ruler, Created, Current, Error) || !Store.CommitTransaction(Error)) return Rollback();
+    Out = MoveTemp(Current);
+    return true;
+}
+
+bool FOGTurnFormationPresets::SaveCommandSlots(IOGWorldStore& Store, const FOGEntityId& Ruler, int64 ExpectedRevision,
+    const TArray<FOGContentId>& Slots, int64 Tick, FOGTurnFormationPresets& Out, FString& Error)
+{
+    Error.Reset();
+    if (!Ruler.IsValid() || Tick < 0 || Store.IsWriteTransactionActive() || !ValidateCommandSlots(Slots, Error))
+    {
+        if (Error.IsEmpty()) Error = TEXT("The local World must be available to save command preparations.");
+        return false;
+    }
+    if (!Store.BeginTransaction(Error)) return false;
+    const auto Rollback = [&]() { FString Ignored; Store.RollbackTransaction(Ignored); return false; };
+    FOGTurnFormationPresets Current;
+    int64 Created = 0;
+    if (!ReadLibrary(Store, Ruler, Current, Created, Error)) return Rollback();
+    if (Current.Revision != ExpectedRevision || Current.Revision == MAX_int64)
+    {
+        Error = TEXT("Saved preparations changed. Reopen them to continue.");
+        return Rollback();
+    }
+    const auto* Library = UOGDefinitionLibrary::Get();
+    for (const auto& Id : Slots)
+    {
+        if (Id.IsEmpty()) continue;
+        const auto* Command = Library ? Cast<UOGRulerTurnCommand>(Library->Resolve(UOGRulerTurnCommand::SystemId(), Id)) : nullptr;
+        bool bKnown = false;
+        if (!Command || !Command->ValidateDefinition(Error) || !Command->IsKnownTo(Store, Ruler, bKnown, Error) || !bKnown)
+        {
+            if (Error.IsEmpty()) Error = TEXT("An equipped Ruler Command is no longer available.");
+            return Rollback();
+        }
+    }
+    Current.CommandSlots = Slots;
     if (Current.Revision == 0) Created = Tick;
     ++Current.Revision;
     if (!WriteLibrary(Store, Ruler, Created, Current, Error) || !Store.CommitTransaction(Error)) return Rollback();

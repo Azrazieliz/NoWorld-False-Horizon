@@ -589,7 +589,7 @@ void UOGNativeBattleWidget::Refresh()
             TEXT("screen_tactics"),INDEX_NONE,true,false,Width);
         AddButton(Commands, TEXT("Formation"), TEXT("Pause turn decisions and inspect your reserves."),
             TEXT("formation_open"), INDEX_NONE, !bPerformingAuthoredStrike && !StagedIntent, false, Width);
-        if (!State.RulerCommandSlots.IsEmpty())
+        if (State.RulerCommandSlots.ContainsByPredicate([](const auto& Id) { return Id.IsValid(); }))
             AddButton(Commands, TEXT("Ruler Commands"), TEXT("Show the commands prepared for this encounter."),
                 TEXT("ruler_commands_toggle"), INDEX_NONE, true, false, Width);
     }

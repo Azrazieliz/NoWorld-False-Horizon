@@ -2,6 +2,7 @@
 
 #include "Blueprint/WidgetTree.h"
 #include "Combat/OGTurnBattle.h"
+#include "Combat/OGRulerTurnCommand.h"
 #include "Components/EditableTextBox.h"
 #include "Components/Image.h"
 #include "Components/ScaleBox.h"
@@ -63,6 +64,9 @@ void UOGGate12NativeRulerWidget::ResetTurnFormationEditor()
     FormationDraft = FOGTurnFormationPreset();
     FormationSlot = INDEX_NONE;
     FormationFeedback.Reset();
+    bEditingRulerCommandLoadout = false;
+    CommandLoadoutDraft.Reset();
+    CommandLoadoutSlot = INDEX_NONE;
 }
 
 void UOGGate12NativeRulerWidget::UpdateFormationName(const FText& Name)
@@ -75,6 +79,12 @@ void UOGGate12NativeRulerWidget::BuildTurnFormationEditor(const UOGGate12RulerSe
     AddAction(Content, TEXT("BACK TO CHARACTERS"), TEXT("formation/close"));
     if (FormationRuler != Session.BoundRulerId) return;
     if (!FormationFeedback.IsEmpty()) AddMessage(Content, FormationFeedback, 17);
+    if (bEditingRulerCommandLoadout)
+    {
+        BuildRulerCommandLoadout(Session);
+        return;
+    }
+    AddAction(Content, TEXT("RULER COMMAND LOADOUT"), TEXT("formation/commands/open"));
     AddAction(Content, TEXT("NEW FORMATION"), TEXT("formation/new"));
     for (const auto& Preset : FormationLibrary.Presets)
     {
@@ -166,6 +176,46 @@ void UOGGate12NativeRulerWidget::BuildTurnFormationEditor(const UOGGate12RulerSe
         AddAction(Content, Candidate.Name, TEXT("formation/assign/") + Candidate.Id.ToString());
 }
 
+void UOGGate12NativeRulerWidget::BuildRulerCommandLoadout(const UOGGate12RulerSessionSubsystem& Session)
+{
+    AddAction(Content, TEXT("BACK TO FORMATIONS"), TEXT("formation/commands/close"));
+    AddMessage(Content, TEXT("Each encounter admits its own set of commands."), 17);
+    const auto* Library = UOGDefinitionLibrary::Get();
+    if (CommandLoadoutDraft.Num() != UOGRulerTurnCommand::SlotCount) return;
+    for (int32 Slot = 0; Slot < CommandLoadoutDraft.Num(); ++Slot)
+    {
+        const auto& Id = CommandLoadoutDraft[Slot];
+        const auto* Command = Library && Id.IsValid() ?
+            Cast<UOGRulerTurnCommand>(Library->Resolve(UOGRulerTurnCommand::SystemId(), Id)) : nullptr;
+        const FString Name = Command ? Command->DisplayName.ToString() :
+            FString(Id.IsValid() ? TEXT("Unavailable command") : TEXT("Empty slot"));
+        const FString Prefix = Slot == CommandLoadoutSlot ? TEXT("Editing ") : TEXT("");
+        AddAction(Content, Prefix + FString::Printf(TEXT("%d · %s"), Slot + 1, *Name),
+            FString::Printf(TEXT("formation/commands/slot/%d"), Slot));
+    }
+    AddAction(Content, TEXT("SAVE COMMAND LOADOUT"), TEXT("formation/commands/save"));
+    if (!FormationLibrary.CommandSlots.IsEmpty())
+        AddAction(Content, TEXT("USE ENCOUNTER DEFAULTS"), TEXT("formation/commands/default"));
+
+    if (!Library || !CommandLoadoutDraft.IsValidIndex(CommandLoadoutSlot)) return;
+    AddAction(Content, TEXT("CLEAR SELECTED COMMAND SLOT"), TEXT("formation/commands/clear"));
+    const auto* Core = GetGameInstance() ? GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
+    const auto* Store = Core ? Core->GetWorldStore() : nullptr;
+    if (!Store || !Store->IsOpen() || Store->IsWriteTransactionActive()) return;
+
+    TArray<UDataAsset*> Assets;
+    Library->List(UOGRulerTurnCommand::SystemId(), UOGRulerTurnCommand::StaticClass(), Assets);
+    for (const auto* Asset : Assets)
+    {
+        const auto* Command = Cast<UOGRulerTurnCommand>(Asset);
+        FString Error;
+        bool bKnown = false;
+        if (!Command || !Command->ValidateDefinition(Error) || !Command->IsKnownTo(*Store, Session.BoundRulerId, bKnown, Error) ||
+            !bKnown) continue;
+        AddAction(Content, Command->DisplayName.ToString(), TEXT("formation/commands/assign/") + Command->DefinitionId.ToString());
+    }
+}
+
 void UOGGate12NativeRulerWidget::HandleTurnFormationAction(const FString& Action, UOGGate12RulerSessionSubsystem& Session)
 {
     const FString Prefix(TEXT("formation/"));
@@ -195,6 +245,56 @@ void UOGGate12NativeRulerWidget::HandleTurnFormationAction(const FString& Action
         }
     }
     else if (!bTurnFormationOpen || FormationRuler != Session.BoundRulerId) return;
+    else if (Command.StartsWith(TEXT("commands/")))
+    {
+        const FString Loadout = Command.RightChop(9);
+        if (Loadout == TEXT("open"))
+        {
+            bEditingRulerCommandLoadout = true;
+            CommandLoadoutSlot = INDEX_NONE;
+            CommandLoadoutDraft = FormationLibrary.CommandSlots;
+            CommandLoadoutDraft.SetNum(UOGRulerTurnCommand::SlotCount);
+        }
+        else if (!bEditingRulerCommandLoadout) return;
+        else if (Loadout == TEXT("close")) bEditingRulerCommandLoadout = false;
+        else if (Loadout.StartsWith(TEXT("slot/")))
+        {
+            int32 Slot = INDEX_NONE;
+            if (LexTryParseString(Slot, *Loadout.RightChop(5)) && CommandLoadoutDraft.IsValidIndex(Slot))
+                CommandLoadoutSlot = Slot;
+        }
+        else if (Loadout == TEXT("save") || Loadout == TEXT("default"))
+        {
+            FOGTurnFormationPresets Saved;
+            const bool bDefault = Loadout == TEXT("default");
+            if (FOGTurnFormationPresets::SaveCommandSlots(*Store, FormationRuler, FormationLibrary.Revision,
+                bDefault ? TArray<FOGContentId>() : CommandLoadoutDraft, Core->GetCanonicalWorldTick(), Saved, Error))
+            {
+                FormationLibrary = MoveTemp(Saved);
+                if (bDefault) CommandLoadoutDraft.Init(FOGContentId(), UOGRulerTurnCommand::SlotCount);
+                Error = bDefault ? TEXT("Using encounter defaults.") : TEXT("Ruler Command loadout saved.");
+            }
+        }
+        else if (CommandLoadoutDraft.IsValidIndex(CommandLoadoutSlot))
+        {
+            if (Loadout == TEXT("clear")) CommandLoadoutDraft[CommandLoadoutSlot] = FOGContentId();
+            else if (Loadout.StartsWith(TEXT("assign/")))
+            {
+                const FOGContentId Id(Loadout.RightChop(7));
+                const auto* Library = UOGDefinitionLibrary::Get();
+                const auto* Definition = Library ? Cast<UOGRulerTurnCommand>(Library->Resolve(UOGRulerTurnCommand::SystemId(), Id)) : nullptr;
+                bool bKnown = false;
+                if (Definition && Definition->ValidateDefinition(Error) &&
+                    Definition->IsKnownTo(*Store, FormationRuler, bKnown, Error) && bKnown)
+                {
+                    const int32 Existing = CommandLoadoutDraft.IndexOfByKey(Id);
+                    if (Existing == INDEX_NONE) CommandLoadoutDraft[CommandLoadoutSlot] = Id;
+                    else CommandLoadoutDraft.Swap(Existing, CommandLoadoutSlot);
+                }
+                else if (Error.IsEmpty()) Error = TEXT("The Ruler does not have this command available.");
+            }
+        }
+    }
     else if (Command == TEXT("new"))
     {
         FormationDraft = NewFormation(FormationLibrary);
