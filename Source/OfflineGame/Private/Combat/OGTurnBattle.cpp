@@ -82,17 +82,9 @@ bool FOGTurnBattle::Initialize(
     PendingTriggeredActions.Reset();
     OutstandingTriggeredActionSequences.Reset();
     PendingDefeatedUnitIds.Reset();
-    LuminousBaseStates.Reset();
-    LuminousDawnBarriers.Reset();
+    MechanismStates.Reset();
     LastEffectiveHpDamage.Reset();
-    LuminousAlterStates.Reset();
-    LuminousFields.Reset();
-    LuminousFieldEligibility=FOGLuminousAcceptedFieldEligibility();
-    LuminousRegisteredContestEvidence=FOGLuminousRegisteredContestEvidence();
-    LuminousBloodEligibility=FOGLuminousNativeBloodEligibility();
-    LuminousRevivalEligibility=FOGLuminousNativeRevivalEligibility();
     bAuthorizedRevivalHealInProgress=false;
-    AcceptedBleedFamilyId=FOGContentId();
     IdentityContext =
         MoveTemp(InIdentityContext);
     RankSuppressionResolver =
@@ -105,6 +97,8 @@ bool FOGTurnBattle::Initialize(
         return false;
     }
 
+    if (!InitializeMechanismStates(OutError))
+    { State.Status=EOGTurnBattleStatus::NotStarted; return false; }
     if (!InitializeNativePassives(Passives,TriggerBindings,OutError))
     { State.Status=EOGTurnBattleStatus::NotStarted; return false; }
     if (!NormalizeOpeningLanes(OutError))

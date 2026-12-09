@@ -1,4 +1,4 @@
-#include "Combat/OGTurnBattle.h"
+#include "OGLegacyLuminousCombatState.h"
 #include "Combat/OGLuminousAlterV1Projection.h"
 #include "Combat/OGCombatMath.h"
 #include "Random/OGDeterministicRng.h"
@@ -124,7 +124,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
         }
         Seen.Add(Id);
     }
-    FLuminousAlterBattleRuntime& Own=LuminousAlterStates.FindOrAdd(
+    FLuminousAlterBattleRuntime& Own=LegacyLuminousState().LuminousAlterStates.FindOrAdd(
         Source.UnitEntityId);
     const int32 Current=Own.OwnerActions+1;
     if(bA2 && Current<Own.EucharistNextAvailableAction)
@@ -181,7 +181,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
     TSet<FOGEntityId> Eligible;
     for(const FOGEntityId& TargetId:Action.TargetUnitIds)
         if(IsLuminousBloodStatusEligible(Source.UnitEntityId,TargetId,
-            AcceptedBleedFamilyId))
+            LegacyLuminousState().AcceptedBleedFamilyId))
             Eligible.Add(TargetId);
 
     // Alter-owned Rupture Seals expire after three owner turns; an
@@ -478,7 +478,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
 void FOGTurnBattle::TryResolveApprovedLuminousAlterRevival(
     const FOGEntityId& UnitId)
 {
-    FLuminousAlterBattleRuntime* R=LuminousAlterStates.Find(UnitId);
+    FLuminousAlterBattleRuntime* R=LegacyLuminousState().LuminousAlterStates.Find(UnitId);
     FOGCombatUnitState* U=FindMutableUnit(UnitId);
     if(!R || !U || !IsAlter(*U) || R->bSelfRevived || R->RedTithe<75 ||
        !IsLuminousRevivalEligible(UnitId,UnitId,false) ||

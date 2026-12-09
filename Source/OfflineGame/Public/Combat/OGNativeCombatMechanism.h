@@ -4,6 +4,35 @@
 
 class FOGTurnBattle;
 class IOGWorldStore;
+class FArchive;
+
+/** Actual encounter-local state supplied by an installed native mechanism.
+ * Copies must be independent: FOGTurnBattle executes on a detached candidate.
+ * Serialization is data-only; callbacks are rebuilt by the authority binder. */
+class OFFLINEGAME_API FOGNativeCombatExtensionState
+{
+public:
+    virtual ~FOGNativeCombatExtensionState()=default;
+    virtual TUniquePtr<FOGNativeCombatExtensionState> Clone() const=0;
+    virtual bool SerializeCheckpoint(FArchive& Archive,int32 Version,FString& Error)=0;
+    virtual bool Validate(const FOGTurnBattle& Battle,FString& Error) const=0;
+    virtual bool IsSettled() const { return true; }
+};
+
+struct OFFLINEGAME_API FOGNativeCombatExtensionSlot
+{
+    TUniquePtr<FOGNativeCombatExtensionState> Value;
+    FOGNativeCombatExtensionSlot()=default;
+    FOGNativeCombatExtensionSlot(const FOGNativeCombatExtensionSlot& Other)
+    { if (Other.Value) Value=Other.Value->Clone(); }
+    FOGNativeCombatExtensionSlot& operator=(const FOGNativeCombatExtensionSlot& Other)
+    {
+        if (this!=&Other) { if (Other.Value) Value=Other.Value->Clone(); else Value.Reset(); }
+        return *this;
+    }
+    FOGNativeCombatExtensionSlot(FOGNativeCombatExtensionSlot&&)=default;
+    FOGNativeCombatExtensionSlot& operator=(FOGNativeCombatExtensionSlot&&)=default;
+};
 
 /** A family owns the installed canonical callbacks for one or more exact
  * execution Versions. The family identity is persisted independently of any
@@ -18,6 +47,10 @@ struct OFFLINEGAME_API FOGNativeCombatAuthority
     int32 MinimumReadableVersion=1;
     bool bLegacySingleProviderCheckpoint=false;
     FOGNativeCombatAuthorityBinder Bind;
+    TFunction<TUniquePtr<FOGNativeCombatExtensionState>()> CreateState;
+    // Historical v2 positional decoding is a migration adapter, never a
+    // dependency on the presence of that character's authored content.
+    TFunction<bool(FArchive&,uint32,FOGTurnBattle&,FString&)> DecodeLegacyV2;
     // Hooks apply effects belonging to this admitted family to any valid target.
     // Order across families is stable; no hook is a separate battle executor.
     FName BarrierReceiptKey;
@@ -66,6 +99,7 @@ public:
     static bool BindAuthorities(FOGTurnBattle& Battle,IOGWorldStore& Store,const FOGEntityId& Ruler,
         const TArray<FOGNativeCombatAuthorityRequirement>& Required,
         const FOGNativeCombatAuthorityOverrides& Overrides,FString& Error);
+    static bool DecodeLegacyCheckpointV2(FArchive& Archive,uint32 Required,FOGTurnBattle& Battle,FString& Error);
     static bool IsBuiltinRecoveryProvider(FName Id);
     static bool IsCompatibleBuiltinRecovery(FName Id,const TArray<FOGNativeCombatAuthorityRequirement>& Required);
     static bool EncodeAuthorities(const TArray<FOGNativeCombatAuthorityRequirement>& Required,FString& Payload,FString& Error);

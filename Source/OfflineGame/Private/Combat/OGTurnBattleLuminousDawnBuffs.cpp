@@ -1,4 +1,4 @@
-#include "Combat/OGTurnBattle.h"
+#include "OGLegacyLuminousCombatState.h"
 
 // Source-owned, manifestation-scoped effects from approved Luminous Base v6.
 // A3 Benediction / prepared Covenant: +22% ATK, +12% speed, +20% healing
@@ -17,7 +17,7 @@ void FOGTurnBattle::GetApprovedDawnBlessingBps(
     OutSpeedBonusBps=0;
     OutHealingReceivedBonusBps=0;
     OutDamageReductionBps=0;
-    for(const auto& Row:LuminousBaseStates)
+    for(const auto& Row:LegacyLuminousState().LuminousBaseStates)
     {
         const FLuminousBaseBattleRuntime& Owner=Row.Value;
         const int32* Expiry=Owner.BlessingExpiry.Find(BeneficiaryId);

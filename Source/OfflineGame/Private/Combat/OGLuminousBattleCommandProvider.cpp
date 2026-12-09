@@ -3,6 +3,7 @@
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGLuminousCanonicalAuthorityBinding.h"
+#include "OGLegacyLuminousCombatState.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Combat/OGApprovedLuminousSourceKit.h"
 #include "Combat/OGLuminousAlterV1Projection.h"
@@ -164,6 +165,9 @@ struct FOGLegacyLuminousCombatMechanism
         FOGNativeCombatAuthority A;
         A.Id=FOGLuminousCanonicalAuthorityBinding::AuthorityId();
         A.bLegacySingleProviderCheckpoint=true;
+        A.CreateState=[](){ return TUniquePtr<FOGNativeCombatExtensionState>(new FOGLegacyLuminousCombatState()); };
+        A.DecodeLegacyV2=[](FArchive& Archive,uint32 Required,FOGTurnBattle& Battle,FString& Error)
+        { return FOGLegacyLuminousCombatState::DecodeLegacyV2(Archive,Required,Battle,Error); };
         A.Bind=[](FOGTurnBattle& Battle,IOGWorldStore& Store,const FOGEntityId& Ruler,FString& Error)
         { return FOGLuminousCanonicalAuthorityBinding::Bind(Battle,Store,Ruler,{},Error); };
         A.BarrierReceiptKey=TEXT("dawn_barrier_absorbed");

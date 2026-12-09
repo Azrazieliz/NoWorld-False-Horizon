@@ -1,4 +1,4 @@
-#include "Combat/OGTurnBattle.h"
+#include "OGLegacyLuminousCombatState.h"
 #include "Combat/OGApprovedLuminousSourceKit.h"
 #include "Combat/OGLuminousAlterV1Projection.h"
 #include "Serialization/JsonReader.h"
@@ -46,7 +46,7 @@ bool FOGTurnBattle::PrevalidateLuminousActionWithoutSideEffects(
             return false;
         ApprovedSkills=Kit.CoreSkills;
         WorldFantasm=Kit.WorldFantasmId;
-        const FLuminousBaseBattleRuntime Own=LuminousBaseStates.FindRef(Source.UnitEntityId);
+        const FLuminousBaseBattleRuntime Own=LegacyLuminousState().LuminousBaseStates.FindRef(Source.UnitEntityId);
         BaseCurrentReserve=Own.ScarletReserve;
         CurrentCharge=Own.UltimateChargePercent;
         OwnerAction=Own.OwnerActions;
@@ -62,7 +62,7 @@ bool FOGTurnBattle::PrevalidateLuminousActionWithoutSideEffects(
             return false;
         ApprovedSkills=Kit.Skills;
         WorldFantasm=Kit.WorldFantasmId;
-        const FLuminousAlterBattleRuntime Own=LuminousAlterStates.FindRef(Source.UnitEntityId);
+        const FLuminousAlterBattleRuntime Own=LegacyLuminousState().LuminousAlterStates.FindRef(Source.UnitEntityId);
         AlterCurrentTithe=Own.RedTithe;
         CurrentCharge=Own.UltimateChargePercent;
         OwnerAction=Own.OwnerActions;
@@ -89,15 +89,15 @@ bool FOGTurnBattle::PrevalidateLuminousActionWithoutSideEffects(
 
     if(bField)
     {
-        if(!Source.CanAct() || !LuminousFieldEligibility)
+        if(!Source.CanAct() || !LegacyLuminousState().LuminousFieldEligibility)
             return FailPreflight(OutError,TEXT("No authoritative World Fantasm eligibility gate attached."));
-        if(!LuminousFieldEligibility(Source,WorldFantasm,OutError))
+        if(!LegacyLuminousState().LuminousFieldEligibility(Source,WorldFantasm,OutError))
         {
             if(OutError.IsEmpty())
                 OutError=TEXT("Canonical Rank, Authority or field ownership rejected Fantasm.");
             return false;
         }
-        if(const FLuminousFieldState* Old=LuminousFields.Find(Source.UnitEntityId))
+        if(const FLuminousFieldState* Old=LegacyLuminousState().LuminousFields.Find(Source.UnitEntityId))
             if(Old->ExpiresBeforeOwnerAction>=OwnerAction+1)
                 return FailPreflight(OutError,TEXT("Manifestation's field already active."));
         if(bAlter)
@@ -107,7 +107,7 @@ bool FOGTurnBattle::PrevalidateLuminousActionWithoutSideEffects(
         }
         else
         {
-            const FLuminousBaseBattleRuntime Own=LuminousBaseStates.FindRef(Source.UnitEntityId);
+            const FLuminousBaseBattleRuntime Own=LegacyLuminousState().LuminousBaseStates.FindRef(Source.UnitEntityId);
             if(BaseCurrentReserve<60 || OwnerAction+1<Own.NextFantasmReadyOwnerAction)
                 return FailPreflight(OutError,TEXT("Base Eclipse requires 60 Scarlet Reserve and legal field cooldown."));
             bool bPrepared=false;

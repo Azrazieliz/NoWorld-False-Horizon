@@ -1,4 +1,5 @@
-#include "Combat/OGTurnBattle.h"
+#include "OGLegacyLuminousCombatState.h"
+#include "Combat/OGLuminousCanonicalAuthorityBinding.h"
 
 bool FOGTurnBattle::SetResolvedLuminousUltimateCharge(
     const FOGEntityId& ManifestationId,int32 ChargePercent,
@@ -12,6 +13,8 @@ bool FOGTurnBattle::SetResolvedLuminousUltimateCharge(
         OutError=TEXT("Invalid battle, Manifestation or per-character ultimate charge.");
         return false;
     }
+    if (!FindMechanismState(FOGLuminousCanonicalAuthorityBinding::AuthorityId()))
+    { OutError=TEXT("No admitted native mechanism owns this charge."); return false; }
     const FOGCombatUnitState* Unit=FindUnit(ManifestationId);
     if(!Unit ||
        Unit->IdentityId!=FOGContentId(TEXT("character:luminous_valentine.identity")))
@@ -22,14 +25,14 @@ bool FOGTurnBattle::SetResolvedLuminousUltimateCharge(
     if(Unit->SkillSet.ActiveSkills.Contains(
         FOGContentId(TEXT("combat:luminous_valentine.base.skill.scarlet_cadence"))))
     {
-        LuminousBaseStates.FindOrAdd(ManifestationId).UltimateChargePercent=
+        LegacyLuminousState().LuminousBaseStates.FindOrAdd(ManifestationId).UltimateChargePercent=
             ChargePercent;
         return true;
     }
     if(Unit->SkillSet.ActiveSkills.Contains(
         FOGContentId(TEXT("combat:luminous_valentine.alter.active_1"))))
     {
-        LuminousAlterStates.FindOrAdd(ManifestationId).UltimateChargePercent=
+        LegacyLuminousState().LuminousAlterStates.FindOrAdd(ManifestationId).UltimateChargePercent=
             ChargePercent;
         return true;
     }
@@ -41,10 +44,10 @@ int32 FOGTurnBattle::GetResolvedLuminousUltimateCharge(
     const FOGEntityId& ManifestationId) const
 {
     if(const FLuminousBaseBattleRuntime* S=
-           LuminousBaseStates.Find(ManifestationId))
+           LegacyLuminousState().LuminousBaseStates.Find(ManifestationId))
         return S->UltimateChargePercent;
     if(const FLuminousAlterBattleRuntime* S=
-           LuminousAlterStates.Find(ManifestationId))
+           LegacyLuminousState().LuminousAlterStates.Find(ManifestationId))
         return S->UltimateChargePercent;
     return 0;
 }

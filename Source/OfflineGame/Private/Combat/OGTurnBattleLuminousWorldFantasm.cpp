@@ -1,7 +1,8 @@
 // Gate12 source-derived World Negation fields. Registered-effect contests only;
 // this does not invent a global immunity, auto-win MR, new ContentIds, NPCs,
 // resurrection permission, or a persistent environmental World.
-#include "Combat/OGTurnBattle.h"
+#include "OGLegacyLuminousCombatState.h"
+#include "Combat/OGLuminousCanonicalAuthorityBinding.h"
 #include "Combat/OGApprovedLuminousSourceKit.h"
 #include "Combat/OGLuminousAlterV1Projection.h"
 #include "Rules/OGRulePriority.h"
@@ -28,12 +29,12 @@ bool FOGTurnBattle::TryActivateLuminousAuthoredField(
 {
     OutError.Reset();
     if(State.Status!=EOGTurnBattleStatus::Running || !Unit.CanAct() ||
-       !ExactFantasmId.IsValid() || !LuminousFieldEligibility)
+       !ExactFantasmId.IsValid() || !LegacyLuminousState().LuminousFieldEligibility)
     {
         OutError=TEXT("Fantasm is unavailable without live owner, legal action and accepted native MR/field eligibility.");
         return false;
     }
-    if(!LuminousFieldEligibility(Unit,ExactFantasmId,OutError))
+    if(!LegacyLuminousState().LuminousFieldEligibility(Unit,ExactFantasmId,OutError))
     {
         if(OutError.IsEmpty())
             OutError=TEXT("Canonical Registry/current MR/World authority rejected this Fantasm activation.");
@@ -49,11 +50,11 @@ bool FOGTurnBattle::TryActivateLuminousAuthoredField(
         return false;
     }
 
-    const FLuminousFieldState* OldField=LuminousFields.Find(Unit.UnitEntityId);
+    const FLuminousFieldState* OldField=LegacyLuminousState().LuminousFields.Find(Unit.UnitEntityId);
     int32 ActionNumber=0;
     if(bBase)
     {
-        FLuminousBaseBattleRuntime& Owner=LuminousBaseStates.FindOrAdd(
+        FLuminousBaseBattleRuntime& Owner=LegacyLuminousState().LuminousBaseStates.FindOrAdd(
             Unit.UnitEntityId);
         ActionNumber=Owner.OwnerActions+1;
         if(Owner.ScarletReserve<60 ||
@@ -88,7 +89,7 @@ bool FOGTurnBattle::TryActivateLuminousAuthoredField(
     }
     else
     {
-        FLuminousAlterBattleRuntime& Owner=LuminousAlterStates.FindOrAdd(
+        FLuminousAlterBattleRuntime& Owner=LegacyLuminousState().LuminousAlterStates.FindOrAdd(
             Unit.UnitEntityId);
         ActionNumber=Owner.OwnerActions+1;
         if(Owner.RedTithe<60)
@@ -108,7 +109,7 @@ bool FOGTurnBattle::TryActivateLuminousAuthoredField(
     Field.OwnerFantasmId=ExactFantasmId;
     Field.ActivatedOwnerAction=ActionNumber;
     Field.ExpiresBeforeOwnerAction=ActionNumber+3;
-    LuminousFields.Add(Unit.UnitEntityId,MoveTemp(Field));
+    LegacyLuminousState().LuminousFields.Add(Unit.UnitEntityId,MoveTemp(Field));
     FOGCombatLogEvent Entry;
     Entry.Type=EOGCombatLogEventType::ActionResolved;
     Entry.SourceUnitId=Unit.UnitEntityId;
@@ -128,16 +129,18 @@ bool FOGTurnBattle::TryResolveLuminousRegisteredFieldContest(
 {
     bOutWonSpecificContest=false;
     OutError.Reset();
+    if (!FindMechanismState(FOGLuminousCanonicalAuthorityBinding::AuthorityId()))
+    { OutError=TEXT("No admitted native field mechanism is present."); return false; }
     const FOGCombatUnitState* Owner=FindUnit(Contest.OwnerManifestationId);
     const FOGCombatUnitState* Target=FindUnit(Contest.TargetUnitId);
-    FLuminousFieldState* Field=LuminousFields.Find(Contest.OwnerManifestationId);
+    FLuminousFieldState* Field=LegacyLuminousState().LuminousFields.Find(Contest.OwnerManifestationId);
     const bool bBase=IsBaseFieldRule(Contest.Rule);
     const bool bBoundary=IsBoundaryRule(Contest.Rule);
     if(State.Status!=EOGTurnBattleStatus::Running || !Owner || !Owner->IsAlive() ||
        (!bBoundary && (!Target || !Target->IsAlive())) || !Field ||
        !Contest.bInAuthorizedFieldFootprint ||
        !Contest.bPerceptuallyObserved ||
-       !LuminousRegisteredContestEvidence ||
+       !LegacyLuminousState().LuminousRegisteredContestEvidence ||
        (!bBoundary && !Contest.RegisteredEffectInstanceId.IsValid()) ||
        !Contest.AttackingPriority.SourceRuleId.IsValid() ||
        !Contest.DefendingPriority.SourceRuleId.IsValid() ||
@@ -156,16 +159,16 @@ bool FOGTurnBattle::TryResolveLuminousRegisteredFieldContest(
     // A World authority entitlement can be revoked while its field is active.
     // Re-read canonical Registry/current MR/World ownership at every contest;
     // successful activation is not permanent permission for later effects.
-    if(!LuminousFieldEligibility ||
-       !LuminousFieldEligibility(*Owner,Field->OwnerFantasmId,OutError))
+    if(!LegacyLuminousState().LuminousFieldEligibility ||
+       !LegacyLuminousState().LuminousFieldEligibility(*Owner,Field->OwnerFantasmId,OutError))
     {
         if(OutError.IsEmpty())
             OutError=TEXT("Fantasm authority or World ownership no longer valid.");
         return false;
     }
     const int32 CurrentAction=bBase
-        ? LuminousBaseStates.FindRef(Contest.OwnerManifestationId).OwnerActions
-        : LuminousAlterStates.FindRef(Contest.OwnerManifestationId).OwnerActions;
+        ? LegacyLuminousState().LuminousBaseStates.FindRef(Contest.OwnerManifestationId).OwnerActions
+        : LegacyLuminousState().LuminousAlterStates.FindRef(Contest.OwnerManifestationId).OwnerActions;
     if(CurrentAction>Field->ExpiresBeforeOwnerAction ||
        CurrentAction<Field->ActivatedOwnerAction)
     {
@@ -188,7 +191,7 @@ bool FOGTurnBattle::TryResolveLuminousRegisteredFieldContest(
     // Native registered-effect source must re-derive provenance, instance,
     // spatial footprint, observation, rule family and both priority values.
     // Caller-supplied booleans and priorities are not authority by themselves.
-    if(!LuminousRegisteredContestEvidence(Contest,OutError))
+    if(!LegacyLuminousState().LuminousRegisteredContestEvidence(Contest,OutError))
     {
         if(OutError.IsEmpty())
             OutError=TEXT("No live registered instance/World priority proof for this contest.");
@@ -198,9 +201,9 @@ bool FOGTurnBattle::TryResolveLuminousRegisteredFieldContest(
     int32 Cost=0;
     bool bChargeOnFailedContest=false;
     FLuminousBaseBattleRuntime* BaseState=
-        bBase?LuminousBaseStates.Find(Contest.OwnerManifestationId):nullptr;
+        bBase?LegacyLuminousState().LuminousBaseStates.Find(Contest.OwnerManifestationId):nullptr;
     FLuminousAlterBattleRuntime* AlterState=
-        bBase?nullptr:LuminousAlterStates.Find(Contest.OwnerManifestationId);
+        bBase?nullptr:LegacyLuminousState().LuminousAlterStates.Find(Contest.OwnerManifestationId);
     if(bBase && !BaseState || !bBase && !AlterState)
     {
         OutError=TEXT("Field owner has no corresponding Manifestation-specific resource state.");

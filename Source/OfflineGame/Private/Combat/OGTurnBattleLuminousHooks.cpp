@@ -1,4 +1,4 @@
-#include "Combat/OGTurnBattle.h"
+#include "OGLegacyLuminousCombatState.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonReader.h"
 
@@ -11,14 +11,14 @@ bool FOGTurnBattle::ReadLuminousResourceProjection(const FOGEntityId& UnitId,
     if (Unit->SkillSet.ActiveSkills.Contains(FOGContentId(TEXT("combat:luminous_valentine.base.skill.scarlet_cadence"))))
     {
         const FLuminousBaseBattleRuntime Default;
-        const auto* Stored=LuminousBaseStates.Find(UnitId);
+        const auto* Stored=LegacyLuminousState().LuminousBaseStates.Find(UnitId);
         const auto& Runtime=Stored?*Stored:Default;
         Resource=Runtime.ScarletReserve; Charge=Runtime.UltimateChargePercent; OwnerActions=Runtime.OwnerActions; return true;
     }
     if (Unit->SkillSet.ActiveSkills.Contains(FOGContentId(TEXT("combat:luminous_valentine.alter.active_1"))))
     {
         const FLuminousAlterBattleRuntime Default;
-        const auto* Stored=LuminousAlterStates.Find(UnitId);
+        const auto* Stored=LegacyLuminousState().LuminousAlterStates.Find(UnitId);
         const auto& Runtime=Stored?*Stored:Default;
         Resource=Runtime.RedTithe; Charge=Runtime.UltimateChargePercent; OwnerActions=Runtime.OwnerActions; return true;
     }
@@ -33,13 +33,13 @@ void FOGTurnBattle::ApplyLuminousBeforeSchedule(const FOGResolvedCombatAction& A
     // the owner's Night attunement is active. Apply it to the actual
     // next-action timeline, never merely to a temporary damage stat.
     if(const FLuminousBaseBattleRuntime* S=
-           LuminousBaseStates.Find(Source.UnitEntityId))
+           LegacyLuminousState().LuminousBaseStates.Find(Source.UnitEntityId))
         if(S->bAttunementActive && !S->bDayAttunement)
             AuthoredDelay=FMath::Max<int64>(1,AuthoredDelay*10000/10800);
     if(Action.SkillId==FOGContentId(
             TEXT("combat:luminous_valentine.base.skill.scarlet_cadence")))
         if(FLuminousBaseBattleRuntime* S=
-               LuminousBaseStates.Find(Source.UnitEntityId))
+               LegacyLuminousState().LuminousBaseStates.Find(Source.UnitEntityId))
             if(S->bNextScarletCadenceDelayReduction)
             {
                 AuthoredDelay=FMath::Max<int64>(1,
@@ -55,7 +55,7 @@ void FOGTurnBattle::ApplyLuminousAfterOwnerAction(const FOGResolvedCombatAction&
     // The executor runs after timeline scheduling: adjust the real recorded
     // NextActionValue here (never a cosmetic Cobalt speed variable).
         if(FLuminousAlterBattleRuntime* Alter=
-               LuminousAlterStates.Find(Source.UnitEntityId))
+               LegacyLuminousState().LuminousAlterStates.Find(Source.UnitEntityId))
             if(Alter->bPursuitDelayPending)
             {
                 const int64 Remaining=FMath::Max<int64>(
@@ -79,14 +79,14 @@ void FOGTurnBattle::ObserveLuminousAction(const FOGResolvedCombatAction& Action,
     if(Observer.SkillSet.ActiveSkills.Contains(FOGContentId(
         TEXT("combat:luminous_valentine.base.skill.scarlet_cadence"))))
     {
-        Witnessed=&LuminousBaseStates.FindOrAdd(
+        Witnessed=&LegacyLuminousState().LuminousBaseStates.FindOrAdd(
             BeneficiaryId).ObservedEnemyContentIds;
         Capacity=16; // Observation capacity != copied-technique limit 1.
     }
     else if(Observer.SkillSet.ActiveSkills.Contains(FOGContentId(
         TEXT("combat:luminous_valentine.alter.active_1"))))
     {
-        Witnessed=&LuminousAlterStates.FindOrAdd(
+        Witnessed=&LegacyLuminousState().LuminousAlterStates.FindOrAdd(
             BeneficiaryId).ObservedEnemyContentIds;
         Capacity=3;
     }
@@ -112,19 +112,19 @@ void FOGTurnBattle::ApplyLuminousDamageModifiers(const FOGEntityId& TargetUnitId
     if (DawnReduction>0) Amount=FOGLargeNumber::ScaleByBasisPoints(Amount,10000-DawnReduction);
     Absorbed=FOGLargeNumber();
     TArray<int32> BarrierIndices;
-    for(int32 I=0;I<LuminousDawnBarriers.Num();++I)
-        if(LuminousDawnBarriers[I].Beneficiary==TargetUnitId)
+    for(int32 I=0;I<LegacyLuminousState().LuminousDawnBarriers.Num();++I)
+        if(LegacyLuminousState().LuminousDawnBarriers[I].Beneficiary==TargetUnitId)
             BarrierIndices.Add(I);
     BarrierIndices.Sort([this](int32 A,int32 B)
     {
-        return LuminousDawnBarriers[A].GrantingManifestation.ToString() <
-               LuminousDawnBarriers[B].GrantingManifestation.ToString();
+        return LegacyLuminousState().LuminousDawnBarriers[A].GrantingManifestation.ToString() <
+               LegacyLuminousState().LuminousDawnBarriers[B].GrantingManifestation.ToString();
     });
     for(const int32 I:BarrierIndices)
     {
-        FLuminousDawnBarrier& Barrier=LuminousDawnBarriers[I];
+        FLuminousDawnBarrier& Barrier=LegacyLuminousState().LuminousDawnBarriers[I];
         const FLuminousBaseBattleRuntime* OwnerState=
-            LuminousBaseStates.Find(Barrier.GrantingManifestation);
+            LegacyLuminousState().LuminousBaseStates.Find(Barrier.GrantingManifestation);
         if(!OwnerState || OwnerState->OwnerActions>Barrier.ExpiresAfterOwnerAction ||
            FOGLargeNumber::Compare(Barrier.Remaining,FOGLargeNumber())<=0 ||
            Amount.IsZero())

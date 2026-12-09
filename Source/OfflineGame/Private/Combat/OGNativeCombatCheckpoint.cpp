@@ -1,5 +1,6 @@
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGNativeCombatMechanism.h"
+#include "OGCombatCheckpointFields.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
@@ -8,72 +9,9 @@
 
 namespace
 {
-constexpr int32 CheckpointVersion=2;
-enum ECallbackRequirement : uint32 { IdentityCallback=1,ConditionCallback=2,RankCallback=4,BloodCallback=8,
-    RevivalCallback=16,FieldCallback=32,ContestCallback=64 };
+constexpr int32 CheckpointVersion=3;
+enum ECallbackRequirement : uint32 { IdentityCallback=1,ConditionCallback=2,RankCallback=4 };
 constexpr int32 MaximumCheckpointBytes=16*1024*1024;
-constexpr int32 MaximumRows=100000;
-class FCheckpointFields
-{
-public:
-    explicit FCheckpointFields(FArchive& In):Ar(In) {}
-    FArchive& Ar;
-    template<class T> auto Field(T& V)->decltype(T::StaticStruct(),void())
-    { T::StaticStruct()->SerializeItem(Ar,&V,nullptr); }
-    void Field(FString& V) { Ar<<V; }
-    void Field(FName& V) { Ar<<V; }
-    void Field(int32& V) { Ar<<V; }
-    void Field(uint32& V) { Ar<<V; }
-    void Field(uint8& V) { Ar<<V; }
-    void Field(int64& V) { Ar<<V; }
-    void Field(uint64& V) { Ar<<V; }
-    void Field(bool& V) { Ar<<V; }
-    int32 Count(int32 Saving)
-    {
-        int32 N=Saving; Ar<<N;
-        if (N<0 || N>MaximumRows) { Ar.SetError(); return 0; }
-        return N;
-    }
-    template<class T,class F> void ArrayWith(TArray<T>& Values,F SerializeValue)
-    {
-        const int32 N=Count(Values.Num());
-        if (Ar.IsLoading()) Values.SetNum(N);
-        for (auto& Value:Values) { if (Ar.IsError()) break; SerializeValue(Value); }
-    }
-    template<class T> void Array(TArray<T>& Values)
-    {
-        const int32 N=Count(Values.Num());
-        if (Ar.IsLoading()) Values.SetNum(N);
-        for (auto& Value:Values) { if (Ar.IsError()) break; Field(Value); }
-    }
-    template<class T> void Set(TSet<T>& Values)
-    {
-        const int32 N=Count(Values.Num());
-        if (Ar.IsLoading())
-        {
-            Values.Reset();
-            for (int32 I=0;I<N && !Ar.IsError();++I)
-            { T V{}; Field(V); if (Values.Contains(V)) Ar.SetError(); else Values.Add(MoveTemp(V)); }
-        }
-        else for (auto& V:Values) Field(V);
-    }
-    template<class K,class V,class F> void MapWith(TMap<K,V>& Values,F SerializeValue)
-    {
-        const int32 N=Count(Values.Num());
-        if (Ar.IsLoading())
-        {
-            Values.Reset();
-            for (int32 I=0;I<N && !Ar.IsError();++I)
-            {
-                K Key{}; V Value{}; Field(Key); SerializeValue(Value);
-                if (Values.Contains(Key)) Ar.SetError(); else Values.Add(MoveTemp(Key),MoveTemp(Value));
-            }
-        }
-        else for (auto& Pair:Values) { Field(Pair.Key); SerializeValue(Pair.Value); }
-    }
-    template<class K,class V> void Map(TMap<K,V>& Values)
-    { MapWith(Values,[&](V& Value){Field(Value);}); }
-};
 }
 
 // Friend access is limited to this exact checkpoint codec. No gameplay callbacks
@@ -91,10 +29,6 @@ public:
         if (B.IdentityContext.Override) Mask|=IdentityCallback;
         if (B.NativeFallbackConditions || B.TriggerRuntime.ConditionEvaluator) Mask|=ConditionCallback;
         if (B.RankSuppressionResolver) Mask|=RankCallback;
-        if (B.LuminousBloodEligibility) Mask|=BloodCallback;
-        if (B.LuminousRevivalEligibility) Mask|=RevivalCallback;
-        if (B.LuminousFieldEligibility) Mask|=FieldCallback;
-        if (B.LuminousRegisteredContestEvidence) Mask|=ContestCallback;
         return Mask;
     }
     static bool Supported(const FOGTurnBattle& B,FString& Error)
@@ -103,9 +37,12 @@ public:
             !B.PendingTriggeredActions.IsEmpty() || !B.OutstandingTriggeredActionSequences.IsEmpty() ||
             !B.PendingDefeatedUnitIds.IsEmpty() || !B.TriggerRuntime.QueuedActions.IsEmpty())
         { Error=TEXT("Encounter checkpoint requires a fully settled action boundary."); return false; }
+        for (const auto& Pair:B.MechanismStates)
+            if (!Pair.Value.Value || !Pair.Value.Value->IsSettled())
+            { Error=TEXT("Encounter mechanism has an unsettled state transaction."); return false; }
         return true;
     }
-    static void Serialize(FOGTurnBattle& B,FArchive& Archive,int32 Version,uint32& Required)
+    static bool Serialize(FOGTurnBattle& B,FArchive& Archive,int32 Version,uint32& Required,FString& Error)
     {
         FCheckpointFields F(Archive);
         F.Field(B.State); F.Field(B.bRequireNativeExecutors); F.Field(B.NativeAbilityRevision);
@@ -125,40 +62,61 @@ public:
         F.Map(B.LastEffectiveHpDamage);
         F.Array(B.Log.Events); F.Field(B.Log.NextSequence);
         F.Array(B.TriggerRuntime.Bindings); F.Field(B.TriggerRuntime.NextQueueSequence);
-        if (Version<2) return; // Original generic images retain their exact prefix.
-        F.Field(Required); F.Field(B.AcceptedBleedFamilyId);
-        F.MapWith(B.LuminousFields,[&](auto& V)
+        if (Version<2) return !Archive.IsError(); // Original generic images retain their exact prefix.
+        F.Field(Required);
+        if (Version==2)
         {
-            F.Field(V.OwnerFantasmId); F.Field(V.ActivatedOwnerAction); F.Field(V.ExpiresBeforeOwnerAction);
-            F.Field(V.BaseNocturneSuccessfulTargetCount); F.Set(V.NocturneConsumedTargets); F.Set(V.RekindledAllies);
-            F.Field(V.bLastRoseUsed); F.Field(V.AlterBloodReversalSuccessCount); F.Set(V.AlterThornConsumedTargets);
-            F.Field(V.bAlterMirrorDebtUsed); F.Set(V.AlterNegationRefundedCategories);
-        });
-        F.MapWith(B.LuminousBaseStates,[&](auto& V)
+            if (!Archive.IsLoading() || (Required&~uint32(127))!=0 ||
+                !FOGNativeCombatMechanisms::DecodeLegacyCheckpointV2(Archive,Required,B,Error)) return false;
+            Required&=7u; // Legacy adapter owns the remaining callback requirements.
+            return !Archive.IsError();
+        }
+        // v3: separately versioned typed state blocks, no character-specific
+        // slots or callbacks in the canonical checkpoint envelope.
+        int32 Count=F.Count(B.MechanismStates.Num());
+        if (Archive.IsLoading())
         {
-            F.Field(V.ScarletReserve); F.Field(V.UltimateChargePercent); F.Field(V.bRevivalUsed);
-            F.Field(V.RevivalAfterglowExpiresOwnerAction); F.Field(V.MercifulEdgeExpiresOwnerAction);
-            F.Field(V.LastNightExecutionChargeOwnerAction); F.Field(V.bDayAttunement); F.Field(V.bAttunementActive);
-            F.Field(V.AttunementExpiryAction); F.Field(V.NextA2ReadyOwnerAction); F.Field(V.NextA3ReadyOwnerAction);
-            F.Field(V.DiscountNextA2Reserve); F.Field(V.bNextScarletCadenceDelayReduction); F.Field(V.LastBleedReserveOwnerAction);
-            F.Set(V.PendingFourMarkTargetBonus); F.Set(V.EclipseClaimTargets); F.Map(V.EclipseClaimExpiryOwnerAction);
-            F.Field(V.bAllyRevivalSpent); F.Field(V.PreparedCovenantTarget); F.Field(V.CovenantExpiryOwnerAction);
-            F.Field(V.PreparedDayUltimateRevivalTarget); F.Field(V.DayUltimateRevivalExpiryOwnerAction); F.Field(V.OwnerActions);
-            F.Map(V.HemalMarks); F.Map(V.HemalMarkExpiryOwnerAction); F.Map(V.HemorrhageStacks); F.Map(V.HemorrhageEndOwnerAction);
-            F.Map(V.BlessingExpiry); F.Map(V.BlessingCategory); F.Field(V.DawnOathExpiry); F.Map(V.DawnOathByBeneficiary);
-            F.Field(V.NextFantasmReadyOwnerAction); F.Array(V.ObservedEnemyContentIds);
-        });
-        F.MapWith(B.LuminousAlterStates,[&](auto& V)
+            B.MechanismStates.Reset();
+            for (int32 I=0;I<Count && !Archive.IsError();++I)
+            {
+                FName Id; int32 StateVersion=0,Length=0;
+                F.Field(Id); F.Field(StateVersion); F.Field(Length);
+                const auto* Authority=FOGNativeCombatMechanisms::FindAuthority(Id);
+                if (!Authority || !Authority->CreateState || B.MechanismStates.Contains(Id) ||
+                    StateVersion<Authority->MinimumReadableVersion || StateVersion>Authority->Version ||
+                    Length<0 || Length>MaximumCheckpointBytes || Length>Archive.TotalSize()-Archive.Tell())
+                { Error=TEXT("Checkpoint needs an installed compatible mechanism state codec: ")+Id.ToString(); return false; }
+                TArray<uint8> Bytes; Bytes.SetNumUninitialized(Length);
+                if (Length) Archive.Serialize(Bytes.GetData(),Length);
+                auto Value=Authority->CreateState();
+                FMemoryReader Memory(Bytes,true); FObjectAndNameAsStringProxyArchive Child(Memory,false);
+                if (!Value || !Value->SerializeCheckpoint(Child,StateVersion,Error) ||
+                    Child.IsError() || Memory.Tell()!=Memory.TotalSize())
+                { if (Error.IsEmpty()) Error=TEXT("Cannot decode exact mechanism state: ")+Id.ToString(); return false; }
+                FOGNativeCombatExtensionSlot Slot; Slot.Value=MoveTemp(Value);
+                B.MechanismStates.Add(Id,MoveTemp(Slot));
+            }
+        }
+        else
         {
-            F.Field(V.RedTithe); F.Field(V.UltimateChargePercent); F.Field(V.OwnerActions); F.Field(V.MartyrMomentum);
-            F.Field(V.MomentumExpiresOwnerAction); F.Field(V.MartyrStanceExpires); F.Field(V.bMartyrNextFinisherPending);
-            F.Field(V.DeathPriceExpiresOwnerAction); F.Field(V.EucharistNextAvailableAction); F.Field(V.CommunionNextAvailableAction);
-            F.Field(V.bSelfRevived); F.Field(V.LastPursuitOwnerAction); F.Field(V.bPursuitDelayPending);
-            F.Array(V.ObservedEnemyContentIds); F.Map(V.RuptureSeals); F.Map(V.SealExpiryOwnerAction);
-            F.Map(V.SeveringWounds); F.Map(V.WoundExpiryOwnerAction);
-        });
-        F.ArrayWith(B.LuminousDawnBarriers,[&](auto& V)
-        { F.Field(V.GrantingManifestation); F.Field(V.Beneficiary); F.Field(V.Remaining); F.Field(V.ExpiresAfterOwnerAction); });
+            TArray<FName> Ids; B.MechanismStates.GetKeys(Ids);
+            Ids.Sort([](FName A,FName C){return A.ToString()<C.ToString();});
+            for (FName Id:Ids)
+            {
+                const auto* Authority=FOGNativeCombatMechanisms::FindAuthority(Id);
+                auto& Slot=B.MechanismStates.FindChecked(Id);
+                if (!Authority || !Authority->CreateState || !Slot.Value)
+                { Error=TEXT("Encounter mechanism state codec disappeared: ")+Id.ToString(); return false; }
+                int32 StateVersion=Authority->Version;
+                TArray<uint8> Bytes; FMemoryWriter Memory(Bytes,true); FObjectAndNameAsStringProxyArchive Child(Memory,false);
+                if (!Slot.Value->SerializeCheckpoint(Child,StateVersion,Error) || Child.IsError() ||
+                    Bytes.Num()>MaximumCheckpointBytes) return false;
+                int32 Length=Bytes.Num();
+                F.Field(Id); F.Field(StateVersion); F.Field(Length);
+                if (Length) Archive.Serialize(Bytes.GetData(),Length);
+            }
+        }
+        return !Archive.IsError();
     }
     static bool Validate(const FOGTurnBattle& B,FString& Error)
     {
@@ -231,6 +189,9 @@ public:
         int64 Previous=-1;
         for (const auto& E:B.Log.Events)
         { if (E.Sequence<=Previous || E.Sequence>=B.Log.NextSequence) return Bad(); Previous=E.Sequence; }
+        if (!B.ValidateMechanismStateClosure(Error)) return false;
+        for (const auto& Pair:B.MechanismStates)
+            if (!Pair.Value.Value->Validate(B,Error)) return false;
         return ValidateLocalIdentityExclusivity(S.Units,B.IdentityContext,Error);
     }
 };
@@ -246,9 +207,9 @@ bool FOGTurnBattle::ExportNativeCheckpoint(TArray<uint8>& Out,FString& Error) co
     TArray<uint8> Payload;
     FMemoryWriter Memory(Payload,true); FObjectAndNameAsStringProxyArchive Archive(Memory,false);
     uint32 Required=FOGNativeCombatCheckpointCodec::Requirements(Snapshot);
-    FOGNativeCombatCheckpointCodec::Serialize(Snapshot,Archive,CheckpointVersion,Required);
-    if (Archive.IsError() || Payload.IsEmpty() || Payload.Num()>MaximumCheckpointBytes)
-    { Error=TEXT("Cannot serialize the native encounter checkpoint."); return false; }
+    if (!FOGNativeCombatCheckpointCodec::Serialize(Snapshot,Archive,CheckpointVersion,Required,Error) ||
+        Archive.IsError() || Payload.IsEmpty() || Payload.Num()>MaximumCheckpointBytes)
+    { if (Error.IsEmpty()) Error=TEXT("Cannot serialize the native encounter checkpoint."); return false; }
     FMemoryWriter Envelope(Out,true);
     int32 Version=CheckpointVersion; uint32 Crc=FCrc::MemCrc32(Payload.GetData(),Payload.Num());
     Envelope<<Version; Envelope<<Crc; Envelope.Serialize(Payload.GetData(),Payload.Num());
@@ -266,31 +227,27 @@ bool FOGTurnBattle::RestoreNativeCheckpointWithBindings(const TArray<uint8>& Byt
     { Error=TEXT("Native encounter checkpoint size is invalid."); return false; }
     FMemoryReader Envelope(Bytes,true); int32 Version=0; uint32 Crc=0;
     Envelope<<Version; Envelope<<Crc;
-    if ((Version!=1 && Version!=CheckpointVersion) || Crc!=FCrc::MemCrc32(Bytes.GetData()+8,Bytes.Num()-8))
+    if ((Version<1 || Version>CheckpointVersion) || Crc!=FCrc::MemCrc32(Bytes.GetData()+8,Bytes.Num()-8))
     { Error=TEXT("Native encounter checkpoint version or integrity differs; saved bytes preserved."); return false; }
     TArray<uint8> Payload; Payload.Append(Bytes.GetData()+8,Bytes.Num()-8);
     FMemoryReader Memory(Payload,true); FObjectAndNameAsStringProxyArchive Archive(Memory,false);
     FOGTurnBattle Candidate; uint32 Required=0;
-    FOGNativeCombatCheckpointCodec::Serialize(Candidate,Archive,Version,Required);
-    if (Archive.IsError() || Memory.Tell()!=Memory.TotalSize() || (Required&~uint32(127))!=0)
-    { Error=TEXT("Native encounter checkpoint could not be decoded atomically."); return false; }
-    const bool SpecializedState=!Candidate.LuminousBaseStates.IsEmpty() || !Candidate.LuminousAlterStates.IsEmpty() ||
-        !Candidate.LuminousFields.IsEmpty() || !Candidate.LuminousDawnBarriers.IsEmpty() ||
-        Candidate.State.Units.ContainsByPredicate([](const auto& U){return FOGNativeCombatMechanisms::Has(U);});
+    if (!FOGNativeCombatCheckpointCodec::Serialize(Candidate,Archive,Version,Required,Error) ||
+        Archive.IsError() || Memory.Tell()!=Memory.TotalSize() || (Required&~uint32(7))!=0)
+    { if (Error.IsEmpty()) Error=TEXT("Native encounter checkpoint could not be decoded atomically."); return false; }
+    const bool SpecializedState=!FOGNativeCombatMechanisms::ActiveAuthorities(Candidate.State.Units).IsEmpty();
+    if (!Candidate.ValidateMechanismStateClosure(Error)) return false;
     if ((SpecializedState && !Bindings.RebindSpecialized) ||
         ((Required&IdentityCallback) && !Bindings.Identity.Override) ||
         ((Required&ConditionCallback) && !Bindings.Conditions) ||
-        ((Required&RankCallback) && !Bindings.Rank) ||
-        ((Required&(BloodCallback|RevivalCallback|FieldCallback|ContestCallback)) && !Bindings.RebindSpecialized))
+        ((Required&RankCallback) && !Bindings.Rank))
     { Error=TEXT("Installed native recovery provider has not rebuilt all required callback authority."); return false; }
     Candidate.IdentityContext=MoveTemp(Bindings.Identity);
     Candidate.NativeFallbackConditions=Bindings.Conditions;
     Candidate.TriggerRuntime.SetConditionEvaluator(MoveTemp(Bindings.Conditions));
     Candidate.RankSuppressionResolver=MoveTemp(Bindings.Rank);
-    const auto ExpectedBleed=Candidate.AcceptedBleedFamilyId;
     if (Bindings.RebindSpecialized && !Bindings.RebindSpecialized(Candidate,Error)) return false;
-    if ((FOGNativeCombatCheckpointCodec::Requirements(Candidate)&Required)!=Required ||
-        (ExpectedBleed.IsValid() && Candidate.AcceptedBleedFamilyId!=ExpectedBleed))
+    if ((FOGNativeCombatCheckpointCodec::Requirements(Candidate)&Required)!=Required)
     { Error=TEXT("Restored callback authority differs from the captured native contract."); return false; }
     if (!FOGNativeCombatCheckpointCodec::Validate(Candidate,Error))
     { if (Error.IsEmpty()) Error=TEXT("Native encounter checkpoint validation failed."); return false; }

@@ -1,4 +1,4 @@
-#include "Combat/OGTurnBattle.h"
+#include "OGLegacyLuminousCombatState.h"
 #include "Combat/OGApprovedLuminousSourceKit.h"
 #include "Combat/OGCombatMath.h"
 #include "Random/OGDeterministicRng.h"
@@ -155,7 +155,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
         }
     }
     FLuminousBaseBattleRuntime& StateOfOwner=
-        LuminousBaseStates.FindOrAdd(Source.UnitEntityId);
+        LegacyLuminousState().LuminousBaseStates.FindOrAdd(Source.UnitEntityId);
     const int32 ChargeCost=bUlt
         ? (UltimateBranch==TEXT("day")?Kit.DayUltimateCostPercent:Kit.NightUltimateCostPercent)
         : 0;
@@ -214,7 +214,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
         if(!bStoredBlood)
             for(const FOGEntityId& Id:Action.TargetUnitIds)
                 if(!IsLuminousBloodStatusEligible(
-                    Source.UnitEntityId,Id,AcceptedBleedFamilyId))
+                    Source.UnitEntityId,Id,LegacyLuminousState().AcceptedBleedFamilyId))
                 {
                     bA2NeedsBloodlessCost=true;
                     break;
@@ -358,7 +358,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
     TSet<FOGEntityId> BloodEligible;
     for(const FOGEntityId& TargetId:Action.TargetUnitIds)
         if(IsLuminousBloodStatusEligible(Source.UnitEntityId,TargetId,
-            AcceptedBleedFamilyId))
+            LegacyLuminousState().AcceptedBleedFamilyId))
             BloodEligible.Add(TargetId);
 
     const uint64 Seed=static_cast<uint64>(
@@ -673,7 +673,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
 void FOGTurnBattle::TryResolveApprovedLuminousBaseRevival(
     const FOGEntityId& UnitId)
 {
-    FLuminousBaseBattleRuntime* Runtime=LuminousBaseStates.Find(UnitId);
+    FLuminousBaseBattleRuntime* Runtime=LegacyLuminousState().LuminousBaseStates.Find(UnitId);
     FOGCombatUnitState* Unit=FindMutableUnit(UnitId);
     if(!Runtime || !Unit || !IsBaseLuminous(*Unit) ||
        Runtime->bRevivalUsed || Runtime->ScarletReserve<40 ||
@@ -705,14 +705,14 @@ void FOGTurnBattle::TryResolveApprovedLuminousAllyCovenant(
        Target->OccupiedLaneIndex==INDEX_NONE)return;
     // Multiple eligible Manifestations resolve in stable GUID order.
     TArray<FOGEntityId> Owners;
-    LuminousBaseStates.GetKeys(Owners);
+    LegacyLuminousState().LuminousBaseStates.GetKeys(Owners);
     Owners.Sort([](const FOGEntityId& A,const FOGEntityId& B)
     {
         return A.ToString()<B.ToString();
     });
     for(const FOGEntityId& OwnerId:Owners)
     {
-        FLuminousBaseBattleRuntime* S=LuminousBaseStates.Find(OwnerId);
+        FLuminousBaseBattleRuntime* S=LegacyLuminousState().LuminousBaseStates.Find(OwnerId);
         const FOGCombatUnitState* Owner=FindUnit(OwnerId);
         if(!S || !Owner || !Owner->IsAlive() || !IsBaseLuminous(*Owner) ||
            S->bAllyRevivalSpent ||
@@ -752,7 +752,7 @@ void FOGTurnBattle::GrantAuthoredDawnOverhealBarrier(
     const FOGEntityId& OwnerId,const FOGEntityId& BeneficiaryId,
     const FOGLargeNumber& ExcessHealing)
 {
-    FLuminousBaseBattleRuntime* OwnerState=LuminousBaseStates.Find(OwnerId);
+    FLuminousBaseBattleRuntime* OwnerState=LegacyLuminousState().LuminousBaseStates.Find(OwnerId);
     const FOGCombatUnitState* Target=FindUnit(BeneficiaryId);
     if(!OwnerState || !Target || !Target->IsAlive() ||
        FOGLargeNumber::Compare(ExcessHealing,FOGLargeNumber())<=0)
@@ -761,7 +761,7 @@ void FOGTurnBattle::GrantAuthoredDawnOverhealBarrier(
         Target->Stats.MaxHp,800);
     const FOGLargeNumber Gift=FOGLargeNumber::ScaleByBasisPoints(
         ExcessHealing,4000);
-    for(FLuminousDawnBarrier& Barrier:LuminousDawnBarriers)
+    for(FLuminousDawnBarrier& Barrier:LegacyLuminousState().LuminousDawnBarriers)
         if(Barrier.GrantingManifestation==OwnerId &&
            Barrier.Beneficiary==BeneficiaryId)
         {
@@ -780,5 +780,5 @@ void FOGTurnBattle::GrantAuthoredDawnOverhealBarrier(
     Barrier.Remaining=FOGLargeNumber::Compare(Gift,MaxBarrier)<0
         ?Gift:MaxBarrier;
     Barrier.ExpiresAfterOwnerAction=OwnerState->OwnerActions+2;
-    LuminousDawnBarriers.Add(MoveTemp(Barrier));
+    LegacyLuminousState().LuminousDawnBarriers.Add(MoveTemp(Barrier));
 }

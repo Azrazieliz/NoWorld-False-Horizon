@@ -7,6 +7,7 @@
 #include "Combat/OGCombatTriggerRuntime.h"
 #include "Combat/OGCombatTypes.h"
 #include "Combat/OGNativeCombatAbility.h"
+#include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGNativeCombatPassive.h"
 #include "Combat/OGWorldAbilityDefinition.h"
 #include "Rules/OGRulePriority.h"
@@ -140,6 +141,7 @@ using FOGLuminousRegisteredContestEvidence = TFunction<
     bool(const FOGLuminousRegisteredEffectContest&,FString&)>;
 
 class FOGTurnBattle;
+struct FOGLegacyLuminousCombatState;
 class IOGWorldStore;
 struct FOGWorldEvent;
 /** Fresh native authority supplied by installed code, never deserialized executable callbacks. */
@@ -189,6 +191,11 @@ public:
     bool ReadWorldCastRecovery(const FOGEntityId& Cast,FOGResolvedCombatAction& Root,
         FOGWorldAbilitySpecification& Specification,TSet<int32>& Completed,int64& Started) const;
     const FOGTurnBattleState& GetState() const { return State; }
+    /** Trusted installed C++ mechanisms access only their encounter-local state.
+     * Save content and Blueprint input cannot manufacture extension factories. */
+    FOGNativeCombatExtensionState* FindMechanismState(FName Id);
+    const FOGNativeCombatExtensionState* FindMechanismState(FName Id) const;
+    FOGNativeCombatExtensionState* EnsureMechanismState(FName Id,FString& Error);
     const FOGCombatLog& GetLog() const { return Log; }
 
     // Explicit bridge from the already-authoritative, per-Manifestation
@@ -200,29 +207,11 @@ public:
     int32 GetResolvedLuminousUltimateCharge(
         const FOGEntityId& ManifestationId) const;
 
-    void BindLuminousAuthoritativeStatusGates(
-        FOGLuminousNativeBloodEligibility InBlood,
-        FOGLuminousNativeRevivalEligibility InRevival,
-        FOGContentId InAcceptedBleedFamilyId)
-    {
-        LuminousBloodEligibility=MoveTemp(InBlood);
-        LuminousRevivalEligibility=MoveTemp(InRevival);
-        AcceptedBleedFamilyId=MoveTemp(InAcceptedBleedFamilyId);
-    }
-
-    // Gate 00 Registry/current MR / effect and field ownership gate, provided
-    // by authoritative native runtime. Absent gate means activation DENIED.
-    void BindApprovedLuminousFieldEligibility(
-        FOGLuminousAcceptedFieldEligibility InGate)
-    {
-        LuminousFieldEligibility=MoveTemp(InGate);
-    }
-
-    void BindLuminousRegisteredContestEvidence(
-        FOGLuminousRegisteredContestEvidence InValidator)
-    {
-        LuminousRegisteredContestEvidence=MoveTemp(InValidator);
-    }
+    // Compatibility entry points used by the legacy installed authority.
+    void BindLuminousAuthoritativeStatusGates(FOGLuminousNativeBloodEligibility InBlood,
+        FOGLuminousNativeRevivalEligibility InRevival,FOGContentId InAcceptedBleedFamilyId);
+    void BindApprovedLuminousFieldEligibility(FOGLuminousAcceptedFieldEligibility InGate);
+    void BindLuminousRegisteredContestEvidence(FOGLuminousRegisteredContestEvidence InValidator);
 
     // Registered effect engine supplies one concrete effect instance and a
     // lawful on-success removal callback; no global immunity suppression.
@@ -423,110 +412,19 @@ private:
         const FOGResolvedCombatAction& Action,
         FString& OutError);
 
-    struct FLuminousFieldState
-    {
-        FOGContentId OwnerFantasmId;
-        int32 ActivatedOwnerAction = 0;
-        int32 ExpiresBeforeOwnerAction = INDEX_NONE;
-        int32 BaseNocturneSuccessfulTargetCount = 0;
-        TSet<FOGEntityId> NocturneConsumedTargets;
-        TSet<FOGEntityId> RekindledAllies;
-        bool bLastRoseUsed = false;
-        int32 AlterBloodReversalSuccessCount = 0;
-        TSet<FOGEntityId> AlterThornConsumedTargets;
-        bool bAlterMirrorDebtUsed = false;
-        TSet<uint8> AlterNegationRefundedCategories;
-    };
-    TMap<FOGEntityId,FLuminousFieldState> LuminousFields;
-    FOGLuminousAcceptedFieldEligibility LuminousFieldEligibility;
-    FOGLuminousRegisteredContestEvidence LuminousRegisteredContestEvidence;
-    FOGLuminousNativeBloodEligibility LuminousBloodEligibility;
-    FOGLuminousNativeRevivalEligibility LuminousRevivalEligibility;
-    FOGContentId AcceptedBleedFamilyId;
-    bool IsLuminousBloodStatusEligible(
-        const FOGEntityId& AttackerId,
-        const FOGEntityId& TargetId,
-        const FOGContentId& StatusFamily) const
-    {
-        // Bleed family ID must be provided from installed Registry; a
-        // hand-made draft token is not permission to create blood statuses.
-        if(!LuminousBloodEligibility || !AcceptedBleedFamilyId.IsValid() ||
-           StatusFamily!=AcceptedBleedFamilyId)return false;
-        const FOGCombatUnitState* Attacker=FindUnit(AttackerId);
-        const FOGCombatUnitState* Target=FindUnit(TargetId);
-        return Attacker && Target &&
-            LuminousBloodEligibility(*Attacker,*Target,StatusFamily);
-    }
-    bool IsLuminousRevivalEligible(
-        const FOGEntityId& RestoringId,
-        const FOGEntityId& TargetId,
-        bool bAlly) const
-    {
-        if(!LuminousRevivalEligibility)return false;
-        const FOGCombatUnitState* Restoring=FindUnit(RestoringId);
-        const FOGCombatUnitState* Target=FindUnit(TargetId);
-        return Restoring && Target &&
-            LuminousRevivalEligibility(*Restoring,*Target,bAlly);
-    }
+    TMap<FName,FOGNativeCombatExtensionSlot> MechanismStates;
+    bool InitializeMechanismStates(FString& Error);
+    bool ValidateMechanismStateClosure(FString& Error) const;
+    FOGLegacyLuminousCombatState& LegacyLuminousState();
+    const FOGLegacyLuminousCombatState& LegacyLuminousState() const;
+    bool IsLuminousBloodStatusEligible(const FOGEntityId& AttackerId,const FOGEntityId& TargetId,
+        const FOGContentId& StatusFamily) const;
+    bool IsLuminousRevivalEligible(const FOGEntityId& RestoringId,const FOGEntityId& TargetId,bool bAlly) const;
     bool TryActivateLuminousAuthoredField(
         const FOGCombatUnitState& Unit,
         const FOGContentId& ExactFantasmId,
         FString& OutError);
 
-    struct FLuminousBaseBattleRuntime
-    {
-        int32 ScarletReserve = 35;
-        int32 UltimateChargePercent = 0;
-        bool bRevivalUsed = false;
-        int32 RevivalAfterglowExpiresOwnerAction = INDEX_NONE;
-        int32 MercifulEdgeExpiresOwnerAction = INDEX_NONE;
-        int32 LastNightExecutionChargeOwnerAction = INDEX_NONE;
-        bool bDayAttunement = false;
-        bool bAttunementActive = true; // Initial Night from approved Base v6.
-        int32 AttunementExpiryAction = 2;
-        int32 NextA2ReadyOwnerAction = 0;
-        int32 NextA3ReadyOwnerAction = 0;
-        int32 DiscountNextA2Reserve = 0;
-        bool bNextScarletCadenceDelayReduction = false;
-        int32 LastBleedReserveOwnerAction = INDEX_NONE;
-        TSet<FOGEntityId> PendingFourMarkTargetBonus;
-        TSet<FOGEntityId> EclipseClaimTargets;
-        TMap<FOGEntityId,int32> EclipseClaimExpiryOwnerAction;
-        bool bAllyRevivalSpent = false;
-        FOGEntityId PreparedCovenantTarget;
-        int32 CovenantExpiryOwnerAction = -1;
-        // Approved Day Ultimate 35 Reserve/30% ally self-continuity rescue:
-        // a prepared reaction, NOT free post-succession active resurrection.
-        FOGEntityId PreparedDayUltimateRevivalTarget;
-        int32 DayUltimateRevivalExpiryOwnerAction = -1;
-        int32 OwnerActions = 0;
-        TMap<FOGEntityId,int32> HemalMarks;
-        TMap<FOGEntityId,int32> HemalMarkExpiryOwnerAction;
-        TMap<FOGEntityId,int32> HemorrhageStacks;
-        TMap<FOGEntityId,int32> HemorrhageEndOwnerAction;
-        TMap<FOGEntityId,int32> BlessingExpiry;
-        // 1=A3 Benediction/Covenant; 2=Day Ultimate; 2 owner turns.
-        TMap<FOGEntityId,uint8> BlessingCategory;
-        int32 DawnOathExpiry = 0;
-        TMap<FOGEntityId,int32> DawnOathByBeneficiary;
-        int32 NextFantasmReadyOwnerAction = 0;
-        // P6 Twilight Lawkeeper: source ContentIds from actually resolved
-        // enemy actions targeted at this living Manifestation. Observing
-        // is NOT acquiring permission to copy or automatically negate.
-        TArray<FOGContentId> ObservedEnemyContentIds;
-    };
-
-    // Per-Manifestation, per-battle state. Never a shared identity/global meter.
-    TMap<FOGEntityId,FLuminousBaseBattleRuntime> LuminousBaseStates;
-
-    struct FLuminousDawnBarrier
-    {
-        FOGEntityId GrantingManifestation;
-        FOGEntityId Beneficiary;
-        FOGLargeNumber Remaining;
-        int32 ExpiresAfterOwnerAction = INDEX_NONE;
-    };
-    TArray<FLuminousDawnBarrier> LuminousDawnBarriers;
     TMap<FOGEntityId,FOGLargeNumber> LastEffectiveHpDamage;
     void GetApprovedDawnBlessingBps(
         const FOGEntityId& BeneficiaryId,
@@ -540,32 +438,6 @@ private:
         const FOGEntityId& BeneficiaryId,
         const FOGLargeNumber& ExcessHealing);
 
-    struct FLuminousAlterBattleRuntime
-    {
-        int32 RedTithe = 20;
-        int32 UltimateChargePercent = 0;
-        int32 OwnerActions = 0;
-        int32 MartyrMomentum = 0;
-        int32 MomentumExpiresOwnerAction = -1;
-        int32 MartyrStanceExpires = -1;
-        bool bMartyrNextFinisherPending = false;
-        int32 DeathPriceExpiresOwnerAction = -1;
-        int32 EucharistNextAvailableAction = 0;
-        int32 CommunionNextAvailableAction = 0;
-        bool bSelfRevived = false;
-        // Eclipse Harrier P4 Pursuit: once per owner turn after a genuinely
-        // defeated, source-owned bleeding target. Applies to next legal
-        // native action-value scheduling, never generic death events.
-        int32 LastPursuitOwnerAction = -1;
-        bool bPursuitDelayPending = false;
-        // P6 Witness Ledger: last three verified enemy effect ContentIds.
-        TArray<FOGContentId> ObservedEnemyContentIds;
-        TMap<FOGEntityId,int32> RuptureSeals;
-        TMap<FOGEntityId,int32> SealExpiryOwnerAction;
-        TMap<FOGEntityId,int32> SeveringWounds;
-        TMap<FOGEntityId,int32> WoundExpiryOwnerAction;
-    };
-    TMap<FOGEntityId,FLuminousAlterBattleRuntime> LuminousAlterStates;
     bool ExecuteApprovedLuminousAlterAction(
         const FOGResolvedCombatAction& Action,
         FOGCombatUnitState& Source,
@@ -573,8 +445,8 @@ private:
     void TryResolveApprovedLuminousAlterRevival(
         const FOGEntityId& UnitId);
 
-    // Normal healing cannot revive defeated units; only already-authorized
-    // Base or Alter resurrection handlers enter this narrow restoration scope.
+    // Normal healing cannot revive defeated units; only installed authorized
+    // resurrection handlers enter this narrow restoration scope.
     bool bAuthorizedRevivalHealInProgress = false;
     bool ApplyAuthorizedRevivalHealing(
         const FOGEntityId& SourceId,

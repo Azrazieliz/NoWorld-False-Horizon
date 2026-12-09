@@ -24,6 +24,11 @@ bool FOGNativeCombatMechanisms::RegisterAuthority(FOGNativeCombatAuthority A)
     if (A.Id.IsNone() || A.Id==TEXT("core.native") || A.Id==TEXT("core.mechanisms") ||
         A.Version<1 || A.MinimumReadableVersion<1 || A.MinimumReadableVersion>A.Version ||
         !A.Bind || Authorities().Contains(A.Id)) return false;
+    if (A.DecodeLegacyV2)
+    {
+        if (!A.CreateState) return false;
+        for (const auto& Pair:Authorities()) if (Pair.Value.DecodeLegacyV2) return false;
+    }
     if (A.ModifyIncomingDamage)
     {
         if (A.BarrierReceiptKey.IsNone() || A.BarrierReceiptKey==TEXT("amount") ||
@@ -100,6 +105,15 @@ bool FOGNativeCombatMechanisms::BindAuthorities(FOGTurnBattle& Battle,IOGWorldSt
             return false;
     }
     return true;
+}
+
+bool FOGNativeCombatMechanisms::DecodeLegacyCheckpointV2(FArchive& Archive,uint32 Required,
+    FOGTurnBattle& Battle,FString& Error)
+{
+    for (const auto& Pair:Authorities())
+        if (Pair.Value.DecodeLegacyV2) return Pair.Value.DecodeLegacyV2(Archive,Required,Battle,Error);
+    Error=TEXT("The historical encounter checkpoint migration codec is unavailable; saved data is preserved.");
+    return false;
 }
 
 bool FOGNativeCombatMechanisms::IsBuiltinRecoveryProvider(FName Id)
