@@ -669,9 +669,17 @@ bool FOGDefinitionConsumerLeaseTest::RunTest(const FString&)
         Library->AcquireConsumer(TEXT("mesh"),Entry.Id,Definition.Get(),nullptr,F.Error,true).IsValid());
     TestFalse(TEXT("Unregistered optional namespace is not a base fallback (including case aliases)"),
         FOGDefinitionConsumerLease::ForBase(nullptr,FSoftObjectPath(TEXT("/game/noworld/packages/Unknown.Unknown")),F.Error).IsValid());
-    auto Lease=Library->AcquireConsumer(TEXT("mesh"),Entry.Id,Definition.Get(),&Host,F.Error);
+    Edge.MinimumVersion=2;
+    TestTrue(TEXT("Inject dependency drift"),F.Store.UpsertPackageDependency(Edge,F.Error));
+    TestFalse(TEXT("Published consumer refuses a changed closure without mounting"),
+        Library->AcquireConsumer(TEXT("mesh"),Entry.Id,Definition.Get(),&Host,F.Error).IsValid());
+    Edge.MinimumVersion=1;
+    if (!F.Store.UpsertPackageDependency(Edge,F.Error)) return false;
+    const int32 MountedBefore=F.MountCalls.Num();
+    auto Lease=Library->AcquireAssetConsumer(Definition.Get(),&Host,F.Error);
     if (!TestTrue(TEXT("Resolve definition owner and acquire actual dependency closure"),Lease.IsValid())) return false;
     TestTrue(TEXT("Consumer may use its declared native asset"),Lease->ValidateAsset(FSoftObjectPath(Definition.Get()),F.Error));
+    TestEqual(TEXT("Published borrowing performs no new physical mount"),F.MountCalls.Num(),MountedBefore);
     TestFalse(TEXT("Live definition consumer blocks root deactivation"),Host.Deactivate(Root.PackageId,F.Error));
     TestFalse(TEXT("Live definition consumer also blocks dependency deactivation"),Host.Deactivate(Dep.PackageId,F.Error));
     Lease.Reset();

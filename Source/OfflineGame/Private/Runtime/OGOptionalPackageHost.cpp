@@ -259,6 +259,44 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
     return true;
 }
 
+bool FOGOptionalPackageHost::AcquirePublishedConsumer(const FOGContentId& Id,FGuid& OutLease,FString& Error)
+{
+    OutLease.Invalidate(); Error.Reset();
+    if (!IsInGameThread() || bMutatingResidency || Store.IsWriteTransactionActive())
+    { Error=TEXT("Published consumers require a stable committed game-thread residency."); return false; }
+    TSet<FOGContentId> Visiting,Complete;
+    TArray<FOGContentPackageRecord> Ordered;
+    if (!BuildClosure(Id,Visiting,Complete,Ordered,Error)) return false;
+    for (const auto& Record:Ordered)
+    {
+        const auto* Existing=Mounted.Find(Record.PackageId);
+        if (!Existing || !Record.bActivated ||
+            Existing->Record.Version!=Record.Version || Existing->Record.ContentHash!=Record.ContentHash ||
+            Existing->Record.ManifestJson!=Record.ManifestJson || Existing->Record.InstallUri!=Record.InstallUri ||
+            (Existing->Container.Format!=TEXT("embedded") && !Existing->bContentAdmitted))
+        { Error=TEXT("Published consumer does not have the exact active verified snapshot."); return false; }
+        TArray<FOGPackageDependencyRecord> Edges;
+        if (!Store.ListPackageDependencies(Record.PackageId,Edges,Error)) return false;
+        if (Edges.Num()!=Existing->Dependencies.Num())
+        { Error=TEXT("Published consumer dependency graph changed."); return false; }
+        for (const auto& Edge:Edges)
+        {
+            const int32* Minimum=Existing->Dependencies.Find(Edge.DependencyPackageId);
+            if (!Minimum || *Minimum!=Edge.MinimumVersion)
+            { Error=TEXT("Published consumer dependency requirements changed."); return false; }
+        }
+        // Every member is the exact snapshot verified at initial admission.
+        // This path is not a new verification or installation decision.
+        if (Existing->LeaseCount==MAX_int32)
+        { Error=TEXT("Native consumer lease count exhausted."); return false; }
+    }
+    TArray<FOGContentId> Closure;
+    for (const auto& Record:Ordered)
+    { ++Mounted.FindChecked(Record.PackageId).LeaseCount; Closure.Add(Record.PackageId); }
+    OutLease=FGuid::NewGuid();
+    Leases.Add(OutLease,MoveTemp(Closure)); return true;
+}
+
 bool FOGOptionalPackageHost::Release(const FGuid& Lease, FString& Error)
 {
     Error.Reset();

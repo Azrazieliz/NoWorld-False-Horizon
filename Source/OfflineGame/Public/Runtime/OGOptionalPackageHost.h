@@ -68,6 +68,9 @@ public:
         FOGOptionalPackageEngineAdapter InTestEngine);
 #endif
     bool Acquire(const FOGContentId& PackageId, FGuid& OutLease, FString& OutError);
+    /** Borrow an already verified, published, canonically active native snapshot.
+     * Never mount, activate, reverify files or republish definitions in a hot consumer path. */
+    bool AcquirePublishedConsumer(const FOGContentId& PackageId,FGuid& OutLease,FString& OutError);
     bool RequiresContainer(const FOGContentId& PackageId, bool& OutRequired, FString& OutError) const;
     /** Declaration provenance only: no residency, activation, or byte-verification grant. */
     bool AuthenticateExternalDeclaration(const FOGContentPackageRecord& Record,FString& OutError) const;

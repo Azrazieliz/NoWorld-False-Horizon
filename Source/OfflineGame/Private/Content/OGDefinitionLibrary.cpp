@@ -514,14 +514,38 @@ TUniquePtr<FOGDefinitionConsumerLease> UOGDefinitionLibrary::AcquireConsumer(FNa
     if (Owner.IsValid())
     {
         if (!Host) { Error=TEXT("Package-owned definition requires its runtime host."); return nullptr; }
-        if (!Host->Acquire(Owner,Result->Lease,Error)) return nullptr;
-        // Publication and activation can invoke callbacks; never trust the old map pointer.
+        if (!Host->AcquirePublishedConsumer(Owner,Result->Lease,Error)) return nullptr;
+        // Reconfirm the exact published identity, not merely the package lease.
         Found=Entries.Find(EntryKey);
         if (!Found || Found->Asset!=Expected || Found->PackageOwner!=Owner)
         { Error=TEXT("Published definition changed while acquiring its closure."); return nullptr; }
     }
     if (!Result->ValidateAsset(FSoftObjectPath(Expected),Error)) return nullptr;
     return Result;
+}
+TUniquePtr<FOGDefinitionConsumerLease> UOGDefinitionLibrary::AcquireAssetConsumer(
+    UDataAsset* Expected,FOGOptionalPackageHost* Host,FString& Error,bool bAllowUnregisteredBase)
+{
+    Error.Reset();
+    if (!IsInGameThread() || bPublishing || !IsValid(Expected))
+    { Error=TEXT("Asset consumers require stable published definitions."); return nullptr; }
+    EnsureDiscovered();
+    const FResolvedEntry* Found=nullptr;
+    for (const auto& Pair:Entries)
+        if (Pair.Value.Asset==Expected)
+        {
+            if (Found && Found->PackageOwner!=Pair.Value.PackageOwner)
+            { Error=TEXT("Ambiguous published asset ownership."); return nullptr; }
+            Found=&Pair.Value;
+        }
+    if (!Found)
+    {
+        if (bAllowUnregisteredBase) return FOGDefinitionConsumerLease::ForBase(Host,FSoftObjectPath(Expected),Error);
+        Error=TEXT("Asset consumer requires an exact published definition."); return nullptr;
+    }
+    const FName System=Found->Entry.System;
+    const FOGContentId Id=Found->Entry.Id;
+    return AcquireConsumer(System,Id,Expected,Host,Error);
 }
 void UOGDefinitionLibrary::List(FName System,UClass* Class,TArray<UDataAsset*>& Out)
 {

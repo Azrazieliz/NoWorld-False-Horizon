@@ -117,6 +117,9 @@ public:
     /** Resolve ownership from the published entry, not caller package metadata. */
     TUniquePtr<FOGDefinitionConsumerLease> AcquireConsumer(FName System,const FOGContentId& Id,
         UDataAsset* Expected,FOGOptionalPackageHost* Host,FString& Error,bool bAllowUnregisteredBase=false);
+    /** Reverse identity lookup for shared libraries whose original registered key is not a character ID. */
+    TUniquePtr<FOGDefinitionConsumerLease> AcquireAssetConsumer(UDataAsset* Expected,
+        FOGOptionalPackageHost* Host,FString& Error,bool bAllowUnregisteredBase=false);
     int64 GetRevision() const { return Revision; }
     FOGDefinitionLibraryChanged OnDefinitionsChanged;
     /** New subsystem schemas register one adapter; new entries require no code changes. */
