@@ -6,6 +6,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "HAL/FileManager.h"
+#include "HAL/PlatformFileManager.h"
 #include "Misc/AutomationTest.h"
 #include "World/OGWorldRegionManifest.h"
 #include "Misc/FileHelper.h"
@@ -392,9 +393,85 @@ bool FOGOptionalNativeReceiptTest::RunTest(const FString&)
     TestTrue(TEXT("Resolve original after provenance refusal checks"), Callbacks.ResolveContainer(Record, Container, F.Error));
     TestTrue(TEXT("Mutate installed bytes after registration"), FFileHelper::SaveStringToFile(TEXT("tampered bytes"), *Uri));
     TestFalse(TEXT("Receipt metadata alone cannot authorize changed bytes"), Callbacks.VerifyArtifact(Record, Container, F.Error));
+    const FString DamagedUri=Uri;
     TestFalse(TEXT("Imported fake SHA256 cannot mint native install authority"), Provider.InstallVerifiedPak(
         F.Store, FOGTrustedOptionalPackageInstall{Expected.PackageId, 4, FString::ChrN(64, TEXT('0')), TEXT("{}"), 0},
         Source, Uri, F.Error));
+    FOGTrustedOptionalPackageInstall WrongManifest=Expected;
+    WrongManifest.ManifestJson=TEXT("{\"purpose\":\"forged-repair\"}");
+    TestFalse(TEXT("Repair cannot replace a revision's authored manifest"),
+        Provider.InstallVerifiedPak(F.Store,WrongManifest,Source,Uri,F.Error));
+    FOGTrustedOptionalPackageInstall WrongOrder=Expected;
+    WrongOrder.MountOrder=Expected.MountOrder+1;
+    TestFalse(TEXT("Repair cannot alter the authored mount order"),
+        Provider.InstallVerifiedPak(F.Store,WrongOrder,Source,Uri,F.Error));
+    if (!TestTrue(TEXT("Force canonical repair registration failure"),F.Trigger(
+        "CREATE TRIGGER reject_native_repair BEFORE UPDATE OF install_uri ON content_packages "
+        "WHEN NEW.install_uri <> OLD.install_uri BEGIN SELECT RAISE(ABORT, 'fixture repair rejection'); END;"))) return false;
+    TestFalse(TEXT("Repair reports rejected canonical registration"),
+        Provider.InstallVerifiedPak(F.Store,Expected,Source,Uri,F.Error));
+    FOGContentPackageRecord Unchanged;
+    if (!F.Read(Expected.PackageId,Unchanged)) return false;
+    TestEqual(TEXT("Rejected repair leaves the exact canonical URI unchanged"),Unchanged.InstallUri,DamagedUri);
+    TestTrue(TEXT("Damaged original is not destroyed by repair"),IFileManager::Get().FileExists(*DamagedUri));
+    if (!TestTrue(TEXT("Remove repair registration failure"),F.Trigger("DROP TRIGGER reject_native_repair;"))) return false;
+    FOGLocallyInstalledPackageProvider Reopened(FPaths::Combine(F.Root,TEXT("native-authority")));
+    if (!TestTrue(TEXT("Reopened authority recovers the retained verified repair candidate"),
+        Reopened.RestoreVerifiedRevision(F.Store,Expected,Uri,F.Error))) return false;
+    TestFalse(TEXT("Repair uses a distinct managed native path"),FPaths::IsSamePath(Uri,DamagedUri));
+    FOGContentPackageRecord Repaired;
+    if (!F.Read(Expected.PackageId,Repaired)) return false;
+    TestEqual(TEXT("Repair retains exact revision"),Repaired.Version,Record.Version);
+    TestEqual(TEXT("Repair retains trusted manifest"),Repaired.ManifestJson,Record.ManifestJson);
+    TestEqual(TEXT("Repair retains trusted bytes identity"),Repaired.ContentHash,Record.ContentHash);
+    TestTrue(TEXT("Recovered repair resolves and verifies after reopen"),
+        Reopened.ResolveVerifiedInstalledFile(F.Store,Repaired,ManagedPath,F.Error));
+    const FString MissingUri=Uri;
+    if (!TestTrue(TEXT("Simulate missing retained payload"),IFileManager::Get().Delete(*MissingUri))) return false;
+    if (!TestTrue(TEXT("Authentic source reacquires missing exact revision"),
+        Reopened.InstallVerifiedPak(F.Store,Expected,Source,Uri,F.Error))) return false;
+    TestFalse(TEXT("Reacquisition selects newly verified bytes"),FPaths::IsSamePath(Uri,MissingUri));
+    if (!F.Read(Expected.PackageId,Repaired)) return false;
+    TestTrue(TEXT("Reacquired revision verifies"),Reopened.ResolveVerifiedInstalledFile(F.Store,Repaired,ManagedPath,F.Error));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGOptionalVerifiedIndexOwnershipTest,
+    "OfflineGame.Runtime.OptionalPackages.VerifiedIndexControlsDirectAssetAccess",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGOptionalVerifiedIndexOwnershipTest::RunTest(const FString&)
+{
+    FOptionalFixture F;
+    if (!F.Open()) return false;
+    const FString Filename=FPaths::Combine(F.Root,TEXT("ownership-seam.pak"));
+    if (!WriteEmptyIndexedPak(Filename)) return false;
+    TRefCountPtr<FPakFile> Pak=new FPakFile(&FPlatformFileManager::Get().GetPlatformFile(),*Filename,false);
+    if (!TestTrue(TEXT("Callback seam has a real pak identity"),Pak->IsValid())) return false;
+    FOGLocallyInstalledPackageProvider Provider(FPaths::Combine(F.Root,TEXT("native-authority")));
+    auto C=Provider.MakeCallbacks(F.Store);
+    const FOGContentId Owner(TEXT("diagnostic:optional.index_owner"));
+    FOGOptionalPackageContainer Container;
+    Container.Filename=Filename;
+    // This isolates the post-verification callback. These are synthetic
+    // verified-index claims, not evidence that the empty fixture contains a
+    // cooked object or that a native asset was loaded from it.
+    const FString PackageName=TEXT("/Game/NoWorld/OwnershipFixture_")+
+        FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    Container.ClaimedObjectPackages.Add(FName(*PackageName));
+    C.DidMount(Owner,Container,Pak.GetReference());
+    const FSoftObjectPath Path(PackageName+TEXT(".Object"));
+    const FSoftObjectPath Alias(PackageName.ToLower()+TEXT(".Object"));
+    TArray<FOGContentId> Allowed;
+    TestFalse(TEXT("A claimed non-optional-namespace asset cannot fall back to base access"),
+        C.ValidateAssetAccess(Allowed,Path,F.Error));
+    TestFalse(TEXT("Case aliases do not escape the same native package ownership"),
+        C.ValidateAssetAccess(Allowed,Alias,F.Error));
+    Allowed.Add(Owner);
+    TestTrue(TEXT("A verified owner in the closure grants direct asset access"),
+        C.ValidateAssetAccess(Allowed,Path,F.Error));
+    TestTrue(TEXT("Case alias remains owned by the same admitted closure"),
+        C.ValidateAssetAccess(Allowed,Alias,F.Error));
+    C.DidUnmount(Owner);
     return true;
 }
 

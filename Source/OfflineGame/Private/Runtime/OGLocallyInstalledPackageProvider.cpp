@@ -136,6 +136,40 @@ FPakPlatformFile* PakBackend()
 {
     return static_cast<FPakPlatformFile*>(FPlatformFileManager::Get().FindPlatformFile(FPakPlatformFile::GetTypeName()));
 }
+bool IsMountedNativePakPath(const FString& Path)
+{
+    if (FPakPlatformFile* Backend=PakBackend())
+    {
+        TArray<FString> Mounted;
+        Backend->GetMountedPakFilenames(Mounted);
+        for (const FString& Filename:Mounted)
+            if (FPaths::IsSamePath(Normalize(Filename),Path)) return true;
+    }
+    return false;
+}
+
+bool ReadRetainedRevisionCandidates(const FString& Root,const FOGContentPackageRecord& Package,
+    const FOGContentPackageRecord* Previous,TSharedPtr<FJsonObject>& Stored,FString& Raw,
+    TArray<FString>& Candidates,FString& Error)
+{
+    Candidates.Reset();
+    const FString Filename=ReceiptFile(Root,Package);
+    if (!SafePath(Filename,Root,Error) || !FFileHelper::LoadFileToString(Raw,*Filename) ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Raw),Stored) || !Stored)
+    { if (Error.IsEmpty()) Error=TEXT("Retained native revision receipt is unavailable."); return false; }
+    // A prior DB path is only a preference. Resolve/ReadReceipt must still
+    // authenticate it against the native receipt before it can be used.
+    if (Previous && Previous->Version==Package.Version && Previous->ContentHash==Package.ContentHash &&
+        Previous->ManifestJson==Package.ManifestJson)
+        Candidates.Add(Previous->InstallUri);
+    FString Candidate;
+    if (Stored->TryGetStringField(TEXT("path"),Candidate)) Candidates.AddUnique(Candidate);
+    if (Stored->TryGetStringField(TEXT("move_previous_path"),Candidate)) Candidates.AddUnique(Candidate);
+    if (Candidates.IsEmpty())
+    { Error=TEXT("Retained native revision receipt has no candidate paths."); return false; }
+    return true;
+}
+
 // Serialized form of the existing FOGContentPackageManifest::Dependencies.
 // Native receipt binds the entire JSON, including these exact minimum versions.
 // A missing declaration means no dependencies, never an imported wildcard.
@@ -313,6 +347,9 @@ struct FOGLocallyInstalledPackageProvider::FResidency
 {
     FString Filename;
     TRefCountPtr<FPakFile> Pak;
+    // Snapshot the complete verified native package index at physical mount.
+    // Ownership is a package identity, not a reconstructed filesystem path.
+    TSet<FName> ClaimedObjectPackages;
 };
 
 FString FOGLocallyInstalledPackageProvider::DefaultRoot()
@@ -452,6 +489,9 @@ bool FOGLocallyInstalledPackageProvider::CanUnload(const FOGContentId& Id, FStri
     {
         const UPackage* Package = It->GetOutermost();
         if (!Package || !FPackageName::IsValidLongPackageName(Package->GetName())) continue;
+        if ((*Entry)->ClaimedObjectPackages.Contains(FName(*Package->GetName())))
+        { Error = TEXT("Loaded UObject/package still refers to optional pak content: ") + Package->GetName(); return false; }
+        // Retain the native backend check for additional filename aliases.
         const FString Base = FPackageName::LongPackageNameToFilename(Package->GetName());
         for (const TCHAR* Extension : { TEXT(".uasset"), TEXT(".umap"), TEXT(".uexp"), TEXT(".ubulk") })
         {
@@ -499,6 +539,7 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
         auto Entry = MakeShared<FResidency>();
         Entry->Filename = Container.Filename;
         Entry->Pak = static_cast<FPakFile*>(Pak);
+        for (const FName Key:Container.ClaimedObjectPackages) Entry->ClaimedObjectPackages.Add(Key);
         Residency.Add(Id, MoveTemp(Entry));
     };
     Result.DidUnmount = [this](const FOGContentId& Id) { Residency.Remove(Id); };
@@ -506,13 +547,16 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
     {
         if (!Path.IsValid() || !FPackageName::IsValidLongPackageName(Path.GetLongPackageName()))
         { Error=TEXT("Invalid native asset path."); return false; }
+        const FName Key(*Path.GetLongPackageName());
         FOGContentId Owner;
         for (const auto& Pair:Residency)
         {
             if (!Pair.Value->Pak)
             { Error=TEXT("Cannot establish native asset ownership without mounted pak identity."); return false; }
-            const auto& Pak=*Pair.Value->Pak;
-            if (!PakOwnsAsset(Pak,Path) && !PakOwnsAsset(Pak,Path,TEXT(".umap"))) continue;
+            // InspectCompletePakIndex already derived every owned object
+            // package from the exact verified container. Do not permit a
+            // failed filename reconstruction to fall through as a base asset.
+            if (!Pair.Value->ClaimedObjectPackages.Contains(Key)) continue;
             if (Owner.IsValid())
             { Error=TEXT("Ambiguous native asset ownership between mounted packages: ")+Path.ToString(); return false; }
             Owner=Pair.Key;
@@ -593,22 +637,20 @@ bool FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(IOGWorldStore& 
     if (!Found) Package.Category=FName(TEXT("optional"));
     TArray<FOGPackageDependencyRecord> Dependencies;
     if (!ParseTrustedDependencies(Package.ManifestJson,Package.PackageId,Dependencies,Error)) return false;
-    const FString Filename=ReceiptFile(Root,Package);
     TSharedPtr<FJsonObject> Stored;
     FString Raw;
-    if (!SafePath(Filename,Root,Error) || !FFileHelper::LoadFileToString(Raw,*Filename) ||
-        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Raw),Stored) || !Stored)
-    { if (Error.IsEmpty()) Error=TEXT("Retained native revision receipt is unavailable."); return false; }
-    // Paths originate only in the native receipt; imported World metadata
-    // cannot redirect selection. An interrupted storage transition has two
-    // authorized candidates, each still subjected to exact byte verification.
     TArray<FString> Candidates;
-    FString Candidate;
-    if (Found && Previous.Version==Package.Version && Previous.ContentHash==Package.ContentHash &&
-        Previous.ManifestJson==Package.ManifestJson)
-        Candidates.Add(Previous.InstallUri);
-    if (Stored->TryGetStringField(TEXT("path"),Candidate)) Candidates.AddUnique(Candidate);
-    if (Stored->TryGetStringField(TEXT("move_previous_path"),Candidate)) Candidates.AddUnique(Candidate);
+    if (!ReadRetainedRevisionCandidates(Root,Package,Found?&Previous:nullptr,Stored,Raw,Candidates,Error)) return false;
+    // A reopened provider may have no in-memory VerifiedPaths history.
+    // Check every receipt-authorized candidate against actual engine mounts.
+    for (const FString& Path:Candidates)
+    {
+        Package.InstallUri=Path;
+        FOGOptionalPackageContainer Candidate;
+        FString Failure;
+        if (Resolve(Package,Candidate,Failure) && IsMountedNativePakPath(Candidate.Filename))
+        { Error=TEXT("Unmount the retained native revision before rollback or repair."); return false; }
+    }
     for (const FString& Path:Candidates)
     {
         Package.InstallUri=Path;
@@ -622,6 +664,18 @@ bool FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(IOGWorldStore& 
         Package.StorageClass=FName((FPaths::IsUnderDirectory(Package.InstallUri,Root) ||
             FPaths::IsUnderDirectory(Package.InstallUri,FullSaved))?TEXT("local_hot"):TEXT("managed_external"));
         if (!FOGPackageManagerService(Store).RegisterPackageWithDependencies(Package,Dependencies,Error)) return false;
+        // An interrupted repair or relocation remains recoverable through the
+        // transitional receipt until the selected canonical URI is durable.
+        // Narrow it only after successful registration; never delete the old
+        // candidate here. Failure to narrow leaves both authorized paths.
+        if (Stored->HasField(TEXT("move_previous_path")))
+        {
+            TSharedPtr<FJsonObject> StableReceipt;
+            FString StableJson,Failure;
+            if (!ReadReceipt(Root,Package,StableReceipt,StableJson,Failure) ||
+                !WriteReceipt(ReceiptFile(Root,Package),StableJson,Failure))
+                UE_LOG(LogTemp,Warning,TEXT("Retained native revision selected; receipt finalization pending: %s"),*Failure);
+        }
         Uri=Package.InstallUri; Error.Reset();
         return true;
     }
@@ -664,13 +718,54 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     if (!HashFileSha256(SourcePak, Hash, Error)) return false;
     if (!Hash.Equals(Expected.Sha256, ESearchCase::IgnoreCase))
     { Error = TEXT("Source pak SHA256 does not match the native installer decision."); return false; }
-    // A receipt key is immutable installation provenance. Re-select a verified
-    // retained copy instead of overwriting its receipt before the DB commits.
+    // Receipt identity and authored manifest are immutable. Prefer reusing a
+    // verified retained copy. If every authenticated copy is missing or damaged,
+    // the same trusted installer decision may supply the exact bytes again.
+    // A new directory and transitional receipt preserve both durable outcomes.
     FOGContentPackageRecord ReceiptIdentity;
     ReceiptIdentity.PackageId=Expected.PackageId; ReceiptIdentity.Version=Expected.Version;
     ReceiptIdentity.ContentHash=TEXT("sha256:")+Hash;
-    if (IFileManager::Get().FileExists(*ReceiptFile(Root,ReceiptIdentity)))
-        return RestoreVerifiedRevision(Store,Expected,Uri,Error);
+    ReceiptIdentity.ManifestJson=Expected.ManifestJson;
+    const bool bRepairExistingReceipt=IFileManager::Get().FileExists(*ReceiptFile(Root,ReceiptIdentity));
+    FString OriginalReceiptJson,RepairPreviousPath,RepairPreviousRoot;
+    if (bRepairExistingReceipt)
+    {
+        if (RestoreVerifiedRevision(Store,Expected,Uri,Error)) return true;
+        const FString RestoreFailure=Error;
+        TSharedPtr<FJsonObject> Stored;
+        TArray<FString> Candidates;
+        Error.Reset();
+        if (!ReadRetainedRevisionCandidates(Root,ReceiptIdentity,Found?&Previous:nullptr,
+            Stored,OriginalReceiptJson,Candidates,Error)) return false;
+        for (const FString& Path:Candidates)
+        {
+            ReceiptIdentity.InstallUri=Path;
+            FOGOptionalPackageContainer Candidate;
+            FString Failure;
+            if (!Resolve(ReceiptIdentity,Candidate,Failure)) continue;
+            if (Candidate.MountOrder!=Expected.MountOrder)
+            { Error=TEXT("Repair cannot change a trusted revision's authored mount order."); return false; }
+            if (IsMountedNativePakPath(Candidate.Filename))
+            { Error=TEXT("Unmount every retained native copy before repair."); return false; }
+            if (Verify(ReceiptIdentity,Candidate,Failure))
+            {
+                // A valid copy already exists. The failed restoration may have
+                // been a canonical DB failure; do not rewrite its provenance.
+                Error=RestoreFailure; return false;
+            }
+            if (RepairPreviousPath.IsEmpty())
+            {
+                TSharedPtr<FJsonObject> Selected;
+                FString StableJson;
+                if (!ReadReceipt(Root,ReceiptIdentity,Selected,StableJson,Failure)) continue;
+                RepairPreviousPath=Selected->GetStringField(TEXT("path"));
+                RepairPreviousRoot=Selected->GetStringField(TEXT("managed_root"));
+            }
+        }
+        if (RepairPreviousPath.IsEmpty())
+        { Error=TEXT("Cannot repair a revision without its exact authenticated native receipt and managed path."); return false; }
+        Error.Reset();
+    }
     const FString PayloadDirectory = FPaths::Combine(Root, TEXT("Artifacts"), FGuid::NewGuid().ToString(EGuidFormats::Digits));
     const FString Destination = FPaths::Combine(PayloadDirectory, TEXT("content.pak"));
     if (!SafePath(Destination, Root, Error)) return false;
@@ -720,17 +815,34 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     Receipt->SetStringField(TEXT("managed_root"), Root);
     Receipt->SetNumberField(TEXT("mount_order"), Expected.MountOrder);
     const FString ReceiptFilename = ReceiptFile(Root, Package);
-    if (Files.FileExists(*ReceiptFilename))
+    FString CurrentReceiptJson;
+    if (!SafePath(ReceiptFilename,Root,Error))
+    { Files.DeleteDirectory(*PayloadDirectory,false,true); return false; }
+    if (Files.FileExists(*ReceiptFilename)!=bRepairExistingReceipt ||
+        (bRepairExistingReceipt && (!FFileHelper::LoadFileToString(CurrentReceiptJson,*ReceiptFilename) ||
+            CurrentReceiptJson!=OriginalReceiptJson)))
     { Files.DeleteDirectory(*PayloadDirectory,false,true); Error=TEXT("Native receipt changed during installation; retain the existing revision."); return false; }
-    if (!SafePath(ReceiptFilename, Root, Error) || !WriteReceipt(ReceiptFilename, SerializeReceipt(Receipt), Error))
-    { Files.DeleteDirectory(*PayloadDirectory, false, true); return false; }
+    const FString StableReceiptJson=SerializeReceipt(Receipt);
+    if (bRepairExistingReceipt)
+    {
+        Receipt->SetStringField(TEXT("move_previous_path"),RepairPreviousPath);
+        Receipt->SetStringField(TEXT("move_previous_root"),RepairPreviousRoot);
+    }
+    if (!WriteReceipt(ReceiptFilename,SerializeReceipt(Receipt),Error))
+    { Files.DeleteDirectory(*PayloadDirectory,false,true); return false; }
     if (!FOGPackageManagerService(Store).RegisterPackageWithDependencies(Package,Dependencies,Error))
     {
-        // No previous receipt was overwritten. If the canonical write fails,
-        // retain the newly verified native receipt and bytes as an inactive
-        // candidate; the old canonical revision and its receipt remain intact.
+        // Retain the verified candidate. A repair's transitional receipt
+        // still authenticates the previous canonical URI; another revision's
+        // receipt is untouched. No owned gameplay state is replaced.
         Error+=TEXT(" Verified candidate retained; previous canonical revision unchanged.");
         return false;
+    }
+    if (bRepairExistingReceipt)
+    {
+        FString Failure;
+        if (!WriteReceipt(ReceiptFilename,StableReceiptJson,Failure))
+            UE_LOG(LogTemp,Warning,TEXT("Native repair committed; receipt finalization pending: %s"),*Failure);
     }
     Uri = Destination;
     return true;
