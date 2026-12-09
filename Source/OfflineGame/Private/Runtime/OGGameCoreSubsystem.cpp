@@ -18,8 +18,6 @@
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
 #include "Combat/OGLuminousCanonicalAuthorityBinding.h"
 #include "Combat/OGCombatActionJournal.h"
-#include "Combat/OGApprovedLuminousSourceKit.h"
-#include "Combat/OGLuminousAlterV1Projection.h"
 
 #if PLATFORM_ANDROID
 #include "AndroidPermissionFunctionLibrary.h"
@@ -1073,29 +1071,8 @@ bool UOGGameCoreSubsystem::ReadOwnedCharacterSkills(
     if (!Found || Record.ManifestationId!=ManifestationId || Record.OwningRulerId!=RulerId ||
         Record.LifecycleState!=FName(TEXT("active")))
     { OutError=TEXT("Manifestation is not active or does not belong to this Ruler."); return false; }
-    if (Record.IdentityId!=FOGContentId(TEXT("character:luminous_valentine.identity")))
-    {
-        const auto* Definition=UOGCharacterGameplayDefinition::Find(Record.IdentityId,Record.ActiveVersionId,OutError);
-        if (!Definition) return false;
-        OutSkills=Definition->Skills; return true;
-    }
-    FOGApprovedLuminousSourceKitView BaseKit;
-    FOGLuminousAlterV1Projection AlterKit;
-    if(!FOGApprovedLuminousSourceKit::LoadBaseV6(BaseKit,OutError) ||
-       !FOGLuminousAlterV1Projection::LoadApprovedV1(AlterKit,OutError))
-        return false;
-    if(Record.ActiveVersionId==BaseKit.VersionId)
-        OutSkills=BaseKit.CoreSkills;
-    else if(Record.ActiveVersionId==AlterKit.NativeVersionId)
-        OutSkills=AlterKit.Skills;
-    else
-    {
-        OutError=TEXT("This Manifestation uses neither approved Luminous Base nor Alter Version.");
-        return false;
-    }
-    return OutSkills.CurrentForm==Record.ActiveVersionId &&
-           OutSkills.ActiveSkills.Num()==3 && OutSkills.PassiveSkills.Num()==6 &&
-           OutSkills.UltimateSkill.IsValid();
+    return UOGCharacterGameplayDefinition::ResolveInstalledKit(
+        Record.IdentityId,Record.ActiveVersionId,OutSkills,OutError);
 }
 
 bool UOGGameCoreSubsystem::BindOwnedLuminousCombatAuthority(

@@ -4,6 +4,10 @@
 #include "Combat/OGCombatTypes.h"
 #include "OGCharacterGameplayDefinition.generated.h"
 
+/** Native legacy kit sources are registered by their actual content adapter.
+ * This is a read-only definition resolver, not an execution or ownership grant. */
+using FOGNativeCharacterKitProvider = TFunction<bool(FOGResolvedSkillSet&, FString&)>;
+
 /** Shared kit definition. Actual copies, attained progression and inventory remain canonical Store records. */
 UCLASS(BlueprintType)
 class OFFLINEGAME_API UOGCharacterGameplayDefinition : public UOGReusableDefinition
@@ -28,4 +32,10 @@ public:
     static const UOGCharacterGameplayDefinition* Find(const FOGContentId& Identity,
         const FOGContentId& Version,FString& Error);
     bool MatchesKit(const FOGResolvedSkillSet& Kit) const;
+
+    static bool RegisterNativeKitProvider(const FOGContentId& Identity,const FOGContentId& Version,
+        FOGNativeCharacterKitProvider Provider);
+    static bool UnregisterNativeKitProvider(const FOGContentId& Identity,const FOGContentId& Version);
+    static bool ResolveInstalledKit(const FOGContentId& Identity,const FOGContentId& Version,
+        FOGResolvedSkillSet& OutSkills,FString& Error);
 };

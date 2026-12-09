@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Combat/OGNativeBattleCommands.h"
+#include "Characters/OGCharacterGameplayDefinition.h"
 #include "Combat/OGApprovedLuminousSourceKit.h"
 #include "Combat/OGLuminousAlterV1Projection.h"
 #include "Combat/OGTurnBattle.h"
@@ -140,6 +141,29 @@ bool FOGRegisteredNativeBattleCommandProviderTest::RunTest(const FString& Parame
     TestTrue(TEXT("Provider can be unloaded"),FOGNativeBattleCommands::UnregisterNativeProvider(Identity,Version));
     Source.SkillSet=Kit;
     TestFalse(TEXT("Uninstalled provider cannot resolve absent declarative content"),FOGNativeBattleCommands::BuildFor(Source,Set,Error));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGIndependentNativeKitSourceTest,
+    "OfflineGame.Characters.IndependentNativeKitSource",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGIndependentNativeKitSourceTest::RunTest(const FString& Parameters)
+{
+    const FOGContentId Identity(TEXT("test:kit.independent.identity"));
+    const FOGContentId Version(TEXT("test:kit.independent.version"));
+    FOGResolvedSkillSet Kit; Kit.CurrentForm=Version;
+    Kit.ActiveSkills.Add(FOGContentId(TEXT("test:kit.independent.ability")));
+    auto Provider=[Kit](FOGResolvedSkillSet& Out,FString&) { Out=Kit; return true; };
+    if (!TestTrue(TEXT("Independent definition source registers"),
+        UOGCharacterGameplayDefinition::RegisterNativeKitProvider(Identity,Version,Provider))) return false;
+    FOGResolvedSkillSet Out; FString Error;
+    TestTrue(TEXT("Exact installed kit resolves without unrelated content"),
+        UOGCharacterGameplayDefinition::ResolveInstalledKit(Identity,Version,Out,Error));
+    TestTrue(TEXT("Exact authored skill retained"),Out.ActiveSkills==Kit.ActiveSkills);
+    TestFalse(TEXT("Unrelated Identity cannot acquire kit"),
+        UOGCharacterGameplayDefinition::ResolveInstalledKit(FOGContentId(TEXT("test:kit.other.identity")),Version,Out,Error));
+    TestTrue(TEXT("Failed resolution cannot leak skills"),Out.ActiveSkills.IsEmpty());
+    TestTrue(TEXT("Native kit provider can be removed"),
+        UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(Identity,Version));
     return true;
 }
 #endif

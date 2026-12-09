@@ -103,3 +103,56 @@ bool UOGCharacterGameplayDefinition::ValidateResolvedReferences(const FOGDefinit
     }
     return true;
 }
+
+
+namespace
+{
+struct FOGRegisteredNativeKit
+{
+    FOGContentId Identity;
+    FOGNativeCharacterKitProvider Resolve;
+};
+TMap<FOGContentId,FOGRegisteredNativeKit>& NativeCharacterKits()
+{
+    static TMap<FOGContentId,FOGRegisteredNativeKit> Kits;
+    return Kits;
+}
+}
+
+bool UOGCharacterGameplayDefinition::RegisterNativeKitProvider(const FOGContentId& Identity,
+    const FOGContentId& Version,FOGNativeCharacterKitProvider Provider)
+{
+    if (!Identity.IsValid() || !Version.IsValid() || !Provider || NativeCharacterKits().Contains(Version)) return false;
+    FOGRegisteredNativeKit Entry; Entry.Identity=Identity; Entry.Resolve=MoveTemp(Provider);
+    NativeCharacterKits().Add(Version,MoveTemp(Entry));
+    return true;
+}
+
+bool UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(const FOGContentId& Identity,const FOGContentId& Version)
+{
+    const auto* Entry=NativeCharacterKits().Find(Version);
+    return Entry && Entry->Identity==Identity && NativeCharacterKits().Remove(Version)==1;
+}
+
+bool UOGCharacterGameplayDefinition::ResolveInstalledKit(const FOGContentId& Identity,const FOGContentId& Version,
+    FOGResolvedSkillSet& OutSkills,FString& Error)
+{
+    OutSkills=FOGResolvedSkillSet(); Error.Reset();
+    if (const auto* Entry=NativeCharacterKits().Find(Version))
+    {
+        if (Entry->Identity!=Identity)
+        { Error=TEXT("Native kit source does not match the requested Identity/Version."); return false; }
+        FOGResolvedSkillSet Candidate;
+        if (!Entry->Resolve(Candidate,Error) || Candidate.CurrentForm!=Version || Candidate.HasDuplicateSkills())
+        { if (Error.IsEmpty()) Error=TEXT("Registered native kit source failed validation."); return false; }
+        TArray<FOGContentId> All=Candidate.ActiveSkills;
+        All.Append(Candidate.PassiveSkills); All.Append(Candidate.GetUltimateSkills());
+        for (const auto& Skill:All)
+            if (!Skill.IsValid() || Skill.Value.StartsWith(TEXT("diagnostic:")))
+            { Error=TEXT("Native kit source contains an invalid gameplay skill."); return false; }
+        OutSkills=MoveTemp(Candidate); return true;
+    }
+    const auto* Definition=Find(Identity,Version,Error);
+    if (!Definition) return false;
+    OutSkills=Definition->Skills; return true;
+}

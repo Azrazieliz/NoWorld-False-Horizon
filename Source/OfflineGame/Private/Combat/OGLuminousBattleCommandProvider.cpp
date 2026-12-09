@@ -1,5 +1,6 @@
 #include "OGLuminousBattleCommandProvider.h"
 #include "Combat/OGNativeBattleCommands.h"
+#include "Characters/OGCharacterGameplayDefinition.h"
 #include "Combat/OGApprovedLuminousSourceKit.h"
 #include "Combat/OGLuminousAlterV1Projection.h"
 #include "Dom/JsonObject.h"
@@ -70,8 +71,8 @@ bool BuildLuminousCommands(const FOGCombatUnitState& Source,FOGNativeBattleComma
         };
         for (int32 I=0;I<3;++I)
             Add(FName(*FString::Printf(TEXT("active_%d"),I+1)),Names[I],
-                Alter&&I==2?TEXT("Applies to this Manifestation."):TEXT("Select a primary target; field-wide effects expand automatically."),
-                I,Set.ApprovedSkills.ActiveSkills[I],NAME_None,NAME_None,false,Alter&&I==2);
+                !Base&&I==2?TEXT("Applies to this Manifestation."):TEXT("Select a primary target; field-wide effects expand automatically."),
+                I,Set.ApprovedSkills.ActiveSkills[I],NAME_None,NAME_None,false,!Base&&I==2);
         if (Base)
         {
             Add(TEXT("covenant"),Names[2]+TEXT(" / Covenant"),TEXT("Prepare the approved covenant on one living ally."),
@@ -100,14 +101,43 @@ bool BuildLuminousCommands(const FOGCombatUnitState& Source,FOGNativeBattleComma
 
 bool RegisterLuminousBattleCommandProviders()
 {
+    if (!UOGCharacterGameplayDefinition::RegisterNativeKitProvider(Identity,BaseVersion,
+        [](FOGResolvedSkillSet& Out,FString& Error)
+        {
+            FOGApprovedLuminousSourceKitView Kit;
+            if (!FOGApprovedLuminousSourceKit::LoadBaseV6(Kit,Error)) return false;
+            Out=Kit.CoreSkills;
+            return Out.CurrentForm==Kit.VersionId && Out.ActiveSkills.Num()==3 &&
+                Out.PassiveSkills.Num()==6 && Out.UltimateSkill.IsValid();
+        })) return false;
+    if (!UOGCharacterGameplayDefinition::RegisterNativeKitProvider(Identity,AlterVersion,
+        [](FOGResolvedSkillSet& Out,FString& Error)
+        {
+            FOGLuminousAlterV1Projection Kit;
+            if (!FOGLuminousAlterV1Projection::LoadApprovedV1(Kit,Error)) return false;
+            Out=Kit.Skills;
+            return Out.CurrentForm==Kit.NativeVersionId && Out.ActiveSkills.Num()==3 &&
+                Out.PassiveSkills.Num()==6 && Out.UltimateSkill.IsValid();
+        }))
+    {
+        UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(Identity,BaseVersion);
+        return false;
+    }
     if (!FOGNativeBattleCommands::RegisterNativeProvider(Identity,BaseVersion,
         [](const FOGCombatUnitState& Source,FOGNativeBattleCommandSet& Out,FString& Error)
-        { return BuildLuminousCommands(Source,Out,Error,true); })) return false;
+        { return BuildLuminousCommands(Source,Out,Error,true); }))
+    {
+        UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(Identity,BaseVersion);
+        UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(Identity,AlterVersion);
+        return false;
+    }
     if (!FOGNativeBattleCommands::RegisterNativeProvider(Identity,AlterVersion,
         [](const FOGCombatUnitState& Source,FOGNativeBattleCommandSet& Out,FString& Error)
         { return BuildLuminousCommands(Source,Out,Error,false); }))
     {
         FOGNativeBattleCommands::UnregisterNativeProvider(Identity,BaseVersion);
+        UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(Identity,BaseVersion);
+        UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(Identity,AlterVersion);
         return false;
     }
     return true;
@@ -117,4 +147,6 @@ void UnregisterLuminousBattleCommandProviders()
 {
     FOGNativeBattleCommands::UnregisterNativeProvider(Identity,BaseVersion);
     FOGNativeBattleCommands::UnregisterNativeProvider(Identity,AlterVersion);
+    UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(Identity,BaseVersion);
+    UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(Identity,AlterVersion);
 }
