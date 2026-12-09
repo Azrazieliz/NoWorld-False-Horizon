@@ -1,5 +1,6 @@
 #include "World/OGStartingRegionPresentation.h"
 #include "Gacha/OGGachaService.h"
+#include "Gacha/OGSharedGachaBannerDefinition.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Engine/GameInstance.h"
@@ -23,6 +24,11 @@ bool AOGWorldPresentationHud::ExecuteReviewedGachaDraw(int32 Count,const FString
     const int64 Tick=Core->GetCanonicalWorldTick();
     if (Tick<0 || Core->GetWorldStore()!=Store || !Core->IsCoreReady())
     { Error=TEXT("The canonical acquisition lifetime changed."); return false; }
+    TUniquePtr<FOGDefinitionConsumerLease> AcquisitionLease;
+    if (!FOGInstalledGachaBannerLibrary::AcquireDrawSource(ActiveGachaBanner,Tick,
+        Core->GetOptionalPackageHost(),AcquisitionLease,Error)) return false;
+    if (!Core->IsCoreReady() || Core->GetWorldStore()!=Store || !Session->IsBoundToStoredRuler())
+    { Error=TEXT("Canonical acquisition lifetime changed during source validation."); return false; }
     TArray<FOGGachaPullResult> Results;
     if (!FOGGachaService(*Store).PullBatchReviewed(ActiveGachaBanner,Session->BoundRulerId,
         Tick,GachaCommandSeed,Count,Token,Results,Error,BatchTicketId,DesignatedVersionId)) return false;

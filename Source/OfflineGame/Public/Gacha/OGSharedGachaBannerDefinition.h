@@ -14,6 +14,8 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FText DisplayName;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGInstalledScheduledGachaBanner Schedule;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
+    virtual void CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const override;
+    virtual bool ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const override;
 };
 /** Collect current approved source schedules from shared bundles and the original installed catalog. */
 class OFFLINEGAME_API FOGInstalledGachaBannerLibrary
@@ -25,4 +27,8 @@ public:
     static bool FilterSchedules(const TArray<FOGInstalledScheduledGachaBanner>& Schedules,int64 WorldTick,
         TArray<FOGGachaBannerDefinition>& Out,FString& Error);
     static FString DisplayName(const FOGContentId& BannerId);
+    /** Both native acquisition routes retain the exact current published source.
+     * An embedded legacy source needs no optional-package lease. */
+    static bool AcquireDrawSource(const FOGGachaBannerDefinition& Banner,int64 Tick,
+        FOGOptionalPackageHost* Host,TUniquePtr<FOGDefinitionConsumerLease>& Out,FString& Error);
 };

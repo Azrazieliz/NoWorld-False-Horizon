@@ -6016,6 +6016,12 @@ bool AOGWorldPresentationHud::ExecuteActiveGachaDraw(
         FoundationStatusMessage = OutError;
         return false;
     }
+    TUniquePtr<FOGDefinitionConsumerLease> AcquisitionLease;
+    if (!FOGInstalledGachaBannerLibrary::AcquireDrawSource(ActiveGachaBanner,Tick,
+        Core->GetOptionalPackageHost(),AcquisitionLease,OutError))
+    { FoundationStatusMessage=OutError; return false; }
+    if (!Core->IsCoreReady() || Core->GetWorldStore()!=Store || !Session->IsBoundToStoredRuler())
+    { OutError=TEXT("Canonical acquisition lifetime changed during source validation."); FoundationStatusMessage=OutError; return false; }
     FOGGachaService Gacha(*Store);
     TArray<FOGGachaPullResult> Results;
     if (!Gacha.PullBatch(ActiveGachaBanner, Session->BoundRulerId,

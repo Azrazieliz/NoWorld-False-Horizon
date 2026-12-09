@@ -1,5 +1,9 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Gacha/OGSharedGachaBannerDefinition.h"
+#include "Characters/OGCharacterSourceDefinition.h"
+#include "Characters/OGCharacterGameplayDefinition.h"
+#include "UI/OGGate12CharacterVisualCatalog.h"
+#include "World/OGStartingRegionPresentation.h"
 #include "Misc/AutomationTest.h"
 namespace
 {
@@ -42,6 +46,79 @@ bool FOGSharedGachaDuplicateTest::RunTest(const FString&)
     TestTrue(TEXT("Ambiguous selection returns no partial banner inventory"),Out.IsEmpty());
     auto Invalid=S; Invalid.EndsBeforeWorldTick=Invalid.BeginsAtWorldTick;
     TestFalse(TEXT("Invalid activated schedule is rejected"),FOGInstalledGachaBannerLibrary::FilterSchedules({Invalid},15,Out,Error));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGSharedGachaExactSourceTest,
+    "OfflineGame.Gacha.SharedLibrary.ExactIdentityVersionAndTicketClosure",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGSharedGachaExactSourceTest::RunTest(const FString&)
+{
+    auto* Identity=NewObject<UOGCharacterIdentityAsset>();
+    auto* Version=NewObject<UOGCharacterVersionAsset>();
+    auto* Kit=NewObject<UOGCharacterGameplayDefinition>();
+    auto* Visual=NewObject<UOGGate12CharacterVisualCatalog>();
+    auto* Banner=NewObject<UOGSharedGachaBannerDefinition>();
+    Banner->Schedule=ScheduledTestBanner(TEXT("test:banner"));
+    Banner->DefinitionId=Banner->Schedule.Banner.BannerId;
+    Banner->DisplayName=FText::FromString(TEXT("Source regression"));
+    const auto Entry=Banner->Schedule.Banner.Entries[0];
+    Identity->DefinitionId=Entry.IdentityId;
+    Identity->Identity.IdentityId=Entry.IdentityId;
+    Identity->Identity.DisplayNameKey=TEXT("test");
+    Identity->Identity.OriginRarity=TEXT("UR");
+    Identity->OriginalSourceReference=TEXT("test:identity-source");
+    Version->DefinitionId=Entry.VersionId;
+    Version->Version.VersionId=Entry.VersionId;
+    Version->Version.IdentityId=Entry.IdentityId;
+    Version->Version.VersionKind=TEXT("base");
+    Version->OriginalSourceReference=TEXT("test:version-source");
+    Version->GameplayKit.System=TEXT("character");
+    Version->GameplayKit.Id=Entry.VersionId;
+    Version->VisualCatalog.System=TEXT("character_visual");
+    Version->VisualCatalog.Id=Entry.VersionId;
+    FOGGate12CharacterVisualEntry Body; Body.IdentityId=Entry.IdentityId; Body.VersionId=Entry.VersionId;
+    Body.ApprovedWorldPlayableClass=AOGWorldPrototypeCharacter::StaticClass();
+    Visual->Entries.Add(Body);
+    Kit->DefinitionId=Entry.VersionId;
+    Kit->IdentityId=Entry.IdentityId;
+    Kit->Skills.CurrentForm=Entry.VersionId;
+    Kit->OriginalSourceReference=TEXT("test:kit-source");
+    FOGDefinitionResolver Resolve=[&](FName System,const FOGContentId& Id)->UDataAsset*
+    {
+        if (System==TEXT("character_identity") && Id==Identity->DefinitionId) return Identity;
+        if (System==TEXT("character_version") && Id==Version->DefinitionId) return Version;
+        if (System==TEXT("character") && Id==Kit->DefinitionId) return Kit;
+        if (System==TEXT("character_visual") && Id==Version->Version.VersionId) return Visual;
+        return nullptr;
+    };
+    FString Error;
+    TestTrue(TEXT("Registered Version reuses exact Identity and kit"),Version->ValidateResolvedReferences(Resolve,Error));
+    TestTrue(TEXT("Valid published acquisition source"),Banner->ValidateResolvedReferences(Resolve,Error));
+    Visual->Entries[0].IdentityId=FOGContentId(TEXT("test:unrelated"));
+    TestFalse(TEXT("Reject unrelated visual source"),Banner->ValidateResolvedReferences(Resolve,Error));
+    Visual->Entries[0].IdentityId=Entry.IdentityId;
+    Kit->IdentityId=FOGContentId(TEXT("test:unrelated"));
+    TestFalse(TEXT("Reject unrelated gameplay kit"),Banner->ValidateResolvedReferences(Resolve,Error));
+    Kit->IdentityId=Entry.IdentityId;
+    FOGGachaSelectorTicket Ticket;
+    Ticket.ResourceId=FOGContentId(TEXT("test:selector"));
+    Ticket.DisplayName=FText::FromString(TEXT("Selector"));
+    auto Missing=Entry; Missing.VersionId=FOGContentId(TEXT("test:missing"));
+    Ticket.Choices.Add(Missing);
+    Banner->Schedule.Banner.CompatibleSelectorTickets.Add(Ticket);
+    TArray<FOGDefinitionReference> Refs;
+    Banner->CollectRequiredDefinitions(Refs);
+    TestTrue(TEXT("Selector alternative is a required dependency"),Refs.ContainsByPredicate([&](const auto& R)
+        {return R.System==TEXT("character_version") && R.Id==Missing.VersionId;}));
+    TestFalse(TEXT("Reject missing selector Version"),Banner->ValidateResolvedReferences(Resolve,Error));
+    Banner->Schedule.Banner.CompatibleSelectorTickets.Reset();
+    FOGGachaGuaranteedTicket Guaranteed;
+    Guaranteed.ResourceId=FOGContentId(TEXT("test:guaranteed"));
+    Guaranteed.DisplayName=FText::FromString(TEXT("Guaranteed"));
+    Guaranteed.GuaranteedRarity=Entry.Rarity;
+    Guaranteed.Entries.Add(Missing);
+    Banner->Schedule.Banner.CompatibleGuaranteedTickets.Add(Guaranteed);
+    TestFalse(TEXT("Reject missing guaranteed Version"),Banner->ValidateResolvedReferences(Resolve,Error));
     return true;
 }
 #endif
