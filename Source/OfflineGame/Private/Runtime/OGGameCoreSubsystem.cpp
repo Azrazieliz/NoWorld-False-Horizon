@@ -1,4 +1,5 @@
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "Combat/OGCombatIntentKnowledge.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -1419,6 +1420,7 @@ bool UOGGameCoreSubsystem::ApplyOwnedLuminousTurnAction(
     FOGNativeBattleOutcome Outcome;
     if (!WorldStore->AppendWorldEvent(ActionEvent,OutError) ||
         !FOGCombatVitalityService(*WorldStore).Commit(Before,Candidate.GetState(),ActiveCombatRulerId,ActionEvent,OutError) ||
+        !OGCombatIntentKnowledge::RecordObservedAction(*WorldStore, Before, ActiveCombatRulerId, CompleteAction, ActionEvent, OutError) ||
         (Candidate.GetState().Status==EOGTurnBattleStatus::Completed &&
          !FOGCombatRewardService(*WorldStore).ApplyCommittedVictory(Candidate.GetState(),ActiveCombatRulerId,ActionEvent,Outcome,OutError)) ||
         !PersistNativeEncounter(Candidate,ActiveCombatRulerId,ActionEvent,&CompleteAction,false,OutError) ||

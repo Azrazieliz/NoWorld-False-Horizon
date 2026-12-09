@@ -8,6 +8,7 @@
 class UOGSharedMotionControllerComponent;
 class UOGGameCoreSubsystem;
 class AController;
+class AOGWorldPrototypeCharacter;
 class USkeletalMeshComponent;
 
 /**
@@ -45,6 +46,12 @@ public:
      * Used only for camera composition, never targeting or damage authority. */
     FOGEntityId GetPendingBattleId() const
     { return bStaged ? BattleId : FOGEntityId(); }
+    const FOGResolvedCombatAction* ReadStagedAction(const FOGEntityId& Encounter, const FOGEntityId& Source) const
+    {
+        return bStaged && BattleId == Encounter && StagedAction.SourceUnitId == Source ? &StagedAction : nullptr;
+    }
+    FOGEntityId GetPendingActionReceipt() const
+    { return bStaged ? StagedAction.ActionId : FOGEntityId(); }
     FOGEntityId GetPendingPrimaryTarget() const
     { return bStaged && !StagedAction.TargetUnitIds.IsEmpty()
         ? StagedAction.TargetUnitIds[0] : FOGEntityId(); }
@@ -64,6 +71,7 @@ private:
     void DropStagedAction(bool bStopSourcePlayback);
 
     TWeakObjectPtr<UOGGameCoreSubsystem> BoundCore;
+    TWeakObjectPtr<AOGWorldPrototypeCharacter> CinematicViewer;
     TWeakObjectPtr<AController> OriginalPawnController;
     TWeakObjectPtr<UOGSharedMotionControllerComponent> BoundMotion;
     FOGResolvedCombatAction StagedAction;

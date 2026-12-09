@@ -886,7 +886,9 @@ void UOGGate12NativeRulerWidget::BuildHome()
     };
     // World is the only Home CTA. Characters/Gacha remain in the permanent
     // five-way nav; duplicate destinations are removed, not merely hidden.
-    NativeAction(TEXT("ENTER WORLD"),TEXT("world"),.735f);
+    const auto* Hud = GetOwningPlayer() ? Cast<AOGWorldPresentationHud>(GetOwningPlayer()->GetHUD()) : nullptr;
+    const bool bCanResume = Hud && Hud->HasRetainedOwnedEncounter();
+    NativeAction(bCanResume ? TEXT("RESUME ENCOUNTER") : TEXT("ENTER WORLD"), TEXT("world"), .735f);
 
     UBorder* Rule=WidgetTree->ConstructWidget<UBorder>(
         UBorder::StaticClass());
@@ -2281,28 +2283,36 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
     }
     else if (Action == TEXT("world"))
     {
-        // A verified local Ruler can explore the world using the existing
-        // prototype Pawn even before acquiring any character. Requiring an
-        // owned Manifestation here made the visible ENTER WORLD button inert
-        // in new empty worlds, although the legacy Canvas path worked.
-        // If a real owned Manifestation IS selected, fail closed unless its
-        // exact approved class/version binding is available.
-        bool bApprovedWorldPawn = !Session->SelectedManifestationId.IsValid();
-        if (!bApprovedWorldPawn)
+        auto* Hud = GetOwningPlayer() ? Cast<AOGWorldPresentationHud>(GetOwningPlayer()->GetHUD()) : nullptr;
+        if (Hud && Hud->HasRetainedOwnedEncounter())
         {
-            TSubclassOf<AOGWorldPrototypeCharacter> ApprovedPlayable;
-            FOGContentId ApprovedVersion;
-            bApprovedWorldPawn = Session->ResolveSelectedOwnedWorldPawn(
-                VisualCatalog, ApprovedPlayable, ApprovedVersion, Error) &&
-                ApprovedPlayable != nullptr;
+            if (Hud->ResumeRetainedOwnedEncounter(Error)) return;
         }
-        if (bApprovedWorldPawn && Session->EnterWorld(Error))
+        else
         {
-            OnWorldPresentationRequested.Broadcast();
-            return;
+            // A verified local Ruler can explore the world using the existing
+            // prototype Pawn even before acquiring any character. Requiring an
+            // owned Manifestation here made the visible ENTER WORLD button inert
+            // in new empty worlds, although the legacy Canvas path worked.
+            // If a real owned Manifestation IS selected, fail closed unless its
+            // exact approved class/version binding is available.
+            bool bApprovedWorldPawn = !Session->SelectedManifestationId.IsValid();
+            if (!bApprovedWorldPawn)
+            {
+                TSubclassOf<AOGWorldPrototypeCharacter> ApprovedPlayable;
+                FOGContentId ApprovedVersion;
+                bApprovedWorldPawn = Session->ResolveSelectedOwnedWorldPawn(
+                    VisualCatalog, ApprovedPlayable, ApprovedVersion, Error) &&
+                    ApprovedPlayable != nullptr;
+            }
+            if (bApprovedWorldPawn && Session->EnterWorld(Error))
+            {
+                OnWorldPresentationRequested.Broadcast();
+                return;
+            }
+            if (!bApprovedWorldPawn && Error.IsEmpty())
+                Error = TEXT("Selected character has no approved World actor.");
         }
-        if (!bApprovedWorldPawn && Error.IsEmpty())
-            Error = TEXT("Selected character has no approved World actor.");
     }
 
     LastUiError = Error;

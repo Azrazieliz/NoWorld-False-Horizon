@@ -7,6 +7,8 @@
 #include "World/OGStartingRegionPresentation.h"
 #include "Combat/OGNativeBattleCommands.h"
 #include "Combat/OGTurnBattle.h"
+#include "Combat/OGCombatIntentKnowledge.h"
+#include "Persistence/OGWorldStore.h"
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Combat/OGTurnContactActionComponent.h"
 #include "Animation/OGSharedMotionControllerComponent.h"
@@ -276,6 +278,16 @@ void UOGNativeBattleWidget::Refresh()
         ActualSourceBody->FindComponentByClass<UOGTurnContactActionComponent>();
     const bool bPerformingAuthoredStrike = PendingContact &&
         PendingContact->IsAwaitingAuthoredContact();
+    const bool WorldMode = State.ExecutionMode == EOGCombatExecutionMode::World;
+    const int32 Acting = Battle->SelectNextActingUnitIndex();
+    const FOGCombatUnitState* Opponent = !WorldMode && State.Units.IsValidIndex(Acting) &&
+        State.Units[Acting].TeamIndex != Source->TeamIndex ? &State.Units[Acting] : nullptr;
+    const FOGResolvedCombatAction* StagedIntent = nullptr;
+    if (Opponent)
+        if (const auto* Actor = UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(), State.BattleId,
+            Opponent->UnitEntityId))
+            if (const auto* Contact = Actor->FindComponentByClass<UOGTurnContactActionComponent>())
+                StagedIntent = Contact->ReadStagedAction(State.BattleId, Opponent->UnitEntityId);
     int32 Resource=0,Charge=0,OwnerActions=0;
     Battle->ReadLuminousCommandResources(Source->UnitEntityId,Resource,Charge,OwnerActions);
     FString Key=State.BattleId.ToString()+Source->UnitEntityId.ToString()+
@@ -288,21 +300,21 @@ void UOGNativeBattleWidget::Refresh()
     Key+=Core->NativeEncounterRecoveryStatus;
     Key+=Core->IsPlayerTurnAutoEnabled()?TEXT("|AUTO_ON"):TEXT("|AUTO_OFF");
     Key+=FString::Printf(TEXT("|RATE:%d"), Core->GetPlayerTurnTactics().PlaybackRate);
+    Key+=Body->GetCinematicRepeatPolicy().ToString();
     Key+=bPerformingAuthoredStrike ? TEXT("|AUTHORED_CONTACT_PENDING") :
         TEXT("|AUTHORED_CONTACT_IDLE");
+    if (StagedIntent) Key += StagedIntent->ActionId.ToString();
     if (Key==Signature) return;
     Signature=Key;
     FOGNativeBattleCommandSet Set; FString Error;
     if (!Body->ReadOwnedLuminousBattleCommands(Set,Error))
     { Heading->SetText(FText::FromString(TEXT("ENCOUNTER"))); Feedback->SetText(FText::FromString(Error)); Resources->SetText(FText::GetEmpty()); Targets->ClearChildren(); Commands->ClearChildren(); AddRecoveryControls(); return; }
-    const bool WorldMode=State.ExecutionMode==EOGCombatExecutionMode::World;
     if (WorldMode) bEditingTactics=false;
     if (TimelineFrame)
     {
         if (WorldMode || bEditingTactics) TimelineFrame->SetVisibility(ESlateVisibility::Collapsed);
         else RefreshTurnTimeline(*Battle, *Session, *Source, Core->GetPlayerTurnTactics().PlaybackRate);
     }
-    const int32 Acting=Battle->SelectNextActingUnitIndex();
     const bool Own=(WorldMode || (State.Units.IsValidIndex(Acting) && State.Units[Acting].UnitEntityId==Source->UnitEntityId)) &&
         Source->CanAct() && Body->IsFoundationWorldInputAllowed() &&
         !Core->IsNativeEncounterAwaitingWorldRebind() &&
@@ -328,6 +340,14 @@ void UOGNativeBattleWidget::Refresh()
     }
     const FString Status=Battle->DescribeNativeEffects(Source->UnitEntityId);
     if (!Status.IsEmpty()) ResourceText+=TEXT("\n")+Status;
+    if (StagedIntent)
+    {
+        FString Known;
+        if (const auto* Store = Core->GetWorldStore(); Store && Store->IsOpen() && !Store->IsWriteTransactionActive())
+            Known = OGCombatIntentKnowledge::ReadKnownIntent(*Store, Session->BoundRulerId, *Opponent, *StagedIntent);
+        ResourceText += Known.IsEmpty() ? FString(TEXT("\nOpponent is preparing an unknown action.")) :
+            TEXT("\nOpponent is preparing ") + Known + TEXT(".");
+    }
     Resources->SetText(FText::FromString(ResourceText));
     if (HealthBar)
     {
@@ -507,6 +527,8 @@ void UOGNativeBattleWidget::Refresh()
             TEXT("screen_auto"),INDEX_NONE,true,Core->IsPlayerTurnAutoEnabled(),Width);
         AddButton(Commands, FString::Printf(TEXT("Speed · %d×"), Core->GetPlayerTurnTactics().PlaybackRate),
             TEXT("Cycle turn presentation speed."), TEXT("screen_speed"), INDEX_NONE, true, false, Width);
+        AddButton(Commands, TEXT("Cinematics · ") + Body->GetCinematicPolicyLabel(),
+            TEXT("Change Ultimate camera presentation."), TEXT("screen_cinematics"), INDEX_NONE, true, false, Width);
         AddButton(Commands,TEXT("Tactics"),TEXT("Edit Auto priorities for compatible characters."),
             TEXT("screen_tactics"),INDEX_NONE,true,false,Width);
     }
@@ -860,6 +882,13 @@ void UOGNativeBattleWidget::Activate(FName Command,int32 TargetIndex)
     {
         EditTurnTactics(Command,TargetIndex);
         Signature.Reset(); Refresh(); return;
+    }
+    if (Command == TEXT("screen_cinematics"))
+    {
+        Character->CycleCinematicRepeatPolicy();
+        Signature.Reset();
+        Refresh();
+        return;
     }
     if (Command == TEXT("screen_speed"))
     {

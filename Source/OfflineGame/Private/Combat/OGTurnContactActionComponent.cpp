@@ -9,6 +9,8 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
+#include "World/OGStartingRegionPresentation.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "CollisionQueryParams.h"
 
@@ -318,6 +320,20 @@ bool UOGTurnContactActionComponent::StageActualTurnAction(
         Motion->SetExternalPacing(static_cast<float>(Core->GetPlayerTurnTactics().PlaybackRate));
     PreviousPhysicalMeleeBones.Reset();
     SetComponentTickEnabled(bPhysicalMeleeContact);
+
+    const auto& Source = Battle->GetState().Units[Acting];
+    if (Source.SkillSet.GetUltimateSkills().Contains(StagedAction.SkillId))
+    {
+        const auto* Player = World->GetFirstPlayerController();
+        auto* Viewer = Player ? Cast<AOGWorldPrototypeCharacter>(Player->GetPawn()) : nullptr;
+        if (Viewer && Player->IsLocalController())
+        {
+            CinematicViewer = Viewer;
+            const FString Key = Source.IdentityId.ToString() + TEXT("|") + StagedAction.SkillId.ToString() +
+                TEXT("|") + SourceSemantic.ToString();
+            Viewer->BeginTurnUltimateCinematic(*this, Key, Core->IsPlayerTurnAutoEnabled());
+        }
+    }
     return true;
 }
 
@@ -382,20 +398,11 @@ void UOGTurnContactActionComponent::ResolveSourceMotionEvent(
         }
     }
     TGuardValue<bool> Guard(bResolving, true);
-    const bool bLuminous =
-        Battle->GetState().Units.ContainsByPredicate(
-            [this](const FOGCombatUnitState& Unit)
-            {
-                return Unit.UnitEntityId == StagedAction.SourceUnitId &&
-                    Unit.IdentityId ==
-                        FOGContentId(TEXT("character:luminous_valentine.identity"));
-            });
     const FOGEntityId Receipt = StagedAction.ActionId;
     const FOGEntityId Scope = BattleId;
     UOGSharedMotionControllerComponent* Motion = BoundMotion.Get();
-    const bool bCommitted = bLuminous
-        ? Core->ApplyApprovedLuminousResolvedAction(Expanded, Error)
-        : Core->ApplyOwnedLuminousTurnAction(Expanded, Error);
+    const auto ViewedOn = CinematicViewer;
+    const bool bCommitted = Core->ApplyOwnedLuminousTurnAction(Expanded, Error);
     if (!bCommitted)
     {
         UE_LOG(LogTemp, Warning,
@@ -406,6 +413,8 @@ void UOGTurnContactActionComponent::ResolveSourceMotionEvent(
     // The authoritative combat commit broadcasts exactly once to bound
     // physical actors, consequences, rewards and persisted WorldStore.
     // Do not generate visual-only HP damage here.
+    if (auto* Viewer = ViewedOn.Get())
+        Viewer->FinishTurnUltimateCinematic(Receipt);
     DropStagedAction(false);
     if (Motion)
         if (!bSourceFinished)
@@ -448,6 +457,7 @@ void UOGTurnContactActionComponent::DropStagedAction(bool bStopSourcePlayback)
     SetComponentTickEnabled(false);
     BoundCore.Reset();
     BoundMotion.Reset();
+    CinematicViewer.Reset();
     OriginalPawnController.Reset();
     BattleId = FOGEntityId();
     StagedAction = FOGResolvedCombatAction();
