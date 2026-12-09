@@ -9,10 +9,10 @@ The release target is Samsung Galaxy S26 Ultra, Android; Windows is a developmen
 On an authorized disposable clone with the matching editor and already compiled native test module, run first in dry-run:
 
 ```powershell
-python -B scripts/native_tests.py --editor 'D:/UE_5.8/Engine/Binaries/Win64/UnrealEditor-Cmd.exe' --project D:/NoWorldTest/OfflineGame.uproject --output D:/NoWorldEvidence/native_tests
+python -B scripts/native_tests.py --editor 'D:/Epic Games/UE_5.8/Engine/Binaries/Win64/UnrealEditor-Cmd.exe' --project D:/NoWorldTest/OfflineGame.uproject --output D:/NoWorldEvidence/native_tests
 ```
 
-Only after authorization add `--execute-local --disposable-project`. The runner invokes 23 exact existing source test names, separately, with report export and exit criteria. No report, skipped/not found or failed is not success. The current suite includes host trust/leases, dependency versions/order, mount/activation/unmount rollback, denied cached assets, real empty indexed-Pak receipt verification, storage move/failed persistence, definition publication, nonreentrant lifecycle and World mapping parse; catalog precision/rejection/source metadata; exact visual version, package graph, recovery and protected Manifestation tests. Some native tests deliberately substitute physical-engine behavior with a seam; even a passing native test suite is not proof of real Android Pak mount/stream.
+Only after authorization add `--execute-local --disposable-project`. The runner invokes 44 exact existing source test names, separately, with report export and exit criteria. No report, skipped/not found or failed is not success. The current suite includes host trust/leases, dependency versions/order, mount/activation/unmount rollback, denied cached assets, real empty indexed-Pak receipt verification, storage move/failed persistence, definition publication, nonreentrant lifecycle and World mapping parse; catalog precision/rejection/source metadata; exact visual version, package graph, recovery and protected Manifestation tests; committed constitution, exact character admission/presentation, provider revalidation, numerical arithmetic, independent encounter formation and shared scene synchronization tests. The 29-command dry-run evidence is historical and does not establish execution of these expanded tests. Some native tests deliberately substitute physical-engine behavior with a seam; even a passing native test suite is not proof of real Android Pak mount/stream.
 
 ## 2. Real-Pak integration regression
 

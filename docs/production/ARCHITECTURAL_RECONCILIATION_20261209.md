@@ -385,3 +385,7 @@ The existing causal evaluator is now exposed through one committed canonical que
 ### Continuation: native Asterion retained output closure
 
 Independently checked the original Checkpoint 19 Final file bytes against the controlling SHA256 42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8. Checked actual WP09 source at 8d7766e11062f067a7d8e5be5a0714dbaec96eb7, specifically native/src/native_production.rs and native/src/native_session.rs. The existing NoWorld adapter now consumes direct retained object references inside outputs, in addition to nested productions; duplicate handles cannot hide conflicting semantic types or artifact descriptors, native export view and filename are verified, and malformed or unpinned retained results fail without a published receipt. Added protocol seam regressions. No Asterion product, native library, training, acquisition, or native invocation executed. This is candidate semantic/export closure integrity, not a finished NoWorld gameplay-definition compiler or an operational artifact pipeline.
+
+### Continuation: native regression selection
+
+Expanded the permanent native runner from 29 to 44 exact source test paths. Added arithmetic, native authority, committed character constitution, exact admission and presentation, independent encounters and shared scene lifecycle coverage. The kit checksum manifest and acceptance instructions now cover this selection. Previous dry-run evidence is historical. No Unreal test execution is implied.

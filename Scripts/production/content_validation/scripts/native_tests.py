@@ -32,7 +32,22 @@ NAMES=[
 'OfflineGame.Runtime.Packages.StorageMovePreservesExistingAndFailedPersistence',
 'OfflineGame.Runtime.Recovery.ManualExportImportPreservesPreviousWorld',
 'OfflineGame.Runtime.Sidecars.ProfileOrientationAndRecoveryCatalogStayOutsideWorldCausality',
-'OfflineGame.Runtime.Management.ProtectedManifestationSurvivesBackupAndBlocksConvergenceUntilConfirmed']
+'OfflineGame.Runtime.Management.ProtectedManifestationSurvivesBackupAndBlocksConvergenceUntilConfirmed',
+'OfflineGame.Combat.Math.PositiveDefenseScientificPrecision',
+'OfflineGame.Combat.Math.LargeNumberSingleRounding',
+'OfflineGame.Combat.Math.ExtremeHitCritRepresentation',
+'OfflineGame.Combat.NativeCommands.ExclusiveProviderRevalidatesAuthority',
+'OfflineGame.Foundation.Character.Constitution.CanonicalCausalAnatomyAndCapabilities',
+'OfflineGame.Foundation.Character.Constitution.CommittedReadStampAndRestore',
+'OfflineGame.Foundation.Character.Constitution.RequiredNativeAuthorityDoesNotFallBack',
+'OfflineGame.Foundation.Character.Constitution.CommittedQueryWithoutActor',
+'OfflineGame.Gacha.SharedLibrary.ExactIdentityVersionAndTicketClosure',
+'OfflineGame.Foundation.Presentation.ExactCanonicalMetadataSelection',
+'OfflineGame.Foundation.Presentation.BodyRigModularAndMissingOptionalPreserveCurrent',
+'OfflineGame.Foundation.Presentation.CoreReleaseRestoresBaselineAndReleasesOptionalReferences',
+'OfflineGame.Combat.Encounters.ReusableSourceFormationWithoutCharacterDependencies',
+'OfflineGame.Animation.SharedScene.DifferentOriginalDurations',
+'OfflineGame.Animation.SharedScene.InterruptionOwnership']
 
 def states(report):
     d=json.loads(report.read_text(encoding='utf-8-sig'));rows=d.get('tests',[])
