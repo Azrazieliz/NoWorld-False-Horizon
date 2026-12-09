@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Characters/OGCharacterAppearanceDefinition.h"
+#include "Content/OGDefinitionLibrary.h"
 #include "Components/ActorComponent.h"
 #include "Core/OGEntityId.h"
 #include "OGCharacterAppearanceComponent.generated.h"
@@ -105,6 +106,8 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<UOGCharacterAppearanceDefinition> ActiveDefinition;
+
+    TUniquePtr<FOGDefinitionConsumerLease> ActiveDefinitionLease;
 
     UPROPERTY(Transient)
     TArray<TObjectPtr<USkeletalMeshComponent>> ActiveParts;

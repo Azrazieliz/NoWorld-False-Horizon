@@ -3,7 +3,29 @@
 #include "Content/OGContentId.h"
 #include "Engine/DataAsset.h"
 #include "Subsystems/EngineSubsystem.h"
+#include "UObject/SoftObjectPath.h"
 #include "OGDefinitionLibrary.generated.h"
+
+class FOGOptionalPackageHost;
+class UOGDefinitionLibrary;
+
+/** A game-thread consumer of the published definition closure. The runtime host
+ * outlives every lease; release native object references before destroying it. */
+class OFFLINEGAME_API FOGDefinitionConsumerLease
+{
+public:
+    ~FOGDefinitionConsumerLease();
+    FOGDefinitionConsumerLease(const FOGDefinitionConsumerLease&)=delete;
+    FOGDefinitionConsumerLease& operator=(const FOGDefinitionConsumerLease&)=delete;
+    bool ValidateAsset(const FSoftObjectPath& Path,FString& Error) const;
+    static TUniquePtr<FOGDefinitionConsumerLease> ForBase(FOGOptionalPackageHost* Host,
+        const FSoftObjectPath& Path,FString& Error);
+private:
+    friend class UOGDefinitionLibrary;
+    explicit FOGDefinitionConsumerLease(FOGOptionalPackageHost* InHost):Host(InHost) {}
+    FOGOptionalPackageHost* Host=nullptr;
+    FGuid Lease;
+};
 
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGDefinitionReference
@@ -92,6 +114,9 @@ public:
     static bool IsOptionalBundlePath(const FString& Path);
     UFUNCTION(BlueprintCallable,Category="Definitions") UDataAsset* Resolve(FName System,const FOGContentId& Id);
     void List(FName System,UClass* RequiredClass,TArray<UDataAsset*>& Out);
+    /** Resolve ownership from the published entry, not caller package metadata. */
+    TUniquePtr<FOGDefinitionConsumerLease> AcquireConsumer(FName System,const FOGContentId& Id,
+        UDataAsset* Expected,FOGOptionalPackageHost* Host,FString& Error,bool bAllowUnregisteredBase=false);
     int64 GetRevision() const { return Revision; }
     FOGDefinitionLibraryChanged OnDefinitionsChanged;
     /** New subsystem schemas register one adapter; new entries require no code changes. */
@@ -120,7 +145,7 @@ private:
         TArray<FOGDefinitionCatalogFragment> Catalogs;
     };
     TArray<FInstalledBundle> Installed;
-    struct FResolvedEntry { FOGDefinitionAssetEntry Entry; UDataAsset* Asset=nullptr; };
+    struct FResolvedEntry { FOGDefinitionAssetEntry Entry; UDataAsset* Asset=nullptr; FOGContentId PackageOwner; };
     UPROPERTY(Transient) TArray<TObjectPtr<UOGDefinitionBundle>> ActiveBundles;
     UPROPERTY(Transient) TArray<TObjectPtr<UDataAsset>> RetainedAssets;
     TMap<FString,FResolvedEntry> Entries;

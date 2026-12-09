@@ -41,6 +41,8 @@ public:
     virtual void ActivateDefinition_Implementation() {}
     UFUNCTION(BlueprintNativeEvent,Category="Definitions") void ReleaseDefinition();
     virtual void ReleaseDefinition_Implementation() {}
+    /** Borrowed only while the binding owns the verified closure. Not serialized. */
+    const FOGDefinitionConsumerLease* NativeAssetAuthority=nullptr;
 };
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGSystemBindingEntry
@@ -80,8 +82,10 @@ protected:
     virtual void BeginPlay() override;
     virtual void TickComponent(float, ELevelTick, FActorComponentTickFunction*) override;
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+    virtual void OnComponentDestroyed(bool bDestroyingHierarchy) override;
 private:
     UPROPERTY(Transient) TArray<TObjectPtr<UOGDefinitionReceiverComponent>> ActiveReceivers;
+    TUniquePtr<FOGDefinitionConsumerLease> ActiveDefinitionLease;
     TWeakObjectPtr<UOGGameCoreSubsystem> BoundCore;
     friend struct FOGSystemBindingEventTestAccess;
     FDelegateHandle LibraryHandle,EntityFeedHandle;

@@ -77,10 +77,20 @@ UOGCharacterAppearanceDefinition* UOGCharacterAppearanceComponent::FindDefinitio
 {
     TArray<UOGCharacterAppearanceDefinition*> Candidates;
     if (auto* Library=UOGDefinitionLibrary::Get())
-        if (auto* Shared=Cast<UOGCharacterAppearanceDefinition>(Library->Resolve(TEXT("appearance"),Version)))
-            Candidates.Add(Shared);
+        if (auto* Published=Library->Resolve(TEXT("appearance"),Version))
+        {
+            auto* Shared=Cast<UOGCharacterAppearanceDefinition>(Published);
+            if (!Shared || Shared->IdentityId!=Identity || Shared->VersionId!=Version)
+            { Error=TEXT("Published appearance does not match the requested exact Identity/Version."); return nullptr; }
+            return Shared;
+        }
+    auto* Game=GetWorld()?GetWorld()->GetGameInstance():nullptr;
+    auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    auto* Host=Core?Core->GetOptionalPackageHost():nullptr;
     for (const auto& Reference:Definitions)
     {
+        // Legacy local references cannot grant optional-package ownership.
+        if (!FOGDefinitionConsumerLease::ForBase(Host,Reference.ToSoftObjectPath(),Error)) return nullptr;
         auto* Definition=Reference.LoadSynchronous();
         if (!Definition || Definition->GetPathName()!=Reference.ToSoftObjectPath().ToString())
         { Error=TEXT("An authored appearance definition is missing, redirected or has the wrong native class."); return nullptr; }
@@ -132,6 +142,7 @@ UOGCharacterAppearanceDefinition* UOGCharacterAppearanceComponent::FindDefinitio
                     if(ExactCount==1 &&
                         Asset.StartsWith(TEXT("/Game/NoWorld/ContentFactory/Appearances/")))
                     {
+                        if (!FOGDefinitionConsumerLease::ForBase(Host,FSoftObjectPath(Asset),Error)) return nullptr;
                         auto* Candidate=LoadObject<UOGCharacterAppearanceDefinition>(nullptr,*Asset);
                         if(Candidate && Candidate->GetPathName()==Asset &&
                            Candidate->IdentityId==Identity && Candidate->VersionId==Version)
@@ -282,6 +293,19 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         if (Saved != Wardrobe)
             return AppearanceError(Error, TEXT("UI must persist the authored wardrobe before read-only appearance application."));
     }
+    // Preview bodies also consume live content and must release it at Core shutdown.
+    if (!Core)
+    {
+        auto* Game=GetWorld()->GetGameInstance();
+        auto* PreviewCore=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+        if (PreviewCore && PreviewCore->IsCoreReady()) Core=PreviewCore;
+    }
+    auto* Host=Core?Core->GetOptionalPackageHost():nullptr;
+    auto* Registry=UOGDefinitionLibrary::Get();
+    auto CandidateLease=Registry?
+        Registry->AcquireConsumer(TEXT("appearance"),Definition->VersionId,Definition,Host,Error,true):
+        FOGDefinitionConsumerLease::ForBase(Host,FSoftObjectPath(Definition),Error);
+    if (!CandidateLease || !CandidateLease->ValidateAsset(Definition->SharedMotionLibrary.ToSoftObjectPath(),Error)) return false;
     TStrongObjectPtr<UOGSharedMotionLibrary> Library(Definition->SharedMotionLibrary.LoadSynchronous());
     if (!Library.IsValid() || Library->GetPathName() != Definition->SharedMotionLibrary.ToSoftObjectPath().ToString())
         return AppearanceError(Error, TEXT("The exact authored shared motion library is missing or redirected."));
@@ -290,6 +314,8 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     TArray<TStrongObjectPtr<USkeletalMesh>> Meshes;
     for (const FOGCharacterAppearancePart& Part : Rendered->Parts)
     {
+        if (!CandidateLease->ValidateAsset(Part.Mesh.ToSoftObjectPath(),Error) ||
+            !CandidateLease->ValidateAsset(Part.NativeSkeleton.ToSoftObjectPath(),Error)) return false;
         TStrongObjectPtr<USkeletalMesh> Mesh(Part.Mesh.LoadSynchronous());
         TStrongObjectPtr<USkeleton> Skeleton(Part.NativeSkeleton.LoadSynchronous());
         if (!Mesh.IsValid() || !Skeleton.IsValid() || Mesh->GetSkeleton() != Skeleton.Get() ||
@@ -418,6 +444,8 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
             return AppearanceError(Error, TEXT("Canonical wardrobe changed during native candidate preparation."));
     }
 
+    if (Core && (!Core->IsCoreReady() || Core->GetOptionalPackageHost()!=Host))
+        return AppearanceError(Error,TEXT("Canonical content authority changed during appearance preparation."));
     // All fallible checks are complete. Existing geometry/playback is untouched until this boundary.
     if (UOGGameCoreSubsystem* PreviousCore = BoundCore.Get())
         PreviousCore->OnCanonicalRuntimeReleasing.RemoveAll(this);
@@ -448,6 +476,8 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         Body->SetVisibility(false, false);
         Body->SetHiddenInGame(true, false);
     }
+    auto PreviousLease=MoveTemp(ActiveDefinitionLease);
+    ActiveDefinitionLease=MoveTemp(CandidateLease);
     ActiveDefinition = Definition;
     ActiveWardrobeContract = *Rendered;
     for (USkeletalMeshComponent* Candidate : Candidates) ActiveParts.Add(Candidate);
@@ -477,6 +507,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     bPublished = true;
     DestroyAppearanceComponent(PreviousController);
     for (USkeletalMeshComponent* Previous : PreviousParts) DestroyAppearanceComponent(Previous);
+    PreviousLease.Reset();
     return true;
 }
 
@@ -611,6 +642,7 @@ void UOGCharacterAppearanceComponent::ReleaseAppearance(bool bRestoreAuthoredBod
     ActiveParts.Reset();
     ActiveDefinition = nullptr;
     ActiveWardrobeContract = FOGCharacterAppearanceWardrobe();
+    ActiveDefinitionLease.Reset();
     SemanticWeights.Reset();
     RequestedWardrobe = RenderedWardrobe = NAME_None;
     bSfwPresentation = true;

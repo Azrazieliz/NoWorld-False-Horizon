@@ -20,6 +20,7 @@ void DestroyReceiver(UOGDefinitionReceiverComponent* Receiver)
 {
     if (!IsValid(Receiver)) return;
     Receiver->ReleaseDefinition();
+    Receiver->NativeAssetAuthority=nullptr; Receiver->BoundDefinition=nullptr;
     if (auto* Owner=Receiver->GetOwner()) Owner->RemoveInstanceComponent(Receiver);
     Receiver->DestroyComponent();
 }
@@ -115,8 +116,10 @@ void UOGSystemBindingComponent::HandleEntityCommitted(const TArray<FOGWorldEvent
 void UOGSystemBindingComponent::ReleaseActiveReceivers()
 {
     auto Released=MoveTemp(ActiveReceivers); ActiveReceivers.Reset();
+    auto ReleasedLease=MoveTemp(ActiveDefinitionLease);
     BoundProfile=FOGContentId(); BoundLibraryRevision=-1; BoundEntityKind=NAME_None;
     for (int32 I=Released.Num()-1;I>=0;--I) DestroyReceiver(Released[I]);
+    ReleasedLease.Reset();
 }
 void UOGSystemBindingComponent::RetainWorldBodyFlags()
 {
@@ -226,17 +229,22 @@ bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FS
     }
     if (CanonicalEntityId==Entity && BoundCore.Get()==Core && BoundEntityKind==Context.EntityKind &&
         BoundProfile==ProfileId && BoundLibraryRevision==Library->GetRevision()) return true;
+    auto CandidateLease=Library->AcquireConsumer(TEXT("binding"),ProfileId,Profile.Get(),Core->GetOptionalPackageHost(),Error);
+    if (!CandidateLease) return false;
     TArray<TStrongObjectPtr<UOGDefinitionReceiverComponent>> Staged;
     for (const auto& B:Profile->Bindings)
     {
         auto* Definition=Library->Resolve(B.Definition.System,B.Definition.Id);
-        TStrongObjectPtr<UOGDefinitionReceiverComponent> Receiver(NewObject<UOGDefinitionReceiverComponent>(GetOwner(),B.ReceiverClass));
-        if (Receiver.IsValid()) { Receiver->BoundDefinition=Definition; Receiver->BoundContext=Context; }
+        const bool bAuthorized=Definition && B.ReceiverClass &&
+            CandidateLease->ValidateAsset(FSoftObjectPath(Definition),Error) &&
+            CandidateLease->ValidateAsset(FSoftObjectPath(B.ReceiverClass.Get()),Error);
+        TStrongObjectPtr<UOGDefinitionReceiverComponent> Receiver(bAuthorized?NewObject<UOGDefinitionReceiverComponent>(GetOwner(),B.ReceiverClass):nullptr);
+        if (Receiver.IsValid()) { Receiver->BoundDefinition=Definition; Receiver->BoundContext=Context; Receiver->NativeAssetAuthority=CandidateLease.Get(); }
         if (!Receiver.IsValid() || !Definition || !Receiver->PrepareDefinition(Definition,Context,Error))
         {
             const bool WaitNative=Receiver.IsValid() && Receiver->IsWaitingForNativePrerequisites();
-            if (Receiver.IsValid()) Receiver->ReleaseDefinition();
-            for (auto& Pending:Staged) Pending->ReleaseDefinition();
+            if (Receiver.IsValid()) { Receiver->ReleaseDefinition(); Receiver->NativeAssetAuthority=nullptr; Receiver->BoundDefinition=nullptr; }
+            for (auto& Pending:Staged) { Pending->ReleaseDefinition(); Pending->NativeAssetAuthority=nullptr; Pending->BoundDefinition=nullptr; }
             if (CanonicalEntityId==Entity && (BoundProfile!=ProfileId || BoundEntityKind!=Context.EntityKind))
             { RetainWorldBodyFlags(); ReleaseActiveReceivers(); }
             if (WaitNative && bAutoRefreshEnabled)
@@ -248,14 +256,14 @@ bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FS
     // Committed changes or explicit release during preparation invalidate this whole staged attempt.
     if (Attempt!=BindingGeneration || !bAutoRefreshEnabled || Core->GetWorldStore()!=Store || !Core->IsCoreReady())
     {
-        for (auto& Pending:Staged) Pending->ReleaseDefinition();
+        for (auto& Pending:Staged) { Pending->ReleaseDefinition(); Pending->NativeAssetAuthority=nullptr; Pending->BoundDefinition=nullptr; }
         return FailBinding(Error,TEXT("Canonical binding changed during preparation; staged receivers were released."));
     }
     bool CurrentFound=false; FName CurrentKind; FString CurrentState; int64 CurrentRevision=0;
     if (!Store->TryReadEntity(Entity,CurrentFound,CurrentKind,CurrentState,CurrentRevision,Error) ||
         !CurrentFound || CurrentKind!=Context.EntityKind || CurrentState!=State || CurrentRevision!=Context.EntityRevision)
     {
-        for (auto& Pending:Staged) Pending->ReleaseDefinition(); QueueRefresh();
+        for (auto& Pending:Staged) { Pending->ReleaseDefinition(); Pending->NativeAssetAuthority=nullptr; Pending->BoundDefinition=nullptr; } QueueRefresh();
         if (Error.IsEmpty()) Error=TEXT("Canonical entity changed during preparation; review the current profile.");
         return false;
     }
@@ -263,7 +271,7 @@ bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FS
     RetainWorldBodyFlags(); ReleaseActiveReceivers();
     if (Attempt!=BindingGeneration || !bAutoRefreshEnabled || Core->GetWorldStore()!=Store || !Core->IsCoreReady())
     {
-        for (auto& Pending:Staged) Pending->ReleaseDefinition();
+        for (auto& Pending:Staged) { Pending->ReleaseDefinition(); Pending->NativeAssetAuthority=nullptr; Pending->BoundDefinition=nullptr; }
         return FailBinding(Error,TEXT("Canonical binding changed during release; installation was deferred."));
     }
     UOGWorldSimulationReceiver* NextBody=nullptr;
@@ -280,7 +288,8 @@ bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FS
         if (Attempt!=BindingGeneration || !bAutoRefreshEnabled || Core->GetWorldStore()!=Store || !Core->IsCoreReady())
         {
             RetainWorldBodyFlags(); ReleaseActiveReceivers();
-            for (int32 Pending=I+1;Pending<Staged.Num();++Pending) Staged[Pending]->ReleaseDefinition();
+            for (int32 Pending=I+1;Pending<Staged.Num();++Pending)
+            { Staged[Pending]->ReleaseDefinition(); Staged[Pending]->NativeAssetAuthority=nullptr; Staged[Pending]->BoundDefinition=nullptr; }
             return FailBinding(Error,TEXT("Canonical binding changed during activation; no obsolete receiver remains active."));
         }
     }
@@ -290,6 +299,7 @@ bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FS
         bAwaitingCanonicalRuntime=true; SetComponentTickEnabled(true);
         return FailBinding(Error,TEXT("Canonical World body activation did not acquire its physical claim."));
     }
+    ActiveDefinitionLease=MoveTemp(CandidateLease);
     if (NextBody) bHoldingWorldBody=false; // The receiver retains flags until canonical rehydration succeeds.
     ObserveCanonicalEntity(*Core,Entity); bAwaitingCanonicalRuntime=false;
     SetComponentTickEnabled(bRefreshRequested); Status.Reset(); return true;
@@ -304,6 +314,11 @@ void UOGSystemBindingComponent::EndPlay(const EEndPlayReason::Type Reason)
 {
     if (auto* Library=UOGDefinitionLibrary::Get()) Library->OnDefinitionsChanged.Remove(LibraryHandle);
     ReleaseBinding(); RestoreWorldBodyFlags(); Super::EndPlay(Reason);
+}
+void UOGSystemBindingComponent::OnComponentDestroyed(bool bDestroyingHierarchy)
+{
+    if (auto* Library=UOGDefinitionLibrary::Get()) Library->OnDefinitionsChanged.Remove(LibraryHandle);
+    ReleaseBinding(); RestoreWorldBodyFlags(); Super::OnComponentDestroyed(bDestroyingHierarchy);
 }
 UOGStaticMeshSystemDefinition::UOGStaticMeshSystemDefinition() { System=TEXT("mesh"); }
 bool UOGStaticMeshSystemDefinition::ValidateDefinition_Implementation(FString& Error) const
@@ -327,12 +342,15 @@ bool UOGStaticMeshDefinitionReceiver::PrepareDefinition_Implementation(
     if (InstalledMesh || Prepared) return FailBinding(Error,TEXT("Mesh receiver already prepared."));
     auto* Definition=Cast<UOGStaticMeshSystemDefinition>(Asset);
     if (!Definition || !Definition->ValidateDefinition(Error) || !GetOwner() || !GetOwner()->GetRootComponent()) return false;
+    if (!NativeAssetAuthority || !NativeAssetAuthority->ValidateAsset(Definition->Mesh.ToSoftObjectPath(),Error))
+        return FailBinding(Error,TEXT("Mesh receiver requires verified native asset authority."));
     auto* Mesh=Definition->Mesh.LoadSynchronous();
     if (!Mesh || Mesh->GetPathName()!=Definition->Mesh.ToSoftObjectPath().ToString())
         return FailBinding(Error,TEXT("Installed mesh is missing or redirected."));
     TArray<UMaterialInterface*> Materials;
     for (const auto& Ref:Definition->Materials)
     {
+        if (!NativeAssetAuthority->ValidateAsset(Ref.ToSoftObjectPath(),Error)) return false;
         auto* Material=Ref.LoadSynchronous();
         if (!Material || Material->GetPathName()!=Ref.ToSoftObjectPath().ToString())
             return FailBinding(Error,TEXT("Installed mesh material is missing or redirected."));

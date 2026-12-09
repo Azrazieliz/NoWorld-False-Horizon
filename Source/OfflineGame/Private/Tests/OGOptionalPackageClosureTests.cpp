@@ -19,6 +19,10 @@
 #include "UObject/StrongObjectPtr.h"
 #include "Sound/SoundClass.h"
 #include "Engine/DataAsset.h"
+#include "Engine/Engine.h"
+#include "Engine/StaticMesh.h"
+#include "Content/OGDefinitionLibrary.h"
+#include "Content/OGSystemBindingComponent.h"
 #include "sqlite/sqlite3.h"
 
 namespace
@@ -613,6 +617,70 @@ bool FOGOptionalDefinitionAdmissionTest::RunTest(const FString&)
     return true;
 }
 
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGDefinitionConsumerLeaseTest,
+    "OfflineGame.Runtime.OptionalPackages.RegisteredDefinitionConsumerClosure",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGDefinitionConsumerLeaseTest::RunTest(const FString&)
+{
+    FOptionalFixture F;
+    if (!F.Open()) return false;
+    FOGContentPackageRecord Dep,Root;
+    if (!F.Add(TEXT("diagnostic:definition.lease.dep"),Dep) ||
+        !F.Add(TEXT("diagnostic:definition.lease.root"),Root)) return false;
+    FOGPackageDependencyRecord Edge;
+    Edge.PackageId=Root.PackageId; Edge.DependencyPackageId=Dep.PackageId; Edge.MinimumVersion=1;
+    if (!F.Store.UpsertPackageDependency(Edge,F.Error)) return false;
+    if (!GEngine) return false;
+    TStrongObjectPtr<UOGDefinitionLibrary> Library(NewObject<UOGDefinitionLibrary>(GEngine));
+    const FString Name=TEXT("/Game/NoWorld/Packages/LeaseFixture_")+FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    UPackage* Package=CreatePackage(*Name);
+    TStrongObjectPtr<UOGDefinitionBundle> Bundle(NewObject<UOGDefinitionBundle>(Package,TEXT("Bundle"),RF_Public));
+    TStrongObjectPtr<UOGStaticMeshSystemDefinition> Definition(
+        NewObject<UOGStaticMeshSystemDefinition>(Package,TEXT("Definition"),RF_Public));
+    Definition->DefinitionId=FOGContentId(TEXT("diagnostic:definition.lease.mesh"));
+    Definition->Mesh=TSoftObjectPtr<UStaticMesh>(FSoftObjectPath(TEXT("/Game/Fixture/Mesh.Mesh")));
+    Bundle->BundleId=FOGContentId(TEXT("diagnostic:definition.lease.bundle"));
+    FOGDefinitionAssetEntry Entry;
+    Entry.System=Definition->System; Entry.Id=Definition->DefinitionId; Entry.Asset=Definition.Get();
+    Bundle->Assets.Add(Entry);
+    auto C=F.Callbacks();
+    C.AdmitContent=[&](const FOGContentPackageRecord& P,const FOGOptionalPackageContainer&,
+        const TArray<FOGContentId>& Allowed,FString& Error)
+    {
+        return P.PackageId!=Root.PackageId ||
+            Library->InstallPackageBundles(P.PackageId,Allowed,{Bundle.Get()},Error);
+    };
+    C.WithdrawContent=[&](const FOGContentId& Id,FString& Error)
+    { return Library->RemovePackageBundles(Id,Error); };
+    C.ValidateAssetAccess=[&](const TArray<FOGContentId>& Allowed,const FSoftObjectPath& Path,FString& Error)
+    {
+        if (Path.GetLongPackageName()==Name && !Allowed.Contains(Root.PackageId))
+        { Error=TEXT("Fixture requires its exact root lease."); return false; }
+        return true;
+    };
+    FOGOptionalPackageHost Host(F.Store,MoveTemp(C),F.Engine());
+    FGuid Initial;
+    if (!TestTrue(TEXT("Publish fixture through host"),Host.Acquire(Root.PackageId,Initial,F.Error))) return false;
+    ON_SCOPE_EXIT { FString Error; Host.UnmountAll(Error); };
+    TestTrue(TEXT("Release initial publication lease"),Host.Release(Initial,F.Error));
+    TestFalse(TEXT("Registered optional definition cannot become a hostless base consumer"),
+        Library->AcquireConsumer(TEXT("mesh"),Entry.Id,Definition.Get(),nullptr,F.Error,true).IsValid());
+    TestFalse(TEXT("Unregistered optional namespace is not a base fallback (including case aliases)"),
+        FOGDefinitionConsumerLease::ForBase(nullptr,FSoftObjectPath(TEXT("/game/noworld/packages/Unknown.Unknown")),F.Error).IsValid());
+    auto Lease=Library->AcquireConsumer(TEXT("mesh"),Entry.Id,Definition.Get(),&Host,F.Error);
+    if (!TestTrue(TEXT("Resolve definition owner and acquire actual dependency closure"),Lease.IsValid())) return false;
+    TestTrue(TEXT("Consumer may use its declared native asset"),Lease->ValidateAsset(FSoftObjectPath(Definition.Get()),F.Error));
+    TestFalse(TEXT("Live definition consumer blocks root deactivation"),Host.Deactivate(Root.PackageId,F.Error));
+    TestFalse(TEXT("Live definition consumer also blocks dependency deactivation"),Host.Deactivate(Dep.PackageId,F.Error));
+    Lease.Reset();
+    TestTrue(TEXT("Released consumer permits deactivation"),Host.Deactivate(Dep.PackageId,F.Error));
+    TestNull(TEXT("Definition withdrawn from registry"),Library->Resolve(TEXT("mesh"),Entry.Id));
+    TestFalse(TEXT("Withdrawn definition cannot be recovered as unregistered optional base"),
+        Library->AcquireConsumer(TEXT("mesh"),Entry.Id,Definition.Get(),&Host,F.Error,true).IsValid());
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGOptionalPackageLifecycleReentryTest,
     "OfflineGame.Runtime.OptionalPackages.NonreentrantLifecycleAndFailedWithdrawalRecovery",

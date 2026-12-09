@@ -1,4 +1,5 @@
 #include "Content/OGDefinitionLibrary.h"
+#include "Runtime/OGOptionalPackageHost.h"
 #include "Combat/OGNativeTurnAgentComponent.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/AssetData.h"
@@ -268,7 +269,8 @@ bool UOGDefinitionLibrary::BuildCandidate(const TArray<FInstalledBundle>& Bundle
                 return Fail(Error,TEXT("Duplicate or invalid shared definition: ")+K);
             auto* A=E.Asset.LoadSynchronous();
             if (!ValidateAsset(E,A,Error)) return false;
-            FResolvedEntry R; R.Entry=E; R.Asset=A; OutEntries.Add(K,R); OutAssets.AddUnique(A);
+            FResolvedEntry R; R.Entry=E; R.Asset=A; R.PackageOwner=B.PackageOwner;
+            OutEntries.Add(K,R); OutAssets.AddUnique(A);
             DefinitionOwners.Add(K,&B);
         }
         for (const auto& C:B.Catalogs)
@@ -371,7 +373,7 @@ bool UOGDefinitionLibrary::RemoveBundle(const FOGContentId& Id,FString& Error)
 }
 bool UOGDefinitionLibrary::IsOptionalBundlePath(const FString& Path)
 {
-    return Path.StartsWith(TEXT("/Game/NoWorld/Packages/"),ESearchCase::CaseSensitive);
+    return Path.StartsWith(TEXT("/Game/NoWorld/Packages/"),ESearchCase::IgnoreCase);
 }
 bool UOGDefinitionLibrary::InstallPackageBundles(const FOGContentId& PackageId,
     const TArray<FOGContentId>& AllowedPackages,const TArray<UOGDefinitionBundle*>& Bundles,FString& Error)
@@ -463,6 +465,63 @@ void UOGDefinitionLibrary::EnsureDiscovered()
 UDataAsset* UOGDefinitionLibrary::Resolve(FName System,const FOGContentId& Id)
 {
     EnsureDiscovered(); const auto* Found=Entries.Find(Key(System,Id)); return Found?Found->Asset:nullptr;
+}
+FOGDefinitionConsumerLease::~FOGDefinitionConsumerLease()
+{
+    if (!Lease.IsValid()) return;
+    FString Error;
+    if (!Host || !Host->Release(Lease,Error))
+        UE_LOG(LogTemp,Error,TEXT("Definition consumer lease release failed: %s"),*Error);
+}
+bool FOGDefinitionConsumerLease::ValidateAsset(const FSoftObjectPath& Path,FString& Error) const
+{
+    Error.Reset();
+    if (!IsInGameThread() || !Path.IsValid())
+        return Fail(Error,TEXT("Definition assets require valid game-thread object identities."));
+    // Native compiled classes cannot be supplied by a content-only container.
+    if (Path.GetLongPackageName().StartsWith(TEXT("/Script/"),ESearchCase::IgnoreCase)) return true;
+    if (Host) return Host->ValidateAssetAccess(Lease,Path,Error);
+    if (Lease.IsValid() || UOGDefinitionLibrary::IsOptionalBundlePath(Path.GetLongPackageName()))
+        return Fail(Error,TEXT("Optional definition asset has no native ownership authority."));
+    return true;
+}
+TUniquePtr<FOGDefinitionConsumerLease> FOGDefinitionConsumerLease::ForBase(
+    FOGOptionalPackageHost* Host,const FSoftObjectPath& Path,FString& Error)
+{
+    TUniquePtr<FOGDefinitionConsumerLease> Result(new FOGDefinitionConsumerLease(Host));
+    if (!Result->ValidateAsset(Path,Error)) return nullptr;
+    return Result;
+}
+TUniquePtr<FOGDefinitionConsumerLease> UOGDefinitionLibrary::AcquireConsumer(FName System,
+    const FOGContentId& Id,UDataAsset* Expected,FOGOptionalPackageHost* Host,FString& Error,
+    bool bAllowUnregisteredBase)
+{
+    Error.Reset();
+    if (!IsInGameThread() || bPublishing || !IsValid(Expected) || !Id.IsValid() || System.IsNone())
+    { Error=TEXT("Definition consumers require a stable published identity."); return nullptr; }
+    EnsureDiscovered();
+    const FString EntryKey=Key(System,Id);
+    const auto* Found=Entries.Find(EntryKey);
+    if (!Found)
+    {
+        if (bAllowUnregisteredBase) return FOGDefinitionConsumerLease::ForBase(Host,FSoftObjectPath(Expected),Error);
+        Error=TEXT("Definition consumer identity is not published."); return nullptr;
+    }
+    if (Found->Asset!=Expected)
+    { Error=TEXT("Definition consumer cannot substitute a different object for its published identity."); return nullptr; }
+    const FOGContentId Owner=Found->PackageOwner;
+    TUniquePtr<FOGDefinitionConsumerLease> Result(new FOGDefinitionConsumerLease(Host));
+    if (Owner.IsValid())
+    {
+        if (!Host) { Error=TEXT("Package-owned definition requires its runtime host."); return nullptr; }
+        if (!Host->Acquire(Owner,Result->Lease,Error)) return nullptr;
+        // Publication and activation can invoke callbacks; never trust the old map pointer.
+        Found=Entries.Find(EntryKey);
+        if (!Found || Found->Asset!=Expected || Found->PackageOwner!=Owner)
+        { Error=TEXT("Published definition changed while acquiring its closure."); return nullptr; }
+    }
+    if (!Result->ValidateAsset(FSoftObjectPath(Expected),Error)) return nullptr;
+    return Result;
 }
 void UOGDefinitionLibrary::List(FName System,UClass* Class,TArray<UDataAsset*>& Out)
 {
