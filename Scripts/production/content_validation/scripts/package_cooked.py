@@ -12,6 +12,7 @@ def prepare(cooked_content, inv, base_inv, output):
     require(not out.exists(),'output directory already exists')
     require(not out.is_relative_to(root),'output must not be within cooked Content')
     mains=inventory(inv);base=inventory(base_inv,False);require(not set(mains)&set(base),'Pak collision with base release')
+    require(not {p.casefold() for p in inv}&{p.casefold() for p in base_inv},'Pak indexed-file collision with base release')
     source=[];lines=[]
     for logical in sorted(inv):
         rel=logical.removeprefix('/Game/');p=root/rel

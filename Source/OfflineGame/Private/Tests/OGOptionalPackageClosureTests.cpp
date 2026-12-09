@@ -19,6 +19,8 @@
 #include "UObject/StrongObjectPtr.h"
 #include "Sound/SoundClass.h"
 #include "Engine/DataAsset.h"
+#include "AssetRegistry/AssetRegistryState.h"
+#include "AssetRegistry/IAssetRegistry.h"
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
 #include "Content/OGDefinitionLibrary.h"
@@ -577,6 +579,52 @@ bool FOGOptionalNativeStorageMoveTest::RunTest(const FString&)
     TestTrue(TEXT("Independent authority resolves migrated receipt"), Callbacks.ResolveContainer(Moved, Container, F.Error));
     TestTrue(TEXT("Migrated bytes preserve native hash verification"), Callbacks.VerifyArtifact(Moved, Container, F.Error));
     TestFalse(TEXT("Imported old URI cannot redirect the migrated receipt"), Callbacks.ResolveContainer(Original, Container, F.Error));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCookedRegistryReferenceTest,
+    "OfflineGame.Runtime.OptionalPackages.CookedRegistryReferenceCoverage",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGCookedRegistryReferenceTest::RunTest(const FString&)
+{
+    FOptionalFixture F; if (!F.Open()) return false;
+    // Actual Unreal registry serialization, synthetic dependency data only.
+    // This is not a real Android cook or native Pak fixture.
+    const FString Unique=FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    const FName Source(*(TEXT("/Game/NoWorld/Packages/RegistryFixture_")+Unique));
+    const FName Hard(TEXT("/Game/Shared/Hard")),Soft(TEXT("/Game/Shared/Soft")),
+        Editor(TEXT("/Game/EditorOnly/Excluded")),Missing(TEXT("/Game/Absent/Package"));
+    UPackage* Package=CreatePackage(*Source.ToString());
+    TStrongObjectPtr<UDataAsset> Asset(NewObject<UDataAsset>(Package,TEXT("RegistryFixture"),RF_Public));
+    FAssetRegistryState Registry;
+    Registry.AddAssetData(new FAssetData(Asset.Get()));
+    Registry.CreateOrGetAssetPackageData(Source);
+    using namespace UE::AssetRegistry;
+    TArray<FAssetDependency> Edges;
+    Edges.Add(FAssetDependency::PackageDependency(Hard,EDependencyProperty::Hard | EDependencyProperty::Game));
+    Edges.Add(FAssetDependency::PackageDependency(Soft,EDependencyProperty::Game));
+    Edges.Add(FAssetDependency::PackageDependency(Editor,EDependencyProperty::Hard));
+    Registry.AddDependencies(FAssetIdentifier(Source),Edges);
+    FAssetRegistrySerializationOptions Save;
+    Save.bSerializeAssetRegistry=true; Save.bSerializeDependencies=true; Save.bSerializePackageData=true;
+    Save.bFilterAssetDataWithNoTags=false; Save.bFilterDependenciesWithNoTags=false;
+    FBufferArchive Archive;
+    if (!TestTrue(TEXT("Serialize actual native registry format"),Registry.Save(Archive,Save))) return false;
+    const FString Filename=FPaths::Combine(F.Root,TEXT("Fixture.assetregistry.bin"));
+    if (!FFileHelper::SaveArrayToFile(Archive,*Filename)) return false;
+    FString Hash;
+    if (!FOGLocallyInstalledPackageProvider::HashFileSha256(Filename,Hash,F.Error)) return false;
+    TArray<FOGCookedNativeReference> References;
+    if (!TestTrue(TEXT("Read both hard and soft game dependencies from real serialized registry"),
+        FOGLocallyInstalledPackageProvider::ReadCookedNativeReferences(Filename,Hash,{Source},References,F.Error))) return false;
+    TestTrue(TEXT("Hard runtime dependency present"),References.ContainsByPredicate([&](const auto& R){return R.Target==Hard && R.bHard;}));
+    TestTrue(TEXT("Soft runtime dependency present"),References.ContainsByPredicate([&](const auto& R){return R.Target==Soft && !R.bHard;}));
+    TestFalse(TEXT("Editor-only reference is not runtime ownership"),References.ContainsByPredicate([&](const auto& R){return R.Target==Editor;}));
+    TestFalse(TEXT("Every indexed native package needs registry coverage"),
+        FOGLocallyInstalledPackageProvider::ReadCookedNativeReferences(Filename,Hash,{Source,Missing},References,F.Error));
+    TestTrue(TEXT("Rejected partial graph cannot escape"),References.IsEmpty());
+    TestFalse(TEXT("Changed registry digest rejected"),
+        FOGLocallyInstalledPackageProvider::ReadCookedNativeReferences(Filename,FString::ChrN(64,TEXT('0')),{Source},References,F.Error));
     return true;
 }
 

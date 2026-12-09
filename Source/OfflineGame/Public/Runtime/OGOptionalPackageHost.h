@@ -18,6 +18,10 @@ struct OFFLINEGAME_API FOGOptionalPackageContainer
     TArray<FName> ClaimedObjectPackages;
     /** Every normalized full file path in the verified, unpruned container index. */
     TArray<FString> ClaimedFiles;
+    /** Optional exact cooked registry evidence, resolved from the trusted manifest. */
+    FString CookedRegistryFile;
+    FString CookedRegistrySha256;
+    FString BaseRegistrySha256;
 };
 
 struct OFFLINEGAME_API FOGOptionalPackageHostCallbacks

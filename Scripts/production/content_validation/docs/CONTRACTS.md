@@ -69,3 +69,8 @@ The reconciliation pins Checkpoint 19 Final SHA256 `42c47ae74ee097d78acc11ea1df9
 - No complete hot-update/retained UObject/failed-unmount audit; rollback must keep exact previous artifacts, native approvals and recovery receipts. No native multi-version co-residency for one package ID; use safe boundaries, never overwrite a mounted Pak.
 - Package-admission source does not prove UI/distribution/authentication entry point or actual cooked Android compatibility. Native provider is a C++ API; no public installer CLI is established in the inspected source. The optional test harness exercises it only in an isolated editor test. A production entry point may require a one-time application update, not one per content release.
 - Existing native bridge admits definitions and streams maps; not every creative/gameplay requirement or arbitrary new executable operation is implemented. No claim of full architectural closure, no new numeric tuning or content restriction.
+
+
+### Current cooked registry evidence
+
+New real-artifact preflight uses the receipt-bound `cooked_registry` object described in COOK_AND_PACKAGE.md section F, an exact indexed .assetregistry.bin input, the matching runtime base registry digest, and the complete packing input receipt. Native object package ownership remains derived from the verified Pak index. Raw registry evidence is not a definition bundle, canonical World record, or second registry authority. Native dependency graph validation is separate from the editable offline graph and source provenance. Earlier fixture data and evidence are intentionally historical. Registry-free legacy admission is not transitive-reference qualification.

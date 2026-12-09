@@ -5,6 +5,8 @@
 #include "Runtime/OGPackageManagerService.h"
 #include "Persistence/OGWorldStore.h"
 #include "ContentStreaming.h"
+#include "AssetRegistry/AssetRegistryState.h"
+#include "AssetRegistry/IAssetRegistry.h"
 #include "Dom/JsonObject.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
@@ -56,6 +58,33 @@ bool IsSha256(const FString& Hash)
 {
     if (Hash.Len() != 64) return false;
     for (TCHAR C : Hash) if (!FChar::IsHexDigit(C)) return false;
+    return true;
+}
+bool ParseCookedRegistry(const FString& ManifestJson,FOGOptionalPackageContainer& Container,FString& Error)
+{
+    Container.CookedRegistryFile.Reset(); Container.CookedRegistrySha256.Reset(); Container.BaseRegistrySha256.Reset();
+    TSharedPtr<FJsonObject> Manifest;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(ManifestJson),Manifest) || !Manifest)
+    { Error=TEXT("Invalid trusted native package manifest."); return false; }
+    if (!Manifest->HasField(TEXT("cooked_registry"))) return true; // Legacy evidence is not registry-qualified.
+    const TSharedPtr<FJsonObject>* Row=nullptr;
+    FString Relative,Hash,BaseHash;
+    if (!Manifest->TryGetObjectField(TEXT("cooked_registry"),Row) || !Row || !*Row ||
+        !(*Row)->TryGetStringField(TEXT("path"),Relative) ||
+        !(*Row)->TryGetStringField(TEXT("sha256"),Hash) || !IsSha256(Hash) ||
+        !(*Row)->TryGetStringField(TEXT("base_sha256"),BaseHash) || !IsSha256(BaseHash) ||
+        !FPaths::IsRelative(Relative) || Relative.Contains(TEXT("\\")) || Relative.Contains(TEXT(":")) ||
+        !Relative.EndsWith(TEXT(".assetregistry.bin"),ESearchCase::CaseSensitive))
+    { Error=TEXT("Cooked registry evidence requires an exact Content-relative .assetregistry.bin, its SHA256 and the base application registry SHA256."); return false; }
+    TArray<FString> Segments; Relative.ParseIntoArray(Segments,TEXT("/"),false);
+    if (Segments.Contains(TEXT("")) || Segments.Contains(TEXT(".")) || Segments.Contains(TEXT("..")))
+    { Error=TEXT("Invalid cooked registry evidence path."); return false; }
+    const FString Root=Normalize(FPaths::ProjectContentDir());
+    Container.CookedRegistryFile=Normalize(FPaths::Combine(Root,Relative));
+    Container.CookedRegistrySha256=Hash.ToLower(); Container.BaseRegistrySha256=BaseHash.ToLower();
+    if (Root.IsEmpty() || Container.CookedRegistryFile.IsEmpty() ||
+        !FPaths::IsUnderDirectory(Container.CookedRegistryFile,Root))
+    { Error=TEXT("Cooked registry evidence escapes project Content."); return false; }
     return true;
 }
 FString ReceiptFile(const FString& Root, const FOGContentPackageRecord& Package)
@@ -382,6 +411,9 @@ bool InspectCompletePakIndex(FPakFile& Pak,FOGOptionalPackageContainer& Containe
     Container.ClaimedObjectPackages.Sort(FNameLexicalLess());
     Files.Sort();
     Container.ClaimedFiles=MoveTemp(Files);
+    if (!Container.CookedRegistryFile.IsEmpty() && !Container.ClaimedFiles.ContainsByPredicate([&](const FString& Path)
+        { return Path.Equals(Container.CookedRegistryFile,ESearchCase::CaseSensitive); }))
+    { Error=TEXT("The exact manifest cooked registry is absent from its own verified Pak index."); return false; }
     return true;
 }
 bool HasIoStoreCompanion(const FString& Pak)
@@ -400,6 +432,8 @@ struct FOGLocallyInstalledPackageProvider::FResidency
     // Ownership is a package identity, not a reconstructed filesystem path.
     TSet<FName> ClaimedObjectPackages;
     TSet<FString> ClaimedFiles;
+    // Set only after this exact resident snapshot's real registry has passed.
+    bool bCookedReferencesVerified=false;
 };
 
 FString FOGLocallyInstalledPackageProvider::DefaultRoot()
@@ -438,6 +472,56 @@ bool FOGLocallyInstalledPackageProvider::HashFileSha256(const FString& Filename,
     return true;
 }
 
+bool FOGLocallyInstalledPackageProvider::ReadCookedNativeReferences(const FString& Filename,
+    const FString& ExpectedSha256,const TArray<FName>& Owned,TArray<FOGCookedNativeReference>& Out,FString& Error)
+{
+    Out.Reset(); Error.Reset();
+    FString Hash;
+    if (!IsSha256(ExpectedSha256) || !HashFileSha256(Filename,Hash,Error) ||
+        !Hash.Equals(ExpectedSha256,ESearchCase::IgnoreCase))
+    { if (Error.IsEmpty()) Error=TEXT("Cooked registry bytes do not match the trusted digest."); return false; }
+    FAssetRegistryState State;
+    FAssetRegistryLoadOptions Options;
+    Options.bLoadDependencies=true; Options.bLoadPackageData=true;
+    if (!FAssetRegistryState::LoadFromDisk(*Filename,Options,State,nullptr))
+    { Error=TEXT("Matching Unreal runtime could not read the supplied cooked registry."); return false; }
+    TArray<FOGCookedNativeReference> Candidate;
+    TSet<FName> Visited;
+    for (const FName Source:Owned)
+    {
+        if (Source.IsNone() || Visited.Contains(Source) || !State.GetAssetPackageData(Source))
+        { Error=TEXT("Cooked registry lacks exact indexed package data: ")+Source.ToString(); return false; }
+        Visited.Add(Source);
+        TArray<FAssetDependency> Dependencies;
+        if (!State.GetDependencies(FAssetIdentifier(Source),Dependencies,
+            UE::AssetRegistry::EDependencyCategory::Package,UE::AssetRegistry::FDependencyQuery()))
+        { Error=TEXT("Cooked registry lacks a dependency node for indexed package: ")+Source.ToString(); return false; }
+        for (const auto& Edge:Dependencies)
+        {
+            // Game includes both hard and soft runtime references. Editor-only
+            // build references are not runtime content dependencies.
+            const auto Properties=static_cast<uint8>(Edge.Properties);
+            if (!(Properties & static_cast<uint8>(UE::AssetRegistry::EDependencyProperty::Game))) continue;
+            if (!Edge.AssetId.IsPackage() || Edge.AssetId.PackageName.IsNone() ||
+                !FPackageName::IsValidLongPackageName(Edge.AssetId.PackageName.ToString(),true))
+            { Error=TEXT("Cooked registry contains an invalid game package edge."); return false; }
+            FOGCookedNativeReference Ref;
+            Ref.Source=Source; Ref.Target=Edge.AssetId.PackageName;
+            Ref.bHard=(Properties & static_cast<uint8>(UE::AssetRegistry::EDependencyProperty::Hard))!=0;
+            Candidate.Add(Ref);
+        }
+    }
+    if (!HashFileSha256(Filename,Hash,Error) || !Hash.Equals(ExpectedSha256,ESearchCase::IgnoreCase))
+    { if (Error.IsEmpty()) Error=TEXT("Cooked registry changed while reading dependencies."); return false; }
+    Candidate.Sort([](const auto& A,const auto& B)
+    {
+        if (A.Source!=B.Source) return FNameLexicalLess()(A.Source,B.Source);
+        if (A.Target!=B.Target) return FNameLexicalLess()(A.Target,B.Target);
+        return A.bHard && !B.bHard;
+    });
+    Out=MoveTemp(Candidate); return true;
+}
+
 bool FOGLocallyInstalledPackageProvider::Resolve(const FOGContentPackageRecord& Package,
     FOGOptionalPackageContainer& Container, FString& Error)
 {
@@ -449,7 +533,8 @@ bool FOGLocallyInstalledPackageProvider::Resolve(const FOGContentPackageRecord& 
     TArray<FSoftObjectPath> Bundles;
     TArray<FOGPackagedWorldRegion> Regions;
     if (!ParseBundlePaths(Package.ManifestJson,Bundles,Error) ||
-        !FOGWorldRegionManifest::Parse(Package.ManifestJson,Regions,Error)) return false;
+        !FOGWorldRegionManifest::Parse(Package.ManifestJson,Regions,Error) ||
+        !ParseCookedRegistry(Package.ManifestJson,Container,Error)) return false;
     Container.ClaimedObjectPackages.Reset();
     Container.ClaimedFiles.Reset();
     const auto Claim=[&](const FSoftObjectPath& Path)
@@ -500,6 +585,9 @@ bool FOGLocallyInstalledPackageProvider::Verify(const FOGContentPackageRecord& P
     // Claims are derived anew from the trusted manifest and actual bytes, not
     // from a caller's cached or imported enumeration.
     Container.ClaimedObjectPackages=Resolved.ClaimedObjectPackages;
+    Container.CookedRegistryFile=Resolved.CookedRegistryFile;
+    Container.CookedRegistrySha256=Resolved.CookedRegistrySha256;
+    Container.BaseRegistrySha256=Resolved.BaseRegistrySha256;
     Container.ClaimedFiles.Reset();
     if (!InspectCompletePakIndex(*Pak,Container,Error)) return false;
     VerifiedPaths.FindOrAdd(Package.PackageId).Add(Container.Filename);
@@ -653,11 +741,67 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
     {
         TArray<FSoftObjectPath> Paths;
         if (!ParseBundlePaths(Record.ManifestJson,Paths,Error)) return false;
-        if (Paths.IsEmpty()) return true;
-        auto* Library=UOGDefinitionLibrary::Get();
         const auto* Entry=Residency.Find(Record.PackageId);
-        if (!Library || !Entry || !(*Entry)->Pak || !FPaths::IsSamePath((*Entry)->Filename,Container.Filename))
-        { Error=TEXT("Verified mounted package and definition library are required."); return false; }
+        if (!Entry || !(*Entry)->Pak || !FPaths::IsSamePath((*Entry)->Filename,Container.Filename))
+        { Error=TEXT("Verified mounted package is required for native admission."); return false; }
+        (*Entry)->bCookedReferencesVerified=false;
+        bool bReferencesVerified=Container.ClaimedObjectPackages.IsEmpty();
+        if (!Container.CookedRegistryFile.IsEmpty())
+        {
+            if (!(*Entry)->ClaimedFiles.Contains(Container.CookedRegistryFile.ToLower()))
+            { Error=TEXT("The cooked registry is not owned by its exact mounted package."); return false; }
+            TArray<FOGCookedNativeReference> References;
+            if (!ReadCookedNativeReferences(Container.CookedRegistryFile,Container.CookedRegistrySha256,
+                Container.ClaimedObjectPackages,References,Error)) return false;
+            // The installed application's root registry is outside the allowed
+            // optional Content mount tree. A foreign mount or an on-disk
+            // package alone cannot satisfy base ownership.
+            const FString BaseFile=Normalize(FPaths::ProjectDir()/TEXT("AssetRegistry.bin"));
+            FString BaseHash;
+            FAssetRegistryState BaseRegistry;
+            FAssetRegistryLoadOptions BaseOptions;
+            BaseOptions.bLoadDependencies=false; BaseOptions.bLoadPackageData=true;
+            if (BaseFile.IsEmpty() || !HashFileSha256(BaseFile,BaseHash,Error) ||
+                BaseHash!=Container.BaseRegistrySha256 ||
+                !FAssetRegistryState::LoadFromDisk(*BaseFile,BaseOptions,BaseRegistry,nullptr) ||
+                !HashFileSha256(BaseFile,BaseHash,Error) || BaseHash!=Container.BaseRegistrySha256)
+            { if (Error.IsEmpty()) Error=TEXT("Installed base registry differs from the trusted cooked content baseline."); return false; }
+            for (const auto& Ref:References)
+            {
+                const FString Target=Ref.Target.ToString();
+                // Native Script packages belong to the compiled application ABI;
+                // content-only containers cannot supply or replace them.
+                if (Target.StartsWith(TEXT("/Script/"),ESearchCase::IgnoreCase)) continue;
+                FOGContentId Owner;
+                const FResidency* TargetResidency=nullptr;
+                for (const auto& Pair:Residency)
+                    if (Pair.Value->ClaimedObjectPackages.Contains(Ref.Target))
+                    {
+                        if (Owner.IsValid()) { Error=TEXT("Ambiguous native reference owner: ")+Target; return false; }
+                        Owner=Pair.Key; TargetResidency=Pair.Value.Get();
+                    }
+                if (Owner.IsValid())
+                {
+                    if (Owner==Record.PackageId) continue;
+                    if (!Allowed.Contains(Owner) || !TargetResidency || !TargetResidency->bCookedReferencesVerified)
+                    { Error=TEXT("Cooked reference requires an admitted dependency with its own verified graph: ")+Target; return false; }
+                }
+                else if (UOGDefinitionLibrary::IsOptionalBundlePath(Target) ||
+                    (!BaseRegistry.GetAssetPackageData(Ref.Target) && BaseRegistry.NumAssetsByPackageName(Ref.Target)==0) ||
+                    !FPackageName::DoesPackageExist(Target))
+                {
+                    Error=FString::Printf(TEXT("Unresolved %s cooked package reference: %s -> %s"),
+                        Ref.bHard?TEXT("hard"):TEXT("soft"),*Ref.Source.ToString(),*Target); return false;
+                }
+            }
+            bReferencesVerified=true;
+        }
+        // Map-only and raw data packages pass the same prepublication check.
+        // Old receipts without a registry keep their previous compatibility
+        // path, but do not grant transitive registry verification.
+        if (Paths.IsEmpty()) { (*Entry)->bCookedReferencesVerified=bReferencesVerified; return true; }
+        auto* Library=UOGDefinitionLibrary::Get();
+        if (!Library) { Error=TEXT("Definition library unavailable."); return false; }
         TArray<UOGDefinitionBundle*> Bundles;
         for (const auto& Path:Paths)
         {
@@ -694,7 +838,9 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
             }
             Bundles.Add(Bundle);
         }
-        return Library->InstallPackageBundles(Record.PackageId,Allowed,Bundles,Error);
+        if (!Library->InstallPackageBundles(Record.PackageId,Allowed,Bundles,Error)) return false;
+        (*Entry)->bCookedReferencesVerified=bReferencesVerified;
+        return true;
     };
     Result.WithdrawContent=[](const FOGContentId& Id,FString& Error)
     {
@@ -791,6 +937,8 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     TSharedPtr<FJsonObject> Manifest;
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Expected.ManifestJson), Manifest) || !Manifest)
     { Error = TEXT("Trusted optional installation manifest is invalid."); return false; }
+    FOGOptionalPackageContainer RegistryEvidence;
+    if (!ParseCookedRegistry(Expected.ManifestJson,RegistryEvidence,Error)) return false;
     TArray<FOGPackageDependencyRecord> Dependencies;
     if (!ParseTrustedDependencies(Expected.ManifestJson,Expected.PackageId,Dependencies,Error)) return false;
     if (HasIoStoreCompanion(SourcePak))
@@ -888,7 +1036,7 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
         if (!PakOwnsAsset(*Pak,Region.Level,TEXT(".umap")))
         { Pak.SafeRelease(); Files.DeleteDirectory(*PayloadDirectory,false,true);
           Error=TEXT("Declared World map is not in the verified installation: ")+Region.Level.ToString(); return false; }
-    FOGOptionalPackageContainer Inspected;
+    FOGOptionalPackageContainer Inspected=MoveTemp(RegistryEvidence);
     for (const auto& Path:BundlePaths) Inspected.ClaimedObjectPackages.AddUnique(FName(*Path.GetLongPackageName()));
     for (const auto& Region:Regions) Inspected.ClaimedObjectPackages.AddUnique(FName(*Region.Level.GetLongPackageName()));
     if (!InspectCompletePakIndex(*Pak,Inspected,Error))

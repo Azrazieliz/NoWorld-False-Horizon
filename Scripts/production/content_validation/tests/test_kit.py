@@ -69,6 +69,16 @@ class FixtureTest(unittest.TestCase):
     def test_bundle_missing(self):self.change_file(1,'manifest',lambda m:m['definition_bundles'].append('/Game/NoWorld/Packages/Validation/Character/Missing.Missing'));self.reject('declared bundle absent')
     def test_native_collision(self):
         shared=read_json(self.root/self.plan['packages'][0]['inventory'])[0];self.change_file(1,'inventory',lambda m:m.append(shared));self.reject('native package collision')
+    def test_registry_file_collision_across_packages(self):
+        registry='/Game/NoWorld/Packages/Validation/Shared/Cook.assetregistry.bin'
+        self.change_file(0,'inventory',lambda m:m.append(registry))
+        self.change_file(1,'inventory',lambda m:m.append(registry))
+        self.reject('complete indexed-file collision')
+    def test_registry_file_is_not_a_package_or_sidecar(self):
+        registry='/Game/NoWorld/Packages/Validation/Shared/Cook.assetregistry.bin'
+        self.assertEqual(inventory([registry]),{})
+        with self.assertRaisesRegex(ValueError,'invalid Content-relative cooked registry path'):
+            inventory(['/Game/NoWorld/Packages/../Cook.assetregistry.bin'])
     def test_case_collision(self):
         self.change_file(1,'inventory',lambda m:m.append(m[0].replace('/Body','/BODY')));self.reject('case-insensitive file collision')
     def test_visual_exact_version(self):self.change_file(1,'definitions',lambda m:m['bundles'][0]['assets'][0]['fields']['entries'][0].update(version_id='kit:wrong'));self.reject('visual identity/version mismatch')

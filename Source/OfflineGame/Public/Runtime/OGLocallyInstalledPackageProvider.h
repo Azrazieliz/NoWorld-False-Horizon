@@ -15,6 +15,14 @@ struct OFFLINEGAME_API FOGTrustedOptionalPackageInstall
     int32 MountOrder = 0;
 };
 
+/** Actual game package edge from the serialized Unreal cooked asset registry. */
+struct OFFLINEGAME_API FOGCookedNativeReference
+{
+    FName Source;
+    FName Target;
+    bool bHard=false;
+};
+
 /** Prepared receipt migration; owned only by the canonical package-storage operation. */
 struct OFFLINEGAME_API FOGOptionalPackageStorageReceiptMove
 {
@@ -44,6 +52,10 @@ public:
     bool ResolveVerifiedInstalledFile(IOGWorldStore& Store,const FOGContentPackageRecord& Package,
         FString& OutPath,FString& OutError);
     static bool HashFileSha256(const FString& Filename, FString& OutHash, FString& OutError);
+    /** Read actual Unreal registry bytes without appending them to the global asset registry.
+     * Every indexed native object package needs package data and a dependency node. */
+    static bool ReadCookedNativeReferences(const FString& Filename,const FString& ExpectedSha256,
+        const TArray<FName>& Owned,TArray<FOGCookedNativeReference>& Out,FString& Error);
     /** Called directly by the existing package manager; legacy unreceipted files gain no trust. */
     static bool PrepareStorageMove(const FOGContentPackageRecord& Package,
         const FString& Destination, const FString& DestinationRoot,

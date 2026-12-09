@@ -57,3 +57,8 @@ Regenerate deterministic synthetic fixture data if needed: `python -B scripts/ge
 6. Owner verdict: separate and not inferred.
 
 The kit intentionally fails closed if its stricter portability policy cannot verify an artifact. Its optional namespace, explicit asset inventory, one-shared-dependency integration scenario, and invariant update checks are **test scope**, not newly imposed gameplay/content limits. Larger graphs and richer content may need a corresponding qualification extension. No new Asterion derivative, combat balance rule, world design or gameplay restriction is introduced.
+
+
+### Cooked registry continuation
+
+For current real-artifact preparation see COOK_AND_PACKAGE.md section F. Run the nine focused offline registry byte-binding regressions separately with `python -B -m unittest discover -s scripts -p test_cooked_registry_contract.py`. They cover exact registry provenance, unsafe paths, absent evidence, mismatched base/artifact digests, case aliases, duplicate registry input and input receipt coverage/size/hash. They are synthetic tests, not native registry parsing results. The historical 54-test suite and its source pin remain preserved; rerun it in the actual checkout. Native runner adds the cooked-registry coverage, published definition consumer and mixed mechanism tests.

@@ -7,6 +7,7 @@ import re
 import sys
 import uuid
 from pathlib import Path, PurePosixPath
+from cooked_registry_contract import REGISTRY_SUFFIX, registry_logical_path, validate_registry_binding
 
 PIN = '7cccfc9104758ff912743d5ec568b2a387abea3a'
 PREFIX = '/Game/NoWorld/Packages/'
@@ -97,6 +98,10 @@ def inventory(data, optional=True):
     files = array(data,'inventory'); seen=set(); mains={}; sidecars=[]
     for file in files:
         require(isinstance(file,str) and file.startswith('/Game/') and '\\' not in file, f'invalid inventory path: {file}')
+        if file.lower().endswith(REGISTRY_SUFFIX):
+            require(registry_logical_path(file.removeprefix('/Game/')) == file, f'invalid cooked registry entry: {file}')
+            key=file.casefold(); require(key not in seen,f'case-insensitive file collision: {file}');seen.add(key)
+            continue  # Raw registry evidence is not a native UObject package or bulk sidecar.
         p=PurePosixPath(file); stem=str(p.with_suffix(''))
         require(p.suffix in EXT and re.fullmatch(r'/Game/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+',stem), f'invalid cooked entry: {file}')
         if optional: require(file.startswith(PREFIX), f'optional pak shadows nonoptional root: {file}')
@@ -219,7 +224,13 @@ def validate_plan(path, mode='fixture'):
     path=Path(path).resolve(); root=path.parent; plan=read_json(path)
     require(plan.get('kit_schema')==1,'unsupported kit schema')
     release=obj(plan.get('release'),'release')
-    require(release.get('source_commit')==PIN,'release source pin mismatch')
+    if mode=='fixture':
+        require(release.get('source_commit')==PIN,'fixture release source pin mismatch')
+    else:
+        require(release.get('fixture') is False,'fixture release cannot qualify actual artifacts')
+        require(all(isinstance(release.get(k),str) and re.fullmatch(r'[0-9a-f]{40}',release[k])
+                    for k in ('source_commit','source_tree')), 'missing actual application source commit/tree')
+        require(release.get('native_reference_contract')=='cooked_registry_v1', 'missing current native reference contract')
     require(release.get('target_platform')=='Android_ASTC' and release.get('container_format')=='pak','wrong target/backend')
     require(release.get('engine_association')=='5.8','wrong engine association')
     require(sha(release.get('apk_sha256')) and sha(release.get('engine_build_id_sha256')) and sha(release.get('release_registry_sha256')),'missing exact baseline evidence digests')
@@ -228,7 +239,8 @@ def validate_plan(path, mode='fixture'):
         for field,digest_field in [('apk','apk_sha256'),('engine_build_id_file','engine_build_id_sha256'),('release_registry','release_registry_sha256')]:
             require(digest(safe_file(root,release[field]))==release[digest_field],f'baseline {field} bytes mismatch')
     base_file=safe_file(root,release['base_inventory']);require(sha(release.get('base_inventory_sha256')) and digest(base_file)==release['base_inventory_sha256'],'base inventory digest mismatch')
-    base=inventory(read_json(base_file),False)
+    base_files=read_json(base_file);base=inventory(base_files,False)
+    indexed_files={name.casefold():'base' for name in base_files}
     require(not any(x.startswith(PREFIX.casefold()) for x in base),'base inventory contains optional namespace')
     versions={}; p_edges={}; declarations={}; by_id={}; b_versions={}; b_edges={}; b_owner={}; d_versions={}; d_edges={}; d_owner={}; locations={}; identities={}; ownership={k:'base' for k in base}; files_by_id={}; native_refs={}; mappings_by_id={}
     for item in array(plan.get('packages'),'packages'):
@@ -243,6 +255,10 @@ def validate_plan(path, mode='fixture'):
         file_list=read_json(safe_file(root,p['inventory']));require(digest(safe_file(root,p['inventory']))==p.get('inventory_sha256'),'inventory digest mismatch');mains=inventory(file_list);files_by_id[pid]=mains
         for key in mains:
             require(key not in ownership,f'native package collision with {ownership.get(key)}: {key}');ownership[key]=pid
+        for name in file_list:
+            key=name.casefold()
+            require(key not in indexed_files,f'complete indexed-file collision with {indexed_files.get(key)}: {name}')
+            indexed_files[key]=pid
         for loc,level in regions.items():
             require(loc not in locations,'multiple installed packages claim same location'); locations[loc]=pid
             key=object_package(level,True,True).casefold();require(mains.get(key,'').endswith('.umap'),'declared map absent from package inventory')
@@ -255,6 +271,14 @@ def validate_plan(path, mode='fixture'):
             require(p.get('fixture') is False and artifact.suffix.lower()=='.pak','real standalone Pak required')
             require(not any(artifact.with_suffix(e).exists() for e in ('.utoc','.ucas')),'IoStore companion unsupported')
             report=read_json(safe_file(root,p['pak_verification']));require(report.get('status')=='UNREALPAK_LIST_AND_TEST_PASSED' and report.get('sha256')==p['sha256'] and report.get('files')==file_list,'actual Pak verification report missing or mismatched')
+            # Check the real registry source and complete packing input receipt
+            # against the same manifest the native runtime authenticates.
+            registry_file=safe_file(root,p['cooked_registry_file'])
+            require(registry_file.name.endswith(REGISTRY_SUFFIX),'expected cooked registry evidence file')
+            input_receipt=safe_file(root,p['cooked_input_receipt'])
+            require(sha(p.get('cooked_input_receipt_sha256')) and digest(input_receipt)==p['cooked_input_receipt_sha256'],'cooked input receipt digest mismatch')
+            validate_registry_binding(native,file_list,release['release_registry_sha256'],
+                                      digest(registry_file),registry_file.stat().st_size,read_json(input_receipt))
         else: require(p.get('fixture') is True,'fixture mode cannot validate a real package as fixture')
         descriptors=read_json(safe_file(root,p['definitions']));require(digest(safe_file(root,p['definitions']))==p.get('definitions_sha256'),'definition descriptor hash mismatch')
         require(set(bundles)=={b.get('asset') for b in array(descriptors.get('bundles'),'bundle descriptors')},'bundle descriptor coverage mismatch')
@@ -308,7 +332,7 @@ def validate_plan(path, mode='fixture'):
         for mapping in mappings_by_id[pid]:
             key=object_package(mapping['native_asset'],True).casefold();require(ownership.get(key)==pid,'provenance output not owned by package')
             # The mapping can identify a territory/domain content ID not published in the definition library.
-    return {'status':'OFFLINE_FIXTURE_PREFLIGHT_PASS' if mode=='fixture' else 'OFFLINE_ARTIFACT_PREFLIGHT_PASS_NOT_NATIVE_ADMISSION', 'source_commit':PIN,'packages':versions,'dependency_order':order,'location_claims':locations,'native_packages':len(ownership),'native_admission_verified':False,'android_verified':False}
+    return {'status':'OFFLINE_FIXTURE_PREFLIGHT_PASS' if mode=='fixture' else 'OFFLINE_ARTIFACT_PREFLIGHT_PASS_NOT_NATIVE_ADMISSION', 'source_commit':release['source_commit'],'source_tree':release.get('source_tree'),'packages':versions,'dependency_order':order,'location_claims':locations,'native_packages':len(ownership),'native_admission_verified':False,'android_verified':False}
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('plan',type=Path);ap.add_argument('--mode',choices=['fixture','artifact'],default='fixture');args=ap.parse_args()
