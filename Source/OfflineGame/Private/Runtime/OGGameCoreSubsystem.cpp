@@ -1382,6 +1382,7 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
         MoveTemp(NativeConditions),MoveTemp(IdentityContext),
         MoveTemp(RankResolver),NativePassives,OutError))
         return false;
+    Candidate->BindSourceCapabilities(MakeCanonicalCombatCapabilityResolver());
     Candidate->RequireNativeActionExecutors(true);
     if (!FOGNativeCombatMechanisms::BindAuthorities(*Candidate,*WorldStore,RulerId,
         AuthorityRequirements,AuthorityOverrides,OutError)) return false;

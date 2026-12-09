@@ -512,4 +512,49 @@ bool FOGIndependentMechanismsTest::RunTest(const FString&)
     return true;
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeAbilityConstitutionAuthorityTest,
+    "OfflineGame.Combat.NativeAbility.CommittedConstitutionPreflightAndRecovery",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGNativeAbilityConstitutionAuthorityTest::RunTest(const FString&)
+{
+    auto Source=NativeTestUnit(0,TEXT("test:native.capability_source"));
+    Source.SkillSet.ActiveSkills.Add(FOGContentId(TEXT("test:native.capability_strike")));
+    const auto Enemy=NativeTestUnit(1,TEXT("test:native.capability_enemy"));
+    FOGTurnBattle Battle; FString Error;
+    if (!Battle.Initialize(NativeInitial(Source,{Enemy}),Error)) return false;
+    Battle.RequireNativeActionExecutors(true);
+    auto Definition=NativeStrike(Source); Definition.RequiredSourceCapabilities={FName(TEXT("authored.strike"))};
+    TestFalse(TEXT("Required capability cannot admit without installed authority"),Battle.RegisterNativeAbility(Definition,Error));
+    bool Granted=false,Available=true;
+    FOGCombatSourceCapabilityResolver Resolver=[&](const FOGCombatUnitState& Unit,const TArray<FName>& Keys,bool& Allowed,FString& Out)
+    {
+        Allowed=false;
+        if (!Available) { Out=TEXT("fixture authority unavailable"); return false; }
+        Allowed=Granted && Unit.UnitEntityId==Source.UnitEntityId && Keys==Definition.RequiredSourceCapabilities; return true;
+    };
+    Battle.BindSourceCapabilities(Resolver);
+    auto Duplicate=Definition; Duplicate.RequiredSourceCapabilities.Add(Definition.RequiredSourceCapabilities[0]);
+    TestFalse(TEXT("Ambiguous capability requirement rejected"),Duplicate.Validate(Error));
+    if (!TestTrue(TEXT("Admit authored requirement"),Battle.RegisterNativeAbility(Definition,Error))) return false;
+    const auto Action=NativeAction(Source,Enemy.UnitEntityId);
+    const auto Sequence=Battle.GetLog().GetNextSequence();
+    TestFalse(TEXT("Denied capability cannot resolve attack"),Battle.ApplyResolvedAction(Action,Error));
+    Available=false;
+    TestFalse(TEXT("Unavailable authority cannot resolve attack"),Battle.ApplyResolvedAction(Action,Error));
+    TestEqual(TEXT("Rejected attempts preserve log"),Battle.GetLog().GetNextSequence(),Sequence);
+    TestTrue(TEXT("Rejected attempts preserve health"),Battle.GetState().Units[1].CurrentHp==FOGLargeNumber::FromInt64(1000));
+    Available=true;
+    TArray<uint8> Bytes;
+    if (!TestTrue(TEXT("Save exact authored capability requirement"),Battle.ExportNativeCheckpoint(Bytes,Error))) return false;
+    FOGTurnBattle Reopened;
+    TestFalse(TEXT("Recovery cannot omit required authority"),Reopened.RestoreNativeCheckpointWithBindings(Bytes,FOGCombatRecoveryBindings{},Error));
+    FOGCombatRecoveryBindings Bindings; Bindings.SourceCapabilities=Resolver;
+    if (!TestTrue(TEXT("Recover with installed constitution authority"),Reopened.RestoreNativeCheckpointWithBindings(Bytes,MoveTemp(Bindings),Error))) return false;
+    TestFalse(TEXT("Recovered requirement remains denied"),Reopened.ApplyResolvedAction(Action,Error));
+    Granted=true;
+    if (!TestTrue(TEXT("Current canonical capability allows the same action"),Reopened.ApplyResolvedAction(Action,Error))) return false;
+    TestTrue(TEXT("Shared ability resolves exact damage"),Reopened.GetState().Units[1].CurrentHp==FOGLargeNumber::FromInt64(800));
+    return true;
+}
 #endif

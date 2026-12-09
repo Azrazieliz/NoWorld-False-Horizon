@@ -59,6 +59,8 @@ bool FOGTurnBattle::RegisterNativeAbility(const FOGNativeAbilityDefinition& Defi
 {
     if (State.Status!=EOGTurnBattleStatus::Running) { Error=TEXT("Native abilities require a running battle."); return false; }
     if (!Definition.Validate(Error)) return false;
+    if (!Definition.RequiredSourceCapabilities.IsEmpty() && !SourceCapabilities)
+    { Error=TEXT("This ability requires installed canonical constitution authority."); return false; }
     if (!State.Units.ContainsByPredicate([this,&Definition](const FOGCombatUnitState& U)
         { return Definition.MatchesSource(U.IdentityId,U.SkillSet.CurrentForm) &&
             !FOGNativeCombatMechanisms::FindForSkill(U,Definition.SkillId) && CanAdmitNativeAbility(U,Definition.SkillId); }))
@@ -143,10 +145,24 @@ bool FOGTurnBattle::ExpandNativeAbilityTargets(const FOGResolvedCombatAction& Or
     { Expanded.TargetUnitIds.Remove(Original.TargetUnitIds[0]); Expanded.TargetUnitIds.Insert(Original.TargetUnitIds[0],0); }
     return true;
 }
+bool FOGTurnBattle::QueryNativeSourceCapabilities(const FOGCombatUnitState& Source,const FOGContentId& Skill,bool& Allowed,FString& Error) const
+{
+    Allowed=false;
+    const auto* Definition=FindNativeAbility(Source,Skill);
+    if (!Definition || Definition->RequiredSourceCapabilities.IsEmpty()) { Allowed=true; return true; }
+    if (!SourceCapabilities)
+    { Error=TEXT("Canonical ability constitution authority is unavailable."); return false; }
+    if (!SourceCapabilities(Source,Definition->RequiredSourceCapabilities,Allowed,Error))
+    { if (Error.IsEmpty()) Error=TEXT("Canonical ability constitution could not be evaluated."); return false; }
+    return true;
+}
 bool FOGTurnBattle::ValidateNativeAbility(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,FString& Error) const
 {
     const auto* Definition=FindNativeAbility(Source,Action.SkillId);
     if (!Definition) return true;
+    bool Allowed=false;
+    if (!QueryNativeSourceCapabilities(Source,Action.SkillId,Allowed,Error)) return false;
+    if (!Allowed) { Error=TEXT("The source's committed constitution lacks an authored ability capability."); return false; }
     if (State.ExecutionMode == EOGCombatExecutionMode::World && Definition->TurnActionValueDelta != 0 &&
         Definition->Packets.IsEmpty() && Definition->Effects.IsEmpty() && Definition->ResourceChanges.IsEmpty())
     {

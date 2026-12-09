@@ -68,6 +68,8 @@ struct OFFLINEGAME_API FOGNativeAbilityDefinition
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString OriginalSourceReference;
     /** Existing global semantic motion key; independent of actor/wardrobe clip assets. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName MotionSemantic;
+    /** Optional exact capabilities from the source's committed constitution; no body template is inferred. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> RequiredSourceCapabilities;
     /** Explicit no-cost contract, or exact typed costs on this source unit's battle resources. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bNoResourceCost=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeAbilityResourceAmount> ResourceCosts;

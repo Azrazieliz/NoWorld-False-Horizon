@@ -244,6 +244,15 @@ bool FOGTurnBattle::FinishWorldAbility(const FOGEntityId& Id,FString& Error)
     if (State.WorldElapsedMilliseconds<Found->StartedAt+Found->Specification.DurationMilliseconds ||
         Found->CompletedSteps.Num()!=Found->Specification.Steps.Num())
     { Error=TEXT("World cast still has uncompleted impact/recovery intervals."); return false; }
+    const auto* CurrentSource=FindUnit(Found->Root.SourceUnitId);
+    if (CurrentSource && CurrentSource->CanAct())
+    {
+        bool Allowed=false;
+        if (!QueryNativeSourceCapabilities(*CurrentSource,Found->Root.SkillId,Allowed,Error)) return false;
+        // A proven physical capability loss uses the existing authored cancellation contract.
+        // Unavailable canonical authority, by contrast, must not commit a cancellation or grant.
+        if (!Allowed) return CancelWorldAbilityMutating(Id,Error);
+    }
     const auto Cast=*Found; WorldCasts.Remove(Id);
     auto* Source=FindMutableUnit(Cast.Root.SourceUnitId); if (!Source || !Source->CanAct()) return ResolvePendingReplacements(Error);
     auto Root=Cast.Root; Root.TargetUnitIds=Cast.ContactTargets;

@@ -1,6 +1,7 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
+#include "Characters/OGCharacterConstitution.h"
 #include "Combat/OGNativeEncounterDefinition.h"
 #include "Combat/OGRulerTurnCommand.h"
 #include "Combat/OGNativeCombatPassive.h"
@@ -9,6 +10,33 @@
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+
+FOGCombatSourceCapabilityResolver UOGGameCoreSubsystem::MakeCanonicalCombatCapabilityResolver()
+{
+    const TWeakObjectPtr<UOGGameCoreSubsystem> Owner(this);
+    const IOGWorldStore* Expected=WorldStore.Get();
+    return [Owner,Expected](const FOGCombatUnitState& Unit,const TArray<FName>& Requirements,bool& Allowed,FString& Error)
+    {
+        Allowed=false; Error.Reset();
+        auto* Core=Owner.Get();
+        auto* Store=Core?Core->GetWorldStore():nullptr;
+        if (!IsInGameThread() || !Core || !Core->IsCoreReady() || !Store || Store!=Expected ||
+            !Store->IsOpen() || Store->IsWriteTransactionActive())
+        { Error=TEXT("Combat constitution requires the current committed canonical World."); return false; }
+        bool HasCopy=false; FOGCharacterManifestationRecord Copy;
+        if (!Store->TryReadCharacterManifestation(Unit.UnitEntityId,HasCopy,Copy,Error)) return false;
+        if (HasCopy && (Copy.IdentityId!=Unit.IdentityId || Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm ||
+            Copy.LifecycleState!=TEXT("active")))
+        { Error=TEXT("Combat source no longer matches its canonical Manifestation identity/version."); return false; }
+        FOGFoundationCharacterContext Context; Context.EntityId=Unit.UnitEntityId;
+        FOGCommittedCharacterConstitution Resolved;
+        if (!FOGCharacterConstitutionQuery::ResolveCommitted(*Store,Context,Core->GetOptionalPackageHost(),Resolved,Error)) return false;
+        if (!Resolved.bHasConstitution) return true;
+        for (FName Capability:Requirements)
+            if (!Resolved.Projection.Capabilities.Contains(Capability)) return true;
+        Allowed=true; return true;
+    };
+}
 
 bool UOGGameCoreSubsystem::PinEncounterDefinitions(const FOGTurnBattle& Battle,
     TArray<TUniquePtr<FOGDefinitionConsumerLease>>& Out,FString& Error)

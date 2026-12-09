@@ -194,7 +194,12 @@ public:
             }
         }
         if (S.ExecutionMode==EOGCombatExecutionMode::Turn && Formed.Num()!=S.Units.Num()) return Bad();
-        for (const auto& Pair:B.NativeAbilities) if (!Pair.Value.Validate(Error)) return false;
+        for (const auto& Pair:B.NativeAbilities)
+        {
+            if (!Pair.Value.Validate(Error)) return false;
+            if (!Pair.Value.RequiredSourceCapabilities.IsEmpty() && !B.SourceCapabilities)
+            { Error=TEXT("Encounter recovery requires installed canonical constitution authority."); return false; }
+        }
         for (const auto& Pair:B.NativeEffectDefinitions) if (!Pair.Value.Validate(Error)) return false;
         for (const auto& Pair:B.WorldAbilities) if (!Pair.Value.Validate(Error)) return false;
         TSet<FOGEntityId> Casters;
@@ -271,6 +276,7 @@ bool FOGTurnBattle::RestoreNativeCheckpointWithBindings(const TArray<uint8>& Byt
     Candidate.NativeFallbackConditions=Bindings.Conditions;
     Candidate.TriggerRuntime.SetConditionEvaluator(MoveTemp(Bindings.Conditions));
     Candidate.RankSuppressionResolver=MoveTemp(Bindings.Rank);
+    Candidate.SourceCapabilities=MoveTemp(Bindings.SourceCapabilities);
     if (Bindings.RebindSpecialized && !Bindings.RebindSpecialized(Candidate,Error)) return false;
     if ((FOGNativeCombatCheckpointCodec::Requirements(Candidate)&Required)!=Required)
     { Error=TEXT("Restored callback authority differs from the captured native contract."); return false; }

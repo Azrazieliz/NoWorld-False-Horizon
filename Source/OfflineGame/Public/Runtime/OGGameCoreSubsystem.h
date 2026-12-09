@@ -325,6 +325,7 @@ private:
     // Owned solely by canonical GameCore; torn down before replacing Store.
     TUniquePtr<FOGTurnBattle> OwnedLuminousTurnBattle;
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> ActiveEncounterDefinitionConsumers;
+    FOGCombatSourceCapabilityResolver MakeCanonicalCombatCapabilityResolver();
     bool PinEncounterDefinitions(const FOGTurnBattle& Battle,
         TArray<TUniquePtr<FOGDefinitionConsumerLease>>& Out,FString& Error);
     bool EncodeEncounterDefinitionClosure(const TArray<TUniquePtr<FOGDefinitionConsumerLease>>& Consumers,

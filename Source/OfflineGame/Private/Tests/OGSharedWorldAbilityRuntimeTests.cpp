@@ -11,7 +11,8 @@ struct FSharedWorldFixture
     FOGEntityId A=FOGEntityId::NewId(),B=FOGEntityId::NewId(),C=FOGEntityId::NewId();
     FOGNativeAbilityDefinition Ability;
     FOGWorldAbilitySpecification World;
-    bool Open(EOGWorldAbilityCostTiming Cost=EOGWorldAbilityCostTiming::AcceptedStart,bool Refund=false,bool WithEffect=false,bool WithExtraTarget=false)
+    bool Granted=true,AuthorityAvailable=true;
+    bool Open(EOGWorldAbilityCostTiming Cost=EOGWorldAbilityCostTiming::AcceptedStart,bool Refund=false,bool WithEffect=false,bool WithExtraTarget=false,bool WithCapability=false)
     {
         FOGCombatUnitState Source,Target; Source.UnitEntityId=A; Target.UnitEntityId=B;
         Source.IdentityId=WorldTestId(TEXT("source")); Target.IdentityId=WorldTestId(TEXT("target"));
@@ -53,6 +54,16 @@ struct FSharedWorldFixture
             if (!Battle.RegisterNativeEffect(Effect,Error)) return false;
             FOGNativeAbilityEffectOperation Apply; Apply.Id=Effect.Effect.EffectId; Apply.bBeforePackets=true;
             Ability.Effects={Apply};
+        }
+        if (WithCapability)
+        {
+            Ability.RequiredSourceCapabilities={FName(TEXT("authored.world_strike"))};
+            Battle.BindSourceCapabilities([this](const FOGCombatUnitState& Unit,const TArray<FName>& Keys,bool& Allowed,FString& Out)
+            {
+                Allowed=false;
+                if (!AuthorityAvailable) { Out=TEXT("fixture authority unavailable"); return false; }
+                Allowed=Granted && Unit.UnitEntityId==A && Keys==Ability.RequiredSourceCapabilities; return true;
+            });
         }
         if (!Battle.RegisterNativeAbility(Ability,Error)) return false;
         World.SkillId=Ability.SkillId; World.OriginalSourceReference=TEXT("native source timing fixture");
@@ -252,4 +263,34 @@ bool FOGWorldFreeAimStableContactTest::RunTest(const FString&)
     return true;
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGSharedWorldConstitutionAuthorityTest,
+    "OfflineGame.Combat.World.CommittedConstitutionAtStartImpactAndCompletion",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGSharedWorldConstitutionAuthorityTest::RunTest(const FString&)
+{
+    FSharedWorldFixture F;
+    if (!F.Open(EOGWorldAbilityCostTiming::AcceptedStart,false,false,false,true)) return false;
+    const auto Root=F.Root(); F.Granted=false;
+    TestFalse(TEXT("Missing authored capability rejects start"),F.Battle.BeginWorldAbility(Root,F.Error));
+    TestEqual(TEXT("Rejected start retains energy"),F.Energy(),int64(20));
+    F.Granted=true;
+    if (!F.Battle.BeginWorldAbility(Root,F.Error) || !F.Battle.AdvanceWorldCombatClock(100,F.Error)) return false;
+    F.Granted=false;
+    TestFalse(TEXT("Revoked capability rejects physical damage"),F.Battle.ApplyWorldAbilityStep(Root.ActionId,0,{F.B},F.Error));
+    TestTrue(TEXT("Rejected contact retains target health"),F.Battle.GetState().Units[1].CurrentHp==FOGLargeNumber::FromInt64(100));
+    F.Granted=true;
+    if (!F.Battle.ApplyWorldAbilityStep(Root.ActionId,0,{F.B},F.Error)) return false;
+    for (int32 I=1;I<3;++I)
+        if (!F.Battle.AdvanceWorldCombatClock(100+I*200,F.Error) || !F.Battle.ApplyWorldAbilityStep(Root.ActionId,I,{F.B},F.Error)) return false;
+    F.AuthorityAvailable=false;
+    TestFalse(TEXT("Unavailable authority cannot commit completion or cancellation"),F.Battle.AdvanceWorldCombatClock(1000,F.Error));
+    TestTrue(TEXT("Uncertain authority retains accepted cast"),F.Battle.GetUnitWorldCast(F.A).IsValid());
+    F.AuthorityAvailable=true; F.Granted=false;
+    if (!TestTrue(TEXT("Proven loss closes using authored cancellation"),F.Battle.AdvanceWorldCombatClock(1000,F.Error))) return false;
+    TestFalse(TEXT("Cancelled cast released"),F.Battle.GetUnitWorldCast(F.A).IsValid());
+    TestEqual(TEXT("Revoked completion does not grant resources or invent refund"),F.Energy(),int64(0));
+    TestTrue(TEXT("Earlier accepted contacts remain committed"),F.Battle.GetState().Units[1].CurrentHp==FOGLargeNumber::FromInt64(70));
+    return true;
+}
 #endif

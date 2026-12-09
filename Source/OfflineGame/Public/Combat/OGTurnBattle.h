@@ -155,6 +155,8 @@ class FOGTurnBattle;
 struct FOGLegacyLuminousCombatState;
 class IOGWorldStore;
 struct FOGWorldEvent;
+/** Successful query distinguishes an absent capability from unavailable canonical authority. */
+using FOGCombatSourceCapabilityResolver=TFunction<bool(const FOGCombatUnitState&,const TArray<FName>&,bool&,FString&)>;
 /** Fresh native authority supplied by installed code, never deserialized executable callbacks. */
 struct OFFLINEGAME_API FOGCombatRecoveryBindings
 {
@@ -162,6 +164,7 @@ struct OFFLINEGAME_API FOGCombatRecoveryBindings
     FOGCombatConditionEvaluator Conditions;
     FOGRankSuppressionResolver Rank;
     TFunction<bool(FOGTurnBattle&,FString&)> RebindSpecialized;
+    FOGCombatSourceCapabilityResolver SourceCapabilities;
 };
 
 class OFFLINEGAME_API FOGTurnBattle
@@ -255,6 +258,8 @@ public:
     /** Production sessions require an actual executor; isolated timeline/replay adapters opt in explicitly. */
     void RequireNativeActionExecutors(bool Required) { bRequireNativeExecutors=Required; }
     bool ConfigureNativeResource(const FOGEntityId& UnitId,const FOGCombatResourceSpecification& Specification,FString& Error);
+    /** Installed read-only authority; executable callbacks are never loaded from a save. */
+    void BindSourceCapabilities(FOGCombatSourceCapabilityResolver Resolver) { SourceCapabilities=MoveTemp(Resolver); }
     bool RegisterNativeAbility(const FOGNativeAbilityDefinition& Definition,FString& Error);
     bool HasNativeActionExecutor(const FOGCombatUnitState& Source,const FOGContentId& Skill,FString& Error) const;
     FName ResolveNativeAbilityMotion(const FOGCombatUnitState& Source,const FOGContentId& Skill) const;
@@ -414,6 +419,8 @@ private:
     bool bRequireNativeExecutors=false;
     int64 NativeAbilityRevision=0;
     TMap<FString,FOGNativeAbilityDefinition> NativeAbilities;
+    FOGCombatSourceCapabilityResolver SourceCapabilities;
+    bool QueryNativeSourceCapabilities(const FOGCombatUnitState& Source,const FOGContentId& Skill,bool& Allowed,FString& Error) const;
     TMap<FString,FOGCombatResourceSpecification> NativeResourceSpecifications;
     TMap<FOGEntityId,int64> NativeOwnerActions;
     TMap<FString,int64> NativeAbilityReadyActions;

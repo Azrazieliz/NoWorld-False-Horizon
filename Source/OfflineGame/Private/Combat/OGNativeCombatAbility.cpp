@@ -11,6 +11,7 @@ bool FOGNativeAbilityDefinition::operator==(const FOGNativeAbilityDefinition& V)
 {
     return IdentityId==V.IdentityId && VersionId==V.VersionId && SkillId==V.SkillId &&
         OriginalSourceReference==V.OriginalSourceReference && MotionSemantic==V.MotionSemantic &&
+        RequiredSourceCapabilities==V.RequiredSourceCapabilities &&
         bNoResourceCost==V.bNoResourceCost && ResourceCosts==V.ResourceCosts && ResourceChanges==V.ResourceChanges && CooldownOwnerActions==V.CooldownOwnerActions && Targets==V.Targets &&
         bIncludeSelf==V.bIncludeSelf && Packets==V.Packets && Effects==V.Effects && TurnActionValueDelta==V.TurnActionValueDelta;
 }
@@ -30,6 +31,13 @@ bool FOGNativeAbilityDefinition::Validate(FString& Error) const
     { Error=TEXT("This exact skill has an installed specialized executor; ordinary packets cannot replace it."); return false; }
     if (bNoResourceCost!=ResourceCosts.IsEmpty() || CooldownOwnerActions<0)
     { Error=TEXT("Declare either no resource cost or exact typed costs, with a valid own-action cooldown."); return false; }
+    TSet<FName> Capabilities;
+    for (const FName Capability:RequiredSourceCapabilities)
+    {
+        if (Capability.IsNone() || Capabilities.Contains(Capability))
+        { Error=TEXT("Ability constitution requirements must be explicit, distinct capabilities."); return false; }
+        Capabilities.Add(Capability);
+    }
     for (const auto* Rows:{&ResourceCosts,&ResourceChanges})
     {
         TSet<FOGContentId> Resources;
