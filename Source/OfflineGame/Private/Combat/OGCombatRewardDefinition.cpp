@@ -72,7 +72,7 @@ bool FOGCombatRewardService::ApplyCommittedVictory(const FOGTurnBattleState& Sta
     if (!Found || Stored.PrimaryEntity!=Ruler || Stored.EventType!=Completion.EventType ||
         (Stored.EventType!=TEXT("combat.turn_action_resolved") && Stored.EventType!=TEXT("combat.encounter_started") &&
          Stored.EventType!=TEXT("combat.world_impact_resolved") && Stored.EventType!=TEXT("combat.world_clock_advanced") &&
-         Stored.EventType!=TEXT("combat.world_cast_cancelled")) ||
+         Stored.EventType!=TEXT("combat.world_cast_cancelled") && Stored.EventType!=TEXT("combat.ruler_command")) ||
         Stored.PayloadJson!=Completion.PayloadJson || !Json(Stored.PayloadJson,Proof) ||
         !Proof->TryGetStringField(TEXT("battle_id"),BattleId) || BattleId!=State.BattleId.ToString() ||
         !Proof->TryGetNumberField(TEXT("battle_status_after"),Status) || Status!=static_cast<uint8>(EOGTurnBattleStatus::Completed))

@@ -1304,13 +1304,9 @@ void FOGTurnBattle::PromoteIntoLane(
     Unit.OccupiedLaneIndex =
         BattlefieldLane;
 
-    Unit.NextActionValue =
-        FMath::Max(
-            Unit.NextActionValue,
-            State.CurrentActionValue +
-                FMath::Max<int64>(
-                    1,
-                    Unit.DefaultActionDelay));
+    const int64 EntryDelay = FMath::Max<int64>(1, Unit.DefaultActionDelay);
+    const int64 EntryValue = State.CurrentActionValue + FMath::Min(EntryDelay, MAX_int64 - State.CurrentActionValue);
+    Unit.NextActionValue = FMath::Max(Unit.NextActionValue, EntryValue);
 
     const int64 EntrySequence =
         Log.GetNextSequence();

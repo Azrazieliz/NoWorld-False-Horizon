@@ -425,13 +425,15 @@ void UOGNativeBattleWidget::Refresh()
         const auto& Unit=State.Units[I];
         const bool bDefeatedAlly=Unit.Presence==EOGCombatPresence::Defeated &&
             !Unit.IsAlive() && Unit.TeamIndex==Source->TeamIndex;
-        if (Unit.Presence!=EOGCombatPresence::Active && !bDefeatedAlly) continue;
+        const bool bCommandReserve = bShowingRulerCommands && Unit.TeamIndex == Source->TeamIndex &&
+            Unit.Presence == EOGCombatPresence::Reserve && Unit.IsAlive();
+        if (Unit.Presence!=EOGCombatPresence::Active && !bDefeatedAlly && !bCommandReserve) continue;
         const bool Selected = bShowingRulerCommands ? RulerCommandFocus == Unit.UnitEntityId :
             Body->IsOwnedBattleTargetSelected(Unit.UnitEntityId);
         const FString Side=Unit.UnitEntityId==Source->UnitEntityId?TEXT("SELF"):Unit.TeamIndex==Source->TeamIndex?TEXT("ALLY"):TEXT("OPPONENT");
         const bool Embodied=Bodies.Contains(Unit.UnitEntityId) && !AmbiguousBodies.Contains(Unit.UnitEntityId);
         const FString Suffix=bDefeatedAlly?TEXT(" / DEFEATED - REVIVAL ELIGIBILITY CHECKED ON CAST"):
-            !Embodied?TEXT(" / CHARACTER UNAVAILABLE"):Selected?TEXT(" / SELECTED"):TEXT("");
+            bCommandReserve?TEXT(" / RESERVE"):!Embodied?TEXT(" / CHARACTER UNAVAILABLE"):Selected?TEXT(" / SELECTED"):TEXT("");
         FString HpLine=Unit.TeamIndex==Source->TeamIndex
             ?FString::Printf(TEXT("HP %s / %s"),
                 *FOGUiNumberFormatter::Format(Unit.CurrentHp, true, true), *FOGUiNumberFormatter::Format(Unit.Stats.MaxHp, true, true))
@@ -462,7 +464,8 @@ void UOGNativeBattleWidget::Refresh()
         AddButton(Targets, Label, bShowingRulerCommands ? TEXT("Select the focus for a Ruler Command.") :
             TEXT("Select an actual participant; the canonical ability still checks target and revival eligibility."),
             bShowingRulerCommands ? FName(TEXT("ruler_command_target")) : NAME_None, I,
-            bShowingRulerCommands ? Unit.IsLivingFieldTarget() : Own && (bDefeatedAlly || (Unit.IsAlive() && Embodied)),
+            bShowingRulerCommands ? (Unit.IsLivingFieldTarget() || bCommandReserve) :
+                Own && (bDefeatedAlly || (Unit.IsAlive() && Embodied)),
             Selected, 176);
     }
     const bool Portrait=ViewWidth<ViewHeight;
@@ -951,7 +954,7 @@ void UOGNativeBattleWidget::Activate(FName Command,int32 TargetIndex)
         else if (bShowingRulerCommands && RulerCommandBattle == State.BattleId && Character->IsFoundationWorldInputAllowed())
         {
             if (Command == TEXT("ruler_command_target") && State.Units.IsValidIndex(TargetIndex) &&
-                State.Units[TargetIndex].IsLivingFieldTarget())
+                State.Units[TargetIndex].IsAlive() && State.Units[TargetIndex].Presence != EOGCombatPresence::Removed)
             {
                 RulerCommandFocus = State.Units[TargetIndex].UnitEntityId;
                 LastActionMessage.Reset();
