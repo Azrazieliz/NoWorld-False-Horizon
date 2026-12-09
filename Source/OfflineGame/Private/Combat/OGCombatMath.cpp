@@ -3,15 +3,6 @@
 
 namespace
 {
-int32 ClampToInt32(int64 Value)
-{
-    return static_cast<int32>(
-        FMath::Clamp<int64>(
-            Value,
-            static_cast<int64>(MIN_int32),
-            static_cast<int64>(MAX_int32)));
-}
-
 // The canonical positive-DEF rule is R/(R+D), not a basis-point
 // fraction. Preserve the existing nine significant decimal digits without
 // a floating-point conversion, overflowing an aligned sum, or imposing a
@@ -173,22 +164,20 @@ FOGCritResolution FOGCombatMath::ResolveCrit(
     FOGCritResolution Result;
 
     // Settled order: opposing Crit Rate Resistance is deducted first.
+    // Persisted inputs are int32; the difference and authored conversion
+    // are not. Only the probability projection is limited to 100 percent.
     Result.EffectiveCritRateBps =
-        ClampToInt32(FMath::Max<int64>(0,
-            static_cast<int64>(Attacker.CritRateBps)-Defender.CritRateResistanceBps));
+        FMath::Max<int64>(0, static_cast<int64>(Attacker.CritRateBps)-Defender.CritRateResistanceBps);
 
     Result.CritChanceBps =
-        FMath::Min(Result.EffectiveCritRateBps, 10000);
+        static_cast<int32>(FMath::Min<int64>(Result.EffectiveCritRateBps, 10000));
 
     Result.OverflowCritRateBps =
-        FMath::Max(
-            0,
-            Result.EffectiveCritRateBps - 10000);
+        FMath::Max<int64>(0, Result.EffectiveCritRateBps - 10000);
 
     // Settled conversion: 1 Crit Rate point -> 2 Crit Damage points.
     Result.OverflowCritDamageBonusBps =
-        ClampToInt32(
-            static_cast<int64>(Result.OverflowCritRateBps) * 2LL);
+        Result.OverflowCritRateBps * 2LL;
 
     const int64 CritDamageAfterResistance =
         static_cast<int64>(Attacker.CritDamageBonusBps) -
@@ -198,8 +187,7 @@ FOGCritResolution FOGCombatMath::ResolveCrit(
     // Crit Damage Resistance can erase the bonus, but ordinary baseline
     // critical resolution does not turn a crit into a damage penalty.
     Result.EffectiveCritDamageBonusBps =
-        ClampToInt32(
-            FMath::Max<int64>(0, CritDamageAfterResistance));
+        FMath::Max<int64>(0, CritDamageAfterResistance);
 
     Result.bCritical =
         RollBasisPoints(Result.CritChanceBps, Rng);
@@ -216,12 +204,12 @@ FOGHitResolution FOGCombatMath::ResolveHit(
     FOGHitResolution Result;
 
     Result.EffectiveHitBps =
-        ClampToInt32(FMath::Max<int64>(0,static_cast<int64>(Attacker.HitBps)-Defender.DodgeBps));
+        FMath::Max<int64>(0,static_cast<int64>(Attacker.HitBps)-Defender.DodgeBps);
 
     if (!bAllowOverflowReplication)
     {
         const int32 Chance =
-            FMath::Min(Result.EffectiveHitBps, 10000);
+            static_cast<int32>(FMath::Min<int64>(Result.EffectiveHitBps, 10000));
 
         Result.GuaranteedHitInstances =
             Chance >= 10000 ? 1 : 0;
@@ -233,11 +221,13 @@ FOGHitResolution FOGCombatMath::ResolveHit(
         return Result;
     }
 
+    // The full difference of two int32 inputs can produce at most 429497
+    // resolved instances. The existing hit-count and replay fields fit it.
     Result.GuaranteedHitInstances =
-        Result.EffectiveHitBps / 10000;
+        static_cast<int32>(Result.EffectiveHitBps / 10000);
 
     Result.OverflowRemainderBps =
-        Result.EffectiveHitBps % 10000;
+        static_cast<int32>(Result.EffectiveHitBps % 10000);
 
     Result.ResolvedHitInstances =
         Result.GuaranteedHitInstances;
@@ -436,25 +426,15 @@ FOGDamageResolution FOGCombatMath::ResolveDamage(
         Damage =
             FOGLargeNumber::ScaleByBasisPoints(
                 Damage,
-                ClampToInt32(
-                    10000LL +
-                    static_cast<int64>(
-                        Result.Crit.EffectiveCritDamageBonusBps)));
+                10000LL + Result.Crit.EffectiveCritDamageBonusBps);
     }
 
     Result.DamagePerHit = Damage;
 
-    FOGLargeNumber Total;
-    for (int32 HitIndex = 0;
-         HitIndex < Result.Hit.ResolvedHitInstances;
-         ++HitIndex)
-    {
-        Total =
-            FOGLargeNumber::Add(
-                Total,
-                Damage);
-    }
-
-    Result.TotalDamage = Total;
+    // This baseline resolves one damage amount for all replicated instances.
+    // Multiply by the exact instance count once instead of repeatedly rounding
+    // an accumulating sum. No per-hit trigger or RNG draw is removed here.
+    Result.TotalDamage = FOGLargeNumber::Multiply(
+        Damage, FOGLargeNumber::FromInt64(Result.Hit.ResolvedHitInstances));
     return Result;
 }

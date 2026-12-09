@@ -18,19 +18,19 @@ struct OFFLINEGAME_API FOGCritResolution
     GENERATED_BODY()
 
     UPROPERTY(BlueprintReadOnly)
-    int32 EffectiveCritRateBps = 0;
+    int64 EffectiveCritRateBps = 0;
 
     UPROPERTY(BlueprintReadOnly)
     int32 CritChanceBps = 0;
 
     UPROPERTY(BlueprintReadOnly)
-    int32 OverflowCritRateBps = 0;
+    int64 OverflowCritRateBps = 0;
 
     UPROPERTY(BlueprintReadOnly)
-    int32 OverflowCritDamageBonusBps = 0;
+    int64 OverflowCritDamageBonusBps = 0;
 
     UPROPERTY(BlueprintReadOnly)
-    int32 EffectiveCritDamageBonusBps = 0;
+    int64 EffectiveCritDamageBonusBps = 0;
 
     UPROPERTY(BlueprintReadOnly)
     bool bCritical = false;
@@ -42,7 +42,7 @@ struct OFFLINEGAME_API FOGHitResolution
     GENERATED_BODY()
 
     UPROPERTY(BlueprintReadOnly)
-    int32 EffectiveHitBps = 0;
+    int64 EffectiveHitBps = 0;
 
     UPROPERTY(BlueprintReadOnly)
     int32 GuaranteedHitInstances = 0;

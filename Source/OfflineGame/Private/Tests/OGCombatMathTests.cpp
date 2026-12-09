@@ -28,7 +28,7 @@ bool FOGCritResistanceOverflowTest::RunTest(const FString& Parameters)
     TestEqual(
         TEXT("Resistance is applied before overflow"),
         Result.EffectiveCritRateBps,
-        11000);
+        int64(11000));
 
     TestEqual(
         TEXT("Crit chance is capped at 100%"),
@@ -38,17 +38,17 @@ bool FOGCritResistanceOverflowTest::RunTest(const FString& Parameters)
     TestEqual(
         TEXT("Only post-resistance excess becomes overflow"),
         Result.OverflowCritRateBps,
-        1000);
+        int64(1000));
 
     TestEqual(
         TEXT("1 Crit Rate overflow point becomes 2 Crit Damage points"),
         Result.OverflowCritDamageBonusBps,
-        2000);
+        int64(2000));
 
     TestEqual(
         TEXT("Base bonus plus overflow is preserved"),
         Result.EffectiveCritDamageBonusBps,
-        7000);
+        int64(7000));
 
     TestTrue(
         TEXT("100% effective crit chance always crits"),
@@ -81,7 +81,7 @@ bool FOGHitOverflowReplicationTest::RunTest(const FString& Parameters)
     TestEqual(
         TEXT("Hit subtracts Dodge first"),
         Result.EffectiveHitBps,
-        20000);
+        int64(20000));
 
     TestEqual(
         TEXT("Two full 100% bands create two guaranteed hit instances"),
@@ -277,6 +277,43 @@ bool FOGLargeNumberSingleRoundingTest::RunTest(const FString&)
     TestTrue(TEXT("Subnormal comparison preserves magnitude ordering"),
         FOGLargeNumber::Compare(FOGLargeNumber(999999999, MIN_int32),
             FOGLargeNumber(100000000, MIN_int32 + 1)) < 0);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGExtremeHitCritRepresentationTest,
+    "OfflineGame.Combat.Math.ExtremeHitCritRepresentation",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGExtremeHitCritRepresentationTest::RunTest(const FString&)
+{
+    FOGCombatStats A,D;
+    A.CritRateBps=MAX_int32; D.CritRateResistanceBps=MIN_int32;
+    A.CritDamageBonusBps=MAX_int32; D.CritDamageResistanceBps=MIN_int32;
+    A.HitBps=MAX_int32; D.DodgeBps=MIN_int32;
+    FOGDeterministicRng Rng(762);
+    const auto Crit=FOGCombatMath::ResolveCrit(A,D,Rng);
+    TestEqual(TEXT("Full post-resistance rate"),Crit.EffectiveCritRateBps,int64(4294967295LL));
+    TestEqual(TEXT("Full overflow conversion"),Crit.OverflowCritDamageBonusBps,int64(8589914590LL));
+    TestEqual(TEXT("Full derived critical damage"),Crit.EffectiveCritDamageBonusBps,int64(12884881885LL));
+    TestTrue(TEXT("Crit probability remains certain"),Crit.bCritical);
+    const auto Hit=FOGCombatMath::ResolveHit(A,D,true,Rng);
+    TestEqual(TEXT("Full post-dodge hit magnitude"),Hit.EffectiveHitBps,int64(4294967295LL));
+    TestEqual(TEXT("All complete hit bands retained"),Hit.GuaranteedHitInstances,429496);
+    TestEqual(TEXT("Exact overflow remainder retained"),Hit.OverflowRemainderBps,7295);
+    TestTrue(TEXT("One stochastic fractional hit only"),
+        Hit.ResolvedHitInstances==429496 || Hit.ResolvedHitInstances==429497);
+    const auto Single=FOGCombatMath::ResolveHit(A,D,false,Rng);
+    TestEqual(TEXT("Authored indivisible strike still hits once"),Single.ResolvedHitInstances,1);
+    A.HitBps=10000; D.DodgeBps=0;
+    FOGDamageRequest Request; Request.BaseDamage=FOGLargeNumber::FromInt64(10000);
+    Request.DamageType=EOGBaseDamageType::TrueDamage; Request.bCanBeBlocked=false;
+    const auto FullCrit=FOGCombatMath::ResolveDamage(Request,A,D,Rng);
+    TestTrue(TEXT("Damage uses full derived crit factor without saturation"),
+        FullCrit.TotalDamage==FOGLargeNumber(12884891885LL,0));
+    A.HitBps=2000000000; Request.bCanCrit=false;
+    Request.BaseDamage=FOGLargeNumber(123456789,-3);
+    const auto Replicated=FOGCombatMath::ResolveDamage(Request,A,D,Rng);
+    TestEqual(TEXT("Exact count of equal replicated packets"),Replicated.Hit.ResolvedHitInstances,200000);
+    TestTrue(TEXT("Aggregate damage rounds once instead of per hit"),
+        Replicated.TotalDamage==FOGLargeNumber(246913578,2));
     return true;
 }
 #endif

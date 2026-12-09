@@ -39,10 +39,10 @@ struct OFFLINEGAME_API FOGLargeNumber
     static FOGLargeNumber Add(const FOGLargeNumber& A, const FOGLargeNumber& B);
     static FOGLargeNumber Multiply(const FOGLargeNumber& A, const FOGLargeNumber& B);
 
-    /** 10,000 basis points = x1.0. Negative multipliers are supported. */
+    /** 10,000 basis points = x1.0. Exact signed int64 multiplier, rounded once at result precision. */
     static FOGLargeNumber ScaleByBasisPoints(
         const FOGLargeNumber& Value,
-        int32 MultiplierBps);
+        int64 MultiplierBps);
 
     FString ToDebugString() const;
 

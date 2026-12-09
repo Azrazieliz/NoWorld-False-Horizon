@@ -204,17 +204,49 @@ FOGLargeNumber FOGLargeNumber::Multiply(
 
 FOGLargeNumber FOGLargeNumber::ScaleByBasisPoints(
     const FOGLargeNumber& Value,
-    int32 MultiplierBps)
+    int64 MultiplierBps)
 {
     FOGLargeNumber Normalized = Value;
     Normalized.Normalize();
 
-    // Division by 10,000 is an exact exponent shift; retain all available
-    // significant digits instead of first rounding in the input's quantum.
-    return FromExactMagnitude(
-        AbsMagnitude(Normalized.Significand) * AbsMagnitude(static_cast<int64>(MultiplierBps)),
-        (Normalized.Significand < 0) != (MultiplierBps < 0),
-        static_cast<int64>(Normalized.Exponent10) - 4);
+    // Division by 10,000 is an exact exponent shift. The multiplier can be
+    // wider than the persisted stat type after resistance and overflow rules.
+    const uint64 Coefficient = AbsMagnitude(Normalized.Significand);
+    const uint64 Multiplier = AbsMagnitude(MultiplierBps);
+    if (Coefficient == 0 || Multiplier == 0)
+    {
+        return FOGLargeNumber();
+    }
+    const bool bNegative = (Normalized.Significand < 0) != (MultiplierBps < 0);
+    const int64 Exponent = static_cast<int64>(Normalized.Exponent10) - 4;
+    if (Multiplier <= (~uint64(0)) / Coefficient)
+    {
+        return FromExactMagnitude(Coefficient * Multiplier, bNegative, Exponent);
+    }
+
+    // Portable exact product (MSVC and Clang): base-10^9 limbs. A normalized
+    // coefficient has at most nine digits and a signed int64 has at most 19,
+    // so four limbs suffice and every partial product fits uint64.
+    constexpr uint64 LimbBase = 1000000000ull;
+    uint64 Limbs[4] = {};
+    uint64 Carry = 0;
+    int32 Size = 0;
+    for (uint64 Remaining = Multiplier; Remaining != 0; Remaining /= LimbBase)
+    {
+        const uint64 Product = (Remaining % LimbBase) * Coefficient + Carry;
+        Limbs[Size++] = Product % LimbBase;
+        Carry = Product / LimbBase;
+    }
+    if (Carry != 0)
+    {
+        Limbs[Size++] = Carry;
+    }
+    // Overflow of the uint64 fast path implies at least three limbs. The
+    // leading two retain at least ten digits; lower digits cannot affect
+    // the existing nine-digit, half-away-from-zero rounding (including at
+    // the minimum representable exponent). Shift, do not round, the tail.
+    const uint64 Leading = Limbs[Size - 1] * LimbBase + Limbs[Size - 2];
+    return FromExactMagnitude(Leading, bNegative, Exponent + 9LL * (Size - 2));
 }
 
 FString FOGLargeNumber::ToDebugString() const
