@@ -22091,7 +22091,7 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
@@ -22114,6 +22114,25 @@
               9,
               9
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                1,
+                10
+              ],
+              "responsibility": "STORE",
+              "implementation": "Historical matrix says schema 14; current migration runner includes schema 0015 with exact Core durability text. Status is historical, not proof of source closure. Current static/native separation retained.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.cpp",
+                "Database/Migrations/0015_domain_core_exact_durability.sql",
+                "docs/production/SOURCE_PREBUILD_VALIDATION.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "No independent feature in header; update current schema references only through explicit chronology without rewriting original authority. Native gate remains unexecuted."
+            }
           ]
         },
         {
@@ -22131,7 +22150,7 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -22150,6 +22169,24 @@
               17,
               23
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                11,
+                24
+              ],
+              "responsibility": "STORE",
+              "implementation": "WorldBootstrap.cpp:458–819 inspects existing DB, preserves recovery, creates working copy, migrates it, checks expected schema and application validation, checkpoints, promotes only validated copy, reopens and restores on failure, records result. Earlier helper uses SQLite backup rather than unsafe raw copy of live WAL database.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGWorldBootstrap.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Inspect all application startup paths for bypass of PrepareWorld, atomic filesystem guarantees across actual Android storage, full integrity-check path and fault-injection/native recovery. Preserve untouched recovery/report."
+            }
           ]
         },
         {
@@ -22167,7 +22204,7 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -22194,6 +22231,23 @@
               44,
               44
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                25,
+                45
+              ],
+              "responsibility": "STORE",
+              "implementation": "SQLiteWorldStore.cpp:14–20 defines migration callbacks, 390–509 registers actual migrations including transforms/validators, and 987–1040 invokes SQL and optional transform/validation during migration. Pure SQL callbacks may be empty.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify transaction begin/rollback/commit and ledger under injected interruption, deterministic idempotence of each transform and native execution; not certified merely from callback structure."
+            }
           ]
         },
         {
@@ -22215,7 +22269,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -22226,6 +22280,25 @@
               48,
               48
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                46,
+                49
+              ],
+              "responsibility": "STORE, CHAR, ECON",
+              "implementation": "Migration 0007 adds independent acquisition and lifecycle fields; actual migration fan-out at Manifestations.cpp:596–1031; GachaService creates separate acquisition record. Duplicate counter no longer intended as gameplay authority.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0007_manifestation_instances.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Manifestations.cpp",
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify all current production writers, complete legacy reconstruction and no cap; actual acquisition/Convergence and restart qualification remain."
+            }
           ]
         },
         {
@@ -22247,7 +22320,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -22274,6 +22347,24 @@
               66,
               68
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                50,
+                69
+              ],
+              "responsibility": "STORE, CHAR, ECON",
+              "implementation": "All seven required columns/defaults and all three specified indexes are present in 0007 SQL. Owner/Identity list orders by acquisition ordinal and entity ID at Manifestations.cpp:168–285; legacy counter is accessed in the migration transform, not the inspected list.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0007_manifestation_instances.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Manifestations.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify every production writer/read site excludes legacy counter, exact uniqueness at canonical write boundary, migration and restart."
+            }
           ]
         },
         {
@@ -22295,7 +22386,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -22310,6 +22401,24 @@
               74,
               80
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                70,
+                81
+              ],
+              "responsibility": "STORE, CHAR, ECON",
+              "implementation": "StableMigrationEntityId at line 46; transform 596–1031 queries legacy count and gacha_pull events, assigns deterministic owner/Identity ordinal ranges, checks exhaustion (719–736), materializes repeats (868–939), zeros legacy counters (958) and records deterministic audit event (997). Validator 1031–1094 checks no nonzero legacy counts or duplicate ordinals.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0007_manifestation_instances.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Manifestations.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify recovered event ordering, matching and exact Version/Rarity selection, preservation of existing progression and missing-history audit, collision/rollback/idempotence with native historical fixture."
+            }
           ]
         },
         {
@@ -22331,7 +22440,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -22366,6 +22475,25 @@
               111,
               111
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                82,
+                112
+              ],
+              "responsibility": "STORE, CHAR, ECON",
+              "implementation": "Concrete methods ListCharacterManifestationsByOwnerAndIdentity (168), ListCharacterManifestationsByOwner (285), SetManifestationAnchor (395), SetManifestationLifecycle (525) exist. GachaService creates an acquisition instance; no duplicate-counter requirement in those methods.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0007_manifestation_instances.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Manifestations.cpp",
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Check all public structs and residual single-result references; actual repeated pull, identity-presentation flag, anchor/lifecycle and restart tests."
+            }
           ]
         },
         {
@@ -22386,7 +22514,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
@@ -22397,6 +22525,23 @@
               115,
               115
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                113,
+                116
+              ],
+              "responsibility": "STORE, STRAT, ECON",
+              "implementation": "Purpose is split overlapping control, reclamation, sovereignty and durable access, which the following sections specify in detail.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0008_territory_sovereignty_gacha_access.sql"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "No independent executable obligation beyond following sections; substantive schema and lifecycle rules retain their own dispositions."
+            }
           ]
         },
         {
@@ -22417,13 +22562,30 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               117,
               117
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                117,
+                118
+              ],
+              "responsibility": "STORE, STRAT, ECON",
+              "implementation": "Schema subsection heading only.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0008_territory_sovereignty_gacha_access.sql"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "No independent executable obligation beyond following sections; substantive schema and lifecycle rules retain their own dispositions."
+            }
           ]
         },
         {
@@ -22444,7 +22606,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -22463,6 +22625,24 @@
               129,
               129
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                119,
+                130
+              ],
+              "responsibility": "STORE, STRAT, ECON",
+              "implementation": "Required many-to-many fields and composite primary key are exact in 0008; coverage range and foreign keys added. UpsertLocationTerritory at 262–331 and ListActiveClaimsForLocation at 835–891 operate on normalized table.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0008_territory_sovereignty_gacha_access.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Sovereignty.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Audit legacy locations.territory_entity_id projection-only status, overlap/effective control consumers, coverage meaning and migration."
+            }
           ]
         },
         {
@@ -22482,7 +22662,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -22497,6 +22677,24 @@
               147,
               147
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                131,
+                148
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "All required claim fields, composite territory/ruler uniqueness, foreign keys and claim indexes present. UpsertTerritoryClaim 332–502 and read/list methods 503–834 preserve named claims and timeline fields.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0008_territory_sovereignty_gacha_access.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Sovereignty.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Audit legacy territory cache is never authoritative and all claims/history survive transitions; verify effective/reclaim chronology and exact readback in native."
+            }
           ]
         },
         {
@@ -22516,7 +22714,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -22531,6 +22729,25 @@
               159,
               159
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                149,
+                160
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "All seven required sovereignty columns are present. UpsertRulerSovereigntyState 892–991 admits ruler/overlord plus internal none sentinel, binds current and historical titles separately. SQL overwrites historical_peak_title with caller value; it does not independently enforce non-regression.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0008_territory_sovereignty_gacha_access.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Sovereignty.cpp",
+                "Source/OfflineGame/Private/World/OGSovereigntyService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Audit explicit service chronology and all direct callers; enforce historical peak preservation/valid title ordering at canonical boundary if not already guaranteed elsewhere. No culture/story title made universal."
+            }
           ]
         },
         {
@@ -22552,7 +22769,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -22567,6 +22784,25 @@
               170,
               170
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                161,
+                171
+              ],
+              "responsibility": "STORE, ECON, CHAR",
+              "implementation": "All six fields, key and boolean check present. Higher-level RulerGachaAccessService preserves permanent unlock, strict calendar qualification and grace suspension. Concrete low-level gap: UpsertRulerGachaAccess 1097–1182 accepts false after true and unconditionally replaces permanently_unlocked/unlocked_world_tick; it has no prior-state guard.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0008_territory_sovereignty_gacha_access.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Sovereignty.cpp",
+                "Source/OfflineGame/Private/Gacha/OGRulerGachaAccessService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Protect permanent unlock and immutable first-unlock provenance at canonical write boundary; enforce tick relationships, grace/expiry semantics, all writers and native restart."
+            }
           ]
         },
         {
@@ -22588,7 +22824,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -22615,6 +22851,29 @@
               195,
               195
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                172,
+                196
+              ],
+              "responsibility": "STORE, ECON, CHAR",
+              "implementation": "Required service families and claim/access methods exist; prior exact inspection confirms access service's authored calendar threshold and permanent state, and Territory service accepts reclaim deadline. Normalized claim location list and anchor setter are real store APIs.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0008_territory_sovereignty_gacha_access.sql",
+                "Source/OfflineGame/Private/World/OGTerritoryControlService.cpp",
+                "Source/OfflineGame/Private/World/OGSovereigntyService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGRulerGachaAccessService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Sovereignty.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Manifestations.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Complete actual caller/transaction audit: five-day deadline derivation, expiry, sovereignty refresh, pre-payment authorization and World deployment anchor enforcement. Direct store permanence guard remains missing."
+            }
           ]
         },
         {
@@ -22634,7 +22893,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
@@ -22645,6 +22904,23 @@
               199,
               199
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                197,
+                200
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "Purpose is Broken-vs-captured invariant and independent heart/fusion state; detailed clauses follow.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0009_domain_heart_core_fusion.sql"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "No independent executable obligation beyond following sections; substantive schema and lifecycle rules retain their own dispositions."
+            }
           ]
         },
         {
@@ -22664,13 +22940,30 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               201,
               201
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                201,
+                202
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "Schema subsection heading only.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0009_domain_heart_core_fusion.sql"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "No independent executable obligation beyond following sections; substantive schema and lifecycle rules retain their own dispositions."
+            }
           ]
         },
         {
@@ -22690,7 +22983,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -22709,6 +23002,25 @@
               221,
               221
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                203,
+                222
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "All seven Domain-heart columns and foreign keys present, with independent territory key; UpsertTerritoryDomainState 210–313 and read 314–431 operate on state. DomainCoreService RefreshDomainHeartConsequences 1021–1164 implements loss/ruin and reconstitution path.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0009_domain_heart_core_fusion.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.DomainHeart.cpp",
+                "Source/OfflineGame/Private/World/OGDomainCoreService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify full state transition vocabulary, protected Core with physically destroyed Territory, canonical ownership separation and all consumers."
+            }
           ]
         },
         {
@@ -22728,7 +23040,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -22747,6 +23059,24 @@
               235,
               235
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                223,
+                236
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "Required Concept columns and composite key present; actual Upsert/List 432–623 and transform 1088–1098 inserts legacy aspects into normalized Concepts. Validator 1311 onward checks legacy projection.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0009_domain_heart_core_fusion.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.DomainHeart.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify migration grades and provenance, unique synthesis/lineage, source Concept consumption rather than legacy Aspect authority."
+            }
           ]
         },
         {
@@ -22766,7 +23096,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -22795,6 +23125,22 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only run 48569993989, job 149235083459, at 16b8e82fb4efb854d869d286f0ea2646dfab2013. New offline regression fixtures passed; native test registrations and selections verified, not executed.",
               "remaining": "Native wide-ordinal persistence and rollback fixture registered, not executed; remaining fusion consumers not exhaustively reviewed."
+            },
+            {
+              "source_range": [
+                237,
+                249
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "All required fusion fields, foreign keys and unique result/sequence added. UpsertDomainCoreFusion 624–780 and list 781–921 preserve chronology and seed; prior branch widened checked sequence chronology.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0009_domain_heart_core_fusion.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.DomainHeart.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify complete asymmetric rule resolution, exact sequence/order invariants, no mutation of historical source fusion records and native recovery."
             }
           ]
         },
@@ -22815,7 +23161,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -22826,6 +23172,24 @@
               252,
               256
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                250,
+                257
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "All four lineage fields and exact triple key present; UpsertDomainCoreLineage 922–992 and ListDomainCoreLineage 993–1087 retain source/result/fusion relationship.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0009_domain_heart_core_fusion.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.DomainHeart.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify lineage role validity, acyclic composition and immutable causal provenance across all writes and restore."
+            }
           ]
         },
         {
@@ -22845,7 +23209,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -22876,6 +23240,27 @@
               278,
               278
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                258,
+                279
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "Actual DomainCoreService methods: durability damage 284, intact capture 463 (rejects Broken), fusion 609 (rejects Broken/absorbed/zero), refresh heart 1021, begin reconstitution 1165. Migration 0015 retains exact durability text. ProjectService maintains separate phase/timing APIs.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0009_domain_heart_core_fusion.sql",
+                "Database/Migrations/0015_domain_core_exact_durability.sql",
+                "Source/OfflineGame/Private/World/OGDomainCoreService.cpp",
+                "Source/OfflineGame/Private/World/OGProjectService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.DomainHeart.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Audit all callers route through canonical service, intact capture preserves positive exact durability, heart lost and physical ruin remain distinct, full authored fusion and native recovery."
+            }
           ]
         },
         {
@@ -22896,7 +23281,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
@@ -22907,6 +23292,23 @@
               282,
               282
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                280,
+                283
+              ],
+              "responsibility": "STORE, CHAR",
+              "implementation": "Purpose is normalized progression rather than opaque ProgressionStateJson; detailed tables follow.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0010_progression.sql"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "No independent executable obligation beyond following sections; substantive schema and lifecycle rules retain their own dispositions."
+            }
           ]
         },
         {
@@ -22927,7 +23329,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -22942,6 +23344,25 @@
               296,
               296
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                284,
+                297
+              ],
+              "responsibility": "STORE, CHAR",
+              "implementation": "All nine columns and optional effective Rank/level pair present; SQL adds attained, effective, peak level bounds and pair consistency. UpsertEntityRankState 148–263 and TryRead 264–389 bind distinct Rank IDs, levels, ticks and JSON.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0010_progression.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Audit Rank registry and ordering, actual breakthrough/restore/regression and peak guards, exact chronology and all consumers. Data-driven ID schema is not a Rank coefficient implementation."
+            }
           ]
         },
         {
@@ -22962,7 +23383,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -22977,6 +23398,24 @@
               311,
               311
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                298,
+                312
+              ],
+              "responsibility": "STORE, CHAR",
+              "implementation": "All ten required columns; four basis-point bounds, content identity, owner/source foreign keys, no active-slot column. UpsertFactorInstance 390–543, TryRead 544–663 and ListFactorInstancesByOwner 664–768 operate on normalized records.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0010_progression.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify all Factors remain causal in resolved character projection, source lineage/ownership, expression weights and native recovery; no slot-limit semantics."
+            }
           ]
         },
         {
@@ -22997,7 +23436,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -23008,6 +23447,24 @@
               315,
               319
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                313,
+                320
+              ],
+              "responsibility": "STORE, CHAR",
+              "implementation": "Exact composite child/parent key and four columns. UpsertFactorLineage 769–836 rejects self-link and negative ordinal, list 837–930 orders recorded lineage. No recursive cycle validation is visible in this low-level upsert.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0010_progression.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify acyclic lineage and chronology in Factor synthesis services, all parent/child writer paths and immutable provenance."
+            }
           ]
         },
         {
@@ -23028,7 +23485,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -23039,6 +23496,24 @@
               323,
               330
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                321,
+                331
+              ],
+              "responsibility": "STORE, CHAR",
+              "implementation": "All required class fields, composite owner/class key and class/tier index present. UpsertEntityClass 931–1018 and read/list 1019–1219 allow multiple class IDs per entity and named tiers.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0010_progression.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify authored class recognition, nonunique Crown, expression state and acquisition chronology; no class-count cap."
+            }
           ]
         },
         {
@@ -23059,7 +23534,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -23074,6 +23549,24 @@
               340,
               340
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                332,
+                341
+              ],
+              "responsibility": "STORE, CHAR",
+              "implementation": "All five fields and class primary key present. UpsertGrandClassSeat 1220–1301 rejects replacing a different bearer without explicit vacancy; retains original appointed tick. Read and explicit delete exist.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0010_progression.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify authorized vacancy/appointment event provenance and historical Chronicle, cross-scope canonical Class ID uniqueness, actual eligible criteria and restart."
+            }
           ]
         },
         {
@@ -23094,7 +23587,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -23105,6 +23598,24 @@
               344,
               349
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                342,
+                350
+              ],
+              "responsibility": "STORE, CHAR",
+              "implementation": "Five fields and exact owner/skill key; UpsertEntitySkill 1439–1513 and ListEntitySkills 1514–1611 persist learned state and tick.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0010_progression.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify every acquisition and loss/use writer, original learning chronology, authored skill projection and native recovery."
+            }
           ]
         },
         {
@@ -23125,7 +23636,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -23136,6 +23647,24 @@
               353,
               358
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                351,
+                359
+              ],
+              "responsibility": "STORE, CHAR",
+              "implementation": "All five provenance fields and four-column key, FK to learned skill; UpsertSkillProvenance 1612–1684 and list 1685–1786 preserve source ID/kind/tick.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0010_progression.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify source-kind authority, actual source references, no provenance rewrite, combined Domain/personal technique references, native causal explanation."
+            }
           ]
         },
         {
@@ -23156,7 +23685,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -23171,6 +23700,24 @@
               371,
               371
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                360,
+                372
+              ],
+              "responsibility": "STORE, CHAR",
+              "implementation": "All seven columns, three-column identity key and state index present. UpsertManifestationRouteNode 1787–1880 and list 1881–2006 accept content IDs rather than fixed route-family enum.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0010_progression.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify authored route graph and causal prerequisites, no universal three-route restriction, monotonic chronology and actual character stat/form/ability consequences."
+            }
           ]
         },
         {
@@ -23191,7 +23738,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -23202,6 +23749,24 @@
               375,
               380
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                373,
+                381
+              ],
+              "responsibility": "STORE, CHAR",
+              "implementation": "All five form fields and Manifestation/form key; UpsertManifestationForm 2007–2080 and List 2081–2178 use content IDs and persistent unlocked tick.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0010_progression.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify authored form qualification, transition and selected gameplay projection; protect original unlock chronology and preserve restart."
+            }
           ]
         },
         {
@@ -23222,7 +23787,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -23233,6 +23798,24 @@
               384,
               388
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                382,
+                389
+              ],
+              "responsibility": "STORE, CHAR",
+              "implementation": "All five reinforcement fields and boolean bound; upsert/read 2179–2337. Migration 0010 initializes legacy records as legacy_unassessed rather than inferring max reinforcement (3489).",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0010_progression.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify genuine authored max-reinforcement proof and all writers, especially Convergence qualification; no inferred readiness."
+            }
           ]
         },
         {
@@ -23253,7 +23836,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
@@ -23264,6 +23847,23 @@
               392,
               392
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                390,
+                393
+              ],
+              "responsibility": "STORE, CHAR",
+              "implementation": "Separate normalized tables for the three higher-order states are present; subsequent sections define actual irreversible/provenance semantics.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0010_progression.sql"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "No independent executable obligation beyond following sections; substantive schema and lifecycle rules retain their own dispositions."
+            }
           ]
         },
         {
@@ -23284,7 +23884,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -23299,6 +23899,25 @@
               403,
               407
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                394,
+                408
+              ],
+              "responsibility": "STORE, CHAR",
+              "implementation": "Exact six columns. UpsertEntityTranscendenceState 2338–2445 guarded conflict prevents grade change, read 2446–2546. HigherOrderProgressionService 109–145 uses transactional one-time commitment and grade authority checks; prior exact-source SQL guard evidence is separately recorded.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0010_progression.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Actual bespoke qualification and highest qualified protagonist grade selection/confirmation not demonstrated by CommitValidatedTranscendence; validate source proof, allowable explicit content exceptions and native restart."
+            }
           ]
         },
         {
@@ -23319,7 +23938,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -23334,6 +23953,25 @@
               418,
               418
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                409,
+                419
+              ],
+              "responsibility": "STORE, CHAR",
+              "implementation": "Exact six columns. UpsertManifestationWorldFantasmState 2547–2652 guards base grade and unlock tick, read 2653–2759; HigherOrderProgressionService 12–60 resolves Origin Rarity grade, 147–172 requires MR for first unlock and transactional evolution.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0010_progression.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify actual authored evolving scale, efficiency, laws, counters and presentation effects; exact published identity lease and native restart after real gameplay."
+            }
           ]
         },
         {
@@ -23354,7 +23992,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -23373,6 +24011,25 @@
               431,
               431
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                420,
+                432
+              ],
+              "responsibility": "STORE, CHAR",
+              "implementation": "Exact six independent owner-keyed columns. UpsertProtagonistWorldManifestationState 2760–2863 preserves original unlock tick; read 2864–2969; no territory FK. Learned-skill provenance table independently records multiple sources.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0010_progression.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify intrinsic local protagonist qualification and emergent synthesis, actual combined techniques via skill/effect provenance referencing both sources, no generic automatic fusion state, and persistence through territory loss."
+            }
           ]
         },
         {
@@ -23393,7 +24050,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -23404,6 +24061,25 @@
               435,
               440
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                433,
+                441
+              ],
+              "responsibility": "STORE, CHAR",
+              "implementation": "All six Convergence fields and identity index present. UpsertCharacterConvergence 2970–3097, read/list 3098–3306 operate on canonical result and rule ID. Convergence service transaction starts at 98.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0010_progression.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify authored rule result, eligibility, independent source identity and rollback; complete actual authored Convergence content and native execution."
+            }
           ]
         },
         {
@@ -23424,7 +24100,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -23439,6 +24115,25 @@
               450,
               450
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                442,
+                451
+              ],
+              "responsibility": "STORE, CHAR",
+              "implementation": "All four source columns and composite key; UpsertCharacterConvergenceSource 3307–3371 and list 3372–3477; GrandConvergenceService 517–533 persists lineage and changes source lifecycle to converged; commits at 570.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0010_progression.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify all real lineage semantics, protection confirmation, no deletion/duplicate acquisition consumption, transaction failure/restart; authored result qualification remains."
+            }
           ]
         },
         {
@@ -23499,13 +24194,30 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               466,
               466
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                466,
+                467
+              ],
+              "responsibility": "STORE, WORLD, STRAT",
+              "implementation": "Migration 0011 is the heading for separate reality/time/Director contracts.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0011_reality_time_director.sql"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "No independent executable obligation beyond following sections; substantive schema and lifecycle rules retain their own dispositions."
+            }
           ]
         },
         {
@@ -23527,7 +24239,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -23538,6 +24250,24 @@
               470,
               476
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                468,
+                477
+              ],
+              "responsibility": "STORE, WORLD, STRAT",
+              "implementation": "All seven columns, parent and time-domain links/indexes present. UpsertRealityNode 359–491, read 492–606 and ListChildRealityNodes 607–712 are real persistence paths.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0011_reality_time_director.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.RealityTime.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify reality graph cycles, actual rank/law profile and World traversal semantics; no fabricated migration data."
+            }
           ]
         },
         {
@@ -23557,7 +24287,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -23606,6 +24336,23 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only run 48569993989, job 149235083459, at 16b8e82fb4efb854d869d286f0ea2646dfab2013. New offline regression fixtures passed; native test registrations and selections verified, not executed.",
               "remaining": "Existing independent rational-clock arithmetic checks pass; all temporal authority consumers and native reopen behavior remain unqualified."
+            },
+            {
+              "source_range": [
+                478,
+                490
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "All eight required fields, positive rational rate bounds and parent FK. UpsertTimeDomain 97–236 and read 237–358; WorldTimeService projects authored local calendar/rational time (141–296). Prior independent rational arithmetic evidence remains scoped.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0011_reality_time_director.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.RealityTime.cpp",
+                "Source/OfflineGame/Private/World/OGWorldTimeService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Audit parent chronology, actual calendars and local clock consumers, long absence and large domains, native restart."
             }
           ]
         },
@@ -23626,7 +24373,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -23637,6 +24384,24 @@
               493,
               500
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                491,
+                501
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "All eight columns, endpoint FKs and no same endpoint, stability bounds. UpsertJunction 713–859, read 860–985 and ListJunctionsFromReality 986 onward persist actual links.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0011_reality_time_director.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.RealityTime.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify dimensional access, authored requirements/laws and opening/closing chronology, physical transitions and all junction consumers."
+            }
           ]
         },
         {
@@ -23656,7 +24421,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -23667,6 +24432,25 @@
               504,
               512
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                502,
+                513
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "All nine fields plus scheduled<=latest check and schedule indexes. UpsertWorldDirectorSchedule 120–274, read/list 275–521; actual service schedules world ticks and bounds delay.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0011_reality_time_director.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Distinct preferred activation window not exposed by current service request; audit authored eligibility, template/package version provenance and quiet-period/cooldown behavior."
+            }
           ]
         },
         {
@@ -23686,7 +24470,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -23697,6 +24481,24 @@
               516,
               520
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                514,
+                521
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "All five fields present; UpsertContentUnlockState 522–604 and read 605–711 persist independent content-keyed state.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0011_reality_time_director.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify authorized sealed/eligible/released/retired transitions, installed definition/package validation and immutable release chronology across all writers."
+            }
           ]
         },
         {
@@ -23716,7 +24518,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -23739,6 +24541,26 @@
               533,
               533
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                522,
+                534
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "All four offline state columns present; UpsertOfflineSimulationState 712–780, read 781–858. Director persists decision JSON and schedule template/content/seed. However current governor receives per-action loss limit and replaces JSON, not cumulative per-catch-up consumed state.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0011_reality_time_director.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Correct cumulative budget and retain causal-lock/provenance; verify package versions and actual inputs captured for every decision, bounded deterministic behavior and restart."
+            }
           ]
         },
         {
@@ -23758,13 +24580,30 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               535,
               535
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                535,
+                536
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "Migration 0012 heading, followed by normalized strategic table contracts.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0012_strategy.sql"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "No independent executable obligation beyond following sections; substantive schema and lifecycle rules retain their own dispositions."
+            }
           ]
         },
         {
@@ -23784,7 +24623,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -23807,6 +24646,25 @@
               560,
               561
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                537,
+                562
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "All four dispatch extensions and objective/constraint fields and keys present. Upsert/List objective 120–299 and constraints 300–453. DispatchService 350–440 resolves mandatory objective/constraint and survival/abort context, authored outcome and delay.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0012_strategy.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.StrategyExpansion.cpp",
+                "Source/OfflineGame/Private/World/OGDispatchService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify resolver actual priority across mandatory rescue, abort, secondary goals and opportunities, persisted outcome and all writers; no generic auto-abandon."
+            }
           ]
         },
         {
@@ -23826,7 +24684,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
@@ -23837,6 +24695,23 @@
               565,
               565
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                563,
+                565
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "Continuous-war schema introduction; four following clauses describe actual requirements.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0012_strategy.sql"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "No independent executable obligation beyond following sections; substantive schema and lifecycle rules retain their own dispositions."
+            }
           ]
         },
         {
@@ -23856,13 +24731,31 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               566,
               567
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                566,
+                568
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "War fronts contain each required field, parent FK and optional location/reality; UpsertWarFront 625–762, read/list 763–987.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0012_strategy.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.StrategyExpansion.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify front belongs to actual ongoing War, location/reality scope and chronological transitions, multiple fronts native."
+            }
           ]
         },
         {
@@ -23882,13 +24775,31 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               569,
               570
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                569,
+                571
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "All required objective fields and composite War/front/objective key present. UpsertWarObjective 988–1069 binds optional front as empty string; no FK for front in DDL and no ownership check in this method.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0012_strategy.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.StrategyExpansion.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify that every nonempty front belongs to the referenced War at canonical boundary; currently low-level upsert permits a mismatched front unless a higher caller rejects it. Prove actual objective resolution."
+            }
           ]
         },
         {
@@ -23908,13 +24819,31 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               572,
               573
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                572,
+                574
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "All required order fields and parent/issuer/recipient/front FKs present; UpsertWarOrder 1183–1330 and read/list 1331–1558.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0012_strategy.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.StrategyExpansion.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify front/War consistency, issuer/recipient authority, immutable original intent and explicit disobedience/outcome chronology; no silent rewriting."
+            }
           ]
         },
         {
@@ -23934,7 +24863,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -23945,6 +24874,24 @@
               578,
               578
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                575,
+                579
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "All six fields plus composite War/faction/join tick key present; upsert/read history 1559–1758 stores join/left/reason under persistent wars parent.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0012_strategy.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.StrategyExpansion.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify no overlapping participant intervals, chronology and real rejoin/exit semantics, War history survives resolution."
+            }
           ]
         },
         {
@@ -23964,7 +24911,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -23979,6 +24926,24 @@
               590,
               590
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                580,
+                591
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "Exact five army capability fields and composite key present; Upsert/List 454–624 uses capability identity and scientific magnitude.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0012_strategy.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.StrategyExpansion.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Audit all battle/War resolvers consume vectors rather than EffectivePower summary, numerical precision and world-specific capabilities."
+            }
           ]
         },
         {
@@ -23998,7 +24963,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -24017,6 +24982,25 @@
               600,
               600
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                592,
+                601
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "All required phase and assignment fields and composite keys present; phase upsert/list 1759–1964, assignment upsert/list 1965–2129. ProjectService accepts authored phase and timing.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0012_strategy.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.StrategyExpansion.cpp",
+                "Source/OfflineGame/Private/World/OGProjectService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify optional one-phase lazy project, exact assigned-role/capability consequences and phase chronology, interruption and deterministic resolve."
+            }
           ]
         },
         {
@@ -24036,7 +25020,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -24055,6 +25039,25 @@
               615,
               615
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                602,
+                616
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "Civilization state and dimension schemas include profile/dimension content IDs, grade and state; upsert/read 2130–2274 and 2275–2438. No universal modernization column. CivilizationLogisticsService persists authored dimensions.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0012_strategy.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.StrategyExpansion.cpp",
+                "Source/OfflineGame/Private/World/OGCivilizationLogisticsService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Audit all progression consumers preserve genre-specific dimensions and actual causal capability, no universal modernization substitute."
+            }
           ]
         },
         {
@@ -24074,7 +25077,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -24093,6 +25096,25 @@
               631,
               631
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                617,
+                632
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "Route table includes owner, optional origin/destination location/reality, transport capability ID, scientific capacity, risk/status/state; requires at least one endpoint reference per side. Upsert/read/list 2439–2834. Logistics service invokes supplied capability validation.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0012_strategy.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.StrategyExpansion.cpp",
+                "Source/OfflineGame/Private/World/OGCivilizationLogisticsService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify actual owned teleport/dimensional capability constraints and route bypass effects, capacity/blockade/risk consumers and exact representation."
+            }
           ]
         },
         {
@@ -24116,13 +25138,30 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               633,
               633
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                633,
+                634
+              ],
+              "responsibility": "STORE, CHAR, ECON, KNOW, INTERACT",
+              "implementation": "Migration 0013 heading only.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0013_items_knowledge_characters.sql"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "No independent executable obligation beyond following sections; substantive schema and lifecycle rules retain their own dispositions."
+            }
           ]
         },
         {
@@ -24144,13 +25183,30 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               635,
               635
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                635,
+                636
+              ],
+              "responsibility": "STORE, ECON, CHAR",
+              "implementation": "Items/equipment/inventory subsection heading only.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0013_items_knowledge_characters.sql"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "No independent executable obligation beyond following sections; substantive schema and lifecycle rules retain their own dispositions."
+            }
           ]
         },
         {
@@ -24172,13 +25228,31 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               637,
               645
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                637,
+                646
+              ],
+              "responsibility": "STORE, ECON, CHAR",
+              "implementation": "All eight required item fields and owner index present; UpsertItemInstance 46–138 and read/list 139–281 persist definition and separate Rank/quality/durability/evolution/history.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0013_items_knowledge_characters.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Items.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify real item generation, causal owner/transfer history, exact durability representation and all lifecycle writers."
+            }
           ]
         },
         {
@@ -24200,13 +25274,31 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               647,
               651
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                647,
+                652
+              ],
+              "responsibility": "STORE, ECON, CHAR",
+              "implementation": "All four fields and composite item/modifier/ordinal key, nonnegative ordinal; UpsertItemModifier 282–323 and list 324–390.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0013_items_knowledge_characters.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Items.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify authored modifier resolution, allowed generated count and deterministic content effects rather than only storing records."
+            }
           ]
         },
         {
@@ -24228,7 +25320,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -24239,6 +25331,24 @@
               660,
               660
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                653,
+                661
+              ],
+              "responsibility": "STORE, ECON, CHAR",
+              "implementation": "All four fields, wearer/slot key, content-driven slot ID; upsert 391–474 also checks item not bound to other wearer/slot, actual read/list/delete follow.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0013_items_knowledge_characters.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Items.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify canonical body slot compatibility, ownership and concurrent transaction protection, real equip/unequip effects and restart."
+            }
           ]
         },
         {
@@ -24260,13 +25370,31 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               662,
               666
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                662,
+                667
+              ],
+              "responsibility": "STORE, ECON, CHAR",
+              "implementation": "All four required container fields and owner index present; UpsertInventoryContainer 692–772, read/list 773–909.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0013_items_knowledge_characters.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Items.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify actual authored container type/capacity semantics and ownership, transfer and body-specific inventory; no universal slot assumption."
+            }
           ]
         },
         {
@@ -24288,7 +25416,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -24312,6 +25440,22 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only run 48569993989, job 149235083459, at 16b8e82fb4efb854d869d286f0ea2646dfab2013. New offline regression fixtures passed; native test registrations and selections verified, not executed.",
               "remaining": "All inventory, production, transfer, storage and equipment writers and cross-domain leases remain incompletely reconciled."
+            },
+            {
+              "source_range": [
+                668,
+                673
+              ],
+              "responsibility": "STORE, ECON, CHAR",
+              "implementation": "All three fields, container/item key and positive amount check. UpsertContainerContent 910–949; list 950–1023 and item placements 1024 onward. Prior exact integer storage work addresses native amount decoding.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0013_items_knowledge_characters.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Items.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify stackability only for appropriate authored items, total ownership/placement quantity and capacity across containers, transaction/native recovery."
             }
           ]
         },
@@ -24334,7 +25478,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -24349,6 +25493,24 @@
               684,
               684
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                674,
+                685
+              ],
+              "responsibility": "STORE, ECON, CHAR",
+              "implementation": "All six affinity fields, composite item/owner key; UpsertItemOwnerAffinity 1114–1160, TryRead 1161–1218. Independent item history column exists.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0013_items_knowledge_characters.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Items.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify actual item-authored transfer behavior and owner-specific milestones, no universal affinity-to-damage formula, all gameplay consumers."
+            }
           ]
         },
         {
@@ -24370,7 +25532,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -24385,6 +25547,24 @@
               696,
               696
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                686,
+                697
+              ],
+              "responsibility": "STORE, ECON, CHAR",
+              "implementation": "All six proficiency fields, owner/proficiency content identity key; upsert/read/list 1219–1401. Separate from item-owner affinity.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0013_items_knowledge_characters.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Items.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify content-declared proficiency applicability, progression/grade and equipment consequences, no forced per-item coupling."
+            }
           ]
         },
         {
@@ -24404,7 +25584,7 @@
             "physical",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -24423,6 +25603,24 @@
               714,
               714
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                698,
+                715
+              ],
+              "responsibility": "STORE, STRAT",
+              "implementation": "Both presentation state and owned unlock tables match required fields/keys. Upsert/read 1402–1503 and unlock upsert/list 1504–1615; physical bindings remain separate.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0013_items_knowledge_characters.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Items.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify actual entitlement and authored skin/form association, wardrobe persistence without fake gameplay version, native presentation rehydration."
+            }
           ]
         },
         {
@@ -24443,7 +25641,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -24466,6 +25664,24 @@
               742,
               742
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                716,
+                743
+              ],
+              "responsibility": "STORE, KNOW",
+              "implementation": "All six added knowledge columns, language and semantic-memory table fields/keys present; language upsert/list 71–187, memory upsert/read/list 188–415. These tables store compact semantic state and evidence IDs.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0013_items_knowledge_characters.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.CharacterKnowledge.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Inspect actual knowledge_facts readers/writers and belief distinction, language-aware communication, memory salience/retention, no verbatim unlimited life transcript; verify native consumers."
+            }
           ]
         },
         {
@@ -24486,7 +25702,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -24501,6 +25717,24 @@
               753,
               753
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                744,
+                754
+              ],
+              "responsibility": "STORE, KNOW",
+              "implementation": "All five NPC promotion fields and foreign keys present. UpsertNpcPromotionState 416–466 and read 467–528 are keyed by existing entity.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0013_items_knowledge_characters.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.CharacterKnowledge.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify promotion actually reuses same entity ID and prior history, authored tier and presentation acquisition, all promotion/demotion paths."
+            }
           ]
         },
         {
@@ -24568,7 +25802,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -24587,6 +25821,24 @@
               785,
               785
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                771,
+                786
+              ],
+              "responsibility": "STORE, KNOW",
+              "implementation": "All eight Heroic Record fields, World/death event FKs and identity index present; UpsertHeroicRecord 634–725 and read/list 726–869.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0013_items_knowledge_characters.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.CharacterKnowledge.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify genuine canonical death event and historical World/Identity, authored pattern, unlock causality and no source death erasure; actual downstream content integration."
+            }
           ]
         },
         {
@@ -24608,13 +25860,30 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               787,
               787
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                787,
+                788
+              ],
+              "responsibility": "STORE, PKG, UI",
+              "implementation": "Migration 0014 heading only.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0014_packages_reports_management.sql"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "No independent executable obligation beyond following sections; substantive schema and lifecycle rules retain their own dispositions."
+            }
           ]
         },
         {
@@ -24635,7 +25904,7 @@
             "physical",
             "external"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -24654,6 +25923,24 @@
               805,
               805
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                789,
+                806
+              ],
+              "responsibility": "STORE, PKG, PROD",
+              "implementation": "All six package columns and dependency table required fields/key; positive minimum, no self-edge and FKs. UpsertContentPackageRecord 73–139 and package dependency upsert/list 276–397; validator 1106–1189 checks dependency graph/versions.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0014_packages_reports_management.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.PackagesReports.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify actual package activation and installed/validated/active state checks, cycle handling across updates and removal, native cooked registry and optional content lifecycle."
+            }
           ]
         },
         {
@@ -24674,7 +25961,7 @@
             "physical",
             "external"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -24693,6 +25980,24 @@
               829,
               829
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                807,
+                830
+              ],
+              "responsibility": "STORE, PKG, PROD",
+              "implementation": "Both Reports/delivery table columns and keys present, chronology check on acknowledgement, report source world-event FK. Report upsert/read/list 398–677 and delivery upsert/read/list 678–860 store separate state.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0014_packages_reports_management.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.PackagesReports.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify Report projections and Android delivery do not alter source event, owner/acknowledgement chronology, privacy policy and actual native notification behavior."
+            }
           ]
         },
         {
@@ -24713,7 +26018,7 @@
             "physical",
             "external"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -24724,6 +26029,25 @@
               833,
               833
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                831,
+                834
+              ],
+              "responsibility": "STORE, PKG, PROD",
+              "implementation": "Schema 0014 records canonical management separately from device sidecar; actual profile load/save is file-based and management store uses canonical DB.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0014_packages_reports_management.sql",
+                "Source/OfflineGame/Private/Runtime/OGPlayerProfileSettings.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.PackagesReports.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify no profile-only mutations affect authoritative world state and all committed commands resolve/persist preferences at admission."
+            }
           ]
         },
         {
@@ -24744,7 +26068,7 @@
             "physical",
             "external"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -24759,6 +26083,27 @@
               843,
               843
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                835,
+                844
+              ],
+              "responsibility": "STORE, PKG, PROD",
+              "implementation": "Metadata and context-selection tables contain Favorite/Protected/Locked and persistent context key, build label in 0007; actual upsert/read 861–1071. ManifestationManagementService sets build label, context, protection; GrandConvergenceService 190–195 rejects Protected/Locked without explicit confirmation.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Database/Migrations/0014_packages_reports_management.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.PackagesReports.cpp",
+                "Database/Migrations/0007_manifestation_instances.sql",
+                "Source/OfflineGame/Private/Runtime/OGManifestationManagementService.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Audit all destructive operations, actual persisted party/Dispatch selection, backup/restore and device migration; no UI-only guard."
+            }
           ]
         },
         {
@@ -24779,7 +26124,7 @@
             "physical",
             "external"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -24798,6 +26143,24 @@
               862,
               862
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                845,
+                863
+              ],
+              "responsibility": "STORE, PKG, PROD",
+              "implementation": "Profile sidecar loads current or previous file, stores orientation/roster density and auto-combat preset, staged write/previous fallback (563–590) and resolves automatic orientation to preferred mode (606–619). World schema separately stores canonical context selection.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGPlayerProfileSettings.cpp",
+                "Database/Migrations/0014_packages_reports_management.sql"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify every required presentation/accessibility/network setting and actual consumers, no profile edits rewrite canonical events, queued/offline actions snapshot resolved commands rather than later live preferences."
+            }
           ]
         },
         {
@@ -24818,7 +26181,7 @@
             "physical",
             "external"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -24841,6 +26204,24 @@
               879,
               879
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                864,
+                880
+              ],
+              "responsibility": "STORE, PKG, PROD",
+              "implementation": "Catalog serializes independent backup ID/path/schema/hash etc (21–103), loads metadata (105–214), validates/adds entries (215–269), explicit removal (270–311), hashes/export via store backup (312 onward). Bootstrap recovery is separate from original world file.",
+              "evidence_commit": "77d34ce51cd5daa7e8ada8fb78855066a1af1423",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGRecoveryCatalogService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGWorldBootstrap.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
+              "remaining": "Verify actual Clear World path preserves catalog and backup unless explicit deletion, source build/world metadata, hash validation and Android recoverability/fault injection."
+            }
           ]
         },
         {
