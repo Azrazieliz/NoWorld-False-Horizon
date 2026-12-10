@@ -89,9 +89,10 @@ void UOGNativeCombatPassive::CollectRequiredDefinitions(TArray<FOGDefinitionRefe
     Super::CollectRequiredDefinitions(Out);
     for (const auto& Rule:Specification.Triggers) for (const auto& Action:Rule.Trigger.ActionIds)
     {
-        FOGDefinitionReference Ref;
-        if (Rule.SpecializedActionIds.Contains(Action)) { Ref.System=TEXT("character"); Ref.Id=Specification.VersionId; }
-        else { Ref.System=TEXT("ability"); Ref.Id=Action; }
+        // A character depends on its passive. A specialized compiled adapter
+        // is not a reverse data-asset dependency on that same character.
+        if (Rule.SpecializedActionIds.Contains(Action)) continue;
+        FOGDefinitionReference Ref; Ref.System=TEXT("ability"); Ref.Id=Action;
         if (!Out.ContainsByPredicate([&](const auto& R){return R.System==Ref.System && R.Id==Ref.Id;}))
             Out.Add(Ref);
     }
@@ -102,11 +103,8 @@ bool UOGNativeCombatPassive::ValidateResolvedReferences(const FOGDefinitionResol
     {
         if (Rule.SpecializedActionIds.Contains(Id))
         {
-            const auto* Character=Cast<UOGCharacterGameplayDefinition>(Resolve(TEXT("character"),Specification.VersionId));
             const auto* M=FOGNativeCombatMechanisms::FindForSkill(Specification.IdentityId,Specification.VersionId,Id);
-            if (!Character || Character->IdentityId!=Specification.IdentityId ||
-                !Character->Skills.PassiveSkills.Contains(Specification.PassiveSkillId) ||
-                !M || !M->AdmitsReaction(Id) || M->Claims(Specification.PassiveSkillId))
+            if (!M || !M->AdmitsReaction(Id) || M->Claims(Specification.PassiveSkillId))
             { Error=TEXT("A specialized reaction requires its exact installed character kit and admitted native adapter."); return false; }
         }
         else if (!Cast<UOGNativeCombatAbility>(Resolve(TEXT("ability"),Id)))

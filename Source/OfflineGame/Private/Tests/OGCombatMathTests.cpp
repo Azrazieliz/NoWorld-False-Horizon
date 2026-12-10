@@ -362,4 +362,33 @@ bool FOGNegativeDefenseDeterministicScientificTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGExactPersistentIntegerProductTest,
+    "OfflineGame.Combat.Math.ExactPersistentIntegerProducts",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGExactPersistentIntegerProductTest::RunTest(const FString&)
+{
+    for (int64 Value:TArray<int64>{MIN_int64,MIN_int64+1,-1000000001ll,-1ll,0ll,1ll,1000000001ll,MAX_int64-1,MAX_int64})
+    {
+        FOGLargeNumber N,R; int64 Back=0;
+        TestTrue(TEXT("All signed 64-bit integers retain exact persistent conversion"),
+            FOGLargeNumber::TryFromInt64Exact(Value,N) && N.TryToInt64Exact(Back) && Back==Value &&
+            FOGLargeNumber::TryParseExactString(N.ToExactString(),R) && N==R);
+    }
+    FOGLargeNumber N,Product,Expected,Delta;
+    if (!FOGLargeNumber::TryFromInt64Exact(MAX_int64,N) ||
+        !FOGLargeNumber::TryMultiplyByInt64Exact(N,3,Product) ||
+        !FOGLargeNumber::TryAccumulate(N,N,Expected) ||
+        !FOGLargeNumber::TryAccumulate(Expected,N,Expected)) return false;
+    TestTrue(TEXT("Product beyond int64 retains every low digit"),Product==Expected);
+    int64 Unchanged=17;
+    TestFalse(TEXT("Out-of-range persistent amount cannot truncate into int64"),Product.TryToInt64Exact(Unchanged));
+    TestEqual(TEXT("Failed conversion does not mutate output"),Unchanged,int64(17));
+    TestFalse(TEXT("Fractional amount cannot truncate into int64"),FOGLargeNumber(1,-1).TryToInt64Exact(Unchanged));
+    TestTrue(TEXT("Exact multiplicity preserves one-unit remainder at immense scale"),
+        FOGLargeNumber::TryAccumulate(FOGLargeNumber(100000000,1000),FOGLargeNumber::FromInt64(1),N) &&
+        FOGLargeNumber::TryMultiplyByInt64Exact(N,7,Product) &&
+        FOGLargeNumber::TryMultiplyByInt64Exact(FOGLargeNumber(100000000,1000),7,Expected) &&
+        FOGLargeNumber::TrySubtract(Product,Expected,Delta) && Delta==FOGLargeNumber::FromInt64(7));
+    return true;
+}
 #endif

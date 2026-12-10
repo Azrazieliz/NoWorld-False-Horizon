@@ -745,6 +745,7 @@ bool FOGTurnBattle::ApplyDamage(
     { OutError=TEXT("Invalid exact HP or damage amount."); return false; }
     // Ordinary protection absorbs first; extra authored HP is then lost
     // before nominal HP. Unlike barriers, overflow is actual HP damage.
+    const FOGLargeNumber AfterBarriers=EffectiveAmount;
     FOGLargeNumber OverflowLoss;
     if (!ConsumeNativeVitalityLayers(TargetUnitId,true,EffectiveAmount,OverflowLoss,OutError)) return false;
     const FOGLargeNumber NormalLoss=FOGLargeNumber::Compare(EffectiveAmount,Target->CurrentHp)<0
@@ -767,8 +768,8 @@ bool FOGTurnBattle::ApplyDamage(
     Damage.TargetUnitId = TargetUnitId;
     Damage.SkillId = SkillId;
     auto DamageReceipt=MakeShared<FJsonObject>();
-    DamageReceipt->SetStringField(TEXT("amount"),EffectiveAmount.ToDebugString());
-    DamageReceipt->SetStringField(TEXT("effective_amount_exact"),EffectiveAmount.ToExactString());
+    DamageReceipt->SetStringField(TEXT("amount"),AfterBarriers.ToDebugString());
+    DamageReceipt->SetStringField(TEXT("effective_amount_exact"),AfterBarriers.ToExactString());
     DamageReceipt->SetStringField(TEXT("actual_hp_loss_exact"),ActualLoss.ToExactString());
     DamageReceipt->SetStringField(TEXT("nominal_hp_loss_exact"),NormalLoss.ToExactString());
     DamageReceipt->SetStringField(TEXT("overflow_hp_loss_exact"),OverflowLoss.ToExactString());

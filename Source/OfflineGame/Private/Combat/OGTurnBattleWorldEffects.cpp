@@ -63,12 +63,14 @@ bool FOGTurnBattle::ProcessNativeWorldEffectClock(int64 At,FString& Error)
         }
         if (Target->IsAlive() && Target->Presence!=EOGCombatPresence::Removed)
         {
-            auto Amount=FOGLargeNumber::Multiply(Instance.MagnitudePerStack,FOGLargeNumber::FromInt64(Instance.Stacks));
+            FOGLargeNumber Amount;
+            if (!FOGLargeNumber::TryMultiplyByInt64Exact(Instance.MagnitudePerStack,Instance.Stacks,Amount))
+            { Error=TEXT("Exact World periodic amount cannot be represented."); return false; }
             if (D->Mechanic==EOGNativeEffectMechanic::PeriodicDamage)
             {
                 int32 Rank=10000;
                 if (!ResolveRankSuppressionMultiplier(Instance.SourceUnitId,TargetId,OGRankSuppressionChannels::Damage(),Rank,Error)) return false;
-                Amount=FOGLargeNumber::ScaleByBasisPoints(Amount,Rank);
+                if (Rank!=10000) Amount=FOGLargeNumber::ScaleByBasisPoints(Amount,Rank);
                 if (!ApplyDamage(Instance.SourceUnitId,TargetId,Amount,Instance.SourceSkillId,Error,true)) return false;
             }
             else if (D->Mechanic==EOGNativeEffectMechanic::PeriodicHealing)

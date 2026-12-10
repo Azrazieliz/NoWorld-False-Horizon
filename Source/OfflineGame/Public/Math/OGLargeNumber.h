@@ -40,7 +40,12 @@ struct OFFLINEGAME_API FOGLargeNumber
     FOGLargeNumber() = default;
     FOGLargeNumber(int64 InSignificand, int32 InExponent10);
 
+    /** Existing authored formula projection; not an exact persistent integer conversion. */
     static FOGLargeNumber FromInt64(int64 Value);
+    static bool TryFromInt64Exact(int64 Value,FOGLargeNumber& Out);
+    bool TryToInt64Exact(int64& Out) const;
+    /** Multiply retained persistent value by an integer without passing through formula rounding. */
+    static bool TryMultiplyByInt64Exact(const FOGLargeNumber& Value,int64 Multiplier,FOGLargeNumber& Out);
 
     /** Exact state is retained only when it cannot be expressed by the original
      * scientific projection. This is the same value, not a second HP authority.

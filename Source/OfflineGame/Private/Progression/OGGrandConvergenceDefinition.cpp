@@ -43,6 +43,7 @@ bool UOGGrandConvergenceDefinition::ValidateDefinition_Implementation(FString& E
         (!Extension && (ResultLevel==0 || ResultRarity.IsNone())) || !Nodes(ExpressedNodes))
         return Fail(Error,TEXT("Convergence requires a sourced Identity, distinct lineage set, and exact result contract."));
     TSet<FOGContentId> Seen;
+    TSet<FString> RouteSignatures;
     for (const auto& L:Lineages)
     {
         if (!L.LineageId.IsValid() || Seen.Contains(L.LineageId) || L.CompletedNodes.IsEmpty() ||
@@ -50,7 +51,14 @@ bool UOGGrandConvergenceDefinition::ValidateDefinition_Implementation(FString& E
             (!L.RequiredVersionId.IsEmpty() && !L.RequiredVersionId.IsValid()) ||
             !Unique(L.RequiredSkills) || !Unique(L.RequiredForms))
             return Fail(Error,TEXT("A lineage needs unique identity and verifiable completed-node, reinforcement and optional skill/form requirements."));
-        Seen.Add(L.LineageId);
+        TArray<FString> Required;
+        for (const auto& N:L.CompletedNodes) Required.Add(N.RouteId.ToString()+TEXT("|")+N.NodeId.ToString());
+        Required.Sort();
+        FString Signature;
+        for (const auto& N:Required) Signature+=LexToString(N.Len())+TEXT(":")+N;
+        if (RouteSignatures.Contains(Signature))
+            return Fail(Error,TEXT("Different lineage labels cannot identify identical completed-route evidence."));
+        RouteSignatures.Add(Signature); Seen.Add(L.LineageId);
     }
     Seen.Reset();
     for (const auto& R:SkillSynthesis)

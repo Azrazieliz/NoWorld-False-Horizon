@@ -8,8 +8,11 @@
 
 namespace
 {
-FOGLargeNumber Times(const FOGLargeNumber& Value,int32 Count)
-{ return FOGLargeNumber::Multiply(Value,FOGLargeNumber::FromInt64(Count)); }
+bool Times(const FOGLargeNumber& Value,int32 Count,FOGLargeNumber& Out,FString& Error)
+{
+    if (Count>=0 && FOGLargeNumber::TryMultiplyByInt64Exact(Value,Count,Out)) return true;
+    Error=TEXT("Exact stacked effect amount cannot be represented."); return false;
+}
 int32 ClampedInt(int64 Value)
 { return static_cast<int32>(FMath::Clamp<int64>(Value,0,MAX_int32)); }
 FOGEntityId EffectInstanceId(const FOGEntityId& Battle,const FOGEntityId& Action,const FOGEntityId& Target,int32 Index)
@@ -193,21 +196,25 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
     I.MagnitudePerStack=FOGLargeNumber::Add(I.MagnitudePerStack,FOGLargeNumber::ScaleByBasisPoints(Stats.MaxHp,D.MaxHpScalingBps));
     if (D.Mechanic==EOGNativeEffectMechanic::Barrier)
     {
-        if (New || D.bRefillBarrierOnRefresh) I.BarrierRemaining=Times(I.MagnitudePerStack,I.Stacks);
+        if (New || D.bRefillBarrierOnRefresh)
+        {
+            if (!Times(I.MagnitudePerStack,I.Stacks,I.BarrierRemaining,Error)) return false;
+        }
         else if (D.Stacking==EOGNativeEffectStacking::AddAndRefresh)
         {
-            const auto Added=Times(I.MagnitudePerStack,FMath::Max(0,I.Stacks-Existing->Stacks));
+            FOGLargeNumber Added;
+            if (!Times(I.MagnitudePerStack,FMath::Max(0,I.Stacks-Existing->Stacks),Added,Error)) return false;
             if (!FOGLargeNumber::TryAccumulate(I.BarrierRemaining,Added,I.BarrierRemaining))
             { Error=TEXT("Exact barrier accumulation cannot be represented."); return false; }
         }
-        const auto Cap=Times(I.MagnitudePerStack,I.Stacks);
+        FOGLargeNumber Cap; if (!Times(I.MagnitudePerStack,I.Stacks,Cap,Error)) return false;
         if (FOGLargeNumber::Compare(I.BarrierRemaining,Cap)>0) I.BarrierRemaining=Cap;
     }
     if (D.Mechanic==EOGNativeEffectMechanic::OverflowHp || D.Mechanic==EOGNativeEffectMechanic::OverhealBarrier)
     {
         // Applying or refreshing an exception is not itself a heal. Only
         // actual excess healing can fill the authored temporary capacity.
-        const auto Cap=Times(I.MagnitudePerStack,I.Stacks);
+        FOGLargeNumber Cap; if (!Times(I.MagnitudePerStack,I.Stacks,Cap,Error)) return false;
         if (!Cap.HasValidExactEncoding() || Cap.GetSign()<0)
         { Error=TEXT("Exceptional vitality capacity is invalid."); return false; }
         if (FOGLargeNumber::Compare(I.BarrierRemaining,Cap)>0) I.BarrierRemaining=Cap;
@@ -375,7 +382,7 @@ bool FOGTurnBattle::AllocateNativeOverhealing(const FOGEntityId& TargetId,FOGLar
         if (Excess.IsZero()) break;
         auto& I=Target->NativeEffects[Index];
         const auto& D=NativeEffectDefinitions.FindChecked(I.EffectId);
-        const auto Cap=Times(I.MagnitudePerStack,I.Stacks);
+        FOGLargeNumber Cap; if (!Times(I.MagnitudePerStack,I.Stacks,Cap,Error)) return false;
         FOGLargeNumber Room;
         if (!FOGLargeNumber::TrySubtract(Cap,I.BarrierRemaining,Room) || Room.GetSign()<0)
         { Error=TEXT("Exceptional vitality layer exceeds its authored capacity."); return false; }
@@ -408,12 +415,12 @@ bool FOGTurnBattle::ProcessNativeEffectOwnerAction(const FOGEntityId& Owner,FStr
         if (Target->IsAlive() && Target->Presence!=EOGCombatPresence::Removed &&
             (D->Mechanic==EOGNativeEffectMechanic::PeriodicDamage || D->Mechanic==EOGNativeEffectMechanic::PeriodicHealing))
         {
-            auto Amount=Times(Instance.MagnitudePerStack,Instance.Stacks);
+            FOGLargeNumber Amount; if (!Times(Instance.MagnitudePerStack,Instance.Stacks,Amount,Error)) return false;
             if (D->Mechanic==EOGNativeEffectMechanic::PeriodicDamage)
             {
                 int32 Rank=10000;
                 if (!ResolveRankSuppressionMultiplier(Instance.SourceUnitId,Entry.Target,OGRankSuppressionChannels::Damage(),Rank,Error)) return false;
-                Amount=FOGLargeNumber::ScaleByBasisPoints(Amount,Rank);
+                if (Rank!=10000) Amount=FOGLargeNumber::ScaleByBasisPoints(Amount,Rank);
                 if (!ApplyDamage(Instance.SourceUnitId,Entry.Target,Amount,Instance.SourceSkillId,Error,true)) return false;
             }
             else if (!ApplyHealing(Instance.SourceUnitId,Entry.Target,Amount,Instance.SourceSkillId,Error)) return false;

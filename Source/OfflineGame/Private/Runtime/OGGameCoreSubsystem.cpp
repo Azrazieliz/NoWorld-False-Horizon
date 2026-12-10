@@ -1427,8 +1427,15 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
         for (const auto& Binding:NativePassives) for (const auto& Rule:Binding.Specification.Triggers)
             for (const auto& Skill:Rule.Trigger.ActionIds)
             {
-                auto* Ability=Cast<UOGNativeCombatAbility>(Definitions->Resolve(TEXT("ability"),Skill));
                 const auto* Owner=Candidate->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Binding.OwnerUnitId;});
+                if (Rule.SpecializedActionIds.Contains(Skill))
+                {
+                    const auto* M=Owner?FOGNativeCombatMechanisms::FindForSkill(*Owner,Skill):nullptr;
+                    if (!M || !M->AdmitsReaction(Skill))
+                    { OutError=TEXT("Missing source-compatible specialized reaction adapter: ")+Skill.ToString(); return false; }
+                    continue;
+                }
+                auto* Ability=Cast<UOGNativeCombatAbility>(Definitions->Resolve(TEXT("ability"),Skill));
                 if (!Ability || !Owner || !Ability->ValidateInstalled(OutError) ||
                     !Ability->Definition.MatchesSource(Owner->IdentityId,Owner->SkillSet.CurrentForm))
                 { if (OutError.IsEmpty()) OutError=TEXT("Missing source-compatible native reaction action: ")+Skill.ToString(); return false; }

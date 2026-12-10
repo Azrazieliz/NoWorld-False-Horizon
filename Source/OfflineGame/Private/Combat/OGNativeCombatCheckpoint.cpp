@@ -188,9 +188,17 @@ public:
                 EffectInstances.Add(E.InstanceId);
                 const bool Layer=D->Mechanic==EOGNativeEffectMechanic::Barrier ||
                     D->Mechanic==EOGNativeEffectMechanic::OverflowHp || D->Mechanic==EOGNativeEffectMechanic::OverhealBarrier;
-                if ((!Layer && !E.BarrierRemaining.IsZero()) || (Layer &&
-                    FOGLargeNumber::Compare(E.BarrierRemaining,FOGLargeNumber::Multiply(
-                        E.MagnitudePerStack,FOGLargeNumber::FromInt64(E.Stacks)))>0)) return Bad();
+                if (!Layer && !E.BarrierRemaining.IsZero()) return Bad();
+                if (Layer)
+                {
+                    FOGLargeNumber ExactCapacity;
+                    if (!FOGLargeNumber::TryMultiplyByInt64Exact(E.MagnitudePerStack,E.Stacks,ExactCapacity)) return Bad();
+                    // Previously serialized layers may have been rounded upwards.
+                    // Preserve their committed balance rather than silently deleting it.
+                    const auto Legacy=FOGLargeNumber::Multiply(E.MagnitudePerStack,FOGLargeNumber::FromInt64(E.Stacks));
+                    const auto& Limit=FOGLargeNumber::Compare(ExactCapacity,Legacy)>=0?ExactCapacity:Legacy;
+                    if (FOGLargeNumber::Compare(E.BarrierRemaining,Limit)>0) return Bad();
+                }
                 if ((D->Mechanic==EOGNativeEffectMechanic::OverflowHp || D->Mechanic==EOGNativeEffectMechanic::OverhealBarrier) &&
                     (!U.IsAlive() || (S.ExecutionMode==EOGCombatExecutionMode::Turn && E.RemainingActions<=0) ||
                         (S.ExecutionMode==EOGCombatExecutionMode::World && E.ExpiresAtWorldMilliseconds<=S.WorldElapsedMilliseconds)))

@@ -383,6 +383,50 @@ bool FOGLargeNumber::HasValidExactEncoding() const
     return Projection.Significand!=0 && Projection.Significand==Significand &&
         Projection.Exponent10==Exponent10 && Recovered!=ExactDigits;
 }
+bool FOGLargeNumber::TryFromInt64Exact(int64 Value,FOGLargeNumber& Out)
+{
+    TArray<FOGExactDecimalDigit> Digits;
+    int64 Power=0;
+    while (Value)
+    {
+        int64 Carry=0; BalanceDigit(Value,Carry);
+        AddDigit(Digits,Power++,Value); Value=Carry;
+    }
+    return BuildExact(MoveTemp(Digits),Out);
+}
+bool FOGLargeNumber::TryToInt64Exact(int64& Out) const
+{
+    if (!HasValidExactEncoding()) return false;
+    TArray<FOGExactDecimalDigit> Digits; ReadDigits(Digits);
+    if (Digits.IsEmpty()) { Out=0; return true; }
+    if (Digits[0].Power<0 || Digits.Last().Power>2) return false;
+    const int32 Sign=Digits.Last().Coefficient>0?1:-1;
+    const uint64 Limit=Sign<0?AbsMagnitude(MIN_int64):static_cast<uint64>(MAX_int64);
+    uint64 Magnitude=0;
+    for (int64 Power=Digits.Last().Power;Power>=0;--Power)
+    {
+        const uint64 D=static_cast<uint64>(StandardDigit(Digits,Power,Sign));
+        if (Magnitude>(Limit-D)/static_cast<uint64>(ExactBase)) return false;
+        Magnitude=Magnitude*static_cast<uint64>(ExactBase)+D;
+    }
+    Out=Sign>0?static_cast<int64>(Magnitude):
+        (Magnitude==AbsMagnitude(MIN_int64)?MIN_int64:-static_cast<int64>(Magnitude));
+    return true;
+}
+bool FOGLargeNumber::TryMultiplyByInt64Exact(const FOGLargeNumber& Value,int64 Multiplier,FOGLargeNumber& Out)
+{
+    if (!Value.HasValidExactEncoding()) return false;
+    FOGLargeNumber Result,Term=Value;
+    uint64 Remaining=AbsMagnitude(Multiplier);
+    while (Remaining)
+    {
+        if ((Remaining&1ull) && !TryAccumulate(Result,Term,Result)) return false;
+        Remaining>>=1;
+        if (Remaining && !TryAccumulate(Term,Term,Term)) return false;
+    }
+    if (Multiplier<0 && !TrySubtract(FOGLargeNumber(),Result,Result)) return false;
+    Out=MoveTemp(Result); return true;
+}
 bool FOGLargeNumber::TryToInt32Exact(int32& Out) const
 {
     if (!HasValidExactEncoding()) return false;

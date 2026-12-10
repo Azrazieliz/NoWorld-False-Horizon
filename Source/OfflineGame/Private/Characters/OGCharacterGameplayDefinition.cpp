@@ -104,7 +104,14 @@ bool UOGCharacterGameplayDefinition::ValidateResolvedReferences(const FOGDefinit
         for (const auto& Rule:Passive->Specification.Triggers)
             for (const auto& Action:Rule.Trigger.ActionIds)
             {
-                if (FOGNativeCombatMechanisms::FindForSkill(Source,Action))
+                const auto* M=FOGNativeCombatMechanisms::FindForSkill(Source,Action);
+                if (Rule.SpecializedActionIds.Contains(Action))
+                {
+                    if (!M || !M->AdmitsReaction(Action))
+                    { Error=TEXT("Specialized reaction lacks its exact registered adapter."); return false; }
+                    continue;
+                }
+                if (M)
                 { Error=TEXT("Shared passive reaction cannot borrow an exclusive native action without its own executor contract."); return false; }
                 Commands.AddUnique(Action);
             }
