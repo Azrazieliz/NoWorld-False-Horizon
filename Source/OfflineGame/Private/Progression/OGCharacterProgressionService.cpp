@@ -167,9 +167,11 @@ bool FOGCharacterProgressionService::TransitionVersion(const FOGEntityId& Owner,
     const FOGContentId& RuleId,int64 WorldTick,FString& Error)
 {
     auto* Library=UOGDefinitionLibrary::Get();
-    const auto* Rule=Library?Cast<UOGCharacterVersionTransitionDefinition>(Library->Resolve(TEXT("character_version_transition"),RuleId)):nullptr;
+    auto* Rule=Library?Cast<UOGCharacterVersionTransitionDefinition>(Library->Resolve(TEXT("character_version_transition"),RuleId)):nullptr;
     if (!Rule || Rule->DefinitionId!=RuleId)
     { Error=TEXT("Version transition requires a published exact rule."); return false; }
+    auto Lease=Library->AcquireConsumer(TEXT("character_version_transition"),RuleId,Rule,PackageHost,Error);
+    if (!Lease) return false;
     return TransitionResolved(Owner,Copy,*Rule,WorldTick,Error);
 }
 bool FOGCharacterProgressionService::TransitionResolved(const FOGEntityId& Owner,const FOGEntityId& Copy,

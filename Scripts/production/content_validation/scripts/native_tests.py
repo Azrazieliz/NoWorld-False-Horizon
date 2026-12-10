@@ -75,7 +75,12 @@ NAMES=[
 'OfflineGame.Inventory.EquipmentAndDurableVitalityAreAtomic',
 'OfflineGame.Progression.Development.DurableCapacityWithoutHealing',
 'OfflineGame.Animation.SharedScene.DifferentOriginalDurations',
-'OfflineGame.Animation.SharedScene.InterruptionOwnership']
+'OfflineGame.Animation.SharedScene.InterruptionOwnership',
+'OfflineGame.Combat.SharedEffects.BarriersAbsorbActualDamageAndReleaseTheirSlot',
+'OfflineGame.Combat.Passives.CounterExecutesWithOwnedQueueProof',
+'OfflineGame.Combat.Passives.RequiredReactionFailureRollsBackEntireRoot',
+'OfflineGame.Combat.Math.ExactPersistentIntegerProducts',
+'OfflineGame.Gacha.WidePersistentAcquisitionOrdinal']
 
 def states(report):
     d=json.loads(report.read_text(encoding='utf-8-sig'));rows=d.get('tests',[])

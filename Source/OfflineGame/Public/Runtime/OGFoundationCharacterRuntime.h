@@ -130,10 +130,12 @@ struct OFFLINEGAME_API FOGFoundationDialogueProjection
 };
 
 /** Stateless commands/projections for HUD, combat, NPC and mature presentation. */
+class FOGOptionalPackageHost;
+
 class OFFLINEGAME_API FOGFoundationCharacterRuntime
 {
 public:
-    explicit FOGFoundationCharacterRuntime(IOGWorldStore& InStore) : Store(InStore) {}
+    explicit FOGFoundationCharacterRuntime(IOGWorldStore& InStore,FOGOptionalPackageHost* InPackageHost=nullptr) : Store(InStore), PackageHost(InPackageHost) {}
 
     bool ProjectPhysicalState(const FOGFoundationCharacterContext&,FOGFoundationCharacterPhysicalProjection&,FString&) const;
     bool Project(const FOGFoundationCharacterContext&, FOGFoundationCharacterProjection&, FString&) const;
@@ -193,4 +195,5 @@ private:
     bool FilterDialogue(const FOGFoundationCharacterContext&, const TArray<FOGFoundationDialogueLine>&,
         TArray<FOGFoundationDialogueLine>&, FOGFoundationDialogueProjection&, FString&) const;
     IOGWorldStore& Store;
+    FOGOptionalPackageHost* PackageHost=nullptr;
 };

@@ -362,7 +362,7 @@ bool FOGFoundationCharacterRuntime::TransitionVersion(const FOGFoundationCharact
     FOGFoundationCharacterContext R;
     if (!Resolve(C,R,Tick,Error) || !R.ManifestationId.IsValid())
     { if (Error.IsEmpty()) Error=TEXT("Version transition requires an owned Manifestation."); return false; }
-    return FOGCharacterProgressionService(Store).TransitionVersion(R.OwnerEntityId,R.ManifestationId,Rule,Tick,Error);
+    return FOGCharacterProgressionService(Store,PackageHost).TransitionVersion(R.OwnerEntityId,R.ManifestationId,Rule,Tick,Error);
 }
 bool FOGFoundationCharacterRuntime::SetReinforcement(const FOGFoundationCharacterContext& C,
     FOGManifestationReinforcementRecord State, int64 Tick, FString& Error)
@@ -381,7 +381,7 @@ bool FOGFoundationCharacterRuntime::Converge(const FOGFoundationCharacterContext
     if (!Resolve(C, R, Tick, Error)) return false;
     if (!Sources.Contains(R.EntityId)) { Error = TEXT("Convergence must include the selected source."); return false; }
     Result.OwningRulerId = R.OwnerEntityId;
-    return FOGGrandConvergenceService(Store).PerformConvergence(Result, Sources, Lineage, Rule,
+    return FOGGrandConvergenceService(Store,PackageHost).PerformConvergence(Result, Sources, Lineage, Rule,
         Tick, Json, Confirm, Out, Error);
 }
 

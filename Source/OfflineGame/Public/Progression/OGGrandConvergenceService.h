@@ -13,11 +13,13 @@ class UOGGrandConvergenceDefinition;
  * Caller-provided copies and labels are selection only; synthesis and
  * retirement share one canonical transaction.
  */
+class FOGOptionalPackageHost;
+
 class OFFLINEGAME_API FOGGrandConvergenceService
 {
 public:
-    explicit FOGGrandConvergenceService(IOGWorldStore& InStore)
-        : Store(InStore)
+    explicit FOGGrandConvergenceService(IOGWorldStore& InStore,FOGOptionalPackageHost* InPackageHost=nullptr)
+        : Store(InStore), PackageHost(InPackageHost)
     {
     }
 
@@ -50,4 +52,5 @@ private:
         const UOGGrandConvergenceDefinition& Rule,int64 Tick,const FString& StateJson,
         bool Confirm,FOGEntityId& Out,FString& Error);
     IOGWorldStore& Store;
+    FOGOptionalPackageHost* PackageHost=nullptr;
 };

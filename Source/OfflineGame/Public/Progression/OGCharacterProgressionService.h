@@ -12,11 +12,13 @@ class UOGCharacterVersionTransitionDefinition;
  * Route IDs are open-ended content data. Evolution/Awakening/Corruption are not
  * hard-coded mutually-exclusive enum branches.
  */
+class FOGOptionalPackageHost;
+
 class OFFLINEGAME_API FOGCharacterProgressionService
 {
 public:
-    explicit FOGCharacterProgressionService(IOGWorldStore& InStore)
-        : Store(InStore)
+    explicit FOGCharacterProgressionService(IOGWorldStore& InStore,FOGOptionalPackageHost* InPackageHost=nullptr)
+        : Store(InStore), PackageHost(InPackageHost)
     {
     }
 
@@ -50,4 +52,5 @@ private:
         FString& OutError) const;
 
     IOGWorldStore& Store;
+    FOGOptionalPackageHost* PackageHost=nullptr;
 };

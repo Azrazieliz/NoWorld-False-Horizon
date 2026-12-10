@@ -43,9 +43,11 @@ bool FOGGrandConvergenceService::PerformConvergence(
 {
     OutConvergenceId=FOGEntityId(); OutError.Reset();
     auto* Library=UOGDefinitionLibrary::Get();
-    const auto* Rule=Library?Cast<UOGGrandConvergenceDefinition>(Library->Resolve(TEXT("convergence"),RuleId)):nullptr;
+    auto* Rule=Library?Cast<UOGGrandConvergenceDefinition>(Library->Resolve(TEXT("convergence"),RuleId)):nullptr;
     if (!Rule || Rule->DefinitionId!=RuleId)
     { OutError=TEXT("Grand Convergence requires its published character-specific rule."); return false; }
+    auto Lease=Library->AcquireConsumer(TEXT("convergence"),RuleId,Rule,PackageHost,OutError);
+    if (!Lease) return false;
     return PerformResolved(MoveTemp(ResultManifestation),SourceManifestationIds,SourceLineageIds,
         *Rule,WorldTick,StateJson,bExplicitlyConfirmProtectedSources,OutConvergenceId,OutError);
 }
