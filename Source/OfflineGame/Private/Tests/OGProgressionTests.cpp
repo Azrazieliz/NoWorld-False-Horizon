@@ -3,6 +3,10 @@
 #include "Progression/OGClassRecognitionService.h"
 #include "Progression/OGFactorService.h"
 #include "Progression/OGGrandConvergenceService.h"
+#include "Progression/OGGrandConvergenceDefinition.h"
+#include "Characters/OGCharacterGameplayDefinition.h"
+#include "Misc/ScopeExit.h"
+#include "UObject/StrongObjectPtr.h"
 #include "Combat/OGTurnFormationPresets.h"
 #include "Progression/OGHigherOrderProgressionService.h"
 #include "Progression/OGRankService.h"
@@ -844,28 +848,73 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
 
     const auto InitialRule=FOGContentId(TEXT("test:convergence_rule.alpha"));
     const auto SameLineage=FOGContentId(TEXT("test:lineage.awakening"));
+    const auto OtherLineage=FOGContentId(TEXT("test:lineage.corruption"));
+    const auto ANode=FOGContentId(TEXT("test:node.a")), BNode=FOGContentId(TEXT("test:node.b"));
+    const auto ASkill=FOGContentId(TEXT("test:skill.a")), BSkill=FOGContentId(TEXT("test:skill.b"));
+    const auto AForm=FOGContentId(TEXT("test:form.a")), BForm=FOGContentId(TEXT("test:form.b"));
+    const auto OutputSkill=FOGContentId(TEXT("test:skill.fused")), OutputForm=FOGContentId(TEXT("test:form.fused"));
+    TStrongObjectPtr<UOGGrandConvergenceDefinition> Definition(NewObject<UOGGrandConvergenceDefinition>());
+    Definition->DefinitionId=InitialRule; Definition->IdentityId=IdentityId; Definition->ResultVersionId=Result.ActiveVersionId;
+    Definition->OriginalSourceReference=TEXT("Isolated authored regression rule"); Definition->ResultLevel=1; Definition->ResultRarity=TEXT("MR");
+    auto Lineage=[&](const FOGContentId& Id,const FOGContentId& Node,const FOGContentId& Skill,const FOGContentId& Form)
+    {
+        FOGConvergenceLineageRequirement L; L.LineageId=Id; FOGConvergenceRouteNode N; N.RouteId=Id; N.NodeId=Node;
+        L.CompletedNodes.Add(N); L.RequiredReinforcementState=TEXT("max_reinforced");
+        L.RequiredSkills.Add(Skill); L.RequiredForms.Add(Form); return L;
+    };
+    Definition->Lineages={Lineage(SameLineage,ANode,ASkill,AForm),Lineage(OtherLineage,BNode,BSkill,BForm)};
+    FOGConvergenceSkillSynthesis SkillRecipe; SkillRecipe.Inputs={ASkill,BSkill}; SkillRecipe.Output=OutputSkill;
+    Definition->SkillSynthesis.Add(SkillRecipe);
+    FOGConvergenceFormSynthesis FormRecipe; FormRecipe.Inputs={AForm,BForm}; FormRecipe.Output=OutputForm;
+    FormRecipe.VersionId=Result.ActiveVersionId; Definition->FormSynthesis.Add(FormRecipe);
+    Definition->ExpressedNodes=Definition->Lineages[0].CompletedNodes;
+    if (!TestTrue(TEXT("Register actual result fixture kit"),UOGCharacterGameplayDefinition::RegisterNativeKitProvider(
+        IdentityId,Result.ActiveVersionId,[&](FOGResolvedSkillSet& Kit,FString& E)
+        { E.Reset(); Kit.CurrentForm=Result.ActiveVersionId; Kit.ActiveSkills={OutputSkill}; return true; }))) return false;
+    ON_SCOPE_EXIT { UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(IdentityId,Result.ActiveVersionId); };
+    auto SeedLineage=[&](const FOGEntityId& Copy,const FOGConvergenceLineageRequirement& L)
+    {
+        FOGManifestationRouteNodeRecord Node; Node.ManifestationId=Copy; Node.RouteId=L.LineageId; Node.NodeId=L.CompletedNodes[0].NodeId;
+        Node.State=TEXT("completed"); Node.bHasEnteredWorldTick=Node.bHasCompletedWorldTick=true; Node.EnteredWorldTick=20; Node.CompletedWorldTick=30;
+        FOGEntitySkillRecord Skill; Skill.OwnerEntityId=Copy; Skill.SkillId=L.RequiredSkills[0]; Skill.LearnedWorldTick=31;
+        FOGSkillProvenanceRecord Proof; Proof.OwnerEntityId=Copy; Proof.SkillId=Skill.SkillId; Proof.SourceKind=TEXT("route");
+        Proof.SourceContentOrEntityId=L.LineageId.ToString(); Proof.SourceWorldTick=31;
+        FOGManifestationFormRecord Form; Form.ManifestationId=Copy; Form.FormId=L.RequiredForms[0]; Form.UnlockedWorldTick=32;
+        return Store.UpsertManifestationRouteNode(Node,Error) && FOGCharacterProgressionService(Store).LearnSkill(Skill,{Proof},Error) &&
+            Store.UpsertManifestationForm(Form,Error);
+    };
+    auto Perform=[&](FOGCharacterManifestationRecord Copy,const TArray<FOGEntityId>& Ids,const TArray<FOGContentId>& Labels,
+        const UOGGrandConvergenceDefinition& D,int64 Tick,FOGEntityId& Out)
+    { return Service.PerformResolved(Copy,Ids,Labels,D,Tick,TEXT("{}"),false,Out,Error); };
+    TestFalse(TEXT("Unknown installed rule cannot be supplied by caller"),
+        Service.PerformConvergence(Result,{SourceA,SourceB},{SameLineage,OtherLineage},InitialRule,119,TEXT("{}"),ConvergenceId,Error));
+    TestFalse(TEXT("Labels without route evidence cannot complete a set"),
+        Perform(Result,{SourceA,SourceB},{SameLineage,OtherLineage},*Definition.Get(),119,ConvergenceId));
+    if (!SeedLineage(SourceA,Definition->Lineages[0]) || !SeedLineage(SourceB,Definition->Lineages[1])) return false;
+    TestFalse(TEXT("Swapping lineage labels does not change actual route history"),
+        Perform(Result,{SourceA,SourceB},{OtherLineage,SameLineage},*Definition.Get(),119,ConvergenceId));
     TestFalse(TEXT("One copy cannot create an initial Grand"),
-        Service.PerformConvergence(Result,{SourceA},{SameLineage},InitialRule,119,TEXT("{}"),ConvergenceId,Error));
+        Perform(Result,{SourceA},{SameLineage},*Definition.Get(),119,ConvergenceId));
     TestFalse(TEXT("Duplicate declared lineages cannot satisfy initial Convergence"),
-        Service.PerformConvergence(Result,{SourceA,SourceB},{SameLineage,SameLineage},InitialRule,119,TEXT("{}"),ConvergenceId,Error));
+        Perform(Result,{SourceA,SourceB},{SameLineage,SameLineage},*Definition.Get(),119,ConvergenceId));
     FOGCharacterManifestationRecord Before; bool BeforeFound=false;
     TestTrue(TEXT("Invalid initial synthesis retains the source"),
         Store.TryReadCharacterManifestation(SourceA,BeforeFound,Before,Error)&&BeforeFound&&Before.IsLiveLifecycle());
-    TestTrue(
-        TEXT("Perform content-resolved Grand Convergence"),
-        Service.PerformConvergence(
-            Result,
-            {SourceA, SourceB},
-            {
-                FOGContentId(TEXT("test:lineage.awakening")),
-                FOGContentId(TEXT("test:lineage.corruption"))
-            },
-            FOGContentId(
-                TEXT("test:convergence_rule.alpha")),
-            120,
-            TEXT("{\"synthesis\":\"content_resolved\"}"),
-            ConvergenceId,
-            Error));
+    if (!TestTrue(TEXT("Perform authored Grand Convergence"),
+        Perform(Result,{SourceA,SourceB},{SameLineage,OtherLineage},*Definition.Get(),120,ConvergenceId))) return false;
+    TArray<FOGEntitySkillRecord> InheritedSkills; TArray<FOGManifestationFormRecord> InheritedForms;
+    TArray<FOGManifestationRouteNodeRecord> ExpressedNodes;
+    if (!Store.ListEntitySkills(GrandResultId,InheritedSkills,Error) || !Store.ListManifestationForms(GrandResultId,InheritedForms,Error) ||
+        !Store.ListManifestationRouteNodes(GrandResultId,ExpressedNodes,Error)) return false;
+    TestTrue(TEXT("Integrated skill is learned and source techniques retained as knowledge"),
+        InheritedSkills.ContainsByPredicate([&](const auto& S){return S.SkillId==OutputSkill && S.CurrentState==TEXT("learned");}) &&
+        InheritedSkills.ContainsByPredicate([&](const auto& S){return S.SkillId==ASkill && S.CurrentState==TEXT("inherited");}) &&
+        InheritedSkills.ContainsByPredicate([&](const auto& S){return S.SkillId==BSkill && S.CurrentState==TEXT("inherited");}));
+    TestEqual(TEXT("Both source forms plus synthesized form remain independently unlocked"),InheritedForms.Num(),3);
+    TestEqual(TEXT("Only explicitly compatible route node is expressed"),ExpressedNodes.Num(),1);
+    FOGResolvedSkillSet ResultKitForTest;
+    TestTrue(TEXT("Actual result kit exposes synthesized technique"),UOGCharacterGameplayDefinition::ResolveInstalledKit(
+        IdentityId,Result.ActiveVersionId,ResultKitForTest,Error) && ResultKitForTest.ActiveSkills.Contains(OutputSkill));
     TestTrue(
         TEXT("Convergence gets a persistent entity ID"),
         ConvergenceId.IsValid());
@@ -945,21 +994,27 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
         !TestTrue(TEXT("Persist unrelated existing copy"),PersistManifestation(Store,Ordinary,RulerId,IdentityId,
         Result.ActiveVersionId,4,TEXT("MR"),Error)) ||
         !TestTrue(TEXT("Reinforce later lineage"),SetMaxReinforced(Store,Later,122,Error))) return false;
-    const auto Rule=FOGContentId(TEXT("test:convergence_rule.alpha"));
+    TStrongObjectPtr<UOGGrandConvergenceDefinition> Extension(NewObject<UOGGrandConvergenceDefinition>());
+    Extension->DefinitionId=FOGContentId(TEXT("test:convergence_rule.extension"));
+    Extension->IdentityId=IdentityId; Extension->RequiredGrandVersionId=Result.ActiveVersionId;
+    Extension->ResultVersionId=Result.ActiveVersionId; Extension->OriginalSourceReference=TEXT("Isolated extension fixture");
+    const auto LaterLineage=FOGContentId(TEXT("test:lineage.later"));
+    Extension->Lineages={Lineage(LaterLineage,FOGContentId(TEXT("test:node.later")),ASkill,AForm)};
+    if (!SeedLineage(Later,Extension->Lineages[0])) return false;
     auto Attempt=Result; Attempt.ManifestationId=FOGEntityId::NewId(); Attempt.AcquisitionOrdinal=5;
     FOGEntityId LaterConvergence;
     TestFalse(TEXT("Second Grand result is rejected"),
-        Service.PerformConvergence(Attempt,{Later},{},Rule,123,TEXT("{}"),LaterConvergence,Error));
+        Perform(Attempt,{Later},{LaterLineage},*Extension.Get(),123,LaterConvergence));
     Attempt.ManifestationId=Ordinary;
     TestFalse(TEXT("Convergence cannot overwrite an unselected ordinary copy"),
-        Service.PerformConvergence(Attempt,{Later},{},Rule,123,TEXT("{}"),LaterConvergence,Error));
+        Perform(Attempt,{Later},{LaterLineage},*Extension.Get(),123,LaterConvergence));
     FOGCharacterManifestationRecord StillLater;
     TestTrue(TEXT("Rejected synthesis leaves source intact"),
         Store.TryReadCharacterManifestation(Later,bFound,StillLater,Error) && bFound && StillLater.IsLiveLifecycle());
     // Later content synthesis targets the existing Grand and must preserve acquisition.
     Attempt=GrandAfter; Attempt.AcquisitionOrdinal=99; Attempt.AcquisitionWorldTick=999;
     TestTrue(TEXT("Integrate later lineage into the existing Grand"),
-        Service.PerformConvergence(Attempt,{Later},{},Rule,124,TEXT("{}"),LaterConvergence,Error));
+        Perform(Attempt,{Later},{LaterLineage},*Extension.Get(),124,LaterConvergence));
     TestTrue(TEXT("Original Grand identity and acquisition survive extension"),
         Store.TryReadCharacterManifestation(GrandResultId,bFound,GrandAfter,Error) && bFound &&
         GrandAfter.IsLiveLifecycle() && GrandAfter.AcquisitionOrdinal==2 && GrandAfter.AcquisitionWorldTick==120);

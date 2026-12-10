@@ -1,5 +1,9 @@
 #include "Progression/OGGrandConvergenceService.h"
 #include "Combat/OGCombatVitalityService.h"
+#include "Progression/OGGrandConvergenceDefinition.h"
+#include "Characters/OGCharacterGameplayDefinition.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonSerializer.h"
 
 #include "Events/OGWorldEvent.h"
 #include "Misc/ScopeExit.h"
@@ -37,14 +41,40 @@ bool FOGGrandConvergenceService::PerformConvergence(
     FOGEntityId& OutConvergenceId,
     FString& OutError)
 {
-    OutConvergenceId =
-        FOGEntityId();
-    OutError.Reset();
-
+    OutConvergenceId=FOGEntityId(); OutError.Reset();
+    auto* Library=UOGDefinitionLibrary::Get();
+    const auto* Rule=Library?Cast<UOGGrandConvergenceDefinition>(Library->Resolve(TEXT("convergence"),RuleId)):nullptr;
+    if (!Rule || Rule->DefinitionId!=RuleId)
+    { OutError=TEXT("Grand Convergence requires its published character-specific rule."); return false; }
+    return PerformResolved(MoveTemp(ResultManifestation),SourceManifestationIds,SourceLineageIds,
+        *Rule,WorldTick,StateJson,bExplicitlyConfirmProtectedSources,OutConvergenceId,OutError);
+}
+bool FOGGrandConvergenceService::PerformResolved(
+    FOGCharacterManifestationRecord ResultManifestation,const TArray<FOGEntityId>& SourceManifestationIds,
+    const TArray<FOGContentId>& SourceLineageIds,const UOGGrandConvergenceDefinition& Rule,int64 WorldTick,
+    const FString& StateJson,bool bExplicitlyConfirmProtectedSources,FOGEntityId& OutConvergenceId,FString& OutError)
+{
+    OutConvergenceId=FOGEntityId(); OutError.Reset();
+    const auto RuleId=Rule.DefinitionId;
+    if (!Rule.ValidateDefinition(OutError)) return false;
+    if (ResultManifestation.IdentityId!=Rule.IdentityId ||
+        SourceManifestationIds.Num()!=Rule.Lineages.Num() || SourceLineageIds.Num()!=Rule.Lineages.Num())
+    { OutError=TEXT("Selected copies do not match this Identity's exact Convergence Set."); return false; }
+    FOGResolvedSkillSet ResultKit;
+    if (!UOGCharacterGameplayDefinition::ResolveInstalledKit(Rule.IdentityId,Rule.ResultVersionId,ResultKit,OutError))
+        return false;
+    for (const auto& R:Rule.SkillSynthesis)
+        if (!ResultKit.ActiveSkills.Contains(R.Output) && !ResultKit.PassiveSkills.Contains(R.Output) &&
+            !ResultKit.IsUltimate(R.Output))
+        { OutError=TEXT("A synthesized skill is absent from the actual result Version kit."); return false; }
+    for (const auto& R:Rule.FormSynthesis)
+    {
+        FOGResolvedSkillSet FormKit;
+        if (!UOGCharacterGameplayDefinition::ResolveInstalledKit(Rule.IdentityId,R.VersionId,FormKit,OutError)) return false;
+    }
     if (!ResultManifestation.ManifestationId.IsValid() ||
         !ResultManifestation.OwningRulerId.IsValid() ||
         !ResultManifestation.IdentityId.IsValid() ||
-        !ResultManifestation.ActiveVersionId.IsValid() ||
         !RuleId.IsValid() ||
         WorldTick < 0 ||
         SourceManifestationIds.IsEmpty() ||
@@ -79,6 +109,10 @@ bool FOGGrandConvergenceService::PerformConvergence(
             return false;
         }
 
+    TSet<FOGContentId> SelectedLineages;
+    TArray<FOGEntitySkillRecord> SourceSkills;
+    TArray<FOGManifestationFormRecord> SourceForms;
+    TArray<FOGManifestationRouteNodeRecord> SourceNodes;
     TSet<FOGEntityId> UniqueSources;
     TArray<FOGCharacterManifestationRecord> Sources;
     Sources.Reserve(
@@ -173,6 +207,33 @@ bool FOGGrandConvergenceService::PerformConvergence(
             return false;
         }
 
+        const auto& Label=SourceLineageIds[Sources.Num()];
+        const auto* Need=Rule.Lineages.FindByPredicate([&](const auto& L){return L.LineageId==Label;});
+        if (!Need || SelectedLineages.Contains(Label) || Reinforcement.ReinforcementState!=Need->RequiredReinforcementState ||
+            (Need->RequiredVersionId.IsValid() && Source.ActiveVersionId!=Need->RequiredVersionId))
+        { OutError=TEXT("Source does not satisfy its distinct authored lineage and reinforcement contract."); return false; }
+        SelectedLineages.Add(Label);
+        TArray<FOGManifestationRouteNodeRecord> Nodes;
+        TArray<FOGManifestationFormRecord> Forms;
+        TArray<FOGEntitySkillRecord> Skills;
+        if (!Store.ListManifestationRouteNodes(SourceId,Nodes,OutError) ||
+            !Store.ListManifestationForms(SourceId,Forms,OutError) ||
+            !Store.ListEntitySkills(SourceId,Skills,OutError)) return false;
+        for (const auto& R:Need->CompletedNodes)
+            if (!Nodes.ContainsByPredicate([&](const auto& N){return N.RouteId==R.RouteId &&
+                N.NodeId==R.NodeId && N.State==TEXT("completed") && N.bHasCompletedWorldTick && N.CompletedWorldTick<=WorldTick;}))
+            { OutError=TEXT("Selected source has not completed its required lineage."); return false; }
+        for (const auto& R:Need->RequiredSkills)
+            if (!Skills.ContainsByPredicate([&](const auto& S){return S.SkillId==R &&
+                S.CurrentState==TEXT("learned") && S.LearnedWorldTick<=WorldTick;}))
+            { OutError=TEXT("Selected source lacks required learned technique."); return false; }
+        for (const auto& R:Need->RequiredForms)
+            if (!Forms.ContainsByPredicate([&](const auto& F){return F.FormId==R &&
+                F.State==TEXT("unlocked") && F.UnlockedWorldTick<=WorldTick;}))
+            { OutError=TEXT("Selected source lacks required unlocked form."); return false; }
+        if (Source.AcquisitionWorldTick>WorldTick || Reinforcement.UpdatedWorldTick>WorldTick)
+        { OutError=TEXT("Convergence cannot consume future progression."); return false; }
+        SourceSkills.Append(Skills); SourceForms.Append(Forms); SourceNodes.Append(Nodes);
         Sources.Add(MoveTemp(Source));
     }
 
@@ -189,45 +250,60 @@ bool FOGGrandConvergenceService::PerformConvergence(
 
     if (bResultFound)
     {
-        if (ExistingResult.OwningRulerId !=
-                ResultManifestation.OwningRulerId ||
-            ExistingResult.IdentityId !=
-                ResultManifestation.IdentityId ||
-            ExistingResult.LifecycleState != FName(TEXT("grand")))
-        {
-            OutError =
-                TEXT("Existing Grand result is incompatible with this Convergence.");
-            return false;
-        }
-        // Integration changes the content-resolved development state, not the
-        // original acquisition identity or the player's copy label.
-        ResultManifestation.AcquisitionWorldTick=ExistingResult.AcquisitionWorldTick;
-        ResultManifestation.AcquisitionOrdinal=ExistingResult.AcquisitionOrdinal;
-        ResultManifestation.BuildLabel=ExistingResult.BuildLabel;
+        if (ExistingResult.OwningRulerId!=ResultManifestation.OwningRulerId ||
+            ExistingResult.IdentityId!=Rule.IdentityId || ExistingResult.LifecycleState!=TEXT("grand") ||
+            !Rule.RequiredGrandVersionId.IsValid() || ExistingResult.ActiveVersionId!=Rule.RequiredGrandVersionId)
+        { OutError=TEXT("Existing Grand does not meet the authored extension prerequisite."); return false; }
+        ResultManifestation=ExistingResult;
     }
     else
     {
-        // The frozen initial Convergence is explicitly multi-copy; later
-        // integrations into an existing Grand may contribute one new lineage.
-        if (SourceManifestationIds.Num()<2)
-        { OutError=TEXT("The first Grand requires multiple reinforced Manifestations."); return false; }
-        TSet<FOGContentId> DeclaredLineages;
-        for (const auto& Lineage:SourceLineageIds)
-        {
-            if (!Lineage.IsValid() || DeclaredLineages.Contains(Lineage))
-            { OutError=TEXT("Initial Convergence requires distinct declared source lineages."); return false; }
-            DeclaredLineages.Add(Lineage);
-        }
-        bool bEntityFound=false;
-        FName Kind; FString State; int64 Revision=0;
-        if (!Store.TryReadEntity(ResultManifestation.ManifestationId,bEntityFound,Kind,State,Revision,OutError))
-            return false;
-        if (bEntityFound)
-        {
-            OutError=TEXT("Grand Convergence cannot overwrite an unrelated canonical entity.");
-            return false;
-        }
+        if (Rule.RequiredGrandVersionId.IsValid())
+        { OutError=TEXT("An extension requires the existing Grand."); return false; }
+        bool bEntityFound=false; FName Kind; FString State; int64 Revision=0;
+        if (!Store.TryReadEntity(ResultManifestation.ManifestationId,bEntityFound,Kind,State,Revision,OutError)) return false;
+        if (bEntityFound) { OutError=TEXT("Convergence cannot overwrite a canonical entity."); return false; }
+        int32 Last=-1;
+        for (const auto& Copy:Copies) Last=FMath::Max(Last,Copy.AcquisitionOrdinal);
+        if (Last==MAX_int32) { OutError=TEXT("Manifestation acquisition ordinal is exhausted."); return false; }
+        FOGCharacterManifestationRecord NewCopy;
+        NewCopy.ManifestationId=ResultManifestation.ManifestationId; NewCopy.OwningRulerId=ResultManifestation.OwningRulerId;
+        NewCopy.IdentityId=Rule.IdentityId; NewCopy.AcquisitionWorldTick=WorldTick; NewCopy.AcquisitionOrdinal=Last+1;
+        NewCopy.BuildLabel=ResultManifestation.BuildLabel; ResultManifestation=MoveTemp(NewCopy);
     }
+    ResultManifestation.ActiveVersionId=Rule.ResultVersionId;
+    if (Rule.ResultLevel>0) ResultManifestation.Level=Rule.ResultLevel;
+    if (!Rule.ResultRarity.IsNone()) ResultManifestation.CurrentRarity=Rule.ResultRarity;
+    TArray<FOGCharacterConvergenceRecord> History;
+    if (!Store.ListCharacterConvergencesByIdentity(Rule.IdentityId,History,OutError)) return false;
+    if (History.ContainsByPredicate([&](const auto& R){return R.ResultManifestationId==ResultManifestation.ManifestationId && R.RuleId==RuleId;}))
+    { OutError=TEXT("This authored synthesis was already integrated into the Grand."); return false; }
+    TArray<FOGEntitySkillRecord> ExistingSkills;
+    TArray<FOGManifestationFormRecord> ExistingForms;
+    TArray<FOGManifestationRouteNodeRecord> ExistingNodes;
+    if (bResultFound && (!Store.ListEntitySkills(ResultManifestation.ManifestationId,ExistingSkills,OutError) ||
+        !Store.ListManifestationForms(ResultManifestation.ManifestationId,ExistingForms,OutError) ||
+        !Store.ListManifestationRouteNodes(ResultManifestation.ManifestationId,ExistingNodes,OutError))) return false;
+    const auto HasSkill=[&](const FOGContentId& Id)
+    {
+        const auto Known=[&](const auto& S){return S.SkillId==Id && S.CurrentState==TEXT("learned") && S.LearnedWorldTick<=WorldTick;};
+        return SourceSkills.ContainsByPredicate(Known) || ExistingSkills.ContainsByPredicate(Known);
+    };
+    const auto HasForm=[&](const FOGContentId& Id)
+    {
+        const auto Known=[&](const auto& F){return F.FormId==Id && F.State==TEXT("unlocked") && F.UnlockedWorldTick<=WorldTick;};
+        return SourceForms.ContainsByPredicate(Known) || ExistingForms.ContainsByPredicate(Known);
+    };
+    for (const auto& R:Rule.SkillSynthesis)
+        for (const auto& I:R.Inputs)
+            if (!HasSkill(I)) { OutError=TEXT("Skill synthesis input was not actually learned."); return false; }
+    for (const auto& R:Rule.FormSynthesis)
+        for (const auto& I:R.Inputs)
+            if (!HasForm(I)) { OutError=TEXT("Form synthesis input was not actually unlocked."); return false; }
+    for (const auto& R:Rule.ExpressedNodes)
+        if (!SourceNodes.ContainsByPredicate([&](const auto& N){return N.RouteId==R.RouteId &&
+            N.NodeId==R.NodeId && N.State==TEXT("completed") && N.bHasCompletedWorldTick && N.CompletedWorldTick<=WorldTick;}))
+        { OutError=TEXT("Authored expression requires a completed source route node."); return false; }
 
     // An existing Grand may already own durable combat vitality. Resolve its
     // old and synthesized capacities in this exact transaction, without
@@ -289,6 +365,66 @@ bool FOGGrandConvergenceService::PerformConvergence(
             OutError))
     {
         return false;
+    }
+
+    // Materialize the compatible expression, preserve other skills as learned
+    // knowledge (not another active kit), and keep independent form unlocks.
+    auto WriteSkill=[&](const FOGContentId& Id,FName State)->bool
+    {
+        const auto* Previous=ExistingSkills.FindByPredicate([&](const auto& S){return S.SkillId==Id;});
+        if (Previous && Previous->CurrentState!=State)
+        {
+            if (State==TEXT("inherited")) return true;
+            if (Previous->CurrentState!=TEXT("inherited"))
+            { OutError=TEXT("Synthesis cannot silently overwrite an existing skill state."); return false; }
+        }
+        FOGEntitySkillRecord Skill=Previous?*Previous:FOGEntitySkillRecord();
+        Skill.OwnerEntityId=ResultManifestation.ManifestationId; Skill.SkillId=Id; Skill.CurrentState=State;
+        if (!Previous) Skill.LearnedWorldTick=WorldTick;
+        if ((!Previous || Previous->CurrentState!=State) && !Store.UpsertEntitySkill(Skill,OutError)) return false;
+        FOGSkillProvenanceRecord Proof; Proof.OwnerEntityId=Skill.OwnerEntityId; Proof.SkillId=Id;
+        Proof.SourceKind=TEXT("grand_convergence"); Proof.SourceContentOrEntityId=Convergence.ConvergenceId.ToString();
+        Proof.SourceWorldTick=WorldTick;
+        return Store.UpsertSkillProvenance(Proof,OutError);
+    };
+    TSet<FOGContentId> WrittenSkills;
+    for (const auto& R:Rule.SkillSynthesis)
+    {
+        if (!WriteSkill(R.Output,TEXT("learned"))) return false;
+        WrittenSkills.Add(R.Output);
+    }
+    for (const auto& Skill:SourceSkills)
+        if (Skill.CurrentState==TEXT("learned") && Skill.LearnedWorldTick<=WorldTick && !WrittenSkills.Contains(Skill.SkillId))
+        {
+            if (!WriteSkill(Skill.SkillId,TEXT("inherited"))) return false;
+            WrittenSkills.Add(Skill.SkillId);
+        }
+    auto WriteForm=[&](const FOGContentId& Id,const FOGContentId& Version)->bool
+    {
+        if (ExistingForms.ContainsByPredicate([&](const auto& F){return F.FormId==Id;})) return true;
+        FOGManifestationFormRecord Form; Form.ManifestationId=ResultManifestation.ManifestationId;
+        Form.FormId=Id; Form.State=TEXT("unlocked"); Form.UnlockedWorldTick=WorldTick;
+        auto Proof=MakeShared<FJsonObject>();
+        Proof->SetStringField(TEXT("convergence_id"),Convergence.ConvergenceId.ToString());
+        if (Version.IsValid()) Proof->SetStringField(TEXT("version_id"),Version.ToString());
+        if (!FJsonSerializer::Serialize(Proof,TJsonWriterFactory<>::Create(&Form.StateJson)) ||
+            !Store.UpsertManifestationForm(Form,OutError)) return false;
+        ExistingForms.Add(Form); return true;
+    };
+    for (const auto& R:Rule.FormSynthesis)
+        if (!WriteForm(R.Output,R.VersionId)) return false;
+    for (const auto& Form:SourceForms)
+        if (Form.State==TEXT("unlocked") && Form.UnlockedWorldTick<=WorldTick &&
+            !WriteForm(Form.FormId,FOGContentId())) return false;
+    for (const auto& R:Rule.ExpressedNodes)
+    {
+        const auto* Previous=ExistingNodes.FindByPredicate([&](const auto& N){return N.RouteId==R.RouteId && N.NodeId==R.NodeId;});
+        if (Previous && Previous->State==TEXT("completed")) continue;
+        if (Previous) { OutError=TEXT("Convergence cannot silently overwrite an existing route state."); return false; }
+        FOGManifestationRouteNodeRecord Node; Node.ManifestationId=ResultManifestation.ManifestationId;
+        Node.RouteId=R.RouteId; Node.NodeId=R.NodeId; Node.State=TEXT("completed");
+        Node.bHasEnteredWorldTick=Node.bHasCompletedWorldTick=true; Node.EnteredWorldTick=Node.CompletedWorldTick=WorldTick;
+        if (!Store.UpsertManifestationRouteNode(Node,OutError)) return false;
     }
 
     for (int32 Index = 0;

@@ -4,12 +4,14 @@
 #include "Persistence/OGWorldStore.h"
 #include "Progression/OGProgressionRecords.h"
 
+class UOGGrandConvergenceDefinition;
+
 /**
  * Identity-level finalization of multiple divergent Manifestations.
  *
- * The result Manifestation is supplied after content-specific synthesis. This
- * service validates ownership/Identity/max-reinforcement, persists lineage, and
- * retires sources from deployment without deleting any source progression.
+ * The published character-specific rule resolves the actual set and result.
+ * Caller-provided copies and labels are selection only; synthesis and
+ * retirement share one canonical transaction.
  */
 class OFFLINEGAME_API FOGGrandConvergenceService
 {
@@ -41,5 +43,10 @@ public:
         FString& OutError);
 
 private:
+    friend class FOGGrandConvergencePersistenceTest;
+    bool PerformResolved(FOGCharacterManifestationRecord Result,
+        const TArray<FOGEntityId>& Sources,const TArray<FOGContentId>& Lineages,
+        const UOGGrandConvergenceDefinition& Rule,int64 Tick,const FString& StateJson,
+        bool Confirm,FOGEntityId& Out,FString& Error);
     IOGWorldStore& Store;
 };
