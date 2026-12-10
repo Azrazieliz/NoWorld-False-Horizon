@@ -23,6 +23,7 @@ struct OFFLINEGAME_API FOGCombatResourceValue
     UPROPERTY(BlueprintReadOnly) FText DisplayName;
     UPROPERTY(BlueprintReadOnly) int64 Maximum=0;
     UPROPERTY(BlueprintReadOnly) int64 Value=0;
+    bool MatchesSpecification(const FOGCombatResourceSpecification& Specification) const;
     bool operator==(const FOGCombatResourceValue& Other) const;
 };
 UCLASS(BlueprintType)

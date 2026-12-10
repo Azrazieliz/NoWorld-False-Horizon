@@ -289,6 +289,33 @@ bool FOGNativeResourceCostTest::RunTest(const FString&)
     TestEqual(TEXT("Rejected cost leaves the meter unchanged"),Read(Source.UnitEntityId),int64(1));
     TestTrue(TEXT("Identical re-admission is idempotent"),Battle.ConfigureNativeResource(Source.UnitEntityId,Resource,Error));
     TestEqual(TEXT("Re-admission cannot refill a spent meter"),Read(Source.UnitEntityId),int64(1));
+    TArray<uint8> Bytes;
+    if (!TestTrue(TEXT("Registered meters export"),Battle.ExportNativeCheckpoint(Bytes,Error))) return false;
+    FOGTurnBattle Restored;
+    if (!TestTrue(TEXT("Registered meters restore"),Restored.RestoreNativeCheckpoint(Bytes,{},Error))) return false;
+    const auto* RestoredOwner=Restored.GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Source.UnitEntityId;});
+    if (!TestTrue(TEXT("Exact owner restored"),RestoredOwner && RestoredOwner->BattleResources.Num()==1)) return false;
+    TestEqual(TEXT("Spent meter survives recovery"),RestoredOwner->BattleResources[0].Value,int64(1));
+    TestTrue(TEXT("Idempotent admission after recovery"),Restored.ConfigureNativeResource(Source.UnitEntityId,Resource,Error));
+    auto Changed=Resource; ++Changed.Maximum;
+    TestFalse(TEXT("Admission cannot replace an authored capacity"),Restored.ConfigureNativeResource(Source.UnitEntityId,Changed,Error));
+    // Deliberately corrupt a disposable test-only state to exercise fail-closed export/admission.
+    FOGTurnBattle Corrupt=Restored;
+    auto& CorruptState=const_cast<FOGTurnBattleState&>(Corrupt.GetState());
+    auto* CorruptOwner=CorruptState.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Source.UnitEntityId;});
+    if (!CorruptOwner || CorruptOwner->BattleResources.Num()!=1) return false;
+    ++CorruptOwner->BattleResources[0].Maximum;
+    TArray<uint8> InvalidBytes;
+    TestFalse(TEXT("Mismatched capacity cannot be checkpointed"),Corrupt.ExportNativeCheckpoint(InvalidBytes,Error));
+    TestFalse(TEXT("Re-admission cannot bless mismatched capacity"),Corrupt.ConfigureNativeResource(Source.UnitEntityId,Resource,Error));
+    CorruptOwner->BattleResources[0].Maximum=Resource.Maximum;
+    auto Meter=CorruptOwner->BattleResources[0];
+    CorruptOwner->BattleResources.Add(Meter);
+    TestFalse(TEXT("Duplicate meter cannot be checkpointed"),Corrupt.ExportNativeCheckpoint(InvalidBytes,Error));
+    TestFalse(TEXT("Duplicate meter cannot be re-admitted"),Corrupt.ConfigureNativeResource(Source.UnitEntityId,Resource,Error));
+    CorruptOwner->BattleResources.Reset();
+    TestFalse(TEXT("Orphaned specification cannot be checkpointed"),Corrupt.ExportNativeCheckpoint(InvalidBytes,Error));
+    TestFalse(TEXT("Missing meter is not silently refilled"),Corrupt.ConfigureNativeResource(Source.UnitEntityId,Resource,Error));
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeResourceSaturationTest,

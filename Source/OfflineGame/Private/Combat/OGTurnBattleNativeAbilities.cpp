@@ -36,6 +36,19 @@ FName FOGTurnBattle::ResolveNativeAbilityMotion(const FOGCombatUnitState& Source
     if (const auto* Definition=FindNativeAbility(Source,Skill)) return Definition->MotionSemantic;
     return NAME_None;
 }
+bool FOGTurnBattle::ValidateNativeResource(const FOGCombatUnitState& Unit,const FOGCombatResourceValue& Value,FString& Error) const
+{
+    const FString Key=Unit.UnitEntityId.ToString()+TEXT("|")+Value.ResourceId.ToString();
+    const auto* Specification=NativeResourceSpecifications.Find(Key);
+    if (!Specification || !Specification->Validate(Error) || !Value.MatchesSpecification(*Specification))
+    { Error=TEXT("Battle resource does not match its admitted owner-specific specification."); return false; }
+    int32 Matches=0;
+    for (const auto& R:Unit.BattleResources)
+        if (R.ResourceId==Value.ResourceId) ++Matches;
+    if (Matches!=1)
+    { Error=TEXT("Battle resource has no unique canonical meter."); return false; }
+    Error.Reset(); return true;
+}
 bool FOGTurnBattle::ConfigureNativeResource(const FOGEntityId& UnitId,
     const FOGCombatResourceSpecification& Specification,FString& Error)
 {
@@ -44,11 +57,14 @@ bool FOGTurnBattle::ConfigureNativeResource(const FOGEntityId& UnitId,
     auto* Unit=FindMutableUnit(UnitId);
     if (!Unit) { Error=TEXT("Combat resource owner is not an actual battle participant."); return false; }
     const FString Key=UnitId.ToString()+TEXT("|")+Specification.ResourceId.ToString();
+    const auto* Meter=Unit->BattleResources.FindByPredicate([&](const auto& R){return R.ResourceId==Specification.ResourceId;});
     if (const auto* Existing=NativeResourceSpecifications.Find(Key))
     {
-        if (*Existing==Specification) { Error.Reset(); return true; }
-        Error=TEXT("An admitted battle resource cannot be changed or reset."); return false;
+        if (*Existing==Specification && Meter) return ValidateNativeResource(*Unit,*Meter,Error);
+        Error=TEXT("An admitted battle resource cannot be changed, reset, or reconstructed from a missing meter."); return false;
     }
+    if (Meter)
+    { Error=TEXT("An unregistered battle resource cannot be admitted over existing state."); return false; }
     if (NativeOwnerActions.FindRef(UnitId)!=0)
     { Error=TEXT("Opening resource definitions cannot be added after this unit has acted."); return false; }
     FOGCombatResourceValue Value; Value.ResourceId=Specification.ResourceId; Value.DisplayName=Specification.DisplayName;
@@ -73,8 +89,11 @@ bool FOGTurnBattle::RegisterNativeAbility(const FOGNativeAbilityDefinition& Defi
             Definition.MatchesSource(Unit.IdentityId,Unit.SkillSet.CurrentForm) && CanAdmitNativeAbility(Unit,Definition.SkillId))
             for (const auto* Rows:{&Definition.ResourceCosts,&Definition.ResourceChanges})
                 for (const auto& Resource:*Rows)
-                    if (!NativeResourceSpecifications.Contains(Unit.UnitEntityId.ToString()+TEXT("|")+Resource.ResourceId.ToString()))
+                {
+                    const auto* Meter=Unit.BattleResources.FindByPredicate([&](const auto& R){return R.ResourceId==Resource.ResourceId;});
+                    if (!Meter || !ValidateNativeResource(Unit,*Meter,Error))
                     { Error=TEXT("A shared ability references a battle resource not admitted for an actual source unit."); return false; }
+                }
     for (const auto& Operation:Definition.Effects)
         if (Operation.Operation==EOGNativeEffectOperation::Apply && !NativeEffectDefinitions.Contains(Operation.Id))
         { Error=TEXT("Shared ability references an effect not admitted to this encounter: ")+Operation.Id.ToString(); return false; }
@@ -209,9 +228,8 @@ bool FOGTurnBattle::ValidateNativeAbility(const FOGResolvedCombatAction& Action,
     for (const auto& Row:*Rows)
     {
         const auto* Resource=Source.BattleResources.FindByPredicate([&](const auto& R){return R.ResourceId==Row.ResourceId;});
-        const FString Key=Source.UnitEntityId.ToString()+TEXT("|")+Row.ResourceId.ToString();
-        if (!Resource || !NativeResourceSpecifications.Contains(Key) || Resource->Value<0 ||
-            Resource->Value>Resource->Maximum || (Rows==&Definition->ResourceCosts && !AlreadyPaid && Resource->Value<Row.Amount))
+        if (!Resource || !ValidateNativeResource(Source,*Resource,Error) ||
+            (Rows==&Definition->ResourceCosts && !AlreadyPaid && Resource->Value<Row.Amount))
         { Error=TEXT("An authored battle resource is unavailable or its exact cost is unaffordable."); return false; }
     }
     TSharedPtr<FJsonObject> Context;
@@ -253,7 +271,8 @@ bool FOGTurnBattle::SpendNativeAbilityCosts(const FOGResolvedCombatAction& Actio
     for (const auto& Cost:Definition->ResourceCosts)
     {
         auto* Resource=Source.BattleResources.FindByPredicate([&](const auto& R){return R.ResourceId==Cost.ResourceId;});
-        if (!Resource || Resource->Value<Cost.Amount) { Error=TEXT("Battle resource cost changed before execution."); return false; }
+        if (!Resource || !ValidateNativeResource(Source,*Resource,Error) || Resource->Value<Cost.Amount)
+        { Error=TEXT("Battle resource cost changed before execution."); return false; }
         Resource->Value-=Cost.Amount;
     }
     return true;
@@ -265,7 +284,8 @@ bool FOGTurnBattle::GrantNativeAbilityResources(const FOGResolvedCombatAction& A
     for (const auto& Change:Definition->ResourceChanges)
     {
         auto* Resource=Source.BattleResources.FindByPredicate([&](const auto& R){return R.ResourceId==Change.ResourceId;});
-        if (!Resource) { Error=TEXT("Battle resource change has no admitted destination."); return false; }
+        if (!Resource || !ValidateNativeResource(Source,*Resource,Error))
+        { Error=TEXT("Battle resource change has no admitted destination."); return false; }
         // Saturation without signed overflow, including capacities near int64 maximum.
         Resource->Value=Change.Amount>0
             ? (Change.Amount>Resource->Maximum-Resource->Value?Resource->Maximum:Resource->Value+Change.Amount)

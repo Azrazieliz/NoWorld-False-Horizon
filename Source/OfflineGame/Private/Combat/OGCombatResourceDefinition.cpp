@@ -8,6 +8,11 @@ bool FOGCombatResourceSpecification::Validate(FString& Error) const
 }
 bool FOGCombatResourceSpecification::operator==(const FOGCombatResourceSpecification& Other) const
 { return ResourceId==Other.ResourceId && DisplayName.EqualTo(Other.DisplayName) && Maximum==Other.Maximum && OpeningValue==Other.OpeningValue; }
+bool FOGCombatResourceValue::MatchesSpecification(const FOGCombatResourceSpecification& Specification) const
+{
+    return ResourceId==Specification.ResourceId && DisplayName.EqualTo(Specification.DisplayName) &&
+        Maximum==Specification.Maximum && Value>=0 && Value<=Maximum;
+}
 bool FOGCombatResourceValue::operator==(const FOGCombatResourceValue& Other) const
 { return ResourceId==Other.ResourceId && DisplayName.EqualTo(Other.DisplayName) && Maximum==Other.Maximum && Value==Other.Value; }
 UOGCombatResourceDefinition::UOGCombatResourceDefinition() { System=TEXT("combat_resource"); }

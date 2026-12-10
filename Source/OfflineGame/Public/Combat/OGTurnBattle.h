@@ -400,6 +400,7 @@ private:
     TMap<FOGEntityId,FWorldCast> WorldCasts;
     TMap<FString,int64> WorldAbilityReadyAt;
     TOptional<FOGResolvedCombatAction> WorldExecutionProof;
+    bool ValidateNativeResource(const FOGCombatUnitState& Unit,const FOGCombatResourceValue& Value,FString& Error) const;
     bool SpendNativeAbilityCosts(const FOGResolvedCombatAction&,FOGCombatUnitState&,FString&);
     bool GrantNativeAbilityResources(const FOGResolvedCombatAction&,FOGCombatUnitState&,FString&);
     bool ExecuteNativePacketSlices(const FOGResolvedCombatAction&,FOGCombatUnitState&,const TArray<FOGNativeAbilityPacketSlice>&,FOGDeterministicRng&,FString&);

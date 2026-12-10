@@ -274,14 +274,16 @@ bool FOGTurnBattle::CancelWorldAbilityMutating(const FOGEntityId& Id,FString& Er
     FOGCombatLogEvent Cancelled; Cancelled.Type=EOGCombatLogEventType::ActionResolved;
     Cancelled.SourceUnitId=Cast.Root.SourceUnitId; Cancelled.SkillId=Cast.Root.SkillId;
     Cancelled.PayloadJson=TEXT("{\"world_cast_cancelled\":true}"); Log.Append(MoveTemp(Cancelled));
-    if (Cast.bCostsPaid && Cast.Specification.bRefundCostsOnCancel && Owner)
+    if (Cast.bCostsPaid && Cast.Specification.bRefundCostsOnCancel)
     {
+        if (!Owner) { Error=TEXT("Cancelled cast lost its admitted resource owner."); return false; }
         const auto* Ability=FindNativeAbility(*Owner,Cast.Root.SkillId);
         if (!Ability) { Error=TEXT("Cancelled cast lost its admitted resource contract."); return false; }
         for (const auto& Cost:Ability->ResourceCosts)
         {
             auto* Resource=Owner->BattleResources.FindByPredicate([&](const auto& R){return R.ResourceId==Cost.ResourceId;});
-            if (!Resource) { Error=TEXT("Cancelled cast lost its admitted resource owner."); return false; }
+            if (!Resource || !ValidateNativeResource(*Owner,*Resource,Error))
+            { Error=TEXT("Cancelled cast lost its admitted resource owner."); return false; }
             Resource->Value=Cost.Amount>Resource->Maximum-Resource->Value?Resource->Maximum:Resource->Value+Cost.Amount;
         }
     }

@@ -150,7 +150,7 @@ public:
             if (!Commands.Contains(Usage.Key) || Usage.Value < 0) return Bad();
         for (const auto& Cooldown : S.RulerCommandReadyAt)
             if (!Commands.Contains(Cooldown.Key) || Cooldown.Value < 0) return Bad();
-        TSet<int32> Teams; TSet<FOGEntityId> Units; TSet<FString> Occupied;
+        TSet<int32> Teams; TSet<FOGEntityId> Units; TSet<FString> Occupied; TSet<FString> ResourceKeys;
         for (const auto& T:S.Teams) { if (Teams.Contains(T.TeamIndex)) return Bad(); Teams.Add(T.TeamIndex); }
         for (const auto& U:S.Units)
         {
@@ -169,17 +169,18 @@ public:
                     Occupied.Contains(Slot)) return Bad();
                 Occupied.Add(Slot);
             }
-            TSet<FOGContentId> Resources;
             for (const auto& R:U.BattleResources)
             {
-                if (!R.ResourceId.IsValid() || Resources.Contains(R.ResourceId) || R.Value<0 || R.Maximum<0 || R.Value>R.Maximum) return Bad();
-                Resources.Add(R.ResourceId);
+                const FString Key=U.UnitEntityId.ToString()+TEXT("|")+R.ResourceId.ToString();
+                if (ResourceKeys.Contains(Key) || !B.ValidateNativeResource(U,R,Error)) return Bad();
+                ResourceKeys.Add(Key);
             }
             for (const auto& E:U.NativeEffects)
                 if (!E.InstanceId.IsValid() || !B.NativeEffectDefinitions.Contains(E.EffectId) || !E.SourceUnitId.IsValid() ||
                     !E.BarrierRemaining.HasValidExactEncoding() || E.BarrierRemaining.GetSign()<0 ||
                     !E.MagnitudePerStack.HasValidExactEncoding()) return Bad();
         }
+        if (ResourceKeys.Num()!=B.NativeResourceSpecifications.Num()) return Bad();
         for (const auto& Pair:B.NativeOwnerActions)
             if (!Units.Contains(Pair.Key) || Pair.Value<0) return Bad();
         for (const auto& Pair:B.NativeOwnerActionEpochs)
