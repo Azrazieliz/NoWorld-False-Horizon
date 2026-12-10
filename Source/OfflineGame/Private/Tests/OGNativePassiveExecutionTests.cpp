@@ -1,5 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Combat/OGTurnBattle.h"
+#include "Combat/OGNativeCombatMechanism.h"
+#include "Misc/ScopeExit.h"
 #include "Combat/OGCombatActionJournal.h"
 #include "Misc/AutomationTest.h"
 #include "Dom/JsonObject.h"
@@ -95,6 +97,56 @@ bool FOGNativePassiveCounterTest::RunTest(const FString&)
     AuthorityMode=2;
     if (!TestTrue(TEXT("Restored capability permits actual reaction"),Scoped.ApplyResolvedAction(Strike(A,B),Error))) return false;
     TestTrue(TEXT("Restored authority executes the child"),Scoped.GetState().Units[0].CurrentHp==FOGLargeNumber::FromInt64(950));
+
+    // The same shared causal scheduler composes a specialized executor
+    // without replacing its mechanics or accepting caller-selected interrupts.
+    const FName MechanismAuthority(TEXT("test.passive.specialized"));
+    FOGNativeCombatAuthority Auth; Auth.Id=MechanismAuthority;
+    Auth.Bind=[](FOGTurnBattle&,IOGWorldStore&,const FOGEntityId&,FString&){return true;};
+    if (!FOGNativeCombatMechanisms::RegisterAuthority(MoveTemp(Auth))) return false;
+    ON_SCOPE_EXIT { FOGNativeCombatMechanisms::UnregisterAuthority(MechanismAuthority); };
+    FOGNativeCombatMechanism Native; Native.Identity=B.IdentityId; Native.Version=B.SkillSet.CurrentForm; Native.AuthorityId=MechanismAuthority;
+    Native.ValidateKit=[Kit=B.SkillSet](const FOGResolvedSkillSet& Actual,FString&){return FOGNativeCombatMechanisms::MatchesKit(Actual,Kit);};
+    Native.ClaimsSkill=[Child](const FOGContentId& Id){return Id==Child;};
+    Native.SupportsAction=[Child](const FOGCombatUnitState&,const FOGContentId& Id,FString&){return Id==Child;};
+    Native.SupportsReaction=[Child](const FOGContentId& Id){return Id==Child;};
+    int32 Mode=0;
+    Native.PrepareReaction=[&Mode](const FOGTurnBattle&,const FOGQueuedTriggeredAction& Q,const FOGNativePassiveTrigger& R,
+        FOGResolvedCombatAction& Action,FString& E)
+    {
+        if (Mode==0) { E=TEXT("Fixture canonical authority failed."); return EOGSpecializedReactionAdmission::AuthorityFailure; }
+        if (Mode==1) return EOGSpecializedReactionAdmission::Unavailable;
+        if (R.Target!=EOGNativeReactionTarget::EventSource) return EOGSpecializedReactionAdmission::AuthorityFailure;
+        Action.TargetUnitIds={Q.EventSourceUnitId}; return EOGSpecializedReactionAdmission::Ready;
+    };
+    Native.Preflight=[](const FOGTurnBattle&,const FOGResolvedCombatAction& Action,const FOGCombatUnitState&,FString&)
+    { return Action.InterruptPriority>0 && Action.TargetUnitIds.Num()==1; };
+    Native.Execute=[](FOGTurnBattle& Runtime,const FOGResolvedCombatAction& Action,FOGCombatUnitState&,FString& E)
+    { return Runtime.ApplyDamage(Action.SourceUnitId,Action.TargetUnitIds[0],FOGLargeNumber::FromInt64(50),Action.SkillId,E); };
+    if (!FOGNativeCombatMechanisms::Register(MoveTemp(Native))) return false;
+    ON_SCOPE_EXIT { FOGNativeCombatMechanisms::Unregister(B.IdentityId,B.SkillSet.CurrentForm); };
+    auto Specialized=Counter(B,Child);
+    Specialized.Specification.IdentityId=B.IdentityId; Specialized.Specification.VersionId=B.SkillSet.CurrentForm;
+    Specialized.Specification.Triggers[0].SpecializedActionIds={Child};
+    FOGTurnBattle Mixed;
+    if (!Mixed.Initialize(PassiveState(A,B),{}, {},{}, {},{Specialized},Error)) return false;
+    Mixed.RequireNativeActionExecutors(true);
+    if (!Mixed.RegisterNativeAbility(PassiveDamage(A.SkillSet.ActiveSkills[0],100),Error) ||
+        !Mixed.ResolveNativeOpeningReactions(Error)) return false;
+    TestFalse(TEXT("Specialized reaction-only action cannot be forged"),Mixed.ApplyResolvedAction(Forged,Error));
+    TestFalse(TEXT("Specialized authority failure rolls back root"),Mixed.ApplyResolvedAction(Strike(A,B),Error));
+    TestTrue(TEXT("Failed specialized authority preserved both HP pools"),
+        Mixed.GetState().Units[0].CurrentHp==A.CurrentHp && Mixed.GetState().Units[1].CurrentHp==B.CurrentHp);
+    Mode=1;
+    if (!TestTrue(TEXT("Authored unavailable specialized reaction may skip"),Mixed.ApplyResolvedAction(Strike(A,B),Error))) return false;
+    TestTrue(TEXT("Unavailable child does not change source HP"),Mixed.GetState().Units[0].CurrentHp==A.CurrentHp);
+    Mode=2;
+    if (!TestTrue(TEXT("Admitted specialized child executes in the root transaction"),Mixed.ApplyResolvedAction(Strike(A,B),Error))) return false;
+    TestTrue(TEXT("Specialized child uses actual registered damage"),
+        Mixed.GetState().Units[0].CurrentHp==FOGLargeNumber::FromInt64(950));
+    TestTrue(TEXT("Specialized reaction retains causal receipt and does not spend the owner's turn"),
+        Mixed.GetLastNativeReactions().Num()==1 && Mixed.GetLastNativeReactions()[0].bExecuted &&
+        Mixed.GetState().Units[1].NextActionValue==B.NextActionValue);
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativePassiveChainTest,

@@ -1,6 +1,8 @@
 #include "Combat/OGNativeCombatPassive.h"
 #include "Combat/OGNativeCombatAbility.h"
 #include "Combat/OGTurnBattle.h"
+#include "Combat/OGNativeCombatMechanism.h"
+#include "Characters/OGCharacterGameplayDefinition.h"
 
 bool OGNativePassivePredicates::IsSupported(FName Name)
 {
@@ -24,8 +26,8 @@ bool FOGNativePassiveSpecification::Validate(FString& Error) const
     if (!PassiveSkillId.IsValid() || (!IdentityId.IsEmpty() && !IdentityId.IsValid()) ||
         (!VersionId.IsEmpty() && !VersionId.IsValid()) || OriginalSourceReference.TrimStartAndEnd().IsEmpty() ||
         Triggers.IsEmpty() || PassiveSkillId.Value.StartsWith(TEXT("diagnostic:")) ||
-        IdentityId.Value.StartsWith(TEXT("diagnostic:")) || VersionId.Value.StartsWith(TEXT("diagnostic:")) || IdentityId==FOGContentId(TEXT("character:luminous_valentine.identity")))
-    { Error=TEXT("Passive requires sourced mechanics and a valid shared skill/scope; specialized Luminous passives retain their executor."); return false; }
+        IdentityId.Value.StartsWith(TEXT("diagnostic:")) || VersionId.Value.StartsWith(TEXT("diagnostic:")))
+    { Error=TEXT("Passive requires sourced mechanics and a valid shared skill/scope."); return false; }
     TSet<FOGContentId> Ids;
     for (const auto& Rule:Triggers)
     {
@@ -47,6 +49,13 @@ bool FOGNativePassiveSpecification::Validate(FString& Error) const
         {
             if (!Id.IsValid() || Id.Value.StartsWith(TEXT("diagnostic:")) || Actions.Contains(Id)) { Error=TEXT("Passive actions must have distinct registered ability IDs."); return false; }
             Actions.Add(Id);
+        }
+        TSet<FOGContentId> Specialized;
+        for (const auto& Id:Rule.SpecializedActionIds)
+        {
+            if (!IdentityId.IsValid() || !VersionId.IsValid() || !Actions.Contains(Id) || Specialized.Contains(Id))
+            { Error=TEXT("Specialized passive actions require exact source scope and a unique declared trigger action."); return false; }
+            Specialized.Add(Id);
         }
         for (const auto& C:T.Conditions)
         {
@@ -79,12 +88,29 @@ void UOGNativeCombatPassive::CollectRequiredDefinitions(TArray<FOGDefinitionRefe
 {
     Super::CollectRequiredDefinitions(Out);
     for (const auto& Rule:Specification.Triggers) for (const auto& Action:Rule.Trigger.ActionIds)
-    { FOGDefinitionReference Ref; Ref.System=TEXT("ability"); Ref.Id=Action; Out.Add(Ref); }
+    {
+        FOGDefinitionReference Ref;
+        if (Rule.SpecializedActionIds.Contains(Action)) { Ref.System=TEXT("character"); Ref.Id=Specification.VersionId; }
+        else { Ref.System=TEXT("ability"); Ref.Id=Action; }
+        if (!Out.ContainsByPredicate([&](const auto& R){return R.System==Ref.System && R.Id==Ref.Id;}))
+            Out.Add(Ref);
+    }
 }
 bool UOGNativeCombatPassive::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
 {
     for (const auto& Rule:Specification.Triggers) for (const auto& Id:Rule.Trigger.ActionIds)
-        if (!Cast<UOGNativeCombatAbility>(Resolve(TEXT("ability"),Id)))
-        { Error=TEXT("Every passive action must resolve to an installed native ability definition."); return false; }
+    {
+        if (Rule.SpecializedActionIds.Contains(Id))
+        {
+            const auto* Character=Cast<UOGCharacterGameplayDefinition>(Resolve(TEXT("character"),Specification.VersionId));
+            const auto* M=FOGNativeCombatMechanisms::FindForSkill(Specification.IdentityId,Specification.VersionId,Id);
+            if (!Character || Character->IdentityId!=Specification.IdentityId ||
+                !Character->Skills.PassiveSkills.Contains(Specification.PassiveSkillId) ||
+                !M || !M->AdmitsReaction(Id) || M->Claims(Specification.PassiveSkillId))
+            { Error=TEXT("A specialized reaction requires its exact installed character kit and admitted native adapter."); return false; }
+        }
+        else if (!Cast<UOGNativeCombatAbility>(Resolve(TEXT("ability"),Id)))
+        { Error=TEXT("Every shared passive action must resolve to an installed native ability definition."); return false; }
+    }
     return true;
 }

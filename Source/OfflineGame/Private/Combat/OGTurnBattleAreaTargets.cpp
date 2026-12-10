@@ -20,7 +20,7 @@ bool FOGTurnBattle::ExpandApprovedFieldTargets(
     const FOGCombatUnitState* Source=State.Units.FindByPredicate(
         [&Original](const FOGCombatUnitState& Unit)
         { return Unit.UnitEntityId==Original.SourceUnitId; });
-    if (!Source || !Source->CanAct())
+    if (!Source || (!Source->CanAct() && !AllowsNativeReactionSource(*Source,Original)))
         return true; // Normal action validator retains its own error.
 
     const auto* Mechanism=FOGNativeCombatMechanisms::FindForSkill(*Source,Original.SkillId);

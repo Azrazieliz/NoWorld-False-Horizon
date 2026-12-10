@@ -13,7 +13,8 @@ namespace
 // v6 preserves exact accumulated decimals and canonical-operation receipts.
 // v1-v5 remain readable through the existing tagged-struct representation.
 // v7 admits distinct temporary HP/overheal layers without changing nominal vitality.
-constexpr int32 CheckpointVersion=7;
+// v8 records explicitly scoped specialized passive-action bindings.
+constexpr int32 CheckpointVersion=8;
 enum ECallbackRequirement : uint32 { IdentityCallback=1,ConditionCallback=2,RankCallback=4 };
 constexpr int32 MaximumCheckpointBytes=16*1024*1024;
 }
@@ -226,6 +227,14 @@ public:
             }
         }
         if (S.ExecutionMode==EOGCombatExecutionMode::Turn && Formed.Num()!=S.Units.Num()) return Bad();
+        for (const auto& Pair:B.NativePassiveRules)
+        {
+            const auto& P=Pair.Value;
+            const auto* Owner=B.FindUnit(P.OwnerUnitId);
+            if (!Owner || !Owner->SkillSet.PassiveSkills.Contains(P.PassiveSkillId)) return Bad();
+            for (const auto& Action:P.Rule.Trigger.ActionIds)
+                if (!B.HasAdmittedReactionExecutor(*Owner,P.Rule,Action)) return Bad();
+        }
         for (const auto& Pair:B.NativeAbilities)
         {
             if (!Pair.Value.Validate(Error)) return false;

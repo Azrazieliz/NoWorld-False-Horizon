@@ -5,6 +5,12 @@
 class FOGTurnBattle;
 class IOGWorldStore;
 class FArchive;
+struct FOGQueuedTriggeredAction;
+struct FOGNativePassiveTrigger;
+
+/** A native reaction adapter must distinguish a factual unavailable action
+ * from an authority/read failure; only the former permits an authored Skip. */
+enum class EOGSpecializedReactionAdmission : uint8 { Ready, Unavailable, AuthorityFailure };
 
 /** Actual encounter-local state supplied by an installed native mechanism.
  * Copies must be independent: FOGTurnBattle executes on a detached candidate.
@@ -84,6 +90,13 @@ struct OFFLINEGAME_API FOGNativeCombatMechanism
     TFunction<bool(const FOGContentId&)> ClaimsSkill;
     bool Claims(const FOGContentId& Skill) const { return !ClaimsSkill || ClaimsSkill(Skill); }
     TFunction<bool(const FOGCombatUnitState&,const FOGContentId&,FString&)> SupportsAction;
+    /** Explicit native reaction admission; ordinary specialized actions are
+     * not automatically callable by passive definitions. */
+    TFunction<bool(const FOGContentId&)> SupportsReaction;
+    TFunction<EOGSpecializedReactionAdmission(const FOGTurnBattle&,const FOGQueuedTriggeredAction&,
+        const FOGNativePassiveTrigger&,FOGResolvedCombatAction&,FString&)> PrepareReaction;
+    bool AdmitsReaction(const FOGContentId& Skill) const
+    { return Claims(Skill) && SupportsReaction && PrepareReaction && SupportsReaction(Skill); }
     TFunction<bool(const FOGTurnBattle&,const FOGResolvedCombatAction&,const FOGCombatUnitState&,FString&)> Preflight;
     TFunction<bool(FOGTurnBattle&,const FOGResolvedCombatAction&,FOGCombatUnitState&,FString&)> Execute;
     TFunction<bool(const FOGTurnBattle&,const FOGResolvedCombatAction&,FOGResolvedCombatAction&,bool&,FString&)> ExpandTargets;

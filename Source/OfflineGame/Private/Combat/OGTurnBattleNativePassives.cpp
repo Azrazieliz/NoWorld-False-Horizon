@@ -24,8 +24,11 @@ bool FOGTurnBattle::InitializeNativePassives(const TArray<FOGNativePassiveBindin
         {
             if (Rule.bRequiresTeamLeader && !IsTurnTeamLeader(*Owner)) continue;
             for (const auto& Action:Rule.Trigger.ActionIds)
-                if (FOGNativeCombatMechanisms::FindForSkill(*Owner,Action))
-                { Error=TEXT("A shared reaction needs its own admitted target-selection/execution definition, not an exclusive native action."); return false; }
+            {
+                const auto* M=FOGNativeCombatMechanisms::FindForSkill(*Owner,Action);
+                if (Rule.SpecializedActionIds.Contains(Action)?(!M || !M->AdmitsReaction(Action)):M!=nullptr)
+                { Error=TEXT("Passive action conflicts with the installed specialized/shared reaction admission."); return false; }
+            }
             const FString Key=PassiveKey(B.OwnerUnitId,Rule.Trigger.TriggerId);
             if (Keys.Contains(Key)) { Error=TEXT("Duplicate owner/trigger registration."); return false; }
             Keys.Add(Key);
@@ -104,17 +107,43 @@ bool FOGTurnBattle::EvaluateNativePassiveCondition(const FOGCombatTriggerBinding
     if (C.Predicate==TEXT("owner_hp_at_least_bps")) return FOGLargeNumber::Compare(Owner->CurrentHp,Threshold)>=0;
     return false;
 }
-bool FOGTurnBattle::SelectNativeReactionTarget(const FOGQueuedTriggeredAction& Q,const FNativePassiveRule& Registered,
-    FOGResolvedCombatAction& Action,FString& Error) const
+bool FOGTurnBattle::HasAdmittedReactionExecutor(const FOGCombatUnitState& Owner,const FOGNativePassiveTrigger& Rule,
+    const FOGContentId& Action) const
 {
+    const auto* M=FOGNativeCombatMechanisms::FindForSkill(Owner,Action);
+    return Rule.SpecializedActionIds.Contains(Action)?(M && M->AdmitsReaction(Action)):
+        (!M && FindNativeAbility(Owner,Action)!=nullptr);
+}
+bool FOGTurnBattle::SelectNativeReactionTarget(const FOGQueuedTriggeredAction& Q,const FNativePassiveRule& Registered,
+    FOGResolvedCombatAction& Action,FString& Error,bool& AuthorityFailed) const
+{
+    AuthorityFailed=false;
     Action=FOGResolvedCombatAction(); Action.SourceUnitId=Q.OwnerUnitId; Action.SkillId=Q.ActionId;
     Action.InterruptPriority=Registered.Rule.Priority; Action.ActionDelay=0;
     const auto* Owner=FindUnit(Q.OwnerUnitId);
     if (!Owner) { Error=TEXT("Reaction owner is absent."); return false; }
-    const auto* Ability=FindNativeAbility(*Owner,Q.ActionId);
-    if (!Ability) { Error=TEXT("Reaction's registered native ability is absent."); return false; }
     const FString Identity=State.BattleId.ToString()+FString::Printf(TEXT(":reaction:%lld"),static_cast<long long>(Q.QueueSequence));
     FGuid Guid; FGuid::ParseExact(FMD5::HashAnsiString(*Identity),EGuidFormats::Digits,Guid); Action.ActionId=FOGEntityId(Guid);
+    if (Registered.Rule.SpecializedActionIds.Contains(Q.ActionId))
+    {
+        const auto* M=FOGNativeCombatMechanisms::FindForSkill(*Owner,Q.ActionId);
+        if (!M || !M->AdmitsReaction(Q.ActionId) || !HasNativeReactionProof(*Owner,Q.ActionId))
+        { AuthorityFailed=true; Error=TEXT("Specialized reaction lost its installed authority or queue proof."); return false; }
+        const auto Expected=Action.ActionId;
+        const auto Result=M->PrepareReaction(*this,Q,Registered.Rule,Action,Error);
+        if (Action.ActionId!=Expected || Action.SourceUnitId!=Q.OwnerUnitId || Action.SkillId!=Q.ActionId ||
+            Action.InterruptPriority!=Registered.Rule.Priority || Action.ActionDelay!=0)
+        { AuthorityFailed=true; Error=TEXT("Specialized reaction adapter changed the admitted action identity or timing."); return false; }
+        if (Result!=EOGSpecializedReactionAdmission::Ready)
+        {
+            AuthorityFailed=Result!=EOGSpecializedReactionAdmission::Unavailable;
+            if (Error.IsEmpty()) Error=TEXT("Specialized reaction not admitted for the current causal state.");
+            return false;
+        }
+        return true;
+    }
+    const auto* Ability=FindNativeAbility(*Owner,Q.ActionId);
+    if (!Ability) { AuthorityFailed=true; Error=TEXT("Reaction's registered native ability is absent."); return false; }
     const auto Selection=Registered.Rule.Target;
     if (Ability->Targets==EOGNativeAbilityTargets::Self || Selection==EOGNativeReactionTarget::Owner)
         Action.TargetUnitIds.Add(Q.OwnerUnitId);
@@ -150,7 +179,7 @@ bool FOGTurnBattle::ResolveNativeOpeningReactions(FString& Error)
     {
         const auto* Owner=FindUnit(Pair.Value.OwnerUnitId);
         for (const auto& Action:Pair.Value.Rule.Trigger.ActionIds)
-            if (!Owner || !FindNativeAbility(*Owner,Action))
+            if (!Owner || !HasAdmittedReactionExecutor(*Owner,Pair.Value.Rule,Action))
             { Error=TEXT("Missing source-bound native passive executor: ")+Action.ToString(); return false; }
     }
     FOGTurnBattle Candidate=*this; Candidate.LastNativeReactions.Reset();
@@ -185,7 +214,7 @@ bool FOGTurnBattle::ResolveNativeReactions(FString& Error,TMap<FString,int32>* R
         const FString Group=Trigger+FString::Printf(TEXT("|%lld"),static_cast<long long>(Q.SourceSequence));
         FString Unavailable;
         const auto* Owner=FindUnit(Q.OwnerUnitId);
-        if (!Owner || !FindNativeAbility(*Owner,Q.ActionId))
+        if (!Owner || !HasAdmittedReactionExecutor(*Owner,Registered.Rule,Q.ActionId))
         { Error=TEXT("Missing admitted native reaction executor: ")+Q.ActionId.ToString(); return false; }
         if (Registered.Rule.bRequiresTeamLeader && !IsTurnTeamLeader(*Owner))
         {
@@ -218,8 +247,17 @@ bool FOGTurnBattle::ResolveNativeReactions(FString& Error,TMap<FString,int32>* R
             if (Unavailable.IsEmpty())
             {
                 bool AuthorityFailed=false;
-                if (!SelectNativeReactionTarget(Q,Registered,Proposal,Unavailable) ||
-                    !ValidateResolvedAction(Proposal,Expanded,Unavailable,&AuthorityFailed))
+                const bool Selected=SelectNativeReactionTarget(Q,Registered,Proposal,Unavailable,AuthorityFailed);
+                bool Validated=false;
+                if (Selected)
+                {
+                    Validated=ValidateResolvedAction(Proposal,Expanded,Unavailable,&AuthorityFailed);
+                    // The explicit native adapter already classified readiness.
+                    // A subsequent specialized authority/preflight rejection is
+                    // never silently converted into a successful skipped root.
+                    if (!Validated && Registered.Rule.SpecializedActionIds.Contains(Q.ActionId)) AuthorityFailed=true;
+                }
+                if (!Selected || !Validated)
                 {
                     // Authored Skip handles proven mechanical unavailability, never a
                     // failed canonical authority read. The enclosing root must roll back.

@@ -175,6 +175,7 @@ bool FOGNativeCombatMechanisms::Register(FOGNativeCombatMechanism M)
 {
     if (!M.Identity.IsValid() || !M.Version.IsValid() || M.AuthorityId.IsNone() ||
         !FindAuthority(M.AuthorityId) || !M.ValidateKit || !M.SupportsAction || !M.Preflight || !M.Execute ||
+        static_cast<bool>(M.SupportsReaction)!=static_cast<bool>(M.PrepareReaction) ||
         Mechanisms().Contains(M.Version)) return false;
     const auto Key=M.Version;
     Mechanisms().Add(Key,MoveTemp(M));

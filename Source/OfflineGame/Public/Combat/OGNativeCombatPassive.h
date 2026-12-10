@@ -16,6 +16,9 @@ struct OFFLINEGAME_API FOGNativePassiveTrigger
 {
     GENERATED_BODY()
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGTriggerDefinition Trigger;
+    /** Exact subset of this trigger's actions resolved by a native mechanism,
+     * not by a generic ability asset. Requires an exact Identity/Version scope. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContentId> SpecializedActionIds;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeReactionTarget Target=EOGNativeReactionTarget::Owner;
     /** Source-authored finite activation limit for one root action and all its reactions. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumActivationsPerRoot=0;

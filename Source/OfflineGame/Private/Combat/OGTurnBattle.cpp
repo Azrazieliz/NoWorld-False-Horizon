@@ -487,6 +487,12 @@ bool FOGTurnBattle::ValidateResolvedAction(const FOGResolvedCombatAction& Origin
 
     const bool bInterrupt = Action.InterruptPriority > 0;
 
+    if (const auto* M=FOGNativeCombatMechanisms::FindForSkill(*Source,Action.SkillId))
+        if (M->AdmitsReaction(Action.SkillId) && !Source->SkillSet.ActiveSkills.Contains(Action.SkillId) &&
+            !Source->SkillSet.IsUltimate(Action.SkillId) &&
+            (!bInterrupt || !HasNativeReactionProof(*Source,Action.SkillId)))
+        { OutError=TEXT("A reaction-only specialized action requires its actual outstanding queue proof."); return false; }
+
     if (State.ExecutionMode==EOGCombatExecutionMode::World && !bInterrupt &&
         (!WorldExecutionProof.IsSet() || WorldExecutionProof.GetValue().ActionId!=Action.ActionId || WorldExecutionProof.GetValue().SourceUnitId!=Action.SourceUnitId))
     { OutError=TEXT("World casts require their native staged execution context."); return false; }
