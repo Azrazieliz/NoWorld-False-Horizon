@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 UE_IMAGE="${UE_IMAGE:-ghcr.io/epicgames/unreal-engine:dev-slim-5.8.0}"
 REPORT_DIR="${ROOT}/Saved/Automation/Reports"
 
-python3 "${ROOT}/Scripts/verify_unreal_cpp.py"
+python3 -B "${ROOT}/Scripts/run_prebuild_validation.py" --portable
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "ERROR: Docker is required." >&2

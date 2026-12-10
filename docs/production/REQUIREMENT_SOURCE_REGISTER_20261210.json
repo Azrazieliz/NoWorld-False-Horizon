@@ -1904,6 +1904,23 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only workflow 48531401789; portable arithmetic checks where applicable. No native claim.",
               "remaining": "Multi-resolution, multi-year simulation and every consumer's causal behavior remain incompletely reviewed and unqualified."
+            },
+            {
+              "source_range": [
+                827,
+                829
+              ],
+              "responsibility": "STORE / STRAT",
+              "implementation": "Due-action registration, initial governor boundary and clock state now share a root transaction; caller-root batch registration stages through a savepoint. All registered scope session boundaries and the clock UTC anchor commit together. Failed registration/boundary leaves the previous durable and in-memory state intact.",
+              "evidence_commit": "5e6748eea674bcf0fc20f38775015d9b6f693f85",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Public/Runtime/OGCanonicalClockRuntime.h",
+                "Source/OfflineGame/Private/Tests/OGRealityTimeDirectorTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only run 48537708124 passed (exact 5e6748eea674bcf0fc20f38775015d9b6f693f85); no native execution.",
+              "remaining": "Actual regression execution, broader time representations, all offline simulation consumers and multi-resolution catch-up remain unqualified or incompletely reviewed."
             }
           ]
         },
@@ -1954,6 +1971,23 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only workflow 48531401789; portable arithmetic checks where applicable. No native claim.",
               "remaining": "Not a proof of all writers, migrations, backup and selective-history retention. Native recovery test not executed."
+            },
+            {
+              "source_range": [
+                851,
+                858
+              ],
+              "responsibility": "STORE",
+              "implementation": "Clock registration and session-boundary write paths now participate in canonical SQLite atomicity, including failed staging rollback and publication only after root success. Native fixture covers failed second registration, nested ownership rejection, failed boundary, reopen and retry.",
+              "evidence_commit": "5e6748eea674bcf0fc20f38775015d9b6f693f85",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Public/Runtime/OGCanonicalClockRuntime.h",
+                "Source/OfflineGame/Private/Tests/OGRealityTimeDirectorTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only run 48537708124 passed (exact 5e6748eea674bcf0fc20f38775015d9b6f693f85); no native execution.",
+              "remaining": "Not a proof of all canonical writers, migrations, backup and recovery. Native test not executed."
             }
           ]
         },
@@ -14318,6 +14352,29 @@
               278,
               284
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                279,
+                282
+              ],
+              "responsibility": "PROD / GOV",
+              "implementation": "One source-only preflight integrates real existing static checks, frozen authority inventory, content integrity and engine-free numeric oracles. Exact clean commit and tree are recorded at start/end. The hosted source workflow passed; native wrappers stop before Unreal on a failed local source check.",
+              "evidence_commit": "5e6748eea674bcf0fc20f38775015d9b6f693f85",
+              "source_paths": [
+                "Scripts/run_prebuild_validation.py",
+                "Scripts/unreal_module_preflight.py",
+                "Scripts/validate_requirement_source_register.py",
+                "Scripts/production/qualification/test_source_prebuild.py",
+                "Scripts/windows_unreal_smoke.ps1",
+                "Scripts/android_unreal_package.ps1",
+                ".github/workflows/unreal-cpp-preflight.yml"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only run 48537708124 passed (exact 5e6748eea674bcf0fc20f38775015d9b6f693f85); no native execution.",
+              "remaining": "Source closure is not certified. Real UE5.8 UHT/UBT/MSVC/link, actual automation, Android packaging and physical profiling remain deliberately unexecuted."
+            }
           ]
         },
         {
@@ -17773,6 +17830,27 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only workflow 48531401789; portable arithmetic checks where applicable. No native claim.",
               "remaining": "UHT/UBT/MSVC/link, Unreal automation, Android cook/package/install and physical profiling remain prohibited until genuine source closure and authorization."
+            },
+            {
+              "source_range": [
+                43,
+                43
+              ],
+              "responsibility": "PROD",
+              "implementation": "Mandatory static validation has an actual shared executable entry point and per-check source receipts. Its source-only regression reproduces the previous unreflected inventory type failure. Native selection registration checked separately from execution.",
+              "evidence_commit": "5e6748eea674bcf0fc20f38775015d9b6f693f85",
+              "source_paths": [
+                "Scripts/run_prebuild_validation.py",
+                "Scripts/unreal_module_preflight.py",
+                "Scripts/validate_requirement_source_register.py",
+                "Scripts/production/qualification/test_source_prebuild.py",
+                "Scripts/windows_unreal_smoke.ps1",
+                "Scripts/android_unreal_package.ps1",
+                ".github/workflows/unreal-cpp-preflight.yml"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only run 48537708124 passed (exact 5e6748eea674bcf0fc20f38775015d9b6f693f85); no native execution.",
+              "remaining": "BD.6 steps 2-6 remain native/physical/optimization work; no permission to initiate them before genuine reconciliation closure."
             }
           ]
         },
