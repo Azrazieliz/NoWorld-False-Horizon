@@ -1,6 +1,7 @@
 #include "Progression/OGFactorService.h"
 
 #include "Events/OGWorldEvent.h"
+#include "Misc/ScopeExit.h"
 
 bool FOGFactorService::AcquireFactor(
     FOGFactorInstanceRecord Factor,
@@ -155,6 +156,17 @@ bool FOGFactorService::SetExpressionWeight(
         return false;
     }
 
+    if (!Store.BeginTransaction(OutError)) return false;
+    bool bCommitted = false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString RollbackError;
+            Store.RollbackTransaction(RollbackError);
+        }
+    };
+
     bool bFound = false;
     FOGFactorInstanceRecord Factor;
     if (!Store.TryReadFactorInstance(
@@ -173,12 +185,37 @@ bool FOGFactorService::SetExpressionWeight(
         return false;
     }
 
-    Factor.ExpressionWeightBps =
-        ExpressionWeightBps;
-    return Store.UpsertFactorInstance(
-        Factor,
-        Factor.AcquiredWorldTick,
-        OutError);
+    // The append-only ledger is the chronology of expression changes. Legacy
+    // Factors without a recorded change retain their acquisition as the floor.
+    TArray<FOGWorldEvent> Previous;
+    if (!Store.ListWorldEvents(FactorInstanceId,
+            FName(TEXT("factor.expression_changed")), false, 1, Previous, OutError))
+        return false;
+    if (WorldTick < Factor.AcquiredWorldTick ||
+        (!Previous.IsEmpty() && WorldTick < Previous[0].WorldTick))
+    {
+        OutError = TEXT("Factor expression cannot be changed retroactively.");
+        return false;
+    }
+    if (Factor.ExpressionWeightBps != ExpressionWeightBps)
+    {
+        const int32 OldWeight = Factor.ExpressionWeightBps;
+        Factor.ExpressionWeightBps = ExpressionWeightBps;
+        if (!Store.UpsertFactorInstance(Factor, Factor.AcquiredWorldTick, OutError))
+            return false;
+        FOGWorldEvent Event;
+        Event.EventId = FOGEntityId::NewId();
+        Event.EventType = FName(TEXT("factor.expression_changed"));
+        Event.PrimaryEntity = FactorInstanceId;
+        Event.RelatedEntities.Add(Factor.OwnerEntityId);
+        Event.WorldTick = WorldTick;
+        Event.PayloadJson = FString::Printf(
+            TEXT("{\"previous_weight_bps\":%d,\"weight_bps\":%d}"), OldWeight, ExpressionWeightBps);
+        if (!Store.AppendWorldEvent(Event, OutError)) return false;
+    }
+    if (!Store.CommitTransaction(OutError)) return false;
+    bCommitted = true;
+    return true;
 }
 
 bool FOGFactorService::ListOwnedFactors(

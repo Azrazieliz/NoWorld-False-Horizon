@@ -295,6 +295,23 @@ bool FOGRankAndFactorPersistenceTest::RunTest(
             140,
             Error));
 
+    TestFalse(TEXT("Reject a stale expression update after the committed change"),
+        FactorService.SetExpressionWeight(Spatial.FactorInstanceId, 7000, 139, Error));
+    TestFalse(TEXT("Reject expression changes before acquisition"),
+        FactorService.SetExpressionWeight(Dragon.FactorInstanceId, 7000, 109, Error));
+    TArray<FOGWorldEvent> ExpressionEvents;
+    TestTrue(TEXT("Read canonical expression receipt"),
+        Store.ListWorldEvents(Spatial.FactorInstanceId, FName(TEXT("factor.expression_changed")),
+            false, 10, ExpressionEvents, Error));
+    TestEqual(TEXT("Only committed expression changes create receipts"), ExpressionEvents.Num(), 1);
+    if (!ExpressionEvents.IsEmpty())
+        TestEqual(TEXT("Expression receipt uses actual causal tick"), ExpressionEvents[0].WorldTick, int64(140));
+
+    FOGFactorInstanceRecord Rewritten = Dragon;
+    Rewritten.AcquiredWorldTick = 111;
+    TestFalse(TEXT("Reject rewriting acquisition tick"),
+        Store.UpsertFactorInstance(Rewritten, 110, Error));
+
     TArray<FOGFactorInstanceRecord> OwnedFactors;
     TestTrue(
         TEXT("List all owned Factors"),

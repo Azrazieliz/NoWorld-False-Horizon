@@ -1,6 +1,7 @@
 #include "Progression/OGClassRecognitionService.h"
 
 #include "Events/OGWorldEvent.h"
+#include "Misc/ScopeExit.h"
 
 bool FOGClassRecognitionService::RecognizeClass(
     const FOGEntityClassRecord& ClassState,
@@ -30,6 +31,18 @@ bool FOGClassRecognitionService::AppointGrandSeat(
             TEXT("Grand appointment request is invalid.");
         return false;
     }
+
+    // Hold canonical eligibility and current-seat reads through mutation and receipt.
+    if (!Store.BeginTransaction(OutError)) return false;
+    bool bCommitted = false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString RollbackError;
+            Store.RollbackTransaction(RollbackError);
+        }
+    };
 
     bool bClassFound = false;
     FOGEntityClassRecord ClassState;
@@ -80,12 +93,6 @@ bool FOGClassRecognitionService::AppointGrandSeat(
         return false;
     }
 
-    if (!Store.BeginTransaction(
-            OutError))
-    {
-        return false;
-    }
-
     FOGGrandClassSeatRecord Seat;
     Seat.ClassId = ClassId;
     Seat.BearerEntityId =
@@ -105,9 +112,6 @@ bool FOGClassRecognitionService::AppointGrandSeat(
             Seat,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
@@ -132,9 +136,6 @@ bool FOGClassRecognitionService::AppointGrandSeat(
                 Event,
                 OutError))
         {
-            FString RollbackError;
-            Store.RollbackTransaction(
-                RollbackError);
             return false;
         }
     }
@@ -142,12 +143,10 @@ bool FOGClassRecognitionService::AppointGrandSeat(
     if (!Store.CommitTransaction(
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
+    bCommitted = true;
     return true;
 }
 
@@ -167,6 +166,18 @@ bool FOGClassRecognitionService::VacateGrandSeat(
             TEXT("Grand-seat vacancy request is invalid.");
         return false;
     }
+
+    // Hold canonical eligibility and current-seat reads through mutation and receipt.
+    if (!Store.BeginTransaction(OutError)) return false;
+    bool bCommitted = false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString RollbackError;
+            Store.RollbackTransaction(RollbackError);
+        }
+    };
 
     bool bFound = false;
     FOGGrandClassSeatRecord Seat;
@@ -191,19 +202,10 @@ bool FOGClassRecognitionService::VacateGrandSeat(
         return false;
     }
 
-    if (!Store.BeginTransaction(
-            OutError))
-    {
-        return false;
-    }
-
     if (!Store.DeleteGrandClassSeat(
             ClassId,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
@@ -227,20 +229,15 @@ bool FOGClassRecognitionService::VacateGrandSeat(
             Event,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
     if (!Store.CommitTransaction(
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
+    bCommitted = true;
     return true;
 }

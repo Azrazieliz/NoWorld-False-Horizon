@@ -642,7 +642,7 @@ bool FOGSQLiteWorldStore::UpsertHeroicRecord(
         !Record.SourceWorldEntityId.IsValid() ||
         !Record.IdentityId.IsValid() ||
         !Record.DeathEventId.IsValid() ||
-        Record.CreatedWorldTick < 0 ||
+        CreatedWorldTick < 0 || Record.CreatedWorldTick < 0 ||
         (!Record.PatternId.IsEmpty() && !Record.PatternId.IsValid()) ||
         Record.GachaAccessState.IsNone())
     {
@@ -650,20 +650,18 @@ bool FOGSQLiteWorldStore::UpsertHeroicRecord(
         return false;
     }
 
-    const bool bOwnTransaction = !bTransactionActive;
-    if (bOwnTransaction && !BeginTransaction(OutError))
+    // The generic entity and typed proof must succeed or roll back together,
+    // even if the caller already owns an outer transaction.
+    if (!BeginTransaction(OutError))
     {
         return false;
     }
 
-    auto Fail = [this, bOwnTransaction, &OutError](const FString& Error)
+    auto Fail = [this, &OutError](const FString& Error)
     {
         OutError = Error;
-        if (bOwnTransaction)
-        {
-            FString RollbackError;
-            RollbackTransaction(RollbackError);
-        }
+        FString RollbackError;
+        RollbackTransaction(RollbackError);
         return false;
     };
 
@@ -683,19 +681,24 @@ bool FOGSQLiteWorldStore::UpsertHeroicRecord(
         "INSERT INTO heroic_records("
         "record_entity_id, source_world_entity_id, identity_content_id, death_event_id, "
         "created_world_tick, pattern_content_id, gacha_access_state, state_json"
-        ") VALUES(?, ?, ?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 "
+        "WHERE EXISTS (SELECT 1 FROM world_events e WHERE e.event_id = ?4 "
+        "AND lower(e.event_type) = 'character.death' AND e.primary_entity_id = ?2 "
+        "AND typeof(e.world_tick) = 'integer' AND e.world_tick >= 0 AND e.world_tick <= ?5) "
         "ON CONFLICT(record_entity_id) DO UPDATE SET "
-        "source_world_entity_id = excluded.source_world_entity_id, "
-        "identity_content_id = excluded.identity_content_id, death_event_id = excluded.death_event_id, "
-        "created_world_tick = excluded.created_world_tick, pattern_content_id = excluded.pattern_content_id, "
-        "gacha_access_state = excluded.gacha_access_state, state_json = excluded.state_json;";
+        "pattern_content_id = excluded.pattern_content_id, "
+        "gacha_access_state = excluded.gacha_access_state, state_json = excluded.state_json "
+        "WHERE heroic_records.source_world_entity_id = excluded.source_world_entity_id "
+        "AND heroic_records.identity_content_id = excluded.identity_content_id "
+        "AND heroic_records.death_event_id = excluded.death_event_id "
+        "AND heroic_records.created_world_tick = excluded.created_world_tick;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
         return Fail(LastError(TEXT("Prepare Heroic Record upsert")));
     }
 
-    const bool bSucceeded =
+    const bool bStepped =
         BindCharacterText(Statement, 1, Record.RecordId.ToString()) &&
         BindCharacterText(Statement, 2, Record.SourceWorldEntityId.ToString()) &&
         BindCharacterText(Statement, 3, Record.IdentityId.ToString()) &&
@@ -706,7 +709,10 @@ bool FOGSQLiteWorldStore::UpsertHeroicRecord(
         BindCharacterText(Statement, 8, Record.StateJson.IsEmpty() ? TEXT("{}") : Record.StateJson) &&
         sqlite3_step(Statement) == SQLITE_DONE;
 
-    const FString SqlError = bSucceeded ? FString() : LastError(TEXT("Upsert Heroic Record"));
+    const bool bSucceeded = bStepped && sqlite3_changes(Database) == 1;
+    const FString SqlError = bSucceeded ? FString() :
+        (bStepped ? TEXT("Heroic Record requires the source character's canonical death and immutable origin.") :
+            LastError(TEXT("Upsert Heroic Record")));
     sqlite3_finalize(Statement);
 
     if (!bSucceeded)
@@ -714,7 +720,7 @@ bool FOGSQLiteWorldStore::UpsertHeroicRecord(
         return Fail(SqlError);
     }
 
-    if (bOwnTransaction && !CommitTransaction(OutError))
+    if (!CommitTransaction(OutError))
     {
         FString RollbackError;
         RollbackTransaction(RollbackError);

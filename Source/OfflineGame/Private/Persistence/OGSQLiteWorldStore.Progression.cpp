@@ -397,7 +397,7 @@ bool FOGSQLiteWorldStore::UpsertFactorInstance(
     if (!Factor.FactorInstanceId.IsValid() ||
         !Factor.OwnerEntityId.IsValid() ||
         !Factor.FactorId.IsValid() ||
-        Factor.AcquiredWorldTick < 0 ||
+        CreatedWorldTick < 0 || Factor.AcquiredWorldTick < 0 ||
         !IsBpsValid(Factor.PurityBps) ||
         !IsBpsValid(Factor.MaturityBps) ||
         !IsBpsValid(Factor.CompletenessBps) ||
@@ -408,25 +408,19 @@ bool FOGSQLiteWorldStore::UpsertFactorInstance(
         return false;
     }
 
-    const bool bOwnTransaction =
-        !bTransactionActive;
-    if (bOwnTransaction &&
-        !BeginTransaction(OutError))
+    // Always own a frame, including a savepoint inside an enclosing action.
+    if (!BeginTransaction(OutError))
     {
         return false;
     }
 
     auto Fail =
-        [this, bOwnTransaction, &OutError](
+        [this, &OutError](
             const FString& Error)
         {
             OutError = Error;
-            if (bOwnTransaction)
-            {
-                FString RollbackError;
-                RollbackTransaction(
-                    RollbackError);
-            }
+            FString RollbackError;
+            RollbackTransaction(RollbackError);
             return false;
         };
 
@@ -452,12 +446,13 @@ bool FOGSQLiteWorldStore::UpsertFactorInstance(
         "owner_entity_id = excluded.owner_entity_id, "
         "factor_content_id = excluded.factor_content_id, "
         "source_entity_id = excluded.source_entity_id, "
-        "acquired_world_tick = excluded.acquired_world_tick, "
+        "acquired_world_tick = factor_instances.acquired_world_tick, "
         "purity_bps = excluded.purity_bps, "
         "maturity_bps = excluded.maturity_bps, "
         "completeness_bps = excluded.completeness_bps, "
         "expression_weight_bps = excluded.expression_weight_bps, "
-        "state_json = excluded.state_json;";
+        "state_json = excluded.state_json "
+        "WHERE factor_instances.acquired_world_tick = excluded.acquired_world_tick;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -514,14 +509,12 @@ bool FOGSQLiteWorldStore::UpsertFactorInstance(
                 ? TEXT("{}")
                 : Factor.StateJson);
 
-    const bool bSucceeded =
-        bBound &&
-        sqlite3_step(Statement) ==
-            SQLITE_DONE;
-    const FString SqlError =
-        bSucceeded
-            ? FString()
-            : LastError(TEXT("Upsert Factor instance"));
+    const bool bStepped =
+        bBound && sqlite3_step(Statement) == SQLITE_DONE;
+    const bool bSucceeded = bStepped && sqlite3_changes(Database) == 1;
+    const FString SqlError = bSucceeded ? FString() :
+        (bStepped ? TEXT("Factor acquisition chronology is immutable.") :
+            LastError(TEXT("Upsert Factor instance")));
     sqlite3_finalize(Statement);
 
     if (!bSucceeded)
@@ -529,8 +522,7 @@ bool FOGSQLiteWorldStore::UpsertFactorInstance(
         return Fail(SqlError);
     }
 
-    if (bOwnTransaction &&
-        !CommitTransaction(OutError))
+    if (!CommitTransaction(OutError))
     {
         FString RollbackError;
         RollbackTransaction(
@@ -603,11 +595,15 @@ bool FOGSQLiteWorldStore::TryReadFactorInstance(
                 Statement,
                 1));
 
-        if (!OwnerId.IsValid() ||
-            !FactorId.IsValid())
+        if (!OwnerId.IsValid() || !FactorId.IsValid() ||
+            !OGSQLiteExactInteger::InRange(Statement, 3, 0, MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement, 4, 0, 10000) ||
+            !OGSQLiteExactInteger::InRange(Statement, 5, 0, 10000) ||
+            !OGSQLiteExactInteger::InRange(Statement, 6, 0, 10000) ||
+            !OGSQLiteExactInteger::InRange(Statement, 7, 0, 10000))
         {
             OutError =
-                TEXT("Stored Factor contains invalid owner/content IDs.");
+                TEXT("Stored Factor contains invalid owner/content IDs or noncanonical numerical state.");
             sqlite3_finalize(Statement);
             return false;
         }

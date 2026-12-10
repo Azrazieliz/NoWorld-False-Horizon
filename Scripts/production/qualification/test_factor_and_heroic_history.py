@@ -1,0 +1,60 @@
+"""Exercise actual guarded Factor and Heroic Record write SQL."""
+from pathlib import Path
+import json
+import re
+import sqlite3
+import unittest
+
+ROOT = Path(__file__).resolve().parents[3]
+STORE = ROOT / "Source/OfflineGame/Private/Persistence"
+MIGRATIONS = ROOT / "Database/Migrations"
+
+def sql(file, name):
+    source = (STORE / file).read_text(encoding="utf-8")
+    body = source.split("bool FOGSQLiteWorldStore::" + name + "(",1)[1]
+    literals = re.search(r"const char\* Sql =\s*(.*?);\s*\n", body, re.S).group(1)
+    return "".join(json.loads(x) for x in re.findall(r'"(?:[^"\\]|\\.)*"', literals))
+
+class ProgressionHistoryTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.execute("PRAGMA foreign_keys=ON")
+        for path in sorted(MIGRATIONS.glob("*.sql")):
+            self.db.executescript(path.read_text(encoding="utf-8"))
+        self.db.executemany("INSERT INTO entities(id,kind,created_world_tick) VALUES(?,'test',0)",
+                            [(x,) for x in ("owner","other","factor","record")])
+
+    def changes(self, statement, params):
+        self.db.execute(statement, params)
+        return self.db.execute("SELECT changes()").fetchone()[0]
+
+    def test_factor_tick_cannot_be_rewritten_but_growth_remains_possible(self):
+        write = sql("OGSQLiteWorldStore.Progression.cpp","UpsertFactorInstance")
+        original = ("factor","owner","dragon",None,10,5000,0,5000,1000,"{}")
+        self.assertEqual(self.changes(write, original),1)
+        updated = list(original)
+        updated[4] = 9
+        self.assertEqual(self.changes(write,updated),0)
+        updated[4],updated[6],updated[8] = 10,8000,2000
+        self.assertEqual(self.changes(write,updated),1)
+        self.assertEqual(self.db.execute("SELECT acquired_world_tick,maturity_bps,expression_weight_bps FROM factor_instances").fetchone(),(10,8000,2000))
+
+    def test_heroic_death_proof_and_immutable_origin(self):
+        self.db.executemany("INSERT INTO world_events(event_id,event_type,world_tick,primary_entity_id) VALUES(?,?,?,?)",
+            [("rumor","rumor.heard",9,"owner"),("death","character.death",20,"owner"),("otherdeath","character.death",20,"other"),("laterdeath","character.death",50,"owner")])
+        write = sql("OGSQLiteWorldStore.CharacterKnowledge.cpp","UpsertHeroicRecord")
+        original = ("record","owner","identity","death",25,"pattern","locked","{}")
+        for field,value in ((3,"rumor"),(3,"otherdeath"),(3,"laterdeath"),(3,"absent"),(4,19)):
+            candidate = list(original); candidate[field] = value
+            self.assertEqual(self.changes(write,candidate),0)
+        self.assertEqual(self.changes(write,original),1)
+        for field,value in ((2,"wrong"),(4,26)):
+            candidate = list(original); candidate[field] = value
+            self.assertEqual(self.changes(write,candidate),0)
+        self.assertEqual(self.changes(write,(*original[:5],"newpattern","unlocked",'{"evolved":true}')),1)
+        self.assertEqual(self.db.execute("SELECT source_world_entity_id,identity_content_id,death_event_id,created_world_tick,pattern_content_id FROM heroic_records").fetchone(),("owner","identity","death",25,"newpattern"))
+        self.assertEqual(self.db.execute("SELECT event_type,world_tick FROM world_events WHERE event_id='death'").fetchone(),("character.death",20))
+
+if __name__ == "__main__":
+    unittest.main()

@@ -353,6 +353,19 @@ bool FOGKnowledgePromotionAdultHeroicStateTest::RunTest(
     AdultRuntime.UpdatedWorldTick = 25;
     TestTrue(TEXT("Persist mutable adult context without maturity gate"), Service.SetAdultRuntimeContext(AdultRuntime, Error));
 
+    FOGEntityId RejectedRecord;
+    const FOGContentId HeroicIdentity(TEXT("test:identity.heroic_npc"));
+    const FOGContentId HeroicPattern(TEXT("test:heroic_pattern.last_stand"));
+    TestFalse(TEXT("A rumor cannot authorize Heroification"),
+        Service.CreateHeroicRecord(NpcId, HeroicIdentity, RumorEvent.EventId,
+            HeroicPattern, 41, RejectedRecord, Error));
+    TestFalse(TEXT("Another character's death cannot authorize Heroification"),
+        Service.CreateHeroicRecord(ObserverId, HeroicIdentity, DeathEvent.EventId,
+            HeroicPattern, 41, RejectedRecord, Error));
+    TestFalse(TEXT("Heroification cannot precede death"),
+        Service.CreateHeroicRecord(NpcId, HeroicIdentity, DeathEvent.EventId,
+            HeroicPattern, 39, RejectedRecord, Error));
+
     FOGEntityId HeroicRecordId;
     TestTrue(
         TEXT("Create Heroic Record from canonical death"),
@@ -371,6 +384,12 @@ bool FOGKnowledgePromotionAdultHeroicStateTest::RunTest(
     TestTrue(TEXT("Heroic Record persists"), bFound);
     TestTrue(TEXT("Heroic Record points to canonical source death"), Heroic.DeathEventId == DeathEvent.EventId);
     TestTrue(TEXT("Heroic creation preserves source entity identity"), Heroic.SourceWorldEntityId == NpcId);
+    FOGHeroicRecord Retargeted = Heroic;
+    Retargeted.IdentityId = FOGContentId(TEXT("test:identity.unrelated"));
+    TestFalse(TEXT("Heroic origin cannot be rewritten"),
+        Store.UpsertHeroicRecord(Retargeted, Retargeted.CreatedWorldTick, Error));
+    TestTrue(TEXT("Read retained Heroic origin"), Store.TryReadHeroicRecord(HeroicRecordId, bFound, Heroic, Error));
+    TestTrue(TEXT("Rejected rewrite preserves Identity"), Heroic.IdentityId == HeroicIdentity);
 
     FOGKnowledgeFactRecord PersistedFact;
     bFound = false;
