@@ -415,7 +415,7 @@ private:
     void RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntityId& Source,const FOGEntityId& Target,
         const FOGContentId& Skill,const FOGNativeEffectInstance& Instance,const TCHAR* Reason);
     FOGLargeNumber AbsorbNativeBarriers(const FOGEntityId& Target,FOGLargeNumber& Amount);
-    int64 NativeEffectActionDelay(const FOGCombatUnitState& Source,int64 Delay) const;
+    bool NativeEffectActionDelay(const FOGCombatUnitState& Source,int64 Delay,int64& OutDelay,FString& Error) const;
     bool bRequireNativeExecutors=false;
     int64 NativeAbilityRevision=0;
     TMap<FString,FOGNativeAbilityDefinition> NativeAbilities;
@@ -511,8 +511,8 @@ private:
     void TryResolveApprovedLuminousAllyCovenant(
         const FOGEntityId& TargetUnitId);
 
-    void ShiftNativeActionValue(FOGCombatUnitState& Target, int64 SignedDelta,
-        TArray<FOGCombatTimelineChange>& Changes);
+    bool ShiftNativeActionValue(FOGCombatUnitState& Target, int64 SignedDelta,
+        TArray<FOGCombatTimelineChange>& Changes,FString& Error);
     FOGCombatUnitState* FindMutableUnit(const FOGEntityId& UnitId);
     const FOGCombatUnitState* FindUnit(const FOGEntityId& UnitId) const;
     const FOGTurnTeamState* FindTeam(int32 TeamIndex) const;
@@ -529,10 +529,12 @@ private:
     bool IsBattlefieldLaneOccupied(
         int32 TeamIndex,
         int32 BattlefieldLane) const;
-    void PromoteIntoLane(
+    bool PromoteIntoLane(
         FOGCombatUnitState& Unit,
         int32 BattlefieldLane,
-        const TCHAR* Reason);
+        const TCHAR* Reason,FString& Error);
+    bool ResolvePendingReplacementsMutating(FString& Error);
+    bool CompleteTriggeredActionMutating(int64 QueueSequence,FString& Error);
 
     void QueueTriggerEvent(
         FName EventType,

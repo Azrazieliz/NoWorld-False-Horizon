@@ -319,7 +319,7 @@ bool FOGTurnBattle::ExecuteNativeAbility(const FOGResolvedCombatAction& Action, 
     {
         for (const FOGEntityId& Id : Action.TargetUnitIds)
             if (auto* Target = FindMutableUnit(Id); Target && IsNativeAbilityTarget(Action, Source, *Target, *Definition))
-                ShiftNativeActionValue(*Target, Definition->TurnActionValueDelta, TimelineChanges);
+                if (!ShiftNativeActionValue(*Target,Definition->TurnActionValueDelta,TimelineChanges,Error)) return false;
     }
     if (State.ExecutionMode==EOGCombatExecutionMode::World && FindWorldAbility(Source,Action.SkillId))
     {

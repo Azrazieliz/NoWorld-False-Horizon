@@ -238,7 +238,7 @@ bool FOGTurnBattle::CompleteWorldOwnerAction(const FOGResolvedCombatAction& Root
     const int64 Sequence=Log.GetNextSequence(); Log.Append(MoveTemp(Event));
     QueueTriggerEvent(TEXT("OnActionResolved"),Root.SourceUnitId,Root.TargetUnitIds.IsEmpty()?FOGEntityId():Root.TargetUnitIds[0],Root.SkillId,Sequence);
     QueueTriggerEvent(TEXT("OnOwnerActionEnd"),Root.SourceUnitId,Root.SourceUnitId,Root.SkillId,Sequence);
-    FlushTriggerRuntimeQueueToBattleQueue(); return ResolveNativeReactions(Error,RootActivations) && ResolvePendingReplacements(Error);
+    FlushTriggerRuntimeQueueToBattleQueue(); return ResolveNativeReactions(Error,RootActivations) && ResolvePendingReplacementsMutating(Error);
 }
 bool FOGTurnBattle::FinishWorldAbility(const FOGEntityId& Id,FString& Error)
 {
@@ -256,7 +256,7 @@ bool FOGTurnBattle::FinishWorldAbility(const FOGEntityId& Id,FString& Error)
         if (!Allowed) return CancelWorldAbilityMutating(Id,Error);
     }
     const auto Cast=*Found; WorldCasts.Remove(Id);
-    auto* Source=FindMutableUnit(Cast.Root.SourceUnitId); if (!Source || !Source->CanAct()) return ResolvePendingReplacements(Error);
+    auto* Source=FindMutableUnit(Cast.Root.SourceUnitId); if (!Source || !Source->CanAct()) return ResolvePendingReplacementsMutating(Error);
     auto Root=Cast.Root; Root.TargetUnitIds=Cast.ContactTargets;
     if (Cast.bCostsPaid)
     {
@@ -285,7 +285,7 @@ bool FOGTurnBattle::CancelWorldAbilityMutating(const FOGEntityId& Id,FString& Er
     }
     if (Cast.Specification.bCancelledCastCountsAsOwnerAction && Owner && Owner->CanAct())
     { auto Activations=Cast.Activations; return CompleteWorldOwnerAction(Cast.Root,Error,&Activations); }
-    return ResolvePendingReplacements(Error);
+    return ResolvePendingReplacementsMutating(Error);
 }
 bool FOGTurnBattle::CancelWorldAbility(const FOGEntityId& Id,FString& Error)
 {

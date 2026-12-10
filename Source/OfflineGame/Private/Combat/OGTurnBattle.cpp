@@ -443,25 +443,23 @@ int32 FOGTurnBattle::SelectNextActingUnitIndex() const
     return BestIndex;
 }
 
-void FOGTurnBattle::ShiftNativeActionValue(FOGCombatUnitState& Target,
-    int64 SignedDelta, TArray<FOGCombatTimelineChange>& Changes)
+bool FOGTurnBattle::ShiftNativeActionValue(FOGCombatUnitState& Target,
+    int64 SignedDelta, TArray<FOGCombatTimelineChange>& Changes,FString& Error)
 {
-    if (!Target.IsLivingFieldTarget() || State.ExecutionMode != EOGCombatExecutionMode::Turn || SignedDelta == 0) return;
-    const int64 From = FMath::Max(Target.NextActionValue, State.CurrentActionValue);
-    const int64 Remaining = From - State.CurrentActionValue;
-    if (SignedDelta < -Remaining)
-        Target.NextActionValue = State.CurrentActionValue;
-    else if (SignedDelta > MAX_int64 - From)
-        Target.NextActionValue = MAX_int64;
-    else
-        Target.NextActionValue = From + SignedDelta;
-    if (From != Target.NextActionValue)
+    if (!Target.IsLivingFieldTarget() || State.ExecutionMode != EOGCombatExecutionMode::Turn || SignedDelta == 0) return true;
+    const int64 From=FMath::Max(Target.NextActionValue,State.CurrentActionValue);
+    int64 Shifted=0;
+    if (!OGCheckedCombatClock::TryShift(State.CurrentActionValue,Target.NextActionValue,SignedDelta,Shifted))
+    { Error=TEXT("Authored timeline shift exceeds the current Turn representation."); return false; }
+    Target.NextActionValue=Shifted;
+    if (From != Shifted)
     {
         FOGCombatTimelineChange& Change = Changes.AddDefaulted_GetRef();
         Change.ActorId = Target.UnitEntityId;
         Change.Before = From;
-        Change.After = Target.NextActionValue;
+        Change.After = Shifted;
     }
+    return true;
 }
 
 bool FOGTurnBattle::ValidateResolvedAction(const FOGResolvedCombatAction& Original,
@@ -595,12 +593,13 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
                 State.CurrentActionValue,
                 Source->NextActionValue);
 
-        int64 AuthoredDelay=NativeEffectActionDelay(*Source,FMath::Max<int64>(1,Action.ActionDelay));
+        int64 AuthoredDelay=0;
+        if (!NativeEffectActionDelay(*Source,FMath::Max<int64>(1,Action.ActionDelay),AuthoredDelay,OutError)) return false;
         if (const auto* M=FOGNativeCombatMechanisms::Find(*Source))
             if (M->BeforeSchedule) M->BeforeSchedule(*this,Action,*Source,AuthoredDelay);
         int64 AuthoredNext=0, BaselineNext=0;
         const int64 StandardDelay = FMath::Max<int64>(1, Action.ActionDelay);
-        if (!OGCheckedCombatClock::TryAdd(State.CurrentActionValue,AuthoredDelay,AuthoredNext) ||
+        if (AuthoredDelay<=0 || !OGCheckedCombatClock::TryAdd(State.CurrentActionValue,AuthoredDelay,AuthoredNext) ||
             !OGCheckedCombatClock::TryAdd(State.CurrentActionValue,StandardDelay,BaselineNext))
         { OutError=TEXT("Next Turn action exceeds the current timeline representation."); return false; }
         Source->NextActionValue=AuthoredNext;
@@ -668,7 +667,7 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
 
     if (OutstandingTriggeredActionSequences.IsEmpty())
     {
-        return ResolvePendingReplacements(OutError);
+        return ResolvePendingReplacementsMutating(OutError);
     }
 
     return true;
@@ -931,8 +930,15 @@ bool FOGTurnBattle::ChangePresence(
     return true;
 }
 
-bool FOGTurnBattle::ResolvePendingReplacements(
-    FString& OutError)
+bool FOGTurnBattle::ResolvePendingReplacements(FString& OutError)
+{
+    FOGTurnBattle Candidate=*this;
+    if (!Candidate.ResolvePendingReplacementsMutating(OutError)) return false;
+    *this=MoveTemp(Candidate);
+    return true;
+}
+
+bool FOGTurnBattle::ResolvePendingReplacementsMutating(FString& OutError)
 {
     OutError.Reset();
 
@@ -989,10 +995,7 @@ bool FOGTurnBattle::ResolvePendingReplacements(
                 FindPreferredDirectSuccessor(
                     *Defeated))
         {
-            PromoteIntoLane(
-                *Direct,
-                VacatedLane,
-                TEXT("direct_successor"));
+            if (!PromoteIntoLane(*Direct,VacatedLane,TEXT("direct_successor"),OutError)) return false;
         }
     }
 
@@ -1031,10 +1034,7 @@ bool FOGTurnBattle::ResolvePendingReplacements(
                 continue;
             }
 
-            PromoteIntoLane(
-                *Fallback,
-                LaneIndex,
-                TEXT("cross_lane_rebalance"));
+            if (!PromoteIntoLane(*Fallback,LaneIndex,TEXT("cross_lane_rebalance"),OutError)) return false;
         }
     }
 
@@ -1087,9 +1087,15 @@ bool FOGTurnBattle::ResolveRankSuppressionMultiplier(
         OutError);
 }
 
-bool FOGTurnBattle::CompleteTriggeredAction(
-    int64 QueueSequence,
-    FString& OutError)
+bool FOGTurnBattle::CompleteTriggeredAction(int64 QueueSequence,FString& OutError)
+{
+    FOGTurnBattle Candidate=*this;
+    if (!Candidate.CompleteTriggeredActionMutating(QueueSequence,OutError)) return false;
+    *this=MoveTemp(Candidate);
+    return true;
+}
+
+bool FOGTurnBattle::CompleteTriggeredActionMutating(int64 QueueSequence,FString& OutError)
 {
     OutError.Reset();
 
@@ -1108,8 +1114,7 @@ bool FOGTurnBattle::CompleteTriggeredAction(
 
     if (OutstandingTriggeredActionSequences.IsEmpty())
     {
-        return ResolvePendingReplacements(
-            OutError);
+        return ResolvePendingReplacementsMutating(OutError);
     }
 
     return true;
@@ -1310,19 +1315,17 @@ bool FOGTurnBattle::IsBattlefieldLaneOccupied(
         });
 }
 
-void FOGTurnBattle::PromoteIntoLane(
+bool FOGTurnBattle::PromoteIntoLane(
     FOGCombatUnitState& Unit,
     int32 BattlefieldLane,
-    const TCHAR* Reason)
+    const TCHAR* Reason,FString& Error)
 {
-    Unit.Presence =
-        EOGCombatPresence::Active;
-    Unit.OccupiedLaneIndex =
-        BattlefieldLane;
-
-    const int64 EntryDelay = FMath::Max<int64>(1, Unit.DefaultActionDelay);
-    const int64 EntryValue = State.CurrentActionValue + FMath::Min(EntryDelay, MAX_int64 - State.CurrentActionValue);
-    Unit.NextActionValue = FMath::Max(Unit.NextActionValue, EntryValue);
+    int64 EntryValue=0;
+    if (!OGCheckedCombatClock::TryAdd(State.CurrentActionValue,FMath::Max<int64>(1,Unit.DefaultActionDelay),EntryValue))
+    { Error=TEXT("Reserve entry exceeds the current Turn representation."); return false; }
+    Unit.Presence=EOGCombatPresence::Active;
+    Unit.OccupiedLaneIndex=BattlefieldLane;
+    Unit.NextActionValue=FMath::Max(Unit.NextActionValue,EntryValue);
 
     const int64 EntrySequence =
         Log.GetNextSequence();
@@ -1347,6 +1350,7 @@ void FOGTurnBattle::PromoteIntoLane(
         Unit.UnitEntityId,
         FOGContentId(),
         EntrySequence);
+    return true;
 }
 
 void FOGTurnBattle::QueueTriggerEvent(

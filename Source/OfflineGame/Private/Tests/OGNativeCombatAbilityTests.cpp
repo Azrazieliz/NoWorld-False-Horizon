@@ -603,6 +603,46 @@ bool FOGNativeClockBoundaryTest::RunTest(const FString&)
     TestEqual(TEXT("Rejected scheduling preserves log"),Timeline.GetLog().GetNextSequence(),Before);
     TestEqual(TEXT("Rejected scheduling preserves clock"),Timeline.GetState().CurrentActionValue,int64(MAX_int64-50));
     TestTrue(TEXT("Rejected scheduling preserves HP"),Timeline.GetState().Units[1].CurrentHp==Enemy.CurrentHp);
+
+    int64 Scaled=0;
+    TestTrue(TEXT("Full-width authored speed ratio preserves floor"),
+        OGCheckedCombatClock::TryScaleDelay<int64>(MAX_int64,10000,10800,Scaled));
+    TestEqual(TEXT("Exact speed projection"),Scaled,int64(8540159293384051673LL));
+    TestFalse(TEXT("Unrepresentable effective delay rejects"),
+        OGCheckedCombatClock::TryScaleDelay<int64>(MAX_int64,2,1,Scaled));
+    TestTrue(TEXT("Earliest signed shift clamps to the actual clock"),
+        OGCheckedCombatClock::TryShift<int64>(100,200,MIN_int64,Scaled));
+    TestEqual(TEXT("Clamp to now, not a negative timestamp"),Scaled,int64(100));
+
+    auto ShiftEnemy=Enemy; ShiftEnemy.NextActionValue=MAX_int64-2;
+    FOGTurnBattle Shift; if (!Shift.Initialize(NativeInitial(Source,{ShiftEnemy}),Error)) return false;
+    Shift.RequireNativeActionExecutors(true);
+    auto ShiftDefinition=NativeStrike(Source); ShiftDefinition.TurnActionValueDelta=3;
+    if (!Shift.RegisterNativeAbility(ShiftDefinition,Error)) return false;
+    const auto ShiftBefore=Shift.GetLog().GetNextSequence();
+    TestFalse(TEXT("Overflowing authored shift rolls back earlier damage"),
+        Shift.ApplyResolvedAction(NativeAction(Source,ShiftEnemy.UnitEntityId),Error));
+    TestEqual(TEXT("Shift failure preserves log"),Shift.GetLog().GetNextSequence(),ShiftBefore);
+    TestEqual(TEXT("Shift failure preserves target deadline"),Shift.GetState().Units[1].NextActionValue,MAX_int64-2);
+    TestTrue(TEXT("Shift failure preserves HP"),Shift.GetState().Units[1].CurrentHp==ShiftEnemy.CurrentHp);
+
+    auto Active=Enemy; Active.CurrentHp=FOGLargeNumber::FromInt64(100); Active.NextActionValue=MAX_int64-5;
+    auto Reserve=NativeTestUnit(1,TEXT("test:clock.reserve"));
+    Reserve.Presence=EOGCombatPresence::Reserve; Reserve.NextActionValue=MAX_int64-1;
+    auto Fast=Source; Fast.DefaultActionDelay=1; Fast.NextActionValue=MAX_int64-10;
+    auto Succession=NativeInitial(Fast,{Active,Reserve});
+    Succession.CurrentActionValue=MAX_int64-10;
+    Succession.Teams[1].Lanes.SetNum(1);
+    Succession.Teams[1].Lanes[0].OrderedUnitIds.Add(Reserve.UnitEntityId);
+    FOGTurnBattle Entry; if (!Entry.Initialize(Succession,Error)) { AddError(Error); return false; }
+    Entry.RequireNativeActionExecutors(true);
+    if (!Entry.RegisterNativeAbility(NativeStrike(Fast),Error)) return false;
+    const auto EntryBefore=Entry.GetLog().GetNextSequence();
+    TestFalse(TEXT("Unrepresentable successor deadline rejects the detached action"),
+        Entry.ApplyResolvedAction(NativeAction(Fast,Active.UnitEntityId),Error));
+    TestEqual(TEXT("Failed succession preserves journal"),Entry.GetLog().GetNextSequence(),EntryBefore);
+    TestTrue(TEXT("Failed succession preserves active HP"),Entry.GetState().Units[1].CurrentHp==Active.CurrentHp);
+    TestTrue(TEXT("Failed succession preserves reserve"),Entry.GetState().Units[2].Presence==EOGCombatPresence::Reserve);
     return true;
 }
 

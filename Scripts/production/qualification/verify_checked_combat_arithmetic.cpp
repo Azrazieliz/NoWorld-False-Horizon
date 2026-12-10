@@ -2,6 +2,7 @@
 // g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -I Source/OfflineGame/Public/Math Scripts/production/qualification/verify_checked_combat_arithmetic.cpp -o /tmp/noworld-arithmetic && /tmp/noworld-arithmetic
 // Requires a compiler supporting __int128 for the independent clock oracle.
 #include "OGCheckedCombatClock.h"
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <iostream>
@@ -29,6 +30,31 @@ static void VerifyClocks() {
         I a=static_cast<I>(rng()&static_cast<std::uint64_t>(M));
         I b=static_cast<I>(rng()&static_cast<std::uint64_t>(M));
         check(a,b); check(M-(a%10000),b%10001); check(M-(a%10000),M-(b%10000));
+    }
+    auto shift=[&](I current,I scheduled,I delta){
+        I out=123;
+        const __int128 from=std::max(static_cast<__int128>(current),static_cast<__int128>(scheduled));
+        const __int128 expected=std::max(static_cast<__int128>(current),from+delta);
+        const bool ok=current>=0 && scheduled>=0 && expected<=M;
+        assert(OGCheckedCombatClock::TryShift(current,scheduled,delta,out)==ok);
+        assert(ok ? static_cast<__int128>(out)==expected : out==123); checks+=2;
+    };
+    auto scale=[&](I delay,int numerator,int denominator){
+        I out=123;
+        const bool valid=delay>0 && numerator>0 && denominator>0;
+        const __int128 expected=valid?std::max<__int128>(1,static_cast<__int128>(delay)*numerator/denominator):0;
+        const bool ok=valid && expected<=M;
+        assert(OGCheckedCombatClock::TryScaleDelay(delay,numerator,denominator,out)==ok);
+        assert(ok ? static_cast<__int128>(out)==expected : out==123); checks+=2;
+    };
+    for(auto a:edges)for(auto b:edges)for(auto d:edges)shift(a,b,d);
+    int ratios[]={-1,0,1,2,9000,9200,10000,10800,2147483647};
+    for(auto a:edges)for(auto n:ratios)for(auto d:ratios)scale(a,n,d);
+    for(int i=0;i<100000;++i){
+        I a=static_cast<I>(rng()&static_cast<std::uint64_t>(M)),b=static_cast<I>(rng()&static_cast<std::uint64_t>(M));
+        shift(a,b,static_cast<I>(rng()&static_cast<std::uint64_t>(M)));
+        shift(a,b,-static_cast<I>(rng()&static_cast<std::uint64_t>(M)));
+        scale(a,static_cast<int>(rng()%2147483647ULL)+1,static_cast<int>(rng()%2147483647ULL)+1);
     }
     std::cout << checks << " assertions passed\n";
 }

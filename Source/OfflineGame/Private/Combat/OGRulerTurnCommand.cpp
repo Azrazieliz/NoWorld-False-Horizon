@@ -108,7 +108,7 @@ bool FOGTurnBattle::ApplyRulerCommand(const FOGEntityId& Ruler,
     {
         for (const FOGEntityId& Target : Targets)
             if (auto* Unit = FindMutableUnit(Target))
-                ShiftNativeActionValue(*Unit, Definition.ActionValueDelta, Event.TimelineChanges);
+                if (!ShiftNativeActionValue(*Unit,Definition.ActionValueDelta,Event.TimelineChanges,Error)) return false;
         if (Event.TimelineChanges.IsEmpty())
         {
             Error = TEXT("This command would leave the current timeline unchanged.");
@@ -159,7 +159,7 @@ bool FOGTurnBattle::ApplyRulerCommand(const FOGEntityId& Ruler,
             QueueTriggerEvent(OGCombatEventNames::ReserveEntry(), Withdrawn, Withdrawn, Definition.DefinitionId,
                 Log.GetNextSequence() - 1);
         }
-        PromoteIntoLane(*Unit, Lane->LaneIndex, TEXT("ruler_command"));
+        if (!PromoteIntoLane(*Unit,Lane->LaneIndex,TEXT("ruler_command"),Error)) return false;
     }
     else if (Definition.Effect == EOGRulerTurnCommandEffect::FieldAttack)
     {
@@ -185,7 +185,7 @@ bool FOGTurnBattle::ApplyRulerCommand(const FOGEntityId& Ruler,
     }
     Log.Append(MoveTemp(Event));
     FlushTriggerRuntimeQueueToBattleQueue();
-    if (!ResolveNativeReactions(Error) || !ResolvePendingReplacements(Error)) return false;
+    if (!ResolveNativeReactions(Error) || !ResolvePendingReplacementsMutating(Error)) return false;
     FlushTriggerRuntimeQueueToBattleQueue();
     if (!ResolveNativeReactions(Error)) return false;
     State.RulerCommandUses.Add(Definition.DefinitionId,NextUses);

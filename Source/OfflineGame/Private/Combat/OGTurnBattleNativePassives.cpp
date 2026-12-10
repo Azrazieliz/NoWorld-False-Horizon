@@ -235,7 +235,7 @@ bool FOGTurnBattle::ResolveNativeReactions(FString& Error,TMap<FString,int32>* R
             NativeReactionProof.Reset();
         }
         LastNativeReactions.Add(MoveTemp(Record));
-        if (!CompleteTriggeredAction(Q.QueueSequence,Error)) return false;
+        if (!CompleteTriggeredActionMutating(Q.QueueSequence,Error)) return false;
     }
     if (bRequireNativeExecutors && !OutstandingTriggeredActionSequences.IsEmpty())
     { Error=TEXT("An existing trigger has no installed automatic native executor; its registration requires a concrete source action binding."); return false; }

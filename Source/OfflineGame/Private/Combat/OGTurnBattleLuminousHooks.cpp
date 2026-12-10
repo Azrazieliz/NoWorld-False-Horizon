@@ -35,7 +35,7 @@ void FOGTurnBattle::ApplyLuminousBeforeSchedule(const FOGResolvedCombatAction& A
     if(const FLuminousBaseBattleRuntime* S=
            LegacyLuminousState().LuminousBaseStates.Find(Source.UnitEntityId))
         if(S->bAttunementActive && !S->bDayAttunement)
-            AuthoredDelay=FMath::Max<int64>(1,AuthoredDelay*10000/10800);
+            AuthoredDelay=FMath::Max<int64>(1,(AuthoredDelay/10800)*10000+(AuthoredDelay%10800)*10000/10800);
     if(Action.SkillId==FOGContentId(
             TEXT("combat:luminous_valentine.base.skill.scarlet_cadence")))
         if(FLuminousBaseBattleRuntime* S=
@@ -43,7 +43,7 @@ void FOGTurnBattle::ApplyLuminousBeforeSchedule(const FOGResolvedCombatAction& A
             if(S->bNextScarletCadenceDelayReduction)
             {
                 AuthoredDelay=FMath::Max<int64>(1,
-                    AuthoredDelay*9000/10000);
+                    (AuthoredDelay/10000)*9000+(AuthoredDelay%10000)*9000/10000);
                 S->bNextScarletCadenceDelayReduction=false;
             }
 }
@@ -61,7 +61,7 @@ void FOGTurnBattle::ApplyLuminousAfterOwnerAction(const FOGResolvedCombatAction&
                 const int64 Remaining=FMath::Max<int64>(
                     1,Source.NextActionValue-State.CurrentActionValue);
                 Source.NextActionValue=State.CurrentActionValue+
-                    FMath::Max<int64>(1,Remaining*9200/10000);
+                    FMath::Max<int64>(1,(Remaining/10000)*9200+(Remaining%10000)*9200/10000);
                 Alter->bPursuitDelayPending=false;
             }
 }

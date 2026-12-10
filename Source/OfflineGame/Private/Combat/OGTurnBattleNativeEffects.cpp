@@ -1,3 +1,4 @@
+#include "Math/OGCheckedCombatClock.h"
 #include "Combat/OGTurnBattle.h"
 #include "Random/OGDeterministicRng.h"
 #include "Dom/JsonObject.h"
@@ -80,15 +81,13 @@ FOGCombatStats FOGTurnBattle::GetNativeEffectiveStats(const FOGEntityId& UnitId)
     }
     return Result;
 }
-int64 FOGTurnBattle::NativeEffectActionDelay(const FOGCombatUnitState& Source,int64 Delay) const
+bool FOGTurnBattle::NativeEffectActionDelay(const FOGCombatUnitState& Source,int64 Delay,int64& OutDelay,FString& Error) const
 {
     const int32 Base=Source.Stats.Speed,Effective=FMath::Max(1,GetNativeEffectiveStats(Source.UnitEntityId).Speed);
-    if (Base<=0 || Effective<=0 || Base==Effective) return Delay;
-    // Divide first: the continuous timeline remains integral without overflowing Delay * Speed.
-    const int64 Whole=Delay/Effective;
-    const int64 Remainder=(Delay%Effective)*static_cast<int64>(Base)/Effective;
-    if (Whole>(MAX_int64-Remainder)/Base) return MAX_int64;
-    return FMath::Max<int64>(1,Whole*Base+Remainder);
+    if (Base<=0 || Effective<=0 || Base==Effective) { OutDelay=Delay; return true; }
+    if (!OGCheckedCombatClock::TryScaleDelay(Delay,Base,Effective,OutDelay))
+    { Error=TEXT("Effective action delay exceeds the current Turn representation."); return false; }
+    return true;
 }
 bool FOGTurnBattle::HasNativeEffect(const FOGEntityId& UnitId,const FOGContentId& Id,bool Family) const
 {
