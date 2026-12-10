@@ -40,6 +40,19 @@ class ProgressionHistoryTests(unittest.TestCase):
         self.assertEqual(self.changes(write,updated),1)
         self.assertEqual(self.db.execute("SELECT acquired_world_tick,maturity_bps,expression_weight_bps FROM factor_instances").fetchone(),(10,8000,2000))
 
+    def test_raw_grand_seat_requires_crown_and_exact_appointment(self):
+        write = sql("OGSQLiteWorldStore.Progression.cpp", "UpsertGrandClassSeat")
+        seat = ("sword", "owner", 20, "active", "{}")
+        self.assertEqual(self.changes(write, seat), 0)
+        self.db.execute("INSERT INTO entity_classes(owner_entity_id,class_content_id,attained_tier,recognized_world_tick,updated_world_tick) VALUES (?,?,?,?,?)", ("owner","sword","crown",10,21))
+        self.assertEqual(self.changes(write, seat), 0)
+        admitted = ("sword","owner",21,"active","{}")
+        self.assertEqual(self.changes(write, admitted), 1)
+        self.assertEqual(self.changes(write, ("sword","owner",22,"active","{}")), 0)
+        self.db.execute("UPDATE entity_classes SET updated_world_tick=30")
+        self.assertEqual(self.changes(write, (*admitted[:4],'{"mandate":"revised"}')), 1)
+        self.assertEqual(self.db.execute("SELECT appointed_world_tick, bearer_entity_id FROM grand_class_seats").fetchone(), (21,"owner"))
+
     def test_heroic_death_proof_and_immutable_origin(self):
         self.db.executemany("INSERT INTO world_events(event_id,event_type,world_tick,primary_entity_id) VALUES(?,?,?,?)",
             [("rumor","rumor.heard",9,"owner"),("death","character.death",20,"owner"),("otherdeath","character.death",20,"other"),("laterdeath","character.death",50,"owner")])

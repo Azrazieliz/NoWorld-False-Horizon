@@ -1245,12 +1245,20 @@ bool FOGSQLiteWorldStore::UpsertGrandClassSeat(
         "INSERT INTO grand_class_seats("
         "class_content_id, bearer_entity_id, appointed_world_tick, "
         "seat_state, mandate_state_json"
-        ") VALUES(?, ?, ?, ?, ?) "
+        " ) SELECT ?1, ?2, ?3, ?4, ?5 WHERE "
+        "EXISTS (SELECT 1 FROM grand_class_seats WHERE class_content_id = ?1 "
+        "AND bearer_entity_id = ?2 AND appointed_world_tick = ?3) OR "
+        "EXISTS (SELECT 1 FROM entity_classes WHERE class_content_id = ?1 "
+        "AND owner_entity_id = ?2 AND attained_tier = 'crown' "
+        "AND typeof(recognized_world_tick) = 'integer' AND recognized_world_tick >= 0 "
+        "AND typeof(updated_world_tick) = 'integer' AND updated_world_tick >= recognized_world_tick "
+        "AND updated_world_tick <= ?3) "
         "ON CONFLICT(class_content_id) DO UPDATE SET "
         "appointed_world_tick = grand_class_seats.appointed_world_tick, "
         "seat_state = excluded.seat_state, "
         "mandate_state_json = excluded.mandate_state_json "
-        "WHERE grand_class_seats.bearer_entity_id = excluded.bearer_entity_id;";
+        "WHERE grand_class_seats.bearer_entity_id = excluded.bearer_entity_id "
+        "AND grand_class_seats.appointed_world_tick = excluded.appointed_world_tick;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -1298,7 +1306,7 @@ bool FOGSQLiteWorldStore::UpsertGrandClassSeat(
     {
         OutError =
             bStepped
-                ? TEXT("Grand Class seat is occupied by another bearer; explicit vacancy is required.")
+                ? TEXT("Grand Class write requires attained Crown at appointment and immutable current bearer/appointment; explicit vacancy is required for succession.")
                 : LastError(TEXT("Upsert Grand Class seat"));
     }
 
@@ -1431,7 +1439,7 @@ bool FOGSQLiteWorldStore::DeleteGrandClassSeat(
             1,
             ClassId.ToString()) &&
         sqlite3_step(Statement) ==
-            SQLITE_DONE;
+            SQLITE_DONE && sqlite3_changes(Database) == 1;
 
     if (!bSucceeded)
     {

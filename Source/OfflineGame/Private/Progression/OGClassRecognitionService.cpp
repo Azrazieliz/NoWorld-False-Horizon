@@ -2,6 +2,78 @@
 
 #include "Events/OGWorldEvent.h"
 #include "Misc/ScopeExit.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+
+namespace
+{
+// Grand seats are current state; the existing canonical ledger survives vacancy.
+// Read every page needed to locate the latest event for this exact Class.
+bool CheckGrandChronology(IOGWorldStore& Store, const FOGContentId& ClassId,
+    int64 Tick, FString& Error)
+{
+    const FName Types[] = { FName(TEXT("class.grand_appointed")),
+        FName(TEXT("class.grand_vacated")), FName(TEXT("class.grand_mandate_updated")) };
+    for (const FName Type : Types)
+    {
+        FOGWorldEventCursor Before;
+        for (;;)
+        {
+            TArray<FOGWorldEvent> Events;
+            FOGWorldEventCursor Next;
+            if (!Store.ListWorldEventsPage(FOGEntityId(), Type, false, 128,
+                    Before, Events, Next, Error)) return false;
+            bool bMatched = false;
+            for (const FOGWorldEvent& Event : Events)
+            {
+                TSharedPtr<FJsonObject> Payload;
+                FString RecordedClass;
+                if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson), Payload) ||
+                    !Payload.IsValid() || !Payload->TryGetStringField(TEXT("class"), RecordedClass) ||
+                    !FOGContentId(RecordedClass).IsValid())
+                {
+                    Error = TEXT("Malformed retained Grand chronology; historical evidence requires recovery.");
+                    return false;
+                }
+                if (FOGContentId(RecordedClass) == ClassId)
+                {
+                    if (Event.WorldTick < 0 || Tick < Event.WorldTick)
+                    {
+                        Error = TEXT("Grand lifecycle cannot predate retained Class chronology.");
+                        return false;
+                    }
+                    bMatched = true;
+                    break;
+                }
+            }
+            if (bMatched || !Next.EventId.IsValid()) break;
+            if (Next.EventId == Before.EventId)
+            {
+                Error = TEXT("Grand history pagination failed to advance.");
+                return false;
+            }
+            Before = Next;
+        }
+    }
+    return true;
+}
+
+bool SetGrandEventPayload(FOGWorldEvent& Event, const FOGContentId& ClassId,
+    FName Reason, FString& Error)
+{
+    const TSharedRef<FJsonObject> Payload = MakeShared<FJsonObject>();
+    Payload->SetStringField(TEXT("class"), ClassId.ToString());
+    if (!Reason.IsNone()) Payload->SetStringField(TEXT("reason"), Reason.ToString());
+    if (!FJsonSerializer::Serialize(Payload, TJsonWriterFactory<>::Create(&Event.PayloadJson)))
+    {
+        Error = TEXT("Cannot serialize canonical Grand receipt.");
+        return false;
+    }
+    return true;
+}
+}
 
 bool FOGClassRecognitionService::RecognizeClass(
     const FOGEntityClassRecord& ClassState,
@@ -43,6 +115,8 @@ bool FOGClassRecognitionService::AppointGrandSeat(
             Store.RollbackTransaction(RollbackError);
         }
     };
+
+    if (!CheckGrandChronology(Store, ClassId, WorldTick, OutError)) return false;
 
     bool bClassFound = false;
     FOGEntityClassRecord ClassState;
@@ -115,22 +189,22 @@ bool FOGClassRecognitionService::AppointGrandSeat(
         return false;
     }
 
-    if (!bExistingSeat)
+    if (!bExistingSeat || ExistingSeat.SeatState != Seat.SeatState ||
+        ExistingSeat.MandateStateJson != Seat.MandateStateJson)
     {
         FOGWorldEvent Event;
         Event.EventId =
             FOGEntityId::NewId();
         Event.EventType =
-            FName(TEXT("class.grand_appointed"));
+            bExistingSeat ? FName(TEXT("class.grand_mandate_updated")) :
+                FName(TEXT("class.grand_appointed"));
         Event.WorldTick =
             WorldTick;
         Event.PrimaryEntity =
             BearerEntityId;
         Event.bChronicleEligible =
             true;
-        Event.PayloadJson = FString::Printf(
-            TEXT("{\"class\":\"%s\"}"),
-            *ClassId.ToString());
+        if (!SetGrandEventPayload(Event, ClassId, NAME_None, OutError)) return false;
 
         if (!Store.AppendWorldEvent(
                 Event,
@@ -179,6 +253,8 @@ bool FOGClassRecognitionService::VacateGrandSeat(
         }
     };
 
+    if (!CheckGrandChronology(Store, ClassId, WorldTick, OutError)) return false;
+
     bool bFound = false;
     FOGGrandClassSeatRecord Seat;
     if (!Store.TryReadGrandClassSeat(
@@ -220,10 +296,7 @@ bool FOGClassRecognitionService::VacateGrandSeat(
         Seat.BearerEntityId;
     Event.bChronicleEligible =
         true;
-    Event.PayloadJson = FString::Printf(
-        TEXT("{\"class\":\"%s\",\"reason\":\"%s\"}"),
-        *ClassId.ToString(),
-        *Reason.ToString());
+    if (!SetGrandEventPayload(Event, ClassId, Reason, OutError)) return false;
 
     if (!Store.AppendWorldEvent(
             Event,

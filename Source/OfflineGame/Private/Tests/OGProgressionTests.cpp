@@ -493,6 +493,10 @@ bool FOGClassCrownGrandSeatTest::RunTest(
     TestFalse(TEXT("Reject vacancy predating appointment"),
         Service.VacateGrandSeat(SwordClass, 29, FName(TEXT("succession")), Error));
 
+    TestTrue(TEXT("Update current mandate at a later tick"),
+        Service.AppointGrandSeat(SwordClass, FirstBearer, 35, TEXT("{\"mandate\":\"revised\"}"), Error));
+    TestFalse(TEXT("Reject vacancy before most recent mandate receipt"),
+        Service.VacateGrandSeat(SwordClass, 34, FName(TEXT("succession")), Error));
     TestTrue(
         TEXT("Vacate Grand seat explicitly"),
         Service.VacateGrandSeat(
@@ -501,6 +505,9 @@ bool FOGClassCrownGrandSeatTest::RunTest(
             FName(TEXT("succession")),
             Error));
 
+    TestFalse(TEXT("Reject retroactive successor after vacancy"),
+        Service.AppointGrandSeat(SwordClass, SecondBearer, 39, TEXT("{}"), Error));
+    TestFalse(TEXT("Raw vacancy must affect an existing seat"), Store.DeleteGrandClassSeat(SwordClass, Error));
     TestTrue(
         TEXT("Second Crown may then occupy Grand seat"),
         Service.AppointGrandSeat(
