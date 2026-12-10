@@ -1,5 +1,5 @@
-#include "Math/OGCheckedCombatClock.h"
 #include "Combat/OGTurnBattle.h"
+#include "Math/OGCheckedCombatClock.h"
 #include "Random/OGDeterministicRng.h"
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"

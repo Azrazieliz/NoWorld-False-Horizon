@@ -31,13 +31,27 @@ public:
     const FOGStorageItemFootprint* FindFootprint(const FOGContentId& Item) const;
 };
 
+/** Read-only reflected view of an actual canonical storage review.
+ * Confirmation remains a native revalidated service operation.
+ */
+USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGInventoryStorageMove
 {
-    FOGEntityId RulerId,ItemId,OwnerId,From,Destination;
-    FString FromName,DestinationName,Reason,ConfirmationToken;
-    int64 Amount=1;
-    bool bCanMove=false;
-    TMap<FName,int64> Before,After,Capacity;
+    GENERATED_BODY()
+    UPROPERTY(BlueprintReadOnly) FOGEntityId RulerId;
+    UPROPERTY(BlueprintReadOnly) FOGEntityId ItemId;
+    UPROPERTY(BlueprintReadOnly) FOGEntityId OwnerId;
+    UPROPERTY(BlueprintReadOnly) FOGEntityId From;
+    UPROPERTY(BlueprintReadOnly) FOGEntityId Destination;
+    UPROPERTY(BlueprintReadOnly) FString FromName;
+    UPROPERTY(BlueprintReadOnly) FString DestinationName;
+    UPROPERTY(BlueprintReadOnly) FString Reason;
+    UPROPERTY(BlueprintReadOnly) FString ConfirmationToken;
+    UPROPERTY(BlueprintReadOnly) int64 Amount=1;
+    UPROPERTY(BlueprintReadOnly) bool bCanMove=false;
+    UPROPERTY(BlueprintReadOnly) TMap<FName,int64> Before;
+    UPROPERTY(BlueprintReadOnly) TMap<FName,int64> After;
+    UPROPERTY(BlueprintReadOnly) TMap<FName,int64> Capacity;
 };
 
 class OFFLINEGAME_API FOGInventoryStorageService

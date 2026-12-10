@@ -7,11 +7,11 @@
 #include "UI/OGUiViewModels.h"
 #include "Runtime/OGPackageReportManagementRecords.h"
 #include "Objects/OGObjectActionDefinition.h"
+#include "World/OGInventoryStorageService.h"
 #include "OGGate12RulerSessionSubsystem.generated.h"
 
 class UOGGameCoreSubsystem;
 class IOGWorldStore;
-struct FOGInventoryStorageMove;
 class UOGGate12CharacterVisualCatalog;
 class AOGWorldPrototypeCharacter;
 struct FOGCharacterDevelopmentPreview;

@@ -623,7 +623,7 @@ bool FOGNativeClockBoundaryTest::RunTest(const FString&)
     TestFalse(TEXT("Overflowing authored shift rolls back earlier damage"),
         Shift.ApplyResolvedAction(NativeAction(Source,ShiftEnemy.UnitEntityId),Error));
     TestEqual(TEXT("Shift failure preserves log"),Shift.GetLog().GetNextSequence(),ShiftBefore);
-    TestEqual(TEXT("Shift failure preserves target deadline"),Shift.GetState().Units[1].NextActionValue,MAX_int64-2);
+    TestEqual(TEXT("Shift failure preserves target deadline"),Shift.GetState().Units[1].NextActionValue,int64(MAX_int64-2));
     TestTrue(TEXT("Shift failure preserves HP"),Shift.GetState().Units[1].CurrentHp==ShiftEnemy.CurrentHp);
 
     auto Active=Enemy; Active.CurrentHp=FOGLargeNumber::FromInt64(100); Active.NextActionValue=MAX_int64-5;
