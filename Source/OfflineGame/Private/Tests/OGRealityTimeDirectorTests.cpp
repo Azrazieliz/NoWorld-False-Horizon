@@ -2,6 +2,7 @@
 #include "World/OGRealityGraphService.h"
 #include "World/OGWorldDirectorService.h"
 #include "World/OGWorldTimeService.h"
+#include "Runtime/OGCanonicalClockRuntime.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -43,6 +44,95 @@ FString ValidDirectorProvenance(
         TEXT("\"participating_content_ids\":[\"test:character.alpha\"]}"),
         Reason);
 }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FOGCanonicalDueActionAtomicTest,
+    "OfflineGame.Core.Clock.DueActionConsequencesAreAtomic",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGCanonicalDueActionAtomicTest::RunTest(const FString& Parameters)
+{
+    const FString Directory = MakeRealityTimeTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory,true);
+    const FString Database = FPaths::Combine(Directory,TEXT("due-atomic.db"));
+    FOGSQLiteWorldStore Store;
+    FString Error;
+    if (!TestTrue(TEXT("Open isolated store"),Store.Open(Database,Error))) return false;
+    const FOGEntityId Scope=FOGEntityId::NewId(), Effect=FOGEntityId::NewId();
+    if (!TestTrue(TEXT("Persist scope"),PersistDirectorScope(Store,Scope,Error))) return false;
+    FOGCanonicalClockPolicy Policy;
+    Policy.PolicyId=TEXT("test.clock"); Policy.Version=1; Policy.RateDenominator=1;
+    Policy.WorldRateNumerator=2; Policy.RulerRateNumerator=1; Policy.OfflineRateNumerator=1;
+    Policy.TurnLocalRateDivisor=2; Policy.MaxDueActionsPerPump=4;
+    Policy.CalendarId=FOGContentId(TEXT("test:calendar.clock")); Policy.LocalTicksPerDay=1; Policy.DaysPerMonth=1;
+    FOGWorldDirectorService Director(Store);
+    FOGWorldDirectorScheduleRequest Request;
+    Request.ContentId=FOGContentId(TEXT("test:due.atomic"));
+    Request.EarliestStartWorldTick=1; Request.LatestStartWorldTick=1;
+    Request.DecisionProvenanceJson=ValidDirectorProvenance(TEXT("atomic failure injection"));
+    FOGWorldDirectorScheduleRecord Schedule;
+    if (!TestTrue(TEXT("Schedule due action"),Director.ScheduleEligibleContent(Request,Schedule,Error))) return false;
+    const FName Key(TEXT("test.atomic_due"));
+    int32 Calls=0;
+    auto Resolver=[&](IOGWorldStore& S,const FOGWorldDirectorScheduleRecord&,int64 Tick,bool,FString& Outcome,FString& Err)
+    {
+        ++Calls;
+        TestTrue(TEXT("Resolver executes within dispatcher transaction"),S.IsWriteTransactionActive());
+        if (!S.BeginTransaction(Err)) return false;
+        if (!S.UpsertEntity(Effect,FName(TEXT("test.effect")),Tick,TEXT("{}"),Err))
+        { FString R; S.RollbackTransaction(R); return false; }
+        if (!S.CommitTransaction(Err)) { FString R; S.RollbackTransaction(R); return false; }
+        if (Calls==1) { Err=TEXT("Injected resolver failure after nested commit"); return false; }
+        Outcome=Calls==2?TEXT("[]"):TEXT("{}");
+        return true;
+    };
+    auto Inspect=[&](bool Completed)
+    {
+        bool Found=false;
+        FOGWorldDirectorScheduleRecord Read;
+        TestTrue(TEXT("Read durable schedule"),Store.TryReadWorldDirectorSchedule(Schedule.ScheduleId,Found,Read,Error)&&Found);
+        TestEqual(TEXT("Schedule state matches whole outcome"),Read.Status,FName(Completed?TEXT("completed"):TEXT("scheduled")));
+        FName Kind; FString Json; int64 Created=0; Found=false;
+        TestTrue(TEXT("Read effect"),Store.TryReadEntity(Effect,Found,Kind,Json,Created,Error));
+        TestEqual(TEXT("Effect commits only with valid completion"),Found,Completed);
+        FOGOfflineSimulationStateRecord Governor; Found=false;
+        TestTrue(TEXT("Read governor"),Store.TryReadOfflineSimulationState(Scope,Found,Governor,Error)&&Found);
+        TestEqual(TEXT("Governor rollback agrees with consequences"),Governor.LastCatchupWorldTick,Completed?int64(1):int64(0));
+        TestFalse(TEXT("No leaked write transaction"),Store.IsWriteTransactionActive());
+    };
+    {
+        FOGCanonicalClockRuntime Clock(Store);
+        if (!TestTrue(TEXT("Initialize clock"),Clock.LoadOrCreate(Policy,0,Error))) return false;
+        Clock.RegisterResolver(Key,Resolver);
+        if (!TestTrue(TEXT("Persist due action"),Clock.RegisterDueAction(Schedule.ScheduleId,Key,Scope,0,0,false,false,Error))) return false;
+        TestFalse(TEXT("Resolver failure rejects due resolution"),Clock.CatchupOffline(1,Error));
+        TestEqual(TEXT("Elapsed time still committed once"),Clock.GetCanonicalWorldTick(),int64(1));
+        Inspect(false);
+    }
+    Store.Close();
+    if (!TestTrue(TEXT("Reopen after failure"),Store.Open(Database,Error))) return false;
+    {
+        FOGCanonicalClockRuntime Clock(Store);
+        if (!TestTrue(TEXT("Recover persisted clock"),Clock.LoadOrCreate(Policy,1,Error))) return false;
+        Clock.RegisterResolver(Key,Resolver);
+        TestFalse(TEXT("Invalid completion rolls back resolver writes"),Clock.CatchupOffline(1,Error));
+        Inspect(false);
+        TestTrue(TEXT("Retry commits one complete outcome"),Clock.CatchupOffline(1,Error));
+        Inspect(true);
+        TestEqual(TEXT("Retry does not duplicate elapsed time"),Clock.GetCanonicalWorldTick(),int64(1));
+    }
+    Store.Close();
+    if (!TestTrue(TEXT("Reopen completed outcome"),Store.Open(Database,Error))) return false;
+    {
+        FOGCanonicalClockRuntime Clock(Store);
+        if (!TestTrue(TEXT("Recover completed clock"),Clock.LoadOrCreate(Policy,1,Error))) return false;
+        Clock.RegisterResolver(Key,Resolver);
+        TestTrue(TEXT("No replay of completed action"),Clock.CatchupOffline(1,Error));
+        TestEqual(TEXT("Exactly two failed attempts and one committed attempt"),Calls,3);
+        Inspect(true);
+    }
+    Store.Close(); IFileManager::Get().DeleteDirectory(*Directory,false,true);
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(

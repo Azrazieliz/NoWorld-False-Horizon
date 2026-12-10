@@ -109,6 +109,8 @@ FOGEntityId FOGCanonicalClockRuntime::ClockEntityId()
 bool FOGCanonicalClockRuntime::LoadOrCreate(const FOGCanonicalClockPolicy& InPolicy, int64 NowUtcMilliseconds, FString& OutError)
 {
     OutError.Reset();
+    if (bDrainingDueActions || Store.IsWriteTransactionActive())
+    { OutError = TEXT("Clock load requires an independent transaction boundary."); return false; }
     bLoaded = false;
     if (!Store.IsOpen() || NowUtcMilliseconds < 0 || !InPolicy.Validate(OutError)) return false;
     bool bFound = false;
@@ -172,7 +174,8 @@ bool FOGCanonicalClockRuntime::LoadOrCreate(const FOGCanonicalClockPolicy& InPol
     return true;
 }
 
-bool FOGCanonicalClockRuntime::Save(const FOGCanonicalClockState& Candidate, int64 UtcAnchor, FString& OutError)
+bool FOGCanonicalClockRuntime::PersistClockRecord(const FOGCanonicalClockState& Candidate, int64 UtcAnchor,
+    const TArray<FDueAction>& Actions, FString& OutError)
 {
     auto Object = MakeShared<FJsonObject>();
     Integer(Object, TEXT("record_version"), 1);
@@ -181,7 +184,7 @@ bool FOGCanonicalClockRuntime::Save(const FOGCanonicalClockState& Candidate, int
     Integer(Object, TEXT("last_utc_milliseconds"), UtcAnchor);
     Object->SetObjectField(TEXT("policy"), WritePolicy(Policy));
     TArray<TSharedPtr<FJsonValue>> Entries;
-    for (const FDueAction& Action : DueActions)
+    for (const FDueAction& Action : Actions)
     {
         auto Entry = MakeShared<FJsonObject>();
         Entry->SetStringField(TEXT("schedule_id"), Action.ScheduleId.ToString());
@@ -195,8 +198,13 @@ bool FOGCanonicalClockRuntime::Save(const FOGCanonicalClockState& Candidate, int
         Entries.Add(MakeShared<FJsonValueObject>(Entry));
     }
     Object->SetArrayField(TEXT("due_actions"), Entries);
+    return Store.UpsertEntity(ClockEntityId(), FName(TEXT("runtime.canonical_clock")), 0, Serialize(Object), OutError);
+}
+
+bool FOGCanonicalClockRuntime::Save(const FOGCanonicalClockState& Candidate, int64 UtcAnchor, FString& OutError)
+{
     if (!Store.BeginTransaction(OutError)) return false;
-    if (!Store.UpsertEntity(ClockEntityId(), FName(TEXT("runtime.canonical_clock")), 0, Serialize(Object), OutError) ||
+    if (!PersistClockRecord(Candidate, UtcAnchor, DueActions, OutError) ||
         !Store.CommitTransaction(OutError))
     { FString Rollback; Store.RollbackTransaction(Rollback); return false; }
     State = Candidate;
@@ -232,13 +240,15 @@ bool FOGCanonicalClockRuntime::AdvanceSource(int64 Milliseconds, int64 Numerator
     }
     if (!Save(Candidate, FMath::Max(UtcAnchor, LastUtcMilliseconds), OutError))
     { DueActions = PreviousActions; return false; }
-    // Director owns its own transactions; persisted active schedules are retryable.
+    // Elapsed time is committed once; each due resolution has its own atomic transaction.
     return DrainDueActions(bOffline, OutError);
 }
 
 bool FOGCanonicalClockRuntime::PumpOnline(double NowMonotonicSeconds, int64 NowUtcMilliseconds, FString& OutError)
 {
     OutError.Reset();
+    if (bDrainingDueActions || Store.IsWriteTransactionActive())
+    { OutError = TEXT("Clock pump requires an independent transaction boundary."); return false; }
     if (!bLoaded || !FMath::IsFinite(NowMonotonicSeconds) || NowMonotonicSeconds < 0 || NowUtcMilliseconds < 0)
     { OutError = TEXT("Invalid canonical clock online sample."); return false; }
     if (!bHasOnlineAnchor) { ResetOnlineAnchor(NowMonotonicSeconds); return DrainDueActions(false, OutError); }
@@ -261,6 +271,8 @@ bool FOGCanonicalClockRuntime::PumpOnline(double NowMonotonicSeconds, int64 NowU
 bool FOGCanonicalClockRuntime::CatchupOffline(int64 NowUtcMilliseconds, FString& OutError)
 {
     OutError.Reset();
+    if (bDrainingDueActions || Store.IsWriteTransactionActive())
+    { OutError = TEXT("Clock catch-up requires an independent transaction boundary."); return false; }
     if (!bLoaded || NowUtcMilliseconds < 0) { OutError = TEXT("Invalid offline clock sample."); return false; }
     // Backward device time never rewinds canonical history or manufactures elapsed.
     const int64 Elapsed = NowUtcMilliseconds > LastUtcMilliseconds ? NowUtcMilliseconds - LastUtcMilliseconds : 0;
@@ -270,6 +282,8 @@ bool FOGCanonicalClockRuntime::CatchupOffline(int64 NowUtcMilliseconds, FString&
 
 bool FOGCanonicalClockRuntime::RecordBoundary(int64 NowUtcMilliseconds, FString& OutError)
 {
+    if (bDrainingDueActions || Store.IsWriteTransactionActive())
+    { OutError = TEXT("Clock boundary requires an independent transaction boundary."); return false; }
     if (!bLoaded || NowUtcMilliseconds < 0) { OutError = TEXT("Cannot record unavailable canonical boundary."); return false; }
     if (!Save(State, FMath::Max(NowUtcMilliseconds, LastUtcMilliseconds), OutError)) return false;
     // Each registered simulation scope has an authoritative active-session anchor.
@@ -286,6 +300,8 @@ void FOGCanonicalClockRuntime::RegisterResolver(FName Key, FOGCanonicalDueAction
 bool FOGCanonicalClockRuntime::RegisterDueAction(const FOGEntityId& ScheduleId, FName Key,
     const FOGEntityId& ScopeId, int32 Loss, int32 MaxLoss, bool bLocked, bool bProtected, FString& OutError)
 {
+    if (bDrainingDueActions)
+    { OutError = TEXT("Cannot register new due actions during an atomic due resolution."); return false; }
     if (!bLoaded || !ScheduleId.IsValid() || Key.IsNone() || !ScopeId.IsValid() || Loss < 0 || Loss > 10000 || MaxLoss < 0 || MaxLoss > 10000)
     { OutError = TEXT("Invalid canonical due action registration."); return false; }
     for (const auto& Existing : DueActions)
@@ -317,9 +333,9 @@ bool FOGCanonicalClockRuntime::RegisterDueAction(const FOGEntityId& ScheduleId, 
 bool FOGCanonicalClockRuntime::CommitTransactionWithDueActions(const TArray<FOGEntityId>& ScheduleIds,
     FName Key, const FOGEntityId& ScopeId, FString& OutError)
 {
-    if (!Store.IsWriteTransactionActive())
+    if (bDrainingDueActions || !Store.IsWriteTransactionActive())
     {
-        OutError = TEXT("Due registration needs the originating World transaction.");
+        OutError = TEXT("Due registration needs the originating World transaction outside a due resolution.");
         return false;
     }
 
@@ -340,6 +356,9 @@ bool FOGCanonicalClockRuntime::CommitTransactionWithDueActions(const TArray<FOGE
 
 bool FOGCanonicalClockRuntime::DrainDueActions(bool bOffline, FString& OutError)
 {
+    if (bDrainingDueActions || Store.IsWriteTransactionActive())
+    { OutError = TEXT("Due resolution requires an independent root transaction."); return false; }
+    TGuardValue<bool> Draining(bDrainingDueActions, true);
     struct FReady { FDueAction Action; FOGWorldDirectorScheduleRecord Schedule; };
     TArray<FReady> Ready;
     TSet<FOGEntityId> Completed;
@@ -356,8 +375,9 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bOffline, FString& OutError)
     }
     if (!Completed.IsEmpty())
     {
+        auto Previous = DueActions;
         DueActions.RemoveAll([&Completed](const FDueAction& Action) { return Completed.Contains(Action.ScheduleId); });
-        if (!Save(State, LastUtcMilliseconds, OutError)) return false;
+        if (!Save(State, LastUtcMilliseconds, OutError)) { DueActions = MoveTemp(Previous); return false; }
     }
     Ready.Sort([](const FReady& A, const FReady& B)
     {
@@ -372,8 +392,23 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bOffline, FString& OutError)
     for (auto& Entry : Ready)
     {
         if (Processed++ >= Policy.MaxDueActionsPerPump) break;
-        FOGCanonicalDueActionResolver* Resolver = Resolvers.Find(Entry.Action.ResolverKey);
-        if (!Resolver) { OutError = FString::Printf(TEXT("Missing due action resolver %s."), *Entry.Action.ResolverKey.ToString()); return false; }
+        const FOGCanonicalDueActionResolver* FoundResolver = Resolvers.Find(Entry.Action.ResolverKey);
+        if (!FoundResolver) { OutError = FString::Printf(TEXT("Missing due action resolver %s."), *Entry.Action.ResolverKey.ToString()); return false; }
+        const FOGCanonicalDueActionResolver Resolver = *FoundResolver;
+        if (!Store.BeginTransaction(OutError)) return false;
+        auto Rollback = [&]()
+        {
+            // All nested services must balance their savepoints. Unwind any
+            // leaked savepoint as well as our root, retaining the actual error.
+            FString Failure;
+            if (OutError.IsEmpty()) OutError = TEXT("Due action resolution failed.");
+            while (Store.IsWriteTransactionActive())
+            {
+                if (!Store.RollbackTransaction(Failure))
+                { OutError += TEXT("; rollback failed: ") + Failure; break; }
+            }
+            return false;
+        };
         const bool bGovernOffline = bOffline || Entry.Action.bOfflinePending;
         if (bGovernOffline)
         {
@@ -389,19 +424,33 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bOffline, FString& OutError)
             Decision->SetStringField(TEXT("resolver"), Entry.Action.ResolverKey.ToString());
             Request.DecisionStateJson = Serialize(Decision);
             FOGOfflineCatchupGovernorResult Result;
-            if (!Director.EvaluateOfflineCatchupGovernor(Request, Result, OutError)) return false;
-            if (!Result.bApproved) continue;
+            if (!Director.EvaluateOfflineCatchupGovernor(Request, Result, OutError)) return Rollback();
+            if (!Result.bApproved)
+            {
+                // A real deferred decision remains recorded, but no gameplay
+                // consequence or due-entry removal is authorized.
+                if (!Store.CommitTransaction(OutError)) return Rollback();
+                continue;
+            }
         }
         if (Entry.Schedule.Status == FName(TEXT("scheduled")))
         {
-            if (!Director.ActivateDueContent(Entry.Action.ScheduleId, State.CurrentWorldTick, OutError)) return false;
+            if (!Director.ActivateDueContent(Entry.Action.ScheduleId, State.CurrentWorldTick, OutError)) return Rollback();
             Entry.Schedule.Status = FName(TEXT("active"));
         }
         FString Outcome;
-        if (!(*Resolver)(Store, Entry.Schedule, State.CurrentWorldTick, bGovernOffline, Outcome, OutError)) return false;
-        if (!Director.CompleteSchedule(Entry.Action.ScheduleId, Entry.Schedule.ScheduledStartWorldTick, Outcome, OutError)) return false;
+        if (!Resolver(Store, Entry.Schedule, State.CurrentWorldTick, bGovernOffline, Outcome, OutError)) return Rollback();
+        FOGCanonicalReadStamp Stamp;
+        if (!Store.IsWriteTransactionActive() ||
+            (Store.TryGetActiveTransactionReadStamp(Stamp) && Stamp.TransactionDepth != 1))
+        { OutError = TEXT("Due resolver violated root transaction ownership."); return Rollback(); }
+        if (!Director.CompleteSchedule(Entry.Action.ScheduleId, Entry.Schedule.ScheduledStartWorldTick, Outcome, OutError)) return Rollback();
+        auto Previous = DueActions;
         DueActions.RemoveAll([&Entry](const FDueAction& Action) { return Action.ScheduleId == Entry.Action.ScheduleId; });
-        if (!Save(State, LastUtcMilliseconds, OutError)) return false;
+        // Commit consequences, completion receipt and registry removal together.
+        if (!PersistClockRecord(State, LastUtcMilliseconds, DueActions, OutError) || !Store.CommitTransaction(OutError))
+        { DueActions = MoveTemp(Previous); return Rollback(); }
+        ++CommitRevision;
     }
     return true;
 }

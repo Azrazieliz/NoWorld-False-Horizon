@@ -27,8 +27,10 @@ struct OFFLINEGAME_API FOGCanonicalClockPolicy
 };
 
 /** Content resolver owns idempotent domain consequences and persisted Reports.
- * The dispatcher retries active schedules after failure/restart. Resolver must
- * use ScheduleId as its idempotency key; notifications project committed Reports.
+ * The dispatcher owns the root transaction for approval, activation, consequences,
+ * completion and removal of the durable due entry. Resolvers may use nested store
+ * savepoints, but must not close the root or publish external side effects. Keep
+ * ScheduleId idempotency for historical active schedules; project committed Reports.
  */
 using FOGCanonicalDueActionResolver = TFunction<bool(
     IOGWorldStore&, const FOGWorldDirectorScheduleRecord&, int64, bool, FString&, FString&)>;
@@ -72,6 +74,8 @@ private:
         bool bProtectedCollapse = false;
         bool bOfflinePending = false;
     };
+    bool PersistClockRecord(const FOGCanonicalClockState& Candidate, int64 UtcAnchor,
+        const TArray<FDueAction>& Actions, FString& OutError);
     bool Save(const FOGCanonicalClockState& Candidate, int64 UtcAnchor, FString& OutError);
     bool AdvanceSource(int64 Milliseconds, int64 Numerator, int64 UtcAnchor, bool bOffline, FString& OutError);
     bool DrainDueActions(bool bOffline, FString& OutError);
@@ -89,4 +93,5 @@ private:
     bool bHasOnlineAnchor = false;
     bool bLoaded = false;
     bool bPaused = false;
+    bool bDrainingDueActions = false;
 };

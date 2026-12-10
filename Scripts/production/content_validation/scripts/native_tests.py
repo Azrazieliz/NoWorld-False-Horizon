@@ -27,6 +27,7 @@ NAMES=[
 'OfflineGame.Combat.World.CommittedConstitutionAtStartImpactAndCompletion',
 'OfflineGame.Combat.World.ExactRepresentableClockEndpoint',
 'OfflineGame.World.Time.ExactRepresentableRationalEndpoints',
+'OfflineGame.Core.Clock.DueActionConsequencesAreAtomic',
 'OfflineGame.Foundation.Presentation.RiggedDiagnosticHumanoid',
 'OfflineGame.Foundation.Presentation.NeutralCarrierAdmitsFirstAuthoredRig',
 'OfflineGame.Combat.NativeCommands.IndependentRegisteredProvider',
