@@ -217,9 +217,16 @@ bool FOGTurnBattle::ResolveNativeReactions(FString& Error,TMap<FString,int32>* R
             FOGResolvedCombatAction Proposal,Expanded;
             if (Unavailable.IsEmpty())
             {
+                bool AuthorityFailed=false;
                 if (!SelectNativeReactionTarget(Q,Registered,Proposal,Unavailable) ||
-                    !ValidateResolvedAction(Proposal,Expanded,Unavailable))
+                    !ValidateResolvedAction(Proposal,Expanded,Unavailable,&AuthorityFailed))
+                {
+                    // Authored Skip handles proven mechanical unavailability, never a
+                    // failed canonical authority read. The enclosing root must roll back.
+                    if (AuthorityFailed)
+                    { NativeReactionProof.Reset(); Error=Unavailable; return false; }
                     if (Unavailable.IsEmpty()) Unavailable=TEXT("Reaction preflight rejected the current target/state.");
+                }
             }
             if (Unavailable.IsEmpty())
             {

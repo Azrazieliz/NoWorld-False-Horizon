@@ -251,7 +251,7 @@ public:
 
     /** Read-only command readiness: same expansion, actor/timeline and approved preflight used on submission. */
     bool ValidateResolvedAction(const FOGResolvedCombatAction& Action,
-        FOGResolvedCombatAction& Expanded, FString& OutError) const;
+        FOGResolvedCombatAction& Expanded, FString& OutError, bool* AuthorityFailed=nullptr) const;
     bool ReadMechanismCommandResources(const FOGEntityId& UnitId,
         int32& Resource,int32& Charge,int32& OwnerActions) const;
     // Historical API retained for existing Blueprint/native presentation callers.
@@ -436,7 +436,8 @@ private:
     /** Shared living-target/allegiance rule; only a proven reserve reaction may target its own source. */
     bool IsNativeAbilityTarget(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,
         const FOGCombatUnitState& Target,const FOGNativeAbilityDefinition& Definition) const;
-    bool ValidateNativeAbility(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,FString& Error) const;
+    bool ValidateNativeAbility(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,FString& Error,
+        bool* AuthorityFailed=nullptr) const;
     bool ExecuteNativeAbility(const FOGResolvedCombatAction& Action, FOGCombatUnitState& Source,
         TArray<FOGCombatTimelineChange>& TimelineChanges, FString& Error);
     bool ExpandNativeAbilityTargets(const FOGResolvedCombatAction& Original,FOGResolvedCombatAction& Expanded,

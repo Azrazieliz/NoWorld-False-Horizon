@@ -463,8 +463,9 @@ bool FOGTurnBattle::ShiftNativeActionValue(FOGCombatUnitState& Target,
 }
 
 bool FOGTurnBattle::ValidateResolvedAction(const FOGResolvedCombatAction& Original,
-    FOGResolvedCombatAction& Expanded,FString& OutError) const
+    FOGResolvedCombatAction& Expanded,FString& OutError,bool* AuthorityFailed) const
 {
+    if (AuthorityFailed) *AuthorityFailed=false;
     bool Area=false;
     if (!ExpandApprovedFieldTargets(Original,Expanded,Area,OutError)) return false;
     const FOGResolvedCombatAction& Action=Expanded;
@@ -514,7 +515,7 @@ bool FOGTurnBattle::ValidateResolvedAction(const FOGResolvedCombatAction& Origin
     }
 
     if (bRequireNativeExecutors && !HasNativeActionExecutor(*Source,Action.SkillId,OutError)) return false;
-    if (!ValidateNativeAbility(Action,*Source,OutError)) return false;
+    if (!ValidateNativeAbility(Action,*Source,OutError,AuthorityFailed)) return false;
 
     // Installed native mechanisms perform read-only preflight before any
     // action log, resource, HP or timeline mutation.

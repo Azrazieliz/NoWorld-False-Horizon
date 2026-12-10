@@ -166,12 +166,14 @@ bool FOGTurnBattle::ValidateNativePacketCapabilities(const FOGCombatUnitState& S
     if (!Allowed) { Error=TEXT("The source's canonical constitution no longer supplies the authored ability capability."); return false; }
     return true;
 }
-bool FOGTurnBattle::ValidateNativeAbility(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,FString& Error) const
+bool FOGTurnBattle::ValidateNativeAbility(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,FString& Error,
+    bool* AuthorityFailed) const
 {
     const auto* Definition=FindNativeAbility(Source,Action.SkillId);
     if (!Definition) return true;
     bool Allowed=false;
-    if (!QueryNativeSourceCapabilities(Source,Action.SkillId,Allowed,Error)) return false;
+    if (!QueryNativeSourceCapabilities(Source,Action.SkillId,Allowed,Error))
+    { if (AuthorityFailed) *AuthorityFailed=true; return false; }
     if (!Allowed) { Error=TEXT("The source's committed constitution lacks an authored ability capability."); return false; }
     if (State.ExecutionMode == EOGCombatExecutionMode::World && Definition->TurnActionValueDelta != 0 &&
         Definition->Packets.IsEmpty() && Definition->Effects.IsEmpty() && Definition->ResourceChanges.IsEmpty())

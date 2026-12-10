@@ -66,6 +66,35 @@ bool FOGNativePassiveCounterTest::RunTest(const FString&)
     TestEqual(TEXT("Counter has one accepted causal receipt"),Battle.GetLastNativeReactions().Num(),1);
     TestTrue(TEXT("Receipt is an executed reaction"),Battle.GetLastNativeReactions()[0].bExecuted);
     TestEqual(TEXT("Actual damaged subject remains attached"),Battle.GetLastNativeReactions()[0].EventTargetUnitId,B.UnitEntityId);
+    // The same authored Skip rule distinguishes a missing physical capability
+    // from a failed authority read. The latter is not a successful combat outcome.
+    FOGTurnBattle Scoped;
+    if (!Scoped.Initialize(PassiveState(A,B),{}, {},{}, {},{Counter(B,Child)},Error)) return false;
+    Scoped.RequireNativeActionExecutors(true);
+    int32 AuthorityMode=0;
+    Scoped.BindSourceCapabilities([&](const FOGCombatUnitState&,const TArray<FName>&,bool& Allowed,FString& E)
+    {
+        Allowed=AuthorityMode==2;
+        if (AuthorityMode==0) { E=TEXT("Canonical state cannot be read."); return false; }
+        return true;
+    });
+    auto ScopedChild=PassiveDamage(Child,50);
+    ScopedChild.RequiredSourceCapabilities={FName(TEXT("authored.counter"))};
+    if (!Scoped.RegisterNativeAbility(PassiveDamage(A.SkillSet.ActiveSkills[0],100),Error) ||
+        !Scoped.RegisterNativeAbility(ScopedChild,Error)) return false;
+    const auto OriginalSequence=Scoped.GetLog().GetNextSequence();
+    TestFalse(TEXT("Skip does not hide a canonical authority failure"),Scoped.ApplyResolvedAction(Strike(A,B),Error));
+    TestEqual(TEXT("Authority error rolls back all root logs"),Scoped.GetLog().GetNextSequence(),OriginalSequence);
+    TestTrue(TEXT("Authority error rolls back root damage"),Scoped.GetState().Units[1].CurrentHp==B.CurrentHp);
+    AuthorityMode=1;
+    if (!TestTrue(TEXT("Proven missing capability permits authored skip"),Scoped.ApplyResolvedAction(Strike(A,B),Error))) return false;
+    TestTrue(TEXT("Skipped reaction leaves actual source health intact"),Scoped.GetState().Units[0].CurrentHp==A.CurrentHp);
+    TestEqual(TEXT("One factual skipped reaction recorded"),Scoped.GetLastNativeReactions().Num(),1);
+    if (Scoped.GetLastNativeReactions().Num()!=1) return false;
+    TestFalse(TEXT("No child action was executed"),Scoped.GetLastNativeReactions()[0].bExecuted);
+    AuthorityMode=2;
+    if (!TestTrue(TEXT("Restored capability permits actual reaction"),Scoped.ApplyResolvedAction(Strike(A,B),Error))) return false;
+    TestTrue(TEXT("Restored authority executes the child"),Scoped.GetState().Units[0].CurrentHp==FOGLargeNumber::FromInt64(950));
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativePassiveChainTest,
