@@ -1125,6 +1125,28 @@
               310,
               316
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                256,
+                319
+              ],
+              "responsibility": "UI/WORLD/COMBAT/STRAT/STORE",
+              "implementation": "Scoped evidence only: graph SourceRevision retained, active definition consumer lease retained across interaction and released on restoration, selected GraphId preserved, ambiguous definitions excluded. Runtime owns canonical event transactions; stale physical/presentation state writers rejected. No section-level review status advanced.",
+              "evidence_commit": "5cebfad678a07603e7cf4d99f54899dfbdd1e59d",
+              "source_paths": [
+                "Source/OfflineGame/Private/Interaction/OGFoundationInteractionHost.cpp",
+                "Source/OfflineGame/Private/Interaction/OGInteractionDefinition.cpp",
+                "Source/OfflineGame/Private/Interaction/OGSystemicInteractionRuntime.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.World.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Items.cpp",
+                "Scripts/production/qualification/test_presence_presentation_chronology.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "Read every remaining authority clause; verify complete context, participant-state compatibility, presentation, persistent consequence and all interaction/content paths. Native execution outstanding."
+            }
           ]
         },
         {
@@ -5880,6 +5902,24 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
               "remaining": "Prove actual standard, limited, World/event, special and sealed release catalog, Origin-rarity pool authority and no adaptive rescue/counter targeting."
+            },
+            {
+              "source_range": [
+                28,
+                41
+              ],
+              "responsibility": "CHAR/ECON",
+              "implementation": "Supersedes earlier missing stronger-floor finding: authored TenPullFloorRarity now drives preview and actual replacement selection; published banner definitions verify immutable Origin Rarity. Acquisition ordering and qualification read/transaction boundaries corrected.",
+              "evidence_commit": "6b75b712daed312f0a659eac8fb833c56b25b89b",
+              "source_paths": [
+                "Source/OfflineGame/Public/Gacha/OGGachaDefinitions.h",
+                "Source/OfflineGame/Private/Gacha/OGGachaBatchPreview.cpp",
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGSharedGachaBannerDefinition.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "Actual installed banner releases/pool content, remaining featured/designation paths, approved income/ticket model and native execution; not whole-section closure."
             }
           ]
         },
@@ -5937,6 +5977,24 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
               "remaining": "Resolve stronger-floor content contract and actual authored banner values; validate all featured/designation combinations, no generic fragment conversion, and native transactions."
+            },
+            {
+              "source_range": [
+                42,
+                66
+              ],
+              "responsibility": "CHAR/ECON",
+              "implementation": "Supersedes earlier missing stronger-floor finding: authored TenPullFloorRarity now drives preview and actual replacement selection; published banner definitions verify immutable Origin Rarity. Acquisition ordering and qualification read/transaction boundaries corrected.",
+              "evidence_commit": "6b75b712daed312f0a659eac8fb833c56b25b89b",
+              "source_paths": [
+                "Source/OfflineGame/Public/Gacha/OGGachaDefinitions.h",
+                "Source/OfflineGame/Private/Gacha/OGGachaBatchPreview.cpp",
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGSharedGachaBannerDefinition.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "Actual installed banner releases/pool content, remaining featured/designation paths, approved income/ticket model and native execution; not whole-section closure."
             }
           ]
         },
@@ -12194,6 +12252,24 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
               "remaining": "Canonical write boundary can revoke permanence; fix raw upsert. Actual personal power/control acquisition and long territoryless gameplay require source/native evidence."
+            },
+            {
+              "source_range": [
+                593,
+                605
+              ],
+              "responsibility": "CHAR/ECON/STRAT",
+              "implementation": "Supersedes earlier permanent unlock overwrite finding: canonical migration recovers original unlock from event history, enforces permanent unlock/first tick, and qualification/use observes canonical chronology.",
+              "evidence_commit": "cc99037ee1d5dc0e1b977e31dfb9e9f22b5e14a4",
+              "source_paths": [
+                "Database/Migrations/0016_canonical_authority_history.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Sovereignty.cpp",
+                "Source/OfflineGame/Private/Gacha/OGRulerGachaAccessService.cpp",
+                "Scripts/production/qualification/test_canonical_authority_history.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "Actual acquisition/deployment lifecycle and legacy migration on native saves; all direct callers and economic consequences."
             }
           ]
         },
@@ -12416,6 +12492,42 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
               "remaining": "Actual authored acquisition modes/involuntary integration, body/resource/movement effects, mutation/removal/compatibility, equivalent-source merging, non-generic conflict and cosmetic concealment need real resolvers. Cycle guard absent beyond self-link."
+            },
+            {
+              "source_range": [
+                658,
+                690
+              ],
+              "responsibility": "CHAR/ECON/STRAT",
+              "implementation": "Recursive ancestry guard in UpsertFactorLineage rejects indirect cycles atomically and terminates on retained malformed graph. AcquireFactor rejects previously acquired ID within acquisition transaction; independent SQL DAG, cycle and rollback regression passed.",
+              "evidence_commit": "aafe293d06354bec930edbcc0eb48cbb09706a0e",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Progression/OGFactorService.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp",
+                "Scripts/production/qualification/test_factor_lineage.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48643899377 passed at aafe293d06354bec930edbcc0eb48cbb09706a0e; descendant 48644381481 passed.",
+              "remaining": "Legacy graph diagnosis without rewriting evidence, actual family-specific acquisition/source proof, equivalent-substance integration, growth and constitution projection remain."
+            },
+            {
+              "source_range": [
+                658,
+                690
+              ],
+              "responsibility": "CHAR/ECON/STRAT",
+              "implementation": "SetExpressionWeight records factor.expression_changed with actual causal tick and old/new BPS; rejects stale tick against acquisition and latest receipt; same-value no-op. Canonical Factor instance writer uses nested savepoint and immutable acquisition tick, and exact tick/BPS reads.",
+              "evidence_commit": "c92b4b01f85cfb43d419311438349a6712c0cb26",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGFactorService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp",
+                "Scripts/production/qualification/test_factor_and_heroic_history.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48644381481 passed at c92b4b01f85cfb43d419311438349a6712c0cb26; 47 qualification, 56 lifecycle, 9 registry tests; native fixtures not executed.",
+              "remaining": "Other expression writers, actual Factor effects/provenance and native save integration; no arbitrary slot cap."
             }
           ]
         },
@@ -12651,6 +12763,22 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
               "remaining": "Actual composite/emergent class recognition, eligibility from cosmological relevance, parent mastery continuity and mandate effect unresolved."
+            },
+            {
+              "source_range": [
+                748,
+                761
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Prior pre-appointment lifecycle discrepancy corrected in aafe293; c92b4 moves eligibility and seat reads into owning transaction, with rollback on failure. Appointment must follow attained Crown chronology and vacancy/mandate revision cannot predate seat appointment.",
+              "evidence_commit": "c92b4b01f85cfb43d419311438349a6712c0cb26",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48644381481 passed at c92b4b01f85cfb43d419311438349a6712c0cb26; 47 qualification, 56 lifecycle, 9 registry tests; native fixtures not executed.",
+              "remaining": "Still structural: retained Class history across deleted seat/successor, latest mandate update chronology, direct raw writer Crown and exact appointment validation, absent-seat deletion, canonical selection and mandate authority. Attempted follow-up was not committed."
             }
           ]
         },
@@ -12842,6 +12970,24 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
               "remaining": "Fix canonical permanence and qualification chronology guard, verify away-from-territory pull and all deployment paths."
+            },
+            {
+              "source_range": [
+                805,
+                815
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Supersedes earlier permanent unlock overwrite finding: canonical migration recovers original unlock from event history, enforces permanent unlock/first tick, and qualification/use observes canonical chronology.",
+              "evidence_commit": "cc99037ee1d5dc0e1b977e31dfb9e9f22b5e14a4",
+              "source_paths": [
+                "Database/Migrations/0016_canonical_authority_history.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Sovereignty.cpp",
+                "Source/OfflineGame/Private/Gacha/OGRulerGachaAccessService.cpp",
+                "Scripts/production/qualification/test_canonical_authority_history.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "Actual acquisition/deployment lifecycle and legacy migration on native saves; all direct callers and economic consequences."
             }
           ]
         },
@@ -14260,6 +14406,24 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
               "remaining": "Implement actual source/subtype-specific potency evolution and equivalence/integration policy; retain distinct provenance only when meaningful. Verify lineage and source evidence."
+            },
+            {
+              "source_range": [
+                414,
+                425
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Recursive ancestry guard in UpsertFactorLineage rejects indirect cycles atomically and terminates on retained malformed graph. AcquireFactor rejects previously acquired ID within acquisition transaction; independent SQL DAG, cycle and rollback regression passed.",
+              "evidence_commit": "aafe293d06354bec930edbcc0eb48cbb09706a0e",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Progression/OGFactorService.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp",
+                "Scripts/production/qualification/test_factor_lineage.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48643899377 passed at aafe293d06354bec930edbcc0eb48cbb09706a0e; descendant 48644381481 passed.",
+              "remaining": "Legacy graph diagnosis without rewriting evidence, actual family-specific acquisition/source proof, equivalent-substance integration, growth and constitution projection remain."
             }
           ]
         },
@@ -14363,6 +14527,24 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
               "remaining": "Actual authored acquisition methods and physical attempt resolver, source proof, involuntary and failure effects need implementation; raw acquisition not sufficient."
+            },
+            {
+              "source_range": [
+                437,
+                455
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Recursive ancestry guard in UpsertFactorLineage rejects indirect cycles atomically and terminates on retained malformed graph. AcquireFactor rejects previously acquired ID within acquisition transaction; independent SQL DAG, cycle and rollback regression passed.",
+              "evidence_commit": "aafe293d06354bec930edbcc0eb48cbb09706a0e",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Progression/OGFactorService.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp",
+                "Scripts/production/qualification/test_factor_lineage.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48643899377 passed at aafe293d06354bec930edbcc0eb48cbb09706a0e; descendant 48644381481 passed.",
+              "remaining": "Legacy graph diagnosis without rewriting evidence, actual family-specific acquisition/source proof, equivalent-substance integration, growth and constitution projection remain."
             }
           ]
         },
@@ -14535,6 +14717,24 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
               "remaining": "Add/verify causal expression change chronology and event evidence; actual UI pinning and body/training/resource emphasis must not suppress all other Factors."
+            },
+            {
+              "source_range": [
+                504,
+                515
+              ],
+              "responsibility": "CHAR",
+              "implementation": "SetExpressionWeight records factor.expression_changed with actual causal tick and old/new BPS; rejects stale tick against acquisition and latest receipt; same-value no-op. Canonical Factor instance writer uses nested savepoint and immutable acquisition tick, and exact tick/BPS reads.",
+              "evidence_commit": "c92b4b01f85cfb43d419311438349a6712c0cb26",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGFactorService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp",
+                "Scripts/production/qualification/test_factor_and_heroic_history.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48644381481 passed at c92b4b01f85cfb43d419311438349a6712c0cb26; 47 qualification, 56 lifecycle, 9 registry tests; native fixtures not executed.",
+              "remaining": "Other expression writers, actual Factor effects/provenance and native save integration; no arbitrary slot cap."
             }
           ]
         },
@@ -15797,6 +15997,25 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
               "remaining": "Implement/verify authored distinct preferred window, eligibility predicate, cooldown/reruns, bounded quiet-period policy and world relevance; audit offline real-time input and no fabricated prerequisite."
+            },
+            {
+              "source_range": [
+                826,
+                836
+              ],
+              "responsibility": "STRAT/KNOW/STORE/ECON",
+              "implementation": "Supersedes earlier missing preferred-window and per-action-only budget findings: authored optional preferred start/end and persistent catch-up interval scope/cumulative budget wired through clock and governor.",
+              "evidence_commit": "c5dba407c554c138fe591487cf9f328c934b2422",
+              "source_paths": [
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/Tests/OGRealityTimeDirectorTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "All caller weight provenance, consequence paths, authored eligibility/cooldown and quiet-period behavior; native multi-pump/restart fixtures unexecuted."
             }
           ]
         },
@@ -17250,6 +17469,22 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
               "remaining": "Actual dimensional defensive selection and class-specific mandate powers/access, no unrelated generic grant, must be implemented/verified."
+            },
+            {
+              "source_range": [
+                341,
+                360
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Prior pre-appointment lifecycle discrepancy corrected in aafe293; c92b4 moves eligibility and seat reads into owning transaction, with rollback on failure. Appointment must follow attained Crown chronology and vacancy/mandate revision cannot predate seat appointment.",
+              "evidence_commit": "c92b4b01f85cfb43d419311438349a6712c0cb26",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48644381481 passed at c92b4b01f85cfb43d419311438349a6712c0cb26; 47 qualification, 56 lifecycle, 9 registry tests; native fixtures not executed.",
+              "remaining": "Still structural: retained Class history across deleted seat/successor, latest mandate update chronology, direct raw writer Crown and exact appointment validation, absent-seat deletion, canonical selection and mandate authority. Attempted follow-up was not committed."
             }
           ]
         },
@@ -17294,6 +17529,22 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
               "remaining": "Guard vacancy chronology and causal reason, implement revocation/succession and removal only of mandate-derived capabilities, preserve Crown unless actual mastery damaged."
+            },
+            {
+              "source_range": [
+                361,
+                372
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Prior pre-appointment lifecycle discrepancy corrected in aafe293; c92b4 moves eligibility and seat reads into owning transaction, with rollback on failure. Appointment must follow attained Crown chronology and vacancy/mandate revision cannot predate seat appointment.",
+              "evidence_commit": "c92b4b01f85cfb43d419311438349a6712c0cb26",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48644381481 passed at c92b4b01f85cfb43d419311438349a6712c0cb26; 47 qualification, 56 lifecycle, 9 registry tests; native fixtures not executed.",
+              "remaining": "Still structural: retained Class history across deleted seat/successor, latest mandate update chronology, direct raw writer Crown and exact appointment validation, absent-seat deletion, canonical selection and mandate authority. Attempted follow-up was not committed."
             }
           ]
         },
@@ -18024,6 +18275,28 @@
               666,
               689
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                666,
+                690
+              ],
+              "responsibility": "INTERACT/MOTION",
+              "implementation": "Scoped evidence only: graph SourceRevision retained, active definition consumer lease retained across interaction and released on restoration, selected GraphId preserved, ambiguous definitions excluded. Runtime owns canonical event transactions; stale physical/presentation state writers rejected. No section-level review status advanced.",
+              "evidence_commit": "5cebfad678a07603e7cf4d99f54899dfbdd1e59d",
+              "source_paths": [
+                "Source/OfflineGame/Private/Interaction/OGFoundationInteractionHost.cpp",
+                "Source/OfflineGame/Private/Interaction/OGInteractionDefinition.cpp",
+                "Source/OfflineGame/Private/Interaction/OGSystemicInteractionRuntime.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.World.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Items.cpp",
+                "Scripts/production/qualification/test_presence_presentation_chronology.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "Read every remaining authority clause; verify complete context, participant-state compatibility, presentation, persistent consequence and all interaction/content paths. Native execution outstanding."
+            }
           ]
         },
         {
@@ -18302,6 +18575,23 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
               "remaining": "Validate actual canonical death event and Identity relationship, heroification qualification, later authorized gacha release and changed story continuity; anonymous death alone must not qualify."
+            },
+            {
+              "source_range": [
+                800,
+                817
+              ],
+              "responsibility": "CHAR/KNOW",
+              "implementation": "Canonical Heroic writer requires matching primary source entity and character.death event, exact nonnegative death tick at or before creation; source, Identity, death and creation tick immutable on update; nested savepoint and SQL regressions.",
+              "evidence_commit": "c92b4b01f85cfb43d419311438349a6712c0cb26",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.CharacterKnowledge.cpp",
+                "Source/OfflineGame/Private/Tests/OGItemKnowledgeCharacterTests.cpp",
+                "Scripts/production/qualification/test_factor_and_heroic_history.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48644381481 passed at c92b4b01f85cfb43d419311438349a6712c0cb26; 47 qualification, 56 lifecycle, 9 registry tests; native fixtures not executed.",
+              "remaining": "Actual authored significance/eligibility, exact Identity and World relationship at death, later authorized release/acquisition and narrative continuity; native integration outstanding."
             }
           ]
         },
@@ -19066,6 +19356,27 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
               "remaining": "Implement authored non-2 base where required; prove actual per-channel suppression coefficients, high-band gap behavior, bypass, no arbitrary caps and native consumer integration."
+            },
+            {
+              "source_range": [
+                183,
+                197
+              ],
+              "responsibility": "NUM/COMBAT",
+              "implementation": "Supersedes earlier absent authored non-2 DEF base/reference finding: shared damage math and native ability packet support the authored base and fixed reference; deterministic decimal power retained.",
+              "evidence_commit": "23a24560068405efc44dc14f6c00dedd9da07807",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatMath.cpp",
+                "Source/OfflineGame/Public/Combat/OGCombatMath.h",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatAbility.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativeAbilities.cpp",
+                "Source/OfflineGame/Public/Combat/OGNativeCombatAbility.h",
+                "Source/OfflineGame/Public/Math/OGDeterministicDecimalPower.h",
+                "Scripts/production/qualification/verify_negative_def.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "All consumer paths, rank suppression, rate/speed representation, exceptional outcomes and native execution remain to reconcile; no balance change authorized."
             }
           ]
         },
@@ -19202,6 +19513,24 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
               "remaining": "Verify stronger authored floors, ticket expiration only if authored, late-game ticket quality, actual higher-yield content/renewable and burst income against 4–8/7–14/14–27/27–52+ simulation bands, no hidden account multiplier or automatic hourly wage. Verify native draws and content definitions."
+            },
+            {
+              "source_range": [
+                224,
+                247
+              ],
+              "responsibility": "NUM/ECON",
+              "implementation": "Supersedes earlier missing stronger-floor finding: authored TenPullFloorRarity now drives preview and actual replacement selection; published banner definitions verify immutable Origin Rarity. Acquisition ordering and qualification read/transaction boundaries corrected.",
+              "evidence_commit": "6b75b712daed312f0a659eac8fb833c56b25b89b",
+              "source_paths": [
+                "Source/OfflineGame/Public/Gacha/OGGachaDefinitions.h",
+                "Source/OfflineGame/Private/Gacha/OGGachaBatchPreview.cpp",
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGSharedGachaBannerDefinition.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "Actual installed banner releases/pool content, remaining featured/designation paths, approved income/ticket model and native execution; not whole-section closure."
             }
           ]
         },
@@ -19754,6 +20083,25 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
               "remaining": "Correct cumulative transactionally consumed budget with restart continuity and initial-weight basis; preserve zero-loss intervals and causal-lock exemption. Establish actual authored eligibility/preferred/cooldown and quiet-period logic, no fixed global cadence."
+            },
+            {
+              "source_range": [
+                508,
+                519
+              ],
+              "responsibility": "STRAT/STORE/NUM",
+              "implementation": "Supersedes earlier missing preferred-window and per-action-only budget findings: authored optional preferred start/end and persistent catch-up interval scope/cumulative budget wired through clock and governor.",
+              "evidence_commit": "c5dba407c554c138fe591487cf9f328c934b2422",
+              "source_paths": [
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/Tests/OGRealityTimeDirectorTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "All caller weight provenance, consequence paths, authored eligibility/cooldown and quiet-period behavior; native multi-pump/restart fixtures unexecuted."
             }
           ]
         },
@@ -21257,6 +21605,28 @@
               41,
               41
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                24,
+                42
+              ],
+              "responsibility": "INTERACT/CHAR/MOTION/STORE",
+              "implementation": "Scoped evidence only: graph SourceRevision retained, active definition consumer lease retained across interaction and released on restoration, selected GraphId preserved, ambiguous definitions excluded. Runtime owns canonical event transactions; stale physical/presentation state writers rejected. No section-level review status advanced.",
+              "evidence_commit": "5cebfad678a07603e7cf4d99f54899dfbdd1e59d",
+              "source_paths": [
+                "Source/OfflineGame/Private/Interaction/OGFoundationInteractionHost.cpp",
+                "Source/OfflineGame/Private/Interaction/OGInteractionDefinition.cpp",
+                "Source/OfflineGame/Private/Interaction/OGSystemicInteractionRuntime.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.World.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Items.cpp",
+                "Scripts/production/qualification/test_presence_presentation_chronology.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "Read every remaining authority clause; verify complete context, participant-state compatibility, presentation, persistent consequence and all interaction/content paths. Native execution outstanding."
+            }
           ]
         },
         {
@@ -24263,6 +24633,23 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
               "remaining": "Audit explicit service chronology and all direct callers; enforce historical peak preservation/valid title ordering at canonical boundary if not already guaranteed elsewhere. No culture/story title made universal."
+            },
+            {
+              "source_range": [
+                149,
+                160
+              ],
+              "responsibility": "STORE/STRAT",
+              "implementation": "Supersedes historical peak overwrite finding: guarded canonical sovereignty history and monotonic peak retained.",
+              "evidence_commit": "cc99037ee1d5dc0e1b977e31dfb9e9f22b5e14a4",
+              "source_paths": [
+                "Database/Migrations/0016_canonical_authority_history.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Sovereignty.cpp",
+                "Scripts/production/qualification/test_canonical_authority_history.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "All sovereignty transitions, strategic/physical authority and native migration qualification."
             }
           ]
         },
@@ -24318,6 +24705,24 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
               "remaining": "Protect permanent unlock and immutable first-unlock provenance at canonical write boundary; enforce tick relationships, grace/expiry semantics, all writers and native restart."
+            },
+            {
+              "source_range": [
+                161,
+                171
+              ],
+              "responsibility": "STORE/ECON/CHAR",
+              "implementation": "Supersedes earlier permanent unlock overwrite finding: canonical migration recovers original unlock from event history, enforces permanent unlock/first tick, and qualification/use observes canonical chronology.",
+              "evidence_commit": "cc99037ee1d5dc0e1b977e31dfb9e9f22b5e14a4",
+              "source_paths": [
+                "Database/Migrations/0016_canonical_authority_history.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Sovereignty.cpp",
+                "Source/OfflineGame/Private/Gacha/OGRulerGachaAccessService.cpp",
+                "Scripts/production/qualification/test_canonical_authority_history.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "Actual acquisition/deployment lifecycle and legacy migration on native saves; all direct callers and economic consequences."
             }
           ]
         },
@@ -24931,6 +25336,24 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
               "remaining": "Verify all Factors remain causal in resolved character projection, source lineage/ownership, expression weights and native recovery; no slot-limit semantics."
+            },
+            {
+              "source_range": [
+                298,
+                312
+              ],
+              "responsibility": "STORE/CHAR",
+              "implementation": "SetExpressionWeight records factor.expression_changed with actual causal tick and old/new BPS; rejects stale tick against acquisition and latest receipt; same-value no-op. Canonical Factor instance writer uses nested savepoint and immutable acquisition tick, and exact tick/BPS reads.",
+              "evidence_commit": "c92b4b01f85cfb43d419311438349a6712c0cb26",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGFactorService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp",
+                "Scripts/production/qualification/test_factor_and_heroic_history.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48644381481 passed at c92b4b01f85cfb43d419311438349a6712c0cb26; 47 qualification, 56 lifecycle, 9 registry tests; native fixtures not executed.",
+              "remaining": "Other expression writers, actual Factor effects/provenance and native save integration; no arbitrary slot cap."
             }
           ]
         },
@@ -24980,6 +25403,24 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
               "remaining": "Verify acyclic lineage and chronology in Factor synthesis services, all parent/child writer paths and immutable provenance."
+            },
+            {
+              "source_range": [
+                313,
+                320
+              ],
+              "responsibility": "STORE/CHAR",
+              "implementation": "Recursive ancestry guard in UpsertFactorLineage rejects indirect cycles atomically and terminates on retained malformed graph. AcquireFactor rejects previously acquired ID within acquisition transaction; independent SQL DAG, cycle and rollback regression passed.",
+              "evidence_commit": "aafe293d06354bec930edbcc0eb48cbb09706a0e",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Progression/OGFactorService.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp",
+                "Scripts/production/qualification/test_factor_lineage.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48643899377 passed at aafe293d06354bec930edbcc0eb48cbb09706a0e; descendant 48644381481 passed.",
+              "remaining": "Legacy graph diagnosis without rewriting evidence, actual family-specific acquisition/source proof, equivalent-substance integration, growth and constitution projection remain."
             }
           ]
         },
@@ -25082,6 +25523,22 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
               "remaining": "Verify authorized vacancy/appointment event provenance and historical Chronicle, cross-scope canonical Class ID uniqueness, actual eligible criteria and restart."
+            },
+            {
+              "source_range": [
+                332,
+                341
+              ],
+              "responsibility": "STORE/CHAR",
+              "implementation": "Prior pre-appointment lifecycle discrepancy corrected in aafe293; c92b4 moves eligibility and seat reads into owning transaction, with rollback on failure. Appointment must follow attained Crown chronology and vacancy/mandate revision cannot predate seat appointment.",
+              "evidence_commit": "c92b4b01f85cfb43d419311438349a6712c0cb26",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48644381481 passed at c92b4b01f85cfb43d419311438349a6712c0cb26; 47 qualification, 56 lifecycle, 9 registry tests; native fixtures not executed.",
+              "remaining": "Still structural: retained Class history across deleted seat/successor, latest mandate update chronology, direct raw writer Crown and exact appointment validation, absent-seat deletion, canonical selection and mandate authority. Attempted follow-up was not committed."
             }
           ]
         },
@@ -25966,6 +26423,25 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
               "remaining": "Distinct preferred activation window not exposed by current service request; audit authored eligibility, template/package version provenance and quiet-period/cooldown behavior."
+            },
+            {
+              "source_range": [
+                502,
+                513
+              ],
+              "responsibility": "STORE/STRAT",
+              "implementation": "Supersedes earlier missing preferred-window and per-action-only budget findings: authored optional preferred start/end and persistent catch-up interval scope/cumulative budget wired through clock and governor.",
+              "evidence_commit": "c5dba407c554c138fe591487cf9f328c934b2422",
+              "source_paths": [
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/Tests/OGRealityTimeDirectorTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "All caller weight provenance, consequence paths, authored eligibility/cooldown and quiet-period behavior; native multi-pump/restart fixtures unexecuted."
             }
           ]
         },
@@ -26014,6 +26490,22 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
               "remaining": "Verify authorized sealed/eligible/released/retired transitions, installed definition/package validation and immutable release chronology across all writers."
+            },
+            {
+              "source_range": [
+                514,
+                521
+              ],
+              "responsibility": "STORE/STRAT",
+              "implementation": "Canonical eligible/release chronology retained in corrected writer.",
+              "evidence_commit": "c5dba407c554c138fe591487cf9f328c934b2422",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "All authorized lifecycle transitions, installed definition and package validation; native qualification."
             }
           ]
         },
@@ -26076,6 +26568,25 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
               "remaining": "Correct cumulative budget and retain causal-lock/provenance; verify package versions and actual inputs captured for every decision, bounded deterministic behavior and restart."
+            },
+            {
+              "source_range": [
+                522,
+                534
+              ],
+              "responsibility": "STORE/STRAT",
+              "implementation": "Supersedes earlier missing preferred-window and per-action-only budget findings: authored optional preferred start/end and persistent catch-up interval scope/cumulative budget wired through clock and governor.",
+              "evidence_commit": "c5dba407c554c138fe591487cf9f328c934b2422",
+              "source_paths": [
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/Tests/OGRealityTimeDirectorTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "All caller weight provenance, consequence paths, authored eligibility/cooldown and quiet-period behavior; native multi-pump/restart fixtures unexecuted."
             }
           ]
         },
@@ -26271,6 +26782,25 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
               "remaining": "Verify front belongs to actual ongoing War, location/reality scope and chronological transitions, multiple fronts native."
+            },
+            {
+              "source_range": [
+                566,
+                568
+              ],
+              "responsibility": "STORE/STRAT",
+              "implementation": "Supersedes missing objective/front ownership check: objective/order front must belong to same War, immutable front parent/start, participant chronology and War guards corrected at canonical boundary.",
+              "evidence_commit": "cc99037ee1d5dc0e1b977e31dfb9e9f22b5e14a4",
+              "source_paths": [
+                "Database/Migrations/0016_canonical_authority_history.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.StrategyExpansion.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Strategy.cpp",
+                "Source/OfflineGame/Private/World/OGFactionWarService.cpp",
+                "Scripts/production/qualification/test_canonical_authority_history.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "All strategic/physical War transitions, dependent lifetimes and historical native migration."
             }
           ]
         },
@@ -26315,6 +26845,25 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
               "remaining": "Verify that every nonempty front belongs to the referenced War at canonical boundary; currently low-level upsert permits a mismatched front unless a higher caller rejects it. Prove actual objective resolution."
+            },
+            {
+              "source_range": [
+                569,
+                571
+              ],
+              "responsibility": "STORE/STRAT",
+              "implementation": "Supersedes missing objective/front ownership check: objective/order front must belong to same War, immutable front parent/start, participant chronology and War guards corrected at canonical boundary.",
+              "evidence_commit": "cc99037ee1d5dc0e1b977e31dfb9e9f22b5e14a4",
+              "source_paths": [
+                "Database/Migrations/0016_canonical_authority_history.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.StrategyExpansion.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Strategy.cpp",
+                "Source/OfflineGame/Private/World/OGFactionWarService.cpp",
+                "Scripts/production/qualification/test_canonical_authority_history.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "All strategic/physical War transitions, dependent lifetimes and historical native migration."
             }
           ]
         },
@@ -26359,6 +26908,25 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
               "remaining": "Verify front/War consistency, issuer/recipient authority, immutable original intent and explicit disobedience/outcome chronology; no silent rewriting."
+            },
+            {
+              "source_range": [
+                572,
+                574
+              ],
+              "responsibility": "STORE/STRAT",
+              "implementation": "Supersedes missing objective/front ownership check: objective/order front must belong to same War, immutable front parent/start, participant chronology and War guards corrected at canonical boundary.",
+              "evidence_commit": "cc99037ee1d5dc0e1b977e31dfb9e9f22b5e14a4",
+              "source_paths": [
+                "Database/Migrations/0016_canonical_authority_history.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.StrategyExpansion.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Strategy.cpp",
+                "Source/OfflineGame/Private/World/OGFactionWarService.cpp",
+                "Scripts/production/qualification/test_canonical_authority_history.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "All strategic/physical War transitions, dependent lifetimes and historical native migration."
             }
           ]
         },
@@ -26407,6 +26975,25 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
               "remaining": "Verify no overlapping participant intervals, chronology and real rejoin/exit semantics, War history survives resolution."
+            },
+            {
+              "source_range": [
+                575,
+                579
+              ],
+              "responsibility": "STORE/STRAT",
+              "implementation": "Supersedes missing objective/front ownership check: objective/order front must belong to same War, immutable front parent/start, participant chronology and War guards corrected at canonical boundary.",
+              "evidence_commit": "cc99037ee1d5dc0e1b977e31dfb9e9f22b5e14a4",
+              "source_paths": [
+                "Database/Migrations/0016_canonical_authority_history.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.StrategyExpansion.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Strategy.cpp",
+                "Source/OfflineGame/Private/World/OGFactionWarService.cpp",
+                "Scripts/production/qualification/test_canonical_authority_history.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "All strategic/physical War transitions, dependent lifetimes and historical native migration."
             }
           ]
         },
@@ -27354,6 +27941,23 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
               "remaining": "Verify genuine canonical death event and historical World/Identity, authored pattern, unlock causality and no source death erasure; actual downstream content integration."
+            },
+            {
+              "source_range": [
+                771,
+                786
+              ],
+              "responsibility": "STORE/KNOW",
+              "implementation": "Canonical Heroic writer requires matching primary source entity and character.death event, exact nonnegative death tick at or before creation; source, Identity, death and creation tick immutable on update; nested savepoint and SQL regressions.",
+              "evidence_commit": "c92b4b01f85cfb43d419311438349a6712c0cb26",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.CharacterKnowledge.cpp",
+                "Source/OfflineGame/Private/Tests/OGItemKnowledgeCharacterTests.cpp",
+                "Scripts/production/qualification/test_factor_and_heroic_history.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48644381481 passed at c92b4b01f85cfb43d419311438349a6712c0cb26; 47 qualification, 56 lifecycle, 9 registry tests; native fixtures not executed.",
+              "remaining": "Actual authored significance/eligibility, exact Identity and World relationship at death, later authorized release/acquisition and narrative continuity; native integration outstanding."
             }
           ]
         },
@@ -28580,6 +29184,24 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
               "remaining": "Confirmed limitation: generic ten-pull floor checks literal R/SR and no stronger-floor input on this inspected path; verify any approved stronger banner contract and rarity ordering. Verify actual installed banner pools/carry compatibility, authored stronger-floor support, renewable income/ticket-EV simulator covering active-hour, in-game-month, passive, story/exploration/boss, repeatable and offline sources; ensure no invisible account-level multiplier. Native fixtures not executed."
+            },
+            {
+              "source_range": [
+                27,
+                74
+              ],
+              "responsibility": "NUM/ECON",
+              "implementation": "Supersedes earlier missing stronger-floor finding: authored TenPullFloorRarity now drives preview and actual replacement selection; published banner definitions verify immutable Origin Rarity. Acquisition ordering and qualification read/transaction boundaries corrected.",
+              "evidence_commit": "6b75b712daed312f0a659eac8fb833c56b25b89b",
+              "source_paths": [
+                "Source/OfflineGame/Public/Gacha/OGGachaDefinitions.h",
+                "Source/OfflineGame/Private/Gacha/OGGachaBatchPreview.cpp",
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGSharedGachaBannerDefinition.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "Actual installed banner releases/pool content, remaining featured/designation paths, approved income/ticket model and native execution; not whole-section closure."
             }
           ]
         },
@@ -29044,6 +29666,27 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
               "remaining": "Confirmed gap in shared resolver: allow authored non-2 base/reference behavior through the actual skill/content contract; preserve deterministic large-number behavior, no arbitrary damage ceiling and exceptional semantics. Existing base-2 oracle is not evidence for arbitrary B or actual native execution."
+            },
+            {
+              "source_range": [
+                158,
+                178
+              ],
+              "responsibility": "NUM/COMBAT/CHAR",
+              "implementation": "Supersedes earlier absent authored non-2 DEF base/reference finding: shared damage math and native ability packet support the authored base and fixed reference; deterministic decimal power retained.",
+              "evidence_commit": "23a24560068405efc44dc14f6c00dedd9da07807",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatMath.cpp",
+                "Source/OfflineGame/Public/Combat/OGCombatMath.h",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatAbility.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativeAbilities.cpp",
+                "Source/OfflineGame/Public/Combat/OGNativeCombatAbility.h",
+                "Source/OfflineGame/Public/Math/OGDeterministicDecimalPower.h",
+                "Scripts/production/qualification/verify_negative_def.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "All consumer paths, rank suppression, rate/speed representation, exceptional outcomes and native execution remain to reconcile; no balance change authorized."
             }
           ]
         },
@@ -29361,6 +30004,25 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
               "remaining": "Confirmed source limitations: distinct authored preferred window not represented in this request, and per-action governor lacks cumulative per-catch-up loss consumption (see L375). Verify five-day calculation, caller causal proof, protected Main Domain/Core and territorial weight calculations, allowed moderate consequences, and authored scheduling across every consumer."
+            },
+            {
+              "source_range": [
+                252,
+                265
+              ],
+              "responsibility": "NUM/STRAT",
+              "implementation": "Supersedes earlier missing preferred-window and per-action-only budget findings: authored optional preferred start/end and persistent catch-up interval scope/cumulative budget wired through clock and governor.",
+              "evidence_commit": "c5dba407c554c138fe591487cf9f328c934b2422",
+              "source_paths": [
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/Tests/OGRealityTimeDirectorTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "All caller weight provenance, consequence paths, authored eligibility/cooldown and quiet-period behavior; native multi-pump/restart fixtures unexecuted."
             }
           ]
         },
@@ -29817,6 +30479,27 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
               "remaining": "Custom authored exponential base absent from inspected shared request; actual suppression envelope and channel-specific coefficient-gap/bypass implementation unverified. Preserve separate channel tuning and test actual consumers; existing oracle covers base 2, not arbitrary authored B."
+            },
+            {
+              "source_range": [
+                330,
+                347
+              ],
+              "responsibility": "NUM/COMBAT/CHAR",
+              "implementation": "Supersedes earlier absent authored non-2 DEF base/reference finding: shared damage math and native ability packet support the authored base and fixed reference; deterministic decimal power retained.",
+              "evidence_commit": "23a24560068405efc44dc14f6c00dedd9da07807",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatMath.cpp",
+                "Source/OfflineGame/Public/Combat/OGCombatMath.h",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatAbility.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativeAbilities.cpp",
+                "Source/OfflineGame/Public/Combat/OGNativeCombatAbility.h",
+                "Source/OfflineGame/Public/Math/OGDeterministicDecimalPower.h",
+                "Scripts/production/qualification/verify_negative_def.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "All consumer paths, rank suppression, rate/speed representation, exceptional outcomes and native execution remain to reconcile; no balance change authorized."
             }
           ]
         },
@@ -30007,6 +30690,25 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
               "remaining": "Implement canonical cumulative catch-up loss budget relative to starting sovereign strategic weight, transactionally consumed only by actual newly-generated irreversible outcomes; preserve causal-lock exemption, protection, restart/pump continuity and no routine loss target. Validate multi-action, multi-pump, restart and failed transaction cases, actual caller weight provenance. No source fix or native result claimed in this review."
+            },
+            {
+              "source_range": [
+                375,
+                382
+              ],
+              "responsibility": "NUM/STRAT",
+              "implementation": "Supersedes earlier missing preferred-window and per-action-only budget findings: authored optional preferred start/end and persistent catch-up interval scope/cumulative budget wired through clock and governor.",
+              "evidence_commit": "c5dba407c554c138fe591487cf9f328c934b2422",
+              "source_paths": [
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/Tests/OGRealityTimeDirectorTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
+              "remaining": "All caller weight provenance, consequence paths, authored eligibility/cooldown and quiet-period behavior; native multi-pump/restart fixtures unexecuted."
             }
           ]
         },
