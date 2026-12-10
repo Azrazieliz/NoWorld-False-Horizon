@@ -12779,6 +12779,24 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact-source CI 48644381481 passed at c92b4b01f85cfb43d419311438349a6712c0cb26; 47 qualification, 56 lifecycle, 9 registry tests; native fixtures not executed.",
               "remaining": "Still structural: retained Class history across deleted seat/successor, latest mandate update chronology, direct raw writer Crown and exact appointment validation, absent-seat deletion, canonical selection and mandate authority. Attempted follow-up was not committed."
+            },
+            {
+              "source_range": [
+                748,
+                761
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Supersedes preceding failed-follow-up checkpoint: Grand lifecycle scans paginated canonical Class appointment/vacancy/mandate history; actual mandate changes produce dated receipts. Raw writer admits a new seat only with attained Crown and exact preceding recognition/update chronology, preserves bearer and appointment tick; absent-seat deletion fails. Native fixture covers retroactive successor and mandate vacancy rejection; independent raw SQL regression passed.",
+              "evidence_commit": "3e0d05ced09f571160a70f0376fbb6f212465148",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp",
+                "Scripts/production/qualification/test_factor_and_heroic_history.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48645725271 passed at 6a1739dd4cb050d8e5f4a77a161e0def224d1d7e (50 qualification, 56 lifecycle, 9 registry tests; native fixture registrations checked only).",
+              "remaining": "Actual Class-specific recognition and eligibility, causal vacancy authorization and mandate capability consequences; verify raw lifecycle access, retained legacy malformed histories and native save integration."
             }
           ]
         },
@@ -13624,16 +13642,34 @@
             "GOV"
           ],
           "remaining_classes": [
-            "authority",
-            "qualification"
+            "authority"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               179,
               192
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                179,
+                193
+              ],
+              "responsibility": "GOV",
+              "implementation": "The exact original section lists already-resolved design authority; root continuation explicitly preserves one shared World, full Android game, no Gate organization, independent content and owner authority over formulas. The list is an authority lock, not evidence that each listed gameplay mechanism is implemented. No original resolved design reopened.",
+              "evidence_commit": "6a1739dd4cb050d8e5f4a77a161e0def224d1d7e",
+              "source_paths": [
+                "README.md",
+                "AGENTS.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact-source CI 48645725271 passed at 6a1739dd4cb050d8e5f4a77a161e0def224d1d7e (50 qualification, 56 lifecycle, 9 registry tests; native fixture registrations checked only).",
+              "remaining": "Independent substantive sections retain actual implementation and qualification obligations."
+            }
           ]
         },
         {
@@ -13649,13 +13685,9 @@
           ],
           "remaining_classes": [
             "authority",
-            "qualification",
-            "external",
-            "structural",
-            "native",
-            "physical"
+            "qualification"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
@@ -13674,6 +13706,25 @@
               208,
               208
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                194,
+                209
+              ],
+              "responsibility": "GOV/PROD",
+              "implementation": "Original completion logic distinguishes final design contracts, provisional numbers and continually expanding catalogs. Current continuation differentiates source, native, physical and owner acceptance; exact source CI checks only its actual scope.",
+              "evidence_commit": "6a1739dd4cb050d8e5f4a77a161e0def224d1d7e",
+              "source_paths": [
+                "README.md",
+                "AGENTS.md",
+                "docs/production/SOURCE_PREBUILD_VALIDATION.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact-source CI 48645725271 passed at 6a1739dd4cb050d8e5f4a77a161e0def224d1d7e (50 qualification, 56 lifecycle, 9 registry tests; native fixture registrations checked only).",
+              "remaining": "No independent executable mechanism in the section. Its completion criteria apply to every substantive section; provisional balance/device values await applicable evidence/owner approval."
+            }
           ]
         },
         {
@@ -15939,17 +15990,35 @@
           "remaining_classes": [
             "structural",
             "gameplay",
-            "native",
-            "artistic",
-            "physical"
+            "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               820,
               824
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                820,
+                825
+              ],
+              "responsibility": "STRAT/KNOW/STORE/ECON",
+              "implementation": "Bounded schedule and governor service owns canonical SQLite decisions/receipts and caller-supplied authored bounds, not a second creative director. The existing clock handles due resolvers and shared committed state; actual approval of arbitrary caller-supplied composition participants is not established by provenance syntax.",
+              "evidence_commit": "6a1739dd4cb050d8e5f4a77a161e0def224d1d7e",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact-source CI 48645725271 passed at 6a1739dd4cb050d8e5f4a77a161e0def224d1d7e (50 qualification, 56 lifecycle, 9 registry tests; native fixture registrations checked only).",
+              "remaining": "Structural: verify content-approval and rule authority at Director admission; actual authored world events and production content are gameplay/artistic work."
+            }
           ]
         },
         {
@@ -16016,6 +16085,25 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
               "remaining": "All caller weight provenance, consequence paths, authored eligibility/cooldown and quiet-period behavior; native multi-pump/restart fixtures unexecuted."
+            },
+            {
+              "source_range": [
+                826,
+                836
+              ],
+              "responsibility": "STRAT/KNOW/STORE/ECON",
+              "implementation": "Original bounds, content/template identity, eligible tick and resolution seed immutable in canonical writer. Scheduled delays cannot regress due tick; active/completed transitions cannot rewrite their source/provenance or reopen terminal state. Delay/activation/completion own nested transaction before reads. Delay receipt chronology and actual activation receipt precede subsequent actions.",
+              "evidence_commit": "6a1739dd4cb050d8e5f4a77a161e0def224d1d7e",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/Tests/OGRealityTimeDirectorTests.cpp",
+                "Scripts/production/qualification/test_director_schedule_history.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48645725271 passed at 6a1739dd4cb050d8e5f4a77a161e0def224d1d7e (50 qualification, 56 lifecycle, 9 registry tests; native fixture registrations checked only).",
+              "remaining": "Structural eligibility predicate/cooldown and quiet-period evaluation, installed approved-content provenance, actual rerun/missability rules; native fixtures unexecuted."
             }
           ]
         },
@@ -16036,10 +16124,9 @@
             "structural",
             "gameplay",
             "native",
-            "artistic",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -16062,6 +16149,30 @@
               848,
               851
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                837,
+                852
+              ],
+              "responsibility": "STRAT/KNOW/STORE/ECON",
+              "implementation": "CatchupOffline advances the same persisted clock and DrainDueActions resolves registered due schedules in root transactions, with completion/registry removal committed together. World body reads exact schedule/subject/definition/provenance and checkpoints canonical presence/arrival. Narrative quests can expire on exact canonical event and bound subject. Chronicle receipts are produced by schedule lifecycle and arrival.",
+              "evidence_commit": "6a1739dd4cb050d8e5f4a77a161e0def224d1d7e",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationWorldSimulationRuntime.cpp",
+                "Source/OfflineGame/Private/Narrative/OGNarrativeCatalog.cpp",
+                "Source/OfflineGame/Private/Narrative/OGNarrativeService.cpp",
+                "Source/OfflineGame/Private/Narrative/OGNarrativeQuestLifecycle.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact-source CI 48645725271 passed at 6a1739dd4cb050d8e5f4a77a161e0def224d1d7e (50 qualification, 56 lifecycle, 9 registry tests; native fixture registrations checked only).",
+              "remaining": "Structural: verify all strategic, faction, War and narrative consequence callers use this shared lifecycle and actual authority, including execution when no physical actor loaded. Functional: author actual events, conflicts, casualties, infrastructure changes and aftermath. Native and closed-app recovery unqualified."
+            }
           ]
         },
         {
@@ -16081,13 +16192,34 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               853,
               870
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                853,
+                871
+              ],
+              "responsibility": "STRAT/STORE",
+              "implementation": "EvaluateOfflineCatchupGovernor consumes cumulative loss BPS by durable catch-up interval and scope, separately exempts causally locked prior consequences; protected collapse or budget overflow defers, records reason and creates report through shared clock. AdvanceSource retains interval across pumps/restart and active boundary closes it. Nested governor and resolver writes are committed with outcome or rolled back together.",
+              "evidence_commit": "6a1739dd4cb050d8e5f4a77a161e0def224d1d7e",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Private/Tests/OGRealityTimeDirectorTests.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact-source CI 48645725271 passed at 6a1739dd4cb050d8e5f4a77a161e0def224d1d7e (50 qualification, 56 lifecycle, 9 registry tests; native fixture registrations checked only).",
+              "remaining": "Structural: establish actual pre-logout causality proof, starting sovereign weight and complete actual consequence accounting across all callers rather than treating supplied BPS/flags as proof; moderate effects and escalated crises must resolve through authored systems. Native multi-pump/restart tests registered only."
+            }
           ]
         },
         {
@@ -16106,17 +16238,37 @@
           "remaining_classes": [
             "structural",
             "gameplay",
-            "native",
-            "artistic",
-            "physical"
+            "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               872,
               881
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                872,
+                882
+              ],
+              "responsibility": "STRAT/KNOW/STORE/ECON",
+              "implementation": "ValidateDecisionProvenance requires nonempty audit reason, world_state_inputs, package_versions and syntactically valid participating_content_ids for a composed template. Schedule stores template/content IDs and exact int64 seed and event payload. Definition library supports published exact asset/dependency consumer closure. No actual template participant/installed-package approval resolution is performed by this Director scheduling API.",
+              "evidence_commit": "6a1739dd4cb050d8e5f4a77a161e0def224d1d7e",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/Content/OGDefinitionLibrary.cpp",
+                "Source/OfflineGame/Public/Content/OGContentManifest.h",
+                "Source/OfflineGame/Private/Content/OGContentManifest.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact-source CI 48645725271 passed at 6a1739dd4cb050d8e5f4a77a161e0def224d1d7e (50 qualification, 56 lifecycle, 9 registry tests; native fixture registrations checked only).",
+              "remaining": "Structural: bind existing approved definition/package consumer, exact published revisions and authorized template composition/inputs to actual schedule creation and replay. Functional: authored templates/participant definitions/rewards; do not generate unauthorized lore or rules."
+            }
           ]
         },
         {
@@ -16135,11 +16287,10 @@
           "remaining_classes": [
             "structural",
             "gameplay",
-            "native",
             "artistic",
-            "physical"
+            "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -16158,6 +16309,28 @@
               898,
               898
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                883,
+                899
+              ],
+              "responsibility": "STRAT/KNOW/STORE/ECON",
+              "implementation": "ScheduleEligibleContent enforces earliest/preferred/latest authored bounds and samples deterministic preferred window; DelayScheduleWithinAuthoredBound rejects out-of-range and retroactive delay. Activation updates content release with first eligible/released tick retained. Existing package manifest/definition library validates package identities/versions and dependencies; shape validation is not proof of sealed disclosure policy.",
+              "evidence_commit": "6a1739dd4cb050d8e5f4a77a161e0def224d1d7e",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/Content/OGDefinitionLibrary.cpp",
+                "Source/OfflineGame/Public/Content/OGContentManifest.h",
+                "Source/OfflineGame/Private/Content/OGContentManifest.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact-source CI 48645725271 passed at 6a1739dd4cb050d8e5f4a77a161e0def224d1d7e (50 qualification, 56 lifecycle, 9 registry tests; native fixture registrations checked only).",
+              "remaining": "Structural: exact sealed lifecycle/package admission, actual content eligibility and surprise/missability behavior, persistent non-spoiling projection and no indefinite delay under real-world eligibility changes. Functional/artistic: actual sealed character/events/arcs. Native package qualification."
+            }
           ]
         },
         {
@@ -16176,17 +16349,35 @@
           "remaining_classes": [
             "structural",
             "gameplay",
-            "native",
-            "artistic",
-            "physical"
+            "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               900,
               905
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                900,
+                906
+              ],
+              "responsibility": "STRAT/KNOW/STORE/ECON",
+              "implementation": "DrainDueActions gathers all eligible registered schedules, deterministic sort by start/content/seed/ID, bounded technical work per pump and separate transactions. This does not impose one active crisis globally; physical body may remain active independently. No scoring/admission mechanism was found here that evaluates intentionally punitive synchronization.",
+              "evidence_commit": "6a1739dd4cb050d8e5f4a77a161e0def224d1d7e",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact-source CI 48645725271 passed at 6a1739dd4cb050d8e5f4a77a161e0def224d1d7e (50 qualification, 56 lifecycle, 9 registry tests; native fixture registrations checked only).",
+              "remaining": "Structural: approved independent event scheduling/selection and causal conflict composition, not arbitrary synchronized punishment. Functional: actual concurrent authored crises and consequences; native qualification."
+            }
           ]
         },
         {
@@ -16205,13 +16396,35 @@
             "gameplay",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               907,
               916
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                907,
+                917
+              ],
+              "responsibility": "STRAT/ECON",
+              "implementation": "FilterSchedules uses accepted installed/activated authored banner and exact World tick range, validates banner and duplicate IDs; AcquireDrawSource rechecks actual published definition and retains consumer. It does not require local geographic presence. Director scheduling separately records world-state inputs but does not calculate the specified relevance/rerun/diversity scoring or authorize banner pool release itself.",
+              "evidence_commit": "6a1739dd4cb050d8e5f4a77a161e0def224d1d7e",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Public/Gacha/OGApprovedGachaBannerCatalog.h",
+                "Source/OfflineGame/Private/Gacha/OGSharedGachaBannerDefinition.cpp",
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact-source CI 48645725271 passed at 6a1739dd4cb050d8e5f4a77a161e0def224d1d7e (50 qualification, 56 lifecycle, 9 registry tests; native fixture registrations checked only).",
+              "remaining": "Structural: connect approved World Director banner eligibility/scoring and exact published schedule state without modifying approved pity/guarantee or local-geography independence. Functional: authored actual banner opportunities and category/world relevance. Native transactions unqualified."
+            }
           ]
         },
         {
@@ -16230,17 +16443,39 @@
           "remaining_classes": [
             "structural",
             "gameplay",
-            "native",
-            "artistic",
-            "physical"
+            "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               918,
               927
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                918,
+                928
+              ],
+              "responsibility": "STRAT/KNOW/STORE/ECON",
+              "implementation": "Existing new schedule IDs and authored windows support repeat availability; same schedule cannot reopen after completion, prior release history preserved. Quest catalog supports exact event-bound expires_on; runtime reads canonical expiration/closure without replaying the world. The inspected Director schedule request has no authored cooldown/rerun-pressure or explicit major-content missability/aftermath mode.",
+              "evidence_commit": "6a1739dd4cb050d8e5f4a77a161e0def224d1d7e",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Public/Gacha/OGApprovedGachaBannerCatalog.h",
+                "Source/OfflineGame/Private/Gacha/OGSharedGachaBannerDefinition.cpp",
+                "Source/OfflineGame/Private/Narrative/OGNarrativeCatalog.cpp",
+                "Source/OfflineGame/Private/Narrative/OGNarrativeService.cpp",
+                "Source/OfflineGame/Private/Narrative/OGNarrativeQuestLifecycle.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact-source CI 48645725271 passed at 6a1739dd4cb050d8e5f4a77a161e0def224d1d7e (50 qualification, 56 lifecycle, 9 registry tests; native fixture registrations checked only).",
+              "remaining": "Structural: versioned rerun eligibility/category/cooldown and history-derived pressure; bind authored missability modes to existing canonical schedule/narrative resolver without rewinding events. Functional: content-specific aftermath, gated critical entry and rerun catalogs. Native qualification."
+            }
           ]
         },
         {
@@ -16256,11 +16491,9 @@
           ],
           "remaining_classes": [
             "structural",
-            "native",
-            "physical",
-            "gameplay"
+            "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -16275,6 +16508,31 @@
               944,
               944
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                929,
+                944
+              ],
+              "responsibility": "STORE/STRAT",
+              "implementation": "Exact seed, window, content/template, provenance, persisted due registry and receipt payloads retained; schedule delay/activation/completion and offline governor write auditable events. Seeded start placement is deterministic; clock sorts persisted due actions. Original schedule receipt contains preferred bounds; package manifest exposes IDs/versions. Native determinism fixture and SQL history regression exist.",
+              "evidence_commit": "6a1739dd4cb050d8e5f4a77a161e0def224d1d7e",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Private/Content/OGDefinitionLibrary.cpp",
+                "Source/OfflineGame/Public/Content/OGContentManifest.h",
+                "Source/OfflineGame/Private/Content/OGContentManifest.cpp",
+                "Source/OfflineGame/Private/Tests/OGRealityTimeDirectorTests.cpp",
+                "Scripts/production/qualification/test_director_schedule_history.py"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact-source CI 48645725271 passed at 6a1739dd4cb050d8e5f4a77a161e0def224d1d7e (50 qualification, 56 lifecycle, 9 registry tests; native fixture registrations checked only).",
+              "remaining": "Structural: versioned Director decision epoch/rule identity, exact approved package hashes and relevant inputs, reproducible composition/rerun/delay/governor decision replay and spoiler-safe debug/normal UI projection. JSON event seed representation and fresh independent schedule-ID tie-break replay need audit. Native tests not executed."
+            }
           ]
         }
       ]
@@ -17485,6 +17743,24 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact-source CI 48644381481 passed at c92b4b01f85cfb43d419311438349a6712c0cb26; 47 qualification, 56 lifecycle, 9 registry tests; native fixtures not executed.",
               "remaining": "Still structural: retained Class history across deleted seat/successor, latest mandate update chronology, direct raw writer Crown and exact appointment validation, absent-seat deletion, canonical selection and mandate authority. Attempted follow-up was not committed."
+            },
+            {
+              "source_range": [
+                341,
+                360
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Supersedes preceding failed-follow-up checkpoint: Grand lifecycle scans paginated canonical Class appointment/vacancy/mandate history; actual mandate changes produce dated receipts. Raw writer admits a new seat only with attained Crown and exact preceding recognition/update chronology, preserves bearer and appointment tick; absent-seat deletion fails. Native fixture covers retroactive successor and mandate vacancy rejection; independent raw SQL regression passed.",
+              "evidence_commit": "3e0d05ced09f571160a70f0376fbb6f212465148",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp",
+                "Scripts/production/qualification/test_factor_and_heroic_history.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48645725271 passed at 6a1739dd4cb050d8e5f4a77a161e0def224d1d7e (50 qualification, 56 lifecycle, 9 registry tests; native fixture registrations checked only).",
+              "remaining": "Actual Class-specific recognition and eligibility, causal vacancy authorization and mandate capability consequences; verify raw lifecycle access, retained legacy malformed histories and native save integration."
             }
           ]
         },
@@ -17545,6 +17821,24 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact-source CI 48644381481 passed at c92b4b01f85cfb43d419311438349a6712c0cb26; 47 qualification, 56 lifecycle, 9 registry tests; native fixtures not executed.",
               "remaining": "Still structural: retained Class history across deleted seat/successor, latest mandate update chronology, direct raw writer Crown and exact appointment validation, absent-seat deletion, canonical selection and mandate authority. Attempted follow-up was not committed."
+            },
+            {
+              "source_range": [
+                361,
+                372
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Supersedes preceding failed-follow-up checkpoint: Grand lifecycle scans paginated canonical Class appointment/vacancy/mandate history; actual mandate changes produce dated receipts. Raw writer admits a new seat only with attained Crown and exact preceding recognition/update chronology, preserves bearer and appointment tick; absent-seat deletion fails. Native fixture covers retroactive successor and mandate vacancy rejection; independent raw SQL regression passed.",
+              "evidence_commit": "3e0d05ced09f571160a70f0376fbb6f212465148",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp",
+                "Scripts/production/qualification/test_factor_and_heroic_history.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48645725271 passed at 6a1739dd4cb050d8e5f4a77a161e0def224d1d7e (50 qualification, 56 lifecycle, 9 registry tests; native fixture registrations checked only).",
+              "remaining": "Actual Class-specific recognition and eligibility, causal vacancy authorization and mandate capability consequences; verify raw lifecycle access, retained legacy malformed histories and native save integration."
             }
           ]
         },
@@ -20102,6 +20396,25 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
               "remaining": "All caller weight provenance, consequence paths, authored eligibility/cooldown and quiet-period behavior; native multi-pump/restart fixtures unexecuted."
+            },
+            {
+              "source_range": [
+                508,
+                519
+              ],
+              "responsibility": "STRAT/STORE/NUM",
+              "implementation": "Original bounds, content/template identity, eligible tick and resolution seed immutable in canonical writer. Scheduled delays cannot regress due tick; active/completed transitions cannot rewrite their source/provenance or reopen terminal state. Delay/activation/completion own nested transaction before reads. Delay receipt chronology and actual activation receipt precede subsequent actions.",
+              "evidence_commit": "6a1739dd4cb050d8e5f4a77a161e0def224d1d7e",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/Tests/OGRealityTimeDirectorTests.cpp",
+                "Scripts/production/qualification/test_director_schedule_history.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48645725271 passed at 6a1739dd4cb050d8e5f4a77a161e0def224d1d7e (50 qualification, 56 lifecycle, 9 registry tests; native fixture registrations checked only).",
+              "remaining": "Structural eligibility predicate/cooldown and quiet-period evaluation, installed approved-content provenance, actual rerun/missability rules; native fixtures unexecuted."
             }
           ]
         },
@@ -25539,6 +25852,24 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact-source CI 48644381481 passed at c92b4b01f85cfb43d419311438349a6712c0cb26; 47 qualification, 56 lifecycle, 9 registry tests; native fixtures not executed.",
               "remaining": "Still structural: retained Class history across deleted seat/successor, latest mandate update chronology, direct raw writer Crown and exact appointment validation, absent-seat deletion, canonical selection and mandate authority. Attempted follow-up was not committed."
+            },
+            {
+              "source_range": [
+                332,
+                341
+              ],
+              "responsibility": "STORE/CHAR",
+              "implementation": "Supersedes preceding failed-follow-up checkpoint: Grand lifecycle scans paginated canonical Class appointment/vacancy/mandate history; actual mandate changes produce dated receipts. Raw writer admits a new seat only with attained Crown and exact preceding recognition/update chronology, preserves bearer and appointment tick; absent-seat deletion fails. Native fixture covers retroactive successor and mandate vacancy rejection; independent raw SQL regression passed.",
+              "evidence_commit": "3e0d05ced09f571160a70f0376fbb6f212465148",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp",
+                "Scripts/production/qualification/test_factor_and_heroic_history.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48645725271 passed at 6a1739dd4cb050d8e5f4a77a161e0def224d1d7e (50 qualification, 56 lifecycle, 9 registry tests; native fixture registrations checked only).",
+              "remaining": "Actual Class-specific recognition and eligibility, causal vacancy authorization and mandate capability consequences; verify raw lifecycle access, retained legacy malformed histories and native save integration."
             }
           ]
         },
@@ -26442,6 +26773,25 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
               "remaining": "All caller weight provenance, consequence paths, authored eligibility/cooldown and quiet-period behavior; native multi-pump/restart fixtures unexecuted."
+            },
+            {
+              "source_range": [
+                502,
+                513
+              ],
+              "responsibility": "STORE/STRAT",
+              "implementation": "Original bounds, content/template identity, eligible tick and resolution seed immutable in canonical writer. Scheduled delays cannot regress due tick; active/completed transitions cannot rewrite their source/provenance or reopen terminal state. Delay/activation/completion own nested transaction before reads. Delay receipt chronology and actual activation receipt precede subsequent actions.",
+              "evidence_commit": "6a1739dd4cb050d8e5f4a77a161e0def224d1d7e",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/Tests/OGRealityTimeDirectorTests.cpp",
+                "Scripts/production/qualification/test_director_schedule_history.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48645725271 passed at 6a1739dd4cb050d8e5f4a77a161e0def224d1d7e (50 qualification, 56 lifecycle, 9 registry tests; native fixture registrations checked only).",
+              "remaining": "Structural eligibility predicate/cooldown and quiet-period evaluation, installed approved-content provenance, actual rerun/missability rules; native fixtures unexecuted."
             }
           ]
         },
@@ -28798,10 +29148,9 @@
           "remaining_classes": [
             "structural",
             "native",
-            "physical",
-            "gameplay"
+            "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -28829,6 +29178,27 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only workflow 48531401789; portable arithmetic checks where applicable. No native claim.",
               "remaining": "No claim about all authored scheduling bounds or complete simulation; native regressions selected, not run."
+            },
+            {
+              "source_range": [
+                1018,
+                1024
+              ],
+              "responsibility": "STORE/STRAT",
+              "implementation": "All four requested test-contract clauses have concrete test/source boundaries: seeded scheduling and provenance; bounded delay; cumulative offline catastrophic-loss governor; exact nested rational World-time projection. New raw SQL tests actually executed in portable CI; named native Director/time fixtures exist and are selected where applicable. Independent exact rational oracle executed.",
+              "evidence_commit": "6a1739dd4cb050d8e5f4a77a161e0def224d1d7e",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Private/World/OGWorldTimeService.cpp",
+                "Source/OfflineGame/Private/Tests/OGRealityTimeDirectorTests.cpp",
+                "Scripts/production/qualification/test_director_schedule_history.py"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact-source CI 48645725271 passed at 6a1739dd4cb050d8e5f4a77a161e0def224d1d7e (50 qualification, 56 lifecycle, 9 registry tests; native fixture registrations checked only).",
+              "remaining": "Qualification: execute actual native tests and closed-app/restart/device paths after source closure. Structural: remaining original AR clauses identify incomplete approval, weight/proof and replay machinery; test matrix does not certify whole system."
             }
           ]
         },
@@ -30023,6 +30393,25 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
               "remaining": "All caller weight provenance, consequence paths, authored eligibility/cooldown and quiet-period behavior; native multi-pump/restart fixtures unexecuted."
+            },
+            {
+              "source_range": [
+                252,
+                265
+              ],
+              "responsibility": "NUM/STRAT",
+              "implementation": "Original bounds, content/template identity, eligible tick and resolution seed immutable in canonical writer. Scheduled delays cannot regress due tick; active/completed transitions cannot rewrite their source/provenance or reopen terminal state. Delay/activation/completion own nested transaction before reads. Delay receipt chronology and actual activation receipt precede subsequent actions.",
+              "evidence_commit": "6a1739dd4cb050d8e5f4a77a161e0def224d1d7e",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/Tests/OGRealityTimeDirectorTests.cpp",
+                "Scripts/production/qualification/test_director_schedule_history.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48645725271 passed at 6a1739dd4cb050d8e5f4a77a161e0def224d1d7e (50 qualification, 56 lifecycle, 9 registry tests; native fixture registrations checked only).",
+              "remaining": "Structural eligibility predicate/cooldown and quiet-period evaluation, installed approved-content provenance, actual rerun/missability rules; native fixtures unexecuted."
             }
           ]
         },
