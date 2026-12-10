@@ -1,5 +1,9 @@
 #include "World/OGInventoryEquipmentService.h"
 #include "World/OGItemDurabilityState.h"
+#include "Combat/OGCombatVitalityService.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonSerializer.h"
+#include "Misc/ScopeExit.h"
 
 bool FOGInventoryEquipmentService::CreateItem(
     const FOGEntityId& OwnerEntityId,
@@ -61,95 +65,48 @@ bool FOGInventoryEquipmentService::TransferItem(
         return false;
     }
 
-    bool bFound = false;
-    FOGItemInstanceRecord Item;
-    if (!Store.TryReadItemInstance(
-            ItemId,
-            bFound,
-            Item,
-            OutError))
-    {
+    if (!Store.BeginTransaction(OutError)) return false;
+    bool Committed=false;
+    ON_SCOPE_EXIT { if (!Committed) { FString Ignored; Store.RollbackTransaction(Ignored); } };
+    bool bFound=false; FOGItemInstanceRecord Item;
+    if (!Store.TryReadItemInstance(ItemId,bFound,Item,OutError)) return false;
+    if (!bFound) { OutError=TEXT("Item transfer references an unknown item."); return false; }
+
+    bool bAffinityFound=false; FOGItemOwnerAffinityRecord ExistingAffinity,NewAffinity;
+    if (!Store.TryReadItemOwnerAffinity(ItemId,NewOwnerEntityId,bAffinityFound,ExistingAffinity,OutError) ||
+        !AffinityResolver(Item,NewOwnerEntityId,bAffinityFound?&ExistingAffinity:nullptr,WorldTick,NewAffinity,OutError))
         return false;
-    }
+    if (NewAffinity.ItemId!=ItemId || NewAffinity.OwnerEntityId!=NewOwnerEntityId ||
+        NewAffinity.UpdatedWorldTick!=WorldTick)
+    { OutError=TEXT("Item-authored transfer affinity resolver returned inconsistent identity/timing."); return false; }
 
-    if (!bFound)
-    {
-        OutError = TEXT("Item transfer references an unknown item.");
+    const FOGEntityId FormerOwner=Item.OwnerEntityId;
+    const bool bOwnerChanged=FormerOwner!=NewOwnerEntityId;
+    FOGCombatVitalityService Vitality(Store); FOGOwnedVitalityTransition Transition;
+    if (bOwnerChanged && !Vitality.CaptureEquipmentStatTransition(ItemId,nullptr,Transition,OutError)) return false;
+    Item.OwnerEntityId=NewOwnerEntityId;
+    if ((bOwnerChanged && (!Store.DeleteEquipmentBindingsForItem(ItemId,OutError) ||
+                           !Store.DeleteContainerContentsForItem(ItemId,OutError))) ||
+        !Store.UpsertItemInstance(Item,WorldTick,OutError) || !Store.UpsertItemOwnerAffinity(NewAffinity,OutError))
         return false;
-    }
 
-    bool bAffinityFound = false;
-    FOGItemOwnerAffinityRecord ExistingAffinity;
-    if (!Store.TryReadItemOwnerAffinity(
-            ItemId,
-            NewOwnerEntityId,
-            bAffinityFound,
-            ExistingAffinity,
-            OutError))
+    if (bOwnerChanged)
     {
-        return false;
+        auto Payload=MakeShared<FJsonObject>();
+        Payload->SetStringField(TEXT("item_id"),ItemId.ToString());
+        Payload->SetStringField(TEXT("owner_before"),FormerOwner.ToString());
+        Payload->SetStringField(TEXT("owner_after"),NewOwnerEntityId.ToString());
+        FOGWorldEvent Receipt;
+        Receipt.EventId=FOGEntityId::NewId(); Receipt.EventType=TEXT("equipment.transferred");
+        Receipt.WorldTick=WorldTick; Receipt.PrimaryEntity=Transition.Origin?Transition.Entity:ItemId;
+        Receipt.RelatedEntities.AddUnique(ItemId); Receipt.RelatedEntities.AddUnique(NewOwnerEntityId);
+        if (FormerOwner.IsValid()) Receipt.RelatedEntities.AddUnique(FormerOwner);
+        if (!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Receipt.PayloadJson))) return false;
+        if (!(Transition.Origin?Vitality.AppendOwnedStatTransitionReceipt(Transition,nullptr,Receipt,OutError):
+            Store.AppendWorldEvent(Receipt,OutError))) return false;
     }
-
-    FOGItemOwnerAffinityRecord NewAffinity;
-    if (!AffinityResolver(
-            Item,
-            NewOwnerEntityId,
-            bAffinityFound ? &ExistingAffinity : nullptr,
-            WorldTick,
-            NewAffinity,
-            OutError))
-    {
-        return false;
-    }
-
-    if (NewAffinity.ItemId != ItemId ||
-        NewAffinity.OwnerEntityId != NewOwnerEntityId ||
-        NewAffinity.UpdatedWorldTick != WorldTick)
-    {
-        OutError = TEXT("Item-authored transfer affinity resolver returned inconsistent identity/timing.");
-        return false;
-    }
-
-    const bool bOwnerChanged =
-        Item.OwnerEntityId !=
-            NewOwnerEntityId;
-
-    Item.OwnerEntityId =
-        NewOwnerEntityId;
-
-    if (!Store.BeginTransaction(OutError))
-    {
-        return false;
-    }
-
-    if ((bOwnerChanged &&
-         (!Store.DeleteEquipmentBindingsForItem(
-              ItemId,
-              OutError) ||
-          !Store.DeleteContainerContentsForItem(
-              ItemId,
-              OutError))) ||
-        !Store.UpsertItemInstance(
-            Item,
-            WorldTick,
-            OutError) ||
-        !Store.UpsertItemOwnerAffinity(
-            NewAffinity,
-            OutError))
-    {
-        FString RollbackError;
-        Store.RollbackTransaction(RollbackError);
-        return false;
-    }
-
-    if (!Store.CommitTransaction(OutError))
-    {
-        FString RollbackError;
-        Store.RollbackTransaction(RollbackError);
-        return false;
-    }
-
-    return true;
+    Committed=Store.CommitTransaction(OutError);
+    return Committed;
 }
 
 bool FOGInventoryEquipmentService::EquipItem(

@@ -42,6 +42,10 @@ public:
      * With no durable HP, this does not create an initial life or require an encounter source. */
     bool CaptureOwnedStatTransition(const FOGEntityId& Entity,const FOGEquipmentCatalog* Catalog,
         FOGOwnedVitalityTransition& Out,FString& Error) const;
+    /** Capture the actual physical wearer's vitality, not the item's owner or UI selection.
+     * An unbound or retired historical item has no live wearer transition. */
+    bool CaptureEquipmentStatTransition(const FOGEntityId& Item,const FOGEquipmentCatalog* Catalog,
+        FOGOwnedVitalityTransition& Out,FString& Error) const;
     /** Append the originating equipment/development event and any normal-HP
      * correction together. Caller owns transaction/rollback. No free healing. */
     bool AppendOwnedStatTransitionReceipt(const FOGOwnedVitalityTransition& Transition,

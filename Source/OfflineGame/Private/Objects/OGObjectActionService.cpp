@@ -208,7 +208,7 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
             {
                 FOGEquipmentCatalog Equipment;
                 FString RulesError;
-                if (!FOGEquipmentCatalog::LoadInstalled(Equipment,RulesError))
+                if (!FOGEquipmentCatalog::LoadInstalled(Equipment,RulesError,!Store.IsWriteTransactionActive()))
                     Out.MissingRequirements.Add(TEXT("This equipped item's resulting slot rule is unavailable."));
                 else
                 {
@@ -426,6 +426,10 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
     if (!Preview(D,Reviewed.Context,Tick,Fresh,Error)) return Fail();
     if (!Fresh.bCanApply || Fresh.ConfirmationToken!=Reviewed.ConfirmationToken)
     { Error=Fresh.bCanApply?TEXT("Objects, stock, prices or installed definitions changed. Review again."):FString::Join(Fresh.MissingRequirements,TEXT("\n")); return Fail(); }
+    FOGCombatVitalityService Vitality(Store); FOGOwnedVitalityTransition EquipmentTransition;
+    if ((Fresh.bRepairsSubject || Fresh.bEnhancesSubject) &&
+        !Vitality.CaptureEquipmentStatTransition(Fresh.SubjectBefore.ItemId,nullptr,EquipmentTransition,Error))
+        return Fail();
     for (const auto& Wallet:Fresh.Wallets)
         if (!Store.SetResourceBalance(Wallet.OwnerId,Wallet.ResourceId,Wallet.After,Error)) return Fail();
     TArray<TSharedPtr<FJsonValue>> Changes;
@@ -558,7 +562,9 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
     if (Fresh.bRepairsSubject || Fresh.bEnhancesSubject) Event.RelatedEntities.AddUnique(Fresh.SubjectBefore.ItemId);
     if (Fresh.bRestoresHealth) Event.RelatedEntities.AddUnique(Fresh.Context.HealthRecipientId);
     if (Fresh.bGrantsPractice) Event.RelatedEntities.AddUnique(Fresh.Context.PracticingManifestationId);
-    if (!Store.AppendWorldEvent(Event,Error) ||
+    if (!(EquipmentTransition.Origin?
+            Vitality.AppendOwnedStatTransitionReceipt(EquipmentTransition,nullptr,Event,Error):
+            Store.AppendWorldEvent(Event,Error)) ||
         (Fresh.bRestoresHealth && !FOGCombatVitalityService(Store).CommitConsumableRestoration(
             Fresh.Context.HealthRecipientId,D.RestoreHealthBps,Event,Error)) ||
         (OwnTransaction && !Store.CommitTransaction(Error))) return Fail();

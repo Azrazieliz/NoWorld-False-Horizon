@@ -511,6 +511,14 @@ bool FOGOwnedEquipmentVitalityTransactionTest::RunTest(const FString&)
     if (!F.Store.RollbackTransaction(F.Error)) return false;
     TestTrue(TEXT("Rejected consumption preserves the actual binding"),
         F.Store.TryReadEquipmentBindingByItem(F.Item,Bound,ExactBinding,F.Error)&&Bound);
+    // Capture the physical wearer through the real binding, even though its Ruler owns the item.
+    if (!F.Store.BeginTransaction(F.Error)) return false;
+    FOGOwnedVitalityTransition Captured;
+    TestTrue(TEXT("Item-based capture resolves the wearer's exact installed maximum"),
+        Vitality.CaptureEquipmentStatTransition(F.Item,&F.Catalog,Captured,F.Error)&&
+        Captured.Entity==Unit.UnitEntityId&&Captured.bHasVitality&&
+        Captured.ResolvedMaximumBefore==FOGLargeNumber::FromInt64(150));
+    if (!F.Store.RollbackTransaction(F.Error)) return false;
     FOGOwnedEquipmentPreview Remove;
     if (!F.Preview(F.Item,true,Remove)) { AddError(F.Error); return false; }
     const auto RemoveId=FOGEntityId::NewId();

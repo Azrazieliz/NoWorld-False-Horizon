@@ -1,5 +1,6 @@
 #include "Runtime/OGFoundationCharacterRuntime.h"
 #include "World/OGItemDurabilityState.h"
+#include "Combat/OGCombatVitalityService.h"
 
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
@@ -456,8 +457,27 @@ bool FOGFoundationCharacterRuntime::ChangeDurability(const FOGFoundationCharacte
     Item.DurabilityStateJson = WriteObject(Durability);
     Item.HistoryStateJson = WriteObject(History);
     if (!Store.BeginTransaction(Error)) return false;
-    return Finish(Store, Store.UpsertItemInstance(Item, Tick, Error) &&
-        (!bBrokenAfter || Store.DeleteEquipmentBindingsForItem(ItemId,Error)),Error);
+    FOGCombatVitalityService Vitality(Store); FOGOwnedVitalityTransition Transition;
+    if (!Vitality.CaptureEquipmentStatTransition(ItemId,nullptr,Transition,Error))
+        return Finish(Store,false,Error);
+    if (!Store.UpsertItemInstance(Item,Tick,Error) ||
+        (bBrokenAfter && !Store.DeleteEquipmentBindingsForItem(ItemId,Error)))
+        return Finish(Store,false,Error);
+    auto Payload=MakeShared<FJsonObject>();
+    Payload->SetStringField(TEXT("item_id"),ItemId.ToString());
+    Payload->SetStringField(TEXT("source_event_id"),Event.ToString());
+    Payload->SetNumberField(TEXT("condition_before_bps"),Condition.ConditionBps);
+    Payload->SetNumberField(TEXT("condition_after_bps"),Updated);
+    Payload->SetBoolField(TEXT("broken_before"),Condition.bBroken);
+    Payload->SetBoolField(TEXT("broken_after"),bBrokenAfter);
+    FOGWorldEvent Receipt;
+    Receipt.EventId=FOGEntityId::NewId(); Receipt.EventType=TEXT("equipment.durability_changed");
+    Receipt.WorldTick=Tick; Receipt.PrimaryEntity=Transition.Origin?Transition.Entity:ItemId;
+    Receipt.RelatedEntities.AddUnique(ItemId); Receipt.RelatedEntities.AddUnique(R.EntityId);
+    Receipt.PayloadJson=WriteObject(Payload);
+    return Finish(Store,Transition.Origin?
+        Vitality.AppendOwnedStatTransitionReceipt(Transition,nullptr,Receipt,Error):
+        Store.AppendWorldEvent(Receipt,Error),Error);
 }
 bool FOGFoundationCharacterRuntime::DamageEquipment(const FOGFoundationCharacterContext& C,
     const FOGEntityId& Item, int32 Amount, const FOGEntityId& Event, int64 Tick, FString& Error)

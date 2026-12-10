@@ -14,7 +14,8 @@ constexpr const TCHAR* VitalityField=TEXT("native_combat_vitality");
 bool IsOwnedStatTransition(FName Type)
 {
     return Type==TEXT("equipment_changed") || Type==TEXT("character.development_applied") ||
-        Type==TEXT("character.grand_convergence");
+        Type==TEXT("character.grand_convergence") || Type==TEXT("equipment.transferred") ||
+        Type==TEXT("equipment.durability_changed") || Type==TEXT("object_action_applied");
 }
 bool ValidateManifestationProjection(IOGWorldStore& Store,const FOGCombatUnitState& Unit,FString& Error)
 {
@@ -158,7 +159,16 @@ bool ValidateSavedReceipt(IOGWorldStore& Store,const FOGStoredCombatVitality& Sa
     const bool Consumable=Event.EventType==TEXT("object_action_applied") &&
         Payload->TryGetStringField(TEXT("health_recipient_id"),Recipient) && Recipient==Saved.EntityId.ToString();
     FString TransitionSchema;
-    const bool OwnedTransition=IsOwnedStatTransition(Event.EventType) && Event.PrimaryEntity==Saved.EntityId &&
+    FString TransitionEntity,TransitionRuler,Subject;
+    const bool ObjectTransition=Event.EventType==TEXT("object_action_applied") &&
+        Payload->TryGetStringField(TEXT("vitality_transition_entity_id"),TransitionEntity) &&
+        TransitionEntity==Saved.EntityId.ToString() &&
+        Payload->TryGetStringField(TEXT("ruler_id"),TransitionRuler) &&
+        TransitionRuler==Event.PrimaryEntity.ToString() &&
+        (Payload->TryGetStringField(TEXT("repaired_item_id"),Subject) ||
+         Payload->TryGetStringField(TEXT("enhanced_item_id"),Subject)) && !Subject.IsEmpty() && !Consumable;
+    const bool OwnedTransition=IsOwnedStatTransition(Event.EventType) &&
+        (Event.EventType==TEXT("object_action_applied")?ObjectTransition:Event.PrimaryEntity==Saved.EntityId) &&
         Payload->TryGetStringField(TEXT("vitality_transition_schema"),TransitionSchema) &&
         TransitionSchema==TEXT("noworld.owned_vitality_transition.v1");
     if ((Allowed || Consumable || OwnedTransition) && Payload->TryGetArrayField(Opening?TEXT("opening_units"):TEXT("unit_deltas"),Rows) && Rows)
@@ -331,15 +341,60 @@ bool FOGCombatVitalityService::CaptureOwnedStatTransition(const FOGEntityId& Ent
     return true;
 }
 
+bool FOGCombatVitalityService::CaptureEquipmentStatTransition(const FOGEntityId& ItemId,
+    const FOGEquipmentCatalog* Catalog,FOGOwnedVitalityTransition& Out,FString& Error) const
+{
+    Out={};
+    if (!Store.IsWriteTransactionActive())
+    { Error=TEXT("Equipment vitality requires an active write transaction."); return false; }
+    bool Bound=false; FOGEquipmentBindingRecord Binding;
+    if (!Store.TryReadEquipmentBindingByItem(ItemId,Bound,Binding,Error)) return false;
+    if (!Bound) return true;
+    bool Found=false; FOGItemInstanceRecord Item; FOGCharacterManifestationRecord Copy;
+    if (!Store.TryReadItemInstance(ItemId,Found,Item,Error) || !Found)
+    { if (Error.IsEmpty()) Error=TEXT("Equipment vitality references a missing item."); return false; }
+    if (!Store.TryReadCharacterManifestation(Binding.WearerEntityId,Found,Copy,Error)) return false;
+    if (Item.OwnerEntityId!=Binding.WearerEntityId && (!Found || Copy.OwningRulerId!=Item.OwnerEntityId))
+    { Error=TEXT("Equipment vitality cannot borrow a foreign physical binding."); return false; }
+    // Historical records remain readable, but retired bodies cannot acquire live stat changes.
+    if (Found && !Copy.IsLiveLifecycle()) return true;
+    return CaptureOwnedStatTransition(Binding.WearerEntityId,Catalog,Out,Error);
+}
+
 bool FOGCombatVitalityService::AppendOwnedStatTransitionReceipt(const FOGOwnedVitalityTransition& Transition,
     const FOGEquipmentCatalog* Catalog,FOGWorldEvent& Receipt,FString& Error)
 {
     FOGCanonicalTransactionFrame Now;
     if (Transition.Origin!=&Store || !Store.TryGetActiveTransactionFrame(Now) ||
         Now!=Transition.Frame ||
-        !Receipt.EventId.IsValid() || Receipt.PrimaryEntity!=Transition.Entity || Receipt.WorldTick<0 ||
-        !IsOwnedStatTransition(Receipt.EventType))
+        !Receipt.EventId.IsValid() || Receipt.WorldTick<0 || !IsOwnedStatTransition(Receipt.EventType))
     { Error=TEXT("Owned stat transition receipt has lost its originating transaction or entity."); return false; }
+    const bool ObjectAction=Receipt.EventType==TEXT("object_action_applied");
+    if (ObjectAction)
+    {
+        TSharedPtr<FJsonObject> Action; FString Ruler,Subject,Selected;
+        bool Found=false; FOGCharacterManifestationRecord Copy;
+        if (!Store.TryReadCharacterManifestation(Transition.Entity,Found,Copy,Error)) return false;
+        if ((!Found && Receipt.PrimaryEntity!=Transition.Entity) ||
+            (Found && (!Copy.IsLiveLifecycle() || Copy.OwningRulerId!=Receipt.PrimaryEntity)) ||
+            !Parse(Receipt.PayloadJson,Action) ||
+            !Action->TryGetStringField(TEXT("ruler_id"),Ruler) || Ruler!=Receipt.PrimaryEntity.ToString() ||
+            !(Action->TryGetStringField(TEXT("repaired_item_id"),Subject) ||
+              Action->TryGetStringField(TEXT("enhanced_item_id"),Subject)) ||
+            !Action->TryGetStringField(TEXT("selected_item_id"),Selected) || Selected!=Subject ||
+            Action->HasField(TEXT("health_recipient_id")))
+        { Error=TEXT("Object vitality requires an actual owned equipment repair or enhancement receipt."); return false; }
+        FGuid Guid;
+        if (!FGuid::Parse(Subject,Guid) || !Guid.IsValid())
+        { Error=TEXT("Object vitality has an invalid physical subject."); return false; }
+        bool Bound=false; FOGEquipmentBindingRecord Binding;
+        if (!Store.TryReadEquipmentBindingByItem(FOGEntityId(Guid),Bound,Binding,Error)) return false;
+        if (!Bound || Binding.WearerEntityId!=Transition.Entity)
+        { Error=TEXT("Object vitality subject does not belong to the captured wearer."); return false; }
+    }
+    else if (Receipt.PrimaryEntity!=Transition.Entity)
+    { Error=TEXT("Owned stat transition primary entity differs from the captured body."); return false; }
+    Receipt.RelatedEntities.AddUnique(Transition.Entity);
     if (!Transition.bHasVitality) return Store.AppendWorldEvent(Receipt,Error);
     bool Found=false; FOGStoredCombatVitality Saved;
     if (!Read(Transition.Entity,Found,Saved,Error)) return false;
@@ -364,6 +419,7 @@ bool FOGCombatVitalityService::AppendOwnedStatTransitionReceipt(const FOGOwnedVi
         Payload->HasField(TEXT("unit_deltas")) || Payload->HasField(TEXT("battle_id")))
     { Error=TEXT("Cannot attach owned vitality proof to an incompatible action receipt."); return false; }
     Payload->SetStringField(TEXT("vitality_transition_schema"),TEXT("noworld.owned_vitality_transition.v1"));
+    if (ObjectAction) Payload->SetStringField(TEXT("vitality_transition_entity_id"),Transition.Entity.ToString());
     Payload->SetStringField(TEXT("battle_id"),Prior.BattleId.ToString());
     Payload->SetStringField(TEXT("prior_vitality_receipt"),Prior.ReceiptId.ToString());
     auto Row=MakeShared<FJsonObject>();
