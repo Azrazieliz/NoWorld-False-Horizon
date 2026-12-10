@@ -10,7 +10,9 @@
 
 namespace
 {
-constexpr int32 CheckpointVersion=5;
+// v6 preserves exact accumulated decimals and canonical-operation receipts.
+// v1-v5 remain readable through the existing tagged-struct representation.
+constexpr int32 CheckpointVersion=6;
 enum ECallbackRequirement : uint32 { IdentityCallback=1,ConditionCallback=2,RankCallback=4 };
 constexpr int32 MaximumCheckpointBytes=16*1024*1024;
 }
@@ -173,7 +175,9 @@ public:
                 Resources.Add(R.ResourceId);
             }
             for (const auto& E:U.NativeEffects)
-                if (!E.InstanceId.IsValid() || !B.NativeEffectDefinitions.Contains(E.EffectId) || !E.SourceUnitId.IsValid()) return Bad();
+                if (!E.InstanceId.IsValid() || !B.NativeEffectDefinitions.Contains(E.EffectId) || !E.SourceUnitId.IsValid() ||
+                    !E.BarrierRemaining.HasValidExactEncoding() || E.BarrierRemaining.GetSign()<0 ||
+                    !E.MagnitudePerStack.HasValidExactEncoding()) return Bad();
         }
         for (const auto& Pair:B.NativeOwnerActions)
             if (!Units.Contains(Pair.Key) || Pair.Value<0) return Bad();
@@ -233,9 +237,23 @@ public:
                 !Entry.Value.PeriodicDamage.HasValidExactEncoding() || !Entry.Value.Healing.HasValidExactEncoding() ||
                 Entry.Value.DirectDamage.GetSign()<0 || Entry.Value.PeriodicDamage.GetSign()<0 ||
                 Entry.Value.Healing.GetSign()<0) return Bad();
+        for (const auto& Pair:B.LastEffectiveHpDamage)
+            if (!Units.Contains(Pair.Key) || !Pair.Value.HasValidExactEncoding() || Pair.Value.GetSign()<0) return Bad();
         int64 Previous=-1;
+        TSet<FOGEntityId> OperationReceipts;
         for (const auto& E:B.Log.Events)
-        { if (E.Sequence<=Previous || E.Sequence>=B.Log.NextSequence) return Bad(); Previous=E.Sequence; }
+        {
+            if (E.Sequence<=Previous || E.Sequence>=B.Log.NextSequence ||
+                static_cast<uint8>(E.Type)>static_cast<uint8>(EOGCombatLogEventType::CanonicalOperationApplied)) return Bad();
+            if (E.Type==EOGCombatLogEventType::CanonicalOperationApplied)
+            {
+                if (!E.CanonicalReceiptId.IsValid() || OperationReceipts.Contains(E.CanonicalReceiptId) ||
+                    !Units.Contains(E.SourceUnitId) || !Units.Contains(E.TargetUnitId) || !E.SkillId.IsValid()) return Bad();
+                OperationReceipts.Add(E.CanonicalReceiptId);
+            }
+            else if (E.CanonicalReceiptId.IsValid()) return Bad();
+            Previous=E.Sequence;
+        }
         if (!B.ValidateMechanismStateClosure(Error)) return false;
         for (const auto& Pair:B.MechanismStates)
             if (!Pair.Value.Value->Validate(B,Error)) return false;

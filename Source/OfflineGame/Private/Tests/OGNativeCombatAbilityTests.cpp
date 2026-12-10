@@ -672,6 +672,18 @@ bool FOGExactCombatAccumulationTest::RunTest(const FString&)
     TestTrue(TEXT("Sub-display healing is authoritative"),
         FOGLargeNumber::TrySubtract(Target.CurrentHp,Battle.GetState().Units[1].CurrentHp,Lost) &&
         Lost==FOGLargeNumber::FromInt64(2));
+    const auto Totals=Battle.GetLog().GetContribution(Source.UnitEntityId);
+    TestTrue(TEXT("Damage and healing contributions retain exact committed values"),
+        Totals.DirectDamage==FOGLargeNumber::FromInt64(3) && Totals.Healing==One);
+    TArray<uint8> Checkpoint;
+    if (!Battle.ExportNativeCheckpoint(Checkpoint,Error)) { AddError(Error); return false; }
+    FOGTurnBattle Reopened;
+    if (!Reopened.RestoreNativeCheckpoint(Checkpoint,{},Error)) { AddError(Error); return false; }
+    TestTrue(TEXT("Checkpoint restores the exact HP remainder"),
+        Reopened.GetState().Units[1].CurrentHp==Battle.GetState().Units[1].CurrentHp);
+    TestTrue(TEXT("Checkpoint restores the exact contribution history"),
+        Reopened.GetLog().GetContribution(Source.UnitEntityId).DirectDamage==Totals.DirectDamage &&
+        Reopened.GetLog().GetContribution(Source.UnitEntityId).Healing==Totals.Healing);
     FOGLargeNumber Huge(1,MAX_int32),Gap;
     TestTrue(TEXT("Sparse borrow does not allocate the exponent gap"),
         FOGLargeNumber::TrySubtract(Huge,One,Gap) && Gap.HasExactAccumulation() &&

@@ -96,8 +96,9 @@ bool FOGLegacyLuminousCombatState::Validate(const FOGTurnBattle& Battle,FString&
     for (const auto& Pair:LuminousAlterStates) if (!OwnsState(Pair.Key))
     { Error=TEXT("Saved Alter state owner is not an admitted mechanism participant."); return false; }
     for (const auto& Barrier:LuminousDawnBarriers)
-        if (!OwnsState(Barrier.GrantingManifestation) || !HasUnit(Barrier.Beneficiary))
-        { Error=TEXT("Saved mechanism barrier references a missing participant."); return false; }
+        if (!OwnsState(Barrier.GrantingManifestation) || !HasUnit(Barrier.Beneficiary) ||
+            !Barrier.Remaining.HasValidExactEncoding() || Barrier.Remaining.GetSign()<0)
+        { Error=TEXT("Saved mechanism barrier references a missing participant or invalid exact amount."); return false; }
     return true;
 }
 bool FOGLegacyLuminousCombatState::DecodeLegacyV2(FArchive& Archive,uint32 Required,FOGTurnBattle& Battle,FString& Error)

@@ -1,5 +1,9 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Combat/OGCombatVitalityService.h"
+#include "Combat/OGCanonicalCombatOperations.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "Combat/OGCombatActionJournal.h"
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "Misc/AutomationTest.h"
@@ -174,6 +178,68 @@ bool FOGCombatVitalityExactRestartTest::RunTest(const FString&)
     FOGLargeNumber Restored;
     TestTrue(TEXT("Consumable preview restores actual remaining HP, not the rounded proxy"),
         FOGCombatVitalityService::TryResolveRestoredHealth(Saved,1,Restored,F.Error) && Restored==Maximum);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCanonicalOperationTransactionTest,
+    "OfflineGame.Combat.Persistence.CanonicalInjuryReceiptAndRollback",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGCanonicalOperationTransactionTest::RunTest(const FString&)
+{
+    FVitalityFixture F;
+    if (!F.Open()) { AddError(F.Error); return false; }
+    FOGResolvedCombatAction Action;
+    Action.ActionId=FOGEntityId::NewId(); Action.SourceUnitId=F.Ruler;
+    Action.SkillId=FOGContentId(TEXT("test:injury.action")); Action.TargetUnitIds={F.Enemy};
+    FOGNativeAbilityEffectOperation Op;
+    Op.Id=FOGContentId(TEXT("core:operation.character_injury"));
+    Op.Operation=EOGNativeEffectOperation::CanonicalOperation;
+    Op.CanonicalOperationVersion=1; Op.CanonicalState=TEXT("injured");
+    Op.CanonicalMagnitudeBps=1250;
+    FOGEntityId Receipt;
+    auto Execute=[&]()
+    {
+        return FOGCanonicalCombatOperations::Execute(F.Store,F.State.BattleId,Action,
+            F.State.Units[0],F.State.Units[1],Op,0,F.Tick,Receipt,F.Error);
+    };
+    auto ReadTarget=[&](FString& Json)
+    {
+        bool Found=false; FName Kind; int64 Revision=0;
+        return F.Store.TryReadEntity(F.Enemy,Found,Kind,Json,Revision,F.Error) && Found;
+    };
+    FString Before,During,After;
+    if (!ReadTarget(Before)) return false;
+    TestFalse(TEXT("Physical mutation without owned transaction is rejected"),Execute());
+    if (!F.Store.BeginTransaction(F.Error)) return false;
+    if (!Execute() || !Receipt.IsValid() || !ReadTarget(During))
+    { AddError(F.Error); FString Ignored; F.Store.RollbackTransaction(Ignored); return false; }
+    const auto RolledBackReceipt=Receipt;
+    TSharedPtr<FJsonObject> State; double Severity=0;
+    TestTrue(TEXT("Transaction-local character projection contains authored injury"),
+        FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(During),State) && State.IsValid() &&
+        State->TryGetNumberField(TEXT("injury_severity_bps"),Severity) && Severity==1250);
+    FOGWorldEvent Event; bool Found=false;
+    TestTrue(TEXT("Child receipt is written in the same transaction"),
+        F.Store.TryReadWorldEvent(Receipt,Found,Event,F.Error) && Found &&
+        Event.EventType==TEXT("combat.canonical_operation") && Event.PrimaryEntity==F.Enemy);
+    if (!F.Store.RollbackTransaction(F.Error) || !ReadTarget(After)) return false;
+    TestEqual(TEXT("Rollback preserves the complete original record"),After,Before);
+    TestTrue(TEXT("Rollback removes the child receipt"),
+        F.Store.TryReadWorldEvent(RolledBackReceipt,Found,Event,F.Error) && !Found);
+    if (!F.Store.BeginTransaction(F.Error)) return false;
+    if (!Execute() || !F.Store.CommitTransaction(F.Error))
+    { AddError(F.Error); FString Ignored; F.Store.RollbackTransaction(Ignored); return false; }
+    const auto CommittedReceipt=Receipt;
+    TestTrue(TEXT("Retry after rollback retains deterministic receipt identity"),CommittedReceipt==RolledBackReceipt);
+    F.Store.Close();
+    if (!F.Store.Open(F.Path,F.Error) || !ReadTarget(After)) return false;
+    TestEqual(TEXT("Committed physical state survives restart"),After,During);
+    TestTrue(TEXT("Committed operation receipt survives restart"),
+        F.Store.TryReadWorldEvent(CommittedReceipt,Found,Event,F.Error) && Found);
+    if (!F.Store.BeginTransaction(F.Error)) return false;
+    TestFalse(TEXT("Repeated committed operation cannot be applied twice"),Execute());
+    if (!F.Store.RollbackTransaction(F.Error)) return false;
+    FString Replayed;
+    TestTrue(TEXT("Rejected replay retains prior canonical state"),ReadTarget(Replayed) && Replayed==After);
     return true;
 }
 #endif
