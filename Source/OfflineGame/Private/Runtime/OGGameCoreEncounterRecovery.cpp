@@ -188,6 +188,11 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
         !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Committed.PayloadJson),ActionPayload) ||
         !ActionPayload || !ReadEncounterRecoveryId(*ActionPayload,TEXT("battle_id"),ReceiptBattle) || ReceiptBattle!=BattleId)
     { Error=TEXT("Encounter checkpoint no longer matches its committed combat event."); return false; }
+    double CommittedStatus=0;
+    const auto ExpectedStatus=State==TEXT("completed")?EOGTurnBattleStatus::Completed:EOGTurnBattleStatus::Running;
+    if (!ActionPayload->TryGetNumberField(TEXT("battle_status_after"),CommittedStatus) ||
+        CommittedStatus!=static_cast<uint8>(ExpectedStatus))
+    { Error=TEXT("Encounter recovery status contradicts the committed battle outcome."); return false; }
     if (State==TEXT("completed")) { NativeEncounterRecoveryStatus=TEXT("Previous encounter completed; no opening or rewards replayed."); return true; }
     if (State==TEXT("provider_required"))
     { NativeEncounterRecoveryStatus=TEXT("Previous encounter requires its specialized native recovery provider."); return true; }

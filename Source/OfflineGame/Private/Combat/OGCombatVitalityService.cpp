@@ -242,6 +242,11 @@ bool ReadCommittedEncounterReservation(IOGWorldStore& Store,const FOGStoredComba
         !Parse(Last.PayloadJson,LastProof) || !GuidField(*LastProof,TEXT("battle_id"),LastBattle) ||
         LastBattle!=RecoveredBattle)
     { Error=TEXT("Encounter recovery authority has lost its matching combat receipt."); return false; }
+    double CommittedStatus=0;
+    const auto Expected=State==TEXT("completed")?EOGTurnBattleStatus::Completed:EOGTurnBattleStatus::Running;
+    if (!LastProof->TryGetNumberField(TEXT("battle_status_after"),CommittedStatus) ||
+        CommittedStatus!=static_cast<uint8>(Expected))
+    { Error=TEXT("The recovery marker contradicts the actual committed encounter outcome."); return false; }
     if (State==TEXT("completed")) return true;
     Owner=Ruler; ProviderRequired=State==TEXT("provider_required"); return true;
 }

@@ -131,34 +131,55 @@ bool FOGCombatVitalityEncounterAuthorityTest::RunTest(const FString&)
 {
     FVitalityFixture F; if (!F.Open()) return false;
     const auto Old=F.State;
-    const auto OldReceipt=FOGCombatActionJournal::EncounterOpeningReceiptId(Old.BattleId);
-    const auto RecoveryId=FOGCombatActionJournal::EncounterRecoveryRecordId(F.Ruler);
-    auto Recovery=[&](const TCHAR* Status)
     {
-        auto O=MakeShared<FJsonObject>();
-        O->SetStringField(TEXT("schema"),TEXT("noworld.native_encounter_recovery.v1"));
-        O->SetStringField(TEXT("ruler_id"),F.Ruler.ToString());
-        O->SetStringField(TEXT("battle_id"),Old.BattleId.ToString());
-        O->SetStringField(TEXT("receipt_id"),OldReceipt.ToString());
-        O->SetStringField(TEXT("world_tick_exact"),TEXT("1"));
-        O->SetStringField(TEXT("state"),Status);
-        FString Json;
-        return FJsonSerializer::Serialize(O,TJsonWriterFactory<>::Create(&Json)) &&
-            F.Store.UpsertEntity(RecoveryId,TEXT("native_encounter_recovery"),1,Json,F.Error);
-    };
-    if (!Recovery(TEXT("available"))) return false;
-    TestFalse(TEXT("Permanent out-of-encounter mutation cannot invalidate a recoverable participant"),
-        F.Service.RequireOutsideCommittedEncounter(F.Enemy,F.Error));
-    F.State.BattleId=FOGEntityId::NewId();
-    TestFalse(TEXT("A new opening cannot replace a recoverable encounter even at equal HP"),F.CommitOpening());
-    FOGStoredCombatVitality Reserved; bool ReservedFound=false;
-    if (!F.Service.Read(F.Enemy,ReservedFound,Reserved,F.Error)) return false;
-    TestTrue(TEXT("Failed competing admission preserves original battle binding"),
-        ReservedFound && Reserved.BattleId==Old.BattleId);
-    if (!Recovery(TEXT("completed"))) return false;
-    TestTrue(TEXT("Settled encounter releases its participant for permanent mutations"),
-        F.Service.RequireOutsideCommittedEncounter(F.Enemy,F.Error));
-    F.State=Old;
+        FVitalityFixture Locked; if (!Locked.Open()) return false;
+        const auto ReservedBattle=Locked.State.BattleId;
+        auto CurrentReceipt=FOGCombatActionJournal::EncounterOpeningReceiptId(ReservedBattle);
+        int64 ReceiptTick=1;
+        const auto RecoveryId=FOGCombatActionJournal::EncounterRecoveryRecordId(Locked.Ruler);
+        auto Recovery=[&](const TCHAR* Status)
+        {
+            auto O=MakeShared<FJsonObject>();
+            O->SetStringField(TEXT("schema"),TEXT("noworld.native_encounter_recovery.v1"));
+            O->SetStringField(TEXT("ruler_id"),Locked.Ruler.ToString());
+            O->SetStringField(TEXT("battle_id"),ReservedBattle.ToString());
+            O->SetStringField(TEXT("receipt_id"),CurrentReceipt.ToString());
+            O->SetStringField(TEXT("world_tick_exact"),LexToString(ReceiptTick));
+            O->SetStringField(TEXT("state"),Status);
+            FString Json;
+            return FJsonSerializer::Serialize(O,TJsonWriterFactory<>::Create(&Json)) &&
+                Locked.Store.UpsertEntity(RecoveryId,TEXT("native_encounter_recovery"),ReceiptTick,Json,Locked.Error);
+        };
+        if (!Recovery(TEXT("available"))) return false;
+        TestFalse(TEXT("Permanent out-of-encounter mutation cannot invalidate a recoverable participant"),
+            Locked.Service.RequireOutsideCommittedEncounter(Locked.Enemy,Locked.Error));
+        const auto Original=Locked.State;
+        Locked.State.BattleId=FOGEntityId::NewId();
+        TestFalse(TEXT("A new opening cannot replace a recoverable encounter even at equal HP"),Locked.CommitOpening());
+        FOGStoredCombatVitality Reserved; bool ReservedFound=false;
+        if (!Locked.Service.Read(Locked.Enemy,ReservedFound,Reserved,Locked.Error)) return false;
+        TestTrue(TEXT("Failed competing admission preserves original battle binding"),
+            ReservedFound && Reserved.BattleId==ReservedBattle);
+        if (!Recovery(TEXT("completed"))) return false;
+        TestFalse(TEXT("A bare completed marker cannot contradict the actual running receipt"),
+            Locked.Service.RequireOutsideCommittedEncounter(Locked.Enemy,Locked.Error));
+        // Release only after the actual committed terminal action.
+        auto End=Original; End.Units[1].CurrentHp=FOGLargeNumber();
+        End.Units[1].Presence=EOGCombatPresence::Defeated;
+        End.Status=EOGTurnBattleStatus::Completed;
+        FOGResolvedCombatAction Action; Action.ActionId=FOGEntityId::NewId(); Action.SourceUnitId=Locked.Ruler;
+        Action.SkillId=FOGContentId(TEXT("test:vitality.damage")); Action.TargetUnitIds={Locked.Enemy}; Action.ActionDelay=100;
+        FOGWorldEvent Terminal;
+        if (!FOGCombatActionJournal::BuildResolvedActionEvent(Original,End,Action,Locked.Ruler,Locked.Tick++,Terminal,Locked.Error) ||
+            !Locked.Store.BeginTransaction(Locked.Error)) return false;
+        CurrentReceipt=Terminal.EventId; ReceiptTick=Terminal.WorldTick;
+        if (!Locked.Store.AppendWorldEvent(Terminal,Locked.Error) ||
+            !Locked.Service.Commit(Original,End,Locked.Ruler,Terminal,Locked.Error) ||
+            !Recovery(TEXT("completed")) || !Locked.Store.CommitTransaction(Locked.Error))
+        { FString Ignored; Locked.Store.RollbackTransaction(Ignored); return false; }
+        TestTrue(TEXT("An actual settled encounter releases its participant for permanent mutations"),
+            Locked.Service.RequireOutsideCommittedEncounter(Locked.Enemy,Locked.Error));
+    }
     FOGTurnBattle Stale;
     if (!TestTrue(TEXT("Initialize the old encounter"),Stale.Initialize(Old,F.Error))) return false;
     F.State.BattleId=FOGEntityId::NewId();
