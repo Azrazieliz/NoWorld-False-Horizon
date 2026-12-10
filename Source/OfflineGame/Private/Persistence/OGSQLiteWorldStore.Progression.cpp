@@ -785,10 +785,18 @@ bool FOGSQLiteWorldStore::UpsertFactorLineage(
     }
 
     sqlite3_stmt* Statement = nullptr;
+    // A lineage edge points from a derived Factor to an ancestor. Follow the
+    // prospective parent's ancestry in the same statement as the write.
+    // UNION (not UNION ALL) terminates even on malformed historical cycles.
     const char* Sql =
-        "INSERT INTO factor_lineage("
+        "WITH RECURSIVE ancestors(id) AS ("
+        "SELECT ?2 UNION "
+        "SELECT l.parent_factor_instance_id FROM factor_lineage l "
+        "JOIN ancestors a ON l.child_factor_instance_id = a.id"
+        ") INSERT INTO factor_lineage("
         "child_factor_instance_id, parent_factor_instance_id, relation_kind, ordinal"
-        ") VALUES(?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4 "
+        "WHERE NOT EXISTS (SELECT 1 FROM ancestors WHERE id = ?1) "
         "ON CONFLICT(child_factor_instance_id, parent_factor_instance_id) DO UPDATE SET "
         "relation_kind = excluded.relation_kind, ordinal = excluded.ordinal;";
 
@@ -804,7 +812,7 @@ bool FOGSQLiteWorldStore::UpsertFactorLineage(
         return false;
     }
 
-    const bool bSucceeded =
+    const bool bStepped =
         BindProgressionText(
             Statement,
             1,
@@ -824,10 +832,13 @@ bool FOGSQLiteWorldStore::UpsertFactorLineage(
         sqlite3_step(Statement) ==
             SQLITE_DONE;
 
+    const bool bSucceeded =
+        bStepped && sqlite3_changes(Database) == 1;
     if (!bSucceeded)
     {
-        OutError =
-            LastError(TEXT("Upsert Factor lineage"));
+        OutError = bStepped
+            ? TEXT("Factor lineage would introduce or retain a causal cycle.")
+            : LastError(TEXT("Upsert Factor lineage"));
     }
 
     sqlite3_finalize(Statement);

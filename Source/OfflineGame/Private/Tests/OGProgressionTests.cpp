@@ -278,6 +278,15 @@ bool FOGRankAndFactorPersistenceTest::RunTest(
             {ParentA, ParentB},
             Error));
 
+    FOGFactorLineageRecord CyclicEdge;
+    CyclicEdge.ChildFactorInstanceId = Dragon.FactorInstanceId;
+    CyclicEdge.ParentFactorInstanceId = Hybrid.FactorInstanceId;
+    CyclicEdge.RelationKind = FName(TEXT("synthesis_parent"));
+    TestFalse(TEXT("Reject a cycle through retained ancestry"),
+        Store.UpsertFactorLineage(CyclicEdge, Error));
+    TestFalse(TEXT("Reject replay of existing Factor acquisition"),
+        FactorService.AcquireFactor(Hybrid, {ParentA, ParentB}, Error));
+
     TestTrue(
         TEXT("Expression emphasis may be reduced to zero"),
         FactorService.SetExpressionWeight(
@@ -441,6 +450,9 @@ bool FOGClassCrownGrandSeatTest::RunTest(
         SecondClasses.Num(),
         1);
 
+    TestFalse(TEXT("Reject appointment predating attained Crown"),
+        Service.AppointGrandSeat(SwordClass, FirstBearer, 9, TEXT("{}"), Error));
+
     TestTrue(
         TEXT("Appoint first Grand bearer"),
         Service.AppointGrandSeat(
@@ -458,6 +470,11 @@ bool FOGClassCrownGrandSeatTest::RunTest(
             31,
             TEXT("{}"),
             Error));
+
+    TestFalse(TEXT("Reject mandate revision predating appointment"),
+        Service.AppointGrandSeat(SwordClass, FirstBearer, 29, TEXT("{}"), Error));
+    TestFalse(TEXT("Reject vacancy predating appointment"),
+        Service.VacateGrandSeat(SwordClass, 29, FName(TEXT("succession")), Error));
 
     TestTrue(
         TEXT("Vacate Grand seat explicitly"),

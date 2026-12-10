@@ -47,6 +47,26 @@ bool FOGFactorService::AcquireFactor(
         return false;
     }
 
+    // Acquisition creates a new canonical instance, not a mutable replay of
+    // a previous receipt. Check inside the same transaction as the event.
+    bool bExisting = false;
+    FOGFactorInstanceRecord Existing;
+    if (!Store.TryReadFactorInstance(
+            Factor.FactorInstanceId,
+            bExisting,
+            Existing,
+            OutError) ||
+        bExisting)
+    {
+        if (bExisting)
+        {
+            OutError = TEXT("Factor instance has already been acquired.");
+        }
+        FString RollbackError;
+        Store.RollbackTransaction(RollbackError);
+        return false;
+    }
+
     if (!Store.UpsertFactorInstance(
             Factor,
             Factor.AcquiredWorldTick,

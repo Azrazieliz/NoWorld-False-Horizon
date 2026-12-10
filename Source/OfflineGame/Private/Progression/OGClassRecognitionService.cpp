@@ -45,10 +45,12 @@ bool FOGClassRecognitionService::AppointGrandSeat(
 
     if (!bClassFound ||
         ClassState.AttainedTier !=
-            FName(TEXT("crown")))
+            FName(TEXT("crown")) ||
+        WorldTick < ClassState.RecognizedWorldTick ||
+        WorldTick < ClassState.UpdatedWorldTick)
     {
         OutError =
-            TEXT("Grand appointment requires attained Crown mastery of the canonical Class.");
+            TEXT("Grand appointment requires already attained Crown mastery of the canonical Class at the requested tick.");
         return false;
     }
 
@@ -60,6 +62,12 @@ bool FOGClassRecognitionService::AppointGrandSeat(
             ExistingSeat,
             OutError))
     {
+        return false;
+    }
+
+    if (bExistingSeat && WorldTick < ExistingSeat.AppointedWorldTick)
+    {
+        OutError = TEXT("Grand mandate cannot be revised before its appointment.");
         return false;
     }
 
@@ -175,6 +183,11 @@ bool FOGClassRecognitionService::VacateGrandSeat(
     {
         OutError =
             TEXT("Cannot vacate a Grand seat that is already empty.");
+        return false;
+    }
+    if (WorldTick < Seat.AppointedWorldTick)
+    {
+        OutError = TEXT("Grand vacancy cannot precede its appointment.");
         return false;
     }
 
