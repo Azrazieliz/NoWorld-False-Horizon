@@ -20,7 +20,7 @@ bool ValidateManifestationProjection(IOGWorldStore& Store,const FOGCombatUnitSta
     bool Found=false; FOGCharacterManifestationRecord Copy;
     if (!Store.TryReadCharacterManifestation(Unit.UnitEntityId,Found,Copy,Error)) return false;
     if (Found && (Copy.IdentityId!=Unit.IdentityId || Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm ||
-        Copy.LifecycleState!=TEXT("active")))
+        !Copy.IsLiveLifecycle()))
     { Error=TEXT("Vitality projection no longer matches the active canonical Manifestation."); return false; }
     return true;
 }
@@ -269,7 +269,7 @@ bool FOGCombatVitalityService::ResolveOwnedMaximum(const FOGEntityId& Entity,con
 {
     bool Found=false; FOGCharacterManifestationRecord Copy;
     if (!Store.TryReadCharacterManifestation(Entity,Found,Copy,Error)) return false;
-    if (!Found || Copy.ManifestationId!=Entity || Copy.LifecycleState!=TEXT("active") ||
+    if (!Found || Copy.ManifestationId!=Entity || !Copy.IsLiveLifecycle() ||
         !Copy.IdentityId.IsValid() || !Copy.ActiveVersionId.IsValid())
     { Error=TEXT("Maximum HP projection requires the active canonical Manifestation."); return false; }
     FOGCombatUnitState Unit; Unit.UnitEntityId=Entity; Unit.IdentityId=Copy.IdentityId;

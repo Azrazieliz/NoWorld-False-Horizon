@@ -30,7 +30,7 @@ FOGCombatSourceCapabilityResolver UOGGameCoreSubsystem::MakeCanonicalCombatCapab
         bool HasCopy=false; FOGCharacterManifestationRecord Copy;
         if (!Store->TryReadCharacterManifestation(Unit.UnitEntityId,HasCopy,Copy,Error)) return false;
         if (HasCopy && (Copy.IdentityId!=Unit.IdentityId || Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm ||
-            Copy.LifecycleState!=TEXT("active")))
+            !Copy.IsLiveLifecycle()))
         { Error=TEXT("Combat source no longer matches its canonical Manifestation identity/version."); return false; }
         FOGFoundationCharacterContext Context; Context.EntityId=Unit.UnitEntityId;
         FOGCommittedCharacterConstitution Resolved;
@@ -72,7 +72,7 @@ bool UOGGameCoreSubsystem::ValidateCanonicalEncounterParticipants(const FOGTurnB
         if (HasCopy)
         {
             if (Copy.IdentityId!=Unit.IdentityId || Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm ||
-                Copy.LifecycleState!=TEXT("active"))
+                !Copy.IsLiveLifecycle())
             { Error=TEXT("The encounter participant no longer matches its canonical Manifestation."); return false; }
             continue;
         }

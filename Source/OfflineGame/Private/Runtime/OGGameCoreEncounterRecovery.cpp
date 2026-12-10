@@ -256,7 +256,7 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
         bool HasCopy=false; FOGCharacterManifestationRecord Copy;
         if (!WorldStore->TryReadCharacterManifestation(Unit.UnitEntityId,HasCopy,Copy,Error)) return false;
         if (HasCopy && (Copy.IdentityId!=Unit.IdentityId || Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm ||
-            Copy.LifecycleState!=TEXT("active")))
+            !Copy.IsLiveLifecycle()))
         { Error=TEXT("Recovered Manifestation no longer matches its canonical identity/version/lifecycle."); return false; }
         if (!HasCopy && Unit.UnitEntityId!=Ruler)
         {

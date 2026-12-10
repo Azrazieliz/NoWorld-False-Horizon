@@ -433,7 +433,7 @@ bool FOGCharacterDevelopmentService::Preview(const FOGEntityId& RulerId,
     FOGCharacterManifestationRecord M;
     if (!Store.TryReadCharacterManifestation(ManifestationId, Found, M, Error)) return false;
     if (!Found || M.OwningRulerId != RulerId || M.IdentityId != D.IdentityId ||
-        M.ActiveVersionId != D.VersionId || M.LifecycleState != FName(TEXT("active")))
+        M.ActiveVersionId != D.VersionId || !M.IsLiveLifecycle())
     { Error = TEXT("Development choice does not belong to this active owned Manifestation."); return false; }
     FOGManifestationReinforcementRecord R;
     if (!Store.TryReadManifestationReinforcement(ManifestationId, Found, R, Error)) return false;
@@ -835,7 +835,7 @@ bool FOGCharacterDevelopmentService::ProjectCombatUnit(FOGCombatUnitState& Unit,
     if (!Store.TryReadCharacterManifestation(Unit.UnitEntityId, Found, M, Error)) return false;
     if (!Found) return true; // protagonist/NPC stats come from their own rules
     if (M.IdentityId != Unit.IdentityId || M.ActiveVersionId != Unit.SkillSet.CurrentForm ||
-        M.LifecycleState != FName(TEXT("active")))
+        !M.IsLiveLifecycle())
     { Error = TEXT("Combat snapshot does not match the current active Manifestation."); return false; }
     const FOGCombatStats Base = Unit.bHasDevelopmentStatProjection ? Unit.DevelopmentBaseStats : Unit.Stats;
     FOGCombatStats Developed = Base;

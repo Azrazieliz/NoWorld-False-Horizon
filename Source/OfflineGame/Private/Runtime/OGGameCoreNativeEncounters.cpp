@@ -42,7 +42,7 @@ bool UOGGameCoreSubsystem::StartOwnedNativeEncounter(const UOGNativeEncounterDef
         if (!WorldStore->TryReadCharacterManifestation(Unit.UnitEntityId,HasCopy,Copy,Error)) return false;
         if (HasCopy)
         {
-            if (Copy.IdentityId!=Unit.IdentityId || Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm || Copy.LifecycleState!=TEXT("active"))
+            if (Copy.IdentityId!=Unit.IdentityId || Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm || !Copy.IsLiveLifecycle())
             { Error=TEXT("Encounter unit does not match its actual current Manifestation."); return false; }
         }
         else if (Unit.UnitEntityId==Ruler)

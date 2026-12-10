@@ -558,7 +558,7 @@ bool UOGGate12RulerSessionSubsystem::SelectOwnedManifestation(
     if (!bFound || Record.OwningRulerId != BoundRulerId ||
         Record.IdentityId != IdentityId ||
         !Record.ActiveVersionId.IsValid() ||
-        Record.LifecycleState != FName(TEXT("active")))
+        !Record.IsLiveLifecycle())
     {
         OutError =
             TEXT("Selected Manifestation has no valid active owned Identity/Version mapping.");
@@ -647,7 +647,7 @@ bool UOGGate12RulerSessionSubsystem::SelectOwnedWardrobeChoice(
         return false;
     if (!bFound || Record.OwningRulerId != BoundRulerId ||
         Record.IdentityId != IdentityId || !Record.ActiveVersionId.IsValid() ||
-        Record.LifecycleState != FName(TEXT("active")))
+        !Record.IsLiveLifecycle())
     {
         OutError = TEXT("Canonical ownership/Version has changed; wardrobe not modified.");
         return false;
@@ -756,7 +756,7 @@ bool UOGGate12RulerSessionSubsystem::ResolveSelectedOwnedWorldPawn(
         return false;
     if (!bFound || Owned.OwningRulerId != BoundRulerId ||
         Owned.IdentityId != SelectedIdentityId ||
-        Owned.LifecycleState != FName(TEXT("active")) ||
+        !Owned.IsLiveLifecycle() ||
         !Owned.ActiveVersionId.IsValid())
     {
         OutError = TEXT("Selected playable character is no longer an active owned Manifestation.");

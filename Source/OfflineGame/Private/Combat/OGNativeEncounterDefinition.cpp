@@ -327,7 +327,7 @@ bool UOGNativeEncounterReceiver::BuildWorldParticipants(const AActor& Interactor
         {
             Unit.IdentityId=Projection.Manifestation.IdentityId;
             Version=Projection.Manifestation.ActiveVersionId;
-            if (Projection.Manifestation.LifecycleState!=TEXT("active") ||
+            if (!Projection.Manifestation.IsLiveLifecycle() ||
                 (Member.bUseControlledCharacter && Projection.Manifestation.OwningRulerId!=Session->BoundRulerId))
             { Error=TEXT("An encounter Manifestation is inactive or ownership changed."); return false; }
         }

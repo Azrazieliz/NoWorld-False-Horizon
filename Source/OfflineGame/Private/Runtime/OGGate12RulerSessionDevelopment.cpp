@@ -111,7 +111,7 @@ bool UOGGate12RulerSessionSubsystem::ValidateOwnedDevelopmentTarget(
         Current.OwningRulerId != BoundRulerId || Current.IdentityId != IdentityId ||
         !Current.ActiveVersionId.IsValid() ||
         Current.ActiveVersionId.ToString().StartsWith(TEXT("diagnostic:")) ||
-        Current.LifecycleState != FName(TEXT("active")))
+        !Current.IsLiveLifecycle())
     {
         OutError = TEXT("Development requires an active owned Manifestation with an exact Identity/Version mapping.");
         return false;

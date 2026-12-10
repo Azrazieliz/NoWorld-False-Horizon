@@ -157,7 +157,7 @@ bool IsAdmittedCopy(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGEnt
     FOGCharacterManifestationRecord Copy;
     bool bFound = false;
     if (!Store.TryReadCharacterManifestation(Unit, bFound, Copy, Error)) return false;
-    bAdmitted = bFound && Copy.OwningRulerId == Ruler && Copy.LifecycleState == TEXT("active");
+    bAdmitted = bFound && Copy.OwningRulerId == Ruler && Copy.IsLiveLifecycle();
     if (!bAdmitted) return true;
 
     FOGManifestationManagementMetadataRecord Metadata;

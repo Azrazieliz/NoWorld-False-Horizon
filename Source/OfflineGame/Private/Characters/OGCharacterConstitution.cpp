@@ -198,7 +198,7 @@ bool UOGCharacterConstitutionDefinition::Evaluate(const FOGFoundationCharacterPh
     Out={}; Error.Reset();
     if (!ValidateDefinition(Error)) return false;
     if (!State.Context.EntityId.IsValid() ||
-        (State.bHasManifestation && State.Manifestation.LifecycleState!=TEXT("active")))
+        (State.bHasManifestation && !State.Manifestation.IsLiveLifecycle()))
         return Fail(Error,TEXT("Constitution requires an active canonical individual."));
     TSharedPtr<FJsonObject> Entity;
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(State.EntityStateJson),Entity) ||

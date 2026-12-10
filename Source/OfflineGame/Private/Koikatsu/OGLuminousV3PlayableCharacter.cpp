@@ -1223,7 +1223,7 @@ bool AOGLuminousV3PlayableCharacter::BindOwnedWorldCharacter_Implementation(
             ManifestationId,bFound,Owned,LastLuminousError) ||
         !bFound || Owned.OwningRulerId!=RulerId ||
         Owned.IdentityId!=IdentityId || Owned.ActiveVersionId!=VersionId ||
-        Owned.LifecycleState!=FName(TEXT("active")))
+        !Owned.IsLiveLifecycle())
     {
         if (LastLuminousError.IsEmpty())
             LastLuminousError=TEXT("Luminous is not an active Manifestation of this Ruler.");

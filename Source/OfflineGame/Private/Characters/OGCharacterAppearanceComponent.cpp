@@ -183,7 +183,7 @@ bool UOGCharacterAppearanceComponent::ReadCanonicalWardrobe(
     if (!Store->TryReadCharacterManifestation(Binding.Manifestation, bFound, Record, Error)) return false;
     if (!bFound || Record.ManifestationId != Binding.Manifestation || Record.OwningRulerId != Binding.Ruler ||
         Record.IdentityId != Binding.Identity || Record.ActiveVersionId != Binding.Version ||
-        Record.LifecycleState != FName(TEXT("active")))
+        !Record.IsLiveLifecycle())
         return AppearanceError(Error, TEXT("Exact owner/Identity/Version/active lifecycle binding no longer exists."));
 
     FOGManifestationPresentationStateRecord Presentation;

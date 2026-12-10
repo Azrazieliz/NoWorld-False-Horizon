@@ -126,6 +126,12 @@ struct OFFLINEGAME_API FOGCharacterManifestationRecord
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FName LifecycleState = FName(TEXT("active"));
 
+    /** Grand Convergence creates a live Manifestation, not another archived source.
+     * This predicate concerns lifecycle only; ownership, deployment, health and
+     * content-specific eligibility must still be checked by the caller. */
+    bool IsLiveLifecycle() const
+    { return LifecycleState==TEXT("active") || LifecycleState==TEXT("grand"); }
+
     /** Player-editable copy/build label. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FString BuildLabel;

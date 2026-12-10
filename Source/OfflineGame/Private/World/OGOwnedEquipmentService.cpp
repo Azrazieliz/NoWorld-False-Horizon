@@ -95,7 +95,7 @@ bool FOGOwnedEquipmentService::ReadTarget(const FOGEntityId& Ruler,
     if (!Store.TryReadCharacterManifestation(Manifestation, bFound, Out, Error)) return false;
     if (!bFound || Out.ManifestationId != Manifestation || Out.IdentityId != Identity ||
         Out.OwningRulerId != Ruler || !Out.ActiveVersionId.IsValid() ||
-        Out.ActiveVersionId.Value.StartsWith(TEXT("diagnostic:")) || Out.LifecycleState != TEXT("active"))
+        Out.ActiveVersionId.Value.StartsWith(TEXT("diagnostic:")) || !Out.IsLiveLifecycle())
     { Error = TEXT("Equipment target is not this Ruler's active exact Identity/Version."); return false; }
     return true;
 }
@@ -409,7 +409,7 @@ bool FOGOwnedEquipmentService::ProjectCombatUnitImpl(FOGCombatUnitState& Unit,
     if (!Store.TryReadCharacterManifestation(Unit.UnitEntityId, bFound, M, Error)) return false;
     if (!bFound) return true; // Ruler/NPC mechanics have their own content resolvers.
     if (!Catalog.Validate(Error)) return false;
-    if (M.IdentityId != Unit.IdentityId || M.ActiveVersionId != Unit.SkillSet.CurrentForm || M.LifecycleState != TEXT("active"))
+    if (M.IdentityId != Unit.IdentityId || M.ActiveVersionId != Unit.SkillSet.CurrentForm || !M.IsLiveLifecycle())
     { Error = TEXT("Equipment projection does not match this active character/version."); return false; }
     FOGFoundationEquipmentFunctions Contributions;
     FOGFoundationEquipmentResolver Resolver = [&](const FOGFoundationCharacterProjection&,

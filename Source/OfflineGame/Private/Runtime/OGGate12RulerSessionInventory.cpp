@@ -31,7 +31,7 @@ bool InventoryProjectionBody(const FOGFoundationCharacterProjection& P, const FO
     return P.Context.EntityId == P.Context.ManifestationId &&
         P.Manifestation.ManifestationId == P.Context.ManifestationId &&
         P.Context.OwnerEntityId == Ruler && P.Manifestation.OwningRulerId == Ruler &&
-        P.Manifestation.LifecycleState == TEXT("active") &&
+        P.Manifestation.IsLiveLifecycle() &&
         Targets.ContainsByPredicate([&](const auto& M)
         { return M.ManifestationId == P.Context.ManifestationId && M.IdentityId == P.Manifestation.IdentityId &&
             M.ActiveVersionId == P.Manifestation.ActiveVersionId; });
@@ -87,7 +87,7 @@ bool ObjectActionTargets(IOGWorldStore& Store, const FOGObjectActionPreview& Rev
     if (!Store.ListCharacterManifestationsByOwner(Review.Context.RulerId, Copies, Error)) return false;
     for (const auto& M : Copies)
     {
-        if (M.OwningRulerId != Review.Context.RulerId || M.LifecycleState != TEXT("active")) continue;
+        if (M.OwningRulerId != Review.Context.RulerId || !M.IsLiveLifecycle()) continue;
         bool Affected = M.ManifestationId == Selected || M.ManifestationId == Review.Context.HealthRecipientId ||
             M.ManifestationId == Review.Context.PracticingManifestationId ||
             M.ManifestationId == Review.SubjectBefore.OwnerEntityId ||
