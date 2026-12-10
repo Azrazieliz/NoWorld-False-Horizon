@@ -17,6 +17,7 @@ public:
 
     virtual bool IsWriteTransactionActive() const override { return bTransactionActive; }
     virtual bool TryGetCanonicalReadStamp(FOGCanonicalReadStamp& Out) const override;
+    virtual bool TryGetActiveTransactionReadStamp(FOGCanonicalReadStamp& Out) const override;
     virtual TSharedPtr<FOGWorldStoreCommittedEvents> GetCommittedEventFeed() override
     { if (!CommittedFeed) CommittedFeed=MakeShared<FOGWorldStoreCommittedEvents>(); return CommittedFeed; }
     virtual bool BeginTransaction(FString&) override;
@@ -424,6 +425,7 @@ private:
 
     sqlite3* Database = nullptr;
     uint64 DatabaseReadEpoch=0;
+    uint64 TransactionReadEpoch=0;
     FString DatabasePath;
     bool bTransactionActive = false;
     int32 TransactionDepth = 0;

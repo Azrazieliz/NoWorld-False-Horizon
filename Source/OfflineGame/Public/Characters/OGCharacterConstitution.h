@@ -119,6 +119,17 @@ class OFFLINEGAME_API FOGCharacterConstitutionQuery
 public:
     static bool ResolveCommitted(IOGWorldStore& Store,const FOGFoundationCharacterContext& Context,
         FOGOptionalPackageHost* Host,FOGCommittedCharacterConstitution& Out,FString& Error);
+private:
+    friend class UOGGameCoreSubsystem;
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FOGCommittedConstitutionWithoutActorTest;
+#endif
+    // The existing GameCore-owned action is the only production caller of the
+    // transaction view. Actor/UI/ordinary committed consumers cannot use it.
+    static bool ResolveInActionTransaction(IOGWorldStore& Store,const FOGFoundationCharacterContext& Context,
+        FOGOptionalPackageHost* Host,FOGCommittedCharacterConstitution& Out,FString& Error);
+    static bool ResolveScoped(IOGWorldStore& Store,const FOGFoundationCharacterContext& Context,
+        FOGOptionalPackageHost* Host,FOGCommittedCharacterConstitution& Out,FString& Error,bool bActionTransaction);
 };
 
 /** The existing system binding owns the package closure. This receiver projects

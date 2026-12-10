@@ -146,6 +146,9 @@ public:
     static bool MergeCatalogDocuments(const FString& Base,const TArray<FString>& Fragments,
         const TArray<FString>& ArrayFields,FString& Out,FString& Error,const TArray<FString>& MetadataFields={});
 private:
+    friend class FOGCharacterConstitutionQuery;
+    TUniquePtr<FOGDefinitionConsumerLease> AcquireConsumerInternal(FName System,const FOGContentId& Id,
+        UDataAsset* Expected,FOGOptionalPackageHost* Host,FString& Error,bool bAllowUnregisteredBase,bool bActionTransaction);
     struct FCatalogAdapter
     {
         FString BasePath,EmptyJson;

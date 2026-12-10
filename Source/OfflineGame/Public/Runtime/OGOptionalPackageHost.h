@@ -101,6 +101,9 @@ public:
     bool HasOutstandingLeases() const { return !Leases.IsEmpty(); }
     bool HasMountedContainers() const { return !Mounted.IsEmpty(); }
 private:
+    friend class UOGDefinitionLibrary;
+    bool AcquirePublishedConsumerInternal(const FOGContentId& PackageId,FGuid& OutLease,
+        FString& Error,bool bActionTransaction);
     struct FMounted
     {
         FOGContentPackageRecord Record;

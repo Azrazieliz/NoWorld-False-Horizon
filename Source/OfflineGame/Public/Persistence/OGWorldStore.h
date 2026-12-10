@@ -22,8 +22,13 @@ struct FOGCanonicalReadStamp
 {
     uint64 DatabaseEpoch=0;
     int64 LocalChanges=0;
+    // Nonzero only for a trusted action's active SQLite transaction. Never a
+    // published cache stamp and never a persisted gameplay counter.
+    uint64 TransactionEpoch=0;
+    int32 TransactionDepth=0;
     bool operator==(const FOGCanonicalReadStamp& Other) const
-    { return DatabaseEpoch==Other.DatabaseEpoch && LocalChanges==Other.LocalChanges; }
+    { return DatabaseEpoch==Other.DatabaseEpoch && LocalChanges==Other.LocalChanges &&
+        TransactionEpoch==Other.TransactionEpoch && TransactionDepth==Other.TransactionDepth; }
     bool operator!=(const FOGCanonicalReadStamp& Other) const { return !(*this==Other); }
 };
 
@@ -41,6 +46,8 @@ public:
     /** Optional connection-local stamp for read projections. False means read afresh.
      * Only valid outside write transactions, and never compares different Store objects. */
     virtual bool TryGetCanonicalReadStamp(FOGCanonicalReadStamp& Out) const { Out={}; return false; }
+    /** Trusted action evaluation only. Never publish or cache this uncommitted projection. */
+    virtual bool TryGetActiveTransactionReadStamp(FOGCanonicalReadStamp& Out) const { Out={}; return false; }
     /** Actual successful outer commits/autocommit only. Feed lifetime is independent of the Store pointer. */
     virtual TSharedPtr<FOGWorldStoreCommittedEvents> GetCommittedEventFeed() { return nullptr; }
     virtual bool BeginTransaction(FString& OutError) = 0;

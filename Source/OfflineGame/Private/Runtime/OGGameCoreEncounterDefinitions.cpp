@@ -21,8 +21,9 @@ FOGCombatSourceCapabilityResolver UOGGameCoreSubsystem::MakeCanonicalCombatCapab
         auto* Core=Owner.Get();
         auto* Store=Core?Core->GetWorldStore():nullptr;
         if (!IsInGameThread() || !Core || !Core->IsCoreReady() || !Store || Store!=Expected ||
-            !Store->IsOpen() || Store->IsWriteTransactionActive())
-        { Error=TEXT("Combat constitution requires the current committed canonical World."); return false; }
+            !Store->IsOpen() || (Store->IsWriteTransactionActive() &&
+                (!Core->bSubmittingNativeAction || !Core->bEvaluatingCanonicalCombatTransaction)))
+        { Error=TEXT("Combat constitution requires the current canonical World or its owned action transaction."); return false; }
         bool HasCopy=false; FOGCharacterManifestationRecord Copy;
         if (!Store->TryReadCharacterManifestation(Unit.UnitEntityId,HasCopy,Copy,Error)) return false;
         if (HasCopy && (Copy.IdentityId!=Unit.IdentityId || Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm ||
@@ -30,7 +31,10 @@ FOGCombatSourceCapabilityResolver UOGGameCoreSubsystem::MakeCanonicalCombatCapab
         { Error=TEXT("Combat source no longer matches its canonical Manifestation identity/version."); return false; }
         FOGFoundationCharacterContext Context; Context.EntityId=Unit.UnitEntityId;
         FOGCommittedCharacterConstitution Resolved;
-        if (!FOGCharacterConstitutionQuery::ResolveCommitted(*Store,Context,Core->GetOptionalPackageHost(),Resolved,Error)) return false;
+        const bool bRead=Store->IsWriteTransactionActive()
+            ? FOGCharacterConstitutionQuery::ResolveInActionTransaction(*Store,Context,Core->GetOptionalPackageHost(),Resolved,Error)
+            : FOGCharacterConstitutionQuery::ResolveCommitted(*Store,Context,Core->GetOptionalPackageHost(),Resolved,Error);
+        if (!bRead) return false;
         if (!Resolved.bHasConstitution) return true;
         for (FName Capability:Requirements)
             if (!Resolved.Projection.Capabilities.Contains(Capability)) return true;

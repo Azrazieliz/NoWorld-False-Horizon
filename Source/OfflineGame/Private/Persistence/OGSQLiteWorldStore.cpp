@@ -645,6 +645,18 @@ bool FOGSQLiteWorldStore::TryGetCanonicalReadStamp(FOGCanonicalReadStamp& Out) c
     return true;
 }
 
+bool FOGSQLiteWorldStore::TryGetActiveTransactionReadStamp(FOGCanonicalReadStamp& Out) const
+{
+    Out={};
+    if (!Database || !bTransactionActive || TransactionDepth<=0 ||
+        sqlite3_get_autocommit(Database)) return false;
+    Out.DatabaseEpoch=DatabaseReadEpoch;
+    Out.LocalChanges=sqlite3_total_changes64(Database);
+    Out.TransactionEpoch=TransactionReadEpoch;
+    Out.TransactionDepth=TransactionDepth;
+    return true;
+}
+
 void FOGSQLiteWorldStore::Close()
 {
     ++DatabaseReadEpoch;
@@ -1023,12 +1035,13 @@ bool FOGSQLiteWorldStore::BeginTransaction(FString& OutError)
         }
         const FString Sql = FString::Printf(TEXT("SAVEPOINT og_world_tx_%d;"), TransactionDepth + 1);
         if (!ExecuteSql(Sql, OutError)) return false;
-        ++TransactionDepth; EventSavepoints.Add(PendingCommittedEvents.Num());
+        ++TransactionDepth; ++TransactionReadEpoch; EventSavepoints.Add(PendingCommittedEvents.Num());
         return true;
     }
     if (!ExecuteSql(TEXT("BEGIN IMMEDIATE;"), OutError)) return false;
     PendingCommittedEvents.Reset(); EventSavepoints.Reset(); EventSavepoints.Add(0);
     bTransactionActive = true;
+    ++TransactionReadEpoch;
     TransactionDepth = 1;
     return true;
 }
@@ -1044,7 +1057,7 @@ bool FOGSQLiteWorldStore::CommitTransaction(FString& OutError)
     {
         const FString Sql = FString::Printf(TEXT("RELEASE SAVEPOINT og_world_tx_%d;"), TransactionDepth);
         if (!ExecuteSql(Sql, OutError)) return false;
-        --TransactionDepth; if (!EventSavepoints.IsEmpty()) EventSavepoints.Pop();
+        --TransactionDepth; ++TransactionReadEpoch; if (!EventSavepoints.IsEmpty()) EventSavepoints.Pop();
         return true;
     }
     if (!ExecuteSql(TEXT("COMMIT;"), OutError)) return false;
@@ -1071,7 +1084,7 @@ bool FOGSQLiteWorldStore::RollbackTransaction(FString& OutError)
             TransactionDepth, TransactionDepth);
         if (!ExecuteSql(Sql, OutError)) return false;
         if (!EventSavepoints.IsEmpty()) PendingCommittedEvents.SetNum(EventSavepoints.Pop());
-        --TransactionDepth;
+        --TransactionDepth; ++TransactionReadEpoch;
         return true;
     }
     if (!ExecuteSql(TEXT("ROLLBACK;"), OutError)) return false;

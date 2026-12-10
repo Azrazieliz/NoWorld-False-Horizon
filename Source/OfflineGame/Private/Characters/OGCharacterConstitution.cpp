@@ -259,14 +259,35 @@ bool FOGCharacterConstitutionQuery::ResolveCommitted(IOGWorldStore& Store,
     const FOGFoundationCharacterContext& Context,FOGOptionalPackageHost* Host,
     FOGCommittedCharacterConstitution& Out,FString& Error)
 {
+    return ResolveScoped(Store,Context,Host,Out,Error,false);
+}
+bool FOGCharacterConstitutionQuery::ResolveInActionTransaction(IOGWorldStore& Store,
+    const FOGFoundationCharacterContext& Context,FOGOptionalPackageHost* Host,
+    FOGCommittedCharacterConstitution& Out,FString& Error)
+{
+    return ResolveScoped(Store,Context,Host,Out,Error,true);
+}
+bool FOGCharacterConstitutionQuery::ResolveScoped(IOGWorldStore& Store,
+    const FOGFoundationCharacterContext& Context,FOGOptionalPackageHost* Host,
+    FOGCommittedCharacterConstitution& Out,FString& Error,bool bActionTransaction)
+{
     Out=FOGCommittedCharacterConstitution(); Error.Reset();
-    if (!IsInGameThread() || !Store.IsOpen() || Store.IsWriteTransactionActive())
-        return Fail(Error,TEXT("Constitution requires a committed canonical read on the game thread."));
+    if (!IsInGameThread() || !Store.IsOpen() || Store.IsWriteTransactionActive()!=bActionTransaction)
+        return Fail(Error,TEXT("Constitution requires its authorized canonical read scope on the game thread."));
     auto* Library=UOGDefinitionLibrary::Get();
-    if (Library) Library->EnsureDiscovered();
+    if (Library)
+    {
+        if (bActionTransaction && (!Library->bDiscovered || Library->bDiscovering || Library->bPublishing))
+            return Fail(Error,TEXT("Action constitution requires already published definitions."));
+        if (!bActionTransaction) Library->EnsureDiscovered();
+    }
     const int64 Revision=Library?Library->GetRevision():-1;
+    const auto ReadStamp=[&](FOGCanonicalReadStamp& Value){
+        return bActionTransaction?Store.TryGetActiveTransactionReadStamp(Value):Store.TryGetCanonicalReadStamp(Value); };
     FOGCanonicalReadStamp Stamp;
-    const bool HasStamp=Store.TryGetCanonicalReadStamp(Stamp);
+    const bool HasStamp=ReadStamp(Stamp);
+    if (bActionTransaction && !HasStamp)
+        return Fail(Error,TEXT("The canonical store cannot prove the active action transaction."));
     FOGFoundationCharacterPhysicalProjection Physical;
     FOGCommittedCharacterConstitution Candidate;
     if (!FOGFoundationCharacterRuntime(Store).ProjectPhysicalState(Context,Physical,Error)) return false;
@@ -283,7 +304,8 @@ bool FOGCharacterConstitutionQuery::ResolveCommitted(IOGWorldStore& Store,
             Cast<UOGSystemBindingDefinition>(Library->Resolve(TEXT("binding"),Candidate.ProfileId)));
         if (!Profile.IsValid() || !Profile->ValidateDefinition(Error))
             return Fail(Error,TEXT("Declared canonical composition is unavailable or invalid."));
-        auto ProfileLease=Library->AcquireConsumer(TEXT("binding"),Candidate.ProfileId,Profile.Get(),Host,Error);
+        auto ProfileLease=Library->AcquireConsumerInternal(TEXT("binding"),Candidate.ProfileId,
+            Profile.Get(),Host,Error,false,bActionTransaction);
         if (!ProfileLease) return false;
         Candidate.Consumers.Add(MoveTemp(ProfileLease));
         for (const auto& Entry:Profile->Bindings)
@@ -296,16 +318,17 @@ bool FOGCharacterConstitutionQuery::ResolveCommitted(IOGWorldStore& Store,
                 Cast<UOGCharacterConstitutionDefinition>(Library->Resolve(TEXT("constitution"),Entry.Definition.Id)));
             if (!Definition.IsValid())
                 return Fail(Error,TEXT("Declared canonical constitution is unavailable."));
-            auto Lease=Library->AcquireConsumer(TEXT("constitution"),Entry.Definition.Id,Definition.Get(),Host,Error);
+            auto Lease=Library->AcquireConsumerInternal(TEXT("constitution"),Entry.Definition.Id,
+                Definition.Get(),Host,Error,false,bActionTransaction);
             if (!Lease || !Definition->Evaluate(Physical,Candidate.Projection,Error)) return false;
             Candidate.Consumers.Add(MoveTemp(Lease));
             Candidate.DefinitionId=Entry.Definition.Id; Candidate.bHasConstitution=true;
         }
     }
     FOGCanonicalReadStamp After;
-    if (!Store.IsOpen() || Store.IsWriteTransactionActive() ||
+    if (!Store.IsOpen() || Store.IsWriteTransactionActive()!=bActionTransaction ||
         (Library && Library->GetRevision()!=Revision) ||
-        (HasStamp && (!Store.TryGetCanonicalReadStamp(After) || After!=Stamp)))
+        (HasStamp && (!ReadStamp(After) || After!=Stamp)))
         return Fail(Error,TEXT("Canonical state or published definitions changed during constitution evaluation."));
     Out=MoveTemp(Candidate); return true;
 }

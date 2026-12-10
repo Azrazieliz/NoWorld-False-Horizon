@@ -137,7 +137,17 @@ bool FOGCanonicalConstitutionReadStampTest::RunTest(const FString&)
     FOGCanonicalReadStamp Before,During,After;
     if (!TestTrue(TEXT("Read initial committed stamp"),F.Store.TryGetCanonicalReadStamp(Before))) return false;
     if (!F.Store.BeginTransaction(F.Error)) return false;
-    TestFalse(TEXT("No read stamp inside write transaction"),F.Store.TryGetCanonicalReadStamp(During));
+    TestFalse(TEXT("No committed read stamp inside write transaction"),F.Store.TryGetCanonicalReadStamp(During));
+    TestTrue(TEXT("Action transaction has a separate read stamp"),F.Store.TryGetActiveTransactionReadStamp(During));
+    TestEqual(TEXT("Root transaction depth"),During.TransactionDepth,1);
+    FOGCanonicalReadStamp Nested;
+    if (!F.Store.BeginTransaction(F.Error)) return false;
+    TestTrue(TEXT("Nested transaction cannot reuse root projection stamp"),
+        F.Store.TryGetActiveTransactionReadStamp(Nested) && During!=Nested);
+    if (!F.Store.RollbackTransaction(F.Error)) return false;
+    TestTrue(TEXT("Savepoint rollback cannot revive a previous action stamp"),
+        F.Store.TryGetActiveTransactionReadStamp(Nested) && During!=Nested);
+
     if (!F.Store.UpsertEntity(F.Entity,TEXT("ruler"),1,TEXT("{\"uncommitted\":true}"),F.Error) ||
         !F.Store.RollbackTransaction(F.Error)) return false;
     TestTrue(TEXT("Conservatively invalidate after local rollback"),
@@ -216,6 +226,25 @@ bool FOGCommittedConstitutionWithoutActorTest::RunTest(const FString&)
     TestTrue(TEXT("Exact definition and committed capability retained"),Result.bHasConstitution &&
         Result.DefinitionId==Body->DefinitionId && Result.Projection.Capabilities.Contains(TEXT("Test.HeadlessFunction")));
     TestEqual(TEXT("Both exact published consumers are owned"),Result.Consumers.Num(),2);
+    Result=FOGCommittedCharacterConstitution();
+    if (!F.Store.BeginTransaction(F.Error)) return false;
+    const FString InjuredState=FString::Printf(TEXT("{\"system_binding_id\":\"%s\",\"injury_severity_bps\":8000}"),
+        *Profile->DefinitionId.ToString());
+    if (!F.Store.UpsertEntity(F.Entity,TEXT("ruler"),2,InjuredState,F.Error)) return false;
+    TestFalse(TEXT("Ordinary callers cannot read action-local physical changes"),
+        FOGCharacterConstitutionQuery::ResolveCommitted(F.Store,F.Context,nullptr,Result,F.Error));
+    if (!TestTrue(TEXT("Trusted action can resolve its actual transaction-local injury"),
+        FOGCharacterConstitutionQuery::ResolveInActionTransaction(F.Store,F.Context,nullptr,Result,F.Error))) return false;
+    TestFalse(TEXT("The same action cannot use its now-disabled capability"),
+        Result.Projection.Capabilities.Contains(TEXT("Test.HeadlessFunction")));
+    Result=FOGCommittedCharacterConstitution();
+    if (!F.Store.RollbackTransaction(F.Error)) return false;
+    TestFalse(TEXT("Action-only query is not available after the transaction ends"),
+        FOGCharacterConstitutionQuery::ResolveInActionTransaction(F.Store,F.Context,nullptr,Result,F.Error));
+    if (!TestTrue(TEXT("Rollback restores the committed physical capability"),
+        FOGCharacterConstitutionQuery::ResolveCommitted(F.Store,F.Context,nullptr,Result,F.Error))) return false;
+    TestTrue(TEXT("Rejected action does not publish an injury"),
+        Result.Projection.Capabilities.Contains(TEXT("Test.HeadlessFunction")));
     Result=FOGCommittedCharacterConstitution();
     FOGFoundationCharacterRuntime Runtime(F.Store);
     if (!Runtime.SetInjury(F.Context,TEXT("wounded"),8000,F.Witness,4,F.Error)) return false;

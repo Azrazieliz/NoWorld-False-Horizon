@@ -261,9 +261,16 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
 
 bool FOGOptionalPackageHost::AcquirePublishedConsumer(const FOGContentId& Id,FGuid& OutLease,FString& Error)
 {
+    return AcquirePublishedConsumerInternal(Id,OutLease,Error,false);
+}
+bool FOGOptionalPackageHost::AcquirePublishedConsumerInternal(const FOGContentId& Id,FGuid& OutLease,
+    FString& Error,bool bActionTransaction)
+{
     OutLease.Invalidate(); Error.Reset();
-    if (!IsInGameThread() || bMutatingResidency || Store.IsWriteTransactionActive())
-    { Error=TEXT("Published consumers require a stable committed game-thread residency."); return false; }
+    FOGCanonicalReadStamp Stamp;
+    if (!IsInGameThread() || bMutatingResidency || Store.IsWriteTransactionActive()!=bActionTransaction ||
+        (bActionTransaction && !Store.TryGetActiveTransactionReadStamp(Stamp)))
+    { Error=TEXT("Published consumers require stable residency in their authorized read scope."); return false; }
     TSet<FOGContentId> Visiting,Complete;
     TArray<FOGContentPackageRecord> Ordered;
     if (!BuildClosure(Id,Visiting,Complete,Ordered,Error)) return false;
@@ -290,6 +297,9 @@ bool FOGOptionalPackageHost::AcquirePublishedConsumer(const FOGContentId& Id,FGu
         if (Existing->LeaseCount==MAX_int32)
         { Error=TEXT("Native consumer lease count exhausted."); return false; }
     }
+    FOGCanonicalReadStamp After;
+    if (bActionTransaction && (!Store.TryGetActiveTransactionReadStamp(After) || After!=Stamp))
+    { Error=TEXT("Package snapshot changed during action-scope consumer acquisition."); return false; }
     TArray<FOGContentId> Closure;
     for (const auto& Record:Ordered)
     { ++Mounted.FindChecked(Record.PackageId).LeaseCount; Closure.Add(Record.PackageId); }

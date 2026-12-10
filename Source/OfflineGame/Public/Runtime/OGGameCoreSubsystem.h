@@ -297,6 +297,9 @@ private:
         const FOGWorldEvent& Receipt,const FOGResolvedCombatAction* Root,bool Opening,FString& Error,
         const TArray<TUniquePtr<FOGDefinitionConsumerLease>>* OpeningConsumers=nullptr);
     bool bSubmittingNativeAction=false;
+    // True only while resolving a detached candidate in this Core's own
+    // enclosing canonical action transaction; never an actor/UI permission.
+    bool bEvaluatingCanonicalCombatTransaction=false;
     TSet<FOGEntityId> CommittedNativeActionIds;
     void PublishNativeAction(const FOGResolvedCombatAction& Action,const FOGWorldEvent& Event,const FOGTurnBattleState& Accepted);
 #if WITH_DEV_AUTOMATION_TESTS

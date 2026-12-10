@@ -581,10 +581,17 @@ TUniquePtr<FOGDefinitionConsumerLease> UOGDefinitionLibrary::AcquireConsumer(FNa
     const FOGContentId& Id,UDataAsset* Expected,FOGOptionalPackageHost* Host,FString& Error,
     bool bAllowUnregisteredBase)
 {
+    return AcquireConsumerInternal(System,Id,Expected,Host,Error,bAllowUnregisteredBase,false);
+}
+TUniquePtr<FOGDefinitionConsumerLease> UOGDefinitionLibrary::AcquireConsumerInternal(FName System,
+    const FOGContentId& Id,UDataAsset* Expected,FOGOptionalPackageHost* Host,FString& Error,
+    bool bAllowUnregisteredBase,bool bActionTransaction)
+{
     Error.Reset();
-    if (!IsInGameThread() || bPublishing || !IsValid(Expected) || !Id.IsValid() || System.IsNone())
+    if (!IsInGameThread() || bPublishing || !IsValid(Expected) || !Id.IsValid() || System.IsNone() ||
+        (bActionTransaction && (!bDiscovered || bDiscovering)))
     { Error=TEXT("Definition consumers require a stable published identity."); return nullptr; }
-    EnsureDiscovered();
+    if (!bActionTransaction) EnsureDiscovered();
     const FString EntryKey=Key(System,Id);
     const auto* Found=Entries.Find(EntryKey);
     if (!Found)
@@ -599,7 +606,7 @@ TUniquePtr<FOGDefinitionConsumerLease> UOGDefinitionLibrary::AcquireConsumer(FNa
     if (Owner.IsValid())
     {
         if (!Host) { Error=TEXT("Package-owned definition requires its runtime host."); return nullptr; }
-        if (!Host->AcquirePublishedConsumer(Owner,Result->Lease,Error)) return nullptr;
+        if (!Host->AcquirePublishedConsumerInternal(Owner,Result->Lease,Error,bActionTransaction)) return nullptr;
         Result->Owner=Owner;
         // Reconfirm the exact published identity, not merely the package lease.
         Found=Entries.Find(EntryKey);
