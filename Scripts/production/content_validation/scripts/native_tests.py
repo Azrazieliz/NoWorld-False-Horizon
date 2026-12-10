@@ -35,6 +35,8 @@ NAMES=[
 'OfflineGame.Runtime.Recovery.ManualExportImportPreservesPreviousWorld',
 'OfflineGame.Runtime.Sidecars.ProfileOrientationAndRecoveryCatalogStayOutsideWorldCausality',
 'OfflineGame.Runtime.Management.ProtectedManifestationSurvivesBackupAndBlocksConvergenceUntilConfirmed',
+'OfflineGame.WorldState.Project.TrainingSkillProvenanceAndReplay',
+'OfflineGame.Progression.SkillLearningRequiresCausalSource',
 'OfflineGame.Combat.Math.PositiveDefenseScientificPrecision',
 'OfflineGame.Combat.Math.ApprovedNegativeDefenseExponential',
 'OfflineGame.Combat.Math.NegativeDefenseDeterministicScientific',

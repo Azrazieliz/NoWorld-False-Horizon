@@ -474,6 +474,21 @@ bool FOGProjectTrainingCausalityTest::RunTest(const FString& Parameters)
         FOGSQLiteWorldStore Store;
         if (!TestTrue(TEXT("Open training store"), Store.Open(Path, Error)) ||
             !TestTrue(TEXT("Persist owner and location"), PrepareRulerAndLocation(Store, Ruler, Location, Error))) return false;
+        FOGTerritoryRecord Territory;
+        Territory.TerritoryId = FOGEntityId::NewId();
+        Territory.RulerId = Ruler;
+        Territory.RootLocationId = Location;
+        Territory.bMainTerritory = true;
+        FOGTerritoryClaimRecord Claim;
+        Claim.ClaimId = FOGEntityId::NewId();
+        Claim.TerritoryId = Territory.TerritoryId;
+        Claim.RulerId = Ruler;
+        Claim.ControlStrengthBps = 10000;
+        Claim.bHasEffectiveControlStart = true;
+        if (!TestTrue(TEXT("Persist training territory"), Store.UpsertTerritory(Territory, 0, Error)) ||
+            !TestTrue(TEXT("Persist effective training claim"), Store.UpsertTerritoryClaim(Claim, 0, Error))) return false;
+        const FOGContentId Supplies(TEXT("test:resource.training_supplies"));
+        if (!TestTrue(TEXT("Supply training resources"), Store.SetResourceBalance(Ruler, Supplies, 100, Error))) return false;
         for (const auto& Copy : {Learner, Other})
         {
             FOGCharacterManifestationRecord Row;
@@ -503,6 +518,9 @@ bool FOGProjectTrainingCausalityTest::RunTest(const FString& Parameters)
             Plan.Training.SkillId = Outcome;
             Plan.Training.RequiredLearnerSkills.Add(Prerequisite);
             Plan.Training.MinimumAssignmentWorldTicks = 20;
+            FOGProjectResourceCost Cost;
+            Cost.ResourceId = Supplies; Cost.Amount = 5;
+            Plan.Consumes.Add(Cost);
             auto Root = MakeShared<FJsonObject>();
             Plan.WriteTo(*Root);
             Phase = FOGProjectPhaseRecord();
@@ -512,13 +530,15 @@ bool FOGProjectTrainingCausalityTest::RunTest(const FString& Parameters)
             Phase.ResolveWorldTick = Due;
             if (!FJsonSerializer::Serialize(Root, TJsonWriterFactory<>::Create(&Phase.PayloadJson)) ||
                 !Service.SetProjectPhase(Phase, Error)) return false;
-            FOGProjectAssignmentRecord Assignment;
-            Assignment.ProjectId = Project; Assignment.AssigneeEntityId = Learner; Assignment.RoleId = Role;
-            Assignment.StateJson = FString::Printf(TEXT("{\"assigned\":true,\"assignment_changed_world_tick_exact\":\"%lld\"}"),
-                static_cast<long long>(Assigned));
-            return Service.AssignProjectRole(Assignment, Error);
+            return Service.SetOwnedPhaseAssignment(Ruler, Project, Role, Learner, true, Assigned, Error);
         };
         if (!TestTrue(TEXT("Issue exact training phase"), Issue(10, 50, 20, SkillId, FirstProject, FirstPhase))) return false;
+        TestTrue(TEXT("Reaffirming the same assignment does not reset elapsed training"),
+            Service.SetOwnedPhaseAssignment(Ruler, FirstProject, Role, Learner, true, 35, Error));
+        TestFalse(TEXT("Reject a backdated assignment change"),
+            Service.SetOwnedPhaseAssignment(Ruler, FirstProject, Role, Learner, false, 19, Error));
+        TestFalse(TEXT("An unresolved due stage cannot lose its learner retroactively"),
+            Service.SetOwnedPhaseAssignment(Ruler, FirstProject, Role, Learner, false, 50, Error));
         FOGProjectRecord Project;
         TArray<FOGEntitySkillRecord> Skills;
         if (!TestTrue(TEXT("Refresh before due"), Service.RefreshProject(FirstProject, 49, Project, Error)) ||
@@ -564,6 +584,10 @@ bool FOGProjectTrainingCausalityTest::RunTest(const FString& Parameters)
             !TestTrue(TEXT("Read skills after failed stage"), Store.ListEntitySkills(Learner, Skills, Error))) return false;
         TestEqual(TEXT("Insufficient assignment fails stage"), Project.Status, EOGProjectStatus::Failed);
         TestFalse(TEXT("No skill from failed stage"), Skills.ContainsByPredicate([&](const auto& S){return S.SkillId == LateSkill;}));
+        bool bKnown = false; int64 Balance = 0;
+        if (!TestTrue(TEXT("Read canonical supplies"), Store.TryReadResourceBalance(Ruler, Supplies, bKnown, Balance, Error))) return false;
+        TestTrue(TEXT("Supplies exist"), bKnown);
+        TestEqual(TEXT("Only successful stages consumed supplies"), Balance, static_cast<int64>(90));
     }
     {
         FOGSQLiteWorldStore Store;

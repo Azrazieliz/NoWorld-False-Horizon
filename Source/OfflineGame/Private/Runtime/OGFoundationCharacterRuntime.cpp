@@ -295,14 +295,26 @@ bool FOGFoundationCharacterRuntime::LearnSkill(const FOGFoundationCharacterConte
 {
     FOGFoundationCharacterContext R;
     if (!Resolve(C, R, Tick, Error)) return false;
+    if (State.OwnerEntityId.IsValid() && State.OwnerEntityId != R.EntityId)
+    { Error = TEXT("Skill-learning state belongs to another canonical character."); return false; }
     State.OwnerEntityId = R.EntityId;
     TArray<FOGEntitySkillRecord> Existing;
     if (!Store.ListEntitySkills(R.EntityId, Existing, Error)) return false;
     State.LearnedWorldTick = Tick;
     for (const auto& Skill : Existing)
-        if (Skill.SkillId == State.SkillId) State.LearnedWorldTick = Skill.LearnedWorldTick;
+        if (Skill.SkillId == State.SkillId)
+        {
+            if (Skill.LearnedWorldTick > Tick)
+            { Error = TEXT("Skill learning cannot precede its existing canonical acquisition."); return false; }
+            State.LearnedWorldTick = Skill.LearnedWorldTick;
+        }
     for (auto& Source : Sources)
-    { Source.OwnerEntityId = R.EntityId; Source.SkillId = State.SkillId; Source.SourceWorldTick = Tick; }
+    {
+        if ((Source.OwnerEntityId.IsValid() && Source.OwnerEntityId != R.EntityId) ||
+            (Source.SkillId.IsValid() && Source.SkillId != State.SkillId))
+        { Error = TEXT("Skill-learning provenance belongs to another character or technique."); return false; }
+        Source.OwnerEntityId = R.EntityId; Source.SkillId = State.SkillId; Source.SourceWorldTick = Tick;
+    }
     return FOGCharacterProgressionService(Store).LearnSkill(State, Sources, Error);
 }
 bool FOGFoundationCharacterRuntime::SetRouteNode(const FOGFoundationCharacterContext& C,

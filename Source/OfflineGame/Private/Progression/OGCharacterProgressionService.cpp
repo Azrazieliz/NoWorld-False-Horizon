@@ -31,67 +31,50 @@ bool FOGCharacterProgressionService::LearnSkill(
     FString& OutError)
 {
     OutError.Reset();
-
-    if (!Skill.OwnerEntityId.IsValid() ||
-        !Skill.SkillId.IsValid())
+    if (!Skill.OwnerEntityId.IsValid() || !Skill.SkillId.IsValid() ||
+        Skill.LearnedWorldTick < 0 || Skill.CurrentState.IsNone())
     {
-        OutError =
-            TEXT("Skill-learning request is invalid.");
+        OutError = TEXT("Skill-learning request is invalid.");
         return false;
     }
 
-    if (!Store.BeginTransaction(
-            OutError))
+    if (!Store.BeginTransaction(OutError)) return false;
+    const auto Rollback = [&]()
     {
+        FString Ignored;
+        Store.RollbackTransaction(Ignored);
         return false;
-    }
+    };
 
-    if (!Store.UpsertEntitySkill(
-            Skill,
-            OutError))
+    TArray<FOGEntitySkillRecord> Existing;
+    if (!Store.ListEntitySkills(Skill.OwnerEntityId, Existing, OutError)) return Rollback();
+    const auto* Previous = Existing.FindByPredicate([&](const auto& Row)
+        { return Row.SkillId == Skill.SkillId; });
+    const FString RequestedState = Skill.DevelopmentStateJson.IsEmpty() ? TEXT("{}") : Skill.DevelopmentStateJson;
+    const bool bStateChanged = !Previous || Previous->CurrentState != Skill.CurrentState ||
+        Previous->DevelopmentStateJson != RequestedState;
+    if (bStateChanged && Provenance.IsEmpty())
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
-        return false;
+        OutError = TEXT("New learning or a skill-state change requires explicit causal provenance.");
+        return Rollback();
     }
-
-    for (const FOGSkillProvenanceRecord& Source :
-         Provenance)
+    for (const auto& Source : Provenance)
     {
-        if (Source.OwnerEntityId !=
-                Skill.OwnerEntityId ||
-            Source.SkillId !=
-                Skill.SkillId)
+        if (Source.OwnerEntityId != Skill.OwnerEntityId || Source.SkillId != Skill.SkillId ||
+            Source.SourceKind.IsNone() || Source.SourceContentOrEntityId.TrimStartAndEnd().IsEmpty() ||
+            Source.SourceWorldTick < 0 || (!Previous && Source.SourceWorldTick > Skill.LearnedWorldTick))
         {
-            OutError =
-                TEXT("Skill provenance does not match learned skill owner/identity.");
-            FString RollbackError;
-            Store.RollbackTransaction(
-                RollbackError);
-            return false;
-        }
-
-        if (!Store.UpsertSkillProvenance(
-                Source,
-                OutError))
-        {
-            FString RollbackError;
-            Store.RollbackTransaction(
-                RollbackError);
-            return false;
+            OutError = TEXT("Skill provenance must match the canonical learner and technique, with a valid causal source and time.");
+            return Rollback();
         }
     }
 
-    if (!Store.CommitTransaction(
-            OutError))
-    {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
-        return false;
-    }
-
+    // Ordinary replay must not rewrite learned/development state. Explicit
+    // authored state changes remain supported and retain the original date.
+    if (bStateChanged && !Store.UpsertEntitySkill(Skill, OutError)) return Rollback();
+    for (const auto& Source : Provenance)
+        if (!Store.UpsertSkillProvenance(Source, OutError)) return Rollback();
+    if (!Store.CommitTransaction(OutError)) return Rollback();
     return true;
 }
 

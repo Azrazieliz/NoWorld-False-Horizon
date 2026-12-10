@@ -718,7 +718,16 @@ bool FOGProjectService::SetOwnedPhaseAssignment(const FOGEntityId& Owner, const 
     }
     TArray<FOGTerritoryClaimRecord> Claims;
     if (!Store.ListActiveClaimsForLocation(Project.LocationId, Claims, Error)) return Rollback();
-    if (!Claims.ContainsByPredicate([&](const auto& Claim) { return Claim.RulerId == Owner; }))
+    bool bControlled = false;
+    for (const auto& Claim : Claims)
+    {
+        if (Claim.RulerId != Owner) continue;
+        FOGTerritoryEffectiveControlResult Control;
+        if (!FOGTerritoryControlService(Store).EvaluateEffectiveControl(Claim.TerritoryId, Tick, Control, Error))
+            return Rollback();
+        if (Control.EffectiveRulerIds.Contains(Owner)) { bControlled = true; break; }
+    }
+    if (!bControlled)
     {
         Error = TEXT("Effective control of the Project location is required to change its assignments.");
         return Rollback();

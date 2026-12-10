@@ -957,4 +957,58 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGSkillLearningCausalSourceTest,
+    "OfflineGame.Progression.SkillLearningRequiresCausalSource",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FOGSkillLearningCausalSourceTest::RunTest(const FString& Parameters)
+{
+    const FString Directory = MakeProgressionTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory, true);
+    const FString Path = FPaths::Combine(Directory, TEXT("learning.db"));
+    FString Error;
+    {
+        FOGSQLiteWorldStore Store;
+        const FOGEntityId Owner = FOGEntityId::NewId();
+        if (!TestTrue(TEXT("Open skill store"), Store.Open(Path, Error)) ||
+            !TestTrue(TEXT("Persist canonical character"), PersistProgressionEntity(Store, Owner, TEXT("protagonist"), Error))) return false;
+        FOGCharacterProgressionService Service(Store);
+        FOGEntitySkillRecord Skill;
+        Skill.OwnerEntityId = Owner;
+        Skill.SkillId = FOGContentId(TEXT("test:skill.learning"));
+        Skill.LearnedWorldTick = 10;
+        FOGSkillProvenanceRecord Source;
+        Source.OwnerEntityId = Owner; Source.SkillId = Skill.SkillId;
+        Source.SourceKind = TEXT("observation"); Source.SourceContentOrEntityId = TEXT("test:source.lesson");
+        Source.SourceWorldTick = 11;
+        TestFalse(TEXT("Reject initial learning with no source"), Service.LearnSkill(Skill, {}, Error));
+        TestFalse(TEXT("Reject a future acquisition source"), Service.LearnSkill(Skill, {Source}, Error));
+        Source.SourceWorldTick = 8;
+        Source.OwnerEntityId = FOGEntityId::NewId();
+        TestFalse(TEXT("Reject another character's source"), Service.LearnSkill(Skill, {Source}, Error));
+        TArray<FOGEntitySkillRecord> Skills;
+        if (!TestTrue(TEXT("Read skills after rejected attempts"), Store.ListEntitySkills(Owner, Skills, Error))) return false;
+        TestEqual(TEXT("Failed learning left no skill"), Skills.Num(), 0);
+        Source.OwnerEntityId = Owner;
+        if (!TestTrue(TEXT("Learn from a prior causal observation"), Service.LearnSkill(Skill, {Source}, Error))) return false;
+        TestTrue(TEXT("Identical state replay needs no new source"), Service.LearnSkill(Skill, {}, Error));
+        TestTrue(TEXT("Replayed source is idempotent"), Service.LearnSkill(Skill, {Source}, Error));
+        FOGEntitySkillRecord Sealed = Skill;
+        Sealed.CurrentState = TEXT("sealed");
+        TestFalse(TEXT("Reject unsourced state change"), Service.LearnSkill(Sealed, {}, Error));
+        Source.SourceKind = TEXT("mechanic"); Source.SourceContentOrEntityId = TEXT("test:effect.seal");
+        Source.SourceWorldTick = 20;
+        if (!TestTrue(TEXT("Explicit causal state transition"), Service.LearnSkill(Sealed, {Source}, Error)) ||
+            !TestTrue(TEXT("Read persisted state"), Store.ListEntitySkills(Owner, Skills, Error))) return false;
+        if (!TestEqual(TEXT("One canonical skill"), Skills.Num(), 1)) return false;
+        TestEqual(TEXT("Explicit seal recorded"), Skills[0].CurrentState, Sealed.CurrentState);
+        TestEqual(TEXT("Acquisition time unchanged"), Skills[0].LearnedWorldTick, Skill.LearnedWorldTick);
+        TArray<FOGSkillProvenanceRecord> Sources;
+        if (!TestTrue(TEXT("Read original and subsequent source"), Store.ListSkillProvenance(Owner, Skill.SkillId, Sources, Error))) return false;
+        TestEqual(TEXT("Two distinct sources retained"), Sources.Num(), 2);
+    }
+    IFileManager::Get().DeleteDirectory(*Directory, false, true);
+    return true;
+}
+
 #endif
