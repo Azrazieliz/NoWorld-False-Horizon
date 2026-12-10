@@ -1,5 +1,8 @@
 #include "World/OGOwnedEquipmentService.h"
 #include "Combat/OGCanonicalCombatOperations.h"
+#include "Combat/OGCombatActionJournal.h"
+#include "Combat/OGCombatVitalityService.h"
+#include "Characters/OGCharacterGameplayDefinition.h"
 #include "World/OGItemDurabilityState.h"
 #include "World/OGInventoryEquipmentService.h"
 #include "Persistence/OGSQLiteWorldStore.h"
@@ -460,4 +463,68 @@ bool FOGOwnedEquipmentOtherSlotPreviewTest::RunTest(const FString&)
         Unit.CurrentHp == FOGLargeNumber::FromInt64(180));
     return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGOwnedEquipmentVitalityTransactionTest,
+    "OfflineGame.Inventory.EquipmentAndDurableVitalityAreAtomic",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOGOwnedEquipmentVitalityTransactionTest::RunTest(const FString&)
+{
+    FOwnedEquipmentFixture F; if (!TestTrue(TEXT("Open equipment/vitality fixture"),F.Open())) return false;
+    FOGOwnedEquipmentService Equipment(F.Store);
+    FOGOwnedEquipmentPreview Quote; bool Already=false;
+    if (!F.Preview(F.Item,false,Quote) || !Equipment.Apply(Quote,F.Catalog,FOGEntityId::NewId(),2,Already,F.Error))
+    { AddError(F.Error); return false; }
+    // Register the exact disposable authored base, not an actor or a UI quote.
+    const auto Identity=F.Copy.IdentityId,Version=F.Copy.ActiveVersionId;
+    if (!TestTrue(TEXT("Register independent fixture base source"),
+        UOGCharacterGameplayDefinition::RegisterNativeKitProvider(Identity,Version,
+            [Version](FOGResolvedSkillSet& Kit,FString&){Kit.CurrentForm=Version; return true;},
+            [](FOGCombatStats& Stats,FString&){Stats.MaxHp=FOGLargeNumber::FromInt64(100); Stats.Speed=10; return true;}))) return false;
+    struct FGuard
+    {
+        FOGContentId I,V;
+        ~FGuard(){UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(I,V);}
+    } Guard{Identity,Version};
+    FOGTurnBattleState State; State.BattleId=FOGEntityId::NewId(); State.Status=EOGTurnBattleStatus::Running;
+    FOGCombatUnitState Unit; Unit.UnitEntityId=F.Copy.ManifestationId; Unit.IdentityId=Identity; Unit.SkillSet.CurrentForm=Version;
+    Unit.Stats.MaxHp=FOGLargeNumber::FromInt64(150); Unit.CurrentHp=FOGLargeNumber::FromInt64(125);
+    Unit.Presence=EOGCombatPresence::Active; State.Units.Add(Unit);
+    FOGWorldEvent Opening;
+    if (!FOGCombatActionJournal::BuildEncounterStartedEvent(State,State,{},F.Ruler,3,Opening,F.Error) ||
+        !F.Store.BeginTransaction(F.Error)) { AddError(F.Error); return false; }
+    FOGCombatVitalityService Vitality(F.Store);
+    if (!F.Store.AppendWorldEvent(Opening,F.Error) || !Vitality.Commit(State,State,F.Ruler,Opening,F.Error) ||
+        !F.Store.CommitTransaction(F.Error))
+    { FString R; F.Store.RollbackTransaction(R); AddError(F.Error); return false; }
+
+    FOGOwnedEquipmentPreview Remove;
+    if (!F.Preview(F.Item,true,Remove)) { AddError(F.Error); return false; }
+    const auto RemoveId=FOGEntityId::NewId();
+    // A real outer failure rolls back both the nested service's receipt
+    // and its maximum/health update, as well as the actual binding.
+    if (!TestTrue(TEXT("Begin disposable originating transaction"),F.Store.BeginTransaction(F.Error))) return false;
+    TestTrue(TEXT("Stage unequip and health correction"),
+        Equipment.Apply(Remove,F.Catalog,RemoveId,4,Already,F.Error));
+    bool Found=false; FOGStoredCombatVitality Saved;
+    TestTrue(TEXT("Read staged exact HP"),Vitality.Read(Unit.UnitEntityId,Found,Saved,F.Error)&&Found);
+    TestTrue(TEXT("Reduced capacity clamps normal HP"),Saved.CurrentHp==FOGLargeNumber::FromInt64(100));
+    if (!TestTrue(TEXT("Rollback originating transaction"),F.Store.RollbackTransaction(F.Error))) return false;
+    FOGEquipmentBindingRecord Binding;
+    TestTrue(TEXT("Original equipment survives rollback"),F.ReadBinding(Found,Binding)&&Found&&Binding.ItemId==F.Item);
+    TestTrue(TEXT("Original HP survives rollback"),Vitality.Read(Unit.UnitEntityId,Found,Saved,F.Error)&&Found&&
+        Saved.CurrentHp==FOGLargeNumber::FromInt64(125));
+    if (!TestTrue(TEXT("Retry actual unequip"),Equipment.Apply(Remove,F.Catalog,RemoveId,4,Already,F.Error))) return false;
+    TestFalse(TEXT("Rollback left no duplicate receipt"),Already);
+    TestTrue(TEXT("Committed unequip retained exact maximum and HP"),Vitality.Read(Unit.UnitEntityId,Found,Saved,F.Error)&&Found&&
+        Saved.CurrentHp==FOGLargeNumber::FromInt64(100)&&Saved.MaximumHpAtCommit==FOGLargeNumber::FromInt64(100)&&Saved.ReceiptId==RemoveId);
+    if (!F.Preview(F.Item,false,Quote) || !Equipment.Apply(Quote,F.Catalog,FOGEntityId::NewId(),5,Already,F.Error))
+    { AddError(F.Error); return false; }
+    F.Store.Close();
+    if (!TestTrue(TEXT("Cold reopen exact equipment and vitality"),F.Store.Open(F.Database,F.Error))) return false;
+    TestTrue(TEXT("Re-equipping increases capacity without returning discarded HP"),
+        Vitality.Read(Unit.UnitEntityId,Found,Saved,F.Error)&&Found&&Saved.CurrentHp==FOGLargeNumber::FromInt64(100)&&
+        Saved.MaximumHpAtCommit==FOGLargeNumber::FromInt64(150));
+    return true;
+}
+
 #endif

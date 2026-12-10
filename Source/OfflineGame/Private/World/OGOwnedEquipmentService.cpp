@@ -1,4 +1,5 @@
 #include "World/OGOwnedEquipmentService.h"
+#include "Combat/OGCombatVitalityService.h"
 #include "World/OGItemDurabilityState.h"
 #include "World/OGInventoryStorageService.h"
 
@@ -348,6 +349,9 @@ bool FOGOwnedEquipmentService::Apply(const FOGOwnedEquipmentPreview& Reviewed,
             FString::Join(Fresh.MissingRequirements, TEXT("\n"));
         return Fail();
     }
+    FOGOwnedVitalityTransition Vitality;
+    if (!FOGCombatVitalityService(Store).CaptureOwnedStatTransition(Fresh.Target.ManifestationId,&Catalog,Vitality,Error))
+        return Fail();
     if (Fresh.bUnequip)
     {
         if (!FOGFoundationCharacterRuntime(Store).Unequip(
@@ -384,7 +388,8 @@ bool FOGOwnedEquipmentService::Apply(const FOGOwnedEquipmentPreview& Reviewed,
     if (Fresh.StorageContainerId.IsValid()) Event.RelatedEntities.AddUnique(Fresh.StorageContainerId);
     Event.bChronicleEligible = true;
     FJsonSerializer::Serialize(Receipt, TJsonWriterFactory<>::Create(&Event.PayloadJson));
-    if (!Store.AppendWorldEvent(Event, Error) || !Store.CommitTransaction(Error)) return Fail();
+    if (!FOGCombatVitalityService(Store).AppendOwnedStatTransitionReceipt(Vitality,&Catalog,Event,Error) ||
+        !Store.CommitTransaction(Error)) return Fail();
     return true;
 }
 

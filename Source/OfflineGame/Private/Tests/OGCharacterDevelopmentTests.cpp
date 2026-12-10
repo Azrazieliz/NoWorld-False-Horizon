@@ -2,6 +2,9 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Persistence/OGSQLiteWorldStore.h"
+#include "Combat/OGCombatActionJournal.h"
+#include "Combat/OGCombatVitalityService.h"
+#include "Characters/OGCharacterGameplayDefinition.h"
 #include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
@@ -219,4 +222,47 @@ bool FOGCharacterDevelopmentStaleAndProofTest::RunTest(const FString& Parameters
         Quote.ConfirmationToken, FOGEntityId::NewId(), 3, Already, F.Error));
     return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGDevelopmentVitalityTransactionTest,
+    "OfflineGame.Progression.Development.DurableCapacityWithoutHealing",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGDevelopmentVitalityTransactionTest::RunTest(const FString&)
+{
+    FDevelopmentFixture F; if (!F.Initialize()) { AddError(F.Error); return false; }
+    const auto Identity=F.Identity,Version=F.Version;
+    if (!TestTrue(TEXT("Register exact disposable authored base"),
+        UOGCharacterGameplayDefinition::RegisterNativeKitProvider(Identity,Version,
+            [Version](FOGResolvedSkillSet& Kit,FString&){Kit.CurrentForm=Version; return true;},
+            [](FOGCombatStats& Stats,FString&){Stats.MaxHp=FOGLargeNumber::FromInt64(1000); Stats.Speed=10; return true;}))) return false;
+    struct FGuard
+    {
+        FOGContentId I,V;
+        ~FGuard(){UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(I,V);}
+    } Guard{Identity,Version};
+    FOGTurnBattleState State; State.BattleId=FOGEntityId::NewId(); State.Status=EOGTurnBattleStatus::Running;
+    FOGCombatUnitState Unit; Unit.UnitEntityId=F.CopyA; Unit.IdentityId=Identity; Unit.SkillSet.CurrentForm=Version;
+    Unit.Stats.MaxHp=FOGLargeNumber::FromInt64(1000); Unit.CurrentHp=FOGLargeNumber::FromInt64(600);
+    Unit.Presence=EOGCombatPresence::Active; State.Units.Add(Unit);
+    FOGWorldEvent Opening;
+    if (!FOGCombatActionJournal::BuildEncounterStartedEvent(State,State,{},F.Ruler,1,Opening,F.Error) ||
+        !F.Store.BeginTransaction(F.Error)) { AddError(F.Error); return false; }
+    FOGCombatVitalityService Vitality(F.Store);
+    if (!F.Store.AppendWorldEvent(Opening,F.Error) || !Vitality.Commit(State,State,F.Ruler,Opening,F.Error) ||
+        !F.Store.CommitTransaction(F.Error))
+    { FString R; F.Store.RollbackTransaction(R); AddError(F.Error); return false; }
+    FOGCharacterDevelopmentService Development(F.Store);
+    FOGCharacterDevelopmentPreview Quote; const auto Definition=F.Definition(); bool Already=false;
+    if (!Development.Preview(F.Ruler,F.CopyA,Definition,Quote,F.Error)) { AddError(F.Error); return false; }
+    const auto Id=FOGEntityId::NewId();
+    if (!TestTrue(TEXT("Commit progression and normal-health capacity together"),
+        Development.Apply(F.Ruler,F.CopyA,Definition,Quote.ConfirmationToken,Id,2,Already,F.Error))) return false;
+    bool Found=false; FOGStoredCombatVitality Saved;
+    TestTrue(TEXT("New durable capacity is exact and wounds are not healed"),
+        Vitality.Read(F.CopyA,Found,Saved,F.Error)&&Found&&Saved.CurrentHp==FOGLargeNumber::FromInt64(600)&&
+        Saved.MaximumHpAtCommit==FOGLargeNumber::FromInt64(1200)&&Saved.ReceiptId==Id);
+    TestTrue(TEXT("Receipt replay acknowledges same atomic result"),
+        Development.Apply(F.Ruler,F.CopyA,Definition,Quote.ConfirmationToken,Id,2,Already,F.Error)&&Already);
+    return true;
+}
+
 #endif

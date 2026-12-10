@@ -1,4 +1,5 @@
 #include "Progression/OGCharacterDevelopmentService.h"
+#include "Combat/OGCombatVitalityService.h"
 #include "World/OGItemDurabilityState.h"
 
 #include "Content/OGDefinitionLibrary.h"
@@ -632,6 +633,9 @@ bool FOGCharacterDevelopmentService::Apply(const FOGEntityId& RulerId,
     if (!Preview(RulerId, ManifestationId, D, Quote, Error)) return Fail();
     if (!Quote.bCanApply || Quote.ConfirmationToken != Token)
     { Error = Quote.bCanApply ? TEXT("Character, costs or content changed. Review the upgrade again.") : FString::Join(Quote.MissingRequirements, TEXT("\n")); return Fail(); }
+    FOGOwnedVitalityTransition Vitality;
+    if (!FOGCombatVitalityService(Store).CaptureOwnedStatTransition(ManifestationId,nullptr,Vitality,Error))
+        return Fail();
     for (const auto& Cost : Quote.Costs)
         if (!Store.SetResourceBalance(RulerId, Cost.Cost.ResourceId, Cost.Balance - Cost.Cost.Amount, Error)) return Fail();
     TArray<TSharedPtr<FJsonValue>> ConsumedItems;
@@ -762,7 +766,8 @@ bool FOGCharacterDevelopmentService::Apply(const FOGEntityId& RulerId,
     Event.WorldTick = Tick;
     Event.bChronicleEligible = true;
     Event.PayloadJson = WriteState(Payload);
-    if (!Store.AppendWorldEvent(Event, Error) || !Store.CommitTransaction(Error)) return Fail();
+    if (!FOGCombatVitalityService(Store).AppendOwnedStatTransitionReceipt(Vitality,nullptr,Event,Error) ||
+        !Store.CommitTransaction(Error)) return Fail();
     return true;
 }
 

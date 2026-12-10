@@ -7,6 +7,7 @@
 /** Native legacy kit sources are registered by their actual content adapter.
  * This is a read-only definition resolver, not an execution or ownership grant. */
 using FOGNativeCharacterKitProvider = TFunction<bool(FOGResolvedSkillSet&, FString&)>;
+using FOGNativeCharacterBaseStatsProvider = TFunction<bool(FOGCombatStats&, FString&)>;
 
 /** Shared kit definition. Actual copies, attained progression and inventory remain canonical Store records. */
 UCLASS(BlueprintType)
@@ -37,8 +38,11 @@ public:
     bool MatchesKit(const FOGResolvedSkillSet& Kit) const;
 
     static bool RegisterNativeKitProvider(const FOGContentId& Identity,const FOGContentId& Version,
-        FOGNativeCharacterKitProvider Provider);
+        FOGNativeCharacterKitProvider Provider,FOGNativeCharacterBaseStatsProvider StatsProvider={});
     static bool UnregisterNativeKitProvider(const FOGContentId& Identity,const FOGContentId& Version);
     static bool ResolveInstalledKit(const FOGContentId& Identity,const FOGContentId& Version,
         FOGResolvedSkillSet& OutSkills,FString& Error);
+    /** Resolve immutable authored base stats without requiring a spawned body. */
+    static bool ResolveInstalledBaseStats(const FOGContentId& Identity,const FOGContentId& Version,
+        FOGCombatStats& OutStats,FString& Error);
 };

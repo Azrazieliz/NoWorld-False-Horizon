@@ -4,6 +4,7 @@
 #include "Persistence/OGWorldStore.h"
 
 struct FOGTurnBattleState;
+struct FOGEquipmentCatalog;
 /** Durable HP belongs to the actual entity/life, never an identity-wide or UI cache.
  * Deterministic combat_vitality state rows leave original entity metadata untouched. */
 struct OFFLINEGAME_API FOGStoredCombatVitality
@@ -14,6 +15,17 @@ struct OFFLINEGAME_API FOGStoredCombatVitality
     int64 WorldTick=0;
     /** v1 legacy rounded receipt; v2 exact HP/maximum and Version evidence. */
     int32 ReceiptSchema=1;
+};
+/** Transaction-local pre-change authority; never a persisted or UI-provided quote. */
+struct OFFLINEGAME_API FOGOwnedVitalityTransition
+{
+    const IOGWorldStore* Origin=nullptr;
+    FOGCanonicalReadStamp Stamp;
+    FOGEntityId Entity;
+    FOGStoredCombatVitality Prior;
+    FOGLargeNumber ResolvedMaximumBefore;
+    FOGContentId VersionBefore;
+    bool bHasVitality=false;
 };
 class OFFLINEGAME_API FOGCombatVitalityService
 {
@@ -26,9 +38,19 @@ public:
         FOGLargeNumber& Out,FString& Error);
     bool CommitConsumableRestoration(const FOGEntityId& Recipient,int32 RestoreHealthBps,
         const FOGWorldEvent& Receipt,FString& Error);
+    /** Capture pre-change normal HP and exact current maximum inside the command transaction.
+     * With no durable HP, this does not create an initial life or require an encounter source. */
+    bool CaptureOwnedStatTransition(const FOGEntityId& Entity,const FOGEquipmentCatalog* Catalog,
+        FOGOwnedVitalityTransition& Out,FString& Error) const;
+    /** Append the originating equipment/development event and any normal-HP
+     * correction together. Caller owns transaction/rollback. No free healing. */
+    bool AppendOwnedStatTransitionReceipt(const FOGOwnedVitalityTransition& Transition,
+        const FOGEquipmentCatalog* Catalog,FOGWorldEvent& Receipt,FString& Error);
     /** Caller owns the action transaction and rolls back on failure. Requires its already appended receipt. */
     bool Commit(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,
         const FOGEntityId& Ruler,const FOGWorldEvent& Receipt,FString& Error);
 private:
+    bool ResolveOwnedMaximum(const FOGEntityId& Entity,const FOGEquipmentCatalog* Catalog,
+        FOGContentId& Identity,FOGContentId& Version,FOGLargeNumber& Maximum,FString& Error) const;
     IOGWorldStore& Store;
 };

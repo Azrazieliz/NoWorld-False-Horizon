@@ -193,6 +193,11 @@ bool RegisterLuminousBattleCommandProviders()
             Out=Kit.CoreSkills;
             return Out.CurrentForm==Kit.VersionId && Out.ActiveSkills.Num()==3 &&
                 Out.PassiveSkills.Num()==6 && Out.UltimateSkill.IsValid();
+        },[](FOGCombatStats& Out,FString& Error)
+        {
+            FOGApprovedLuminousSourceKitView Kit;
+            if (!FOGApprovedLuminousSourceKit::LoadBaseV6(Kit,Error)) return false;
+            Out=Kit.RankOneHeroStats; return true;
         })) return false;
     if (!UOGCharacterGameplayDefinition::RegisterNativeKitProvider(Identity,AlterVersion,
         [](FOGResolvedSkillSet& Out,FString& Error)
@@ -202,6 +207,11 @@ bool RegisterLuminousBattleCommandProviders()
             Out=Kit.Skills;
             return Out.CurrentForm==Kit.NativeVersionId && Out.ActiveSkills.Num()==3 &&
                 Out.PassiveSkills.Num()==6 && Out.UltimateSkill.IsValid();
+        },[](FOGCombatStats& Out,FString& Error)
+        {
+            FOGLuminousAlterV1Projection Kit;
+            if (!FOGLuminousAlterV1Projection::LoadApprovedV1(Kit,Error)) return false;
+            Out=Kit.HeroLevelOne; return true;
         }))
     {
         UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(Identity,BaseVersion);

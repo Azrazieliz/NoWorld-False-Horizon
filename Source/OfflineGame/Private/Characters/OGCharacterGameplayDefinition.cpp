@@ -129,6 +129,7 @@ struct FOGRegisteredNativeKit
 {
     FOGContentId Identity;
     FOGNativeCharacterKitProvider Resolve;
+    FOGNativeCharacterBaseStatsProvider ResolveStats;
 };
 TMap<FOGContentId,FOGRegisteredNativeKit>& NativeCharacterKits()
 {
@@ -138,10 +139,11 @@ TMap<FOGContentId,FOGRegisteredNativeKit>& NativeCharacterKits()
 }
 
 bool UOGCharacterGameplayDefinition::RegisterNativeKitProvider(const FOGContentId& Identity,
-    const FOGContentId& Version,FOGNativeCharacterKitProvider Provider)
+    const FOGContentId& Version,FOGNativeCharacterKitProvider Provider,FOGNativeCharacterBaseStatsProvider StatsProvider)
 {
     if (!Identity.IsValid() || !Version.IsValid() || !Provider || NativeCharacterKits().Contains(Version)) return false;
     FOGRegisteredNativeKit Entry; Entry.Identity=Identity; Entry.Resolve=MoveTemp(Provider);
+    Entry.ResolveStats=MoveTemp(StatsProvider);
     NativeCharacterKits().Add(Version,MoveTemp(Entry));
     return true;
 }
@@ -189,4 +191,28 @@ bool UOGCharacterGameplayDefinition::ResolveInstalledKit(const FOGContentId& Ide
     const auto* Definition=Find(Identity,Version,Error);
     if (!Definition) return false;
     OutSkills=Definition->Skills; return true;
+}
+
+bool UOGCharacterGameplayDefinition::ResolveInstalledBaseStats(const FOGContentId& Identity,const FOGContentId& Version,
+    FOGCombatStats& OutStats,FString& Error)
+{
+    OutStats=FOGCombatStats(); Error.Reset();
+    FOGCombatStats Candidate;
+    if (auto* Library=UOGDefinitionLibrary::Get(); Library && Library->Resolve(TEXT("character"),Version))
+    {
+        const auto* Definition=Find(Identity,Version,Error);
+        if (!Definition) return false;
+        Candidate=Definition->EncounterBaseStats;
+    }
+    else
+    {
+        const auto* Entry=NativeCharacterKits().Find(Version);
+        if (!Entry || Entry->Identity!=Identity || !Entry->ResolveStats)
+        { Error=TEXT("Exact installed character base statistics are unavailable."); return false; }
+        if (!Entry->ResolveStats(Candidate,Error)) return false;
+    }
+    if (!Candidate.MaxHp.HasValidExactEncoding() || Candidate.MaxHp.GetSign()<=0 ||
+        !Candidate.Attack.HasValidExactEncoding() || !Candidate.Defense.HasValidExactEncoding())
+    { Error=TEXT("Installed character has no valid exact base health/statistics."); return false; }
+    OutStats=MoveTemp(Candidate); return true;
 }

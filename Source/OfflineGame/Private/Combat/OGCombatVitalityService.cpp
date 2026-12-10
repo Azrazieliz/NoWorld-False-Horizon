@@ -1,5 +1,8 @@
 #include "Combat/OGCombatVitalityService.h"
 #include "Combat/OGTurnBattle.h"
+#include "Characters/OGCharacterGameplayDefinition.h"
+#include "World/OGOwnedEquipmentService.h"
+#include "Progression/OGCharacterDevelopmentService.h"
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
 #include "Serialization/JsonReader.h"
@@ -8,6 +11,19 @@
 namespace
 {
 constexpr const TCHAR* VitalityField=TEXT("native_combat_vitality");
+bool IsOwnedStatTransition(FName Type)
+{
+    return Type==TEXT("equipment_changed") || Type==TEXT("character.development_applied");
+}
+bool ValidateManifestationProjection(IOGWorldStore& Store,const FOGCombatUnitState& Unit,FString& Error)
+{
+    bool Found=false; FOGCharacterManifestationRecord Copy;
+    if (!Store.TryReadCharacterManifestation(Unit.UnitEntityId,Found,Copy,Error)) return false;
+    if (Found && (Copy.IdentityId!=Unit.IdentityId || Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm ||
+        Copy.LifecycleState!=TEXT("active")))
+    { Error=TEXT("Vitality projection no longer matches the active canonical Manifestation."); return false; }
+    return true;
+}
 FOGEntityId VitalityRowId(const FOGEntityId& Entity)
 {
     FGuid Guid;
@@ -140,7 +156,11 @@ bool ValidateSavedReceipt(IOGWorldStore& Store,const FOGStoredCombatVitality& Sa
     FString Recipient;
     const bool Consumable=Event.EventType==TEXT("object_action_applied") &&
         Payload->TryGetStringField(TEXT("health_recipient_id"),Recipient) && Recipient==Saved.EntityId.ToString();
-    if ((Allowed || Consumable) && Payload->TryGetArrayField(Opening?TEXT("opening_units"):TEXT("unit_deltas"),Rows) && Rows)
+    FString TransitionSchema;
+    const bool OwnedTransition=IsOwnedStatTransition(Event.EventType) && Event.PrimaryEntity==Saved.EntityId &&
+        Payload->TryGetStringField(TEXT("vitality_transition_schema"),TransitionSchema) &&
+        TransitionSchema==TEXT("noworld.owned_vitality_transition.v1");
+    if ((Allowed || Consumable || OwnedTransition) && Payload->TryGetArrayField(Opening?TEXT("opening_units"):TEXT("unit_deltas"),Rows) && Rows)
         for (const auto& Value:*Rows)
         {
             if (!Value || Value->Type!=EJson::Object) continue;
@@ -244,8 +264,137 @@ bool FOGCombatVitalityService::CommitConsumableRestoration(const FOGEntityId& Re
     return EncodeVitality(Saved,Json,Error) &&
         Store.UpsertEntity(VitalityRowId(Recipient),TEXT("combat_vitality"),Receipt.WorldTick,Json,Error);
 }
+bool FOGCombatVitalityService::ResolveOwnedMaximum(const FOGEntityId& Entity,const FOGEquipmentCatalog* Catalog,
+    FOGContentId& Identity,FOGContentId& Version,FOGLargeNumber& Maximum,FString& Error) const
+{
+    bool Found=false; FOGCharacterManifestationRecord Copy;
+    if (!Store.TryReadCharacterManifestation(Entity,Found,Copy,Error)) return false;
+    if (!Found || Copy.ManifestationId!=Entity || Copy.LifecycleState!=TEXT("active") ||
+        !Copy.IdentityId.IsValid() || !Copy.ActiveVersionId.IsValid())
+    { Error=TEXT("Maximum HP projection requires the active canonical Manifestation."); return false; }
+    FOGCombatUnitState Unit; Unit.UnitEntityId=Entity; Unit.IdentityId=Copy.IdentityId;
+    Unit.SkillSet.CurrentForm=Copy.ActiveVersionId;
+    if (!UOGCharacterGameplayDefinition::ResolveInstalledBaseStats(Copy.IdentityId,Copy.ActiveVersionId,Unit.Stats,Error))
+        return false;
+    TArray<FOGEquipmentBindingRecord> Bindings;
+    if (!Store.ListEquipmentBindings(Entity,Bindings,Error)) return false;
+    if (!Bindings.IsEmpty())
+    {
+        FOGEquipmentCatalog Installed;
+        if (!Catalog)
+        {
+            if (!FOGEquipmentCatalog::LoadInstalled(Installed,Error)) return false;
+            Catalog=&Installed;
+        }
+        // Never omit an equipped definition that belongs to an external
+        // mechanical authority and then claim a complete maximum.
+        for (const auto& Binding:Bindings)
+        {
+            FOGItemInstanceRecord Item;
+            if (!Store.TryReadItemInstance(Binding.ItemId,Found,Item,Error)) return false;
+            if (!Found || !Catalog->Items.ContainsByPredicate([&](const auto& D){return D.DefinitionId==Item.DefinitionId;}))
+            { Error=TEXT("Exact maximum HP requires every equipped item's installed mechanical resolver."); return false; }
+        }
+        if (!FOGOwnedEquipmentService(Store).ProjectCombatUnit(Unit,*Catalog,Error)) return false;
+    }
+    if (!FOGCharacterDevelopmentService(Store).ProjectCombatUnit(Unit,Error)) return false;
+    if (!Unit.Stats.MaxHp.HasValidExactEncoding() || Unit.Stats.MaxHp.GetSign()<=0)
+    { Error=TEXT("Resolved maximum HP is invalid."); return false; }
+    Identity=Copy.IdentityId; Version=Copy.ActiveVersionId; Maximum=Unit.Stats.MaxHp; return true;
+}
+
+bool FOGCombatVitalityService::CaptureOwnedStatTransition(const FOGEntityId& Entity,const FOGEquipmentCatalog* Catalog,
+    FOGOwnedVitalityTransition& Out,FString& Error) const
+{
+    Out={};
+    if (!Entity.IsValid() || !Store.TryGetActiveTransactionReadStamp(Out.Stamp))
+    { Error=TEXT("Owned vitality transition must capture its active canonical transaction."); return false; }
+    Out.Origin=&Store; Out.Entity=Entity;
+    // Preserve no-vitality historical/diagnostic rows. Do not invent a
+    // combat receipt or require an authored encounter simply to equip gear.
+    bool Found=false,HasRow=false; FName Kind; FString Json; int64 Tick=0;
+    if (!Store.TryReadEntity(Entity,Found,Kind,Json,Tick,Error) || !Found)
+    { if (Error.IsEmpty()) Error=TEXT("Owned vitality target is missing."); return false; }
+    TSharedPtr<FJsonObject> Root;
+    if (!Parse(Json,Root))
+    { Error=TEXT("Owned vitality target metadata is malformed."); return false; }
+    if (!Store.TryReadEntity(VitalityRowId(Entity),HasRow,Kind,Json,Tick,Error)) return false;
+    if (!HasRow && !Root->HasField(VitalityField)) return true;
+    if (!Read(Entity,Out.bHasVitality,Out.Prior,Error)) return false;
+    if (!Out.bHasVitality) return true; // previous life; no invented new life HP
+    FOGContentId Identity;
+    if (!ResolveOwnedMaximum(Entity,Catalog,Identity,Out.VersionBefore,Out.ResolvedMaximumBefore,Error)) return false;
+    if (Identity!=Out.Prior.IdentityId)
+    { Error=TEXT("Owned maximum projection cannot borrow vitality from another Identity."); return false; }
+    return true;
+}
+
+bool FOGCombatVitalityService::AppendOwnedStatTransitionReceipt(const FOGOwnedVitalityTransition& Transition,
+    const FOGEquipmentCatalog* Catalog,FOGWorldEvent& Receipt,FString& Error)
+{
+    FOGCanonicalReadStamp Now;
+    if (Transition.Origin!=&Store || !Store.TryGetActiveTransactionReadStamp(Now) ||
+        Now.DatabaseEpoch!=Transition.Stamp.DatabaseEpoch || Now.TransactionEpoch!=Transition.Stamp.TransactionEpoch ||
+        Now.TransactionDepth!=Transition.Stamp.TransactionDepth ||
+        !Receipt.EventId.IsValid() || Receipt.PrimaryEntity!=Transition.Entity || Receipt.WorldTick<0 ||
+        !IsOwnedStatTransition(Receipt.EventType))
+    { Error=TEXT("Owned stat transition receipt has lost its originating transaction or entity."); return false; }
+    if (!Transition.bHasVitality) return Store.AppendWorldEvent(Receipt,Error);
+    bool Found=false; FOGStoredCombatVitality Saved;
+    if (!Read(Transition.Entity,Found,Saved,Error)) return false;
+    const auto& Prior=Transition.Prior;
+    if (!Found || Saved.ReceiptId!=Prior.ReceiptId || Saved.LifeId!=Prior.LifeId ||
+        Saved.BattleId!=Prior.BattleId || Saved.IdentityId!=Prior.IdentityId || Saved.VersionId!=Prior.VersionId ||
+        Saved.CurrentHp!=Prior.CurrentHp || Saved.MaximumHpAtCommit!=Prior.MaximumHpAtCommit ||
+        Receipt.WorldTick<Prior.WorldTick)
+    { Error=TEXT("Owned vitality changed during the stat transition."); return false; }
+    FOGContentId Identity,Version; FOGLargeNumber Maximum;
+    if (!ResolveOwnedMaximum(Transition.Entity,Catalog,Identity,Version,Maximum,Error)) return false;
+    if (Identity!=Saved.IdentityId)
+    { Error=TEXT("Owned stat transition cannot change a living entity's Identity."); return false; }
+    auto Hp=Prior.CurrentHp;
+    if (FOGLargeNumber::Compare(Hp,Transition.ResolvedMaximumBefore)>0) Hp=Transition.ResolvedMaximumBefore;
+    if (FOGLargeNumber::Compare(Hp,Maximum)>0) Hp=Maximum;
+    if (Hp==Prior.CurrentHp && Maximum==Prior.MaximumHpAtCommit && Version==Prior.VersionId)
+        return Store.AppendWorldEvent(Receipt,Error);
+
+    TSharedPtr<FJsonObject> Payload;
+    if (!Parse(Receipt.PayloadJson,Payload) || Payload->HasField(TEXT("vitality_transition_schema")) ||
+        Payload->HasField(TEXT("unit_deltas")) || Payload->HasField(TEXT("battle_id")))
+    { Error=TEXT("Cannot attach owned vitality proof to an incompatible action receipt."); return false; }
+    Payload->SetStringField(TEXT("vitality_transition_schema"),TEXT("noworld.owned_vitality_transition.v1"));
+    Payload->SetStringField(TEXT("battle_id"),Prior.BattleId.ToString());
+    Payload->SetStringField(TEXT("prior_vitality_receipt"),Prior.ReceiptId.ToString());
+    auto Row=MakeShared<FJsonObject>();
+    Row->SetStringField(TEXT("unit_id"),Transition.Entity.ToString());
+    Row->SetStringField(TEXT("identity_id"),Identity.ToString());
+    Row->SetStringField(TEXT("version_before"),Transition.VersionBefore.ToString());
+    Row->SetStringField(TEXT("version_after"),Version.ToString());
+    Row->SetStringField(TEXT("hp_before"),Prior.CurrentHp.ToDebugString());
+    Row->SetStringField(TEXT("hp_exact_before"),Prior.CurrentHp.ToExactString());
+    Row->SetStringField(TEXT("hp_after"),Hp.ToDebugString());
+    Row->SetStringField(TEXT("hp_exact_after"),Hp.ToExactString());
+    Row->SetStringField(TEXT("max_hp_before"),Prior.MaximumHpAtCommit.ToDebugString());
+    Row->SetStringField(TEXT("max_hp_exact_before"),Prior.MaximumHpAtCommit.ToExactString());
+    Row->SetStringField(TEXT("resolved_max_hp_exact_before"),Transition.ResolvedMaximumBefore.ToExactString());
+    Row->SetStringField(TEXT("max_hp_after"),Maximum.ToDebugString());
+    Row->SetStringField(TEXT("max_hp_exact_after"),Maximum.ToExactString());
+    TArray<TSharedPtr<FJsonValue>> Rows; Rows.Add(MakeShared<FJsonValueObject>(Row));
+    Payload->SetArrayField(TEXT("unit_deltas"),Rows);
+    Receipt.PayloadJson.Reset();
+    if (!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Receipt.PayloadJson)))
+    { Error=TEXT("Cannot encode exact owned vitality transition receipt."); return false; }
+    Receipt.RelatedEntities.AddUnique(Transition.Entity);
+    Saved.CurrentHp=Hp; Saved.MaximumHpAtCommit=Maximum; Saved.VersionId=Version;
+    Saved.WorldTick=Receipt.WorldTick; Saved.ReceiptId=Receipt.EventId; Saved.ReceiptSchema=2;
+    FString Json;
+    return EncodeVitality(Saved,Json,Error) && Store.AppendWorldEvent(Receipt,Error) &&
+        Store.UpsertEntity(VitalityRowId(Saved.EntityId),TEXT("combat_vitality"),Receipt.WorldTick,Json,Error);
+}
+
 bool FOGCombatVitalityService::Project(FOGCombatUnitState& Unit,FString& Error) const
 {
+    if (!ValidateManifestationProjection(Store,Unit,Error)) return false;
     bool Found=false; FOGStoredCombatVitality Saved;
     if (!Read(Unit.UnitEntityId,Found,Saved,Error)) return false;
     if (!Found) return true;
@@ -286,6 +435,7 @@ bool FOGCombatVitalityService::Commit(const FOGTurnBattleState& Before,const FOG
             (Unit.Presence==EOGCombatPresence::Defeated && Unit.IsAlive()))
         { Error=TEXT("Combat vitality cannot invent participants, invalid HP or ownership."); return false; }
         Seen.Add(Unit.UnitEntityId);
+        if (!ValidateManifestationProjection(Store,Unit,Error)) return false;
         FName Kind; TSharedPtr<FJsonObject> Root;
         if (!ReadRoot(Store,Unit.UnitEntityId,Kind,Root,Error)) return false;
         bool Found=false; FOGStoredCombatVitality Prior;
@@ -350,6 +500,7 @@ bool FOGTurnBattle::ReconcileCommittedHealth(IOGWorldStore& Store,const FOGEntit
     {
         const auto& Unit=State.Units[Index];
         if (InventoryEvent && !InventoryEvent->RelatedEntities.Contains(Unit.UnitEntityId)) continue;
+        if (!ValidateManifestationProjection(Store,Unit,Error)) return false;
         bool Found=false;
         FOGStoredCombatVitality Saved;
         if (!Vitality.Read(Unit.UnitEntityId,Found,Saved,Error)) return false;
