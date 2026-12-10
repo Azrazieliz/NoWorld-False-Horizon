@@ -836,7 +836,7 @@
             "authority",
             "qualification"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
@@ -895,6 +895,26 @@
               112,
               112
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                1,
+                113
+              ],
+              "responsibility": "GOV",
+              "implementation": "Preamble, design roles, authority order, historical OPEN normalization and table of contents were read in full. Current root/AGENTS retain owner primacy, source as evidence, autonomous engineering choices and World Director within game rules. Later explicit Android-only, Gate retirement and narrow v0.41 scope supersede conflicting historical text.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "README.md",
+                "AGENTS.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "The original table of contents points to separate substantive sections; no independent implementation feature or certification in this preamble."
+            }
           ]
         },
         {
@@ -2631,7 +2651,7 @@
             "authority",
             "qualification"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [
             "Historical/candidate/governance text: determine actual current binding status; do not convert into a feature by title alone."
           ],
@@ -2640,6 +2660,25 @@
               378,
               392
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                378,
+                396
+              ],
+              "responsibility": "GOV",
+              "implementation": "Historical recommendation of work order, vertical-slice/first content and device gate is subordinate to later owner direction: full game, shared systems before substantial artistic production, no mandatory initial World or specific character, no new build during reconciliation. Its eight topic families remain represented by substantive authority elsewhere.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "README.md",
+                "AGENTS.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Do not restore superseded sequence or narrow scope; actual system requirements must be reviewed in their own sections."
+            }
           ]
         },
         {
@@ -17721,7 +17760,7 @@
             "authority",
             "qualification"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
@@ -17740,6 +17779,25 @@
               560,
               560
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                541,
+                561
+              ],
+              "responsibility": "GOV",
+              "implementation": "Questionnaire and production direction are closed; engineering calibration is not another design questionnaire. Current instructions retain this rule and distinguish mandatory later native/Android qualification from source-only work.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "AGENTS.md",
+                "docs/production/SOURCE_PREBUILD_VALIDATION.md",
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Do not reopen frozen choices; actual implementation and native/physical qualification remain outstanding in relevant clauses."
+            }
           ]
         },
         {
@@ -18806,7 +18864,7 @@
             "authority",
             "qualification"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
@@ -18817,6 +18875,25 @@
               64,
               64
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                51,
+                64
+              ],
+              "responsibility": "GOV",
+              "implementation": "Current workstream preserves delegated engineering, no broad questionnaires, no weakening approved behavior and no build without separate authorization. The historical paid-compute $25 ceiling and $0 handoff spend are not permission to incur costs; no paid compute initiated in this review.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "AGENTS.md",
+                "README.md",
+                "docs/production/SOURCE_PREBUILD_VALIDATION.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Escalate only actual conflicting frozen player-facing requirements, maintain explicit paid-compute authorization and separate build authorization."
+            }
           ]
         }
       ]
@@ -19608,7 +19685,7 @@
             "authority",
             "qualification"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
@@ -19623,6 +19700,25 @@
               7,
               7
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                1,
+                8
+              ],
+              "responsibility": "GOV",
+              "implementation": "Index opening expressly subordinates itself to detailed original contracts and later owner decisions; 2026-12-09 override resolves Android-only/Gate/First World/Asterion organization and acceptance history. Current root and continuation instructions match this hierarchy.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "AGENTS.md",
+                "README.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Substantive system requirements remain in their exact original sections; no implementation claim from the index's authority grade."
+            }
           ]
         },
         {
@@ -19976,13 +20072,32 @@
             "authority",
             "qualification"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               133,
               133
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                133,
+                134
+              ],
+              "responsibility": "GOV",
+              "implementation": "Heading introduces the historical 36 milestone acceptance inventory; later authority says it is useful evidence and subset, not exhaustive requirement coverage or a mandatory work breakdown.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "README.md",
+                "AGENTS.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Review each substantive milestone clause against current owner authority separately; this heading creates no independent executable obligation."
+            }
           ]
         },
         {
@@ -24667,7 +24782,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
@@ -24682,6 +24797,25 @@
               5,
               5
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                1,
+                6
+              ],
+              "responsibility": "NUM / CHAR",
+              "implementation": "Lines 1–6 describe the historical tuning-pass classification and original absence of native results, not a feature or a present-tense certification. The authoritative parameter classes are retained. Current evidence explicitly separates source preflight from native execution.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "docs/TUNING_PARAMETER_REGISTRY.md",
+                "docs/production/SOURCE_PREBUILD_VALIDATION.md",
+                "AGENTS.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "No independent gameplay implementation obligation in this heading/status. Native execution for the current source remains unestablished."
+            }
           ]
         },
         {
@@ -24702,7 +24836,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -24713,6 +24847,33 @@
               9,
               25
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                7,
+                26
+              ],
+              "responsibility": "NUM / CHAR",
+              "implementation": "Fixed rules: basis-point denominator, Crit overflow ×2 and Hit quotient/remainder are present in OGCombatMath.cpp:151–234; Rank levels 1–100 validated by IsProgressionLevelValid in store; rank IDs are data-driven. Reclamation uses a supplied five-day deadline, and permanent unlock uses strictly more than an authored calendar month (territory/access services). Turn header lines 45–48 fixes 18 roster/6 active/3 per lane/6 lanes; opening successor code adds actual delay. WorldActionRuntime.cpp:231–238 limits companion slots 1/2. WorldCombat.cpp:119–135 calls NotifyPerfectDodge on actual dodged contacts. Perf telemetry lines 3–15 gives 30/60/120. STORAGE_QUALITY_BUDGET.md:7–23 confirms 25–35/35–50/50/60 GB and explicit exception policy; obsolete 60–80/~100 GB targets superseded.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatMath.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/World/OGTerritoryControlService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGRulerGachaAccessService.cpp",
+                "Source/OfflineGame/Public/Combat/OGTurnBattle.h",
+                "Source/OfflineGame/Private/Combat/OGTurnBattle.cpp",
+                "Source/OfflineGame/Private/Combat/OGWorldActionRuntime.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreWorldCombat.cpp",
+                "Source/OfflineGame/Private/Runtime/OGPerformanceTelemetry.cpp",
+                "docs/STORAGE_QUALITY_BUDGET.md"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Verify actual 17-band authored registry and every Rank consumer; five-day deadline derivation and full reclamation caller chain; native roster, party and overflow consequences; no ordinary direct percent-MaxHP offense across all packets; 2–3 second generic dodge duration and lack of universal reward proc in the actual body implementation; applied frame profiles, measured standard-install byte accounting and device/owner exception evidence. No claim these are all implemented."
+            }
           ]
         },
         {
@@ -24732,7 +24893,7 @@
             "native",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -24795,6 +24956,26 @@
               73,
               73
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                27,
+                74
+              ],
+              "responsibility": "NUM / ECON",
+              "implementation": "Gacha service lines 12–112 implement additive percentage-point pity and hard pity, lines 503–569 use category persistence and independent 50/50/guarantee, lines 671–691 persist the result, lines 320–348/543–553 enforce conditional last-slot SR floor. Test fixture lines 392–425 has 120 bps, 50, 500 bps and 70. Independent discrete hazard calculation in this review: mean top 40.5479696593, median 52; featured mean 60.8219544890, median 56, p75 83/p90 108/p95 112/p99 116, max 140; matches candidate, not an installed-banner measurement. Banner discovery is world-time scheduled. Income bands 4–8/7–14/14–27/27–52+ are simulation scenarios, not automatic wages; absolute authored low-level payouts and burst/world-causal sourcing remain required.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGSharedGachaBannerDefinition.cpp",
+                "Source/OfflineGame/Private/Tests/OGGachaTests.cpp",
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Confirmed limitation: generic ten-pull floor checks literal R/SR and no stronger-floor input on this inspected path; verify any approved stronger banner contract and rarity ordering. Verify actual installed banner pools/carry compatibility, authored stronger-floor support, renewable income/ticket-EV simulator covering active-hour, in-game-month, passive, story/exploration/boss, repeatable and offline sources; ensure no invisible account-level multiplier. Native fixtures not executed."
+            }
           ]
         },
         {
@@ -24814,7 +24995,7 @@
             "native",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -24833,6 +25014,24 @@
               84,
               84
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                75,
+                85
+              ],
+              "responsibility": "NUM / ECON",
+              "implementation": "Ticket gameplay: single-ticket first payment (GachaService.cpp:438–477), separately authored multi-pull tickets (150–156, 300–338), guaranteed-rarity pools (158–174, 309–319) and selector choices (176–195, 280–290); special guaranteed/selector draws preserve normal pity. Exact published Identity/Version reference checks cover alternatives in SharedGachaBannerDefinition.cpp:9–55. Authority separates EV accounting (one and ten normal equivalents, compatible/restricted pool EV) from actual ticket semantics.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGSharedGachaBannerDefinition.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "No verified EV simulator or UI concealment of accounting abstraction in inspected paths. Verify event and restricted ticket value against authored pools, preview/transaction/native integration and actual economy simulation."
+            }
           ]
         },
         {
@@ -24854,13 +25053,30 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               86,
               86
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                86,
+                87
+              ],
+              "responsibility": "NUM / COMBAT / CHAR",
+              "implementation": "Heading-only section; no independent combat obligation beyond the following numbered clauses.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "No separate source change or native claim."
+            }
           ]
         },
         {
@@ -24881,7 +25097,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -24900,6 +25116,29 @@
               95,
               100
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                88,
+                101
+              ],
+              "responsibility": "NUM / CHAR",
+              "implementation": "Exact installed Identity/Version base stats are resolved from content/native provider in CharacterGameplayDefinition.cpp:203–225; development modifies authored stats. CombatTypes.h has neutral defaults (including 5000 Crit Damage and 10000 Hit) that must not become universal production values. CombatMath.cpp:269–294 requires positive authored DEF reference and resolves ratio; native ability packets select a resolved authored Attack/MaxHp/Defense reference (NativeAbilities.cpp:260–263,326–329). Inspected damage math uses defined Hit/Crit/Block randomness, not a declared random damage-variance term. Perfect-dodge notification occurs after actual contact filtering.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Characters/OGCharacterGameplayDefinition.cpp",
+                "Source/OfflineGame/Public/Combat/OGCombatTypes.h",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatMath.cpp",
+                "Source/OfflineGame/Public/Combat/OGCombatMath.h",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativeAbilities.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreWorldCombat.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Verify explicit production stats rather than silently inherited struct defaults for all characters/Manifestations, all stat writers and skill reference variants, every damage variance consumer, 2.5 s generic perfect-dodge effect and no universal reward proc. Existing stats fields are bounded int32 for speed and rates; extreme values remain a separate source gap."
+            }
           ]
         },
         {
@@ -24920,7 +25159,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -24959,6 +25198,27 @@
               122,
               122
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                102,
+                123
+              ],
+              "responsibility": "NUM / CHAR",
+              "implementation": "Reviewed both equivalent Rank-response forms and their component ownership. RankService.cpp:3–59 stores/projects supplied attained/effective Rank and level, not a resolved Rank growth formula. CharacterGameplayDefinition.cpp:203–225 resolves exact authored base stats; CharacterDevelopmentService.cpp:365–408 adds granted stats. These are prerequisites, not evidence that R(r), character-specific alpha, level curve, sparse breakthrough bias and build compose into the required per-stat function.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Characters/OGCharacterGameplayDefinition.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Public/Combat/OGCombatTypes.h",
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Locate/implement the actual versioned Rank coefficient and stat-specific response evaluator, validate composition with Factors/equipment/forms/skills/routes/effects and demonstrate equivalent formulations, character-specific content and every combat/UI consumer. No universal shared multiplier is authorized."
+            }
           ]
         },
         {
@@ -24979,7 +25239,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -25022,6 +25282,28 @@
               146,
               146
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                124,
+                147
+              ],
+              "responsibility": "NUM / CHAR",
+              "implementation": "Reviewed alpha's D+ positive-decimal meaning, inclusive 1.10–2.50 restriction, independent per-character/stat/build authorship and large-magnitude example. Base-stat and grant paths are present but inspected RankService and base-stat resolver do not validate alpha or apply it. CombatTypes.h:28–65 uses int32 speed and rates; widened local Hit/Crit calculation does not widen persisted/input statistic domain. Large-number combat magnitudes and identical-hit aggregation are present (CombatMath.cpp:442–443).",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Characters/OGCharacterGameplayDefinition.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Public/Combat/OGCombatTypes.h",
+                "Source/OfflineGame/Private/Combat/OGCombatMath.cpp",
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Verify/implement authored alpha range validation and changeable profiles, no role-wide reused profile, extreme rate/speed representations and batching without losing triggers or RNG semantics; prove the intended magnitude envelope and full stat-family behavior. No claim of global absence from limited source inspection."
+            }
           ]
         },
         {
@@ -25042,7 +25324,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -25061,6 +25343,26 @@
               156,
               156
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                148,
+                157
+              ],
+              "responsibility": "NUM / CHAR",
+              "implementation": "The Rank state enforces Levels 1–100 and development can require attained Rank/level and grant content stats. Neither the inspected Rank state service nor development grant path establishes the 35% logarithmic Level envelope / 65% breakthrough or character-specific normalized curve. Sparse breakthrough bias is permitted, not an ordinary universal curve.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Implement or locate the versioned curve and normalization, true breakthrough evaluation with sparse authored biases, endpoint and monotonicity tests, integration with the effective/attained/peak rank lifecycle; native evidence outstanding."
+            }
           ]
         },
         {
@@ -25082,7 +25384,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -25117,6 +25419,27 @@
               177,
               177
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                158,
+                178
+              ],
+              "responsibility": "NUM / COMBAT / CHAR",
+              "implementation": "CombatMath.cpp:269–293 performs the positive ratio and deterministic negative DEF power-of-two evaluation with checked wide decimal normalization. The generic B=2 path is concretely implemented, with prior independently reported oracle evidence. Native packets choose the positive skill reference. The public damage request and ResolveDefenseMultiplier signature (CombatMath.h:79–91,181–189) have no authored exponential base parameter.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatMath.cpp",
+                "Source/OfflineGame/Public/Combat/OGCombatMath.h",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativeAbilities.cpp",
+                "Scripts/production/qualification/verify_negative_def.py",
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Confirmed gap in shared resolver: allow authored non-2 base/reference behavior through the actual skill/content contract; preserve deterministic large-number behavior, no arbitrary damage ceiling and exceptional semantics. Existing base-2 oracle is not evidence for arbitrary B or actual native execution."
+            }
           ]
         },
         {
@@ -25138,7 +25461,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -25213,6 +25536,29 @@
               230,
               230
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                179,
+                231
+              ],
+              "responsibility": "NUM / COMBAT / CHAR",
+              "implementation": "Reviewed full coefficient candidate/checkpoints, strict increasing superlinear scale, character-specific growth, rate-stat response, same/adjacent ordinary interactions and separate high-gap suppression. RankService stores/project IDs and levels. CombatRankHooks.cpp:3–46 names six channels; lines 48–121 queries caller-provided Rank resolver and checks 0–10000 multiplier; TurnBattle.cpp:1119–1145 forwards it. This establishes channel boundary, not the actual ordinal/coefficient-gap curve or all consumers.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Characters/OGCharacterGameplayDefinition.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatRankHooks.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattle.cpp",
+                "Source/OfflineGame/Public/Combat/OGCombatTypes.h",
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Locate/implement versioned coefficient and per-stat growth, six actual channel policies including high-band coefficient gaps, 100/100/75/40/15/3 candidate and bypass rules; verify same/adjacent ordinary resolution, rate overflow and real consumer coverage. Do not equate resolver interface with numerical implementation."
+            }
           ]
         },
         {
@@ -25252,6 +25598,26 @@
               238,
               238
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                232,
+                239
+              ],
+              "responsibility": "NUM / CHAR",
+              "implementation": "Authority reviewed: GP is a non-authoritative magnitude-relative estimate; internal log representation is allowed, visible log is prohibited and weights are tunable. Inspected UI view-model and Foundation character-runtime files did not establish the GP producer or projection.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "Source/OfflineGame/Private/UI/OGUiViewModelService.cpp",
+                "Source/OfflineGame/Private/UI/OGUiViewModelService.Advanced.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp",
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Keep semantic review required: identify actual producer, logarithmic aggregation, large-number formatting and combat non-dependence; absence is not proven."
+            }
           ]
         },
         {
@@ -25273,7 +25639,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -25312,6 +25678,24 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact source-only CI 48543956280 passed at a4270e315792add1a1c5dd17a1769898a9a06e96; native registrations verified, not executed. 567,168 portable specialized deadline assertions passed.",
               "remaining": "Representation corrected; owner-wide lifecycle dispatch across specialized/learned skills, field actions, reactions and staged World actions remains open. Native checkpoint migration unqualified."
+            },
+            {
+              "source_range": [
+                240,
+                251
+              ],
+              "responsibility": "NUM / COMBAT / CHAR",
+              "implementation": "TurnBattle.cpp:151–191 validates timeline and positive action delay; 359–396 schedules real opening successor delay; 429–436 orders equal readiness deterministically; 447–456 uses checked shifts; 488–499 checks reaction proof/World staging, 595–597 guards turn exhaustion. This is continuous action value, not fixed round phases.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGTurnBattle.cpp",
+                "Source/OfflineGame/Public/Combat/OGTurnBattle.h",
+                "Source/OfflineGame/Public/Combat/OGCombatTypes.h",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativeAbilities.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Verify all action advance/delay/extra-action loops and actual resource/readiness provenance, character-specific SPD interpretation without universal SPD-to-seconds freeze, successor progression after defeat, specialized timing and native tests; no arbitrary action cap or unapproved timing rewrite."
             }
           ]
         },
@@ -25332,7 +25716,7 @@
             "native",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -25351,6 +25735,28 @@
               260,
               264
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                252,
+                265
+              ],
+              "responsibility": "NUM / STRAT",
+              "implementation": "Fixed timing: supplied five-day reclaim deadline, strict calendar-month access and permanent unlock. Director schedule uses earliest/latest window and bounds delay (WorldDirectorService.cpp:86–144,251–303). WorldDirectorService.h:11–14 exposes earliest/latest but no distinct preferred-window field in the inspected scheduling request. Governor checks catastrophic-collapse flag and pre-logout causally locked exemption (682–758); canonical clock commits governor/outcome/completion atomically per due action (401–492).",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGTerritoryControlService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGRulerGachaAccessService.cpp",
+                "Source/OfflineGame/Private/World/OGWorldTimeService.cpp",
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Confirmed source limitations: distinct authored preferred window not represented in this request, and per-action governor lacks cumulative per-catch-up loss consumption (see L375). Verify five-day calculation, caller causal proof, protected Main Domain/Core and territorial weight calculations, allowed moderate consequences, and authored scheduling across every consumer."
+            }
           ]
         },
         {
@@ -25370,7 +25776,7 @@
             "native",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -25389,6 +25795,25 @@
               272,
               279
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                266,
+                280
+              ],
+              "responsibility": "NUM / STRAT",
+              "implementation": "Project service accepts authored start/resolve ticks and costs (407–519), supports phase requirements, training and infrastructure checks; DispatchService.cpp:38–58,350–440 carries risk/tolerance, constraints, actual objective/abort resolver, outcome and delay; CivilizationLogisticsService.cpp:3–77 persists civilization dimensions and validates transport capability before route write. No universal duration is required.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGProjectService.cpp",
+                "Source/OfflineGame/Private/World/OGDispatchService.cpp",
+                "Source/OfflineGame/Private/World/OGCivilizationLogisticsService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Verify actual duration-by-complexity, specialist/infrastructure acceleration, interruption/restart costs, capacity and blockade effects, success/partial/abort frequency by risk, multi-resolution reference error, civilization-vector progression without genre convergence. Those required tuning outputs are not demonstrated by these service interfaces."
+            }
           ]
         },
         {
@@ -25409,7 +25834,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -25424,6 +25849,24 @@
               285,
               285
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                281,
+                286
+              ],
+              "responsibility": "NUM / CHAR",
+              "implementation": "EquipmentCatalog.cpp:162–164,217–222 and InventoryEquipmentService.cpp:10–36 distinguish RankId from QualityId and persist each. Base item identity is distinct from those properties.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGEquipmentCatalog.cpp",
+                "Source/OfflineGame/Private/World/OGInventoryEquipmentService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Verify ordinary deterministic equipment-generation pipeline and usually 1–3 additional modifiers, preservation of authored base identity and no mandatory random-affix spam; current catalog/creation interfaces alone do not prove generation policy."
+            }
           ]
         },
         {
@@ -25444,7 +25887,7 @@
             "external",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -25459,6 +25902,25 @@
               294,
               294
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                287,
+                295
+              ],
+              "responsibility": "NUM / PROD",
+              "implementation": "PerformanceTelemetry.cpp:3–15 maps Default60, High120, Thermal30; lines 40–87 measure target-relative frames and hitches. Physical Android acceptance instructions and profile persistence are separate.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGPerformanceTelemetry.cpp",
+                "Source/OfflineGame/Private/Runtime/OGPlayerProfileSettings.cpp",
+                "Scripts/production/content_validation/docs/ANDROID_ACCEPTANCE.md"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Verify actual application of 60 default / 120 option / 30 thermal-battery fallback, native frame pacing, thermal/streaming behavior on Galaxy S26 Ultra. Actor/VFX/streaming budgets must be derived from physical profiling; not frozen from static source or telemetry alone."
+            }
           ]
         },
         {
@@ -25479,7 +25941,7 @@
             "external",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
@@ -25490,6 +25952,24 @@
               298,
               298
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                296,
+                299
+              ],
+              "responsibility": "NUM / PROD",
+              "implementation": "The 2–3 polished characters/week figure is a mature production-pipeline target, not a source closure deadline. Latest owner systems-first policy defers substantial artistic production; Asterion is the creation pipeline, preserve technical adapters and individual authored character quality.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "AGENTS.md",
+                "README.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Track actual mature-pipeline throughput later; improve reuse/tooling if measured throughput misses target, not character simplification. No new required application feature or acceptance claim."
+            }
           ]
         },
         {
@@ -25510,7 +25990,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -25525,6 +26005,28 @@
               310,
               310
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                300,
+                311
+              ],
+              "responsibility": "NUM / CHAR",
+              "implementation": "Permanent source preflight actually includes engine-free combat arithmetic/oracle and native test registration checks; gacha fixture encodes candidate schedule. The seven required deterministic tuning simulator categories were individually considered: gacha+renewable income, Rank/suppression, same-Rank TTK/crit/hit/block/DEF, turn timeline/loops, dispatch/project/logistics, Director/offline loss, package/storage/streaming.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "docs/production/SOURCE_PREBUILD_VALIDATION.md",
+                "Scripts/run_prebuild_validation.py",
+                "Scripts/production/qualification/verify_checked_combat_arithmetic.cpp",
+                "Scripts/production/qualification/verify_negative_def.py",
+                "Source/OfflineGame/Private/Tests/OGGachaTests.cpp",
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Existing checks do not prove complete simulators or versioned adopted tuning data for all seven; locate/finish each missing simulator, compare full-resolution references and use physical profiling where required. No Unreal invocation."
+            }
           ]
         },
         {
@@ -25545,13 +26047,30 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               312,
               312
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                312,
+                313
+              ],
+              "responsibility": "NUM / CHAR",
+              "implementation": "Heading-only section. Later questionnaire decisions govern detailed tuning clauses below, preserving fixed versus tunable classification.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "No independent source obligation."
+            }
           ]
         },
         {
@@ -25572,7 +26091,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -25603,6 +26122,27 @@
               328,
               328
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                314,
+                329
+              ],
+              "responsibility": "NUM / CHAR",
+              "implementation": "The frozen coefficient R(r)=10^(0.40r+0.040r²), Mortal 0–Primordial 16, 35/65 envelope, authored non-universal Level curves and dramatic sparse breakthrough biases are the controlling later wording. The Rank service projects supplied Rank/Level and store enforces 1–100; authored development grants do not establish this curve.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Characters/OGCharacterGameplayDefinition.cpp",
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Verify/implement actual versioned coefficient and character-specific normalized growth/breakthrough mechanism, exact 17-rank catalog and native consumers; do not silently substitute a generic multiplier or tune away fixed architecture."
+            }
           ]
         },
         {
@@ -25624,7 +26164,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -25651,6 +26191,28 @@
               346,
               346
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                330,
+                347
+              ],
+              "responsibility": "NUM / COMBAT / CHAR",
+              "implementation": "Generic negative-DEF power of two is implemented in CombatMath.cpp:269–293; separate channels are exposed in CombatRankHooks.cpp:3–46 and resolver interface. Frozen generic base and suppression candidate match authority (gap 0/1/2/3/4/5+: 100/100/75/40/15/3).",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatMath.cpp",
+                "Source/OfflineGame/Public/Combat/OGCombatMath.h",
+                "Source/OfflineGame/Private/Combat/OGCombatRankHooks.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattle.cpp",
+                "Scripts/production/qualification/verify_negative_def.py",
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Custom authored exponential base absent from inspected shared request; actual suppression envelope and channel-specific coefficient-gap/bypass implementation unverified. Preserve separate channel tuning and test actual consumers; existing oracle covers base 2, not arbitrary authored B."
+            }
           ]
         },
         {
@@ -25706,6 +26268,26 @@
               362,
               362
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                348,
+                363
+              ],
+              "responsibility": "NUM / CHAR",
+              "implementation": "Later authority requires log-space internal weighted aggregate plus kit/rank/equipment terms, converted back into magnitude-preserving large-number display; matchup-specific mis-ranking is intentional. No actual producer established in inspected UI and Foundation runtime files.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "Source/OfflineGame/Private/UI/OGUiViewModelService.cpp",
+                "Source/OfflineGame/Private/UI/OGUiViewModelService.Advanced.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp",
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Keep semantic review required pending exact producer, aggregation, conversion/formatting and non-authoritative usage inspection. Do not invent a GP formula or claim global absence."
+            }
           ]
         },
         {
@@ -25725,7 +26307,7 @@
             "native",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -25744,6 +26326,25 @@
               373,
               373
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                364,
+                374
+              ],
+              "responsibility": "NUM / ECON",
+              "implementation": "Later questionnaire preserves source/content scenarios 4–8,7–14,14–27,27–52+ pull-equivalents/hour, no hard ceiling, no hidden account multiplier. Gacha service consumes actual resources and supports authored compatible ticket pools; schedule uses canonical World time.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGSharedGachaBannerDefinition.cpp",
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "No verified source-band economic simulation or evidence for all renewable/burst content sources. Verify actual payout authority and absence of hidden account multiplier; these are tuning scenarios, not in-game guaranteed wages."
+            }
           ]
         },
         {
@@ -25763,7 +26364,7 @@
             "native",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -25782,6 +26383,26 @@
               381,
               381
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                375,
+                382
+              ],
+              "responsibility": "NUM / STRAT",
+              "implementation": "Confirmed source discrepancy: WorldDirectorService.cpp:682–827 checks Request.RequestedNewIrreversibleLossBps against Request.MaxNewIrreversibleLossBps per request and replaces GovernorStateJson. CanonicalClockRuntime.cpp:401–492 iterates ready actions and constructs a fresh governor request per entry; it does not carry forward aggregate consumed loss. Thus two otherwise admissible 10% newly-generated requests in the same scope/catch-up may each pass a 15% request ceiling. Pre-logout causally locked effects are separately exempt and protected catastrophic collapse is deferred.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Implement canonical cumulative catch-up loss budget relative to starting sovereign strategic weight, transactionally consumed only by actual newly-generated irreversible outcomes; preserve causal-lock exemption, protection, restart/pump continuity and no routine loss target. Validate multi-action, multi-pump, restart and failed transaction cases, actual caller weight provenance. No source fix or native result claimed in this review."
+            }
           ]
         },
         {
@@ -25801,7 +26422,7 @@
             "native",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -25833,6 +26454,23 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only workflow 48531401789; portable arithmetic checks where applicable. No native claim.",
               "remaining": "Actual calendars, cyclic presentation and per-World authored timing remain content work; wider numerical storage remains structural."
+            },
+            {
+              "source_range": [
+                383,
+                387
+              ],
+              "responsibility": "NUM / STRAT",
+              "implementation": "WorldTimeService.cpp:8–17 validates authored rational rate; lines 141–225 project parent/local time and CalendarId; 226–296 requires a stable authored calendar resolver for strict calendar duration. Clock supports local domains and does not by itself establish Earth-like day/night for every World.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGWorldTimeService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Private/Gacha/OGRulerGachaAccessService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Verify actual World-specific environmental/lighting/calendar definitions and visual consumers, including nonstandard days or no ordinary cycle, and native continuity; time-domain API alone is not a full environment implementation."
             }
           ]
         }
@@ -25863,7 +26501,7 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
@@ -25878,6 +26516,25 @@
               5,
               5
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                1,
+                6
+              ],
+              "responsibility": "GOV / PROD",
+              "implementation": "Historical architecture freeze complete/coding handoff is an authority statement, not source completion. The current root explicitly says reconciliation remains open.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "README.md",
+                "AGENTS.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "No independent feature; preserve original authority and current phase hold."
+            }
           ]
         },
         {
@@ -25914,7 +26571,7 @@
             "owner-decision",
             "external"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
@@ -25929,6 +26586,26 @@
               16,
               16
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                7,
+                17
+              ],
+              "responsibility": "GOV / STORE / CHAR / COMBAT / WORLD / STRAT / ECON / KNOW / INTERACT / MOTION / UI / PKG / NUM / PROD",
+              "implementation": "Historical audit basis and refusal to accept frozen labels as proof are preserved. Current inventory validator checks exact authority provenance and ranges, explicitly disclaims semantic certification.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "AGENTS.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "Scripts/validate_requirement_source_register.py",
+                "docs/production/SOURCE_PREBUILD_VALIDATION.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "No independent implementation feature in audit provenance; continue actual clause-to-source review."
+            }
           ]
         },
         {
@@ -25965,7 +26642,7 @@
             "owner-decision",
             "external"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
@@ -25980,6 +26657,25 @@
               22,
               22
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                18,
+                23
+              ],
+              "responsibility": "GOV / STORE / CHAR / COMBAT / WORLD / STRAT / ECON / KNOW / INTERACT / MOTION / UI / PKG / NUM / PROD",
+              "implementation": "No broad architecture questionnaire required; sufficient player-facing architecture for coding. Current instructions reserve owner decision for genuine contradictions and distinguish calibration from redesign.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "AGENTS.md",
+                "README.md",
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "No requirement to reopen settled decisions or infer implementation completion."
+            }
           ]
         },
         {
@@ -26090,7 +26786,7 @@
             "owner-decision",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -26105,6 +26801,28 @@
               74,
               74
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                65,
+                75
+              ],
+              "responsibility": "GOV / NUM",
+              "implementation": "The dedicated registry defines five parameter classes, records stable ownership/range/version/rationale and distinct testing rules. Representative code preserves authored gacha settings and telemetry targets, but generic negative-DEF implementation is fixed to power of two without authored override; rank curve integration is not established by Rank service. Classification contract exists in documentation, not proof of systematic runtime ownership.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "docs/TUNING_PARAMETER_REGISTRY.md",
+                "Source/OfflineGame/Private/Combat/OGCombatMath.cpp",
+                "Source/OfflineGame/Public/Combat/OGCombatMath.h",
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGPerformanceTelemetry.cpp",
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Audit each tunable constant against registry; establish actual versioned adopted parameter sets, ownership and replay references where required. Preserve FixedRule vs TuningCandidate/ContentAuthored/DeviceProfiled/Derived distinctions; no unapproved new architecture."
+            }
           ]
         },
         {
@@ -26141,7 +26859,7 @@
             "owner-decision",
             "external"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
@@ -26156,6 +26874,25 @@
               91,
               91
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                76,
+                92
+              ],
+              "responsibility": "GOV / STORE / CHAR / COMBAT / WORLD / STRAT / ECON / KNOW / INTERACT / MOTION / UI / PKG / NUM / PROD",
+              "implementation": "Explicit list of unfinished individual character, World, narrative, item, music, logo, device-budget and balance content is not a missing architecture questionnaire. Latest systems-first and optional First World directives govern sequence; genuine content remains eventual product work.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "AGENTS.md",
+                "README.md",
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Do not mark content delivered or treat particular original World/art as a structural prerequisite. Actual authored production/calibration and owner acceptance remain outstanding."
+            }
           ]
         },
         {
@@ -26177,7 +26914,7 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
@@ -26196,6 +26933,24 @@
               99,
               99
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                93,
+                100
+              ],
+              "responsibility": "GOV / PROD",
+              "implementation": "Delegated engineering preserves frozen player-facing behavior; only genuine incompatible frozen requirements require owner escalation. Current instructions expressly forbid redesign and arbitrary simplification.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "AGENTS.md",
+                "README.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "No separate executable requirement; apply this rule to every source correction."
+            }
           ]
         },
         {
@@ -26253,7 +27008,7 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -26286,6 +27041,24 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only workflow 48531401789; portable arithmetic checks where applicable. No native claim.",
               "remaining": "Remaining native and physical steps are not executed. The separately reported cross-project pre-build system has not been identified and cannot be claimed recovered."
+            },
+            {
+              "source_range": [
+                119,
+                129
+              ],
+              "responsibility": "GOV / PROD",
+              "implementation": "Current permanent source-only preflight exists and explicitly separates static checks, native UE 5.8 UHT/UBT/MSVC/link, actual Unreal automation, Android cook/package/install and physical Galaxy profiling. Current owner build hold supersedes timing, not eventual native qualification.",
+              "evidence_commit": "7ec822eb80e7ba637886a292dfa21247a6b8b6b6",
+              "source_paths": [
+                "docs/production/SOURCE_PREBUILD_VALIDATION.md",
+                "Scripts/run_prebuild_validation.py",
+                "Scripts/android_unreal_package.ps1",
+                "Scripts/production/content_validation/docs/ANDROID_ACCEPTANCE.md"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority and inspected repository source at pinned commit 7ec822eb80e7ba637886a292dfa21247a6b8b6b6. No native or physical execution in this review. The L27 discrete probability calculation was independently executed in-session; other prior source-only evidence remains separately recorded.",
+              "remaining": "Actual native compile/link, automation execution, cook/package/install, physical profiling and quality-preserving optimization not performed. Historical or source-only receipts cannot certify these stages."
             }
           ]
         }
