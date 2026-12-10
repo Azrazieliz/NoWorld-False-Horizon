@@ -5,6 +5,7 @@
 #include "Random/OGDeterministicRng.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
+#include "Misc/ScopeExit.h"
 
 bool FOGWorldDirectorService::ValidateJsonObject(
     const FString& Json,
@@ -286,6 +287,17 @@ bool FOGWorldDirectorService::DelayScheduleWithinAuthoredBound(
         return false;
     }
 
+    // Hold authoritative lifecycle and event reads in the same savepoint as mutation.
+    if (!Store.BeginTransaction(OutError)) return false;
+    bool bCommitted = false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString RollbackError;
+            if (!Store.RollbackTransaction(RollbackError)) OutError += TEXT(" | Rollback: ") + RollbackError;
+        }
+    };
     bool bFound = false;
     FOGWorldDirectorScheduleRecord Schedule;
     if (!Store.TryReadWorldDirectorSchedule(
@@ -328,6 +340,14 @@ bool FOGWorldDirectorService::DelayScheduleWithinAuthoredBound(
         return false;
     }
 
+    TArray<FOGWorldEvent> PriorDelays;
+    if (!Store.ListWorldEvents(ScheduleId, TEXT("world_director.delayed"), false, 1, PriorDelays, OutError)) return false;
+    if (!PriorDelays.IsEmpty() && DecisionWorldTick < PriorDelays[0].WorldTick)
+    {
+        OutError = TEXT("A Director delay cannot predate its last canonical decision.");
+        return false;
+    }
+
     const int64 PreviousStart =
         Schedule.ScheduledStartWorldTick;
     Schedule.ScheduledStartWorldTick =
@@ -335,20 +355,11 @@ bool FOGWorldDirectorService::DelayScheduleWithinAuthoredBound(
     Schedule.DecisionProvenanceJson =
         DecisionProvenanceJson;
 
-    if (!Store.BeginTransaction(
-            OutError))
-    {
-        return false;
-    }
-
     if (!Store.UpsertWorldDirectorSchedule(
             Schedule,
             DecisionWorldTick,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
@@ -377,21 +388,16 @@ bool FOGWorldDirectorService::DelayScheduleWithinAuthoredBound(
             Event,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
     if (!Store.CommitTransaction(
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
+    bCommitted = true;
     return true;
 }
 
@@ -411,6 +417,17 @@ bool FOGWorldDirectorService::ActivateDueContent(
         return false;
     }
 
+    // Hold authoritative lifecycle and event reads in the same savepoint as mutation.
+    if (!Store.BeginTransaction(OutError)) return false;
+    bool bCommitted = false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString RollbackError;
+            if (!Store.RollbackTransaction(RollbackError)) OutError += TEXT(" | Rollback: ") + RollbackError;
+        }
+    };
     bool bFound = false;
     FOGWorldDirectorScheduleRecord Schedule;
     if (!Store.TryReadWorldDirectorSchedule(
@@ -474,12 +491,6 @@ bool FOGWorldDirectorService::ActivateDueContent(
         Unlock.ReleasedWorldTick = EffectiveStartTick;
     }
 
-    if (!Store.BeginTransaction(
-            OutError))
-    {
-        return false;
-    }
-
     if (!Store.UpsertWorldDirectorSchedule(
             Schedule,
             EffectiveStartTick,
@@ -488,9 +499,6 @@ bool FOGWorldDirectorService::ActivateDueContent(
             Unlock,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
@@ -520,21 +528,16 @@ bool FOGWorldDirectorService::ActivateDueContent(
             Event,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
     if (!Store.CommitTransaction(
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
+    bCommitted = true;
     return true;
 }
 
@@ -560,6 +563,17 @@ bool FOGWorldDirectorService::CompleteSchedule(
         return false;
     }
 
+    // Hold authoritative lifecycle and event reads in the same savepoint as mutation.
+    if (!Store.BeginTransaction(OutError)) return false;
+    bool bCommitted = false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString RollbackError;
+            if (!Store.RollbackTransaction(RollbackError)) OutError += TEXT(" | Rollback: ") + RollbackError;
+        }
+    };
     bool bFound = false;
     FOGWorldDirectorScheduleRecord Schedule;
     if (!Store.TryReadWorldDirectorSchedule(
@@ -579,23 +593,22 @@ bool FOGWorldDirectorService::CompleteSchedule(
         return false;
     }
 
-    Schedule.Status =
-        FName(TEXT("completed"));
-
-    if (!Store.BeginTransaction(
-            OutError))
+    TArray<FOGWorldEvent> Activation;
+    if (!Store.ListWorldEvents(ScheduleId, TEXT("world_director.activated"), false, 1, Activation, OutError)) return false;
+    if (Activation.IsEmpty() || WorldTick < Activation[0].WorldTick)
     {
+        OutError = TEXT("Director completion requires the canonical activation receipt at or before completion.");
         return false;
     }
+
+    Schedule.Status =
+        FName(TEXT("completed"));
 
     if (!Store.UpsertWorldDirectorSchedule(
             Schedule,
             WorldTick,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
@@ -619,21 +632,16 @@ bool FOGWorldDirectorService::CompleteSchedule(
             Event,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
     if (!Store.CommitTransaction(
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
+    bCommitted = true;
     return true;
 }
 

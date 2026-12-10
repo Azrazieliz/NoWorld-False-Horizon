@@ -808,6 +808,13 @@ bool FOGWorldDirectorDeterminismAndBoundsTest::RunTest(
                 TEXT("bounded_surprise_delay")),
             Error));
 
+    TestFalse(TEXT("Retroactive delay cannot precede the latest canonical decision"),
+        Director.DelayScheduleWithinAuthoredBound(First.ScheduleId, Request.LatestStartWorldTick, 110,
+            ValidDirectorProvenance(TEXT("retroactive")), Error));
+    auto Rewritten = First;
+    Rewritten.LatestStartWorldTick = Request.LatestStartWorldTick + 10;
+    TestFalse(TEXT("Raw store rejects rewritten authored bounds"),
+        Store.UpsertWorldDirectorSchedule(Rewritten, 112, Error));
     TestTrue(
         TEXT("Catch-up observation activates due content at scheduled canonical start"),
         Director.ActivateDueContent(
@@ -860,6 +867,16 @@ bool FOGWorldDirectorDeterminismAndBoundsTest::RunTest(
             300,
             TEXT("{\"result\":\"aftermath_persisted\"}"),
             Error));
+
+    Stored.Status = FName(TEXT("scheduled"));
+    TestFalse(TEXT("Completed schedule cannot be reopened by a stale writer"),
+        Store.UpsertWorldDirectorSchedule(Stored, 301, Error));
+    TestTrue(TEXT("A deferred activation uses observation time"),
+        Director.ActivateDueContent(Second.ScheduleId, 250, Error, true));
+    TestFalse(TEXT("Completion cannot predate a deferred actual activation"),
+        Director.CompleteSchedule(Second.ScheduleId, 249, TEXT("{}"), Error));
+    TestTrue(TEXT("Deferred activation completes causally"),
+        Director.CompleteSchedule(Second.ScheduleId, 250, TEXT("{}"), Error));
 
     Store.Close();
 

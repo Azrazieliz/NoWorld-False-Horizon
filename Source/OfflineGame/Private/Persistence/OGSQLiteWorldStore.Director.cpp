@@ -126,7 +126,12 @@ bool FOGSQLiteWorldStore::UpsertWorldDirectorSchedule(
 
     if (!Schedule.ScheduleId.IsValid() ||
         !Schedule.ContentId.IsValid() ||
-        Schedule.Status.IsNone() ||
+        Schedule.Status.IsNone() || CreatedWorldTick < 0 ||
+        (!Schedule.TemplateId.IsEmpty() && !Schedule.TemplateId.IsValid()) ||
+        (Schedule.bHasEligibleSinceWorldTick && Schedule.bHasScheduledStartWorldTick &&
+         Schedule.EligibleSinceWorldTick > Schedule.ScheduledStartWorldTick) ||
+        (Schedule.bHasEligibleSinceWorldTick && Schedule.bHasLatestStartWorldTick &&
+         Schedule.EligibleSinceWorldTick > Schedule.LatestStartWorldTick) ||
         (Schedule.bHasEligibleSinceWorldTick &&
          Schedule.EligibleSinceWorldTick < 0) ||
         (Schedule.bHasScheduledStartWorldTick &&
@@ -143,25 +148,18 @@ bool FOGSQLiteWorldStore::UpsertWorldDirectorSchedule(
         return false;
     }
 
-    const bool bOwnTransaction =
-        !bTransactionActive;
-    if (bOwnTransaction &&
-        !BeginTransaction(OutError))
+    if (!BeginTransaction(OutError))
     {
         return false;
     }
 
     auto Fail =
-        [this, bOwnTransaction, &OutError](
+        [this, &OutError](
             const FString& Error)
         {
             OutError = Error;
-            if (bOwnTransaction)
-            {
-                FString RollbackError;
-                RollbackTransaction(
-                    RollbackError);
-            }
+            FString RollbackError;
+            if (!RollbackTransaction(RollbackError)) OutError += TEXT(" | Rollback: ") + RollbackError;
             return false;
         };
 
@@ -184,14 +182,22 @@ bool FOGSQLiteWorldStore::UpsertWorldDirectorSchedule(
         "resolution_seed, decision_provenance_json"
         ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(schedule_entity_id) DO UPDATE SET "
-        "content_id = excluded.content_id, "
-        "template_content_id = excluded.template_content_id, "
         "status = excluded.status, "
-        "eligible_since_world_tick = excluded.eligible_since_world_tick, "
         "scheduled_start_world_tick = excluded.scheduled_start_world_tick, "
-        "latest_start_world_tick = excluded.latest_start_world_tick, "
-        "resolution_seed = excluded.resolution_seed, "
-        "decision_provenance_json = excluded.decision_provenance_json;";
+        "decision_provenance_json = excluded.decision_provenance_json "
+        "WHERE world_director_schedule.content_id = excluded.content_id "
+        "AND world_director_schedule.template_content_id IS excluded.template_content_id "
+        "AND world_director_schedule.eligible_since_world_tick IS excluded.eligible_since_world_tick "
+        "AND world_director_schedule.latest_start_world_tick IS excluded.latest_start_world_tick "
+        "AND world_director_schedule.resolution_seed = excluded.resolution_seed "
+        "AND ((world_director_schedule.status = 'scheduled' AND excluded.status = 'scheduled' "
+        "AND (excluded.scheduled_start_world_tick IS world_director_schedule.scheduled_start_world_tick "
+        "OR excluded.scheduled_start_world_tick >= world_director_schedule.scheduled_start_world_tick)) "
+        "OR (excluded.scheduled_start_world_tick IS world_director_schedule.scheduled_start_world_tick "
+        "AND excluded.decision_provenance_json = world_director_schedule.decision_provenance_json "
+        "AND (excluded.status = world_director_schedule.status "
+        "OR (world_director_schedule.status = 'scheduled' AND excluded.status = 'active') "
+        "OR (world_director_schedule.status = 'active' AND excluded.status = 'completed'))));";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -249,19 +255,18 @@ bool FOGSQLiteWorldStore::UpsertWorldDirectorSchedule(
         sqlite3_step(Statement) ==
             SQLITE_DONE;
 
-    const FString SqlError =
-        bSucceeded
-            ? FString()
-            : LastError(TEXT("Upsert World Director schedule"));
+    const bool bUpdated = bSucceeded && sqlite3_changes(Database) == 1;
+    const FString SqlError = bUpdated ? FString() :
+        (bSucceeded ? TEXT("Director schedule origin, authored bounds and committed lifecycle cannot be rewritten.") :
+            LastError(TEXT("Upsert World Director schedule")));
     sqlite3_finalize(Statement);
 
-    if (!bSucceeded)
+    if (!bUpdated)
     {
         return Fail(SqlError);
     }
 
-    if (bOwnTransaction &&
-        !CommitTransaction(OutError))
+    if (!CommitTransaction(OutError))
     {
         FString RollbackError;
         RollbackTransaction(
