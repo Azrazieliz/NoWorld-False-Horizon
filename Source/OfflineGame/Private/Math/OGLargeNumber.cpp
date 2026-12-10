@@ -1,4 +1,5 @@
 #include "Math/OGLargeNumber.h"
+#include "Misc/LexFromString.h"
 
 namespace
 {
@@ -35,6 +36,15 @@ FOGLargeNumber FromExactMagnitude(uint64 Magnitude, bool bNegative, int64 Expone
     {
         return Result;
     }
+
+    // A wide exact-state exponent may project above the legacy format.
+    // Handle it before computing a signed exponent difference.
+    if (Exponent>MAX_int32)
+    {
+        Result.Significand=bNegative?-FOGLargeNumber::MaxSignificand:FOGLargeNumber::MaxSignificand;
+        Result.Exponent10=MAX_int32; return Result;
+    }
+    if (Exponent<static_cast<int64>(MIN_int32)-19) return Result;
 
     // Choose the final decimal quantum before rounding. Repeated rounding of
     // discarded digits, or rounding before alignment, changes actual values.
@@ -98,13 +108,32 @@ FOGLargeNumber FOGLargeNumber::FromInt64(int64 Value)
     return FOGLargeNumber(Value, 0);
 }
 
+FOGLargeNumber FOGLargeNumber::RoundedProjection() const
+{
+    return FromExactMagnitude(AbsMagnitude(Significand),Significand<0,Exponent10);
+}
 void FOGLargeNumber::Normalize()
 {
-    *this = FromExactMagnitude(AbsMagnitude(Significand), Significand < 0, Exponent10);
+    if (ExactDigits.IsEmpty()) *this=RoundedProjection();
+    // Exact state is authoritative. Normalization of a display coefficient
+    // must not erase the retained remainder of a canonical amount.
 }
 
 int32 FOGLargeNumber::Compare(const FOGLargeNumber& A, const FOGLargeNumber& B)
 {
+    if (A.HasExactAccumulation() || B.HasExactAccumulation())
+    {
+        TArray<FOGExactDecimalDigit> Left,Right; A.ReadDigits(Left); B.ReadDigits(Right);
+        int32 I=Left.Num()-1,J=Right.Num()-1;
+        while (I>=0 || J>=0)
+        {
+            const int64 P=I<0?Right[J].Power:(J<0?Left[I].Power:FMath::Max(Left[I].Power,Right[J].Power));
+            const int32 L=I>=0 && Left[I].Power==P?Left[I--].Coefficient:0;
+            const int32 R=J>=0 && Right[J].Power==P?Right[J--].Coefficient:0;
+            if (L!=R) return L<R?-1:1;
+        }
+        return 0;
+    }
     const int32 SignA = A.GetSign();
     const int32 SignB = B.GetSign();
 
@@ -118,10 +147,8 @@ int32 FOGLargeNumber::Compare(const FOGLargeNumber& A, const FOGLargeNumber& B)
         return 0;
     }
 
-    FOGLargeNumber Left = A;
-    FOGLargeNumber Right = B;
-    Left.Normalize();
-    Right.Normalize();
+    FOGLargeNumber Left=A.RoundedProjection();
+    FOGLargeNumber Right=B.RoundedProjection();
 
     if (Left.Exponent10 != Right.Exponent10)
     {
@@ -145,10 +172,8 @@ FOGLargeNumber FOGLargeNumber::Add(
     const FOGLargeNumber& A,
     const FOGLargeNumber& B)
 {
-    FOGLargeNumber Left = A;
-    FOGLargeNumber Right = B;
-    Left.Normalize();
-    Right.Normalize();
+    FOGLargeNumber Left=A.RoundedProjection();
+    FOGLargeNumber Right=B.RoundedProjection();
     if (Left.IsZero())
     {
         return Right;
@@ -191,10 +216,8 @@ FOGLargeNumber FOGLargeNumber::Multiply(
     const FOGLargeNumber& A,
     const FOGLargeNumber& B)
 {
-    FOGLargeNumber Left = A;
-    FOGLargeNumber Right = B;
-    Left.Normalize();
-    Right.Normalize();
+    FOGLargeNumber Left=A.RoundedProjection();
+    FOGLargeNumber Right=B.RoundedProjection();
 
     return FromExactMagnitude(
         AbsMagnitude(Left.Significand) * AbsMagnitude(Right.Significand),
@@ -206,8 +229,7 @@ FOGLargeNumber FOGLargeNumber::ScaleByBasisPoints(
     const FOGLargeNumber& Value,
     int64 MultiplierBps)
 {
-    FOGLargeNumber Normalized = Value;
-    Normalized.Normalize();
+    FOGLargeNumber Normalized=Value.RoundedProjection();
 
     // Division by 10,000 is an exact exponent shift. The multiplier can be
     // wider than the persisted stat type after resistance and overflow rules.
@@ -255,4 +277,180 @@ FString FOGLargeNumber::ToDebugString() const
         TEXT("%llde%d"),
         Significand,
         Exponent10);
+}
+
+// Canonical balanced digits use the half-open interval [-base/2,base/2).
+// The representation is unique and the sign of the highest nonzero digit
+// determines the sign of the whole value. Adding sparse terms therefore
+// needs neither arbitrary precision dependencies nor gap-sized allocations.
+namespace
+{
+constexpr int64 ExactBase=1000000000;
+constexpr int64 ExactHalf=ExactBase/2;
+constexpr int64 MinimumExactPower=static_cast<int64>(MIN_int32)/9-1;
+void BalanceDigit(int64& Value,int64& Carry)
+{
+    Carry=Value/ExactBase; Value%=ExactBase;
+    if (Value>=ExactHalf) { Value-=ExactBase; ++Carry; }
+    else if (Value<-ExactHalf) { Value+=ExactBase; --Carry; }
+}
+void AddDigit(TArray<FOGExactDecimalDigit>& Out,int64 Power,int64 Value)
+{
+    if (!Value) return;
+    FOGExactDecimalDigit D; D.Power=Power; D.Coefficient=static_cast<int32>(Value); Out.Add(D);
+}
+bool ValidDigits(const TArray<FOGExactDecimalDigit>& Digits)
+{
+    for (int32 I=0;I<Digits.Num();++I)
+    {
+        const auto& D=Digits[I];
+        if (!D.Coefficient || D.Coefficient<-ExactHalf || D.Coefficient>=ExactHalf ||
+            D.Power<MinimumExactPower || (I>0 && Digits[I-1].Power>=D.Power)) return false;
+        // The established formula representation supplies no decimal place
+        // below MIN_int32. Accumulation cannot invent a finer quantum.
+        if (D.Power==MinimumExactPower)
+        {
+            constexpr int32 Remainder=static_cast<int32>(static_cast<int64>(MIN_int32)-9*MinimumExactPower);
+            if (D.Coefficient%static_cast<int64>(Pow10Magnitude(Remainder))!=0) return false;
+        }
+    }
+    return true;
+}
+int32 StandardDigit(const TArray<FOGExactDecimalDigit>& Digits,int64 Power,int32 Sign)
+{
+    // Standard magnitude digit at Power is the local signed coefficient plus
+    // the borrow from the lower exact remainder. That remainder's sign is
+    // decided by its highest nonzero balanced digit, even across a huge gap.
+    int64 Local=0; int32 LowerSign=0;
+    for (int32 I=Digits.Num()-1;I>=0;--I)
+    {
+        const auto& D=Digits[I];
+        if (D.Power>Power) continue;
+        if (D.Power==Power) Local=static_cast<int64>(D.Coefficient)*Sign;
+        else { LowerSign=D.Coefficient*Sign; break; }
+    }
+    Local=(Local-(LowerSign<0?1:0))%ExactBase;
+    if (Local<0) Local+=ExactBase;
+    return static_cast<int32>(Local);
+}
+FOGLargeNumber ProjectDigits(const TArray<FOGExactDecimalDigit>& Digits)
+{
+    if (Digits.IsEmpty()) return FOGLargeNumber();
+    const int32 Sign=Digits.Last().Coefficient>0?1:-1;
+    int64 Power=Digits.Last().Power;
+    // Do not multiply a giant sparse power by nine in a fixed width integer.
+    if (Power>static_cast<int64>(MAX_int32)/9+3)
+        return FOGLargeNumber(Sign*FOGLargeNumber::MaxSignificand,MAX_int32);
+    int64 Top=StandardDigit(Digits,Power,Sign);
+    if (!Top) { --Power; Top=StandardDigit(Digits,Power,Sign); }
+    const int64 Next=StandardDigit(Digits,Power-1,Sign);
+    return FromExactMagnitude(static_cast<uint64>(Top*ExactBase+Next),Sign<0,9*(Power-1));
+}
+}
+
+void FOGLargeNumber::ReadDigits(TArray<FOGExactDecimalDigit>& Out) const
+{
+    Out.Reset();
+    if (!ExactDigits.IsEmpty()) { Out=ExactDigits; return; }
+    const auto P=RoundedProjection();
+    if (P.Significand==0) return;
+    int64 Power=static_cast<int64>(P.Exponent10)/9;
+    int32 Remainder=P.Exponent10%9;
+    if (Remainder<0) { --Power; Remainder+=9; }
+    int64 Value=P.Significand*static_cast<int64>(Pow10Magnitude(Remainder));
+    while (Value)
+    {
+        int64 Carry=0; BalanceDigit(Value,Carry); AddDigit(Out,Power,Value);
+        Value=Carry; ++Power;
+    }
+}
+
+bool FOGLargeNumber::BuildExact(TArray<FOGExactDecimalDigit>&& Digits,FOGLargeNumber& Out)
+{
+    if (!ValidDigits(Digits)) return false;
+    auto Projection=ProjectDigits(Digits);
+    if (!Digits.IsEmpty() && Projection.Significand==0) return false;
+    TArray<FOGExactDecimalDigit> Recovered; Projection.ReadDigits(Recovered);
+    if (Digits!=Recovered) Projection.ExactDigits=MoveTemp(Digits);
+    Out=MoveTemp(Projection); return true;
+}
+bool FOGLargeNumber::HasValidExactEncoding() const
+{
+    if (ExactDigits.IsEmpty()) return true; // legacy/authored normalized projection
+    if (!ValidDigits(ExactDigits)) return false;
+    const auto Projection=ProjectDigits(ExactDigits);
+    TArray<FOGExactDecimalDigit> Recovered; Projection.ReadDigits(Recovered);
+    return Projection.Significand!=0 && Projection.Significand==Significand &&
+        Projection.Exponent10==Exponent10 && Recovered!=ExactDigits;
+}
+bool FOGLargeNumber::AccumulateInternal(const FOGLargeNumber& A,const FOGLargeNumber& B,bool bSubtract,FOGLargeNumber& Out)
+{
+    if (!A.HasValidExactEncoding() || !B.HasValidExactEncoding()) return false;
+    TArray<FOGExactDecimalDigit> Left,Right,Result;
+    A.ReadDigits(Left); B.ReadDigits(Right);
+    int32 I=0,J=0; int64 Carry=0,CarryPower=0;
+    while (I<Left.Num() || J<Right.Num() || Carry)
+    {
+        int64 Power=MAX_int64;
+        if (I<Left.Num()) Power=FMath::Min(Power,Left[I].Power);
+        if (J<Right.Num()) Power=FMath::Min(Power,Right[J].Power);
+        if (Carry) Power=FMath::Min(Power,CarryPower);
+        int64 Value=0;
+        if (I<Left.Num() && Left[I].Power==Power) Value+=Left[I++].Coefficient;
+        if (J<Right.Num() && Right[J].Power==Power)
+            Value+=(bSubtract?-1ll:1ll)*Right[J++].Coefficient;
+        if (Carry && CarryPower==Power) { Value+=Carry; Carry=0; }
+        // A pending carry is always at the immediate next power; there
+        // cannot be a different lower input before it.
+        int64 NextCarry=0; BalanceDigit(Value,NextCarry);
+        if (Carry) return false;
+        AddDigit(Result,Power,Value);
+        if (NextCarry)
+        {
+            if (Power==MAX_int64) return false;
+            Carry=NextCarry; CarryPower=Power+1;
+        }
+    }
+    return BuildExact(MoveTemp(Result),Out);
+}
+bool FOGLargeNumber::TryAccumulate(const FOGLargeNumber& A,const FOGLargeNumber& B,FOGLargeNumber& Out)
+{ return AccumulateInternal(A,B,false,Out); }
+bool FOGLargeNumber::TrySubtract(const FOGLargeNumber& A,const FOGLargeNumber& B,FOGLargeNumber& Out)
+{ return AccumulateInternal(A,B,true,Out); }
+
+FString FOGLargeNumber::ToExactString() const
+{
+    if (ExactDigits.IsEmpty()) return ToDebugString();
+    FString Out=TEXT("bd1");
+    for (const auto& D:ExactDigits)
+        Out+=TEXT(";")+LexToString(D.Power)+TEXT(":")+LexToString(D.Coefficient);
+    return Out;
+}
+bool FOGLargeNumber::TryParseExactString(const FString& Text,FOGLargeNumber& Out)
+{
+    FOGLargeNumber Candidate;
+    if (Text.StartsWith(TEXT("bd1;")))
+    {
+        TArray<FString> Rows; Text.ParseIntoArray(Rows,TEXT(";"),false);
+        if (Rows.Num()<2 || Rows[0]!=TEXT("bd1")) return false;
+        TArray<FOGExactDecimalDigit> Digits;
+        for (int32 I=1;I<Rows.Num();++I)
+        {
+            FString P,C; FOGExactDecimalDigit D;
+            if (!Rows[I].Split(TEXT(":"),&P,&C) || !LexTryParseString(D.Power,*P) ||
+                !LexTryParseString(D.Coefficient,*C) || P!=LexToString(D.Power) ||
+                C!=LexToString(D.Coefficient)) return false;
+            Digits.Add(D);
+        }
+        if (!BuildExact(MoveTemp(Digits),Candidate)) return false;
+    }
+    else
+    {
+        FString C,P; int64 Coefficient=0; int32 Power=0;
+        if (!Text.Split(TEXT("e"),&C,&P) || !LexTryParseString(Coefficient,*C) ||
+            !LexTryParseString(Power,*P) || AbsMagnitude(Coefficient)>static_cast<uint64>(MaxSignificand)) return false;
+        Candidate=FOGLargeNumber(Coefficient,Power);
+    }
+    if (Candidate.ToExactString()!=Text) return false;
+    Out=MoveTemp(Candidate); return true;
 }

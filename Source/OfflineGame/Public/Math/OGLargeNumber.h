@@ -3,6 +3,18 @@
 #include "CoreMinimal.h"
 #include "OGLargeNumber.generated.h"
 
+/** A sparse balanced decimal digit (base 10^9). Negative lower digits encode
+ * long borrow chains without allocating digits for the intervening exponent gap. */
+USTRUCT()
+struct OFFLINEGAME_API FOGExactDecimalDigit
+{
+    GENERATED_BODY()
+    UPROPERTY() int64 Power=0;
+    UPROPERTY() int32 Coefficient=0;
+    bool operator==(const FOGExactDecimalDigit& Other) const
+    { return Power==Other.Power && Coefficient==Other.Coefficient; }
+};
+
 /**
  * Deterministic scientific-decimal style number for very large combat values.
  *
@@ -30,8 +42,21 @@ struct OFFLINEGAME_API FOGLargeNumber
 
     static FOGLargeNumber FromInt64(int64 Value);
 
-    bool IsZero() const { return Significand == 0; }
-    int32 GetSign() const { return Significand > 0 ? 1 : (Significand < 0 ? -1 : 0); }
+    /** Exact state is retained only when it cannot be expressed by the original
+     * scientific projection. This is the same value, not a second HP authority.
+     * Assets and formula results retain the existing nine-digit precision. */
+    bool IsZero() const { return ExactDigits.IsEmpty() && Significand==0; }
+    int32 GetSign() const { return ExactDigits.IsEmpty() ? (Significand>0?1:(Significand<0?-1:0)) : (ExactDigits.Last().Coefficient>0?1:-1); }
+    bool HasExactAccumulation() const { return !ExactDigits.IsEmpty(); }
+    bool HasValidExactEncoding() const;
+    FString ToExactString() const;
+    static bool TryParseExactString(const FString& Text,FOGLargeNumber& Out);
+    /** Persistent addition/subtraction without rounding the accumulated state.
+     * Fails without changing Out for malformed input or exhausted storage. */
+    static bool TryAccumulate(const FOGLargeNumber& A,const FOGLargeNumber& B,FOGLargeNumber& Out);
+    static bool TrySubtract(const FOGLargeNumber& A,const FOGLargeNumber& B,FOGLargeNumber& Out);
+    /** Explicitly rounded projection for existing authored formula evaluation. */
+    FOGLargeNumber RoundedProjection() const;
 
     void Normalize();
 
@@ -48,7 +73,13 @@ struct OFFLINEGAME_API FOGLargeNumber
 
     bool operator==(const FOGLargeNumber& Other) const
     {
-        return Significand == Other.Significand &&
-               Exponent10 == Other.Exponent10;
+        return ExactDigits.IsEmpty() && Other.ExactDigits.IsEmpty() ?
+            (Significand==Other.Significand && Exponent10==Other.Exponent10) : Compare(*this,Other)==0;
     }
+
+private:
+    UPROPERTY() TArray<FOGExactDecimalDigit> ExactDigits;
+    static bool AccumulateInternal(const FOGLargeNumber& A,const FOGLargeNumber& B,bool bSubtract,FOGLargeNumber& Out);
+    static bool BuildExact(TArray<FOGExactDecimalDigit>&& Digits,FOGLargeNumber& Out);
+    void ReadDigits(TArray<FOGExactDecimalDigit>& Out) const;
 };
