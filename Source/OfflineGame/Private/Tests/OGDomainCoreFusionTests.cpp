@@ -715,6 +715,12 @@ bool FOGDomainCoreWideFusionOrdinalTest::RunTest(const FString& Parameters)
     Request.AbsorberCoreId = Absorber;
     Request.AbsorbedCoreId = Source;
     Request.SynthesisRuleId = FOGContentId(TEXT("test:core_synthesis.next"));
+    TArray<FOGDomainCoreConceptRecord> InitialConcepts;
+    if (!TestTrue(TEXT("Read original absorber Concepts"),
+        Store.ListDomainCoreConcepts(Absorber, InitialConcepts, Error) &&
+        InitialConcepts.Num() == 1 &&
+        InitialConcepts[0].ConceptId == FOGContentId(TEXT("test:concept.a"))))
+        return Finish(false);
     FOGDomainCoreFusionRecord Result;
     TestFalse(TEXT("Exhausted chronology cannot mutate or wrap"), Service.FuseCores(Request, 20, Result, Error));
     TArray<FOGDomainCoreFusionRecord> History;
@@ -727,8 +733,11 @@ bool FOGDomainCoreWideFusionOrdinalTest::RunTest(const FString& Parameters)
         Store.TryReadDomainCore(Source, bFound, StillActive, Error) && bFound &&
         StillActive.Lifecycle == EOGDomainCoreLifecycle::Awakened);
     TArray<FOGDomainCoreConceptRecord> Concepts;
-    TestTrue(TEXT("Exhaustion does not materialize new Concepts"),
-        Store.ListDomainCoreConcepts(Absorber, Concepts, Error) && Concepts.IsEmpty());
+    TestTrue(TEXT("Exhaustion preserves the existing Concept projection"),
+        Store.ListDomainCoreConcepts(Absorber, Concepts, Error) &&
+        Concepts.Num() == InitialConcepts.Num() &&
+        Concepts[0].ConceptId == InitialConcepts[0].ConceptId &&
+        Concepts[0].Grade == InitialConcepts[0].Grade);
 
     // Replace the synthetic fixture history with a valid wide ordinal.
     Prior.SequenceOrdinal = Wide;

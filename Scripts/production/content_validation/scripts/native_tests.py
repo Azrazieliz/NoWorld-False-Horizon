@@ -80,7 +80,9 @@ NAMES=[
 'OfflineGame.Combat.Passives.CounterExecutesWithOwnedQueueProof',
 'OfflineGame.Combat.Passives.RequiredReactionFailureRollsBackEntireRoot',
 'OfflineGame.Combat.Math.ExactPersistentIntegerProducts',
-'OfflineGame.Gacha.WidePersistentAcquisitionOrdinal']
+'OfflineGame.Gacha.WidePersistentAcquisitionOrdinal',
+'OfflineGame.DomainCore.Fusion.WideChronologyAndExhaustionRollback',
+'OfflineGame.Persistence.ExactIntegerStorageClasses']
 
 def states(report):
     d=json.loads(report.read_text(encoding='utf-8-sig'));rows=d.get('tests',[])
