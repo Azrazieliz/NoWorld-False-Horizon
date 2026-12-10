@@ -5673,6 +5673,25 @@
               117,
               117
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                93,
+                105
+              ],
+              "responsibility": "NUM / STORE",
+              "implementation": "Canonical resource reads preserve nonnegative exact integer balances and reject fractional, textual or out-of-range stored values instead of coercing them into spendable currency.",
+              "evidence_commit": "22d6e4058dce89800aedec78f8b84d8770cef967",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Territory.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteExactInteger.h",
+                "Source/OfflineGame/Private/Tests/OGPersistenceTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only run 48569993989, job 149235083459, at 16b8e82fb4efb854d869d286f0ea2646dfab2013. New offline regression fixtures passed; native test registrations and selections verified, not executed.",
+              "remaining": "Resource production, aggregate balances, wider numerical needs where authorized, and every reward/consumption writer remain incompletely reconciled."
+            }
           ]
         },
         {
@@ -5972,6 +5991,24 @@
               201,
               209
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                206,
+                207
+              ],
+              "responsibility": "STRAT / STORE",
+              "implementation": "Existing fusion history is preserved without int32 wrap/truncation; rejection at the exhausted ordinal does not retire the prospective absorbed Core or add another fusion history record.",
+              "evidence_commit": "22d6e4058dce89800aedec78f8b84d8770cef967",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGDomainCoreService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.DomainHeart.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only run 48569993989, job 149235083459, at 16b8e82fb4efb854d869d286f0ea2646dfab2013. New offline regression fixtures passed; native test registrations and selections verified, not executed.",
+              "remaining": "Other conquest outcomes and historical continuity across all strategic writers remain incompletely reviewed."
+            }
           ]
         },
         {
@@ -6149,6 +6186,26 @@
               323,
               323
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                286,
+                287
+              ],
+              "responsibility": "STRAT / NUM / STORE",
+              "implementation": "Domain Core durability damage uses exact subtraction inside the canonical write transaction. Both current and maximum durability survive reopening with exact digits; the previous projection is maintained as a checked compatibility field. Lethal damage clamps to zero before subtraction and preserves existing heart-loss authority.",
+              "evidence_commit": "01384c568bdab25fa708eb5c0a9bc759134a45f4",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGDomainCoreService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Territory.cpp",
+                "Database/Migrations/0015_domain_core_exact_durability.sql",
+                "Source/OfflineGame/Private/Tests/OGDomainCoreFusionTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only run 48569993989, job 149235083459, at 16b8e82fb4efb854d869d286f0ea2646dfab2013. New offline regression fixtures passed; native test registrations and selections verified, not executed.",
+              "remaining": "Native migration, repeated-damage, heart state and restart tests are registered but not executed. Other attack/seal/corruption/isolation/destabilization mechanics still require complete semantic review."
+            }
           ]
         },
         {
@@ -6461,6 +6518,26 @@
               446,
               463
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                446,
+                456
+              ],
+              "responsibility": "STRAT / STORE",
+              "implementation": "Fusion history ordinals are preserved at signed SQLite integer width. Exhaustion is rejected before new concept projections and the operation rolls back; historical source and result identities remain unchanged.",
+              "evidence_commit": "22d6e4058dce89800aedec78f8b84d8770cef967",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGDomainCoreService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.DomainHeart.cpp",
+                "Source/OfflineGame/Public/World/OGTerritoryStateRecords.h",
+                "Source/OfflineGame/Private/Tests/OGDomainCoreFusionTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only run 48569993989, job 149235083459, at 16b8e82fb4efb854d869d286f0ea2646dfab2013. New offline regression fixtures passed; native test registrations and selections verified, not executed.",
+              "remaining": "Full Concept Synthesis Grammar, ability manifestation, compatibility/capacity, and production-authored fusion cases remain subject to semantic and native qualification."
+            }
           ]
         },
         {
@@ -11258,6 +11335,25 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only workflow 48531401789; portable arithmetic checks where applicable. No native claim.",
               "remaining": "Full uninstall-safe Android backup/restore and independent optional-package migration remain outside this correction."
+            },
+            {
+              "source_range": [
+                558,
+                567
+              ],
+              "responsibility": "STORE / NUM",
+              "implementation": "Migration 0015 adds exact durability columns to the existing SQLite Domain Core row. It preserves legacy operational scientific values and validates the exact/projection agreement, including recovery/application validation; historical rollback fixtures remove the new fields and migration ledger row before testing older schemas.",
+              "evidence_commit": "16b8e82fb4efb854d869d286f0ea2646dfab2013",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Territory.cpp",
+                "Database/Migrations/0015_domain_core_exact_durability.sql",
+                "Source/OfflineGame/Private/Tests/OGRecoveryDiagnosticsTests.cpp",
+                "Source/OfflineGame/Private/Tests/OGDomainCoreFusionTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only run 48569993989, job 149235083459, at 16b8e82fb4efb854d869d286f0ea2646dfab2013. New offline regression fixtures passed; native test registrations and selections verified, not executed.",
+              "remaining": "Previously lost sub-projection precision cannot be reconstructed. Native migration, recovery, Android storage and physical backup obligations remain unqualified."
             }
           ]
         },
@@ -16817,6 +16913,25 @@
               224,
               246
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                225,
+                228
+              ],
+              "responsibility": "NUM / GACHA / STORE",
+              "implementation": "Persistent pity, guarantee, total pulls and clock readers check actual SQLite integer storage and legal representation bounds before admission; the total-pull endpoint remains exact signed 64-bit.",
+              "evidence_commit": "22d6e4058dce89800aedec78f8b84d8770cef967",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Gacha.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteExactInteger.h",
+                "Source/OfflineGame/Private/Tests/OGPersistenceTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only run 48569993989, job 149235083459, at 16b8e82fb4efb854d869d286f0ea2646dfab2013. New offline regression fixtures passed; native test registrations and selections verified, not executed.",
+              "remaining": "This is persistence integrity evidence, not proof that every banner's rates, floors, carry, income or ticket consumption behavior is complete."
+            }
           ]
         },
         {
@@ -17303,6 +17418,24 @@
               496,
               506
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                497,
+                502
+              ],
+              "responsibility": "STRAT / NUM / STORE",
+              "implementation": "Persistent project status, progress basis points and signed clock fields are validated before admission. Reversed resolution deadlines and noncanonical numeric storage are rejected.",
+              "evidence_commit": "22d6e4058dce89800aedec78f8b84d8770cef967",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Territory.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteExactInteger.h"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only run 48569993989, job 149235083459, at 16b8e82fb4efb854d869d286f0ea2646dfab2013. New offline regression fixtures passed; native test registrations and selections verified, not executed.",
+              "remaining": "All project duration derivation, capability/knowledge inputs, assignments, dispatch and war composition remain subject to substantive review."
+            }
           ]
         },
         {
@@ -21650,6 +21783,25 @@
               239,
               248
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                243,
+                248
+              ],
+              "responsibility": "STORE / NUM",
+              "implementation": "The existing fusion schema's integer sequence ordinal is now read, bound and incremented at its actual signed 64-bit representation, with exact storage-class checks for chronology and seed. No historical schema 0009 is rewritten.",
+              "evidence_commit": "22d6e4058dce89800aedec78f8b84d8770cef967",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.DomainHeart.cpp",
+                "Source/OfflineGame/Private/World/OGDomainCoreService.cpp",
+                "Source/OfflineGame/Public/World/OGTerritoryStateRecords.h"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only run 48569993989, job 149235083459, at 16b8e82fb4efb854d869d286f0ea2646dfab2013. New offline regression fixtures passed; native test registrations and selections verified, not executed.",
+              "remaining": "Native wide-ordinal persistence and rollback fixture registered, not executed; remaining fusion consumers not exhaustively reviewed."
+            }
           ]
         },
         {
@@ -22443,6 +22595,23 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only workflow 48531401789; portable arithmetic checks where applicable. No native claim.",
               "remaining": "The current INTEGER storage is not the final arbitrary-duration architecture; versioned wider storage and consumers remain unresolved."
+            },
+            {
+              "source_range": [
+                482,
+                485
+              ],
+              "responsibility": "STRAT / NUM / STORE",
+              "implementation": "Positive rational rates and signed epoch values must be actual SQLite integers before read admission. This preserves legitimate signed endpoint values and prevents fractional rate truncation.",
+              "evidence_commit": "22d6e4058dce89800aedec78f8b84d8770cef967",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.RealityTime.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteExactInteger.h",
+                "Source/OfflineGame/Private/Tests/OGPersistenceTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only run 48569993989, job 149235083459, at 16b8e82fb4efb854d869d286f0ea2646dfab2013. New offline regression fixtures passed; native test registrations and selections verified, not executed.",
+              "remaining": "Existing independent rational-clock arithmetic checks pass; all temporal authority consumers and native reopen behavior remain unqualified."
             }
           ]
         },
@@ -23132,6 +23301,24 @@
               668,
               672
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                668,
+                673
+              ],
+              "responsibility": "STORE / NUM",
+              "implementation": "Container content and reverse placement readers require a positive exact stored integer quantity, matching the existing physical item quantity representation without silent SQLite REAL/TEXT conversion.",
+              "evidence_commit": "22d6e4058dce89800aedec78f8b84d8770cef967",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Items.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteExactInteger.h"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only run 48569993989, job 149235083459, at 16b8e82fb4efb854d869d286f0ea2646dfab2013. New offline regression fixtures passed; native test registrations and selections verified, not executed.",
+              "remaining": "All inventory, production, transfer, storage and equipment writers and cross-domain leases remain incompletely reconciled."
+            }
           ]
         },
         {
