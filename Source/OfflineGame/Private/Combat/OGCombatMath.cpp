@@ -1,5 +1,5 @@
 #include "Combat/OGCombatMath.h"
-#include "Math/OGDeterministicPowerOfTwo.h"
+#include "Math/OGDeterministicDecimalPower.h"
 #include "Math/OGWideDecimalTerm.h"
 
 namespace
@@ -267,7 +267,8 @@ FOGBlockResolution FOGCombatMath::ResolveBlock(
 }
 
 FOGLargeNumber FOGCombatMath::ResolveDefenseMultiplier(
-    const FOGLargeNumber& DefenseReference,const FOGLargeNumber& DefenderDefense,int32 DefensePenetrationBps)
+    const FOGLargeNumber& DefenseReference,const FOGLargeNumber& DefenderDefense,int32 DefensePenetrationBps,
+    const FOGLargeNumber& NegativeDefenseBase)
 {
     // The caller must supply the skill's positive authored reference; no universal fallback.
     if (DefenseReference.GetSign()<=0) return FOGLargeNumber();
@@ -287,8 +288,11 @@ FOGLargeNumber FOGCombatMath::ResolveDefenseMultiplier(
     auto Reference=DefenseReference; Reference.Normalize();
     const auto Ref=OGWideDecimalTerm::Normalize(static_cast<uint64>(Reference.Significand),Reference.Exponent10);
     if (!bNegative) return PositiveMitigationRatio(Ref.Coefficient,Effective.Coefficient,Ref.Exponent-Effective.Exponent);
-    const auto Factor=OGDeterministicPowerOfTwo::Evaluate(
-        Effective.Coefficient,Ref.Coefficient,Effective.Exponent-Ref.Exponent);
+    const auto Base=NegativeDefenseBase.RoundedProjection();
+    if (Base.GetSign()<=0) return FOGLargeNumber();
+    const auto Factor=OGDeterministicDecimalPower::Evaluate(
+        Effective.Coefficient,Ref.Coefficient,Effective.Exponent-Ref.Exponent,
+        static_cast<uint64>(Base.Significand),Base.Exponent10);
     return FOGLargeNumber(Factor.Significand,Factor.Exponent10);
 }
 namespace
@@ -313,9 +317,11 @@ int32 ProjectDefenseMultiplierBps(const FOGLargeNumber& Factor)
 }
 
 int32 FOGCombatMath::ResolveDefenseMultiplierBps(
-    const FOGLargeNumber& DefenseReference,const FOGLargeNumber& DefenderDefense,int32 DefensePenetrationBps)
+    const FOGLargeNumber& DefenseReference,const FOGLargeNumber& DefenderDefense,int32 DefensePenetrationBps,
+    const FOGLargeNumber& NegativeDefenseBase)
 {
-    return ProjectDefenseMultiplierBps(ResolveDefenseMultiplier(DefenseReference,DefenderDefense,DefensePenetrationBps));
+    return ProjectDefenseMultiplierBps(
+        ResolveDefenseMultiplier(DefenseReference,DefenderDefense,DefensePenetrationBps,NegativeDefenseBase));
 }
 
 FOGDamageResolution FOGCombatMath::ResolveDamage(
@@ -356,7 +362,8 @@ FOGDamageResolution FOGCombatMath::ResolveDamage(
 
     if (Request.DamageType == EOGBaseDamageType::Physical)
     {
-        Result.DefenseMultiplier=ResolveDefenseMultiplier(Request.DefenseReference,Defender.Defense,Attacker.DefensePenetrationBps);
+        Result.DefenseMultiplier=ResolveDefenseMultiplier(
+            Request.DefenseReference,Defender.Defense,Attacker.DefensePenetrationBps,Request.NegativeDefenseBase);
         Result.DefenseMultiplierBps=ProjectDefenseMultiplierBps(Result.DefenseMultiplier);
 
         Damage=FOGLargeNumber::Multiply(Damage,Result.DefenseMultiplier);

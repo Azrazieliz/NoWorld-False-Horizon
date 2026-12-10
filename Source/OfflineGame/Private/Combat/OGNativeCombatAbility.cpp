@@ -4,8 +4,20 @@
 bool FOGNativeAbilityPacket::operator==(const FOGNativeAbilityPacket& V) const
 {
     return Effect==V.Effect && Scaling==V.Scaling && FlatAmount==V.FlatAmount && DefenseReference==V.DefenseReference &&
+        FixedDefenseReference==V.FixedDefenseReference && NegativeDefenseBase==V.NegativeDefenseBase &&
         DamageType==V.DamageType && Repeats==V.Repeats && bCanCrit==V.bCanCrit &&
         bCanBeBlocked==V.bCanBeBlocked && bAllowHitOverflow==V.bAllowHitOverflow;
+}
+FOGLargeNumber FOGNativeAbilityPacket::ResolveDefenseReference(const FOGCombatStats& SourceStats) const
+{
+    switch (DefenseReference)
+    {
+    case EOGNativeDefenseReference::Attack: return SourceStats.Attack;
+    case EOGNativeDefenseReference::MaxHp: return SourceStats.MaxHp;
+    case EOGNativeDefenseReference::Defense: return SourceStats.Defense;
+    case EOGNativeDefenseReference::Fixed: return FixedDefenseReference;
+    default: return {};
+    }
 }
 bool FOGNativeAbilityDefinition::operator==(const FOGNativeAbilityDefinition& V) const
 {
@@ -54,7 +66,7 @@ bool FOGNativeAbilityDefinition::Validate(FString& Error) const
     {
         if (static_cast<uint8>(Packet.Effect)>static_cast<uint8>(EOGNativeAbilityEffect::Healing) ||
             static_cast<uint8>(Packet.DamageType)>static_cast<uint8>(EOGBaseDamageType::TrueDamage) ||
-            static_cast<uint8>(Packet.DefenseReference)>static_cast<uint8>(EOGNativeDefenseReference::Defense) ||
+            static_cast<uint8>(Packet.DefenseReference)>static_cast<uint8>(EOGNativeDefenseReference::Fixed) ||
             Packet.Repeats<1 || Packet.Repeats>10000 || Packet.FlatAmount.GetSign()<0 ||
             (Packet.Scaling.IsEmpty() && Packet.FlatAmount.GetSign()<=0) || Packet.Scaling.Num()>3)
         { Error=TEXT("Native packet kind, repeat count or scaling is invalid."); return false; }
@@ -70,8 +82,14 @@ bool FOGNativeAbilityDefinition::Validate(FString& Error) const
             (Packet.bCanCrit || Packet.bCanBeBlocked || Packet.bAllowHitOverflow ||
              Packet.DefenseReference!=EOGNativeDefenseReference::Unspecified || Packet.DamageType!=EOGBaseDamageType::Physical))
         { Error=TEXT("Ordinary healing does not support damage-only flags; use its exact registered mechanic."); return false; }
-        if (Packet.Effect==EOGNativeAbilityEffect::Damage && Packet.DamageType==EOGBaseDamageType::Physical &&
-            Packet.DefenseReference==EOGNativeDefenseReference::Unspecified)
+        const bool bPhysicalDamage=Packet.Effect==EOGNativeAbilityEffect::Damage && Packet.DamageType==EOGBaseDamageType::Physical;
+        if (!Packet.NegativeDefenseBase.HasValidExactEncoding() || Packet.NegativeDefenseBase.GetSign()<=0 ||
+            (!bPhysicalDamage && FOGLargeNumber::Compare(Packet.NegativeDefenseBase,FOGLargeNumber::FromInt64(2))!=0) ||
+            (Packet.DefenseReference==EOGNativeDefenseReference::Fixed ?
+                (!bPhysicalDamage || !Packet.FixedDefenseReference.HasValidExactEncoding() || Packet.FixedDefenseReference.GetSign()<=0) :
+                !Packet.FixedDefenseReference.IsZero()))
+        { Error=TEXT("An authored defense base or fixed reference requires a positive physical-damage value."); return false; }
+        if (bPhysicalDamage && Packet.DefenseReference==EOGNativeDefenseReference::Unspecified)
         { Error=TEXT("Physical damage requires an explicit authored defense reference."); return false; }
     }
     return true;

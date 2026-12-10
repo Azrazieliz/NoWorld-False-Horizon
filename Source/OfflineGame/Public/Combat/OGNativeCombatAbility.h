@@ -12,7 +12,7 @@ enum class EOGNativeAbilityEffect : uint8 { Damage, Healing };
 UENUM(BlueprintType)
 enum class EOGNativeScaleStat : uint8 { Attack, MaxHp, Defense };
 UENUM(BlueprintType)
-enum class EOGNativeDefenseReference : uint8 { Unspecified, Attack, MaxHp, Defense };
+enum class EOGNativeDefenseReference : uint8 { Unspecified, Attack, MaxHp, Defense, Fixed };
 
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGNativeAbilityScale
@@ -31,11 +31,14 @@ struct OFFLINEGAME_API FOGNativeAbilityPacket
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeAbilityScale> Scaling;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber FlatAmount;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeDefenseReference DefenseReference=EOGNativeDefenseReference::Unspecified;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber FixedDefenseReference;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber NegativeDefenseBase=FOGLargeNumber::FromInt64(2);
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGBaseDamageType DamageType=EOGBaseDamageType::Physical;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 Repeats=1;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bCanCrit=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bCanBeBlocked=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowHitOverflow=false;
+    FOGLargeNumber ResolveDefenseReference(const FOGCombatStats& SourceStats) const;
     bool operator==(const FOGNativeAbilityPacket& V) const;
 };
 USTRUCT(BlueprintType)

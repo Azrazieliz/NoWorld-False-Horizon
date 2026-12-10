@@ -90,6 +90,10 @@ struct OFFLINEGAME_API FOGDamageRequest
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FOGLargeNumber DefenseReference;
 
+    /** Positive authored exponential base for negative effective DEF. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly)
+    FOGLargeNumber NegativeDefenseBase = FOGLargeNumber::FromInt64(2);
+
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     EOGBaseDamageType DamageType = EOGBaseDamageType::Physical;
 
@@ -176,17 +180,20 @@ public:
     /**
      * Progressive DEF factor = reference / (reference + effective DEF).
      * DEF penetration is percentage-based and can exceed 100% where allowed.
-     * Negative effective DEF uses the approved factor 2^(-effectiveDEF/reference).
+     * Negative effective DEF uses base^(-effectiveDEF/reference), with an
+     * authored override of the generic base 2.
      */
     static int32 ResolveDefenseMultiplierBps(
         const FOGLargeNumber& DefenseReference,
         const FOGLargeNumber& DefenderDefense,
-        int32 DefensePenetrationBps);
+        int32 DefensePenetrationBps,
+        const FOGLargeNumber& NegativeDefenseBase = FOGLargeNumber::FromInt64(2));
 
     static FOGLargeNumber ResolveDefenseMultiplier(
         const FOGLargeNumber& DefenseReference,
         const FOGLargeNumber& DefenderDefense,
-        int32 DefensePenetrationBps);
+        int32 DefensePenetrationBps,
+        const FOGLargeNumber& NegativeDefenseBase = FOGLargeNumber::FromInt64(2));
 
     static FOGDamageResolution ResolveDamage(
         const FOGDamageRequest& Request,

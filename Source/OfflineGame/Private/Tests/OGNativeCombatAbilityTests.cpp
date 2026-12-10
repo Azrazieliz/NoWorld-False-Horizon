@@ -75,6 +75,46 @@ bool FOGNativeAbilityExecutionTest::RunTest(const FString& Parameters)
         FOGLargeNumber::Compare(Battle.GetState().Units[1].CurrentHp,FOGLargeNumber::FromInt64(800))==0);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeAuthoredNegativeDefenseTest,
+    "OfflineGame.Combat.NativeAbility.AuthoredNegativeDefenseAndRecovery",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGNativeAuthoredNegativeDefenseTest::RunTest(const FString&)
+{
+    auto Source=NativeTestUnit(0,TEXT("test:defense.attacker"));
+    Source.SkillSet.ActiveSkills.Add(FOGContentId(TEXT("test:defense.strike")));
+    auto Enemy=NativeTestUnit(1,TEXT("test:defense.defender"));
+    Enemy.Stats.Defense=FOGLargeNumber::FromInt64(-100);
+    FOGTurnBattle Battle;
+    FString Error;
+    if (!Battle.Initialize(NativeInitial(Source,{Enemy}),Error)) { AddError(Error); return false; }
+    Battle.RequireNativeActionExecutors(true);
+    auto Definition=NativeStrike(Source);
+    auto& Packet=Definition.Packets[0];
+    Packet.DefenseReference=EOGNativeDefenseReference::Fixed;
+    Packet.FixedDefenseReference=FOGLargeNumber::FromInt64(50);
+    Packet.NegativeDefenseBase=FOGLargeNumber(15,-1);
+    auto Invalid=Definition;
+    Invalid.Packets[0].NegativeDefenseBase={};
+    TestFalse(TEXT("Reject a nonpositive authored base"),Battle.RegisterNativeAbility(Invalid,Error));
+    Invalid=Definition;
+    Invalid.Packets[0].FixedDefenseReference={};
+    TestFalse(TEXT("Reject a missing fixed reference"),Battle.RegisterNativeAbility(Invalid,Error));
+    if (!TestTrue(TEXT("Register the authored physical packet"),Battle.RegisterNativeAbility(Definition,Error))) return false;
+    auto Changed=Definition;
+    Changed.Packets[0].NegativeDefenseBase=FOGLargeNumber::FromInt64(3);
+    TestFalse(TEXT("The base belongs to immutable admitted definition identity"),Battle.RegisterNativeAbility(Changed,Error));
+    TArray<uint8> Bytes;
+    FOGTurnBattle Restored;
+    if (!Battle.ExportNativeCheckpoint(Bytes,Error) || !Restored.RestoreNativeCheckpoint(Bytes,{},Error))
+    { AddError(Error); return false; }
+    const auto* Readback=Restored.ReadNativeAbilityDefinition(Source,Definition.SkillId);
+    if (!TestTrue(TEXT("Recovery preserves the authored base and reference"),Readback && *Readback==Definition)) return false;
+    if (!Restored.ApplyResolvedAction(NativeAction(Source,Enemy.UnitEntityId),Error))
+    { AddError(Error); return false; }
+    TestTrue(TEXT("Each native hit multiplies 100 by 1.5^(100/50)"),
+        Restored.GetState().Units[1].CurrentHp==FOGLargeNumber::FromInt64(550));
+    return true;
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeAbilityAreaRollbackTest,
     "OfflineGame.Combat.NativeAbility.AllTargetsAndAtomicRollback",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)

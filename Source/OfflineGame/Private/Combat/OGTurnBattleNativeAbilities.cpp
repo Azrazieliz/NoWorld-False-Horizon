@@ -258,8 +258,7 @@ bool FOGTurnBattle::ValidateNativeAbility(const FOGResolvedCombatAction& Action,
         if (Packet.Effect==EOGNativeAbilityEffect::Damage && Packet.DamageType==EOGBaseDamageType::Physical)
         {
             const auto Effective=GetNativeEffectiveStats(Source.UnitEntityId);
-            const auto Reference=Packet.DefenseReference==EOGNativeDefenseReference::Attack?Effective.Attack:
-                Packet.DefenseReference==EOGNativeDefenseReference::MaxHp?Effective.MaxHp:Effective.Defense;
+            const auto Reference=Packet.ResolveDefenseReference(Effective);
             if (Reference.GetSign()<=0) { Error=TEXT("Authored physical damage requires its positive resolved reference."); return false; }
         }
     return true;
@@ -324,8 +323,10 @@ bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Act
             continue;
         }
         FOGDamageRequest Request; Request.BaseDamage=Amount; Request.DamageType=Packet.DamageType;
-        Request.DefenseReference=Packet.DefenseReference==EOGNativeDefenseReference::Attack?Attacker.Attack:
-            Packet.DefenseReference==EOGNativeDefenseReference::MaxHp?Attacker.MaxHp:Attacker.Defense;
+        Request.DefenseReference=Packet.ResolveDefenseReference(Attacker);
+        Request.NegativeDefenseBase=Packet.NegativeDefenseBase;
+        if (Packet.DamageType==EOGBaseDamageType::Physical && Request.DefenseReference.GetSign()<=0)
+        { Error=TEXT("Authored physical damage requires its positive resolved reference at contact."); return false; }
         Request.bCanCrit=Packet.bCanCrit; Request.bCanBeBlocked=Packet.bCanBeBlocked;
         Request.bAllowHitOverflowReplication=Packet.bAllowHitOverflow;
         if (!ResolveRankSuppressionMultiplier(Source.UnitEntityId,Id,OGRankSuppressionChannels::Damage(),Request.RankSuppressionMultiplierBps,Error)) return false;
