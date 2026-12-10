@@ -283,7 +283,8 @@ bool FOGCombatVitalityService::ResolveOwnedMaximum(const FOGEntityId& Entity,con
         FOGEquipmentCatalog Installed;
         if (!Catalog)
         {
-            if (!FOGEquipmentCatalog::LoadInstalled(Installed,Error)) return false;
+            // An accepted canonical transaction may only use already published content.
+            if (!FOGEquipmentCatalog::LoadInstalled(Installed,Error,false)) return false;
             Catalog=&Installed;
         }
         // Never omit an equipped definition that belongs to an external

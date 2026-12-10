@@ -70,6 +70,9 @@ NAMES=[
 'OfflineGame.Combat.Persistence.ExactSubProjectionHpSurvivesRestart',
 'OfflineGame.Combat.Numeric.ExactHpAndContributionsBelowDisplayResolution',
 'OfflineGame.Combat.Persistence.CanonicalInjuryReceiptAndRollback',
+'OfflineGame.Persistence.TransactionFrameSurvivesChildSavepoints',
+'OfflineGame.Inventory.EquipmentAndDurableVitalityAreAtomic',
+'OfflineGame.Progression.Development.DurableCapacityWithoutHealing',
 'OfflineGame.Animation.SharedScene.DifferentOriginalDurations',
 'OfflineGame.Animation.SharedScene.InterruptionOwnership']
 
