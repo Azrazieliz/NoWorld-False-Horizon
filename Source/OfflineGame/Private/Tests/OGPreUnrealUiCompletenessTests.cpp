@@ -118,14 +118,14 @@ bool FOGUiCharacterCompletenessTest::RunTest(
     FOGSQLiteWorldStore Store;
     FString Error;
     TestTrue(
-        TEXT("Open schema-14 database"),
+        TEXT("Open schema-15 database"),
         Store.Open(
             DatabasePath,
             Error));
     TestEqual(
         TEXT("Schema remains 14 before Unreal"),
         Store.GetSchemaVersion(Error),
-        14);
+        15);
 
     const FOGEntityId RulerId =
         FOGEntityId::NewId();
