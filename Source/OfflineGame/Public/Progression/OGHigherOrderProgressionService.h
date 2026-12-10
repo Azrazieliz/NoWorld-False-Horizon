@@ -4,6 +4,8 @@
 #include "Persistence/OGWorldStore.h"
 #include "Progression/OGProgressionRecords.h"
 
+class FOGOptionalPackageHost;
+
 /**
  * Explicit persistence for irreversible Transcendence and higher-order personal
  * reality expressions. Qualification/proof generation is content/history driven
@@ -12,8 +14,8 @@
 class OFFLINEGAME_API FOGHigherOrderProgressionService
 {
 public:
-    explicit FOGHigherOrderProgressionService(IOGWorldStore& InStore)
-        : Store(InStore)
+    explicit FOGHigherOrderProgressionService(IOGWorldStore& InStore,FOGOptionalPackageHost* InPackageHost=nullptr)
+        : Store(InStore), PackageHost(InPackageHost)
     {
     }
 
@@ -31,4 +33,5 @@ public:
 
 private:
     IOGWorldStore& Store;
+    FOGOptionalPackageHost* PackageHost=nullptr;
 };

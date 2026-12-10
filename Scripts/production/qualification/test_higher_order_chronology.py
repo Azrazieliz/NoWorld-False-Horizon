@@ -78,6 +78,12 @@ class HigherOrderChronologyTests(unittest.TestCase):
             for token in tokens:
                 self.assertIn("OGSQLiteExactInteger::"+token, body(name))
         self.assertIn("RequireOutsideCommittedEncounter(Entity,Error)",SERVICE)
+        self.assertIn('Library->Resolve(TEXT("character_identity"),Copy.IdentityId)',SERVICE)
+        self.assertIn('Library->AcquireConsumer(TEXT("character_identity"),Copy.IdentityId,Source,Host,Error)',SERVICE)
+        self.assertIn("Band.Rarity==Source->Identity.OriginRarity",SERVICE)
+        self.assertIn("FOGGate12LocalRulerBootstrap::TryLoad",SERVICE)
+        for rarity, fantasm, transcendence in [("R","projection","ascendant"),("SR","projection","ascendant"),("SSR","alteration","unbound"),("UR","materialization","exalted"),("LR","manifestation","transcendent"),("MR","negation","absolute")]:
+            self.assertIn(f'{{TEXT("{rarity}"),TEXT("core:world_fantasm.world_{fantasm}"),TEXT("core:transcendence.{transcendence}")}}',SERVICE)
         for name in ("CommitValidatedTranscendence","UnlockOrEvolveWorldFantasm","UnlockOrEvolveProtagonistWorldManifestation"):
             section=SERVICE.split("bool FOGHigherOrderProgressionService::"+name+"(",1)[1].split("\nbool FOGHigherOrderProgressionService::",1)[0]
             self.assertLess(section.index("Store.BeginTransaction"),section.index("CheckOwnedProgression"))

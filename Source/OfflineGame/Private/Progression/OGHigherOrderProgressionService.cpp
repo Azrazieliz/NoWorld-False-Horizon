@@ -1,10 +1,84 @@
 #include "Progression/OGHigherOrderProgressionService.h"
 #include "Combat/OGCombatVitalityService.h"
+#include "Characters/OGCharacterSourceDefinition.h"
+#include "Runtime/OGGate12LocalRulerBootstrap.h"
 #include "Events/OGWorldEvent.h"
 #include "Misc/ScopeExit.h"
 
 namespace
 {
+// AF.2 / AG.1 / AF.3: direct grades from immutable Origin Rarity, not
+// sequential levels. These IDs extend the established core grade namespace.
+struct FOriginGradeBand { FName Rarity; const TCHAR* Fantasm; const TCHAR* Transcendence; };
+const FOriginGradeBand OriginGradeBands[]={
+    {TEXT("R"),TEXT("core:world_fantasm.world_projection"),TEXT("core:transcendence.ascendant")},
+    {TEXT("SR"),TEXT("core:world_fantasm.world_projection"),TEXT("core:transcendence.ascendant")},
+    {TEXT("SSR"),TEXT("core:world_fantasm.world_alteration"),TEXT("core:transcendence.unbound")},
+    {TEXT("UR"),TEXT("core:world_fantasm.world_materialization"),TEXT("core:transcendence.exalted")},
+    {TEXT("LR"),TEXT("core:world_fantasm.world_manifestation"),TEXT("core:transcendence.transcendent")},
+    {TEXT("MR"),TEXT("core:world_fantasm.world_negation"),TEXT("core:transcendence.absolute")}
+};
+
+// Retain the actual published Identity (including its optional-package
+// closure) before beginning the World Store write transaction. Revalidate
+// the owned copy's identity inside that transaction before using its grade.
+bool PrepareGradeAuthority(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
+    const FOGEntityId& Entity,const FOGContentId& Grade,bool bFantasm,
+    bool& HasCopy,FOGContentId& Identity,TUniquePtr<FOGDefinitionConsumerLease>& Lease,FString& Error)
+{
+    HasCopy=false; Identity=FOGContentId(); Lease.Reset();
+    FOGCharacterManifestationRecord Copy;
+    if (!Entity.IsValid() || !Grade.IsValid())
+    { Error=TEXT("Higher-order grade requires an exact entity and grade ID."); return false; }
+    if (!Store.TryReadCharacterManifestation(Entity,HasCopy,Copy,Error)) return false;
+    if (!HasCopy)
+    {
+        if (!bFantasm)
+            for (const auto& Band:OriginGradeBands)
+                if (Grade==FOGContentId(Band.Transcendence)) return true;
+        Error=TEXT("World Fantasm requires a Manifestation; Transcendence requires a known grade.");
+        return false;
+    }
+    auto* Library=UOGDefinitionLibrary::Get();
+    auto* Source=Library?Cast<UOGCharacterIdentityAsset>(Library->Resolve(TEXT("character_identity"),Copy.IdentityId)):nullptr;
+    if (!Source || Source->DefinitionId!=Copy.IdentityId || Source->Identity.IdentityId!=Copy.IdentityId)
+    { Error=TEXT("Collectible higher-order grade requires its published immutable Character Identity."); return false; }
+    if (!Source->ValidateDefinition(Error)) return false;
+    Lease=Library->AcquireConsumer(TEXT("character_identity"),Copy.IdentityId,Source,Host,Error);
+    if (!Lease) return false;
+    for (const auto& Band:OriginGradeBands)
+        if (Band.Rarity==Source->Identity.OriginRarity)
+        {
+            if (Grade!=FOGContentId(bFantasm?Band.Fantasm:Band.Transcendence))
+            { Error=TEXT("Requested higher-order grade conflicts with the immutable Origin Rarity."); return false; }
+            Identity=Copy.IdentityId;
+            return true;
+        }
+    Error=TEXT("Published Origin Rarity has no established higher-order grade.");
+    return false;
+}
+bool ReconfirmGradeIdentity(bool PreparedCopy,const FOGContentId& Identity,
+    bool HasCopy,const FOGCharacterManifestationRecord& Copy,FString& Error)
+{
+    if (PreparedCopy!=HasCopy || (HasCopy && Copy.IdentityId!=Identity))
+    { Error=TEXT("Canonical Manifestation identity changed before higher-order commitment."); return false; }
+    return true;
+}
+bool IsCanonicalProtagonist(IOGWorldStore& Store,const FOGEntityId& Entity,FString& Error)
+{
+    bool Found=false; FName Kind; FString State; int64 Revision=0;
+    if (!Store.TryReadEntity(Entity,Found,Kind,State,Revision,Error)) return false;
+    if (Found && Kind==TEXT("protagonist")) return true;
+    if (Found && Kind==TEXT("ruler"))
+    {
+        bool Bound=false; FOGEntityId Local;
+        if (!FOGGate12LocalRulerBootstrap::TryLoad(Store,Bound,Local,Error)) return false;
+        if (Bound && Local==Entity) return true;
+    }
+    Error=TEXT("Intrinsic personal World Manifestation belongs to the canonical protagonist, not another entity.");
+    return false;
+}
+
 // This is the persistence boundary for an already qualified breakthrough.
 // Qualification/grade selection is still supplied by the actual history and
 // content authority, not inferred from a caller's level or a universal ladder.
@@ -36,6 +110,8 @@ bool FOGHigherOrderProgressionService::CommitValidatedTranscendence(
     const FOGEntityTranscendenceStateRecord& State,FString& OutError)
 {
     OutError.Reset();
+    bool PreparedCopy=false; FOGContentId GradeIdentity; TUniquePtr<FOGDefinitionConsumerLease> GradeLease;
+    if (!PrepareGradeAuthority(Store,PackageHost,State.EntityId,State.GradeId,false,PreparedCopy,GradeIdentity,GradeLease,OutError)) return false;
     if (!Store.BeginTransaction(OutError)) return false;
     bool Committed=false;
     ON_SCOPE_EXIT
@@ -47,7 +123,8 @@ bool FOGHigherOrderProgressionService::CommitValidatedTranscendence(
         }
     };
     bool HasCopy=false; FOGCharacterManifestationRecord Copy;
-    if (!CheckOwnedProgression(Store,State.EntityId,State.BreakthroughWorldTick,false,HasCopy,Copy,OutError)) return false;
+    if (!CheckOwnedProgression(Store,State.EntityId,State.BreakthroughWorldTick,false,HasCopy,Copy,OutError) ||
+        !ReconfirmGradeIdentity(PreparedCopy,GradeIdentity,HasCopy,Copy,OutError)) return false;
     if (HasCopy && Copy.CurrentRarity!=TEXT("MR"))
     { OutError=TEXT("Ordinary Manifestation Transcendence requires Current Rarity MR."); return false; }
     bool Existing=false; FOGEntityTranscendenceStateRecord Prior;
@@ -71,6 +148,8 @@ bool FOGHigherOrderProgressionService::UnlockOrEvolveWorldFantasm(
     const FOGManifestationWorldFantasmStateRecord& State,FString& OutError)
 {
     OutError.Reset();
+    bool PreparedCopy=false; FOGContentId GradeIdentity; TUniquePtr<FOGDefinitionConsumerLease> GradeLease;
+    if (!PrepareGradeAuthority(Store,PackageHost,State.ManifestationId,State.GradeId,true,PreparedCopy,GradeIdentity,GradeLease,OutError)) return false;
     if (!Store.BeginTransaction(OutError)) return false;
     bool Committed=false;
     ON_SCOPE_EXIT
@@ -82,13 +161,14 @@ bool FOGHigherOrderProgressionService::UnlockOrEvolveWorldFantasm(
         }
     };
     bool HasCopy=false; FOGCharacterManifestationRecord Copy;
-    if (!CheckOwnedProgression(Store,State.ManifestationId,State.UnlockedWorldTick,true,HasCopy,Copy,OutError)) return false;
+    if (!CheckOwnedProgression(Store,State.ManifestationId,State.UnlockedWorldTick,true,HasCopy,Copy,OutError) ||
+        !ReconfirmGradeIdentity(PreparedCopy,GradeIdentity,HasCopy,Copy,OutError)) return false;
     bool Existing=false; FOGManifestationWorldFantasmStateRecord Prior;
     if (!Store.TryReadManifestationWorldFantasmState(State.ManifestationId,Existing,Prior,OutError)) return false;
     if (!Existing && Copy.CurrentRarity!=TEXT("MR"))
     { OutError=TEXT("World Fantasm first unlock requires Current Rarity MR."); return false; }
-    // The base grade is supplied by the resolved immutable Origin Rarity
-    // authority; the canonical store prohibits subsequent grade replacement.
+    // The retained published Identity determines the direct base grade;
+    // the canonical store also prohibits subsequent grade replacement.
     if (!Store.UpsertManifestationWorldFantasmState(State,OutError) || !Store.CommitTransaction(OutError)) return false;
     Committed=true;
     return true;
@@ -112,6 +192,7 @@ bool FOGHigherOrderProgressionService::UnlockOrEvolveProtagonistWorldManifestati
     if (!CheckOwnedProgression(Store,State.OwnerEntityId,State.UnlockedWorldTick,false,HasCopy,Copy,OutError)) return false;
     if (HasCopy)
     { OutError=TEXT("Collectible Manifestations do not use the protagonist's intrinsic World Manifestation record."); return false; }
+    if (!IsCanonicalProtagonist(Store,State.OwnerEntityId,OutError)) return false;
     // No collectible rarity or hidden pseudo-rarity is consulted. Provenance
     // describes the separately qualified emergent personal-history synthesis.
     if (!Store.UpsertProtagonistWorldManifestationState(State,OutError) || !Store.CommitTransaction(OutError)) return false;

@@ -7,6 +7,9 @@
 #include "Progression/OGCharacterVersionTransitionDefinition.h"
 #include "Runtime/OGFoundationCharacterRuntime.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
+#include "Characters/OGCharacterSourceDefinition.h"
+#include "Runtime/OGGate12LocalRulerBootstrap.h"
+#include "UObject/Package.h"
 #include "Misc/ScopeExit.h"
 #include "UObject/StrongObjectPtr.h"
 #include "Combat/OGTurnFormationPresets.h"
@@ -670,6 +673,26 @@ bool FOGCharacterRoutesAndHigherOrderProgressionTest::RunTest(
         TEXT("{\"scale\":\"initial\"}");
     Fantasm.UpdatedWorldTick = 50;
 
+    TestFalse(TEXT("Unknown published Identity cannot invent a World Fantasm grade"),
+        HigherOrder.UnlockOrEvolveWorldFantasm(Fantasm,Error));
+    auto* Library=UOGDefinitionLibrary::Get();
+    if (!TestNotNull(TEXT("Definition library for canonical grade authority"),Library)) return false;
+    Library->EnsureDiscovered();
+    const FString Suffix=FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    auto* Package=CreatePackage(*(TEXT("/Game/NoWorldQualification/HigherOrder_")+Suffix));
+    auto* Identity=NewObject<UOGCharacterIdentityAsset>(Package,TEXT("Identity"),RF_Public|RF_Standalone);
+    Identity->DefinitionId=IdentityId; Identity->Identity.IdentityId=IdentityId;
+    Identity->Identity.DisplayNameKey=TEXT("test.identity.alpha");
+    Identity->Identity.OriginRarity=TEXT("SSR"); Identity->OriginalSourceReference=TEXT("isolated Origin Rarity fixture");
+    auto* Bundle=NewObject<UOGDefinitionBundle>(Package,TEXT("Bundle"),RF_Public|RF_Standalone);
+    Bundle->BundleId=FOGContentId(TEXT("test:higher_order.bundle.")+Suffix);
+    FOGDefinitionAssetEntry Entry; Entry.System=TEXT("character_identity"); Entry.Id=IdentityId; Entry.Asset=Identity;
+    Bundle->Assets={Entry};
+    if (!TestTrue(TEXT("Publish actual immutable SSR Origin Rarity"),Library->InstallBundle(Bundle,Error))) return false;
+    ON_SCOPE_EXIT { FString Cleanup; Library->RemoveBundle(Bundle->BundleId,Cleanup); };
+    auto WrongFantasm=Fantasm; WrongFantasm.GradeId=FOGContentId(TEXT("core:world_fantasm.world_negation"));
+    TestFalse(TEXT("Current MR does not grant Origin-MR World Negation to an Origin-SSR Identity"),
+        HigherOrder.UnlockOrEvolveWorldFantasm(WrongFantasm,Error));
     TestTrue(
         TEXT("Current-Rarity MR Manifestation may unlock validated World Fantasm"),
         HigherOrder.UnlockOrEvolveWorldFantasm(
@@ -703,6 +726,8 @@ bool FOGCharacterRoutesAndHigherOrderProgressionTest::RunTest(
     Transcendence.ProofProvenanceJson =
         TEXT("{\"proofs\":[\"test:proof.alpha\"]}");
 
+    auto WrongBreakthrough=Transcendence; WrongBreakthrough.GradeId=FOGContentId(TEXT("core:transcendence.absolute"));
+    TestFalse(TEXT("Collectible Transcendence grade cannot override Origin Rarity"),HigherOrder.CommitValidatedTranscendence(WrongBreakthrough,Error));
     TestTrue(
         TEXT("Commit validated Transcendence once"),
         HigherOrder.CommitValidatedTranscendence(
@@ -755,6 +780,12 @@ bool FOGCharacterRoutesAndHigherOrderProgressionTest::RunTest(
     TestTrue(TEXT("Read unchanged evolved personal Manifestation"),Store.TryReadProtagonistWorldManifestationState(ProtagonistId,FoundHigher,SavedPersonal,Error) && FoundHigher && SavedPersonal.UpdatedWorldTick==100 && SavedPersonal.EvolutionStateJson==PersonalWorld.EvolutionStateJson);
     OldPersonal.OwnerEntityId=ManifestationId;
     TestFalse(TEXT("Collectible copy cannot acquire protagonist-only manifestation"),HigherOrder.UnlockOrEvolveProtagonistWorldManifestation(OldPersonal,Error));
+    OldPersonal.OwnerEntityId=RulerId;
+    TestFalse(TEXT("An unrelated Ruler is not the local protagonist"),HigherOrder.UnlockOrEvolveProtagonistWorldManifestation(OldPersonal,Error));
+    FOGEntityId LocalRuler;
+    if (!TestTrue(TEXT("Create canonical local player binding"),FOGGate12LocalRulerBootstrap::Create(Store,0,LocalRuler,Error))) return false;
+    auto LocalPersonal=PersonalWorld; LocalPersonal.OwnerEntityId=LocalRuler;
+    TestTrue(TEXT("Bound local Ruler protagonist may retain a separate intrinsic manifestation"),HigherOrder.UnlockOrEvolveProtagonistWorldManifestation(LocalPersonal,Error));
     Store.Close();
     IFileManager::Get().DeleteDirectory(
         *Directory,
@@ -1060,6 +1091,24 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
     TestTrue(TEXT("Original Grand identity and acquisition survive extension"),
         Store.TryReadCharacterManifestation(GrandResultId,bFound,GrandAfter,Error) && bFound &&
         GrandAfter.IsLiveLifecycle() && GrandAfter.AcquisitionOrdinal==2 && GrandAfter.AcquisitionWorldTick==120);
+
+    // A fully qualified different copy cannot be integrated before the
+    // preceding extension, even when every input proof predates that request.
+    TStrongObjectPtr<UOGGrandConvergenceDefinition> Backdated(NewObject<UOGGrandConvergenceDefinition>());
+    Backdated->DefinitionId=FOGContentId(TEXT("test:convergence_rule.backdated"));
+    Backdated->IdentityId=IdentityId; Backdated->RequiredGrandVersionId=Result.ActiveVersionId;
+    Backdated->ResultVersionId=Result.ActiveVersionId; Backdated->OriginalSourceReference=TEXT("isolated chronology fixture");
+    const auto ThirdLineage=FOGContentId(TEXT("test:lineage.third"));
+    Backdated->Lineages={Lineage(ThirdLineage,FOGContentId(TEXT("test:node.third")),ASkill,AForm)};
+    if (!SetMaxReinforced(Store,Ordinary,122,Error) || !SeedLineage(Ordinary,Backdated->Lineages[0])) return false;
+    FOGEntityId RejectedConvergence;
+    TestFalse(TEXT("Cannot backdate a new extension before a prior committed Convergence"),
+        Perform(GrandAfter,{Ordinary},{ThirdLineage},*Backdated.Get(),123,RejectedConvergence));
+    TestTrue(TEXT("Backdated extension rejected for actual prior history"),Error.Contains(TEXT("prior Convergence history")));
+    TestFalse(TEXT("Rejected backdated extension publishes no ID"),RejectedConvergence.IsValid());
+    FOGCharacterManifestationRecord Unconsumed;
+    TestTrue(TEXT("Backdated extension leaves its input alive"),
+        Store.TryReadCharacterManifestation(Ordinary,bFound,Unconsumed,Error)&&bFound&&Unconsumed.IsLiveLifecycle());
 
     TArray<FOGCharacterConvergenceSourceRecord> Sources;
     TestTrue(
