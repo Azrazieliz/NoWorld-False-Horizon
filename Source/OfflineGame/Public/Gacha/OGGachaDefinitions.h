@@ -105,6 +105,10 @@ struct OFFLINEGAME_API FOGGachaBannerDefinition
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FName TopRarity = NAME_None;
 
+    /** A ten-draw batch guarantees this Origin Rarity or higher. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly)
+    FName TenPullFloorRarity = FName(TEXT("SR"));
+
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     int32 SoftPityStart = 0;
 

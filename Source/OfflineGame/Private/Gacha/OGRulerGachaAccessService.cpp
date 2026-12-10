@@ -32,7 +32,8 @@ bool FOGRulerGachaAccessService::CanUseGacha(
 
     bOutCanUse =
         bFound &&
-        Access.bPermanentlyUnlocked;
+        Access.bPermanentlyUnlocked &&
+        (!Access.bHasUnlockedWorldTick || WorldTick >= Access.UnlockedWorldTick);
     return true;
 }
 
@@ -55,14 +56,33 @@ bool FOGRulerGachaAccessService::RefreshGachaQualification(
         return false;
     }
 
-    TArray<FOGTerritoryClaimRecord> Claims;
-    if (!Store.ListTerritoryClaimsByRuler(
-            RulerId,
-            Claims,
-            OutError))
-    {
+    if (!Store.BeginTransaction(OutError))
         return false;
+    auto Rollback = [&]()
+    {
+        FString RollbackError;
+        if (!Store.RollbackTransaction(RollbackError)) OutError += TEXT(" | Rollback: ") + RollbackError;
+        return false;
+    };
+
+    bool bFound = false;
+    FOGRulerGachaAccessRecord Access;
+    if (!Store.TryReadRulerGachaAccess(RulerId, bFound, Access, OutError)) return Rollback();
+    if (!bFound) Access.RulerId = RulerId;
+    if (Access.bPermanentlyUnlocked)
+    {
+        if (!Store.CommitTransaction(OutError)) return Rollback();
+        OutAccess = Access;
+        return true;
     }
+    if (bFound && WorldTick < Access.UpdatedWorldTick)
+    {
+        OutError = TEXT("Gacha qualification cannot move backward in canonical history.");
+        return Rollback();
+    }
+
+    TArray<FOGTerritoryClaimRecord> Claims;
+    if (!Store.ListTerritoryClaimsByRuler(RulerId, Claims, OutError)) return Rollback();
 
     bool bHasEffectiveTerritoryControl = false;
     bool bInReclamationGrace = false;
@@ -132,41 +152,6 @@ bool FOGRulerGachaAccessService::RefreshGachaQualification(
         bInReclamationGrace = false;
     }
 
-    bool bFound = false;
-    FOGRulerGachaAccessRecord Access;
-    if (!Store.TryReadRulerGachaAccess(
-            RulerId,
-            bFound,
-            Access,
-            OutError))
-    {
-        return false;
-    }
-
-    if (!bFound)
-    {
-        Access.RulerId = RulerId;
-    }
-
-    // Permanent means permanent. Later Territory loss can never revoke access.
-    if (Access.bPermanentlyUnlocked)
-    {
-        Access.UpdatedWorldTick =
-            FMath::Max(
-                Access.UpdatedWorldTick,
-                WorldTick);
-
-        if (!Store.UpsertRulerGachaAccess(
-                Access,
-                OutError))
-        {
-            return false;
-        }
-
-        OutAccess = Access;
-        return true;
-    }
-
     const bool bHadQualificationStart =
         Access.bHasQualificationStart;
 
@@ -190,7 +175,7 @@ bool FOGRulerGachaAccessService::RefreshGachaQualification(
         {
             OutError =
                 TEXT("Active gacha qualification requires an authored Time Domain and calendar resolver.");
-            return false;
+            return Rollback();
         }
 
         FOGWorldTimeService WorldTime(
@@ -206,7 +191,7 @@ bool FOGRulerGachaAccessService::RefreshGachaQualification(
                 bMoreThanOneInGameMonthElapsed,
                 OutError))
         {
-            return false;
+            return Rollback();
         }
 
         if (bMoreThanOneInGameMonthElapsed)
@@ -252,20 +237,11 @@ bool FOGRulerGachaAccessService::RefreshGachaQualification(
     Access.UpdatedWorldTick =
         WorldTick;
 
-    if (!Store.BeginTransaction(
-            OutError))
-    {
-        return false;
-    }
-
     if (!Store.UpsertRulerGachaAccess(
             Access,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
-        return false;
+        return Rollback();
     }
 
     const bool bJustUnlocked =
@@ -287,10 +263,7 @@ bool FOGRulerGachaAccessService::RefreshGachaQualification(
                 Event,
                 OutError))
         {
-            FString RollbackError;
-            Store.RollbackTransaction(
-                RollbackError);
-            return false;
+            return Rollback();
         }
     }
     else if (bHadQualificationStart &&
@@ -308,20 +281,14 @@ bool FOGRulerGachaAccessService::RefreshGachaQualification(
                 Event,
                 OutError))
         {
-            FString RollbackError;
-            Store.RollbackTransaction(
-                RollbackError);
-            return false;
+            return Rollback();
         }
     }
 
     if (!Store.CommitTransaction(
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
-        return false;
+        return Rollback();
     }
 
     OutAccess = Access;

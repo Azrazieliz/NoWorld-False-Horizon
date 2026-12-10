@@ -70,6 +70,8 @@ public:
         int32 PullOrdinalSinceTop);
 
 private:
+    static bool ResolveTenPullReplacementRarity(const FOGGachaBannerDefinition& Banner,
+        FName& OutRarity, FString& OutError);
     bool BuildBatchPreview(const FOGGachaBannerDefinition&,const FOGEntityId&,int64,int32,
         FOGGachaBatchPreview&,FString&,const FOGContentId& BatchTicketId,const FOGContentId& DesignatedVersionId) const;
     bool PullBatchInternal(const FOGGachaBannerDefinition&,const FOGEntityId&,int64,int64,int32,
@@ -78,7 +80,7 @@ private:
     bool PullInternal(const FOGGachaBannerDefinition& Banner, const FOGEntityId& RulerId,
         int64 WorldTick, int64 Seed, FOGGachaPullResult& OutResult,
         FString& OutError, bool bOwnTransaction,
-        bool bUpgradeFinalRToSR=false,const FOGContentId& BatchTicketId=FOGContentId(),
+        FName FinalPullReplacementRarity=NAME_None,const FOGContentId& BatchTicketId=FOGContentId(),
         const FOGEntityId& PaymentBatchId=FOGEntityId(),bool bFirstPrepaidPull=false,bool bPreserveBannerPity=false,
         const FOGGachaPoolEntry* Designation=nullptr);
     IOGWorldStore& Store;

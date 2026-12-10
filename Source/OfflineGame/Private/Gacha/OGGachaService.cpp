@@ -6,6 +6,17 @@
 
 namespace
 {
+const FName OriginRarityOrder[] = {
+    TEXT("R"), TEXT("SR"), TEXT("SSR"), TEXT("UR"), TEXT("LR"), TEXT("MR")
+};
+
+int32 OriginRarityRank(FName Rarity)
+{
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(OriginRarityOrder); ++Index)
+        if (OriginRarityOrder[Index] == Rarity) return Index;
+    return INDEX_NONE;
+}
+
 bool SelectWeightedEntry(
     const FOGGachaBannerDefinition& Banner,
     FOGDeterministicRng& Rng,
@@ -13,7 +24,7 @@ bool SelectWeightedEntry(
     bool bTopOnly,
     bool bFeaturedTopOnly,
     bool bUnfeaturedTopOnly,
-    bool bSrOnly,
+    FName ExactRarity,
     int32& OutIndex,
     FString& OutError)
 {
@@ -23,7 +34,7 @@ bool SelectWeightedEntry(
     // The reviewed soft-pity rule adds percentage POINTS to top-rarity
     // probability, not a multiplier to entry weights.
     const bool bAdditivePity = !bTopOnly && !bFeaturedTopOnly &&
-        !bUnfeaturedTopOnly && !bSrOnly && Banner.SoftPityStart > 0 &&
+        !bUnfeaturedTopOnly && ExactRarity.IsNone() && Banner.SoftPityStart > 0 &&
         PullOrdinalSinceTop > Banner.SoftPityStart &&
         Banner.SoftPityBonusPerPullBps > 0;
     bool bSoftTop = false;
@@ -42,7 +53,7 @@ bool SelectWeightedEntry(
         if ((bTopOnly && !bTop) ||
             (bFeaturedTopOnly && (!bTop || !Entry.bFeatured)) ||
             (bUnfeaturedTopOnly && (!bTop || Entry.bFeatured)) ||
-            (bSrOnly && Entry.Rarity != FName(TEXT("SR"))) ||
+            (!ExactRarity.IsNone() && Entry.Rarity != ExactRarity) ||
             (bAdditivePity && bTop != bSoftTop))
         {
             continue;
@@ -130,6 +141,12 @@ bool FOGGachaService::ValidateBanner(
         Banner.Entries.IsEmpty())
     {
         OutError = TEXT("Gacha banner has invalid identity, cost, pity, or pool configuration.");
+        return false;
+    }
+
+    if (OriginRarityRank(Banner.TenPullFloorRarity) < OriginRarityRank(TEXT("SR")))
+    {
+        OutError = TEXT("The authored ten-pull floor must be an Origin Rarity of SR or higher.");
         return false;
     }
 
@@ -242,6 +259,27 @@ bool FOGGachaService::ValidateBanner(
     return true;
 }
 
+bool FOGGachaService::ResolveTenPullReplacementRarity(const FOGGachaBannerDefinition& Banner,
+    FName& OutRarity, FString& OutError)
+{
+    const int32 MinimumRank = OriginRarityRank(Banner.TenPullFloorRarity);
+    int32 ReplacementRank = UE_ARRAY_COUNT(OriginRarityOrder);
+    for (const FOGGachaPoolEntry& Entry : Banner.Entries)
+    {
+        const int32 Rank = OriginRarityRank(Entry.Rarity);
+        if (Entry.Weight > 0 && Rank >= MinimumRank && Rank < ReplacementRank)
+            ReplacementRank = Rank;
+    }
+    if (ReplacementRank == UE_ARRAY_COUNT(OriginRarityOrder))
+    {
+        OutError = FString::Printf(TEXT("Ten-pull requires an eligible authored %s+ pool entry."),
+            *Banner.TenPullFloorRarity.ToString());
+        return false;
+    }
+    OutRarity = OriginRarityOrder[ReplacementRank];
+    return true;
+}
+
 bool FOGGachaService::PullBatch(const FOGGachaBannerDefinition& Banner,
     const FOGEntityId& RulerId, int64 WorldTick, int64 Seed, int32 Count,
     TArray<FOGGachaPullResult>& OutResults, FString& OutError)
@@ -264,18 +302,9 @@ bool FOGGachaService::PullBatchInternal(const FOGGachaBannerDefinition& Banner,
         if (OutError.IsEmpty()) OutError = TEXT("Gacha requires a valid owning Ruler ID.");
         return false;
     }
-    // Gate07 D03 exact approved A: if all ten initial results would be R,
-    // replace the LAST with an actual eligible SR. Never manufacture SR
-    // content; fail before transaction if a banner cannot honor that floor.
-    if (Count == 10 &&
-        !Banner.Entries.ContainsByPredicate([](const FOGGachaPoolEntry& Entry)
-        {
-            return Entry.Weight > 0 && Entry.Rarity == FName(TEXT("SR"));
-        }))
-    {
-        OutError = TEXT("Ten-pull requires an eligible authored SR pool entry.");
+    FName ReplacementRarity;
+    if (Count == 10 && !ResolveTenPullReplacementRarity(Banner, ReplacementRarity, OutError))
         return false;
-    }
     const FOGGachaPoolEntry* Designation = nullptr;
     if (!DesignatedVersionId.IsEmpty())
     {
@@ -325,19 +354,19 @@ bool FOGGachaService::PullBatchInternal(const FOGGachaBannerDefinition& Banner,
     }
     const auto& Draw=GuaranteedPool.IsSet()?GuaranteedPool.GetValue():Banner;
     int64 NextSeed = Seed;
-    bool bAlreadyRolledSrPlus = false;
+    const int32 FloorRank = OriginRarityRank(Banner.TenPullFloorRarity);
+    bool bAlreadyMetFloor = false;
     for (int32 Index = 0; Index < Count; ++Index)
     {
         FOGGachaPullResult Result;
-        // First nine R allow a potential floor on the final slot, but the
-        // final slot is still rolled normally before any conditional upgrade.
+        // Roll the tenth slot normally before making a conditional replacement.
         const bool bApplyFloor = Count == 10 && Index == 9 &&
-            !bAlreadyRolledSrPlus;
+            !bAlreadyMetFloor;
         if (!PullInternal(Draw, RulerId, WorldTick, NextSeed, Result,
-                OutError, false, bApplyFloor, BatchTicketId, PaymentBatchId, Index==0,
+                OutError, false, bApplyFloor ? ReplacementRarity : NAME_None, BatchTicketId, PaymentBatchId, Index==0,
                 GuaranteedPool.IsSet() || Designation != nullptr, Designation))
             return Fail();
-        if (Result.Rarity != FName(TEXT("R"))) bAlreadyRolledSrPlus = true;
+        bAlreadyMetFloor |= OriginRarityRank(Result.Rarity) >= FloorRank;
         NextSeed = static_cast<int64>(static_cast<uint64>(NextSeed) +
             static_cast<uint64>(FMath::Max<int64>(1, Result.RngDrawCount + 1)));
         OutResults.Add(MoveTemp(Result));
@@ -361,7 +390,7 @@ bool FOGGachaService::PullInternal(
     FOGGachaPullResult& OutResult,
     FString& OutError,
     bool bOwnTransaction,
-    bool bUpgradeFinalRToSR,const FOGContentId& BatchTicketId,const FOGEntityId& PaymentBatchId,
+    FName FinalPullReplacementRarity,const FOGContentId& BatchTicketId,const FOGEntityId& PaymentBatchId,
     bool bFirstPrepaidPull,bool bPreserveBannerPity,const FOGGachaPoolEntry* Designation)
 {
     OutResult = FOGGachaPullResult();
@@ -372,9 +401,9 @@ bool FOGGachaService::PullInternal(
         return false;
     }
 
-    if (!RulerId.IsValid())
+    if (!RulerId.IsValid() || WorldTick < 0)
     {
-        OutError = TEXT("Gacha pull requires a valid owning Ruler ID.");
+        OutError = TEXT("Gacha pull requires a valid owning Ruler and canonical World tick.");
         return false;
     }
 
@@ -413,7 +442,7 @@ bool FOGGachaService::PullInternal(
         return Fail(Error);
     }
 
-    if (!bRulerFound)
+    if (!bRulerFound || RulerKind != TEXT("ruler"))
     {
         return Fail(TEXT("Gacha pull owner does not exist in authoritative state."));
     }
@@ -516,6 +545,9 @@ bool FOGGachaService::PullInternal(
         State.PityCategory = Banner.PityCategory;
     }
 
+    if (bStateFound && WorldTick < State.UpdatedWorldTick)
+        return Fail(TEXT("The pull predates the saved acquisition history."));
+
     if (!bPreserveBannerPity && (State.TotalPulls<0 || State.TotalPulls==MAX_int64 ||
         State.PullsSinceTopRarity<0 || State.PullsSinceTopRarity==MAX_int32))
         return Fail(TEXT("Persistent gacha counters are invalid or exhausted."));
@@ -533,20 +565,18 @@ bool FOGGachaService::PullInternal(
             bHardPity,
             false,
             false,
-            false,
+            NAME_None,
             SelectedIndex,
             Error))
     {
         return Fail(Error);
     }
 
-    // D03 applies only when the final naturally rolled result is ALSO R,
-    // not when the tenth result is already an SR, SSR, UR, LR or MR.
-    if (!Designation && bUpgradeFinalRToSR &&
-        Banner.Entries[SelectedIndex].Rarity == FName(TEXT("R")))
+    if (!Designation && !FinalPullReplacementRarity.IsNone() &&
+        OriginRarityRank(Banner.Entries[SelectedIndex].Rarity) < OriginRarityRank(Banner.TenPullFloorRarity))
     {
         if (!SelectWeightedEntry(Banner, Rng, PullOrdinalSinceTop,
-                false, false, false, true, SelectedIndex, Error))
+                false, false, false, FinalPullReplacementRarity, SelectedIndex, Error))
             return Fail(Error);
     }
 
@@ -564,7 +594,7 @@ bool FOGGachaService::PullInternal(
         if (!SelectWeightedEntry(
                 Banner, Rng, PullOrdinalSinceTop,
                 true, bUseFeatured, !bUseFeatured,
-                false,
+                NAME_None,
                 SelectedIndex, Error))
             return Fail(Error);
         Selected = &Banner.Entries[SelectedIndex];

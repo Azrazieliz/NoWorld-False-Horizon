@@ -49,6 +49,9 @@ bool UOGSharedGachaBannerDefinition::ValidateResolvedReferences(const FOGDefinit
             !Source->GameplayKit.Id.IsValid() || !Source->VisualCatalog.Id.IsValid() ||
             !Source->ValidateResolvedReferences(Resolve,Error))
         { Error=TEXT("Shared banner acquisition requires the exact published playable Identity/Version source, including ticket alternatives."); return false; }
+        const auto* Identity=Cast<UOGCharacterIdentityAsset>(Resolve(TEXT("character_identity"),Entry->IdentityId));
+        if (!Identity || Identity->Identity.OriginRarity!=Entry->Rarity)
+        { Error=TEXT("Shared banner pool rarity must match the published Identity's immutable Origin Rarity."); return false; }
         const auto* Visual=Cast<UOGGate12CharacterVisualCatalog>(Resolve(Source->VisualCatalog.System,Source->VisualCatalog.Id));
         if (!Visual || Visual->Entries.Num()!=1 || Visual->Entries[0].ApprovedWorldPlayableClass.IsNull())
         { Error=TEXT("Shared banner source has no authored playable World body."); return false; }

@@ -94,6 +94,9 @@ bool FOGSharedGachaExactSourceTest::RunTest(const FString&)
     FString Error;
     TestTrue(TEXT("Registered Version reuses exact Identity and kit"),Version->ValidateResolvedReferences(Resolve,Error));
     TestTrue(TEXT("Valid published acquisition source"),Banner->ValidateResolvedReferences(Resolve,Error));
+    Identity->Identity.OriginRarity=TEXT("SR");
+    TestFalse(TEXT("A banner cannot override immutable Origin Rarity"),Banner->ValidateResolvedReferences(Resolve,Error));
+    Identity->Identity.OriginRarity=Entry.Rarity;
     Visual->Entries[0].IdentityId=FOGContentId(TEXT("test:unrelated"));
     TestFalse(TEXT("Reject unrelated visual source"),Banner->ValidateResolvedReferences(Resolve,Error));
     Visual->Entries[0].IdentityId=Entry.IdentityId;

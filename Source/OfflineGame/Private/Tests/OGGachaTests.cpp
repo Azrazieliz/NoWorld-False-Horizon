@@ -423,10 +423,15 @@ bool FOGGachaD02NativeAdditiveProbabilityTest::RunTest(const FString&)
     Banner.Entries.Pop();
     TestFalse(TEXT("Reject dishonest one-sided featured 50/50 pool"),
         FOGGachaService::ValidateBanner(Banner,Error));
+    Banner.Entries.SetNum(1);
+    Banner.TopRarity = TEXT("R");
+    Banner.bFeaturedGuaranteeAfterMiss = false;
+    TestTrue(TEXT("Single-pull banner is valid before ten-pull validation"),
+        FOGGachaService::ValidateBanner(Banner,Error));
     FOGSQLiteWorldStore Store; // Not opened: ten-pull MUST reject before writes.
     FOGGachaService Service(Store);
     TArray<FOGGachaPullResult> Results;
-    TestFalse(TEXT("Deferred SR+ ten-pull never charges or creates ownership"),
+    TestFalse(TEXT("Impossible SR+ ten-pull never charges or creates ownership"),
         Service.PullBatch(Banner,FOGEntityId::NewId(),0,42,10,Results,Error));
     TestTrue(TEXT("Ten-pull makes specific safety constraint visible"),
         Error.Contains(TEXT("SR+")));
@@ -513,8 +518,70 @@ bool FOGGachaReviewedStaleAndOuterTransactionTest::RunTest(const FString&)
         Service.PullBatchReviewed(F.Banner,F.Ruler,1,42,1,Quote.ConfirmationToken,Results,F.Error));
     TestTrue(TEXT("Rejection leaves the caller's outer transaction intact"),F.Store.IsWriteTransactionActive());
     F.Store.RollbackTransaction(F.Error);
-    if (!Service.PreviewBatch(F.Banner,F.Ruler,1,10,Quote,F.Error)) return false;
-    TestFalse(TEXT("Missing authored SR floor disables ten-draw confirmation"),Quote.bCanPull);
+    auto InsufficientGrade=F.Banner;
+    InsufficientGrade.TopRarity=TEXT("R");
+    InsufficientGrade.Entries[0].Rarity=TEXT("R");
+    if (!Service.PreviewBatch(InsufficientGrade,F.Ruler,1,10,Quote,F.Error)) return false;
+    TestFalse(TEXT("A pool below SR disables ten-draw confirmation"),Quote.bCanPull);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGGachaAuthoredTenPullFloorTest,
+    "OfflineGame.Gacha.AuthoredTenPullFloorPreservesNaturalAndPityResults",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOGGachaAuthoredTenPullFloorTest::RunTest(const FString&)
+{
+    FNativeGachaQuoteFixture F;
+    if (!F.Open()) { AddError(F.Error); return false; }
+    auto Banner=F.Banner;
+    Banner.HardPity=70;
+    Banner.Entries[0].Weight=1;
+    auto Ordinary=Banner.Entries[0];
+    Ordinary.IdentityId=FOGContentId(TEXT("test:identity.ordinary"));
+    Ordinary.VersionId=FOGContentId(TEXT("test:version.ordinary"));
+    Ordinary.Rarity=TEXT("R");
+    Ordinary.Weight=1000000;
+    Banner.Entries.Insert(Ordinary,0);
+    auto Greater=Ordinary;
+    Greater.IdentityId=FOGContentId(TEXT("test:identity.greater"));
+    Greater.VersionId=FOGContentId(TEXT("test:version.greater"));
+    Greater.Rarity=TEXT("SR");
+    Greater.Weight=1;
+    Banner.Entries.Add(Greater);
+    Banner.TenPullFloorRarity=TEXT("SSR");
+    FOGGachaService Service(F.Store);
+    FOGGachaBatchPreview Quote;
+    if (!TestTrue(TEXT("Review a stronger authored minimum with an eligible higher grade"),
+        Service.PreviewBatch(Banner,F.Ruler,10,10,Quote,F.Error) && Quote.bCanPull)) return false;
+
+    auto Impossible=Banner;
+    Impossible.TenPullFloorRarity=TEXT("MR");
+    FOGGachaBatchPreview NoQuote;
+    if (!TestTrue(TEXT("Impossible stronger floor cannot create confirmation"),
+        Service.PreviewBatch(Impossible,F.Ruler,10,10,NoQuote,F.Error) && !NoQuote.bCanPull)) return false;
+    TArray<FOGGachaPullResult> Results;
+    TestFalse(TEXT("Changing a reviewed floor cannot charge the account"),
+        Service.PullBatchReviewed(Impossible,F.Ruler,10,42,10,Quote.ConfirmationToken,Results,F.Error));
+    TestEqual(TEXT("Failed review preserves currency"),F.Balance(Banner.CurrencyId),int64(1000));
+    if (!TestTrue(TEXT("Execute stronger authored floor"),
+        Service.PullBatchReviewed(Banner,F.Ruler,10,42,10,Quote.ConfirmationToken,Results,F.Error))) return false;
+    if (!TestEqual(TEXT("One atomic batch retains all ten acquisitions"), Results.Num(),10)) return false;
+    for (int32 Index=0; Index<9; ++Index)
+        TestEqual(TEXT("Early ordinary draws keep their natural grade"),Results[Index].Rarity,FName(TEXT("R")));
+    TestEqual(TEXT("Only the below-floor final draw is upgraded"),Results[9].Rarity,FName(TEXT("UR")));
+    TestEqual(TEXT("A top-grade floor award resets actual pity"),Results[9].UpdatedState.PullsSinceTopRarity,0);
+
+    auto NaturallyEligible=Banner;
+    NaturallyEligible.HardPity=1;
+    NaturallyEligible.PityCategory=TEXT("test.natural_floor");
+    if (!TestTrue(TEXT("Fund another exact batch"),F.Store.SetResourceBalance(F.Ruler,Banner.CurrencyId,1000,F.Error))) return false;
+    if (!TestTrue(TEXT("A naturally qualifying hard-pity batch succeeds"),
+        Service.PullBatch(NaturallyEligible,F.Ruler,11,42,10,Results,F.Error))) return false;
+    for (const auto& Result:Results)
+    {
+        TestEqual(TEXT("Qualifying result stays at its natural grade"),Result.Rarity,FName(TEXT("UR")));
+        TestEqual(TEXT("No replacement RNG follows an eligible batch result"),Result.RngDrawCount,int64(1));
+    }
     return true;
 }
 

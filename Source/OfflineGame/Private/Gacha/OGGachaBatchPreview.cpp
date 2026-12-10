@@ -26,8 +26,13 @@ bool FOGGachaService::BuildBatchPreview(const FOGGachaBannerDefinition& Banner,c
     Out.RulerId=Ruler; Out.BannerId=Banner.BannerId; Out.Count=Count;
     if (!FOGRulerGachaAccessService(Store).CanUseGacha(Ruler,Tick,Out.bAccessUnlocked,Error)) return false;
     if (!Out.bAccessUnlocked) Out.MissingRequirements.Add(TEXT("Acquisition access is not unlocked."));
-    if (Count==10 && !Banner.Entries.ContainsByPredicate([](const auto& E){return E.Weight>0 && E.Rarity==TEXT("SR");}))
-        Out.MissingRequirements.Add(TEXT("This banner cannot provide its authored ten-draw SR floor."));
+    if (Count == 10)
+    {
+        FName ReplacementRarity;
+        FString FloorError;
+        if (!ResolveTenPullReplacementRarity(Banner, ReplacementRarity, FloorError))
+            Out.MissingRequirements.Add(MoveTemp(FloorError));
+    }
     if (!BatchTicketId.IsEmpty() && !BatchTicketId.IsValid())
     { Error=TEXT("The reviewed ticket identity is invalid."); return false; }
     Out.BatchTicketId=BatchTicketId;
@@ -85,6 +90,8 @@ bool FOGGachaService::BuildBatchPreview(const FOGGachaBannerDefinition& Banner,c
     bool PityFound=false;
     if (!Store.TryReadGachaState(Ruler,Banner.PityCategory,PityFound,Out.Pity,Error)) return false;
     if (!PityFound) { Out.Pity.RulerId=Ruler; Out.Pity.PityCategory=Banner.PityCategory; }
+    if (PityFound && Tick < Out.Pity.UpdatedWorldTick)
+    { Error=TEXT("The reviewed pull predates the saved acquisition history."); return false; }
     if (Out.Pity.RulerId!=Ruler || Out.Pity.PityCategory!=Banner.PityCategory ||
         Out.Pity.PullsSinceTopRarity<0 || Out.Pity.PullsSinceTopRarity==MAX_int32 || Out.Pity.TotalPulls<0 ||
         Out.Pity.TotalPulls>MAX_int64-Count)
