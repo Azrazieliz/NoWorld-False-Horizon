@@ -22,6 +22,7 @@ NAMES=[
 'OfflineGame.Combat.NativeAbility.ExclusiveAndSharedSkillComposition',
 'OfflineGame.Combat.NativeAbility.CommittedConstitutionPreflightAndRecovery',
 'OfflineGame.Combat.NativeAbility.CheckedOwnActionAndTurnClocks',
+'OfflineGame.Combat.Mechanisms.SpecializedOwnerClockMigration',
 'OfflineGame.Combat.NativeAbilities.ResourceCostsAreAtomicAndPerUnit',
 'OfflineGame.Combat.NativeAbilities.ResourceOnlySkillSaturatesWithoutOverflow',
 'OfflineGame.Combat.World.CommittedConstitutionAtStartImpactAndCompletion',
