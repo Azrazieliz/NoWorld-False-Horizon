@@ -157,6 +157,9 @@ class IOGWorldStore;
 struct FOGWorldEvent;
 /** Successful query distinguishes an absent capability from unavailable canonical authority. */
 using FOGCombatSourceCapabilityResolver=TFunction<bool(const FOGCombatUnitState&,const TArray<FName>&,bool&,FString&)>;
+/** Canonical operation execution is bound only to the owner's active action transaction. */
+using FOGCombatCanonicalOperationExecutor=TFunction<bool(const FOGEntityId&,const FOGResolvedCombatAction&,
+    const FOGCombatUnitState&,const FOGCombatUnitState&,const FOGNativeAbilityEffectOperation&,int32,FOGEntityId&,FString&)>;
 /** Fresh native authority supplied by installed code, never deserialized executable callbacks. */
 struct OFFLINEGAME_API FOGCombatRecoveryBindings
 {
@@ -165,6 +168,7 @@ struct OFFLINEGAME_API FOGCombatRecoveryBindings
     FOGRankSuppressionResolver Rank;
     TFunction<bool(FOGTurnBattle&,FString&)> RebindSpecialized;
     FOGCombatSourceCapabilityResolver SourceCapabilities;
+    FOGCombatCanonicalOperationExecutor CanonicalOperations;
 };
 
 class OFFLINEGAME_API FOGTurnBattle
@@ -422,6 +426,8 @@ private:
     /** Exact installed source paths for direct authored ability admissions. */
     TMap<FString,FString> NativeAbilityAssetPaths;
     FOGCombatSourceCapabilityResolver SourceCapabilities;
+    FOGCombatCanonicalOperationExecutor CanonicalOperations;
+    bool ValidateNativePacketCapabilities(const FOGCombatUnitState& Source,const FOGContentId& Skill,FString& Error) const;
     bool QueryNativeSourceCapabilities(const FOGCombatUnitState& Source,const FOGContentId& Skill,bool& Allowed,FString& Error) const;
     TMap<FString,FOGCombatResourceSpecification> NativeResourceSpecifications;
     TMap<FOGEntityId,int64> NativeOwnerActions;

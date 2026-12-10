@@ -329,6 +329,8 @@ private:
     TUniquePtr<FOGTurnBattle> OwnedLuminousTurnBattle;
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> ActiveEncounterDefinitionConsumers;
     FOGCombatSourceCapabilityResolver MakeCanonicalCombatCapabilityResolver();
+    FOGCombatCanonicalOperationExecutor MakeCanonicalCombatOperationExecutor();
+    bool AttachCanonicalOperationReceipts(const FOGTurnBattle& Candidate,int64 FirstSequence,FOGWorldEvent& Event,FString& Error) const;
     bool PinEncounterDefinitions(const FOGTurnBattle& Battle,
         TArray<TUniquePtr<FOGDefinitionConsumerLease>>& Out,FString& Error);
     bool EncodeEncounterDefinitionClosure(const TArray<TUniquePtr<FOGDefinitionConsumerLease>>& Consumers,

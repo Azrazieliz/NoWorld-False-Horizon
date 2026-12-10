@@ -21,7 +21,8 @@ enum class EOGCombatLogEventType : uint8
     EffectApplied,
     EffectRemoved,
     EffectTicked,
-    EffectResisted
+    EffectResisted,
+    CanonicalOperationApplied
 };
 
 USTRUCT(BlueprintType)
@@ -59,6 +60,8 @@ struct OFFLINEGAME_API FOGCombatLogEvent
 
     UPROPERTY(BlueprintReadOnly) TArray<FOGCombatTimelineChange> TimelineChanges;
     UPROPERTY(BlueprintReadOnly) bool bInterrupt = false;
+    /** Actual committed WorldStore event, not an inferred effect or UI receipt. */
+    UPROPERTY(BlueprintReadOnly) FOGEntityId CanonicalReceiptId;
 };
 
 USTRUCT()

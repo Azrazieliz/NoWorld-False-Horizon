@@ -18,7 +18,7 @@ enum class EOGNativeEffectStat : uint8
     Hit, Dodge, BlockRate, BlockReduction, DefensePenetration, DamageDealt, DamageTaken, TrueDamageResistance
 };
 UENUM(BlueprintType)
-enum class EOGNativeEffectOperation : uint8 { Apply, DispelEffect, DispelFamily };
+enum class EOGNativeEffectOperation : uint8 { Apply, DispelEffect, DispelFamily, CanonicalOperation };
 UENUM(BlueprintType)
 enum class EOGNativeDispelSelection : uint8 { Any, Beneficial, Harmful };
 
@@ -70,7 +70,7 @@ struct OFFLINEGAME_API FOGNativeAbilityEffectOperation
 {
     GENERATED_BODY()
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeEffectOperation Operation=EOGNativeEffectOperation::Apply;
-    /** Effect ID for Apply/DispelEffect; family ID for DispelFamily. */
+    /** Effect ID, dispel family ID, or installed canonical operation ID. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId Id;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bToSource=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bBeforePackets=false;
@@ -80,6 +80,10 @@ struct OFFLINEGAME_API FOGNativeAbilityEffectOperation
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bOnlyOwnSource=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeDispelSelection DispelSelection=EOGNativeDispelSelection::Any;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGRulePriority RemovalPriority;
+    /** Versioned typed native operation. Never supplied by a resolved command. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 CanonicalOperationVersion=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName CanonicalState;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 CanonicalMagnitudeBps=0;
     bool Validate(FString& Error) const;
     bool operator==(const FOGNativeAbilityEffectOperation& V) const;
 };

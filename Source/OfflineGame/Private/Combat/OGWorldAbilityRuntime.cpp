@@ -157,7 +157,8 @@ bool FOGTurnBattle::BeginWorldAbility(const FOGResolvedCombatAction& Root,FStrin
     {
         FOGDeterministicRng Rng(Cast.Seed);
         if (!Candidate.SpendNativeAbilityCosts(Root,*Owner,Error) ||
-            !Candidate.ExecuteNativeEffects(Root,true,Rng,Error,1)) return false;
+            !Candidate.ExecuteNativeEffects(Root,true,Rng,Error,1) ||
+            !Candidate.ValidateNativePacketCapabilities(*Owner,Root.SkillId,Error)) return false;
         Cast.bCostsPaid=true;
     }
     Candidate.WorldCasts.Add(Root.ActionId,Cast);
@@ -212,7 +213,8 @@ bool FOGTurnBattle::ApplyWorldAbilityStep(const FOGEntityId& Id,int32 StepIndex,
             if (!Cast.BeforeEffectTargets.Contains(Target)) { Cast.BeforeEffectTargets.Add(Target); BeforeTargets.TargetUnitIds.Add(Target); }
         }
         if (!BeforeTargets.TargetUnitIds.IsEmpty() && !Candidate.ExecuteNativeEffects(BeforeTargets,true,Rng,Error,2)) return false;
-        if (!Candidate.ExecuteNativePacketSlices(Action,*Source,Step.Packets,Rng,Error)) return false;
+        if (!Candidate.ValidateNativePacketCapabilities(*Source,Action.SkillId,Error) ||
+            !Candidate.ExecuteNativePacketSlices(Action,*Source,Step.Packets,Rng,Error)) return false;
         Cast.bHadContact=true;
         Candidate.WorldExecutionProof.Reset();
     }

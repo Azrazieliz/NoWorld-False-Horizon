@@ -62,6 +62,8 @@ bool FOGTurnBattle::RegisterNativeAbility(const FOGNativeAbilityDefinition& Defi
     if (!Definition.Validate(Error)) return false;
     if (!Definition.RequiredSourceCapabilities.IsEmpty() && !SourceCapabilities)
     { Error=TEXT("This ability requires installed canonical constitution authority."); return false; }
+    if (!CanonicalOperations && Definition.Effects.ContainsByPredicate([](const auto& Op){return Op.Operation==EOGNativeEffectOperation::CanonicalOperation;}))
+    { Error=TEXT("This ability requires the canonical action operation executor."); return false; }
     if (!State.Units.ContainsByPredicate([this,&Definition](const FOGCombatUnitState& U)
         { return Definition.MatchesSource(U.IdentityId,U.SkillSet.CurrentForm) &&
             !FOGNativeCombatMechanisms::FindForSkill(U,Definition.SkillId) && CanAdmitNativeAbility(U,Definition.SkillId); }))
@@ -155,6 +157,13 @@ bool FOGTurnBattle::QueryNativeSourceCapabilities(const FOGCombatUnitState& Sour
     { Error=TEXT("Canonical ability constitution authority is unavailable."); return false; }
     if (!SourceCapabilities(Source,Definition->RequiredSourceCapabilities,Allowed,Error))
     { if (Error.IsEmpty()) Error=TEXT("Canonical ability constitution could not be evaluated."); return false; }
+    return true;
+}
+bool FOGTurnBattle::ValidateNativePacketCapabilities(const FOGCombatUnitState& Source,const FOGContentId& Skill,FString& Error) const
+{
+    bool Allowed=false;
+    if (!QueryNativeSourceCapabilities(Source,Skill,Allowed,Error)) return false;
+    if (!Allowed) { Error=TEXT("The source's canonical constitution no longer supplies the authored ability capability."); return false; }
     return true;
 }
 bool FOGTurnBattle::ValidateNativeAbility(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,FString& Error) const
@@ -313,6 +322,7 @@ bool FOGTurnBattle::ExecuteNativeAbility(const FOGResolvedCombatAction& Action, 
     for (int32 Index=0;Index<Definition->Packets.Num();++Index)
     { FOGNativeAbilityPacketSlice Slice; Slice.PacketIndex=Index; Slice.RepeatCount=Definition->Packets[Index].Repeats; Slices.Add(Slice); }
     if (!SpendNativeAbilityCosts(Action,Source,Error) || !ExecuteNativeEffects(Action,true,Effects,Error) ||
+        !ValidateNativePacketCapabilities(Source,Action.SkillId,Error) ||
         !ExecuteNativePacketSlices(Action,Source,Slices,Effects,Error) ||
         !ExecuteNativeEffects(Action,false,Effects,Error) || !GrantNativeAbilityResources(Action,Source,Error)) return false;
     if (State.ExecutionMode == EOGCombatExecutionMode::Turn && Definition->TurnActionValueDelta != 0)

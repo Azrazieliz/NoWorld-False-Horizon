@@ -1392,6 +1392,7 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
         MoveTemp(RankResolver),NativePassives,OutError))
         return false;
     Candidate->BindSourceCapabilities(MakeCanonicalCombatCapabilityResolver());
+    Candidate->CanonicalOperations=MakeCanonicalCombatOperationExecutor();
     Candidate->RequireNativeActionExecutors(true);
     if (!FOGNativeCombatMechanisms::BindAuthorities(*Candidate,*WorldStore,RulerId,
         AuthorityRequirements,AuthorityOverrides,OutError)) return false;
@@ -1477,7 +1478,8 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     if (!FOGCombatActionJournal::BuildEncounterStartedEvent(DevelopedState,Candidate->GetState(),
         Candidate->GetLastNativeReactions(),RulerId,GetCanonicalWorldTick(),OpeningEvent,OutError)) return RollbackOpening();
     FOGNativeBattleOutcome OpeningOutcome;
-    if (!WorldStore->AppendWorldEvent(OpeningEvent,OutError) ||
+    if (!AttachCanonicalOperationReceipts(*Candidate,0,OpeningEvent,OutError) ||
+        !WorldStore->AppendWorldEvent(OpeningEvent,OutError) ||
         !FOGCombatVitalityService(*WorldStore).Commit(DevelopedState,Candidate->GetState(),RulerId,OpeningEvent,OutError) ||
         (Candidate->GetState().Status==EOGTurnBattleStatus::Completed &&
          !FOGCombatRewardService(*WorldStore).ApplyCommittedVictory(Candidate->GetState(),RulerId,OpeningEvent,OpeningOutcome,OutError)) ||
@@ -1604,7 +1606,8 @@ bool UOGGameCoreSubsystem::ApplyOwnedLuminousTurnAction(
          Before, Candidate.GetState(), CompleteAction, Candidate.GetLastNativeReactions(), ActiveCombatRulerId,
          WorldTick, ActionEvent, OutError)) return RollbackAction();
     FOGNativeBattleOutcome Outcome;
-    if (!WorldStore->AppendWorldEvent(ActionEvent,OutError) ||
+    if (!AttachCanonicalOperationReceipts(Candidate,OwnedLuminousTurnBattle->GetLog().GetNextSequence(),ActionEvent,OutError) ||
+        !WorldStore->AppendWorldEvent(ActionEvent,OutError) ||
         !FOGCombatVitalityService(*WorldStore).Commit(Before,Candidate.GetState(),ActiveCombatRulerId,ActionEvent,OutError) ||
         !OGCombatIntentKnowledge::RecordObservedAction(*WorldStore, Before, ActiveCombatRulerId, CompleteAction, ActionEvent, OutError) ||
         (Candidate.GetState().Status==EOGTurnBattleStatus::Completed &&

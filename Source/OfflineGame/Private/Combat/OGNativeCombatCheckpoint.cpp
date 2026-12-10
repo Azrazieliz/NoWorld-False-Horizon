@@ -208,6 +208,8 @@ public:
             if (!Pair.Value.Validate(Error)) return false;
             if (!Pair.Value.RequiredSourceCapabilities.IsEmpty() && !B.SourceCapabilities)
             { Error=TEXT("Encounter recovery requires installed canonical constitution authority."); return false; }
+            if (!B.CanonicalOperations && Pair.Value.Effects.ContainsByPredicate([](const auto& Op){return Op.Operation==EOGNativeEffectOperation::CanonicalOperation;}))
+            { Error=TEXT("Encounter recovery requires installed canonical operation authority."); return false; }
         }
         for (const auto& Pair:B.NativeAbilityAssetPaths)
             if (!B.NativeAbilities.Contains(Pair.Key) || !FSoftObjectPath(Pair.Value).IsValid() ||
@@ -289,6 +291,7 @@ bool FOGTurnBattle::RestoreNativeCheckpointWithBindings(const TArray<uint8>& Byt
     Candidate.TriggerRuntime.SetConditionEvaluator(MoveTemp(Bindings.Conditions));
     Candidate.RankSuppressionResolver=MoveTemp(Bindings.Rank);
     Candidate.SourceCapabilities=MoveTemp(Bindings.SourceCapabilities);
+    Candidate.CanonicalOperations=MoveTemp(Bindings.CanonicalOperations);
     if (Bindings.RebindSpecialized && !Bindings.RebindSpecialized(Candidate,Error)) return false;
     if ((FOGNativeCombatCheckpointCodec::Requirements(Candidate)&Required)!=Required)
     { Error=TEXT("Restored callback authority differs from the captured native contract."); return false; }

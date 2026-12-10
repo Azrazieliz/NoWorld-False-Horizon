@@ -1,5 +1,6 @@
 #include "Effects/OGNativeCombatEffect.h"
 #include "Effects/OGEffectValidator.h"
+#include "Combat/OGCanonicalCombatOperations.h"
 
 namespace
 {
@@ -62,18 +63,26 @@ bool FOGNativeEffectDefinition::operator==(const FOGNativeEffectDefinition& V) c
 }
 bool FOGNativeAbilityEffectOperation::Validate(FString& Error) const
 {
-    if (!Id.IsValid() || static_cast<uint8>(Operation)>static_cast<uint8>(EOGNativeEffectOperation::DispelFamily) ||
+    if (!Id.IsValid() || static_cast<uint8>(Operation)>static_cast<uint8>(EOGNativeEffectOperation::CanonicalOperation) ||
         static_cast<uint8>(DispelSelection)>static_cast<uint8>(EOGNativeDispelSelection::Harmful) ||
         Stacks<1 || Stacks>10000 || ApplicationChanceBps<0 || ApplicationChanceBps>10000 ||
-        MaximumRemovals<1 || (Operation!=EOGNativeEffectOperation::Apply && !RemovalPriority.SourceRuleId.IsValid()))
+        MaximumRemovals<1 || ((Operation==EOGNativeEffectOperation::DispelEffect || Operation==EOGNativeEffectOperation::DispelFamily) && !RemovalPriority.SourceRuleId.IsValid()))
     { Error=TEXT("Effect operations require a real ID, explicit stack/chance/removal bounds and sourced removal priority."); return false; }
+    if (Operation==EOGNativeEffectOperation::CanonicalOperation)
+    {
+        bool Harmful=false;
+        return FOGCanonicalCombatOperations::Validate(*this,Harmful,Error);
+    }
+    if (CanonicalOperationVersion!=0 || !CanonicalState.IsNone() || CanonicalMagnitudeBps!=0)
+    { Error=TEXT("Only a canonical operation may declare canonical operation parameters."); return false; }
     return true;
 }
 bool FOGNativeAbilityEffectOperation::operator==(const FOGNativeAbilityEffectOperation& V) const
 {
     return Operation==V.Operation && Id==V.Id && bToSource==V.bToSource && bBeforePackets==V.bBeforePackets &&
         Stacks==V.Stacks && ApplicationChanceBps==V.ApplicationChanceBps && MaximumRemovals==V.MaximumRemovals &&
-        bOnlyOwnSource==V.bOnlyOwnSource && DispelSelection==V.DispelSelection && SamePriority(RemovalPriority,V.RemovalPriority);
+        bOnlyOwnSource==V.bOnlyOwnSource && DispelSelection==V.DispelSelection && SamePriority(RemovalPriority,V.RemovalPriority) &&
+        CanonicalOperationVersion==V.CanonicalOperationVersion && CanonicalState==V.CanonicalState && CanonicalMagnitudeBps==V.CanonicalMagnitudeBps;
 }
 bool FOGNativeEffectInstance::operator==(const FOGNativeEffectInstance& V) const
 {

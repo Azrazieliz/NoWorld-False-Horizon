@@ -1,3 +1,4 @@
+#include "Combat/OGCanonicalCombatOperations.h"
 #include "Combat/OGTurnBattle.h"
 #include "Math/OGCheckedCombatClock.h"
 #include "Random/OGDeterministicRng.h"
@@ -218,7 +219,30 @@ bool FOGTurnBattle::ExecuteNativeEffects(const FOGResolvedCombatAction& Action,b
         for (const auto& TargetId:Targets)
         {
             auto* Target=FindMutableUnit(TargetId); if (!Target) { Error=TEXT("Effect target disappeared."); return false; }
-            if (Op.Operation==EOGNativeEffectOperation::Apply)
+            if (Op.Operation==EOGNativeEffectOperation::CanonicalOperation)
+            {
+                // The authored action already proved target eligibility. Physical
+                // consequences after damage may persist on a defeated participant.
+                if (Target->Presence==EOGCombatPresence::Removed) continue;
+                bool Harmful=false;
+                if (!FOGCanonicalCombatOperations::Validate(Op,Harmful,Error)) return false;
+                int32 Penetration=10000;
+                if (Harmful && Action.SourceUnitId!=TargetId &&
+                    !ResolveRankSuppressionMultiplier(Action.SourceUnitId,TargetId,OGRankSuppressionChannels::EffectPenetration(),Penetration,Error)) return false;
+                if (!FOGCombatMath::RollBasisPoints(static_cast<int32>(static_cast<int64>(Op.ApplicationChanceBps)*Penetration/10000),Rng))
+                {
+                    FOGNativeEffectInstance I; I.EffectId=Op.Id;
+                    RecordNativeEffect(EOGCombatLogEventType::EffectResisted,Action.SourceUnitId,TargetId,Action.SkillId,I,TEXT("canonical_operation_resisted"));
+                    continue;
+                }
+                FOGEntityId Receipt;
+                if (!CanonicalOperations || !CanonicalOperations(State.BattleId,Action,*Source,*Target,Op,Index,Receipt,Error) || !Receipt.IsValid())
+                { if (Error.IsEmpty()) Error=TEXT("Canonical operation has no actual transactional receipt."); return false; }
+                FOGCombatLogEvent Event; Event.Type=EOGCombatLogEventType::CanonicalOperationApplied;
+                Event.SourceUnitId=Action.SourceUnitId; Event.TargetUnitId=TargetId; Event.SkillId=Action.SkillId;
+                Event.CanonicalReceiptId=Receipt; Log.Append(MoveTemp(Event));
+            }
+            else if (Op.Operation==EOGNativeEffectOperation::Apply)
             {
                 const auto* D=NativeEffectDefinitions.Find(Op.Id);
                 if (!D) { Error=TEXT("Effect has no admitted executor: ")+Op.Id.ToString(); return false; }

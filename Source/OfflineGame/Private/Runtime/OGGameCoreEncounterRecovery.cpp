@@ -218,6 +218,7 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
     const FName Provider(*ProviderName); FOGCombatRecoveryBindings Bindings;
     if (!RestoreCombatRecoveryProvider(Provider,ProviderVersion,ProviderPayload,Ruler,Bindings,Error)) return false;
     Bindings.SourceCapabilities=MakeCanonicalCombatCapabilityResolver();
+    Bindings.CanonicalOperations=MakeCanonicalCombatOperationExecutor();
     if (!Rank.IsEmpty()) Bindings.Rank=MoveTemp(RankResolver); // Keep the original typed profile when one was admitted.
     auto Candidate=MakeUnique<FOGTurnBattle>();
     if (!Candidate->RestoreNativeCheckpointWithBindings(Bytes,MoveTemp(Bindings),Error) ||
