@@ -4,6 +4,7 @@
 #include "Engine/DataAsset.h"
 #include "Subsystems/EngineSubsystem.h"
 #include "UObject/SoftObjectPath.h"
+#include "UObject/StrongObjectPtr.h"
 #include "OGDefinitionLibrary.generated.h"
 
 class FOGOptionalPackageHost;
@@ -22,6 +23,8 @@ public:
     /** A nested native consumer independently retains the same verified snapshot. */
     TUniquePtr<FOGDefinitionConsumerLease> Duplicate(FString& Error) const;
     bool DescribeClosure(TArray<FOGContentPackageRecord>& Out,FString& Error) const;
+    /** Exact registered definitions, including embedded sources and transitive references. */
+    const TArray<FString>& GetDefinitionSources() const { return DefinitionSources; }
     bool ValidateContentFile(const FString& Path,bool bRequireOwned,FString& Error) const;
     /** For non-UObject catalog fragments, whose owner is supplied by the published registry. */
     static TUniquePtr<FOGDefinitionConsumerLease> ForCatalogSource(FOGOptionalPackageHost* Host,
@@ -34,6 +37,10 @@ private:
     FOGOptionalPackageHost* Host=nullptr;
     FOGContentId Owner;
     FGuid Lease;
+    TWeakObjectPtr<UOGDefinitionLibrary> DefinitionLibrary;
+    TArray<FString> DefinitionKeys;
+    TArray<FString> DefinitionSources;
+    TStrongObjectPtr<UDataAsset> DirectBaseAsset;
 };
 
 USTRUCT(BlueprintType)
@@ -147,6 +154,10 @@ public:
         const TArray<FString>& ArrayFields,FString& Out,FString& Error,const TArray<FString>& MetadataFields={});
 private:
     friend class FOGCharacterConstitutionQuery;
+    friend class FOGDefinitionConsumerLease;
+    bool RetainDefinitionClosure(const FString& Root,FOGDefinitionConsumerLease& Consumer,FString& Error);
+    bool RetainDefinitionKeys(const TArray<FString>& Keys,FString& Error);
+    void ReleaseDefinitionKeys(const TArray<FString>& Keys);
     TUniquePtr<FOGDefinitionConsumerLease> AcquireConsumerInternal(FName System,const FOGContentId& Id,
         UDataAsset* Expected,FOGOptionalPackageHost* Host,FString& Error,bool bAllowUnregisteredBase,bool bActionTransaction);
     struct FCatalogAdapter
@@ -167,7 +178,17 @@ private:
         TArray<FOGDefinitionCatalogFragment> Catalogs;
     };
     TArray<FInstalledBundle> Installed;
-    struct FResolvedEntry { FOGDefinitionAssetEntry Entry; UDataAsset* Asset=nullptr; FOGContentId PackageOwner; };
+    struct FResolvedEntry
+    {
+        FOGDefinitionAssetEntry Entry;
+        UDataAsset* Asset=nullptr;
+        FOGContentId PackageOwner;
+        FOGContentId BundleId;
+        int32 BundleVersion=0;
+        TArray<FOGDefinitionReference> References;
+        FString SourceDescriptor;
+    };
+    TMap<FString,int32> ActiveDefinitionConsumers;
     UPROPERTY(Transient) TArray<TObjectPtr<UOGDefinitionBundle>> ActiveBundles;
     UPROPERTY(Transient) TArray<TObjectPtr<UDataAsset>> RetainedAssets;
     TMap<FString,FResolvedEntry> Entries;

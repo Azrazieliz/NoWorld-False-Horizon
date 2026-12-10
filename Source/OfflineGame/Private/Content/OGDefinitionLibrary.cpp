@@ -270,6 +270,22 @@ bool UOGDefinitionLibrary::BuildCandidate(const TArray<FInstalledBundle>& Bundle
             auto* A=E.Asset.LoadSynchronous();
             if (!ValidateAsset(E,A,Error)) return false;
             FResolvedEntry R; R.Entry=E; R.Asset=A; R.PackageOwner=B.PackageOwner;
+            R.BundleId=B.BundleId; R.BundleVersion=B.Version;
+            R.References=E.Dependencies; CollectAssetReferences(A,R.References);
+            TArray<FString> RefDescriptors;
+            auto AddField=[](FString& Out,const FString& Value){Out+=LexToString(Value.Len())+TEXT(":")+Value;};
+            for (const auto& Ref:R.References)
+            {
+                FString Encoded;
+                AddField(Encoded,Key(Ref.System,Ref.Id)); AddField(Encoded,LexToString(Ref.MinimumVersion));
+                RefDescriptors.AddUnique(Encoded);
+            }
+            RefDescriptors.Sort();
+            AddField(R.SourceDescriptor,TEXT("noworld.definition_source.v1"));
+            AddField(R.SourceDescriptor,K); AddField(R.SourceDescriptor,LexToString(E.Version));
+            AddField(R.SourceDescriptor,R.BundleId.ToString()); AddField(R.SourceDescriptor,LexToString(R.BundleVersion));
+            AddField(R.SourceDescriptor,R.PackageOwner.ToString()); AddField(R.SourceDescriptor,FSoftObjectPath(A).ToString());
+            for (const auto& Descriptor:RefDescriptors) AddField(R.SourceDescriptor,Descriptor);
             OutEntries.Add(K,R); OutAssets.AddUnique(A);
             DefinitionOwners.Add(K,&B);
         }
@@ -278,8 +294,7 @@ bool UOGDefinitionLibrary::BuildCandidate(const TArray<FInstalledBundle>& Bundle
     }
     for (const auto& Pair:OutEntries)
     {
-        TArray<FOGDefinitionReference> Refs=Pair.Value.Entry.Dependencies;
-        CollectAssetReferences(Pair.Value.Asset,Refs);
+        const auto& Refs=Pair.Value.References;
         for (const auto& Ref:Refs)
         {
             const auto* Target=OutEntries.Find(Key(Ref.System,Ref.Id));
@@ -293,8 +308,7 @@ bool UOGDefinitionLibrary::BuildCandidate(const TArray<FInstalledBundle>& Bundle
     TMap<FString,int32> Pending; TMap<FString,TArray<FString>> Dependents; TArray<FString> Ready;
     for (const auto& Pair:OutEntries)
     {
-        TArray<FOGDefinitionReference> Refs=Pair.Value.Entry.Dependencies;
-        CollectAssetReferences(Pair.Value.Asset,Refs);
+        const auto& Refs=Pair.Value.References;
         TSet<FString> Unique;
         for (const auto& Ref:Refs) Unique.Add(Key(Ref.System,Ref.Id));
         Pending.Add(Pair.Key,Unique.Num());
@@ -378,6 +392,15 @@ bool UOGDefinitionLibrary::Publish(const TArray<FInstalledBundle>& Input,FString
     auto Bundles=Input; Bundles.Sort([](const FInstalledBundle& A,const FInstalledBundle& B){return A.BundleId.Value<B.BundleId.Value;});
     TMap<FString,FResolvedEntry> Candidate; TMap<FName,TArray<FString>> Catalogs; TArray<UDataAsset*> Assets;
     if (!BuildCandidate(Bundles,Candidate,Catalogs,Assets,Error)) return false;
+    // Even embedded definitions are immutable while a live consumer owns them.
+    // Unrelated bundles can still publish; dependency closures cannot be rebound.
+    for (const auto& Pin:ActiveDefinitionConsumers)
+    {
+        const auto* Before=Entries.Find(Pin.Key); const auto* After=Candidate.Find(Pin.Key);
+        if (Pin.Value<=0 || !Before || !After || Before->Asset!=After->Asset ||
+            Before->SourceDescriptor!=After->SourceDescriptor)
+            return Fail(Error,TEXT("A live definition consumer retains the exact source: ")+Pin.Key);
+    }
     ActiveBundles.Reset(); RetainedAssets.Reset();
     for (const auto& B:Bundles) ActiveBundles.Add(B.Source);
     Installed=Bundles;
@@ -511,6 +534,9 @@ UDataAsset* UOGDefinitionLibrary::Resolve(FName System,const FOGContentId& Id)
 }
 FOGDefinitionConsumerLease::~FOGDefinitionConsumerLease()
 {
+    DirectBaseAsset.Reset();
+    if (auto* Library=DefinitionLibrary.Get()) Library->ReleaseDefinitionKeys(DefinitionKeys);
+    DefinitionKeys.Reset();
     if (!Lease.IsValid()) return;
     FString Error;
     if (!Host || !Host->Release(Lease,Error))
@@ -568,6 +594,15 @@ TUniquePtr<FOGDefinitionConsumerLease> FOGDefinitionConsumerLease::Duplicate(FSt
     TUniquePtr<FOGDefinitionConsumerLease> Result(new FOGDefinitionConsumerLease(Host));
     Result->Owner=Owner;
     if (Owner.IsValid() && (!Host || !Host->AcquirePublishedConsumer(Owner,Result->Lease,Error))) return nullptr;
+    if (!DefinitionKeys.IsEmpty())
+    {
+        auto* Library=DefinitionLibrary.Get();
+        if (!Library || !Library->RetainDefinitionKeys(DefinitionKeys,Error))
+        { if (Error.IsEmpty()) Error=TEXT("Published definition closure is no longer available."); return nullptr; }
+        Result->DefinitionLibrary=Library; Result->DefinitionKeys=DefinitionKeys;
+    }
+    Result->DefinitionSources=DefinitionSources;
+    Result->DirectBaseAsset.Reset(DirectBaseAsset.Get());
     return Result;
 }
 TUniquePtr<FOGDefinitionConsumerLease> FOGDefinitionConsumerLease::ForBase(
@@ -575,6 +610,7 @@ TUniquePtr<FOGDefinitionConsumerLease> FOGDefinitionConsumerLease::ForBase(
 {
     TUniquePtr<FOGDefinitionConsumerLease> Result(new FOGDefinitionConsumerLease(Host));
     if (!Result->ValidateAsset(Path,Error)) return nullptr;
+    Result->DefinitionSources.Add(TEXT("noworld.embedded_asset.v1:")+Path.ToString());
     return Result;
 }
 TUniquePtr<FOGDefinitionConsumerLease> UOGDefinitionLibrary::AcquireConsumer(FName System,
@@ -596,7 +632,12 @@ TUniquePtr<FOGDefinitionConsumerLease> UOGDefinitionLibrary::AcquireConsumerInte
     const auto* Found=Entries.Find(EntryKey);
     if (!Found)
     {
-        if (bAllowUnregisteredBase) return FOGDefinitionConsumerLease::ForBase(Host,FSoftObjectPath(Expected),Error);
+        if (bAllowUnregisteredBase)
+        {
+            auto Base=FOGDefinitionConsumerLease::ForBase(Host,FSoftObjectPath(Expected),Error);
+            if (Base) Base->DirectBaseAsset.Reset(Expected);
+            return Base;
+        }
         Error=TEXT("Definition consumer identity is not published."); return nullptr;
     }
     if (Found->Asset!=Expected)
@@ -613,7 +654,7 @@ TUniquePtr<FOGDefinitionConsumerLease> UOGDefinitionLibrary::AcquireConsumerInte
         if (!Found || Found->Asset!=Expected || Found->PackageOwner!=Owner)
         { Error=TEXT("Published definition changed while acquiring its closure."); return nullptr; }
     }
-    if (!Result->ValidateAsset(FSoftObjectPath(Expected),Error)) return nullptr;
+    if (!Result->ValidateAsset(FSoftObjectPath(Expected),Error) || !RetainDefinitionClosure(EntryKey,*Result,Error)) return nullptr;
     return Result;
 }
 TUniquePtr<FOGDefinitionConsumerLease> UOGDefinitionLibrary::AcquireAssetConsumer(
@@ -633,13 +674,67 @@ TUniquePtr<FOGDefinitionConsumerLease> UOGDefinitionLibrary::AcquireAssetConsume
         }
     if (!Found)
     {
-        if (bAllowUnregisteredBase) return FOGDefinitionConsumerLease::ForBase(Host,FSoftObjectPath(Expected),Error);
+        if (bAllowUnregisteredBase)
+        {
+            auto Base=FOGDefinitionConsumerLease::ForBase(Host,FSoftObjectPath(Expected),Error);
+            if (Base) Base->DirectBaseAsset.Reset(Expected);
+            return Base;
+        }
         Error=TEXT("Asset consumer requires an exact published definition."); return nullptr;
     }
     const FName System=Found->Entry.System;
     const FOGContentId Id=Found->Entry.Id;
     return AcquireConsumer(System,Id,Expected,Host,Error);
 }
+
+bool UOGDefinitionLibrary::RetainDefinitionKeys(const TArray<FString>& Keys,FString& Error)
+{
+    if (!IsInGameThread() || bPublishing)
+        return Fail(Error,TEXT("Definition source retention requires stable publication."));
+    for (const auto& K:Keys)
+        if (!Entries.Contains(K) || ActiveDefinitionConsumers.FindRef(K)==MAX_int32)
+            return Fail(Error,TEXT("Cannot retain the exact published definition source: ")+K);
+    for (const auto& K:Keys) ++ActiveDefinitionConsumers.FindOrAdd(K);
+    return true;
+}
+void UOGDefinitionLibrary::ReleaseDefinitionKeys(const TArray<FString>& Keys)
+{
+    for (const auto& K:Keys)
+        if (auto* Count=ActiveDefinitionConsumers.Find(K))
+        {
+            if (--*Count==0) ActiveDefinitionConsumers.Remove(K);
+        }
+}
+bool UOGDefinitionLibrary::RetainDefinitionClosure(const FString& Root,FOGDefinitionConsumerLease& Consumer,FString& Error)
+{
+    TArray<FString> Work={Root},Keys,Descriptors;
+    TSet<FString> Seen;
+    for (int32 I=0;I<Work.Num();++I)
+    {
+        const FString K=Work[I];
+        if (Seen.Contains(K)) continue;
+        Seen.Add(K);
+        const auto* Entry=Entries.Find(K);
+        if (!Entry || !IsValid(Entry->Asset) || Entry->SourceDescriptor.IsEmpty())
+            return Fail(Error,TEXT("Definition dependency disappeared during retention: ")+K);
+        if (!Consumer.ValidateAsset(FSoftObjectPath(Entry->Asset),Error)) return false;
+        Keys.Add(K); Descriptors.Add(Entry->SourceDescriptor);
+        for (const auto& Ref:Entry->References)
+        {
+            const FString Dep=Key(Ref.System,Ref.Id);
+            const auto* Target=Entries.Find(Dep);
+            if (!Target || Target->Entry.Version<Ref.MinimumVersion)
+                return Fail(Error,TEXT("Definition dependency is missing or outdated: ")+Dep);
+            if (!Seen.Contains(Dep)) Work.Add(Dep);
+        }
+    }
+    Keys.Sort(); Descriptors.Sort();
+    if (!RetainDefinitionKeys(Keys,Error)) return false;
+    Consumer.DefinitionLibrary=this;
+    Consumer.DefinitionKeys=MoveTemp(Keys); Consumer.DefinitionSources=MoveTemp(Descriptors);
+    return true;
+}
+
 void UOGDefinitionLibrary::List(FName System,UClass* Class,TArray<UDataAsset*>& Out)
 {
     EnsureDiscovered(); Out.Reset(); TArray<FString> Keys; Entries.GetKeys(Keys); Keys.Sort();
