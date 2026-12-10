@@ -1003,9 +1003,31 @@ bool FOGSkillLearningCausalSourceTest::RunTest(const FString& Parameters)
         if (!TestEqual(TEXT("One canonical skill"), Skills.Num(), 1)) return false;
         TestEqual(TEXT("Explicit seal recorded"), Skills[0].CurrentState, Sealed.CurrentState);
         TestEqual(TEXT("Acquisition time unchanged"), Skills[0].LearnedWorldTick, Skill.LearnedWorldTick);
+        FOGSkillProvenanceRecord OldLesson = Source;
+        OldLesson.SourceKind = TEXT("observation");
+        OldLesson.SourceContentOrEntityId = TEXT("test:source.lesson");
+        OldLesson.SourceWorldTick = 8;
+        TestFalse(TEXT("Original lesson replay cannot remove a later seal"), Service.LearnSkill(Skill, {OldLesson}, Error));
+        OldLesson.SourceWorldTick = 21;
+        TestFalse(TEXT("Retimestamped old source cannot remove a seal"), Service.LearnSkill(Skill, {OldLesson}, Error));
+        FOGSkillProvenanceRecord StaleLesson = OldLesson;
+        StaleLesson.SourceContentOrEntityId = TEXT("test:source.stale");
+        StaleLesson.SourceWorldTick = 19;
+        TestFalse(TEXT("Previously unrecorded stale source cannot remove a seal"), Service.LearnSkill(Skill, {StaleLesson}, Error));
+        if (!TestTrue(TEXT("Read skill after rejected stale transitions"), Store.ListEntitySkills(Owner, Skills, Error)) ||
+            !TestEqual(TEXT("One skill remains"), Skills.Num(), 1)) return false;
+        TestEqual(TEXT("Seal survives stale transitions"), Skills[0].CurrentState, Sealed.CurrentState);
         TArray<FOGSkillProvenanceRecord> Sources;
         if (!TestTrue(TEXT("Read original and subsequent source"), Store.ListSkillProvenance(Owner, Skill.SkillId, Sources, Error))) return false;
         TestEqual(TEXT("Two distinct sources retained"), Sources.Num(), 2);
+        FOGSkillProvenanceRecord Unseal = Source;
+        Unseal.SourceContentOrEntityId = TEXT("test:effect.unseal");
+        Unseal.SourceWorldTick = 22;
+        if (!TestTrue(TEXT("New causal restoration remains possible"), Service.LearnSkill(Skill, {Unseal}, Error)) ||
+            !TestTrue(TEXT("Read explicitly restored skill"), Store.ListEntitySkills(Owner, Skills, Error)) ||
+            !TestEqual(TEXT("Still one skill"), Skills.Num(), 1)) return false;
+        TestEqual(TEXT("Restored only by a new source"), Skills[0].CurrentState, Skill.CurrentState);
+        TestEqual(TEXT("Original acquisition remains"), Skills[0].LearnedWorldTick, Skill.LearnedWorldTick);
     }
     IFileManager::Get().DeleteDirectory(*Directory, false, true);
     return true;

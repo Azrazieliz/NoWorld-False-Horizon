@@ -69,11 +69,36 @@ bool FOGCharacterProgressionService::LearnSkill(
         }
     }
 
-    // Ordinary replay must not rewrite learned/development state. Explicit
-    // authored state changes remain supported and retain the original date.
+    TArray<FOGSkillProvenanceRecord> Recorded;
+    if (Previous && !Store.ListSkillProvenance(Skill.OwnerEntityId, Skill.SkillId, Recorded, OutError))
+        return Rollback();
+    int64 LatestEvidenceTick = Previous ? Previous->LearnedWorldTick : 0;
+    for (const auto& Source : Recorded)
+        LatestEvidenceTick = FMath::Max(LatestEvidenceTick, Source.SourceWorldTick);
+    const auto AlreadyRecorded = [&](const FOGSkillProvenanceRecord& Source)
+    {
+        return Recorded.ContainsByPredicate([&](const auto& Row)
+        {
+            return Row.SourceKind == Source.SourceKind &&
+                Row.SourceContentOrEntityId.Equals(Source.SourceContentOrEntityId, ESearchCase::CaseSensitive);
+        });
+    };
+    if (Previous && bStateChanged && !Provenance.ContainsByPredicate([&](const auto& Source)
+        { return !AlreadyRecorded(Source) && Source.SourceWorldTick >= LatestEvidenceTick; }))
+    {
+        OutError = TEXT("Changing an existing technique requires a new causal source at or after the recorded evidence.");
+        return Rollback();
+    }
+
+    // A replayed acquisition cannot overwrite a subsequent seal or evolution.
+    // Preserve the original source record and acquisition date on replay.
     if (bStateChanged && !Store.UpsertEntitySkill(Skill, OutError)) return Rollback();
     for (const auto& Source : Provenance)
+    {
+        if (AlreadyRecorded(Source)) continue;
         if (!Store.UpsertSkillProvenance(Source, OutError)) return Rollback();
+        Recorded.Add(Source);
+    }
     if (!Store.CommitTransaction(OutError)) return Rollback();
     return true;
 }
