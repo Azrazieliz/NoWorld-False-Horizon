@@ -21,6 +21,7 @@ NAMES=[
 'OfflineGame.Runtime.OptionalPackages.RegisteredDefinitionConsumerClosure',
 'OfflineGame.Combat.NativeAbility.ExclusiveAndSharedSkillComposition',
 'OfflineGame.Combat.NativeAbility.CommittedConstitutionPreflightAndRecovery',
+'OfflineGame.Combat.NativeAbility.CheckedOwnActionAndTurnClocks',
 'OfflineGame.Combat.World.CommittedConstitutionAtStartImpactAndCompletion',
 'OfflineGame.Combat.World.ExactRepresentableClockEndpoint',
 'OfflineGame.Foundation.Presentation.RiggedDiagnosticHumanoid',

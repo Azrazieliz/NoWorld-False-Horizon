@@ -1,4 +1,5 @@
 #include "Combat/OGTurnBattle.h"
+#include "Math/OGCheckedCombatClock.h"
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
@@ -148,6 +149,11 @@ bool FOGTurnBattle::ValidateInitialState(FString& OutError) const
         return false;
     }
 
+    if (State.CurrentActionValue<0 || State.ResolvedOrdinaryTurns<0)
+    {
+        OutError=TEXT("Battle clocks cannot start with negative values.");
+        return false;
+    }
     TSet<int32> TeamIndices;
     for (const FOGTurnTeamState& Team : State.Teams)
     {
@@ -180,6 +186,11 @@ bool FOGTurnBattle::ValidateInitialState(FString& OutError) const
             return false;
         }
 
+        if (Unit.NextActionValue<0 || Unit.DefaultActionDelay<=0)
+        {
+            OutError=TEXT("A combat unit has invalid initial timeline values.");
+            return false;
+        }
         UnitIds.Add(Unit.UnitEntityId);
     }
 
@@ -344,15 +355,13 @@ bool FOGTurnBattle::NormalizeOpeningLanes(FString& OutError)
                     continue;
                 }
 
+                int64 Entry=0;
+                if (!OGCheckedCombatClock::TryAdd(State.CurrentActionValue,
+                    FMath::Max<int64>(1,Unit->DefaultActionDelay),Entry))
+                { OutError=TEXT("Opening successor cannot enter the representable Turn timeline."); return false; }
                 Unit->Presence = EOGCombatPresence::Active;
                 Unit->OccupiedLaneIndex = Lane.LaneIndex;
-                Unit->NextActionValue =
-                    FMath::Max(
-                        Unit->NextActionValue,
-                        State.CurrentActionValue +
-                            FMath::Max<int64>(
-                                1,
-                                Unit->DefaultActionDelay));
+                Unit->NextActionValue=FMath::Max(Unit->NextActionValue,Entry);
                 break;
             }
         }
@@ -377,15 +386,13 @@ bool FOGTurnBattle::NormalizeOpeningLanes(FString& OutError)
                 continue;
             }
 
+            int64 Entry=0;
+            if (!OGCheckedCombatClock::TryAdd(State.CurrentActionValue,
+                FMath::Max<int64>(1,Fallback->DefaultActionDelay),Entry))
+            { OutError=TEXT("Opening fallback cannot enter the representable Turn timeline."); return false; }
             Fallback->Presence = EOGCombatPresence::Active;
             Fallback->OccupiedLaneIndex = Lane.LaneIndex;
-            Fallback->NextActionValue =
-                FMath::Max(
-                    Fallback->NextActionValue,
-                    State.CurrentActionValue +
-                        FMath::Max<int64>(
-                            1,
-                            Fallback->DefaultActionDelay));
+            Fallback->NextActionValue=FMath::Max(Fallback->NextActionValue,Entry);
         }
     }
 
@@ -485,6 +492,8 @@ bool FOGTurnBattle::ValidateResolvedAction(const FOGResolvedCombatAction& Origin
     { OutError=TEXT("World casts require their native staged execution context."); return false; }
     if (!bInterrupt && State.ExecutionMode==EOGCombatExecutionMode::Turn)
     {
+        if (State.ResolvedOrdinaryTurns==MAX_int64)
+        { OutError=TEXT("Turn action count exhausted the current representation."); return false; }
         if (!OutstandingTriggeredActionSequences.IsEmpty())
         {
             OutError = TEXT("Triggered actions must resolve before the next ordinary turn action.");
@@ -562,6 +571,8 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
     FOGCombatUnitState* Source=FindMutableUnit(Action.SourceUnitId);
     if (!Source) { OutError=TEXT("Validated combat source is unavailable."); return false; }
     const bool bInterrupt=Action.InterruptPriority>0;
+    if (!bInterrupt && State.ExecutionMode==EOGCombatExecutionMode::Turn && State.ResolvedOrdinaryTurns==MAX_int64)
+    { OutError=TEXT("Turn action count exhausted the current representation."); return false; }
     if (!bInterrupt && !BeginNativeOwnerAction(Action.SourceUnitId,OutError)) return false;
 
     FOGCombatLogEvent Declared;
@@ -587,10 +598,13 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
         int64 AuthoredDelay=NativeEffectActionDelay(*Source,FMath::Max<int64>(1,Action.ActionDelay));
         if (const auto* M=FOGNativeCombatMechanisms::Find(*Source))
             if (M->BeforeSchedule) M->BeforeSchedule(*this,Action,*Source,AuthoredDelay);
-        Source->NextActionValue=AuthoredDelay>MAX_int64-State.CurrentActionValue?MAX_int64:State.CurrentActionValue+AuthoredDelay;
+        int64 AuthoredNext=0, BaselineNext=0;
         const int64 StandardDelay = FMath::Max<int64>(1, Action.ActionDelay);
-        StandardNext = StandardDelay > MAX_int64 - State.CurrentActionValue ?
-            MAX_int64 : State.CurrentActionValue + StandardDelay;
+        if (!OGCheckedCombatClock::TryAdd(State.CurrentActionValue,AuthoredDelay,AuthoredNext) ||
+            !OGCheckedCombatClock::TryAdd(State.CurrentActionValue,StandardDelay,BaselineNext))
+        { OutError=TEXT("Next Turn action exceeds the current timeline representation."); return false; }
+        Source->NextActionValue=AuthoredNext;
+        StandardNext=BaselineNext;
     }
 
     // Action ownership and owner-wide mechanism state are separate. Shared
@@ -624,7 +638,7 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
             if (M->ObserveAction) M->ObserveAction(*this,Action,*Source,*Observer);
     }
 
-    if (!bInterrupt && State.ExecutionMode == EOGCombatExecutionMode::Turn && State.ResolvedOrdinaryTurns < MAX_int64)
+    if (!bInterrupt && State.ExecutionMode == EOGCombatExecutionMode::Turn)
         ++State.ResolvedOrdinaryTurns;
     FOGCombatLogEvent Resolved;
     Resolved.Type = EOGCombatLogEventType::ActionResolved;

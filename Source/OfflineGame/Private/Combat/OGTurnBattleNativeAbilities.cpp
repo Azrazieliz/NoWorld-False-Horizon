@@ -1,4 +1,5 @@
 #include "Combat/OGTurnBattle.h"
+#include "Math/OGCheckedCombatClock.h"
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Random/OGDeterministicRng.h"
 #include "Dom/JsonObject.h"
@@ -177,9 +178,22 @@ bool FOGTurnBattle::ValidateNativeAbility(const FOGResolvedCombatAction& Action,
     if (State.ExecutionMode==EOGCombatExecutionMode::World && FindWorldAbility(Source,Action.SkillId) &&
         !Continuation && State.WorldElapsedMilliseconds<WorldAbilityReadyAt.FindRef(CooldownKey))
     { Error=TEXT("The authored World cooldown is not ready."); return false; }
-    if ((State.ExecutionMode==EOGCombatExecutionMode::Turn || !FindWorldAbility(Source,Action.SkillId)) &&
-        NativeOwnerActions.FindRef(Source.UnitEntityId)+1<NativeAbilityReadyActions.FindRef(CooldownKey))
-    { Error=TEXT("The authored own-action cooldown is not ready."); return false; }
+    if (State.ExecutionMode==EOGCombatExecutionMode::Turn || !FindWorldAbility(Source,Action.SkillId))
+    {
+        const int64 Completed=NativeOwnerActions.FindRef(Source.UnitEntityId);
+        if (!OGCheckedCombatClock::IsNextActionReady(Completed,NativeAbilityReadyActions.FindRef(CooldownKey)))
+        { Error=TEXT("The authored own-action cooldown is not ready."); return false; }
+        int64 Deadline=0;
+        if (Definition->CooldownOwnerActions>0 && !OGCheckedCombatClock::TryAdd(
+            Completed,static_cast<int64>(Definition->CooldownOwnerActions)+(Action.InterruptPriority>0?1:2),Deadline))
+        { Error=TEXT("The authored own-action cooldown exceeds the current clock representation."); return false; }
+    }
+    else if (!Continuation)
+    {
+        int64 Deadline=0;
+        if (!OGCheckedCombatClock::TryAdd(State.WorldElapsedMilliseconds,FindWorldAbility(Source,Action.SkillId)->CooldownMilliseconds,Deadline))
+        { Error=TEXT("The authored World cooldown exceeds the current clock representation."); return false; }
+    }
     for (const auto* Rows:{&Definition->ResourceCosts,&Definition->ResourceChanges})
     for (const auto& Row:*Rows)
     {
@@ -310,10 +324,24 @@ bool FOGTurnBattle::ExecuteNativeAbility(const FOGResolvedCombatAction& Action, 
     if (State.ExecutionMode==EOGCombatExecutionMode::World && FindWorldAbility(Source,Action.SkillId))
     {
         const int64 Cooldown=FindWorldAbility(Source,Action.SkillId)->CooldownMilliseconds;
-        WorldAbilityReadyAt.Add(Source.UnitEntityId.ToString()+TEXT("|")+Action.SkillId.ToString(),
-            Cooldown>MAX_int64-State.WorldElapsedMilliseconds?MAX_int64:State.WorldElapsedMilliseconds+Cooldown);
+        int64 Deadline=0;
+        if (!OGCheckedCombatClock::TryAdd(State.WorldElapsedMilliseconds,Cooldown,Deadline))
+        { Error=TEXT("World cooldown clock exhausted."); return false; }
+        WorldAbilityReadyAt.Add(Source.UnitEntityId.ToString()+TEXT("|")+Action.SkillId.ToString(),Deadline);
     }
-    else NativeAbilityReadyActions.Add(Source.UnitEntityId.ToString()+TEXT("|")+Action.SkillId.ToString(),
-        NativeOwnerActions.FindRef(Source.UnitEntityId)+Definition->CooldownOwnerActions+(Action.InterruptPriority>0?1:2));
+    else
+    {
+        const FString Key=Source.UnitEntityId.ToString()+TEXT("|")+Action.SkillId.ToString();
+        // A zero cooldown has no future deadline and does not need a marker.
+        if (Definition->CooldownOwnerActions==0) NativeAbilityReadyActions.Remove(Key);
+        else
+        {
+            int64 Deadline=0;
+            if (!OGCheckedCombatClock::TryAdd(NativeOwnerActions.FindRef(Source.UnitEntityId),
+                static_cast<int64>(Definition->CooldownOwnerActions)+(Action.InterruptPriority>0?1:2),Deadline))
+            { Error=TEXT("Own-action cooldown clock exhausted."); return false; }
+            NativeAbilityReadyActions.Add(Key,Deadline);
+        }
+    }
     return true;
 }

@@ -245,6 +245,7 @@ bool FOGTurnBattle::ResolveNativeReactions(FString& Error,TMap<FString,int32>* R
 bool FOGTurnBattle::BeginNativeOwnerAction(const FOGEntityId& Unit,FString& Error)
 {
     auto& Epoch=NativeOwnerActionEpochs.FindOrAdd(Unit);
-    if (Epoch==MAX_int64) { Error=TEXT("Native owner action epoch exhausted."); return false; }
+    if (Epoch<0 || Epoch==MAX_int64 || NativeOwnerActions.FindRef(Unit)==MAX_int64)
+    { Error=TEXT("Native owner action clock exhausted or invalid."); return false; }
     ++Epoch; return true;
 }

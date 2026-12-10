@@ -1,6 +1,7 @@
 #include "Combat/OGRulerTurnCommand.h"
 
 #include "Combat/OGTurnBattle.h"
+#include "Math/OGCheckedCombatClock.h"
 #include "Dom/JsonObject.h"
 #include "Persistence/OGWorldStore.h"
 #include "Random/OGDeterministicRng.h"
@@ -88,6 +89,13 @@ bool FOGTurnBattle::ApplyRulerCommand(const FOGEntityId& Ruler,
         !PendingTriggeredActions.IsEmpty() || !OutstandingTriggeredActionSequences.IsEmpty())
     {
         Error = TEXT("This command requires its authorised Turn decision.");
+        return false;
+    }
+    int32 NextUses=0; int64 NextReadyAt=0;
+    if (!OGCheckedCombatClock::TryAdd<int32>(State.RulerCommandUses.FindRef(Definition.DefinitionId),1,NextUses) ||
+        !OGCheckedCombatClock::TryAdd(State.ResolvedOrdinaryTurns,static_cast<int64>(Definition.RechargeTurns),NextReadyAt))
+    {
+        Error=TEXT("Ruler Command usage or recharge exceeds the current clock representation.");
         return false;
     }
     LastNativeReactions.Reset();
@@ -180,14 +188,9 @@ bool FOGTurnBattle::ApplyRulerCommand(const FOGEntityId& Ruler,
     if (!ResolveNativeReactions(Error) || !ResolvePendingReplacements(Error)) return false;
     FlushTriggerRuntimeQueueToBattleQueue();
     if (!ResolveNativeReactions(Error)) return false;
-    auto& Used = State.RulerCommandUses.FindOrAdd(Definition.DefinitionId);
-    ++Used;
+    State.RulerCommandUses.Add(Definition.DefinitionId,NextUses);
     if (Definition.RechargeTurns > 0)
-    {
-        const int64 RemainingCapacity = MAX_int64 - State.ResolvedOrdinaryTurns;
-        State.RulerCommandReadyAt.Add(Definition.DefinitionId,
-            State.ResolvedOrdinaryTurns + FMath::Min<int64>(RemainingCapacity, Definition.RechargeTurns));
-    }
+        State.RulerCommandReadyAt.Add(Definition.DefinitionId,NextReadyAt);
     return true;
 }
 bool FOGTurnBattle::ApplyRulerFieldAttack(const UOGRulerTurnCommand& Definition, const FOGCombatUnitState& PowerSource,

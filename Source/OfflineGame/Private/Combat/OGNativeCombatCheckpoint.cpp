@@ -173,6 +173,14 @@ public:
             for (const auto& E:U.NativeEffects)
                 if (!E.InstanceId.IsValid() || !B.NativeEffectDefinitions.Contains(E.EffectId) || !E.SourceUnitId.IsValid()) return Bad();
         }
+        for (const auto& Pair:B.NativeOwnerActions)
+            if (!Units.Contains(Pair.Key) || Pair.Value<0) return Bad();
+        for (const auto& Pair:B.NativeOwnerActionEpochs)
+            if (!Units.Contains(Pair.Key) || Pair.Value<0) return Bad();
+        for (const auto& Pair:B.NativeAbilityReadyActions)
+            if (Pair.Value<0) return Bad();
+        for (const auto& Pair:B.WorldAbilityReadyAt)
+            if (Pair.Value<0) return Bad();
         TSet<FOGEntityId> Formed;
         for (const auto& Team:S.Teams)
         {

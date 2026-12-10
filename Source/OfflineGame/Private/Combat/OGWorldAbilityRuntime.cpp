@@ -1,5 +1,6 @@
 #include "UObject/Class.h"
 #include "Combat/OGTurnBattle.h"
+#include "Math/OGCheckedCombatClock.h"
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Random/OGDeterministicRng.h"
 #include "Dom/JsonObject.h"
@@ -106,7 +107,8 @@ bool FOGTurnBattle::SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString
             for (const auto& Skill:Skills)
             {
                 if (!FindWorldAbility(Unit,Skill)) { Error=TEXT("Missing exact World staging for owned skill: ")+Skill.ToString(); return false; }
-                if (NativeOwnerActions.FindRef(Unit.UnitEntityId)+1<NativeAbilityReadyActions.FindRef(WorldKey(Unit.UnitEntityId,Skill)))
+                if (!OGCheckedCombatClock::IsNextActionReady(NativeOwnerActions.FindRef(Unit.UnitEntityId),
+                    NativeAbilityReadyActions.FindRef(WorldKey(Unit.UnitEntityId,Skill))))
                 { Error=TEXT("Finish active own-action cooldowns before changing combat mode."); return false; }
             }
         }

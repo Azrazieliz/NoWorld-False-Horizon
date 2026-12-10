@@ -3,6 +3,7 @@
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGNativeBattleCommands.h"
 #include "Combat/OGTurnBattle.h"
+#include "Math/OGCheckedCombatClock.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "Serialization/Archive.h"
@@ -557,4 +558,52 @@ bool FOGNativeAbilityConstitutionAuthorityTest::RunTest(const FString&)
     TestTrue(TEXT("Shared ability resolves exact damage"),Reopened.GetState().Units[1].CurrentHp==FOGLargeNumber::FromInt64(800));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeClockBoundaryTest,
+    "OfflineGame.Combat.NativeAbility.CheckedOwnActionAndTurnClocks",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGNativeClockBoundaryTest::RunTest(const FString&)
+{
+    int64 Deadline=0;
+    TestTrue(TEXT("Largest representable deadline is valid"),OGCheckedCombatClock::TryAdd<int64>(MAX_int64-2,2,Deadline));
+    TestEqual(TEXT("Exact deadline"),Deadline,int64(MAX_int64));
+    TestFalse(TEXT("Unrepresentable cooldown does not wrap"),OGCheckedCombatClock::TryAdd<int64>(MAX_int64-1,2,Deadline));
+    TestEqual(TEXT("Failed addition preserves output"),Deadline,int64(MAX_int64));
+    TestFalse(TEXT("Two remaining owner actions are not ready"),
+        OGCheckedCombatClock::IsNextActionReady<int64>(MAX_int64-2,MAX_int64));
+    TestTrue(TEXT("One remaining owner action is ready"),
+        OGCheckedCombatClock::IsNextActionReady<int64>(MAX_int64-1,MAX_int64));
+    TestTrue(TEXT("Readiness does not overflow when count is exhausted"),
+        OGCheckedCombatClock::IsNextActionReady<int64>(MAX_int64,MAX_int64));
+
+    auto Source=NativeTestUnit(0,TEXT("test:clock.source"));
+    Source.SkillSet.ActiveSkills={FOGContentId(TEXT("test:clock.skill"))};
+    const auto Enemy=NativeTestUnit(1,TEXT("test:clock.enemy"));
+    auto State=NativeInitial(Source,{Enemy}); State.ResolvedOrdinaryTurns=MAX_int64-1;
+    FOGTurnBattle Battle; FString Error;
+    if (!Battle.Initialize(State,Error)) { AddError(Error); return false; }
+    Battle.RequireNativeActionExecutors(true);
+    if (!Battle.RegisterNativeAbility(NativeStrike(Source),Error) ||
+        !Battle.ApplyResolvedAction(NativeAction(Source,Enemy.UnitEntityId),Error)) { AddError(Error); return false; }
+    TestEqual(TEXT("Last representable ordinary turn commits exactly"),Battle.GetState().ResolvedOrdinaryTurns,int64(MAX_int64));
+    const auto Sequence=Battle.GetLog().GetNextSequence();
+    const auto Hp=Battle.GetState().Units[1].CurrentHp;
+    TestFalse(TEXT("An exhausted count cannot grant a free extra ordinary action"),
+        Battle.ApplyResolvedAction(NativeAction(Source,Enemy.UnitEntityId),Error));
+    TestEqual(TEXT("Rejected action appends no log"),Battle.GetLog().GetNextSequence(),Sequence);
+    TestTrue(TEXT("Rejected action leaves HP unchanged"),Battle.GetState().Units[1].CurrentHp==Hp);
+
+    auto NearEnd=NativeInitial(Source,{Enemy}); NearEnd.CurrentActionValue=MAX_int64-50;
+    FOGTurnBattle Timeline;
+    if (!Timeline.Initialize(NearEnd,Error)) { AddError(Error); return false; }
+    Timeline.RequireNativeActionExecutors(true);
+    if (!Timeline.RegisterNativeAbility(NativeStrike(Source),Error)) return false;
+    const auto Before=Timeline.GetLog().GetNextSequence();
+    TestFalse(TEXT("Unrepresentable ordinary scheduling rejects instead of saturating"),
+        Timeline.ApplyResolvedAction(NativeAction(Source,Enemy.UnitEntityId),Error));
+    TestEqual(TEXT("Rejected scheduling preserves log"),Timeline.GetLog().GetNextSequence(),Before);
+    TestEqual(TEXT("Rejected scheduling preserves clock"),Timeline.GetState().CurrentActionValue,int64(MAX_int64-50));
+    TestTrue(TEXT("Rejected scheduling preserves HP"),Timeline.GetState().Units[1].CurrentHp==Enemy.CurrentHp);
+    return true;
+}
+
 #endif
