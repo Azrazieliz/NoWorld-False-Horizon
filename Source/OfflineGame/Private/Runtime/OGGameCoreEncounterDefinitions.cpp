@@ -47,29 +47,37 @@ bool UOGGameCoreSubsystem::PinEncounterDefinitions(const FOGTurnBattle& Battle,
 {
     Out.Reset(); Error.Reset();
     auto* Library=UOGDefinitionLibrary::Get();
-    if (!Library) return true; // Compiled/legacy executors may have no asset registry.
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> Candidate;
-    TSet<UDataAsset*> Seen;
-    auto PinAsset=[&](UDataAsset* Asset)
+    TSet<FString> Seen;
+    auto Resolve=[&](FName System,const FOGContentId& Id)->UDataAsset*
+    { return Library?Library->Resolve(System,Id):nullptr; };
+    auto PinAsset=[&](FName System,const FOGContentId& Id,UDataAsset* Asset,bool bDirect=false)
     {
-        if (!Asset || Seen.Contains(Asset)) return true;
-        auto Lease=Library->AcquireAssetConsumer(Asset,OptionalPackageHost.Get(),Error);
-        if (!Lease) return false;
-        Seen.Add(Asset); Candidate.Add(MoveTemp(Lease)); return true;
+        if (!Id.IsValid() || !Asset)
+        { Error=TEXT("Missing accepted encounter definition: ")+System.ToString()+TEXT("/")+Id.ToString(); return false; }
+        const FString Key=System.ToString()+TEXT("|")+Id.ToString()+TEXT("|")+FSoftObjectPath(Asset).ToString();
+        if (Seen.Contains(Key)) return true;
+        auto Lease=Library?Library->AcquireConsumer(System,Id,Asset,OptionalPackageHost.Get(),Error,bDirect):
+            (bDirect?FOGDefinitionConsumerLease::ForBase(OptionalPackageHost.Get(),FSoftObjectPath(Asset),Error):nullptr);
+        if (!Lease)
+        { if (Error.IsEmpty()) Error=TEXT("No definition ownership authority for: ")+Key; return false; }
+        Seen.Add(Key); Candidate.Add(MoveTemp(Lease)); return true;
     };
-    auto Pin=[&](FName System,const FOGContentId& Id)
+    auto PinDeclared=[&](FName System,const FOGContentId& Id)
     {
-        return !Id.IsValid() || PinAsset(Library->Resolve(System,Id));
+        return Id.IsEmpty() || PinAsset(System,Id,Resolve(System,Id));
     };
     const auto& State=Battle.GetState();
-    if (!Pin(TEXT("encounter"),State.EncounterDefinitionId)) return false;
+    if (!PinDeclared(TEXT("encounter"),State.EncounterDefinitionId)) return false;
     for (const auto& Id:State.RulerCommandSlots)
-        if (!Pin(UOGRulerTurnCommand::SystemId(),Id)) return false;
+        if (!PinDeclared(UOGRulerTurnCommand::SystemId(),Id)) return false;
     for (const auto& Unit:State.Units)
     {
-        // Character-specific compiled mechanisms retain their installed source identity.
-        // A generic kit and all declared content dependencies remain pinned even if its actor is destroyed.
-        if (!Pin(TEXT("character"),Unit.SkillSet.CurrentForm)) return false;
+        // Registered character kits must retain their exact dependency closure.
+        // Native compiled and procedural resolvers may have no registered kit;
+        // those are not silently converted into a fabricated data definition.
+        if (auto* Kit=Resolve(TEXT("character"),Unit.SkillSet.CurrentForm))
+            if (!PinAsset(TEXT("character"),Unit.SkillSet.CurrentForm,Kit)) return false;
         if (WorldStore)
         {
             bool Found=false; FName Kind; FString Json; int64 Revision=0;
@@ -77,38 +85,77 @@ bool UOGGameCoreSubsystem::PinEncounterDefinitions(const FOGTurnBattle& Battle,
             if (Found)
             {
                 TSharedPtr<FJsonObject> Entity;
-                if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Entity) && Entity)
+                if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Entity) || !Entity)
+                { Error=TEXT("Encounter participant definition references are malformed."); return false; }
+                auto PinField=[&](const TCHAR* Field,FName System)
                 {
+                    if (!Entity->HasField(Field)) return true;
                     FString Id;
-                    if (Entity->TryGetStringField(TEXT("system_binding_id"),Id) &&
-                        !Pin(TEXT("binding"),FOGContentId(Id))) return false;
-                    if (Entity->TryGetStringField(TEXT("combat_reward_definition_id"),Id) &&
-                        !Pin(TEXT("combat_reward"),FOGContentId(Id))) return false;
-                }
+                    if (!Entity->TryGetStringField(Field,Id))
+                    { Error=TEXT("Malformed canonical definition reference: ")+FString(Field); return false; }
+                    return PinDeclared(System,FOGContentId(Id));
+                };
+                if (!PinField(TEXT("system_binding_id"),TEXT("binding")) ||
+                    !PinField(TEXT("combat_reward_definition_id"),TEXT("combat_reward"))) return false;
             }
         }
     }
     for (const auto& Pair:Battle.NativePassiveRules)
-        if (!Pin(TEXT("passive"),Pair.Value.PassiveSkillId)) return false;
+    {
+        const auto& Accepted=Pair.Value;
+        auto* Asset=Cast<UOGNativeCombatPassive>(Resolve(TEXT("passive"),Accepted.PassiveSkillId));
+        const auto* Unit=State.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Accepted.OwnerUnitId;});
+        if (!Asset || !Unit || !Asset->Specification.MatchesSource(*Unit) ||
+            !Asset->Specification.Triggers.ContainsByPredicate([&](const auto& Rule)
+                { return FOGNativePassiveTrigger::StaticStruct()->CompareScriptStruct(&Rule,&Accepted.Rule,0); }))
+        { Error=TEXT("Accepted native passive no longer matches its installed authored rule."); return false; }
+        if (!PinAsset(TEXT("passive"),Accepted.PassiveSkillId,Asset)) return false;
+    }
     for (const auto& Pair:Battle.NativeResourceSpecifications)
-        if (!Pin(TEXT("combat_resource"),Pair.Value.ResourceId)) return false;
+    {
+        auto* Asset=Cast<UOGCombatResourceDefinition>(Resolve(TEXT("combat_resource"),Pair.Value.ResourceId));
+        if (!Asset || !(Asset->Specification==Pair.Value))
+        { Error=TEXT("Accepted battle resource no longer matches its installed definition."); return false; }
+        if (!PinAsset(TEXT("combat_resource"),Pair.Value.ResourceId,Asset)) return false;
+    }
     for (const auto& Pair:Battle.NativeEffectDefinitions)
-        if (!Pin(TEXT("effect"),Pair.Key)) return false;
+    {
+        auto* Asset=Cast<UOGNativeCombatEffect>(Resolve(TEXT("effect"),Pair.Key));
+        if (!Asset || !(Asset->Specification==Pair.Value))
+        { Error=TEXT("Accepted effect no longer matches its installed definition."); return false; }
+        if (!PinAsset(TEXT("effect"),Pair.Key,Asset)) return false;
+    }
     for (const auto& Pair:Battle.NativeAbilities)
     {
-        auto* Asset=Cast<UOGNativeCombatAbility>(Library->Resolve(TEXT("ability"),Pair.Value.SkillId));
-        if (Asset && !(Asset->Definition==Pair.Value))
-        { Error=TEXT("Published native ability differs from the accepted encounter definition."); return false; }
-        if (!PinAsset(Asset)) return false;
+        auto* Asset=Cast<UOGNativeCombatAbility>(Resolve(TEXT("ability"),Pair.Value.SkillId));
+        const auto* Direct=Battle.NativeAbilityAssetPaths.Find(Pair.Key);
+        bool bDirect=false;
+        if (Direct)
+        {
+            const FSoftObjectPath Path(*Direct);
+            if (Asset && FSoftObjectPath(Asset)!=Path)
+            { Error=TEXT("An admitted ability source cannot be replaced by another asset."); return false; }
+            if (!Asset)
+            {
+                // Older direct authored base assets are supported only by their
+                // retained exact object path, never by loading an optional package as base.
+                auto Proof=FOGDefinitionConsumerLease::ForBase(OptionalPackageHost.Get(),Path,Error);
+                if (!Proof) return false;
+                Asset=Cast<UOGNativeCombatAbility>(Path.TryLoad());
+                bDirect=true;
+            }
+        }
+        if (!Asset || !Asset->ValidateInstalled(Error) || !(Asset->Definition==Pair.Value))
+        { if (Error.IsEmpty()) Error=TEXT("Accepted native ability source is missing or changed; encounter preserved."); return false; }
+        if (!PinAsset(TEXT("ability"),Pair.Value.SkillId,Asset,bDirect)) return false;
     }
-    TArray<UDataAsset*> WorldDefinitions;
-    Library->List(TEXT("world_ability"),UOGWorldAbilityDefinition::StaticClass(),WorldDefinitions);
-    for (auto* Asset:WorldDefinitions)
+    for (const auto& Pair:Battle.WorldAbilities)
     {
-        const auto* Definition=CastChecked<UOGWorldAbilityDefinition>(Asset);
-        const auto* Accepted=Battle.WorldAbilities.Find(Definition->Specification.SkillId);
-        if (Accepted && FOGWorldAbilitySpecification::StaticStruct()->CompareScriptStruct(
-            Accepted,&Definition->Specification,0) && !PinAsset(Asset)) return false;
+        auto* Asset=Cast<UOGWorldAbilityDefinition>(Resolve(TEXT("world_ability"),Pair.Key));
+        if (!Asset || !FOGWorldAbilitySpecification::StaticStruct()->CompareScriptStruct(
+                &Pair.Value,&Asset->Specification,0))
+        { Error=TEXT("Accepted World ability no longer matches its exact installed timing and geometry."); return false; }
+        if (!PinAsset(TEXT("world_ability"),Pair.Key,Asset)) return false;
     }
     Out=MoveTemp(Candidate); return true;
 }
@@ -143,6 +190,23 @@ bool UOGGameCoreSubsystem::EncodeEncounterDefinitionClosure(
         Field(Key); Field(LexToString(P.Version)); Field(P.ContentHash); Field(P.ManifestJson);
     }
     // Installation paths are deliberately not identity: verified relocation is compatible.
+    return true;
+}
+
+bool UOGGameCoreSubsystem::EncodeEncounterDefinitionSources(
+    const TArray<TUniquePtr<FOGDefinitionConsumerLease>>& Consumers,FString& Out,FString& Error) const
+{
+    Out.Reset(); Error.Reset();
+    TSet<FString> Unique;
+    for (const auto& Consumer:Consumers)
+    {
+        if (!Consumer) { Error=TEXT("Encounter definition source lease is absent."); return false; }
+        for (const auto& Source:Consumer->GetDefinitionSources()) Unique.Add(Source);
+    }
+    TArray<FString> Ordered=Unique.Array(); Ordered.Sort();
+    auto Field=[&Out](const FString& Value){Out+=LexToString(Value.Len())+TEXT(":")+Value;};
+    Field(TEXT("noworld.encounter_definition_sources.v1"));
+    for (const auto& Source:Ordered) Field(Source);
     return true;
 }
 

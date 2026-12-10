@@ -1522,6 +1522,8 @@ bool UOGGameCoreSubsystem::ConfigureOwnedNativeAbilities(const FOGEntityId& Unit
     FOGTurnBattle Candidate=*OwnedLuminousTurnBattle;
     TGuardValue<bool> Admitting(bSubmittingNativeAction,true);
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> NewConsumers;
+    if (!WorldStore || !WorldStore->IsOpen() || WorldStore->IsWriteTransactionActive() || !LastNativeBattleReceipt.IsValid())
+    { Error=TEXT("Ability admission requires a settled canonical encounter receipt."); return false; }
     const auto* Unit=Candidate.GetState().Units.FindByPredicate(
         [&UnitId](const FOGCombatUnitState& U) { return U.UnitEntityId==UnitId; });
     if (!Unit || !Unit->CanAct()) { Error=TEXT("Native ability source is not an active real battle participant."); return false; }
@@ -1538,14 +1540,29 @@ bool UOGGameCoreSubsystem::ConfigureOwnedNativeAbilities(const FOGEntityId& Unit
         if (!D.MatchesSource(Unit->IdentityId,Unit->SkillSet.CurrentForm) || !RequiredSkills.Contains(D.SkillId))
         { Error=TEXT("An authored ability asset belongs to a different source kit or policy."); return false; }
         if (!AdmitSharedNativeEffects(Candidate,D,Error) || !Candidate.RegisterNativeAbility(D,Error)) return false;
+        bool Matched=false;
+        for (const auto& Pair:Candidate.NativeAbilities)
+            if (Pair.Value==D)
+            {
+                const FString Path=FSoftObjectPath(Ability).ToString();
+                if (const auto* Previous=Candidate.NativeAbilityAssetPaths.Find(Pair.Key); Previous && *Previous!=Path)
+                { Error=TEXT("Cannot replace the exact admitted native ability asset."); return false; }
+                Candidate.NativeAbilityAssetPaths.Add(Pair.Key,Path); Matched=true;
+            }
+        if (!Matched) { Error=TEXT("Admitted ability has no retained definition identity."); return false; }
     }
     for (const auto& Skill:RequiredSkills)
         if (!Candidate.HasNativeActionExecutor(*Unit,Skill,Error)) return false;
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> PublishedConsumers;
     if (!PinEncounterDefinitions(Candidate,PublishedConsumers,Error)) return false;
+    FOGWorldEvent Receipt; Receipt.EventId=LastNativeBattleReceipt; Receipt.WorldTick=GetCanonicalWorldTick();
+    if (!WorldStore->BeginTransaction(Error)) return false;
+    if (!PersistNativeEncounter(Candidate,ActiveCombatRulerId,Receipt,nullptr,false,Error,&PublishedConsumers) ||
+        !WorldStore->CommitTransaction(Error))
+    { FString Ignored; WorldStore->RollbackTransaction(Ignored); return false; }
     *OwnedLuminousTurnBattle=MoveTemp(Candidate);
-    // Published consumers cover every registered accepted ability. Temporary direct-source
-    // leases protect admission only; replacing the complete snapshot avoids duplicate leases.
+    // The full new source closure (including direct base assets) remains live
+    // and recoverable from the same settled canonical encounter receipt.
     ActiveEncounterDefinitionConsumers=MoveTemp(PublishedConsumers);
     return true;
 }

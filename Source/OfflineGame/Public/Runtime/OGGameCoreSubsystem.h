@@ -333,6 +333,8 @@ private:
         TArray<TUniquePtr<FOGDefinitionConsumerLease>>& Out,FString& Error);
     bool EncodeEncounterDefinitionClosure(const TArray<TUniquePtr<FOGDefinitionConsumerLease>>& Consumers,
         FString& Out,FString& Error) const;
+    bool EncodeEncounterDefinitionSources(const TArray<TUniquePtr<FOGDefinitionConsumerLease>>& Consumers,
+        FString& Out,FString& Error) const;
     void ReleaseCompletedEncounterDefinitions();
     FOGEntityId ActiveCombatRulerId;
     FOGEntityId PlayerTurnAutoBattleId;

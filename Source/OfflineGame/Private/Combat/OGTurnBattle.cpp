@@ -78,7 +78,7 @@ bool FOGTurnBattle::Initialize(
     NativeEffectDefinitions.Reset(); WorldAbilities.Reset(); WorldCasts.Reset(); WorldAbilityReadyAt.Reset(); WorldExecutionProof.Reset();
     State.WorldElapsedMilliseconds=0;
     NativeResourceSpecifications.Reset();
-    NativeAbilities.Reset(); NativeAbilityRevision=0; NativeOwnerActions.Reset(); NativeAbilityReadyActions.Reset();
+    NativeAbilities.Reset(); NativeAbilityAssetPaths.Reset(); NativeAbilityRevision=0; NativeOwnerActions.Reset(); NativeAbilityReadyActions.Reset();
     Log.Reset();
     TriggerRuntime.Reset();
     PendingTriggeredActions.Reset();

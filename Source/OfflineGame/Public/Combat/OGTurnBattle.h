@@ -419,6 +419,8 @@ private:
     bool bRequireNativeExecutors=false;
     int64 NativeAbilityRevision=0;
     TMap<FString,FOGNativeAbilityDefinition> NativeAbilities;
+    /** Exact installed source paths for direct authored ability admissions. */
+    TMap<FString,FString> NativeAbilityAssetPaths;
     FOGCombatSourceCapabilityResolver SourceCapabilities;
     bool QueryNativeSourceCapabilities(const FOGCombatUnitState& Source,const FOGContentId& Skill,bool& Allowed,FString& Error) const;
     TMap<FString,FOGCombatResourceSpecification> NativeResourceSpecifications;

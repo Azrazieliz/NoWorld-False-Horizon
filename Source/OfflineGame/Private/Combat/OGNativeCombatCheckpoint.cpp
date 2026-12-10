@@ -10,7 +10,7 @@
 
 namespace
 {
-constexpr int32 CheckpointVersion=4;
+constexpr int32 CheckpointVersion=5;
 enum ECallbackRequirement : uint32 { IdentityCallback=1,ConditionCallback=2,RankCallback=4 };
 constexpr int32 MaximumCheckpointBytes=16*1024*1024;
 }
@@ -123,6 +123,7 @@ public:
             F.Map(B.Log.Contributions);
             F.Field(B.Log.bRecapPartial);
         }
+        if (Version>=5) F.Map(B.NativeAbilityAssetPaths);
         return !Archive.IsError();
     }
     static bool Validate(const FOGTurnBattle& B,FString& Error)
@@ -208,6 +209,9 @@ public:
             if (!Pair.Value.RequiredSourceCapabilities.IsEmpty() && !B.SourceCapabilities)
             { Error=TEXT("Encounter recovery requires installed canonical constitution authority."); return false; }
         }
+        for (const auto& Pair:B.NativeAbilityAssetPaths)
+            if (!B.NativeAbilities.Contains(Pair.Key) || !FSoftObjectPath(Pair.Value).IsValid() ||
+                !Pair.Value.StartsWith(TEXT("/Game/"))) return Bad();
         for (const auto& Pair:B.NativeEffectDefinitions) if (!Pair.Value.Validate(Error)) return false;
         for (const auto& Pair:B.WorldAbilities) if (!Pair.Value.Validate(Error)) return false;
         TSet<FOGEntityId> Casters;

@@ -735,6 +735,9 @@ bool FOGDefinitionConsumerLeaseTest::RunTest(const FString&)
     auto Lease=Library->AcquireAssetConsumer(Definition.Get(),&Host,F.Error);
     if (!TestTrue(TEXT("Resolve definition owner and acquire actual dependency closure"),Lease.IsValid())) return false;
     TestTrue(TEXT("Consumer may use its declared native asset"),Lease->ValidateAsset(FSoftObjectPath(Definition.Get()),F.Error));
+    TestEqual(TEXT("Exact definition source is included alongside package revisions"),Lease->GetDefinitionSources().Num(),1);
+    TestFalse(TEXT("Registry withdrawal itself cannot bypass an active definition consumer"),
+        Library->RemovePackageBundles(Root.PackageId,F.Error));
     TArray<FOGContentPackageRecord> Pinned;
     TestTrue(TEXT("Live consumer exposes its exact verified dependency snapshots"),Lease->DescribeClosure(Pinned,F.Error));
     TestEqual(TEXT("Both exact source revisions remain retained"),Pinned.Num(),2);
@@ -747,6 +750,8 @@ bool FOGDefinitionConsumerLeaseTest::RunTest(const FString&)
     TestFalse(TEXT("Live definition consumer also blocks dependency deactivation"),Host.Deactivate(Dep.PackageId,F.Error));
     auto MotionLease=Lease->Duplicate(F.Error);
     if (!TestTrue(TEXT("A nested consumer retains its own exact closure"),MotionLease.IsValid())) return false;
+    TestEqual(TEXT("Nested consumer retains identical definition provenance"),MotionLease->GetDefinitionSources().Num(),Lease->GetDefinitionSources().Num());
+    TestTrue(TEXT("Duplicated definition source identity is exact"),MotionLease->GetDefinitionSources()==Lease->GetDefinitionSources());
     Lease.Reset();
     TestFalse(TEXT("Nested consumer prevents withdrawal after the originating receiver releases"),Host.Deactivate(Dep.PackageId,F.Error));
     MotionLease.Reset();

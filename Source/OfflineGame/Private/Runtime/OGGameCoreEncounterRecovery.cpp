@@ -71,10 +71,12 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
     Record->SetStringField(TEXT("state"),Complete?TEXT("completed"):(Supported?TEXT("available"):TEXT("provider_required")));
     if (Supported && !Complete)
     {
-        FString DefinitionClosure;
-        if (!EncodeEncounterDefinitionClosure(Opening && OpeningConsumers?*OpeningConsumers:
-            ActiveEncounterDefinitionConsumers,DefinitionClosure,Error)) return false;
+        FString DefinitionClosure,DefinitionSources;
+        const auto& Consumers=OpeningConsumers?*OpeningConsumers:ActiveEncounterDefinitionConsumers;
+        if (!EncodeEncounterDefinitionClosure(Consumers,DefinitionClosure,Error) ||
+            !EncodeEncounterDefinitionSources(Consumers,DefinitionSources,Error)) return false;
         Record->SetStringField(TEXT("definition_package_closure"),DefinitionClosure);
+        Record->SetStringField(TEXT("definition_source_closure"),DefinitionSources);
         const FName Provider=Opening?PendingNativeRecoveryProvider:ActiveNativeRecoveryProvider;
         int32 ProviderVersion=0; FString ProviderPayload;
         if (!CaptureCombatRecoveryProvider(Provider,Candidate,Ruler,ProviderVersion,ProviderPayload,Error)) return false;
@@ -323,6 +325,13 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
         if (!Record->TryGetStringField(TEXT("definition_package_closure"),Required) ||
             !EncodeEncounterDefinitionClosure(RecoveredConsumers,Actual,Error) || Required!=Actual)
         { if (Error.IsEmpty()) Error=TEXT("Recovered encounter requires its exact retained content revisions; checkpoint preserved."); return false; }
+    }
+    if (Record->HasField(TEXT("definition_source_closure")))
+    {
+        FString Required,Actual;
+        if (!Record->TryGetStringField(TEXT("definition_source_closure"),Required) ||
+            !EncodeEncounterDefinitionSources(RecoveredConsumers,Actual,Error) || Required!=Actual)
+        { if (Error.IsEmpty()) Error=TEXT("Recovered encounter's exact registered or embedded definition source changed; checkpoint preserved."); return false; }
     }
     NativeWorldCastRequests=MoveTemp(RestoredRequests);
     OwnedLuminousTurnBattle=MoveTemp(Candidate);
