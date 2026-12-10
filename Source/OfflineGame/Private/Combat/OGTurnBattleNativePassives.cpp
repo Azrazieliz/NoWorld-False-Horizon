@@ -74,8 +74,16 @@ bool FOGTurnBattle::AllowsNativeReactionSource(const FOGCombatUnitState& Unit,co
     const auto* Rule=NativePassiveRules.Find(PassiveKey(Unit.UnitEntityId,Q.TriggerId));
     const bool bLeader = Rule->Rule.bRequiresTeamLeader && IsTurnTeamLeader(Unit);
     if (Rule->Rule.bRequiresTeamLeader && !bLeader) return false;
-    return Unit.IsAlive() && (Unit.CanAct() ||
-        (Unit.Presence == EOGCombatPresence::Reserve && (Rule->Rule.bAllowReserveSource || bLeader)));
+    // A defeat passive is an explicit reaction to this body's own
+    // pending defeat, not a general permission for dead units to act.
+    // The outstanding sequence and authored event must match; ordinary
+    // damage-received reactions remain unavailable after death.
+    const bool OwnPendingDefeat=Rule->Rule.Trigger.EventType==TEXT("OnDefeat") &&
+        Q.EventType==TEXT("OnDefeat") && Q.EventTargetUnitId==Unit.UnitEntityId &&
+        Unit.Presence==EOGCombatPresence::Defeated && !Unit.IsAlive() &&
+        PendingDefeatedUnitIds.Contains(Unit.UnitEntityId);
+    return OwnPendingDefeat || (Unit.IsAlive() && (Unit.CanAct() ||
+        (Unit.Presence == EOGCombatPresence::Reserve && (Rule->Rule.bAllowReserveSource || bLeader))));
 }
 bool FOGTurnBattle::EvaluateNativePassiveCondition(const FOGCombatTriggerBinding& B,
     const FOGConditionDefinition& C,const FOGCombatTriggerContext& E) const
@@ -218,12 +226,21 @@ bool FOGTurnBattle::ResolveNativeReactions(FString& Error,TMap<FString,int32>* R
         { Error=TEXT("Missing admitted native reaction executor: ")+Q.ActionId.ToString(); return false; }
         if (Registered.Rule.bRequiresTeamLeader && !IsTurnTeamLeader(*Owner))
         {
-            OutstandingTriggeredActionSequences.Remove(Q.QueueSequence);
+            Record.Outcome=TEXT("reaction_owner_not_leader");
+            LastNativeReactions.Add(MoveTemp(Record));
+            if (!CompleteTriggeredActionMutating(Q.QueueSequence,Error)) return false;
             continue;
         }
-        if (!Owner->CanAct() && !(Owner->IsAlive() && Owner->Presence == EOGCombatPresence::Reserve &&
-            (Registered.Rule.bAllowReserveSource || Registered.Rule.bRequiresTeamLeader)))
-            Unavailable = TEXT("reaction_owner_unavailable");
+        // Use the identical queue-bound source admission for scheduling and
+        // subsequent preflight. This includes only the authored own-defeat
+        // event before succession, never a forged post-defeat action.
+        NativeReactionProof=Q;
+        FOGResolvedCombatAction Admission;
+        Admission.SourceUnitId=Q.OwnerUnitId; Admission.SkillId=Q.ActionId;
+        Admission.InterruptPriority=Registered.Rule.Priority;
+        if (!Owner->CanAct() && !AllowsNativeReactionSource(*Owner,Admission))
+            Unavailable=TEXT("reaction_owner_unavailable");
+        NativeReactionProof.Reset();
         if (!AcceptedGroups.Contains(Group) && !RejectedGroups.Contains(Group))
         {
             auto& OwnerBound=NativeOwnerActivationCounts.FindOrAdd(Trigger);

@@ -98,6 +98,35 @@ bool FOGNativePassiveCounterTest::RunTest(const FString&)
     if (!TestTrue(TEXT("Restored capability permits actual reaction"),Scoped.ApplyResolvedAction(Strike(A,B),Error))) return false;
     TestTrue(TEXT("Restored authority executes the child"),Scoped.GetState().Units[0].CurrentHp==FOGLargeNumber::FromInt64(950));
 
+    // The actual defeat event may trigger one final authored technique
+    // before succession/completion; an ordinary damage counter may not.
+    auto DefeatPassive=Counter(B,Child);
+    DefeatPassive.Specification.Triggers[0].Trigger.EventType=TEXT("OnDefeat");
+    DefeatPassive.Specification.Triggers[0].Unavailable=EOGNativeReactionUnavailable::RejectRootAction;
+    FOGTurnBattle Defeat;
+    if (!Defeat.Initialize(PassiveState(A,B),{}, {},{}, {},{DefeatPassive},Error)) return false;
+    Defeat.RequireNativeActionExecutors(true);
+    if (!Defeat.RegisterNativeAbility(PassiveDamage(A.SkillSet.ActiveSkills[0],1000),Error) ||
+        !Defeat.RegisterNativeAbility(PassiveDamage(Child,50),Error) ||
+        !TestTrue(TEXT("Lethal root resolves its actual defeat passive"),Defeat.ApplyResolvedAction(Strike(A,B),Error))) return false;
+    TestTrue(TEXT("Defeated body's final reaction executes before encounter completion"),
+        Defeat.GetState().Units[0].CurrentHp==FOGLargeNumber::FromInt64(950) &&
+        Defeat.GetState().Units[1].Presence==EOGCombatPresence::Defeated &&
+        Defeat.GetLastNativeReactions().Num()==1 && Defeat.GetLastNativeReactions()[0].bExecuted);
+    TestEqual(TEXT("Defeat reaction preserves the owner's ordinary timeline"),Defeat.GetState().Units[1].NextActionValue,B.NextActionValue);
+    TestTrue(TEXT("Victory only resolves after defeat reaction"),Defeat.GetState().Status==EOGTurnBattleStatus::Completed);
+    TestFalse(TEXT("No new command may reactivate a defeated body"),Defeat.ApplyResolvedAction(Forged,Error));
+
+    FOGTurnBattle OrdinaryAfterDefeat;
+    if (!OrdinaryAfterDefeat.Initialize(PassiveState(A,B),{}, {},{}, {},{Counter(B,Child)},Error)) return false;
+    OrdinaryAfterDefeat.RequireNativeActionExecutors(true);
+    if (!OrdinaryAfterDefeat.RegisterNativeAbility(PassiveDamage(A.SkillSet.ActiveSkills[0],1000),Error) ||
+        !OrdinaryAfterDefeat.RegisterNativeAbility(PassiveDamage(Child,50),Error) ||
+        !TestTrue(TEXT("Ordinary counter is skipped when owner was defeated"),OrdinaryAfterDefeat.ApplyResolvedAction(Strike(A,B),Error))) return false;
+    TestTrue(TEXT("Ordinary counter cannot borrow defeat authority"),
+        OrdinaryAfterDefeat.GetState().Units[0].CurrentHp==A.CurrentHp &&
+        OrdinaryAfterDefeat.GetLastNativeReactions().Num()==1 && !OrdinaryAfterDefeat.GetLastNativeReactions()[0].bExecuted);
+
     // The same shared causal scheduler composes a specialized executor
     // without replacing its mechanics or accepting caller-selected interrupts.
     const FName MechanismAuthority(TEXT("test.passive.specialized"));
