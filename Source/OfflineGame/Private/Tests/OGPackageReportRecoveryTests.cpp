@@ -180,7 +180,7 @@ bool FOGPackageDependencyLifecycleTest::RunTest(
     FOGSQLiteWorldStore Store;
     FString Error;
     TestTrue(TEXT("Open schema-14 database"), Store.Open(DatabasePath, Error));
-    TestEqual(TEXT("Schema version is 14"), Store.GetSchemaVersion(Error), 14);
+    TestEqual(TEXT("Schema version is 15"), Store.GetSchemaVersion(Error), 15);
 
     FOGPackageManagerService Packages(Store);
 

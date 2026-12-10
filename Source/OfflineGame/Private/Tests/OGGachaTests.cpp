@@ -63,7 +63,7 @@ bool FOGGachaPersistenceAndDuplicateTest::RunTest(const FString& Parameters)
         FOGSQLiteWorldStore Store;
         FString Error;
         TestTrue(TEXT("Open database"), Store.Open(DatabasePath, Error));
-        TestEqual(TEXT("Schema version is 14"), Store.GetSchemaVersion(Error), 14);
+        TestEqual(TEXT("Schema version is 15"), Store.GetSchemaVersion(Error), 15);
         TestTrue(TEXT("Persist Ruler"), Store.UpsertEntity(
             RulerId, TEXT("ruler"), 0, TEXT("{}"), Error));
         TestTrue(TEXT("Seed pull currency"), Store.SetResourceBalance(

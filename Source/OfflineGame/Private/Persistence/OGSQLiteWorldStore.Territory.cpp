@@ -393,6 +393,9 @@ bool FOGSQLiteWorldStore::UpsertDomainCore(
 
     if (!Core.CoreId.IsValid() ||
         !Core.TerritoryId.IsValid() ||
+        static_cast<uint8>(Core.Lifecycle) > static_cast<uint8>(EOGDomainCoreLifecycle::Absorbed) ||
+        !Core.CurrentDurability.HasValidExactEncoding() ||
+        !Core.MaxDurability.HasValidExactEncoding() ||
         Core.CurrentDurability.GetSign() < 0 ||
         Core.MaxDurability.GetSign() < 0 ||
         FOGLargeNumber::Compare(
@@ -419,6 +422,23 @@ bool FOGSQLiteWorldStore::UpsertDomainCore(
     {
         OutError =
             TEXT("An absorbed Domain Core cannot retain an active controller.");
+        return false;
+    }
+
+    // Normalize legacy authored scientific pairs without discarding retained
+    // exact digits. Validate the same codec used by the reader before writing.
+    FOGLargeNumber Current = Core.CurrentDurability;
+    FOGLargeNumber Maximum = Core.MaxDurability;
+    Current.Normalize();
+    Maximum.Normalize();
+    FOGLargeNumber DecodedCurrent, DecodedMaximum;
+    const FString CurrentText = Current.ToExactString();
+    const FString MaximumText = Maximum.ToExactString();
+    if (!FOGLargeNumber::TryParseExactString(CurrentText, DecodedCurrent) ||
+        !FOGLargeNumber::TryParseExactString(MaximumText, DecodedMaximum) ||
+        !(DecodedCurrent == Current) || !(DecodedMaximum == Maximum))
+    {
+        OutError = TEXT("Domain Core durability cannot be encoded canonically.");
         return false;
     }
 
@@ -487,8 +507,9 @@ bool FOGSQLiteWorldStore::UpsertDomainCore(
     const char* Sql =
         "INSERT INTO domain_cores("
         "core_entity_id, territory_entity_id, controller_ruler_entity_id, lifecycle, "
-        "durability_sig, durability_exp, max_durability_sig, max_durability_exp"
-        ") VALUES(?, ?, ?, ?, ?, ?, ?, ?) "
+        "durability_sig, durability_exp, max_durability_sig, max_durability_exp, "
+        "durability_exact, max_durability_exact"
+        ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(core_entity_id) DO UPDATE SET "
         "territory_entity_id = excluded.territory_entity_id, "
         "controller_ruler_entity_id = excluded.controller_ruler_entity_id, "
@@ -496,7 +517,9 @@ bool FOGSQLiteWorldStore::UpsertDomainCore(
         "durability_sig = excluded.durability_sig, "
         "durability_exp = excluded.durability_exp, "
         "max_durability_sig = excluded.max_durability_sig, "
-        "max_durability_exp = excluded.max_durability_exp;";
+        "max_durability_exp = excluded.max_durability_exp, "
+        "durability_exact = excluded.durability_exact, "
+        "max_durability_exact = excluded.max_durability_exact;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -532,23 +555,25 @@ bool FOGSQLiteWorldStore::UpsertDomainCore(
         sqlite3_bind_int64(
             Statement,
             5,
-            Core.CurrentDurability.Significand) ==
+            Current.Significand) ==
             SQLITE_OK &&
         sqlite3_bind_int(
             Statement,
             6,
-            Core.CurrentDurability.Exponent10) ==
+            Current.Exponent10) ==
             SQLITE_OK &&
         sqlite3_bind_int64(
             Statement,
             7,
-            Core.MaxDurability.Significand) ==
+            Maximum.Significand) ==
             SQLITE_OK &&
         sqlite3_bind_int(
             Statement,
             8,
-            Core.MaxDurability.Exponent10) ==
-            SQLITE_OK;
+            Maximum.Exponent10) ==
+            SQLITE_OK &&
+        BindTerritoryText(Statement, 9, CurrentText) &&
+        BindTerritoryText(Statement, 10, MaximumText);
 
     const bool bSucceeded =
         bBound &&
@@ -750,7 +775,8 @@ bool FOGSQLiteWorldStore::TryReadDomainCore(
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
         "SELECT territory_entity_id, controller_ruler_entity_id, lifecycle, "
-        "durability_sig, durability_exp, max_durability_sig, max_durability_exp "
+        "durability_sig, durability_exp, max_durability_sig, max_durability_exp, "
+        "durability_exact, max_durability_exact "
         "FROM domain_cores WHERE core_entity_id = ?;";
 
     if (sqlite3_prepare_v2(
@@ -798,46 +824,48 @@ bool FOGSQLiteWorldStore::TryReadDomainCore(
         }
 
         if (!OGSQLiteExactInteger::InRange(Statement, 2, 0, static_cast<int64>(EOGDomainCoreLifecycle::Absorbed)) ||
-            !OGSQLiteExactInteger::InRange(Statement, 3, 0, MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement, 3, 0, FOGLargeNumber::MaxSignificand) ||
             !OGSQLiteExactInteger::InRange(Statement, 4, MIN_int32, MAX_int32) ||
-            !OGSQLiteExactInteger::InRange(Statement, 5, 0, MAX_int64) ||
-            !OGSQLiteExactInteger::InRange(Statement, 6, MIN_int32, MAX_int32))
+            !OGSQLiteExactInteger::InRange(Statement, 5, 0, FOGLargeNumber::MaxSignificand) ||
+            !OGSQLiteExactInteger::InRange(Statement, 6, MIN_int32, MAX_int32) ||
+            sqlite3_column_type(Statement, 7) != SQLITE_TEXT ||
+            sqlite3_column_type(Statement, 8) != SQLITE_TEXT)
         {
             OutError = TEXT("Stored Domain Core lifecycle or durability representation is invalid.");
             sqlite3_finalize(Statement);
             return false;
         }
 
-        bOutFound = true;
+        FOGLargeNumber ExactCurrent, ExactMaximum;
+        if (!FOGLargeNumber::TryParseExactString(TerritoryColumnText(Statement, 7), ExactCurrent) ||
+            !FOGLargeNumber::TryParseExactString(TerritoryColumnText(Statement, 8), ExactMaximum) ||
+            ExactCurrent.Significand != sqlite3_column_int64(Statement, 3) ||
+            ExactCurrent.Exponent10 != sqlite3_column_int(Statement, 4) ||
+            ExactMaximum.Significand != sqlite3_column_int64(Statement, 5) ||
+            ExactMaximum.Exponent10 != sqlite3_column_int(Statement, 6) ||
+            ExactCurrent.GetSign() < 0 || ExactMaximum.GetSign() < 0 ||
+            FOGLargeNumber::Compare(ExactCurrent, ExactMaximum) > 0)
+        {
+            OutError = TEXT("Stored Domain Core durability is invalid or disagrees with its projection.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
         OutCore.CoreId = CoreId;
-        OutCore.TerritoryId =
-            TerritoryId;
-        OutCore.ControllerRulerId =
-            ParseTerritoryEntityId(
-                TerritoryColumnText(
-                    Statement,
-                    1));
-        OutCore.Lifecycle =
-            static_cast<EOGDomainCoreLifecycle>(
-                sqlite3_column_int(
-                    Statement,
-                    2));
-        OutCore.CurrentDurability =
-            FOGLargeNumber(
-                sqlite3_column_int64(
-                    Statement,
-                    3),
-                sqlite3_column_int(
-                    Statement,
-                    4));
-        OutCore.MaxDurability =
-            FOGLargeNumber(
-                sqlite3_column_int64(
-                    Statement,
-                    5),
-                sqlite3_column_int(
-                    Statement,
-                    6));
+        OutCore.TerritoryId = TerritoryId;
+        OutCore.ControllerRulerId = ParseTerritoryEntityId(TerritoryColumnText(Statement, 1));
+        OutCore.Lifecycle = static_cast<EOGDomainCoreLifecycle>(sqlite3_column_int(Statement, 2));
+        if ((OutCore.Lifecycle == EOGDomainCoreLifecycle::Broken &&
+             (!ExactCurrent.IsZero() || OutCore.ControllerRulerId.IsValid())) ||
+            (OutCore.Lifecycle == EOGDomainCoreLifecycle::Absorbed && OutCore.ControllerRulerId.IsValid()))
+        {
+            OutCore = FOGDomainCoreRecord();
+            OutError = TEXT("Stored Domain Core durability disagrees with lifecycle authority.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+        OutCore.CurrentDurability = MoveTemp(ExactCurrent);
+        OutCore.MaxDurability = MoveTemp(ExactMaximum);
+        bOutFound = true;
     }
     else if (StepResult != SQLITE_DONE)
     {
@@ -937,6 +965,137 @@ bool FOGSQLiteWorldStore::TryReadDomainCore(
     }
 
     sqlite3_finalize(AspectStatement);
+    return true;
+}
+
+
+bool FOGSQLiteWorldStore::MigrateDomainCoreDurability0015(FString& OutError)
+{
+    OutError.Reset();
+    // Migration preserves the exact operational value of each legacy pair.
+    // Previously discarded precision is not reconstructed or invented.
+    struct FLegacyCore
+    {
+        FString Id;
+        FOGLargeNumber Current;
+        FOGLargeNumber Maximum;
+    };
+    TArray<FLegacyCore> Rows;
+    sqlite3_stmt* Statement = nullptr;
+    if (sqlite3_prepare_v2(Database,
+        "SELECT core_entity_id, durability_sig, durability_exp, max_durability_sig, max_durability_exp FROM domain_cores;",
+        -1, &Statement, nullptr) != SQLITE_OK)
+    {
+        OutError = LastError(TEXT("Prepare legacy Domain Core durability read"));
+        return false;
+    }
+    int32 Step = SQLITE_OK;
+    while ((Step = sqlite3_step(Statement)) == SQLITE_ROW)
+    {
+        FLegacyCore Row;
+        Row.Id = TerritoryColumnText(Statement, 0);
+        if (!ParseTerritoryEntityId(Row.Id).IsValid() ||
+            !OGSQLiteExactInteger::InRange(Statement, 1, 0, FOGLargeNumber::MaxSignificand) ||
+            !OGSQLiteExactInteger::InRange(Statement, 2, MIN_int32, MAX_int32) ||
+            !OGSQLiteExactInteger::InRange(Statement, 3, 0, FOGLargeNumber::MaxSignificand) ||
+            !OGSQLiteExactInteger::InRange(Statement, 4, MIN_int32, MAX_int32))
+        {
+            OutError = TEXT("Legacy Domain Core durability is not a valid integer projection.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+        Row.Current = FOGLargeNumber(sqlite3_column_int64(Statement, 1), sqlite3_column_int(Statement, 2));
+        Row.Maximum = FOGLargeNumber(sqlite3_column_int64(Statement, 3), sqlite3_column_int(Statement, 4));
+        // The old reader normalized scientific pairs. Retain that meaning;
+        // fail if the result cannot be represented canonically.
+        if (!Row.Current.HasValidExactEncoding() || !Row.Maximum.HasValidExactEncoding() ||
+            Row.Current.GetSign() < 0 || Row.Maximum.GetSign() < 0 ||
+            FOGLargeNumber::Compare(Row.Current, Row.Maximum) > 0)
+        {
+            OutError = TEXT("Legacy Domain Core durability is inconsistent.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+        Rows.Add(MoveTemp(Row));
+    }
+    if (Step != SQLITE_DONE)
+    {
+        OutError = LastError(TEXT("Read legacy Domain Core durability"));
+        sqlite3_finalize(Statement);
+        return false;
+    }
+    sqlite3_finalize(Statement);
+    Statement = nullptr;
+    if (sqlite3_prepare_v2(Database,
+        "UPDATE domain_cores SET durability_sig=?, durability_exp=?, max_durability_sig=?, max_durability_exp=?, "
+        "durability_exact=?, max_durability_exact=? WHERE core_entity_id=?;",
+        -1, &Statement, nullptr) != SQLITE_OK)
+    {
+        OutError = LastError(TEXT("Prepare Domain Core durability migration"));
+        return false;
+    }
+    for (const FLegacyCore& Row : Rows)
+    {
+        const bool bSaved = sqlite3_bind_int64(Statement, 1, Row.Current.Significand) == SQLITE_OK &&
+            sqlite3_bind_int(Statement, 2, Row.Current.Exponent10) == SQLITE_OK &&
+            sqlite3_bind_int64(Statement, 3, Row.Maximum.Significand) == SQLITE_OK &&
+            sqlite3_bind_int(Statement, 4, Row.Maximum.Exponent10) == SQLITE_OK &&
+            BindTerritoryText(Statement, 5, Row.Current.ToExactString()) &&
+            BindTerritoryText(Statement, 6, Row.Maximum.ToExactString()) &&
+            BindTerritoryText(Statement, 7, Row.Id) &&
+            sqlite3_step(Statement) == SQLITE_DONE && sqlite3_changes(Database) == 1;
+        if (!bSaved || sqlite3_reset(Statement) != SQLITE_OK ||
+            sqlite3_clear_bindings(Statement) != SQLITE_OK)
+        {
+            OutError = LastError(TEXT("Migrate Domain Core durability"));
+            sqlite3_finalize(Statement);
+            return false;
+        }
+    }
+    sqlite3_finalize(Statement);
+    return true;
+}
+
+bool FOGSQLiteWorldStore::ValidateDomainCoreDurability0015(FString& OutError) const
+{
+    OutError.Reset();
+    sqlite3_stmt* Statement = nullptr;
+    if (sqlite3_prepare_v2(Database, "SELECT core_entity_id FROM domain_cores;", -1,
+        &Statement, nullptr) != SQLITE_OK)
+    {
+        OutError = LastError(TEXT("Prepare Domain Core durability validation"));
+        return false;
+    }
+    TArray<FOGEntityId> CoreIds;
+    int32 Step = SQLITE_OK;
+    while ((Step = sqlite3_step(Statement)) == SQLITE_ROW)
+    {
+        const FOGEntityId Id = ParseTerritoryEntityId(TerritoryColumnText(Statement, 0));
+        if (!Id.IsValid())
+        {
+            OutError = TEXT("Stored Domain Core identity is invalid.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+        CoreIds.Add(Id);
+    }
+    if (Step != SQLITE_DONE)
+    {
+        OutError = LastError(TEXT("Read Domain Core identities for validation"));
+        sqlite3_finalize(Statement);
+        return false;
+    }
+    sqlite3_finalize(Statement);
+    for (const FOGEntityId& Id : CoreIds)
+    {
+        bool bFound = false;
+        FOGDomainCoreRecord Core;
+        if (!TryReadDomainCore(Id, bFound, Core, OutError) || !bFound)
+        {
+            if (OutError.IsEmpty()) OutError = TEXT("Domain Core disappeared during validation.");
+            return false;
+        }
+    }
     return true;
 }
 

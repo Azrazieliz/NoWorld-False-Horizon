@@ -216,9 +216,9 @@ bool FOGTerritoryReclamationAndSovereigntyTest::RunTest(
             DatabasePath,
             Error));
     TestEqual(
-        TEXT("Schema version is 14"),
+        TEXT("Schema version is 15"),
         Store.GetSchemaVersion(Error),
-        14);
+        15);
 
     const FOGEntityId RulerA =
         FOGEntityId::NewId();

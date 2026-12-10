@@ -290,6 +290,7 @@ bool FOGDomainCoreService::ApplyCoreDurabilityDamage(
     OutError.Reset();
 
     if (!CoreId.IsValid() ||
+        !Damage.HasValidExactEncoding() ||
         Damage.GetSign() < 0 ||
         WorldTick < 0)
     {
@@ -297,6 +298,20 @@ bool FOGDomainCoreService::ApplyCoreDurabilityDamage(
             TEXT("Domain Core damage request is invalid.");
         return false;
     }
+
+    if (!Store.BeginTransaction(OutError))
+    {
+        return false;
+    }
+    const auto Abort = [&]()
+    {
+        FString RollbackError;
+        if (!Store.RollbackTransaction(RollbackError) && !RollbackError.IsEmpty())
+        {
+            OutError += TEXT(" | Rollback error: ") + RollbackError;
+        }
+        return false;
+    };
 
     bool bFound = false;
     FOGDomainCoreRecord Core;
@@ -306,14 +321,14 @@ bool FOGDomainCoreService::ApplyCoreDurabilityDamage(
             Core,
             OutError))
     {
-        return false;
+        return Abort();
     }
 
     if (!bFound)
     {
         OutError =
             TEXT("Domain Core does not exist.");
-        return false;
+        return Abort();
     }
 
     if (Core.Lifecycle ==
@@ -323,22 +338,13 @@ bool FOGDomainCoreService::ApplyCoreDurabilityDamage(
     {
         OutError =
             TEXT("Domain Core is already broken or absorbed.");
-        return false;
+        return Abort();
     }
 
-    const FOGLargeNumber NegativeDamage(
-        -Damage.Significand,
-        Damage.Exponent10);
-
-    Core.CurrentDurability =
-        FOGLargeNumber::Add(
-            Core.CurrentDurability,
-            NegativeDamage);
-
+    // Damage is an authoritative accumulated amount, not the nine-digit
+    // display projection. A lethal hit is clamped before subtraction.
     bool bJustBroken = false;
-    if (FOGLargeNumber::Compare(
-            Core.CurrentDurability,
-            FOGLargeNumber()) <= 0)
+    if (FOGLargeNumber::Compare(Core.CurrentDurability, Damage) <= 0)
     {
         Core.CurrentDurability =
             FOGLargeNumber();
@@ -348,11 +354,15 @@ bool FOGDomainCoreService::ApplyCoreDurabilityDamage(
             FOGEntityId();
         bJustBroken = true;
     }
-
-    if (!Store.BeginTransaction(
-            OutError))
+    else
     {
-        return false;
+        FOGLargeNumber Remaining;
+        if (!FOGLargeNumber::TrySubtract(Core.CurrentDurability, Damage, Remaining))
+        {
+            OutError = TEXT("Domain Core durability subtraction exceeded the exact representation.");
+            return Abort();
+        }
+        Core.CurrentDurability = MoveTemp(Remaining);
     }
 
     if (!Store.UpsertDomainCore(

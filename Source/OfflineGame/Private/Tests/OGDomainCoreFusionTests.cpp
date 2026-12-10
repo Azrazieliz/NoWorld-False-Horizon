@@ -7,6 +7,7 @@
 #include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
+#include "sqlite/sqlite3.h"
 
 namespace
 {
@@ -135,10 +136,10 @@ bool FOGDomainCoreFusionLineageTest::RunTest(
             DatabasePath,
             Error));
     TestEqual(
-        TEXT("Schema version is 14"),
+        TEXT("Schema version is 15"),
         Store.GetSchemaVersion(
             Error),
-        14);
+        15);
 
     const FOGEntityId RulerId =
         FOGEntityId::NewId();
@@ -752,6 +753,107 @@ bool FOGDomainCoreWideFusionOrdinalTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Both wide ordinals survive restart and sort canonically"),
         Store.ListDomainCoreFusionsForResult(Absorber, History, Error) &&
         History.Num() == 2 && History[0].SequenceOrdinal == Wide && History[1].SequenceOrdinal == Wide + 1);
+    return Finish(true);
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FOGDomainCoreExactDurabilityTest,
+    "OfflineGame.DomainCore.Durability.ExactAccumulationAndRestart",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FOGDomainCoreExactDurabilityTest::RunTest(const FString& Parameters)
+{
+    const FString Directory = MakeDomainCoreTestDirectory();
+    const FString Path = FPaths::Combine(Directory, TEXT("exact-core.db"));
+    IFileManager::Get().MakeDirectory(*Directory, true);
+    FOGSQLiteWorldStore Store;
+    FString Error;
+    auto Finish = [&](bool bOk)
+    {
+        Store.Close();
+        IFileManager::Get().DeleteDirectory(*Directory, false, true);
+        return bOk;
+    };
+    const FOGEntityId Ruler = FOGEntityId::NewId();
+    const FOGEntityId Territory = FOGEntityId::NewId();
+    const FOGEntityId CoreId = FOGEntityId::NewId();
+    FOGDomainCoreRecord Core = MakeAwakenedCore(CoreId, Territory, Ruler,
+        FOGContentId(TEXT("test:concept.durability")), 1, 1000);
+    const FOGLargeNumber Initial(1, 15);
+    const FOGLargeNumber Unit = FOGLargeNumber::FromInt64(1);
+    Core.CurrentDurability = Initial;
+    Core.MaxDurability = Initial;
+    FOGDomainCoreService Service(Store);
+    if (!TestTrue(TEXT("Create canonical Core and activate its heart"),
+        Store.Open(Path, Error) && PersistCoreTestRuler(Store, Ruler, Error) &&
+        PersistCoreTestTerritory(Store, Ruler, FOGEntityId::NewId(), Territory, Error) &&
+        Store.UpsertDomainCore(Core, 10, Error) && Service.ActivateAwakenedCoreAsHeart(CoreId, 10, Error)))
+        return Finish(false);
+    Store.Close();
+
+    // Reconstruct the preceding physical schema in this disposable fixture.
+    // The test then exercises the real migration, not an imitation of it.
+    sqlite3* Raw = nullptr;
+    FTCHARToUTF8 PathUtf8(*Path);
+    bool bLegacy = false;
+    if (sqlite3_open_v2(PathUtf8.Get(), &Raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK)
+    {
+        bLegacy = sqlite3_exec(Raw,
+            "BEGIN; ALTER TABLE domain_cores DROP COLUMN durability_exact; "
+            "ALTER TABLE domain_cores DROP COLUMN max_durability_exact; "
+            "DELETE FROM schema_migrations WHERE version=15; COMMIT;",
+            nullptr, nullptr, nullptr) == SQLITE_OK;
+    }
+    if (Raw) sqlite3_close(Raw);
+    if (!TestTrue(TEXT("Reconstruct schema 14 fixture"), bLegacy) ||
+        !TestTrue(TEXT("Run real schema 15 migration"), Store.Open(Path, Error)))
+        return Finish(false);
+    bool bFound = false;
+    FOGDomainCoreRecord Loaded;
+    if (!TestTrue(TEXT("Migration preserves the historical numeric meaning"),
+        Store.TryReadDomainCore(CoreId, bFound, Loaded, Error) && bFound &&
+        Loaded.CurrentDurability == Initial && Loaded.MaxDurability == Initial))
+        return Finish(false);
+
+    FOGLargeNumber Expected;
+    if (!TestTrue(TEXT("Calculate exact one-unit residual"),
+        FOGLargeNumber::TrySubtract(Initial, Unit, Expected)))
+        return Finish(false);
+    if (!TestTrue(TEXT("Sub-projection damage is committed"),
+        Service.ApplyCoreDurabilityDamage(CoreId, Unit, 11, Error) &&
+        Store.TryReadDomainCore(CoreId, bFound, Loaded, Error) && bFound &&
+        Loaded.CurrentDurability == Expected &&
+        Loaded.CurrentDurability.RoundedProjection() == Initial &&
+        Loaded.MaxDurability == Initial))
+        return Finish(false);
+    FOGTerritoryDomainStateRecord Heart;
+    TestTrue(TEXT("Exact damage below display resolution damages the heart"),
+        Store.TryReadTerritoryDomainState(Territory, bFound, Heart, Error) && bFound &&
+        Heart.DomainState == FName(TEXT("damaged")));
+    Store.Close();
+
+    if (!TestTrue(TEXT("Exact damage survives reopen"), Store.Open(Path, Error) &&
+        Store.TryReadDomainCore(CoreId, bFound, Loaded, Error) && bFound &&
+        Loaded.CurrentDurability == Expected))
+        return Finish(false);
+    FOGLargeNumber Second;
+    if (!TestTrue(TEXT("Calculate second exact residual"),
+        FOGLargeNumber::TrySubtract(Expected, Unit, Second)))
+        return Finish(false);
+    if (!TestTrue(TEXT("Repeated damage accumulates exactly"),
+        Service.ApplyCoreDurabilityDamage(CoreId, Unit, 12, Error) &&
+        Store.TryReadDomainCore(CoreId, bFound, Loaded, Error) && bFound &&
+        Loaded.CurrentDurability == Second))
+        return Finish(false);
+    TestTrue(TEXT("Exact lethal damage clears the Core without underflow"),
+        Service.ApplyCoreDurabilityDamage(CoreId, Second, 13, Error) &&
+        Store.TryReadDomainCore(CoreId, bFound, Loaded, Error) && bFound &&
+        Loaded.CurrentDurability.IsZero() && Loaded.Lifecycle == EOGDomainCoreLifecycle::Broken &&
+        !Loaded.ControllerRulerId.IsValid());
+    FString Report;
+    TestTrue(TEXT("Migrated and changed state passes application validation"),
+        Store.RunApplicationValidation(Report, Error));
     return Finish(true);
 }
 
