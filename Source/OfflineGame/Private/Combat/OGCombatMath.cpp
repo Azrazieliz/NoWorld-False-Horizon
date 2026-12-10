@@ -1,5 +1,6 @@
 #include "Combat/OGCombatMath.h"
 #include "Math/OGDeterministicPowerOfTwo.h"
+#include "Math/OGWideDecimalTerm.h"
 
 namespace
 {
@@ -8,19 +9,10 @@ namespace
 // a floating-point conversion, overflowing an aligned sum, or imposing a
 // new minimum damage factor. Only the existing number type's representable
 // exponent range limits the result.
-FOGLargeNumber PositiveMitigationRatio(
-    const FOGLargeNumber& Reference,
-    const FOGLargeNumber& EffectiveDefense)
+FOGLargeNumber PositiveMitigationRatio(uint64 a,uint64 b,int64 Delta)
 {
-    FOGLargeNumber A = Reference;
-    FOGLargeNumber B = EffectiveDefense;
-    A.Normalize();
-    B.Normalize();
-    const uint64 a = static_cast<uint64>(A.Significand);
-    const uint64 b = static_cast<uint64>(B.Significand);
     constexpr uint64 MinMantissa =
         static_cast<uint64>(FOGLargeNumber::MinNormalizedAbs);
-    const int64 Delta = static_cast<int64>(A.Exponent10) - B.Exponent10;
 
     // At this separation a positive reference dominates the denominator
     // sufficiently for the existing nine-digit rounding to yield exactly 1.
@@ -280,21 +272,29 @@ FOGLargeNumber FOGCombatMath::ResolveDefenseMultiplier(
     // The caller must supply the skill's positive authored reference; no universal fallback.
     if (DefenseReference.GetSign()<=0) return FOGLargeNumber();
     const int64 Remaining=10000LL-static_cast<int64>(DefensePenetrationBps);
-    const auto Effective=FOGLargeNumber::Multiply(DefenderDefense,FOGLargeNumber(Remaining,-4));
-    if (Effective.GetSign()==0) return FOGLargeNumber::FromInt64(1);
-    if (Effective.GetSign()>0) return PositiveMitigationRatio(DefenseReference,Effective);
+    auto Defense=DefenderDefense; Defense.Normalize();
+    if (Defense.IsZero() || Remaining==0) return FOGLargeNumber::FromInt64(1);
 
-    auto Magnitude=Effective; Magnitude.Significand=-Magnitude.Significand; Magnitude.Normalize();
+    // Keep the exact integer basis-point product until its single nine-digit
+    // normalization. Do not materialize the effective defense in the bounded
+    // persistent exponent type: both a very large and a subnormal defense
+    // can still have an ordinary representable ratio to its reference.
+    const bool bNegative=(Defense.Significand<0)!=(Remaining<0);
+    const uint64 Coefficient=static_cast<uint64>(Defense.Significand<0?-Defense.Significand:Defense.Significand);
+    const uint64 Scalar=static_cast<uint64>(Remaining<0?-Remaining:Remaining);
+    const auto Effective=OGWideDecimalTerm::Normalize(Coefficient*Scalar,
+        static_cast<int64>(Defense.Exponent10)-4);
     auto Reference=DefenseReference; Reference.Normalize();
+    const auto Ref=OGWideDecimalTerm::Normalize(static_cast<uint64>(Reference.Significand),Reference.Exponent10);
+    if (!bNegative) return PositiveMitigationRatio(Ref.Coefficient,Effective.Coefficient,Ref.Exponent-Effective.Exponent);
     const auto Factor=OGDeterministicPowerOfTwo::Evaluate(
-        static_cast<uint64>(Magnitude.Significand),static_cast<uint64>(Reference.Significand),
-        static_cast<int64>(Magnitude.Exponent10)-Reference.Exponent10);
+        Effective.Coefficient,Ref.Coefficient,Effective.Exponent-Ref.Exponent);
     return FOGLargeNumber(Factor.Significand,Factor.Exponent10);
 }
-int32 FOGCombatMath::ResolveDefenseMultiplierBps(
-    const FOGLargeNumber& DefenseReference,const FOGLargeNumber& DefenderDefense,int32 DefensePenetrationBps)
+namespace
 {
-    auto Factor=ResolveDefenseMultiplier(DefenseReference,DefenderDefense,DefensePenetrationBps);
+int32 ProjectDefenseMultiplierBps(const FOGLargeNumber& Factor)
+{
     if (Factor.GetSign()<=0) return 0;
     const int64 Order=static_cast<int64>(Factor.Exponent10)+4;
     if (Order>9) return MAX_int32;
@@ -309,6 +309,13 @@ int32 FOGCombatMath::ResolveDefenseMultiplierBps(
     for (int64 I=0;I<-Order;++I) Divisor*=10;
     const uint64 Rounded=Coefficient/Divisor+((Coefficient%Divisor)>=Divisor-(Coefficient%Divisor)?1:0);
     return static_cast<int32>(Rounded);
+}
+}
+
+int32 FOGCombatMath::ResolveDefenseMultiplierBps(
+    const FOGLargeNumber& DefenseReference,const FOGLargeNumber& DefenderDefense,int32 DefensePenetrationBps)
+{
+    return ProjectDefenseMultiplierBps(ResolveDefenseMultiplier(DefenseReference,DefenderDefense,DefensePenetrationBps));
 }
 
 FOGDamageResolution FOGCombatMath::ResolveDamage(
@@ -350,11 +357,7 @@ FOGDamageResolution FOGCombatMath::ResolveDamage(
     if (Request.DamageType == EOGBaseDamageType::Physical)
     {
         Result.DefenseMultiplier=ResolveDefenseMultiplier(Request.DefenseReference,Defender.Defense,Attacker.DefensePenetrationBps);
-        Result.DefenseMultiplierBps =
-            ResolveDefenseMultiplierBps(
-                Request.DefenseReference,
-                Defender.Defense,
-                Attacker.DefensePenetrationBps);
+        Result.DefenseMultiplierBps=ProjectDefenseMultiplierBps(Result.DefenseMultiplier);
 
         Damage=FOGLargeNumber::Multiply(Damage,Result.DefenseMultiplier);
 

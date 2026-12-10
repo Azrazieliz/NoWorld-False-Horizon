@@ -227,6 +227,24 @@ bool FOGPositiveDefenseScientificPrecisionTest::RunTest(const FString&)
     TestTrue(TEXT("Dominant positive reference rounds to one at existing precision"),
         FOGCombatMath::ResolveDefenseMultiplier(Largest, Ref, 0)
             == FOGLargeNumber::FromInt64(1));
+    const auto Boundary=FOGLargeNumber(500000000,MAX_int32);
+    TestTrue(TEXT("Effective DEF can exceed the persistent exponent without clipping the ratio"),
+        FOGCombatMath::ResolveDefenseMultiplier(Boundary,Boundary,-10000)
+            == FOGLargeNumber(333333333,-9));
+    const auto Tiny=FOGLargeNumber(1,MIN_int32);
+    TestTrue(TEXT("A subnormal effective DEF does not round to the reference before division"),
+        FOGCombatMath::ResolveDefenseMultiplier(Tiny,Tiny,5000)
+            == FOGLargeNumber(666666667,-9));
+    TestTrue(TEXT("Negative effective DEF above the serialized exponent still has the exact relative exponent"),
+        FOGCombatMath::ResolveDefenseMultiplier(Boundary,FOGLargeNumber(-500000000,MAX_int32),-10000)
+            == FOGLargeNumber::FromInt64(4));
+    TestTrue(TEXT("Subnormal negative effective DEF retains its fractional exponent"),
+        FOGCombatMath::ResolveDefenseMultiplier(Tiny,FOGLargeNumber(-1,MIN_int32),5000)
+            == FOGLargeNumber(141421356,-8));
+    TestTrue(TEXT("Extreme penetration retains the exact signed basis-point input until product rounding"),
+        FOGCombatMath::ResolveDefenseMultiplier(FOGLargeNumber(134126396,-3),
+            FOGLargeNumber(200604502,-2),-1499635468)
+            == FOGLargeNumber(445845910,-15));
 
     FOGCombatStats Attacker, Defender;
     Attacker.HitBps = 10000;
