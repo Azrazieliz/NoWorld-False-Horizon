@@ -1,0 +1,65 @@
+// Standalone qualification of the production arithmetic headers.
+// g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -I Source/OfflineGame/Public/Math Scripts/production/qualification/verify_checked_combat_arithmetic.cpp -o /tmp/noworld-arithmetic && /tmp/noworld-arithmetic
+// Requires a compiler supporting __int128 for the independent clock oracle.
+#include "OGCheckedCombatClock.h"
+#include <cassert>
+#include <cstdint>
+#include <iostream>
+#include <random>
+#include <limits>
+
+static void VerifyClocks() {
+    using I=std::int64_t;
+    constexpr I M=std::numeric_limits<I>::max();
+    std::mt19937_64 rng(20261210);
+    unsigned long long checks=0;
+    auto check=[&](I a,I b){
+        I out=123;
+        const __int128 sum=static_cast<__int128>(a)+b;
+        const bool ok=a>=0 && b>=0 && sum<=M;
+        assert(OGCheckedCombatClock::TryAdd(a,b,out)==ok);
+        assert(ok ? static_cast<__int128>(out)==sum : out==123);
+        assert(OGCheckedCombatClock::IsNextActionReady(a,b)==
+            (a>=0 && b>=0 && static_cast<__int128>(a)+1>=b));
+        checks+=3;
+    };
+    I edges[]={std::numeric_limits<I>::min(),-1,0,1,2,2147483647,M/2,M-2,M-1,M};
+    for (auto a:edges) for(auto b:edges) check(a,b);
+    for(int i=0;i<100000;++i){
+        I a=static_cast<I>(rng()&static_cast<std::uint64_t>(M));
+        I b=static_cast<I>(rng()&static_cast<std::uint64_t>(M));
+        check(a,b); check(M-(a%10000),b%10001); check(M-(a%10000),M-(b%10000));
+    }
+    std::cout << checks << " assertions passed\n";
+}
+
+#include "OGWideDecimalTerm.h"
+#include <cassert>
+#include <cstdint>
+#include <iostream>
+#include <random>
+#include <limits>
+#include <string>
+static void VerifyDecimal(){
+ using U=std::uint64_t;using I=std::int64_t;
+ std::mt19937_64 rng(20261210);unsigned checks=0;
+ auto check=[&](U m,I e){
+  auto actual=OGWideDecimalTerm::Normalize(m,e);
+  if(!m){assert(actual.Coefficient==0&&actual.Exponent==0);++checks;return;}
+  auto digits=std::to_string(m);U expected=0;I exponent=e;
+  if(digits.size()>9){
+   expected=std::stoull(digits.substr(0,9));
+   if(digits[9]>='5')++expected;
+   exponent+=digits.size()-9;
+   if(expected==1000000000ULL){expected/=10;++exponent;}
+  }else{expected=std::stoull(digits+std::string(9-digits.size(),'0'));exponent-=9-digits.size();}
+  assert(actual.Coefficient==expected&&actual.Exponent==exponent);++checks;
+ };
+ U edges[]={0,1,5,99999999,100000000,999999999,9999999994ULL,9999999995ULL,9999999996ULL,10000000000ULL,std::numeric_limits<U>::max()};
+ I exps[]={-2147483652LL,-2147483648LL,-100,0,100,2147483647LL,2147483650LL};
+ for(auto m:edges)for(auto e:exps)check(m,e);
+ for(int i=0;i<200000;++i){check(rng(),exps[i%7]);check((rng()%999999999ULL+1)*(rng()%2147493649ULL),exps[i%7]);}
+ std::cout<<checks<<" normalization comparisons passed\n";
+}
+
+int main() { VerifyClocks(); VerifyDecimal(); }
