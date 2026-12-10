@@ -1,6 +1,7 @@
 #include "World/OGFactionWarService.h"
 
 #include "Events/OGWorldEvent.h"
+#include "Misc/ScopeExit.h"
 
 void FOGFactionWarService::CanonicalizeAlliancePair(
     FOGEntityId& InOutA,
@@ -334,6 +335,21 @@ bool FOGFactionWarService::ResolveWar(
         return false;
     }
 
+    // Lock the canonical state used to authorize this change through commit.
+    if (!Store.BeginTransaction(OutError))
+    {
+        return false;
+    }
+    bool bCommitted = false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString RollbackError;
+            Store.RollbackTransaction(RollbackError);
+        }
+    };
+
     bool bFound = false;
     FOGWarRecord War;
 
@@ -363,19 +379,11 @@ bool FOGFactionWarService::ResolveWar(
             ? TEXT("{}")
             : ResolutionJson;
 
-    if (!Store.BeginTransaction(OutError))
-    {
-        return false;
-    }
-
     if (!Store.UpsertWar(
             War,
             War.StartWorldTick,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
@@ -395,20 +403,15 @@ bool FOGFactionWarService::ResolveWar(
             Event,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
     if (!Store.CommitTransaction(
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
+    bCommitted = true;
 
     return true;
 }
@@ -436,6 +439,20 @@ bool FOGFactionWarService::CreateWarFront(
             TEXT("War front creation request is invalid.");
         return false;
     }
+
+    if (!Store.BeginTransaction(OutError))
+    {
+        return false;
+    }
+    bool bCommitted = false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString RollbackError;
+            Store.RollbackTransaction(RollbackError);
+        }
+    };
 
     bool bFound = false;
     FOGWarRecord War;
@@ -483,6 +500,11 @@ bool FOGFactionWarService::CreateWarFront(
         return false;
     }
 
+    if (!Store.CommitTransaction(OutError))
+    {
+        return false;
+    }
+    bCommitted = true;
     OutFrontId =
         Front.FrontId;
     return true;
@@ -564,6 +586,20 @@ bool FOGFactionWarService::IssueWarOrder(
         return false;
     }
 
+    if (!Store.BeginTransaction(OutError))
+    {
+        return false;
+    }
+    bool bCommitted = false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString RollbackError;
+            Store.RollbackTransaction(RollbackError);
+        }
+    };
+
     bool bWarFound = false;
     FOGWarRecord War;
     if (!Store.TryReadWar(
@@ -636,6 +672,11 @@ bool FOGFactionWarService::IssueWarOrder(
         return false;
     }
 
+    if (!Store.CommitTransaction(OutError))
+    {
+        return false;
+    }
+    bCommitted = true;
     OutOrderId =
         Order.OrderId;
     return true;
@@ -659,6 +700,21 @@ bool FOGFactionWarService::RecordWarOrderOutcome(
         return false;
     }
 
+    // Lock the canonical state used to authorize this change through commit.
+    if (!Store.BeginTransaction(OutError))
+    {
+        return false;
+    }
+    bool bCommitted = false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString RollbackError;
+            Store.RollbackTransaction(RollbackError);
+        }
+    };
+
     bool bFound = false;
     FOGWarOrderRecord Order;
     if (!Store.TryReadWarOrder(
@@ -677,6 +733,17 @@ bool FOGFactionWarService::RecordWarOrderOutcome(
         return false;
     }
 
+    TArray<FOGWorldEvent> PreviousOutcomes;
+    if (!Store.ListWorldEvents(OrderId, FName(TEXT("war.order_outcome")), false, 1, PreviousOutcomes, OutError))
+    {
+        return false;
+    }
+    if (WorldTick < Order.IssuedWorldTick || (!PreviousOutcomes.IsEmpty() && WorldTick < PreviousOutcomes[0].WorldTick))
+    {
+        OutError = TEXT("War order outcome cannot predate issuance or a retained outcome.");
+        return false;
+    }
+
     Order.OutcomeState =
         OutcomeState;
     Order.OutcomeJson =
@@ -684,20 +751,11 @@ bool FOGFactionWarService::RecordWarOrderOutcome(
             ? TEXT("{}")
             : OutcomeJson;
 
-    if (!Store.BeginTransaction(
-            OutError))
-    {
-        return false;
-    }
-
     if (!Store.UpsertWarOrder(
             Order,
             Order.IssuedWorldTick,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
@@ -728,20 +786,15 @@ bool FOGFactionWarService::RecordWarOrderOutcome(
             Event,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
     if (!Store.CommitTransaction(
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
+    bCommitted = true;
 
     return true;
 }
@@ -765,6 +818,21 @@ bool FOGFactionWarService::JoinWar(
             TEXT("War join request is invalid.");
         return false;
     }
+
+    // Lock the canonical state used to authorize this change through commit.
+    if (!Store.BeginTransaction(OutError))
+    {
+        return false;
+    }
+    bool bCommitted = false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString RollbackError;
+            Store.RollbackTransaction(RollbackError);
+        }
+    };
 
     bool bFound = false;
     FOGWarRecord War;
@@ -818,12 +886,6 @@ bool FOGFactionWarService::JoinWar(
     History.JoinedWorldTick =
         WorldTick;
 
-    if (!Store.BeginTransaction(
-            OutError))
-    {
-        return false;
-    }
-
     if (!Store.UpsertWar(
             War,
             War.StartWorldTick,
@@ -832,20 +894,15 @@ bool FOGFactionWarService::JoinWar(
             History,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
     if (!Store.CommitTransaction(
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
+    bCommitted = true;
 
     return true;
 }
@@ -868,6 +925,21 @@ bool FOGFactionWarService::LeaveWar(
             TEXT("War leave request is invalid.");
         return false;
     }
+
+    // Lock the canonical state used to authorize this change through commit.
+    if (!Store.BeginTransaction(OutError))
+    {
+        return false;
+    }
+    bool bCommitted = false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString RollbackError;
+            Store.RollbackTransaction(RollbackError);
+        }
+    };
 
     bool bFound = false;
     FOGWarRecord War;
@@ -949,12 +1021,6 @@ bool FOGFactionWarService::LeaveWar(
     War.Participants.RemoveAt(
         RemoveIndex);
 
-    if (!Store.BeginTransaction(
-            OutError))
-    {
-        return false;
-    }
-
     if (!Store.UpsertWar(
             War,
             War.StartWorldTick,
@@ -963,20 +1029,15 @@ bool FOGFactionWarService::LeaveWar(
             *OpenHistory,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
     if (!Store.CommitTransaction(
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
+    bCommitted = true;
 
     return true;
 }

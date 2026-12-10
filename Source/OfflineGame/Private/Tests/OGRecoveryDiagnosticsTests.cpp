@@ -222,7 +222,7 @@ bool FOGMigrationSafeBootstrapPromotionTest::RunTest(const FString& Parameters)
             "ALTER TABLE content_packages DROP COLUMN category;"
             "ALTER TABLE domain_cores DROP COLUMN durability_exact;"
             "ALTER TABLE domain_cores DROP COLUMN max_durability_exact;"
-            "DELETE FROM schema_migrations WHERE version = 15;"
+            "DELETE FROM schema_migrations WHERE version >= 15;"
             "DELETE FROM schema_migrations WHERE version = 14;"
             "DROP TABLE IF EXISTS heroic_records;"
             "DROP TABLE IF EXISTS character_adult_runtime_state;"
@@ -318,8 +318,8 @@ bool FOGMigrationSafeBootstrapPromotionTest::RunTest(const FString& Parameters)
         FOGSQLiteWorldStore Store;
         TestTrue(TEXT("Open promoted authoritative database"),
             Store.Open(DatabasePath, Error));
-        TestEqual(TEXT("Promoted schema is 15"),
-            Store.GetSchemaVersion(Error), 15);
+        TestEqual(TEXT("Promoted schema is current"),
+            Store.GetSchemaVersion(Error), FOGSQLiteWorldStore::LatestSchemaVersion());
 
         bool bFound = false;
         FName Kind = NAME_None;
@@ -393,7 +393,7 @@ bool FOGMigrationSafeBootstrapFailureTest::RunTest(const FString& Parameters)
             "ALTER TABLE reports DROP COLUMN category;"
             "ALTER TABLE domain_cores DROP COLUMN durability_exact;"
             "ALTER TABLE domain_cores DROP COLUMN max_durability_exact;"
-            "DELETE FROM schema_migrations WHERE version = 15;"
+            "DELETE FROM schema_migrations WHERE version >= 15;"
             "DELETE FROM schema_migrations WHERE version = 14;",
             Error));
 
@@ -555,7 +555,7 @@ bool FOGManifestation0007LegacyFanOutTest::RunTest(const FString& Parameters)
             "ALTER TABLE content_packages DROP COLUMN category;"
             "ALTER TABLE domain_cores DROP COLUMN durability_exact;"
             "ALTER TABLE domain_cores DROP COLUMN max_durability_exact;"
-            "DELETE FROM schema_migrations WHERE version = 15;"
+            "DELETE FROM schema_migrations WHERE version >= 15;"
             "DELETE FROM schema_migrations WHERE version = 14;"
             "DROP TABLE IF EXISTS heroic_records;"
             "DROP TABLE IF EXISTS character_adult_runtime_state;"
@@ -781,9 +781,9 @@ bool FOGTerritory0008LegacyProjectionMigrationTest::RunTest(
                 DatabasePath,
                 Error));
         TestEqual(
-            TEXT("Fixture begins at schema 15"),
+            TEXT("Fixture begins at the current schema"),
             Store.GetSchemaVersion(Error),
-            15);
+            FOGSQLiteWorldStore::LatestSchemaVersion());
 
         TestTrue(
             TEXT("Persist legacy Ruler"),
@@ -875,7 +875,7 @@ bool FOGTerritory0008LegacyProjectionMigrationTest::RunTest(
             "ALTER TABLE content_packages DROP COLUMN category;"
             "ALTER TABLE domain_cores DROP COLUMN durability_exact;"
             "ALTER TABLE domain_cores DROP COLUMN max_durability_exact;"
-            "DELETE FROM schema_migrations WHERE version = 15;"
+            "DELETE FROM schema_migrations WHERE version >= 15;"
             "DELETE FROM schema_migrations WHERE version = 14;"
             "DROP TABLE IF EXISTS heroic_records;"
             "DROP TABLE IF EXISTS character_adult_runtime_state;"
@@ -1109,10 +1109,10 @@ bool FOGDomainHeart0009LegacyProjectionMigrationTest::RunTest(
                 DatabasePath,
                 Error));
         TestEqual(
-            TEXT("Fixture begins at schema 15"),
+            TEXT("Fixture begins at the current schema"),
             Store.GetSchemaVersion(
                 Error),
-            15);
+            FOGSQLiteWorldStore::LatestSchemaVersion());
 
         TestTrue(
             TEXT("Persist Ruler"),
@@ -1296,7 +1296,7 @@ bool FOGDomainHeart0009LegacyProjectionMigrationTest::RunTest(
             "ALTER TABLE content_packages DROP COLUMN category;"
             "ALTER TABLE domain_cores DROP COLUMN durability_exact;"
             "ALTER TABLE domain_cores DROP COLUMN max_durability_exact;"
-            "DELETE FROM schema_migrations WHERE version = 15;"
+            "DELETE FROM schema_migrations WHERE version >= 15;"
             "DELETE FROM schema_migrations WHERE version = 14;"
             "DROP TABLE IF EXISTS heroic_records;"
             "DROP TABLE IF EXISTS character_adult_runtime_state;"
@@ -1518,10 +1518,10 @@ bool FOGProgression0010LegacyProjectionMigrationTest::RunTest(
                 DatabasePath,
                 Error));
         TestEqual(
-            TEXT("Fixture begins at schema 15"),
+            TEXT("Fixture begins at the current schema"),
             Store.GetSchemaVersion(
                 Error),
-            15);
+            FOGSQLiteWorldStore::LatestSchemaVersion());
 
         TestTrue(
             TEXT("Persist legacy Ruler"),
@@ -1579,7 +1579,7 @@ bool FOGProgression0010LegacyProjectionMigrationTest::RunTest(
             "ALTER TABLE content_packages DROP COLUMN category;"
             "ALTER TABLE domain_cores DROP COLUMN durability_exact;"
             "ALTER TABLE domain_cores DROP COLUMN max_durability_exact;"
-            "DELETE FROM schema_migrations WHERE version = 15;"
+            "DELETE FROM schema_migrations WHERE version >= 15;"
             "DELETE FROM schema_migrations WHERE version = 14;"
             "DROP TABLE IF EXISTS heroic_records;"
             "DROP TABLE IF EXISTS character_adult_runtime_state;"
@@ -1763,10 +1763,10 @@ bool FOGRealityTime0011NonFabricatingMigrationTest::RunTest(
                 DatabasePath,
                 Error));
         TestEqual(
-            TEXT("Fixture begins at schema 15"),
+            TEXT("Fixture begins at the current schema"),
             Store.GetSchemaVersion(
                 Error),
-            15);
+            FOGSQLiteWorldStore::LatestSchemaVersion());
         TestTrue(
             TEXT("Persist pre-0011 world-like marker"),
             Store.UpsertEntity(
@@ -1795,7 +1795,7 @@ bool FOGRealityTime0011NonFabricatingMigrationTest::RunTest(
             "ALTER TABLE content_packages DROP COLUMN category;"
             "ALTER TABLE domain_cores DROP COLUMN durability_exact;"
             "ALTER TABLE domain_cores DROP COLUMN max_durability_exact;"
-            "DELETE FROM schema_migrations WHERE version = 15;"
+            "DELETE FROM schema_migrations WHERE version >= 15;"
             "DELETE FROM schema_migrations WHERE version = 14;"
             "DROP TABLE IF EXISTS heroic_records;"
             "DROP TABLE IF EXISTS character_adult_runtime_state;"
@@ -1963,10 +1963,10 @@ bool FOGStrategy0012LegacyProjectionMigrationTest::RunTest(
                 DatabasePath,
                 Error));
         TestEqual(
-            TEXT("Fixture begins at schema 15"),
+            TEXT("Fixture begins at the current schema"),
             Store.GetSchemaVersion(
                 Error),
-            15);
+            FOGSQLiteWorldStore::LatestSchemaVersion());
 
         TestTrue(
             TEXT("Persist legacy Dispatch owner"),
@@ -2118,7 +2118,7 @@ bool FOGStrategy0012LegacyProjectionMigrationTest::RunTest(
             "ALTER TABLE content_packages DROP COLUMN category;"
             "ALTER TABLE domain_cores DROP COLUMN durability_exact;"
             "ALTER TABLE domain_cores DROP COLUMN max_durability_exact;"
-            "DELETE FROM schema_migrations WHERE version = 15;"
+            "DELETE FROM schema_migrations WHERE version >= 15;"
             "DELETE FROM schema_migrations WHERE version = 14;"
             "DROP TABLE IF EXISTS heroic_records;"
             "DROP TABLE IF EXISTS character_adult_runtime_state;"
@@ -2179,7 +2179,7 @@ bool FOGStrategy0012LegacyProjectionMigrationTest::RunTest(
     {
         FOGSQLiteWorldStore Store;
         TestTrue(
-            TEXT("Open migrated schema-15 database"),
+            TEXT("Open database migrated to the current schema"),
             Store.Open(
                 DatabasePath,
                 Error));
@@ -2299,10 +2299,10 @@ bool FOGItemsKnowledge0013NonFabricatingMigrationTest::RunTest(
                 DatabasePath,
                 Error));
         TestEqual(
-            TEXT("Fixture begins at schema 13"),
+            TEXT("Fixture begins at the current schema"),
             Store.GetSchemaVersion(
                 Error),
-            15);
+            FOGSQLiteWorldStore::LatestSchemaVersion());
 
         TestTrue(
             TEXT("Persist knowledge owner"),
@@ -2358,7 +2358,7 @@ bool FOGItemsKnowledge0013NonFabricatingMigrationTest::RunTest(
             "ALTER TABLE content_packages DROP COLUMN category;"
             "ALTER TABLE domain_cores DROP COLUMN durability_exact;"
             "ALTER TABLE domain_cores DROP COLUMN max_durability_exact;"
-            "DELETE FROM schema_migrations WHERE version = 15;"
+            "DELETE FROM schema_migrations WHERE version >= 15;"
             "DELETE FROM schema_migrations WHERE version = 14;"
             "DROP TABLE IF EXISTS heroic_records;"
             "DROP TABLE IF EXISTS character_adult_runtime_state;"
@@ -2402,7 +2402,7 @@ bool FOGItemsKnowledge0013NonFabricatingMigrationTest::RunTest(
     {
         FOGSQLiteWorldStore Store;
         TestTrue(
-            TEXT("Open migrated schema-15 database"),
+            TEXT("Open database migrated to the current schema"),
             Store.Open(
                 DatabasePath,
                 Error));
@@ -2510,10 +2510,10 @@ bool FOGPackagesReports0014NonFabricatingMigrationTest::RunTest(
                 DatabasePath,
                 Error));
         TestEqual(
-            TEXT("Fixture begins at schema 15"),
+            TEXT("Fixture begins at the current schema"),
             Store.GetSchemaVersion(
                 Error),
-            15);
+            FOGSQLiteWorldStore::LatestSchemaVersion());
 
         TestTrue(
             TEXT("Persist legacy package row"),
@@ -2592,7 +2592,7 @@ bool FOGPackagesReports0014NonFabricatingMigrationTest::RunTest(
             "ALTER TABLE content_packages DROP COLUMN category;"
             "ALTER TABLE domain_cores DROP COLUMN durability_exact;"
             "ALTER TABLE domain_cores DROP COLUMN max_durability_exact;"
-            "DELETE FROM schema_migrations WHERE version = 15;"
+            "DELETE FROM schema_migrations WHERE version >= 15;"
             "DELETE FROM schema_migrations WHERE version = 14;",
             Error));
 
@@ -2619,7 +2619,7 @@ bool FOGPackagesReports0014NonFabricatingMigrationTest::RunTest(
     {
         FOGSQLiteWorldStore Store;
         TestTrue(
-            TEXT("Open migrated schema-15 database"),
+            TEXT("Open database migrated to the current schema"),
             Store.Open(
                 DatabasePath,
                 Error));

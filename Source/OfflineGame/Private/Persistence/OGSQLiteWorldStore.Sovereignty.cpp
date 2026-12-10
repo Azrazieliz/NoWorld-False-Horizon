@@ -56,6 +56,11 @@ bool BindOptionalSovereigntyTick(
             Index) == SQLITE_OK;
 }
 
+bool IsProjectionTickValid(bool bPresent, int64 Tick, int64 UpdatedTick)
+{
+    return !bPresent || (Tick >= 0 && Tick <= UpdatedTick);
+}
+
 uint32 ReadSovereigntyDigestWord(
     const uint8* Digest)
 {
@@ -121,7 +126,7 @@ bool ReadValidationCount(
             nullptr) != SQLITE_OK)
     {
         OutError =
-            TEXT("Failed to prepare migration 0008 validation query.");
+            TEXT("Failed to prepare sovereignty migration validation query.");
         return false;
     }
 
@@ -130,7 +135,7 @@ bool ReadValidationCount(
     if (Step != SQLITE_ROW)
     {
         OutError =
-            TEXT("Failed to execute migration 0008 validation query.");
+            TEXT("Failed to execute sovereignty migration validation query.");
         sqlite3_finalize(Statement);
         return false;
     }
@@ -343,8 +348,14 @@ bool FOGSQLiteWorldStore::UpsertTerritoryClaim(
         Claim.ControlState.IsNone() ||
         Claim.ControlStrengthBps < 0 ||
         Claim.ControlStrengthBps > 10000 ||
-        Claim.ClaimStartWorldTick < 0 ||
+        CreatedWorldTick < 0 || Claim.ClaimStartWorldTick < CreatedWorldTick ||
         Claim.UpdatedWorldTick < Claim.ClaimStartWorldTick ||
+        (Claim.bHasEffectiveControlStart &&
+         (Claim.EffectiveControlStartWorldTick < Claim.ClaimStartWorldTick ||
+          Claim.EffectiveControlStartWorldTick > Claim.UpdatedWorldTick)) ||
+        (Claim.bHasDisplacedWorldTick &&
+         (Claim.DisplacedWorldTick < Claim.ClaimStartWorldTick || Claim.DisplacedWorldTick > Claim.UpdatedWorldTick ||
+          (Claim.bHasEffectiveControlStart && Claim.DisplacedWorldTick < Claim.EffectiveControlStartWorldTick))) ||
         (Claim.bHasReclaimDeadline &&
          (!Claim.bHasDisplacedWorldTick ||
           Claim.ReclaimDeadlineWorldTick <
@@ -355,29 +366,34 @@ bool FOGSQLiteWorldStore::UpsertTerritoryClaim(
         return false;
     }
 
-    const bool bOwnTransaction =
-        !bTransactionActive;
-    if (bOwnTransaction &&
-        !BeginTransaction(OutError))
+    if (!BeginTransaction(OutError))
     {
         return false;
     }
 
     auto Fail =
-        [this, bOwnTransaction, &OutError](
+        [this, &OutError](
             const FString& Error)
         {
             OutError = Error;
-            if (bOwnTransaction)
-            {
-                FString RollbackError;
-                RollbackTransaction(
-                    RollbackError);
-            }
+            FString RollbackError;
+            RollbackTransaction(RollbackError);
             return false;
         };
 
     FString Error;
+    bool bEntityFound = false;
+    FName ExistingKind;
+    FString ExistingState;
+    int64 Revision = 0;
+    if (!TryReadEntity(Claim.ClaimId, bEntityFound, ExistingKind, ExistingState, Revision, Error))
+    {
+        return Fail(Error);
+    }
+    if (bEntityFound && ExistingKind != FName(TEXT("territory_claim")))
+    {
+        return Fail(TEXT("Territory claim cannot reuse an entity ID of another kind."));
+    }
     if (!UpsertEntity(
             Claim.ClaimId,
             TEXT("territory_claim"),
@@ -397,17 +413,21 @@ bool FOGSQLiteWorldStore::UpsertTerritoryClaim(
         "reclaim_deadline_world_tick, updated_world_tick, state_json"
         ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(claim_entity_id) DO UPDATE SET "
-        "territory_entity_id = excluded.territory_entity_id, "
-        "ruler_entity_id = excluded.ruler_entity_id, "
         "claim_kind = excluded.claim_kind, "
         "control_state = excluded.control_state, "
         "control_strength_bps = excluded.control_strength_bps, "
-        "claim_start_world_tick = excluded.claim_start_world_tick, "
         "effective_control_start_world_tick = excluded.effective_control_start_world_tick, "
         "displaced_world_tick = excluded.displaced_world_tick, "
         "reclaim_deadline_world_tick = excluded.reclaim_deadline_world_tick, "
         "updated_world_tick = excluded.updated_world_tick, "
-        "state_json = excluded.state_json;";
+        "state_json = excluded.state_json "
+        "WHERE territory_claims.territory_entity_id = excluded.territory_entity_id "
+        "AND territory_claims.ruler_entity_id = excluded.ruler_entity_id "
+        "AND territory_claims.claim_start_world_tick = excluded.claim_start_world_tick "
+        "AND territory_claims.updated_world_tick <= excluded.updated_world_tick "
+        "AND (lower(territory_claims.control_state) <> 'lost' "
+        "OR lower(excluded.control_state) NOT IN ('controlled', 'effective') "
+        "OR excluded.effective_control_start_world_tick >= territory_claims.updated_world_tick);";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -475,13 +495,15 @@ bool FOGSQLiteWorldStore::UpsertTerritoryClaim(
                 ? TEXT("{}")
                 : Claim.StateJson);
 
-    const bool bSucceeded =
-        bBound &&
-        sqlite3_step(Statement) == SQLITE_DONE;
-    const FString SqlError =
-        bSucceeded
-            ? FString()
+    const bool bExecuted = bBound && sqlite3_step(Statement) == SQLITE_DONE;
+    const bool bSucceeded = bExecuted && sqlite3_changes(Database) == 1;
+    FString SqlError;
+    if (!bSucceeded)
+    {
+        SqlError = bExecuted
+            ? TEXT("Territory claim conflicts with its existing identity or chronology.")
             : LastError(TEXT("Upsert Territory claim"));
+    }
     sqlite3_finalize(Statement);
 
     if (!bSucceeded)
@@ -489,8 +511,7 @@ bool FOGSQLiteWorldStore::UpsertTerritoryClaim(
         return Fail(SqlError);
     }
 
-    if (bOwnTransaction &&
-        !CommitTransaction(OutError))
+    if (!CommitTransaction(OutError))
     {
         FString RollbackError;
         RollbackTransaction(RollbackError);
@@ -908,11 +929,23 @@ bool FOGSQLiteWorldStore::UpsertRulerSovereigntyState(
             State.CurrentTitle) ||
         !IsUniversalSovereigntyTitle(
             State.HistoricalPeakTitle) ||
-        State.UpdatedWorldTick < 0)
+        State.UpdatedWorldTick < 0 ||
+        !IsProjectionTickValid(State.bHasContinuousControlStart,
+            State.ContinuousControlStartWorldTick, State.UpdatedWorldTick) ||
+        !IsProjectionTickValid(State.bHasLastEffectiveControlTick,
+            State.LastEffectiveControlWorldTick, State.UpdatedWorldTick))
     {
         OutError =
-            TEXT("Ruler sovereignty state must use only the universal Ruler/Overlord titles (or internal 'none' sentinel).");
+            TEXT("Ruler sovereignty state has an invalid ID, universal title or chronology.");
         return false;
+    }
+
+    // Both the supplied history and any observed current title witness the peak.
+    FName PeakTitle = State.HistoricalPeakTitle;
+    if (State.CurrentTitle == FName(TEXT("overlord")) ||
+        (PeakTitle.IsNone() && State.CurrentTitle == FName(TEXT("ruler"))))
+    {
+        PeakTitle = State.CurrentTitle;
     }
 
     sqlite3_stmt* Statement = nullptr;
@@ -924,11 +957,22 @@ bool FOGSQLiteWorldStore::UpsertRulerSovereigntyState(
         ") VALUES(?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(ruler_entity_id) DO UPDATE SET "
         "current_title = excluded.current_title, "
-        "historical_peak_title = excluded.historical_peak_title, "
+        "historical_peak_title = CASE "
+        "WHEN lower(ruler_sovereignty_state.historical_peak_title) = 'overlord' "
+        "OR lower(ruler_sovereignty_state.current_title) = 'overlord' "
+        "OR excluded.historical_peak_title = 'overlord' THEN 'overlord' "
+        "WHEN lower(ruler_sovereignty_state.historical_peak_title) = 'ruler' "
+        "OR lower(ruler_sovereignty_state.current_title) = 'ruler' "
+        "OR excluded.historical_peak_title = 'ruler' THEN 'ruler' ELSE 'none' END, "
         "continuous_control_start_world_tick = excluded.continuous_control_start_world_tick, "
-        "last_effective_control_world_tick = excluded.last_effective_control_world_tick, "
+        "last_effective_control_world_tick = CASE "
+        "WHEN ruler_sovereignty_state.last_effective_control_world_tick IS NULL "
+        "OR excluded.last_effective_control_world_tick > ruler_sovereignty_state.last_effective_control_world_tick "
+        "THEN excluded.last_effective_control_world_tick "
+        "ELSE ruler_sovereignty_state.last_effective_control_world_tick END, "
         "scope_state_json = excluded.scope_state_json, "
-        "updated_world_tick = excluded.updated_world_tick;";
+        "updated_world_tick = excluded.updated_world_tick "
+        "WHERE excluded.updated_world_tick >= ruler_sovereignty_state.updated_world_tick;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -950,11 +994,11 @@ bool FOGSQLiteWorldStore::UpsertRulerSovereigntyState(
         BindSovereigntyText(
             Statement,
             2,
-            State.CurrentTitle.ToString()) &&
+            State.CurrentTitle.ToString().ToLower()) &&
         BindSovereigntyText(
             Statement,
             3,
-            State.HistoricalPeakTitle.ToString()) &&
+            PeakTitle.ToString().ToLower()) &&
         BindOptionalSovereigntyTick(
             Statement,
             4,
@@ -976,13 +1020,13 @@ bool FOGSQLiteWorldStore::UpsertRulerSovereigntyState(
             7,
             State.UpdatedWorldTick) == SQLITE_OK;
 
-    const bool bSucceeded =
-        bBound &&
-        sqlite3_step(Statement) == SQLITE_DONE;
+    const bool bExecuted = bBound && sqlite3_step(Statement) == SQLITE_DONE;
+    const bool bSucceeded = bExecuted && sqlite3_changes(Database) == 1;
     if (!bSucceeded)
     {
-        OutError =
-            LastError(TEXT("Upsert sovereignty state"));
+        OutError = bExecuted
+            ? TEXT("Sovereignty projection predates the current canonical state.")
+            : LastError(TEXT("Upsert sovereignty state"));
     }
 
     sqlite3_finalize(Statement);
@@ -1102,8 +1146,18 @@ bool FOGSQLiteWorldStore::UpsertRulerGachaAccess(
 
     if (!Access.RulerId.IsValid() ||
         Access.UpdatedWorldTick < 0 ||
-        (Access.bPermanentlyUnlocked &&
-         !Access.bHasUnlockedWorldTick))
+        Access.bPermanentlyUnlocked != Access.bHasUnlockedWorldTick ||
+        !IsProjectionTickValid(Access.bHasQualificationStart,
+            Access.QualificationStartWorldTick, Access.UpdatedWorldTick) ||
+        !IsProjectionTickValid(Access.bHasQualificationSuspendedTick,
+            Access.QualificationSuspendedWorldTick, Access.UpdatedWorldTick) ||
+        !IsProjectionTickValid(Access.bHasUnlockedWorldTick,
+            Access.UnlockedWorldTick, Access.UpdatedWorldTick) ||
+        (Access.bHasQualificationSuspendedTick &&
+         (!Access.bHasQualificationStart ||
+          Access.QualificationSuspendedWorldTick < Access.QualificationStartWorldTick)) ||
+        (Access.bHasQualificationStart && Access.bHasUnlockedWorldTick &&
+         Access.UnlockedWorldTick < Access.QualificationStartWorldTick))
     {
         OutError =
             TEXT("Ruler gacha access state is invalid.");
@@ -1118,11 +1172,15 @@ bool FOGSQLiteWorldStore::UpsertRulerGachaAccess(
         "permanently_unlocked, updated_world_tick"
         ") VALUES(?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(ruler_entity_id) DO UPDATE SET "
-        "qualification_start_world_tick = excluded.qualification_start_world_tick, "
-        "qualification_suspended_world_tick = excluded.qualification_suspended_world_tick, "
-        "unlocked_world_tick = excluded.unlocked_world_tick, "
-        "permanently_unlocked = excluded.permanently_unlocked, "
-        "updated_world_tick = excluded.updated_world_tick;";
+        "qualification_start_world_tick = CASE WHEN ruler_gacha_access.permanently_unlocked = 1 "
+        "THEN ruler_gacha_access.qualification_start_world_tick ELSE excluded.qualification_start_world_tick END, "
+        "qualification_suspended_world_tick = CASE WHEN ruler_gacha_access.permanently_unlocked = 1 "
+        "THEN ruler_gacha_access.qualification_suspended_world_tick ELSE excluded.qualification_suspended_world_tick END, "
+        "unlocked_world_tick = CASE WHEN ruler_gacha_access.permanently_unlocked = 1 "
+        "THEN ruler_gacha_access.unlocked_world_tick ELSE excluded.unlocked_world_tick END, "
+        "permanently_unlocked = max(ruler_gacha_access.permanently_unlocked, excluded.permanently_unlocked), "
+        "updated_world_tick = excluded.updated_world_tick "
+        "WHERE excluded.updated_world_tick >= ruler_gacha_access.updated_world_tick;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -1167,13 +1225,13 @@ bool FOGSQLiteWorldStore::UpsertRulerGachaAccess(
             6,
             Access.UpdatedWorldTick) == SQLITE_OK;
 
-    const bool bSucceeded =
-        bBound &&
-        sqlite3_step(Statement) == SQLITE_DONE;
+    const bool bExecuted = bBound && sqlite3_step(Statement) == SQLITE_DONE;
+    const bool bSucceeded = bExecuted && sqlite3_changes(Database) == 1;
     if (!bSucceeded)
     {
-        OutError =
-            LastError(TEXT("Upsert gacha-access state"));
+        OutError = bExecuted
+            ? TEXT("Gacha-access projection predates the current canonical state.")
+            : LastError(TEXT("Upsert gacha-access state"));
     }
 
     sqlite3_finalize(Statement);
@@ -1694,6 +1752,46 @@ bool FOGSQLiteWorldStore::ValidateTerritorySovereigntyMigration0008(
         OutError = FString::Printf(
             TEXT("Migration 0008 would retroactively revoke gacha access for %d legacy Rulers."),
             UngrantedLegacyGachaRows);
+        return false;
+    }
+
+    return true;
+}
+
+bool FOGSQLiteWorldStore::ValidateCanonicalAuthorityMigration0016(FString& OutError) const
+{
+    OutError.Reset();
+    int32 GuardCount = 0;
+    if (!ReadValidationCount(Database,
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name IN ("
+            "'retain_gacha_unlock_history', 'retain_sovereignty_peak', 'retain_war_front_origin', "
+            "'validate_war_objective_front_insert', 'validate_war_objective_front_update', "
+            "'validate_war_order_front_insert', 'validate_war_order_front_update');",
+            GuardCount, OutError))
+    {
+        return false;
+    }
+    if (GuardCount != 7)
+    {
+        OutError = TEXT("Canonical authority history constraints are missing.");
+        return false;
+    }
+
+    int32 HasUnpreservedReceipt = 0;
+    if (!ReadValidationCount(Database,
+            "SELECT EXISTS (SELECT 1 FROM ("
+            "SELECT primary_entity_id AS ruler_id, MIN(world_tick) AS unlock_tick FROM world_events "
+            "WHERE lower(event_type) = 'gacha.permanently_unlocked' AND primary_entity_id IS NOT NULL "
+            "AND typeof(world_tick) = 'integer' AND world_tick >= 0 GROUP BY primary_entity_id"
+            ") AS first_unlock LEFT JOIN ruler_gacha_access AS access ON access.ruler_entity_id = ruler_id "
+            "WHERE access.permanently_unlocked IS NOT 1 OR access.unlocked_world_tick IS NOT unlock_tick);",
+            HasUnpreservedReceipt, OutError))
+    {
+        return false;
+    }
+    if (HasUnpreservedReceipt != 0)
+    {
+        OutError = TEXT("Permanent gacha access disagrees with a retained canonical unlock receipt.");
         return false;
     }
 

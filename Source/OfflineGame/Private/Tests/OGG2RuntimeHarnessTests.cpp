@@ -55,9 +55,9 @@ bool FOGVerticalSliceRuntimeHarnessTest::RunTest(
                 Error));
 
         TestEqual(
-            TEXT("Schema version is 15"),
+            TEXT("Schema version is current"),
             Store.GetSchemaVersion(Error),
-            15);
+            FOGSQLiteWorldStore::LatestSchemaVersion());
 
         const bool bFreshRan =
             FOGVerticalSliceScenarioHarness::RunFresh(

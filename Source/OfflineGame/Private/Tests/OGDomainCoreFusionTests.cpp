@@ -136,10 +136,10 @@ bool FOGDomainCoreFusionLineageTest::RunTest(
             DatabasePath,
             Error));
     TestEqual(
-        TEXT("Schema version is 15"),
+        TEXT("Schema version is current"),
         Store.GetSchemaVersion(
             Error),
-        15);
+        FOGSQLiteWorldStore::LatestSchemaVersion());
 
     const FOGEntityId RulerId =
         FOGEntityId::NewId();
@@ -802,7 +802,7 @@ bool FOGDomainCoreExactDurabilityTest::RunTest(const FString& Parameters)
         bLegacy = sqlite3_exec(Raw,
             "BEGIN; ALTER TABLE domain_cores DROP COLUMN durability_exact; "
             "ALTER TABLE domain_cores DROP COLUMN max_durability_exact; "
-            "DELETE FROM schema_migrations WHERE version=15; COMMIT;",
+            "DELETE FROM schema_migrations WHERE version>=15; COMMIT;",
             nullptr, nullptr, nullptr) == SQLITE_OK;
     }
     if (Raw) sqlite3_close(Raw);

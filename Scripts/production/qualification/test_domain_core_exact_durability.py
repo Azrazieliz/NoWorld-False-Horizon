@@ -16,7 +16,7 @@ class DomainCoreExactDurabilityTests(unittest.TestCase):
         sql = " ".join(line.strip() for line in sql.splitlines() if not line.startswith("--"))
         source = (STORE / "OGSQLiteWorldStore.cpp").read_text(encoding="utf-8")
         body = source.split("static const TCHAR* Migration0015Sql =", 1)[1].split(
-            "static const FOGMigrationDefinition Migrations[]", 1)[0]
+            "static const TCHAR* Migration0016Sql =", 1)[0]
         native_sql = "".join(re.findall(r'TEXT\("([^"]*)"\)', body))
         self.assertEqual(sql.rstrip("; "), native_sql.rstrip("; "))
         with sqlite3.connect(":memory:") as db:

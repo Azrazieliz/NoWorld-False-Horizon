@@ -387,6 +387,83 @@ static const TCHAR* Migration0015Sql =
     TEXT("ALTER TABLE domain_cores ADD COLUMN durability_exact TEXT NOT NULL DEFAULT ''; ")
     TEXT("ALTER TABLE domain_cores ADD COLUMN max_durability_exact TEXT NOT NULL DEFAULT '';");
 
+static const TCHAR* Migration0016Sql =
+    TEXT("CREATE INDEX IF NOT EXISTS idx_world_events_gacha_unlock_receipt ")
+    TEXT("ON world_events(primary_entity_id, world_tick) ")
+    TEXT("WHERE lower(event_type) = 'gacha.permanently_unlocked'; ")
+    TEXT("WITH first_unlock AS ( ")
+    TEXT("SELECT primary_entity_id AS ruler_id, MIN(world_tick) AS unlock_tick ")
+    TEXT("FROM world_events ")
+    TEXT("WHERE lower(event_type) = 'gacha.permanently_unlocked' ")
+    TEXT("AND primary_entity_id IS NOT NULL AND typeof(world_tick) = 'integer' AND world_tick >= 0 ")
+    TEXT("GROUP BY primary_entity_id ")
+    TEXT(") ")
+    TEXT("INSERT INTO ruler_gacha_access(ruler_entity_id, unlocked_world_tick, permanently_unlocked, updated_world_tick) ")
+    TEXT("SELECT ruler_id, unlock_tick, 1, unlock_tick FROM first_unlock WHERE unlock_tick IS NOT NULL ")
+    TEXT("ON CONFLICT(ruler_entity_id) DO UPDATE SET ")
+    TEXT("qualification_start_world_tick = CASE ")
+    TEXT("WHEN ruler_gacha_access.qualification_start_world_tick BETWEEN 0 AND excluded.unlocked_world_tick ")
+    TEXT("THEN ruler_gacha_access.qualification_start_world_tick ELSE NULL END, ")
+    TEXT("qualification_suspended_world_tick = CASE ")
+    TEXT("WHEN ruler_gacha_access.qualification_start_world_tick >= 0 ")
+    TEXT("AND ruler_gacha_access.qualification_suspended_world_tick ")
+    TEXT("BETWEEN ruler_gacha_access.qualification_start_world_tick AND excluded.unlocked_world_tick ")
+    TEXT("THEN ruler_gacha_access.qualification_suspended_world_tick ELSE NULL END, ")
+    TEXT("unlocked_world_tick = excluded.unlocked_world_tick, ")
+    TEXT("permanently_unlocked = 1, ")
+    TEXT("updated_world_tick = max(ruler_gacha_access.updated_world_tick, excluded.updated_world_tick); ")
+    TEXT("UPDATE ruler_sovereignty_state SET historical_peak_title = lower(current_title) ")
+    TEXT("WHERE (lower(current_title) = 'overlord' AND lower(historical_peak_title) <> 'overlord') ")
+    TEXT("OR (lower(current_title) = 'ruler' AND lower(historical_peak_title) = 'none'); ")
+    TEXT("CREATE TRIGGER IF NOT EXISTS retain_gacha_unlock_history ")
+    TEXT("BEFORE UPDATE OF permanently_unlocked, unlocked_world_tick ON ruler_gacha_access ")
+    TEXT("WHEN OLD.permanently_unlocked = 1 AND ( ")
+    TEXT("NEW.permanently_unlocked IS NOT 1 OR NEW.unlocked_world_tick IS NOT OLD.unlocked_world_tick) ")
+    TEXT("BEGIN ")
+    TEXT("SELECT RAISE(ABORT, 'Permanent gacha access and its original unlock tick are immutable'); ")
+    TEXT("END; ")
+    TEXT("CREATE TRIGGER IF NOT EXISTS retain_sovereignty_peak ")
+    TEXT("BEFORE UPDATE OF historical_peak_title ON ruler_sovereignty_state ")
+    TEXT("WHEN (lower(OLD.historical_peak_title) = 'overlord' AND lower(NEW.historical_peak_title) <> 'overlord') ")
+    TEXT("OR (lower(OLD.historical_peak_title) = 'ruler' AND lower(NEW.historical_peak_title) NOT IN ('ruler', 'overlord')) ")
+    TEXT("BEGIN ")
+    TEXT("SELECT RAISE(ABORT, 'Historical sovereignty peak cannot decrease'); ")
+    TEXT("END; ")
+    TEXT("CREATE TRIGGER IF NOT EXISTS retain_war_front_origin ")
+    TEXT("BEFORE UPDATE OF war_entity_id, start_world_tick ON war_fronts ")
+    TEXT("WHEN NEW.war_entity_id IS NOT OLD.war_entity_id OR NEW.start_world_tick IS NOT OLD.start_world_tick ")
+    TEXT("BEGIN ")
+    TEXT("SELECT RAISE(ABORT, 'War front parent and start tick are immutable'); ")
+    TEXT("END; ")
+    TEXT("CREATE TRIGGER IF NOT EXISTS validate_war_objective_front_insert ")
+    TEXT("BEFORE INSERT ON war_objectives ")
+    TEXT("WHEN NEW.front_entity_id <> '' AND NOT EXISTS ( ")
+    TEXT("SELECT 1 FROM war_fronts WHERE front_entity_id = NEW.front_entity_id AND war_entity_id = NEW.war_entity_id) ")
+    TEXT("BEGIN ")
+    TEXT("SELECT RAISE(ABORT, 'War objective front must belong to its War'); ")
+    TEXT("END; ")
+    TEXT("CREATE TRIGGER IF NOT EXISTS validate_war_objective_front_update ")
+    TEXT("BEFORE UPDATE OF front_entity_id, war_entity_id ON war_objectives ")
+    TEXT("WHEN NEW.front_entity_id <> '' AND NOT EXISTS ( ")
+    TEXT("SELECT 1 FROM war_fronts WHERE front_entity_id = NEW.front_entity_id AND war_entity_id = NEW.war_entity_id) ")
+    TEXT("BEGIN ")
+    TEXT("SELECT RAISE(ABORT, 'War objective front must belong to its War'); ")
+    TEXT("END; ")
+    TEXT("CREATE TRIGGER IF NOT EXISTS validate_war_order_front_insert ")
+    TEXT("BEFORE INSERT ON war_orders ")
+    TEXT("WHEN NEW.front_entity_id IS NOT NULL AND NOT EXISTS ( ")
+    TEXT("SELECT 1 FROM war_fronts WHERE front_entity_id = NEW.front_entity_id AND war_entity_id = NEW.war_entity_id) ")
+    TEXT("BEGIN ")
+    TEXT("SELECT RAISE(ABORT, 'War order front must belong to its War'); ")
+    TEXT("END; ")
+    TEXT("CREATE TRIGGER IF NOT EXISTS validate_war_order_front_update ")
+    TEXT("BEFORE UPDATE OF front_entity_id, war_entity_id ON war_orders ")
+    TEXT("WHEN NEW.front_entity_id IS NOT NULL AND NOT EXISTS ( ")
+    TEXT("SELECT 1 FROM war_fronts WHERE front_entity_id = NEW.front_entity_id AND war_entity_id = NEW.war_entity_id) ")
+    TEXT("BEGIN ")
+    TEXT("SELECT RAISE(ABORT, 'War order front must belong to its War'); ")
+    TEXT("END; ");
+
 static const FOGMigrationDefinition Migrations[] =
 {
     {1, TEXT("bootstrap"), Migration0001Sql, {}, {}},
@@ -507,6 +584,16 @@ static const FOGMigrationDefinition Migrations[] =
         [](FOGSQLiteWorldStore& Store, FString& Error)
         {
             return Store.ValidateDomainCoreDurability0015(Error);
+        }
+    },
+    {
+        16,
+        TEXT("canonical_authority_history"),
+        Migration0016Sql,
+        {},
+        [](FOGSQLiteWorldStore& Store, FString& Error)
+        {
+            return Store.ValidateCanonicalAuthorityMigration0016(Error);
         }
     },
 };
@@ -935,7 +1022,8 @@ bool FOGSQLiteWorldStore::RunApplicationValidation(
             OutError) ||
         !ValidatePackagesReportsManagementMigration0014(
             OutError) ||
-        !ValidateDomainCoreDurability0015(OutError))
+        !ValidateDomainCoreDurability0015(OutError) ||
+        !ValidateCanonicalAuthorityMigration0016(OutError))
     {
         return false;
     }
@@ -949,7 +1037,7 @@ bool FOGSQLiteWorldStore::RunApplicationValidation(
     }
 
     OutReport = FString::Printf(
-        TEXT("schema=%d; migrations=%d; foreign_keys=ok; semantic_validators=0007-0015:ok; integrity=%s"),
+        TEXT("schema=%d; migrations=%d; foreign_keys=ok; semantic_validators=0007-0016:ok; integrity=%s"),
         SchemaVersion,
         MigrationCount,
         *IntegrityReport);

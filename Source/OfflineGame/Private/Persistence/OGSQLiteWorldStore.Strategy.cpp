@@ -1482,6 +1482,8 @@ bool FOGSQLiteWorldStore::UpsertWar(
 
     if (!War.WarId.IsValid() ||
         War.ObjectiveType.IsNone() ||
+        static_cast<uint8>(War.Status) > static_cast<uint8>(EOGWarStatus::Collapsed) ||
+        CreatedWorldTick < 0 || War.StartWorldTick < CreatedWorldTick ||
         (War.Status == EOGWarStatus::Active &&
          War.EndWorldTick != 0) ||
         (War.Status != EOGWarStatus::Active &&
@@ -1523,30 +1525,34 @@ bool FOGSQLiteWorldStore::UpsertWar(
         return false;
     }
 
-    const bool bOwnTransaction =
-        !bTransactionActive;
-
-    if (bOwnTransaction &&
-        !BeginTransaction(OutError))
+    if (!BeginTransaction(OutError))
     {
         return false;
     }
 
     auto Fail =
-        [this, bOwnTransaction, &OutError](
+        [this, &OutError](
             const FString& Error)
         {
             OutError = Error;
-            if (bOwnTransaction)
-            {
-                FString RollbackError;
-                RollbackTransaction(
-                    RollbackError);
-            }
+            FString RollbackError;
+            RollbackTransaction(RollbackError);
             return false;
         };
 
     FString EntityError;
+    bool bEntityFound = false;
+    FName ExistingKind;
+    FString ExistingState;
+    int64 Revision = 0;
+    if (!TryReadEntity(War.WarId, bEntityFound, ExistingKind, ExistingState, Revision, EntityError))
+    {
+        return Fail(EntityError);
+    }
+    if (bEntityFound && ExistingKind != FName(TEXT("war")))
+    {
+        return Fail(TEXT("War cannot reuse an entity ID of another kind."));
+    }
     if (!UpsertEntity(
             War.WarId,
             TEXT("war"),
@@ -1567,9 +1573,18 @@ bool FOGSQLiteWorldStore::UpsertWar(
         "status = excluded.status, "
         "objective_type = excluded.objective_type, "
         "objective_target_entity_id = excluded.objective_target_entity_id, "
-        "start_world_tick = excluded.start_world_tick, "
         "end_world_tick = excluded.end_world_tick, "
-        "resolution_json = excluded.resolution_json;";
+        "resolution_json = excluded.resolution_json "
+        "WHERE wars.start_world_tick = excluded.start_world_tick "
+        "AND (wars.status = 0 OR (wars.status = excluded.status "
+        "AND wars.end_world_tick = excluded.end_world_tick)) "
+        "AND (excluded.status = 0 OR ("
+        "NOT EXISTS (SELECT 1 FROM war_fronts f WHERE f.war_entity_id = wars.war_entity_id "
+        "AND (f.start_world_tick > excluded.end_world_tick OR f.end_world_tick > excluded.end_world_tick)) "
+        "AND NOT EXISTS (SELECT 1 FROM war_orders o WHERE o.war_entity_id = wars.war_entity_id "
+        "AND o.issued_world_tick > excluded.end_world_tick) "
+        "AND NOT EXISTS (SELECT 1 FROM war_participant_history h WHERE h.war_entity_id = wars.war_entity_id "
+        "AND (h.joined_world_tick > excluded.end_world_tick OR h.left_world_tick > excluded.end_world_tick))));";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -1583,7 +1598,7 @@ bool FOGSQLiteWorldStore::UpsertWar(
                 TEXT("Prepare war upsert")));
     }
 
-    const bool bSucceeded =
+    const bool bExecuted =
         BindStrategyText(
             Statement,
             1,
@@ -1621,11 +1636,14 @@ bool FOGSQLiteWorldStore::UpsertWar(
         sqlite3_step(Statement) ==
             SQLITE_DONE;
 
-    const FString Error =
-        bSucceeded
-            ? FString()
-            : LastError(
-                TEXT("Upsert war"));
+    const bool bSucceeded = bExecuted && sqlite3_changes(Database) == 1;
+    FString Error;
+    if (!bSucceeded)
+    {
+        Error = bExecuted
+            ? TEXT("War write conflicts with its recorded start, resolution or subordinate chronology.")
+            : LastError(TEXT("Upsert war"));
+    }
 
     sqlite3_finalize(Statement);
 
@@ -1725,8 +1743,7 @@ bool FOGSQLiteWorldStore::UpsertWar(
         }
     }
 
-    if (bOwnTransaction &&
-        !CommitTransaction(OutError))
+    if (!CommitTransaction(OutError))
     {
         FString RollbackError;
         RollbackTransaction(

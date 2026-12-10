@@ -2,6 +2,7 @@
 #include "Runtime/OGReportService.h"
 
 #include "Events/OGWorldEvent.h"
+#include "Misc/ScopeExit.h"
 
 bool FOGTerritoryControlService::IsEffectiveState(
     FName ControlState)
@@ -168,6 +169,21 @@ bool FOGTerritoryControlService::ReclaimTerritory(
         return false;
     }
 
+    // Lock the canonical state used to authorize this change through commit.
+    if (!Store.BeginTransaction(OutError))
+    {
+        return false;
+    }
+    bool bCommitted = false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString RollbackError;
+            Store.RollbackTransaction(RollbackError);
+        }
+    };
+
     bool bFound = false;
     FOGTerritoryClaimRecord Claim;
     if (!Store.TryReadTerritoryClaim(
@@ -196,6 +212,12 @@ bool FOGTerritoryControlService::ReclaimTerritory(
         return false;
     }
 
+    if (WorldTick < Claim.DisplacedWorldTick)
+    {
+        OutError = TEXT("Territory reclamation cannot predate the displacement.");
+        return false;
+    }
+
     // "By the end of the window" means the exact deadline is still reclaimable.
     if (WorldTick >
         Claim.ReclaimDeadlineWorldTick)
@@ -221,20 +243,11 @@ bool FOGTerritoryControlService::ReclaimTerritory(
     Claim.UpdatedWorldTick =
         WorldTick;
 
-    if (!Store.BeginTransaction(
-            OutError))
-    {
-        return false;
-    }
-
     if (!Store.UpsertTerritoryClaim(
             Claim,
             Claim.ClaimStartWorldTick,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
@@ -255,20 +268,15 @@ bool FOGTerritoryControlService::ReclaimTerritory(
             Event,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
     if (!Store.CommitTransaction(
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
+    bCommitted = true;
 
     return true;
 }
@@ -289,6 +297,21 @@ bool FOGTerritoryControlService::ExpireReclamationIfDue(
             TEXT("Reclamation expiry requires a valid claim and non-negative world tick.");
         return false;
     }
+
+    // Lock the canonical state used to authorize this change through commit.
+    if (!Store.BeginTransaction(OutError))
+    {
+        return false;
+    }
+    bool bCommitted = false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString RollbackError;
+            Store.RollbackTransaction(RollbackError);
+        }
+    };
 
     bool bFound = false;
     FOGTerritoryClaimRecord Claim;
@@ -326,20 +349,11 @@ bool FOGTerritoryControlService::ExpireReclamationIfDue(
     Claim.UpdatedWorldTick =
         WorldTick;
 
-    if (!Store.BeginTransaction(
-            OutError))
-    {
-        return false;
-    }
-
     if (!Store.UpsertTerritoryClaim(
             Claim,
             Claim.ClaimStartWorldTick,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
@@ -360,20 +374,15 @@ bool FOGTerritoryControlService::ExpireReclamationIfDue(
             Event,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
     if (!Store.CommitTransaction(
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
+    bCommitted = true;
 
     bOutExpired = true;
     return true;

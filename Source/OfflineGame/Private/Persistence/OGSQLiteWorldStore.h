@@ -401,6 +401,7 @@ public:
     bool ValidatePackagesReportsManagementMigration0014(FString& OutError) const;
     bool MigrateDomainCoreDurability0015(FString& OutError);
     bool ValidateDomainCoreDurability0015(FString& OutError) const;
+    bool ValidateCanonicalAuthorityMigration0016(FString& OutError) const;
 
     virtual bool UpsertContentPackage(const FOGContentId&, int32, const FString&, bool, bool, const FString&, FString&) override;
     virtual bool SetContentPackageActivated(const FOGContentId&, bool, FString&) override;

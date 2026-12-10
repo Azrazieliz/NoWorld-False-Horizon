@@ -75,9 +75,9 @@ bool FOGDispatchPersistenceTest::RunTest(
                 Error));
 
         TestEqual(
-            TEXT("Schema version is 15"),
+            TEXT("Schema version is current"),
             Store.GetSchemaVersion(Error),
-            15);
+            FOGSQLiteWorldStore::LatestSchemaVersion());
 
         TestTrue(
             TEXT("Persist owner"),

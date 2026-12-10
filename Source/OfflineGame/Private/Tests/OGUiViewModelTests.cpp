@@ -95,15 +95,15 @@ bool FOGRulerUiStableGrammarTest::RunTest(
     FOGSQLiteWorldStore Store;
     FString Error;
     TestTrue(
-        TEXT("Open schema-15 UI database"),
+        TEXT("Open current-schema UI database"),
         Store.Open(
             DatabasePath,
             Error));
     TestEqual(
-        TEXT("Schema version is 15"),
+        TEXT("Schema version is current"),
         Store.GetSchemaVersion(
             Error),
-        15);
+        FOGSQLiteWorldStore::LatestSchemaVersion());
 
     const FOGEntityId RulerId =
         FOGEntityId::NewId();

@@ -115,6 +115,24 @@ bool ReadExpansionCount(
     sqlite3_finalize(Statement);
     return true;
 }
+
+bool CheckWarEntityKind(FOGSQLiteWorldStore& Store, const FOGEntityId& Id, FName ExpectedKind, FString& OutError)
+{
+    bool bFound = false;
+    FName ExistingKind;
+    FString ExistingState;
+    int64 Revision = 0;
+    if (!Store.TryReadEntity(Id, bFound, ExistingKind, ExistingState, Revision, OutError))
+    {
+        return false;
+    }
+    if (bFound && ExistingKind != ExpectedKind)
+    {
+        OutError = TEXT("War record cannot reuse an entity ID of another kind.");
+        return false;
+    }
+    return true;
+}
 }
 
 bool FOGSQLiteWorldStore::UpsertDispatchObjective(
@@ -631,8 +649,9 @@ bool FOGSQLiteWorldStore::UpsertWarFront(
 
     if (!Front.FrontId.IsValid() ||
         !Front.WarId.IsValid() ||
+        (!Front.LocationId.IsValid() && !Front.RealityId.IsValid()) ||
         Front.State.IsNone() ||
-        Front.StartWorldTick < 0 ||
+        CreatedWorldTick < 0 || Front.StartWorldTick < CreatedWorldTick ||
         (Front.bHasEndWorldTick &&
          Front.EndWorldTick <
              Front.StartWorldTick))
@@ -642,30 +661,35 @@ bool FOGSQLiteWorldStore::UpsertWarFront(
         return false;
     }
 
-    const bool bOwnTransaction =
-        !bTransactionActive;
-    if (bOwnTransaction &&
-        !BeginTransaction(OutError))
+    if (!BeginTransaction(OutError))
     {
         return false;
     }
 
     auto Fail =
-        [this, bOwnTransaction, &OutError](
+        [this, &OutError](
             const FString& Error)
         {
             OutError = Error;
-            if (bOwnTransaction)
-            {
-                FString RollbackError;
-                RollbackTransaction(
-                    RollbackError);
-            }
+            FString RollbackError;
+            RollbackTransaction(RollbackError);
             return false;
         };
 
     FString Error;
-    if (!UpsertEntity(
+    bool bWarFound = false;
+    FOGWarRecord War;
+    if (!TryReadWar(Front.WarId, bWarFound, War, Error))
+    {
+        return Fail(Error);
+    }
+    if (!bWarFound || Front.StartWorldTick < War.StartWorldTick ||
+        (War.Status != EOGWarStatus::Active && Front.StartWorldTick > War.EndWorldTick))
+    {
+        return Fail(TEXT("War front must start within its parent War chronology."));
+    }
+    if (!CheckWarEntityKind(*this, Front.FrontId, FName(TEXT("war_front")), Error) ||
+        !UpsertEntity(
             Front.FrontId,
             FName(TEXT("war_front")),
             CreatedWorldTick,
@@ -748,8 +772,7 @@ bool FOGSQLiteWorldStore::UpsertWarFront(
         return Fail(SqlError);
     }
 
-    if (bOwnTransaction &&
-        !CommitTransaction(OutError))
+    if (!CommitTransaction(OutError))
     {
         FString RollbackError;
         RollbackTransaction(
@@ -1084,10 +1107,12 @@ bool FOGSQLiteWorldStore::ListWarObjectives(
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
-        "SELECT front_entity_id, objective_content_id, target_entity_id, "
-        "priority, status, state_json "
-        "FROM war_objectives WHERE war_entity_id = ? "
-        "ORDER BY priority DESC, objective_content_id ASC;";
+        "SELECT o.front_entity_id, o.objective_content_id, o.target_entity_id, "
+        "o.priority, o.status, o.state_json, f.front_entity_id IS NOT NULL "
+        "FROM war_objectives o LEFT JOIN war_fronts f "
+        "ON f.front_entity_id = o.front_entity_id AND f.war_entity_id = o.war_entity_id "
+        "WHERE o.war_entity_id = ? "
+        "ORDER BY o.priority DESC, o.objective_content_id ASC, o.front_entity_id ASC;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -1134,11 +1159,16 @@ bool FOGSQLiteWorldStore::ListWarObjectives(
         FOGWarObjectiveRecord Objective;
         Objective.WarId =
             WarId;
-        Objective.FrontId =
-            ParseExpansionEntityId(
-                ExpansionColumnText(
-                    Statement,
-                    0));
+        const FString StoredFrontId = ExpansionColumnText(Statement, 0);
+        Objective.FrontId = ParseExpansionEntityId(StoredFrontId);
+        if (!StoredFrontId.IsEmpty() &&
+            (!Objective.FrontId.IsValid() || sqlite3_column_int(Statement, 6) == 0))
+        {
+            OutError = TEXT("Stored War objective references a front outside its parent War.");
+            sqlite3_finalize(Statement);
+            OutObjectives.Reset();
+            return false;
+        }
         Objective.ObjectiveId =
             FOGContentId(
                 ExpansionColumnText(
@@ -1192,7 +1222,7 @@ bool FOGSQLiteWorldStore::UpsertWarOrder(
         !Order.IssuerEntityId.IsValid() ||
         !Order.RecipientEntityId.IsValid() ||
         !Order.IntentId.IsValid() ||
-        Order.IssuedWorldTick < 0 ||
+        CreatedWorldTick < 0 || Order.IssuedWorldTick < CreatedWorldTick ||
         Order.OutcomeState.IsNone())
     {
         OutError =
@@ -1200,30 +1230,49 @@ bool FOGSQLiteWorldStore::UpsertWarOrder(
         return false;
     }
 
-    const bool bOwnTransaction =
-        !bTransactionActive;
-    if (bOwnTransaction &&
-        !BeginTransaction(OutError))
+    if (!BeginTransaction(OutError))
     {
         return false;
     }
 
     auto Fail =
-        [this, bOwnTransaction, &OutError](
+        [this, &OutError](
             const FString& Error)
         {
             OutError = Error;
-            if (bOwnTransaction)
-            {
-                FString RollbackError;
-                RollbackTransaction(
-                    RollbackError);
-            }
+            FString RollbackError;
+            RollbackTransaction(RollbackError);
             return false;
         };
 
     FString Error;
-    if (!UpsertEntity(
+    bool bWarFound = false;
+    FOGWarRecord War;
+    if (!TryReadWar(Order.WarId, bWarFound, War, Error))
+    {
+        return Fail(Error);
+    }
+    if (!bWarFound || Order.IssuedWorldTick < War.StartWorldTick ||
+        (War.Status != EOGWarStatus::Active && Order.IssuedWorldTick > War.EndWorldTick))
+    {
+        return Fail(TEXT("War order must be issued within the parent War chronology."));
+    }
+    if (Order.FrontId.IsValid())
+    {
+        bool bFrontFound = false;
+        FOGWarFrontRecord Front;
+        if (!TryReadWarFront(Order.FrontId, bFrontFound, Front, Error))
+        {
+            return Fail(Error);
+        }
+        if (!bFrontFound || Front.WarId != Order.WarId || Order.IssuedWorldTick < Front.StartWorldTick ||
+            (Front.bHasEndWorldTick && Order.IssuedWorldTick > Front.EndWorldTick))
+        {
+            return Fail(TEXT("War order must be issued on a front of its parent War within the front chronology."));
+        }
+    }
+    if (!CheckWarEntityKind(*this, Order.OrderId, FName(TEXT("war_order")), Error) ||
+        !UpsertEntity(
             Order.OrderId,
             FName(TEXT("war_order")),
             CreatedWorldTick,
@@ -1241,11 +1290,14 @@ bool FOGSQLiteWorldStore::UpsertWarOrder(
         "outcome_state, outcome_json"
         ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(order_entity_id) DO UPDATE SET "
-        "war_entity_id = excluded.war_entity_id, front_entity_id = excluded.front_entity_id, "
-        "issuer_entity_id = excluded.issuer_entity_id, recipient_entity_id = excluded.recipient_entity_id, "
-        "intent_content_id = excluded.intent_content_id, constraints_json = excluded.constraints_json, "
-        "issued_world_tick = excluded.issued_world_tick, outcome_state = excluded.outcome_state, "
-        "outcome_json = excluded.outcome_json;";
+        "outcome_state = excluded.outcome_state, outcome_json = excluded.outcome_json "
+        "WHERE war_orders.war_entity_id = excluded.war_entity_id "
+        "AND war_orders.front_entity_id IS excluded.front_entity_id "
+        "AND war_orders.issuer_entity_id = excluded.issuer_entity_id "
+        "AND war_orders.recipient_entity_id = excluded.recipient_entity_id "
+        "AND war_orders.intent_content_id = excluded.intent_content_id "
+        "AND war_orders.constraints_json = excluded.constraints_json "
+        "AND war_orders.issued_world_tick = excluded.issued_world_tick;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -1258,7 +1310,7 @@ bool FOGSQLiteWorldStore::UpsertWarOrder(
             LastError(TEXT("Prepare War order upsert")));
     }
 
-    const bool bSucceeded =
+    const bool bExecuted =
         BindExpansionText(
             Statement,
             1,
@@ -1305,10 +1357,14 @@ bool FOGSQLiteWorldStore::UpsertWarOrder(
                 : Order.OutcomeJson) &&
         sqlite3_step(Statement) == SQLITE_DONE;
 
-    const FString SqlError =
-        bSucceeded
-            ? FString()
+    const bool bSucceeded = bExecuted && sqlite3_changes(Database) == 1;
+    FString SqlError;
+    if (!bSucceeded)
+    {
+        SqlError = bExecuted
+            ? TEXT("An issued War order's identity, intent and issue tick are immutable.")
             : LastError(TEXT("Upsert War order"));
+    }
     sqlite3_finalize(Statement);
 
     if (!bSucceeded)
@@ -1316,8 +1372,7 @@ bool FOGSQLiteWorldStore::UpsertWarOrder(
         return Fail(SqlError);
     }
 
-    if (bOwnTransaction &&
-        !CommitTransaction(OutError))
+    if (!CommitTransaction(OutError))
     {
         FString RollbackError;
         RollbackTransaction(
@@ -1348,9 +1403,11 @@ bool FOGSQLiteWorldStore::TryReadWarOrder(
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
-        "SELECT war_entity_id, front_entity_id, issuer_entity_id, recipient_entity_id, "
-        "intent_content_id, constraints_json, issued_world_tick, outcome_state, outcome_json "
-        "FROM war_orders WHERE order_entity_id = ?;";
+        "SELECT o.war_entity_id, o.front_entity_id, o.issuer_entity_id, o.recipient_entity_id, "
+        "o.intent_content_id, o.constraints_json, o.issued_world_tick, o.outcome_state, o.outcome_json, "
+        "f.front_entity_id IS NOT NULL FROM war_orders o LEFT JOIN war_fronts f "
+        "ON f.front_entity_id = o.front_entity_id AND f.war_entity_id = o.war_entity_id "
+        "WHERE o.order_entity_id = ?;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -1387,11 +1444,8 @@ bool FOGSQLiteWorldStore::TryReadWarOrder(
                 ExpansionColumnText(
                     Statement,
                     0));
-        OutOrder.FrontId =
-            ParseExpansionEntityId(
-                ExpansionColumnText(
-                    Statement,
-                    1));
+        const bool bHasStoredFront = sqlite3_column_type(Statement, 1) != SQLITE_NULL;
+        OutOrder.FrontId = ParseExpansionEntityId(ExpansionColumnText(Statement, 1));
         OutOrder.IssuerEntityId =
             ParseExpansionEntityId(
                 ExpansionColumnText(
@@ -1423,6 +1477,14 @@ bool FOGSQLiteWorldStore::TryReadWarOrder(
             ExpansionColumnText(
                 Statement,
                 8);
+
+        if (bHasStoredFront &&
+            (!OutOrder.FrontId.IsValid() || sqlite3_column_int(Statement, 9) == 0))
+        {
+            OutError = TEXT("Stored War order references a front outside its parent War.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
 
         if (!OutOrder.WarId.IsValid() ||
             !OutOrder.IssuerEntityId.IsValid() ||
@@ -1579,9 +1641,19 @@ bool FOGSQLiteWorldStore::UpsertWarParticipantHistory(
     const char* Sql =
         "INSERT INTO war_participant_history("
         "war_entity_id, faction_entity_id, side_index, joined_world_tick, left_world_tick, reason"
-        ") VALUES(?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5, ?6 "
+        "WHERE EXISTS (SELECT 1 FROM wars w WHERE w.war_entity_id = ?1 "
+        "AND ?4 >= w.start_world_tick AND (w.status = 0 OR COALESCE(?5, ?4) <= w.end_world_tick)) "
+        "AND NOT EXISTS (SELECT 1 FROM war_participant_history h "
+        "WHERE h.war_entity_id = ?1 AND h.faction_entity_id = ?2 AND h.joined_world_tick <> ?4 "
+        "AND (h.left_world_tick IS NULL OR h.left_world_tick > ?4) "
+        "AND (?5 IS NULL OR ?5 > h.joined_world_tick)) "
         "ON CONFLICT(war_entity_id, faction_entity_id, joined_world_tick) DO UPDATE SET "
-        "side_index = excluded.side_index, left_world_tick = excluded.left_world_tick, reason = excluded.reason;";
+        "left_world_tick = excluded.left_world_tick, reason = excluded.reason "
+        "WHERE war_participant_history.side_index = excluded.side_index "
+        "AND (war_participant_history.left_world_tick IS NULL OR "
+        "(war_participant_history.left_world_tick IS excluded.left_world_tick "
+        "AND war_participant_history.reason IS excluded.reason));";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -1595,7 +1667,7 @@ bool FOGSQLiteWorldStore::UpsertWarParticipantHistory(
         return false;
     }
 
-    const bool bSucceeded =
+    const bool bExecuted =
         BindExpansionText(
             Statement,
             1,
@@ -1627,10 +1699,12 @@ bool FOGSQLiteWorldStore::UpsertWarParticipantHistory(
                 History.Reason.ToString())) &&
         sqlite3_step(Statement) == SQLITE_DONE;
 
+    const bool bSucceeded = bExecuted && sqlite3_changes(Database) == 1;
     if (!bSucceeded)
     {
-        OutError =
-            LastError(TEXT("Upsert War participant history"));
+        OutError = bExecuted
+            ? TEXT("War participation conflicts with its existing chronology or recorded history.")
+            : LastError(TEXT("Upsert War participant history"));
     }
 
     sqlite3_finalize(Statement);
