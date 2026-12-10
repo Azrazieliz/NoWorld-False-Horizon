@@ -44,6 +44,7 @@ NAMES=[
 'OfflineGame.Runtime.Management.ProtectedManifestationSurvivesBackupAndBlocksConvergenceUntilConfirmed',
 'OfflineGame.WorldState.Project.TrainingSkillProvenanceAndReplay',
 'OfflineGame.Progression.SkillLearningRequiresCausalSource',
+'OfflineGame.Progression.GrandConvergence.PreservesSourcesAndCreatesGrandManifestation',
 'OfflineGame.Combat.Math.PositiveDefenseScientificPrecision',
 'OfflineGame.Combat.Math.ApprovedNegativeDefenseExponential',
 'OfflineGame.Combat.Math.NegativeDefenseDeterministicScientific',

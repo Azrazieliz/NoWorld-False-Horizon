@@ -1,6 +1,7 @@
 #include "Progression/OGGrandConvergenceService.h"
 
 #include "Events/OGWorldEvent.h"
+#include "Misc/ScopeExit.h"
 
 bool FOGGrandConvergenceService::PerformConvergence(
     FOGCharacterManifestationRecord ResultManifestation,
@@ -55,6 +56,28 @@ bool FOGGrandConvergenceService::PerformConvergence(
         return false;
     }
 
+    // All validation, synthesis writes and retirement refer to the same
+    // transaction, including uniqueness of the existing Grand result.
+    if (!Store.BeginTransaction(OutError)) return false;
+    bool bCommitted=false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString Failure;
+            if (!Store.RollbackTransaction(Failure)) OutError+=TEXT("; convergence rollback failed: ")+Failure;
+        }
+    };
+    TArray<FOGCharacterManifestationRecord> Copies;
+    if (!Store.ListCharacterManifestationsByOwnerAndIdentity(ResultManifestation.OwningRulerId,
+            ResultManifestation.IdentityId,Copies,OutError)) return false;
+    for (const auto& Copy:Copies)
+        if (Copy.LifecycleState==TEXT("grand") && Copy.ManifestationId!=ResultManifestation.ManifestationId)
+        {
+            OutError=TEXT("Integrate new lineages into the existing Grand Manifestation; do not create a second result.");
+            return false;
+        }
+
     TSet<FOGEntityId> UniqueSources;
     TArray<FOGCharacterManifestationRecord> Sources;
     Sources.Reserve(
@@ -103,11 +126,9 @@ bool FOGGrandConvergenceService::PerformConvergence(
             return false;
         }
 
-        if (Source.LifecycleState ==
-            FName(TEXT("converged")))
+        if (Source.LifecycleState==TEXT("converged") || Source.LifecycleState==TEXT("grand"))
         {
-            OutError =
-                TEXT("A previously converged source cannot be consumed again as a separate Manifestation.");
+            OutError=TEXT("A retired source or the existing Grand Manifestation cannot be consumed as a separate copy.");
             return false;
         }
 
@@ -171,32 +192,38 @@ bool FOGGrandConvergenceService::PerformConvergence(
                 ResultManifestation.OwningRulerId ||
             ExistingResult.IdentityId !=
                 ResultManifestation.IdentityId ||
-            ExistingResult.LifecycleState ==
-                FName(TEXT("converged")))
+            ExistingResult.LifecycleState != FName(TEXT("grand")))
         {
             OutError =
                 TEXT("Existing Grand result is incompatible with this Convergence.");
             return false;
         }
+        // Integration changes the content-resolved development state, not the
+        // original acquisition identity or the player's copy label.
+        ResultManifestation.AcquisitionWorldTick=ExistingResult.AcquisitionWorldTick;
+        ResultManifestation.AcquisitionOrdinal=ExistingResult.AcquisitionOrdinal;
+        ResultManifestation.BuildLabel=ExistingResult.BuildLabel;
     }
-
-    ResultManifestation.LifecycleState =
-        FName(TEXT("grand"));
-
-    if (!Store.BeginTransaction(
-            OutError))
+    else
     {
-        return false;
+        bool bEntityFound=false;
+        FName Kind; FString State; int64 Revision=0;
+        if (!Store.TryReadEntity(ResultManifestation.ManifestationId,bEntityFound,Kind,State,Revision,OutError))
+            return false;
+        if (bEntityFound)
+        {
+            OutError=TEXT("Grand Convergence cannot overwrite an unrelated canonical entity.");
+            return false;
+        }
     }
+
+    ResultManifestation.LifecycleState=FName(TEXT("grand"));
 
     if (!Store.UpsertCharacterManifestation(
             ResultManifestation,
             WorldTick,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
@@ -218,9 +245,6 @@ bool FOGGrandConvergenceService::PerformConvergence(
                 ResultReinforcement,
                 OutError))
         {
-            FString RollbackError;
-            Store.RollbackTransaction(
-                RollbackError);
             return false;
         }
     }
@@ -246,9 +270,6 @@ bool FOGGrandConvergenceService::PerformConvergence(
             WorldTick,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
@@ -281,9 +302,6 @@ bool FOGGrandConvergenceService::PerformConvergence(
                 FName(TEXT("converged")),
                 OutError))
         {
-            FString RollbackError;
-            Store.RollbackTransaction(
-                RollbackError);
             return false;
         }
     }
@@ -315,21 +333,16 @@ bool FOGGrandConvergenceService::PerformConvergence(
             Event,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
     if (!Store.CommitTransaction(
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
+    bCommitted=true;
     OutConvergenceId =
         Convergence.ConvergenceId;
     return true;

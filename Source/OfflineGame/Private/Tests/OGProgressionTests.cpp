@@ -3,6 +3,7 @@
 #include "Progression/OGClassRecognitionService.h"
 #include "Progression/OGFactorService.h"
 #include "Progression/OGGrandConvergenceService.h"
+#include "Combat/OGTurnFormationPresets.h"
 #include "Progression/OGHigherOrderProgressionService.h"
 #include "Progression/OGRankService.h"
 
@@ -916,6 +917,44 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
         GrandAfter.IdentityId ==
             IdentityId);
 
+    TestTrue(TEXT("Grand lifecycle remains live"),GrandAfter.IsLiveLifecycle());
+    TestFalse(TEXT("Converged sources cannot be deployed"),SourceAfterA.IsLiveLifecycle());
+    FOGTurnFormationPreset Preset;
+    Preset.Name=TEXT("Grand opening");
+    Preset.Slots.SetNum(18);
+    Preset.Slots[0]=GrandResultId;
+    FOGTurnFormationPresets SavedFormation;
+    TestTrue(TEXT("Actual formation admission accepts the Grand result"),
+        FOGTurnFormationPresets::Save(Store,RulerId,0,&Preset,121,SavedFormation,Error));
+    Preset.Slots[0]=SourceA;
+    TestFalse(TEXT("Actual formation admission rejects its retired source"),
+        FOGTurnFormationPresets::Save(Store,RulerId,SavedFormation.Revision,&Preset,121,SavedFormation,Error));
+
+    const FOGEntityId Later=FOGEntityId::NewId(), Ordinary=FOGEntityId::NewId();
+    if (!TestTrue(TEXT("Persist later lineage"),PersistManifestation(Store,Later,RulerId,IdentityId,
+        Result.ActiveVersionId,3,TEXT("MR"),Error)) ||
+        !TestTrue(TEXT("Persist unrelated existing copy"),PersistManifestation(Store,Ordinary,RulerId,IdentityId,
+        Result.ActiveVersionId,4,TEXT("MR"),Error)) ||
+        !TestTrue(TEXT("Reinforce later lineage"),SetMaxReinforced(Store,Later,122,Error))) return false;
+    const auto Rule=FOGContentId(TEXT("test:convergence_rule.alpha"));
+    auto Attempt=Result; Attempt.ManifestationId=FOGEntityId::NewId(); Attempt.AcquisitionOrdinal=5;
+    FOGEntityId LaterConvergence;
+    TestFalse(TEXT("Second Grand result is rejected"),
+        Service.PerformConvergence(Attempt,{Later},{},Rule,123,TEXT("{}"),LaterConvergence,Error));
+    Attempt.ManifestationId=Ordinary;
+    TestFalse(TEXT("Convergence cannot overwrite an unselected ordinary copy"),
+        Service.PerformConvergence(Attempt,{Later},{},Rule,123,TEXT("{}"),LaterConvergence,Error));
+    FOGCharacterManifestationRecord StillLater;
+    TestTrue(TEXT("Rejected synthesis leaves source intact"),
+        Store.TryReadCharacterManifestation(Later,bFound,StillLater,Error) && bFound && StillLater.IsLiveLifecycle());
+    // Later content synthesis targets the existing Grand and must preserve acquisition.
+    Attempt=GrandAfter; Attempt.AcquisitionOrdinal=99; Attempt.AcquisitionWorldTick=999;
+    TestTrue(TEXT("Integrate later lineage into the existing Grand"),
+        Service.PerformConvergence(Attempt,{Later},{},Rule,124,TEXT("{}"),LaterConvergence,Error));
+    TestTrue(TEXT("Original Grand identity and acquisition survive extension"),
+        Store.TryReadCharacterManifestation(GrandResultId,bFound,GrandAfter,Error) && bFound &&
+        GrandAfter.IsLiveLifecycle() && GrandAfter.AcquisitionOrdinal==2 && GrandAfter.AcquisitionWorldTick==120);
+
     TArray<FOGCharacterConvergenceSourceRecord> Sources;
     TestTrue(
         TEXT("Read Convergence source lineage"),
@@ -945,9 +984,9 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
             Convergences,
             Error));
     TestEqual(
-        TEXT("Grand Convergence survives restart"),
+        TEXT("Both original and later Grand Convergence records survive restart"),
         Convergences.Num(),
-        1);
+        2);
 
     Reopened.Close();
     IFileManager::Get().DeleteDirectory(
