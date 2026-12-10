@@ -13,7 +13,8 @@ namespace
 constexpr const TCHAR* VitalityField=TEXT("native_combat_vitality");
 bool IsOwnedStatTransition(FName Type)
 {
-    return Type==TEXT("equipment_changed") || Type==TEXT("character.development_applied");
+    return Type==TEXT("equipment_changed") || Type==TEXT("character.development_applied") ||
+        Type==TEXT("character.grand_convergence");
 }
 bool ValidateManifestationProjection(IOGWorldStore& Store,const FOGCombatUnitState& Unit,FString& Error)
 {

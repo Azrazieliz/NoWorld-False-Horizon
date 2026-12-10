@@ -1,4 +1,5 @@
 #include "Progression/OGGrandConvergenceService.h"
+#include "Combat/OGCombatVitalityService.h"
 
 #include "Events/OGWorldEvent.h"
 #include "Misc/ScopeExit.h"
@@ -217,6 +218,12 @@ bool FOGGrandConvergenceService::PerformConvergence(
         }
     }
 
+    // An existing Grand may already own durable combat vitality. Resolve its
+    // old and synthesized capacities in this exact transaction, without
+    // manufacturing a new life or automatically restoring wounds.
+    FOGOwnedVitalityTransition Vitality;
+    if (bResultFound && !FOGCombatVitalityService(Store).CaptureOwnedStatTransition(
+            ResultManifestation.ManifestationId,nullptr,Vitality,OutError)) return false;
     ResultManifestation.LifecycleState=FName(TEXT("grand"));
 
     if (!Store.UpsertCharacterManifestation(
@@ -329,9 +336,9 @@ bool FOGGrandConvergenceService::PerformConvergence(
         *RuleId.ToString(),
         SourceManifestationIds.Num());
 
-    if (!Store.AppendWorldEvent(
-            Event,
-            OutError))
+    if (bResultFound
+        ? !FOGCombatVitalityService(Store).AppendOwnedStatTransitionReceipt(Vitality,nullptr,Event,OutError)
+        : !Store.AppendWorldEvent(Event,OutError))
     {
         return false;
     }

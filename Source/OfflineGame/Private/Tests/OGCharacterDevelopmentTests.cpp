@@ -4,6 +4,7 @@
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "Combat/OGCombatActionJournal.h"
 #include "Combat/OGCombatVitalityService.h"
+#include "Progression/OGGrandConvergenceService.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
@@ -262,6 +263,41 @@ bool FOGDevelopmentVitalityTransactionTest::RunTest(const FString&)
         Saved.MaximumHpAtCommit==FOGLargeNumber::FromInt64(1200)&&Saved.ReceiptId==Id);
     TestTrue(TEXT("Receipt replay acknowledges same atomic result"),
         Development.Apply(F.Ruler,F.CopyA,Definition,Quote.ConfirmationToken,Id,2,Already,F.Error)&&Already);
+
+    // Extend an existing Grand through the actual Convergence transaction.
+    // The test fixture marks this already-existing body as Grand; the earlier
+    // progression regression covers creation and historical source retirement.
+    if (!F.Store.SetManifestationLifecycle(F.CopyA,TEXT("grand"),F.Error)) return false;
+    FOGManifestationReinforcementRecord Source;
+    Source.ManifestationId=F.CopyB; Source.ReinforcementState=TEXT("max_reinforced");
+    Source.bMaxReinforced=true; Source.UpdatedWorldTick=3;
+    if (!F.Store.UpsertManifestationReinforcement(Source,F.Error)) return false;
+    FOGCharacterManifestationRecord Grand;
+    if (!F.Store.TryReadCharacterManifestation(F.CopyA,Found,Grand,F.Error)||!Found) return false;
+    const auto NextVersion=FOGContentId(TEXT("fixture:character.development.grand_version"));
+    Grand.ActiveVersionId=NextVersion;
+    FOGGrandConvergenceService Convergence(F.Store);
+    FOGEntityId ConvergenceId;
+    const auto Rule=FOGContentId(TEXT("fixture:convergence.rule"));
+    TestFalse(TEXT("Unknown synthesized Version rolls back the entire Grand extension"),
+        Convergence.PerformConvergence(Grand,{F.CopyB},{},Rule,3,TEXT("{}"),ConvergenceId,F.Error));
+    FOGCharacterManifestationRecord Before;
+    TestTrue(TEXT("Source remains live after failed synthesis"),
+        F.Store.TryReadCharacterManifestation(F.CopyB,Found,Before,F.Error)&&Found&&Before.IsLiveLifecycle());
+    TestTrue(TEXT("Old health and Version remain after failed synthesis"),
+        Vitality.Read(F.CopyA,Found,Saved,F.Error)&&Found&&Saved.VersionId==Version&&Saved.ReceiptId==Id);
+    if (!TestTrue(TEXT("Publish exact synthesized base"),
+        UOGCharacterGameplayDefinition::RegisterNativeKitProvider(Identity,NextVersion,
+            [NextVersion](FOGResolvedSkillSet& Kit,FString&){Kit.CurrentForm=NextVersion; return true;},
+            [](FOGCombatStats& Stats,FString&){Stats.MaxHp=FOGLargeNumber::FromInt64(300); Stats.Speed=10; return true;}))) return false;
+    FGuard NextGuard{Identity,NextVersion};
+    if (!TestTrue(TEXT("Grand extension commits with exact new Version and ordinary HP"),
+        Convergence.PerformConvergence(Grand,{F.CopyB},{},Rule,3,TEXT("{}"),ConvergenceId,F.Error))) return false;
+    TestTrue(TEXT("Grand extension preserves wounds and clamps to the actual new capacity"),
+        Vitality.Read(F.CopyA,Found,Saved,F.Error)&&Found&&Saved.VersionId==NextVersion&&
+        Saved.CurrentHp==FOGLargeNumber::FromInt64(500)&&Saved.MaximumHpAtCommit==FOGLargeNumber::FromInt64(500));
+    TestTrue(TEXT("Retired source remains historical"),
+        F.Store.TryReadCharacterManifestation(F.CopyB,Found,Before,F.Error)&&Found&&!Before.IsLiveLifecycle());
     return true;
 }
 
