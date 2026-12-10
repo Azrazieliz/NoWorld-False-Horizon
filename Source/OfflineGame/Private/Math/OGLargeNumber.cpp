@@ -376,7 +376,7 @@ bool FOGLargeNumber::BuildExact(TArray<FOGExactDecimalDigit>&& Digits,FOGLargeNu
 }
 bool FOGLargeNumber::HasValidExactEncoding() const
 {
-    if (ExactDigits.IsEmpty()) return true; // legacy/authored normalized projection
+    if (ExactDigits.IsEmpty()) return AbsMagnitude(Significand) <= static_cast<uint64>(MaxSignificand);
     if (!ValidDigits(ExactDigits)) return false;
     const auto Projection=ProjectDigits(ExactDigits);
     TArray<FOGExactDecimalDigit> Recovered; Projection.ReadDigits(Recovered);

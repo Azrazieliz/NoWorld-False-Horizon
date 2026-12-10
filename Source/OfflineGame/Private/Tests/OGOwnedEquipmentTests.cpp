@@ -269,6 +269,19 @@ bool FOGOwnedEquipmentCatalogTest::RunTest(const FString&)
     C = F.Catalog;
     C.Rules[0].VersionId = FOGContentId(TEXT("test:equipment.other_version"));
     TestFalse(TEXT("Rule cannot reference an unauthored version slot"), C.Validate(Error));
+    C = F.Catalog;
+    const FOGLargeNumber Base(1,40);
+    FOGLargeNumber Hidden;
+    if (!TestTrue(TEXT("Retain a contribution below the scientific projection"), FOGLargeNumber::TryAccumulate(Base, FOGLargeNumber::FromInt64(1), Hidden))) return false;
+    C.Rules[0].StatBonuses.Add(TEXT("attack"), Base);
+    auto Exact = C;
+    Exact.Rules[0].StatBonuses.Add(TEXT("attack"), Hidden);
+    TestTrue(TEXT("Both exact source rules remain valid"), C.Validate(Error) && Exact.Validate(Error));
+    TestTrue(TEXT("Rule fingerprints bind exact values despite identical formula projections"), C.Fingerprint() != Exact.Fingerprint());
+    FOGLargeNumber Fraction;
+    if (!TestTrue(TEXT("Retain a fractional remainder below the scientific projection"), FOGLargeNumber::TryAccumulate(FOGLargeNumber::FromInt64(1000000000), FOGLargeNumber(1,-1), Fraction))) return false;
+    C.Rules[0].StatBonuses.Add(TEXT("speed"), Fraction);
+    TestFalse(TEXT("An integral stat must not silently discard its exact fractional remainder"), C.Validate(Error));
     return true;
 }
 

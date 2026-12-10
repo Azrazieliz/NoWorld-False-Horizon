@@ -175,7 +175,7 @@ bool StatKey(const FString& Key)
 
 bool ValidGrant(const FString& Key, const FOGLargeNumber& Grant)
 {
-    if (!StatKey(Key) || Grant.Significand < 0 ||
+    if (!StatKey(Key) || !Grant.HasValidExactEncoding() || Grant.GetSign() < 0 ||
         Grant.Significand > FOGLargeNumber::MaxSignificand ||
         Grant.Exponent10 < MinGrantExponent || Grant.Exponent10 > MaxGrantExponent)
         return false;
@@ -189,23 +189,8 @@ bool ValidGrant(const FString& Key, const FOGLargeNumber& Grant)
 
     // Remaining combat fields are int32. Require exact nonnegative integral
     // increments; do not truncate fractions or overflow when applying them.
-    int64 Value = Grant.Significand;
-    int32 Exponent = Grant.Exponent10;
-    while (Exponent < 0)
-    {
-        if (Value % 10 != 0)
-            return false;
-        Value /= 10;
-        ++Exponent;
-    }
-    while (Exponent > 0)
-    {
-        if (Value > MAX_int32 / 10)
-            return false;
-        Value *= 10;
-        --Exponent;
-    }
-    return Value <= MAX_int32;
+    int32 Value = 0;
+    return Grant.TryToInt32Exact(Value) && Value >= 0;
 }
 
 bool Ids(const FObject& Object, const TCHAR* Key, TArray<FOGContentId>& Out,

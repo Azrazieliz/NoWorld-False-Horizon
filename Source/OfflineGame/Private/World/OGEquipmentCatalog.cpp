@@ -85,25 +85,12 @@ FString EquipmentSlotKey(const FOGContentId& Identity, const FOGContentId& Versi
 }
 bool ValidEquipmentBonus(FName Key, const FOGLargeNumber& Value)
 {
-    if (Value.GetSign() < 0 || Value.Significand > FOGLargeNumber::MaxSignificand ||
+    if (!Value.HasValidExactEncoding() || Value.GetSign() < 0 || Value.Significand > FOGLargeNumber::MaxSignificand ||
         Value.Exponent10 < -100000 || Value.Exponent10 > 100000) return false;
     if (Key == TEXT("max_hp") || Key == TEXT("attack") || Key == TEXT("defense")) return true;
     if (Key != TEXT("speed")) return false;
-    FOGLargeNumber Integral = Value;
-    int64 Number = Integral.Significand;
-    if (Number == 0) return true;
-    if (Integral.Exponent10 < -9 || Integral.Exponent10 > 9) return false;
-    for (int32 I = 0; I < Integral.Exponent10; ++I)
-    {
-        if (Number > MAX_int32 / 10) return false;
-        Number *= 10;
-    }
-    for (int32 I = 0; I > Integral.Exponent10; --I)
-    {
-        if (Number % 10) return false;
-        Number /= 10;
-    }
-    return Number <= MAX_int32;
+    int32 Number = 0;
+    return Value.TryToInt32Exact(Number) && Number >= 0;
 }
 void EquipmentFingerprintPart(FString& Out, const FString& Part)
 {
@@ -265,7 +252,7 @@ FString FOGEquipmentCatalog::Fingerprint() const
         for (FName Key : Keys)
         {
             EquipmentFingerprintPart(Text, Key.ToString());
-            EquipmentFingerprintPart(Text, R.StatBonuses.FindChecked(Key).ToDebugString());
+            EquipmentFingerprintPart(Text, R.StatBonuses.FindChecked(Key).ToExactString());
         }
         EquipmentFingerprintPart(Text, TEXT("end-rule"));
     }
