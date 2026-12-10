@@ -4800,13 +4800,31 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               655,
               660
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                655,
+                661
+              ],
+              "responsibility": "CHAR, ECON, KNOW",
+              "implementation": "Introductory character ontology scope; Identity definition and separately acquired copies establish the distinction used by the detailed subsequent clauses.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Characters/OGCharacterSourceDefinition.cpp",
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Context only; operational details are reviewed individually."
+            }
           ]
         },
         {
@@ -4827,13 +4845,33 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               662,
               672
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                662,
+                673
+              ],
+              "responsibility": "CHAR, ECON, KNOW",
+              "implementation": "Identity source validates a stable published Identity and Version reference. PromoteNpc (32–87) preserves entity ID; acquisition (570–725) creates owner-specific Manifestation; continuing Version transition (167–253) retains copy and event history. Later AP rules supersede historical duplicate exclusion.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Characters/OGCharacterSourceDefinition.cpp",
+                "Source/OfflineGame/Private/World/OGCharacterWorldStateService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Implement/verify generated and authored biographical history, embodied promotion and relation continuity; demonstrate native copy/Version history. Do not prohibit multiple owned copies."
+            }
           ]
         },
         {
@@ -4854,13 +4892,34 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               674,
               685
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                674,
+                686
+              ],
+              "responsibility": "CHAR, ECON, KNOW",
+              "implementation": "Immutable source rarity, mutable per-copy Current Rarity, monotonic promotion checks, attained/effective Rank record and 1–100 levels are separate. Higher-order service maps Origin rarity to one immutable Transcendence grade and requires MR for a Manifestation.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Characters/OGCharacterSourceDefinition.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Actual Rank advancement/regression and authored milestone proof, complete production rank registry and autonomous progression remain unresolved; native acceptance absent."
+            }
           ]
         },
         {
@@ -4965,13 +5024,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               719,
               732
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                719,
+                733
+              ],
+              "responsibility": "CHAR, ECON, KNOW",
+              "implementation": "LearnSkill (36–115) persists arbitrary skill IDs and causal evidence transactionally, requires new evidence for a changed state, blocks replay overwrite. Foundation integrated-kit resolver (254–275) validates IDs/duplicates; learned list is not automatically a hotbar.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Implement/verify concrete learning source authorization, practice/original-technique generation, integration choices and autonomous kit synthesis across authored characters."
+            }
           ]
         },
         {
@@ -5535,13 +5613,34 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               910,
               927
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                910,
+                928
+              ],
+              "responsibility": "CHAR, ECON",
+              "implementation": "Published Identity/Version reference is independent of Manifestation ID; each pull allocates owner-specific copy, no global depletion at this service. Common validator checks duplicate Identity across a local encounter and allows explicit override; TurnBattle invokes it (199,303). Existing NPC identity survives promotion.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Characters/OGCharacterSourceDefinition.cpp",
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatIdentityRules.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattle.cpp",
+                "Source/OfflineGame/Private/World/OGCharacterWorldStateService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Complete sealed-content and NPC acquisition/continuity paths, prove World action encounter uses same admission rule; explicit override policy and native behavior remain open."
+            }
           ]
         },
         {
@@ -5561,7 +5660,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -5604,6 +5703,24 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only CI 48561798457 succeeded on 8eff5910415a0d894dc6e3114589c3cf1d78a0b4, job 149205837946: 91 offline tests, 82 content hashes, 573 C++/header files, 342 native registrations and 77 selected names checked; native tests not executed. No Unreal invocation.",
               "remaining": "Full independently collectible Version catalog, specialized equipment and constitution resolvers, and native execution remain unqualified."
+            },
+            {
+              "source_range": [
+                929,
+                939
+              ],
+              "responsibility": "CHAR, ECON",
+              "implementation": "Version transition leases exact published Identity/Version rule, requires acquired form and target kit/base stats, preserves existing copy and transition event. Gacha supports separate owned copies; shared combat validator exists.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Characters/OGCharacterSourceDefinition.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatIdentityRules.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Verify lore-defined independent collectible forks rather than indiscriminate copy creation on every transformation, retained equipment compatibility and both combat modes."
             }
           ]
         }
@@ -5632,7 +5749,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -5655,6 +5772,25 @@
               13,
               13
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                1,
+                14
+              ],
+              "responsibility": "CHAR, ECON",
+              "implementation": "Continuation: continuing Version transition updates same copy with event; separate acquisitions remain independent. Later AP explicitly supersedes earlier single-copy assumptions.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Characters/OGCharacterSourceDefinition.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Complete explicit lore-dependent fork/continuation policies and native tests."
+            }
           ]
         },
         {
@@ -5674,13 +5810,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               15,
               26
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                15,
+                27
+              ],
+              "responsibility": "CHAR, ECON",
+              "implementation": "Convergence transaction records source identity/lineage then sets source lifecycle converged rather than deleting; independent history and protection flags are retained.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Runtime/OGManifestationManagementService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Rival manifestation defeat and exceptional inheritance/transfer paths beyond same-owner Convergence are not established; verify every retirement writer and identity history."
+            }
           ]
         },
         {
@@ -5700,13 +5855,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               28,
               40
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                28,
+                41
+              ],
+              "responsibility": "CHAR, ECON",
+              "implementation": "Published banner references resolve exact Identity/Version content, acquisition stores selected rarity and per-category pity. Director has eligibility/schedule state and preferred-time gap noted earlier.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGSharedGachaBannerDefinition.cpp",
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Prove actual standard, limited, World/event, special and sealed release catalog, Origin-rarity pool authority and no adaptive rescue/counter targeting."
+            }
           ]
         },
         {
@@ -5726,7 +5900,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -5745,6 +5919,25 @@
               65,
               65
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                42,
+                66
+              ],
+              "responsibility": "CHAR, ECON",
+              "implementation": "Pull creates full new copy with independent reinforcement; seeded draws, 70 hard pity candidate, featured guarantee, category carry, authored compatible tickets/designation exist. Ten-pull guard currently uses literal R/SR rather than general banner-defined stronger floor.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGSharedGachaBannerDefinition.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Resolve stronger-floor content contract and actual authored banner values; validate all featured/designation combinations, no generic fragment conversion, and native transactions."
+            }
           ]
         },
         {
@@ -5764,13 +5957,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               67,
               80
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                67,
+                81
+              ],
+              "responsibility": "CHAR, ECON",
+              "implementation": "Every pull creates active new Manifestation with independent ID, ordinal, pity event and no automatic anchor; previous copies not consumed. Convergence explicitly consumes deployment availability while preserving history; roster groups by Identity.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/UI/OGUiViewModelService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Verify every acquisition/retirement route, independent assignments and authored convergence criteria, no implicit duplicate currency."
+            }
           ]
         },
         {
@@ -5892,13 +6104,33 @@
             "native",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               119,
               130
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                119,
+                132
+              ],
+              "responsibility": "ECON, STRAT, KNOW",
+              "implementation": "Owner-specific Ruler ID controls resource balances, access, pity and acquired copy; local duplicate Identity validator separate from global roster. Foundation projects state per entity.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGRulerGachaAccessService.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatIdentityRules.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "NPC strategic preference/scheduling, autonomous acquisition and growth using actual NPC resources not demonstrated; prove absence of free NPC pulls and World-mode admission."
+            }
           ]
         },
         {
@@ -5921,13 +6153,34 @@
             "physical",
             "owner-decision"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               133,
               141
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                133,
+                142
+              ],
+              "responsibility": "ECON, WORLD, NUM",
+              "implementation": "Gacha creates collectible character copies only on inspected path; gameplay development has authored costs/requirements, routes, forms and continuing transitions. Director supports authored release scheduling.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGSharedGachaBannerDefinition.cpp",
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Verify equipment acquisition outside ordinary gacha and rerun eligibility governed by World state rather than arbitrary real-time or permanent lockout."
+            }
           ]
         },
         {
@@ -5950,7 +6203,7 @@
             "physical",
             "owner-decision"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [
             "Historical/candidate/governance text: determine actual current binding status; do not convert into a feature by title alone."
           ],
@@ -5959,6 +6212,24 @@
               143,
               149
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                143,
+                150
+              ],
+              "responsibility": "ECON, WORLD, NUM",
+              "implementation": "Original 1.5% and approximate soft-pity text is provisional; later frozen 1.2% / after 50 / +5 points / hard 70 candidate reviewed in numeric register. Actual implementation is generic seeded schedule, not hardcoded historical target.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGSharedGachaBannerDefinition.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Qualify installed banner parameters and category tuning against later authority; earlier provisional values must not supersede it."
+            }
           ]
         },
         {
@@ -5981,7 +6252,7 @@
             "physical",
             "owner-decision"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [
             "Historical/candidate/governance text: determine actual current binding status; do not convert into a feature by title alone."
           ],
@@ -5990,6 +6261,25 @@
               151,
               155
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                151,
+                156
+              ],
+              "responsibility": "ECON, WORLD, NUM",
+              "implementation": "Roster groups by stable Identity, preserves separate Manifestation IDs/Version/build label; advanced query/sort and Convergence history support conceptual distinction.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/UI/OGUiViewModelService.cpp",
+                "Source/OfflineGame/Private/UI/OGUiViewModelService.Advanced.cpp",
+                "Source/OfflineGame/Private/Characters/OGCharacterSourceDefinition.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Native UI clarity, Codex cross-linking and large-roster operation still require acceptance."
+            }
           ]
         },
         {
@@ -6012,7 +6302,7 @@
             "physical",
             "owner-decision"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -6031,6 +6321,25 @@
               169,
               169
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                157,
+                170
+              ],
+              "responsibility": "ECON, WORLD, NUM",
+              "implementation": "Later frozen rules and banner implementation distinguish full copies, pity categories, compatible tickets, and explicit gameplay development; earlier unresolved tuning prose is not authority for fragment conversion.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGSharedGachaBannerDefinition.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Automatic credit/claim of earned login/daily/weekly/return rewards not established from inspected source; actual installed economy/tuning and costs require reconciliation."
+            }
           ]
         },
         {
@@ -10714,13 +11023,30 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               160,
               163
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                160,
+                164
+              ],
+              "responsibility": "CHAR, COMBAT, STRAT",
+              "implementation": "Authority header replaces earlier Fantasm and multi-stage Transcendence terminology; subsequent clauses define behavior.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Context only; later concrete mapping and eligibility reviewed separately."
+            }
           ]
         },
         {
@@ -10741,7 +11067,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -10766,6 +11092,22 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact source-only CI 48575059801, job 149253196223: 101 offline tests passed; 81 selected native test names verified, not executed. The guarded SQLite statements were independently executed on the Windows Control worker from 1d7340d2d721df8e1e64ea5ad665897b71eee81f (unchanged in this checkpoint), three successful in-memory jobs; native gameplay unqualified.",
               "remaining": "Actual World Fantasm expression, field conflict, combat mechanics and live re-admission remain unqualified."
+            },
+            {
+              "source_range": [
+                165,
+                186
+              ],
+              "responsibility": "CHAR, COMBAT, STRAT",
+              "implementation": "HigherOrderProgressionService (147–172) validates MR on initial collectible Fantasm unlock and preserves grade/evolution state. Luminous-specific executor admits exact registered field, checks canonical entitlement and lawful footprint, tracks owner-action expiry, rejects unsupported field IDs, resolves registered contests.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleLuminousWorldFantasm.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "General reusable field/terrain rendering, multi-field spatial collision, Domain interaction, ordinary persistent damage versus overlay collapse, non-Luminous authored rules and native visuals remain open."
             }
           ]
         },
@@ -10787,7 +11129,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -10813,6 +11155,22 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact source-only CI 48575059801, job 149253196223: 101 offline tests passed; 81 selected native test names verified, not executed. The guarded SQLite statements were independently executed on the Windows Control worker from 1d7340d2d721df8e1e64ea5ad665897b71eee81f (unchanged in this checkpoint), three successful in-memory jobs; native gameplay unqualified.",
               "remaining": "Permanent identity replacement authority across content revisions and all authored Fantasm effects remain unqualified."
+            },
+            {
+              "source_range": [
+                187,
+                200
+              ],
+              "responsibility": "CHAR, COMBAT, STRAT",
+              "implementation": "OriginGradeBands (12–21) gives R/SR Projection, SSR Alteration, UR Materialization, LR Manifestation, MR Negation. Published Identity grade authority, initial MR check and guarded persistence distinguish immutable grade from evolved state.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Demonstrate actual authored post-Transcendence field improvement and native grade/eligibility behavior; no sequential grade ladder."
             }
           ]
         },
@@ -10834,7 +11192,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -10876,6 +11234,22 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact source-only CI 48575059801, job 149253196223: 101 offline tests passed; 81 selected native test names verified, not executed. The guarded SQLite statements were independently executed on the Windows Control worker from 1d7340d2d721df8e1e64ea5ad665897b71eee81f (unchanged in this checkpoint), three successful in-memory jobs; native gameplay unqualified.",
               "remaining": "Bespoke proof evaluation, actual ceiling/qualification authority, and all downstream benefits remain unqualified."
+            },
+            {
+              "source_range": [
+                201,
+                221
+              ],
+              "responsibility": "CHAR, COMBAT, STRAT",
+              "implementation": "Grade bands and one-time Transcendence commit enforced, MR checked for owned copy, published immutable Origin rarity validated; stored proof snapshot is caller supplied.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Actual bespoke qualification evaluator, ceiling/feat proofs and authored character-specific exceptions remain missing/unverified; no universal three-condition checklist."
             }
           ]
         },
@@ -10962,13 +11336,30 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               255,
               258
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                255,
+                259
+              ],
+              "responsibility": "CHAR, COMBAT",
+              "implementation": "Explicit authority correction LR is Manifestation only, MR Negation only; exact mapping implemented in grade array.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Correction is carried into concrete grade review below."
+            }
           ]
         },
         {
@@ -10988,7 +11379,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -11025,6 +11416,21 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact source-only CI 48575059801, job 149253196223: 101 offline tests passed; 81 selected native test names verified, not executed. The guarded SQLite statements were independently executed on the Windows Control worker from 1d7340d2d721df8e1e64ea5ad665897b71eee81f (unchanged in this checkpoint), three successful in-memory jobs; native gameplay unqualified.",
               "remaining": "Complete actual combat effects and authored expression across installed content remain unqualified."
+            },
+            {
+              "source_range": [
+                260,
+                278
+              ],
+              "responsibility": "CHAR, COMBAT",
+              "implementation": "Exact six-band mapping verified in OriginGradeBands (12–21) and published Identity validation (25–60). No alternative LR Negation assignment in this path.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Native activation/grade acceptance and authored field effects remain open."
             }
           ]
         },
@@ -11718,13 +12124,31 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               588,
               591
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                588,
+                592
+              ],
+              "responsibility": "CHAR, ECON, STRAT",
+              "implementation": "AJ header supersedes prior subordinate prerequisite; service determines sovereignty/access from controlled claims rather than number of subordinate contracts.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGRulerGachaAccessService.cpp",
+                "Source/OfflineGame/Private/World/OGSovereigntyService.cpp"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Detailed operational clauses reviewed separately."
+            }
           ]
         },
         {
@@ -11745,13 +12169,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               593,
               604
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                593,
+                605
+              ],
+              "responsibility": "CHAR, ECON, STRAT",
+              "implementation": "Sovereignty refresh reads effective control and grace; it does not require subordinate contract. Gacha qualification uses authored strict calendar duration and returns locked before it. Higher-level access preserves permanent unlock.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGSovereigntyService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGRulerGachaAccessService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Sovereignty.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Canonical write boundary can revoke permanence; fix raw upsert. Actual personal power/control acquisition and long territoryless gameplay require source/native evidence."
+            }
           ]
         },
         {
@@ -11772,13 +12215,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               606,
               615
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                606,
+                616
+              ],
+              "responsibility": "CHAR, ECON, STRAT",
+              "implementation": "Gacha acquisition does not set anchor; roster exposes owned copy and anchor flag. AnchorManifestationForWorldMode (485 onward) verifies owner, rejects archived/converged, requires effective controlled Territory for first anchor, idempotently retains prior anchor.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/World/OGTerritoryControlService.cpp",
+                "Source/OfflineGame/Private/UI/OGUiViewModelService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Confirm actual native portrait presentation, return-to-territory trigger and every World deployment admission path; no fake local summon."
+            }
           ]
         },
         {
@@ -11872,13 +12334,31 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               648,
               656
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                648,
+                657
+              ],
+              "responsibility": "CHAR, ECON, STRAT",
+              "implementation": "LearnSkill accepts causal provenance IDs and nondecreasing change chronology, Foundation requires authored kit resolver. No generic count cap or class slot imposed.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Validate actual world learning action, source-specific evidence, observation/comprehension/training and Factor-driven mutation rules; provenance string alone does not establish ability authorization."
+            }
           ]
         },
         {
@@ -11899,7 +12379,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -11918,6 +12398,25 @@
               689,
               689
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                658,
+                690
+              ],
+              "responsibility": "CHAR, ECON, STRAT",
+              "implementation": "Factor instance stores source, potency-related fields and multiple parent links; acquisition transaction writes event; all owned Factors projected. Expression change operates on owned existing Factor. No fixed count cap in inspected persistence.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGFactorService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Actual authored acquisition modes/involuntary integration, body/resource/movement effects, mutation/removal/compatibility, equivalent-source merging, non-generic conflict and cosmetic concealment need real resolvers. Cycle guard absent beyond self-link."
+            }
           ]
         },
         {
@@ -11938,13 +12437,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               691,
               706
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                691,
+                707
+              ],
+              "responsibility": "CHAR, ECON, STRAT",
+              "implementation": "Personal World Manifestation requires canonical protagonist (not collectible Origin rarity), persists separate protagonist state; Domain/collectible state stored separately. Luminous field mechanism is limited to exact authored abilities.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleLuminousWorldFantasm.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Implement/verify general intrinsic field emergence, independent Domain entitlement/revocation, overlap/conflict and explicitly combined techniques; no automatic replacement or stack."
+            }
           ]
         },
         {
@@ -11965,7 +12483,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -11984,6 +12502,24 @@
               727,
               727
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                708,
+                728
+              ],
+              "responsibility": "CHAR, ECON, STRAT",
+              "implementation": "Protagonist accepts one of five grade IDs, one-time Transcendence commit prevents change; non-Manifestation path does not require Origin rarity.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Actual highest qualified grade selection, proof computation and user confirmation absent from inspected commit boundary."
+            }
           ]
         },
         {
@@ -12047,13 +12583,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               734,
               746
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                734,
+                747
+              ],
+              "responsibility": "CHAR",
+              "implementation": "RecognizeClass receives resolved mastery state and persists content ID without granting skills; entity_classes permits multiple classes and separates attained tier/current expression; Foundation projects them.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "No actual automatic mastery recognizer, starting-state audit and non-restrictive cross-discipline action effects proven. Class recognition must not be arbitrary caller label."
+            }
           ]
         },
         {
@@ -12072,13 +12627,31 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               748,
               760
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                748,
+                761
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Multiple class IDs and ordinary Crown recognition stored independently; AppointGrandSeat requires Crown and refuses another bearer, explicit vacancy, one record per canonical class.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Actual composite/emergent class recognition, eligibility from cosmological relevance, parent mastery continuity and mandate effect unresolved."
+            }
           ]
         },
         {
@@ -12097,7 +12670,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -12116,6 +12689,25 @@
               777,
               777
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                762,
+                778
+              ],
+              "responsibility": "CHAR",
+              "implementation": "RecognizeClass does not grant techniques; skill acquisition independent and causally recorded. Vacancy event does not delete learned skills.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Implement actual skills/use/feat-driven automatic recognition, capability expression after bodily change, and source-driven explicit loss/evolution rather than label-driven skill grants."
+            }
           ]
         },
         {
@@ -12134,13 +12726,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               779,
               791
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                779,
+                792
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Content ID class records and factor lineage allow multiple coexisting ordinary/specific classes; Foundation projects causal state separately.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Progression/OGFactorService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "No authored recognition/synthesis evaluator demonstrated for combined disciplines, Factor-driven mutations and preserved parents; avoid universal species gate."
+            }
           ]
         },
         {
@@ -12159,13 +12770,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               793,
               803
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                793,
+                804
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Class projection exists, advanced roster supports Class sorting, mastery record independent of skill/stat persistence.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/UI/OGUiViewModelService.Advanced.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Verify social/appraisal/training/synergy consumers, UI relevant/highest/history grouping and no arbitrary class stat multipliers across actual combat."
+            }
           ]
         },
         {
@@ -12184,7 +12814,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [
             "Apply latest owner supersession: no Gate method, Android-only release, original First World discard allowed; preserve surviving gameplay mechanics and evidence."
           ],
@@ -12193,6 +12823,26 @@
               805,
               814
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                805,
+                815
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Qualification refresh handles grace and strict month, permanent state preserved at service; Gacha creates owned unanchored copy; anchor verifies controlled territory. Raw access upsert can replace permanent unlock.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGRulerGachaAccessService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Sovereignty.cpp",
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/World/OGTerritoryControlService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Fix canonical permanence and qualification chronology guard, verify away-from-territory pull and all deployment paths."
+            }
           ]
         },
         {
@@ -12248,7 +12898,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
@@ -12267,6 +12917,25 @@
               852,
               852
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                837,
+                853
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Resolved decision summary: one Transcendence, intrinsic/territorial distinction, organic sovereignty; not a new mechanic beyond detailed clauses.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGRulerGachaAccessService.cpp",
+                "Source/OfflineGame/Private/World/OGSovereigntyService.cpp"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Context only; actual implementation reviewed under corresponding clauses."
+            }
           ]
         },
         {
@@ -12287,13 +12956,30 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               854,
               856
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                854,
+                857
+              ],
+              "responsibility": "CHAR, STRAT, COMBAT",
+              "implementation": "Section authority header for resolved protagonist higher-order decisions.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Context only."
+            }
           ]
         },
         {
@@ -12314,7 +13000,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -12340,6 +13026,22 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact source-only CI 48575059801, job 149253196223: 101 offline tests passed; 81 selected native test names verified, not executed. The guarded SQLite statements were independently executed on the Windows Control worker from 1d7340d2d721df8e1e64ea5ad665897b71eee81f (unchanged in this checkpoint), three successful in-memory jobs; native gameplay unqualified.",
               "remaining": "Protagonist highest-qualified-grade calculation, genuine proof evaluation and explicit UI permanence confirmation remain unqualified."
+            },
+            {
+              "source_range": [
+                858,
+                873
+              ],
+              "responsibility": "CHAR, STRAT, COMBAT",
+              "implementation": "One-time irreversible commitment; separate grade/proof payload and original breakthrough chronology guarded by persistence. Caller supplies grade rather than computes maximum qualified grade.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Implement highest qualified grade evaluator, authored proof floor, clear irreversible confirmation and spoiler-safe higher-grade hints; verify no alternate ordinary save branch."
             }
           ]
         },
@@ -12361,7 +13063,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -12386,6 +13088,23 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact source-only CI 48575059801, job 149253196223: 101 offline tests passed; 81 selected native test names verified, not executed. The guarded SQLite statements were independently executed on the Windows Control worker from 1d7340d2d721df8e1e64ea5ad665897b71eee81f (unchanged in this checkpoint), three successful in-memory jobs; native gameplay unqualified.",
               "remaining": "Actual dual Authority coexistence, compatibility, authored interactions and combat projection remain unqualified."
+            },
+            {
+              "source_range": [
+                874,
+                887
+              ],
+              "responsibility": "CHAR, STRAT, COMBAT",
+              "implementation": "Intrinsic protagonist personal state persists separately from World Fantasm and Domain ownership; field activation and entitlement checked for registered Luminous effects.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleLuminousWorldFantasm.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Actual territorial loss and intrinsic ability survival, general shared field conflicts, authored compatibility/combination remain unverified."
             }
           ]
         },
@@ -12407,7 +13126,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -12426,6 +13145,24 @@
               900,
               900
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                888,
+                901
+              ],
+              "responsibility": "CHAR, STRAT, COMBAT",
+              "implementation": "Design rationale for optional territorial/personal progression; separate sovereign and intrinsic storage do not force a territorial state for personal unlock.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/World/OGSovereigntyService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Actual relative difficulty, nonmandatory progression path and personal emergence need authored implementation and balance evidence."
+            }
           ]
         },
         {
@@ -12860,13 +13597,31 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               215,
               231
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                215,
+                232
+              ],
+              "responsibility": "NUM, CHAR, COMBAT",
+              "implementation": "Rank service uses content IDs and attained/effective/peak records, not an enum of names; levels constrained 1–100. The complete seventeen-name ordered ladder and aliases are not established by this persistence service.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Locate or implement versioned canonical rank definitions and ordinal/coefficient metadata; prove starting Mortal state, aliases and extensibility without hardcoding individual names."
+            }
           ]
         },
         {
@@ -13000,13 +13755,32 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               267,
               280
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                267,
+                281
+              ],
+              "responsibility": "NUM, CHAR, COMBAT",
+              "implementation": "Development Preview checks attained Rank/level and authored prerequisites, facts, costs and route constraints; store constrains 1–100. Rank write accepts already-resolved state.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Actual Level-100 breakthrough evaluator, higher bespoke conditions, explicit failure consequences and NPC aggregate use of same ontology remain unresolved."
+            }
           ]
         },
         {
@@ -13137,13 +13911,31 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               319,
               327
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                319,
+                328
+              ],
+              "responsibility": "NUM, CHAR, COMBAT",
+              "implementation": "CombatRankHooks declares six independent channels and validates supplied bps resolver; turn combat calls the hook, permitting authored channel-specific results rather than rewriting rank.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatRankHooks.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattle.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Actual coefficient gap curve, per-skill/artifact bypass authority, noncombat channels and both combat modes need complete implementation/evidence."
+            }
           ]
         },
         {
@@ -13193,7 +13985,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -13212,6 +14004,26 @@
               364,
               364
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                345,
+                365
+              ],
+              "responsibility": "NUM, CHAR, COMBAT",
+              "implementation": "Owned roster (441–490) projects effective ID when present, otherwise attained; record keeps both. This projection does not display both distinct Rank values in the inspected row.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/UI/OGUiViewModelService.cpp",
+                "Source/OfflineGame/Private/UI/OGUiViewModelService.Advanced.cpp",
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Implement/verify attained plus effective display, knowledge-gated enemy estimate/Unknown, concealment/falsification and combat spoiler policy. Do not treat stored exact Rank as known."
+            }
           ]
         },
         {
@@ -13233,13 +14045,35 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               366,
               375
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                366,
+                376
+              ],
+              "responsibility": "NUM, CHAR, COMBAT",
+              "implementation": "Separate source Identity rarity, copy Current rarity, personal Rank, class, sovereign and higher-order persistence; Foundation projects independent mechanics. Authored development checks each separately.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Characters/OGCharacterSourceDefinition.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/World/OGSovereigntyService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Verify World Rank distinct from entity Rank and all combat/stat consumers respect independent axes; no hidden equivalence or implicit Rank rewrite."
+            }
           ]
         },
         {
@@ -13259,7 +14093,7 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -13278,6 +14112,25 @@
               395,
               395
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                377,
+                396
+              ],
+              "responsibility": "NUM, STORE",
+              "implementation": "Stable content IDs, levels, effective overrides, peak and JSON metadata stored. Combat suppression uses a declarative callback instead of names.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatRankHooks.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Canonical versioned coefficient/ordinal/alias/ceiling metadata, discovered estimates, suppression-source detail, growth and numerical regression not demonstrated."
+            }
           ]
         },
         {
@@ -13296,13 +14149,30 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               397,
               399
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                397,
+                400
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Factor authority heading; substantive consequences reviewed below.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGFactorService.cpp"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Context only."
+            }
           ]
         },
         {
@@ -13321,13 +14191,33 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               401,
               412
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                401,
+                413
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Factor and class/title records are separate and projected; Factor acquisition has Chronicle-eligible event. Foundation kit and equipment resolver boundaries exist.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGFactorService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp",
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/World/OGSovereigntyService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Actual Factor physiology/resources/senses and title-right/social/capability consequences must be implemented rather than inert metadata. Projection alone is insufficient."
+            }
           ]
         },
         {
@@ -13346,13 +14236,31 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               414,
               424
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                414,
+                425
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Instance fields include source and potency dimensions; parent lineage and acquisition event persisted. AcquireFactor allocates a new ID when absent, does not determine materially equivalent existing substance.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGFactorService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Implement actual source/subtype-specific potency evolution and equivalence/integration policy; retain distinct provenance only when meaningful. Verify lineage and source evidence."
+            }
           ]
         },
         {
@@ -13371,13 +14279,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               426,
               435
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                426,
+                436
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Persistent potency fields and state allow updates; expression service currently changes weighting only. No causal evolution evaluator demonstrated.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGFactorService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Implement authored growth/training/absorption branches, degradation and organ/resource/skill unlocks; no universal Rank-strengthening rule."
+            }
           ]
         },
         {
@@ -13396,7 +14323,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -13419,6 +14346,24 @@
               448,
               454
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                437,
+                455
+              ],
+              "responsibility": "CHAR",
+              "implementation": "AcquireFactor accepts resolved record and parents; validates parent identity, not a universal token recipe. Foundation forwards resolved state.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGFactorService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Actual authored acquisition methods and physical attempt resolver, source proof, involuntary and failure effects need implementation; raw acquisition not sufficient."
+            }
           ]
         },
         {
@@ -13462,13 +14407,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               470,
               482
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                470,
+                483
+              ],
+              "responsibility": "CHAR",
+              "implementation": "No generic active-slot flag or count limit in listed records; all owned Factors projected, independent expression weight supported.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGFactorService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Actual all-Factor causal resolution, potency-dependent phenotype/resource dominance, explicit incompatibility and conflict consequences remain unverified. No generic off-toggle/rejection."
+            }
           ]
         },
         {
@@ -13487,7 +14451,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -13510,6 +14474,24 @@
               500,
               502
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                484,
+                503
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Acquisition can preserve multiple parent IDs, rejects duplicate parents; low-level lineage rejects self-link. No recursive acyclic graph check found in service/store.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGFactorService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Fix cycle validation, authored synthesis and parent expressibility, equivalent-substance integration and no double-counted parent/composite power; retain precise lineage."
+            }
           ]
         },
         {
@@ -13528,13 +14510,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               504,
               514
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                504,
+                515
+              ],
+              "responsibility": "CHAR",
+              "implementation": "ListOwnedFactors returns all; expression weight validated in bps and Foundation checks ownership. No fixed three slots or hard count cap. WorldTick is only checked nonnegative before UpsertFactorInstance uses original acquisition tick.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGFactorService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Add/verify causal expression change chronology and event evidence; actual UI pinning and body/training/resource emphasis must not suppress all other Factors."
+            }
           ]
         },
         {
@@ -13554,13 +14555,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               516,
               528
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                516,
+                529
+              ],
+              "responsibility": "CHAR, MOTION",
+              "implementation": "Persistent forms/routes and Factor state are separate; Version transition requires actual acquired form and published target kit/stats.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Progression/OGFactorService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Actual Factor-specific morphology, costs, reversibility, duration and retained powers/transition constraints need authored resolver; avoid generic toggled loadouts."
+            }
           ]
         },
         {
@@ -13579,13 +14599,34 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               530,
               540
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                530,
+                541
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Independent Factor, learned skill, class, rank state and authored integrated kit projection; no automatic class grant of skills.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGFactorService.cpp",
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp",
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Implement actual Factor-created resource/UI/control/movement mechanics, skill mutation, mastery recognition and altered breakthrough rules. No one-to-one potency/Ranks."
+            }
           ]
         },
         {
@@ -13656,13 +14697,31 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               569,
               574
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                569,
+                575
+              ],
+              "responsibility": "CHAR, ECON",
+              "implementation": "AP supersession header; inspected acquisition creates distinct copies rather than duplicate counter.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Context only; detailed copy and convergence behavior assessed below."
+            }
           ]
         },
         {
@@ -13682,7 +14741,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -13707,6 +14766,24 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only CI 48561798457 succeeded on 8eff5910415a0d894dc6e3114589c3cf1d78a0b4, job 149205837946: 91 offline tests, 82 content hashes, 573 C++/header files, 342 native registrations and 77 selected names checked; native tests not executed. No Unreal invocation.",
               "remaining": "Other rarity writers and authored exceptional regression rules remain outside this scoped review."
+            },
+            {
+              "source_range": [
+                576,
+                589
+              ],
+              "responsibility": "CHAR, ECON",
+              "implementation": "Source Origin rarity immutable, development checks ordered Current Rarity nonregression, rank stored independently; grade resolver uses immutable Identity.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Characters/OGCharacterSourceDefinition.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Verify exceptional explicit mechanics and source-wide writer guards, battle outcomes based on actual build rather than Rarity rank."
             }
           ]
         },
@@ -13727,13 +14804,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               590,
               598
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                590,
+                599
+              ],
+              "responsibility": "CHAR, ECON",
+              "implementation": "Preview (412–583) checks exact live owned Identity/Version, level/rank/rarity, reinforcement, prerequisites/exclusions, route/facts and item/resource costs, fingerprints state; Apply writes transaction with event.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentCatalog.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Verify fully authored character-specific progression and route-dependent proofs across production content and preservation of old route/form/skill history in every promotion."
+            }
           ]
         },
         {
@@ -13753,7 +14849,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -13776,6 +14872,26 @@
               620,
               622
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                600,
+                623
+              ],
+              "responsibility": "CHAR, ECON",
+              "implementation": "Content IDs for route/node, persistent multiple independent states; catalog validates prerequisite/exclusion references and topological dependency, authored Preview checks compatible choices.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentCatalog.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Actual open-ended recursive/composite route semantics, authored conditional exclusivity and general narrative/phenotype consequences need full reconciliation; no closed three-family enum."
+            }
           ]
         },
         {
@@ -13795,7 +14911,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -13838,6 +14954,25 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only CI 48561798457 succeeded on 8eff5910415a0d894dc6e3114589c3cf1d78a0b4, job 149205837946: 91 offline tests, 82 content hashes, 573 C++/header files, 342 native registrations and 77 selected names checked; native tests not executed. No Unreal invocation.",
               "remaining": "Other assignment, dispatch, expedition, noncombat reservation and all cross-domain writers require review. No automatic live re-admission implemented."
+            },
+            {
+              "source_range": [
+                624,
+                639
+              ],
+              "responsibility": "CHAR, ECON",
+              "implementation": "New per-owner copy ID and acquisition ordinal, independent reinforcement and per-entity progression/equipment/skill projection; common Identity retained. Turn combat invokes local exclusivity.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatIdentityRules.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattle.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Verify World action mode admission, independent training/assignment and all future copy mechanics; no duplicate counter or hard cap."
             }
           ]
         },
@@ -13858,7 +14993,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -13884,6 +15019,23 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only CI 48557349902 succeeded on 897126e44ad35bd54bce4e047dfc9ccf45803fc7, job 149190067194; 89 offline regressions, 82 checksums, 573 source files, 342 native registrations and 77 selected names (not executed). No native build or device qualification.",
               "remaining": "This is Convergence-specific, not completion of ordinary autonomous and player-directed integration for every character."
+            },
+            {
+              "source_range": [
+                640,
+                651
+              ],
+              "responsibility": "CHAR, ECON",
+              "implementation": "Unlimited persisted skill IDs/provenance, integrated resolver validates compact active/passive/Ultimate IDs. Convergence distinguishes synthesized learned outputs from inherited skills.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Implement/verify autonomous minor-technique synthesis, player-directed major commitments and build-specific compatibility; actual authored hotbar integration not just resolver seam."
             }
           ]
         },
@@ -13904,7 +15056,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -13941,6 +15093,23 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only CI 48557349902 succeeded on 897126e44ad35bd54bce4e047dfc9ccf45803fc7, job 149190067194; 89 offline regressions, 82 checksums, 573 source files, 342 native registrations and 77 selected names (not executed). No native build or device qualification.",
               "remaining": "No proof that all production max-reinforcement and future-ceiling definitions are supplied or evaluated across every route."
+            },
+            {
+              "source_range": [
+                652,
+                671
+              ],
+              "responsibility": "CHAR, ECON",
+              "implementation": "Development Preview/Apply handles per-copy reinforcement, authored requirements and reopening existing ceiling; Convergence validates source lineages. Persisted state remains per copy.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Verify true max-reinforcement proof, full route-specific conditions, historical max across package ceiling change and no exhaustive future route requirement."
             }
           ]
         },
@@ -13961,7 +15130,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -14039,6 +15208,23 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact source-only CI 48575059801, job 149253196223: 101 offline tests passed; 81 selected native test names verified, not executed. The guarded SQLite statements were independently executed on the Windows Control worker from 1d7340d2d721df8e1e64ea5ad665897b71eee81f (unchanged in this checkpoint), three successful in-memory jobs; native gameplay unqualified.",
               "remaining": "Actual authored production Convergence sets, full inherited expression and native rollback qualification remain outstanding."
+            },
+            {
+              "source_range": [
+                672,
+                686
+              ],
+              "responsibility": "CHAR, ECON",
+              "implementation": "Exact published Convergence rule, owned live protected sources, explicit protection confirmation, authored lineage/count, transaction creates/extends Grand and records source IDs then sets converged, preserving source records.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Runtime/OGManifestationManagementService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Verify all authored Convergence sets, source proof authority, retained route/skill/equipment/achievement history and transaction recovery/native behavior."
             }
           ]
         },
@@ -14059,7 +15245,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -14140,6 +15326,23 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact source-only CI 48575059801, job 149253196223: 101 offline tests passed; 81 selected native test names verified, not executed. The guarded SQLite statements were independently executed on the Windows Control worker from 1d7340d2d721df8e1e64ea5ad665897b71eee81f (unchanged in this checkpoint), three successful in-memory jobs; native gameplay unqualified.",
               "remaining": "Native fixture not executed; production synthesis and full runtime integration remain unqualified."
+            },
+            {
+              "source_range": [
+                687,
+                703
+              ],
+              "responsibility": "CHAR, ECON",
+              "implementation": "Grand extension preserves existing copy, prevents rarity/Rank-level regression, verifies exact source skill/form/node inputs. Synthesis creates authored output; other learned sources inherited not blindly active; form conflicts reject ambiguous Version association; prior lineage retained.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Actual combat strength, selectable mutually exclusive expressions, derived form compatibility and all higher-order/narrative effects need source/native proof; no arbitrary summed stats."
             }
           ]
         },
@@ -14160,7 +15363,7 @@
             "native",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -14200,6 +15403,25 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only CI 48557349902 succeeded on 897126e44ad35bd54bce4e047dfc9ccf45803fc7, job 149190067194; 89 offline regressions, 82 checksums, 573 source files, 342 native registrations and 77 selected names (not executed). No native build or device qualification.",
               "remaining": "Practical signed-64-bit storage endpoint is checked, not a gameplay copy limit; no full economy, duplicate UX or progression qualification."
+            },
+            {
+              "source_range": [
+                704,
+                723
+              ],
+              "responsibility": "ECON, CHAR",
+              "implementation": "Every repeat creates a persistent copy; roster groups by Identity with label, selected copy, and anchor. Management has protection/context, Convergence explicit source selection and event history.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/UI/OGUiViewModelService.cpp",
+                "Source/OfflineGame/Private/UI/OGUiViewModelService.Advanced.cpp",
+                "Source/OfflineGame/Private/Runtime/OGManifestationManagementService.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Prove all native UI/assignment/rename/comparison actions, no automatic copy consumption or generic fragment conversion in other paths."
             }
           ]
         },
@@ -14220,7 +15442,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -14279,6 +15501,24 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only CI 48561798457 succeeded on 8eff5910415a0d894dc6e3114589c3cf1d78a0b4, job 149205837946: 91 offline tests, 82 content hashes, 573 C++/header files, 342 native registrations and 77 selected names checked; native tests not executed. No Unreal invocation.",
               "remaining": "Full authored content/package lifecycle, feasibility of all sets, route cycles and historical migration still require review."
+            },
+            {
+              "source_range": [
+                724,
+                744
+              ],
+              "responsibility": "CHAR, ECON",
+              "implementation": "Published Identity/Version reference validation; development catalog validates dependency graph/exclusions; Convergence uses published exact rule, verifies input skill/form/route state, rejects conflicting state and preserves sources.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Characters/OGCharacterSourceDefinition.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentCatalog.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Complete production content schemas for all routes/forms/integration/reinforcement/Grand sets; validate package append/version dependencies, impossible sets, no double-counting and preservation on content updates."
             }
           ]
         },
@@ -15247,13 +16487,30 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               161,
               164
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                161,
+                165
+              ],
+              "responsibility": "CHAR, STRAT, COMBAT",
+              "implementation": "Authority heading: single continuing protagonist history underlies evaluation, not alternate gameplay branches.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Context only; qualification and persistent personal state detailed below."
+            }
           ]
         },
         {
@@ -15274,13 +16531,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               166,
               176
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                166,
+                177
+              ],
+              "responsibility": "CHAR, STRAT, COMBAT",
+              "implementation": "Higher-order service checks known grade and live canonical entity, persists irreversible proof snapshot; Foundation can project actual Rank/Factors/skills/classes/history.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "No actual highest-grade floor and bespoke history evaluator in service; caller-provided qualification is not sufficient. Implement/verify actual causal proof and non-universal conditions."
+            }
           ]
         },
         {
@@ -15328,13 +16604,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               191,
               200
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                191,
+                201
+              ],
+              "responsibility": "CHAR, STRAT, COMBAT",
+              "implementation": "Personal World Manifestation is separate persistent protagonist-only record; service receives already-derived profile/provenance. Foundation exposes actual heterogeneous character history and state.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Implement genuine emergent identity/field synthesis from causal state, not caller-selected predefined template, including distinct histories producing distinct outputs."
+            }
           ]
         },
         {
@@ -15355,7 +16650,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -15397,6 +16692,22 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact source-only CI 48575059801, job 149253196223: 101 offline tests passed; 81 selected native test names verified, not executed. The guarded SQLite statements were independently executed on the Windows Control worker from 1d7340d2d721df8e1e64ea5ad665897b71eee81f (unchanged in this checkpoint), three successful in-memory jobs; native gameplay unqualified.",
               "remaining": "Emergent synthesis, genuine evolution criteria and expression mechanics remain unqualified."
+            },
+            {
+              "source_range": [
+                202,
+                217
+              ],
+              "responsibility": "CHAR, STRAT, COMBAT",
+              "implementation": "Unlock/evolve personal state verifies canonical protagonist and chronology, writes independent record; store retains original unlock time.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Actual evolution of laws/visuals/scale/counters from later history and continuity rather than random reroll requires authored implementation."
             }
           ]
         },
@@ -15418,13 +16729,33 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               218,
               228
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                218,
+                230
+              ],
+              "responsibility": "CHAR, STRAT, COMBAT",
+              "implementation": "Personal and Domain records separate; LearnSkill can preserve causal sources; registered field contest supports limited explicit authored rules, not generic stacking.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleLuminousWorldFantasm.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Implement combined Domain-specific technique evaluator and live entitlement/loss consequences while preserving intrinsic state; no generic multiplier."
+            }
           ]
         },
         {
@@ -15710,13 +17041,30 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               310,
               313
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                310,
+                314
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Authority header refines Normal/Crown/unique Grand office distinction.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Context only."
+            }
           ]
         },
         {
@@ -15735,13 +17083,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               315,
               322
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                315,
+                323
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Class recognition persists resolved mastery independently of learned skill and expression, no skill grant merely for label.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Actual automatic recognition from mastery, nonrestrictive actions, integration/efficiency/teaching/social/breakthrough effects not established."
+            }
           ]
         },
         {
@@ -15760,13 +17127,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               324,
               329
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                324,
+                330
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Stable class IDs support multiple records; factor graph and skill provenance independently available; no recognition forced into fixed enum.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Progression/OGFactorService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Actual emergent/composite class creation and provenance linking parents while preserving mastery not implemented/verified by storage."
+            }
           ]
         },
         {
@@ -15785,13 +17171,31 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               331,
               339
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                331,
+                340
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Crown is ordinary attained-tier state with no global bearer uniqueness. Grand appointment checks attained Crown, not arbitrary title-only promotion.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Actual Crown mastery evaluator and candidate compatibility/deeds/need criteria remain open."
+            }
           ]
         },
         {
@@ -15810,7 +17214,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -15829,6 +17233,24 @@
               359,
               359
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                341,
+                360
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Canonical class seat keyed uniquely; AppointGrandSeat checks Crown and rejects competing bearer, records explicit event; same bearer retains appointment tick.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Actual dimensional defensive selection and class-specific mandate powers/access, no unrelated generic grant, must be implemented/verified."
+            }
           ]
         },
         {
@@ -15847,13 +17269,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               361,
               371
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                361,
+                372
+              ],
+              "responsibility": "CHAR",
+              "implementation": "VacateGrandSeat explicitly deletes current seat and appends reason event; learned skills and class records not deleted. Vacancy request checks nonnegative tick but does not check tick >= appointment before deletion.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Guard vacancy chronology and causal reason, implement revocation/succession and removal only of mandate-derived capabilities, preserve Crown unless actual mastery damaged."
+            }
           ]
         },
         {
@@ -15872,13 +17313,31 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               373,
               379
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                373,
+                380
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Creating class record does not create seat. Separate appointment requires Crown and unique vacancy.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Actual emergent-class coherence/relevance and dimensional-defense authority must govern seat creation, not caller label."
+            }
           ]
         },
         {
@@ -15897,13 +17356,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               381,
               389
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                381,
+                390
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Class record distinguishes attained tier/current expression; learned skill history separate. Foundation projects owned state.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Actual body-dependent injury/restoration, adaptation/prosthetic/energy expression and true mastery-loss rules need causal resolver; no implicit deletion."
+            }
           ]
         },
         {
@@ -16720,7 +18198,7 @@
             "native",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -16748,6 +18226,25 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only CI 48557349902 succeeded on 897126e44ad35bd54bce4e047dfc9ccf45803fc7, job 149190067194; 89 offline regressions, 82 checksums, 573 source files, 342 native registrations and 77 selected names (not executed). No native build or device qualification.",
               "remaining": "Remaining economy, full content and UI requirements in this section not closed."
+            },
+            {
+              "source_range": [
+                785,
+                799
+              ],
+              "responsibility": "ECON, CHAR",
+              "implementation": "Pull uses world resource/tickets and creates distinct Manifestation; development and Grand have separate authored requirements, history and grouped roster view.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/UI/OGUiViewModelService.cpp",
+                "Source/OfflineGame/Private/UI/OGUiViewModelService.Advanced.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Verify renewable economy and no IAP integration across entire product, no generic unwanted-copy shards, genuine comparative acquisition/max-development balance, discovery-safe lineage UI."
             }
           ]
         },
@@ -16768,7 +18265,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -16787,6 +18284,25 @@
               816,
               816
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                800,
+                817
+              ],
+              "responsibility": "CHAR, KNOW",
+              "implementation": "CreateHeroicRecord (99–141) keeps SourceWorld/Identity/DeathEvent references, initially locked; does not rewind death. Valid ID/FK does not prove event type or significant-person eligibility.",
+              "evidence_commit": "cf4628fe450c2d7d0751ea972fe227898c414ed9",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGCharacterWorldStateService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
+              "remaining": "Validate actual canonical death event and Identity relationship, heroification qualification, later authorized gacha release and changed story continuity; anonymous death alone must not qualify."
+            }
           ]
         },
         {
