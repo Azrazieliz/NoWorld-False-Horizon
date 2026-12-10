@@ -15,10 +15,11 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     if (!IsInGameThread() || !bSubmittingNativeAction || !OwnedLuminousTurnBattle ||
         !WorldStore || !WorldStore->IsOpen() || WorldStore->IsWriteTransactionActive())
     { Error=TEXT("Canonical World combat requires its own live action transaction."); return false; }
-    const auto Before=OwnedLuminousTurnBattle->GetState();
     FOGTurnBattle Candidate=*OwnedLuminousTurnBattle;
     if (!WorldStore->BeginTransaction(Error)) return false;
     auto Fail=[&](){FString Ignored; WorldStore->RollbackTransaction(Ignored); return false;};
+    if (!ReconcileOwnedActionBaseline(Candidate,Error)) return Fail();
+    const auto Before=Candidate.GetState();
     FOGCanonicalReadStamp Start;
     if (!WorldStore->TryGetActiveTransactionReadStamp(Start))
     { Error=TEXT("Cannot establish World action transaction authority."); return Fail(); }

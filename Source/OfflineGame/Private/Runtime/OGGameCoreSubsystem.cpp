@@ -1362,6 +1362,7 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     { OutError=TEXT("Cannot establish a committed encounter admission snapshot."); return false; }
     TUniquePtr<FOGTurnBattle> Candidate=MakeUnique<FOGTurnBattle>();
     FOGTurnBattleState DevelopedState = InitialState;
+    if (!ValidateCanonicalEncounterParticipants(DevelopedState,RulerId,OutError)) return false;
     const EOGCombatExecutionMode RequestedMode=InitialState.ExecutionMode;
     DevelopedState.ExecutionMode=RequestedMode;
     if (RequestedMode==EOGCombatExecutionMode::World && !ValidateOwnedWorldParticipants(DevelopedState,RulerId,OutError)) return false;
@@ -1588,10 +1589,11 @@ bool UOGGameCoreSubsystem::ApplyOwnedLuminousTurnAction(
     { OutError=TEXT("World commands execute through their native cast/contact pipeline."); return false; }
     if (IsNativeTurnInspectionPaused() || IsRulerTurnCommandStaged())
     { OutError = TEXT("Wait for the current Turn interaction to finish."); return false; }
-    const FOGTurnBattleState Before = OwnedLuminousTurnBattle->GetState();
     FOGTurnBattle Candidate = *OwnedLuminousTurnBattle;
     if (!WorldStore->BeginTransaction(OutError)) return false;
     auto RollbackAction=[&](){FString Ignored; WorldStore->RollbackTransaction(Ignored); return false;};
+    if (!ReconcileOwnedActionBaseline(Candidate,OutError)) return RollbackAction();
+    const FOGTurnBattleState Before=Candidate.GetState();
     FOGResolvedCombatAction CompleteAction;
     {
         TGuardValue<bool> Evaluation(bEvaluatingCanonicalCombatTransaction,true);

@@ -306,6 +306,9 @@ bool FOGCombatVitalityService::Commit(const FOGTurnBattleState& Before,const FOG
                 { Error=TEXT("The same vitality receipt cannot have conflicting HP, maximum, Version or encounter."); return false; }
                 continue;
             }
+            if (!Opening && (Prior.VersionId!=Previous->SkillSet.CurrentForm ||
+                Prior.MaximumHpAtCommit!=Previous->Stats.MaxHp))
+            { Error=TEXT("The action starts from a stale canonical Version or maximum HP."); return false; }
             const auto Expected=FOGLargeNumber::Compare(Prior.CurrentHp,Previous->Stats.MaxHp)>0?Previous->Stats.MaxHp:Prior.CurrentHp;
             if (FOGLargeNumber::Compare(Expected,Previous->CurrentHp)!=0 || Prior.WorldTick>Receipt.WorldTick)
             { Error=TEXT("Canonical health changed since this encounter snapshot; stale damage/healing is rejected."); return false; }
@@ -357,8 +360,10 @@ bool FOGTurnBattle::ReconcileCommittedHealth(IOGWorldStore& Store,const FOGEntit
             return false;
         }
         if (InventoryEvent && InventoryEvent->EventId!=Saved.ReceiptId) continue;
-        if (Saved.IdentityId!=Unit.IdentityId || Saved.BattleId!=State.BattleId || Saved.WorldTick>WorldTick)
-        { Error=TEXT("Encounter vitality has incompatible identity, encounter authority or chronology."); return false; }
+        if (Saved.IdentityId!=Unit.IdentityId || Saved.BattleId!=State.BattleId ||
+            Saved.VersionId!=Unit.SkillSet.CurrentForm || Saved.MaximumHpAtCommit!=Unit.Stats.MaxHp ||
+            Saved.WorldTick>WorldTick)
+        { Error=TEXT("Encounter vitality has incompatible identity, Version, maximum HP, encounter authority or chronology."); return false; }
         const auto Health=FOGLargeNumber::Compare(Saved.CurrentHp,Unit.Stats.MaxHp)>0
             ? Unit.Stats.MaxHp : Saved.CurrentHp;
         if (FOGLargeNumber::Compare(Health,Unit.CurrentHp)==0) continue;

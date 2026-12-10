@@ -122,20 +122,28 @@ bool ReadCommand(IOGWorldStore& Store, const FOGTurnBattleState& State, const FO
 bool UOGGameCoreSubsystem::ReadRulerTurnCommands(const FOGEntityId& Participant, const FOGEntityId& Focus,
     TArray<FOGRulerTurnCommandView>& Out, FString& Error) const
 {
+    const auto* Battle=GetOwnedLuminousTurnBattle();
+    if (!Battle) { Out.Reset(); Error=TEXT("No current encounter."); return false; }
+    return ReadRulerTurnCommandsFor(*Battle,Participant,Focus,Out,Error);
+}
+
+bool UOGGameCoreSubsystem::ReadRulerTurnCommandsFor(const FOGTurnBattle& Battle,
+    const FOGEntityId& Participant,const FOGEntityId& Focus,
+    TArray<FOGRulerTurnCommandView>& Out,FString& Error) const
+{
     Out.Reset();
     Error.Reset();
-    const auto* Battle = GetOwnedLuminousTurnBattle();
-    const auto* Session = GetGameInstance() ? GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
-    if (!IsCoreReady() || !WorldStore || !Battle || !Session || !Session->IsBoundToStoredRuler() ||
-        Session->BoundRulerId != ActiveCombatRulerId) return false;
-    const auto& State = Battle->GetState();
+    const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    if (!IsCoreReady() || !WorldStore || !Session || !Session->IsBoundToStoredRuler() ||
+        Session->BoundRulerId!=ActiveCombatRulerId) return false;
+    const auto& State=Battle.GetState();
     if (State.Status != EOGTurnBattleStatus::Running || State.ExecutionMode != EOGCombatExecutionMode::Turn) return true;
     if (State.RulerCommandSlots.IsEmpty()) return true;
 
     const auto* Source = State.Units.FindByPredicate([&](const auto& Unit) { return Unit.UnitEntityId == Participant; });
     bool bOwned = false;
     if (!Source || !TryIsPlayerBattleParticipant(Participant, bOwned, Error) || !bOwned) return false;
-    const int32 Acting = Battle->SelectNextActingUnitIndex();
+    const int32 Acting = Battle.SelectNextActingUnitIndex();
     const bool bOwnDecision = State.Units.IsValidIndex(Acting) && State.Units[Acting].TeamIndex == Source->TeamIndex;
     for (const FOGContentId& Id : State.RulerCommandSlots)
     {
@@ -320,8 +328,10 @@ bool UOGGameCoreSubsystem::CommitRulerTurnCommand(const FOGEntityId& Participant
     if (!WorldStore->BeginTransaction(Error)) return false;
     const auto Rollback = [&]() { FString Ignored; WorldStore->RollbackTransaction(Ignored); return false; };
 
+    FOGTurnBattle Candidate=*Battle;
+    if (!ReconcileOwnedActionBaseline(Candidate,Error)) return Rollback();
     TArray<FOGRulerTurnCommandView> Views;
-    if (!ReadRulerTurnCommands(Participant, Focus, Views, Error)) return Rollback();
+    if (!ReadRulerTurnCommandsFor(Candidate,Participant,Focus,Views,Error)) return Rollback();
     const auto* Offer = Views.FindByPredicate([&](const auto& View) { return View.Id == Id; });
     const auto* Command = FindCommand(Id);
     if (!Offer || !Offer->bAvailable || !Command)
@@ -330,7 +340,7 @@ bool UOGGameCoreSubsystem::CommitRulerTurnCommand(const FOGEntityId& Participant
         return Rollback();
     }
 
-    const auto Before = Battle->GetState();
+    const auto Before=Candidate.GetState();
     const bool bField = Command->Effect == EOGRulerTurnCommandEffect::FieldAttack;
     if (bField != (Contact != nullptr) || (Proof && Proof->TargetUnitIds != Offer->Targets))
     {
@@ -349,7 +359,6 @@ bool UOGGameCoreSubsystem::CommitRulerTurnCommand(const FOGEntityId& Participant
                 return Rollback();
             }
     }
-    FOGTurnBattle Candidate = *Battle;
     {
         TGuardValue<bool> Evaluation(bEvaluatingCanonicalCombatTransaction,true);
         if (!Candidate.ApplyRulerCommand(ActiveCombatRulerId, *Command, Offer->Targets, bField ? &Source : nullptr, Error))

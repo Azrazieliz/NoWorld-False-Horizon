@@ -134,14 +134,18 @@ bool UOGGameCoreSubsystem::CheckpointOwnedNativeEncounter(FString& Error)
     Error.Reset();
     if (!OwnedLuminousTurnBattle) return true;
     if (bSubmittingNativeAction) { Error=TEXT("Encounter checkpoint waits for the current action transaction."); return false; }
-    if (!WorldStore || !WorldStore->IsOpen() || !LastNativeBattleReceipt.IsValid())
-    { Error=TEXT("No committed native receipt is available for encounter recovery."); return false; }
+    if (!IsInGameThread() || !WorldStore || !WorldStore->IsOpen() || WorldStore->IsWriteTransactionActive() ||
+        !LastNativeBattleReceipt.IsValid())
+    { Error=TEXT("No committed native receipt or available checkpoint transaction."); return false; }
     FOGWorldEvent Receipt; Receipt.EventId=LastNativeBattleReceipt;
     Receipt.WorldTick=CanonicalClock?CanonicalClock->GetCanonicalWorldTick():-1;
+    FOGTurnBattle Candidate=*OwnedLuminousTurnBattle;
     if (!WorldStore->BeginTransaction(Error)) return false;
-    if (!PersistNativeEncounter(*OwnedLuminousTurnBattle,ActiveCombatRulerId,Receipt,nullptr,false,Error) ||
+    if ((Candidate.GetState().Status==EOGTurnBattleStatus::Running && !ReconcileOwnedActionBaseline(Candidate,Error)) ||
+        !PersistNativeEncounter(Candidate,ActiveCombatRulerId,Receipt,nullptr,false,Error) ||
         !WorldStore->CommitTransaction(Error))
     { FString Ignored; WorldStore->RollbackTransaction(Ignored); return false; }
+    *OwnedLuminousTurnBattle=MoveTemp(Candidate);
     return true;
 }
 bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,bool& Restored,FString& Error)
@@ -225,7 +229,8 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
         Candidate->GetState().BattleId!=BattleId || Candidate->GetState().Status!=EOGTurnBattleStatus::Running)
     { if (Error.IsEmpty()) Error=TEXT("Encounter recovery identity differs."); return false; }
     bool HealthChanged=false;
-    if (!Candidate->ReconcileCommittedHealth(*WorldStore,Ruler,Committed.WorldTick,GetCanonicalWorldTick(),HealthChanged,Error))
+    if (!ValidateCanonicalEncounterParticipants(Candidate->GetState(),Ruler,Error) ||
+        !Candidate->ReconcileCommittedHealth(*WorldStore,Ruler,Committed.WorldTick,GetCanonicalWorldTick(),HealthChanged,Error))
         return false;
     int32 Ranked=0;
     for (const auto& Unit:Candidate->GetState().Units)

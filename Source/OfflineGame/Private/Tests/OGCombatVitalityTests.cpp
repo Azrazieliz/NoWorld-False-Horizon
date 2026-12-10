@@ -153,6 +153,24 @@ bool FOGCombatVitalityEncounterAuthorityTest::RunTest(const FString&)
     TestTrue(TEXT("Rejected stale mutations preserve the new encounter binding and HP"),
         Found && Saved.BattleId==Current.BattleId && Saved.CurrentHp==FOGLargeNumber::FromInt64(100));
     F.State=Current;
+    const auto Correct=F.State;
+    auto WrongVersion=Correct;
+    WrongVersion.Units[1].SkillSet.CurrentForm=FOGContentId(TEXT("test:vitality.stale_version"));
+    FOGTurnBattle StaleVersion;
+    if (!StaleVersion.Initialize(WrongVersion,F.Error)) return false;
+    TestFalse(TEXT("Equal HP cannot conceal a stale Version"),
+        StaleVersion.ReconcileCommittedHealth(F.Store,F.Ruler,0,F.Tick,Changed,F.Error));
+    F.State=WrongVersion;
+    TestFalse(TEXT("A stale Version cannot write damage or unchanged HP"),F.ApplyHp(100));
+    auto WrongMaximum=Correct;
+    WrongMaximum.Units[1].Stats.MaxHp=FOGLargeNumber::FromInt64(101);
+    FOGTurnBattle StaleMaximum;
+    if (!StaleMaximum.Initialize(WrongMaximum,F.Error)) return false;
+    TestFalse(TEXT("Equal HP cannot conceal a stale maximum"),
+        StaleMaximum.ReconcileCommittedHealth(F.Store,F.Ruler,0,F.Tick,Changed,F.Error));
+    F.State=WrongMaximum;
+    TestFalse(TEXT("A stale maximum cannot write damage or unchanged HP"),F.ApplyHp(99));
+    F.State=Correct;
     TestTrue(TEXT("Current encounter can still commit actual damage"),F.ApplyHp(25));
     return true;
 }

@@ -3,6 +3,9 @@
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Characters/OGCharacterConstitution.h"
 #include "Combat/OGNativeEncounterDefinition.h"
+#include "Combat/OGNativeTurnAgentComponent.h"
+#include "Combat/OGCombatVitalityService.h"
+#include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGRulerTurnCommand.h"
 #include "Combat/OGNativeCombatPassive.h"
 #include "Combat/OGCombatResourceDefinition.h"
@@ -40,6 +43,90 @@ FOGCombatSourceCapabilityResolver UOGGameCoreSubsystem::MakeCanonicalCombatCapab
             if (!Resolved.Projection.Capabilities.Contains(Capability)) return true;
         Allowed=true; return true;
     };
+}
+
+bool UOGGameCoreSubsystem::ValidateCanonicalEncounterParticipants(const FOGTurnBattleState& State,
+    const FOGEntityId& Ruler,FString& Error) const
+{
+    if (!IsInGameThread() || !WorldStore || !WorldStore->IsOpen() || !Ruler.IsValid())
+    { Error=TEXT("Canonical encounter participant authority is unavailable."); return false; }
+    bool Found=false; FName Kind; FString Json; int64 Revision=0;
+    if (!WorldStore->TryReadEntity(Ruler,Found,Kind,Json,Revision,Error)) return false;
+    if (!Found || Kind!=TEXT("ruler"))
+    { Error=TEXT("Encounter owner must be an existing Ruler."); return false; }
+    auto* Library=UOGDefinitionLibrary::Get();
+    const auto* Plan=State.EncounterDefinitionId.IsValid() && Library?
+        Cast<UOGNativeEncounterDefinition>(Library->Resolve(TEXT("encounter"),State.EncounterDefinitionId)):nullptr;
+    if (!State.EncounterDefinitionId.IsEmpty() && !Plan)
+    { Error=TEXT("The exact authored encounter plan is unavailable."); return false; }
+    for (const auto& Unit:State.Units)
+    {
+        if (!Unit.UnitEntityId.IsValid() || !Unit.IdentityId.IsValid() || !Unit.SkillSet.CurrentForm.IsValid() ||
+            !WorldStore->TryReadEntity(Unit.UnitEntityId,Found,Kind,Json,Revision,Error)) return false;
+        TSharedPtr<FJsonObject> Entity;
+        if (!Found || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Entity) ||
+            !Entity || Entity->HasField(TEXT("diagnosticFixture")))
+        { Error=TEXT("The admitted participant no longer has its actual canonical entity."); return false; }
+        bool HasCopy=false; FOGCharacterManifestationRecord Copy;
+        if (!WorldStore->TryReadCharacterManifestation(Unit.UnitEntityId,HasCopy,Copy,Error)) return false;
+        if (HasCopy)
+        {
+            if (Copy.IdentityId!=Unit.IdentityId || Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm ||
+                Copy.LifecycleState!=TEXT("active"))
+            { Error=TEXT("The encounter participant no longer matches its canonical Manifestation."); return false; }
+            continue;
+        }
+        if (Unit.UnitEntityId==Ruler)
+        {
+            if (Kind!=TEXT("ruler")) { Error=TEXT("Canonical Ruler kind changed."); return false; }
+            continue;
+        }
+        // Historical trusted native encounters may predate an authored shared
+        // plan. Do not invent identity fields for these retained records.
+        if (!Plan) continue;
+        FName IdentityField=Plan->CanonicalIdentityField,VersionField=Plan->CanonicalVersionField;
+        if (auto* Kit=Cast<UOGCharacterGameplayDefinition>(Library->Resolve(TEXT("character"),Unit.SkillSet.CurrentForm)))
+        {
+            if (Kit->IdentityId!=Unit.IdentityId || Kit->DefinitionId!=Unit.SkillSet.CurrentForm)
+            { Error=TEXT("Published NPC character source changed."); return false; }
+            if (Kit->TurnPolicy.Id.IsValid())
+            {
+                const auto* Policy=Cast<UOGNativeTurnPolicy>(Library->Resolve(Kit->TurnPolicy.System,Kit->TurnPolicy.Id));
+                if (!Policy || !Policy->Validate(Error)) return false;
+                IdentityField=Policy->CanonicalIdentityField; VersionField=Policy->CanonicalVersionField;
+            }
+        }
+        FString Identity,Version;
+        if (!Entity->TryGetStringField(IdentityField.ToString(),Identity) || Identity!=Unit.IdentityId.ToString() ||
+            !Entity->TryGetStringField(VersionField.ToString(),Version) || Version!=Unit.SkillSet.CurrentForm.ToString())
+        { Error=TEXT("The NPC no longer matches its exact authored canonical identity/Version."); return false; }
+    }
+    return true;
+}
+
+bool UOGGameCoreSubsystem::ReconcileOwnedActionBaseline(FOGTurnBattle& Candidate,FString& Error) const
+{
+    // At transaction entry the only visible changes are previously committed
+    // canonical facts. Do not depend on the asynchronous presentation feed.
+    if (!WorldStore || !WorldStore->IsWriteTransactionActive() || !LastNativeBattleReceipt.IsValid() ||
+        !ValidateCanonicalEncounterParticipants(Candidate.GetState(),ActiveCombatRulerId,Error))
+    { if (Error.IsEmpty()) Error=TEXT("Encounter action has no canonical baseline."); return false; }
+    bool Found=false; FOGWorldEvent Previous;
+    if (!WorldStore->TryReadWorldEvent(LastNativeBattleReceipt,Found,Previous,Error)) return false;
+    TSharedPtr<FJsonObject> Payload; FString Battle;
+    const bool Accepted=Previous.EventType==TEXT("combat.encounter_started") ||
+        Previous.EventType==TEXT("combat.turn_action_resolved") || Previous.EventType==TEXT("combat.ruler_command") ||
+        Previous.EventType==TEXT("combat.world_mode_changed") || Previous.EventType==TEXT("combat.world_cast_started") ||
+        Previous.EventType==TEXT("combat.world_impact_resolved") || Previous.EventType==TEXT("combat.world_cast_cancelled") ||
+        Previous.EventType==TEXT("combat.world_clock_advanced");
+    if (!Found || !Accepted || Previous.PrimaryEntity!=ActiveCombatRulerId ||
+        Previous.WorldTick<0 || Previous.WorldTick>GetCanonicalWorldTick() ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Previous.PayloadJson),Payload) || !Payload ||
+        !Payload->TryGetStringField(TEXT("battle_id"),Battle) || Battle!=Candidate.GetState().BattleId.ToString())
+    { Error=TEXT("The action baseline has lost its exact previous committed encounter receipt."); return false; }
+    bool HealthChanged=false;
+    return Candidate.ReconcileCommittedHealth(*WorldStore,ActiveCombatRulerId,Previous.WorldTick,
+        GetCanonicalWorldTick(),HealthChanged,Error);
 }
 
 bool UOGGameCoreSubsystem::PinEncounterDefinitions(const FOGTurnBattle& Battle,

@@ -331,6 +331,11 @@ private:
     FOGCombatSourceCapabilityResolver MakeCanonicalCombatCapabilityResolver();
     FOGCombatCanonicalOperationExecutor MakeCanonicalCombatOperationExecutor();
     bool AttachCanonicalOperationReceipts(const FOGTurnBattle& Candidate,int64 FirstSequence,FOGWorldEvent& Event,FString& Error) const;
+    bool ValidateCanonicalEncounterParticipants(const FOGTurnBattleState& State,
+        const FOGEntityId& Ruler,FString& Error) const;
+    bool ReconcileOwnedActionBaseline(FOGTurnBattle& Candidate,FString& Error) const;
+    bool ReadRulerTurnCommandsFor(const FOGTurnBattle& Battle,const FOGEntityId& Participant,
+        const FOGEntityId& Focus,TArray<FOGRulerTurnCommandView>& Out,FString& Error) const;
     bool PinEncounterDefinitions(const FOGTurnBattle& Battle,
         TArray<TUniquePtr<FOGDefinitionConsumerLease>>& Out,FString& Error);
     bool EncodeEncounterDefinitionClosure(const TArray<TUniquePtr<FOGDefinitionConsumerLease>>& Consumers,
