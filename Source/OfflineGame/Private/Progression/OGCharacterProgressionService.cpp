@@ -5,6 +5,7 @@
 #include "World/OGOwnedEquipmentService.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonReader.h"
 #include "Misc/ScopeExit.h"
 
 bool FOGCharacterProgressionService::ValidateManifestationExists(
@@ -195,9 +196,23 @@ bool FOGCharacterProgressionService::TransitionResolved(const FOGEntityId& Owner
     { Error=TEXT("Version transition does not match the live owned copy or its continuing state."); return false; }
     TArray<FOGManifestationFormRecord> Forms;
     if (!Store.ListManifestationForms(Copy,Forms,Error)) return false;
-    if (!Forms.ContainsByPredicate([&](const auto& F){return F.FormId==Rule.RequiredFormId &&
-        F.State==TEXT("unlocked") && F.UnlockedWorldTick<=WorldTick;}))
+    const auto* Acquired=Forms.FindByPredicate([&](const auto& F){return F.FormId==Rule.RequiredFormId &&
+        F.State==TEXT("unlocked") && F.UnlockedWorldTick<=WorldTick;});
+    if (!Acquired)
     { Error=TEXT("This Manifestation has not acquired the required form."); return false; }
+    // Ordinary authored forms may be associated with a Version by the
+    // transition rule itself. A synthesized/inherited explicit association
+    // is stronger evidence and cannot be reinterpreted as a different body.
+    TSharedPtr<FJsonObject> FormState;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(
+        Acquired->StateJson.IsEmpty()?TEXT("{}"):Acquired->StateJson),FormState) || !FormState)
+    { Error=TEXT("Acquired form state is malformed."); return false; }
+    if (FormState->HasField(TEXT("version_id")))
+    {
+        FString Associated;
+        if (!FormState->TryGetStringField(TEXT("version_id"),Associated) || FOGContentId(Associated)!=Rule.ToVersionId)
+        { Error=TEXT("The acquired form does not express this exact target Version."); return false; }
+    }
     FOGCharacterManifestationRecord Next=M; Next.ActiveVersionId=Rule.ToVersionId;
     TArray<FOGEquipmentBindingRecord> Bindings;
     if (!Store.ListEquipmentBindings(Copy,Bindings,Error)) return false;

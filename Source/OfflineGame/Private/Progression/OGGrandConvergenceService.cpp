@@ -4,6 +4,7 @@
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonReader.h"
 
 #include "Events/OGWorldEvent.h"
 #include "Misc/ScopeExit.h"
@@ -63,8 +64,9 @@ bool FOGGrandConvergenceService::PerformResolved(
         SourceManifestationIds.Num()!=Rule.Lineages.Num() || SourceLineageIds.Num()!=Rule.Lineages.Num())
     { OutError=TEXT("Selected copies do not match this Identity's exact Convergence Set."); return false; }
     FOGResolvedSkillSet ResultKit;
-    if (!UOGCharacterGameplayDefinition::ResolveInstalledKit(Rule.IdentityId,Rule.ResultVersionId,ResultKit,OutError))
-        return false;
+    if (!UOGCharacterGameplayDefinition::ResolveInstalledKit(Rule.IdentityId,Rule.ResultVersionId,ResultKit,OutError) ||
+        ResultKit.CurrentForm!=Rule.ResultVersionId)
+    { if (OutError.IsEmpty()) OutError=TEXT("Convergence result must resolve its exact installed Version."); return false; }
     for (const auto& R:Rule.SkillSynthesis)
         if (!ResultKit.ActiveSkills.Contains(R.Output) && !ResultKit.PassiveSkills.Contains(R.Output) &&
             !ResultKit.IsUltimate(R.Output))
@@ -72,7 +74,9 @@ bool FOGGrandConvergenceService::PerformResolved(
     for (const auto& R:Rule.FormSynthesis)
     {
         FOGResolvedSkillSet FormKit;
-        if (!UOGCharacterGameplayDefinition::ResolveInstalledKit(Rule.IdentityId,R.VersionId,FormKit,OutError)) return false;
+        if (!UOGCharacterGameplayDefinition::ResolveInstalledKit(Rule.IdentityId,R.VersionId,FormKit,OutError) ||
+            FormKit.CurrentForm!=R.VersionId)
+        { if (OutError.IsEmpty()) OutError=TEXT("Synthesized form must resolve its exact installed Version."); return false; }
     }
     if (!ResultManifestation.ManifestationId.IsValid() ||
         !ResultManifestation.OwningRulerId.IsValid() ||
@@ -274,6 +278,20 @@ bool FOGGrandConvergenceService::PerformResolved(
         NewCopy.BuildLabel=ResultManifestation.BuildLabel; ResultManifestation=MoveTemp(NewCopy);
     }
     ResultManifestation.ActiveVersionId=Rule.ResultVersionId;
+    // The existing Grand is not replaced by a fresh copy. Do not silently
+    // regress its already attained rarity or its independent Rank level.
+    const TArray<FName> Rarities={TEXT("R"),TEXT("SR"),TEXT("SSR"),TEXT("UR"),TEXT("LR"),TEXT("MR")};
+    if (bResultFound && !Rule.ResultRarity.IsNone())
+    {
+        const int32 From=Rarities.IndexOfByKey(ExistingResult.CurrentRarity);
+        const int32 To=Rarities.IndexOfByKey(Rule.ResultRarity);
+        if (From==INDEX_NONE || To<From)
+        { OutError=TEXT("Grand extension cannot implicitly regress Current Rarity."); return false; }
+    }
+    bool HasRank=false; FOGEntityRankStateRecord Rank;
+    if (bResultFound && !Store.TryReadEntityRankState(ResultManifestation.ManifestationId,HasRank,Rank,OutError)) return false;
+    if (HasRank && Rule.ResultLevel>0 && Rule.ResultLevel!=ExistingResult.Level)
+    { OutError=TEXT("Grand extension cannot replace the independent attained Rank level."); return false; }
     if (Rule.ResultLevel>0) ResultManifestation.Level=Rule.ResultLevel;
     if (!Rule.ResultRarity.IsNone()) ResultManifestation.CurrentRarity=Rule.ResultRarity;
     TArray<FOGCharacterConvergenceRecord> History;
@@ -403,27 +421,65 @@ bool FOGGrandConvergenceService::PerformResolved(
             if (!WriteSkill(Skill.SkillId,TEXT("inherited"))) return false;
             WrittenSkills.Add(Skill.SkillId);
         }
-    auto WriteForm=[&](const FOGContentId& Id,const FOGContentId& Version)->bool
+    // Each inherited form retains its original state and acquired Version
+    // association. A shared ID with conflicting associations is ambiguous,
+    // not permission to express either Version. Source records remain intact.
+    auto ReadFormState=[&](const FString& Json,TSharedPtr<FJsonObject>& Object,FOGContentId& Version)->bool
     {
-        if (ExistingForms.ContainsByPredicate([&](const auto& F){return F.FormId==Id;}))
+        Version=FOGContentId();
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json.IsEmpty()?TEXT("{}"):Json),Object) || !Object)
+        { OutError=TEXT("Convergence form history contains invalid state."); return false; }
+        if (Object->HasField(TEXT("version_id")))
         {
-            if (Version.IsValid()) { OutError=TEXT("An authored synthesis cannot silently overwrite an existing form."); return false; }
+            FString Id;
+            if (!Object->TryGetStringField(TEXT("version_id"),Id) || !FOGContentId(Id).IsValid())
+            { OutError=TEXT("Convergence form history contains an invalid Version association."); return false; }
+            Version=FOGContentId(Id);
+        }
+        return true;
+    };
+    auto WriteForm=[&](const FOGContentId& Id,const FOGContentId& Version,const FOGManifestationFormRecord* Inherited)->bool
+    {
+        TSharedPtr<FJsonObject> Proof;
+        FOGContentId Associated=Version;
+        if (Inherited)
+        {
+            if (!ReadFormState(Inherited->StateJson,Proof,Associated)) return false;
+            if (Associated.IsValid())
+            {
+                FOGResolvedSkillSet Kit;
+                if (!UOGCharacterGameplayDefinition::ResolveInstalledKit(Rule.IdentityId,Associated,Kit,OutError) ||
+                    Kit.CurrentForm!=Associated)
+                { if (OutError.IsEmpty()) OutError=TEXT("Inherited form has no exact installed Identity Version."); return false; }
+            }
+        }
+        else Proof=MakeShared<FJsonObject>();
+        if (const auto* Previous=ExistingForms.FindByPredicate([&](const auto& F){return F.FormId==Id;}))
+        {
+            if (!Inherited)
+            { OutError=TEXT("An authored synthesis cannot silently overwrite an existing form."); return false; }
+            TSharedPtr<FJsonObject> Old; FOGContentId OldVersion;
+            if (!ReadFormState(Previous->StateJson,Old,OldVersion)) return false;
+            if (OldVersion!=Associated)
+            { OutError=TEXT("Inherited form ID has conflicting Version associations."); return false; }
             return true;
         }
         FOGManifestationFormRecord Form; Form.ManifestationId=ResultManifestation.ManifestationId;
         Form.FormId=Id; Form.State=TEXT("unlocked"); Form.UnlockedWorldTick=WorldTick;
-        auto Proof=MakeShared<FJsonObject>();
+        // The source's complete record is retained separately; do not strip
+        // mechanical state when copying the available expression to the Grand.
+        if (Inherited) Proof->SetStringField(TEXT("inherited_from_manifestation"),Inherited->ManifestationId.ToString());
         Proof->SetStringField(TEXT("convergence_id"),Convergence.ConvergenceId.ToString());
-        if (Version.IsValid()) Proof->SetStringField(TEXT("version_id"),Version.ToString());
+        if (Associated.IsValid()) Proof->SetStringField(TEXT("version_id"),Associated.ToString());
         if (!FJsonSerializer::Serialize(Proof,TJsonWriterFactory<>::Create(&Form.StateJson)) ||
             !Store.UpsertManifestationForm(Form,OutError)) return false;
         ExistingForms.Add(Form); return true;
     };
     for (const auto& R:Rule.FormSynthesis)
-        if (!WriteForm(R.Output,R.VersionId)) return false;
+        if (!WriteForm(R.Output,R.VersionId,nullptr)) return false;
     for (const auto& Form:SourceForms)
         if (Form.State==TEXT("unlocked") && Form.UnlockedWorldTick<=WorldTick &&
-            !WriteForm(Form.FormId,FOGContentId())) return false;
+            !WriteForm(Form.FormId,FOGContentId(),&Form)) return false;
     for (const auto& R:Rule.ExpressedNodes)
     {
         const auto* Previous=ExistingNodes.FindByPredicate([&](const auto& N){return N.RouteId==R.RouteId && N.NodeId==R.NodeId;});

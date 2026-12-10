@@ -37,6 +37,9 @@ bool UOGGrandConvergenceDefinition::ValidateDefinition_Implementation(FString& E
 {
     if (!Super::ValidateDefinition_Implementation(Error)) return false;
     const bool Extension=RequiredGrandVersionId.IsValid();
+    const TArray<FName> Rarities={TEXT("R"),TEXT("SR"),TEXT("SSR"),TEXT("UR"),TEXT("LR"),TEXT("MR")};
+    if (!ResultRarity.IsNone() && !Rarities.Contains(ResultRarity))
+        return Fail(Error,TEXT("Convergence result rarity must be one of the established conventional rarities."));
     if (System!=TEXT("convergence") || !IdentityId.IsValid() || !ResultVersionId.IsValid() ||
         (!RequiredGrandVersionId.IsEmpty() && !Extension) || OriginalSourceReference.TrimStartAndEnd().IsEmpty() ||
         Lineages.Num()<(Extension?1:2) || ResultLevel<0 || ResultLevel>100 ||

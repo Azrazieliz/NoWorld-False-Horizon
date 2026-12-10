@@ -868,12 +868,22 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
     FOGConvergenceSkillSynthesis SkillRecipe; SkillRecipe.Inputs={ASkill,BSkill}; SkillRecipe.Output=OutputSkill;
     Definition->SkillSynthesis.Add(SkillRecipe);
     FOGConvergenceFormSynthesis FormRecipe; FormRecipe.Inputs={AForm,BForm}; FormRecipe.Output=OutputForm;
-    FormRecipe.VersionId=Result.ActiveVersionId; Definition->FormSynthesis.Add(FormRecipe);
+    const FOGContentId Alternate(TEXT("test:character.convergence.grand_alternate"));
+    FormRecipe.VersionId=Alternate; Definition->FormSynthesis.Add(FormRecipe);
     Definition->ExpressedNodes=Definition->Lineages[0].CompletedNodes;
     if (!TestTrue(TEXT("Register actual result fixture kit"),UOGCharacterGameplayDefinition::RegisterNativeKitProvider(
         IdentityId,Result.ActiveVersionId,[&](FOGResolvedSkillSet& Kit,FString& E)
         { E.Reset(); Kit.CurrentForm=Result.ActiveVersionId; Kit.ActiveSkills={OutputSkill}; return true; }))) return false;
     ON_SCOPE_EXIT { UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(IdentityId,Result.ActiveVersionId); };
+    if (!UOGCharacterGameplayDefinition::RegisterNativeKitProvider(IdentityId,Alternate,
+        [&](FOGResolvedSkillSet& K,FString& E){E.Reset(); K.CurrentForm=Alternate; K.ActiveSkills={OutputSkill}; return true;},
+        [](FOGCombatStats& S,FString& E){E.Reset(); S.MaxHp=FOGLargeNumber::FromInt64(100); return true;})) return false;
+    ON_SCOPE_EXIT { UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(IdentityId,Alternate); };
+    const FOGContentId OtherVersion(TEXT("test:character.convergence.grand_other"));
+    if (!UOGCharacterGameplayDefinition::RegisterNativeKitProvider(IdentityId,OtherVersion,
+        [&](FOGResolvedSkillSet& K,FString& E){E.Reset(); K.CurrentForm=OtherVersion; K.ActiveSkills={OutputSkill}; return true;},
+        [](FOGCombatStats& S,FString& E){E.Reset(); S.MaxHp=FOGLargeNumber::FromInt64(100); return true;})) return false;
+    ON_SCOPE_EXIT { UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(IdentityId,OtherVersion); };
     auto SeedLineage=[&](const FOGEntityId& Copy,const FOGConvergenceLineageRequirement& L)
     {
         FOGManifestationRouteNodeRecord Node; Node.ManifestationId=Copy; Node.RouteId=L.LineageId; Node.NodeId=L.CompletedNodes[0].NodeId;
@@ -882,6 +892,7 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
         FOGSkillProvenanceRecord Proof; Proof.OwnerEntityId=Copy; Proof.SkillId=Skill.SkillId; Proof.SourceKind=TEXT("route");
         Proof.SourceContentOrEntityId=L.LineageId.ToString(); Proof.SourceWorldTick=31;
         FOGManifestationFormRecord Form; Form.ManifestationId=Copy; Form.FormId=L.RequiredForms[0]; Form.UnlockedWorldTick=32;
+        Form.StateJson=TEXT("{\"retained_route_expression\":\"authored fixture\"}");
         return Store.UpsertManifestationRouteNode(Node,Error) && FOGCharacterProgressionService(Store).LearnSkill(Skill,{Proof},Error) &&
             Store.UpsertManifestationForm(Form,Error);
     };
@@ -913,6 +924,9 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
         InheritedSkills.ContainsByPredicate([&](const auto& S){return S.SkillId==ASkill && S.CurrentState==TEXT("inherited");}) &&
         InheritedSkills.ContainsByPredicate([&](const auto& S){return S.SkillId==BSkill && S.CurrentState==TEXT("inherited");}));
     TestEqual(TEXT("Both source forms plus synthesized form remain independently unlocked"),InheritedForms.Num(),3);
+    TestTrue(TEXT("Inherited form retains source expression metadata"),InheritedForms.ContainsByPredicate([&](const auto& F){
+        return F.FormId==AForm && F.StateJson.Contains(TEXT("retained_route_expression")) &&
+            F.StateJson.Contains(SourceA.ToString());}));
     TestEqual(TEXT("Only explicitly compatible route node is expressed"),ExpressedNodes.Num(),1);
     FOGResolvedSkillSet ResultKitForTest;
     TestTrue(TEXT("Actual result kit exposes synthesized technique"),UOGCharacterGameplayDefinition::ResolveInstalledKit(
@@ -1015,6 +1029,10 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
         Store.TryReadCharacterManifestation(Later,bFound,StillLater,Error) && bFound && StillLater.IsLiveLifecycle());
     // Later content synthesis targets the existing Grand and must preserve acquisition.
     Attempt=GrandAfter; Attempt.AcquisitionOrdinal=99; Attempt.AcquisitionWorldTick=999;
+    Extension->ResultRarity=TEXT("SSR");
+    TestFalse(TEXT("Extension cannot implicitly regress the Grand's achieved rarity"),
+        Perform(Attempt,{Later},{LaterLineage},*Extension.Get(),124,LaterConvergence));
+    Extension->ResultRarity=NAME_None;
     TestTrue(TEXT("Integrate later lineage into the existing Grand"),
         Perform(Attempt,{Later},{LaterLineage},*Extension.Get(),124,LaterConvergence));
     TestTrue(TEXT("Original Grand identity and acquisition survive extension"),
@@ -1044,11 +1062,8 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
     FOGEntitySkillRecord RetiredSkill; RetiredSkill.OwnerEntityId=SourceA; RetiredSkill.SkillId=ASkill; RetiredSkill.LearnedWorldTick=31;
     TestFalse(TEXT("Retired source cannot be mutated even by replay"),FOGCharacterProgressionService(Store).LearnSkill(RetiredSkill,{},Error));
 
-    const FOGContentId Alternate(TEXT("test:character.convergence.grand_alternate"));
-    if (!UOGCharacterGameplayDefinition::RegisterNativeKitProvider(IdentityId,Alternate,
-        [&](FOGResolvedSkillSet& K,FString& E){E.Reset(); K.CurrentForm=Alternate; K.ActiveSkills={OutputSkill}; return true;},
-        [](FOGCombatStats& S,FString& E){E.Reset(); S.MaxHp=FOGLargeNumber::FromInt64(100); return true;})) return false;
-    ON_SCOPE_EXIT { UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(IdentityId,Alternate); };
+    // The alternate provider was registered before the synthesis, so its
+    // form was validated against an actual installed Version.
     TStrongObjectPtr<UOGCharacterVersionTransitionDefinition> Switch(NewObject<UOGCharacterVersionTransitionDefinition>());
     Switch->DefinitionId=FOGContentId(TEXT("test:transition.grand")); Switch->IdentityId=IdentityId;
     Switch->FromVersionId=Result.ActiveVersionId; Switch->ToVersionId=Alternate; Switch->RequiredFormId=OutputForm;
@@ -1057,6 +1072,10 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
     TestFalse(TEXT("Unknown published transition cannot be invoked"),Progression.TransitionVersion(RulerId,GrandResultId,Switch->DefinitionId,125,Error));
     TestFalse(TEXT("Another same-Identity copy has no acquired synthesized form"),Progression.TransitionResolved(RulerId,Ordinary,*Switch.Get(),125,Error));
     TestFalse(TEXT("Wrong owner cannot transition the Grand"),Progression.TransitionResolved(FOGEntityId::NewId(),GrandResultId,*Switch.Get(),125,Error));
+    Switch->ToVersionId=OtherVersion;
+    TestFalse(TEXT("A synthesized form cannot be reinterpreted as another installed Version"),
+        Progression.TransitionResolved(RulerId,GrandResultId,*Switch.Get(),125,Error));
+    Switch->ToVersionId=Alternate;
     if (!TestTrue(TEXT("Grand can express its independently acquired form"),Progression.TransitionResolved(RulerId,GrandResultId,*Switch.Get(),125,Error))) return false;
     TestFalse(TEXT("Stale source Version transition cannot replay"),Progression.TransitionResolved(RulerId,GrandResultId,*Switch.Get(),126,Error));
     FOGCharacterManifestationRecord Independent;
