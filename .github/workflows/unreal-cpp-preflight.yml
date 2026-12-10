@@ -24,7 +24,7 @@ jobs:
           git rev-parse 'HEAD^{tree}'
           python3 --version
       - name: Exercise source-only reflection regressions
-        run: python3 -m unittest discover -s Scripts/production/qualification -p test_unreal_reflection_preflight.py -v
+        run: python3 -m unittest discover -s Scripts/production/qualification -p 'test_*.py' -v
       - name: Verify pre-Unreal completeness
         if: always()
         run: python3 Scripts/verify_pre_unreal_completeness.py

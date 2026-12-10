@@ -133,7 +133,7 @@ $testArgs = @(
     "-NullRHI",
     "-stdout",
     "-FullStdOutLogOutput",
-    "-ExecCmds=Automation RunTest OfflineGame;Quit",
+    "-ExecCmds=Automation RunTests OfflineGame",
     "-TestExit=Automation Test Queue Empty",
     "-ReportExportPath=$ReportDir"
 )
@@ -141,12 +141,21 @@ $testArgs = @(
 Invoke-Checked -FilePath $EditorCmd -Arguments $testArgs
 
 $Head = (& git -C $Root rev-parse HEAD).Trim()
+$ReportIndex = Join-Path $ReportDir "index.json"
+$ReportVerifier = Join-Path $Root "Scripts\production\qualification\verify_native_smoke_report.py"
+if ($python.Name -eq "py.exe") {
+    Invoke-Checked -FilePath $python.Source -Arguments @("-3", $ReportVerifier, $ReportIndex)
+} else {
+    Invoke-Checked -FilePath $python.Source -Arguments @($ReportVerifier, $ReportIndex)
+}
 $GateRecord = [ordered]@{
     commit = $Head
     engine_root = $EngineRoot
     completed_utc = [DateTime]::UtcNow.ToString("o")
     compile = "passed"
     automation = "passed"
+    automation_report = $ReportIndex
+    automation_report_sha256 = (Get-FileHash -LiteralPath $ReportIndex -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 $GateRecord | ConvertTo-Json | Set-Content -Path $GateStamp -Encoding UTF8
 
