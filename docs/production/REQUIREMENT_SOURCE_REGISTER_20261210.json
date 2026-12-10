@@ -10525,6 +10525,25 @@
               165,
               185
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                165,
+                167
+              ],
+              "responsibility": "CHAR / STORE / COMBAT",
+              "implementation": "Initial collectible World Fantasm admission uses canonical live Manifestation state and MR attainment; transaction and unsettled-encounter mutation guard reject invalid changes.",
+              "evidence_commit": "439835ac0dd31d8e1fd381a6ab38a8f06ca5810a",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact source-only CI 48575059801, job 149253196223: 101 offline tests passed; 81 selected native test names verified, not executed. The guarded SQLite statements were independently executed on the Windows Control worker from 1d7340d2d721df8e1e64ea5ad665897b71eee81f (unchanged in this checkpoint), three successful in-memory jobs; native gameplay unqualified.",
+              "remaining": "Actual World Fantasm expression, field conflict, combat mechanics and live re-admission remain unqualified."
+            }
           ]
         },
         {
@@ -10552,6 +10571,26 @@
               187,
               199
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                187,
+                199
+              ],
+              "responsibility": "CHAR / CONTENT / STORE",
+              "implementation": "The actual retained published Identity provides immutable Origin Rarity for direct grade mapping; persisted grade and unlock time cannot change during evolution.",
+              "evidence_commit": "439835ac0dd31d8e1fd381a6ab38a8f06ca5810a",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp",
+                "Scripts/production/qualification/test_higher_order_chronology.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact source-only CI 48575059801, job 149253196223: 101 offline tests passed; 81 selected native test names verified, not executed. The guarded SQLite statements were independently executed on the Windows Control worker from 1d7340d2d721df8e1e64ea5ad665897b71eee81f (unchanged in this checkpoint), three successful in-memory jobs; native gameplay unqualified.",
+              "remaining": "Permanent identity replacement authority across content revisions and all authored Fantasm effects remain unqualified."
+            }
           ]
         },
         {
@@ -10595,6 +10634,26 @@
               211,
               220
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                201,
+                220
+              ],
+              "responsibility": "CHAR / STORE / CONTENT",
+              "implementation": "Collectible Transcendence requires live MR state, the published Identity's correct grade, and a single canonical write. Grade, breakthrough time, original qualification and proof provenance cannot be rewritten.",
+              "evidence_commit": "439835ac0dd31d8e1fd381a6ab38a8f06ca5810a",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp",
+                "Scripts/production/qualification/test_higher_order_chronology.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact source-only CI 48575059801, job 149253196223: 101 offline tests passed; 81 selected native test names verified, not executed. The guarded SQLite statements were independently executed on the Windows Control worker from 1d7340d2d721df8e1e64ea5ad665897b71eee81f (unchanged in this checkpoint), three successful in-memory jobs; native gameplay unqualified.",
+              "remaining": "Bespoke proof evaluation, actual ceiling/qualification authority, and all downstream benefits remain unqualified."
+            }
           ]
         },
         {
@@ -10725,6 +10784,25 @@
               277,
               277
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                260,
+                268
+              ],
+              "responsibility": "CHAR / CONTENT",
+              "implementation": "Direct Origin Rarity mapping includes LR Manifestation and MR Negation rather than allowing caller-selected grades; missing or inconsistent identity fails closed.",
+              "evidence_commit": "439835ac0dd31d8e1fd381a6ab38a8f06ca5810a",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp",
+                "Scripts/production/qualification/test_higher_order_chronology.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact source-only CI 48575059801, job 149253196223: 101 offline tests passed; 81 selected native test names verified, not executed. The guarded SQLite statements were independently executed on the Windows Control worker from 1d7340d2d721df8e1e64ea5ad665897b71eee81f (unchanged in this checkpoint), three successful in-memory jobs; native gameplay unqualified.",
+              "remaining": "Complete actual combat effects and authored expression across installed content remain unqualified."
+            }
           ]
         },
         {
@@ -12000,6 +12078,26 @@
               858,
               872
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                858,
+                872
+              ],
+              "responsibility": "CHAR / STORE",
+              "implementation": "The original irreversible Transcendence record retains grade, breakthrough tick, qualification and proof provenance; later state changes cannot overwrite the original receipt.",
+              "evidence_commit": "439835ac0dd31d8e1fd381a6ab38a8f06ca5810a",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp",
+                "Scripts/production/qualification/test_higher_order_chronology.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact source-only CI 48575059801, job 149253196223: 101 offline tests passed; 81 selected native test names verified, not executed. The guarded SQLite statements were independently executed on the Windows Control worker from 1d7340d2d721df8e1e64ea5ad665897b71eee81f (unchanged in this checkpoint), three successful in-memory jobs; native gameplay unqualified.",
+              "remaining": "Protagonist highest-qualified-grade calculation, genuine proof evaluation and explicit UI permanence confirmation remain unqualified."
+            }
           ]
         },
         {
@@ -12027,6 +12125,25 @@
               874,
               886
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                874,
+                886
+              ],
+              "responsibility": "CHAR / STORE / STRAT",
+              "implementation": "Personal World Manifestation admission requires explicit protagonist authority or the canonical local Ruler binding; arbitrary Rulers and collectible Manifestations cannot acquire it through this service.",
+              "evidence_commit": "439835ac0dd31d8e1fd381a6ab38a8f06ca5810a",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact source-only CI 48575059801, job 149253196223: 101 offline tests passed; 81 selected native test names verified, not executed. The guarded SQLite statements were independently executed on the Windows Control worker from 1d7340d2d721df8e1e64ea5ad665897b71eee81f (unchanged in this checkpoint), three successful in-memory jobs; native gameplay unqualified.",
+              "remaining": "Actual dual Authority coexistence, compatibility, authored interactions and combat projection remain unqualified."
+            }
           ]
         },
         {
@@ -13561,6 +13678,24 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only CI 48561798457 succeeded on 8eff5910415a0d894dc6e3114589c3cf1d78a0b4, job 149205837946: 91 offline tests, 82 content hashes, 573 C++/header files, 342 native registrations and 77 selected names checked; native tests not executed. No Unreal invocation.",
               "remaining": "Full deployment/assignment authority and actual production Convergence sets remain unqualified."
+            },
+            {
+              "source_range": [
+                675,
+                685
+              ],
+              "responsibility": "CHAR / STORE",
+              "implementation": "Grand Convergence rejects future source acquisition, reinforcement, completed nodes, skills or forms before atomic retirement; exact persistent chronology readers reject invalid storage values.",
+              "evidence_commit": "439835ac0dd31d8e1fd381a6ab38a8f06ca5810a",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp",
+                "Scripts/production/qualification/test_higher_order_chronology.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact source-only CI 48575059801, job 149253196223: 101 offline tests passed; 81 selected native test names verified, not executed. The guarded SQLite statements were independently executed on the Windows Control worker from 1d7340d2d721df8e1e64ea5ad665897b71eee81f (unchanged in this checkpoint), three successful in-memory jobs; native gameplay unqualified.",
+              "remaining": "Actual authored production Convergence sets, full inherited expression and native rollback qualification remain outstanding."
             }
           ]
         },
@@ -13646,6 +13781,22 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only CI 48561798457 succeeded on 8eff5910415a0d894dc6e3114589c3cf1d78a0b4, job 149205837946: 91 offline tests, 82 content hashes, 573 C++/header files, 342 native registrations and 77 selected names checked; native tests not executed. No Unreal invocation.",
               "remaining": "All authored production synthesis rules, full form-selection UI, complete higher-order subsystem integration and native qualification remain unverified."
+            },
+            {
+              "source_range": [
+                697,
+                702
+              ],
+              "responsibility": "CHAR / STORE",
+              "implementation": "Existing Grand acquisition and lineage chronology are preserved; an extension cannot predate prior Convergence or existing attained progression. Native fixture adds a backdated third synthesis rejection without source retirement.",
+              "evidence_commit": "439835ac0dd31d8e1fd381a6ab38a8f06ca5810a",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact source-only CI 48575059801, job 149253196223: 101 offline tests passed; 81 selected native test names verified, not executed. The guarded SQLite statements were independently executed on the Windows Control worker from 1d7340d2d721df8e1e64ea5ad665897b71eee81f (unchanged in this checkpoint), three successful in-memory jobs; native gameplay unqualified.",
+              "remaining": "Native fixture not executed; production synthesis and full runtime integration remain unqualified."
             }
           ]
         },
@@ -14865,6 +15016,26 @@
               212,
               216
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                202,
+                215
+              ],
+              "responsibility": "CHAR / STORE",
+              "implementation": "Personal manifestation unlock provenance is immutable and evolution tick cannot regress; exact SQLite integer storage/range is required. Actual SQL rejects retroactive changes.",
+              "evidence_commit": "439835ac0dd31d8e1fd381a6ab38a8f06ca5810a",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp",
+                "Scripts/production/qualification/test_higher_order_chronology.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact source-only CI 48575059801, job 149253196223: 101 offline tests passed; 81 selected native test names verified, not executed. The guarded SQLite statements were independently executed on the Windows Control worker from 1d7340d2d721df8e1e64ea5ad665897b71eee81f (unchanged in this checkpoint), three successful in-memory jobs; native gameplay unqualified.",
+              "remaining": "Emergent synthesis, genuine evolution criteria and expression mechanics remain unqualified."
+            }
           ]
         },
         {
