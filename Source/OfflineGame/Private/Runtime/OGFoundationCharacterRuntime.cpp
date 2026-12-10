@@ -169,7 +169,23 @@ bool FOGFoundationCharacterRuntime::Project(const FOGFoundationCharacterContext&
         if (!Store.ListSkillProvenance(P.Context.EntityId, Skill.SkillId, Sources, Error)) return false;
         P.SkillProvenance.Append(Sources);
     }
-    if (P.bHasManifestation && !Store.ListCharacterConvergencesByIdentity(P.Manifestation.IdentityId,P.Convergences,Error)) return false;
+    if (P.bHasManifestation)
+    {
+        TArray<FOGCharacterConvergenceRecord> History;
+        if (!Store.ListCharacterConvergencesByIdentity(P.Manifestation.IdentityId,History,Error)) return false;
+        for (const auto& Row:History)
+        {
+            bool Found=false; FOGCharacterManifestationRecord Result;
+            if (!Store.TryReadCharacterManifestation(Row.ResultManifestationId,Found,Result,Error)) return false;
+            if (!Found) { Error=TEXT("Convergence history lost its canonical result."); return false; }
+            if (Result.OwningRulerId!=P.Context.OwnerEntityId) continue;
+            if (Row.ResultManifestationId==P.Context.EntityId) { P.Convergences.Add(Row); continue; }
+            TArray<FOGCharacterConvergenceSourceRecord> Sources;
+            if (!Store.ListCharacterConvergenceSources(Row.ConvergenceId,Sources,Error)) return false;
+            if (Sources.ContainsByPredicate([&](const auto& S){return S.SourceManifestationId==P.Context.EntityId;}))
+                P.Convergences.Add(Row);
+        }
+    }
     if (!P.bHasManifestation)
     {
         TSharedPtr<FJsonObject> EntityState;
@@ -339,6 +355,14 @@ bool FOGFoundationCharacterRuntime::SetForm(const FOGFoundationCharacterContext&
     for (const auto& Form : Existing)
         if (Form.FormId == State.FormId) State.UnlockedWorldTick = Form.UnlockedWorldTick;
     return FOGCharacterProgressionService(Store).UnlockOrUpdateForm(State, Error);
+}
+bool FOGFoundationCharacterRuntime::TransitionVersion(const FOGFoundationCharacterContext& C,
+    const FOGContentId& Rule,int64 Tick,FString& Error)
+{
+    FOGFoundationCharacterContext R;
+    if (!Resolve(C,R,Tick,Error) || !R.ManifestationId.IsValid())
+    { if (Error.IsEmpty()) Error=TEXT("Version transition requires an owned Manifestation."); return false; }
+    return FOGCharacterProgressionService(Store).TransitionVersion(R.OwnerEntityId,R.ManifestationId,Rule,Tick,Error);
 }
 bool FOGFoundationCharacterRuntime::SetReinforcement(const FOGFoundationCharacterContext& C,
     FOGManifestationReinforcementRecord State, int64 Tick, FString& Error)

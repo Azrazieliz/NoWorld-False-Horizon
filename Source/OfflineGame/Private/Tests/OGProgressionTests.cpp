@@ -4,6 +4,8 @@
 #include "Progression/OGFactorService.h"
 #include "Progression/OGGrandConvergenceService.h"
 #include "Progression/OGGrandConvergenceDefinition.h"
+#include "Progression/OGCharacterVersionTransitionDefinition.h"
+#include "Runtime/OGFoundationCharacterRuntime.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Misc/ScopeExit.h"
 #include "UObject/StrongObjectPtr.h"
@@ -1030,6 +1032,40 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
         TEXT("Both divergent source histories remain attached"),
         Sources.Num(),
         2);
+
+    // Same Identity is not the same owned body or the same progression history.
+    FOGFoundationCharacterContext GrandContext; GrandContext.EntityId=GrandResultId; GrandContext.OwnerEntityId=RulerId;
+    FOGFoundationCharacterContext OrdinaryContext=GrandContext; OrdinaryContext.EntityId=Ordinary;
+    FOGFoundationCharacterProjection GrandProjection,OrdinaryProjection;
+    FOGFoundationCharacterRuntime Runtime(Store);
+    if (!Runtime.Project(GrandContext,GrandProjection,Error) || !Runtime.Project(OrdinaryContext,OrdinaryProjection,Error)) return false;
+    TestEqual(TEXT("Only actual result sees both its Convergences"),GrandProjection.Convergences.Num(),2);
+    TestEqual(TEXT("Unrelated same-Identity copy does not inherit Convergence authority"),OrdinaryProjection.Convergences.Num(),0);
+    FOGEntitySkillRecord RetiredSkill; RetiredSkill.OwnerEntityId=SourceA; RetiredSkill.SkillId=ASkill; RetiredSkill.LearnedWorldTick=31;
+    TestFalse(TEXT("Retired source cannot be mutated even by replay"),FOGCharacterProgressionService(Store).LearnSkill(RetiredSkill,{},Error));
+
+    const FOGContentId Alternate(TEXT("test:character.convergence.grand_alternate"));
+    if (!UOGCharacterGameplayDefinition::RegisterNativeKitProvider(IdentityId,Alternate,
+        [&](FOGResolvedSkillSet& K,FString& E){E.Reset(); K.CurrentForm=Alternate; K.ActiveSkills={OutputSkill}; return true;},
+        [](FOGCombatStats& S,FString& E){E.Reset(); S.MaxHp=FOGLargeNumber::FromInt64(100); return true;})) return false;
+    ON_SCOPE_EXIT { UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(IdentityId,Alternate); };
+    TStrongObjectPtr<UOGCharacterVersionTransitionDefinition> Switch(NewObject<UOGCharacterVersionTransitionDefinition>());
+    Switch->DefinitionId=FOGContentId(TEXT("test:transition.grand")); Switch->IdentityId=IdentityId;
+    Switch->FromVersionId=Result.ActiveVersionId; Switch->ToVersionId=Alternate; Switch->RequiredFormId=OutputForm;
+    Switch->OriginalSourceReference=TEXT("Isolated continuing-state transition fixture");
+    FOGCharacterProgressionService Progression(Store);
+    TestFalse(TEXT("Unknown published transition cannot be invoked"),Progression.TransitionVersion(RulerId,GrandResultId,Switch->DefinitionId,125,Error));
+    TestFalse(TEXT("Another same-Identity copy has no acquired synthesized form"),Progression.TransitionResolved(RulerId,Ordinary,*Switch.Get(),125,Error));
+    TestFalse(TEXT("Wrong owner cannot transition the Grand"),Progression.TransitionResolved(FOGEntityId::NewId(),GrandResultId,*Switch.Get(),125,Error));
+    if (!TestTrue(TEXT("Grand can express its independently acquired form"),Progression.TransitionResolved(RulerId,GrandResultId,*Switch.Get(),125,Error))) return false;
+    TestFalse(TEXT("Stale source Version transition cannot replay"),Progression.TransitionResolved(RulerId,GrandResultId,*Switch.Get(),126,Error));
+    FOGCharacterManifestationRecord Independent;
+    TestTrue(TEXT("Transition preserved original Grand acquisition and lifecycle"),
+        Store.TryReadCharacterManifestation(GrandResultId,bFound,GrandAfter,Error)&&bFound&&GrandAfter.ActiveVersionId==Alternate&&
+        GrandAfter.AcquisitionOrdinal==2&&GrandAfter.AcquisitionWorldTick==120&&GrandAfter.LifecycleState==TEXT("grand"));
+    TestTrue(TEXT("Other owned copy's Version remains unchanged"),
+        Store.TryReadCharacterManifestation(Ordinary,bFound,Independent,Error)&&bFound&&Independent.ActiveVersionId==Result.ActiveVersionId);
+
 
     Store.Close();
 

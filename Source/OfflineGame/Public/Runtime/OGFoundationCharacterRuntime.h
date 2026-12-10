@@ -151,6 +151,7 @@ public:
         TArray<FOGSkillProvenanceRecord>, int64, FString&);
     bool SetRouteNode(const FOGFoundationCharacterContext&, FOGManifestationRouteNodeRecord, int64, FString&);
     bool SetForm(const FOGFoundationCharacterContext&, FOGManifestationFormRecord, int64, FString&);
+    bool TransitionVersion(const FOGFoundationCharacterContext&,const FOGContentId&,int64,FString&);
     bool SetReinforcement(const FOGFoundationCharacterContext&, FOGManifestationReinforcementRecord, int64, FString&);
     bool Converge(const FOGFoundationCharacterContext&, FOGCharacterManifestationRecord,
         const TArray<FOGEntityId>&, const TArray<FOGContentId>&, const FOGContentId&,

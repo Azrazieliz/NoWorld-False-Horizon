@@ -287,7 +287,9 @@ bool FOGGrandConvergenceService::PerformResolved(
     const auto HasSkill=[&](const FOGContentId& Id)
     {
         const auto Known=[&](const auto& S){return S.SkillId==Id && S.CurrentState==TEXT("learned") && S.LearnedWorldTick<=WorldTick;};
-        return SourceSkills.ContainsByPredicate(Known) || ExistingSkills.ContainsByPredicate(Known);
+        return SourceSkills.ContainsByPredicate(Known) || ExistingSkills.ContainsByPredicate([&](const auto& S){
+            return S.SkillId==Id && (S.CurrentState==TEXT("learned") || S.CurrentState==TEXT("inherited")) &&
+                S.LearnedWorldTick<=WorldTick;});
     };
     const auto HasForm=[&](const FOGContentId& Id)
     {
@@ -401,7 +403,11 @@ bool FOGGrandConvergenceService::PerformResolved(
         }
     auto WriteForm=[&](const FOGContentId& Id,const FOGContentId& Version)->bool
     {
-        if (ExistingForms.ContainsByPredicate([&](const auto& F){return F.FormId==Id;})) return true;
+        if (ExistingForms.ContainsByPredicate([&](const auto& F){return F.FormId==Id;}))
+        {
+            if (Version.IsValid()) { OutError=TEXT("An authored synthesis cannot silently overwrite an existing form."); return false; }
+            return true;
+        }
         FOGManifestationFormRecord Form; Form.ManifestationId=ResultManifestation.ManifestationId;
         Form.FormId=Id; Form.State=TEXT("unlocked"); Form.UnlockedWorldTick=WorldTick;
         auto Proof=MakeShared<FJsonObject>();

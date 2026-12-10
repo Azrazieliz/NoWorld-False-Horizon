@@ -1,4 +1,11 @@
 #include "Progression/OGCharacterProgressionService.h"
+#include "Progression/OGCharacterVersionTransitionDefinition.h"
+#include "Characters/OGCharacterGameplayDefinition.h"
+#include "Combat/OGCombatVitalityService.h"
+#include "World/OGOwnedEquipmentService.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonSerializer.h"
+#include "Misc/ScopeExit.h"
 
 bool FOGCharacterProgressionService::ValidateManifestationExists(
     const FOGEntityId& ManifestationId,
@@ -45,6 +52,11 @@ bool FOGCharacterProgressionService::LearnSkill(
         Store.RollbackTransaction(Ignored);
         return false;
     };
+
+    bool Found=false; FOGCharacterManifestationRecord Copy;
+    if (!Store.TryReadCharacterManifestation(Skill.OwnerEntityId,Found,Copy,OutError)) return Rollback();
+    if (Found && !Copy.IsLiveLifecycle())
+    { OutError=TEXT("Retired Manifestation skill history cannot be altered."); return Rollback(); }
 
     TArray<FOGEntitySkillRecord> Existing;
     if (!Store.ListEntitySkills(Skill.OwnerEntityId, Existing, OutError)) return Rollback();
@@ -149,4 +161,75 @@ bool FOGCharacterProgressionService::SetReinforcement(
     return Store.UpsertManifestationReinforcement(
         Reinforcement,
         OutError);
+}
+
+bool FOGCharacterProgressionService::TransitionVersion(const FOGEntityId& Owner,const FOGEntityId& Copy,
+    const FOGContentId& RuleId,int64 WorldTick,FString& Error)
+{
+    auto* Library=UOGDefinitionLibrary::Get();
+    const auto* Rule=Library?Cast<UOGCharacterVersionTransitionDefinition>(Library->Resolve(TEXT("character_version_transition"),RuleId)):nullptr;
+    if (!Rule || Rule->DefinitionId!=RuleId)
+    { Error=TEXT("Version transition requires a published exact rule."); return false; }
+    return TransitionResolved(Owner,Copy,*Rule,WorldTick,Error);
+}
+bool FOGCharacterProgressionService::TransitionResolved(const FOGEntityId& Owner,const FOGEntityId& Copy,
+    const UOGCharacterVersionTransitionDefinition& Rule,int64 WorldTick,FString& Error)
+{
+    Error.Reset();
+    if (!Owner.IsValid() || !Copy.IsValid() || WorldTick<0 || !Rule.ValidateDefinition(Error))
+    { if (Error.IsEmpty()) Error=TEXT("Invalid owned Version transition."); return false; }
+    FOGResolvedSkillSet TargetKit; FOGCombatStats TargetStats;
+    if (!UOGCharacterGameplayDefinition::ResolveInstalledKit(Rule.IdentityId,Rule.ToVersionId,TargetKit,Error) ||
+        TargetKit.CurrentForm!=Rule.ToVersionId ||
+        !UOGCharacterGameplayDefinition::ResolveInstalledBaseStats(Rule.IdentityId,Rule.ToVersionId,TargetStats,Error))
+    { if (Error.IsEmpty()) Error=TEXT("Target Version has no exact installed kit and base statistics."); return false; }
+    if (!Store.BeginTransaction(Error)) return false;
+    bool Committed=false;
+    ON_SCOPE_EXIT { if (!Committed) { FString Failure; if (!Store.RollbackTransaction(Failure)) Error+=TEXT("; Version rollback failed: ")+Failure; } };
+    bool Found=false; FOGCharacterManifestationRecord M;
+    if (!Store.TryReadCharacterManifestation(Copy,Found,M,Error)) return false;
+    if (!Found || !M.IsLiveLifecycle() || M.OwningRulerId!=Owner || M.IdentityId!=Rule.IdentityId ||
+        M.ActiveVersionId!=Rule.FromVersionId || M.AcquisitionWorldTick>WorldTick)
+    { Error=TEXT("Version transition does not match the live owned copy or its continuing state."); return false; }
+    TArray<FOGManifestationFormRecord> Forms;
+    if (!Store.ListManifestationForms(Copy,Forms,Error)) return false;
+    if (!Forms.ContainsByPredicate([&](const auto& F){return F.FormId==Rule.RequiredFormId &&
+        F.State==TEXT("unlocked") && F.UnlockedWorldTick<=WorldTick;}))
+    { Error=TEXT("This Manifestation has not acquired the required form."); return false; }
+    FOGCharacterManifestationRecord Next=M; Next.ActiveVersionId=Rule.ToVersionId;
+    TArray<FOGEquipmentBindingRecord> Bindings;
+    if (!Store.ListEquipmentBindings(Copy,Bindings,Error)) return false;
+    FOGEquipmentCatalog Catalog;
+    const FOGEquipmentCatalog* MechanicalCatalog=nullptr;
+    if (!Bindings.IsEmpty())
+    {
+        if (!FOGEquipmentCatalog::LoadInstalled(Catalog,Error,false)) return false;
+        MechanicalCatalog=&Catalog;
+        for (const auto& B:Bindings)
+        {
+            FOGItemInstanceRecord Item;
+            TArray<FOGItemModifierRecord> Modifiers;
+            if (!Store.TryReadItemInstance(B.ItemId,Found,Item,Error) ||
+                !Store.ListItemModifiers(B.ItemId,Modifiers,Error)) return false;
+            if (!Found || (Item.OwnerEntityId!=Owner && Item.OwnerEntityId!=Copy) ||
+                !Catalog.FindRule(Next,B.SlotId,Item) || !Modifiers.IsEmpty())
+            { Error=TEXT("Transition requires an authored compatible mechanical rule for every retained equipped item."); return false; }
+        }
+    }
+    FOGCombatVitalityService Vitality(Store); FOGOwnedVitalityTransition Before;
+    if (!Vitality.CaptureOwnedStatTransition(Copy,MechanicalCatalog,Before,Error) ||
+        !Store.UpsertCharacterManifestation(Next,WorldTick,Error)) return false;
+    FOGWorldEvent Event; Event.EventId=FOGEntityId::NewId(); Event.EventType=TEXT("character.version_transition");
+    Event.WorldTick=WorldTick; Event.PrimaryEntity=Copy; Event.RelatedEntities={Copy,Owner}; Event.bChronicleEligible=true;
+    auto Payload=MakeShared<FJsonObject>();
+    Payload->SetStringField(TEXT("rule_id"),Rule.DefinitionId.ToString());
+    Payload->SetStringField(TEXT("identity_id"),Rule.IdentityId.ToString());
+    Payload->SetStringField(TEXT("from_version"),Rule.FromVersionId.ToString());
+    Payload->SetStringField(TEXT("to_version"),Rule.ToVersionId.ToString());
+    Payload->SetStringField(TEXT("acquired_form"),Rule.RequiredFormId.ToString());
+    if (!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Event.PayloadJson)) ||
+        !Vitality.AppendOwnedStatTransitionReceipt(Before,MechanicalCatalog,Event,Error) ||
+        !Store.CommitTransaction(Error)) return false;
+    Committed=true;
+    return true;
 }

@@ -4,6 +4,8 @@
 #include "Persistence/OGWorldStore.h"
 #include "Progression/OGProgressionRecords.h"
 
+class UOGCharacterVersionTransitionDefinition;
+
 /**
  * Queryable Manifestation development state.
  *
@@ -35,7 +37,14 @@ public:
         const FOGManifestationReinforcementRecord& Reinforcement,
         FString& OutError);
 
+    /** Published, acquired continuing-state transition; owner and copy are mandatory. */
+    bool TransitionVersion(const FOGEntityId& Owner,const FOGEntityId& Copy,
+        const FOGContentId& RuleId,int64 WorldTick,FString& Error);
+
 private:
+    friend class FOGGrandConvergencePersistenceTest;
+    bool TransitionResolved(const FOGEntityId& Owner,const FOGEntityId& Copy,
+        const UOGCharacterVersionTransitionDefinition& Rule,int64 WorldTick,FString& Error);
     bool ValidateManifestationExists(
         const FOGEntityId& ManifestationId,
         FString& OutError) const;

@@ -14,7 +14,7 @@ constexpr const TCHAR* VitalityField=TEXT("native_combat_vitality");
 bool IsOwnedStatTransition(FName Type)
 {
     return Type==TEXT("equipment_changed") || Type==TEXT("character.development_applied") ||
-        Type==TEXT("character.grand_convergence") || Type==TEXT("equipment.transferred") ||
+        Type==TEXT("character.grand_convergence") || Type==TEXT("character.version_transition") || Type==TEXT("equipment.transferred") ||
         Type==TEXT("equipment.durability_changed") || Type==TEXT("object_action_applied");
 }
 bool ValidateManifestationProjection(IOGWorldStore& Store,const FOGCombatUnitState& Unit,FString& Error)
