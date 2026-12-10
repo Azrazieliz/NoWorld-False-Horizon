@@ -84,6 +84,10 @@ struct OFFLINEGAME_API FOGNativeAbilityEffectOperation
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 CanonicalOperationVersion=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName CanonicalState;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 CanonicalMagnitudeBps=0;
+    /** Exact equipped slot, never a caller-selected inventory item or random slot. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId CanonicalEquipmentSlot;
+    /** A genuinely empty authored slot is an explicit no-consequence outcome only when authored. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowEmptyEquipmentSlot=false;
     bool Validate(FString& Error) const;
     bool operator==(const FOGNativeAbilityEffectOperation& V) const;
 };

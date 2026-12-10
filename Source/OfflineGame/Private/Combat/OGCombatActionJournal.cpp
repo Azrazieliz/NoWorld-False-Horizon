@@ -35,6 +35,8 @@ bool AddUnitDelta(
     TArray<TSharedPtr<FJsonValue>>& OutDeltas)
 {
     if (Before.CurrentHp == After.CurrentHp && Before.Stats.MaxHp==After.Stats.MaxHp &&
+        Before.Stats.Attack==After.Stats.Attack && Before.Stats.Defense==After.Stats.Defense &&
+        Before.Stats.Speed==After.Stats.Speed && Before.DefaultActionDelay==After.DefaultActionDelay &&
         Before.SkillSet.CurrentForm==After.SkillSet.CurrentForm && Before.IdentityId==After.IdentityId &&
         Before.Presence == After.Presence &&
         Before.NextActionValue == After.NextActionValue &&
@@ -54,6 +56,14 @@ bool AddUnitDelta(
     Delta->SetStringField(TEXT("max_hp_after"),After.Stats.MaxHp.ToDebugString());
     Delta->SetStringField(TEXT("max_hp_exact_before"),Before.Stats.MaxHp.ToExactString());
     Delta->SetStringField(TEXT("max_hp_exact_after"),After.Stats.MaxHp.ToExactString());
+    Delta->SetStringField(TEXT("attack_exact_before"),Before.Stats.Attack.ToExactString());
+    Delta->SetStringField(TEXT("attack_exact_after"),After.Stats.Attack.ToExactString());
+    Delta->SetStringField(TEXT("defense_exact_before"),Before.Stats.Defense.ToExactString());
+    Delta->SetStringField(TEXT("defense_exact_after"),After.Stats.Defense.ToExactString());
+    Delta->SetNumberField(TEXT("speed_before"),Before.Stats.Speed);
+    Delta->SetNumberField(TEXT("speed_after"),After.Stats.Speed);
+    Delta->SetStringField(TEXT("default_action_delay_exact_before"),LexToString(Before.DefaultActionDelay));
+    Delta->SetStringField(TEXT("default_action_delay_exact_after"),LexToString(After.DefaultActionDelay));
     Delta->SetStringField(TEXT("identity_id"),After.IdentityId.ToString());
     Delta->SetStringField(TEXT("version_before"),Before.SkillSet.CurrentForm.ToString());
     Delta->SetStringField(TEXT("version_after"),After.SkillSet.CurrentForm.ToString());

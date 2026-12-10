@@ -150,6 +150,11 @@ struct OFFLINEGAME_API FOGCombatUnitState
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     int64 DefaultActionDelay = 1000;
 
+    /** Original admitted default delay/speed, retained for drift-free equipment
+     * reprojection. Zero reference delay denotes an older/unprojected unit. */
+    UPROPERTY() int64 EquipmentDelayReference=0;
+    UPROPERTY() int32 EquipmentSpeedReference=0;
+
     bool IsAlive() const
     {
         return FOGLargeNumber::Compare(CurrentHp, FOGLargeNumber()) > 0;

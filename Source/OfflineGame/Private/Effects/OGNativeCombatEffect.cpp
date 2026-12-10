@@ -73,7 +73,8 @@ bool FOGNativeAbilityEffectOperation::Validate(FString& Error) const
         bool Harmful=false;
         return FOGCanonicalCombatOperations::Validate(*this,Harmful,Error);
     }
-    if (CanonicalOperationVersion!=0 || !CanonicalState.IsNone() || CanonicalMagnitudeBps!=0)
+    if (CanonicalOperationVersion!=0 || !CanonicalState.IsNone() || CanonicalMagnitudeBps!=0 ||
+        !CanonicalEquipmentSlot.IsEmpty() || bAllowEmptyEquipmentSlot)
     { Error=TEXT("Only a canonical operation may declare canonical operation parameters."); return false; }
     return true;
 }
@@ -82,7 +83,9 @@ bool FOGNativeAbilityEffectOperation::operator==(const FOGNativeAbilityEffectOpe
     return Operation==V.Operation && Id==V.Id && bToSource==V.bToSource && bBeforePackets==V.bBeforePackets &&
         Stacks==V.Stacks && ApplicationChanceBps==V.ApplicationChanceBps && MaximumRemovals==V.MaximumRemovals &&
         bOnlyOwnSource==V.bOnlyOwnSource && DispelSelection==V.DispelSelection && SamePriority(RemovalPriority,V.RemovalPriority) &&
-        CanonicalOperationVersion==V.CanonicalOperationVersion && CanonicalState==V.CanonicalState && CanonicalMagnitudeBps==V.CanonicalMagnitudeBps;
+        CanonicalOperationVersion==V.CanonicalOperationVersion && CanonicalState==V.CanonicalState &&
+        CanonicalMagnitudeBps==V.CanonicalMagnitudeBps && CanonicalEquipmentSlot==V.CanonicalEquipmentSlot &&
+        bAllowEmptyEquipmentSlot==V.bAllowEmptyEquipmentSlot;
 }
 bool FOGNativeEffectInstance::operator==(const FOGNativeEffectInstance& V) const
 {

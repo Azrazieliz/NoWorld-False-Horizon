@@ -1,4 +1,6 @@
 #include "World/OGOwnedEquipmentService.h"
+#include "Combat/OGCanonicalCombatOperations.h"
+#include "World/OGItemDurabilityState.h"
 #include "World/OGInventoryEquipmentService.h"
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "Progression/OGCharacterDevelopmentService.h"
@@ -191,6 +193,54 @@ bool FOGOwnedEquipmentProjectionTest::RunTest(const FString&)
     TestTrue(TEXT("Removed gear contribution disappears, earned grant remains"),
         Unit.Stats.Attack == FOGLargeNumber::FromInt64(25));
     TestTrue(TEXT("Removal still preserves current HP"), Unit.CurrentHp == FOGLargeNumber::FromInt64(37));
+
+    if (!F.Preview(F.Item,false,Review) || !Equipment.Apply(Review,F.Catalog,FOGEntityId::NewId(),4,bAlready,F.Error) ||
+        !Equipment.ProjectCombatUnit(Unit,F.Catalog,F.Error) || !Development.ProjectCombatUnit(Unit,F.Error)) return false;
+    Unit.DefaultActionDelay=1000;
+    Unit.CurrentHp=FOGLargeNumber::FromInt64(140);
+    FOGCombatUnitState Attacker; Attacker.UnitEntityId=F.Ruler;
+    Attacker.IdentityId=FOGContentId(TEXT("test:attacker"));
+    Attacker.SkillSet.CurrentForm=FOGContentId(TEXT("test:attacker.version"));
+    FOGResolvedCombatAction Action; Action.ActionId=FOGEntityId::NewId();
+    Action.SourceUnitId=F.Ruler; Action.TargetUnitIds={Unit.UnitEntityId};
+    Action.SkillId=FOGContentId(TEXT("test:equipment.damage"));
+    FOGNativeAbilityEffectOperation Op; Op.Operation=EOGNativeEffectOperation::CanonicalOperation;
+    Op.Id=FOGContentId(TEXT("core:operation.equipment_damage")); Op.CanonicalOperationVersion=1;
+    Op.CanonicalEquipmentSlot=F.Slot; Op.CanonicalMagnitudeBps=10000;
+    const auto Battle=FOGEntityId::NewId(); FOGEntityId Receipt;
+    auto Candidate=Unit;
+    auto Execute=[&]()
+    { return FOGCanonicalCombatOperations::Execute(F.Store,Battle,Action,Attacker,Candidate,Op,0,5,Receipt,F.Error,&F.Catalog); };
+    if (!F.Store.BeginTransaction(F.Error)) return false;
+    if (!Execute()) { FString Ignored; F.Store.RollbackTransaction(Ignored); AddError(F.Error); return false; }
+    TestTrue(TEXT("Breakage removes only the admitted equipment contribution in the action"),
+        Candidate.Stats.Attack==FOGLargeNumber::FromInt64(25) && Candidate.Stats.MaxHp==FOGLargeNumber::FromInt64(100) &&
+        Candidate.CurrentHp==FOGLargeNumber::FromInt64(100) && Candidate.Stats.Speed==10 && Candidate.DefaultActionDelay==1300);
+    FOGEquipmentBindingRecord Binding; bool Found=false;
+    TestTrue(TEXT("Broken item binding disappears within the same transaction"),F.ReadBinding(Found,Binding) && !Found);
+    FOGItemInstanceRecord Broken;
+    FOGItemDurabilityState Condition;
+    TestTrue(TEXT("Canonical item survives actual breakage"),F.Store.TryReadItemInstance(F.Item,Found,Broken,F.Error) && Found &&
+        FOGItemDurabilityState::Read(Broken.DurabilityStateJson,Condition,F.Error) && Condition.bBroken);
+    const auto OriginalReceipt=Receipt;
+    if (!F.Store.RollbackTransaction(F.Error)) return false;
+    TestTrue(TEXT("Failed root restores the original equipped identity"),F.ReadBinding(Found,Binding) && Found && Binding.ItemId==F.Item);
+    Candidate=Unit;
+    if (!F.Store.BeginTransaction(F.Error)) return false;
+    if (!Execute() || !F.Store.CommitTransaction(F.Error))
+    { FString Ignored; F.Store.RollbackTransaction(Ignored); AddError(F.Error); return false; }
+    TestTrue(TEXT("Retried operation has the same deterministic receipt"),Receipt==OriginalReceipt);
+    FOGWorldEvent Event;
+    TestTrue(TEXT("Equipment operation receipt includes actual item and stat changes"),
+        F.Store.TryReadWorldEvent(Receipt,Found,Event,F.Error) && Found && Event.RelatedEntities.Contains(F.Item) &&
+        Event.PayloadJson.Contains(TEXT("condition_after_bps")) && Event.PayloadJson.Contains(TEXT("attack_exact_after")));
+    Action.ActionId=FOGEntityId::NewId();
+    Op.bAllowEmptyEquipmentSlot=true;
+    if (!F.Store.BeginTransaction(F.Error)) return false;
+    if (!Execute() || !F.Store.CommitTransaction(F.Error))
+    { FString Ignored; F.Store.RollbackTransaction(Ignored); return false; }
+    TestTrue(TEXT("Only authored empty-slot consequence succeeds without inventing a replacement item"),
+        F.Store.TryReadWorldEvent(Receipt,Found,Event,F.Error) && Found && Event.PayloadJson.Contains(TEXT("empty_slot")));
     return true;
 }
 

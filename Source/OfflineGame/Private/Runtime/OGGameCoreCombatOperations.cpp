@@ -11,7 +11,7 @@ FOGCombatCanonicalOperationExecutor UOGGameCoreSubsystem::MakeCanonicalCombatOpe
     const TWeakObjectPtr<UOGGameCoreSubsystem> Owner(this);
     const IOGWorldStore* Expected=WorldStore.Get();
     return [Owner,Expected](const FOGEntityId& BattleId,const FOGResolvedCombatAction& Action,
-        const FOGCombatUnitState& Source,const FOGCombatUnitState& Target,const FOGNativeAbilityEffectOperation& Op,
+        const FOGCombatUnitState& Source,FOGCombatUnitState& Target,const FOGNativeAbilityEffectOperation& Op,
         int32 Index,FOGEntityId& Receipt,FString& Error)
     {
         Receipt=FOGEntityId();
@@ -47,7 +47,8 @@ bool UOGGameCoreSubsystem::AttachCanonicalOperationReceipts(const FOGTurnBattle&
         { Error=TEXT("Canonical operation receipt does not match the accepted action consequence."); return false; }
         Seen.Add(Log.CanonicalReceiptId);
         Receipts.Add(MakeShared<FJsonValueString>(Log.CanonicalReceiptId.ToString()));
-        Event.RelatedEntities.AddUnique(Log.SourceUnitId); Event.RelatedEntities.AddUnique(Log.TargetUnitId);
+        for (const auto& Related:Child.RelatedEntities)
+            if (Related!=Candidate.GetState().BattleId) Event.RelatedEntities.AddUnique(Related);
     }
     if (Receipts.IsEmpty()) return true;
     TSharedPtr<FJsonObject> Payload;

@@ -751,11 +751,18 @@ void UOGDefinitionLibrary::ListPublishedCatalogFragments(FName System,TArray<FOG
                 Out.Add(MoveTemp(Source));
             }
 }
-bool UOGDefinitionLibrary::LoadCatalog(FName System,const FString& Base,FString& Out,FString& Error)
+bool UOGDefinitionLibrary::LoadCatalog(FName System,const FString& Base,FString& Out,FString& Error,bool bAllowDiscovery)
 {
     auto* Library=Get();
-    if (!Library) { Out=Base; Error.Reset(); return true; }
-    Library->EnsureDiscovered(); const auto* Adapter=Library->CatalogAdapters.Find(System);
+    if (!Library)
+    {
+        if (!bAllowDiscovery) return Fail(Error,TEXT("Published catalog authority is unavailable."));
+        Out=Base; Error.Reset(); return true;
+    }
+    if (bAllowDiscovery) Library->EnsureDiscovered();
+    else if (!IsInGameThread() || !Library->bDiscovered || Library->bDiscovering || Library->bPublishing)
+        return Fail(Error,TEXT("Catalog read requires stable published definitions."));
+    const auto* Adapter=Library->CatalogAdapters.Find(System);
     if (!Adapter) return Fail(Error,TEXT("No catalog adapter registered."));
     const auto* More=Library->CatalogFragments.Find(System);
     return MergeCatalogDocuments(Base.IsEmpty()?Adapter->EmptyJson:Base,More?*More:TArray<FString>(),Adapter->Arrays,Out,Error,Adapter->Metadata);

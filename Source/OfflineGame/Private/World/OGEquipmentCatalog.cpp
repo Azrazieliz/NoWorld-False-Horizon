@@ -111,14 +111,14 @@ void EquipmentFingerprintPart(FString& Out, const FString& Part)
 }
 }
 
-bool FOGEquipmentCatalog::LoadInstalled(FOGEquipmentCatalog& Out, FString& Error)
+bool FOGEquipmentCatalog::LoadInstalled(FOGEquipmentCatalog& Out, FString& Error,bool bAllowDiscovery)
 {
     Out = FOGEquipmentCatalog();
     const FString Path = FPaths::ProjectContentDir() / TEXT("NoWorld/Equipment/EquipmentCatalog.json");
     FString Json;
     FFileHelper::LoadFileToString(Json, *Path);
     FString Merged;
-    if (!UOGDefinitionLibrary::LoadCatalog(TEXT("equipment"),Json,Merged,Error)) return false;
+    if (!UOGDefinitionLibrary::LoadCatalog(TEXT("equipment"),Json,Merged,Error,bAllowDiscovery)) return false;
     return Parse(Merged,Out,Error);
 }
 

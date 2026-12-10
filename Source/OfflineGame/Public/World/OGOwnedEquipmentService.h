@@ -39,7 +39,7 @@ struct OFFLINEGAME_API FOGEquipmentCatalog
     TArray<FOGAuthoredEquipmentItem> Items;
     TArray<FOGAuthoredEquipmentRule> Rules;
 
-    static bool LoadInstalled(FOGEquipmentCatalog& Out, FString& Error);
+    static bool LoadInstalled(FOGEquipmentCatalog& Out, FString& Error,bool bAllowDiscovery=true);
     static bool Parse(const FString& Json, FOGEquipmentCatalog& Out, FString& Error);
     bool Validate(FString& Error) const;
     FString Fingerprint() const;

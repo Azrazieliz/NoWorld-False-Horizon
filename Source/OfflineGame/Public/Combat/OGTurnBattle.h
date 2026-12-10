@@ -159,7 +159,7 @@ struct FOGWorldEvent;
 using FOGCombatSourceCapabilityResolver=TFunction<bool(const FOGCombatUnitState&,const TArray<FName>&,bool&,FString&)>;
 /** Canonical operation execution is bound only to the owner's active action transaction. */
 using FOGCombatCanonicalOperationExecutor=TFunction<bool(const FOGEntityId&,const FOGResolvedCombatAction&,
-    const FOGCombatUnitState&,const FOGCombatUnitState&,const FOGNativeAbilityEffectOperation&,int32,FOGEntityId&,FString&)>;
+    const FOGCombatUnitState&,FOGCombatUnitState&,const FOGNativeAbilityEffectOperation&,int32,FOGEntityId&,FString&)>;
 /** Fresh native authority supplied by installed code, never deserialized executable callbacks. */
 struct OFFLINEGAME_API FOGCombatRecoveryBindings
 {

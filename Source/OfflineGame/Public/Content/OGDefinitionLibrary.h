@@ -147,7 +147,7 @@ public:
     bool RegisterCatalogSystem(FName System,const FString& RelativeBasePath,const FString& EmptyJson,
         const TArray<FString>& ArrayFields,FOGDefinitionCatalogValidator Validator,FString& Error,
         const TArray<FString>& MetadataFields={});
-    static bool LoadCatalog(FName System,const FString& BaseJson,FString& Out,FString& Error);
+    static bool LoadCatalog(FName System,const FString& BaseJson,FString& Out,FString& Error,bool bAllowDiscovery=true);
     /** Exactly the same sorted fragment order used by LoadCatalog. */
     void ListPublishedCatalogFragments(FName System,TArray<FOGPublishedCatalogFragment>& Out);
     static bool MergeCatalogDocuments(const FString& Base,const TArray<FString>& Fragments,
