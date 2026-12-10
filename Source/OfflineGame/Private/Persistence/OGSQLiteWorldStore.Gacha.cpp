@@ -1,6 +1,7 @@
 #include "Persistence/OGSQLiteWorldStore.h"
 
 #include "sqlite/sqlite3.h"
+#include "Persistence/OGSQLiteExactInteger.h"
 
 namespace
 {
@@ -122,6 +123,16 @@ bool FOGSQLiteWorldStore::TryReadGachaState(
     const int32 StepResult = sqlite3_step(Statement);
     if (StepResult == SQLITE_ROW)
     {
+        if (!OGSQLiteExactInteger::InRange(Statement, 0, 0, MAX_int32) ||
+            !OGSQLiteExactInteger::InRange(Statement, 1, 0, 1) ||
+            !OGSQLiteExactInteger::InRange(Statement, 2, 0, MAX_int64) ||
+            !OGSQLiteExactInteger::IsExact(Statement, 3))
+        {
+            OutError = TEXT("Stored gacha state contains an invalid counter, guarantee or clock.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+
         bOutFound = true;
         OutState.RulerId = RulerId;
         OutState.PityCategory = PityCategory;

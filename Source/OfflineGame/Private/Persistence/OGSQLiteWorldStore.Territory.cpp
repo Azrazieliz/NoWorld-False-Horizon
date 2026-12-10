@@ -1,6 +1,7 @@
 #include "Persistence/OGSQLiteWorldStore.h"
 
 #include "sqlite/sqlite3.h"
+#include "Persistence/OGSQLiteExactInteger.h"
 
 namespace
 {
@@ -334,6 +335,14 @@ bool FOGSQLiteWorldStore::TryReadTerritory(
         {
             OutError =
                 TEXT("Stored territory references an invalid root location.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+
+        if (!OGSQLiteExactInteger::InRange(Statement, 2, 0, 1) ||
+            !OGSQLiteExactInteger::InRange(Statement, 3, 0, MAX_int64))
+        {
+            OutError = TEXT("Stored territory contains a noncanonical population or main-territory flag.");
             sqlite3_finalize(Statement);
             return false;
         }
@@ -788,6 +797,17 @@ bool FOGSQLiteWorldStore::TryReadDomainCore(
             return false;
         }
 
+        if (!OGSQLiteExactInteger::InRange(Statement, 2, 0, static_cast<int64>(EOGDomainCoreLifecycle::Absorbed)) ||
+            !OGSQLiteExactInteger::InRange(Statement, 3, 0, MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement, 4, MIN_int32, MAX_int32) ||
+            !OGSQLiteExactInteger::InRange(Statement, 5, 0, MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement, 6, MIN_int32, MAX_int32))
+        {
+            OutError = TEXT("Stored Domain Core lifecycle or durability representation is invalid.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+
         bOutFound = true;
         OutCore.CoreId = CoreId;
         OutCore.TerritoryId =
@@ -1050,6 +1070,13 @@ bool FOGSQLiteWorldStore::TryReadResourceBalance(
 
     if (StepResult == SQLITE_ROW)
     {
+        if (!OGSQLiteExactInteger::InRange(Statement, 0, 0, MAX_int64))
+        {
+            OutError = TEXT("Stored resource balance is not a nonnegative exact integer.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+
         bOutKnown = true;
         OutAmount =
             sqlite3_column_int64(
@@ -1305,6 +1332,22 @@ bool FOGSQLiteWorldStore::TryReadProject(
         {
             OutError =
                 TEXT("Stored project contains invalid IDs.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+
+        if (!OGSQLiteExactInteger::InRange(Statement, 3, 0, static_cast<int64>(EOGProjectStatus::Cancelled)) ||
+            !OGSQLiteExactInteger::IsExact(Statement, 4) ||
+            !OGSQLiteExactInteger::IsExact(Statement, 5) ||
+            !OGSQLiteExactInteger::InRange(Statement, 6, 0, 10000))
+        {
+            OutError = TEXT("Stored project contains invalid status, clock or progress.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+        if (sqlite3_column_int64(Statement, 5) < sqlite3_column_int64(Statement, 4))
+        {
+            OutError = TEXT("Stored project resolution precedes its start.");
             sqlite3_finalize(Statement);
             return false;
         }

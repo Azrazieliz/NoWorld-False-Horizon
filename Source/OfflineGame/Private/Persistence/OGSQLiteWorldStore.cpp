@@ -7,6 +7,7 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "sqlite/sqlite3.h"
+#include "Persistence/OGSQLiteExactInteger.h"
 
 namespace
 {
@@ -1318,6 +1319,14 @@ bool FOGSQLiteWorldStore::TryReadWorldEvent(
             Statement);
     if (Step == SQLITE_ROW)
     {
+        if (!OGSQLiteExactInteger::IsExact(Statement, 1) ||
+            !OGSQLiteExactInteger::InRange(Statement, 5, 0, 1))
+        {
+            OutError = TEXT("Stored world event contains a noncanonical clock or Chronicle flag.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+
         OutEvent.EventId =
             EventId;
         OutEvent.EventType =

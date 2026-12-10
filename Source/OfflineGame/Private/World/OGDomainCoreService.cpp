@@ -688,6 +688,32 @@ bool FOGDomainCoreService::FuseCores(
         return false;
     }
 
+    TArray<FOGDomainCoreFusionRecord> PriorFusions;
+    if (!Store.ListDomainCoreFusionsForResult(
+            Absorber.CoreId,
+            PriorFusions,
+            OutError))
+    {
+        FString RollbackError;
+        Store.RollbackTransaction(
+            RollbackError);
+        return false;
+    }
+
+    int64 SequenceOrdinal = 0;
+    for (const FOGDomainCoreFusionRecord& Prior : PriorFusions)
+    {
+        if (Prior.SequenceOrdinal < 0 || Prior.SequenceOrdinal == MAX_int64)
+        {
+            OutError = TEXT("Persistent Domain Core fusion chronology is invalid or exhausted.");
+            FString RollbackError;
+            Store.RollbackTransaction(RollbackError);
+            return false;
+        }
+        SequenceOrdinal = FMath::Max(SequenceOrdinal, Prior.SequenceOrdinal + 1);
+    }
+
+
     TArray<FOGDomainCoreConceptRecord> AbsorberConcepts;
     TArray<FOGDomainCoreConceptRecord> AbsorbedConcepts;
 
@@ -781,27 +807,6 @@ bool FOGDomainCoreService::FuseCores(
         }
     }
 
-    TArray<FOGDomainCoreFusionRecord> PriorFusions;
-    if (!Store.ListDomainCoreFusionsForResult(
-            Absorber.CoreId,
-            PriorFusions,
-            OutError))
-    {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
-        return false;
-    }
-
-    int32 SequenceOrdinal = 0;
-    for (const FOGDomainCoreFusionRecord& Prior :
-         PriorFusions)
-    {
-        SequenceOrdinal =
-            FMath::Max(
-                SequenceOrdinal,
-                Prior.SequenceOrdinal + 1);
-    }
 
     FOGDomainCoreFusionRecord Fusion;
     Fusion.FusionId =

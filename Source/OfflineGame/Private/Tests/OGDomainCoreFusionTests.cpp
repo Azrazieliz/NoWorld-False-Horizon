@@ -654,4 +654,96 @@ bool FOGDomainHeartProtectionAndReconstitutionTest::RunTest(
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FOGDomainCoreWideFusionOrdinalTest,
+    "OfflineGame.DomainCore.Fusion.WideChronologyAndExhaustionRollback",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FOGDomainCoreWideFusionOrdinalTest::RunTest(const FString& Parameters)
+{
+    const FString Directory = MakeDomainCoreTestDirectory();
+    const FString Path = FPaths::Combine(Directory, TEXT("wide-fusion.db"));
+    IFileManager::Get().MakeDirectory(*Directory, true);
+    FOGSQLiteWorldStore Store;
+    FString Error;
+    const FOGEntityId Ruler = FOGEntityId::NewId();
+    const FOGEntityId Absorber = FOGEntityId::NewId();
+    const FOGEntityId Source = FOGEntityId::NewId();
+    const FOGEntityId HistoricalSource = FOGEntityId::NewId();
+    const int64 Wide = static_cast<int64>(MAX_int32) + 37;
+    auto Finish = [&](bool bOk)
+    {
+        Store.Close();
+        IFileManager::Get().DeleteDirectory(*Directory, false, true);
+        return bOk;
+    };
+    if (!TestTrue(TEXT("Open fixture and persist Ruler"),
+        Store.Open(Path, Error) && PersistCoreTestRuler(Store, Ruler, Error)))
+        return Finish(false);
+    auto SeedCore = [&](const FOGEntityId& Id, const TCHAR* Concept, bool bHistorical)
+    {
+        const FOGEntityId Territory = FOGEntityId::NewId();
+        if (!PersistCoreTestTerritory(Store, Ruler, FOGEntityId::NewId(), Territory, Error))
+            return false;
+        FOGDomainCoreRecord Core = MakeAwakenedCore(Id, Territory, Ruler,
+            FOGContentId(Concept), 1, 1000);
+        if (bHistorical)
+        {
+            Core.Lifecycle = EOGDomainCoreLifecycle::Absorbed;
+            Core.ControllerRulerId = FOGEntityId();
+        }
+        return Store.UpsertDomainCore(Core, 10, Error);
+    };
+    if (!TestTrue(TEXT("Seed distinct current and historical Cores"),
+        SeedCore(Absorber, TEXT("test:concept.a"), false) &&
+        SeedCore(Source, TEXT("test:concept.b"), false) &&
+        SeedCore(HistoricalSource, TEXT("test:concept.historical"), true)))
+        return Finish(false);
+
+    FOGDomainCoreFusionRecord Prior;
+    Prior.FusionId = FOGEntityId::NewId();
+    Prior.ResultCoreId = Absorber;
+    Prior.AbsorberCoreId = Absorber;
+    Prior.AbsorbedCoreId = HistoricalSource;
+    Prior.FusionWorldTick = 11;
+    Prior.SequenceOrdinal = MAX_int64;
+    Prior.SynthesisRuleId = FOGContentId(TEXT("test:core_synthesis.historical"));
+    if (!TestTrue(TEXT("Persist exact exhausted history"), Store.UpsertDomainCoreFusion(Prior, 11, Error)))
+        return Finish(false);
+    FOGDomainCoreService Service(Store);
+    FOGDomainCoreFusionRequest Request;
+    Request.AbsorberCoreId = Absorber;
+    Request.AbsorbedCoreId = Source;
+    Request.SynthesisRuleId = FOGContentId(TEXT("test:core_synthesis.next"));
+    FOGDomainCoreFusionRecord Result;
+    TestFalse(TEXT("Exhausted chronology cannot mutate or wrap"), Service.FuseCores(Request, 20, Result, Error));
+    TArray<FOGDomainCoreFusionRecord> History;
+    TestTrue(TEXT("Failed fusion preserves exact history"),
+        Store.ListDomainCoreFusionsForResult(Absorber, History, Error) &&
+        History.Num() == 1 && History[0].SequenceOrdinal == MAX_int64);
+    bool bFound = false;
+    FOGDomainCoreRecord StillActive;
+    TestTrue(TEXT("Failed fusion preserves source Core"),
+        Store.TryReadDomainCore(Source, bFound, StillActive, Error) && bFound &&
+        StillActive.Lifecycle == EOGDomainCoreLifecycle::Awakened);
+    TArray<FOGDomainCoreConceptRecord> Concepts;
+    TestTrue(TEXT("Exhaustion does not materialize new Concepts"),
+        Store.ListDomainCoreConcepts(Absorber, Concepts, Error) && Concepts.IsEmpty());
+
+    // Replace the synthetic fixture history with a valid wide ordinal.
+    Prior.SequenceOrdinal = Wide;
+    if (!TestTrue(TEXT("Seed valid wide historical ordinal"), Store.UpsertDomainCoreFusion(Prior, 11, Error)))
+        return Finish(false);
+    if (!TestTrue(TEXT("Fuse beyond the old int32 boundary"), Service.FuseCores(Request, 20, Result, Error)))
+        return Finish(false);
+    TestEqual(TEXT("Next fusion ordinal is exact"), Result.SequenceOrdinal, Wide + 1);
+    Store.Close();
+    if (!TestTrue(TEXT("Reopen exact wide history"), Store.Open(Path, Error)))
+        return Finish(false);
+    TestTrue(TEXT("Both wide ordinals survive restart and sort canonically"),
+        Store.ListDomainCoreFusionsForResult(Absorber, History, Error) &&
+        History.Num() == 2 && History[0].SequenceOrdinal == Wide && History[1].SequenceOrdinal == Wide + 1);
+    return Finish(true);
+}
+
 #endif

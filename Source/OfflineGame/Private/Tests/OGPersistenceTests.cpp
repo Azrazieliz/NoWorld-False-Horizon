@@ -5,6 +5,7 @@
 #include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
+#include "sqlite/sqlite3.h"
 
 namespace
 {
@@ -291,6 +292,92 @@ bool FOGContentPackageActivationTest::RunTest(const FString& Parameters)
     Store.Close();
     IFileManager::Get().DeleteDirectory(*Directory, false, true);
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FOGPersistenceExactIntegerStorageTest,
+    "OfflineGame.Persistence.ExactIntegerStorageClasses",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FOGPersistenceExactIntegerStorageTest::RunTest(const FString& Parameters)
+{
+    const FString Directory = MakeTestDirectory();
+    const FString Path = FPaths::Combine(Directory, TEXT("integer-storage.db"));
+    IFileManager::Get().MakeDirectory(*Directory, true);
+    FOGSQLiteWorldStore Store;
+    FString Error;
+    auto Finish = [&](bool bOk)
+    {
+        Store.Close();
+        IFileManager::Get().DeleteDirectory(*Directory, false, true);
+        return bOk;
+    };
+    const FOGEntityId Ruler = FOGEntityId::NewId();
+    const FOGContentId Resource(TEXT("test:resource.exact"));
+    FOGGachaStateRecord Pity;
+    Pity.RulerId = Ruler;
+    Pity.PityCategory = TEXT("test_pity");
+    Pity.PullsSinceTopRarity = 20;
+    Pity.TotalPulls = MAX_int64;
+    Pity.UpdatedWorldTick = MAX_int64;
+    FOGTimeDomainRecord Domain;
+    Domain.TimeDomainId = FOGEntityId::NewId();
+    Domain.RateNumerator = MAX_int64;
+    Domain.RateDenominator = 1;
+    Domain.ParentEpochTick = MIN_int64;
+    Domain.LocalEpochTick = MAX_int64;
+    if (!TestTrue(TEXT("Persist exact legitimate integer endpoints"),
+        Store.Open(Path, Error) &&
+        Store.UpsertEntity(Ruler, TEXT("ruler"), 0, TEXT("{}"), Error) &&
+        Store.SetResourceBalance(Ruler, Resource, MAX_int64, Error) &&
+        Store.UpsertGachaState(Pity, Error) && Store.UpsertTimeDomain(Domain, 0, Error)))
+        return Finish(false);
+    Store.Close();
+    if (!TestTrue(TEXT("Reopen legitimate integer endpoints"), Store.Open(Path, Error)))
+        return Finish(false);
+    bool bKnown = false;
+    int64 Balance = 0;
+    TestTrue(TEXT("Resource endpoint survives restart"),
+        Store.TryReadResourceBalance(Ruler, Resource, bKnown, Balance, Error) && bKnown && Balance == MAX_int64);
+    FOGGachaStateRecord LoadedPity;
+    TestTrue(TEXT("Gacha counter endpoint survives restart"),
+        Store.TryReadGachaState(Ruler, Pity.PityCategory, bKnown, LoadedPity, Error) && bKnown &&
+        LoadedPity.TotalPulls == MAX_int64 && LoadedPity.UpdatedWorldTick == MAX_int64);
+    FOGTimeDomainRecord LoadedDomain;
+    TestTrue(TEXT("Signed epoch endpoints survive restart"),
+        Store.TryReadTimeDomain(Domain.TimeDomainId, bKnown, LoadedDomain, Error) && bKnown &&
+        LoadedDomain.RateNumerator == MAX_int64 && LoadedDomain.ParentEpochTick == MIN_int64 &&
+        LoadedDomain.LocalEpochTick == MAX_int64);
+    Store.Close();
+
+    // SQLite's non-STRICT INTEGER affinity accepts these representationally invalid rows.
+    // The test mutates only its disposable fixture, never an actual player database.
+    sqlite3* Raw = nullptr;
+    FTCHARToUTF8 PathUtf8(*Path);
+    const int OpenResult = sqlite3_open_v2(PathUtf8.Get(), &Raw, SQLITE_OPEN_READWRITE, nullptr);
+    bool bInjected = false;
+    if (OpenResult == SQLITE_OK)
+    {
+        bInjected = sqlite3_exec(Raw,
+            "BEGIN; UPDATE resource_balances SET amount=1.5;"
+            "UPDATE gacha_states SET pulls_since_top_rarity=4294967296;"
+            "UPDATE time_domains SET rate_numerator=1.5; COMMIT;",
+            nullptr, nullptr, nullptr) == SQLITE_OK;
+    }
+    if (Raw) sqlite3_close(Raw);
+    if (!TestTrue(TEXT("Inject noncanonical storage into disposable fixture"), bInjected) ||
+        !TestTrue(TEXT("Reopen structurally valid but noncanonical fixture"), Store.Open(Path, Error)))
+        return Finish(false);
+    bKnown = true; Balance = -1;
+    TestFalse(TEXT("Fractional resource cannot be silently truncated"), Store.TryReadResourceBalance(Ruler, Resource, bKnown, Balance, Error));
+    TestFalse(TEXT("Rejected balance is not marked known"), bKnown);
+    bKnown = true;
+    TestFalse(TEXT("Wide invalid pity cannot wrap to zero"), Store.TryReadGachaState(Ruler, Pity.PityCategory, bKnown, LoadedPity, Error));
+    TestFalse(TEXT("Rejected pity is not marked found"), bKnown);
+    bKnown = true;
+    TestFalse(TEXT("Fractional rational rate cannot be silently truncated"), Store.TryReadTimeDomain(Domain.TimeDomainId, bKnown, LoadedDomain, Error));
+    TestFalse(TEXT("Rejected rate is not marked found"), bKnown);
+    return Finish(true);
 }
 
 #endif

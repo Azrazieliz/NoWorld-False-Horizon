@@ -340,7 +340,7 @@ struct OFFLINEGAME_API FOGDomainCoreFusionRecord
     int64 FusionWorldTick = 0;
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
-    int32 SequenceOrdinal = 0;
+    int64 SequenceOrdinal = 0;
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FOGContentId SynthesisRuleId;

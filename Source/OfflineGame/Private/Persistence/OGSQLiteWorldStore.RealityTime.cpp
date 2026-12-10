@@ -1,6 +1,7 @@
 #include "Persistence/OGSQLiteWorldStore.h"
 
 #include "sqlite/sqlite3.h"
+#include "Persistence/OGSQLiteExactInteger.h"
 
 namespace
 {
@@ -284,6 +285,16 @@ bool FOGSQLiteWorldStore::TryReadTimeDomain(
         sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
+        if (!OGSQLiteExactInteger::InRange(Statement, 1, 1, MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement, 2, 1, MAX_int64) ||
+            !OGSQLiteExactInteger::IsExact(Statement, 3) ||
+            !OGSQLiteExactInteger::IsExact(Statement, 4))
+        {
+            OutError = TEXT("Stored Time Domain contains an invalid rational rate or epoch.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+
         bOutFound = true;
         OutDomain.TimeDomainId =
             TimeDomainId;

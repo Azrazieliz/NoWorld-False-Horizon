@@ -1,6 +1,7 @@
 #include "Persistence/OGSQLiteWorldStore.h"
 
 #include "sqlite/sqlite3.h"
+#include "Persistence/OGSQLiteExactInteger.h"
 
 namespace
 {
@@ -993,6 +994,14 @@ bool FOGSQLiteWorldStore::ListContainerContents(
             return false;
         }
 
+        if (!OGSQLiteExactInteger::InRange(Statement, 1, 1, MAX_int64))
+        {
+            OutError = TEXT("Stored container quantity is not a positive exact integer.");
+            sqlite3_finalize(Statement);
+            OutContents.Reset();
+            return false;
+        }
+
         FOGContainerContentRecord Row;
         Row.ContainerId = ContainerId;
         Row.ItemId = ParseItemEntity(ItemColumnText(Statement, 0));
@@ -1030,6 +1039,11 @@ bool FOGSQLiteWorldStore::ListContainerPlacementsForItem(const FOGEntityId& Item
     int32 Step;
     while ((Step=sqlite3_step(Statement))==SQLITE_ROW)
     {
+        if (!OGSQLiteExactInteger::InRange(Statement, 1, 1, MAX_int64))
+        {
+            Error=TEXT("Stored item placement quantity is not a positive exact integer.");
+            sqlite3_finalize(Statement); return false;
+        }
         FOGContainerContentRecord Row;
         Row.ItemId=ItemId; Row.ContainerId=ParseItemEntity(ItemColumnText(Statement,0));
         Row.Amount=sqlite3_column_int64(Statement,1);

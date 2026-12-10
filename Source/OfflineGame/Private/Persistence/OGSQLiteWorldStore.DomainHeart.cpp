@@ -1,6 +1,7 @@
 #include "Persistence/OGSQLiteWorldStore.h"
 
 #include "sqlite/sqlite3.h"
+#include "Persistence/OGSQLiteExactInteger.h"
 
 namespace
 {
@@ -727,7 +728,7 @@ bool FOGSQLiteWorldStore::UpsertDomainCoreFusion(
             Statement,
             5,
             Fusion.FusionWorldTick) == SQLITE_OK &&
-        sqlite3_bind_int(
+        sqlite3_bind_int64(
             Statement,
             6,
             Fusion.SequenceOrdinal) == SQLITE_OK &&
@@ -840,6 +841,16 @@ bool FOGSQLiteWorldStore::ListDomainCoreFusionsForResult(
             return false;
         }
 
+        if (!OGSQLiteExactInteger::InRange(Statement, 3, 0, MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement, 4, 0, MAX_int64) ||
+            !OGSQLiteExactInteger::IsExact(Statement, 7))
+        {
+            OutError = TEXT("Stored Domain Core fusion contains a noncanonical numeric field.");
+            sqlite3_finalize(Statement);
+            OutFusions.Reset();
+            return false;
+        }
+
         FOGDomainCoreFusionRecord Fusion;
         Fusion.FusionId =
             ParseDomainEntityId(
@@ -863,7 +874,7 @@ bool FOGSQLiteWorldStore::ListDomainCoreFusionsForResult(
                 Statement,
                 3);
         Fusion.SequenceOrdinal =
-            sqlite3_column_int(
+            sqlite3_column_int64(
                 Statement,
                 4);
 
