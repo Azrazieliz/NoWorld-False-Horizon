@@ -80,6 +80,15 @@ def required_names(source):
     return names
 
 
+# Gameplay admission must recognize the complete live lifecycle, including Grand.
+# This catches the common direct comparison regression, not arbitrary C++ dataflow.
+LIFECYCLE_ACTIVE = r'(?:FName\s*\(\s*)?TEXT\s*\(\s*"active"\s*\)(?:\s*\))?'
+LIFECYCLE_MEMBER = r'(?:\.\s*|->\s*)LifecycleState'
+LIFECYCLE_COMPARISON = re.compile(
+    rf'(?:{LIFECYCLE_MEMBER}\s*(?:==|!=)\s*{LIFECYCLE_ACTIVE}|'
+    rf'{LIFECYCLE_ACTIVE}\s*(?:==|!=)\s*\w+\s*{LIFECYCLE_MEMBER})')
+
+
 def scan(sources, required):
     aliases = defaultdict(set)
     folded = defaultdict(set)
@@ -96,6 +105,10 @@ def scan(sources, required):
             folded[alias.casefold()].add(alias)
     for path, source in sources.items():
         clean = without_comments(source)
+        if not path.startswith('Private/Tests/'):
+            for match in LIFECYCLE_COMPARISON.finditer(clean):
+                errors.append(f'{path}:{clean.count(chr(10), 0, match.start())+1}: '
+                              'direct active-only Manifestation check; review IsLiveLifecycle()')
         for match in INCLUDE.finditer(clean):
             inc = match.group(1).replace('\\', '/')
             if inc.endswith('.generated.h'):

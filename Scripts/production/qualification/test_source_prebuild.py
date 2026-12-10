@@ -26,6 +26,18 @@ class SourcePrebuildTests(unittest.TestCase):
         source['Private/Test.cpp'] = source['Private/Test.cpp'].replace('world/Thing', 'World/Thing')
         self.assertEqual(scan(source, ['OfflineGame.Test'])[0], [])
 
+    def test_live_manifestation_admission_not_active_only(self):
+        old = 'return Copy.LifecycleState != TEXT("active");'
+        old_reversed = 'return FName(TEXT("active")) == Copy->LifecycleState;'
+        for source in (old, old_reversed):
+            errors, _ = scan({'Private/World/Admission.cpp': source}, [])
+            self.assertEqual(len(errors), 1)
+            self.assertIn('active-only Manifestation', errors[0])
+        errors, _ = scan({'Private/World/Admission.cpp':
+                          'return Copy.IsLiveLifecycle(); // ' + old,
+                          'Private/Tests/Fixture.cpp': old}, [])
+        self.assertEqual(errors, [])
+
     def test_duplicate_test_registration_is_error(self):
         text = 'IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTest, "OfflineGame.Test", Flags)'
         errors, _ = scan({'Private/A.cpp': text, 'Private/B.cpp': text}, ['OfflineGame.Test'])
