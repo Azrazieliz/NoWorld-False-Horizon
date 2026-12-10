@@ -4907,6 +4907,28 @@
               829,
               837
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                834,
+                837
+              ],
+              "responsibility": "ITEM / CHAR / COMBAT / STORE",
+              "implementation": "Global physical wearer lookup prevents silent binding deletion on consumption or exchange. Durability/repair/enhancement of a bound item capture its actual wearer's normal HP/maximum and persist resulting vitality with the actual originating event; broken item identity survives.",
+              "evidence_commit": "9f51e2cc5583d2a47203695b72dee94bb1bf116a",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Items.cpp",
+                "Source/OfflineGame/Private/World/OGPhysicalItemStack.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp",
+                "Source/OfflineGame/Private/Objects/OGObjectActionService.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatVitalityService.cpp",
+                "Source/OfflineGame/Private/Tests/OGOwnedEquipmentTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact source-only CI 48550119944 passed at 675c9c9514be8545ca79eed10f2a53ba4e249a4c; native fixtures selected but not executed.",
+              "remaining": "Unresolved independent mechanical resolvers must fail closed; all unusual physiology/equipment, exceptional HP rules, complete forging/evolution effects and native execution still require qualification."
+            }
           ]
         },
         {
@@ -4975,6 +4997,25 @@
               856,
               861
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                857,
+                861
+              ],
+              "responsibility": "ITEM / CHAR / COMBAT / STORE",
+              "implementation": "Transfer resolver, binding/storage release, owner-specific affinity and real wearer's normal-HP correction execute in one transaction. Typed transfer event retains prior and new owner identity; previous affinity and item record are retained.",
+              "evidence_commit": "9f51e2cc5583d2a47203695b72dee94bb1bf116a",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGInventoryEquipmentService.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatVitalityService.cpp",
+                "Source/OfflineGame/Private/Tests/OGItemKnowledgeCharacterTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact source-only CI 48550119944 passed at 675c9c9514be8545ca79eed10f2a53ba4e249a4c; native fixtures selected but not executed.",
+              "remaining": "Complete authored affinity effects and non-Manifestation persistent vitality resolvers not established; native transfer fixture not executed."
+            }
           ]
         },
         {
@@ -13049,6 +13090,24 @@
               672,
               685
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                675,
+                685
+              ],
+              "responsibility": "CHAR / STORE / COMBAT",
+              "implementation": "Initial creation requires multiple reinforced live ordinary copies; supplied lineage labels must be valid and distinct. Existing Grand or retired source cannot be consumed. A single atomic Grand result is enforced for the same owner/Identity; unrelated entity overwrite and unintended ordinary-copy replacement are rejected. Source history remains linked.",
+              "evidence_commit": "675c9c9514be8545ca79eed10f2a53ba4e249a4c",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact source-only CI 48550119944 passed at 675c9c9514be8545ca79eed10f2a53ba4e249a4c; native fixtures selected but not executed.",
+              "remaining": "Full installed character-specific Convergence Set verification, actual route/skill/form inheritance and authored synthesis are not established by distinct caller-supplied labels; native rollback and reopen fixture not executed."
+            }
           ]
         },
         {
@@ -13075,6 +13134,29 @@
               687,
               702
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                697,
+                702
+              ],
+              "responsibility": "CHAR / COMBAT / STORE / WORLD",
+              "implementation": "Grand lifecycle is treated as live through normal gameplay admission, independent of exact identity/version/ownership checks; later lineages extend the same Grand, preserving acquisition identity. Existing Grand synthesis couples resolved ordinary vitality to its originating event.",
+              "evidence_commit": "675c9c9514be8545ca79eed10f2a53ba4e249a4c",
+              "source_paths": [
+                "Source/OfflineGame/Public/Characters/OGCharacterDefinitions.h",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatVitalityService.cpp",
+                "Source/OfflineGame/Private/Combat/OGCanonicalCombatOperations.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreSubsystem.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp",
+                "Source/OfflineGame/Private/Tests/OGCharacterDevelopmentTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact source-only CI 48550119944 passed at 675c9c9514be8545ca79eed10f2a53ba4e249a4c; native fixtures selected but not executed.",
+              "remaining": "Complete inherited route mechanics, exceptional vitality, exact content and installed synthesis providers remain unqualified; native fixture not executed."
+            }
           ]
         },
         {
@@ -14431,6 +14513,22 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only run 48537708124 passed (exact 5e6748eea674bcf0fc20f38775015d9b6f693f85); no native execution.",
               "remaining": "Source closure is not certified. Real UE5.8 UHT/UBT/MSVC/link, actual automation, Android packaging and physical profiling remain deliberately unexecuted."
+            },
+            {
+              "source_range": [
+                279,
+                282
+              ],
+              "responsibility": "PROD / GOV",
+              "implementation": "Permanent module preflight rejects obsolete direct active-only Manifestation predicates in production source. Its first execution exposed 18 direct comparisons; these and one named-constant comparison were corrected. Independent negative fixture checks direct and reversed comparisons, comment/test exclusions and shared lifecycle use.",
+              "evidence_commit": "7ec7cb8bb4a2c104e1e338598c0ca439ca6d2377",
+              "source_paths": [
+                "Scripts/unreal_module_preflight.py",
+                "Scripts/production/qualification/test_source_prebuild.py"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact source-only CI 48550119944 passed at 675c9c9514be8545ca79eed10f2a53ba4e249a4c; native fixtures selected but not executed.",
+              "remaining": "Static pattern guard cannot prove general C++ dataflow, SQL or content-authored semantics; native and physical verification remains prohibited until reconciliation closure."
             }
           ]
         },
