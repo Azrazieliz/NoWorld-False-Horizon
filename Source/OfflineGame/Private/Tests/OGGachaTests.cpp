@@ -110,9 +110,9 @@ bool FOGGachaPersistenceAndDuplicateTest::RunTest(const FString& Parameters)
         if (OwnedCopies.Num() == 2)
         {
             TestEqual(TEXT("First acquisition ordinal"),
-                OwnedCopies[0].AcquisitionOrdinal, 0);
+                OwnedCopies[0].AcquisitionOrdinal, int64(0));
             TestEqual(TEXT("Second acquisition ordinal"),
-                OwnedCopies[1].AcquisitionOrdinal, 1);
+                OwnedCopies[1].AcquisitionOrdinal, int64(1));
             TestTrue(TEXT("Each Manifestation retains its own origin event"),
                 OwnedCopies[0].OriginPullEventId.IsValid() &&
                 OwnedCopies[1].OriginPullEventId.IsValid() &&
@@ -163,6 +163,52 @@ bool FOGGachaPersistenceAndDuplicateTest::RunTest(const FString& Parameters)
     return true;
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGGachaWideOrdinalTest,
+    "OfflineGame.Gacha.WidePersistentAcquisitionOrdinal",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGGachaWideOrdinalTest::RunTest(const FString& Parameters)
+{
+    const FString Dir=MakeGachaTestDirectory();
+    IFileManager::Get().MakeDirectory(*Dir,true);
+    const FString Db=FPaths::Combine(Dir,TEXT("wide.db"));
+    const auto Ruler=FOGEntityId::NewId();
+    const auto Banner=MakeSingleFeaturedTopBanner();
+    const int64 Wide=static_cast<int64>(MAX_int32)+37;
+    FOGEntityId Acquired; FString Error;
+    {
+        FOGSQLiteWorldStore Store;
+        if (!TestTrue(TEXT("Open"),Store.Open(Db,Error))) return false;
+        if (!Store.UpsertEntity(Ruler,TEXT("ruler"),0,TEXT("{}"),Error) ||
+            !Store.SetResourceBalance(Ruler,Banner.CurrencyId,1000,Error)) return false;
+        FOGRulerGachaAccessRecord Access; Access.RulerId=Ruler;
+        Access.bPermanentlyUnlocked=true; Access.bHasUnlockedWorldTick=true;
+        if (!Store.UpsertRulerGachaAccess(Access,Error)) return false;
+        FOGCharacterManifestationRecord Existing; Existing.ManifestationId=FOGEntityId::NewId();
+        Existing.OwningRulerId=Ruler; Existing.IdentityId=Banner.Entries[0].IdentityId;
+        Existing.ActiveVersionId=Banner.Entries[0].VersionId; Existing.Level=1;
+        Existing.CurrentRarity=Banner.Entries[0].Rarity; Existing.AcquisitionOrdinal=Wide;
+        if (!Store.UpsertCharacterManifestation(Existing,0,Error)) return false;
+        FOGGachaPullResult Pull; FOGGachaService Service(Store);
+        if (!TestTrue(TEXT("Pull after signed-32-bit boundary"),Service.Pull(Banner,Ruler,10,101,Pull,Error))) return false;
+        Acquired=Pull.ManifestationId;
+        Existing.ManifestationId=FOGEntityId::NewId(); Existing.AcquisitionOrdinal=MAX_int64;
+        if (!Store.UpsertCharacterManifestation(Existing,11,Error)) return false;
+        TestFalse(TEXT("Signed-64-bit exhaustion fails closed"),Service.Pull(Banner,Ruler,12,102,Pull,Error));
+        bool Known=false; int64 Balance=0;
+        TestTrue(TEXT("Failed pull preserves balance"),Store.TryReadResourceBalance(Ruler,Banner.CurrencyId,Known,Balance,Error)&&Known&&Balance==900);
+        FOGGachaStateRecord State;
+        TestTrue(TEXT("Failed pull preserves pity"),Store.TryReadGachaState(Ruler,Banner.PityCategory,Known,State,Error)&&Known&&State.TotalPulls==1);
+    }
+    {
+        FOGSQLiteWorldStore Store;
+        if (!Store.Open(Db,Error)) return false;
+        bool Found=false; FOGCharacterManifestationRecord Saved;
+        TestTrue(TEXT("Exact wide ordinal survives restart"),Store.TryReadCharacterManifestation(Acquired,Found,Saved,Error)&&Found&&Saved.AcquisitionOrdinal==Wide+1);
+    }
+    IFileManager::Get().DeleteDirectory(*Dir,false,true);
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FOGGachaTicketFirstPaymentTest,

@@ -516,6 +516,9 @@ bool FOGGachaService::PullInternal(
         State.PityCategory = Banner.PityCategory;
     }
 
+    if (!bPreserveBannerPity && (State.TotalPulls<0 || State.TotalPulls==MAX_int64 ||
+        State.PullsSinceTopRarity<0 || State.PullsSinceTopRarity==MAX_int32))
+        return Fail(TEXT("Persistent gacha counters are invalid or exhausted."));
     const int32 PullOrdinalSinceTop =
         bPreserveBannerPity?1:State.PullsSinceTopRarity+1;
     const bool bHardPity =
@@ -581,10 +584,12 @@ bool FOGGachaService::PullInternal(
     const bool bDuplicate =
         !ExistingManifestations.IsEmpty();
 
-    int32 AcquisitionOrdinal = 0;
+    int64 AcquisitionOrdinal = 0;
     for (const FOGCharacterManifestationRecord& Existing :
          ExistingManifestations)
     {
+        if (Existing.AcquisitionOrdinal<0 || Existing.AcquisitionOrdinal==MAX_int64)
+            return Fail(TEXT("Persistent Manifestation acquisition ordinal is invalid or exhausted."));
         AcquisitionOrdinal =
             FMath::Max(
                 AcquisitionOrdinal,

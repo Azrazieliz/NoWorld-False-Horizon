@@ -44,6 +44,7 @@ public:
 
 private:
     friend class FOGGrandConvergencePersistenceTest;
+    friend class FOGProtectedManifestationConvergenceTest;
     bool PerformResolved(FOGCharacterManifestationRecord Result,
         const TArray<FOGEntityId>& Sources,const TArray<FOGContentId>& Lineages,
         const UOGGrandConvergenceDefinition& Rule,int64 Tick,const FString& StateJson,

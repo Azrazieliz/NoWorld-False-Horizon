@@ -263,9 +263,9 @@ bool FOGGrandConvergenceService::PerformResolved(
         bool bEntityFound=false; FName Kind; FString State; int64 Revision=0;
         if (!Store.TryReadEntity(ResultManifestation.ManifestationId,bEntityFound,Kind,State,Revision,OutError)) return false;
         if (bEntityFound) { OutError=TEXT("Convergence cannot overwrite a canonical entity."); return false; }
-        int32 Last=-1;
+        int64 Last=-1;
         for (const auto& Copy:Copies) Last=FMath::Max(Last,Copy.AcquisitionOrdinal);
-        if (Last==MAX_int32) { OutError=TEXT("Manifestation acquisition ordinal is exhausted."); return false; }
+        if (Last==MAX_int64) { OutError=TEXT("Manifestation acquisition ordinal is exhausted."); return false; }
         FOGCharacterManifestationRecord NewCopy;
         NewCopy.ManifestationId=ResultManifestation.ManifestationId; NewCopy.OwningRulerId=ResultManifestation.OwningRulerId;
         NewCopy.IdentityId=Rule.IdentityId; NewCopy.AcquisitionWorldTick=WorldTick; NewCopy.AcquisitionOrdinal=Last+1;

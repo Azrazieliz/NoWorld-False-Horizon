@@ -716,7 +716,7 @@ bool FOGSQLiteWorldStore::MigrateLegacyDuplicateManifestations0007(
 
     sqlite3_finalize(LegacyStatement);
 
-    TMap<FString, int32> NextOrdinalByOwnerIdentity;
+    TMap<FString, int64> NextOrdinalByOwnerIdentity;
 
     for (FLegacyManifestationMigrationRow& Row :
          LegacyRows)
@@ -725,14 +725,15 @@ bool FOGSQLiteWorldStore::MigrateLegacyDuplicateManifestations0007(
             TEXT("%s|%s"),
             *Row.Manifestation.OwningRulerId.ToString(),
             *Row.Manifestation.IdentityId.ToString());
-        int32& NextOrdinal =
+        int64& NextOrdinal =
             NextOrdinalByOwnerIdentity.FindOrAdd(GroupKey);
-        const int32 BaseAcquisitionOrdinal =
+        const int64 BaseAcquisitionOrdinal =
             NextOrdinal;
         Row.Manifestation.AcquisitionOrdinal =
             BaseAcquisitionOrdinal;
-        NextOrdinal +=
-            Row.DuplicateCount + 1;
+        if (Row.DuplicateCount<0 || NextOrdinal>MAX_int64-static_cast<int64>(Row.DuplicateCount)-1)
+        { OutError=TEXT("Legacy Manifestation acquisition ordinal is invalid or exhausted."); return false; }
+        NextOrdinal += static_cast<int64>(Row.DuplicateCount)+1;
 
         TArray<FLegacyGachaEvent> Events;
 
@@ -864,11 +865,11 @@ bool FOGSQLiteWorldStore::MigrateLegacyDuplicateManifestations0007(
         TArray<FOGEntityId> ReconstructedIds;
         int32 MissingHistoricalEvents = 0;
 
-        for (int32 LocalRepeatOrdinal = 1;
+        for (int64 LocalRepeatOrdinal = 1;
              LocalRepeatOrdinal <= Row.DuplicateCount;
              ++LocalRepeatOrdinal)
         {
-            const int32 AcquisitionOrdinal =
+            const int64 AcquisitionOrdinal =
                 BaseAcquisitionOrdinal +
                 LocalRepeatOrdinal;
 
@@ -877,8 +878,8 @@ bool FOGSQLiteWorldStore::MigrateLegacyDuplicateManifestations0007(
                 StableMigrationEntityId(
                     Row.Manifestation.ManifestationId,
                     FString::Printf(
-                        TEXT("manifestation:%d"),
-                        AcquisitionOrdinal));
+                        TEXT("manifestation:%lld"),
+                        static_cast<long long>(AcquisitionOrdinal)));
             Copy.OwningRulerId =
                 Row.Manifestation.OwningRulerId;
             Copy.IdentityId =
@@ -891,10 +892,10 @@ bool FOGSQLiteWorldStore::MigrateLegacyDuplicateManifestations0007(
             Copy.ProgressionStateJson =
                 TEXT("{}");
 
-            if (Events.IsValidIndex(LocalRepeatOrdinal))
+            if (Events.IsValidIndex(static_cast<int32>(LocalRepeatOrdinal)))
             {
                 const FLegacyGachaEvent& Event =
-                    Events[LocalRepeatOrdinal];
+                    Events[static_cast<int32>(LocalRepeatOrdinal)];
                 Copy.ActiveVersionId =
                     Event.VersionId;
                 Copy.CurrentRarity =

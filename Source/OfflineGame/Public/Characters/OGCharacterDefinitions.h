@@ -108,7 +108,7 @@ struct OFFLINEGAME_API FOGCharacterManifestationRecord
 
     /** Zero-based acquisition order among this Ruler's Manifestations of the Identity. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
-    int32 AcquisitionOrdinal = 0;
+    int64 AcquisitionOrdinal = 0;
 
     /** Gacha-pull world event that created this Manifestation, if one is known. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly)

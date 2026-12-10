@@ -33,7 +33,7 @@ bool FOGSQLiteWorldStore::UpsertCharacterManifestation(
         !Manifestation.OwningRulerId.IsValid() ||
         !Manifestation.IdentityId.IsValid() ||
         !Manifestation.ActiveVersionId.IsValid() ||
-        Manifestation.Level < 1)
+        Manifestation.Level < 1 || Manifestation.AcquisitionOrdinal < 0)
     {
         OutError = TEXT("Character Manifestation contains invalid identity/ownership/progression data.");
         return false;
@@ -94,6 +94,12 @@ bool FOGSQLiteWorldStore::UpsertCharacterManifestation(
     {
         return Fail(EntityError);
     }
+    if (bManifestationEntityFound && ManifestationEntityKind != TEXT("character_manifestation"))
+        return Fail(TEXT("A Manifestation cannot replace an unrelated canonical entity."));
+    bool bPreviousFound=false; FOGCharacterManifestationRecord Previous;
+    if (!TryReadCharacterManifestation(Manifestation.ManifestationId,bPreviousFound,Previous,OutError)) return Fail(OutError);
+    if (bPreviousFound && Previous.IdentityId!=Manifestation.IdentityId)
+        return Fail(TEXT("A Manifestation cannot change its immutable Character Identity."));
     if (!UpsertEntity(
             Manifestation.ManifestationId,
             TEXT("character_manifestation"),
@@ -149,7 +155,7 @@ bool FOGSQLiteWorldStore::UpsertCharacterManifestation(
             Statement,
             8,
             Manifestation.AcquisitionWorldTick) == SQLITE_OK &&
-        sqlite3_bind_int(
+        sqlite3_bind_int64(
             Statement,
             9,
             Manifestation.AcquisitionOrdinal) == SQLITE_OK &&
@@ -261,7 +267,7 @@ bool FOGSQLiteWorldStore::TryReadCharacterManifestation(
         OutManifestation.CurrentRarity = FName(*StoreColumnText(Statement, 4));
         OutManifestation.ProgressionStateJson = StoreColumnText(Statement, 5);
         OutManifestation.AcquisitionWorldTick = sqlite3_column_int64(Statement, 6);
-        OutManifestation.AcquisitionOrdinal = sqlite3_column_int(Statement, 7);
+        OutManifestation.AcquisitionOrdinal = sqlite3_column_int64(Statement, 7);
 
         const FString OriginEvent = StoreColumnText(Statement, 8);
         if (!OriginEvent.IsEmpty())

@@ -2,6 +2,10 @@
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "Persistence/OGSnapshotService.h"
 #include "Progression/OGGrandConvergenceService.h"
+#include "Progression/OGGrandConvergenceDefinition.h"
+#include "Characters/OGCharacterGameplayDefinition.h"
+#include "Misc/ScopeExit.h"
+#include "UObject/StrongObjectPtr.h"
 #include "Runtime/OGManifestationManagementService.h"
 #include "Runtime/OGPackageManagerService.h"
 #include "Runtime/OGPlayerProfileSettings.h"
@@ -934,27 +938,51 @@ bool FOGProtectedManifestationConvergenceTest::RunTest(
     Result.ActiveVersionId = VersionId;
     Result.Level = 1;
 
+    const auto RuleId=FOGContentId(TEXT("test:convergence.absolute"));
+    const auto RouteA=FOGContentId(TEXT("test:lineage.protected_a"));
+    const auto RouteB=FOGContentId(TEXT("test:lineage.protected_b"));
+    TStrongObjectPtr<UOGGrandConvergenceDefinition> Definition(NewObject<UOGGrandConvergenceDefinition>());
+    Definition->DefinitionId=RuleId; Definition->IdentityId=IdentityId; Definition->ResultVersionId=VersionId;
+    Definition->OriginalSourceReference=TEXT("Isolated protected-source regression");
+    Definition->ResultLevel=1; Definition->ResultRarity=TEXT("MR");
+    auto Seed=[&](const FOGEntityId& Copy,const FOGContentId& Route,const FOGContentId& NodeId)
+    {
+        FOGConvergenceLineageRequirement L; L.LineageId=Route; L.RequiredReinforcementState=TEXT("max_reinforced");
+        FOGConvergenceRouteNode N; N.RouteId=Route; N.NodeId=NodeId; L.CompletedNodes.Add(N);
+        Definition->Lineages.Add(L);
+        FOGManifestationRouteNodeRecord Node; Node.ManifestationId=Copy; Node.RouteId=Route; Node.NodeId=NodeId;
+        Node.State=TEXT("completed"); Node.bHasEnteredWorldTick=Node.bHasCompletedWorldTick=true;
+        Node.EnteredWorldTick=15; Node.CompletedWorldTick=19;
+        return Store.UpsertManifestationRouteNode(Node,Error);
+    };
+    if (!Seed(SourceA,RouteA,FOGContentId(TEXT("test:node.protected_a"))) ||
+        !Seed(SourceB,RouteB,FOGContentId(TEXT("test:node.protected_b")))) return false;
+    if (!UOGCharacterGameplayDefinition::RegisterNativeKitProvider(IdentityId,VersionId,
+        [&](FOGResolvedSkillSet& Kit,FString& E)
+        { E.Reset(); Kit.CurrentForm=VersionId; Kit.ActiveSkills={FOGContentId(TEXT("test:skill.protected"))}; return true; })) return false;
+    ON_SCOPE_EXIT { UOGCharacterGameplayDefinition::UnregisterNativeKitProvider(IdentityId,VersionId); };
     FOGGrandConvergenceService Convergence(Store);
     FOGEntityId ConvergenceId;
     TestFalse(
         TEXT("Protected source blocks default destructive Convergence"),
-        Convergence.PerformConvergence(
+        Convergence.PerformResolved(
             Result,
             {SourceA, SourceB},
-            {},
-            FOGContentId(TEXT("test:convergence.absolute")),
+            {RouteA,RouteB},
+            *Definition.Get(),
             30,
             TEXT("{}"),
+            false,
             ConvergenceId,
             Error));
 
     TestTrue(
         TEXT("Explicit confirmation permits Protected-source Convergence"),
-        Convergence.PerformConvergence(
+        Convergence.PerformResolved(
             Result,
             {SourceA, SourceB},
-            {},
-            FOGContentId(TEXT("test:convergence.absolute")),
+            {RouteA,RouteB},
+            *Definition.Get(),
             30,
             TEXT("{}"),
             true,
