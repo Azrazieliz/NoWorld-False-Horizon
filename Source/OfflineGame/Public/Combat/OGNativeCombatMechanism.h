@@ -54,7 +54,7 @@ struct OFFLINEGAME_API FOGNativeCombatAuthority
     // Hooks apply effects belonging to this admitted family to any valid target.
     // Order across families is stable; no hook is a separate battle executor.
     FName BarrierReceiptKey;
-    TFunction<void(FOGTurnBattle&,const FOGEntityId&,FOGLargeNumber&,FOGLargeNumber&)> ModifyIncomingDamage;
+    TFunction<bool(FOGTurnBattle&,const FOGEntityId&,FOGLargeNumber&,FOGLargeNumber&,FString&)> ModifyIncomingDamage;
     TFunction<void(const FOGTurnBattle&,const FOGEntityId&,FOGLargeNumber&)> ModifyIncomingHealing;
     TFunction<void(const FOGTurnBattle&,const FOGEntityId&,FOGCombatStats&)> ProjectOffensiveStats;
     TFunction<void(FOGTurnBattle&,const FOGEntityId&)> OnDefeat;

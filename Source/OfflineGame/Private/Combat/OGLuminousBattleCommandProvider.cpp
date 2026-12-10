@@ -171,8 +171,8 @@ struct FOGLegacyLuminousCombatMechanism
         A.Bind=[](FOGTurnBattle& Battle,IOGWorldStore& Store,const FOGEntityId& Ruler,FString& Error)
         { return FOGLuminousCanonicalAuthorityBinding::Bind(Battle,Store,Ruler,{},Error); };
         A.BarrierReceiptKey=TEXT("dawn_barrier_absorbed");
-        A.ModifyIncomingDamage=[](FOGTurnBattle& B,const FOGEntityId& U,FOGLargeNumber& Amount,FOGLargeNumber& Absorbed)
-        { B.ApplyLuminousDamageModifiers(U,Amount,Absorbed); };
+        A.ModifyIncomingDamage=[](FOGTurnBattle& B,const FOGEntityId& U,FOGLargeNumber& Amount,FOGLargeNumber& Absorbed,FString& Error)
+        { return B.ApplyLuminousDamageModifiers(U,Amount,Absorbed,Error); };
         A.ModifyIncomingHealing=[](const FOGTurnBattle& B,const FOGEntityId& U,FOGLargeNumber& Amount)
         { B.ApplyLuminousHealingModifiers(U,Amount); };
         A.ProjectOffensiveStats=[](const FOGTurnBattle& B,const FOGEntityId& U,FOGCombatStats& Stats)

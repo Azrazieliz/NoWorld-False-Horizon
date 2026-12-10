@@ -683,11 +683,9 @@ bool FOGTurnBattle::ApplyDamage(
 {
     OutError.Reset();
 
-    if (FOGLargeNumber::Compare(
-            Amount,
-            FOGLargeNumber()) < 0)
+    if (!Amount.HasValidExactEncoding() || Amount.GetSign()<0)
     {
-        OutError = TEXT("Damage amount cannot be negative.");
+        OutError = TEXT("Damage amount must be a valid nonnegative value.");
         return false;
     }
 
@@ -707,25 +705,30 @@ bool FOGTurnBattle::ApplyDamage(
         if (Family->ModifyIncomingDamage)
         {
             FOGLargeNumber LayerAbsorbed;
-            Family->ModifyIncomingDamage(*this,TargetUnitId,EffectiveAmount,LayerAbsorbed);
-            Absorbed=FOGLargeNumber::Add(Absorbed,LayerAbsorbed);
+            if (!Family->ModifyIncomingDamage(*this,TargetUnitId,EffectiveAmount,LayerAbsorbed,OutError)) return false;
+            if (!FOGLargeNumber::TryAccumulate(Absorbed,LayerAbsorbed,Absorbed) ||
+                EffectiveAmount.GetSign()<0 || LayerAbsorbed.GetSign()<0)
+            { OutError=TEXT("Invalid exact damage modifier state."); return false; }
             MechanismReceipts.Emplace(Family->BarrierReceiptKey,LayerAbsorbed);
         }
-    const FOGLargeNumber NativeAbsorbed=AbsorbNativeBarriers(TargetUnitId,EffectiveAmount);
-    Absorbed=FOGLargeNumber::Add(Absorbed,NativeAbsorbed);
+    FOGLargeNumber NativeAbsorbed;
+    if (!AbsorbNativeBarriers(TargetUnitId,EffectiveAmount,NativeAbsorbed,OutError)) return false;
+    if (!FOGLargeNumber::TryAccumulate(Absorbed,NativeAbsorbed,Absorbed))
+    { OutError=TEXT("Exact absorbed damage cannot be represented."); return false; }
     // Snapshot actual HP loss BEFORE the OnDefeat trigger fires. Overkill
     // beyond remaining HP is not a vampirism/status/resource source.
-    LastEffectiveHpDamage.Add(TargetUnitId,
-        FOGLargeNumber::Compare(EffectiveAmount,Target->CurrentHp)<0
-            ?EffectiveAmount:Target->CurrentHp);
-    FOGLargeNumber NegativeAmount(
-        -EffectiveAmount.Significand,
-        EffectiveAmount.Exponent10);
-
-    Target->CurrentHp =
-        FOGLargeNumber::Add(
-            Target->CurrentHp,
-            NegativeAmount);
+    if (!EffectiveAmount.HasValidExactEncoding() || !Target->CurrentHp.HasValidExactEncoding() ||
+        EffectiveAmount.GetSign()<0)
+    { OutError=TEXT("Invalid exact HP or damage amount."); return false; }
+    const FOGLargeNumber ActualLoss=FOGLargeNumber::Compare(EffectiveAmount,Target->CurrentHp)<0
+        ?EffectiveAmount:Target->CurrentHp;
+    FOGLargeNumber Remaining;
+    if (!FOGLargeNumber::TrySubtract(Target->CurrentHp,ActualLoss,Remaining))
+    { OutError=TEXT("Exact HP reduction cannot be represented."); return false; }
+    if (!Log.RecordDamage(SourceUnitId,ActualLoss,bPeriodicContribution))
+    { OutError=TEXT("Exact damage contribution cannot be represented."); return false; }
+    LastEffectiveHpDamage.Add(TargetUnitId,ActualLoss);
+    Target->CurrentHp=MoveTemp(Remaining);
 
     FOGCombatLogEvent Damage;
     Damage.Type =
@@ -735,16 +738,23 @@ bool FOGTurnBattle::ApplyDamage(
     Damage.SkillId = SkillId;
     auto DamageReceipt=MakeShared<FJsonObject>();
     DamageReceipt->SetStringField(TEXT("amount"),EffectiveAmount.ToDebugString());
+    DamageReceipt->SetStringField(TEXT("effective_amount_exact"),EffectiveAmount.ToExactString());
+    DamageReceipt->SetStringField(TEXT("actual_hp_loss_exact"),ActualLoss.ToExactString());
+    DamageReceipt->SetBoolField(TEXT("periodic_contribution"),bPeriodicContribution);
     if (!Absorbed.IsZero())
     {
         for (const auto& Receipt:MechanismReceipts)
+        {
             DamageReceipt->SetStringField(Receipt.Key.ToString(),Receipt.Value.ToDebugString());
+            DamageReceipt->SetStringField(Receipt.Key.ToString()+TEXT("_exact"),Receipt.Value.ToExactString());
+        }
         DamageReceipt->SetStringField(TEXT("native_barrier_absorbed"),NativeAbsorbed.ToDebugString());
+        DamageReceipt->SetStringField(TEXT("native_barrier_absorbed_exact"),NativeAbsorbed.ToExactString());
         DamageReceipt->SetStringField(TEXT("nominal"),Amount.ToDebugString());
+        DamageReceipt->SetStringField(TEXT("nominal_exact"),Amount.ToExactString());
     }
     FJsonSerializer::Serialize(DamageReceipt,TJsonWriterFactory<>::Create(&Damage.PayloadJson));
-    Log.RecordDamage(SourceUnitId, LastEffectiveHpDamage.FindRef(TargetUnitId), bPeriodicContribution);
-    const int64 DamageSequence=Log.GetNextSequence();
+     const int64 DamageSequence=Log.GetNextSequence();
     Log.Append(MoveTemp(Damage));
 
     if (FOGLargeNumber::Compare(
@@ -802,11 +812,9 @@ bool FOGTurnBattle::ApplyHealing(
 {
     OutError.Reset();
 
-    if (FOGLargeNumber::Compare(
-            Amount,
-            FOGLargeNumber()) < 0)
+    if (!Amount.HasValidExactEncoding() || Amount.GetSign()<0)
     {
-        OutError = TEXT("Healing amount cannot be negative.");
+        OutError = TEXT("Healing amount must be a valid nonnegative value.");
         return false;
     }
 
@@ -839,13 +847,18 @@ bool FOGTurnBattle::ApplyHealing(
     FOGLargeNumber Received=Amount;
     for (const auto* Family:FOGNativeCombatMechanisms::ActiveAuthorities(State.Units))
         if (Family->ModifyIncomingHealing) Family->ModifyIncomingHealing(*this,TargetUnitId,Received);
-    const FOGLargeNumber NominalRestored=FOGLargeNumber::Add(HpBefore,Received);
-    Target->CurrentHp=FOGLargeNumber::Compare(
-        NominalRestored,Target->Stats.MaxHp)>0
-        ? Target->Stats.MaxHp : NominalRestored;
-    const FOGLargeNumber ActuallyRestored=FOGLargeNumber::Add(
-        Target->CurrentHp,
-        FOGLargeNumber(-HpBefore.Significand,HpBefore.Exponent10));
+    FOGLargeNumber NominalRestored;
+    if (Received.GetSign()<0 || !Target->Stats.MaxHp.HasValidExactEncoding() ||
+        !FOGLargeNumber::TryAccumulate(HpBefore,Received,NominalRestored))
+    { OutError=TEXT("Invalid exact healing or HP state."); return false; }
+    const auto& MaxHp=Target->Stats.MaxHp;
+    const auto NewHp=FOGLargeNumber::Compare(HpBefore,MaxHp)>=0 ? HpBefore :
+        (FOGLargeNumber::Compare(NominalRestored,MaxHp)>0?MaxHp:NominalRestored);
+    FOGLargeNumber ActuallyRestored;
+    if (!FOGLargeNumber::TrySubtract(NewHp,HpBefore,ActuallyRestored) ||
+        !Log.RecordHealing(SourceUnitId,ActuallyRestored))
+    { OutError=TEXT("Exact healing contribution cannot be represented."); return false; }
+    Target->CurrentHp=NewHp;
 
     FOGCombatLogEvent Healing;
     Healing.Type =
@@ -854,9 +867,9 @@ bool FOGTurnBattle::ApplyHealing(
     Healing.TargetUnitId = TargetUnitId;
     Healing.SkillId = SkillId;
     Healing.PayloadJson = FString::Printf(
-        TEXT("{\"amount\":\"%s\",\"nominal_healing\":\"%s\"}"),
-        *ActuallyRestored.ToDebugString(),*Amount.ToDebugString());
-    Log.RecordHealing(SourceUnitId, ActuallyRestored);
+        TEXT("{\"amount\":\"%s\",\"nominal_healing\":\"%s\",\"amount_exact\":\"%s\",\"nominal_healing_exact\":\"%s\"}"),
+        *ActuallyRestored.ToDebugString(),*Amount.ToDebugString(),
+        *ActuallyRestored.ToExactString(),*Amount.ToExactString());
     const int64 HealingSequence=Log.GetNextSequence();
     Log.Append(MoveTemp(Healing));
     if (ActuallyRestored.GetSign()>0)

@@ -39,7 +39,7 @@ FOGLargeNumber FromExactMagnitude(uint64 Magnitude, bool bNegative, int64 Expone
 
     // A wide exact-state exponent may project above the legacy format.
     // Handle it before computing a signed exponent difference.
-    if (Exponent>MAX_int32)
+    if (Exponent>static_cast<int64>(MAX_int32)+9)
     {
         Result.Significand=bNegative?-FOGLargeNumber::MaxSignificand:FOGLargeNumber::MaxSignificand;
         Result.Exponent10=MAX_int32; return Result;

@@ -32,7 +32,9 @@ bool FOGNativeCombatMechanisms::RegisterAuthority(FOGNativeCombatAuthority A)
     if (A.ModifyIncomingDamage)
     {
         if (A.BarrierReceiptKey.IsNone() || A.BarrierReceiptKey==TEXT("amount") ||
-            A.BarrierReceiptKey==TEXT("nominal") || A.BarrierReceiptKey==TEXT("native_barrier_absorbed")) return false;
+            A.BarrierReceiptKey==TEXT("nominal") || A.BarrierReceiptKey==TEXT("native_barrier_absorbed") ||
+            A.BarrierReceiptKey==TEXT("periodic_contribution") || A.BarrierReceiptKey==TEXT("actual_hp_loss_exact") ||
+            A.BarrierReceiptKey.ToString().EndsWith(TEXT("_exact"))) return false;
         for (const auto& Pair:Authorities())
             if (Pair.Value.BarrierReceiptKey==A.BarrierReceiptKey) return false;
     }

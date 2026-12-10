@@ -99,7 +99,7 @@ void FOGTurnBattle::ObserveLuminousAction(const FOGResolvedCombatAction& Action,
 
 }
 
-void FOGTurnBattle::ApplyLuminousDamageModifiers(const FOGEntityId& TargetUnitId,FOGLargeNumber& Amount,FOGLargeNumber& Absorbed)
+bool FOGTurnBattle::ApplyLuminousDamageModifiers(const FOGEntityId& TargetUnitId,FOGLargeNumber& Amount,FOGLargeNumber& Absorbed,FString& Error)
 {
     // Dawn Sanctification P5 is a specific, source-owned 40% overheal
     // barrier capped at 8% target MaxHP, NOT a generic shield added to all
@@ -132,13 +132,14 @@ void FOGTurnBattle::ApplyLuminousDamageModifiers(const FOGEntityId& TargetUnitId
         const FOGLargeNumber Used=
             FOGLargeNumber::Compare(Amount,Barrier.Remaining)<0
                 ?Amount:Barrier.Remaining;
-        Barrier.Remaining=FOGLargeNumber::Add(
-            Barrier.Remaining,FOGLargeNumber(-Used.Significand,Used.Exponent10));
-        Amount=FOGLargeNumber::Add(
-            Amount,FOGLargeNumber(-Used.Significand,Used.Exponent10));
-        Absorbed=FOGLargeNumber::Add(Absorbed,Used);
+        FOGLargeNumber After,AmountAfter,Total;
+        if (!FOGLargeNumber::TrySubtract(Barrier.Remaining,Used,After) ||
+            !FOGLargeNumber::TrySubtract(Amount,Used,AmountAfter) ||
+            !FOGLargeNumber::TryAccumulate(Absorbed,Used,Total))
+        { Error=TEXT("Exact Dawn barrier consumption cannot be represented."); return false; }
+        Barrier.Remaining=MoveTemp(After); Amount=MoveTemp(AmountAfter); Absorbed=MoveTemp(Total);
     }
-
+    return true;
 }
 
 void FOGTurnBattle::ApplyLuminousHealingModifiers(const FOGEntityId& TargetUnitId,FOGLargeNumber& Amount) const

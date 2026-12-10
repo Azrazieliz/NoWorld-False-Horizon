@@ -11,19 +11,21 @@ void FOGCombatLog::Append(FOGCombatLogEvent Event)
     Events.Add(MoveTemp(Event));
 }
 
-void FOGCombatLog::RecordDamage(const FOGEntityId& Source, const FOGLargeNumber& Actual, bool bPeriodic)
+bool FOGCombatLog::RecordDamage(const FOGEntityId& Source, const FOGLargeNumber& Actual, bool bPeriodic)
 {
-    if (!Source.IsValid() || Actual.GetSign() <= 0) return;
+    if (!Actual.HasValidExactEncoding() || Actual.GetSign()<0) return false;
+    if (!Source.IsValid() || Actual.IsZero()) return true;
     auto& Totals = Contributions.FindOrAdd(Source);
     auto& Damage = bPeriodic ? Totals.PeriodicDamage : Totals.DirectDamage;
-    Damage = FOGLargeNumber::Add(Damage, Actual);
+    return FOGLargeNumber::TryAccumulate(Damage,Actual,Damage);
 }
 
-void FOGCombatLog::RecordHealing(const FOGEntityId& Source, const FOGLargeNumber& Actual)
+bool FOGCombatLog::RecordHealing(const FOGEntityId& Source, const FOGLargeNumber& Actual)
 {
-    if (!Source.IsValid() || Actual.GetSign() <= 0) return;
+    if (!Actual.HasValidExactEncoding() || Actual.GetSign()<0) return false;
+    if (!Source.IsValid() || Actual.IsZero()) return true;
     auto& Healing = Contributions.FindOrAdd(Source).Healing;
-    Healing = FOGLargeNumber::Add(Healing, Actual);
+    return FOGLargeNumber::TryAccumulate(Healing,Actual,Healing);
 }
 
 void FOGCombatLog::RecoverLegacyContributions()
@@ -47,7 +49,7 @@ void FOGCombatLog::RecoverLegacyContributions()
                 Payload && Payload->TryGetStringField(TEXT("amount"), Amount) &&
                 Amount.Split(TEXT("e"), &Digits, &Power) && LexTryParseString(Significand, *Digits) &&
                 LexTryParseString(Exponent, *Power) && Significand >= 0 && Significand <= FOGLargeNumber::MaxSignificand)
-                RecordHealing(Event.SourceUnitId, FOGLargeNumber(Significand, Exponent));
+            { if (!RecordHealing(Event.SourceUnitId,FOGLargeNumber(Significand,Exponent))) bRecapPartial=true; }
             else
                 bRecapPartial = true;
         }

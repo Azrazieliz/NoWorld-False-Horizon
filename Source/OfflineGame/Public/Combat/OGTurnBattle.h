@@ -418,7 +418,7 @@ private:
     void ClearNativeEncounterEffects();
     void RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntityId& Source,const FOGEntityId& Target,
         const FOGContentId& Skill,const FOGNativeEffectInstance& Instance,const TCHAR* Reason);
-    FOGLargeNumber AbsorbNativeBarriers(const FOGEntityId& Target,FOGLargeNumber& Amount);
+    bool AbsorbNativeBarriers(const FOGEntityId& Target,FOGLargeNumber& Amount,FOGLargeNumber& Absorbed,FString& Error);
     bool NativeEffectActionDelay(const FOGCombatUnitState& Source,int64 Delay,int64& OutDelay,FString& Error) const;
     bool bRequireNativeExecutors=false;
     int64 NativeAbilityRevision=0;
@@ -497,7 +497,7 @@ private:
     void ApplyLuminousBeforeSchedule(const FOGResolvedCombatAction& Action,FOGCombatUnitState& Source,int64& Delay);
     void ApplyLuminousAfterOwnerAction(const FOGResolvedCombatAction& Action,FOGCombatUnitState& Source);
     void ObserveLuminousAction(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,const FOGCombatUnitState& Observer);
-    void ApplyLuminousDamageModifiers(const FOGEntityId& Target,FOGLargeNumber& Amount,FOGLargeNumber& Absorbed);
+    bool ApplyLuminousDamageModifiers(const FOGEntityId& Target,FOGLargeNumber& Amount,FOGLargeNumber& Absorbed,FString& Error);
     void ApplyLuminousHealingModifiers(const FOGEntityId& Target,FOGLargeNumber& Amount) const;
     void ApplyLuminousOffensiveModifiers(const FOGEntityId& Source,FOGCombatStats& Stats) const;
     void ResolveLuminousDefeat(const FOGEntityId& Target);

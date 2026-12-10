@@ -10,8 +10,6 @@ namespace
 {
 FOGLargeNumber Times(const FOGLargeNumber& Value,int32 Count)
 { return FOGLargeNumber::Multiply(Value,FOGLargeNumber::FromInt64(Count)); }
-FOGLargeNumber Subtract(const FOGLargeNumber& A,const FOGLargeNumber& B)
-{ return FOGLargeNumber::Add(A,FOGLargeNumber(-B.Significand,B.Exponent10)); }
 int32 ClampedInt(int64 Value)
 { return static_cast<int32>(FMath::Clamp<int64>(Value,0,MAX_int32)); }
 FOGEntityId EffectInstanceId(const FOGEntityId& Battle,const FOGEntityId& Action,const FOGEntityId& Target,int32 Index)
@@ -192,7 +190,8 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
         else if (D.Stacking==EOGNativeEffectStacking::AddAndRefresh)
         {
             const auto Added=Times(I.MagnitudePerStack,FMath::Max(0,I.Stacks-Existing->Stacks));
-            I.BarrierRemaining=FOGLargeNumber::Add(I.BarrierRemaining,Added);
+            if (!FOGLargeNumber::TryAccumulate(I.BarrierRemaining,Added,I.BarrierRemaining))
+            { Error=TEXT("Exact barrier accumulation cannot be represented."); return false; }
         }
         const auto Cap=Times(I.MagnitudePerStack,I.Stacks);
         if (FOGLargeNumber::Compare(I.BarrierRemaining,Cap)>0) I.BarrierRemaining=Cap;
@@ -284,9 +283,12 @@ bool FOGTurnBattle::ExecuteNativeEffects(const FOGResolvedCombatAction& Action,b
     }
     return true;
 }
-FOGLargeNumber FOGTurnBattle::AbsorbNativeBarriers(const FOGEntityId& TargetId,FOGLargeNumber& Amount)
+bool FOGTurnBattle::AbsorbNativeBarriers(const FOGEntityId& TargetId,FOGLargeNumber& Amount,
+    FOGLargeNumber& Absorbed,FString& Error)
 {
-    auto* Target=FindMutableUnit(TargetId); if (!Target) return FOGLargeNumber();
+    Absorbed=FOGLargeNumber();
+    auto* Target=FindMutableUnit(TargetId);
+    if (!Target) { Error=TEXT("Barrier target is absent."); return false; }
     TArray<int32> Layers;
     for (int32 I=0;I<Target->NativeEffects.Num();++I)
     {
@@ -300,14 +302,17 @@ FOGLargeNumber FOGTurnBattle::AbsorbNativeBarriers(const FOGEntityId& TargetId,F
             NativeEffectDefinitions.FindChecked(Right.EffectId).Effect.RulePriority);
         return Priority?Priority>0:Left.InstanceId.ToString()<Right.InstanceId.ToString();
     });
-    FOGLargeNumber Absorbed;
     for (const int32 Index:Layers)
     {
         if (Amount.IsZero()) break;
         auto& I=Target->NativeEffects[Index];
         const auto Used=FOGLargeNumber::Compare(Amount,I.BarrierRemaining)<0?Amount:I.BarrierRemaining;
-        I.BarrierRemaining=Subtract(I.BarrierRemaining,Used); Amount=Subtract(Amount,Used);
-        Absorbed=FOGLargeNumber::Add(Absorbed,Used);
+        FOGLargeNumber BarrierAfter,AmountAfter,Total;
+        if (!FOGLargeNumber::TrySubtract(I.BarrierRemaining,Used,BarrierAfter) ||
+            !FOGLargeNumber::TrySubtract(Amount,Used,AmountAfter) ||
+            !FOGLargeNumber::TryAccumulate(Absorbed,Used,Total))
+        { Error=TEXT("Exact barrier consumption cannot be represented."); return false; }
+        I.BarrierRemaining=MoveTemp(BarrierAfter); Amount=MoveTemp(AmountAfter); Absorbed=MoveTemp(Total);
     }
     for (int32 At=Target->NativeEffects.Num()-1;At>=0;--At)
     {
@@ -318,7 +323,7 @@ FOGLargeNumber FOGTurnBattle::AbsorbNativeBarriers(const FOGEntityId& TargetId,F
             RecordNativeEffect(EOGCombatLogEventType::EffectRemoved,I.SourceUnitId,TargetId,I.SourceSkillId,I,TEXT("depleted"));
         }
     }
-    return Absorbed;
+    return true;
 }
 bool FOGTurnBattle::ProcessNativeEffectOwnerAction(const FOGEntityId& Owner,FString& Error)
 {

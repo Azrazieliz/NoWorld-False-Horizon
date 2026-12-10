@@ -154,6 +154,7 @@ public:
         {
             if (!U.UnitEntityId.IsValid() || !U.IdentityId.IsValid() || !U.SkillSet.CurrentForm.IsValid() ||
                 Units.Contains(U.UnitEntityId) || !Teams.Contains(U.TeamIndex) || U.Stats.MaxHp.GetSign()<=0 ||
+                !U.CurrentHp.HasValidExactEncoding() || !U.Stats.MaxHp.HasValidExactEncoding() ||
                 U.CurrentHp.GetSign()<0 || FOGLargeNumber::Compare(U.CurrentHp,U.Stats.MaxHp)>0 ||
                 U.NextActionValue<0 || U.DefaultActionDelay<=0 ||
                 static_cast<uint8>(U.Presence)>static_cast<uint8>(EOGCombatPresence::Removed)) return Bad();
@@ -228,8 +229,10 @@ public:
             for (int32 Step:C.CompletedSteps) if (!C.Specification.Steps.IsValidIndex(Step)) return Bad();
         }
         for (const auto& Entry:B.Log.Contributions)
-            if (!Entry.Key.IsValid() || Entry.Value.DirectDamage.GetSign()<0 ||
-                Entry.Value.PeriodicDamage.GetSign()<0 || Entry.Value.Healing.GetSign()<0) return Bad();
+            if (!Entry.Key.IsValid() || !Entry.Value.DirectDamage.HasValidExactEncoding() ||
+                !Entry.Value.PeriodicDamage.HasValidExactEncoding() || !Entry.Value.Healing.HasValidExactEncoding() ||
+                Entry.Value.DirectDamage.GetSign()<0 || Entry.Value.PeriodicDamage.GetSign()<0 ||
+                Entry.Value.Healing.GetSign()<0) return Bad();
         int64 Previous=-1;
         for (const auto& E:B.Log.Events)
         { if (E.Sequence<=Previous || E.Sequence>=B.Log.NextSequence) return Bad(); Previous=E.Sequence; }

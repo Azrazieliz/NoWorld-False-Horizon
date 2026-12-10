@@ -78,8 +78,8 @@ class OFFLINEGAME_API FOGCombatLog
 {
 public:
     void Append(FOGCombatLogEvent Event);
-    void RecordDamage(const FOGEntityId& Source, const FOGLargeNumber& Actual, bool bPeriodic);
-    void RecordHealing(const FOGEntityId& Source, const FOGLargeNumber& Actual);
+    bool RecordDamage(const FOGEntityId& Source, const FOGLargeNumber& Actual, bool bPeriodic);
+    bool RecordHealing(const FOGEntityId& Source, const FOGLargeNumber& Actual);
 
     FOGCombatContributionTotals GetContribution(const FOGEntityId& Source) const
     {
