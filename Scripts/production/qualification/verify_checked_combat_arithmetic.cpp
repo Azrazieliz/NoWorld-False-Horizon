@@ -88,4 +88,35 @@ static void VerifyDecimal(){
  std::cout<<checks<<" normalization comparisons passed\n";
 }
 
-int main() { VerifyClocks(); VerifyDecimal(); }
+#include "OGCheckedTimeProjection.h"
+
+static void VerifyWorldTime(){
+    using I=std::int64_t;
+    using U=std::uint64_t;
+    constexpr I Min=std::numeric_limits<I>::min(),Max=std::numeric_limits<I>::max();
+    std::mt19937_64 rng(20261210);
+    unsigned long long checks=0;
+    auto check=[&](I tick,I parent,I local,I numerator,I denominator){
+        const bool valid=numerator>0 && denominator>0;
+        const __int128 exact=valid?static_cast<__int128>(local)+
+            (static_cast<__int128>(tick)-parent)*numerator/denominator:0;
+        const bool ok=valid && exact>=Min && exact<=Max;
+        I out=123;
+        assert(OGCheckedTimeProjection::TryProject(tick,parent,local,numerator,denominator,out)==ok);
+        assert(ok?static_cast<__int128>(out)==exact:out==123);
+        ++checks;
+    };
+    const I ticks[]={Min,Min+1,-1,0,1,Max/2,Max-1,Max};
+    const I rates[]={-1,0,1,2,3,Max/2,Max-1,Max};
+    for(I t:ticks)for(I p:ticks)for(I l:ticks)for(I n:rates)for(I d:rates)
+        check(t,p,l,n,d);
+    auto signedRandom=[&](){const U v=rng();const I low=static_cast<I>(v&static_cast<U>(Max));return (v>>63)?Min+low:low;};
+    auto positive=[&](){return static_cast<I>(rng()%static_cast<U>(Max))+1;};
+    for(int i=0;i<100000;++i){
+        const I t=signedRandom(),p=signedRandom(),l=signedRandom(),n=positive(),d=positive();
+        check(t,p,l,n,d); check(t,p,l,n,n); check(t,p,l,1,d);
+    }
+    std::cout<<checks<<" exact rational World-time comparisons passed\n";
+}
+
+int main() { VerifyClocks(); VerifyDecimal(); VerifyWorldTime(); }

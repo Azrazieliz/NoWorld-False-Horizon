@@ -46,3 +46,12 @@ jobs:
         if: always()
         working-directory: Scripts/production/content_validation
         run: python3 -B -m unittest discover -s scripts -p test_cooked_registry_contract.py -v
+      - name: Execute portable numerical qualification (not Unreal)
+        if: always()
+        run: |
+          g++ --version
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -I Source/OfflineGame/Public/Math Scripts/production/qualification/verify_checked_combat_arithmetic.cpp -o "${RUNNER_TEMP}/noworld-portable-arithmetic"
+          "${RUNNER_TEMP}/noworld-portable-arithmetic"
+      - name: Execute portable negative DEF qualification (not Unreal)
+        if: always()
+        run: python3 Scripts/production/qualification/verify_negative_def.py

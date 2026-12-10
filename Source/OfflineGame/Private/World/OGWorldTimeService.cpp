@@ -2,61 +2,7 @@
 
 #include "Algo/Reverse.h"
 
-namespace
-{
-bool CheckedSubtractInt64(
-    int64 A,
-    int64 B,
-    int64& Out)
-{
-    if ((B > 0 && A < MIN_int64 + B) ||
-        (B < 0 && A > MAX_int64 + B))
-    {
-        return false;
-    }
-
-    Out = A - B;
-    return true;
-}
-
-bool CheckedMultiplyByPositiveInt64(
-    int64 Value,
-    int64 PositiveMultiplier,
-    int64& Out)
-{
-    if (PositiveMultiplier <= 0)
-    {
-        return false;
-    }
-
-    if ((Value > 0 &&
-         Value > MAX_int64 / PositiveMultiplier) ||
-        (Value < 0 &&
-         Value < MIN_int64 / PositiveMultiplier))
-    {
-        return false;
-    }
-
-    Out =
-        Value * PositiveMultiplier;
-    return true;
-}
-
-bool CheckedAddInt64(
-    int64 A,
-    int64 B,
-    int64& Out)
-{
-    if ((B > 0 && A > MAX_int64 - B) ||
-        (B < 0 && A < MIN_int64 - B))
-    {
-        return false;
-    }
-
-    Out = A + B;
-    return true;
-}
-}
+#include "Math/OGCheckedTimeProjection.h"
 
 bool FOGWorldTimeService::SaveTimeDomain(
     const FOGTimeDomainRecord& Domain,
@@ -205,57 +151,10 @@ bool FOGWorldTimeService::ProjectOneDomain(
         return false;
     }
 
-    int64 Delta = 0;
-    if (!CheckedSubtractInt64(
-            ParentTick,
-            Domain.ParentEpochTick,
-            Delta))
+    if (!OGCheckedTimeProjection::TryProject(ParentTick,Domain.ParentEpochTick,
+            Domain.LocalEpochTick,Domain.RateNumerator,Domain.RateDenominator,OutLocalTick))
     {
-        OutError =
-            TEXT("Time projection overflowed while computing epoch delta.");
-        return false;
-    }
-
-    const int64 Whole =
-        Delta /
-        Domain.RateDenominator;
-    const int64 Remainder =
-        Delta %
-        Domain.RateDenominator;
-
-    int64 WholeScaled = 0;
-    int64 RemainderScaled = 0;
-
-    if (!CheckedMultiplyByPositiveInt64(
-            Whole,
-            Domain.RateNumerator,
-            WholeScaled) ||
-        !CheckedMultiplyByPositiveInt64(
-            Remainder,
-            Domain.RateNumerator,
-            RemainderScaled))
-    {
-        OutError =
-            TEXT("Time projection overflowed while applying rational rate.");
-        return false;
-    }
-
-    const int64 FractionScaled =
-        RemainderScaled /
-        Domain.RateDenominator;
-
-    int64 ScaledDelta = 0;
-    if (!CheckedAddInt64(
-            WholeScaled,
-            FractionScaled,
-            ScaledDelta) ||
-        !CheckedAddInt64(
-            Domain.LocalEpochTick,
-            ScaledDelta,
-            OutLocalTick))
-    {
-        OutError =
-            TEXT("Time projection overflowed while applying local epoch.");
+        OutError=TEXT("Exact local Time Domain tick exceeds the current persisted signed representation.");
         return false;
     }
 

@@ -46,6 +46,38 @@ FString ValidDirectorProvenance(
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FOGWorldTimeExactEndpointTest,
+    "OfflineGame.World.Time.ExactRepresentableRationalEndpoints",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGWorldTimeExactEndpointTest::RunTest(const FString& Parameters)
+{
+    const FString Directory=MakeRealityTimeTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory,true);
+    FOGSQLiteWorldStore Store;
+    FString Error;
+    if (!TestTrue(TEXT("Open isolated current world store"),Store.Open(FPaths::Combine(Directory,TEXT("wide-time.db")),Error))) return false;
+    FOGWorldTimeService Time(Store);
+    FOGTimeDomainRecord D; D.TimeDomainId=FOGEntityId::NewId();
+    auto Check=[&](int64 Tick,int64 Parent,int64 Local,int64 N,int64 Den,bool Valid,int64 Expected)
+    {
+        D.ParentEpochTick=Parent; D.LocalEpochTick=Local; D.RateNumerator=N; D.RateDenominator=Den;
+        if (!TestTrue(TEXT("Persist exact rational domain"),Time.SaveTimeDomain(D,0,Error))) return;
+        FOGLocalTimeProjection Projection;
+        const bool Projected=Time.ProjectCanonicalTick(D.TimeDomainId,Tick,Projection,Error);
+        TestEqual(TEXT("Exact final endpoint representability"),Projected,Valid);
+        if (Projected && Valid) TestEqual(TEXT("Exact signed local tick"),Projection.LocalTick,Expected);
+    };
+    Check(MAX_int64-1,0,0,MAX_int64,MAX_int64,true,MAX_int64-1);
+    Check(MAX_int64,MIN_int64,MIN_int64,1,1,true,MAX_int64);
+    Check(MAX_int64,0,MIN_int64,2,1,true,MAX_int64-1);
+    Check(0,MAX_int64,MAX_int64,2,1,true,-MAX_int64);
+    Check(0,MAX_int64,0,1,2,true,-MAX_int64/2);
+    Check(MAX_int64,0,0,2,1,false,0);
+    Store.Close(); IFileManager::Get().DeleteDirectory(*Directory,false,true);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FOGWorldTimeNestedProjectionTest,
     "OfflineGame.World.Time.NestedRationalProjectionAndCalendarResolver",
     EAutomationTestFlags_ApplicationContextMask |
