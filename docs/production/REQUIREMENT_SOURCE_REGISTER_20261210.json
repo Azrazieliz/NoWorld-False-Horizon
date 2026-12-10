@@ -2006,6 +2006,24 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact source-only CI 48543956280 passed at a4270e315792add1a1c5dd17a1769898a9a06e96; native registrations verified, not executed.",
               "remaining": "No proof of every transaction writer, full persistence migration, recovery or selective retention. Actual savepoint test not executed."
+            },
+            {
+              "source_range": [
+                851,
+                858
+              ],
+              "responsibility": "STORE / CHAR / CONTENT",
+              "implementation": "Typed manifestation write validates Identity and canonical entity kind, widened ordinal persists without 32-bit truncation; continuing-state and Convergence write history and normal vitality in originating transaction; historical sources remain queryable.",
+              "evidence_commit": "0cae6465bff209f74ac36d1dacb0db5582f31d4e",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Content.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Manifestations.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only CI 48557349902 succeeded on 897126e44ad35bd54bce4e047dfc9ccf45803fc7, job 149190067194; 89 offline regressions, 82 checksums, 573 source files, 342 native registrations and 77 selected names (not executed). No native build or device qualification.",
+              "remaining": "Other canonical writers, migrations, backup and recovery remain unqualified."
             }
           ]
         },
@@ -2253,6 +2271,26 @@
               75,
               78
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                75,
+                78
+              ],
+              "responsibility": "CONTENT / CHAR",
+              "implementation": "New Convergence/Version public operation resolves exact published definition and retains its dependency closure through the canonical write; optional-package definitions require runtime host rather than caller-supplied authority.",
+              "evidence_commit": "897126e44ad35bd54bce4e047dfc9ccf45803fc7",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Public/Runtime/OGFoundationCharacterRuntime.h",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only CI 48557349902 succeeded on 897126e44ad35bd54bce4e047dfc9ccf45803fc7, job 149190067194; 89 offline regressions, 82 checksums, 573 source files, 342 native registrations and 77 selected names (not executed). No native build or device qualification.",
+              "remaining": "Complete package lifecycle, production content, host propagation at every call site and state-compatible versioning not certified."
+            }
           ]
         },
         {
@@ -3489,6 +3527,26 @@
               930,
               935
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                931,
+                935
+              ],
+              "responsibility": "COMBAT / MATH",
+              "implementation": "Exact signed-64-bit conversion and integer multiplication preserve durable large-number stack magnitude independently of existing formula projection; values beyond signed-64-bit are representable without wrapping.",
+              "evidence_commit": "cc699840242a7926b2554348394ecbe180d08039",
+              "source_paths": [
+                "Source/OfflineGame/Private/Math/OGLargeNumber.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativeEffects.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleWorldEffects.cpp",
+                "Source/OfflineGame/Private/Tests/OGCombatMathTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only CI 48557349902 succeeded on 897126e44ad35bd54bce4e047dfc9ccf45803fc7, job 149190067194; 89 offline regressions, 82 checksums, 573 source files, 342 native registrations and 77 selected names (not executed). No native build or device qualification.",
+              "remaining": "Complete numeric representation across resources, all stats, economy, analytics, persistence migrations and every formula still needs review."
+            }
           ]
         }
       ]
@@ -3529,6 +3587,26 @@
               4,
               8
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                4,
+                8
+              ],
+              "responsibility": "COMBAT / MATH",
+              "implementation": "Exact retained stack, periodic damage, overflow and shielding amounts avoid integer-to-formula rounding at persistence/effect boundaries; post-shield damage receipt uses actual damage rather than nominal incoming amount.",
+              "evidence_commit": "cc699840242a7926b2554348394ecbe180d08039",
+              "source_paths": [
+                "Source/OfflineGame/Private/Math/OGLargeNumber.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativeEffects.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleWorldEffects.cpp",
+                "Source/OfflineGame/Private/Tests/OGCombatMathTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only CI 48557349902 succeeded on 897126e44ad35bd54bce4e047dfc9ccf45803fc7, job 149190067194; 89 offline regressions, 82 checksums, 573 source files, 342 native registrations and 77 selected names (not executed). No native build or device qualification.",
+              "remaining": "All battle analytics and display/transport consumers remain unqualified."
+            }
           ]
         },
         {
@@ -3990,6 +4068,26 @@
               345,
               373
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                365,
+                370
+              ],
+              "responsibility": "COMBAT / CONTENT",
+              "implementation": "Explicit specialized reaction adapters join shared owner-scoped causal queue without granting universal free or interrupt actions. Admission distinguishes unavailable action from authority failure; failure rolls back root, forged queue/action proof rejected.",
+              "evidence_commit": "b7c3f00de670b4d88357476a1bae9ffccf2b23b8",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGNativeCombatMechanism.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatPassive.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativePassives.cpp",
+                "Source/OfflineGame/Private/Tests/OGNativePassiveExecutionTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only CI 48557349902 succeeded on 897126e44ad35bd54bce4e047dfc9ccf45803fc7, job 149190067194; 89 offline regressions, 82 checksums, 573 source files, 342 native registrations and 77 selected names (not executed). No native build or device qualification.",
+              "remaining": "All production specialized adapters, exceptional timings, reserve/field/World lifecycle and action UI remain unqualified."
+            }
           ]
         },
         {
@@ -4032,6 +4130,27 @@
               389,
               389
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                376,
+                380
+              ],
+              "responsibility": "COMBAT / CONTENT",
+              "implementation": "Shared passive trigger can explicitly reference an admitted native specialized action with exact Identity/Version authority. Content and encounter assembly recognize that adapter without inventing a generic ability or introducing reverse dependency cycles.",
+              "evidence_commit": "cc699840242a7926b2554348394ecbe180d08039",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGNativeCombatMechanism.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatPassive.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativePassives.cpp",
+                "Source/OfflineGame/Private/Characters/OGCharacterGameplayDefinition.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreSubsystem.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only CI 48557349902 succeeded on 897126e44ad35bd54bce4e047dfc9ccf45803fc7, job 149190067194; 89 offline regressions, 82 checksums, 573 source files, 342 native registrations and 77 selected names (not executed). No native build or device qualification.",
+              "remaining": "All production passives and reaction families need review and native regression execution."
+            }
           ]
         },
         {
@@ -4237,6 +4356,25 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact source-only CI 48543956280 passed at a4270e315792add1a1c5dd17a1769898a9a06e96; native registrations verified, not executed.",
               "remaining": "Exceptional overflow HP, all special native stat resolvers, independent Version/form changes, other writers and live encounter re-admission remain unresolved."
+            },
+            {
+              "source_range": [
+                508,
+                512
+              ],
+              "responsibility": "COMBAT / CHAR / STORE",
+              "implementation": "Ordinary HP cap remains. Explicit finite beneficial effects can turn excess healing into distinct overflow HP or overheal barriers; exact layer balances are consumed deterministically, overflow loss counts as HP damage and barrier loss does not. Checkpoint validation distinguishes layer kinds and rejects invalid retained balances.",
+              "evidence_commit": "e15fb74905b2a570a3e966bab904f047c2ac4a98",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGTurnBattle.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativeEffects.cpp",
+                "Source/OfflineGame/Private/Effects/OGNativeCombatEffect.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatCheckpoint.cpp",
+                "Source/OfflineGame/Private/Tests/OGNativeEffectRuntimeTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only CI 48557349902 succeeded on 897126e44ad35bd54bce4e047dfc9ccf45803fc7, job 149190067194; 89 offline regressions, 82 checksums, 573 source files, 342 native registrations and 77 selected names (not executed). No native build or device qualification.",
+              "remaining": "Full authored exceptional vitality rule catalog and all World/Turn/native/respawn/maximum-change edge cases need actual qualification; source fixtures are unexecuted."
             }
           ]
         },
@@ -5216,6 +5354,26 @@
               929,
               939
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                930,
+                939
+              ],
+              "responsibility": "CHAR / COMBAT / STORE",
+              "implementation": "Authored continuing-state transition requires the owned live copy, exact Identity and source Version, acquired target form, actual target kit/stats and compatible retained equipment. Preserves acquisition identity/life and writes durable ordinary vitality with the causal transition receipt.",
+              "evidence_commit": "04c995b1187023bc76bba5a3c31bb96facf8693c",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterVersionTransitionDefinition.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only CI 48557349902 succeeded on 897126e44ad35bd54bce4e047dfc9ccf45803fc7, job 149190067194; 89 offline regressions, 82 checksums, 573 source files, 342 native registrations and 77 selected names (not executed). No native build or device qualification.",
+              "remaining": "Independently collectible production Version catalog/UI, all specialized equipment and constitution resolvers, and active encounter refresh or re-admission remain unqualified."
+            }
           ]
         }
       ]
@@ -13000,6 +13158,25 @@
               624,
               638
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                625,
+                638
+              ],
+              "responsibility": "CHAR / STORE",
+              "implementation": "Manifestation Identity cannot be replaced by a typed record update; unrelated canonical entity kind cannot be overwritten. Per-copy projection scopes Convergence history to actual copy/owner. Version changes are separate from new acquisition.",
+              "evidence_commit": "0cae6465bff209f74ac36d1dacb0db5582f31d4e",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Content.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only CI 48557349902 succeeded on 897126e44ad35bd54bce4e047dfc9ccf45803fc7, job 149190067194; 89 offline regressions, 82 checksums, 573 source files, 342 native registrations and 77 selected names (not executed). No native build or device qualification.",
+              "remaining": "Full identity-exclusivity and assignment/deployment admission across all domains remains unqualified."
+            }
           ]
         },
         {
@@ -13026,6 +13203,26 @@
               640,
               650
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                641,
+                650
+              ],
+              "responsibility": "CHAR / CONTENT",
+              "implementation": "Convergence distinguishes persistent inherited knowledge from a compact expressed kit; authored synthesis must reference actual learned or inherited skills and actual installed result-kit outputs.",
+              "evidence_commit": "6a3c5e50aa3d206b4df3cad956de696f549e3f54",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceDefinition.cpp",
+                "Source/OfflineGame/Public/Progression/OGGrandConvergenceDefinition.h",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only CI 48557349902 succeeded on 897126e44ad35bd54bce4e047dfc9ccf45803fc7, job 149190067194; 89 offline regressions, 82 checksums, 573 source files, 342 native registrations and 77 selected names (not executed). No native build or device qualification.",
+              "remaining": "This is Convergence-specific, not completion of ordinary autonomous and player-directed integration for every character."
+            }
           ]
         },
         {
@@ -13064,6 +13261,25 @@
               670,
               670
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                653,
+                661
+              ],
+              "responsibility": "CHAR / CONTENT",
+              "implementation": "Source admission checks persisted per-copy max reinforcement plus required reinforcement state and completed authored lineage evidence. Duplicate route signatures cannot fake multiple distinct requirements.",
+              "evidence_commit": "cc699840242a7926b2554348394ecbe180d08039",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceDefinition.cpp",
+                "Source/OfflineGame/Public/Progression/OGGrandConvergenceDefinition.h"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only CI 48557349902 succeeded on 897126e44ad35bd54bce4e047dfc9ccf45803fc7, job 149190067194; 89 offline regressions, 82 checksums, 573 source files, 342 native registrations and 77 selected names (not executed). No native build or device qualification.",
+              "remaining": "No proof that all production max-reinforcement and future-ceiling definitions are supplied or evaluated across every route."
+            }
           ]
         },
         {
@@ -13107,6 +13323,24 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact source-only CI 48550119944 passed at 675c9c9514be8545ca79eed10f2a53ba4e249a4c; native fixtures selected but not executed.",
               "remaining": "Full installed character-specific Convergence Set verification, actual route/skill/form inheritance and authored synthesis are not established by distinct caller-supplied labels; native rollback and reopen fixture not executed."
+            },
+            {
+              "source_range": [
+                675,
+                685
+              ],
+              "responsibility": "CHAR / STORE / CONTENT",
+              "implementation": "Published Identity-specific rule determines required lineages and result; each selected live fully reinforced source must prove its declared completed nodes, reinforcement state and required skills/forms. Fusion writes the result, inherited knowledge, expressed nodes and lineage receipts atomically with retirement.",
+              "evidence_commit": "6a3c5e50aa3d206b4df3cad956de696f549e3f54",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceDefinition.cpp",
+                "Source/OfflineGame/Public/Progression/OGGrandConvergenceDefinition.h",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only CI 48557349902 succeeded on 897126e44ad35bd54bce4e047dfc9ccf45803fc7, job 149190067194; 89 offline regressions, 82 checksums, 573 source files, 342 native registrations and 77 selected names (not executed). No native build or device qualification.",
+              "remaining": "Actual authored production rules for each character, full compatible equipment/route/World Fantasm synthesis and native qualification remain. Private test helper accepts only disposable fixture definitions."
             }
           ]
         },
@@ -13156,6 +13390,24 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact source-only CI 48550119944 passed at 675c9c9514be8545ca79eed10f2a53ba4e249a4c; native fixtures selected but not executed.",
               "remaining": "Complete inherited route mechanics, exceptional vitality, exact content and installed synthesis providers remain unqualified; native fixture not executed."
+            },
+            {
+              "source_range": [
+                688,
+                702
+              ],
+              "responsibility": "CHAR / COMBAT / STORE",
+              "implementation": "Authored recipes create persistent fused skills and unlocked forms; source skills retained as inherited knowledge rather than automatically stacked active skills. Existing Grand accepts later lineages without new acquisition identity; unresolved/duplicate synthesis outputs fail closed.",
+              "evidence_commit": "6a3c5e50aa3d206b4df3cad956de696f549e3f54",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceDefinition.cpp",
+                "Source/OfflineGame/Public/Progression/OGGrandConvergenceDefinition.h",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only CI 48557349902 succeeded on 897126e44ad35bd54bce4e047dfc9ccf45803fc7, job 149190067194; 89 offline regressions, 82 checksums, 573 source files, 342 native registrations and 77 selected names (not executed). No native build or device qualification.",
+              "remaining": "Full selection/switching UX, runtime kit projection for all inherited capabilities and actual production recipes, live encounter refresh, and all higher-order subsystems remain unqualified."
             }
           ]
         },
@@ -13195,6 +13447,28 @@
               722,
               722
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                705,
+                715
+              ],
+              "responsibility": "CHAR / GACHA / STORE",
+              "implementation": "Widened per-Identity acquisition ordinal to int64 through SQLite bind/read, new copies, Grand and legacy reconstruction; reject exhaustion before wrapping or publishing failed resource/pity state.",
+              "evidence_commit": "0cae6465bff209f74ac36d1dacb0db5582f31d4e",
+              "source_paths": [
+                "Source/OfflineGame/Public/Characters/OGCharacterDefinitions.h",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Content.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Manifestations.cpp",
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/Tests/OGGachaTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only CI 48557349902 succeeded on 897126e44ad35bd54bce4e047dfc9ccf45803fc7, job 149190067194; 89 offline regressions, 82 checksums, 573 source files, 342 native registrations and 77 selected names (not executed). No native build or device qualification.",
+              "remaining": "Practical signed-64-bit storage endpoint is checked, not a gameplay copy limit; no full economy, duplicate UX or progression qualification."
+            }
           ]
         },
         {
@@ -13233,6 +13507,29 @@
               743,
               743
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                725,
+                734
+              ],
+              "responsibility": "CHAR / CONTENT / STORE",
+              "implementation": "Adds exact published Convergence and Version transition rules with validation, actual installed dependencies, distinct route signatures and persistent-history retention; public progression operations hold the registered consumer closure through the transaction.",
+              "evidence_commit": "897126e44ad35bd54bce4e047dfc9ccf45803fc7",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceDefinition.cpp",
+                "Source/OfflineGame/Public/Progression/OGGrandConvergenceDefinition.h",
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterVersionTransitionDefinition.cpp",
+                "Source/OfflineGame/Public/Runtime/OGFoundationCharacterRuntime.h",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only CI 48557349902 succeeded on 897126e44ad35bd54bce4e047dfc9ccf45803fc7, job 149190067194; 89 offline regressions, 82 checksums, 573 source files, 342 native registrations and 77 selected names (not executed). No native build or device qualification.",
+              "remaining": "Production content and all impossibility, route cycles, package migration, secret requirement presentation and historical preservation checks need exhaustive review; host must be provided for optional-package owned rules."
+            }
           ]
         },
         {
@@ -15583,6 +15880,28 @@
               785,
               798
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                786,
+                792
+              ],
+              "responsibility": "CHAR / GACHA / STORE",
+              "implementation": "Removed signed-32-bit ordinal bottleneck, preserved repeat-acquisition distinct copies and checked total/pity counter exhaustion. Native regression seeds sparse wide ordinal, pulls, checks failed exhaustion rollback and reopens.",
+              "evidence_commit": "0cae6465bff209f74ac36d1dacb0db5582f31d4e",
+              "source_paths": [
+                "Source/OfflineGame/Public/Characters/OGCharacterDefinitions.h",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Content.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Manifestations.cpp",
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/Tests/OGGachaTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only CI 48557349902 succeeded on 897126e44ad35bd54bce4e047dfc9ccf45803fc7, job 149190067194; 89 offline regressions, 82 checksums, 573 source files, 342 native registrations and 77 selected names (not executed). No native build or device qualification.",
+              "remaining": "Remaining economy, full content and UI requirements in this section not closed."
+            }
           ]
         },
         {
