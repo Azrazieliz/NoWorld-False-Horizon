@@ -205,9 +205,10 @@ bool FOGTurnBattle::PrevalidateLuminousActionWithoutSideEffects(
             FOGLargeNumber::Compare(Source.CurrentHp,
                 FOGLargeNumber::ScaleByBasisPoints(
                     Source.Stats.MaxHp,1500))>0;
-        const FOGLargeNumber Remaining=FOGLargeNumber::Add(
-            Source.CurrentHp,FOGLargeNumber::ScaleByBasisPoints(
-                Source.Stats.MaxHp,-SelfCostBps));
+        FOGLargeNumber Remaining;
+        if (!FOGLargeNumber::TrySubtract(Source.CurrentHp,
+            FOGLargeNumber::ScaleByBasisPoints(Source.Stats.MaxHp,SelfCostBps),Remaining))
+            return FailPreflight(OutError,TEXT("Invalid exact self payment projection."));
         if(AlterCurrentTithe<TitheCost || CurrentCharge<ChargeCost ||
            !bA3SourceHpEligible ||
            FOGLargeNumber::Compare(Remaining,

@@ -7,20 +7,16 @@
 
 namespace
 {
-FOGLargeNumber Minus(const FOGLargeNumber& Value)
-{
-    return FOGLargeNumber(-Value.Significand, Value.Exponent10);
-}
 FOGLargeNumber MinNumber(const FOGLargeNumber& A, const FOGLargeNumber& B)
 {
     return FOGLargeNumber::Compare(A,B)<0?A:B;
 }
-FOGLargeNumber PositiveMissing(const FOGCombatUnitState& U)
+bool PositiveMissing(const FOGCombatUnitState& U,FOGLargeNumber& Out,FString& Error)
 {
-    const FOGLargeNumber V=FOGLargeNumber::Add(
-        U.Stats.MaxHp,Minus(U.CurrentHp));
-    return FOGLargeNumber::Compare(V,FOGLargeNumber())>0
-        ? V:FOGLargeNumber();
+    if (!FOGLargeNumber::TrySubtract(U.Stats.MaxHp,U.CurrentHp,Out))
+    { Error=TEXT("Invalid exact missing HP."); return false; }
+    if (Out.GetSign()<0) Out=FOGLargeNumber();
+    return true;
 }
 bool IsBaseLuminous(const FOGCombatUnitState& Unit)
 {
@@ -223,8 +219,9 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
         {
             const FOGLargeNumber SelfCost=FOGLargeNumber::ScaleByBasisPoints(
                 Source.Stats.MaxHp,200);
-            const FOGLargeNumber Remaining=FOGLargeNumber::Add(
-                Source.CurrentHp,Minus(SelfCost));
+            FOGLargeNumber Remaining;
+            if (!FOGLargeNumber::TrySubtract(Source.CurrentHp,SelfCost,Remaining))
+            { OutError=TEXT("Invalid exact self payment."); return false; }
             if(FOGLargeNumber::Compare(Remaining,FOGLargeNumber())<=0)
             {
                 OutError=TEXT("Bloodless Hematic Crucible cannot sacrifice lethal HP.");
@@ -272,8 +269,9 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
     // No regeneration from corpse/succession or source combat-log replay.
     if(Source.IsAlive())
     {
-        const FOGLargeNumber Restore=FOGLargeNumber::ScaleByBasisPoints(
-            PositiveMissing(Source),400);
+        FOGLargeNumber Missing;
+        if (!PositiveMissing(Source,Missing,OutError)) return false;
+        const FOGLargeNumber Restore=FOGLargeNumber::ScaleByBasisPoints(Missing,400);
         if(!Restore.IsZero() &&
            !ApplyHealing(Source.UnitEntityId,Source.UnitEntityId,
                          Restore,Action.SkillId,OutError))
@@ -334,7 +332,9 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
                Bleed,Action.SkillId,OutError)) return false;
         const FOGLargeNumber Actual=GetLastEffectiveHpDamage(T->UnitEntityId);
         const FOGLargeNumber Siphon=FOGLargeNumber::ScaleByBasisPoints(Actual,1200);
-        const FOGLargeNumber Limited=MinNumber(Siphon,PositiveMissing(Source));
+        FOGLargeNumber Missing;
+        if (!PositiveMissing(Source,Missing,OutError)) return false;
+        const FOGLargeNumber Limited=MinNumber(Siphon,Missing);
         if(!Limited.IsZero() &&
            !ApplyHealing(Source.UnitEntityId,Source.UnitEntityId,
                          Limited,Action.SkillId,OutError))return false;
@@ -452,7 +452,8 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
             if(SiphonBps>0)
             {
                 const FOGLargeNumber Heal=FOGLargeNumber::ScaleByBasisPoints(Actual,SiphonBps);
-                ActionLifesteal=FOGLargeNumber::Add(ActionLifesteal,Heal);
+                if (!FOGLargeNumber::TryAccumulate(ActionLifesteal,Heal,ActionLifesteal))
+                { OutError=TEXT("Invalid exact lifesteal accumulation."); return false; }
             }
         }
         return true;
@@ -584,17 +585,16 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
             if(!Heal.IsZero() &&
                !ApplyHealing(Source.UnitEntityId,Id,Heal,Action.SkillId,OutError))
                 return false;
-            const FOGLargeNumber RealRestored=FOGLargeNumber::Add(
-                T->CurrentHp,FOGLargeNumber(
-                    -BeforeHealing.Significand,BeforeHealing.Exponent10));
+            FOGLargeNumber RealRestored;
+            if (!FOGLargeNumber::TrySubtract(T->CurrentHp,BeforeHealing,RealRestored))
+            { OutError=TEXT("Invalid exact actual restoration."); return false; }
             // P5 Dawn Sanctification converts 40% of genuinely unused
             // computed healing into its separately capped 8%-MaxHP barrier.
-            const FOGLargeNumber UnusedHealing=FOGLargeNumber::Add(
-                GrossHealing,FOGLargeNumber(
-                    -RealRestored.Significand,RealRestored.Exponent10));
-            if(FOGLargeNumber::Compare(UnusedHealing,FOGLargeNumber())>0)
-                GrantAuthoredDawnOverhealBarrier(
-                    Source.UnitEntityId,Id,UnusedHealing);
+            FOGLargeNumber UnusedHealing;
+            if (!FOGLargeNumber::TrySubtract(GrossHealing,RealRestored,UnusedHealing))
+            { OutError=TEXT("Invalid exact unused restoration."); return false; }
+            if (UnusedHealing.GetSign()>0 &&
+                !GrantAuthoredDawnOverhealBarrier(Source.UnitEntityId,Id,UnusedHealing,OutError)) return false;
             StateOfOwner.BlessingExpiry.Add(Id,CurrentOwnerAction+2);
             StateOfOwner.BlessingCategory.Add(Id,bDayUltimate?2:1);
             if(bA3 && FOGLargeNumber::Compare(
@@ -661,8 +661,9 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
         const int32 CapBps=(bUlt && UltimateBranch==TEXT("night"))?2500:1800;
         const FOGLargeNumber Cap=FOGLargeNumber::ScaleByBasisPoints(
             Source.Stats.MaxHp,CapBps);
-        const FOGLargeNumber Heal=MinNumber(
-            MinNumber(ActionLifesteal,Cap),PositiveMissing(Source));
+        FOGLargeNumber Missing;
+        if (!PositiveMissing(Source,Missing,OutError)) return false;
+        const FOGLargeNumber Heal=MinNumber(MinNumber(ActionLifesteal,Cap),Missing);
         if(!Heal.IsZero() &&
            !ApplyHealing(Source.UnitEntityId,Source.UnitEntityId,
                          Heal,Action.SkillId,OutError))return false;
@@ -748,15 +749,15 @@ void FOGTurnBattle::TryResolveApprovedLuminousAllyCovenant(
 }
 
 
-void FOGTurnBattle::GrantAuthoredDawnOverhealBarrier(
+bool FOGTurnBattle::GrantAuthoredDawnOverhealBarrier(
     const FOGEntityId& OwnerId,const FOGEntityId& BeneficiaryId,
-    const FOGLargeNumber& ExcessHealing)
+    const FOGLargeNumber& ExcessHealing,FString& Error)
 {
     FLuminousBaseBattleRuntime* OwnerState=LegacyLuminousState().LuminousBaseStates.Find(OwnerId);
     const FOGCombatUnitState* Target=FindUnit(BeneficiaryId);
     if(!OwnerState || !Target || !Target->IsAlive() ||
        FOGLargeNumber::Compare(ExcessHealing,FOGLargeNumber())<=0)
-        return;
+        return true;
     const FOGLargeNumber MaxBarrier=FOGLargeNumber::ScaleByBasisPoints(
         Target->Stats.MaxHp,800);
     const FOGLargeNumber Gift=FOGLargeNumber::ScaleByBasisPoints(
@@ -767,12 +768,13 @@ void FOGTurnBattle::GrantAuthoredDawnOverhealBarrier(
         {
             if(OwnerState->OwnerActions>Barrier.ExpiresAfterOwnerAction)
                 Barrier.Remaining=FOGLargeNumber();
-            const FOGLargeNumber Candidate=FOGLargeNumber::Add(
-                Barrier.Remaining,Gift);
+            FOGLargeNumber Candidate;
+            if (!FOGLargeNumber::TryAccumulate(Barrier.Remaining,Gift,Candidate))
+            { Error=TEXT("Invalid exact Dawn barrier accumulation."); return false; }
             Barrier.Remaining=FOGLargeNumber::Compare(Candidate,MaxBarrier)<0
                 ?Candidate:MaxBarrier;
             Barrier.ExpiresAfterOwnerAction=OwnerState->OwnerActions+2;
-            return;
+            return true;
         }
     FLuminousDawnBarrier Barrier;
     Barrier.GrantingManifestation=OwnerId;
@@ -781,4 +783,5 @@ void FOGTurnBattle::GrantAuthoredDawnOverhealBarrier(
         ?Gift:MaxBarrier;
     Barrier.ExpiresAfterOwnerAction=OwnerState->OwnerActions+2;
     LegacyLuminousState().LuminousDawnBarriers.Add(MoveTemp(Barrier));
+    return true;
 }

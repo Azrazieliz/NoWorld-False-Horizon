@@ -469,10 +469,10 @@ private:
         int32& OutHealingReceivedBonusBps,
         int32& OutDamageReductionBps) const;
 
-    void GrantAuthoredDawnOverhealBarrier(
+    bool GrantAuthoredDawnOverhealBarrier(
         const FOGEntityId& OwnerId,
         const FOGEntityId& BeneficiaryId,
-        const FOGLargeNumber& ExcessHealing);
+        const FOGLargeNumber& ExcessHealing,FString& Error);
 
     bool ExecuteApprovedLuminousAlterAction(
         const FOGResolvedCombatAction& Action,

@@ -7,14 +7,14 @@
 
 namespace
 {
-FOGLargeNumber AlterMinus(const FOGLargeNumber& N)
-{ return FOGLargeNumber(-N.Significand,N.Exponent10); }
 FOGLargeNumber AlterMin(const FOGLargeNumber& A,const FOGLargeNumber& B)
 { return FOGLargeNumber::Compare(A,B)<0?A:B; }
-FOGLargeNumber AlterMissing(const FOGCombatUnitState& C)
+bool AlterMissing(const FOGCombatUnitState& C,FOGLargeNumber& Out,FString& Error)
 {
-    const FOGLargeNumber Missing=FOGLargeNumber::Add(C.Stats.MaxHp,AlterMinus(C.CurrentHp));
-    return FOGLargeNumber::Compare(Missing,FOGLargeNumber())>0?Missing:FOGLargeNumber();
+    if (!FOGLargeNumber::TrySubtract(C.Stats.MaxHp,C.CurrentHp,Out))
+    { Error=TEXT("Invalid exact missing HP."); return false; }
+    if (Out.GetSign()<0) Out=FOGLargeNumber();
+    return true;
 }
 bool IsAlter(const FOGCombatUnitState& C)
 {
@@ -144,8 +144,9 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
     const int32 MinRemainingBps=bA1?800:0;
     const FOGLargeNumber SelfCost=FOGLargeNumber::ScaleByBasisPoints(
         Source.Stats.MaxHp,SelfCostBps);
-    const FOGLargeNumber PostPayment=FOGLargeNumber::Add(
-        Source.CurrentHp,AlterMinus(SelfCost));
+    FOGLargeNumber PostPayment;
+    if (!FOGLargeNumber::TrySubtract(Source.CurrentHp,SelfCost,PostPayment))
+    { OutError=TEXT("Invalid exact self payment."); return false; }
     const bool bA3SourceHpEligible=!bA3 ||
         FOGLargeNumber::Compare(Source.CurrentHp,
             FOGLargeNumber::ScaleByBasisPoints(
@@ -202,11 +203,13 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
     FOGLargeNumber ActualSiphonRestored;
     auto SiphonWithinAllowance=[&](const FOGLargeNumber& Candidate)->bool
     {
-        const FOGLargeNumber Remaining=FOGLargeNumber::Add(
-            SiphonCap,AlterMinus(ActualSiphonRestored));
+        FOGLargeNumber Remaining;
+        if (!FOGLargeNumber::TrySubtract(SiphonCap,ActualSiphonRestored,Remaining))
+        { OutError=TEXT("Invalid exact remaining siphon allowance."); return false; }
         if(FOGLargeNumber::Compare(Remaining,FOGLargeNumber())<=0 ||
            Candidate.IsZero())return true;
-        const FOGLargeNumber Missing=AlterMissing(Source);
+        FOGLargeNumber Missing;
+        if (!AlterMissing(Source,Missing,OutError)) return false;
         if(Missing.IsZero())return true;
         // ApplyHealing owns the real target's authored healing-received
         // modifiers. Resolve their inverse BEFORE spending this allowance.
@@ -222,11 +225,10 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
         const FOGLargeNumber BeforeHeal=Source.CurrentHp;
         if(!ApplyHealing(Source.UnitEntityId,Source.UnitEntityId,
                         Heal,Action.SkillId,OutError))return false;
-        const FOGLargeNumber Actual=FOGLargeNumber::Add(
-            Source.CurrentHp,AlterMinus(BeforeHeal));
-        if(FOGLargeNumber::Compare(Actual,FOGLargeNumber())>0)
-            ActualSiphonRestored=FOGLargeNumber::Add(
-                ActualSiphonRestored,Actual);
+        FOGLargeNumber Actual;
+        if (!FOGLargeNumber::TrySubtract(Source.CurrentHp,BeforeHeal,Actual) ||
+            (Actual.GetSign()>0 && !FOGLargeNumber::TryAccumulate(ActualSiphonRestored,Actual,ActualSiphonRestored)))
+        { OutError=TEXT("Invalid exact siphon restoration."); return false; }
         return true;
     };
 
@@ -362,8 +364,9 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
                     FMath::Min(2,Own.SeveringWounds.FindRef(Id)+1);
                 Own.WoundExpiryOwnerAction.Add(Id,Current+2);
             }
-            SiphonSum=FOGLargeNumber::Add(SiphonSum,
-                FOGLargeNumber::ScaleByBasisPoints(Actual,SiphonRate));
+            if (!FOGLargeNumber::TryAccumulate(SiphonSum,
+                FOGLargeNumber::ScaleByBasisPoints(Actual,SiphonRate),SiphonSum))
+            { OutError=TEXT("Invalid exact siphon accumulation."); return false; }
         }
         return true;
     };
@@ -396,8 +399,9 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
         // The v1 vitality offering is committed AFTER the third blade
         // swing, once even if that swing missed. It is not free opening
         // Momentum on the earlier two strikes.
-        const FOGLargeNumber FinalPost=FOGLargeNumber::Add(
-            Source.CurrentHp,AlterMinus(SelfCost));
+        FOGLargeNumber FinalPost;
+        if (!FOGLargeNumber::TrySubtract(Source.CurrentHp,SelfCost,FinalPost))
+        { OutError=TEXT("Invalid exact deferred self payment."); return false; }
         if(FOGLargeNumber::Compare(FinalPost,FOGLargeNumber())>0)
         {
             Source.CurrentHp=FinalPost;
