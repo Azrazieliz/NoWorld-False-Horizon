@@ -8,6 +8,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+from unreal_reflection_preflight import scan_source
+
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "Source" / "OfflineGame"
 ERRORS: list[str] = []
@@ -57,7 +59,7 @@ for h in headers:
 reflection_re = re.compile(r"\bU(?:CLASS|STRUCT|ENUM|INTERFACE)\s*\(")
 for h in headers:
     text = read(h)
-    includes = re.findall(r'^\s*#include\s+"([^"]+)"', text, flags=re.M)
+    includes = re.findall(r'^\s*#\s*include\s+["<]([^">]+)[">]', text, flags=re.M)
     generated = [x for x in includes if x.endswith(".generated.h")]
     has_reflection = bool(reflection_re.search(text))
 
@@ -86,6 +88,11 @@ for h in headers:
 
     if re.search(r"\bFName\s+\w+\s*=\s*TEXT\s*\(", text):
         err(h.relative_to(ROOT), "ambiguous FName copy-initialization from TEXT literal; use FName(TEXT(...))")
+
+# 1b) Resolve local reflected return/parameter/property type declarations.
+reflection_errors, reflection_warnings = scan_source(SOURCE)
+ERRORS.extend(reflection_errors)
+WARNINGS.extend(reflection_warnings)
 
 # 2) Module-local quoted includes must exist.
 local_prefixes = (
@@ -219,7 +226,7 @@ if build_cs.exists():
 
 # 7) Guard against accidentally reintroducing known stale design/code drift.
 version_ids_declared = any(
-    re.search(r"\\bVersionIds\\b\\s*(?:=|;)", read(path))
+    re.search(r"\bVersionIds\b\s*(?:=|;)", read(path))
     for path in headers
 )
 for path in all_cpp:
@@ -227,7 +234,7 @@ for path in all_cpp:
     if "2 Crit Rate" in text and "1 Crit Damage" in text:
         err(path.relative_to(ROOT), "stale crit-overflow direction detected")
 
-    if not version_ids_declared and re.search(r"\\.\\s*VersionIds\\b", text):
+    if not version_ids_declared and re.search(r"\.\s*VersionIds\b", text):
         err(
             path.relative_to(ROOT),
             "stale VersionIds member access: Character Version points to Identity; "

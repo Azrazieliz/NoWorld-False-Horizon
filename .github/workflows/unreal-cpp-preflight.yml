@@ -2,9 +2,12 @@ name: Unreal C++ Preflight
 
 on:
   push:
-    branches: [main, production/gate12-koikatsu-ue583-fixture-20261010]
+    branches: [main, work/noworld-architecture-reconciliation-20261209]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   preflight:
@@ -12,6 +15,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Exercise source-only reflection regressions
+        run: python3 -m unittest discover -s Scripts/production/qualification -p test_unreal_reflection_preflight.py -v
       - name: Verify pre-Unreal completeness
         run: python3 Scripts/verify_pre_unreal_completeness.py
       - name: Verify Unreal C++ source
