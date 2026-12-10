@@ -8,17 +8,41 @@
 #include "Engine/World.h"
 #include "World/OGStartingRegionPresentation.h"
 
-bool UOGGameCoreSubsystem::CommitWorldCombatCandidate(FOGTurnBattle&& Candidate,FName Operation,
-    const FOGResolvedCombatAction* Cause,int32 StepIndex,bool PublishRoot,FString& Error)
+bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
+    const FOGResolvedCombatAction* Cause,int32 StepIndex,bool PublishRoot,
+    TFunctionRef<bool(FOGTurnBattle&,FString&)> Execute,FString& Error)
 {
-    if (!OwnedLuminousTurnBattle || !WorldStore || !WorldStore->IsOpen())
-    { Error=TEXT("Canonical World combat is unavailable."); return false; }
-    const auto Before=OwnedLuminousTurnBattle->GetState(); TArray<FOGWorldAbilityCastView> Casts; Candidate.GetWorldCasts(Casts);
+    if (!IsInGameThread() || !bSubmittingNativeAction || !OwnedLuminousTurnBattle ||
+        !WorldStore || !WorldStore->IsOpen() || WorldStore->IsWriteTransactionActive())
+    { Error=TEXT("Canonical World combat requires its own live action transaction."); return false; }
+    const auto Before=OwnedLuminousTurnBattle->GetState();
+    FOGTurnBattle Candidate=*OwnedLuminousTurnBattle;
+    if (!WorldStore->BeginTransaction(Error)) return false;
+    auto Fail=[&](){FString Ignored; WorldStore->RollbackTransaction(Ignored); return false;};
+    FOGCanonicalReadStamp Start;
+    if (!WorldStore->TryGetActiveTransactionReadStamp(Start))
+    { Error=TEXT("Cannot establish World action transaction authority."); return Fail(); }
+    {
+        TGuardValue<bool> Evaluation(bEvaluatingCanonicalCombatTransaction,true);
+        if (!Execute(Candidate,Error)) return Fail();
+    }
+    if (Operation==TEXT("combat.world_clock_advanced") &&
+        Candidate.GetLog().GetNextSequence()==OwnedLuminousTurnBattle->GetLog().GetNextSequence() &&
+        Candidate.GetState().Status==Before.Status)
+    {
+        // A cursor-only operation cannot hide a canonical write or publish a
+        // new action. It needs no database event or presentation notification.
+        FOGCanonicalReadStamp End;
+        if (!WorldStore->TryGetActiveTransactionReadStamp(End) || End!=Start)
+        { Error=TEXT("Cursor-only World advance unexpectedly changed canonical state."); return Fail(); }
+        if (!WorldStore->CommitTransaction(Error)) return Fail();
+        *OwnedLuminousTurnBattle=MoveTemp(Candidate);
+        return true;
+    }
+    TArray<FOGWorldAbilityCastView> Casts; Candidate.GetWorldCasts(Casts);
     FOGWorldEvent Event;
     if (!FOGCombatActionJournal::BuildWorldRuntimeEvent(Before,Candidate.GetState(),Candidate.GetLastNativeReactions(),
-        ActiveCombatRulerId,GetCanonicalWorldTick(),Operation,Cause,StepIndex,Casts,Event,Error) ||
-        !WorldStore->BeginTransaction(Error)) return false;
-    auto Fail=[&](){FString Ignored; WorldStore->RollbackTransaction(Ignored); return false;};
+        ActiveCombatRulerId,GetCanonicalWorldTick(),Operation,Cause,StepIndex,Casts,Event,Error)) return Fail();
     FOGNativeBattleOutcome Outcome;
     if (!WorldStore->AppendWorldEvent(Event,Error) ||
         !FOGCombatVitalityService(*WorldStore).Commit(Before,Candidate.GetState(),ActiveCombatRulerId,Event,Error) ||
@@ -56,9 +80,9 @@ bool UOGGameCoreSubsystem::SetOwnedCombatExecutionMode(EOGCombatExecutionMode Mo
     if (bNativeRecoveryAwaitingWorld) { Error=TEXT("Recovered World encounter is reconnecting its native bodies."); return false; }
     if (OwnedLuminousTurnBattle->GetState().ExecutionMode==Mode) return true;
     if (!CanSetOwnedCombatExecutionMode(Mode,Error)) return false;
-    TGuardValue<bool> Guard(bSubmittingNativeAction,true); FOGTurnBattle Candidate=*OwnedLuminousTurnBattle;
-    if (!Candidate.SetExecutionMode(Mode,Error)) return false;
-    if (!CommitWorldCombatCandidate(MoveTemp(Candidate),TEXT("combat.world_mode_changed"),nullptr,INDEX_NONE,false,Error)) return false;
+    TGuardValue<bool> Guard(bSubmittingNativeAction,true);
+    if (!ExecuteWorldCombatMutation(TEXT("combat.world_mode_changed"),nullptr,INDEX_NONE,false,
+        [Mode](FOGTurnBattle& Candidate,FString& E){return Candidate.SetExecutionMode(Mode,E);},Error)) return false;
     LastWorldCombatSeconds=-1; WorldCombatFractionalMilliseconds=0; return true;
 }
 bool UOGGameCoreSubsystem::BeginOwnedWorldAbility(const FOGResolvedCombatAction& Root,FString& Error)
@@ -69,11 +93,11 @@ bool UOGGameCoreSubsystem::BeginOwnedWorldAbility(const FOGResolvedCombatAction&
         !Root.ActionId.IsValid() || CommittedNativeActionIds.Contains(Root.ActionId) ||
         !UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),OwnedLuminousTurnBattle->GetState().BattleId,Root.SourceUnitId))
     { Error=TEXT("World cast requires a fresh request and its actual bound native actor."); return false; }
-    TGuardValue<bool> Guard(bSubmittingNativeAction,true); FOGTurnBattle Candidate=*OwnedLuminousTurnBattle;
-    if (!Candidate.BeginWorldAbility(Root,Error)) return false;
+    TGuardValue<bool> Guard(bSubmittingNativeAction,true);
     // Keep immutable request context available before source-motion callbacks are published.
     NativeWorldCastRequests.Add(Root.ActionId,Root);
-    if (!CommitWorldCombatCandidate(MoveTemp(Candidate),TEXT("combat.world_cast_started"),&Root,INDEX_NONE,true,Error))
+    if (!ExecuteWorldCombatMutation(TEXT("combat.world_cast_started"),&Root,INDEX_NONE,true,
+        [&Root](FOGTurnBattle& Candidate,FString& E){return Candidate.BeginWorldAbility(Root,E);},Error))
     { NativeWorldCastRequests.Remove(Root.ActionId); return false; }
     return true;
 }
@@ -103,10 +127,9 @@ bool UOGGameCoreSubsystem::ApplyOwnedWorldAbilityStep(const FOGEntityId& CastId,
             { Dodged.Add(Body); return true; }
             return false;
         });
-    FOGTurnBattle Candidate=*OwnedLuminousTurnBattle;
-    if (!Candidate.ApplyWorldAbilityStep(CastId,Step,Eligible,Error)) return false;
     Cause.TargetUnitIds=Eligible;
-    if (!CommitWorldCombatCandidate(MoveTemp(Candidate),TEXT("combat.world_impact_resolved"),&Cause,Step,false,Error)) return false;
+    if (!ExecuteWorldCombatMutation(TEXT("combat.world_impact_resolved"),&Cause,Step,false,
+        [&](FOGTurnBattle& Candidate,FString& E){return Candidate.ApplyWorldAbilityStep(CastId,Step,Eligible,E);},Error)) return false;
     for (const auto& Body:Dodged) if (Body.IsValid()) Body->NotifyPerfectDodge();
     return true;
 }
@@ -119,9 +142,8 @@ bool UOGGameCoreSubsystem::CancelOwnedWorldAbility(const FOGEntityId& CastId,FSt
     if (!IsInGameThread() || bSubmittingNativeAction || !bCoreReady || bReleasingCanonicalRuntime || !OwnedLuminousTurnBattle)
     { Error=TEXT("World cast cancellation has no live runtime."); return false; }
     TGuardValue<bool> Guard(bSubmittingNativeAction,true); const auto Cause=*Request;
-    FOGTurnBattle Candidate=*OwnedLuminousTurnBattle;
-    if (!Candidate.CancelWorldAbility(CastId,Error)) return false;
-    return CommitWorldCombatCandidate(MoveTemp(Candidate),TEXT("combat.world_cast_cancelled"),&Cause,INDEX_NONE,false,Error);
+    return ExecuteWorldCombatMutation(TEXT("combat.world_cast_cancelled"),&Cause,INDEX_NONE,false,
+        [&](FOGTurnBattle& Candidate,FString& E){return Candidate.CancelWorldAbility(CastId,E);},Error);
 }
 bool UOGGameCoreSubsystem::AdvanceOwnedWorldCombatTime(FString& Error)
 {
@@ -135,7 +157,7 @@ bool UOGGameCoreSubsystem::AdvanceOwnedWorldCombatTime(FString& Error)
     if (WorldCombatClockWorld.Get()!=World || LastWorldCombatSeconds<0 || Now<LastWorldCombatSeconds || World->IsPaused())
     { WorldCombatClockWorld=World; LastWorldCombatSeconds=Now; return true; }
     const double Delta=(Now-LastWorldCombatSeconds)*1000.0+WorldCombatFractionalMilliseconds;
-    if (!FMath::IsFinite(Delta) || Delta<0 || Delta>static_cast<double>(MAX_int64))
+    if (!FMath::IsFinite(Delta) || Delta<0 || Delta>=static_cast<double>(MAX_int64))
     { Error=TEXT("World gameplay clock delta is invalid."); return false; }
     const int64 Whole=static_cast<int64>(Delta);
     if (!Whole) return true;
@@ -160,15 +182,22 @@ bool UOGGameCoreSubsystem::AdvanceOwnedWorldCombatTime(FString& Error)
     if (Current.Status!=EOGTurnBattleStatus::Running)
     { LastWorldCombatSeconds=Now; WorldCombatFractionalMilliseconds=0; return true; }
     if (Whole>MAX_int64-Current.WorldElapsedMilliseconds) { Error=TEXT("World gameplay clock exhausted."); return false; }
-    TGuardValue<bool> Guard(bSubmittingNativeAction,true); FOGTurnBattle Candidate=*OwnedLuminousTurnBattle;
-    const int64 Sequence=Candidate.GetLog().GetNextSequence();
-    if (Candidate.GetState().Status==EOGTurnBattleStatus::Running &&
-        !Candidate.AdvanceWorldCombatClock(Current.WorldElapsedMilliseconds+Whole,Error)) return false;
-    if (Candidate.GetLog().GetNextSequence()!=Sequence || Candidate.GetState().Status!=Current.Status)
+    TGuardValue<bool> Guard(bSubmittingNativeAction,true);
+    const int64 Target=Current.WorldElapsedMilliseconds+Whole;
+    const int64 NextEffect=OwnedLuminousTurnBattle->GetNextNativeWorldEffectTime();
+    if (!OwnedLuminousTurnBattle->HasPendingWorldCasts() && (NextEffect<0 || NextEffect>Target))
     {
-        if (!CommitWorldCombatCandidate(MoveTemp(Candidate),TEXT("combat.world_clock_advanced"),nullptr,INDEX_NONE,false,Error)) return false;
+        // No cast can be revoked/completed and no effect is due: only the
+        // elapsed cursor may change. Do not acquire a database write lock.
+        if (!WorldStore || !WorldStore->IsOpen() || WorldStore->IsWriteTransactionActive())
+        { Error=TEXT("World cursor requires the current canonical runtime."); return false; }
+        FOGTurnBattle Candidate=*OwnedLuminousTurnBattle;
+        if (!Candidate.AdvanceWorldCombatClock(Target,Error)) return false;
+        *OwnedLuminousTurnBattle=MoveTemp(Candidate);
     }
-    else *OwnedLuminousTurnBattle=MoveTemp(Candidate); // Cursor-only updates do not create per-frame database events.
+    else if (!ExecuteWorldCombatMutation(TEXT("combat.world_clock_advanced"),nullptr,INDEX_NONE,false,
+        [Target](FOGTurnBattle& Candidate,FString& E){return Candidate.AdvanceWorldCombatClock(Target,E);},Error))
+        return false;
     const int64 Consumed=OwnedLuminousTurnBattle->GetState().WorldElapsedMilliseconds-Current.WorldElapsedMilliseconds;
     LastWorldCombatSeconds=Now; WorldCombatFractionalMilliseconds=Delta-Consumed; return true;
 }

@@ -1350,6 +1350,16 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     { OutError=TEXT("Encounter recovery provider does not match its installed native callback source."); return false; }
     TGuardValue<bool> RecoveryEnabled(bPendingNativeRecovery,!RecoveryProvider.IsNone());
     TGuardValue<FName> RecoveryFactory(PendingNativeRecoveryProvider,RecoveryProvider);
+    // Opening source preparation is read-only. Retain the exact read stamp
+    // and publication revision until the owned action transaction begins.
+    if (WorldStore->IsWriteTransactionActive())
+    { OutError=TEXT("Encounter opening requires its own canonical transaction."); return false; }
+    auto* Definitions=UOGDefinitionLibrary::Get();
+    if (Definitions) Definitions->EnsureDiscovered();
+    const int64 AdmissionDefinitionRevision=Definitions?Definitions->GetRevision():-1;
+    FOGCanonicalReadStamp AdmissionStamp;
+    if (!WorldStore->TryGetCanonicalReadStamp(AdmissionStamp))
+    { OutError=TEXT("Cannot establish a committed encounter admission snapshot."); return false; }
     TUniquePtr<FOGTurnBattle> Candidate=MakeUnique<FOGTurnBattle>();
     FOGTurnBattleState DevelopedState = InitialState;
     const EOGCombatExecutionMode RequestedMode=InitialState.ExecutionMode;
@@ -1363,7 +1373,6 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     if (!FOGTurnFormationPresets::ApplyToOpening(*WorldStore, RulerId, DevelopedState, FormationError))
         UE_LOG(LogOfflineGame, Warning, TEXT("Turn formation could not be loaded. %s"), *FormationError);
     TArray<FOGNativePassiveBinding> NativePassives;
-    auto* Definitions=UOGDefinitionLibrary::Get();
     for (const auto& Unit:DevelopedState.Units)
     {
         if (const auto* Mechanism=FOGNativeCombatMechanisms::Find(Unit))
@@ -1450,12 +1459,23 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     if (RequestedMode!=EOGCombatExecutionMode::Turn && !Candidate->SetExecutionMode(RequestedMode,OutError)) return false;
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> CandidateConsumers;
     if (!PinEncounterDefinitions(*Candidate,CandidateConsumers,OutError)) return false;
-    if (!Candidate->ResolveNativeOpeningReactions(OutError)) return false;
-    FOGWorldEvent OpeningEvent;
-    if (!FOGCombatActionJournal::BuildEncounterStartedEvent(DevelopedState,Candidate->GetState(),
-        Candidate->GetLastNativeReactions(),RulerId,GetCanonicalWorldTick(),OpeningEvent,OutError)) return false;
+    FOGCanonicalReadStamp BeforeOpening;
+    if (!WorldStore->TryGetCanonicalReadStamp(BeforeOpening) || BeforeOpening!=AdmissionStamp ||
+        (Definitions && Definitions->GetRevision()!=AdmissionDefinitionRevision))
+    { OutError=TEXT("Canonical state or definitions changed during encounter admission."); return false; }
     if (!WorldStore->BeginTransaction(OutError)) return false;
     auto RollbackOpening=[&](){FString Ignored; WorldStore->RollbackTransaction(Ignored); return false;};
+    FOGCanonicalReadStamp OpeningStamp;
+    if (!WorldStore->TryGetActiveTransactionReadStamp(OpeningStamp) || OpeningStamp.TransactionDepth!=1 ||
+        OpeningStamp.DatabaseEpoch!=AdmissionStamp.DatabaseEpoch || OpeningStamp.LocalChanges!=AdmissionStamp.LocalChanges)
+    { OutError=TEXT("The opening transaction does not match the admitted state."); return RollbackOpening(); }
+    {
+        TGuardValue<bool> Evaluation(bEvaluatingCanonicalCombatTransaction,true);
+        if (!Candidate->ResolveNativeOpeningReactions(OutError)) return RollbackOpening();
+    }
+    FOGWorldEvent OpeningEvent;
+    if (!FOGCombatActionJournal::BuildEncounterStartedEvent(DevelopedState,Candidate->GetState(),
+        Candidate->GetLastNativeReactions(),RulerId,GetCanonicalWorldTick(),OpeningEvent,OutError)) return RollbackOpening();
     FOGNativeBattleOutcome OpeningOutcome;
     if (!WorldStore->AppendWorldEvent(OpeningEvent,OutError) ||
         !FOGCombatVitalityService(*WorldStore).Commit(DevelopedState,Candidate->GetState(),RulerId,OpeningEvent,OutError) ||
@@ -1536,11 +1556,11 @@ bool UOGGameCoreSubsystem::ApplyOwnedLuminousTurnAction(
     if (!IsInGameThread() || bSubmittingNativeAction) { OutError=TEXT("Native combat actions cannot reenter an active transaction."); return false; }
     TGuardValue<bool> Submitting(bSubmittingNativeAction,true);
     if(!bCoreReady || bReleasingCanonicalRuntime ||
-       !WorldStore || !WorldStore->IsOpen() ||
+       !WorldStore || !WorldStore->IsOpen() || WorldStore->IsWriteTransactionActive() ||
        !OwnedLuminousTurnBattle ||
        OwnedLuminousTurnBattle->GetState().Status!=EOGTurnBattleStatus::Running)
     {
-        OutError=TEXT("No active GameCore-owned Luminous encounter.");
+        OutError=TEXT("No active GameCore-owned encounter or available action transaction.");
         return false;
     }
     if (!Action.ActionId.IsValid() || CommittedNativeActionIds.Contains(Action.ActionId))
@@ -1551,21 +1571,21 @@ bool UOGGameCoreSubsystem::ApplyOwnedLuminousTurnAction(
     { OutError = TEXT("Wait for the current Turn interaction to finish."); return false; }
     const FOGTurnBattleState Before = OwnedLuminousTurnBattle->GetState();
     FOGTurnBattle Candidate = *OwnedLuminousTurnBattle;
+    if (!WorldStore->BeginTransaction(OutError)) return false;
+    auto RollbackAction=[&](){FString Ignored; WorldStore->RollbackTransaction(Ignored); return false;};
     FOGResolvedCombatAction CompleteAction;
-    if (!Candidate.ValidateResolvedAction(Action,CompleteAction,OutError)) return false;
-    if(!Candidate.ApplyResolvedAction(CompleteAction,OutError))
-        return false;
-
+    {
+        TGuardValue<bool> Evaluation(bEvaluatingCanonicalCombatTransaction,true);
+        if (!Candidate.ValidateResolvedAction(Action,CompleteAction,OutError) ||
+            !Candidate.ApplyResolvedAction(CompleteAction,OutError)) return RollbackAction();
+    }
     const int64 WorldTick = CanonicalClock
         ? CanonicalClock->GetCanonicalWorldTick()
         : -1;
     FOGWorldEvent ActionEvent;
     if(!FOGCombatActionJournal::BuildResolvedActionEvent(
          Before, Candidate.GetState(), CompleteAction, Candidate.GetLastNativeReactions(), ActiveCombatRulerId,
-         WorldTick, ActionEvent, OutError))
-        return false;
-    if (!WorldStore->BeginTransaction(OutError)) return false;
-    auto RollbackAction=[&](){FString Ignored; WorldStore->RollbackTransaction(Ignored); return false;};
+         WorldTick, ActionEvent, OutError)) return RollbackAction();
     FOGNativeBattleOutcome Outcome;
     if (!WorldStore->AppendWorldEvent(ActionEvent,OutError) ||
         !FOGCombatVitalityService(*WorldStore).Commit(Before,Candidate.GetState(),ActiveCombatRulerId,ActionEvent,OutError) ||

@@ -350,8 +350,11 @@ bool UOGGameCoreSubsystem::CommitRulerTurnCommand(const FOGEntityId& Participant
             }
     }
     FOGTurnBattle Candidate = *Battle;
-    if (!Candidate.ApplyRulerCommand(ActiveCombatRulerId, *Command, Offer->Targets, bField ? &Source : nullptr, Error))
-        return Rollback();
+    {
+        TGuardValue<bool> Evaluation(bEvaluatingCanonicalCombatTransaction,true);
+        if (!Candidate.ApplyRulerCommand(ActiveCombatRulerId, *Command, Offer->Targets, bField ? &Source : nullptr, Error))
+            return Rollback();
+    }
     if (Command->ResourceAmount > 0)
     {
         bool bFound = false;

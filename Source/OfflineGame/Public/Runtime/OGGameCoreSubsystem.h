@@ -343,8 +343,8 @@ private:
     FOGEntityId LastNativeBattleReceipt;
     FOGEntityId LastNativeOpeningReceipt;
     FOGNativeBattleOutcome LastNativeBattleOutcome;
-    bool CommitWorldCombatCandidate(FOGTurnBattle&& Candidate,FName Operation,const FOGResolvedCombatAction* Cause,
-        int32 StepIndex,bool PublishRootMotion,FString& Error);
+    bool ExecuteWorldCombatMutation(FName Operation,const FOGResolvedCombatAction* Cause,
+        int32 StepIndex,bool PublishRootMotion,TFunctionRef<bool(FOGTurnBattle&,FString&)> Execute,FString& Error);
     bool ValidateOwnedWorldParticipants(const FOGTurnBattleState& State,const FOGEntityId& Ruler,FString& Error) const;
     bool TickWorldCombat(float DeltaSeconds);
     FString LastWorldCombatClockError;
