@@ -260,4 +260,34 @@ bool FOGCanonicalOperationTransactionTest::RunTest(const FString&)
     TestTrue(TEXT("Rejected replay retains prior canonical state"),ReadTarget(Replayed) && Replayed==After);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGTransactionFrameIdentityTest,
+    "OfflineGame.Persistence.TransactionFrameSurvivesChildSavepoints",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGTransactionFrameIdentityTest::RunTest(const FString&)
+{
+    FVitalityFixture F;
+    if (!F.Open()) { AddError(F.Error); return false; }
+    FOGCanonicalTransactionFrame Root,Child,Sibling,After;
+    FOGCanonicalReadStamp BeforeReads,AfterReads;
+    TestFalse(TEXT("No frame outside transaction"),F.Store.TryGetActiveTransactionFrame(After));
+    if (!F.Store.BeginTransaction(F.Error) || !F.Store.TryGetActiveTransactionFrame(Root) ||
+        !F.Store.TryGetActiveTransactionReadStamp(BeforeReads)) return false;
+    if (!F.Store.BeginTransaction(F.Error) || !F.Store.TryGetActiveTransactionFrame(Child)) return false;
+    TestTrue(TEXT("Child differs from its parent"),Child!=Root && Child.Depth==2);
+    if (!F.Store.CommitTransaction(F.Error) || !F.Store.TryGetActiveTransactionFrame(After) ||
+        !F.Store.TryGetActiveTransactionReadStamp(AfterReads)) return false;
+    TestTrue(TEXT("Closing child preserves parent identity"),After==Root);
+    TestTrue(TEXT("Closing child invalidates read stamp"),BeforeReads!=AfterReads);
+    if (!F.Store.BeginTransaction(F.Error) || !F.Store.TryGetActiveTransactionFrame(Sibling)) return false;
+    TestTrue(TEXT("Sibling is a distinct frame"),Sibling!=Child && Sibling.Depth==Child.Depth);
+    if (!F.Store.RollbackTransaction(F.Error) || !F.Store.TryGetActiveTransactionFrame(After)) return false;
+    TestTrue(TEXT("Child rollback restores parent identity"),After==Root);
+    if (!F.Store.RollbackTransaction(F.Error)) return false;
+    TestFalse(TEXT("Rollback removes root frame"),F.Store.TryGetActiveTransactionFrame(After));
+    if (!F.Store.BeginTransaction(F.Error) || !F.Store.TryGetActiveTransactionFrame(After)) return false;
+    TestTrue(TEXT("New transaction cannot reuse root identity"),After!=Root);
+    if (!F.Store.CommitTransaction(F.Error)) return false;
+    TestFalse(TEXT("Commit removes root frame"),F.Store.TryGetActiveTransactionFrame(After));
+    return true;
+}
 #endif

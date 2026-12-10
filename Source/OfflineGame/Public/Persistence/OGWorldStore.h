@@ -32,6 +32,18 @@ struct FOGCanonicalReadStamp
     bool operator!=(const FOGCanonicalReadStamp& Other) const { return !(*this==Other); }
 };
 
+/** Connection-local identity of one live transaction/savepoint. Unlike the
+ * read stamp, its identity survives opening and closing child savepoints. */
+struct FOGCanonicalTransactionFrame
+{
+    uint64 DatabaseEpoch=0;
+    uint64 FrameId=0;
+    int32 Depth=0;
+    bool operator==(const FOGCanonicalTransactionFrame& Other) const
+    { return DatabaseEpoch==Other.DatabaseEpoch && FrameId==Other.FrameId && Depth==Other.Depth; }
+    bool operator!=(const FOGCanonicalTransactionFrame& Other) const { return !(*this==Other); }
+};
+
 class OFFLINEGAME_API IOGWorldStore
 {
 public:
@@ -48,6 +60,8 @@ public:
     virtual bool TryGetCanonicalReadStamp(FOGCanonicalReadStamp& Out) const { Out={}; return false; }
     /** Trusted action evaluation only. Never publish or cache this uncommitted projection. */
     virtual bool TryGetActiveTransactionReadStamp(FOGCanonicalReadStamp& Out) const { Out={}; return false; }
+    /** Stable frame identity for trusted multi-step writes; never persisted. */
+    virtual bool TryGetActiveTransactionFrame(FOGCanonicalTransactionFrame& Out) const { Out={}; return false; }
     /** Actual successful outer commits/autocommit only. Feed lifetime is independent of the Store pointer. */
     virtual TSharedPtr<FOGWorldStoreCommittedEvents> GetCommittedEventFeed() { return nullptr; }
     virtual bool BeginTransaction(FString& OutError) = 0;

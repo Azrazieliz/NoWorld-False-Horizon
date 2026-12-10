@@ -307,7 +307,7 @@ bool FOGCombatVitalityService::CaptureOwnedStatTransition(const FOGEntityId& Ent
     FOGOwnedVitalityTransition& Out,FString& Error) const
 {
     Out={};
-    if (!Entity.IsValid() || !Store.TryGetActiveTransactionReadStamp(Out.Stamp))
+    if (!Entity.IsValid() || !Store.TryGetActiveTransactionFrame(Out.Frame))
     { Error=TEXT("Owned vitality transition must capture its active canonical transaction."); return false; }
     Out.Origin=&Store; Out.Entity=Entity;
     // Preserve no-vitality historical/diagnostic rows. Do not invent a
@@ -332,10 +332,9 @@ bool FOGCombatVitalityService::CaptureOwnedStatTransition(const FOGEntityId& Ent
 bool FOGCombatVitalityService::AppendOwnedStatTransitionReceipt(const FOGOwnedVitalityTransition& Transition,
     const FOGEquipmentCatalog* Catalog,FOGWorldEvent& Receipt,FString& Error)
 {
-    FOGCanonicalReadStamp Now;
-    if (Transition.Origin!=&Store || !Store.TryGetActiveTransactionReadStamp(Now) ||
-        Now.DatabaseEpoch!=Transition.Stamp.DatabaseEpoch || Now.TransactionEpoch!=Transition.Stamp.TransactionEpoch ||
-        Now.TransactionDepth!=Transition.Stamp.TransactionDepth ||
+    FOGCanonicalTransactionFrame Now;
+    if (Transition.Origin!=&Store || !Store.TryGetActiveTransactionFrame(Now) ||
+        Now!=Transition.Frame ||
         !Receipt.EventId.IsValid() || Receipt.PrimaryEntity!=Transition.Entity || Receipt.WorldTick<0 ||
         !IsOwnedStatTransition(Receipt.EventType))
     { Error=TEXT("Owned stat transition receipt has lost its originating transaction or entity."); return false; }

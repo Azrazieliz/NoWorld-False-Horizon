@@ -657,10 +657,21 @@ bool FOGSQLiteWorldStore::TryGetActiveTransactionReadStamp(FOGCanonicalReadStamp
     return true;
 }
 
+bool FOGSQLiteWorldStore::TryGetActiveTransactionFrame(FOGCanonicalTransactionFrame& Out) const
+{
+    Out={};
+    if (!Database || !bTransactionActive || TransactionDepth<=0 ||
+        TransactionFrameIds.Num()!=TransactionDepth || sqlite3_get_autocommit(Database)) return false;
+    Out.DatabaseEpoch=DatabaseReadEpoch;
+    Out.FrameId=TransactionFrameIds.Last();
+    Out.Depth=TransactionDepth;
+    return true;
+}
+
 void FOGSQLiteWorldStore::Close()
 {
     ++DatabaseReadEpoch;
-    PendingCommittedEvents.Reset(); EventSavepoints.Reset();
+    PendingCommittedEvents.Reset(); EventSavepoints.Reset(); TransactionFrameIds.Reset();
     if (Database == nullptr)
     {
         DatabasePath.Reset();
@@ -1028,7 +1039,7 @@ bool FOGSQLiteWorldStore::BeginTransaction(FString& OutError)
 {
     if (bTransactionActive)
     {
-        if (TransactionDepth <= 0 || TransactionDepth == MAX_int32)
+        if (TransactionDepth <= 0 || TransactionDepth == MAX_int32 || TransactionFrameIds.Num()!=TransactionDepth)
         {
             OutError = TEXT("World-store transaction depth is invalid.");
             return false;
@@ -1036,6 +1047,7 @@ bool FOGSQLiteWorldStore::BeginTransaction(FString& OutError)
         const FString Sql = FString::Printf(TEXT("SAVEPOINT og_world_tx_%d;"), TransactionDepth + 1);
         if (!ExecuteSql(Sql, OutError)) return false;
         ++TransactionDepth; ++TransactionReadEpoch; EventSavepoints.Add(PendingCommittedEvents.Num());
+        TransactionFrameIds.Add(TransactionReadEpoch);
         return true;
     }
     if (!ExecuteSql(TEXT("BEGIN IMMEDIATE;"), OutError)) return false;
@@ -1043,6 +1055,7 @@ bool FOGSQLiteWorldStore::BeginTransaction(FString& OutError)
     bTransactionActive = true;
     ++TransactionReadEpoch;
     TransactionDepth = 1;
+    TransactionFrameIds.Reset(); TransactionFrameIds.Add(TransactionReadEpoch);
     return true;
 }
 
@@ -1058,11 +1071,12 @@ bool FOGSQLiteWorldStore::CommitTransaction(FString& OutError)
         const FString Sql = FString::Printf(TEXT("RELEASE SAVEPOINT og_world_tx_%d;"), TransactionDepth);
         if (!ExecuteSql(Sql, OutError)) return false;
         --TransactionDepth; ++TransactionReadEpoch; if (!EventSavepoints.IsEmpty()) EventSavepoints.Pop();
+        TransactionFrameIds.Pop();
         return true;
     }
     if (!ExecuteSql(TEXT("COMMIT;"), OutError)) return false;
     bTransactionActive = false;
-    TransactionDepth = 0; EventSavepoints.Reset();
+    TransactionDepth = 0; EventSavepoints.Reset(); TransactionFrameIds.Reset();
     auto Events=MoveTemp(PendingCommittedEvents); PendingCommittedEvents.Reset();
     if (CommittedFeed && !Events.IsEmpty()) CommittedFeed->Broadcast(Events);
     return true;
@@ -1073,7 +1087,7 @@ bool FOGSQLiteWorldStore::RollbackTransaction(FString& OutError)
     if (!bTransactionActive)
     {
         OutError.Reset();
-        TransactionDepth = 0; PendingCommittedEvents.Reset(); EventSavepoints.Reset();
+        TransactionDepth = 0; PendingCommittedEvents.Reset(); EventSavepoints.Reset(); TransactionFrameIds.Reset();
         return true;
     }
     if (TransactionDepth > 1)
@@ -1085,11 +1099,12 @@ bool FOGSQLiteWorldStore::RollbackTransaction(FString& OutError)
         if (!ExecuteSql(Sql, OutError)) return false;
         if (!EventSavepoints.IsEmpty()) PendingCommittedEvents.SetNum(EventSavepoints.Pop());
         --TransactionDepth; ++TransactionReadEpoch;
+        TransactionFrameIds.Pop();
         return true;
     }
     if (!ExecuteSql(TEXT("ROLLBACK;"), OutError)) return false;
     bTransactionActive = false;
-    TransactionDepth = 0; PendingCommittedEvents.Reset(); EventSavepoints.Reset();
+    TransactionDepth = 0; PendingCommittedEvents.Reset(); EventSavepoints.Reset(); TransactionFrameIds.Reset();
     return true;
 }
 

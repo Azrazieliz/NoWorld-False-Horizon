@@ -18,6 +18,7 @@ public:
     virtual bool IsWriteTransactionActive() const override { return bTransactionActive; }
     virtual bool TryGetCanonicalReadStamp(FOGCanonicalReadStamp& Out) const override;
     virtual bool TryGetActiveTransactionReadStamp(FOGCanonicalReadStamp& Out) const override;
+    virtual bool TryGetActiveTransactionFrame(FOGCanonicalTransactionFrame& Out) const override;
     virtual TSharedPtr<FOGWorldStoreCommittedEvents> GetCommittedEventFeed() override
     { if (!CommittedFeed) CommittedFeed=MakeShared<FOGWorldStoreCommittedEvents>(); return CommittedFeed; }
     virtual bool BeginTransaction(FString&) override;
@@ -432,4 +433,5 @@ private:
     TSharedPtr<FOGWorldStoreCommittedEvents> CommittedFeed;
     TArray<FOGWorldEvent> PendingCommittedEvents;
     TArray<int32> EventSavepoints;
+    TArray<uint64> TransactionFrameIds;
 };

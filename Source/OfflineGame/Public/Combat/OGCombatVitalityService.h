@@ -20,7 +20,7 @@ struct OFFLINEGAME_API FOGStoredCombatVitality
 struct OFFLINEGAME_API FOGOwnedVitalityTransition
 {
     const IOGWorldStore* Origin=nullptr;
-    FOGCanonicalReadStamp Stamp;
+    FOGCanonicalTransactionFrame Frame;
     FOGEntityId Entity;
     FOGStoredCombatVitality Prior;
     FOGLargeNumber ResolvedMaximumBefore;
