@@ -62,6 +62,9 @@ NAMES=[
 'OfflineGame.Combat.Persistence.HealthRollbackStaleWritesAndPersistentDefeat',
 'OfflineGame.Combat.Persistence.OnlyCanonicalLifeEpochAuthorizesRespawn',
 'OfflineGame.Combat.Persistence.EqualHpDoesNotAuthorizeStaleEncounter',
+'OfflineGame.Combat.Persistence.ExactSubProjectionHpSurvivesRestart',
+'OfflineGame.Combat.Numeric.ExactHpAndContributionsBelowDisplayResolution',
+'OfflineGame.Combat.Persistence.CanonicalInjuryReceiptAndRollback',
 'OfflineGame.Animation.SharedScene.DifferentOriginalDurations',
 'OfflineGame.Animation.SharedScene.InterruptionOwnership']
 
