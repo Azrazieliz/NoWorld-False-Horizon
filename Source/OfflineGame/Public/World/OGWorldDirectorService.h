@@ -11,6 +11,8 @@ struct FOGWorldDirectorScheduleRequest
     int64 EligibleSinceWorldTick = 0;
     int64 EarliestStartWorldTick = 0;
     int64 LatestStartWorldTick = 0;
+    TOptional<int64> PreferredStartWorldTick;
+    TOptional<int64> PreferredEndWorldTick;
     int64 ResolutionSeed = 0;
     FString DecisionProvenanceJson = TEXT("{}");
 };
@@ -19,6 +21,10 @@ struct FOGOfflineCatchupGovernorRequest
 {
     FOGEntityId ScopeEntityId;
     int64 CatchupWorldTick = 0;
+    /** A boundary shared by all proposals for the same catch-up, even if a later pump evaluates them. */
+    TOptional<int64> CatchupIntervalSequence;
+    /** The clock supplies all still-pending intervals for this scope so settled budgets can be retired. */
+    TOptional<TSet<int64>> PendingCatchupIntervals;
     int32 RequestedNewIrreversibleLossBps = 0;
     int32 MaxNewIrreversibleLossBps = 0;
     bool bCausallyLockedBeforeLogout = false;
@@ -31,6 +37,8 @@ struct FOGOfflineCatchupGovernorResult
     bool bApproved = false;
     bool bDeferred = false;
     int32 ApprovedIrreversibleLossBps = 0;
+    int32 CumulativeNewIrreversibleLossBps = 0;
+    FOGEntityId DecisionEventId;
 };
 
 /**
@@ -63,7 +71,8 @@ public:
     bool ActivateDueContent(
         const FOGEntityId& ScheduleId,
         int64 ObservedWorldTick,
-        FString& OutError);
+        FString& OutError,
+        bool bActivateAtObservation = false);
 
     bool CompleteSchedule(
         const FOGEntityId& ScheduleId,

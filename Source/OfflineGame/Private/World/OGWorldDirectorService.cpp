@@ -47,27 +47,37 @@ bool FOGWorldDirectorService::ValidateDecisionProvenance(
     }
 
     FString AuditReason;
+    const TSharedPtr<FJsonObject>* Inputs = nullptr;
+    const TSharedPtr<FJsonObject>* Versions = nullptr;
     if (!Object->TryGetStringField(
             TEXT("audit_reason"),
             AuditReason) ||
-        AuditReason.IsEmpty() ||
-        !Object->HasField(
-            TEXT("world_state_inputs")) ||
-        !Object->HasField(
-            TEXT("package_versions")))
+        AuditReason.TrimStartAndEnd().IsEmpty() ||
+        !Object->TryGetObjectField(TEXT("world_state_inputs"), Inputs) ||
+        !Object->TryGetObjectField(TEXT("package_versions"), Versions))
     {
         OutError =
             TEXT("World Director provenance requires audit_reason, world_state_inputs and package_versions.");
         return false;
     }
 
-    if (bComposedTemplate &&
-        !Object->HasField(
-            TEXT("participating_content_ids")))
+    if (bComposedTemplate)
     {
-        OutError =
-            TEXT("Composed World Director content requires participating_content_ids provenance.");
-        return false;
+        const TArray<TSharedPtr<FJsonValue>>* Participants = nullptr;
+        if (!Object->TryGetArrayField(TEXT("participating_content_ids"), Participants) || Participants->IsEmpty())
+        {
+            OutError = TEXT("Composed World Director content requires participating content IDs in its provenance.");
+            return false;
+        }
+        for (const auto& Participant : *Participants)
+        {
+            FString Id;
+            if (!Participant.IsValid() || !Participant->TryGetString(Id) || !FOGContentId(MoveTemp(Id)).IsValid())
+            {
+                OutError = TEXT("A composed World Director participant has an invalid content ID.");
+                return false;
+            }
+        }
     }
 
     return true;
@@ -82,12 +92,20 @@ bool FOGWorldDirectorService::ScheduleEligibleContent(
         FOGWorldDirectorScheduleRecord();
     OutError.Reset();
 
+    const bool bHasPreferred = Request.PreferredStartWorldTick.IsSet();
+    const int64 PreferredStart = bHasPreferred ? Request.PreferredStartWorldTick.GetValue() : Request.EarliestStartWorldTick;
+    const int64 PreferredEnd = Request.PreferredEndWorldTick.IsSet() ? Request.PreferredEndWorldTick.GetValue() : Request.LatestStartWorldTick;
     if (!Request.ContentId.IsValid() ||
+        (!Request.TemplateId.IsEmpty() && !Request.TemplateId.IsValid()) ||
         Request.EligibleSinceWorldTick < 0 ||
         Request.EarliestStartWorldTick <
             Request.EligibleSinceWorldTick ||
         Request.LatestStartWorldTick <
             Request.EarliestStartWorldTick ||
+        bHasPreferred != Request.PreferredEndWorldTick.IsSet() ||
+        PreferredStart < Request.EarliestStartWorldTick ||
+        PreferredEnd < PreferredStart ||
+        PreferredEnd > Request.LatestStartWorldTick ||
         !ValidateDecisionProvenance(
             Request.DecisionProvenanceJson,
             Request.TemplateId.IsValid(),
@@ -103,8 +121,7 @@ bool FOGWorldDirectorService::ScheduleEligibleContent(
 
     const uint64 Span =
         static_cast<uint64>(
-            Request.LatestStartWorldTick -
-            Request.EarliestStartWorldTick);
+            PreferredEnd - PreferredStart);
 
     FOGDeterministicRng Rng(
         static_cast<uint64>(
@@ -117,7 +134,7 @@ bool FOGWorldDirectorService::ScheduleEligibleContent(
                 (Span + 1ull);
 
     const int64 ScheduledStart =
-        Request.EarliestStartWorldTick +
+        PreferredStart +
         static_cast<int64>(Offset);
 
     FOGWorldDirectorScheduleRecord Schedule;
@@ -213,9 +230,12 @@ bool FOGWorldDirectorService::ScheduleEligibleContent(
     Event.bChronicleEligible =
         false;
     Event.PayloadJson = FString::Printf(
-        TEXT("{\"content\":\"%s\",\"template\":\"%s\",\"scheduled_start\":%lld,\"latest_start\":%lld,\"seed\":%lld,\"provenance\":%s}"),
+        TEXT("{\"content\":\"%s\",\"template\":\"%s\",\"earliest_start\":%lld,\"preferred_start\":%lld,\"preferred_end\":%lld,\"scheduled_start\":%lld,\"latest_start\":%lld,\"seed\":%lld,\"provenance\":%s}"),
         *Request.ContentId.ToString(),
         *Request.TemplateId.ToString(),
+        static_cast<long long>(Request.EarliestStartWorldTick),
+        static_cast<long long>(PreferredStart),
+        static_cast<long long>(PreferredEnd),
         static_cast<long long>(
             ScheduledStart),
         static_cast<long long>(
@@ -296,13 +316,15 @@ bool FOGWorldDirectorService::DelayScheduleWithinAuthoredBound(
         return false;
     }
 
-    if (NewStartWorldTick <
+    if ((Schedule.bHasEligibleSinceWorldTick && DecisionWorldTick < Schedule.EligibleSinceWorldTick) ||
+        DecisionWorldTick >= Schedule.ScheduledStartWorldTick ||
+        NewStartWorldTick <
             Schedule.ScheduledStartWorldTick ||
         NewStartWorldTick >
             Schedule.LatestStartWorldTick)
     {
         OutError =
-            TEXT("World Director delay exceeds the authored scheduling bound or moves backward.");
+            TEXT("A Director delay must be recorded before the prior due tick and stay within the authored bounds.");
         return false;
     }
 
@@ -376,7 +398,8 @@ bool FOGWorldDirectorService::DelayScheduleWithinAuthoredBound(
 bool FOGWorldDirectorService::ActivateDueContent(
     const FOGEntityId& ScheduleId,
     int64 ObservedWorldTick,
-    FString& OutError)
+    FString& OutError,
+    bool bActivateAtObservation)
 {
     OutError.Reset();
 
@@ -418,7 +441,7 @@ bool FOGWorldDirectorService::ActivateDueContent(
     }
 
     const int64 EffectiveStartTick =
-        Schedule.ScheduledStartWorldTick;
+        bActivateAtObservation ? ObservedWorldTick : Schedule.ScheduledStartWorldTick;
     Schedule.Status =
         FName(TEXT("active"));
 
@@ -445,10 +468,11 @@ bool FOGWorldDirectorService::ActivateDueContent(
         Unlock.EligibleWorldTick =
             Schedule.EligibleSinceWorldTick;
     }
-    Unlock.bHasReleasedWorldTick =
-        true;
-    Unlock.ReleasedWorldTick =
-        EffectiveStartTick;
+    if (!Unlock.bHasReleasedWorldTick)
+    {
+        Unlock.bHasReleasedWorldTick = true;
+        Unlock.ReleasedWorldTick = EffectiveStartTick;
+    }
 
     if (!Store.BeginTransaction(
             OutError))
@@ -547,12 +571,11 @@ bool FOGWorldDirectorService::CompleteSchedule(
         return false;
     }
 
-    if (!bFound ||
-        Schedule.Status !=
-            FName(TEXT("active")))
+    if (!bFound || Schedule.Status != FName(TEXT("active")) ||
+        (Schedule.bHasScheduledStartWorldTick && WorldTick < Schedule.ScheduledStartWorldTick))
     {
         OutError =
-            TEXT("Only active Director content can complete.");
+            TEXT("Only active Director content can complete at or after its scheduled start.");
         return false;
     }
 
@@ -638,6 +661,13 @@ bool FOGWorldDirectorService::RecordActiveSessionBoundary(
         return false;
     }
 
+    if (!Store.BeginTransaction(OutError)) return false;
+    auto Rollback = [&]()
+    {
+        FString Failure;
+        if (!Store.RollbackTransaction(Failure)) OutError += TEXT(" | Rollback: ") + Failure;
+        return false;
+    };
     bool bFound = false;
     FOGOfflineSimulationStateRecord State;
     if (!Store.TryReadOfflineSimulationState(
@@ -646,7 +676,7 @@ bool FOGWorldDirectorService::RecordActiveSessionBoundary(
             State,
             OutError))
     {
-        return false;
+        return Rollback();
     }
 
     if (!bFound)
@@ -667,16 +697,15 @@ bool FOGWorldDirectorService::RecordActiveSessionBoundary(
         {
             OutError =
                 TEXT("Active-session boundary cannot move canonical history backward.");
-            return false;
+            return Rollback();
         }
 
         State.LastActiveWorldTick =
             WorldTick;
     }
 
-    return Store.UpsertOfflineSimulationState(
-        State,
-        OutError);
+    if (!Store.UpsertOfflineSimulationState(State, OutError) || !Store.CommitTransaction(OutError)) return Rollback();
+    return true;
 }
 
 bool FOGWorldDirectorService::EvaluateOfflineCatchupGovernor(
@@ -690,6 +719,7 @@ bool FOGWorldDirectorService::EvaluateOfflineCatchupGovernor(
 
     if (!Request.ScopeEntityId.IsValid() ||
         Request.CatchupWorldTick < 0 ||
+        (Request.CatchupIntervalSequence.IsSet() && Request.CatchupIntervalSequence.GetValue() < 0) ||
         Request.RequestedNewIrreversibleLossBps < 0 ||
         Request.RequestedNewIrreversibleLossBps > 10000 ||
         Request.MaxNewIrreversibleLossBps < 0 ||
@@ -706,6 +736,13 @@ bool FOGWorldDirectorService::EvaluateOfflineCatchupGovernor(
         return false;
     }
 
+    if (!Store.BeginTransaction(OutError)) return false;
+    auto Rollback = [&]()
+    {
+        FString Failure;
+        if (!Store.RollbackTransaction(Failure)) OutError += TEXT(" | Rollback: ") + Failure;
+        return false;
+    };
     bool bFound = false;
     FOGOfflineSimulationStateRecord State;
     if (!Store.TryReadOfflineSimulationState(
@@ -714,14 +751,14 @@ bool FOGWorldDirectorService::EvaluateOfflineCatchupGovernor(
             State,
             OutError))
     {
-        return false;
+        return Rollback();
     }
 
     if (!bFound)
     {
         OutError =
             TEXT("Offline catch-up requires a previously recorded active-session boundary.");
-        return false;
+        return Rollback();
     }
 
     if (Request.CatchupWorldTick <
@@ -731,96 +768,119 @@ bool FOGWorldDirectorService::EvaluateOfflineCatchupGovernor(
     {
         OutError =
             TEXT("Offline catch-up tick cannot move canonical history backward.");
-        return false;
+        return Rollback();
     }
 
+    TSharedPtr<FJsonObject> PreviousDecision;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(State.GovernorStateJson), PreviousDecision) ||
+        !PreviousDecision.IsValid())
+    {
+        OutError = TEXT("The persisted offline governor state is not a JSON object.");
+        return Rollback();
+    }
+    const TCHAR* BudgetKey = TEXT("catchup_loss_budgets");
+    const FString Interval = Request.CatchupIntervalSequence.IsSet()
+        ? LexToString(Request.CatchupIntervalSequence.GetValue())
+        : FString(TEXT("world_tick:")) + LexToString(Request.CatchupWorldTick);
+    TSharedPtr<FJsonObject> Budgets = MakeShared<FJsonObject>();
+    const TSharedPtr<FJsonObject>* PreviousBudgets = nullptr;
+    if (PreviousDecision->HasField(BudgetKey))
+    {
+        if (!PreviousDecision->TryGetObjectField(BudgetKey, PreviousBudgets) || !PreviousBudgets || !PreviousBudgets->IsValid())
+        {
+            OutError = TEXT("The persisted offline loss budgets are invalid.");
+            return Rollback();
+        }
+        Budgets = *PreviousBudgets;
+    }
+    if (Request.PendingCatchupIntervals.IsSet() || !Request.CatchupIntervalSequence.IsSet())
+    {
+        TSet<FString> Retained { Interval };
+        if (Request.PendingCatchupIntervals.IsSet())
+            for (const int64 Pending : Request.PendingCatchupIntervals.GetValue())
+                Retained.Add(LexToString(Pending));
+        TArray<FString> Stale;
+        for (const auto& Entry : Budgets->Values)
+            if (!Retained.Contains(Entry.Key) &&
+                (Request.PendingCatchupIntervals.IsSet() || Entry.Key.StartsWith(TEXT("world_tick:")))) Stale.Add(Entry.Key);
+        for (const FString& Key : Stale) Budgets->RemoveField(Key);
+    }
+    int32 Spent = 0;
+    int32 Ceiling = Request.MaxNewIrreversibleLossBps;
+    if (Budgets->HasField(Interval))
+    {
+        const TSharedPtr<FJsonObject>* Budget = nullptr;
+        double SavedSpent = 0, SavedCeiling = 0;
+        if (!Budgets->TryGetObjectField(Interval, Budget) || !Budget || !Budget->IsValid() ||
+            !(*Budget)->TryGetNumberField(TEXT("spent_bps"), SavedSpent) ||
+            !(*Budget)->TryGetNumberField(TEXT("ceiling_bps"), SavedCeiling) ||
+            !FMath::IsFinite(SavedSpent) || !FMath::IsFinite(SavedCeiling) ||
+            SavedSpent < 0 || SavedSpent > 10000 || SavedCeiling < 0 || SavedCeiling > 10000 ||
+            FMath::FloorToDouble(SavedSpent) != SavedSpent || FMath::FloorToDouble(SavedCeiling) != SavedCeiling)
+        {
+            OutError = TEXT("The persisted catch-up loss budget is corrupt.");
+            return Rollback();
+        }
+        Spent = static_cast<int32>(SavedSpent);
+        Ceiling = FMath::Min(Ceiling, static_cast<int32>(SavedCeiling));
+    }
+
+    FOGOfflineCatchupGovernorResult Result;
     if (Request.bCausallyLockedBeforeLogout)
     {
-        OutResult.bApproved = true;
-        OutResult.ApprovedIrreversibleLossBps =
+        Result.bApproved = true;
+        Result.ApprovedIrreversibleLossBps =
             Request.RequestedNewIrreversibleLossBps;
     }
     else if (
         Request.bWouldCauseProtectedCatastrophicCollapse ||
-        Request.RequestedNewIrreversibleLossBps >
-            Request.MaxNewIrreversibleLossBps)
+        Request.RequestedNewIrreversibleLossBps > FMath::Max(0, Ceiling - Spent))
     {
-        OutResult.bDeferred = true;
-        OutResult.ApprovedIrreversibleLossBps = 0;
+        Result.bDeferred = true;
     }
     else
     {
-        OutResult.bApproved = true;
-        OutResult.ApprovedIrreversibleLossBps =
+        Result.bApproved = true;
+        Result.ApprovedIrreversibleLossBps =
             Request.RequestedNewIrreversibleLossBps;
+        Spent += Result.ApprovedIrreversibleLossBps;
     }
-
-    State.LastCatchupWorldTick =
-        Request.CatchupWorldTick;
-    State.GovernorStateJson = FString::Printf(
-        TEXT("{\"requested_new_loss_bps\":%d,\"max_new_loss_bps\":%d,\"approved_loss_bps\":%d,\"causally_locked\":%s,\"protected_catastrophic_collapse\":%s,\"deferred\":%s,\"decision_state\":%s}"),
-        Request.RequestedNewIrreversibleLossBps,
-        Request.MaxNewIrreversibleLossBps,
-        OutResult.ApprovedIrreversibleLossBps,
-        Request.bCausallyLockedBeforeLogout
-            ? TEXT("true")
-            : TEXT("false"),
-        Request.bWouldCauseProtectedCatastrophicCollapse
-            ? TEXT("true")
-            : TEXT("false"),
-        OutResult.bDeferred
-            ? TEXT("true")
-            : TEXT("false"),
-        *Request.DecisionStateJson);
-
-    if (!Store.BeginTransaction(
-            OutError))
+    Result.CumulativeNewIrreversibleLossBps = Spent;
+    // A risk-free action or a causally locked effect must not set the cap for newly generated losses.
+    if (!Request.bCausallyLockedBeforeLogout && Request.RequestedNewIrreversibleLossBps > 0)
     {
-        return false;
+        auto Budget = MakeShared<FJsonObject>();
+        Budget->SetNumberField(TEXT("spent_bps"), Spent);
+        Budget->SetNumberField(TEXT("ceiling_bps"), Ceiling);
+        Budgets->SetObjectField(Interval, Budget);
     }
 
-    if (!Store.UpsertOfflineSimulationState(
-            State,
-            OutError))
-    {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
-        return false;
-    }
-
+    auto Decision = MakeShared<FJsonObject>();
+    Decision->SetStringField(TEXT("catchup_interval"), Interval);
+    Decision->SetNumberField(TEXT("requested_new_loss_bps"), Request.RequestedNewIrreversibleLossBps);
+    Decision->SetNumberField(TEXT("max_new_loss_bps"), Ceiling);
+    Decision->SetNumberField(TEXT("approved_loss_bps"), Result.ApprovedIrreversibleLossBps);
+    Decision->SetNumberField(TEXT("cumulative_new_loss_bps"), Spent);
+    Decision->SetBoolField(TEXT("causally_locked"), Request.bCausallyLockedBeforeLogout);
+    Decision->SetBoolField(TEXT("protected_catastrophic_collapse"), Request.bWouldCauseProtectedCatastrophicCollapse);
+    Decision->SetBoolField(TEXT("deferred"), Result.bDeferred);
+    TSharedPtr<FJsonObject> DecisionState;
+    FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Request.DecisionStateJson), DecisionState);
+    Decision->SetObjectField(TEXT("decision_state"), DecisionState);
     FOGWorldEvent Event;
-    Event.EventId =
-        FOGEntityId::NewId();
-    Event.EventType =
-        FName(TEXT("world_director.offline_catchup_governed"));
-    Event.WorldTick =
-        Request.CatchupWorldTick;
-    Event.PrimaryEntity =
-        Request.ScopeEntityId;
-    Event.bChronicleEligible =
-        false;
-    Event.PayloadJson =
-        State.GovernorStateJson;
+    Event.EventId = FOGEntityId::NewId();
+    Event.EventType = TEXT("world_director.offline_catchup_governed");
+    Event.WorldTick = Request.CatchupWorldTick;
+    Event.PrimaryEntity = Request.ScopeEntityId;
+    FJsonSerializer::Serialize(Decision, TJsonWriterFactory<>::Create(&Event.PayloadJson));
+    Decision->SetObjectField(BudgetKey, Budgets);
+    State.LastCatchupWorldTick = Request.CatchupWorldTick;
+    State.GovernorStateJson.Reset();
+    FJsonSerializer::Serialize(Decision, TJsonWriterFactory<>::Create(&State.GovernorStateJson));
 
-    if (!Store.AppendWorldEvent(
-            Event,
-            OutError))
-    {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
-        return false;
-    }
-
-    if (!Store.CommitTransaction(
-            OutError))
-    {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
-        return false;
-    }
-
+    if (!Store.UpsertOfflineSimulationState(State, OutError) || !Store.AppendWorldEvent(Event, OutError) ||
+        !Store.CommitTransaction(OutError)) return Rollback();
+    Result.DecisionEventId = Event.EventId;
+    OutResult = Result;
     return true;
 }

@@ -6,9 +6,11 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Dom/JsonObject.h"
 #include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
+#include "Serialization/JsonSerializer.h"
 
 namespace
 {
@@ -44,6 +46,111 @@ FString ValidDirectorProvenance(
         TEXT("\"participating_content_ids\":[\"test:character.alpha\"]}"),
         Reason);
 }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FOGCanonicalOfflineCatchupBudgetTest,
+    "OfflineGame.Core.Clock.CatchupLossBudgetSurvivesRetryAndRestart",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGCanonicalOfflineCatchupBudgetTest::RunTest(const FString&)
+{
+    const FString Directory=MakeRealityTimeTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory,true);
+    const FString Database=FPaths::Combine(Directory,TEXT("catchup-budget.db"));
+    FOGSQLiteWorldStore Store;
+    FString Error;
+    const FOGEntityId Scope=FOGEntityId::NewId(), OtherScope=FOGEntityId::NewId();
+    if (!TestTrue(TEXT("Create isolated sovereign scopes"), Store.Open(Database,Error) &&
+        PersistDirectorScope(Store,Scope,Error) && PersistDirectorScope(Store,OtherScope,Error))) return false;
+    FOGCanonicalClockPolicy Policy;
+    Policy.PolicyId=TEXT("test.clock"); Policy.Version=1; Policy.RateDenominator=1;
+    Policy.WorldRateNumerator=2; Policy.RulerRateNumerator=1; Policy.OfflineRateNumerator=1;
+    Policy.TurnLocalRateDivisor=2; Policy.MaxDueActionsPerPump=1;
+    Policy.CalendarId=FOGContentId(TEXT("test:calendar.clock")); Policy.LocalTicksPerDay=1; Policy.DaysPerMonth=1;
+    FOGWorldDirectorService Director(Store);
+    const FName Key=TEXT("test.catchup_budget");
+    const FOGContentId First(TEXT("test:budget.first")), Deferred(TEXT("test:budget.deferred")),
+        Other(TEXT("test:budget.other")), Locked(TEXT("test:budget.locked")), Next(TEXT("test:budget.next"));
+    TArray<FOGContentId> Committed;
+    bool bInjectFailure=true;
+    auto Resolver=[&](IOGWorldStore&,const FOGWorldDirectorScheduleRecord& Schedule,int64,bool bOffline,
+        FString& Outcome,FString& Failure)
+    {
+        if (bInjectFailure)
+        { bInjectFailure=false; Failure=TEXT("Injected consequence failure"); return false; }
+        TestEqual(TEXT("A deferred event executes only during active progression"),bOffline,Schedule.ContentId!=Deferred);
+        Committed.Add(Schedule.ContentId);
+        Outcome=TEXT("{}");
+        return true;
+    };
+    auto Register=[&](FOGCanonicalClockRuntime& Clock, const FOGContentId& Id,const FOGEntityId& Owner,
+        int64 Tick,int32 Loss,bool bLocked)
+    {
+        FOGWorldDirectorScheduleRequest Request;
+        Request.ContentId=Id; Request.EarliestStartWorldTick=Tick; Request.LatestStartWorldTick=Tick;
+        Request.DecisionProvenanceJson=ValidDirectorProvenance(TEXT("cumulative budget fixture"));
+        FOGWorldDirectorScheduleRecord Schedule;
+        return Director.ScheduleEligibleContent(Request,Schedule,Error) &&
+            Clock.RegisterDueAction(Schedule.ScheduleId,Key,Owner,Loss,1500,bLocked,false,Error);
+    };
+    auto CheckGovernor=[&](int32 Count,int64 Cumulative,int32 Reports)
+    {
+        TArray<FOGWorldEvent> Decisions;
+        TArray<FOGReportRecord> Inbox;
+        FOGOfflineSimulationStateRecord Snapshot; bool Found=false;
+        TestTrue(TEXT("Read canonical governor evidence"),
+            Store.ListWorldEvents(Scope,TEXT("world_director.offline_catchup_governed"),false,20,Decisions,Error) &&
+            Store.ListReportsByOwner(Scope,Inbox,Error) &&
+            Store.TryReadOfflineSimulationState(Scope,Found,Snapshot,Error) && Found);
+        TestEqual(TEXT("Only committed decisions entered the event history"),Decisions.Num(),Count);
+        TestEqual(TEXT("Deferred entry creates exactly one active report"),Inbox.Num(),Reports);
+        if (Count>0)
+        {
+            TSharedPtr<FJsonObject> Audit;
+            double Spent=-1;
+            TestTrue(TEXT("Read the persisted aggregate loss"),
+                FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Snapshot.GovernorStateJson),Audit) && Audit &&
+                Audit->TryGetNumberField(TEXT("cumulative_new_loss_bps"),Spent));
+            TestEqual(TEXT("Canonical consumed budget matches executed nonexempt losses"),Spent,static_cast<double>(Cumulative));
+        }
+    };
+    {
+        FOGCanonicalClockRuntime Clock(Store);
+        if (!TestTrue(TEXT("Initialize clock and register independent due losses"),Clock.LoadOrCreate(Policy,0,Error) &&
+            Register(Clock,First,Scope,1,1000,false) && Register(Clock,Deferred,Scope,2,1000,false) &&
+            Register(Clock,Other,OtherScope,3,1000,false) && Register(Clock,Locked,Scope,4,3000,true) &&
+            Register(Clock,Next,Scope,10,1000,false))) return false;
+        Clock.RegisterResolver(Key,Resolver);
+        TestFalse(TEXT("Failed consequence rolls back tentative budget and receipt"),Clock.CatchupOffline(1,Error));
+        CheckGovernor(0,0,0);
+        if (!TestTrue(TEXT("Retry first loss in its existing catch-up interval"),Clock.CatchupOffline(1,Error))) return false;
+        CheckGovernor(1,1000,0);
+    }
+    Store.Close();
+    if (!TestTrue(TEXT("Reopen canonical catch-up mid-interval"),Store.Open(Database,Error))) return false;
+    {
+        FOGCanonicalClockRuntime Clock(Store);
+        if (!TestTrue(TEXT("Recover the same open offline interval"),Clock.LoadOrCreate(Policy,1,Error))) return false;
+        Clock.RegisterResolver(Key,Resolver);
+        if (!TestTrue(TEXT("A new due action cannot spend the same scope's remaining budget twice"),
+            Clock.CatchupOffline(2,Error))) return false;
+        CheckGovernor(2,1000,1);
+        TestTrue(TEXT("Over-budget resolver has not run offline"),!Committed.Contains(Deferred));
+        if (!TestTrue(TEXT("Another sovereign scope retains its own budget"),Clock.CatchupOffline(3,Error))) return false;
+        TestTrue(TEXT("Independent scope resolved"),Committed.Contains(Other));
+        if (!TestTrue(TEXT("Pre-logout causal lock stays exempt"),Clock.CatchupOffline(4,Error))) return false;
+        CheckGovernor(3,1000,1);
+        TestTrue(TEXT("Pre-logout locked resolver ran"),Committed.Contains(Locked));
+        if (!TestTrue(TEXT("Anchor active time without triggering irreversible collapse"),Clock.PumpOnline(1.0,4,Error))) return false;
+        TestTrue(TEXT("Anchor alone does not resolve a deferred crisis"),!Committed.Contains(Deferred));
+        if (!TestTrue(TEXT("Resume through an actual active clock step"),Clock.PumpOnline(1.0015,5,Error))) return false;
+        TestTrue(TEXT("The deferred resolver ran during the active session"),Committed.Contains(Deferred));
+        if (!TestTrue(TEXT("The next distinct catch-up gets a new budget"),Clock.CatchupOffline(12,Error))) return false;
+        CheckGovernor(4,1000,1);
+        TestTrue(TEXT("A new interval can commit genuinely caused loss"),Committed.Contains(Next));
+    }
+    Store.Close(); IFileManager::Get().DeleteDirectory(*Directory,false,true);
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -634,6 +741,8 @@ bool FOGWorldDirectorDeterminismAndBoundsTest::RunTest(
     Request.EligibleSinceWorldTick = 100;
     Request.EarliestStartWorldTick = 120;
     Request.LatestStartWorldTick = 180;
+    Request.PreferredStartWorldTick = 140;
+    Request.PreferredEndWorldTick = 145;
     Request.ResolutionSeed = 0x5A17;
     Request.DecisionProvenanceJson =
         ValidDirectorProvenance(
@@ -641,6 +750,13 @@ bool FOGWorldDirectorDeterminismAndBoundsTest::RunTest(
 
     FOGWorldDirectorScheduleRecord First;
     FOGWorldDirectorScheduleRecord Second;
+    auto UnboundedPreference=Request;
+    UnboundedPreference.PreferredEndWorldTick=181;
+    TestFalse(TEXT("Reject a preferred window outside authored hard bounds"),
+        Director.ScheduleEligibleContent(UnboundedPreference,First,Error));
+    UnboundedPreference.PreferredEndWorldTick.Reset();
+    TestFalse(TEXT("Reject a partial preferred window"),
+        Director.ScheduleEligibleContent(UnboundedPreference,First,Error));
     TestTrue(
         TEXT("Schedule first deterministic Director decision"),
         Director.ScheduleEligibleContent(
@@ -659,13 +775,18 @@ bool FOGWorldDirectorDeterminismAndBoundsTest::RunTest(
         First.ScheduledStartWorldTick,
         Second.ScheduledStartWorldTick);
     TestTrue(
-        TEXT("Scheduled start respects earliest authored bound"),
+        TEXT("Initial placement respects start of the distinct preferred window"),
         First.ScheduledStartWorldTick >=
-            Request.EarliestStartWorldTick);
+            Request.PreferredStartWorldTick.GetValue());
     TestTrue(
-        TEXT("Scheduled start respects latest authored bound"),
+        TEXT("Initial placement respects end of the distinct preferred window"),
         First.ScheduledStartWorldTick <=
-            Request.LatestStartWorldTick);
+            Request.PreferredEndWorldTick.GetValue());
+    TArray<FOGWorldEvent> SchedulingEvents;
+    TestTrue(TEXT("Original authored bounds remain durable for decision replay"),
+        Store.ListWorldEvents(First.ScheduleId,TEXT("world_director.scheduled"),false,10,SchedulingEvents,Error) &&
+        SchedulingEvents.Num()==1 && SchedulingEvents[0].PayloadJson.Contains(TEXT("\"preferred_start\":140")) &&
+        SchedulingEvents[0].PayloadJson.Contains(TEXT("\"preferred_end\":145")));
 
     TestFalse(
         TEXT("Director cannot delay beyond authored latest-start bound"),

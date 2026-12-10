@@ -548,9 +548,13 @@ bool FOGSQLiteWorldStore::UpsertContentUnlockState(
         ") VALUES(?, ?, ?, ?, ?) "
         "ON CONFLICT(content_id) DO UPDATE SET "
         "state = excluded.state, "
-        "eligible_world_tick = excluded.eligible_world_tick, "
-        "released_world_tick = excluded.released_world_tick, "
-        "state_json = excluded.state_json;";
+        "eligible_world_tick = COALESCE(content_unlock_state.eligible_world_tick, excluded.eligible_world_tick), "
+        "released_world_tick = COALESCE(content_unlock_state.released_world_tick, excluded.released_world_tick), "
+        "state_json = excluded.state_json "
+        "WHERE COALESCE(content_unlock_state.eligible_world_tick, excluded.eligible_world_tick) IS NULL "
+        "OR COALESCE(content_unlock_state.released_world_tick, excluded.released_world_tick) IS NULL "
+        "OR COALESCE(content_unlock_state.eligible_world_tick, excluded.eligible_world_tick) "
+        "<= COALESCE(content_unlock_state.released_world_tick, excluded.released_world_tick);";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -592,14 +596,16 @@ bool FOGSQLiteWorldStore::UpsertContentUnlockState(
         sqlite3_step(Statement) ==
             SQLITE_DONE;
 
-    if (!bSucceeded)
+    const bool bUpdated = bSucceeded && sqlite3_changes(Database) == 1;
+    if (!bUpdated)
     {
         OutError =
-            LastError(TEXT("Upsert content unlock state"));
+            bSucceeded ? TEXT("Content eligibility cannot postdate its first release.") :
+                LastError(TEXT("Upsert content unlock state"));
     }
 
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    return bUpdated;
 }
 
 bool FOGSQLiteWorldStore::TryReadContentUnlockState(
@@ -732,7 +738,9 @@ bool FOGSQLiteWorldStore::UpsertOfflineSimulationState(
         "ON CONFLICT(scope_entity_id) DO UPDATE SET "
         "last_active_world_tick = excluded.last_active_world_tick, "
         "last_catchup_world_tick = excluded.last_catchup_world_tick, "
-        "governor_state_json = excluded.governor_state_json;";
+        "governor_state_json = excluded.governor_state_json "
+        "WHERE excluded.last_active_world_tick >= offline_simulation_state.last_active_world_tick "
+        "AND excluded.last_catchup_world_tick >= offline_simulation_state.last_catchup_world_tick;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -768,14 +776,16 @@ bool FOGSQLiteWorldStore::UpsertOfflineSimulationState(
         sqlite3_step(Statement) ==
             SQLITE_DONE;
 
-    if (!bSucceeded)
+    const bool bUpdated = bSucceeded && sqlite3_changes(Database) == 1;
+    if (!bUpdated)
     {
         OutError =
-            LastError(TEXT("Upsert offline simulation state"));
+            bSucceeded ? TEXT("Offline simulation history cannot move backward.") :
+                LastError(TEXT("Upsert offline simulation state"));
     }
 
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    return bUpdated;
 }
 
 bool FOGSQLiteWorldStore::TryReadOfflineSimulationState(

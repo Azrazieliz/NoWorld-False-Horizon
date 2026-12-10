@@ -73,7 +73,9 @@ private:
         int32 MaximumLossBps = 0;
         bool bCausallyLocked = false;
         bool bProtectedCollapse = false;
-        bool bOfflinePending = false;
+        /** Sequence zero identifies pending records which predate cumulative budgets. */
+        TOptional<int64> OfflineCatchupInterval;
+        bool bDeferredUntilActive = false;
     };
     bool StageDueAction(TArray<FDueAction>& Candidate,const FOGEntityId& ScheduleId,FName Key,
         const FOGEntityId& ScopeId,int32 Loss,int32 MaxLoss,bool bLocked,bool bProtected,FString& OutError);
@@ -81,7 +83,7 @@ private:
         const TArray<FDueAction>& Actions, FString& OutError);
     bool Save(const FOGCanonicalClockState& Candidate, int64 UtcAnchor, FString& OutError);
     bool AdvanceSource(int64 Milliseconds, int64 Numerator, int64 UtcAnchor, bool bOffline, FString& OutError);
-    bool DrainDueActions(bool bOffline, FString& OutError);
+    bool DrainDueActions(bool bCanResolveDeferred, FString& OutError);
     IOGWorldStore& Store;
     FOGWorldDirectorService Director;
     FOGCanonicalClockPolicy Policy;
@@ -89,6 +91,7 @@ private:
     TArray<FDueAction> DueActions;
     TMap<FName, FOGCanonicalDueActionResolver> Resolvers;
     int64 LastUtcMilliseconds = 0;
+    int64 LastCatchupIntervalSequence = 0;
     uint64 CommitRevision = 0;
     double LastMonotonicSeconds = 0;
     double OnlineFractionalMilliseconds = 0;
@@ -96,5 +99,6 @@ private:
     bool bHasOnlineAnchor = false;
     bool bLoaded = false;
     bool bPaused = false;
+    bool bHasOpenCatchupInterval = false;
     bool bDrainingDueActions = false;
 };

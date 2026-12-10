@@ -3,6 +3,7 @@
 #include "Dom/JsonObject.h"
 #include "Misc/FileHelper.h"
 #include "Containers/UnrealString.h"
+#include "Runtime/OGReportService.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 #include "World/OGWorldTimeService.h"
@@ -120,6 +121,8 @@ bool FOGCanonicalClockRuntime::LoadOrCreate(const FOGCanonicalClockPolicy& InPol
     if (!Store.TryReadEntity(ClockEntityId(), bFound, Kind, Json, Created, OutError)) return false;
     Policy = InPolicy;
     DueActions.Reset();
+    LastCatchupIntervalSequence = 0;
+    bHasOpenCatchupInterval = false;
     State = FOGCanonicalClockState();
     State.RateDenominator = Policy.RateDenominator;
     if (bFound)
@@ -134,6 +137,13 @@ bool FOGCanonicalClockRuntime::LoadOrCreate(const FOGCanonicalClockPolicy& InPol
             !ReadInteger(Object, TEXT("fractional_numerator"), State.FractionalNumerator, OutError) ||
             !ReadInteger(Object, TEXT("last_utc_milliseconds"), LastUtcMilliseconds, OutError))
         { if (OutError.IsEmpty()) OutError = TEXT("Persisted canonical clock record is invalid."); return false; }
+        if (Object->HasField(TEXT("last_catchup_interval")) || Object->HasField(TEXT("catchup_interval_open")))
+        {
+            if (!ReadInteger(Object, TEXT("last_catchup_interval"), LastCatchupIntervalSequence, OutError) ||
+                !Object->TryGetBoolField(TEXT("catchup_interval_open"), bHasOpenCatchupInterval) ||
+                (bHasOpenCatchupInterval && LastCatchupIntervalSequence == 0))
+            { if (OutError.IsEmpty()) OutError = TEXT("Invalid canonical catch-up interval state."); return false; }
+        }
         // Imported worlds retain their exact authored rates/residue until an explicit migration.
         State.RateDenominator = Policy.RateDenominator;
         if (State.FractionalNumerator >= State.RateDenominator)
@@ -148,6 +158,7 @@ bool FOGCanonicalClockRuntime::LoadOrCreate(const FOGCanonicalClockPolicy& InPol
             FDueAction Action;
             FString Key;
             int64 Loss = 0, MaxLoss = 0;
+            bool bOfflinePending = false;
             if (!Value->TryGetObject(Entry) || !ReadId(*Entry, TEXT("schedule_id"), Action.ScheduleId, OutError) ||
                 !ReadId(*Entry, TEXT("scope_id"), Action.ScopeId, OutError) ||
                 !(*Entry)->TryGetStringField(TEXT("resolver_key"), Key) || Key.IsEmpty() ||
@@ -155,8 +166,27 @@ bool FOGCanonicalClockRuntime::LoadOrCreate(const FOGCanonicalClockPolicy& InPol
                 !ReadInteger(*Entry, TEXT("maximum_loss_bps"), MaxLoss, OutError) || Loss > 10000 || MaxLoss > 10000 ||
                 !(*Entry)->TryGetBoolField(TEXT("causally_locked"), Action.bCausallyLocked) ||
                 !(*Entry)->TryGetBoolField(TEXT("protected_collapse"), Action.bProtectedCollapse) ||
-                !(*Entry)->TryGetBoolField(TEXT("offline_pending"), Action.bOfflinePending) || Seen.Contains(Action.ScheduleId))
+                !(*Entry)->TryGetBoolField(TEXT("offline_pending"), bOfflinePending) || Seen.Contains(Action.ScheduleId))
             { if (OutError.IsEmpty()) OutError = TEXT("Invalid canonical due registry entry."); return false; }
+            if ((*Entry)->HasField(TEXT("deferred_until_active")) &&
+                !(*Entry)->TryGetBoolField(TEXT("deferred_until_active"), Action.bDeferredUntilActive))
+            { OutError = TEXT("Invalid deferred due action state."); return false; }
+            if ((*Entry)->HasField(TEXT("offline_catchup_interval")))
+            {
+                int64 Interval = 0;
+                if (!bOfflinePending || Action.bDeferredUntilActive ||
+                    !ReadInteger(*Entry, TEXT("offline_catchup_interval"), Interval, OutError) ||
+                    Interval > LastCatchupIntervalSequence)
+                { if (OutError.IsEmpty()) OutError = TEXT("Invalid due action catch-up interval."); return false; }
+                Action.OfflineCatchupInterval = Interval;
+            }
+            else if (bOfflinePending)
+            {
+                if (Action.bDeferredUntilActive)
+                { OutError = TEXT("A deferred action cannot still be pending in an offline interval."); return false; }
+                // Earlier versions stored only the latest per-action decision. They cannot prove an unused balance.
+                Action.OfflineCatchupInterval = 0;
+            }
             Seen.Add(Action.ScheduleId);
             Action.ResolverKey = FName(*Key);
             Action.RequestedLossBps = static_cast<int32>(Loss);
@@ -182,6 +212,8 @@ bool FOGCanonicalClockRuntime::PersistClockRecord(const FOGCanonicalClockState& 
     Integer(Object, TEXT("world_tick"), Candidate.CurrentWorldTick);
     Integer(Object, TEXT("fractional_numerator"), Candidate.FractionalNumerator);
     Integer(Object, TEXT("last_utc_milliseconds"), UtcAnchor);
+    Integer(Object, TEXT("last_catchup_interval"), LastCatchupIntervalSequence);
+    Object->SetBoolField(TEXT("catchup_interval_open"), bHasOpenCatchupInterval);
     Object->SetObjectField(TEXT("policy"), WritePolicy(Policy));
     TArray<TSharedPtr<FJsonValue>> Entries;
     for (const FDueAction& Action : Actions)
@@ -194,7 +226,10 @@ bool FOGCanonicalClockRuntime::PersistClockRecord(const FOGCanonicalClockState& 
         Integer(Entry, TEXT("maximum_loss_bps"), Action.MaximumLossBps);
         Entry->SetBoolField(TEXT("causally_locked"), Action.bCausallyLocked);
         Entry->SetBoolField(TEXT("protected_collapse"), Action.bProtectedCollapse);
-        Entry->SetBoolField(TEXT("offline_pending"), Action.bOfflinePending);
+        Entry->SetBoolField(TEXT("offline_pending"), Action.OfflineCatchupInterval.IsSet());
+        if (Action.OfflineCatchupInterval.IsSet())
+            Integer(Entry, TEXT("offline_catchup_interval"), Action.OfflineCatchupInterval.GetValue());
+        Entry->SetBoolField(TEXT("deferred_until_active"), Action.bDeferredUntilActive);
         Entries.Add(MakeShared<FJsonValueObject>(Entry));
     }
     Object->SetArrayField(TEXT("due_actions"), Entries);
@@ -225,23 +260,44 @@ bool FOGCanonicalClockRuntime::AdvanceSource(int64 Milliseconds, int64 Numerator
     if (!bLoaded) { OutError = TEXT("Canonical clock is unavailable."); return false; }
     FOGCanonicalClockState Candidate;
     if (!FOGCanonicalClockAccumulator::Advance(State, Milliseconds, Numerator, Candidate, OutError)) return false;
+    const int64 NewUtcAnchor = FMath::Max(UtcAnchor, LastUtcMilliseconds);
+    const bool bCanResolveDeferred = !bOffline && Candidate.CurrentWorldTick > State.CurrentWorldTick;
     const TArray<FDueAction> PreviousActions = DueActions;
+    const int64 PreviousInterval = LastCatchupIntervalSequence;
+    const bool bPreviousOpen = bHasOpenCatchupInterval;
+    auto Restore = [&]()
+    {
+        DueActions = PreviousActions;
+        LastCatchupIntervalSequence = PreviousInterval;
+        bHasOpenCatchupInterval = bPreviousOpen;
+        return false;
+    };
     if (bOffline)
     {
+        if (!bHasOpenCatchupInterval)
+        {
+            if (LastCatchupIntervalSequence == MAX_int64)
+            { OutError = TEXT("Canonical catch-up interval history is exhausted."); return false; }
+            ++LastCatchupIntervalSequence;
+            bHasOpenCatchupInterval = true;
+        }
         for (auto& Action : DueActions)
         {
+            if (Action.OfflineCatchupInterval.IsSet() || Action.bDeferredUntilActive) continue;
             bool bFound = false;
             FOGWorldDirectorScheduleRecord Schedule;
             if (!Store.TryReadWorldDirectorSchedule(Action.ScheduleId, bFound, Schedule, OutError))
-            { DueActions = PreviousActions; return false; }
+                return Restore();
             if (bFound && Schedule.bHasScheduledStartWorldTick && Schedule.ScheduledStartWorldTick <= Candidate.CurrentWorldTick &&
-                (Schedule.Status == FName(TEXT("scheduled")) || Schedule.Status == FName(TEXT("active")))) Action.bOfflinePending = true;
+                (Schedule.Status == FName(TEXT("scheduled")) || Schedule.Status == FName(TEXT("active"))))
+                Action.OfflineCatchupInterval = LastCatchupIntervalSequence;
         }
     }
-    if (!Save(Candidate, FMath::Max(UtcAnchor, LastUtcMilliseconds), OutError))
-    { DueActions = PreviousActions; return false; }
+    else if (bCanResolveDeferred) bHasOpenCatchupInterval = false;
+    if (!Save(Candidate, NewUtcAnchor, OutError))
+        return Restore();
     // Elapsed time is committed once; each due resolution has its own atomic transaction.
-    return DrainDueActions(bOffline, OutError);
+    return DrainDueActions(bCanResolveDeferred, OutError);
 }
 
 bool FOGCanonicalClockRuntime::PumpOnline(double NowMonotonicSeconds, int64 NowUtcMilliseconds, FString& OutError)
@@ -288,17 +344,20 @@ bool FOGCanonicalClockRuntime::RecordBoundary(int64 NowUtcMilliseconds, FString&
     // The clock UTC anchor and every registered scope boundary describe the
     // same active-session observation. Publish them as one durable transition.
     const int64 Anchor=FMath::Max(NowUtcMilliseconds,LastUtcMilliseconds);
+    const bool bPreviousOpen=bHasOpenCatchupInterval;
     if (!Store.BeginTransaction(OutError)) return false;
     auto Rollback=[&]()
     {
         FString Failure;
         if (!Store.RollbackTransaction(Failure)) OutError+=TEXT("; rollback failed: ")+Failure;
+        bHasOpenCatchupInterval=bPreviousOpen;
         return false;
     };
     TSet<FOGEntityId> Scopes;
     for (const auto& Action : DueActions) Scopes.Add(Action.ScopeId);
     for (const auto& Scope : Scopes)
         if (!Director.RecordActiveSessionBoundary(Scope, State.CurrentWorldTick, OutError)) return Rollback();
+    bHasOpenCatchupInterval=false;
     if (!PersistClockRecord(State,Anchor,DueActions,OutError) ||
         !Store.CommitTransaction(OutError)) return Rollback();
     LastUtcMilliseconds=Anchor;
@@ -390,7 +449,7 @@ bool FOGCanonicalClockRuntime::CommitTransactionWithDueActions(const TArray<FOGE
     return true;
 }
 
-bool FOGCanonicalClockRuntime::DrainDueActions(bool bOffline, FString& OutError)
+bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString& OutError)
 {
     if (bDrainingDueActions || Store.IsWriteTransactionActive())
     { OutError = TEXT("Due resolution requires an independent root transaction."); return false; }
@@ -405,7 +464,8 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bOffline, FString& OutError)
         if (!Store.TryReadWorldDirectorSchedule(Action.ScheduleId, bFound, Schedule, OutError)) return false;
         if (!bFound) { OutError = TEXT("Persisted due action references a missing Director schedule."); return false; }
         if (Schedule.Status == FName(TEXT("completed"))) Completed.Add(Action.ScheduleId);
-        if ((Schedule.Status == FName(TEXT("scheduled")) || Schedule.Status == FName(TEXT("active"))) &&
+        if ((!Action.bDeferredUntilActive || bCanResolveDeferred) &&
+            (Schedule.Status == FName(TEXT("scheduled")) || Schedule.Status == FName(TEXT("active"))) &&
             Schedule.bHasScheduledStartWorldTick && Schedule.ScheduledStartWorldTick <= State.CurrentWorldTick)
         { FReady Entry; Entry.Action = Action; Entry.Schedule = Schedule; Ready.Add(Entry); }
     }
@@ -445,33 +505,58 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bOffline, FString& OutError)
             }
             return false;
         };
-        const bool bGovernOffline = bOffline || Entry.Action.bOfflinePending;
+        const bool bGovernOffline = Entry.Action.OfflineCatchupInterval.IsSet();
         if (bGovernOffline)
         {
             FOGOfflineCatchupGovernorRequest Request;
             Request.ScopeEntityId = Entry.Action.ScopeId;
             Request.CatchupWorldTick = State.CurrentWorldTick;
+            Request.CatchupIntervalSequence = Entry.Action.OfflineCatchupInterval;
+            const bool bLegacyCatchupUntracked = Entry.Action.OfflineCatchupInterval.GetValue() == 0;
+            TSet<int64> PendingIntervals;
+            if (bHasOpenCatchupInterval) PendingIntervals.Add(LastCatchupIntervalSequence);
+            for (const auto& Pending:DueActions)
+                if (Pending.ScopeId == Entry.Action.ScopeId && Pending.OfflineCatchupInterval.IsSet())
+                    PendingIntervals.Add(Pending.OfflineCatchupInterval.GetValue());
+            Request.PendingCatchupIntervals = MoveTemp(PendingIntervals);
             Request.RequestedNewIrreversibleLossBps = Entry.Action.RequestedLossBps;
-            Request.MaxNewIrreversibleLossBps = Entry.Action.MaximumLossBps;
+            Request.MaxNewIrreversibleLossBps = bLegacyCatchupUntracked ? 0 : Entry.Action.MaximumLossBps;
             Request.bCausallyLockedBeforeLogout = Entry.Action.bCausallyLocked;
             Request.bWouldCauseProtectedCatastrophicCollapse = Entry.Action.bProtectedCollapse;
             auto Decision = MakeShared<FJsonObject>();
             Decision->SetStringField(TEXT("schedule_id"), Entry.Action.ScheduleId.ToString());
             Decision->SetStringField(TEXT("resolver"), Entry.Action.ResolverKey.ToString());
+            Decision->SetBoolField(TEXT("legacy_budget_untracked"), bLegacyCatchupUntracked);
             Request.DecisionStateJson = Serialize(Decision);
             FOGOfflineCatchupGovernorResult Result;
             if (!Director.EvaluateOfflineCatchupGovernor(Request, Result, OutError)) return Rollback();
             if (!Result.bApproved)
             {
-                // A real deferred decision remains recorded, but no gameplay
-                // consequence or due-entry removal is authorized.
-                if (!Store.CommitTransaction(OutError)) return Rollback();
+                // Keep the unresolved crisis and its report across restart. It can only proceed once active time advances.
+                auto Candidate = DueActions;
+                FDueAction* Deferred = Candidate.FindByPredicate([&Entry](const FDueAction& Action)
+                    { return Action.ScheduleId == Entry.Action.ScheduleId; });
+                if (!Deferred) { OutError = TEXT("Deferred due action is missing from its durable registry."); return Rollback(); }
+                Deferred->OfflineCatchupInterval.Reset();
+                Deferred->bDeferredUntilActive = true;
+                auto Payload = MakeShared<FJsonObject>();
+                Payload->SetStringField(TEXT("summary"),TEXT("An unresolved crisis reached the limits of offline simulation."));
+                Payload->SetStringField(TEXT("schedule_id"), Entry.Action.ScheduleId.ToString());
+                FOGEntityId ReportId;
+                if (!FOGReportService(Store).CreateReport(Entry.Action.ScopeId, Result.DecisionEventId,
+                        TEXT("offline_crisis"), FOGReportService::UrgentPriority, State.CurrentWorldTick,
+                        Serialize(Payload), ReportId, OutError) ||
+                    !PersistClockRecord(State, LastUtcMilliseconds, Candidate, OutError) ||
+                    !Store.CommitTransaction(OutError)) return Rollback();
+                DueActions = MoveTemp(Candidate);
+                ++CommitRevision;
                 continue;
             }
         }
         if (Entry.Schedule.Status == FName(TEXT("scheduled")))
         {
-            if (!Director.ActivateDueContent(Entry.Action.ScheduleId, State.CurrentWorldTick, OutError)) return Rollback();
+            if (!Director.ActivateDueContent(Entry.Action.ScheduleId, State.CurrentWorldTick, OutError,
+                Entry.Action.bDeferredUntilActive)) return Rollback();
             Entry.Schedule.Status = FName(TEXT("active"));
         }
         FString Outcome;
@@ -480,7 +565,8 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bOffline, FString& OutError)
         if (!Store.IsWriteTransactionActive() ||
             (Store.TryGetActiveTransactionReadStamp(Stamp) && Stamp.TransactionDepth != 1))
         { OutError = TEXT("Due resolver violated root transaction ownership."); return Rollback(); }
-        if (!Director.CompleteSchedule(Entry.Action.ScheduleId, Entry.Schedule.ScheduledStartWorldTick, Outcome, OutError)) return Rollback();
+        const int64 CompletionTick = Entry.Action.bDeferredUntilActive ? State.CurrentWorldTick : Entry.Schedule.ScheduledStartWorldTick;
+        if (!Director.CompleteSchedule(Entry.Action.ScheduleId, CompletionTick, Outcome, OutError)) return Rollback();
         auto Previous = DueActions;
         DueActions.RemoveAll([&Entry](const FDueAction& Action) { return Action.ScheduleId == Entry.Action.ScheduleId; });
         // Commit consequences, completion receipt and registry removal together.
