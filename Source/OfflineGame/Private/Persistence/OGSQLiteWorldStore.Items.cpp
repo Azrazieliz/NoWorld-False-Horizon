@@ -1422,7 +1422,9 @@ bool FOGSQLiteWorldStore::UpsertManifestationPresentationState(
         "selected_skin_content_id = excluded.selected_skin_content_id, "
         "outfit_state_json = excluded.outfit_state_json, "
         "presentation_variant_state_json = excluded.presentation_variant_state_json, "
-        "updated_world_tick = excluded.updated_world_tick;";
+        "updated_world_tick = excluded.updated_world_tick "
+        "WHERE typeof(manifestation_presentation_state.updated_world_tick) = 'integer' "
+        "AND manifestation_presentation_state.updated_world_tick BETWEEN 0 AND excluded.updated_world_tick;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -1442,8 +1444,11 @@ bool FOGSQLiteWorldStore::UpsertManifestationPresentationState(
     {
         OutError = LastError(TEXT("Upsert Manifestation presentation"));
     }
+    const bool bPersisted = bSucceeded && sqlite3_changes(Database) == 1;
+    if (bSucceeded && !bPersisted)
+        OutError = TEXT("Manifestation presentation cannot overwrite newer or invalid canonical history.");
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    return bPersisted;
 }
 
 bool FOGSQLiteWorldStore::TryReadManifestationPresentationState(
@@ -1483,6 +1488,12 @@ bool FOGSQLiteWorldStore::TryReadManifestationPresentationState(
     const int32 Step = sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
+        if (!OGSQLiteExactInteger::InRange(Statement, 3, 0, MAX_int64))
+        {
+            OutError = TEXT("Stored Manifestation presentation has an invalid canonical tick.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
         bOutFound = true;
         OutState.ManifestationId = ManifestationId;
         OutState.SelectedSkinId = FOGContentId(ItemColumnText(Statement, 0));

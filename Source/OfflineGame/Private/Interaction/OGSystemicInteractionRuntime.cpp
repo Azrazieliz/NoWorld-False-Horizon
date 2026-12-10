@@ -253,6 +253,8 @@ bool FOGSystemicInteractionRuntime::Enter(const FOGInteractionEntry& Request,
     const FOGInteractionActionGraph& Definition, int64 Tick, FString& Error)
 {
     if (bActive) return FailSystemicInteraction(Error, TEXT("An interaction is already active."));
+    if (bCommittingEvent || Store.IsWriteTransactionActive())
+        return FailSystemicInteraction(Error, TEXT("Interaction entry requires its own canonical transaction."));
     if (!RulerId.IsValid() || Tick < 0 || !Definition.GraphId.IsValid() || Request.Participants.IsEmpty())
         return FailSystemicInteraction(Error, TEXT("A canonical Ruler, clock, graph and participants are required."));
     TSet<FOGEntityId> Entities;
@@ -570,6 +572,8 @@ bool FOGSystemicInteractionRuntime::SetPacing(double Rate, FString& Error)
 bool FOGSystemicInteractionRuntime::Advance(double Delta, int64 Tick, FString& Error)
 {
     if (!bActive) return true;
+    if (bCommittingEvent || Store.IsWriteTransactionActive())
+        return FailSystemicInteraction(Error, TEXT("Interaction advancement requires committed canonical state."));
     if (!FMath::IsFinite(Delta) || Delta < 0 || Tick < 0 || Tick < LastWorldTick) return FailSystemicInteraction(Error, TEXT("Invalid frame duration or backward canonical tick."));
     LastWorldTick = Tick;
     if (!LastPresentationError.IsEmpty()) { Error=LastPresentationError; return false; }
@@ -864,15 +868,32 @@ bool FOGSystemicInteractionRuntime::ApplyStatePatches(const FOGInteractionAuthor
 bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 Tick,
     const FOGInteractionAuthoredConsequences* Consequences, FString& Error)
 {
+    if (bCommittingEvent || Store.IsWriteTransactionActive())
+        return FailSystemicInteraction(Error, TEXT("An interaction event must own its canonical transaction."));
+    TGuardValue<bool> CommitGuard(bCommittingEvent, true);
     if (!Store.BeginTransaction(Error)) return false;
     auto Abort = [&]() { FString RollbackError; if (!Store.RollbackTransaction(RollbackError)) Error += TEXT("; rollback: ") + RollbackError; return false; };
     if (Consequences && !ValidatePatches(*Consequences, Entry.Participants, Error)) return Abort();
+    const bool bEntering = Type == TEXT("interaction.entered");
+    if (bEntering && Entry.ContextEventId.IsValid())
+    {
+        bool bFound = false;
+        FOGWorldEvent Context;
+        if (!Store.TryReadWorldEvent(Entry.ContextEventId, bFound, Context, Error)) return Abort();
+        if (!bFound || Context.WorldTick < 0 || Context.WorldTick > Tick)
+        {
+            Error = TEXT("Interaction context must refer to an existing event in canonical history.");
+            return Abort();
+        }
+    }
     FOGWorldEvent Event;
     Event.EventId = FOGEntityId::NewId(); Event.EventType = Type; Event.WorldTick = Tick; Event.PrimaryEntity = RulerId;
     for (const auto& Participant : Participants) Event.RelatedEntities.Add(Participant.Binding.Character.EntityId);
     auto Payload = MakeShared<FJsonObject>();
     Payload->SetStringField(TEXT("session_id"), SessionId.ToString());
     Payload->SetStringField(TEXT("graph_id"), Graph.GraphId.ToString());
+    if (!Graph.SourceRevision.IsEmpty())
+        Payload->SetStringField(TEXT("graph_source_revision"), Graph.SourceRevision);
     Payload->SetStringField(TEXT("context"), Entry.Context.ToString());
     Payload->SetStringField(TEXT("context_event_id"), Entry.ContextEventId.ToString());
     Payload->SetStringField(TEXT("location_id"), Entry.LocationId.ToString());
@@ -885,6 +906,18 @@ bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 
         Binding->SetStringField(TEXT("role"), Participant.Binding.Role.ToString());
         bool Found = false; FOGCharacterManifestationRecord Current;
         if (!Store.TryReadCharacterManifestation(Participant.Binding.Character.EntityId, Found, Current, Error)) return Abort();
+        if (bEntering || Consequences)
+        {
+            const auto& Admitted = Participant.Character.Manifestation;
+            if (Found != Participant.Character.bHasManifestation ||
+                (Found && (!Current.IsLiveLifecycle() || Current.ManifestationId != Admitted.ManifestationId ||
+                    Current.OwningRulerId != Admitted.OwningRulerId || Current.IdentityId != Admitted.IdentityId ||
+                    Current.ActiveVersionId != Admitted.ActiveVersionId)))
+            {
+                Error = TEXT("An admitted interaction participant changed its canonical Manifestation or Version.");
+                return Abort();
+            }
+        }
         if (Found) Binding->SetStringField(TEXT("manifestation_id"), Current.ManifestationId.ToString());
         Bindings.Add(MakeShared<FJsonValueObject>(Binding));
     }
@@ -962,6 +995,8 @@ void FOGSystemicInteractionRuntime::RestoreGameplay()
 
 bool FOGSystemicInteractionRuntime::Exit(FName Reason, int64 Tick, FString& Error)
 {
+    if (bCommittingEvent)
+        return FailSystemicInteraction(Error, TEXT("Finish the canonical interaction event before exiting."));
     if (!bActive) return true;
     bool Persisted = Tick >= LastWorldTick && Tick >= 0 && CommitEvent(FName(TEXT("interaction.exited")), Reason, Tick, nullptr, Error);
     if (Tick < 0 || Tick < LastWorldTick) Error = TEXT("Exit restored gameplay but canonical clock was unavailable or stale.");

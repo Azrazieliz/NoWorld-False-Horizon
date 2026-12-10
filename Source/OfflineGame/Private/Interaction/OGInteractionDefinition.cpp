@@ -24,6 +24,7 @@ bool UOGInteractionDefinition::BuildGraph(FOGInteractionActionGraph& Out, FStrin
     Candidate.GraphId = GraphId; Candidate.StartNode = StartNode;
     Candidate.DisplayName = DisplayName.ToString(); Candidate.Description = Description.ToString();
     Candidate.bMaturePresentation = bMaturePresentation;
+    Candidate.SourceRevision = SourceRevision;
     for (const auto& Source : Nodes)
     {
         if (Source.NodeId.IsNone() || NodeSet.Contains(Source.NodeId) || !Source.ActionId.IsValid() ||

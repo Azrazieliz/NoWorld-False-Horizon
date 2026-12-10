@@ -31,6 +31,7 @@ bool FOGInteractionDefinitionContractTest::RunTest(const FString& Parameters)
     Definition->Nodes = {First, Second};
     FOGInteractionActionGraph Graph; FString Error;
     TestTrue(TEXT("Original role tracks and linked nodes compile"), Definition->BuildGraph(Graph, Error));
+    TestEqual(TEXT("Compiled graph retains its original source revision"), Graph.SourceRevision, Definition->SourceRevision);
     TestEqual(TEXT("No fabricated consequences"), Graph.Nodes[0].Consequences.PresentationPatches.Num(), 0);
     Definition->Nodes[1].Tracks.RemoveAt(1);
     TestFalse(TEXT("Missing original scene role rejected"), Definition->BuildGraph(Graph, Error));

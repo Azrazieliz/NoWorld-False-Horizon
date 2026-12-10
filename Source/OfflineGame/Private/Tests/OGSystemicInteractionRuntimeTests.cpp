@@ -704,13 +704,14 @@ bool FOGInteractionStateManifestationPatchTest::RunTest(const FString& Parameter
 {
     FInteractionFixture F;
     if (!TestTrue(TEXT("Open Manifestation fixture"), F.Open(2))) return false;
-    const auto Id = F.Entry.Participants[1].Character.EntityId;
+    const FOGEntityId Id = FOGEntityId::NewId();
     FOGCharacterManifestationRecord Manifestation;
     Manifestation.ManifestationId = Id; Manifestation.OwningRulerId = F.Ruler;
     Manifestation.IdentityId = FOGContentId(TEXT("test:identity.exact"));
     Manifestation.ActiveVersionId = FOGContentId(TEXT("test:version.exact"));
     Manifestation.Level = 17; Manifestation.ProgressionStateJson = TEXT("{\"development\":\"retained\"}");
     if (!TestTrue(TEXT("Persist actual canonical Manifestation"), F.Store.UpsertCharacterManifestation(Manifestation, 0, F.Error))) return false;
+    F.Entry.Participants[1].Character.EntityId = Id;
     F.Entry.Participants[1].Character.ManifestationId = Id;
     F.Entry.Participants[1].Character.OwnerEntityId = F.Ruler;
     FOGManifestationPresentationStateRecord Presentation; Presentation.ManifestationId = Id;
@@ -743,6 +744,12 @@ bool FOGInteractionStateManifestationPatchTest::RunTest(const FString& Parameter
     F.Store.Close(); TestTrue(TEXT("Reopen sole canonical store"), F.Store.Open(F.DatabasePath, F.Error));
     F.Store.TryReadManifestationPresentationState(Id, Found, Result, F.Error);
     TestTrue(TEXT("Patch survives canonical reload"), Found && Result.PresentationVariantStateJson.Contains(TEXT("test:hair.current")));
+    TestFalse(TEXT("Obsolete presentation cannot overwrite a newer record"), F.Store.UpsertManifestationPresentationState(Presentation, F.Error));
+    if (!TestTrue(TEXT("Manifestation can enter again"), Runtime.Enter(F.Entry, Graph, 8, F.Error))) return false;
+    TestTrue(TEXT("Canonical retirement commits"), F.Store.SetManifestationLifecycle(Id, TEXT("archived"), F.Error));
+    TestFalse(TEXT("A retired participant cannot complete the admitted action"), Runtime.Advance(1, 9, F.Error));
+    TestTrue(TEXT("Interruption still restores ordinary gameplay"), Runtime.Exit(TEXT("participant_retired"), 9, F.Error));
+    TestFalse(TEXT("A historical copy cannot enter a fresh action"), Runtime.Enter(F.Entry, Graph, 10, F.Error));
     return true;
 }
 
@@ -853,6 +860,68 @@ bool FOGInteractionNativePresentationClockTest::RunTest(const FString&)
     TestTrue(TEXT("Read recovered events"),F.Events(Events));
     TestEqual(TEXT("Recovery produces exactly one completion"),Events.Num(),2);
     TestTrue(TEXT("Close fixture interaction"),Runtime.Exit(TEXT("test_finished"),4,F.Error));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGInteractionCanonicalTransactionTest,
+    "OfflineGame.Foundation.Interaction.CausalContextAndOutermostCommit",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGInteractionCanonicalTransactionTest::RunTest(const FString&)
+{
+    FInteractionFixture F;
+    if (!TestTrue(TEXT("Open canonical fixture"), F.Open(2))) return false;
+    FOGSystemicInteractionRuntime Runtime(F.Store, F.Ruler);
+    auto Graph = F.GraphWithConsequences();
+    Graph.SourceRevision = TEXT("test.original.v1");
+    auto Forged = F.Entry;
+    Forged.ContextEventId = FOGEntityId::NewId();
+    TestFalse(TEXT("Missing context cannot enter history"), Runtime.Enter(Forged, Graph, 5, F.Error));
+    FOGWorldEvent Future;
+    Future.EventId = Forged.ContextEventId;
+    Future.EventType = TEXT("test.future_context");
+    Future.PrimaryEntity = F.Ruler;
+    Future.WorldTick = 10;
+    TestTrue(TEXT("Store a later context event"), F.Store.AppendWorldEvent(Future, F.Error));
+    TestFalse(TEXT("Future context cannot cause entry"), Runtime.Enter(Forged, Graph, 5, F.Error));
+
+    if (!TestTrue(TEXT("Open caller transaction"), F.Store.BeginTransaction(F.Error))) return false;
+    TestFalse(TEXT("A nested savepoint cannot publish an active interaction"), Runtime.Enter(F.Entry, Graph, 5, F.Error));
+    TestTrue(TEXT("Caller retains its transaction"), F.Store.IsWriteTransactionActive());
+    TestTrue(TEXT("Roll back caller transaction"), F.Store.RollbackTransaction(F.Error));
+    TArray<FOGWorldEvent> Events;
+    TestTrue(TEXT("Read interaction history"), F.Events(Events));
+    TestEqual(TEXT("Rejected entry produces no history"), Events.Num(), 0);
+
+    if (!TestTrue(TEXT("Enter using the actual context"), Runtime.Enter(F.Entry, Graph, 5, F.Error))) return false;
+    TestTrue(TEXT("Read exact graph provenance"), F.Events(Events));
+    if (!TestEqual(TEXT("One entry"), Events.Num(), 1)) return false;
+    const auto EntryPayload = Payload(Events[0]);
+    if (!TestTrue(TEXT("Entry has a structured payload"), EntryPayload.IsValid())) return false;
+    TestEqual(TEXT("Graph source revision is preserved"), EntryPayload->GetStringField(TEXT("graph_source_revision")), Graph.SourceRevision);
+    if (!TestTrue(TEXT("Open a second caller transaction"), F.Store.BeginTransaction(F.Error))) return false;
+    TestFalse(TEXT("A nested completion cannot progress the action"), Runtime.Advance(1, 6, F.Error));
+    TestTrue(TEXT("Roll back caller transaction"), F.Store.RollbackTransaction(F.Error));
+    TestTrue(TEXT("Advance zero elapsed time"), Runtime.Advance(0, 6, F.Error));
+    TestFalse(TEXT("Rejected advance consumed no phase"), Runtime.IsAwaitingAction());
+
+    FOGWorldPresenceRecord Later;
+    Later.EntityId = F.Ruler;
+    Later.LocationId = F.Location;
+    Later.LocalPosition = FVector(90, 90, 0);
+    Later.UpdatedWorldTick = 7;
+    TestTrue(TEXT("Write newer canonical physical presence"), F.Store.UpsertWorldPresence(Later, F.Error));
+    TestFalse(TEXT("Stale physical consequence aborts the entire action"), Runtime.Advance(1, 6, F.Error));
+    TestTrue(TEXT("Read history after consequence failed"), F.Events(Events));
+    TestEqual(TEXT("Stale presence left no completion receipt"), Events.Num(), 1);
+    bool bFound = false;
+    FOGKnowledgeFactRecord Fact;
+    TestTrue(TEXT("Read rolled-back knowledge"), F.Store.TryReadKnowledgeFact(F.Ruler,
+        TEXT("neutral_handoff_observed"), F.Entry.Participants.Last().Character.EntityId, bFound, Fact, F.Error));
+    TestFalse(TEXT("Earlier consequences rolled back together"), bFound);
+    TestTrue(TEXT("Current tick allows the original action to retry"), Runtime.Advance(0, 7, F.Error));
+    TestTrue(TEXT("Read durable completion"), F.Events(Events));
+    TestEqual(TEXT("Exactly one completion after retry"), Events.Num(), 2);
+    TestTrue(TEXT("Restore ordinary gameplay"), Runtime.Exit(TEXT("test_finished"), 8, F.Error));
     return true;
 }
 #endif

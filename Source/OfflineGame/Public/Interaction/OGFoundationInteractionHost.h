@@ -10,6 +10,7 @@
 #include "OGFoundationInteractionHost.generated.h"
 
 class UOGGameCoreSubsystem;
+class FOGDefinitionConsumerLease;
 struct FOGTurnBattleState;
 class UOGDiagnosticCombatComponent;
 class UOGDiagnosticAnimationPresentation;
@@ -119,8 +120,10 @@ private:
     FDelegateHandle BackgroundHandle;
     TArray<FOGInteractionParticipant> SelectedParticipants;
     TArray<FOGInteractionParticipant> AvailableParticipants;
-    UPROPERTY(Transient) TArray<TObjectPtr<UOGInteractionDefinition>> AvailableDefinitions;
-    UPROPERTY(Transient) TObjectPtr<UOGInteractionDefinition> SelectedDefinition;
+    TArray<TWeakObjectPtr<UOGInteractionDefinition>> AvailableDefinitions;
+    TWeakObjectPtr<UOGInteractionDefinition> SelectedDefinition;
+    FOGContentId SelectedGraphId;
+    TUniquePtr<FOGDefinitionConsumerLease> ActiveDefinitionConsumer;
     TMap<FOGEntityId, TWeakObjectPtr<AActor>> BoundActors;
     TMap<FOGEntityId, FMeshRestore> MeshRestores;
     UPROPERTY(Transient)

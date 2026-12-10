@@ -1,4 +1,5 @@
 #include "Persistence/OGSQLiteWorldStore.h"
+#include "Persistence/OGSQLiteExactInteger.h"
 
 #include "sqlite/sqlite3.h"
 
@@ -298,11 +299,10 @@ bool FOGSQLiteWorldStore::UpsertWorldPresence(
 {
     OutError.Reset();
 
-    if (!Presence.EntityId.IsValid() ||
-        !Presence.LocationId.IsValid())
+    if (!Presence.EntityId.IsValid() || !Presence.LocationId.IsValid() ||
+        Presence.LocalPosition.ContainsNaN() || Presence.UpdatedWorldTick < 0)
     {
-        OutError =
-            TEXT("World presence requires valid entity and location IDs.");
+        OutError = TEXT("World presence requires valid entity, location, coordinates and canonical tick.");
         return false;
     }
 
@@ -318,7 +318,9 @@ bool FOGSQLiteWorldStore::UpsertWorldPresence(
         "local_y = excluded.local_y, "
         "local_z = excluded.local_z, "
         "movement_context = excluded.movement_context, "
-        "updated_world_tick = excluded.updated_world_tick;";
+        "updated_world_tick = excluded.updated_world_tick "
+        "WHERE typeof(world_presence.updated_world_tick) = 'integer' "
+        "AND world_presence.updated_world_tick BETWEEN 0 AND excluded.updated_world_tick;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -378,9 +380,12 @@ bool FOGSQLiteWorldStore::UpsertWorldPresence(
             LastError(
                 TEXT("Upsert world presence"));
     }
+    const bool bPersisted = bSucceeded && sqlite3_changes(Database) == 1;
+    if (bSucceeded && !bPersisted)
+        OutError = TEXT("World presence cannot overwrite newer or invalid canonical history.");
 
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    return bPersisted;
 }
 
 bool FOGSQLiteWorldStore::TryReadWorldPresence(
@@ -443,10 +448,12 @@ bool FOGSQLiteWorldStore::TryReadWorldPresence(
                     Statement,
                     0));
 
-        if (!LocationId.IsValid())
+        const FVector3d Position(sqlite3_column_double(Statement, 1),
+            sqlite3_column_double(Statement, 2), sqlite3_column_double(Statement, 3));
+        if (!LocationId.IsValid() || Position.ContainsNaN() ||
+            !OGSQLiteExactInteger::InRange(Statement, 5, 0, MAX_int64))
         {
-            OutError =
-                TEXT("Stored world presence references an invalid location ID.");
+            OutError = TEXT("Stored world presence has an invalid location, coordinates or canonical tick.");
             sqlite3_finalize(Statement);
             return false;
         }
@@ -456,17 +463,7 @@ bool FOGSQLiteWorldStore::TryReadWorldPresence(
             EntityId;
         OutPresence.LocationId =
             LocationId;
-        OutPresence.LocalPosition =
-            FVector3d(
-                sqlite3_column_double(
-                    Statement,
-                    1),
-                sqlite3_column_double(
-                    Statement,
-                    2),
-                sqlite3_column_double(
-                    Statement,
-                    3));
+        OutPresence.LocalPosition = Position;
         OutPresence.MovementContext =
             FName(
                 *WorldColumnText(

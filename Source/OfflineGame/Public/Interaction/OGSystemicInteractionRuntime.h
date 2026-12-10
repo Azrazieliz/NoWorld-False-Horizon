@@ -115,6 +115,7 @@ struct OFFLINEGAME_API FOGInteractionActionGraph
     // Source classification/privacy hint only, including nonsexual mature
     // categories. Never a mutable permission or participant eligibility gate.
     bool bMaturePresentation = false;
+    FString SourceRevision;
 };
 struct OFFLINEGAME_API FOGInteractionEntry
 {
@@ -245,6 +246,7 @@ private:
     double Elapsed = 0;
     double Pacing = 1;
     bool bActive = false;
+    bool bCommittingEvent = false;
     int64 LastWorldTick = -1;
     TMap<TWeakObjectPtr<AActor>, TWeakObjectPtr<UObject>> PlayedMontages;
     bool bInputSuppressed = false;
