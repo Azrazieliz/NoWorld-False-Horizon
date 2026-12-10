@@ -1,6 +1,7 @@
 #include "Persistence/OGSQLiteWorldStore.h"
 
 #include "sqlite/sqlite3.h"
+#include "OGSQLiteExactInteger.h"
 
 namespace
 {
@@ -2364,7 +2365,9 @@ bool FOGSQLiteWorldStore::UpsertEntityTranscendenceState(
         (Existing.GradeId !=
              State.GradeId ||
          Existing.BreakthroughWorldTick !=
-             State.BreakthroughWorldTick))
+             State.BreakthroughWorldTick ||
+         Existing.QualificationSnapshotJson != (State.QualificationSnapshotJson.IsEmpty() ? TEXT("{}") : State.QualificationSnapshotJson) ||
+         Existing.ProofProvenanceJson != (State.ProofProvenanceJson.IsEmpty() ? TEXT("{}") : State.ProofProvenanceJson)))
     {
         OutError =
             TEXT("Ordinary progression cannot replace an existing irreversible Transcendence breakthrough.");
@@ -2378,9 +2381,11 @@ bool FOGSQLiteWorldStore::UpsertEntityTranscendenceState(
         "qualification_snapshot_json, proof_provenance_json, state_json"
         ") VALUES(?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(entity_id) DO UPDATE SET "
-        "qualification_snapshot_json = excluded.qualification_snapshot_json, "
-        "proof_provenance_json = excluded.proof_provenance_json, "
-        "state_json = excluded.state_json;";
+        "state_json = excluded.state_json "
+        "WHERE entity_transcendence_state.grade_content_id = excluded.grade_content_id "
+        "AND entity_transcendence_state.breakthrough_world_tick = excluded.breakthrough_world_tick "
+        "AND entity_transcendence_state.qualification_snapshot_json = excluded.qualification_snapshot_json "
+        "AND entity_transcendence_state.proof_provenance_json = excluded.proof_provenance_json;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -2426,7 +2431,7 @@ bool FOGSQLiteWorldStore::UpsertEntityTranscendenceState(
                 ? TEXT("{}")
                 : State.StateJson) &&
         sqlite3_step(Statement) ==
-            SQLITE_DONE;
+            SQLITE_DONE && sqlite3_changes(Database) == 1;
 
     if (!bSucceeded)
     {
@@ -2489,6 +2494,11 @@ bool FOGSQLiteWorldStore::TryReadEntityTranscendenceState(
         sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
+        if (!OGSQLiteExactInteger::InRange(Statement, 1, 0, MAX_int64))
+        {
+            OutError=TEXT("Stored Transcendence breakthrough tick is not an exact nonnegative integer.");
+            sqlite3_finalize(Statement); return false;
+        }
         bOutFound = true;
         OutState.EntityId =
             EntityId;
@@ -2566,10 +2576,11 @@ bool FOGSQLiteWorldStore::UpsertManifestationWorldFantasmState(
         (Existing.GradeId !=
              State.GradeId ||
          Existing.UnlockedWorldTick !=
-             State.UnlockedWorldTick))
+             State.UnlockedWorldTick ||
+         State.UpdatedWorldTick < Existing.UpdatedWorldTick))
     {
         OutError =
-            TEXT("World Fantasm base grade/unlock provenance is immutable.");
+            TEXT("World Fantasm base grade/unlock provenance is immutable and evolution cannot precede its last update.");
         return false;
     }
 
@@ -2582,7 +2593,10 @@ bool FOGSQLiteWorldStore::UpsertManifestationWorldFantasmState(
         "ON CONFLICT(manifestation_entity_id) DO UPDATE SET "
         "expression_profile_content_id = excluded.expression_profile_content_id, "
         "evolution_state_json = excluded.evolution_state_json, "
-        "updated_world_tick = excluded.updated_world_tick;";
+        "updated_world_tick = excluded.updated_world_tick "
+        "WHERE manifestation_world_fantasm_state.grade_content_id = excluded.grade_content_id "
+        "AND manifestation_world_fantasm_state.unlocked_world_tick = excluded.unlocked_world_tick "
+        "AND excluded.updated_world_tick >= manifestation_world_fantasm_state.updated_world_tick;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -2624,7 +2638,7 @@ bool FOGSQLiteWorldStore::UpsertManifestationWorldFantasmState(
             6,
             State.UpdatedWorldTick) == SQLITE_OK &&
         sqlite3_step(Statement) ==
-            SQLITE_DONE;
+            SQLITE_DONE && sqlite3_changes(Database) == 1;
 
     if (!bSucceeded)
     {
@@ -2687,6 +2701,12 @@ bool FOGSQLiteWorldStore::TryReadManifestationWorldFantasmState(
         sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
+        if (!OGSQLiteExactInteger::InRange(Statement, 1, 0, MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement, 4, sqlite3_column_int64(Statement, 1), MAX_int64))
+        {
+            OutError=TEXT("Stored World Fantasm chronology is not exact or is reversed.");
+            sqlite3_finalize(Statement); return false;
+        }
         bOutFound = true;
         OutState.ManifestationId =
             ManifestationId;
@@ -2718,6 +2738,12 @@ bool FOGSQLiteWorldStore::TryReadManifestationWorldFantasmState(
             sqlite3_column_int64(
                 Statement,
                 4);
+        if (!OutState.GradeId.IsValid() || (!Profile.IsEmpty() && !OutState.ExpressionProfileId.IsValid()))
+        {
+            OutError=TEXT("Stored World Fantasm has an invalid grade or expression ID.");
+            bOutFound=false; OutState=FOGManifestationWorldFantasmStateRecord();
+            sqlite3_finalize(Statement); return false;
+        }
     }
     else if (Step != SQLITE_DONE)
     {
@@ -2759,11 +2785,11 @@ bool FOGSQLiteWorldStore::UpsertProtagonistWorldManifestationState(
     }
 
     if (bFound &&
-        Existing.UnlockedWorldTick !=
-            State.UnlockedWorldTick)
+        (Existing.UnlockedWorldTick != State.UnlockedWorldTick ||
+         State.UpdatedWorldTick < Existing.UpdatedWorldTick))
     {
         OutError =
-            TEXT("Personal World Manifestation unlock history is immutable.");
+            TEXT("Personal World Manifestation unlock history is immutable and evolution cannot precede its last update.");
         return false;
     }
 
@@ -2777,7 +2803,9 @@ bool FOGSQLiteWorldStore::UpsertProtagonistWorldManifestationState(
         "expression_profile_content_id = excluded.expression_profile_content_id, "
         "provenance_state_json = excluded.provenance_state_json, "
         "evolution_state_json = excluded.evolution_state_json, "
-        "updated_world_tick = excluded.updated_world_tick;";
+        "updated_world_tick = excluded.updated_world_tick "
+        "WHERE protagonist_world_manifestation_state.unlocked_world_tick = excluded.unlocked_world_tick "
+        "AND excluded.updated_world_tick >= protagonist_world_manifestation_state.updated_world_tick;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -2821,7 +2849,7 @@ bool FOGSQLiteWorldStore::UpsertProtagonistWorldManifestationState(
             6,
             State.UpdatedWorldTick) == SQLITE_OK &&
         sqlite3_step(Statement) ==
-            SQLITE_DONE;
+            SQLITE_DONE && sqlite3_changes(Database) == 1;
 
     if (!bSucceeded)
     {
@@ -2884,6 +2912,12 @@ bool FOGSQLiteWorldStore::TryReadProtagonistWorldManifestationState(
         sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
+        if (!OGSQLiteExactInteger::InRange(Statement, 0, 0, MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement, 4, sqlite3_column_int64(Statement, 0), MAX_int64))
+        {
+            OutError=TEXT("Stored personal World Manifestation chronology is not exact or is reversed.");
+            sqlite3_finalize(Statement); return false;
+        }
         bOutFound = true;
         OutState.OwnerEntityId =
             OwnerEntityId;
@@ -2914,6 +2948,12 @@ bool FOGSQLiteWorldStore::TryReadProtagonistWorldManifestationState(
             sqlite3_column_int64(
                 Statement,
                 4);
+        if (!Profile.IsEmpty() && !OutState.ExpressionProfileId.IsValid())
+        {
+            OutError=TEXT("Stored personal World Manifestation has an invalid expression ID.");
+            bOutFound=false; OutState=FOGProtagonistWorldManifestationStateRecord();
+            sqlite3_finalize(Statement); return false;
+        }
     }
     else if (Step != SQLITE_DONE)
     {
@@ -3106,6 +3146,11 @@ bool FOGSQLiteWorldStore::TryReadCharacterConvergence(
         sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
+        if (!OGSQLiteExactInteger::InRange(Statement, 3, 0, MAX_int64))
+        {
+            OutError=TEXT("Stored Convergence tick is not an exact nonnegative integer.");
+            sqlite3_finalize(Statement); return false;
+        }
         bOutFound = true;
         OutConvergence.ConvergenceId =
             ConvergenceId;
@@ -3404,6 +3449,11 @@ bool FOGSQLiteWorldStore::ListCharacterConvergenceSources(
                 FOGContentId(LineageId);
         }
 
+        if (!OGSQLiteExactInteger::InRange(Statement, 2, 0, MAX_int32))
+        {
+            OutError=TEXT("Stored Convergence source ordinal is not an exact bounded integer.");
+            sqlite3_finalize(Statement); OutSources.Reset(); return false;
+        }
         Source.Ordinal =
             sqlite3_column_int(
                 Statement,

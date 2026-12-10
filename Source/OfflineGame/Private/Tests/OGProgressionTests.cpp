@@ -685,6 +685,12 @@ bool FOGCharacterRoutesAndHigherOrderProgressionTest::RunTest(
             Fantasm,
             Error));
 
+    const auto LatestFantasm=Fantasm;
+    Fantasm.UpdatedWorldTick=55;
+    Fantasm.EvolutionStateJson=TEXT("{\"scale\":\"retroactive\"}");
+    TestFalse(TEXT("Reject older World Fantasm evolution"),HigherOrder.UnlockOrEvolveWorldFantasm(Fantasm,Error));
+    bool FoundHigher=false; FOGManifestationWorldFantasmStateRecord SavedFantasm;
+    TestTrue(TEXT("Prior Fantasm evolution survives rejected write"),Store.TryReadManifestationWorldFantasmState(ManifestationId,FoundHigher,SavedFantasm,Error) && FoundHigher && SavedFantasm.UpdatedWorldTick==LatestFantasm.UpdatedWorldTick && SavedFantasm.EvolutionStateJson==LatestFantasm.EvolutionStateJson);
     FOGEntityTranscendenceStateRecord Transcendence;
     Transcendence.EntityId =
         ManifestationId;
@@ -703,6 +709,11 @@ bool FOGCharacterRoutesAndHigherOrderProgressionTest::RunTest(
             Transcendence,
             Error));
 
+    auto RewrittenProof=Transcendence;
+    RewrittenProof.ProofProvenanceJson=TEXT("{\"proofs\":[\"different\"]}");
+    TestFalse(TEXT("Store cannot rewrite irreversible breakthrough proofs"),Store.UpsertEntityTranscendenceState(RewrittenProof,Error));
+    FOGEntityTranscendenceStateRecord SavedBreakthrough;
+    TestTrue(TEXT("Rejected rewrite preserves original proof"),Store.TryReadEntityTranscendenceState(ManifestationId,FoundHigher,SavedBreakthrough,Error) && FoundHigher && SavedBreakthrough.ProofProvenanceJson==Transcendence.ProofProvenanceJson);
     FOGEntityTranscendenceStateRecord DifferentGrade =
         Transcendence;
     DifferentGrade.GradeId =
@@ -735,6 +746,15 @@ bool FOGCharacterRoutesAndHigherOrderProgressionTest::RunTest(
             PersonalWorld,
             Error));
 
+    PersonalWorld.UpdatedWorldTick=100;
+    PersonalWorld.EvolutionStateJson=TEXT("{\"revision\":2}");
+    TestTrue(TEXT("Evolve intrinsic World Manifestation"),HigherOrder.UnlockOrEvolveProtagonistWorldManifestation(PersonalWorld,Error));
+    auto OldPersonal=PersonalWorld; OldPersonal.UpdatedWorldTick=95; OldPersonal.EvolutionStateJson=TEXT("{\"revision\":0}");
+    TestFalse(TEXT("Reject reversed personal Manifestation evolution"),HigherOrder.UnlockOrEvolveProtagonistWorldManifestation(OldPersonal,Error));
+    FOGProtagonistWorldManifestationStateRecord SavedPersonal;
+    TestTrue(TEXT("Read unchanged evolved personal Manifestation"),Store.TryReadProtagonistWorldManifestationState(ProtagonistId,FoundHigher,SavedPersonal,Error) && FoundHigher && SavedPersonal.UpdatedWorldTick==100 && SavedPersonal.EvolutionStateJson==PersonalWorld.EvolutionStateJson);
+    OldPersonal.OwnerEntityId=ManifestationId;
+    TestFalse(TEXT("Collectible copy cannot acquire protagonist-only manifestation"),HigherOrder.UnlockOrEvolveProtagonistWorldManifestation(OldPersonal,Error));
     Store.Close();
     IFileManager::Get().DeleteDirectory(
         *Directory,
@@ -1033,6 +1053,8 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
     TestFalse(TEXT("Extension cannot implicitly regress the Grand's achieved rarity"),
         Perform(Attempt,{Later},{LaterLineage},*Extension.Get(),124,LaterConvergence));
     Extension->ResultRarity=NAME_None;
+    TestFalse(TEXT("Extension cannot consume future reinforcement"),
+        Perform(Attempt,{Later},{LaterLineage},*Extension.Get(),121,LaterConvergence));
     TestTrue(TEXT("Integrate later lineage into the existing Grand"),
         Perform(Attempt,{Later},{LaterLineage},*Extension.Get(),124,LaterConvergence));
     TestTrue(TEXT("Original Grand identity and acquisition survive extension"),

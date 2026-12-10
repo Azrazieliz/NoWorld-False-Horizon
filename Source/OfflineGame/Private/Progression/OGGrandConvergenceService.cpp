@@ -239,7 +239,10 @@ bool FOGGrandConvergenceService::PerformResolved(
             if (!Forms.ContainsByPredicate([&](const auto& F){return F.FormId==R &&
                 F.State==TEXT("unlocked") && F.UnlockedWorldTick<=WorldTick;}))
             { OutError=TEXT("Selected source lacks required unlocked form."); return false; }
-        if (Source.AcquisitionWorldTick>WorldTick || Reinforcement.UpdatedWorldTick>WorldTick)
+        if (Source.AcquisitionWorldTick>WorldTick || Reinforcement.UpdatedWorldTick>WorldTick ||
+            Nodes.ContainsByPredicate([&](const auto& N){return (N.bHasEnteredWorldTick && N.EnteredWorldTick>WorldTick) || (N.bHasCompletedWorldTick && N.CompletedWorldTick>WorldTick);}) ||
+            Skills.ContainsByPredicate([&](const auto& S){return S.LearnedWorldTick>WorldTick;}) ||
+            Forms.ContainsByPredicate([&](const auto& F){return F.UnlockedWorldTick>WorldTick;}))
         { OutError=TEXT("Convergence cannot consume future progression."); return false; }
         SourceSkills.Append(Skills); SourceForms.Append(Forms); SourceNodes.Append(Nodes);
         Sources.Add(MoveTemp(Source));
@@ -262,6 +265,8 @@ bool FOGGrandConvergenceService::PerformResolved(
             ExistingResult.IdentityId!=Rule.IdentityId || ExistingResult.LifecycleState!=TEXT("grand") ||
             !Rule.RequiredGrandVersionId.IsValid() || ExistingResult.ActiveVersionId!=Rule.RequiredGrandVersionId)
         { OutError=TEXT("Existing Grand does not meet the authored extension prerequisite."); return false; }
+        if (ExistingResult.AcquisitionWorldTick>WorldTick)
+        { OutError=TEXT("Grand extension cannot precede the original Grand acquisition."); return false; }
         ResultManifestation=ExistingResult;
     }
     else
@@ -298,6 +303,8 @@ bool FOGGrandConvergenceService::PerformResolved(
     if (!Rule.ResultRarity.IsNone()) ResultManifestation.CurrentRarity=Rule.ResultRarity;
     TArray<FOGCharacterConvergenceRecord> History;
     if (!Store.ListCharacterConvergencesByIdentity(Rule.IdentityId,History,OutError)) return false;
+    if (History.ContainsByPredicate([&](const auto& R){return R.ResultManifestationId==ResultManifestation.ManifestationId && R.WorldTick>WorldTick;}))
+    { OutError=TEXT("Grand extension cannot precede its prior Convergence history."); return false; }
     if (History.ContainsByPredicate([&](const auto& R){return R.ResultManifestationId==ResultManifestation.ManifestationId && R.RuleId==RuleId;}))
     { OutError=TEXT("This authored synthesis was already integrated into the Grand."); return false; }
     TArray<FOGEntitySkillRecord> ExistingSkills;
@@ -306,6 +313,10 @@ bool FOGGrandConvergenceService::PerformResolved(
     if (bResultFound && (!Store.ListEntitySkills(ResultManifestation.ManifestationId,ExistingSkills,OutError) ||
         !Store.ListManifestationForms(ResultManifestation.ManifestationId,ExistingForms,OutError) ||
         !Store.ListManifestationRouteNodes(ResultManifestation.ManifestationId,ExistingNodes,OutError))) return false;
+    if (ExistingNodes.ContainsByPredicate([&](const auto& N){return (N.bHasEnteredWorldTick && N.EnteredWorldTick>WorldTick) || (N.bHasCompletedWorldTick && N.CompletedWorldTick>WorldTick);}) ||
+        ExistingSkills.ContainsByPredicate([&](const auto& S){return S.LearnedWorldTick>WorldTick;}) ||
+        ExistingForms.ContainsByPredicate([&](const auto& F){return F.UnlockedWorldTick>WorldTick;}))
+    { OutError=TEXT("Grand extension cannot precede existing progression."); return false; }
     const auto HasSkill=[&](const FOGContentId& Id)
     {
         const auto Known=[&](const auto& S){return S.SkillId==Id && S.CurrentState==TEXT("learned") && S.LearnedWorldTick<=WorldTick;};

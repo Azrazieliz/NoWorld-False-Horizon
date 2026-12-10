@@ -1,0 +1,89 @@
+"""Exercise the actual guarded persistence SQL with an in-memory SQLite DB.
+Native service/fixture execution remains a later Unreal qualification obligation.
+"""
+from pathlib import Path
+import json
+import re
+import sqlite3
+import unittest
+
+ROOT = Path(__file__).resolve().parents[3]
+STORE = (ROOT / "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp").read_text(encoding="utf-8")
+SERVICE = (ROOT / "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp").read_text(encoding="utf-8")
+GRAND = (ROOT / "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp").read_text(encoding="utf-8")
+MIGRATION = (ROOT / "Database/Migrations/0010_progression.sql").read_text(encoding="utf-8")
+
+def body(name):
+    return STORE.split("bool FOGSQLiteWorldStore::" + name + "(", 1)[1].split("\nbool FOGSQLiteWorldStore::", 1)[0]
+
+def sql(name):
+    literals = re.search(r"const char\* Sql =\s*(.*?);\s*\n", body(name), re.S).group(1)
+    return "".join(json.loads(x) for x in re.findall(r'"(?:[^"\\]|\\.)*"', literals))
+
+def table(db, name):
+    ddl = re.search(r"CREATE TABLE IF NOT EXISTS " + name + r"\s*\(.*?\n\);", MIGRATION, re.S).group()
+    db.execute(ddl)
+
+class HigherOrderChronologyTests(unittest.TestCase):
+    def test_irreversible_breakthrough_actual_sql(self):
+        with sqlite3.connect(":memory:") as db:
+            table(db, "entity_transcendence_state")
+            write = sql("UpsertEntityTranscendenceState")
+            original = ("id", "unbound", 50, '{"qualified":true}', '{"proof":"real"}', '{}')
+            self.assertEqual(db.execute(write, original).rowcount, 1)
+            for column, value in [(1,"absolute"),(2,51),(3,'{}'),(4,'{"proof":"replacement"}')]:
+                changed = list(original); changed[column] = value
+                self.assertEqual(db.execute(write, changed).rowcount, 0)
+                self.assertEqual(db.execute("SELECT * FROM entity_transcendence_state").fetchone(), original)
+            evolved = (*original[:-1], '{"evolved":true}')
+            self.assertEqual(db.execute(write, evolved).rowcount, 1)
+            self.assertEqual(db.execute("SELECT * FROM entity_transcendence_state").fetchone(), evolved)
+
+    def test_fantasm_grade_and_update_clock_actual_sql(self):
+        with sqlite3.connect(":memory:") as db:
+            table(db, "manifestation_world_fantasm_state")
+            write = sql("UpsertManifestationWorldFantasmState")
+            original = ("id","alteration",50,"profile","{}",80)
+            self.assertEqual(db.execute(write, original).rowcount, 1)
+            for col, value in [(1,"negation"),(2,49),(5,79)]:
+                changed = list(original); changed[col] = value
+                self.assertEqual(db.execute(write, changed).rowcount, 0)
+                self.assertEqual(db.execute("SELECT * FROM manifestation_world_fantasm_state").fetchone(), original)
+            evolved = (*original[:4], '{"new":true}', 81)
+            self.assertEqual(db.execute(write, evolved).rowcount, 1)
+            self.assertEqual(db.execute("SELECT * FROM manifestation_world_fantasm_state").fetchone(), evolved)
+
+    def test_personal_manifestation_preserves_chronology_actual_sql(self):
+        with sqlite3.connect(":memory:") as db:
+            table(db, "protagonist_world_manifestation_state")
+            write = sql("UpsertProtagonistWorldManifestationState")
+            original = ("id",50,"profile",'{"history":1}',"{}",80)
+            self.assertEqual(db.execute(write, original).rowcount, 1)
+            for col, value in [(1,49),(5,79)]:
+                changed = list(original); changed[col] = value
+                self.assertEqual(db.execute(write, changed).rowcount, 0)
+                self.assertEqual(db.execute("SELECT * FROM protagonist_world_manifestation_state").fetchone(), original)
+            evolved = ("id",50,"different",'{"history":2}','{"new":true}',81)
+            self.assertEqual(db.execute(write, evolved).rowcount, 1)
+            self.assertEqual(db.execute("SELECT * FROM protagonist_world_manifestation_state").fetchone(), evolved)
+
+    def test_native_boundaries_and_exact_readers_are_wired(self):
+        for name, tokens in {
+            "TryReadEntityTranscendenceState":["InRange(Statement, 1, 0, MAX_int64)"],
+            "TryReadManifestationWorldFantasmState":["InRange(Statement, 1, 0, MAX_int64)","InRange(Statement, 4, sqlite3_column_int64(Statement, 1), MAX_int64)"],
+            "TryReadProtagonistWorldManifestationState":["InRange(Statement, 0, 0, MAX_int64)","InRange(Statement, 4, sqlite3_column_int64(Statement, 0), MAX_int64)"],
+            "TryReadCharacterConvergence":["InRange(Statement, 3, 0, MAX_int64)"],
+            "ListCharacterConvergenceSources":["InRange(Statement, 2, 0, MAX_int32)"],
+        }.items():
+            for token in tokens:
+                self.assertIn("OGSQLiteExactInteger::"+token, body(name))
+        self.assertIn("RequireOutsideCommittedEncounter(Entity,Error)",SERVICE)
+        for name in ("CommitValidatedTranscendence","UnlockOrEvolveWorldFantasm","UnlockOrEvolveProtagonistWorldManifestation"):
+            section=SERVICE.split("bool FOGHigherOrderProgressionService::"+name+"(",1)[1].split("\nbool FOGHigherOrderProgressionService::",1)[0]
+            self.assertLess(section.index("Store.BeginTransaction"),section.index("CheckOwnedProgression"))
+            self.assertIn("Store.RollbackTransaction",section)
+        self.assertIn("R.WorldTick>WorldTick",GRAND)
+        self.assertIn("ExistingResult.AcquisitionWorldTick>WorldTick",GRAND)
+
+if __name__ == "__main__":
+    unittest.main()
