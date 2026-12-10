@@ -131,6 +131,34 @@ bool FOGCombatVitalityEncounterAuthorityTest::RunTest(const FString&)
 {
     FVitalityFixture F; if (!F.Open()) return false;
     const auto Old=F.State;
+    const auto OldReceipt=FOGCombatActionJournal::EncounterOpeningReceiptId(Old.BattleId);
+    const auto RecoveryId=FOGCombatActionJournal::EncounterRecoveryRecordId(F.Ruler);
+    auto Recovery=[&](const TCHAR* Status)
+    {
+        auto O=MakeShared<FJsonObject>();
+        O->SetStringField(TEXT("schema"),TEXT("noworld.native_encounter_recovery.v1"));
+        O->SetStringField(TEXT("ruler_id"),F.Ruler.ToString());
+        O->SetStringField(TEXT("battle_id"),Old.BattleId.ToString());
+        O->SetStringField(TEXT("receipt_id"),OldReceipt.ToString());
+        O->SetStringField(TEXT("world_tick_exact"),TEXT("1"));
+        O->SetStringField(TEXT("state"),Status);
+        FString Json;
+        return FJsonSerializer::Serialize(O,TJsonWriterFactory<>::Create(&Json)) &&
+            F.Store.UpsertEntity(RecoveryId,TEXT("native_encounter_recovery"),1,Json,F.Error);
+    };
+    if (!Recovery(TEXT("available"))) return false;
+    TestFalse(TEXT("Permanent out-of-encounter mutation cannot invalidate a recoverable participant"),
+        F.Service.RequireOutsideCommittedEncounter(F.Enemy,F.Error));
+    F.State.BattleId=FOGEntityId::NewId();
+    TestFalse(TEXT("A new opening cannot replace a recoverable encounter even at equal HP"),F.CommitOpening());
+    FOGStoredCombatVitality Reserved; bool ReservedFound=false;
+    if (!F.Service.Read(F.Enemy,ReservedFound,Reserved,F.Error)) return false;
+    TestTrue(TEXT("Failed competing admission preserves original battle binding"),
+        ReservedFound && Reserved.BattleId==Old.BattleId);
+    if (!Recovery(TEXT("completed"))) return false;
+    TestTrue(TEXT("Settled encounter releases its participant for permanent mutations"),
+        F.Service.RequireOutsideCommittedEncounter(F.Enemy,F.Error));
+    F.State=Old;
     FOGTurnBattle Stale;
     if (!TestTrue(TEXT("Initialize the old encounter"),Stale.Initialize(Old,F.Error))) return false;
     F.State.BattleId=FOGEntityId::NewId();

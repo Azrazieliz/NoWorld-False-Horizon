@@ -1,5 +1,6 @@
 #include "Combat/OGCombatVitalityService.h"
 #include "Combat/OGTurnBattle.h"
+#include "Combat/OGCombatActionJournal.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "World/OGOwnedEquipmentService.h"
 #include "Progression/OGCharacterDevelopmentService.h"
@@ -11,6 +12,13 @@
 namespace
 {
 constexpr const TCHAR* VitalityField=TEXT("native_combat_vitality");
+bool IsCombatReceipt(FName Type)
+{
+    return Type==TEXT("combat.encounter_started") || Type==TEXT("combat.turn_action_resolved") ||
+        Type==TEXT("combat.world_mode_changed") || Type==TEXT("combat.world_cast_started") ||
+        Type==TEXT("combat.world_impact_resolved") || Type==TEXT("combat.world_cast_cancelled") ||
+        Type==TEXT("combat.world_clock_advanced") || Type==TEXT("combat.ruler_command");
+}
 bool IsOwnedStatTransition(FName Type)
 {
     return Type==TEXT("equipment_changed") || Type==TEXT("character.development_applied") ||
@@ -184,6 +192,60 @@ bool ValidateSavedReceipt(IOGWorldStore& Store,const FOGStoredCombatVitality& Sa
     if (Matches!=1) { Error=TEXT("Stored health has no unique proven HP result."); return false; }
     return true;
 }
+// The opening receipt has a deterministic ID. The recovery record is
+// indexed by its actual Ruler, not by the participant's possibly different
+// current owner. No duplicate reservation table or inferred UI authority.
+bool ReadCommittedEncounterReservation(IOGWorldStore& Store,const FOGStoredCombatVitality& Saved,
+    FOGEntityId& Owner,bool& ProviderRequired,FString& Error)
+{
+    Owner=FOGEntityId(); ProviderRequired=false;
+    bool Found=false; FOGWorldEvent Opening;
+    const auto OpeningId=FOGCombatActionJournal::EncounterOpeningReceiptId(Saved.BattleId);
+    if (!Store.TryReadWorldEvent(OpeningId,Found,Opening,Error)) return false;
+    if (!Found)
+    {
+        // Historical vitality predating deterministic opening receipts can
+        // still establish the encounter owner from a genuine combat receipt.
+        if (!Store.TryReadWorldEvent(Saved.ReceiptId,Found,Opening,Error)) return false;
+        if (!Found || !IsCombatReceipt(Opening.EventType))
+        { Error=TEXT("Cannot establish the prior encounter owner from historical vitality."); return false; }
+    }
+    else if (Opening.EventType!=TEXT("combat.encounter_started"))
+    { Error=TEXT("Encounter opening receipt identity is occupied by a different event."); return false; }
+    TSharedPtr<FJsonObject> Proof; FOGEntityId Battle;
+    if (!Opening.PrimaryEntity.IsValid() || Opening.WorldTick>Saved.WorldTick ||
+        !Opening.RelatedEntities.Contains(Saved.EntityId) || !Parse(Opening.PayloadJson,Proof) ||
+        !GuidField(*Proof,TEXT("battle_id"),Battle) || Battle!=Saved.BattleId)
+    { Error=TEXT("Prior encounter owner has no exact participant receipt."); return false; }
+
+    FName Kind; FString Json; int64 Revision=0;
+    if (!Store.TryReadEntity(FOGCombatActionJournal::EncounterRecoveryRecordId(Opening.PrimaryEntity),
+        Found,Kind,Json,Revision,Error)) return false;
+    if (!Found) return true; // legacy standalone receipt without a recoverable GameCore session
+    TSharedPtr<FJsonObject> Recovery; FString Schema,State,TickText; int64 Tick=0;
+    FOGEntityId Ruler,RecoveredBattle,Receipt;
+    if (Kind!=TEXT("native_encounter_recovery") || !Parse(Json,Recovery) ||
+        !Recovery->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.native_encounter_recovery.v1") ||
+        !GuidField(*Recovery,TEXT("ruler_id"),Ruler) || Ruler!=Opening.PrimaryEntity ||
+        !GuidField(*Recovery,TEXT("battle_id"),RecoveredBattle) ||
+        !GuidField(*Recovery,TEXT("receipt_id"),Receipt) ||
+        !Recovery->TryGetStringField(TEXT("state"),State) ||
+        (State!=TEXT("available") && State!=TEXT("provider_required") && State!=TEXT("completed")) ||
+        !Recovery->TryGetStringField(TEXT("world_tick_exact"),TickText) || !LexTryParseString(Tick,*TickText) ||
+        TickText!=LexToString(Tick) || Tick<0)
+    { Error=TEXT("The encounter's canonical recovery record is malformed."); return false; }
+    if (RecoveredBattle!=Saved.BattleId) return true; // owner already admitted another encounter
+    FOGWorldEvent Last; TSharedPtr<FJsonObject> LastProof; FOGEntityId LastBattle;
+    if (!Store.TryReadWorldEvent(Receipt,Found,Last,Error)) return false;
+    if (!Found || !IsCombatReceipt(Last.EventType) || Last.PrimaryEntity!=Ruler ||
+        Last.WorldTick<Opening.WorldTick || Last.WorldTick>Tick ||
+        !Parse(Last.PayloadJson,LastProof) || !GuidField(*LastProof,TEXT("battle_id"),LastBattle) ||
+        LastBattle!=RecoveredBattle)
+    { Error=TEXT("Encounter recovery authority has lost its matching combat receipt."); return false; }
+    if (State==TEXT("completed")) return true;
+    Owner=Ruler; ProviderRequired=State==TEXT("provider_required"); return true;
+}
+
 bool EncodeVitality(const FOGStoredCombatVitality& Saved,FString& Json,FString& Error)
 {
     if (!Saved.CurrentHp.HasValidExactEncoding() || !Saved.MaximumHpAtCommit.HasValidExactEncoding())
@@ -230,6 +292,18 @@ bool FOGCombatVitalityService::Read(const FOGEntityId& Entity,bool& Found,FOGSto
     return ReadRoot(Store,Entity,Kind,Root,Error) && Decode(Entity,*Root,Found,Out,Error) &&
         (!Found || ValidateSavedReceipt(Store,Out,Error));
 }
+bool FOGCombatVitalityService::RequireOutsideCommittedEncounter(const FOGEntityId& Entity,FString& Error) const
+{
+    bool Found=false; FOGStoredCombatVitality Saved;
+    if (!Read(Entity,Found,Saved,Error)) return false;
+    if (!Found) return true;
+    FOGEntityId Owner; bool ProviderRequired=false;
+    if (!ReadCommittedEncounterReservation(Store,Saved,Owner,ProviderRequired,Error)) return false;
+    if (Owner.IsValid())
+    { Error=TEXT("This participant belongs to an unsettled canonical encounter; finish or recover it before an independent permanent mutation."); return false; }
+    return true;
+}
+
 bool FOGCombatVitalityService::TryResolveRestoredHealth(const FOGStoredCombatVitality& Saved,int32 RestoreHealthBps,
     FOGLargeNumber& Out,FString& Error)
 {
@@ -263,6 +337,10 @@ bool FOGCombatVitalityService::CommitConsumableRestoration(const FOGEntityId& Re
         !Proof->TryGetStringField(TEXT("battle_id"),Battle) || Battle!=Saved.BattleId.ToString() ||
         !Proof->TryGetStringField(TEXT("health_recipient_id"),ProvenRecipient) || ProvenRecipient!=Recipient.ToString())
     { Error=TEXT("Consumable recovery no longer matches this living character's saved vitality."); return false; }
+    FOGEntityId EncounterOwner; bool ProviderRequired=false;
+    if (!ReadCommittedEncounterReservation(Store,Saved,EncounterOwner,ProviderRequired,Error)) return false;
+    if (EncounterOwner.IsValid() && EncounterOwner!=Receipt.PrimaryEntity)
+    { Error=TEXT("Another admitted encounter owns this participant's health restoration."); return false; }
     FOGLargeNumber After;
     if (!TryResolveRestoredHealth(Saved,RestoreHealthBps,After,Error)) return false;
     const auto Before=Saved.CurrentHp;
@@ -334,6 +412,10 @@ bool FOGCombatVitalityService::CaptureOwnedStatTransition(const FOGEntityId& Ent
     if (!HasRow && !Root->HasField(VitalityField)) return true;
     if (!Read(Entity,Out.bHasVitality,Out.Prior,Error)) return false;
     if (!Out.bHasVitality) return true; // previous life; no invented new life HP
+    FOGEntityId EncounterOwner; bool ProviderRequired=false;
+    if (!ReadCommittedEncounterReservation(Store,Out.Prior,EncounterOwner,ProviderRequired,Error)) return false;
+    if (EncounterOwner.IsValid())
+    { Error=TEXT("An independent permanent stat or Version mutation would invalidate the admitted encounter; settle it first."); return false; }
     FOGContentId Identity;
     if (!ResolveOwnedMaximum(Entity,Catalog,Identity,Out.VersionBefore,Out.ResolvedMaximumBefore,Error)) return false;
     if (Identity!=Out.Prior.IdentityId)
@@ -502,6 +584,17 @@ bool FOGCombatVitalityService::Commit(const FOGTurnBattleState& Before,const FOG
             if (!ValidateSavedReceipt(Store,Prior,Error)) return false;
             if (Prior.IdentityId!=Unit.IdentityId)
             { Error=TEXT("Canonical combat vitality belongs to another identity."); return false; }
+            // Equal HP does not authorize stealing an unsettled encounter's
+            // participant. Preserve the existing same-owner legacy provider
+            // replacement policy, but never silently replace a recoverable
+            // session or another Ruler's provider-required session.
+            if (Opening && Prior.BattleId!=Before.BattleId)
+            {
+                FOGEntityId EncounterOwner; bool ProviderRequired=false;
+                if (!ReadCommittedEncounterReservation(Store,Prior,EncounterOwner,ProviderRequired,Error)) return false;
+                if (EncounterOwner.IsValid() && (!ProviderRequired || EncounterOwner!=Ruler))
+                { Error=TEXT("Cannot admit a body already reserved by an unsettled canonical encounter."); return false; }
+            }
             // Equal HP is not evidence that an old encounter still owns this life.
             // Only a new opening may establish another encounter binding.
             if (!Opening && Prior.BattleId!=Before.BattleId)

@@ -32,6 +32,9 @@ class OFFLINEGAME_API FOGCombatVitalityService
 public:
     explicit FOGCombatVitalityService(IOGWorldStore& InStore):Store(InStore) {}
     bool Read(const FOGEntityId& Entity,bool& Found,FOGStoredCombatVitality& Out,FString& Error) const;
+    /** Out-of-encounter permanent mutations must not invalidate an admitted,
+     * durable encounter snapshot. The admitted combat operation path is separate. */
+    bool RequireOutsideCommittedEncounter(const FOGEntityId& Entity,FString& Error) const;
     /** Project exact stored HP, clamped down to the current resolved maximum. Never grants healing. */
     bool Project(FOGCombatUnitState& Unit,FString& Error) const;
     static bool TryResolveRestoredHealth(const FOGStoredCombatVitality& Saved,int32 RestoreHealthBps,

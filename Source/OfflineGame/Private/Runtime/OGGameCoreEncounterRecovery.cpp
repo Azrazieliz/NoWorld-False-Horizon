@@ -1,5 +1,6 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Combat/OGNativeCombatMechanism.h"
+#include "Combat/OGCombatActionJournal.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Combat/OGNativeEncounterDefinition.h"
@@ -21,11 +22,6 @@
 
 namespace
 {
-FOGEntityId RecoveryId(const FOGEntityId& Ruler)
-{
-    FGuid Id; FGuid::ParseExact(FMD5::HashAnsiString(*(TEXT("native.encounter.recovery.v1|")+Ruler.ToString())),EGuidFormats::Digits,Id);
-    return FOGEntityId(Id);
-}
 bool ReadEncounterRecoveryId(const FJsonObject& O,const TCHAR* Key,FOGEntityId& Out)
 {
     FString S; FGuid Id;
@@ -43,7 +39,7 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
     if (Opening)
     {
         bool Found=false; FName Kind; FString Json; int64 Revision=0;
-        if (!WorldStore->TryReadEntity(RecoveryId(Ruler),Found,Kind,Json,Revision,Error)) return false;
+        if (!WorldStore->TryReadEntity(FOGCombatActionJournal::EncounterRecoveryRecordId(Ruler),Found,Kind,Json,Revision,Error)) return false;
         if (Found)
         {
             TSharedPtr<FJsonObject> Previous; FString State,Schema; FOGEntityId Owner;
@@ -127,7 +123,7 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
     FString Json;
     if (!FJsonSerializer::Serialize(Record,TJsonWriterFactory<>::Create(&Json)))
     { Error=TEXT("Cannot encode native encounter recovery record."); return false; }
-    return WorldStore->UpsertEntity(RecoveryId(Ruler),TEXT("native_encounter_recovery"),Receipt.WorldTick,Json,Error);
+    return WorldStore->UpsertEntity(FOGCombatActionJournal::EncounterRecoveryRecordId(Ruler),TEXT("native_encounter_recovery"),Receipt.WorldTick,Json,Error);
 }
 bool UOGGameCoreSubsystem::CheckpointOwnedNativeEncounter(FString& Error)
 {
@@ -164,7 +160,7 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
     bool Found=false; FName Kind; FString Json; int64 Revision=0;
     if (!WorldStore->TryReadEntity(Ruler,Found,Kind,Json,Revision,Error)) return false;
     if (!Found || Kind!=TEXT("ruler")) { Error=TEXT("Recovery owner is not an existing canonical Ruler."); return false; }
-    if (!WorldStore->TryReadEntity(RecoveryId(Ruler),Found,Kind,Json,Revision,Error)) return false;
+    if (!WorldStore->TryReadEntity(FOGCombatActionJournal::EncounterRecoveryRecordId(Ruler),Found,Kind,Json,Revision,Error)) return false;
     if (!Found) return true;
     TSharedPtr<FJsonObject> Record; FString Schema,State,Runtime,Rank,Tick;
     FOGEntityId Owner,BattleId,Receipt,Controlled;

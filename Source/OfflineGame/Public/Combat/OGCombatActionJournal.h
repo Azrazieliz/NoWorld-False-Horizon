@@ -15,6 +15,9 @@
 class OFFLINEGAME_API FOGCombatActionJournal
 {
 public:
+    /** Stable identities shared by receipt production and canonical admission checks. */
+    static FOGEntityId EncounterOpeningReceiptId(const FOGEntityId& Battle);
+    static FOGEntityId EncounterRecoveryRecordId(const FOGEntityId& Ruler);
     static bool BuildWorldRuntimeEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,
         const TArray<FOGNativeReactionRecord>& Reactions,const FOGEntityId& Ruler,int64 Tick,FName Operation,
         const FOGResolvedCombatAction* Cause,int32 StepIndex,const TArray<FOGWorldAbilityCastView>& ActiveCasts,

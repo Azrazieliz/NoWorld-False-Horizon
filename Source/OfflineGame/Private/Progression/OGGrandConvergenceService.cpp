@@ -172,6 +172,8 @@ bool FOGGrandConvergenceService::PerformResolved(
             OutError=TEXT("A retired source or the existing Grand Manifestation cannot be consumed as a separate copy.");
             return false;
         }
+        if (!FOGCombatVitalityService(Store).RequireOutsideCommittedEncounter(Source.ManifestationId,OutError))
+            return false;
 
         bool bManagementFound = false;
         FOGManifestationManagementMetadataRecord Management;

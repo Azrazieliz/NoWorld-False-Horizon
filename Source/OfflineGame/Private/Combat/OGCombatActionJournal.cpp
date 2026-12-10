@@ -305,6 +305,20 @@ bool FOGCombatActionJournal::BuildRulerCommandEvent(const FOGTurnBattleState& Be
     return BuildNativeTurnEvent(Before, After, Action, Reactions, Ruler, Tick, Out, Error, true);
 }
 
+FOGEntityId FOGCombatActionJournal::EncounterOpeningReceiptId(const FOGEntityId& Battle)
+{
+    FGuid Id;
+    FGuid::ParseExact(FMD5::HashAnsiString(*(TEXT("combat.encounter_started|")+Battle.ToString())),EGuidFormats::Digits,Id);
+    return FOGEntityId(Id);
+}
+
+FOGEntityId FOGCombatActionJournal::EncounterRecoveryRecordId(const FOGEntityId& Ruler)
+{
+    FGuid Id;
+    FGuid::ParseExact(FMD5::HashAnsiString(*(TEXT("native.encounter.recovery.v1|")+Ruler.ToString())),EGuidFormats::Digits,Id);
+    return FOGEntityId(Id);
+}
+
 bool FOGCombatActionJournal::BuildEncounterStartedEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,
     const TArray<FOGNativeReactionRecord>& Reactions,const FOGEntityId& Ruler,int64 Tick,FOGWorldEvent& Out,FString& Error)
 {
@@ -350,9 +364,7 @@ bool FOGCombatActionJournal::BuildEncounterStartedEvent(const FOGTurnBattleState
     if (!AddNativeReactions(Before,After,Reactions,Payload,Related,Error)) return false;
     if (!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Out.PayloadJson)))
     { Error=TEXT("Cannot serialize native encounter opening."); return false; }
-    FGuid Receipt;
-    FGuid::ParseExact(FMD5::HashAnsiString(*(TEXT("combat.encounter_started|")+Before.BattleId.ToString())),EGuidFormats::Digits,Receipt);
-    Out.EventId=FOGEntityId(Receipt); Out.EventType=TEXT("combat.encounter_started"); Out.WorldTick=Tick;
+    Out.EventId=EncounterOpeningReceiptId(Before.BattleId); Out.EventType=TEXT("combat.encounter_started"); Out.WorldTick=Tick;
     Out.PrimaryEntity=Ruler; Out.RelatedEntities=MoveTemp(Related); Out.RelatedEntities.AddUnique(Before.BattleId);
     Out.bChronicleEligible=true; return true;
 }
