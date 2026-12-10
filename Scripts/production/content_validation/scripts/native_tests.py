@@ -58,6 +58,10 @@ NAMES=[
 'OfflineGame.Foundation.Presentation.BodyRigModularAndMissingOptionalPreserveCurrent',
 'OfflineGame.Foundation.Presentation.CoreReleaseRestoresBaselineAndReleasesOptionalReferences',
 'OfflineGame.Combat.Encounters.ReusableSourceFormationWithoutCharacterDependencies',
+'OfflineGame.Combat.Persistence.ActualHealthSurvivesRestartAndVersionProjection',
+'OfflineGame.Combat.Persistence.HealthRollbackStaleWritesAndPersistentDefeat',
+'OfflineGame.Combat.Persistence.OnlyCanonicalLifeEpochAuthorizesRespawn',
+'OfflineGame.Combat.Persistence.EqualHpDoesNotAuthorizeStaleEncounter',
 'OfflineGame.Animation.SharedScene.DifferentOriginalDurations',
 'OfflineGame.Animation.SharedScene.InterruptionOwnership']
 

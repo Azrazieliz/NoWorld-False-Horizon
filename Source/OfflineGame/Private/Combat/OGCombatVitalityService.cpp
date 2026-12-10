@@ -254,6 +254,10 @@ bool FOGCombatVitalityService::Commit(const FOGTurnBattleState& Before,const FOG
             if (!ValidateSavedReceipt(Store,Prior,Error)) return false;
             if (Prior.IdentityId!=Unit.IdentityId)
             { Error=TEXT("Canonical combat vitality belongs to another identity."); return false; }
+            // Equal HP is not evidence that an old encounter still owns this life.
+            // Only a new opening may establish another encounter binding.
+            if (!Opening && Prior.BattleId!=Before.BattleId)
+            { Error=TEXT("Another encounter owns canonical vitality; stale encounter mutation is rejected."); return false; }
             if (Prior.ReceiptId==Receipt.EventId)
             {
                 if (FOGLargeNumber::Compare(Prior.CurrentHp,Unit.CurrentHp)!=0) { Error=TEXT("The same vitality receipt cannot have conflicting HP."); return false; }
@@ -308,8 +312,8 @@ bool FOGTurnBattle::ReconcileCommittedHealth(IOGWorldStore& Store,const FOGEntit
             return false;
         }
         if (InventoryEvent && InventoryEvent->EventId!=Saved.ReceiptId) continue;
-        if (Saved.IdentityId!=Unit.IdentityId || Saved.WorldTick>WorldTick)
-        { Error=TEXT("Encounter vitality has incompatible identity or chronology."); return false; }
+        if (Saved.IdentityId!=Unit.IdentityId || Saved.BattleId!=State.BattleId || Saved.WorldTick>WorldTick)
+        { Error=TEXT("Encounter vitality has incompatible identity, encounter authority or chronology."); return false; }
         const auto Health=FOGLargeNumber::Compare(Saved.CurrentHp,Unit.Stats.MaxHp)>0
             ? Unit.Stats.MaxHp : Saved.CurrentHp;
         if (FOGLargeNumber::Compare(Health,Unit.CurrentHp)==0) continue;

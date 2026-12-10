@@ -32,7 +32,14 @@ struct FVitalityFixture
             U.SkillSet.CurrentForm=FOGContentId(TEXT("test:vitality.version"));
             U.Stats.MaxHp=U.CurrentHp=FOGLargeNumber::FromInt64(100);
             U.Presence=EOGCombatPresence::Active; U.TeamIndex=I; State.Units.Add(U);
+            FOGTurnTeamState Team; Team.TeamIndex=I;
+            FOGTurnSuccessionLane Lane; Lane.LaneIndex=0; Lane.OrderedUnitIds.Add(U.UnitEntityId);
+            Team.Lanes.Add(Lane); State.Teams.Add(Team);
         }
+        return CommitOpening();
+    }
+    bool CommitOpening()
+    {
         FOGWorldEvent Opening;
         if (!FOGCombatActionJournal::BuildEncounterStartedEvent(State,State,{},Ruler,Tick++,Opening,Error) ||
             !Store.BeginTransaction(Error)) return false;
@@ -109,6 +116,38 @@ bool FOGCombatVitalityRespawnTest::RunTest(const FString&)
     auto Unit=F.State.Units[1]; Unit.CurrentHp=Unit.Stats.MaxHp; Unit.Presence=EOGCombatPresence::Active;
     if (!F.Service.Project(Unit,F.Error)) return false;
     TestTrue(TEXT("An actual new canonical life can use its authored opening health"),Unit.IsAlive());
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCombatVitalityEncounterAuthorityTest,
+    "OfflineGame.Combat.Persistence.EqualHpDoesNotAuthorizeStaleEncounter",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGCombatVitalityEncounterAuthorityTest::RunTest(const FString&)
+{
+    FVitalityFixture F; if (!F.Open()) return false;
+    const auto Old=F.State;
+    FOGTurnBattle Stale;
+    if (!TestTrue(TEXT("Initialize the old encounter"),Stale.Initialize(Old,F.Error))) return false;
+    F.State.BattleId=FOGEntityId::NewId();
+    if (!TestTrue(TEXT("A real new opening can retain the same living HP"),F.CommitOpening())) return false;
+    const auto Current=F.State;
+    FOGTurnBattle Active;
+    if (!TestTrue(TEXT("Initialize the currently admitted encounter"),Active.Initialize(Current,F.Error))) return false;
+    bool Changed=true;
+    TestTrue(TEXT("The current encounter can reconcile unchanged committed HP"),
+        Active.ReconcileCommittedHealth(F.Store,F.Ruler,0,F.Tick,Changed,F.Error));
+    TestFalse(TEXT("Equal HP requires no projection change"),Changed);
+    TestFalse(TEXT("Equal HP cannot reconcile an encounter superseded by a real new opening"),
+        Stale.ReconcileCommittedHealth(F.Store,F.Ruler,0,F.Tick,Changed,F.Error));
+    TestFalse(TEXT("Rejected reconciliation changes no HP"),Changed);
+    F.State=Old;
+    TestFalse(TEXT("A superseded encounter cannot commit even an unchanged HP action"),F.ApplyHp(100));
+    TestFalse(TEXT("A superseded encounter cannot commit damage from coincidentally equal starting HP"),F.ApplyHp(25));
+    bool Found=false; FOGStoredCombatVitality Saved;
+    if (!TestTrue(TEXT("Read canonical vitality after rejected transactions"),F.Service.Read(F.Enemy,Found,Saved,F.Error))) return false;
+    TestTrue(TEXT("Rejected stale mutations preserve the new encounter binding and HP"),
+        Found && Saved.BattleId==Current.BattleId && Saved.CurrentHp==FOGLargeNumber::FromInt64(100));
+    F.State=Current;
+    TestTrue(TEXT("Current encounter can still commit actual damage"),F.ApplyHp(25));
     return true;
 }
 #endif
