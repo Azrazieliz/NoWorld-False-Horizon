@@ -31,6 +31,26 @@ struct OFFLINEGAME_API FOGEcologyRestorationPlan
     const TCHAR* ReviewText() const;
 };
 
+/** Authored training can establish one exact technique and its causal source.
+ * It does not award generic Class XP, overwrite learned state or infer mastery. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGProjectTrainingPlan
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId LearnerRoleId;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId SkillId;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGContentId> RequiredLearnerSkills;
+    /** Authored minimum uninterrupted assignment time during this phase. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) int64 MinimumAssignmentWorldTicks = 0;
+
+    bool IsConfigured() const
+    {
+        return !LearnerRoleId.Value.IsEmpty() || !SkillId.Value.IsEmpty() ||
+            !RequiredLearnerSkills.IsEmpty() || MinimumAssignmentWorldTicks != 0;
+    }
+};
+
 /** An optional conditional stage in an existing Project order. */
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGProjectPhasePlan
@@ -44,6 +64,7 @@ struct OFFLINEGAME_API FOGProjectPhasePlan
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGProjectResourceCost> Consumes;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGProjectResourceCost> Produces;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGEcologyRestorationPlan EcologyRestoration;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGProjectTrainingPlan Training;
     /** An optional phase may be skipped when its conditions are unmet at its authored deadline. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bOptional = false;
 

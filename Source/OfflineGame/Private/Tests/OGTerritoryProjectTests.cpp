@@ -1,6 +1,9 @@
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "World/OGDomainCoreService.h"
 #include "World/OGProjectService.h"
+#include "World/OGProjectPhasePlan.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonSerializer.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -448,6 +451,131 @@ bool FOGResourceProjectLazyProgressTest::RunTest(
         false,
         true);
 
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGProjectTrainingCausalityTest,
+    "OfflineGame.WorldState.Project.TrainingSkillProvenanceAndReplay",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FOGProjectTrainingCausalityTest::RunTest(const FString& Parameters)
+{
+    const FString Directory = MakeTerritoryTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory, true);
+    const FString Path = FPaths::Combine(Directory, TEXT("training.db"));
+    const FOGEntityId Ruler = FOGEntityId::NewId(), Location = FOGEntityId::NewId();
+    const FOGEntityId Learner = FOGEntityId::NewId(), Other = FOGEntityId::NewId();
+    const FOGContentId Role(TEXT("test:training.learner")), SkillId(TEXT("test:skill.practice")),
+        Prerequisite(TEXT("test:skill.foundation"));
+    FString Error;
+    FOGEntityId FirstProject;
+    FOGProjectPhaseRecord FirstPhase;
+    {
+        FOGSQLiteWorldStore Store;
+        if (!TestTrue(TEXT("Open training store"), Store.Open(Path, Error)) ||
+            !TestTrue(TEXT("Persist owner and location"), PrepareRulerAndLocation(Store, Ruler, Location, Error))) return false;
+        for (const auto& Copy : {Learner, Other})
+        {
+            FOGCharacterManifestationRecord Row;
+            Row.ManifestationId = Copy;
+            Row.OwningRulerId = Ruler;
+            Row.IdentityId = FOGContentId(TEXT("test:character.training"));
+            Row.ActiveVersionId = FOGContentId(TEXT("test:character.training.base"));
+            Row.CurrentRarity = TEXT("R");
+            Row.Level = 1;
+            Row.AcquisitionWorldTick = 1;
+            Row.AcquisitionOrdinal = Copy == Learner ? 0 : 1;
+            Row.LifecycleState = TEXT("active");
+            if (!TestTrue(TEXT("Persist independent learner"), Store.UpsertCharacterManifestation(Row, 1, Error))) return false;
+        }
+        FOGEntitySkillRecord Base;
+        Base.OwnerEntityId = Learner; Base.SkillId = Prerequisite; Base.LearnedWorldTick = 2;
+        if (!TestTrue(TEXT("Persist already learned prerequisite"), Store.UpsertEntitySkill(Base, Error))) return false;
+        FOGProjectService Service(Store);
+        auto Issue = [&](int64 Start, int64 Due, int64 Assigned, const FOGContentId& Outcome,
+            FOGEntityId& Project, FOGProjectPhaseRecord& Phase)
+        {
+            if (!Service.StartProject(Ruler, Location, FOGContentId(TEXT("test:project.training")),
+                {}, Start, Due, TEXT("{}"), Project, Error)) return false;
+            FOGProjectPhasePlan Plan;
+            Plan.RequiredAssignmentRoles.Add(Role);
+            Plan.Training.LearnerRoleId = Role;
+            Plan.Training.SkillId = Outcome;
+            Plan.Training.RequiredLearnerSkills.Add(Prerequisite);
+            Plan.Training.MinimumAssignmentWorldTicks = 20;
+            auto Root = MakeShared<FJsonObject>();
+            Plan.WriteTo(*Root);
+            Phase = FOGProjectPhaseRecord();
+            Phase.ProjectId = Project;
+            Phase.PhaseId = FOGContentId(TEXT("test:phase.practice"));
+            Phase.StartWorldTick = Start;
+            Phase.ResolveWorldTick = Due;
+            if (!FJsonSerializer::Serialize(Root, TJsonWriterFactory<>::Create(&Phase.PayloadJson)) ||
+                !Service.SetProjectPhase(Phase, Error)) return false;
+            FOGProjectAssignmentRecord Assignment;
+            Assignment.ProjectId = Project; Assignment.AssigneeEntityId = Learner; Assignment.RoleId = Role;
+            Assignment.StateJson = FString::Printf(TEXT("{\"assigned\":true,\"assignment_changed_world_tick_exact\":\"%lld\"}"),
+                static_cast<long long>(Assigned));
+            return Service.AssignProjectRole(Assignment, Error);
+        };
+        if (!TestTrue(TEXT("Issue exact training phase"), Issue(10, 50, 20, SkillId, FirstProject, FirstPhase))) return false;
+        FOGProjectRecord Project;
+        TArray<FOGEntitySkillRecord> Skills;
+        if (!TestTrue(TEXT("Refresh before due"), Service.RefreshProject(FirstProject, 49, Project, Error)) ||
+            !TestTrue(TEXT("Read learner skills"), Store.ListEntitySkills(Learner, Skills, Error))) return false;
+        TestFalse(TEXT("No skill before completion"), Skills.ContainsByPredicate([&](const auto& S){return S.SkillId == SkillId;}));
+        if (!TestTrue(TEXT("Resolve training"), Service.RefreshProject(FirstProject, 50, Project, Error)) ||
+            !TestTrue(TEXT("Read learner skills"), Store.ListEntitySkills(Learner, Skills, Error))) return false;
+        TestEqual(TEXT("Training completes"), Project.Status, EOGProjectStatus::Completed);
+        const auto* Learned = Skills.FindByPredicate([&](const auto& S){return S.SkillId == SkillId;});
+        if (!TestNotNull(TEXT("Exact skill learned"), Learned)) return false;
+        TestEqual(TEXT("Canonical acquisition time"), Learned->LearnedWorldTick, static_cast<int64>(50));
+        TArray<FOGSkillProvenanceRecord> Sources;
+        if (!TestTrue(TEXT("Read causal source"), Store.ListSkillProvenance(Learner, SkillId, Sources, Error))) return false;
+        TestEqual(TEXT("One training source"), Sources.Num(), 1);
+        if (!Sources.IsEmpty())
+        {
+            TestEqual(TEXT("Training source kind"), Sources[0].SourceKind, FName(TEXT("training")));
+            TestEqual(TEXT("Exact project and phase"), Sources[0].SourceContentOrEntityId,
+                FirstProject.ToString() + TEXT("/") + FirstPhase.PhaseId.ToString());
+        }
+        if (!TestTrue(TEXT("Read unassigned copy"), Store.ListEntitySkills(Other, Skills, Error))) return false;
+        TestEqual(TEXT("Other copy receives no skill"), Skills.Num(), 0);
+        TestFalse(TEXT("Cannot reset completed training phase"), Service.SetProjectPhase(FirstPhase, Error));
+
+        FOGEntitySkillRecord Sealed;
+        Sealed.OwnerEntityId = Learner; Sealed.SkillId = SkillId; Sealed.LearnedWorldTick = 50;
+        Sealed.CurrentState = TEXT("sealed"); Sealed.DevelopmentStateJson = TEXT("{\"retained\":true}");
+        if (!TestTrue(TEXT("Record explicit subsequent seal"), Store.UpsertEntitySkill(Sealed, Error))) return false;
+        FOGEntityId Second; FOGProjectPhaseRecord Phase;
+        if (!TestTrue(TEXT("Issue repeated training"), Issue(60, 100, 60, SkillId, Second, Phase)) ||
+            !TestTrue(TEXT("Resolve repeated training"), Service.RefreshProject(Second, 100, Project, Error)) ||
+            !TestTrue(TEXT("Read retained skill"), Store.ListEntitySkills(Learner, Skills, Error))) return false;
+        const auto* Retained = Skills.FindByPredicate([&](const auto& S){return S.SkillId == SkillId;});
+        if (!TestNotNull(TEXT("Retained original skill"), Retained)) return false;
+        TestEqual(TEXT("No implicit restoration"), Retained->CurrentState, Sealed.CurrentState);
+        TestEqual(TEXT("Original learning time retained"), Retained->LearnedWorldTick, Sealed.LearnedWorldTick);
+        TestEqual(TEXT("Development state retained"), Retained->DevelopmentStateJson, Sealed.DevelopmentStateJson);
+
+        FOGEntityId Late;
+        const FOGContentId LateSkill(TEXT("test:skill.late"));
+        if (!TestTrue(TEXT("Issue training with insufficient time"), Issue(110, 150, 145, LateSkill, Late, Phase)) ||
+            !TestTrue(TEXT("Resolve inadequate assignment"), Service.RefreshProject(Late, 150, Project, Error)) ||
+            !TestTrue(TEXT("Read skills after failed stage"), Store.ListEntitySkills(Learner, Skills, Error))) return false;
+        TestEqual(TEXT("Insufficient assignment fails stage"), Project.Status, EOGProjectStatus::Failed);
+        TestFalse(TEXT("No skill from failed stage"), Skills.ContainsByPredicate([&](const auto& S){return S.SkillId == LateSkill;}));
+    }
+    {
+        FOGSQLiteWorldStore Store;
+        if (!TestTrue(TEXT("Reopen actual store"), Store.Open(Path, Error))) return false;
+        FOGProjectRecord Project;
+        FOGProjectService Service(Store);
+        if (!TestTrue(TEXT("Replay already settled phase"), Service.RefreshProject(FirstProject, 150, Project, Error))) return false;
+        TArray<FOGSkillProvenanceRecord> Sources;
+        if (!TestTrue(TEXT("Read persisted training sources"), Store.ListSkillProvenance(Learner, SkillId, Sources, Error))) return false;
+        TestEqual(TEXT("Exactly two separate completed training sources"), Sources.Num(), 2);
+    }
+    IFileManager::Get().DeleteDirectory(*Directory, false, true);
     return true;
 }
 

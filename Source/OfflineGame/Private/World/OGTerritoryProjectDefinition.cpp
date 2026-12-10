@@ -54,6 +54,13 @@ bool UOGTerritoryProjectDefinition::ValidateDefinition_Implementation(FString& E
             return false;
         }
         if (!Phase.Plan.Validate(Error)) return false;
+        if (Phase.Plan.Training.IsConfigured() &&
+            (Phase.ResolveOffsetWorldTicks <= 0 ||
+             Phase.Plan.Training.MinimumAssignmentWorldTicks > Phase.ResolveOffsetWorldTicks - Phase.StartOffsetWorldTicks))
+        {
+            Error = TEXT("The authored training assignment duration cannot be achieved before its deadline.");
+            return false;
+        }
         for (const FOGContentId& Prerequisite : Phase.Plan.RequiredEarlierPhases)
         {
             const int64* Due = EarlierPhaseDeadlines.Find(Prerequisite);

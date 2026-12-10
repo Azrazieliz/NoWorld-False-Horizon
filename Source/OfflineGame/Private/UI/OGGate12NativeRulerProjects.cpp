@@ -332,6 +332,16 @@ void UOGGate12NativeRulerWidget::BuildTerritoryProjectOrders(const UOGGate12Rule
             AddAmounts(TEXT("Minimum balance"), Phase.Plan.MinimumBalances);
             AddAmounts(TEXT("Consumes at resolution"), Phase.Plan.Consumes);
             AddAmounts(TEXT("Produces at resolution"), Phase.Plan.Produces);
+            if (Phase.Plan.Training.IsConfigured())
+            {
+                const auto& Training = Phase.Plan.Training;
+                AddMessage(Content, TEXT("Training technique: ") + Training.SkillId.ToString(), 15);
+                AddMessage(Content, TEXT("Learner role: ") + Training.LearnerRoleId.ToString(), 15);
+                for (const auto& Skill : Training.RequiredLearnerSkills)
+                    AddMessage(Content, TEXT("Learner requires technique: ") + Skill.ToString(), 15);
+                if (Training.MinimumAssignmentWorldTicks > 0)
+                    AddMessage(Content, TEXT("Minimum assigned world ticks: ") + LexToString(Training.MinimumAssignmentWorldTicks), 15);
+            }
             if (Phase.Plan.EcologyRestoration.IsConfigured())
                 AddMessage(Content, Phase.Plan.EcologyRestoration.ReviewText(), 15);
             AddMessage(Content, Phase.Plan.bOptional ? TEXT("Skipped if requirements are unmet at its deadline.") :

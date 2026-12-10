@@ -2,6 +2,8 @@
 
 #include "Dom/JsonObject.h"
 #include "Events/OGWorldEvent.h"
+#include "Misc/LexFromString.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "World/OGProjectPhasePlan.h"
@@ -128,6 +130,101 @@ bool ApplyRestoration(IOGWorldStore& Store, const FOGProjectRecord& Project, con
     return Destination.Write(Store, false, Error) && Store.AppendWorldEvent(Event, Error);
 }
 
+// The last actual change is persisted as an exact decimal tick. Legacy rows
+// without this evidence remain valid for old roles, but cannot prove training.
+bool ReadAssignmentChangeTick(const FJsonObject& State, bool& bFound, int64& Tick)
+{
+    bFound = State.HasField(TEXT("assignment_changed_world_tick_exact"));
+    Tick = 0;
+    if (!bFound) return true;
+    FString Exact;
+    return State.TryGetStringField(TEXT("assignment_changed_world_tick_exact"), Exact) &&
+        LexTryParseString(Tick, *Exact) && Tick >= 0 && Exact == LexToString(Tick);
+}
+
+bool ReadTrainingLearners(IOGWorldStore& Store, const FOGProjectRecord& Project,
+    const FOGProjectPhaseRecord& Phase, const FOGProjectTrainingPlan& Training,
+    TArray<FOGEntityId>& Learners, FString& Unmet, FString& Error)
+{
+    TArray<FOGProjectAssignmentRecord> Assignments;
+    if (!Store.ListProjectAssignments(Project.ProjectId, Assignments, Error)) return false;
+    for (const auto& Assignment : Assignments)
+    {
+        if (Assignment.RoleId != Training.LearnerRoleId ||
+            !FOGProjectService::IsActiveAssignment(Assignment)) continue;
+        FOGCharacterManifestationRecord Learner;
+        bool bFound = false;
+        if (!Store.TryReadCharacterManifestation(Assignment.AssigneeEntityId, bFound, Learner, Error)) return false;
+        if (!bFound || Learner.OwningRulerId != Project.OwnerEntityId ||
+            Learner.LifecycleState != TEXT("active")) continue;
+        TSharedPtr<FJsonObject> State;
+        bool bAssigned = false, bHasTick = false;
+        int64 Tick = 0;
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Assignment.StateJson), State) || !State ||
+            !State->TryGetBoolField(TEXT("assigned"), bAssigned) || !bAssigned ||
+            !ReadAssignmentChangeTick(*State, bHasTick, Tick) || !bHasTick ||
+            Tick < Project.StartWorldTick || Tick >= Phase.ResolveWorldTick ||
+            Learner.AcquisitionWorldTick > Tick ||
+            Phase.ResolveWorldTick - FMath::Max(Tick, Phase.StartWorldTick) < Training.MinimumAssignmentWorldTicks)
+        {
+            Unmet = TEXT("Training requires a learner with a proven, sufficiently long assignment before its deadline.");
+            return true;
+        }
+        TArray<FOGEntitySkillRecord> Skills;
+        if (!Store.ListEntitySkills(Learner.ManifestationId, Skills, Error)) return false;
+        for (const auto& Required : Training.RequiredLearnerSkills)
+            if (!Skills.ContainsByPredicate([&](const auto& Skill)
+                {
+                    return Skill.SkillId == Required && Skill.CurrentState == TEXT("learned") &&
+                        Skill.LearnedWorldTick <= Phase.ResolveWorldTick;
+                }))
+            {
+                Unmet = TEXT("A learner lacks the authored prerequisite technique: ") + Required.ToString();
+                return true;
+            }
+        if (Skills.ContainsByPredicate([&](const auto& Skill)
+            { return Skill.SkillId == Training.SkillId && Skill.LearnedWorldTick > Phase.ResolveWorldTick; }))
+        {
+            Error = TEXT("Training cannot establish retroactive learning after a later canonical acquisition.");
+            return false;
+        }
+        Learners.AddUnique(Learner.ManifestationId);
+    }
+    if (Learners.IsEmpty()) Unmet = TEXT("Training requires a current, owned learner assignment.");
+    return true;
+}
+
+bool ApplyTraining(IOGWorldStore& Store, const FOGProjectRecord& Project,
+    const FOGProjectPhaseRecord& Phase, const FOGProjectTrainingPlan& Training,
+    const TArray<FOGEntityId>& Learners, FString& Error)
+{
+    for (const auto& Learner : Learners)
+    {
+        TArray<FOGEntitySkillRecord> Skills;
+        if (!Store.ListEntitySkills(Learner, Skills, Error)) return false;
+        const auto* Existing = Skills.FindByPredicate([&](const auto& Skill)
+            { return Skill.SkillId == Training.SkillId; });
+        FOGEntitySkillRecord Skill;
+        Skill.OwnerEntityId = Learner;
+        Skill.SkillId = Training.SkillId;
+        Skill.LearnedWorldTick = Phase.ResolveWorldTick;
+        FOGSkillProvenanceRecord Source;
+        Source.OwnerEntityId = Learner;
+        Source.SkillId = Training.SkillId;
+        Source.SourceKind = TEXT("training");
+        Source.SourceContentOrEntityId = Project.ProjectId.ToString() + TEXT("/") + Phase.PhaseId.ToString();
+        Source.SourceWorldTick = Phase.ResolveWorldTick;
+        // An existing learned, integrated, sealed or lost technique is never
+        // restored or reset merely because this training source is recorded.
+        if (Existing)
+        {
+            if (!Store.UpsertSkillProvenance(Source, Error)) return false;
+        }
+        else if (!FOGCharacterProgressionService(Store).LearnSkill(Skill, {Source}, Error)) return false;
+    }
+    return true;
+}
+
 bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Project,
     FOGProjectPhaseRecord& Phase, const FOGProjectPhasePlan& Plan,
     const TMap<FOGContentId, FName>& PhaseStates, FString& Error)
@@ -185,6 +282,10 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
     FOGEcologySourceState Destination, Donor;
     if (Unmet.IsEmpty() && Plan.EcologyRestoration.IsConfigured() &&
         !ReadRestorationOutcome(Store, Project, Phase, Plan, Destination, Donor, Unmet, Error)) return false;
+
+    TArray<FOGEntityId> Learners;
+    if (Unmet.IsEmpty() && Plan.Training.IsConfigured() &&
+        !ReadTrainingLearners(Store, Project, Phase, Plan.Training, Learners, Unmet, Error)) return false;
 
     TMap<FOGContentId, int64> Balances;
     TArray<FOGContentId> ChangedResources;
@@ -248,6 +349,7 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
                 return false;
         if (Plan.EcologyRestoration.IsConfigured() &&
             !ApplyRestoration(Store, Project, Phase, Plan.EcologyRestoration, Destination, Donor, Error)) return false;
+        if (Plan.Training.IsConfigured() && !ApplyTraining(Store, Project, Phase, Plan.Training, Learners, Error)) return false;
     }
 
     Phase.Status = Unmet.IsEmpty() ? TEXT("completed") : Plan.bOptional ? TEXT("skipped") : TEXT("failed");
@@ -261,6 +363,8 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
     Payload->SetStringField(TEXT("outcome_reason"), Unmet);
     if (Unmet.IsEmpty() && Plan.EcologyRestoration.IsConfigured())
         Payload->SetStringField(TEXT("outcome_summary"), TEXT("The surveyed source has been restored."));
+    if (Unmet.IsEmpty() && Plan.Training.IsConfigured())
+        Payload->SetStringField(TEXT("outcome_summary"), TEXT("Training recorded for the assigned learners: ") + Plan.Training.SkillId.ToString());
     Payload->SetStringField(TEXT("resolved_world_tick_exact"), LexToString(Phase.ResolveWorldTick));
     if (!FJsonSerializer::Serialize(Payload.ToSharedRef(), TJsonWriterFactory<>::Create(&Phase.PayloadJson)))
     {
@@ -272,12 +376,21 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
     Receipt->SetStringField(TEXT("phase_id"), Phase.PhaseId.ToString());
     Receipt->SetStringField(TEXT("status"), Phase.Status.ToString());
     Receipt->SetStringField(TEXT("reason"), Unmet);
+    if (Unmet.IsEmpty() && Plan.Training.IsConfigured())
+    {
+        Receipt->SetStringField(TEXT("training_skill_id"), Plan.Training.SkillId.ToString());
+        TArray<TSharedPtr<FJsonValue>> Rows;
+        for (const auto& Learner : Learners) Rows.Add(MakeShared<FJsonValueString>(Learner.ToString()));
+        Receipt->SetArrayField(TEXT("training_learners"), MoveTemp(Rows));
+    }
     FOGWorldEvent Event;
     Event.EventId = FOGEntityId::NewId();
     Event.EventType = TEXT("project.phase_resolved");
     Event.WorldTick = Phase.ResolveWorldTick;
     Event.PrimaryEntity = Project.OwnerEntityId;
     Event.RelatedEntities.Add(Project.ProjectId);
+    if (Unmet.IsEmpty() && Plan.Training.IsConfigured())
+        for (const auto& Learner : Learners) Event.RelatedEntities.AddUnique(Learner);
     if (!FJsonSerializer::Serialize(Receipt, TJsonWriterFactory<>::Create(&Event.PayloadJson)))
     {
         Error = TEXT("Could not save the Project phase receipt.");
@@ -510,6 +623,31 @@ bool FOGProjectService::SetProjectPhase(
         return false;
     }
 
+    FOGProjectPhasePlan Incoming;
+    if (!FOGProjectPhasePlan::ReadFrom(Phase.PayloadJson, Incoming, OutError)) return false;
+    TArray<FOGProjectPhaseRecord> Existing;
+    if (!Store.ListProjectPhases(Phase.ProjectId, Existing, OutError)) return false;
+    for (const auto& Row : Existing)
+    {
+        if (Row.PhaseId != Phase.PhaseId) continue;
+        FOGProjectPhasePlan Previous;
+        if (!FOGProjectPhasePlan::ReadFrom(Row.PayloadJson, Previous, OutError)) return false;
+        if (Previous.Training.IsConfigured() || Incoming.Training.IsConfigured())
+        {
+            OutError = TEXT("An issued training phase cannot be replaced or reset.");
+            return false;
+        }
+    }
+    if (Incoming.Training.IsConfigured() &&
+        (Project.Status != EOGProjectStatus::Active || Phase.Status != TEXT("planned") ||
+         Phase.ProgressBps != 0 || Phase.StartWorldTick < Project.StartWorldTick ||
+         Phase.ResolveWorldTick < Phase.StartWorldTick || Phase.ResolveWorldTick <= Project.StartWorldTick ||
+         Phase.ResolveWorldTick > Project.ResolveWorldTick ||
+         Incoming.Training.MinimumAssignmentWorldTicks > Phase.ResolveWorldTick - Phase.StartWorldTick))
+    {
+        OutError = TEXT("Training must be issued as a new phase with an achievable authored assignment duration.");
+        return false;
+    }
     return Store.UpsertProjectPhase(
         Phase,
         OutError);
@@ -573,7 +711,7 @@ bool FOGProjectService::SetOwnedPhaseAssignment(const FOGEntityId& Owner, const 
     bool bFound = false;
     FOGProjectRecord Project;
     if (!Store.TryReadProject(ProjectId, bFound, Project, Error)) return Rollback();
-    if (!bFound || Project.OwnerEntityId != Owner || Project.Status != EOGProjectStatus::Active)
+    if (!bFound || Project.OwnerEntityId != Owner || Project.Status != EOGProjectStatus::Active || Tick < Project.StartWorldTick)
     {
         Error = TEXT("This is not an active owned Project.");
         return Rollback();
@@ -598,10 +736,16 @@ bool FOGProjectService::SetOwnedPhaseAssignment(const FOGEntityId& Owner, const 
     bool bRoleOpen = false;
     for (const FOGProjectPhaseRecord& Phase : Phases)
     {
-        if (Tick >= Phase.ResolveWorldTick || (Phase.Status != TEXT("planned") && Phase.Status != TEXT("active"))) continue;
+        if (Phase.Status != TEXT("planned") && Phase.Status != TEXT("active")) continue;
         FOGProjectPhasePlan Plan;
         if (!FOGProjectPhasePlan::ReadFrom(Phase.PayloadJson, Plan, Error)) return Rollback();
-        if (Plan.RequiredAssignmentRoles.Contains(Role)) { bRoleOpen = true; break; }
+        if (!Plan.RequiredAssignmentRoles.Contains(Role)) continue;
+        if (Tick >= Phase.ResolveWorldTick)
+        {
+            Error = TEXT("Resolve outstanding due stages before changing their assignments.");
+            return Rollback();
+        }
+        bRoleOpen = true;
     }
     if (!bRoleOpen)
     {
@@ -613,7 +757,7 @@ bool FOGProjectService::SetOwnedPhaseAssignment(const FOGEntityId& Owner, const 
     if (!Store.ListProjectAssignments(ProjectId, Assignments, Error)) return Rollback();
     const auto* Previous = Assignments.FindByPredicate([&](const auto& Entry)
         { return Entry.RoleId == Role && Entry.AssigneeEntityId == Assignee; });
-    if ((!Previous && !bAssigned) || (Previous && IsActiveAssignment(*Previous) == bAssigned))
+    if (!Previous && !bAssigned)
     {
         if (!Store.CommitTransaction(Error)) return Rollback();
         return true;
@@ -625,7 +769,22 @@ bool FOGProjectService::SetOwnedPhaseAssignment(const FOGEntityId& Owner, const 
         Error = TEXT("The prior Project assignment state cannot be edited safely.");
         return Rollback();
     }
+    bool bHasPreviousTick = false;
+    int64 PreviousTick = 0;
+    if (!ReadAssignmentChangeTick(*State, bHasPreviousTick, PreviousTick) ||
+        (bHasPreviousTick && Tick < PreviousTick))
+    {
+        Error = TEXT("Project assignment change cannot precede its last recorded change.");
+        return Rollback();
+    }
+    if (Previous && IsActiveAssignment(*Previous) == bAssigned &&
+        (bHasPreviousTick || !bAssigned))
+    {
+        if (!Store.CommitTransaction(Error)) return Rollback();
+        return true;
+    }
     State->SetBoolField(TEXT("assigned"), bAssigned);
+    State->SetStringField(TEXT("assignment_changed_world_tick_exact"), LexToString(Tick));
     FOGProjectAssignmentRecord Assignment;
     Assignment.ProjectId = ProjectId;
     Assignment.AssigneeEntityId = Assignee;

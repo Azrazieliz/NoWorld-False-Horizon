@@ -98,6 +98,22 @@ bool ReadRestoration(const FJsonObject& Plan, FOGEcologyRestorationPlan& Out)
     else return false;
     return true;
 }
+
+bool ReadTraining(const FJsonObject& Plan, FOGProjectTrainingPlan& Out)
+{
+    if (!Plan.HasField(TEXT("training"))) return true;
+    const TSharedPtr<FJsonObject>* Row = nullptr;
+    FString Exact;
+    if (!Plan.TryGetObjectField(TEXT("training"), Row) || !Row || !Row->IsValid() ||
+        !(*Row)->TryGetStringField(TEXT("learner_role_id"), Out.LearnerRoleId.Value) ||
+        !(*Row)->TryGetStringField(TEXT("skill_id"), Out.SkillId.Value) ||
+        !ReadIds(**Row, TEXT("required_learner_skills"), Out.RequiredLearnerSkills) ||
+        !(*Row)->TryGetStringField(TEXT("minimum_assignment_ticks_exact"), Exact) ||
+        !LexTryParseString(Out.MinimumAssignmentWorldTicks, *Exact) ||
+        Exact != LexToString(Out.MinimumAssignmentWorldTicks) ||
+        !Out.LearnerRoleId.IsValid() || !Out.SkillId.IsValid()) return false;
+    return true;
+}
 }
 
 const TCHAR* FOGEcologyRestorationPlan::CauseId() const
@@ -125,7 +141,7 @@ const TCHAR* FOGEcologyRestorationPlan::ReviewText() const
 bool FOGProjectPhasePlan::IsConfigured() const
 {
     return bOptional || !RequiredEarlierPhases.IsEmpty() || !MinimumBalances.IsEmpty() ||
-        !Consumes.IsEmpty() || !Produces.IsEmpty() || !RequiredFacilityOrders.IsEmpty() || !RequiredAssignmentRoles.IsEmpty() || EcologyRestoration.IsConfigured();
+        !Consumes.IsEmpty() || !Produces.IsEmpty() || !RequiredFacilityOrders.IsEmpty() || !RequiredAssignmentRoles.IsEmpty() || EcologyRestoration.IsConfigured() || Training.IsConfigured();
 }
 
 bool FOGProjectPhasePlan::Validate(FString& Error) const
@@ -138,6 +154,14 @@ bool FOGProjectPhasePlan::Validate(FString& Error) const
     if (!ValidAmounts(MinimumBalances) || !ValidAmounts(Consumes) || !ValidAmounts(Produces))
     {
         Error = TEXT("Project phase resource requirements and outputs need positive amounts and distinct resource IDs.");
+        return false;
+    }
+    if (Training.IsConfigured() &&
+        (!Training.SkillId.IsValid() || !Training.LearnerRoleId.IsValid() ||
+         !RequiredAssignmentRoles.Contains(Training.LearnerRoleId) ||
+         !ValidIds(Training.RequiredLearnerSkills) || Training.MinimumAssignmentWorldTicks < 0))
+    {
+        Error = TEXT("Training requires an exact skill, an authored learner role, distinct prerequisite skills and a nonnegative assignment duration.");
         return false;
     }
     const auto& Restoration = EcologyRestoration;
@@ -183,6 +207,15 @@ void FOGProjectPhasePlan::WriteTo(FJsonObject& Payload) const
         Source->SetStringField(TEXT("donor_source_id"), EcologyRestoration.DonorSourceId);
         Plan->SetObjectField(TEXT("ecology_restoration"), Source);
     }
+    if (Training.IsConfigured())
+    {
+        auto Row = MakeShared<FJsonObject>();
+        Row->SetStringField(TEXT("learner_role_id"), Training.LearnerRoleId.ToString());
+        Row->SetStringField(TEXT("skill_id"), Training.SkillId.ToString());
+        WriteIds(*Row, TEXT("required_learner_skills"), Training.RequiredLearnerSkills);
+        Row->SetStringField(TEXT("minimum_assignment_ticks_exact"), LexToString(Training.MinimumAssignmentWorldTicks));
+        Plan->SetObjectField(TEXT("training"), Row);
+    }
     Payload.SetObjectField(PlanField, Plan);
 }
 
@@ -206,7 +239,7 @@ bool FOGProjectPhasePlan::ReadFrom(const FString& Payload, FOGProjectPhasePlan& 
         !ReadAmounts(**Plan, TEXT("minimum_balances"), Out.MinimumBalances) ||
         !ReadAmounts(**Plan, TEXT("consumes"), Out.Consumes) ||
         !ReadAmounts(**Plan, TEXT("produces"), Out.Produces) ||
-        !ReadRestoration(**Plan, Out.EcologyRestoration))
+        !ReadRestoration(**Plan, Out.EcologyRestoration) || !ReadTraining(**Plan, Out.Training))
     {
         Error = TEXT("The saved Project phase plan is incomplete.");
         return false;
