@@ -126,7 +126,9 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
     }
     FLuminousAlterBattleRuntime& Own=LegacyLuminousState().LuminousAlterStates.FindOrAdd(
         Source.UnitEntityId);
-    const int32 Current=Own.OwnerActions+1;
+    if (Own.OwnerActions<0 || Own.OwnerActions==MAX_int64)
+    { OutError=TEXT("Specialized own-action clock exhausted or invalid."); return false; }
+    const int64 Current=Own.OwnerActions+1;
     if(bA2 && Current<Own.EucharistNextAvailableAction)
     {
         OutError=TEXT("Black Eucharist is on an authored 2-owner-action cooldown.");
@@ -172,10 +174,10 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
         Source.CurrentHp=PostPayment;
         Own.RedTithe=FMath::Min(100,Own.RedTithe+(bA1?8:bA2?15:bA3?20:0));
         Own.MartyrMomentum=FMath::Min(3,Own.MartyrMomentum+1);
-        Own.MomentumExpiresOwnerAction=Current+2;
+        Own.MomentumExpiresOwnerAction=FOGOwnerActionDeadline::After(Current,2);
     }
-    if(bA2)Own.EucharistNextAvailableAction=Current+3;
-    if(bA3)Own.CommunionNextAvailableAction=Current+4;
+    if(bA2)Own.EucharistNextAvailableAction=FOGOwnerActionDeadline::After(Current,3);
+    if(bA3)Own.CommunionNextAvailableAction=FOGOwnerActionDeadline::After(Current,4);
     // A3 is an owner action too: its previously inflicted, registered
     // Severing Wounds must still tick this turn. Returning early here used
     // to skip source P2 and P1, incorrectly extending enemy wound timers.
@@ -284,7 +286,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
     // establish its 2-turn Martyr Crown; it causes no free sword attack.
     if(bA3)
     {
-        Own.MartyrStanceExpires=Current+2;
+        Own.MartyrStanceExpires=FOGOwnerActionDeadline::After(Current,2);
         Own.bMartyrNextFinisherPending=true;
         return true;
     }
@@ -356,13 +358,13 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
             {
                 Own.RuptureSeals.FindOrAdd(Id)=
                     FMath::Min(3,Own.RuptureSeals.FindRef(Id)+1);
-                Own.SealExpiryOwnerAction.Add(Id,Current+3);
+                Own.SealExpiryOwnerAction.Add(Id,FOGOwnerActionDeadline::After(Current,3));
             }
             if(bWound)
             {
                 Own.SeveringWounds.FindOrAdd(Id)=
                     FMath::Min(2,Own.SeveringWounds.FindRef(Id)+1);
-                Own.WoundExpiryOwnerAction.Add(Id,Current+2);
+                Own.WoundExpiryOwnerAction.Add(Id,FOGOwnerActionDeadline::After(Current,2));
             }
             if (!FOGLargeNumber::TryAccumulate(SiphonSum,
                 FOGLargeNumber::ScaleByBasisPoints(Actual,SiphonRate),SiphonSum))
@@ -407,7 +409,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
             Source.CurrentHp=FinalPost;
             Own.RedTithe=FMath::Min(100,Own.RedTithe+8);
             Own.MartyrMomentum=FMath::Min(3,Own.MartyrMomentum+1);
-            Own.MomentumExpiresOwnerAction=Current+2;
+            Own.MomentumExpiresOwnerAction=FOGOwnerActionDeadline::After(Current,2);
         }
     }
     else if (bA2)
@@ -424,7 +426,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
             if (bDamaged && Eligible.Contains(Id))
             {
                 Own.SeveringWounds.Add(Id, 2);
-                Own.WoundExpiryOwnerAction.Add(Id, Current + 2);
+                Own.WoundExpiryOwnerAction.Add(Id, FOGOwnerActionDeadline::After(Current,2));
             }
             const auto* Target = FindUnit(Id);
             if (bThreeSeals && Target && Target->IsLivingFieldTarget())
@@ -476,7 +478,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
             if (bDamaged && Target && Target->IsLivingFieldTarget() && Eligible.Contains(Id))
             {
                 Own.SeveringWounds.Add(Id, 2);
-                Own.WoundExpiryOwnerAction.Add(Id, Current + 2);
+                Own.WoundExpiryOwnerAction.Add(Id, FOGOwnerActionDeadline::After(Current,2));
             }
         }
         if (bKilledByCast)
@@ -543,5 +545,5 @@ void FOGTurnBattle::TryResolveApprovedLuminousAlterRevival(
     if(!ChangePresence(UnitId,EOGCombatPresence::Active,Error))return;
     R->RedTithe-=75;
     R->bSelfRevived=true;
-    R->DeathPriceExpiresOwnerAction=R->OwnerActions+1;
+    R->DeathPriceExpiresOwnerAction=FOGOwnerActionDeadline::After(R->OwnerActions,1);
 }

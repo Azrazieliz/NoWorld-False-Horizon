@@ -315,8 +315,8 @@ void UOGNativeBattleWidget::Refresh()
             Opponent->UnitEntityId))
             if (const auto* Contact = Actor->FindComponentByClass<UOGTurnContactActionComponent>())
                 StagedIntent = Contact->ReadStagedAction(State.BattleId, Opponent->UnitEntityId);
-    int32 Resource=0,Charge=0,OwnerActions=0;
-    Battle->ReadLuminousCommandResources(Source->UnitEntityId,Resource,Charge,OwnerActions);
+    int32 Resource=0,Charge=0; int64 OwnerActions=0;
+    Battle->ReadMechanismCommandResources(Source->UnitEntityId,Resource,Charge,OwnerActions);
     FString Key=State.BattleId.ToString()+Source->UnitEntityId.ToString()+
         FString::Printf(TEXT("|%lld|%d|%d|%lld|%d|%d|"),static_cast<long long>(Battle->GetLog().GetNextSequence()),
             Resource,Charge,static_cast<long long>(bEditingTactics ? 0 : Core->GetCanonicalWorldTick()/1000),

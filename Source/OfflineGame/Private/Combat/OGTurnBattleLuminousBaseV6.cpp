@@ -160,7 +160,9 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
         OutError=TEXT("Manifestation lacks its own required ultimate charge.");
         return false;
     }
-    const int32 NextOwnerAction=StateOfOwner.OwnerActions+1;
+    if (StateOfOwner.OwnerActions<0 || StateOfOwner.OwnerActions==MAX_int64)
+    { OutError=TEXT("Specialized own-action clock exhausted or invalid."); return false; }
+    const int64 NextOwnerAction=StateOfOwner.OwnerActions+1;
     if((bA2 && NextOwnerAction<StateOfOwner.NextA2ReadyOwnerAction) ||
        (bA3 && NextOwnerAction<StateOfOwner.NextA3ReadyOwnerAction))
     {
@@ -235,10 +237,10 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
         // Both portions, 30 + 45, are committed at preparation (not death).
         StateOfOwner.ScarletReserve-=75;
         StateOfOwner.PreparedCovenantTarget=Action.TargetUnitIds[0];
-        StateOfOwner.CovenantExpiryOwnerAction=StateOfOwner.OwnerActions+3;
+        StateOfOwner.CovenantExpiryOwnerAction=FOGOwnerActionDeadline::After(StateOfOwner.OwnerActions,3);
         StateOfOwner.bDayAttunement=true;
         StateOfOwner.bAttunementActive=true;
-        StateOfOwner.AttunementExpiryAction=StateOfOwner.OwnerActions+3;
+        StateOfOwner.AttunementExpiryAction=FOGOwnerActionDeadline::After(StateOfOwner.OwnerActions,3);
     }
     // Snapshot the previous owner attunement before A2 itself switches Night;
     // only a genuine already-Night execution earns the +12% charge bonus.
@@ -251,18 +253,18 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
         StateOfOwner.PreparedDayUltimateRevivalTarget=
             Action.TargetUnitIds[0];
         StateOfOwner.DayUltimateRevivalExpiryOwnerAction=
-            NextOwnerAction+2;
+            FOGOwnerActionDeadline::After(NextOwnerAction,2);
     }
     if(bA2)
     {
         StateOfOwner.ScarletReserve-=BaseReserveCost;
         StateOfOwner.DiscountNextA2Reserve=0;
-        StateOfOwner.NextA2ReadyOwnerAction=NextOwnerAction+3;
+        StateOfOwner.NextA2ReadyOwnerAction=FOGOwnerActionDeadline::After(NextOwnerAction,3);
     }
     else if(bA3)
     {
         if(!bA3Covenant)StateOfOwner.ScarletReserve-=BaseReserveCost;
-        StateOfOwner.NextA3ReadyOwnerAction=NextOwnerAction+4;
+        StateOfOwner.NextA3ReadyOwnerAction=FOGOwnerActionDeadline::After(NextOwnerAction,4);
     }
 
     // Own-action regeneration: 4% of missing HP, living actor only.
@@ -278,8 +280,8 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
             return false;
     }
 
-    ++StateOfOwner.OwnerActions;
-    const int32 CurrentOwnerAction=StateOfOwner.OwnerActions;
+    StateOfOwner.OwnerActions=NextOwnerAction;
+    const int64 CurrentOwnerAction=StateOfOwner.OwnerActions;
     const bool bMercifulEdgeForThisCast=
         (bA1 || bA2 || (bUlt && UltimateBranch==TEXT("night"))) &&
         StateOfOwner.MercifulEdgeExpiresOwnerAction>=CurrentOwnerAction;
@@ -439,7 +441,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
                 const int32 AfterMarks=FMath::Min(4,BeforeMarks+1);
                 StateOfOwner.HemalMarks.Add(TargetId,AfterMarks);
                 StateOfOwner.HemalMarkExpiryOwnerAction.Add(
-                    TargetId,CurrentOwnerAction+3);
+                    TargetId,FOGOwnerActionDeadline::After(CurrentOwnerAction,3));
                 if(BeforeMarks<4 && AfterMarks==4)
                     StateOfOwner.PendingFourMarkTargetBonus.Add(TargetId);
             }
@@ -447,7 +449,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
             {
                 StateOfOwner.HemorrhageStacks.FindOrAdd(TargetId)=
                     FMath::Min(2,StateOfOwner.HemorrhageStacks.FindRef(TargetId)+1);
-                StateOfOwner.HemorrhageEndOwnerAction.Add(TargetId,CurrentOwnerAction+2);
+                StateOfOwner.HemorrhageEndOwnerAction.Add(TargetId,FOGOwnerActionDeadline::After(CurrentOwnerAction,2));
             }
             if(SiphonBps>0)
             {
@@ -481,7 +483,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
                     // source Hemorrhage by ONE owner turn, never beyond 3.
                     if(StateOfOwner.HemorrhageStacks.FindRef(Id)>0)
                         StateOfOwner.HemorrhageEndOwnerAction.Add(
-                            Id,CurrentOwnerAction+3);
+                            Id,FOGOwnerActionDeadline::After(CurrentOwnerAction,3));
                 }
             }
         }
@@ -512,7 +514,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
             {
                 StateOfOwner.EclipseClaimTargets.Add(Id);
                 StateOfOwner.EclipseClaimExpiryOwnerAction.Add(
-                    Id,CurrentOwnerAction+2);
+                    Id,FOGOwnerActionDeadline::After(CurrentOwnerAction,2));
                 if(bFourMarkBonus)
                     StateOfOwner.PendingFourMarkTargetBonus.Remove(Id);
             }
@@ -538,7 +540,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
         }
         StateOfOwner.bDayAttunement=false;
         StateOfOwner.bAttunementActive=true;
-        StateOfOwner.AttunementExpiryAction=CurrentOwnerAction+2;
+        StateOfOwner.AttunementExpiryAction=FOGOwnerActionDeadline::After(CurrentOwnerAction,2);
     }
     else if((bA3 && !bA3Covenant) ||
             (bUlt && UltimateBranch==TEXT("day")))
@@ -563,7 +565,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
             FOGLargeNumber Heal=FOGLargeNumber::ScaleByBasisPoints(
                 HealerAttack,Scale);
             Heal=FOGLargeNumber::ScaleByBasisPoints(Heal,12400);
-            const int32* OathExpiry=
+            const FOGOwnerActionDeadline* OathExpiry=
                 StateOfOwner.DawnOathByBeneficiary.Find(Id);
             const bool bConsumeDawnOath=bDayUltimate && OathExpiry &&
                 *OathExpiry>=CurrentOwnerAction;
@@ -595,13 +597,13 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
             { OutError=TEXT("Invalid exact unused restoration."); return false; }
             if (UnusedHealing.GetSign()>0 &&
                 !GrantAuthoredDawnOverhealBarrier(Source.UnitEntityId,Id,UnusedHealing,OutError)) return false;
-            StateOfOwner.BlessingExpiry.Add(Id,CurrentOwnerAction+2);
+            StateOfOwner.BlessingExpiry.Add(Id,FOGOwnerActionDeadline::After(CurrentOwnerAction,2));
             StateOfOwner.BlessingCategory.Add(Id,bDayUltimate?2:1);
             if(bA3 && FOGLargeNumber::Compare(
                 RealRestored,FOGLargeNumber())>0)
             {
                 StateOfOwner.DawnOathByBeneficiary.Add(
-                    Id,CurrentOwnerAction+2);
+                    Id,FOGOwnerActionDeadline::After(CurrentOwnerAction,2));
                 // P5 Merciful Edge requires an actual A3 rescue that moves
                 // the ally from <=35% HP to >=35%. Ordinary full-HP buff
                 // casts, self-only lifesteal and failed heals never grant it.
@@ -611,7 +613,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
                         BeforeHealing,Threshold)<=0 &&
                    FOGLargeNumber::Compare(T->CurrentHp,Threshold)>=0)
                     StateOfOwner.MercifulEdgeExpiresOwnerAction=
-                        CurrentOwnerAction+1;
+                        FOGOwnerActionDeadline::After(CurrentOwnerAction,1);
             }
             if(bConsumeDawnOath && FOGLargeNumber::Compare(
                 RealRestored,FOGLargeNumber())>0)
@@ -628,9 +630,9 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
         {
             StateOfOwner.bDayAttunement=true;
             StateOfOwner.bAttunementActive=true;
-            StateOfOwner.AttunementExpiryAction=CurrentOwnerAction+2;
+            StateOfOwner.AttunementExpiryAction=FOGOwnerActionDeadline::After(CurrentOwnerAction,2);
         }
-        StateOfOwner.DawnOathExpiry=CurrentOwnerAction+2;
+        StateOfOwner.DawnOathExpiry=FOGOwnerActionDeadline::After(CurrentOwnerAction,2);
     }
     else if(bUlt)
     {
@@ -694,7 +696,7 @@ void FOGTurnBattle::TryResolveApprovedLuminousBaseRevival(
         return;
     Runtime->ScarletReserve-=40;
     Runtime->bRevivalUsed=true;
-    Runtime->RevivalAfterglowExpiresOwnerAction=Runtime->OwnerActions+1;
+    Runtime->RevivalAfterglowExpiresOwnerAction=FOGOwnerActionDeadline::After(Runtime->OwnerActions,1);
 }
 
 
@@ -742,7 +744,7 @@ void FOGTurnBattle::TryResolveApprovedLuminousAllyCovenant(
         S->CovenantExpiryOwnerAction=-1;
         S->PreparedDayUltimateRevivalTarget=FOGEntityId();
         S->DayUltimateRevivalExpiryOwnerAction=-1;
-        S->BlessingExpiry.Add(TargetUnitId,S->OwnerActions+2);
+        S->BlessingExpiry.Add(TargetUnitId,FOGOwnerActionDeadline::After(S->OwnerActions,2));
         S->BlessingCategory.Add(TargetUnitId,bUltPrepared?2:1);
         return;
     }
@@ -773,7 +775,7 @@ bool FOGTurnBattle::GrantAuthoredDawnOverhealBarrier(
             { Error=TEXT("Invalid exact Dawn barrier accumulation."); return false; }
             Barrier.Remaining=FOGLargeNumber::Compare(Candidate,MaxBarrier)<0
                 ?Candidate:MaxBarrier;
-            Barrier.ExpiresAfterOwnerAction=OwnerState->OwnerActions+2;
+            Barrier.ExpiresAfterOwnerAction=FOGOwnerActionDeadline::After(OwnerState->OwnerActions,2);
             return true;
         }
     FLuminousDawnBarrier Barrier;
@@ -781,7 +783,7 @@ bool FOGTurnBattle::GrantAuthoredDawnOverhealBarrier(
     Barrier.Beneficiary=BeneficiaryId;
     Barrier.Remaining=FOGLargeNumber::Compare(Gift,MaxBarrier)<0
         ?Gift:MaxBarrier;
-    Barrier.ExpiresAfterOwnerAction=OwnerState->OwnerActions+2;
+    Barrier.ExpiresAfterOwnerAction=FOGOwnerActionDeadline::After(OwnerState->OwnerActions,2);
     LegacyLuminousState().LuminousDawnBarriers.Add(MoveTemp(Barrier));
     return true;
 }

@@ -119,4 +119,54 @@ static void VerifyWorldTime(){
     std::cout<<checks<<" exact rational World-time comparisons passed\n";
 }
 
-int main() { VerifyClocks(); VerifyDecimal(); VerifyWorldTime(); }
+#include "OGOwnerActionDeadline.h"
+
+static void VerifySpecializedDeadlines()
+{
+    using I=std::int64_t; using U=std::uint64_t;
+    constexpr I Max=std::numeric_limits<I>::max();
+    std::mt19937_64 rng(20261210);
+    unsigned long long checks=0;
+    auto compare=[&](I base,U offset,I action)
+    {
+        const auto d=FOGOwnerActionDeadline::After(base,offset);
+        const __int128 oracle=static_cast<__int128>(base)+offset;
+        assert(d.IsValid());
+        assert(static_cast<__int128>(d.Encoded())==oracle+1);
+        assert((d<action)==(oracle<action));
+        assert((d>action)==(oracle>action));
+        assert((d<=action)==(oracle<=action));
+        assert((d>=action)==(oracle>=action));
+        assert((action<d)==(action<oracle));
+        assert((action> d)==(action>oracle));
+        assert((action<=d)==(action<=oracle));
+        assert((action>=d)==(action>=oracle));
+        FOGOwnerActionDeadline restored;
+        assert(restored.RestoreEncoded(d.Encoded()));
+        assert(restored.Encoded()==d.Encoded());
+        std::int32_t legacy=123;
+        const bool fits=oracle<=std::numeric_limits<std::int32_t>::max();
+        assert(d.TryLegacyValue(legacy)==fits);
+        assert(fits?static_cast<__int128>(legacy)==oracle:legacy==123);
+        checks+=14;
+    };
+    const I edges[]={0,1,2147483646LL,2147483647LL,2147483648LL,Max-8,Max-1,Max};
+    for(I base:edges) for(U offset=0;offset<=7;++offset)
+        for(I action:edges) compare(base,offset,action);
+    for(int i=0;i<20000;++i)
+    {
+        compare(static_cast<I>(rng()&static_cast<U>(Max)),rng()%8,
+                static_cast<I>(rng()&static_cast<U>(Max)));
+        compare(Max-static_cast<I>(rng()%8),rng()%8,Max-static_cast<I>(rng()%8));
+    }
+    FOGOwnerActionDeadline never(-1), initial;
+    assert(never<0 && initial>=0 && initial<=0);
+    std::int32_t old=0; assert(never.TryLegacyValue(old) && old==-1);
+    assert(!never.RestoreEncoded(std::numeric_limits<U>::max()));
+    assert(never<0);
+    assert(!FOGOwnerActionDeadline(-2).IsValid());
+    assert(!FOGOwnerActionDeadline::After(Max,8).IsValid());
+    std::cout<<checks<<" specialized action deadline assertions passed\n";
+}
+
+int main() { VerifyClocks(); VerifyDecimal(); VerifyWorldTime(); VerifySpecializedDeadlines(); }

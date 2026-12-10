@@ -51,11 +51,13 @@ bool FOGTurnBattle::TryActivateLuminousAuthoredField(
     }
 
     const FLuminousFieldState* OldField=LegacyLuminousState().LuminousFields.Find(Unit.UnitEntityId);
-    int32 ActionNumber=0;
+    int64 ActionNumber=0;
     if(bBase)
     {
         FLuminousBaseBattleRuntime& Owner=LegacyLuminousState().LuminousBaseStates.FindOrAdd(
             Unit.UnitEntityId);
+        if (Owner.OwnerActions<0 || Owner.OwnerActions==MAX_int64)
+        { OutError=TEXT("Specialized own-action clock exhausted or invalid."); return false; }
         ActionNumber=Owner.OwnerActions+1;
         if(Owner.ScarletReserve<60 ||
            ActionNumber<Owner.NextFantasmReadyOwnerAction)
@@ -84,13 +86,15 @@ bool FOGTurnBattle::TryActivateLuminousAuthoredField(
             return false;
         }
         Owner.ScarletReserve-=60;
-        Owner.NextFantasmReadyOwnerAction=ActionNumber+7;
+        Owner.NextFantasmReadyOwnerAction=FOGOwnerActionDeadline::After(ActionNumber,7);
         Owner.OwnerActions=ActionNumber;
     }
     else
     {
         FLuminousAlterBattleRuntime& Owner=LegacyLuminousState().LuminousAlterStates.FindOrAdd(
             Unit.UnitEntityId);
+        if (Owner.OwnerActions<0 || Owner.OwnerActions==MAX_int64)
+        { OutError=TEXT("Specialized own-action clock exhausted or invalid."); return false; }
         ActionNumber=Owner.OwnerActions+1;
         if(Owner.RedTithe<60)
         {
@@ -108,15 +112,15 @@ bool FOGTurnBattle::TryActivateLuminousAuthoredField(
     FLuminousFieldState Field;
     Field.OwnerFantasmId=ExactFantasmId;
     Field.ActivatedOwnerAction=ActionNumber;
-    Field.ExpiresBeforeOwnerAction=ActionNumber+3;
+    Field.ExpiresBeforeOwnerAction=FOGOwnerActionDeadline::After(ActionNumber,3);
     LegacyLuminousState().LuminousFields.Add(Unit.UnitEntityId,MoveTemp(Field));
     FOGCombatLogEvent Entry;
     Entry.Type=EOGCombatLogEventType::ActionResolved;
     Entry.SourceUnitId=Unit.UnitEntityId;
     Entry.SkillId=ExactFantasmId;
     Entry.PayloadJson=FString::Printf(
-        TEXT("{\"fantasm\":\"%s\",\"duration_owner_turns\":3,\"activation_owner_action\":%d}"),
-        *ExactFantasmId.ToString(),ActionNumber);
+        TEXT("{\"fantasm\":\"%s\",\"duration_owner_turns\":3,\"activation_owner_action\":%lld}"),
+        *ExactFantasmId.ToString(),static_cast<long long>(ActionNumber));
     Log.Append(MoveTemp(Entry));
     return true;
 }
@@ -166,7 +170,7 @@ bool FOGTurnBattle::TryResolveLuminousRegisteredFieldContest(
             OutError=TEXT("Fantasm authority or World ownership no longer valid.");
         return false;
     }
-    const int32 CurrentAction=bBase
+    const int64 CurrentAction=bBase
         ? LegacyLuminousState().LuminousBaseStates.FindRef(Contest.OwnerManifestationId).OwnerActions
         : LegacyLuminousState().LuminousAlterStates.FindRef(Contest.OwnerManifestationId).OwnerActions;
     if(CurrentAction>Field->ExpiresBeforeOwnerAction ||

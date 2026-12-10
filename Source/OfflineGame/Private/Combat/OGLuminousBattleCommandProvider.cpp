@@ -156,7 +156,7 @@ struct FOGLegacyLuminousCombatMechanism
         { B.ApplyLuminousAfterOwnerAction(A,U); };
         M.ObserveAction=[](FOGTurnBattle& B,const FOGResolvedCombatAction& A,const FOGCombatUnitState& S,const FOGCombatUnitState& O)
         { B.ObserveLuminousAction(A,S,O); };
-        M.ReadCommandResources=[](const FOGTurnBattle& B,const FOGEntityId& U,int32& R,int32& C,int32& A)
+        M.ReadExactCommandResources=[](const FOGTurnBattle& B,const FOGEntityId& U,int32& R,int32& C,int64& A)
         { return B.ReadLuminousResourceProjection(U,R,C,A); };
         return M;
     }
@@ -164,6 +164,7 @@ struct FOGLegacyLuminousCombatMechanism
     {
         FOGNativeCombatAuthority A;
         A.Id=FOGLuminousCanonicalAuthorityBinding::AuthorityId();
+        A.Version=2; A.MinimumReadableVersion=1;
         A.bLegacySingleProviderCheckpoint=true;
         A.CreateState=[](){ return TUniquePtr<FOGNativeCombatExtensionState>(new FOGLegacyLuminousCombatState()); };
         A.DecodeLegacyV2=[](FArchive& Archive,uint32 Required,FOGTurnBattle& Battle,FString& Error)

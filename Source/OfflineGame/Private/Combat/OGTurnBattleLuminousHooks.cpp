@@ -3,9 +3,9 @@
 #include "Serialization/JsonReader.h"
 
 bool FOGTurnBattle::ReadLuminousResourceProjection(const FOGEntityId& UnitId,
-    int32& Resource,int32& Charge,int32& OwnerActions) const
+    int32& Resource,int32& Charge,int64& OwnerActions) const
 {
-    Resource=Charge=OwnerActions=0;
+    Resource=Charge=0; OwnerActions=0;
     const auto* Unit=FindUnit(UnitId);
     if (!Unit || Unit->IdentityId!=FOGContentId(TEXT("character:luminous_valentine.identity"))) return false;
     if (Unit->SkillSet.ActiveSkills.Contains(FOGContentId(TEXT("combat:luminous_valentine.base.skill.scarlet_cadence"))))

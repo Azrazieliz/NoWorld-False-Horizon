@@ -530,10 +530,25 @@ bool FOGTurnBattle::ValidateResolvedAction(const FOGResolvedCombatAction& Origin
 
 bool FOGTurnBattle::ReadMechanismCommandResources(const FOGEntityId& UnitId,int32& Resource,int32& Charge,int32& OwnerActions) const
 {
+    int64 Exact=0; int32 R=0,C=0;
     Resource=Charge=OwnerActions=0;
+    if (!ReadMechanismCommandResources(UnitId,R,C,Exact) || Exact<0 || Exact>MAX_int32)
+        return false;
+    Resource=R; Charge=C; OwnerActions=static_cast<int32>(Exact); return true;
+}
+
+bool FOGTurnBattle::ReadMechanismCommandResources(const FOGEntityId& UnitId,int32& Resource,int32& Charge,int64& OwnerActions) const
+{
+    Resource=Charge=0; OwnerActions=0;
     const auto* Unit=FindUnit(UnitId);
     const auto* M=Unit?FOGNativeCombatMechanisms::Find(*Unit):nullptr;
-    return M && M->ReadCommandResources && M->ReadCommandResources(*this,UnitId,Resource,Charge,OwnerActions);
+    if (!M) return false;
+    if (M->ReadExactCommandResources)
+        return M->ReadExactCommandResources(*this,UnitId,Resource,Charge,OwnerActions);
+    int32 Legacy=0;
+    if (!M->ReadCommandResources || !M->ReadCommandResources(*this,UnitId,Resource,Charge,Legacy))
+        return false;
+    OwnerActions=Legacy; return true;
 }
 
 bool FOGTurnBattle::ApplyResolvedAction(

@@ -35,8 +35,8 @@ bool FOGTurnBattle::PrevalidateLuminousActionWithoutSideEffects(
     FOGResolvedSkillSet ApprovedSkills;
     FOGContentId WorldFantasm;
     int32 BaseCurrentReserve=0,AlterCurrentTithe=0,CurrentCharge=0;
-    int32 OwnerAction=0;
-    int32 BaseA2Cooldown=0,BaseA3Cooldown=0,AlterA2Cooldown=0,AlterA3Cooldown=0;
+    int64 OwnerAction=0;
+    FOGOwnerActionDeadline BaseA2Cooldown=0,BaseA3Cooldown=0,AlterA2Cooldown=0,AlterA3Cooldown=0;
     int32 DiscountA2=0;
     bool bAllyRevivalSpent=false;
     if(bBase)
@@ -76,6 +76,8 @@ bool FOGTurnBattle::PrevalidateLuminousActionWithoutSideEffects(
     const bool bField=Action.SkillId==WorldFantasm;
     if(!bA1 && !bA2 && !bA3 && !bUlt && !bField)
         return true;
+    if (OwnerAction<0 || OwnerAction==MAX_int64)
+        return FailPreflight(OutError,TEXT("Specialized own-action clock exhausted or invalid."));
     if(Source.SkillSet.ActiveSkills.Num()!=3 ||
        Source.SkillSet.PassiveSkills.Num()!=6 ||
        Source.SkillSet.UltimateSkill!=ApprovedSkills.UltimateSkill)

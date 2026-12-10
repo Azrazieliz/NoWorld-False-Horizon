@@ -91,6 +91,7 @@ struct OFFLINEGAME_API FOGNativeCombatMechanism
     TFunction<void(FOGTurnBattle&,const FOGResolvedCombatAction&,FOGCombatUnitState&)> AfterOwnerAction;
     TFunction<void(FOGTurnBattle&,const FOGResolvedCombatAction&,const FOGCombatUnitState&,const FOGCombatUnitState&)> ObserveAction;
     TFunction<bool(const FOGTurnBattle&,const FOGEntityId&,int32&,int32&,int32&)> ReadCommandResources;
+    TFunction<bool(const FOGTurnBattle&,const FOGEntityId&,int32&,int32&,int64&)> ReadExactCommandResources;
 };
 
 class OFFLINEGAME_API FOGNativeCombatMechanisms

@@ -20,7 +20,7 @@ void FOGTurnBattle::GetApprovedDawnBlessingBps(
     for(const auto& Row:LegacyLuminousState().LuminousBaseStates)
     {
         const FLuminousBaseBattleRuntime& Owner=Row.Value;
-        const int32* Expiry=Owner.BlessingExpiry.Find(BeneficiaryId);
+        const FOGOwnerActionDeadline* Expiry=Owner.BlessingExpiry.Find(BeneficiaryId);
         const uint8* Kind=Owner.BlessingCategory.Find(BeneficiaryId);
         if(!Expiry || !Kind || Owner.OwnerActions>*Expiry)
             continue;

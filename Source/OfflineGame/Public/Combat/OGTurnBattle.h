@@ -254,6 +254,9 @@ public:
         FOGResolvedCombatAction& Expanded, FString& OutError, bool* AuthorityFailed=nullptr) const;
     bool ReadMechanismCommandResources(const FOGEntityId& UnitId,
         int32& Resource,int32& Charge,int32& OwnerActions) const;
+    /** Exact owner-action projection; legacy int32 overload fails when not representable. */
+    bool ReadMechanismCommandResources(const FOGEntityId& UnitId,
+        int32& Resource,int32& Charge,int64& OwnerActions) const;
     // Historical API retained for existing Blueprint/native presentation callers.
     bool ReadLuminousCommandResources(const FOGEntityId& UnitId,
         int32& Resource, int32& Charge, int32& OwnerActions) const
@@ -495,7 +498,7 @@ private:
 
     // Compatibility adapter owns these character-specific algorithms, not shared dispatch.
     friend struct FOGLegacyLuminousCombatMechanism;
-    bool ReadLuminousResourceProjection(const FOGEntityId& UnitId,int32& Resource,int32& Charge,int32& OwnerActions) const;
+    bool ReadLuminousResourceProjection(const FOGEntityId& UnitId,int32& Resource,int32& Charge,int64& OwnerActions) const;
     void ApplyLuminousBeforeSchedule(const FOGResolvedCombatAction& Action,FOGCombatUnitState& Source,int64& Delay);
     void ApplyLuminousAfterOwnerAction(const FOGResolvedCombatAction& Action,FOGCombatUnitState& Source);
     void ObserveLuminousAction(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,const FOGCombatUnitState& Observer);
