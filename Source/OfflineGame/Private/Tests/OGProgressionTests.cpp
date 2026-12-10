@@ -842,6 +842,15 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
         Store);
     FOGEntityId ConvergenceId;
 
+    const auto InitialRule=FOGContentId(TEXT("test:convergence_rule.alpha"));
+    const auto SameLineage=FOGContentId(TEXT("test:lineage.awakening"));
+    TestFalse(TEXT("One copy cannot create an initial Grand"),
+        Service.PerformConvergence(Result,{SourceA},{SameLineage},InitialRule,119,TEXT("{}"),ConvergenceId,Error));
+    TestFalse(TEXT("Duplicate declared lineages cannot satisfy initial Convergence"),
+        Service.PerformConvergence(Result,{SourceA,SourceB},{SameLineage,SameLineage},InitialRule,119,TEXT("{}"),ConvergenceId,Error));
+    FOGCharacterManifestationRecord Before; bool BeforeFound=false;
+    TestTrue(TEXT("Invalid initial synthesis retains the source"),
+        Store.TryReadCharacterManifestation(SourceA,BeforeFound,Before,Error)&&BeforeFound&&Before.IsLiveLifecycle());
     TestTrue(
         TEXT("Perform content-resolved Grand Convergence"),
         Service.PerformConvergence(

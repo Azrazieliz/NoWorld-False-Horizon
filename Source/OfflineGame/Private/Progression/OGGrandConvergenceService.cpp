@@ -127,7 +127,7 @@ bool FOGGrandConvergenceService::PerformConvergence(
             return false;
         }
 
-        if (Source.LifecycleState==TEXT("converged") || Source.LifecycleState==TEXT("grand"))
+        if (!Source.IsLiveLifecycle() || Source.LifecycleState==TEXT("grand"))
         {
             OutError=TEXT("A retired source or the existing Grand Manifestation cannot be consumed as a separate copy.");
             return false;
@@ -207,6 +207,17 @@ bool FOGGrandConvergenceService::PerformConvergence(
     }
     else
     {
+        // The frozen initial Convergence is explicitly multi-copy; later
+        // integrations into an existing Grand may contribute one new lineage.
+        if (SourceManifestationIds.Num()<2)
+        { OutError=TEXT("The first Grand requires multiple reinforced Manifestations."); return false; }
+        TSet<FOGContentId> DeclaredLineages;
+        for (const auto& Lineage:SourceLineageIds)
+        {
+            if (!Lineage.IsValid() || DeclaredLineages.Contains(Lineage))
+            { OutError=TEXT("Initial Convergence requires distinct declared source lineages."); return false; }
+            DeclaredLineages.Add(Lineage);
+        }
         bool bEntityFound=false;
         FName Kind; FString State; int64 Revision=0;
         if (!Store.TryReadEntity(ResultManifestation.ManifestationId,bEntityFound,Kind,State,Revision,OutError))
