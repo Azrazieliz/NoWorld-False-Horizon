@@ -2134,7 +2134,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -2145,6 +2145,24 @@
               909,
               911
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                892,
+                913
+              ],
+              "responsibility": "PROD, MOTION",
+              "implementation": "Explicit 30/60/120 targets map to Thermal30, Default60, High120 in PerformanceTelemetry.cpp:3–15; frame/hitch measures at 40–87 and profile storage exist. 60 intended default, 120 optional, 30 fallback; feature compromises require profiling.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGPerformanceTelemetry.cpp",
+                "Source/OfflineGame/Private/Runtime/OGPlayerProfileSettings.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Verify actual frame-profile application, adaptive resolution, distant crowd/shadow/animation budget controls, thermal fallback and real S26 Ultra measurements."
+            }
           ]
         },
         {
@@ -2347,7 +2365,7 @@
             "physical",
             "external"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -2362,6 +2380,27 @@
               95,
               98
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                81,
+                100
+              ],
+              "responsibility": "STORE, PKG, PROD",
+              "implementation": "Later storage contract supersedes the obsolete 60–80/~100 GB figures with 25–35 GB preferred, 35–50 GB extended, 50 GB warning and 60 GB hard ceiling subject to explicit exceptions. Core/nearby/roster/event/media/patch hot set and manual cold archive remain relevant. No external archive is allowed as a hard offline runtime dependency.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "docs/STORAGE_QUALITY_BUDGET.md",
+                "README.md",
+                "AGENTS.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Measure actual standard installed bytes; verify hot-set/package eviction, patch working space, retained content and offline boot/play without any archive; runtime paths not yet qualified."
+            }
           ]
         },
         {
@@ -2383,7 +2422,7 @@
             "authority",
             "qualification"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -2406,6 +2445,30 @@
               130,
               133
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                101,
+                135
+              ],
+              "responsibility": "PROD, GOV",
+              "implementation": "Current GitHub branch/ledger, source preflight and Windows Unreal/Android wrapper policy establish the development-control-plane distinction. Android is the only release target; Windows is a native engineering environment. C++ and reviewable definitions are authoritative, with generated assets requiring provenance. The source-only path is not a native runner.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "README.md",
+                "AGENTS.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md",
+                "docs/production/SOURCE_PREBUILD_VALIDATION.md",
+                "Scripts/run_prebuild_validation.py",
+                "Scripts/windows_unreal_smoke.ps1",
+                "Scripts/android_unreal_package.ps1"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Prove actual persistent Unreal-capable host readiness, compile/link, cook/HLOD/import reproducibility and Android installation. Audit authoritative gameplay Blueprint boundaries and generated asset metadata. No new compute provisioned."
+            }
           ]
         },
         {
@@ -3389,13 +3452,34 @@
             "native",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               840,
               853
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                840,
+                854
+              ],
+              "responsibility": "NUM, COMBAT",
+              "implementation": "Combat types expose HP/ATK/DEF and special rates, crit/hit/block use seeded RNG; physical/true branches exist in CombatMath.cpp:151–267,357–394. Exact installed per-character stats and development grants exist. Rank channel resolver boundary exists. Bounded int32 rate inputs are a concrete limitation of current extreme-stat support.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatMath.cpp",
+                "Source/OfflineGame/Public/Combat/OGCombatTypes.h",
+                "Source/OfflineGame/Private/Characters/OGCharacterGameplayDefinition.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatRankHooks.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Audit every effect accuracy/healing/penetration consumer, authored cap/bypass and additional World damage families; establish Rank scaling/counters and extreme-stat representation. No universal ceiling is authorized."
+            }
           ]
         },
         {
@@ -4329,13 +4413,32 @@
             "native",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               444,
               456
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                444,
+                457
+              ],
+              "responsibility": "NUM, COMBAT",
+              "implementation": "CombatMath.cpp:151–267 implements resistance-subtracted Crit with overflow x2, hit/dodge quotient plus seeded remainder, opt-out of hit replication, and separate block probability and reduction. The example 140% effective Crit corresponds to guaranteed crit with 80 percentage points added Crit Damage.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatMath.cpp",
+                "Source/OfflineGame/Public/Combat/OGCombatTypes.h",
+                "Source/OfflineGame/Public/Combat/OGCombatMath.h"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Rate inputs remain bounded int32; verify all ability callers, replicated hit reactions/RNG and native fixture execution. No semantic change to approved conversion."
+            }
           ]
         },
         {
@@ -5386,13 +5489,33 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               909,
               909
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                909,
+                909
+              ],
+              "responsibility": "CHAR, ECON",
+              "implementation": "Heading-only section introducing the detailed Gacha Character Ontology and Acquisition clauses.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "README.md",
+                "AGENTS.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Substantive acquisition requirements remain in following sections."
+            }
           ]
         },
         {
@@ -5667,13 +5790,31 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               82,
               89
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                82,
+                91
+              ],
+              "responsibility": "CHAR, ECON",
+              "implementation": "GachaService.cpp:503–569 and 671–691 reads/writes a pity category, maintains separate pity counter and featured-guarantee state, resets counter on qualifying result, preserves guarantee on nonqualifying pulls and consumes/sets it from featured result. Compatible category sharing is the explicit carry boundary.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGSharedGachaBannerDefinition.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Verify all authored compatible/incompatible category definitions, transaction/restart and native draw fixtures. Do not equate compatible-category interface with complete content coverage."
+            }
           ]
         },
         {
@@ -7892,13 +8033,33 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               15,
               15
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                15,
+                15
+              ],
+              "responsibility": "WORLD, CHAR, KNOW",
+              "implementation": "Heading-only World Mode Exploration section.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "README.md",
+                "AGENTS.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Review its following substantive clauses separately."
+            }
           ]
         },
         {
@@ -9720,7 +9881,7 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -9739,6 +9900,29 @@
               791,
               791
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                774,
+                792
+              ],
+              "responsibility": "GOV, PROD, PKG",
+              "implementation": "Storage thresholds superseded by later storage contract. PerformanceTelemetry records FPS/hitches; PresentationModeSubsystem.cpp:29–204 suspends/restores registered presentation actors, and 210–248 applies Ruler/World mode transitions. This supplies an actual presentation suspension boundary, not a proof of strategic simulation or package budgets.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "docs/STORAGE_QUALITY_BUDGET.md",
+                "Source/OfflineGame/Private/Runtime/OGPerformanceTelemetry.cpp",
+                "Source/OfflineGame/Private/Runtime/OGPresentationModeSubsystem.cpp",
+                "README.md",
+                "AGENTS.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Audit registration of every expensive World actor, independent strategic simulation tick, streaming/distant aggregation and per-package/scene budgets; measure install bytes and physical thermal behavior; no cold archive dependency."
+            }
           ]
         },
         {
@@ -11818,13 +12002,33 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               729,
               732
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                729,
+                733
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Checkpoint introduction identifies the class-design and collaboration authority; latest explicit decisions and dedicated class contracts control the following substantive clauses.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "README.md",
+                "AGENTS.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "No independent executable feature in this introduction."
+            }
           ]
         },
         {
@@ -12608,13 +12812,33 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               210,
               213
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                210,
+                214
+              ],
+              "responsibility": "NUM, CHAR, COMBAT",
+              "implementation": "Rank introduction distinguishes personal Existence Rank from Rarity, Class, sovereignty titles, World Rank and Transcendence. Following clauses specify the independent implementation contract.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "README.md",
+                "AGENTS.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Actual identity and persistence separation remains under the detailed Rank/class/sovereignty sections."
+            }
           ]
         },
         {
@@ -12664,13 +12888,33 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               233,
               241
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                233,
+                242
+              ],
+              "responsibility": "NUM, CHAR, COMBAT",
+              "implementation": "Rank store validates levels 1–100 separately from data-driven Rank identifiers, Rank service projects supplied state, and character development has authored grants and attained-rank/level prerequisites. Installed identity-version stats provide build-specific values. The level ceiling does not itself implement breakthrough eligibility.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Characters/OGCharacterGameplayDefinition.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Verify qualitative Rank gates, no automatic promotion at Level 100, explicit breakthrough transaction and Rarity-independent development; show same-band divergence across skills, Factors, equipment and counters."
+            }
           ]
         },
         {
@@ -12691,7 +12935,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -12714,6 +12958,27 @@
               261,
               265
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                243,
+                266
+              ],
+              "responsibility": "NUM, CHAR",
+              "implementation": "Later AZ.1 and BD.3 specify the versioned superlinear coefficient and 35/65 envelope; older AN.3 allows readability normalization without erasing build identity. Current Rank projection and authored stat/grant paths do not establish coefficient application.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Characters/OGCharacterGameplayDefinition.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "docs/TUNING_PARAMETER_REGISTRY.md",
+                "Source/OfflineGame/Private/Combat/OGCombatRankHooks.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Locate/implement the actual coefficient, higher-step growth and combat/UI projections; demonstrate independently authored build differences and explicit exceptions, no unapproved universal stat multiplier."
+            }
           ]
         },
         {
@@ -12763,13 +13028,32 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               282,
               293
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                282,
+                294
+              ],
+              "responsibility": "NUM, CHAR, COMBAT",
+              "implementation": "RankService.cpp:3–59 stores/projects supplied attained/current effective state; progression store validates independent attained/effective/peak levels and identifiers. The service relies on callers for ordered peak semantics rather than establishing complete causality for temporary reductions, true regression or reincarnation.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Verify/implement causal suppression removal, explicit attained regression and monotonic historical peak, Chronicle provenance and selective soul-bound preservation across reincarnation. Audit all writers, native save migration and recovery."
+            }
           ]
         },
         {
@@ -12789,7 +13073,7 @@
             "native",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -12812,6 +13096,26 @@
               313,
               317
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                295,
+                318
+              ],
+              "responsibility": "NUM, COMBAT",
+              "implementation": "CombatRankHooks.cpp:3–46 identifies the six interaction channels; 48–121 queries caller resolver and validates basis-point bounds. TurnBattle.cpp:1119–1145 passes the query through. Later numerical authority defines the 100/100/75/40/15/3 candidate.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatRankHooks.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattle.cpp",
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Actual curve with high-band coefficient gaps, same/adjacent ordinary resolution, per-channel consumer coverage and explicit bypass not established by interface; inspect or implement those source paths."
+            }
           ]
         },
         {
@@ -14228,13 +14532,32 @@
             "artistic",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               826,
               835
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                826,
+                836
+              ],
+              "responsibility": "STRAT, KNOW, STORE, ECON",
+              "implementation": "WorldDirectorService.cpp:76–144 schedules seeded world-tick interval; 251–303 bounds delay. Header exposes earliest/latest but no distinct preferred window. Canonical clock supplies world-time due actions; reviewed design prohibits real-world weekly calendars.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Implement/verify authored distinct preferred window, eligibility predicate, cooldown/reruns, bounded quiet-period policy and world relevance; audit offline real-time input and no fabricated prerequisite."
+            }
           ]
         },
         {
@@ -15123,13 +15446,33 @@
             "authority",
             "qualification"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               231,
               234
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                231,
+                235
+              ],
+              "responsibility": "PROD, GOV",
+              "implementation": "Historical engineering plan explicitly deferred native compile/automation until design reconciliation. Current owner direction preserves source-first order and Android-only deployment.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "README.md",
+                "AGENTS.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Current native host readiness and actual native execution separately unverified."
+            }
           ]
         },
         {
@@ -15247,7 +15590,7 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -15292,6 +15635,24 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact source-only CI 48550119944 passed at 675c9c9514be8545ca79eed10f2a53ba4e249a4c; native fixtures selected but not executed.",
               "remaining": "Static pattern guard cannot prove general C++ dataflow, SQL or content-authored semantics; native and physical verification remains prohibited until reconciliation closure."
+            },
+            {
+              "source_range": [
+                278,
+                285
+              ],
+              "responsibility": "PROD",
+              "implementation": "Mandatory real validation follows successful static reconciliation checks and compile, then tests, Android packaging/install, and physical profiling. Failures require underlying-cause correction and restart. The current source-only preflight explicitly checks source, registration, arithmetic and packaging input; wrappers stop on preflight failure. Native UHT/UBT/MSVC/link, Unreal automation and Android/device phases are deliberately separate.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "docs/production/SOURCE_PREBUILD_VALIDATION.md",
+                "Scripts/run_prebuild_validation.py",
+                "Scripts/windows_unreal_smoke.ps1",
+                "Scripts/android_unreal_package.ps1"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Execute exact-head native validation only after source reconciliation and separate build authorization; do not treat portable checks as native qualification. Physical profiling and remediation remain required."
             }
           ]
         },
@@ -15878,13 +16239,33 @@
             "owner-decision",
             "external"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               505,
               509
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                505,
+                510
+              ],
+              "responsibility": "GOV, CHAR, COMBAT, WORLD, STRAT, ECON, KNOW, INTERACT, MOTION, UI, STORE, PKG, NUM, PROD",
+              "implementation": "Final broad design freeze delegates subordinate engineering choices and requires explicit owner revisions for design changes. Current AGENTS/root enforce this authority hierarchy.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "README.md",
+                "AGENTS.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Do not reopen frozen architecture except genuine irreconcilable conflict; individual implementation obligations remain."
+            }
           ]
         },
         {
@@ -16524,13 +16905,36 @@
             "authority",
             "qualification"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               875,
               883
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                875,
+                884
+              ],
+              "responsibility": "PROD, GOV",
+              "implementation": "Latest owner scope and architecture preserve approved systems; lower-cost presentation suspension and performance instrumentation exist, but frozen design cannot be materially weakened merely to optimize. Explicit owner decisions supersede freeze.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "README.md",
+                "AGENTS.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md",
+                "docs/STORAGE_QUALITY_BUDGET.md",
+                "Source/OfflineGame/Private/Runtime/OGPerformanceTelemetry.cpp",
+                "Source/OfflineGame/Private/Runtime/OGPresentationModeSubsystem.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Physical profile each expensive system, implement appropriate streaming/tiering/abstraction and demonstrate same player-facing behavior; no premature deletion."
+            }
           ]
         },
         {
@@ -16600,13 +17004,33 @@
             "artistic",
             "external"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               906,
               909
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                906,
+                910
+              ],
+              "responsibility": "GOV, STORE, CHAR, COMBAT, STRAT, ECON, PKG, PROD",
+              "implementation": "Historical audit checkpoint records no Unreal/native/Android/device execution at that time. It is not a current executable requirement or acceptance certificate.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "README.md",
+                "AGENTS.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Current native and physical status remains open."
+            }
           ]
         },
         {
@@ -16636,13 +17060,33 @@
             "artistic",
             "external"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               911,
               919
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                911,
+                920
+              ],
+              "responsibility": "GOV, STORE, CHAR, COMBAT, STRAT, ECON, PKG, PROD",
+              "implementation": "Authority precedence and historical numbered migration plan retained; later explicit decisions/dedicated contracts override older wording and runtime is evidence, not design authority.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "README.md",
+                "AGENTS.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Individual schema/API and runtime mismatches require separate review; no architecture certification."
+            }
           ]
         },
         {
@@ -16920,7 +17364,7 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -16939,6 +17383,26 @@
               155,
               155
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                140,
+                156
+              ],
+              "responsibility": "PROD",
+              "implementation": "The six-stage post-reconciliation validation sequence remains binding, with Android only as release target. The current source-only preflight explicitly checks source, registration, arithmetic and packaging input; wrappers stop on preflight failure. Native UHT/UBT/MSVC/link, Unreal automation and Android/device phases are deliberately separate.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "docs/production/SOURCE_PREBUILD_VALIDATION.md",
+                "Scripts/run_prebuild_validation.py",
+                "Scripts/windows_unreal_smoke.ps1",
+                "Scripts/android_unreal_package.ps1"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Execute exact-head native validation only after source reconciliation and separate build authorization; do not treat portable checks as native qualification. Physical profiling and remediation remain required."
+            }
           ]
         },
         {
@@ -16964,13 +17428,33 @@
             "artistic",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               157,
               161
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                157,
+                162
+              ],
+              "responsibility": "NUM, UI, CHAR, ECON, STRAT, COMBAT",
+              "implementation": "Historical pre-audio/pre-art tuning freeze supersedes earlier provisional wording; later BB/BC freeze completes those design passes.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "README.md",
+                "AGENTS.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Substantive numerical, UI, audio and visual obligations remain in their corresponding sections."
+            }
           ]
         },
         {
@@ -16991,13 +17475,35 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               163,
               181
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                163,
+                182
+              ],
+              "responsibility": "NUM, CHAR",
+              "implementation": "Reviewed exact R(r)=10^(0.40r+0.040r²), ordinals 0–16, 35/65 log growth, authored normalized Level curves and sparse breakthrough bias, per-character alpha 1.1–2.5 and stat-specific rate semantics. Rank service and installed stats/grants are prerequisites only; int32 rate fields constrain the domain.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Characters/OGCharacterGameplayDefinition.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Public/Combat/OGCombatTypes.h",
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Establish actual versioned coefficient/elasticity and normalized growth evaluator, exact registry, exceptional bias, all stat consumers, large rate domain, and UI non-exposure of internal decomposition."
+            }
           ]
         },
         {
@@ -17017,13 +17523,34 @@
             "native",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               183,
               196
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                183,
+                197
+              ],
+              "responsibility": "NUM, COMBAT",
+              "implementation": "Positive ratio and deterministic generic negative DEF base 2 implemented at CombatMath.cpp:269–293. Public request lacks authored alternative exponential base. Six suppression channels and caller resolver boundary exist, with 100/100/75/40/15/3 accepted candidate and ordinary same/adjacent behavior remaining design obligations.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatMath.cpp",
+                "Source/OfflineGame/Public/Combat/OGCombatMath.h",
+                "Source/OfflineGame/Private/Combat/OGCombatRankHooks.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattle.cpp",
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Implement authored non-2 base where required; prove actual per-channel suppression coefficients, high-band gap behavior, bypass, no arbitrary caps and native consumer integration."
+            }
           ]
         },
         {
@@ -17116,7 +17643,7 @@
             "native",
             "gameplay"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -17141,6 +17668,24 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only run 48569993989, job 149235083459, at 16b8e82fb4efb854d869d286f0ea2646dfab2013. New offline regression fixtures passed; native test registrations and selections verified, not executed.",
               "remaining": "This is persistence integrity evidence, not proof that every banner's rates, floors, carry, income or ticket consumption behavior is complete."
+            },
+            {
+              "source_range": [
+                224,
+                247
+              ],
+              "responsibility": "NUM, ECON",
+              "implementation": "Additive soft pity and hard pity, independent 50/50/guarantee, category carry, compatible single-ticket-first payment, authored multi/guaranteed/selector alternatives exist; source test fixture encodes 1.2%/50/+5pp/70. Prior independent distribution matches candidate. Current generic ten-pull floor checks literal R/SR.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGSharedGachaBannerDefinition.cpp",
+                "Source/OfflineGame/Private/Tests/OGGachaTests.cpp",
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Verify stronger authored floors, ticket expiration only if authored, late-game ticket quality, actual higher-yield content/renewable and burst income against 4–8/7–14/14–27/27–52+ simulation bands, no hidden account multiplier or automatic hourly wage. Verify native draws and content definitions."
             }
           ]
         },
@@ -17667,13 +18212,33 @@
             "physical",
             "owner-decision"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               508,
               518
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                508,
+                519
+              ],
+              "responsibility": "STRAT, STORE, NUM",
+              "implementation": "Pre-logout causal-lock exemption and catastrophic-collapse protection exist. Concrete gap: governor compares per-action loss to its limit and clock supplies fresh requests per due action, without cumulative catch-up budget. Schedule uses bounded earliest/latest world ticks, no distinct preferred-window field.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Public/World/OGWorldDirectorService.h",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "docs/TUNING_PARAMETER_REGISTRY.md"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Correct cumulative transactionally consumed budget with restart continuity and initial-weight basis; preserve zero-loss intervals and causal-lock exemption. Establish actual authored eligibility/preferred/cooldown and quiet-period logic, no fixed global cadence."
+            }
           ]
         },
         {
@@ -17823,13 +18388,33 @@
             "artistic",
             "external"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               562,
               567
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                562,
+                568
+              ],
+              "responsibility": "GOV, STORE, CHAR, PROD",
+              "implementation": "Historical independent re-audit and contract-closure checkpoint is authority evidence rather than a source implementation proof.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "README.md",
+                "AGENTS.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Verify each substantive requirement and source path separately."
+            }
           ]
         },
         {
@@ -17855,13 +18440,33 @@
             "artistic",
             "external"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               569,
               577
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                569,
+                578
+              ],
+              "responsibility": "GOV, STORE, CHAR, PROD",
+              "implementation": "No major design questionnaire remains; deterministic tuning and ongoing content production are distinct from architecture. BB/BC define production direction.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "README.md",
+                "AGENTS.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Preserve systems-first order and do not infer authored content or native acceptance from design closure."
+            }
           ]
         },
         {
@@ -17971,13 +18576,33 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               641,
               644
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                641,
+                645
+              ],
+              "responsibility": "MOTION",
+              "implementation": "Audio production-direction freeze introduces following audio clauses; it explicitly does not certify individual tracks, performances or physical-device mix.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "README.md",
+                "AGENTS.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Substantive audio and content implementation reviewed separately."
+            }
           ]
         },
         {
@@ -18561,13 +19186,33 @@
             "external",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               893,
               897
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                893,
+                898
+              ],
+              "responsibility": "GOV, NUM, PROD",
+              "implementation": "Final coding/testing handoff delegates implementation and tuning without reopening design absent genuine contradiction. Current source-first requirement postpones native builds.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "README.md",
+                "AGENTS.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "No independent product feature or native acceptance in the status statement."
+            }
           ]
         },
         {
@@ -18588,13 +19233,34 @@
             "authority",
             "qualification"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               899,
               907
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                899,
+                908
+              ],
+              "responsibility": "NUM, GOV",
+              "implementation": "Tuning parameter registry records FixedRule, TuningCandidate, ContentAuthored, DeviceProfiled and Derived classes with required metadata. It establishes classification policy, not evidence that every live tunable is registered.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "docs/TUNING_PARAMETER_REGISTRY.md",
+                "README.md",
+                "AGENTS.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Audit actual registry and all consumers for stable ID, class, domain/unit, invariant, owner, source/version, rationale and simulator/test coverage; version changes and physical profiling where required."
+            }
           ]
         },
         {
@@ -18659,7 +19325,7 @@
             "owner-decision",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [
             "Historical/candidate/governance text: determine actual current binding status; do not convert into a feature by title alone."
           ],
@@ -18668,6 +19334,30 @@
               932,
               945
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                932,
+                946
+              ],
+              "responsibility": "NUM",
+              "implementation": "Reviewed all seven candidate groups against the previously inspected source: Rank curve and 35/65 not established; generic DEF base 2 present; suppression resolver boundary present; standard banner fixture and actual additive calculation present; income scenarios not verified; cumulative offline ceiling not implemented by per-action governor.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "docs/TUNING_PARAMETER_REGISTRY.md",
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatMath.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatRankHooks.cpp",
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Locate or correct each residual and preserve candidate/fixed-rule distinctions, actual versioned tuning adoption, deterministic simulators and explicit owner authority over player-facing invariants."
+            }
           ]
         },
         {
@@ -18800,7 +19490,7 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -18847,6 +19537,24 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only run 48537708124 passed (exact 5e6748eea674bcf0fc20f38775015d9b6f693f85); no native execution.",
               "remaining": "BD.6 steps 2-6 remain native/physical/optimization work; no permission to initiate them before genuine reconciliation closure."
+            },
+            {
+              "source_range": [
+                42,
+                50
+              ],
+              "responsibility": "PROD",
+              "implementation": "Final freeze requires the same static/native/automation/Android/physical sequence and behavior-preserving optimization. The current source-only preflight explicitly checks source, registration, arithmetic and packaging input; wrappers stop on preflight failure. Native UHT/UBT/MSVC/link, Unreal automation and Android/device phases are deliberately separate.",
+              "evidence_commit": "3df01e404c8624eec426b60694fbd72a23c401f6",
+              "source_paths": [
+                "docs/production/SOURCE_PREBUILD_VALIDATION.md",
+                "Scripts/run_prebuild_validation.py",
+                "Scripts/windows_unreal_smoke.ps1",
+                "Scripts/android_unreal_package.ps1"
+              ],
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
+              "remaining": "Execute exact-head native validation only after source reconciliation and separate build authorization; do not treat portable checks as native qualification. Physical profiling and remediation remain required."
             }
           ]
         },
