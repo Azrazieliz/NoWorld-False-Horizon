@@ -1,4 +1,5 @@
 #include "Runtime/OGFoundationCharacterRuntime.h"
+#include "World/OGItemDurabilityState.h"
 #include "Persistence/OGSQLiteWorldStore.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -106,6 +107,30 @@ bool FOGFoundationCharacterEquipmentTest::RunTest(const FString& Parameters)
         const FOGItemInstanceRecord&, FString& Error) { Error.Reset(); return true; };
     const FOGContentId Slot(TEXT("test:slot.hand"));
     TestTrue(TEXT("Equip with authored compatibility"), Runtime.Equip(F.Context, Slot, Item, Compatible, F.Error));
+    bool Found=false; FOGItemInstanceRecord Stored;
+    if (!F.Store.TryReadItemInstance(Item,Found,Stored,F.Error) || !Found) return false;
+    const auto Original=Stored;
+    Stored.DurabilityStateJson=TEXT("{\"condition_bps\":9999.5}");
+    if (!F.Store.UpsertItemInstance(Stored,1,F.Error)) return false;
+    FOGFoundationCharacterPhysicalProjection Physical;
+    TestFalse(TEXT("Malformed bound durability cannot provide physical capabilities"),
+        Runtime.ProjectPhysicalState(F.Context,Physical,F.Error));
+    TestFalse(TEXT("Malformed durability cannot be silently rounded by damage"),
+        Runtime.DamageEquipment(F.Context,Item,1,F.Source,1,F.Error));
+    TestFalse(TEXT("Binding service rejects malformed durability even with a permissive slot callback"),
+        FOGInventoryEquipmentService(F.Store).EquipItem(F.Character,Slot,Item,Compatible,F.Error));
+    Stored=Original; Stored.DurabilityStateJson=TEXT("{\"condition_bps\":5000,\"broken\":true,\"retained\":71}");
+    if (!F.Store.UpsertItemInstance(Stored,1,F.Error) ||
+        !Runtime.DamageEquipment(F.Context,Item,100,F.Source,1,F.Error) ||
+        !F.Store.TryReadItemInstance(Item,Found,Stored,F.Error) || !Found) return false;
+    FOGItemDurabilityState State;
+    TestTrue(TEXT("Damage cannot repair a structurally broken item or erase unrelated state"),
+        FOGItemDurabilityState::Read(Stored.DurabilityStateJson,State,F.Error) &&
+        State.bBroken && State.ConditionBps==4900 && Stored.DurabilityStateJson.Contains(TEXT("retained")));
+    TestFalse(TEXT("Broken item cannot bypass the common binding service"),
+        FOGInventoryEquipmentService(F.Store).EquipItem(F.Character,Slot,Item,Compatible,F.Error));
+    if (!F.Store.UpsertItemInstance(Original,1,F.Error) ||
+        !Runtime.Equip(F.Context,Slot,Item,Compatible,F.Error)) return false;
     TestTrue(TEXT("Break item without deleting its identity"), Runtime.DamageEquipment(F.Context,
         Item, 10000, F.Source, 2, F.Error));
     FOGFoundationCharacterProjection P;

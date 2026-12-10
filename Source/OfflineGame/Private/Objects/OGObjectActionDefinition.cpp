@@ -1,4 +1,5 @@
 #include "Objects/OGObjectActionDefinition.h"
+#include "World/OGItemDurabilityState.h"
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
 #include "Serialization/JsonReader.h"
@@ -14,9 +15,11 @@ bool OptionalId(const FOGContentId& Id) { return Id.IsEmpty() || Id.IsValid(); }
 bool UOGObjectDefinition::ValidateDefinition_Implementation(FString& Error) const
 {
     if (!Super::ValidateDefinition_Implementation(Error)) return false;
+    FOGItemDurabilityState Durability;
+    if (!FOGItemDurabilityState::Read(InitialDurabilityJson,Durability,Error)) return false;
     if (System!=TEXT("object") || DefinitionId.Value.StartsWith(TEXT("diagnostic:")) ||
         OriginalSourceReference.TrimStartAndEnd().IsEmpty() || DisplayName.IsEmpty() || !OptionalId(InitialRankId) || !OptionalId(InitialQualityId) ||
-        !JsonObject(InitialDurabilityJson) || !JsonObject(InitialEvolutionJson))
+        !JsonObject(InitialEvolutionJson))
     { Error=TEXT("Object definitions require sourced identity, valid initial rank/quality and structured initial state."); return false; }
     return true;
 }

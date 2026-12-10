@@ -1,4 +1,5 @@
 #include "Objects/OGObjectActionService.h"
+#include "World/OGItemDurabilityState.h"
 #include "Objects/OGObjectOfferDefinition.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "World/OGOwnedEquipmentService.h"
@@ -153,16 +154,14 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
         if (!Item) Out.MissingRequirements.Add(TEXT("Select an owned instance of this repair's exact object definition."));
         else
         {
-            TSharedPtr<FJsonObject> Condition; double Before=10000; bool Broken=false;
-            if (!Object(Item->DurabilityStateJson,Condition) ||
-                (Condition->HasField(TEXT("condition_bps")) && !Condition->TryGetNumberField(TEXT("condition_bps"),Before)) ||
-                (Condition->HasField(TEXT("broken")) && !Condition->TryGetBoolField(TEXT("broken"),Broken)) ||
-                !FMath::IsFinite(Before) || Before<0 || Before>10000 || static_cast<double>(static_cast<int32>(Before))!=Before)
-            { Error=TEXT("Stored repair condition is invalid; preserving the item."); return false; }
-            if (!Broken && Before>=D.RepairToConditionBps) Out.MissingRequirements.Add(TEXT("This repair would not improve the selected item."));
+            TSharedPtr<FJsonObject> Condition;
+            FOGItemDurabilityState Before;
+            if (!FOGItemDurabilityState::Read(Item->DurabilityStateJson,Before,Error,&Condition)) return false;
+            if (Before.IsUsable() && Before.ConditionBps>=D.RepairToConditionBps)
+                Out.MissingRequirements.Add(TEXT("This repair would not improve the selected item."));
             Condition->SetNumberField(TEXT("condition_bps"),D.RepairToConditionBps); Condition->SetBoolField(TEXT("broken"),false);
             Out.bRepairsSubject=true; Out.SubjectBefore=*Item; Out.SubjectDurabilityAfter=Write(Condition.ToSharedRef());
-            Out.RepairBeforeConditionBps=static_cast<int32>(Before); Out.RepairAfterConditionBps=D.RepairToConditionBps; Out.bSubjectWasBroken=Broken;
+            Out.RepairBeforeConditionBps=Before.ConditionBps; Out.RepairAfterConditionBps=D.RepairToConditionBps; Out.bSubjectWasBroken=Before.bBroken;
             ItemQuote(Quote,*Item); Used.Add(Item->ItemId);
         }
     }

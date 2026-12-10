@@ -1,4 +1,5 @@
 #include "Runtime/OGFoundationCharacterRuntime.h"
+#include "World/OGItemDurabilityState.h"
 
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
@@ -45,17 +46,6 @@ void AddHistory(const TSharedPtr<FJsonObject>& Object, const FString& Action,
     Change->SetStringField(TEXT("world_tick"), LexToString(Tick));
     History.Add(MakeShared<FJsonValueObject>(Change));
     Object->SetArrayField(TEXT("foundation_changes"), History);
-}
-bool IsBroken(const FOGItemInstanceRecord& Item)
-{
-    TSharedPtr<FJsonObject> State;
-    FString Error;
-    bool Broken = false;
-    if (!ReadObject(Item.DurabilityStateJson, State, Error)) return true;
-    State->TryGetBoolField(TEXT("broken"), Broken);
-    double Condition = 10000;
-    State->TryGetNumberField(TEXT("condition_bps"), Condition);
-    return Broken || !FMath::IsFinite(Condition) || Condition <= 0 || Condition > 10000;
 }
 bool FactMatches(const FOGKnowledgeFactRecord& Fact, FName Key,
     const FOGEntityId& Subject, int32 Confidence, FName Belief)
@@ -136,16 +126,25 @@ bool FOGFoundationCharacterRuntime::ProjectPhysicalState(const FOGFoundationChar
          !Store.TryReadManifestationWorldFantasmState(P.Context.EntityId,P.bHasWorldFantasm,P.WorldFantasm,Error))) return false;
     TArray<FOGEquipmentBindingRecord> Bindings;
     if (!Store.ListEquipmentBindings(P.Context.EntityId, Bindings, Error)) return false;
+    TSet<FOGEntityId> PhysicalItems;
     for (const FOGEquipmentBindingRecord& Binding : Bindings)
     {
+        if (Binding.WearerEntityId!=P.Context.EntityId || !Binding.ItemId.IsValid() ||
+            PhysicalItems.Contains(Binding.ItemId))
+        { Error=TEXT("Canonical equipment has an inconsistent physical binding."); return false; }
+        PhysicalItems.Add(Binding.ItemId);
         FOGFoundationEquippedItemProjection Item;
         Item.Binding = Binding;
         if (!Store.TryReadItemInstance(Binding.ItemId, Found, Item.Item, Error)) return false;
-        if (!Found) { Error = TEXT("Canonical equipment binding references a missing item."); return false; }
+        if (!Found || (Item.Item.OwnerEntityId!=P.Context.EntityId &&
+            Item.Item.OwnerEntityId!=P.Context.OwnerEntityId))
+        { Error=TEXT("Canonical equipment binding references a missing or foreign item."); return false; }
         if (!Store.ListItemModifiers(Binding.ItemId, Item.Modifiers, Error) ||
             !Store.TryReadItemOwnerAffinity(Binding.ItemId, P.Context.EntityId,
                 Item.bHasAffinity, Item.Affinity, Error)) return false;
-        Item.bBroken = IsBroken(Item.Item);
+        FOGItemDurabilityState Durability;
+        if (!FOGItemDurabilityState::Read(Item.Item.DurabilityStateJson,Durability,Error)) return false;
+        Item.bBroken=!Durability.IsUsable();
         P.Equipment.Add(Item);
     }
     Out=MoveTemp(P); return true;
@@ -378,7 +377,9 @@ bool FOGFoundationCharacterRuntime::Equip(const FOGFoundationCharacterContext& C
     {
         if (Item.OwnerEntityId != R.OwnerEntityId && Item.OwnerEntityId != R.EntityId)
         { E = TEXT("Equipment is not owned by the selected character or its ruler."); return false; }
-        if (IsBroken(Item)) { E = TEXT("Broken equipment must be restored before equipping."); return false; }
+        FOGItemDurabilityState Durability;
+        if (!FOGItemDurabilityState::Read(Item.DurabilityStateJson,Durability,E)) return false;
+        if (!Durability.IsUsable()) { E=TEXT("Broken equipment must be restored before equipping."); return false; }
         return Validator(Wearer, SlotId, Item, E);
     };
     // Validate before modifying any existing bindings.
@@ -435,21 +436,20 @@ bool FOGFoundationCharacterRuntime::ChangeDurability(const FOGFoundationCharacte
     if (!Store.TryReadItemInstance(ItemId, Found, Item, Error)) return false;
     if (!Found || (Item.OwnerEntityId != R.EntityId && Item.OwnerEntityId != R.OwnerEntityId))
     { Error = TEXT("Equipment durability change requires an owned item."); return false; }
-    TSharedPtr<FJsonObject> Durability, History;
-    if (!ReadObject(Item.DurabilityStateJson, Durability, Error) || !ReadObject(Item.HistoryStateJson, History, Error)) return false;
-    double Current = 10000;
-    Durability->TryGetNumberField(TEXT("condition_bps"), Current);
-    if (!FMath::IsFinite(Current) || Current < 0 || Current > 10000)
-    { Error = TEXT("Existing durability condition is invalid."); return false; }
-    const int32 Updated = FMath::Clamp(static_cast<int32>(Current) + (Restore ? Amount : -Amount), 0, 10000);
-    Durability->SetNumberField(TEXT("condition_bps"), Updated);
-    Durability->SetBoolField(TEXT("broken"), Updated == 0);
+    TSharedPtr<FJsonObject> Durability,History;
+    FOGItemDurabilityState Condition;
+    if (!FOGItemDurabilityState::Read(Item.DurabilityStateJson,Condition,Error,&Durability) ||
+        !ReadObject(Item.HistoryStateJson,History,Error)) return false;
+    const int32 Updated=FMath::Clamp(Condition.ConditionBps+(Restore?Amount:-Amount),0,10000);
+    const bool bBrokenAfter=Updated==0 || (!Restore && Condition.bBroken);
+    Durability->SetNumberField(TEXT("condition_bps"),Updated);
+    Durability->SetBoolField(TEXT("broken"),bBrokenAfter);
     AddHistory(History, Restore ? TEXT("restored") : TEXT("damaged"), Event, Tick);
     Item.DurabilityStateJson = WriteObject(Durability);
     Item.HistoryStateJson = WriteObject(History);
     if (!Store.BeginTransaction(Error)) return false;
     return Finish(Store, Store.UpsertItemInstance(Item, Tick, Error) &&
-        (Updated != 0 || Store.DeleteEquipmentBindingsForItem(ItemId, Error)), Error);
+        (!bBrokenAfter || Store.DeleteEquipmentBindingsForItem(ItemId,Error)),Error);
 }
 bool FOGFoundationCharacterRuntime::DamageEquipment(const FOGFoundationCharacterContext& C,
     const FOGEntityId& Item, int32 Amount, const FOGEntityId& Event, int64 Tick, FString& Error)

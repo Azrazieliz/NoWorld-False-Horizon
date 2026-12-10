@@ -1,4 +1,5 @@
 #include "World/OGInventoryEquipmentService.h"
+#include "World/OGItemDurabilityState.h"
 
 bool FOGInventoryEquipmentService::CreateItem(
     const FOGEntityId& OwnerEntityId,
@@ -185,6 +186,11 @@ bool FOGInventoryEquipmentService::EquipItem(
         OutError = TEXT("Equipment request references an unknown item.");
         return false;
     }
+
+    FOGItemDurabilityState Durability;
+    if (!FOGItemDurabilityState::Read(Item.DurabilityStateJson,Durability,OutError)) return false;
+    if (!Durability.IsUsable())
+    { OutError=TEXT("Broken equipment requires restoration before binding."); return false; }
 
     // Equipment requires the wearer to be the actual item owner, or an
     // independently owned Manifestation whose Ruler owns the item. This
