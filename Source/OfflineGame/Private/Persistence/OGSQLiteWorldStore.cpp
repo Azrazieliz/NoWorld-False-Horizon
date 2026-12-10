@@ -1130,7 +1130,9 @@ bool FOGSQLiteWorldStore::UpsertEntity(
         "ON CONFLICT(id) DO UPDATE SET "
         "kind = excluded.kind, "
         "revision = entities.revision + 1, "
-        "state_json = excluded.state_json;";
+        "state_json = excluded.state_json "
+        "WHERE typeof(entities.revision) = 'integer' "
+        "AND entities.revision >= 0 AND entities.revision < 9223372036854775807;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -1144,10 +1146,13 @@ bool FOGSQLiteWorldStore::UpsertEntity(
         sqlite3_bind_int64(Statement, 3, CreatedWorldTick) == SQLITE_OK &&
         BindText(Statement, 4, StateJson);
 
-    const bool bSucceeded = bBound && sqlite3_step(Statement) == SQLITE_DONE;
+    const bool bExecuted = bBound && sqlite3_step(Statement) == SQLITE_DONE;
+    const bool bSucceeded = bExecuted && sqlite3_changes(Database) == 1;
     if (!bSucceeded)
     {
-        OutError = LastError(TEXT("Upsert entity"));
+        OutError = bExecuted
+            ? TEXT("Canonical entity revision is exhausted or not an exact nonnegative signed 64-bit integer.")
+            : LastError(TEXT("Upsert entity"));
     }
 
     sqlite3_finalize(Statement);
@@ -1186,6 +1191,13 @@ bool FOGSQLiteWorldStore::TryReadEntity(
     const int32 StepResult = sqlite3_step(Statement);
     if (StepResult == SQLITE_ROW)
     {
+        if (sqlite3_column_type(Statement, 2) != SQLITE_INTEGER ||
+            sqlite3_column_int64(Statement, 2) < 0)
+        {
+            OutError = TEXT("Canonical entity revision is not an exact nonnegative signed 64-bit integer.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
         bOutFound = true;
         OutKind = FName(*ColumnText(Statement, 0));
         OutStateJson = ColumnText(Statement, 1);
