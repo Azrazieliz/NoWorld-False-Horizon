@@ -125,6 +125,20 @@ bool FOGCanonicalDueActionAtomicTest::RunTest(const FString& Parameters)
             Clock.CommitTransactionWithDueActions({Schedule.ScheduleId},Key,Scope,Error))) return false;
         TestFalse(TEXT("Root and staged savepoint both committed"),Store.IsWriteTransactionActive());
         if (!TestTrue(TEXT("Idempotent standalone registration"),Clock.RegisterDueAction(Schedule.ScheduleId,Key,Scope,0,0,false,false,Error))) return false;
+        // A later governor boundary rejects a clock session boundary.  The
+        // failed update must not publish the later UTC anchor in SQLite or RAM.
+        const FOGEntityId FutureScope=FOGEntityId::NewId();
+        if (!TestTrue(TEXT("Persist future scope"),PersistDirectorScope(Store,FutureScope,Error))) return false;
+        FOGWorldDirectorScheduleRequest FutureRequest=Request;
+        FutureRequest.ContentId=FOGContentId(TEXT("test:due.future"));
+        FutureRequest.EarliestStartWorldTick=100;
+        FutureRequest.LatestStartWorldTick=100;
+        FOGWorldDirectorScheduleRecord FutureSchedule;
+        if (!TestTrue(TEXT("Schedule future action"),Director.ScheduleEligibleContent(FutureRequest,FutureSchedule,Error))) return false;
+        if (!TestTrue(TEXT("Register future scope"),Clock.RegisterDueAction(FutureSchedule.ScheduleId,Key,FutureScope,0,0,false,false,Error))) return false;
+        if (!TestTrue(TEXT("Advance only future governor boundary"),Director.RecordActiveSessionBoundary(FutureScope,1,Error))) return false;
+        TestFalse(TEXT("Reject inconsistent scope boundary"),Clock.RecordBoundary(10,Error));
+        TestFalse(TEXT("Boundary failure closes transaction"),Store.IsWriteTransactionActive());
         TestFalse(TEXT("Resolver failure rejects due resolution"),Clock.CatchupOffline(1,Error));
         TestEqual(TEXT("Elapsed time still committed once"),Clock.GetCanonicalWorldTick(),int64(1));
         Inspect(false);

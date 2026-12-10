@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Check exact project input paths and automation registration without Unreal.
+
+Not a C++ compiler, UnrealHeaderTool, UnrealBuildTool, linker or cooker.
+Engine/plugin includes not indexed here are deliberately left to native tools.
+"""
+import ast
+from collections import defaultdict
+import json
+from pathlib import Path, PurePosixPath
+import posixpath
+import re
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+
+from unreal_reflection_preflight import LEX, after_macro, split_top, tokenize
+
+ROOT = Path(__file__).resolve().parents[1]
+MODULE = 'Source/OfflineGame/'
+MACROS = {'IMPLEMENT_SIMPLE_AUTOMATION_TEST', 'IMPLEMENT_COMPLEX_AUTOMATION_TEST',
+          'IMPLEMENT_CUSTOM_SIMPLE_AUTOMATION_TEST', 'IMPLEMENT_CUSTOM_COMPLEX_AUTOMATION_TEST'}
+INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"([^"\n]+)"', re.M)
+
+
+def strict_json(text):
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError(f'duplicate JSON key: {key}')
+            result[key] = value
+        return result
+    return json.loads(text, object_pairs_hook=pairs)
+
+
+def without_comments(source):
+    return ''.join(
+        ''.join('\n' if c == '\n' else ' ' for c in m.group())
+        if m.group().startswith(('//', '/*')) else m.group()
+        for m in LEX.finditer(source)
+    )
+
+
+def registrations(source):
+    tokens = tokenize(source)
+    for i, t in enumerate(tokens):
+        if t.value not in MACROS:
+            continue
+        end = after_macro(tokens, i)
+        if end is None:
+            continue
+        args = split_top(tokens[i + 2:end - 1])
+        name_index = 2 if t.value.startswith('IMPLEMENT_CUSTOM_') else 1
+        if len(args) <= name_index:
+            continue
+        strings = [a.value for a in args[name_index]]
+        if len(strings) == 4 and strings[0:2] == ['TEXT', '('] and strings[-1] == ')':
+            strings = strings[2:3]
+        if len(strings) != 1 or not strings[0].startswith('"'):
+            continue
+        try:
+            name = json.loads(strings[0])
+        except ValueError:
+            continue
+        yield name, t.line
+
+
+def required_names(source):
+    tree = ast.parse(source)
+    matches = [n.value for n in tree.body if isinstance(n, ast.Assign)
+               and any(isinstance(t, ast.Name) and t.id == 'NAMES' for t in n.targets)]
+    if len(matches) != 1:
+        raise ValueError('one explicit native test NAMES list is required')
+    names = ast.literal_eval(matches[0])
+    if not isinstance(names, list) or not names or any(not isinstance(n, str) or not n for n in names):
+        raise ValueError('invalid native test selection')
+    if len(set(names)) != len(names):
+        raise ValueError('duplicate required native test names')
+    return names
+
+
+def scan(sources, required):
+    aliases = defaultdict(set)
+    folded = defaultdict(set)
+    errors = []
+    observed = defaultdict(list)
+    for path in sources:
+        if not path.endswith(('.h', '.hpp', '.inl')):
+            continue
+        choices = {path, PurePosixPath(path).name}
+        if path.startswith(('Public/', 'Private/')):
+            choices.add(path.split('/', 1)[1])
+        for alias in choices:
+            aliases[alias].add(path)
+            folded[alias.casefold()].add(alias)
+    for path, source in sources.items():
+        clean = without_comments(source)
+        for match in INCLUDE.finditer(clean):
+            inc = match.group(1).replace('\\', '/')
+            if inc.endswith('.generated.h'):
+                continue
+            relative = posixpath.normpath(posixpath.join(posixpath.dirname(path), inc))
+            if relative in aliases or inc in aliases:
+                continue
+            possible = folded.get(relative.casefold(), set()) | folded.get(inc.casefold(), set())
+            if possible:
+                errors.append(f'{path}:{clean.count(chr(10), 0, match.start())+1}: '
+                              f'include case differs from indexed project header: {inc}; expected {sorted(possible)}')
+        if path.endswith('.cpp'):
+            for name, line in registrations(source):
+                observed[name].append(f'{path}:{line}')
+    for name, paths in sorted(observed.items()):
+        if len(paths) > 1:
+            errors.append(f'duplicate literal automation registration {name}: {", ".join(paths)}')
+    for name in sorted(set(required) - observed.keys()):
+        errors.append(f'required native test has no literal source registration: {name}')
+    return errors, observed
+
+
+def main():
+    tracked = set(subprocess.check_output(
+        ['git', '-C', str(ROOT), 'ls-files', '-z']).decode('utf-8').split('\0'))
+    sources = {p[len(MODULE):]: (ROOT / p).read_text(encoding='utf-8-sig')
+               for p in sorted(tracked)
+               if p.startswith(MODULE) and p.endswith(('.h', '.hpp', '.inl', '.cpp'))}
+    if not sources:
+        raise ValueError('no tracked project C++ sources')
+    selection = required_names((ROOT / 'Scripts/production/content_validation/scripts/native_tests.py')
+                               .read_text(encoding='utf-8'))
+    errors, observed = scan(sources, selection)
+    project = strict_json((ROOT / 'OfflineGame.uproject').read_text(encoding='utf-8-sig'))
+    if project.get('EngineAssociation') != '5.8':
+        errors.append('project EngineAssociation must remain 5.8')
+    modules = [m for m in project.get('Modules', []) if m.get('Name') == 'OfflineGame']
+    if len(modules) != 1 or modules[0].get('Type') != 'Runtime':
+        errors.append('exactly one OfflineGame Runtime module is required')
+    paths = ['Source/OfflineGame.Target.cs', 'Source/OfflineGameEditor.Target.cs',
+             MODULE + 'OfflineGame.Build.cs', MODULE + 'OfflineGame_APL.xml']
+    build = without_comments((ROOT / paths[2]).read_text(encoding='utf-8'))
+    paths.extend(re.findall(r'"\$\(ProjectDir\)/([^"$*?]+)"', build))
+    for path in paths:
+        if path not in tracked or not (ROOT / path).is_file():
+            errors.append(f'absent or untracked literal build input: {path}')
+    try:
+        ET.parse(ROOT / (MODULE + 'OfflineGame_APL.xml'))
+    except (ET.ParseError, OSError) as exc:
+        errors.append(f'Android plugin XML: {exc}')
+    print(f'{len(sources)} project source files, {len(observed)} literal test registrations; '
+          f'{len(selection)} selected native test names checked (NOT executed).')
+    for error in errors:
+        print('ERROR:', error)
+    return int(bool(errors))
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -112,6 +112,17 @@ function Find-Unreal58 {
     throw "Unreal Engine 5.8 with RunUAT.bat was not found."
 }
 
+# Source-only validation is mandatory before native packaging.
+$python = Get-Command python -ErrorAction SilentlyContinue
+if (-not $python) { $python = Get-Command py -ErrorAction SilentlyContinue }
+if (-not $python) { throw "Python 3 is required for source-only prebuild validation." }
+$preflight = Join-Path $Root "Scripts\run_prebuild_validation.py"
+if ($python.Name -eq "py.exe") {
+    Invoke-Checked -FilePath $python.Source -Arguments @("-3", $preflight)
+} else {
+    Invoke-Checked -FilePath $python.Source -Arguments @($preflight)
+}
+
 # Record actual prior technical evidence when available. A former Gate or
 # separate Windows game release is not an Android packaging authority.
 $Win64Evidence = "not_verified_for_this_commit"

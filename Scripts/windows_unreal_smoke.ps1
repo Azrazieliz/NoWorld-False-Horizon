@@ -63,7 +63,7 @@ function Find-Unreal58 {
     throw "Unreal Engine 5.8 was not found. Install the prebuilt UE 5.8 engine with Epic Games Launcher, preferably on the 512 GB storage device, then rerun. You may also set UE_ROOT."
 }
 
-Write-Host "=== Mandatory Unreal C++ preflight ===" -ForegroundColor Cyan
+Write-Host "=== Mandatory source-only prebuild validation ===" -ForegroundColor Cyan
 
 $python = Get-Command python -ErrorAction SilentlyContinue
 if (-not $python) {
@@ -71,10 +71,10 @@ if (-not $python) {
 }
 
 if (-not $python) {
-    throw "Python is required for Scripts\verify_unreal_cpp.py."
+    throw "Python is required for Scripts\run_prebuild_validation.py."
 }
 
-$preflight = Join-Path $Root "Scripts\verify_unreal_cpp.py"
+$preflight = Join-Path $Root "Scripts\run_prebuild_validation.py"
 
 if ($python.Name -eq "py.exe") {
     Invoke-Checked -FilePath $python.Source -Arguments @("-3", $preflight)

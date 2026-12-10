@@ -12,6 +12,14 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $ProjectRoot = (Resolve-Path $ProjectRoot).Path
+# Even the legacy direct package entry point must validate the exact source first.
+$python = Get-Command python -ErrorAction SilentlyContinue
+if (-not $python) { $python = Get-Command py -ErrorAction SilentlyContinue }
+if (-not $python) { throw "Python 3 is required for source-only prebuild validation." }
+$preflight = Join-Path $ProjectRoot 'Scripts/run_prebuild_validation.py'
+if ($python.Name -eq 'py.exe') { & $python.Source -3 $preflight }
+else { & $python.Source $preflight }
+if ($LASTEXITCODE -ne 0) { throw "Source-only prebuild validation failed." }
 $ProjectFile = Join-Path $ProjectRoot 'OfflineGame.uproject'
 $RunUAT = Join-Path $EngineRoot 'Engine/Build/BatchFiles/RunUAT.bat'
 if (-not (Test-Path $ProjectFile -PathType Leaf)) { throw "Missing actual Unreal project: $ProjectFile" }

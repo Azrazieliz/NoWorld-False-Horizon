@@ -18,40 +18,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Record exact source and toolchain
-        run: |
-          git rev-parse HEAD
-          git rev-parse 'HEAD^{tree}'
-          python3 --version
-      - name: Exercise source-only reflection regressions
-        run: python3 -m unittest discover -s Scripts/production/qualification -p 'test_*.py' -v
-      - name: Verify pre-Unreal completeness
+      - name: Run unified static and portable prebuild checks
+        run: python3 -B Scripts/run_prebuild_validation.py --portable --report-dir "$RUNNER_TEMP/noworld-source-preflight"
+      - name: Preserve exact-source receipt and individual diagnostics
         if: always()
-        run: python3 Scripts/verify_pre_unreal_completeness.py
-      - name: Verify Unreal C++ source
-        if: always()
-        run: python3 Scripts/verify_unreal_cpp.py
-      - name: Validate repository contracts
-        if: always()
-        run: python3 Scripts/validate_repo.py
-      - name: Verify content-validation kit integrity
-        if: always()
-        working-directory: Scripts/production/content_validation
-        run: sha256sum -c SHA256SUMS.txt
-      - name: Exercise existing offline content lifecycle regressions
-        if: always()
-        working-directory: Scripts/production/content_validation
-        run: python3 -B -m unittest discover -s tests -v
-      - name: Exercise existing cooked-registry binding regressions
-        if: always()
-        working-directory: Scripts/production/content_validation
-        run: python3 -B -m unittest discover -s scripts -p test_cooked_registry_contract.py -v
-      - name: Execute portable numerical qualification (not Unreal)
-        if: always()
-        run: |
-          g++ --version
-          g++ -std=c++17 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -I Source/OfflineGame/Public/Math Scripts/production/qualification/verify_checked_combat_arithmetic.cpp -o "${RUNNER_TEMP}/noworld-portable-arithmetic"
-          "${RUNNER_TEMP}/noworld-portable-arithmetic"
-      - name: Execute portable negative DEF qualification (not Unreal)
-        if: always()
-        run: python3 Scripts/production/qualification/verify_negative_def.py
+        uses: actions/upload-artifact@v4
+        with:
+          name: noworld-source-preflight
+          path: ${{ runner.temp }}/noworld-source-preflight
+          if-no-files-found: error
