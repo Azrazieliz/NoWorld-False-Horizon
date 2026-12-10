@@ -85,7 +85,7 @@ bool FOGCombatRewardService::ApplyCommittedVictory(const FOGTurnBattleState& Sta
         {
             FOGCharacterManifestationRecord M; bool IsCopy=false;
             if (!Store.TryReadCharacterManifestation(Unit.UnitEntityId,IsCopy,M,Error)) return false;
-            Owned=IsCopy && M.OwningRulerId==Ruler && M.IdentityId==Unit.IdentityId && M.ActiveVersionId==Unit.SkillSet.CurrentForm && M.LifecycleState==TEXT("active");
+            Owned=IsCopy && M.OwningRulerId==Ruler && M.IdentityId==Unit.IdentityId && M.ActiveVersionId==Unit.SkillSet.CurrentForm && M.IsLiveLifecycle();
         }
         if (!Owned) continue;
         if (Out.bHasPlayerTeam && Out.PlayerTeamIndex!=Unit.TeamIndex)

@@ -247,7 +247,7 @@ void UOGReactiveUiSubsystem::ReadProjection()
     {
         FOGCharacterManifestationRecord M;
         if (!Store->TryReadCharacterManifestation(C.SubjectId,Found,M,Error)) { Fail(); return; }
-        if (Found&&M.OwningRulerId==C.RulerId&&M.LifecycleState==TEXT("active")) C.OwnedLevel=FMath::Max(0,M.Level);
+        if (Found&&M.OwningRulerId==C.RulerId&&M.IsLiveLifecycle()) C.OwnedLevel=FMath::Max(0,M.Level);
     }
     FOGWorldPresenceRecord Presence;
     if (!Store->TryReadWorldPresence(C.WorldBodyId,Found,Presence,Error)) { Fail(); return; }

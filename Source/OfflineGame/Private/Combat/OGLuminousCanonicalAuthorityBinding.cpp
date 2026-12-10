@@ -10,7 +10,6 @@
 namespace
 {
 const FOGContentId LuminousIdentity(TEXT("character:luminous_valentine.identity"));
-const FName ActiveLifecycle(TEXT("active"));
 const FName RequiredMR(TEXT("MR"));
 
 bool ReadOwnedActiveManifestation(
@@ -29,7 +28,7 @@ bool ReadOwnedActiveManifestation(
            Out.IdentityId==Unit.IdentityId &&
            Out.ActiveVersionId.IsValid() &&
            Out.ActiveVersionId==Unit.SkillSet.CurrentForm &&
-           Out.LifecycleState==ActiveLifecycle;
+           Out.IsLiveLifecycle();
 }
 }
 
@@ -173,7 +172,7 @@ bool FOGLuminousCanonicalAuthorityBinding::Bind(
                    Manifestation,bFound,Owned,Error) || !bFound ||
                Owned.ManifestationId!=Manifestation ||
                Owned.OwningRulerId!=OwningRulerId ||
-               Owned.LifecycleState!=FName(TEXT("active")) ||
+               !Owned.IsLiveLifecycle() ||
                AuthoredFantasmByVersion.FindRef(Owned.ActiveVersionId)!=Fantasm)
             {
                 if(Error.IsEmpty())

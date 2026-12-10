@@ -113,7 +113,7 @@ bool UOGNarrativeSessionSubsystem::ResolveWorldSubject(const AActor& Subject,
     {
         FOGCharacterManifestationRecord Owned;
         if (!Store->TryReadCharacterManifestation(Observer, bFound, Owned, Error) || !bFound ||
-            Owned.OwningRulerId != Ruler->BoundRulerId || Owned.LifecycleState != TEXT("active"))
+            Owned.OwningRulerId != Ruler->BoundRulerId || !Owned.IsLiveLifecycle())
         { if (Error.IsEmpty()) Error = TEXT("The interacting character is no longer an active owned copy."); return false; }
         const AOGContentPlayableCharacter* Content = Cast<AOGContentPlayableCharacter>(Pawn);
         const AOGLuminousV3PlayableCharacter* Legacy = Cast<AOGLuminousV3PlayableCharacter>(Pawn);

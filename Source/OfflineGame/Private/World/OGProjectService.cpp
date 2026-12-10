@@ -156,7 +156,7 @@ bool ReadTrainingLearners(IOGWorldStore& Store, const FOGProjectRecord& Project,
         bool bFound = false;
         if (!Store.TryReadCharacterManifestation(Assignment.AssigneeEntityId, bFound, Learner, Error)) return false;
         if (!bFound || Learner.OwningRulerId != Project.OwnerEntityId ||
-            Learner.LifecycleState != TEXT("active")) continue;
+            !Learner.IsLiveLifecycle()) continue;
         TSharedPtr<FJsonObject> State;
         bool bAssigned = false, bHasTick = false;
         int64 Tick = 0;
@@ -267,7 +267,7 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
             FOGCharacterManifestationRecord Assigned;
             bool bFound = false;
             if (!Store.TryReadCharacterManifestation(Assignment.AssigneeEntityId, bFound, Assigned, Error)) return false;
-            if (bFound && Assigned.OwningRulerId == Project.OwnerEntityId && Assigned.LifecycleState == TEXT("active"))
+            if (bFound && Assigned.OwningRulerId == Project.OwnerEntityId && Assigned.IsLiveLifecycle())
                 FilledRoles.Add(Assignment.RoleId);
         }
 
@@ -734,7 +734,7 @@ bool FOGProjectService::SetOwnedPhaseAssignment(const FOGEntityId& Owner, const 
     }
     FOGCharacterManifestationRecord Copy;
     if (!Store.TryReadCharacterManifestation(Assignee, bFound, Copy, Error)) return Rollback();
-    if (!bFound || Copy.OwningRulerId != Owner || (bAssigned && Copy.LifecycleState != TEXT("active")))
+    if (!bFound || Copy.OwningRulerId != Owner || (bAssigned && !Copy.IsLiveLifecycle()))
     {
         Error = TEXT("Select a real active Manifestation owned by this Ruler.");
         return Rollback();

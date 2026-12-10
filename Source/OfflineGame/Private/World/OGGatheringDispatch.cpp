@@ -147,7 +147,7 @@ bool IsActiveOwned(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntity
     FOGCharacterManifestationRecord Copy; bool Found=false;
     if (!Store.TryReadCharacterManifestation(Participant,Found,Copy,Error)) return false;
     Owned=Found && Copy.ManifestationId==Participant && Copy.OwningRulerId==Ruler &&
-        Copy.LifecycleState==TEXT("active");
+        Copy.IsLiveLifecycle();
     return true;
 }
 

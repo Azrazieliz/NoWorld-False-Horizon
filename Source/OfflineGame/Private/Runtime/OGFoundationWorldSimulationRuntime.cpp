@@ -158,7 +158,7 @@ bool FOGFoundationWorldSimulationRuntime::ReadCanonical(const UOGWorldSimulation
                 State.ControlledManifestation, Error)) return false;
             const auto& M = State.ControlledManifestation;
             if (!State.bHasControlledManifestation || M.ManifestationId != Entity ||
-                M.OwningRulerId != State.LocalRulerId || M.LifecycleState != TEXT("active") ||
+                M.OwningRulerId != State.LocalRulerId || !M.IsLiveLifecycle() ||
                 !M.IdentityId.IsValid() || !M.ActiveVersionId.IsValid())
                 return FailFoundationWorldSimulation(Error, TEXT("Controlled presence needs an exact active Manifestation owned by the stored local Ruler."));
         }

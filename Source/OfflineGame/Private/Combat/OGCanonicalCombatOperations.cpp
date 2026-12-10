@@ -26,7 +26,7 @@ bool ReadParticipant(IOGWorldStore& Store,const FOGCombatUnitState& Unit,TShared
     FOGCharacterManifestationRecord Copy;
     if (!Store.TryReadCharacterManifestation(Unit.UnitEntityId,Found,Copy,Error)) return false;
     if (Found && (Copy.IdentityId!=Unit.IdentityId || Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm ||
-        Copy.LifecycleState!=TEXT("active")))
+        !Copy.IsLiveLifecycle()))
     { Error=TEXT("Canonical operation participant no longer matches its admitted Manifestation."); return false; }
     return true;
 }
@@ -93,7 +93,7 @@ bool ApplyEquipment(IOGWorldStore& Store,const FOGEquipmentCatalog* AdmittedEqui
     bool Found=false; FOGCharacterManifestationRecord Copy;
     if (!Store.TryReadCharacterManifestation(Target.UnitEntityId,Found,Copy,Error)) return false;
     if (!Found || Copy.IdentityId!=Target.IdentityId || Copy.ActiveVersionId!=Target.SkillSet.CurrentForm ||
-        Copy.LifecycleState!=TEXT("active"))
+        !Copy.IsLiveLifecycle())
     { Error=TEXT("This participant requires its own admitted equipment stat resolver."); return false; }
     FOGEquipmentCatalog Published;
     // Never initiate bundle discovery/publication in an accepted action transaction.

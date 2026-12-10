@@ -1306,7 +1306,7 @@ bool UOGGameCoreSubsystem::ReadOwnedCharacterSkills(
     FOGCharacterManifestationRecord Record; bool Found=false;
     if (!WorldStore->TryReadCharacterManifestation(ManifestationId,Found,Record,OutError)) return false;
     if (!Found || Record.ManifestationId!=ManifestationId || Record.OwningRulerId!=RulerId ||
-        Record.LifecycleState!=FName(TEXT("active")))
+        !Record.IsLiveLifecycle())
     { OutError=TEXT("Manifestation is not active or does not belong to this Ruler."); return false; }
     return UOGCharacterGameplayDefinition::ResolveInstalledKit(
         Record.IdentityId,Record.ActiveVersionId,OutSkills,OutError);

@@ -189,7 +189,7 @@ bool ContextCheck(IOGWorldStore& Store, const FOGNarrativeContext& C, bool Local
         bool Found = false; FOGCharacterManifestationRecord M;
         if (!Store.TryReadCharacterManifestation(Interactor,Found,M,Error)) return false;
         for (const auto& S : {Interactor.ToString(),LexToString(Found),M.OwningRulerId.ToString(),M.IdentityId.Value,M.ActiveVersionId.Value,M.LifecycleState.ToString()}) Part(Stamp,S);
-        if (!Found || M.OwningRulerId != C.RulerId || M.LifecycleState != FName(TEXT("active")) ||
+        if (!Found || M.OwningRulerId != C.RulerId || !M.IsLiveLifecycle() ||
             M.IdentityId.Value.StartsWith(TEXT("diagnostic:")) || M.ActiveVersionId.Value.StartsWith(TEXT("diagnostic:")))
             Missing.Add(TEXT("Interactor must be an active manifestation owned by this ruler."));
         if (!Entity(Store,Interactor,TEXT("Interactor"),Kind,State,Stamp,Missing,Error)) return false;

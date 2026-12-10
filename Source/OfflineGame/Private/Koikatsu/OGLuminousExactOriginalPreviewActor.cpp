@@ -50,7 +50,7 @@ bool AOGLuminousExactOriginalPreviewActor::ConfigureOwnedPreview_Implementation(
         !bFound || Owned.OwningRulerId != RulerId ||
         Owned.IdentityId != IdentityId ||
         Owned.ActiveVersionId != VersionId ||
-        Owned.LifecycleState != FName(TEXT("active")))
+        !Owned.IsLiveLifecycle())
         return false;
 
     TArray<FSoftObjectPath> Paths;

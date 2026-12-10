@@ -37,7 +37,7 @@ bool IsOwnedActive(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntity
     if (Unit==Ruler) return true;
     bool Found=false; FOGCharacterManifestationRecord Record;
     if (!Store.TryReadCharacterManifestation(Unit,Found,Record,Error)) return false;
-    if (Found && Record.OwningRulerId==Ruler && Record.LifecycleState==TEXT("active")) return true;
+    if (Found && Record.OwningRulerId==Ruler && Record.IsLiveLifecycle()) return true;
     Error=TEXT("The collecting character is not an active owned participant.");
     return false;
 }

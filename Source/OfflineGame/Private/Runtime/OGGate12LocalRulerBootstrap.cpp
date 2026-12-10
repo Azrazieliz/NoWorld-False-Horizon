@@ -111,7 +111,7 @@ bool FOGGate12LocalRulerBootstrap::SaveWorldSelection(
         bool bFound = false;
         if (!Store.TryReadCharacterManifestation(ManifestationId, bFound, Manifestation, OutError) ||
             !bFound || Manifestation.OwningRulerId != RulerId ||
-            Manifestation.LifecycleState != TEXT("active") || !Manifestation.ActiveVersionId.IsValid())
+            !Manifestation.IsLiveLifecycle() || !Manifestation.ActiveVersionId.IsValid())
         {
             if (OutError.IsEmpty()) OutError = TEXT("The World selection is no longer an active owned Manifestation.");
             return false;
