@@ -206,11 +206,15 @@ bool FOGFoundationCharacterRuntime::ProjectEquipmentFunctions(const FOGFoundatio
         if (!Resolver(P, Item, Contribution, Error)) return false;
         for (const auto& Pair : Contribution.StatContributions)
         {
-            if (Pair.Key.IsNone() || Pair.Value.Significand > FOGLargeNumber::MaxSignificand ||
-                Pair.Value.Significand < -FOGLargeNumber::MaxSignificand)
-            { Error = TEXT("Authored equipment resolver returned invalid stat data."); return false; }
-            FOGLargeNumber& Total = Result.StatContributions.FindOrAdd(Pair.Key);
-            Total = FOGLargeNumber::Add(Total, Pair.Value);
+            if (Pair.Key.IsNone() || !Pair.Value.HasValidExactEncoding() ||
+                Pair.Value.Significand>FOGLargeNumber::MaxSignificand ||
+                Pair.Value.Significand<-FOGLargeNumber::MaxSignificand)
+            { Error=TEXT("Authored equipment resolver returned invalid stat data."); return false; }
+            FOGLargeNumber& Total=Result.StatContributions.FindOrAdd(Pair.Key);
+            FOGLargeNumber Sum;
+            if (!FOGLargeNumber::TryAccumulate(Total,Pair.Value,Sum))
+            { Error=TEXT("Equipment contributions cannot be retained exactly."); return false; }
+            Total=MoveTemp(Sum);
         }
         for (const FOGContentId& Function : Contribution.FunctionIds)
         {

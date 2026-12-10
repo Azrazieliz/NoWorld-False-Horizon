@@ -158,7 +158,8 @@ public:
                 Units.Contains(U.UnitEntityId) || !Teams.Contains(U.TeamIndex) || U.Stats.MaxHp.GetSign()<=0 ||
                 !U.CurrentHp.HasValidExactEncoding() || !U.Stats.MaxHp.HasValidExactEncoding() ||
                 U.CurrentHp.GetSign()<0 || FOGLargeNumber::Compare(U.CurrentHp,U.Stats.MaxHp)>0 ||
-                U.NextActionValue<0 || U.DefaultActionDelay<=0 ||
+                U.NextActionValue<0 || U.DefaultActionDelay<=0 || U.EquipmentDelayReference<0 ||
+                (U.EquipmentDelayReference==0 && U.EquipmentSpeedReference!=0) ||
                 static_cast<uint8>(U.Presence)>static_cast<uint8>(EOGCombatPresence::Removed)) return Bad();
             Units.Add(U.UnitEntityId);
             if (S.ExecutionMode==EOGCombatExecutionMode::Turn && U.CanAct())

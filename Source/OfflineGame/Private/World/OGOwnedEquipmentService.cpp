@@ -47,32 +47,21 @@ bool AddEquipmentBonuses(FOGCombatStats& Stats, const TMap<FName, FOGLargeNumber
     FOGCombatStats Result = Stats;
     for (const auto& Bonus : Bonuses)
     {
-        if (Bonus.Key == TEXT("max_hp")) Result.MaxHp = FOGLargeNumber::Add(Result.MaxHp, Bonus.Value);
-        else if (Bonus.Key == TEXT("attack")) Result.Attack = FOGLargeNumber::Add(Result.Attack, Bonus.Value);
-        else if (Bonus.Key == TEXT("defense")) Result.Defense = FOGLargeNumber::Add(Result.Defense, Bonus.Value);
-        else if (Bonus.Key == TEXT("speed"))
+        FOGLargeNumber* Large=Bonus.Key==TEXT("max_hp")?&Result.MaxHp:
+            Bonus.Key==TEXT("attack")?&Result.Attack:Bonus.Key==TEXT("defense")?&Result.Defense:nullptr;
+        if (Large)
         {
-            int64 Amount = Bonus.Value.Significand;
-            if (Amount != 0)
-            {
-                if (Bonus.Value.Exponent10 < -9 || Bonus.Value.Exponent10 > 9)
-                { Error = TEXT("Equipment speed contribution is out of range."); return false; }
-                for (int32 I = 0; I < Bonus.Value.Exponent10; ++I)
-                {
-                    if (Amount > MAX_int32 / 10)
-                    { Error = TEXT("Equipment speed contribution overflows."); return false; }
-                    Amount *= 10;
-                }
-                for (int32 I = 0; I > Bonus.Value.Exponent10; --I)
-                {
-                    if (Amount % 10) { Error = TEXT("Equipment speed must be integral."); return false; }
-                    Amount /= 10;
-                }
-            }
-            if (Amount < 0 || Amount > MAX_int32 ||
-                static_cast<int64>(Result.Speed) + Amount > MAX_int32)
-            { Error = TEXT("Equipment speed contribution overflows resolved stats."); return false; }
-            Result.Speed += static_cast<int32>(Amount);
+            FOGLargeNumber Sum;
+            if (!FOGLargeNumber::TryAccumulate(*Large,Bonus.Value,Sum))
+            { Error=TEXT("Equipment stat projection cannot retain the exact contribution."); return false; }
+            *Large=MoveTemp(Sum);
+        }
+        else if (Bonus.Key==TEXT("speed"))
+        {
+            int32 Amount=0;
+            if (!Bonus.Value.TryToInt32Exact(Amount) || Amount<0 || static_cast<int64>(Result.Speed)+Amount>MAX_int32)
+            { Error=TEXT("Equipment speed contribution is fractional or exceeds the resolved representation."); return false; }
+            Result.Speed+=Amount;
         }
         else { Error = TEXT("Equipment stat needs an approved native resolver."); return false; }
     }
@@ -465,7 +454,10 @@ bool FOGOwnedEquipmentService::ProjectCombatUnitImpl(FOGCombatUnitState& Unit,
         for (const auto& Bonus : Contribution.StatContributions)
         {
             auto& Total = Contributions.StatContributions.FindOrAdd(Bonus.Key);
-            Total = FOGLargeNumber::Add(Total, Bonus.Value);
+            FOGLargeNumber Sum;
+            if (!FOGLargeNumber::TryAccumulate(Total,Bonus.Value,Sum))
+            { Error=TEXT("Equipment contributions cannot be retained exactly."); return false; }
+            Total=MoveTemp(Sum);
         }
     }
     const FOGCombatStats Base = Unit.bHasEquipmentStatProjection ? Unit.EquipmentBaseStats :
@@ -529,11 +521,11 @@ bool FOGOwnedEquipmentService::PreviewStats(const FOGOwnedEquipmentPreview& Revi
     Out.StatsAvailability.Reset();
     FString Quote = Fresh.ConfirmationToken;
     for (const auto* Stats : {&Before.Stats, &After.Stats})
-        for (const auto& Value : {Stats->MaxHp, Stats->Attack, Stats->Defense, FOGLargeNumber::FromInt64(Stats->Speed)})
-        {
-            EquipmentQuotePart(Quote, LexToString(Value.Significand));
-            EquipmentQuotePart(Quote, LexToString(Value.Exponent10));
-        }
+    {
+        for (const auto& Value:{Stats->MaxHp,Stats->Attack,Stats->Defense})
+            EquipmentQuotePart(Quote,Value.ToExactString());
+        EquipmentQuotePart(Quote,LexToString(Stats->Speed));
+    }
     Out.StatPreviewToken = FMD5::HashAnsiString(*Quote);
     return true;
 }

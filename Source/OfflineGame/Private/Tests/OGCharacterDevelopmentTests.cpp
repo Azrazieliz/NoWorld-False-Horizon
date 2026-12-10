@@ -126,6 +126,33 @@ bool FOGCharacterDevelopmentTransactionTest::RunTest(const FString& Parameters)
     Reloaded.Attack = FOGLargeNumber::FromInt64(100);
     TestTrue(TEXT("Persisted grants restore after restart"), FOGCharacterDevelopmentService(F.Store).ApplyEarnedStats(F.CopyA, Reloaded, F.Error));
     TestTrue(TEXT("Restored strength is identical"), Reloaded.Attack == FOGLargeNumber::FromInt64(150));
+    // Earn a large grant and then a separately authored small grant; the
+    // display projection may coincide but the actual earned state must differ.
+    auto Large=F.Definition(); Large.DevelopmentId=FOGContentId(TEXT("fixture:development.large"));
+    Large.StatGrants.Reset(); Large.StatGrants.Add(TEXT("attack"),FOGLargeNumber(1,40));
+    Large.Costs.Reset(); Large.RequiredRarity=TEXT("SSR"); Large.ResultRarity=TEXT("SSR");
+    Large.ResultLevel=3;
+    if (!Service.Preview(F.Ruler,F.CopyA,Large,Quote,F.Error) || !Quote.bCanApply ||
+        !Service.Apply(F.Ruler,F.CopyA,Large,Quote.ConfirmationToken,FOGEntityId::NewId(),2,Already,F.Error))
+    { AddError(F.Error); return false; }
+    auto Small=Large; Small.DevelopmentId=FOGContentId(TEXT("fixture:development.small"));
+    Small.StatGrants[TEXT("attack")]=FOGLargeNumber::FromInt64(1); Small.ResultLevel=4;
+    if (!Service.Preview(F.Ruler,F.CopyA,Small,Quote,F.Error) || !Quote.bCanApply ||
+        !Service.Apply(F.Ruler,F.CopyA,Small,Quote.ConfirmationToken,FOGEntityId::NewId(),3,Already,F.Error))
+    { AddError(F.Error); return false; }
+    F.Store.Close();
+    if (!F.Store.Open(FPaths::Combine(F.Directory,TEXT("world.sqlite")),F.Error)) return false;
+    TMap<FName,FOGLargeNumber> Exact;
+    if (!Service.ReadEarnedStats(F.CopyA,Exact,F.Error)) return false;
+    FOGLargeNumber Difference;
+    TestTrue(TEXT("Earned state retains every grant below display resolution across cold reload"),
+        FOGLargeNumber::TrySubtract(Exact.FindRef(TEXT("attack")),FOGLargeNumber(1,40),Difference) &&
+        Difference==FOGLargeNumber::FromInt64(51));
+    FOGLargeNumber Whole;
+    int32 Integer=0;
+    if (!FOGLargeNumber::TryAccumulate(FOGLargeNumber::FromInt64(1000000000),FOGLargeNumber::FromInt64(1),Whole)) return false;
+    TestTrue(TEXT("Integral stat conversion retains the exact low digit"),Whole.TryToInt32Exact(Integer) && Integer==1000000001);
+    TestFalse(TEXT("Fractional value cannot become an integer stat"),FOGLargeNumber(1,-1).TryToInt32Exact(Integer));
     return true;
 }
 

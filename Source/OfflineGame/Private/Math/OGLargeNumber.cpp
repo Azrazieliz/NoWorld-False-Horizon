@@ -383,6 +383,22 @@ bool FOGLargeNumber::HasValidExactEncoding() const
     return Projection.Significand!=0 && Projection.Significand==Significand &&
         Projection.Exponent10==Exponent10 && Recovered!=ExactDigits;
 }
+bool FOGLargeNumber::TryToInt32Exact(int32& Out) const
+{
+    if (!HasValidExactEncoding()) return false;
+    TArray<FOGExactDecimalDigit> Digits; ReadDigits(Digits);
+    int64 Candidate=0;
+    for (const auto& D:Digits)
+    {
+        // Canonical balanced digits have no cancellable fractional term.
+        // Power >= 2 cannot fit int32 even with all lower digits cancelling.
+        if (D.Power<0 || D.Power>1) return false;
+        Candidate+=static_cast<int64>(D.Coefficient)*(D.Power==0?1ll:1000000000ll);
+    }
+    if (Candidate<MIN_int32 || Candidate>MAX_int32) return false;
+    Out=static_cast<int32>(Candidate); return true;
+}
+
 bool FOGLargeNumber::AccumulateInternal(const FOGLargeNumber& A,const FOGLargeNumber& B,bool bSubtract,FOGLargeNumber& Out)
 {
     if (!A.HasValidExactEncoding() || !B.HasValidExactEncoding()) return false;

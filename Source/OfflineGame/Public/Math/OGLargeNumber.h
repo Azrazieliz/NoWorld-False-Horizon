@@ -49,6 +49,9 @@ struct OFFLINEGAME_API FOGLargeNumber
     int32 GetSign() const { return ExactDigits.IsEmpty() ? (Significand>0?1:(Significand<0?-1:0)) : (ExactDigits.Last().Coefficient>0?1:-1); }
     bool HasExactAccumulation() const { return !ExactDigits.IsEmpty(); }
     bool HasValidExactEncoding() const;
+    /** Convert the retained value, not its rounded display coefficient.
+     * Fractional or unrepresentable values leave Out unchanged. */
+    bool TryToInt32Exact(int32& Out) const;
     FString ToExactString() const;
     static bool TryParseExactString(const FString& Text,FOGLargeNumber& Out);
     /** Persistent addition/subtraction without rounding the accumulated state.

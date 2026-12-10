@@ -1,4 +1,5 @@
 #include "Progression/OGCharacterDevelopmentService.h"
+#include "World/OGItemDurabilityState.h"
 
 #include "Content/OGDefinitionLibrary.h"
 #include "Objects/OGObjectActionDefinition.h"
@@ -58,16 +59,30 @@ bool ReadGrants(const TSharedPtr<FJsonObject>& State,
     {
         const TSharedPtr<FJsonObject>* Value = nullptr;
         FString Digits;
-        int32 Exponent = 0;
-        int64 Significand = 0;
-        if (!Pair.Value.IsValid() || !Pair.Value->TryGetObject(Value) || !Value ||
-            !(*Value)->TryGetStringField(TEXT("significand"), Digits) ||
-            !LexTryParseString(Significand, *Digits) ||
-            !(*Value)->TryGetNumberField(TEXT("exponent10"), Exponent) ||
-            Significand < 0 || Significand > FOGLargeNumber::MaxSignificand ||
-            Exponent < MIN_int32 / 4 || Exponent > MAX_int32 / 4)
-        { Error = TEXT("Earned stat grant contains an invalid large number."); return false; }
-        Out.Add(FName(*Pair.Key), FOGLargeNumber(Significand, Exponent));
+        double ExponentNumber=0;
+        int64 Significand=0;
+        if (!Pair.Value.IsValid() || !Pair.Value->TryGetObject(Value) || !Value || !Value->IsValid() ||
+            !(*Value)->TryGetStringField(TEXT("significand"),Digits) ||
+            !LexTryParseString(Significand,*Digits) || LexToString(Significand)!=Digits ||
+            !(*Value)->TryGetNumberField(TEXT("exponent10"),ExponentNumber) ||
+            !FMath::IsFinite(ExponentNumber) || ExponentNumber<MIN_int32 || ExponentNumber>MAX_int32 ||
+            static_cast<int32>(ExponentNumber)!=ExponentNumber ||
+            Significand<0 || Significand>FOGLargeNumber::MaxSignificand)
+        { Error=TEXT("Earned stat grant contains an invalid large number."); return false; }
+        FOGLargeNumber Number(Significand,static_cast<int32>(ExponentNumber));
+        if ((*Value)->HasField(TEXT("exact_value")))
+        {
+            FString Exact; FOGLargeNumber Parsed;
+            if (!(*Value)->TryGetStringField(TEXT("exact_value"),Exact) ||
+                !FOGLargeNumber::TryParseExactString(Exact,Parsed) || Parsed.GetSign()<0 ||
+                Parsed.Significand!=Significand || Parsed.Exponent10!=static_cast<int32>(ExponentNumber))
+            { Error=TEXT("Exact earned stat disagrees with its stored scientific projection."); return false; }
+            Number=MoveTemp(Parsed);
+        }
+        const FName Key(*Pair.Key);
+        if (Key.IsNone() || Out.Contains(Key))
+        { Error=TEXT("Earned stat keys are missing or ambiguous."); return false; }
+        Out.Add(Key,MoveTemp(Number));
     }
     return true;
 }
@@ -84,6 +99,7 @@ TSharedRef<FJsonObject> WriteGrants(const TMap<FName, FOGLargeNumber>& Grants)
         auto Value = MakeShared<FJsonObject>();
         Value->SetStringField(TEXT("significand"), LexToString(Number.Significand));
         Value->SetNumberField(TEXT("exponent10"), Number.Exponent10);
+        if (Number.HasExactAccumulation()) Value->SetStringField(TEXT("exact_value"),Number.ToExactString());
         Object->SetObjectField(Name.ToString(), Value);
     }
     return Object;
@@ -321,6 +337,13 @@ bool PreviewProgressionRequirements(IOGWorldStore& Store, const FOGCharacterMani
             Out.MissingRequirements.Add(Need.DisplayName);
             continue;
         }
+        FOGItemDurabilityState Condition;
+        if (!FOGItemDurabilityState::Read(Item.DurabilityStateJson,Condition,Error)) return false;
+        if (!Condition.IsUsable())
+        {
+            Out.MissingRequirements.Add(Need.DisplayName);
+            continue;
+        }
         if (!Need.AffinityMilestoneId.IsEmpty())
         {
             FOGItemOwnerAffinityRecord Affinity;
@@ -343,11 +366,17 @@ bool AddStatGrants(FOGCombatStats& Stats, const TMap<FName, FOGLargeNumber>& Gra
     FOGCombatStats Candidate = Stats;
     for (const auto& Pair : Grants)
     {
-        if (Pair.Value.GetSign() < 0)
-        { Error = TEXT("Earned reinforcement contains a negative stat grant."); return false; }
-        if (Pair.Key == TEXT("max_hp")) Candidate.MaxHp = FOGLargeNumber::Add(Candidate.MaxHp, Pair.Value);
-        else if (Pair.Key == TEXT("attack")) Candidate.Attack = FOGLargeNumber::Add(Candidate.Attack, Pair.Value);
-        else if (Pair.Key == TEXT("defense")) Candidate.Defense = FOGLargeNumber::Add(Candidate.Defense, Pair.Value);
+        if (Pair.Value.GetSign()<0 || !Pair.Value.HasValidExactEncoding())
+        { Error=TEXT("Earned reinforcement contains an invalid or negative stat grant."); return false; }
+        FOGLargeNumber* Large=Pair.Key==TEXT("max_hp")?&Candidate.MaxHp:
+            Pair.Key==TEXT("attack")?&Candidate.Attack:Pair.Key==TEXT("defense")?&Candidate.Defense:nullptr;
+        if (Large)
+        {
+            FOGLargeNumber Sum;
+            if (!FOGLargeNumber::TryAccumulate(*Large,Pair.Value,Sum))
+            { Error=TEXT("Earned stat projection exceeds the exact state representation."); return false; }
+            *Large=MoveTemp(Sum);
+        }
         else
         {
             int32* Field = nullptr;
@@ -366,18 +395,12 @@ bool AddStatGrants(FOGCombatStats& Stats, const TMap<FName, FOGLargeNumber>& Gra
             else OG_DEV_STAT("damage_taken_multiplier_bps", DamageTakenMultiplierBps);
             else OG_DEV_STAT("true_damage_resistance_bps", TrueDamageResistanceBps);
 #undef OG_DEV_STAT
-            if (!Field || FOGLargeNumber::Compare(Pair.Value, FOGLargeNumber::FromInt64(MAX_int32)) > 0)
-            { Error = TEXT("Earned reinforcement stat is unknown or exceeds its integer range."); return false; }
-            int64 Value = Pair.Value.Significand;
-            int32 Exponent = Pair.Value.Exponent10;
-            if (Value == 0) Exponent = 0;
-            while (Exponent < 0 && Value % 10 == 0) { Value /= 10; ++Exponent; }
-            if (Exponent < 0 || Exponent > 9)
-            { Error = TEXT("Reinforcement integer stat cannot contain a fractional value."); return false; }
-            while (Exponent-- > 0) Value *= 10;
-            if (Value > MAX_int32 - static_cast<int64>(*Field))
-            { Error = TEXT("Reinforcement would overflow a combat stat."); return false; }
-            *Field += static_cast<int32>(Value);
+            int32 Value=0;
+            if (!Field || !Pair.Value.TryToInt32Exact(Value) || Value<0)
+            { Error=TEXT("Earned reinforcement stat is unknown, fractional or exceeds its integer representation."); return false; }
+            if (static_cast<int64>(*Field)+Value>MAX_int32)
+            { Error=TEXT("Reinforcement would overflow a combat stat."); return false; }
+            *Field+=Value;
         }
     }
     Stats = Candidate;
@@ -544,8 +567,13 @@ bool FOGCharacterDevelopmentService::Preview(const FOGEntityId& RulerId,
     TMap<FName, FOGLargeNumber> Grants;
     if (!ReadGrants(State, Grants, Error)) return false;
     Out.CurrentEarnedStats = Grants;
-    for (const auto& Grant : D.StatGrants)
-        Grants.FindOrAdd(Grant.Key) = FOGLargeNumber::Add(Grants.FindRef(Grant.Key), Grant.Value);
+    for (const auto& Grant:D.StatGrants)
+    {
+        auto& Value=Grants.FindOrAdd(Grant.Key); FOGLargeNumber Sum;
+        if (!FOGLargeNumber::TryAccumulate(Value,Grant.Value,Sum))
+        { Error=TEXT("Earned grant cannot be retained in the exact state representation."); return false; }
+        Value=MoveTemp(Sum);
+    }
     Out.ResultEarnedStats = Grants;
     FOGCombatStats ValidateStats;
     if (!AddStatGrants(ValidateStats, Grants, Error)) return false;
@@ -640,8 +668,13 @@ bool FOGCharacterDevelopmentService::Apply(const FOGEntityId& RulerId,
     TArray<TSharedPtr<FJsonValue>> CompletedJson;
     for (const auto& Id : Completed) CompletedJson.Add(MakeShared<FJsonValueString>(Id));
     State->SetArrayField(CompletedKey, CompletedJson);
-    for (const auto& Grant : D.StatGrants)
-        Grants.FindOrAdd(Grant.Key) = FOGLargeNumber::Add(Grants.FindRef(Grant.Key), Grant.Value);
+    for (const auto& Grant:D.StatGrants)
+    {
+        auto& Value=Grants.FindOrAdd(Grant.Key); FOGLargeNumber Sum;
+        if (!FOGLargeNumber::TryAccumulate(Value,Grant.Value,Sum))
+        { Error=TEXT("Earned grant cannot be retained in the exact state representation."); return Fail(); }
+        Value=MoveTemp(Sum);
+    }
     State->SetObjectField(GrantsKey, WriteGrants(Grants));
     State->SetStringField(TEXT("last_development_request"), RequestId.ToString());
     if (R.bMaxReinforced || Quote.bResultMaxReinforced)

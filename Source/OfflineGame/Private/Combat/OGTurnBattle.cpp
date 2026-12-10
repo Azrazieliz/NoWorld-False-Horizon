@@ -186,7 +186,8 @@ bool FOGTurnBattle::ValidateInitialState(FString& OutError) const
             return false;
         }
 
-        if (Unit.NextActionValue<0 || Unit.DefaultActionDelay<=0)
+        if (Unit.NextActionValue<0 || Unit.DefaultActionDelay<=0 || Unit.EquipmentDelayReference<0 ||
+            (Unit.EquipmentDelayReference==0 && Unit.EquipmentSpeedReference!=0))
         {
             OutError=TEXT("A combat unit has invalid initial timeline values.");
             return false;
