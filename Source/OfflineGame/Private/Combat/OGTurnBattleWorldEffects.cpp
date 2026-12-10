@@ -10,13 +10,15 @@ bool FOGTurnBattle::ValidateNativeWorldEffectTiming(const FOGNativeEffectDefinit
 }
 int64 FOGTurnBattle::GetNextNativeWorldEffectTime() const
 {
-    int64 Next=MAX_int64;
+    // All valid gameplay milliseconds are nonnegative, including MAX_int64.
+    int64 Next=-1;
+    auto Consider=[&](int64 Due) { if (Due>=0 && (Next<0 || Due<Next)) Next=Due; };
     for (const auto& Unit:State.Units) for (const auto& I:Unit.NativeEffects)
     {
-        if (I.ExpiresAtWorldMilliseconds>=0) Next=FMath::Min(Next,I.ExpiresAtWorldMilliseconds);
+        Consider(I.ExpiresAtWorldMilliseconds);
         if (I.NextWorldTickMilliseconds>=0 &&
             (I.ExpiresAtWorldMilliseconds<0 || I.NextWorldTickMilliseconds<=I.ExpiresAtWorldMilliseconds))
-            Next=FMath::Min(Next,I.NextWorldTickMilliseconds);
+            Consider(I.NextWorldTickMilliseconds);
     }
     return Next;
 }
@@ -45,10 +47,20 @@ bool FOGTurnBattle::ProcessNativeWorldEffectClock(int64 At,FString& Error)
     { if (Error.IsEmpty()) Error=TEXT("World effect lost its admitted mechanic."); return false; }
     if (Tick)
     {
-        if (Instance.WorldTickIntervalMilliseconds<=0 ||
-            Instance.WorldTickIntervalMilliseconds>MAX_int64-Instance.NextWorldTickMilliseconds)
-        { Error=TEXT("World periodic interval is invalid or exhausted."); return false; }
-        Stored->NextWorldTickMilliseconds+=Instance.WorldTickIntervalMilliseconds;
+        const int64 Interval=Instance.WorldTickIntervalMilliseconds;
+        if (Interval<=0)
+        { Error=TEXT("World periodic interval is invalid."); return false; }
+        // A finite effect's final tick must commit even when a hypothetical
+        // subsequent tick would be past expiry or outside the clock domain.
+        if (Instance.ExpiresAtWorldMilliseconds>=0 &&
+            Interval>Instance.ExpiresAtWorldMilliseconds-Instance.NextWorldTickMilliseconds)
+            Stored->NextWorldTickMilliseconds=-1;
+        else
+        {
+            if (Interval>MAX_int64-Instance.NextWorldTickMilliseconds)
+            { Error=TEXT("World periodic interval is exhausted."); return false; }
+            Stored->NextWorldTickMilliseconds+=Interval;
+        }
         if (Target->IsAlive() && Target->Presence!=EOGCombatPresence::Removed)
         {
             auto Amount=FOGLargeNumber::Multiply(Instance.MagnitudePerStack,FOGLargeNumber::FromInt64(Instance.Stacks));

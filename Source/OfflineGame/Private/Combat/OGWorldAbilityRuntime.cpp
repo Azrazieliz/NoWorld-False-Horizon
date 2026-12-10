@@ -302,7 +302,7 @@ bool FOGTurnBattle::AdvanceWorldCombatClock(int64 Target,FString& Error)
     {
         TArray<FOGEntityId> CastIds; Candidate.WorldCasts.GetKeys(CastIds);
         CastIds.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
-        FOGEntityId ReadyCast; int64 NextCast=MAX_int64;
+        FOGEntityId ReadyCast; int64 NextCast=0;
         TSet<FOGEntityId> RevokedCasts;
         for (const auto& Id:CastIds)
         {
@@ -314,16 +314,24 @@ bool FOGTurnBattle::AdvanceWorldCombatClock(int64 Target,FString& Error)
             if (!Allowed) RevokedCasts.Add(Id);
             // A proven loss interrupts an in-flight cast even when not all contacts arrived.
             // Unknown authority aborts this candidate instead of inventing completion or cancellation.
-            const int64 Due=(!Owner || !Owner->CanAct() || !Allowed)?Candidate.State.WorldElapsedMilliseconds:
-                (Cast.CompletedSteps.Num()==Cast.Specification.Steps.Num()?Cast.StartedAt+Cast.Specification.DurationMilliseconds:MAX_int64);
+            const bool bInterrupted=!Owner || !Owner->CanAct() || !Allowed;
+            if (!bInterrupted && Cast.CompletedSteps.Num()!=Cast.Specification.Steps.Num()) continue;
+            const int64 Due=bInterrupted?Candidate.State.WorldElapsedMilliseconds:
+                Cast.StartedAt+Cast.Specification.DurationMilliseconds;
             if (!ReadyCast.IsValid() || Due<NextCast) { ReadyCast=Id; NextCast=Due; }
         }
         const int64 NextEffect=Candidate.GetNextNativeWorldEffectTime();
-        const int64 Next=FMath::Min(NextCast,NextEffect);
-        if (Next==MAX_int64 || Next>Target)
+        const bool bHasEffect=NextEffect>=0;
+        const bool bHasCast=ReadyCast.IsValid();
+        // MAX_int64 is a valid authored deadline, not a missing-event marker.
+        if (!bHasEffect && !bHasCast)
+        { Candidate.State.WorldElapsedMilliseconds=Target; break; }
+        const bool bEffectFirst=bHasEffect && (!bHasCast || NextEffect<=NextCast);
+        const int64 Next=bEffectFirst?NextEffect:NextCast;
+        if (Next>Target)
         { Candidate.State.WorldElapsedMilliseconds=Target; break; }
         Candidate.State.WorldElapsedMilliseconds=FMath::Max(Candidate.State.WorldElapsedMilliseconds,Next);
-        if (NextEffect<=NextCast)
+        if (bEffectFirst)
         { if (!Candidate.ProcessNativeWorldEffectClock(Next,Error)) return false; }
         else
         {

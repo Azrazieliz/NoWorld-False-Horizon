@@ -165,13 +165,15 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
     const int64 Duration=D.Effect.Lifetime.Kind==EOGEffectLifetimeKind::RealTimeMilliseconds?
         D.Effect.Lifetime.Magnitude:D.WorldDurationMilliseconds;
     const bool World=State.ExecutionMode==EOGCombatExecutionMode::World;
-    if (World && (Duration>MAX_int64-State.WorldElapsedMilliseconds ||
-        D.WorldTickIntervalMilliseconds>MAX_int64-State.WorldElapsedMilliseconds))
+    const bool bFiniteWorld=World && D.Effect.Lifetime.Kind!=EOGEffectLifetimeKind::Encounter;
+    const bool bHasWorldTick=World && D.WorldTickIntervalMilliseconds>0 &&
+        (!bFiniteWorld || D.WorldTickIntervalMilliseconds<=Duration);
+    if ((bFiniteWorld && Duration>MAX_int64-State.WorldElapsedMilliseconds) ||
+        (bHasWorldTick && D.WorldTickIntervalMilliseconds>MAX_int64-State.WorldElapsedMilliseconds))
     { Error=TEXT("World effect clock exhausted."); return false; }
-    I.ExpiresAtWorldMilliseconds=World && D.Effect.Lifetime.Kind!=EOGEffectLifetimeKind::Encounter?
-        State.WorldElapsedMilliseconds+Duration:-1;
+    I.ExpiresAtWorldMilliseconds=bFiniteWorld?State.WorldElapsedMilliseconds+Duration:-1;
     I.WorldTickIntervalMilliseconds=World?D.WorldTickIntervalMilliseconds:0;
-    I.NextWorldTickMilliseconds=I.WorldTickIntervalMilliseconds>0?State.WorldElapsedMilliseconds+I.WorldTickIntervalMilliseconds:-1;
+    I.NextWorldTickMilliseconds=bHasWorldTick?State.WorldElapsedMilliseconds+I.WorldTickIntervalMilliseconds:-1;
     if (D.Stacking==EOGNativeEffectStacking::Independent)
     {
         int32 Occupied=0; for (const auto& Other:Target->NativeEffects) if (Same(Other)) Occupied+=Other.Stacks;

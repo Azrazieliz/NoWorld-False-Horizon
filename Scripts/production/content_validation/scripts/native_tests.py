@@ -22,6 +22,7 @@ NAMES=[
 'OfflineGame.Combat.NativeAbility.ExclusiveAndSharedSkillComposition',
 'OfflineGame.Combat.NativeAbility.CommittedConstitutionPreflightAndRecovery',
 'OfflineGame.Combat.World.CommittedConstitutionAtStartImpactAndCompletion',
+'OfflineGame.Combat.World.ExactRepresentableClockEndpoint',
 'OfflineGame.Foundation.Presentation.RiggedDiagnosticHumanoid',
 'OfflineGame.Foundation.Presentation.NeutralCarrierAdmitsFirstAuthoredRig',
 'OfflineGame.Combat.NativeCommands.IndependentRegisteredProvider',

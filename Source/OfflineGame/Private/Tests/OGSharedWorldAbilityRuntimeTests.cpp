@@ -12,7 +12,8 @@ struct FSharedWorldFixture
     FOGNativeAbilityDefinition Ability;
     FOGWorldAbilitySpecification World;
     bool Granted=true,AuthorityAvailable=true;
-    bool Open(EOGWorldAbilityCostTiming Cost=EOGWorldAbilityCostTiming::AcceptedStart,bool Refund=false,bool WithEffect=false,bool WithExtraTarget=false,bool WithCapability=false)
+    bool Open(EOGWorldAbilityCostTiming Cost=EOGWorldAbilityCostTiming::AcceptedStart,bool Refund=false,bool WithEffect=false,bool WithExtraTarget=false,bool WithCapability=false,
+        int64 Duration=1000,int64 Cooldown=1500,int64 EffectInterval=200)
     {
         FOGCombatUnitState Source,Target; Source.UnitEntityId=A; Target.UnitEntityId=B;
         Source.IdentityId=WorldTestId(TEXT("source")); Target.IdentityId=WorldTestId(TEXT("target"));
@@ -50,7 +51,7 @@ struct FSharedWorldFixture
             Effect.Effect.RulePriority.SourceRuleId=Effect.Effect.EffectId;
             Effect.Effect.Lifetime.Kind=EOGEffectLifetimeKind::RealTimeMilliseconds; Effect.Effect.Lifetime.Magnitude=600;
             Effect.Mechanic=EOGNativeEffectMechanic::PeriodicDamage; Effect.FlatMagnitude=FOGLargeNumber::FromInt64(5);
-            Effect.WorldTickIntervalMilliseconds=200; Effect.OriginalSourceReference=TEXT("isolated real-time fixture");
+            Effect.WorldTickIntervalMilliseconds=EffectInterval; Effect.OriginalSourceReference=TEXT("isolated real-time fixture");
             if (!Battle.RegisterNativeEffect(Effect,Error)) return false;
             FOGNativeAbilityEffectOperation Apply; Apply.Id=Effect.Effect.EffectId; Apply.bBeforePackets=true;
             Ability.Effects={Apply};
@@ -67,7 +68,7 @@ struct FSharedWorldFixture
         }
         if (!Battle.RegisterNativeAbility(Ability,Error)) return false;
         World.SkillId=Ability.SkillId; World.OriginalSourceReference=TEXT("native source timing fixture");
-        World.CostTiming=Cost; World.DurationMilliseconds=1000; World.CooldownMilliseconds=1500; World.bRefundCostsOnCancel=Refund;
+        World.CostTiming=Cost; World.DurationMilliseconds=Duration; World.CooldownMilliseconds=Cooldown; World.bRefundCostsOnCancel=Refund;
         for (int32 I=0;I<3;++I)
         {
             FOGWorldAbilityStep Step; Step.OpensAtMilliseconds=100+I*200; Step.ClosesAtMilliseconds=150+I*200;
@@ -310,4 +311,44 @@ bool FOGSharedWorldConstitutionAuthorityTest::RunTest(const FString&)
     TestTrue(TEXT("Interruption invents no target damage"),Interrupted.Battle.GetState().Units[1].CurrentHp==FOGLargeNumber::FromInt64(100));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGWorldClockEndpointTest,
+    "OfflineGame.Combat.World.ExactRepresentableClockEndpoint",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGWorldClockEndpointTest::RunTest(const FString&)
+{
+    FSharedWorldFixture F;
+    if (!F.Open(EOGWorldAbilityCostTiming::AcceptedStart,false,true,false,false,700,700)) return false;
+    const int64 Start=MAX_int64-700;
+    if (!F.Battle.AdvanceWorldCombatClock(Start,F.Error)) return false;
+    const auto Root=F.Root();
+    if (!F.Battle.BeginWorldAbility(Root,F.Error)) { AddError(F.Error); return false; }
+    for (int32 I=0;I<3;++I)
+        if (!F.Battle.AdvanceWorldCombatClock(Start+100+I*200,F.Error) ||
+            !F.Battle.ApplyWorldAbilityStep(Root.ActionId,I,{F.B},F.Error)) { AddError(F.Error); return false; }
+    if (!F.Battle.AdvanceWorldCombatClock(MAX_int64-1,F.Error)) return false;
+    TestTrue(TEXT("A deadline at the largest valid timestamp remains pending"),
+        F.Battle.GetUnitWorldCast(F.A).IsValid());
+    TestTrue(TEXT("Two preceding periodic ticks resolved"),
+        F.Battle.GetState().Units[1].CurrentHp==FOGLargeNumber::FromInt64(60));
+    TArray<uint8> Bytes;
+    if (!F.Battle.ExportNativeCheckpoint(Bytes,F.Error)) { AddError(F.Error); return false; }
+    FOGTurnBattle Restored;
+    if (!Restored.RestoreNativeCheckpoint(Bytes,{},F.Error)) { AddError(F.Error); return false; }
+    if (!F.Battle.AdvanceWorldCombatClock(MAX_int64,F.Error) ||
+        !Restored.AdvanceWorldCombatClock(MAX_int64,F.Error)) { AddError(F.Error); return false; }
+    for (const auto* Battle:{&F.Battle,&Restored})
+    {
+        TestFalse(TEXT("Exact endpoint completes the accepted cast"),Battle->GetUnitWorldCast(F.A).IsValid());
+        TestEqual(TEXT("Exact endpoint expires the finite effect"),Battle->GetState().Units[1].NativeEffects.Num(),0);
+        TestTrue(TEXT("Final inclusive tick is not lost"),
+            Battle->GetState().Units[1].CurrentHp==FOGLargeNumber::FromInt64(55));
+        TestEqual(TEXT("Completion grant is applied once"),Battle->GetState().Units[0].BattleResources[0].Value,int64(3));
+        TestEqual(TEXT("Largest timestamp is preserved"),Battle->GetState().WorldElapsedMilliseconds,int64(MAX_int64));
+    }
+    const auto Sequence=Restored.GetLog().GetNextSequence();
+    TestTrue(TEXT("An empty endpoint can be advanced idempotently"),Restored.AdvanceWorldCombatClock(MAX_int64,F.Error));
+    TestEqual(TEXT("Endpoint events cannot replay"),Restored.GetLog().GetNextSequence(),Sequence);
+    return true;
+}
+
 #endif
