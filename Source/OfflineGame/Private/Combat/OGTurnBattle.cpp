@@ -737,10 +737,17 @@ bool FOGTurnBattle::ApplyDamage(
     if (!EffectiveAmount.HasValidExactEncoding() || !Target->CurrentHp.HasValidExactEncoding() ||
         EffectiveAmount.GetSign()<0)
     { OutError=TEXT("Invalid exact HP or damage amount."); return false; }
-    const FOGLargeNumber ActualLoss=FOGLargeNumber::Compare(EffectiveAmount,Target->CurrentHp)<0
+    // Ordinary protection absorbs first; extra authored HP is then lost
+    // before nominal HP. Unlike barriers, overflow is actual HP damage.
+    FOGLargeNumber OverflowLoss;
+    if (!ConsumeNativeVitalityLayers(TargetUnitId,true,EffectiveAmount,OverflowLoss,OutError)) return false;
+    const FOGLargeNumber NormalLoss=FOGLargeNumber::Compare(EffectiveAmount,Target->CurrentHp)<0
         ?EffectiveAmount:Target->CurrentHp;
+    FOGLargeNumber ActualLoss;
+    if (!FOGLargeNumber::TryAccumulate(NormalLoss,OverflowLoss,ActualLoss))
+    { OutError=TEXT("Exact combined HP loss cannot be represented."); return false; }
     FOGLargeNumber Remaining;
-    if (!FOGLargeNumber::TrySubtract(Target->CurrentHp,ActualLoss,Remaining))
+    if (!FOGLargeNumber::TrySubtract(Target->CurrentHp,NormalLoss,Remaining))
     { OutError=TEXT("Exact HP reduction cannot be represented."); return false; }
     if (!Log.RecordDamage(SourceUnitId,ActualLoss,bPeriodicContribution))
     { OutError=TEXT("Exact damage contribution cannot be represented."); return false; }
@@ -757,6 +764,8 @@ bool FOGTurnBattle::ApplyDamage(
     DamageReceipt->SetStringField(TEXT("amount"),EffectiveAmount.ToDebugString());
     DamageReceipt->SetStringField(TEXT("effective_amount_exact"),EffectiveAmount.ToExactString());
     DamageReceipt->SetStringField(TEXT("actual_hp_loss_exact"),ActualLoss.ToExactString());
+    DamageReceipt->SetStringField(TEXT("nominal_hp_loss_exact"),NormalLoss.ToExactString());
+    DamageReceipt->SetStringField(TEXT("overflow_hp_loss_exact"),OverflowLoss.ToExactString());
     DamageReceipt->SetBoolField(TEXT("periodic_contribution"),bPeriodicContribution);
     if (!Absorbed.IsZero())
     {
@@ -871,8 +880,16 @@ bool FOGTurnBattle::ApplyHealing(
     const auto& MaxHp=Target->Stats.MaxHp;
     const auto NewHp=FOGLargeNumber::Compare(HpBefore,MaxHp)>=0 ? HpBefore :
         (FOGLargeNumber::Compare(NominalRestored,MaxHp)>0?MaxHp:NominalRestored);
-    FOGLargeNumber ActuallyRestored;
-    if (!FOGLargeNumber::TrySubtract(NewHp,HpBefore,ActuallyRestored) ||
+    FOGLargeNumber NormalRestored,Excess,OverflowRestored,BarrierGranted,ActuallyRestored;
+    if (!FOGLargeNumber::TrySubtract(NewHp,HpBefore,NormalRestored) ||
+        !FOGLargeNumber::TrySubtract(Received,NormalRestored,Excess))
+    { OutError=TEXT("Exact healing contribution cannot be represented."); return false; }
+    // Ordinary heals never exceed nominal MaxHP unless a live authored
+    // exceptional effect explicitly receives the excess; resurrection does
+    // not implicitly open or fill a new additional bar.
+    if (!bAuthorizedRevivalHealInProgress && !AllocateNativeOverhealing(TargetUnitId,Excess,OverflowRestored,BarrierGranted,OutError))
+        return false;
+    if (!FOGLargeNumber::TryAccumulate(NormalRestored,OverflowRestored,ActuallyRestored) ||
         !Log.RecordHealing(SourceUnitId,ActuallyRestored))
     { OutError=TEXT("Exact healing contribution cannot be represented."); return false; }
     Target->CurrentHp=NewHp;
@@ -883,10 +900,15 @@ bool FOGTurnBattle::ApplyHealing(
     Healing.SourceUnitId = SourceUnitId;
     Healing.TargetUnitId = TargetUnitId;
     Healing.SkillId = SkillId;
-    Healing.PayloadJson = FString::Printf(
-        TEXT("{\"amount\":\"%s\",\"nominal_healing\":\"%s\",\"amount_exact\":\"%s\",\"nominal_healing_exact\":\"%s\"}"),
-        *ActuallyRestored.ToDebugString(),*Amount.ToDebugString(),
-        *ActuallyRestored.ToExactString(),*Amount.ToExactString());
+    auto HealingReceipt=MakeShared<FJsonObject>();
+    HealingReceipt->SetStringField(TEXT("amount"),ActuallyRestored.ToDebugString());
+    HealingReceipt->SetStringField(TEXT("nominal_healing"),Amount.ToDebugString());
+    HealingReceipt->SetStringField(TEXT("amount_exact"),ActuallyRestored.ToExactString());
+    HealingReceipt->SetStringField(TEXT("nominal_healing_exact"),Amount.ToExactString());
+    HealingReceipt->SetStringField(TEXT("nominal_hp_restored_exact"),NormalRestored.ToExactString());
+    HealingReceipt->SetStringField(TEXT("overflow_hp_restored_exact"),OverflowRestored.ToExactString());
+    HealingReceipt->SetStringField(TEXT("overheal_barrier_granted_exact"),BarrierGranted.ToExactString());
+    FJsonSerializer::Serialize(HealingReceipt,TJsonWriterFactory<>::Create(&Healing.PayloadJson));
     const int64 HealingSequence=Log.GetNextSequence();
     Log.Append(MoveTemp(Healing));
     if (ActuallyRestored.GetSign()>0)

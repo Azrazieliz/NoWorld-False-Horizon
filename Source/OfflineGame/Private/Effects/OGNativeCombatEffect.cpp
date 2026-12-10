@@ -15,7 +15,7 @@ bool FOGNativeEffectDefinition::Validate(FString& Error) const
     if (!Effect.FamilyId.IsValid() || Effect.PotencyTier<0 || Effect.MaxStacks>10000 ||
         Effect.EffectId.Value.StartsWith(TEXT("diagnostic:")) ||
         OriginalSourceReference.TrimStartAndEnd().IsEmpty() ||
-        static_cast<uint8>(Mechanic)>static_cast<uint8>(EOGNativeEffectMechanic::PeriodicHealing) ||
+        static_cast<uint8>(Mechanic)>static_cast<uint8>(EOGNativeEffectMechanic::OverhealBarrier) ||
         static_cast<uint8>(Stacking)>static_cast<uint8>(EOGNativeEffectStacking::Independent) ||
         static_cast<uint8>(Clock)>static_cast<uint8>(EOGNativeEffectClock::TargetActions) ||
         WorldDurationMilliseconds<0 || WorldTickIntervalMilliseconds<0 ||
@@ -27,6 +27,10 @@ bool FOGNativeEffectDefinition::Validate(FString& Error) const
         (Effect.Lifetime.Kind==EOGEffectLifetimeKind::RealTimeMilliseconds &&
          (WorldDurationMilliseconds!=0 || (Periodic && WorldTickIntervalMilliseconds<=0))))
     { Error=TEXT("Real-time effects require an exact periodic interval; finite lifetime is stored once in milliseconds."); return false; }
+    const bool Exceptional=Mechanic==EOGNativeEffectMechanic::OverflowHp || Mechanic==EOGNativeEffectMechanic::OverhealBarrier;
+    if (Exceptional && (!bBeneficial || !bRemoveOnDefeat || bRefillBarrierOnRefresh ||
+        Effect.Lifetime.Kind==EOGEffectLifetimeKind::Encounter))
+    { Error=TEXT("Exceptional overheal layers require an explicit finite beneficial lifetime, empty opening balance, and defeat removal."); return false; }
     TSet<EOGNativeEffectStat> Seen;
     for (const auto& M:Modifiers)
     {

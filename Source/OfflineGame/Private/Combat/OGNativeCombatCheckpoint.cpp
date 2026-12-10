@@ -12,7 +12,8 @@ namespace
 {
 // v6 preserves exact accumulated decimals and canonical-operation receipts.
 // v1-v5 remain readable through the existing tagged-struct representation.
-constexpr int32 CheckpointVersion=6;
+// v7 admits distinct temporary HP/overheal layers without changing nominal vitality.
+constexpr int32 CheckpointVersion=7;
 enum ECallbackRequirement : uint32 { IdentityCallback=1,ConditionCallback=2,RankCallback=4 };
 constexpr int32 MaximumCheckpointBytes=16*1024*1024;
 }
@@ -175,10 +176,25 @@ public:
                 if (ResourceKeys.Contains(Key) || !B.ValidateNativeResource(U,R,Error)) return Bad();
                 ResourceKeys.Add(Key);
             }
+            TSet<FOGEntityId> EffectInstances;
             for (const auto& E:U.NativeEffects)
-                if (!E.InstanceId.IsValid() || !B.NativeEffectDefinitions.Contains(E.EffectId) || !E.SourceUnitId.IsValid() ||
+            {
+                const auto* D=B.NativeEffectDefinitions.Find(E.EffectId);
+                if (!E.InstanceId.IsValid() || EffectInstances.Contains(E.InstanceId) || !D || !E.SourceUnitId.IsValid() ||
                     !E.BarrierRemaining.HasValidExactEncoding() || E.BarrierRemaining.GetSign()<0 ||
-                    !E.MagnitudePerStack.HasValidExactEncoding()) return Bad();
+                    !E.MagnitudePerStack.HasValidExactEncoding() || E.MagnitudePerStack.GetSign()<0 ||
+                    E.Stacks<1 || E.Stacks>D->Effect.MaxStacks) return Bad();
+                EffectInstances.Add(E.InstanceId);
+                const bool Layer=D->Mechanic==EOGNativeEffectMechanic::Barrier ||
+                    D->Mechanic==EOGNativeEffectMechanic::OverflowHp || D->Mechanic==EOGNativeEffectMechanic::OverhealBarrier;
+                if ((!Layer && !E.BarrierRemaining.IsZero()) || (Layer &&
+                    FOGLargeNumber::Compare(E.BarrierRemaining,FOGLargeNumber::Multiply(
+                        E.MagnitudePerStack,FOGLargeNumber::FromInt64(E.Stacks)))>0)) return Bad();
+                if ((D->Mechanic==EOGNativeEffectMechanic::OverflowHp || D->Mechanic==EOGNativeEffectMechanic::OverhealBarrier) &&
+                    (!U.IsAlive() || (S.ExecutionMode==EOGCombatExecutionMode::Turn && E.RemainingActions<=0) ||
+                        (S.ExecutionMode==EOGCombatExecutionMode::World && E.ExpiresAtWorldMilliseconds<=S.WorldElapsedMilliseconds)))
+                    return Bad();
+            }
         }
         if (ResourceKeys.Num()!=B.NativeResourceSpecifications.Num()) return Bad();
         for (const auto& Pair:B.NativeOwnerActions)

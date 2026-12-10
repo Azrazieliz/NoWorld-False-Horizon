@@ -423,6 +423,10 @@ private:
     void RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntityId& Source,const FOGEntityId& Target,
         const FOGContentId& Skill,const FOGNativeEffectInstance& Instance,const TCHAR* Reason);
     bool AbsorbNativeBarriers(const FOGEntityId& Target,FOGLargeNumber& Amount,FOGLargeNumber& Absorbed,FString& Error);
+    bool ConsumeNativeVitalityLayers(const FOGEntityId& Target,bool bOverflow,FOGLargeNumber& Amount,
+        FOGLargeNumber& Consumed,FString& Error);
+    bool AllocateNativeOverhealing(const FOGEntityId& Target,FOGLargeNumber Excess,
+        FOGLargeNumber& OverflowHealing,FOGLargeNumber& BarrierGranted,FString& Error);
     bool NativeEffectActionDelay(const FOGCombatUnitState& Source,int64 Delay,int64& OutDelay,FString& Error) const;
     bool bRequireNativeExecutors=false;
     int64 NativeAbilityRevision=0;

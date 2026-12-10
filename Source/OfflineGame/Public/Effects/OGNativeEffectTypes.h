@@ -6,7 +6,7 @@
 #include "OGNativeEffectTypes.generated.h"
 
 UENUM(BlueprintType)
-enum class EOGNativeEffectMechanic : uint8 { StatModifier, Barrier, PeriodicDamage, PeriodicHealing };
+enum class EOGNativeEffectMechanic : uint8 { StatModifier, Barrier, PeriodicDamage, PeriodicHealing, OverflowHp, OverhealBarrier };
 UENUM(BlueprintType)
 enum class EOGNativeEffectStacking : uint8 { Refresh, AddAndRefresh, Independent };
 UENUM(BlueprintType)
@@ -109,6 +109,9 @@ struct OFFLINEGAME_API FOGNativeEffectInstance
     UPROPERTY(BlueprintReadOnly) int64 NextWorldTickMilliseconds=-1;
     UPROPERTY(BlueprintReadOnly) int64 WorldTickIntervalMilliseconds=0;
     UPROPERTY(BlueprintReadOnly) FOGLargeNumber MagnitudePerStack;
+    /** Exact encounter-local layer balance. OverflowHp represents extra HP,
+     * OverhealBarrier represents protection, and Barrier retains its original
+     * semantics. Nominal durable HP never includes these temporary balances. */
     UPROPERTY(BlueprintReadOnly) FOGLargeNumber BarrierRemaining;
     bool operator==(const FOGNativeEffectInstance& V) const;
 };

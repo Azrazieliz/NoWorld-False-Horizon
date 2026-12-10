@@ -109,7 +109,10 @@ FString FOGTurnBattle::DescribeNativeEffects(const FOGEntityId& UnitId) const
         if (State.ExecutionMode==EOGCombatExecutionMode::World && I.ExpiresAtWorldMilliseconds>=0)
             Label+=FString::Printf(TEXT(" (%.1fs)"),FMath::Max<int64>(0,I.ExpiresAtWorldMilliseconds-State.WorldElapsedMilliseconds)/1000.0);
         else if (I.RemainingActions>=0) Label+=FString::Printf(TEXT(" (%lld actions)"),static_cast<long long>(I.RemainingActions));
-        if (D->Mechanic==EOGNativeEffectMechanic::Barrier) Label+=TEXT(" [")+I.BarrierRemaining.ToDebugString()+TEXT("]");
+        if (D->Mechanic==EOGNativeEffectMechanic::Barrier || D->Mechanic==EOGNativeEffectMechanic::OverhealBarrier)
+            Label+=TEXT(" [barrier: ")+I.BarrierRemaining.ToDebugString()+TEXT("]");
+        if (D->Mechanic==EOGNativeEffectMechanic::OverflowHp)
+            Label+=TEXT(" [overflow HP: ")+I.BarrierRemaining.ToDebugString()+TEXT("]");
         Labels.Add(MoveTemp(Label));
     }
     return FString::Join(Labels,TEXT(" / "));
@@ -126,6 +129,10 @@ void FOGTurnBattle::RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntit
     Json->SetStringField(TEXT("expires_world_ms_exact"),LexToString(Instance.ExpiresAtWorldMilliseconds));
     Json->SetStringField(TEXT("next_world_tick_ms_exact"),LexToString(Instance.NextWorldTickMilliseconds));
     Json->SetStringField(TEXT("barrier_remaining"),Instance.BarrierRemaining.ToDebugString());
+    Json->SetStringField(TEXT("layer_balance_exact"),Instance.BarrierRemaining.ToExactString());
+    if (const auto* D=NativeEffectDefinitions.Find(Instance.EffectId))
+        Json->SetStringField(TEXT("layer_kind"),D->Mechanic==EOGNativeEffectMechanic::OverflowHp?TEXT("overflow_hp"):
+            D->Mechanic==EOGNativeEffectMechanic::OverhealBarrier?TEXT("overheal_barrier"):TEXT("ordinary_effect"));
     FOGCombatLogEvent Event; Event.Type=Type; Event.SourceUnitId=Source; Event.TargetUnitId=Target; Event.SkillId=Skill;
     Event.PayloadJson.Reset();
     FJsonSerializer::Serialize(Json,TJsonWriterFactory<>::Create(&Event.PayloadJson));
@@ -194,6 +201,15 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
             { Error=TEXT("Exact barrier accumulation cannot be represented."); return false; }
         }
         const auto Cap=Times(I.MagnitudePerStack,I.Stacks);
+        if (FOGLargeNumber::Compare(I.BarrierRemaining,Cap)>0) I.BarrierRemaining=Cap;
+    }
+    if (D.Mechanic==EOGNativeEffectMechanic::OverflowHp || D.Mechanic==EOGNativeEffectMechanic::OverhealBarrier)
+    {
+        // Applying or refreshing an exception is not itself a heal. Only
+        // actual excess healing can fill the authored temporary capacity.
+        const auto Cap=Times(I.MagnitudePerStack,I.Stacks);
+        if (!Cap.HasValidExactEncoding() || Cap.GetSign()<0)
+        { Error=TEXT("Exceptional vitality capacity is invalid."); return false; }
         if (FOGLargeNumber::Compare(I.BarrierRemaining,Cap)>0) I.BarrierRemaining=Cap;
     }
     if (New)
@@ -286,6 +302,11 @@ bool FOGTurnBattle::ExecuteNativeEffects(const FOGResolvedCombatAction& Action,b
 bool FOGTurnBattle::AbsorbNativeBarriers(const FOGEntityId& TargetId,FOGLargeNumber& Amount,
     FOGLargeNumber& Absorbed,FString& Error)
 {
+    return ConsumeNativeVitalityLayers(TargetId,false,Amount,Absorbed,Error);
+}
+bool FOGTurnBattle::ConsumeNativeVitalityLayers(const FOGEntityId& TargetId,bool bOverflow,
+    FOGLargeNumber& Amount,FOGLargeNumber& Absorbed,FString& Error)
+{
     Absorbed=FOGLargeNumber();
     auto* Target=FindMutableUnit(TargetId);
     if (!Target) { Error=TEXT("Barrier target is absent."); return false; }
@@ -293,7 +314,9 @@ bool FOGTurnBattle::AbsorbNativeBarriers(const FOGEntityId& TargetId,FOGLargeNum
     for (int32 I=0;I<Target->NativeEffects.Num();++I)
     {
         const auto* D=NativeEffectDefinitions.Find(Target->NativeEffects[I].EffectId);
-        if (D && D->Mechanic==EOGNativeEffectMechanic::Barrier && Target->NativeEffects[I].BarrierRemaining.GetSign()>0) Layers.Add(I);
+        if (D && (bOverflow?D->Mechanic==EOGNativeEffectMechanic::OverflowHp:
+            D->Mechanic==EOGNativeEffectMechanic::Barrier || D->Mechanic==EOGNativeEffectMechanic::OverhealBarrier) &&
+            Target->NativeEffects[I].BarrierRemaining.GetSign()>0) Layers.Add(I);
     }
     Layers.Sort([&](int32 A,int32 B)
     {
@@ -314,7 +337,7 @@ bool FOGTurnBattle::AbsorbNativeBarriers(const FOGEntityId& TargetId,FOGLargeNum
         { Error=TEXT("Exact barrier consumption cannot be represented."); return false; }
         I.BarrierRemaining=MoveTemp(BarrierAfter); Amount=MoveTemp(AmountAfter); Absorbed=MoveTemp(Total);
     }
-    for (int32 At=Target->NativeEffects.Num()-1;At>=0;--At)
+    for (int32 At=Target->NativeEffects.Num()-1;!bOverflow && At>=0;--At)
     {
         const auto I=Target->NativeEffects[At]; const auto* D=NativeEffectDefinitions.Find(I.EffectId);
         if (D && D->Mechanic==EOGNativeEffectMechanic::Barrier && I.BarrierRemaining.IsZero())
@@ -322,6 +345,46 @@ bool FOGTurnBattle::AbsorbNativeBarriers(const FOGEntityId& TargetId,FOGLargeNum
             Target->NativeEffects.RemoveAt(At);
             RecordNativeEffect(EOGCombatLogEventType::EffectRemoved,I.SourceUnitId,TargetId,I.SourceSkillId,I,TEXT("depleted"));
         }
+    }
+    return true;
+}
+bool FOGTurnBattle::AllocateNativeOverhealing(const FOGEntityId& TargetId,FOGLargeNumber Excess,
+    FOGLargeNumber& OverflowHealing,FOGLargeNumber& BarrierGranted,FString& Error)
+{
+    OverflowHealing=BarrierGranted=FOGLargeNumber();
+    if (Excess.IsZero()) return true;
+    auto* Target=FindMutableUnit(TargetId);
+    if (!Target || !Excess.HasValidExactEncoding() || Excess.GetSign()<0)
+    { Error=TEXT("Invalid exceptional healing input."); return false; }
+    TArray<int32> Layers;
+    for (int32 Index=0;Index<Target->NativeEffects.Num();++Index)
+    {
+        const auto* D=NativeEffectDefinitions.Find(Target->NativeEffects[Index].EffectId);
+        if (D && (D->Mechanic==EOGNativeEffectMechanic::OverflowHp || D->Mechanic==EOGNativeEffectMechanic::OverhealBarrier))
+            Layers.Add(Index);
+    }
+    Layers.Sort([&](int32 A,int32 B)
+    {
+        const auto& X=Target->NativeEffects[A]; const auto& Y=Target->NativeEffects[B];
+        const int32 Priority=FOGRulePriority::Compare(NativeEffectDefinitions.FindChecked(X.EffectId).Effect.RulePriority,
+            NativeEffectDefinitions.FindChecked(Y.EffectId).Effect.RulePriority);
+        return Priority?Priority>0:X.InstanceId.ToString()<Y.InstanceId.ToString();
+    });
+    for (int32 Index:Layers)
+    {
+        if (Excess.IsZero()) break;
+        auto& I=Target->NativeEffects[Index];
+        const auto& D=NativeEffectDefinitions.FindChecked(I.EffectId);
+        const auto Cap=Times(I.MagnitudePerStack,I.Stacks);
+        FOGLargeNumber Room;
+        if (!FOGLargeNumber::TrySubtract(Cap,I.BarrierRemaining,Room) || Room.GetSign()<0)
+        { Error=TEXT("Exceptional vitality layer exceeds its authored capacity."); return false; }
+        const auto Granted=FOGLargeNumber::Compare(Excess,Room)<0?Excess:Room;
+        auto& Total=D.Mechanic==EOGNativeEffectMechanic::OverflowHp?OverflowHealing:BarrierGranted;
+        if (!FOGLargeNumber::TryAccumulate(I.BarrierRemaining,Granted,I.BarrierRemaining) ||
+            !FOGLargeNumber::TrySubtract(Excess,Granted,Excess) ||
+            !FOGLargeNumber::TryAccumulate(Total,Granted,Total))
+        { Error=TEXT("Exact exceptional healing cannot be represented."); return false; }
     }
     return true;
 }

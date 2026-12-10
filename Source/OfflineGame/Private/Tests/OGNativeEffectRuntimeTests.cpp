@@ -99,6 +99,31 @@ bool FOGNativeEffectBarrierTest::RunTest(const FString&)
     TestTrue(TEXT("Barrier absorbs 30 of 100"),F.Battle.GetState().Units[0].CurrentHp==FOGLargeNumber::FromInt64(930));
     TestTrue(TEXT("Effective HP damage excludes absorbed damage"),F.Battle.GetLastEffectiveHpDamage(F.A)==FOGLargeNumber::FromInt64(70));
     TestFalse(TEXT("Depleted barrier removes concrete instance"),F.Battle.HasNativeEffect(F.A,D.Effect.EffectId));
+    for (const auto Kind:{EOGNativeEffectMechanic::OverflowHp,EOGNativeEffectMechanic::OverhealBarrier})
+    {
+        FEffectFixture X;
+        if (!X.Initialize(true)) return false;
+        auto Exception=X.Effect(Kind); Exception.bBeneficial=true;
+        Exception.FlatMagnitude=FOGLargeNumber::FromInt64(30);
+        FOGNativeAbilityDefinition Heal; Heal.SkillId=EffectTestId(TEXT("effect")); Heal.bNoResourceCost=true;
+        Heal.Targets=EOGNativeAbilityTargets::Self; Heal.OriginalSourceReference=TEXT("authored exceptional HP fixture");
+        FOGNativeAbilityEffectOperation Apply; Apply.Id=Exception.Effect.EffectId; Apply.bBeforePackets=true; Heal.Effects={Apply};
+        FOGNativeAbilityPacket Packet; Packet.Effect=EOGNativeAbilityEffect::Healing;
+        Packet.FlatAmount=FOGLargeNumber::FromInt64(50); Heal.Packets={Packet};
+        if (!X.Battle.RegisterNativeEffect(Exception,X.Error) || !X.Battle.RegisterNativeAbility(Heal,X.Error) ||
+            !X.Act(X.A,X.A,TEXT("effect"))) return false;
+        const auto& Before=X.Battle.GetState().Units[0];
+        TestTrue(TEXT("Ordinary maximum remains nominal while exception receives only 30 of excess"),
+            Before.CurrentHp==FOGLargeNumber::FromInt64(1000) && Before.Stats.MaxHp==Before.CurrentHp &&
+            Before.NativeEffects.Num()==1 && Before.NativeEffects[0].BarrierRemaining==FOGLargeNumber::FromInt64(30));
+        if (!X.Act(X.B,X.A,TEXT("basic"))) return false;
+        const auto& After=X.Battle.GetState().Units[0];
+        TestTrue(TEXT("Exceptional layer is consumed before nominal HP"),After.CurrentHp==FOGLargeNumber::FromInt64(930));
+        TestTrue(TEXT("Overflow is actual HP loss, while overheal barrier is not"),
+            X.Battle.GetLastEffectiveHpDamage(X.A)==FOGLargeNumber::FromInt64(Kind==EOGNativeEffectMechanic::OverflowHp?100:70));
+        TestTrue(TEXT("Depleted exceptional rule remains available only through its authored lifetime"),
+            After.NativeEffects.Num()==1 && After.NativeEffects[0].BarrierRemaining.IsZero());
+    }
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativePeriodicEffectTest,
