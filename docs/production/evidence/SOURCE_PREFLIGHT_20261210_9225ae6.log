@@ -1,0 +1,239 @@
+Source-only validation excerpt; original timestamps and result lines retained.
+Commit: 9225ae63bbb4229f560338dfec1cc3d91de104fb
+Tree: 650b2349f4d106ec4fe0b05a29a2dddc95edc0d1
+Run: https://github.com/Azrazieliz/NoWorld-False-Horizon/actions/runs/48531401789
+Job: 149099458094
+Selection: test results, warning diagnostics, source identity, integrity checks, tool versions and arithmetic results. Non-evidence runner setup/environment omitted. No Unreal invocation.
+
+2026-12-10T11:03:40.4648851Z 9225ae63bbb4229f560338dfec1cc3d91de104fb
+2026-12-10T11:03:41.5175754Z 9225ae63bbb4229f560338dfec1cc3d91de104fb
+2026-12-10T11:03:41.5190451Z 650b2349f4d106ec4fe0b05a29a2dddc95edc0d1
+2026-12-10T11:03:41.5296430Z Python 3.12.16
+2026-12-10T11:03:41.7698247Z test_additional_failure (test_native_smoke_report.NativeReportGuardTests.test_additional_failure) ... ok
+2026-12-10T11:03:41.7704096Z test_duplicate (test_native_smoke_report.NativeReportGuardTests.test_duplicate) ... ok
+2026-12-10T11:03:41.7708475Z test_empty (test_native_smoke_report.NativeReportGuardTests.test_empty) ... ok
+2026-12-10T11:03:41.7713242Z test_exact_selected (test_native_smoke_report.NativeReportGuardTests.test_exact_selected) ... ok
+2026-12-10T11:03:41.7717652Z test_missing (test_native_smoke_report.NativeReportGuardTests.test_missing) ... ok
+2026-12-10T11:03:41.7719878Z test_no_report (test_native_smoke_report.NativeReportGuardTests.test_no_report) ... ok
+2026-12-10T11:03:41.7741921Z test_non_success (test_native_smoke_report.NativeReportGuardTests.test_non_success) ... ok
+2026-12-10T11:03:41.7747858Z test_comments_strings_and_unreflected_functions_ignored (test_unreal_reflection_preflight.ReflectionPreflightTests.test_comments_strings_and_unreflected_functions_ignored) ... ok
+2026-12-10T11:03:41.7753266Z test_corrected_reflected_type_accepted (test_unreal_reflection_preflight.ReflectionPreflightTests.test_corrected_reflected_type_accepted) ... ok
+2026-12-10T11:03:41.7756705Z test_default_and_uparam_do_not_introduce_fake_types (test_unreal_reflection_preflight.ReflectionPreflightTests.test_default_and_uparam_do_not_introduce_fake_types) ... ok
+2026-12-10T11:03:41.7761531Z test_exact_historical_defect_rejected (test_unreal_reflection_preflight.ReflectionPreflightTests.test_exact_historical_defect_rejected) ... ok
+2026-12-10T11:03:41.7766453Z test_forward_declaration_does_not_replace_complete_reflection (test_unreal_reflection_preflight.ReflectionPreflightTests.test_forward_declaration_does_not_replace_complete_reflection) ... ok
+2026-12-10T11:03:41.7770429Z test_missing_include_is_warning (test_unreal_reflection_preflight.ReflectionPreflightTests.test_missing_include_is_warning) ... ok
+2026-12-10T11:03:41.7774210Z test_nested_container_and_unsupported_pointer (test_unreal_reflection_preflight.ReflectionPreflightTests.test_nested_container_and_unsupported_pointer) ... ok
+2026-12-10T11:03:41.7776937Z test_non_reflected_property_and_return_rejected (test_unreal_reflection_preflight.ReflectionPreflightTests.test_non_reflected_property_and_return_rejected) ... ok
+2026-12-10T11:03:41.7782002Z test_transitive_includes_resolve (test_unreal_reflection_preflight.ReflectionPreflightTests.test_transitive_includes_resolve) ... ok
+2026-12-10T11:03:41.7785124Z test_unresolved_engine_types_not_falsely_rejected (test_unreal_reflection_preflight.ReflectionPreflightTests.test_unresolved_engine_types_not_falsely_rejected) ... ok
+2026-12-10T11:03:41.7788089Z Ran 17 tests in 0.019s
+2026-12-10T11:03:41.7788684Z OK
+2026-12-10T11:03:42.2612874Z Pre-Unreal completeness audit:
+2026-12-10T11:03:42.8294036Z WARNING: Public/Animation/OGSharedMotionSceneActor.h:22: UPROPERTY: reflected type UOGSharedMotionSceneComponent not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8296117Z WARNING: Public/Animation/OGSharedMotionSceneComponent.h:16: UPROPERTY: reflected type UOGSharedMotionControllerComponent not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8298474Z WARNING: Public/Characters/OGCharacterAppearanceComponent.h:116: UPROPERTY: reflected type UOGSharedMotionControllerComponent not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8300902Z WARNING: Public/Characters/OGCharacterAppearanceComponent.h:83: UFUNCTION: reflected type UOGSharedMotionControllerComponent not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8302991Z WARNING: Public/Characters/OGCharacterAppearanceDefinition.h:141: UPROPERTY: reflected type UOGSharedMotionLibrary not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8305586Z WARNING: Public/Characters/OGContentCharacterActors.h:27: UPROPERTY: reflected type UOGCharacterAppearanceComponent not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8307631Z WARNING: Public/Characters/OGContentCharacterActors.h:30: UPROPERTY: reflected type UOGSystemBindingComponent not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8309733Z WARNING: Public/Characters/OGContentCharacterActors.h:64: UPROPERTY: reflected type UOGCanonicalCombatActorBindingComponent not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8312146Z WARNING: Public/Characters/OGContentCharacterActors.h:87: UPROPERTY: reflected type UOGCharacterAppearanceComponent not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8315179Z WARNING: Public/Combat/OGDiagnosticHumanoid.h:35: UPROPERTY: reflected type UOGDiagnosticAnimationPresentation not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8318405Z WARNING: Public/Content/OGSystemBindingComponent.h:164: UPROPERTY: reflected type UOGAdaptiveScoreComponent not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8321340Z WARNING: Public/Interaction/OGFoundationInteractionHost.h:127: UPROPERTY: reflected type UOGSharedMotionSceneComponent not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8323684Z WARNING: Public/Koikatsu/OGKoikatsuPlayableCharacter.h:118: UPROPERTY: reflected type UOGSharedMotionControllerComponent not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8326006Z WARNING: Public/Koikatsu/OGKoikatsuPlayableCharacter.h:36: UPROPERTY: reflected type UOGSharedMotionLibrary not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8328829Z WARNING: Public/Koikatsu/OGLuminousExactOriginalPreviewActor.h:32: UPROPERTY: reflected type UOGSharedMotionControllerComponent not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8331748Z WARNING: Public/Koikatsu/OGLuminousV3PlayableCharacter.h:130: UPROPERTY: reflected type UOGSharedMotionLibrary not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8334650Z WARNING: Public/Koikatsu/OGLuminousV3PlayableCharacter.h:260: UPROPERTY: reflected type UOGSharedMotionControllerComponent not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8337576Z WARNING: Public/Koikatsu/OGLuminousV3PlayableCharacter.h:265: UPROPERTY: reflected type UOGCanonicalCombatActorBindingComponent not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8340122Z WARNING: Public/Koikatsu/OGLuminousV3PlayableCharacter.h:275: UPROPERTY: reflected type UOGLuminousV3WardrobeQAWidget not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8342874Z WARNING: Public/Koikatsu/OGLuminousV3WardrobeQAWidget.h:24: UPROPERTY: reflected type AOGLuminousV3PlayableCharacter not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8344983Z WARNING: Public/Narrative/OGNarrativeWorldActor.h:20: UPROPERTY: reflected type UOGSystemBindingComponent not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8347166Z WARNING: Public/Narrative/OGNarrativeWorldActor.h:41: UPROPERTY: reflected type UOGSystemBindingComponent not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8349653Z WARNING: Public/Runtime/OGGate12RulerSessionSubsystem.h:142: UFUNCTION: reflected type UOGGate12CharacterVisualCatalog not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8352249Z WARNING: Public/UI/OGGate12CharacterVisualCatalog.h:51: UPROPERTY: reflected type AOGWorldPrototypeCharacter not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8354424Z WARNING: Public/UI/OGGate12NativeOpeningWidget.h:75: UPROPERTY: reflected type UOGGate12VacantThroneSceneWidget not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8356414Z WARNING: Public/UI/OGGate12NativeRulerWidget.h:152: UPROPERTY: reflected type UOGGate12ExploredMapWidget not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8358504Z WARNING: Public/UI/OGGate12NativeRulerWidget.h:155: UPROPERTY: reflected type AOGGate12CharacterPreviewStage not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8360502Z WARNING: Public/UI/OGGate12NativeRulerWidget.h:158: UPROPERTY: reflected type AOGGate12CharacterPreviewStage not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8362733Z WARNING: Public/UI/OGGate12NativeRulerWidget.h:78: UPROPERTY: reflected type UOGGate12CharacterVisualCatalog not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8364745Z WARNING: Public/UI/OGGate12NativeRulerWidget.h:81: UFUNCTION: reflected type UOGGate12CharacterVisualCatalog not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8366918Z WARNING: Public/World/OGFoundationIntegrationWorld.h:39: UPROPERTY: reflected type AOGWorldPrototypeCharacter not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8369413Z WARNING: Public/World/OGFoundationIntegrationWorld.h:41: UPROPERTY: reflected type AOGWorldPrototypeCharacter not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8371844Z WARNING: Public/World/OGFoundationIntegrationWorld.h:43: UPROPERTY: reflected type AOGFoundationInteractionFixture not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8374472Z WARNING: Public/World/OGStartingRegionPresentation.h:1210: UPROPERTY: reflected type UOGNativeInteractionWidget not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8376977Z WARNING: Public/World/OGStartingRegionPresentation.h:1211: UPROPERTY: reflected type UOGNativeBattleWidget not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8379186Z WARNING: Public/World/OGStartingRegionPresentation.h:1214: UPROPERTY: reflected type UOGUrgentReportWidget not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8381886Z WARNING: Public/World/OGStartingRegionPresentation.h:1225: UPROPERTY: reflected type UOGGate12NativeOpeningWidget not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8384377Z WARNING: Public/World/OGStartingRegionPresentation.h:1236: UPROPERTY: reflected type UOGGate12NativeRulerWidget not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8386520Z WARNING: Public/World/OGStartingRegionPresentation.h:1239: UPROPERTY: reflected type UOGMobileSettingsOverlay not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8388709Z WARNING: Public/World/OGStartingRegionPresentation.h:876: UPROPERTY: reflected type UOGWorldActionRuntimeComponent not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8391078Z WARNING: Public/World/OGStartingRegionPresentation.h:879: UPROPERTY: reflected type UOGEcologyHarvestComponent not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8393309Z WARNING: Public/World/OGStartingRegionPresentation.h:882: UPROPERTY: reflected type UOGWorldPartyRuntimeComponent not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8395623Z WARNING: Public/World/OGStartingRegionPresentation.h:886: UPROPERTY: reflected type UOGDiagnosticCombatComponent not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8397897Z WARNING: Public/World/OGStartingRegionPresentation.h:887: UPROPERTY: reflected type UOGDiagnosticAnimationPresentation not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8400275Z WARNING: Public/World/OGStartingRegionPresentation.h:888: UPROPERTY: reflected type UOGSemanticAudioRuntime not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8402698Z WARNING: Public/World/OGStartingRegionPresentation.h:890: UPROPERTY: reflected type UOGAdaptiveScoreComponent not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8404966Z WARNING: Public/World/OGStartingRegionPresentation.h:891: UPROPERTY: reflected type UOGFoundationDiagnosticMenu not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8407221Z WARNING: Public/World/OGStartingRegionPresentation.h:892: UPROPERTY: reflected type UOGCanonicalCharacterPresentation not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8409500Z WARNING: Public/World/OGStartingRegionPresentation.h:893: UPROPERTY: reflected type UOGFoundationInteractionHost not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8411660Z WARNING: Public/World/OGStartingRegionPresentation.h:894: UPROPERTY: reflected type AOGFoundationIntegrationWorld not reachable through resolved local includes; verify UHT visibility
+2026-12-10T11:03:42.8753424Z Repository validation passed.
+2026-12-10T11:03:42.9002314Z README.md: OK
+2026-12-10T11:03:42.9002759Z docs/ANDROID_ACCEPTANCE.md: OK
+2026-12-10T11:03:42.9003185Z docs/CONTRACTS.md: OK
+2026-12-10T11:03:42.9003643Z docs/COOK_AND_PACKAGE.md: OK
+2026-12-10T11:03:42.9004075Z docs/RECONCILIATION_20261209.md: OK
+2026-12-10T11:03:42.9004586Z evidence/COOKED_REGISTRY_CONTINUATION_20261209.md: OK
+2026-12-10T11:03:42.9005140Z evidence/LOCAL_REPORT.md: OK
+2026-12-10T11:03:42.9005585Z evidence/both_v2_preflight.json: OK
+2026-12-10T11:03:42.9006046Z evidence/character_preflight.json: OK
+2026-12-10T11:03:42.9006521Z evidence/character_revision.json: OK
+2026-12-10T11:03:42.9007017Z evidence/current_character_v2_comparison.json: OK
+2026-12-10T11:03:42.9007538Z evidence/current_local_tests.log: OK
+2026-12-10T11:03:42.9007998Z evidence/current_native_dry_run.json: OK
+2026-12-10T11:03:42.9008466Z evidence/current_preflight.json: OK
+2026-12-10T11:03:42.9008907Z evidence/current_source.json: OK
+2026-12-10T11:03:42.9009380Z evidence/current_territory_v2_comparison.json: OK
+2026-12-10T11:03:42.9009883Z evidence/local_tests.log: OK
+2026-12-10T11:03:42.9010302Z evidence/native_test_dry_run.json: OK
+2026-12-10T11:03:42.9010863Z evidence/source_provenance.json: OK
+2026-12-10T11:03:42.9011343Z evidence/territory_preflight.json: OK
+2026-12-10T11:03:42.9011818Z evidence/territory_revision.json: OK
+2026-12-10T11:03:42.9012268Z fixtures/base_inventory.json: OK
+2026-12-10T11:03:42.9012702Z fixtures/baseline.json: OK
+2026-12-10T11:03:42.9013092Z fixtures/both_v1.json: OK
+2026-12-10T11:03:42.9013472Z fixtures/both_v2.json: OK
+2026-12-10T11:03:42.9013889Z fixtures/character/v1/asset_graph.json: OK
+2026-12-10T11:03:42.9014426Z fixtures/character/v1/asterion_provenance.json: OK
+2026-12-10T11:03:42.9014968Z fixtures/character/v1/definitions.json: OK
+2026-12-10T11:03:42.9015462Z fixtures/character/v1/inventory.json: OK
+2026-12-10T11:03:42.9015949Z fixtures/character/v1/manifest.json: OK
+2026-12-10T11:03:42.9016425Z fixtures/character/v1/mock_payload.bin: OK
+2026-12-10T11:03:42.9016934Z fixtures/character/v1/synthetic_source.json: OK
+2026-12-10T11:03:42.9017454Z fixtures/character/v2/asset_graph.json: OK
+2026-12-10T11:03:42.9018016Z fixtures/character/v2/asterion_provenance.json: OK
+2026-12-10T11:03:42.9018580Z fixtures/character/v2/definitions.json: OK
+2026-12-10T11:03:42.9019073Z fixtures/character/v2/inventory.json: OK
+2026-12-10T11:03:42.9019555Z fixtures/character/v2/manifest.json: OK
+2026-12-10T11:03:42.9020067Z fixtures/character/v2/mock_payload.bin: OK
+2026-12-10T11:03:42.9020613Z fixtures/character/v2/synthetic_source.json: OK
+2026-12-10T11:03:42.9021422Z fixtures/character_only.json: OK
+2026-12-10T11:03:42.9021760Z fixtures/character_v2.json: OK
+2026-12-10T11:03:42.9022053Z fixtures/shared/v1/asset_graph.json: OK
+2026-12-10T11:03:42.9022523Z fixtures/shared/v1/asterion_provenance.json: OK
+2026-12-10T11:03:42.9022984Z fixtures/shared/v1/definitions.json: OK
+2026-12-10T11:03:42.9023438Z fixtures/shared/v1/inventory.json: OK
+2026-12-10T11:03:42.9023907Z fixtures/shared/v1/manifest.json: OK
+2026-12-10T11:03:42.9024338Z fixtures/shared/v1/mock_payload.bin: OK
+2026-12-10T11:03:42.9024783Z fixtures/shared/v1/synthetic_source.json: OK
+2026-12-10T11:03:42.9025733Z fixtures/territory/v1/asset_graph.json: OK
+2026-12-10T11:03:42.9026191Z fixtures/territory/v1/asterion_provenance.json: OK
+2026-12-10T11:03:42.9026545Z fixtures/territory/v1/definitions.json: OK
+2026-12-10T11:03:42.9026831Z fixtures/territory/v1/inventory.json: OK
+2026-12-10T11:03:42.9027526Z fixtures/territory/v1/manifest.json: OK
+2026-12-10T11:03:42.9027863Z fixtures/territory/v1/mock_payload.bin: OK
+2026-12-10T11:03:42.9028239Z fixtures/territory/v1/synthetic_source.json: OK
+2026-12-10T11:03:42.9028530Z fixtures/territory/v2/asset_graph.json: OK
+2026-12-10T11:03:42.9028830Z fixtures/territory/v2/asterion_provenance.json: OK
+2026-12-10T11:03:42.9029137Z fixtures/territory/v2/definitions.json: OK
+2026-12-10T11:03:42.9029409Z fixtures/territory/v2/inventory.json: OK
+2026-12-10T11:03:42.9029675Z fixtures/territory/v2/manifest.json: OK
+2026-12-10T11:03:42.9029942Z fixtures/territory/v2/mock_payload.bin: OK
+2026-12-10T11:03:42.9030236Z fixtures/territory/v2/synthetic_source.json: OK
+2026-12-10T11:03:42.9030537Z fixtures/territory_only.json: OK
+2026-12-10T11:03:42.9030980Z fixtures/territory_v2.json: OK
+2026-12-10T11:03:42.9031230Z fixtures/world_seed_spec.json: OK
+2026-12-10T11:03:42.9031533Z native/NoWorldContentUpdateRealPakTests.cpp: OK
+2026-12-10T11:03:42.9031849Z native/export_asset_graph.py: OK
+2026-12-10T11:03:42.9032131Z reconcile_original_archive.py: OK
+2026-12-10T11:03:42.9032390Z scripts/compare_revisions.py: OK
+2026-12-10T11:03:42.9032636Z scripts/cooked_inventory.py: OK
+2026-12-10T11:03:42.9032884Z scripts/cooked_registry_contract.py: OK
+2026-12-10T11:03:42.9033152Z scripts/generate_fixtures.py: OK
+2026-12-10T11:03:42.9033409Z scripts/lifecycle_model.py: OK
+2026-12-10T11:03:42.9033656Z scripts/make_native_scenario.py: OK
+2026-12-10T11:03:42.9033915Z scripts/native_tests.py: OK
+2026-12-10T11:03:42.9034153Z scripts/package_cooked.py: OK
+2026-12-10T11:03:42.9034394Z scripts/save_check.py: OK
+2026-12-10T11:03:42.9034630Z scripts/seal_artifact_plan.py: OK
+2026-12-10T11:03:42.9034875Z scripts/source_verify.py: OK
+2026-12-10T11:03:42.9035138Z scripts/test_cooked_registry_contract.py: OK
+2026-12-10T11:03:42.9035425Z scripts/validate.py: OK
+2026-12-10T11:03:42.9035646Z tests/test_kit.py: OK
+2026-12-10T11:03:43.0490327Z test_add_character_and_world_independently (test_kit.FixtureTest.test_add_character_and_world_independently) ... ok
+2026-12-10T11:03:43.0842061Z test_all_seven_plans (test_kit.FixtureTest.test_all_seven_plans) ... ok
+2026-12-10T11:03:43.0921855Z test_appearance_privacy_fallback (test_kit.FixtureTest.test_appearance_privacy_fallback) ... ok
+2026-12-10T11:03:43.1002137Z test_appearance_topology (test_kit.FixtureTest.test_appearance_topology) ... ok
+2026-12-10T11:03:43.1102460Z test_asterion_type_not_in_checkpoint19 (test_kit.FixtureTest.test_asterion_type_not_in_checkpoint19) ... ok
+2026-12-10T11:03:43.1190626Z test_bad_location_guid (test_kit.FixtureTest.test_bad_location_guid) ... ok
+2026-12-10T11:03:43.1294227Z test_bundle_dependency_outdated (test_kit.FixtureTest.test_bundle_dependency_outdated) ... ok
+2026-12-10T11:03:43.1365909Z test_bundle_missing (test_kit.FixtureTest.test_bundle_missing) ... ok
+2026-12-10T11:03:43.1437752Z test_case_collision (test_kit.FixtureTest.test_case_collision) ... ok
+2026-12-10T11:03:43.1542772Z test_definition_dependency_outdated (test_kit.FixtureTest.test_definition_dependency_outdated) ... ok
+2026-12-10T11:03:43.1582699Z test_duplicate_json_keys (test_kit.FixtureTest.test_duplicate_json_keys) ... ok
+2026-12-10T11:03:43.1669548Z test_duplicate_location (test_kit.FixtureTest.test_duplicate_location) ... ok
+2026-12-10T11:03:43.1779923Z test_duplicate_revision (test_kit.FixtureTest.test_duplicate_revision) ... ok
+2026-12-10T11:03:43.1857759Z test_duplicate_visual_rows (test_kit.FixtureTest.test_duplicate_visual_rows) ... ok
+2026-12-10T11:03:43.2027087Z test_exact_native_dependency_hash (test_kit.FixtureTest.test_exact_native_dependency_hash) ... ok
+2026-12-10T11:03:43.2185839Z test_exact_native_dependency_version (test_kit.FixtureTest.test_exact_native_dependency_version) ... ok
+2026-12-10T11:03:43.2222680Z test_fixture_cannot_pass_real_mode (test_kit.FixtureTest.test_fixture_cannot_pass_real_mode) ... ok
+2026-12-10T11:03:43.2296502Z test_hash_corruption (test_kit.FixtureTest.test_hash_corruption) ... ok
+2026-12-10T11:03:43.2365124Z test_invalid_exact_native_dependency (test_kit.FixtureTest.test_invalid_exact_native_dependency) ... ok
+2026-12-10T11:03:43.2433298Z test_invalid_native_dependency_hash (test_kit.FixtureTest.test_invalid_native_dependency_hash) ... ok
+2026-12-10T11:03:43.2516620Z test_manifest_exact_byte_corruption (test_kit.FixtureTest.test_manifest_exact_byte_corruption) ... ok
+2026-12-10T11:03:43.2607189Z test_map_missing (test_kit.FixtureTest.test_map_missing) ... ok
+2026-12-10T11:03:43.2694635Z test_map_wrong_object (test_kit.FixtureTest.test_map_wrong_object) ... ok
+2026-12-10T11:03:43.2777878Z test_missing_dependency (test_kit.FixtureTest.test_missing_dependency) ... ok
+2026-12-10T11:03:43.2852163Z test_native_collision (test_kit.FixtureTest.test_native_collision) ... ok
+2026-12-10T11:03:43.2955480Z test_old_dependency (test_kit.FixtureTest.test_old_dependency) ... ok
+2026-12-10T11:03:43.3058448Z test_package_cycle (test_kit.FixtureTest.test_package_cycle) ... ok
+2026-12-10T11:03:43.3124220Z test_plan_cannot_override_trusted_dependencies (test_kit.FixtureTest.test_plan_cannot_override_trusted_dependencies) ... ok
+2026-12-10T11:03:43.3203705Z test_provenance_source_corruption (test_kit.FixtureTest.test_provenance_source_corruption) ... ok
+2026-12-10T11:03:43.3279343Z test_registry_file_collision_across_packages (test_kit.FixtureTest.test_registry_file_collision_across_packages) ... ok
+2026-12-10T11:03:43.3315330Z test_registry_file_is_not_a_package_or_sidecar (test_kit.FixtureTest.test_registry_file_is_not_a_package_or_sidecar) ... ok
+2026-12-10T11:03:43.3468994Z test_reject_two_changes (test_kit.FixtureTest.test_reject_two_changes) ... ok
+2026-12-10T11:03:43.3517776Z test_symlink_input (test_kit.FixtureTest.test_symlink_input) ... ok
+2026-12-10T11:03:43.3620886Z test_transitive_native_reference_missing (test_kit.FixtureTest.test_transitive_native_reference_missing) ... ok
+2026-12-10T11:03:43.3730204Z test_unrelated_asset_access (test_kit.FixtureTest.test_unrelated_asset_access) ... ok
+2026-12-10T11:03:43.3821348Z test_unsafe_inventory (test_kit.FixtureTest.test_unsafe_inventory) ... ok
+2026-12-10T11:03:43.4110965Z test_update_character_and_territory_independently (test_kit.FixtureTest.test_update_character_and_territory_independently) ... ok
+2026-12-10T11:03:43.4188229Z test_visual_exact_version (test_kit.FixtureTest.test_visual_exact_version) ... ok
+2026-12-10T11:03:43.4274694Z test_world_path_outside_namespace (test_kit.FixtureTest.test_world_path_outside_namespace) ... ok
+2026-12-10T11:03:43.4341127Z test_wrong_engine_identity (test_kit.FixtureTest.test_wrong_engine_identity) ... ok
+2026-12-10T11:03:43.4380078Z test_wrong_platform (test_kit.FixtureTest.test_wrong_platform) ... ok
+2026-12-10T11:03:43.4673879Z test_backup_and_detect_save_mutation (test_kit.LifecycleTest.test_backup_and_detect_save_mutation) ... ok
+2026-12-10T11:03:43.4894022Z test_deactivate_then_retire_dependency_closure (test_kit.LifecycleTest.test_deactivate_then_retire_dependency_closure) ... ok
+2026-12-10T11:03:43.5131298Z test_in_use_and_failed_unmount (test_kit.LifecycleTest.test_in_use_and_failed_unmount) ... ok
+2026-12-10T11:03:43.5337057Z test_install_failure_preserves_previous_record (test_kit.LifecycleTest.test_install_failure_preserves_previous_record) ... ok
+2026-12-10T11:03:43.5548096Z test_install_independent_and_preserve (test_kit.LifecycleTest.test_install_independent_and_preserve) ... ok
+2026-12-10T11:03:43.5738331Z test_mount_and_publication_failure_rollback (test_kit.LifecycleTest.test_mount_and_publication_failure_rollback) ... ok
+2026-12-10T11:03:43.5932913Z test_reference_model_rejects_imported_graph (test_kit.LifecycleTest.test_reference_model_rejects_imported_graph) ... ok
+2026-12-10T11:03:43.6116833Z test_reopen_and_missing_package (test_kit.LifecycleTest.test_reopen_and_missing_package) ... ok
+2026-12-10T11:03:43.6342229Z test_rollback_to_exact_old_revision (test_kit.LifecycleTest.test_rollback_to_exact_old_revision) ... ok
+2026-12-10T11:03:43.6579904Z test_update_char_while_world_live (test_kit.LifecycleTest.test_update_char_while_world_live) ... ok
+2026-12-10T11:03:43.6815965Z test_update_world_while_character_live (test_kit.LifecycleTest.test_update_world_while_character_live) ... ok
+2026-12-10T11:03:43.6821216Z test_collision_with_base (test_kit.PakPlanTest.test_collision_with_base) ... ok
+2026-12-10T11:03:43.6825957Z test_listing_invalid_mount (test_kit.PakPlanTest.test_listing_invalid_mount) ... ok
+2026-12-10T11:03:43.6827365Z test_listing_relative_and_absolute (test_kit.PakPlanTest.test_listing_relative_and_absolute) ... ok
+2026-12-10T11:03:43.6843695Z test_response_and_dry_run (test_kit.PakPlanTest.test_response_and_dry_run) ... ok
+2026-12-10T11:03:43.6845869Z Ran 56 tests in 0.656s
+2026-12-10T11:03:43.6846489Z OK
+2026-12-10T11:03:43.7441360Z test_duplicate_registry_rejected (test_cooked_registry_contract.RegistryBindingTests.test_duplicate_registry_rejected) ... ok
+2026-12-10T11:03:43.7442682Z test_exact_binding (test_cooked_registry_contract.RegistryBindingTests.test_exact_binding) ... ok
+2026-12-10T11:03:43.7443823Z test_index_must_name_exact_registry (test_cooked_registry_contract.RegistryBindingTests.test_index_must_name_exact_registry) ... ok
+2026-12-10T11:03:43.7445001Z test_input_receipt_binds_registry_bytes (test_cooked_registry_contract.RegistryBindingTests.test_input_receipt_binds_registry_bytes) ... ok
+2026-12-10T11:03:43.7446141Z test_input_receipt_binds_registry_size (test_cooked_registry_contract.RegistryBindingTests.test_input_receipt_binds_registry_size) ... ok
+2026-12-10T11:03:43.7447191Z test_input_receipt_covers_inventory (test_cooked_registry_contract.RegistryBindingTests.test_input_receipt_covers_inventory) ... ok
+2026-12-10T11:03:43.7448063Z test_mismatched_base_or_registry (test_cooked_registry_contract.RegistryBindingTests.test_mismatched_base_or_registry) ... ok
+2026-12-10T11:03:43.7449165Z test_missing_manifest_evidence (test_cooked_registry_contract.RegistryBindingTests.test_missing_manifest_evidence) ... ok
+2026-12-10T11:03:43.7449906Z test_reject_unsafe_paths (test_cooked_registry_contract.RegistryBindingTests.test_reject_unsafe_paths) ... ok
+2026-12-10T11:03:43.7451511Z Ran 9 tests in 0.001s
+2026-12-10T11:03:43.7451880Z OK
+2026-12-10T11:03:43.7720156Z g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+2026-12-10T11:03:44.9217297Z 1503920 assertions passed
+2026-12-10T11:03:44.9217871Z 400077 normalization comparisons passed
+2026-12-10T11:03:44.9218581Z 332768 exact rational World-time comparisons passed
+2026-12-10T11:03:47.2702489Z 90 constant checks at 125 decimal digits passed
+2026-12-10T11:03:47.2703089Z 27362 independent arbitrary-precision oracle comparisons passed; UBSan clean

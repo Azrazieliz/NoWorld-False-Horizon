@@ -1887,6 +1887,24 @@
               845,
               846
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                827,
+                829
+              ],
+              "responsibility": "STRAT / STORE",
+              "implementation": "World-time progression and durable scheduled consequences share the canonical clock/store. Due action outcomes are now atomic with governor, activation and completion while elapsed clock progression remains independently durable.",
+              "evidence_commit": "2f7dc0594fcfdf3dbe5c0f091fb6f2fc355d717d",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Private/Tests/OGRealityTimeDirectorTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only workflow 48531401789; portable arithmetic checks where applicable. No native claim.",
+              "remaining": "Multi-resolution, multi-year simulation and every consumer's causal behavior remain incompletely reviewed and unqualified."
+            }
           ]
         },
         {
@@ -1919,6 +1937,24 @@
               860,
               863
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                851,
+                858
+              ],
+              "responsibility": "STORE",
+              "implementation": "SQLite-centered authority is retained. The corrected due-action path no longer independently commits gameplay effects and completion/history. Nested services use savepoints beneath the canonical root.",
+              "evidence_commit": "2f7dc0594fcfdf3dbe5c0f091fb6f2fc355d717d",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only workflow 48531401789; portable arithmetic checks where applicable. No native claim.",
+              "remaining": "Not a proof of all writers, migrations, backup and selective-history retention. Native recovery test not executed."
+            }
           ]
         },
         {
@@ -2280,6 +2316,26 @@
               155,
               158
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                138,
+                153
+              ],
+              "responsibility": "PROD / GOV",
+              "implementation": "Permanent source-only preflight now resolves local reflected type declarations and tests the actual historical reflection failure class. Existing content regressions and independent numerical tests run without an Unreal invocation. The native smoke receipt now requires reported successes, rather than only a process exit.",
+              "evidence_commit": "9225ae63bbb4229f560338dfec1cc3d91de104fb",
+              "source_paths": [
+                "Scripts/unreal_reflection_preflight.py",
+                "Scripts/production/qualification/test_unreal_reflection_preflight.py",
+                "Scripts/production/qualification/verify_native_smoke_report.py",
+                ".github/workflows/unreal-cpp-preflight.yml"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only workflow 48531401789; portable arithmetic checks where applicable. No native claim.",
+              "remaining": "Unreal-specific type resolution/compilation, broad automated simulation categories and developer reproduction reporting are not certified."
+            }
           ]
         },
         {
@@ -2856,6 +2912,39 @@
               631,
               650
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                632,
+                633
+              ],
+              "responsibility": "STRAT / WORLD / NUM",
+              "implementation": "Local deterministic time projection uses exact rational arithmetic with cancellation and a checked representable final signed endpoint instead of rejecting an overflowing intermediate.",
+              "evidence_commit": "bae0e0c11e9ee751f57e55597c66c071a26d7d4d",
+              "source_paths": [
+                "Source/OfflineGame/Public/Math/OGCheckedTimeProjection.h",
+                "Source/OfflineGame/Private/World/OGWorldTimeService.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only workflow 48531401789; portable arithmetic checks where applicable. No native claim.",
+              "remaining": "Genuinely wider persisted time/sequence representation, multi-domain intermediate values outside signed endpoints, personal time effects and full consumer integration remain source obligations. This correction does not introduce an authored rate or validate all C clauses."
+            },
+            {
+              "source_range": [
+                642,
+                644
+              ],
+              "responsibility": "STRAT / STORE",
+              "implementation": "Offline due actions retain durable elapsed time and retryable action state when consequences cannot commit; no new long-absence policy cap introduced.",
+              "evidence_commit": "2f7dc0594fcfdf3dbe5c0f091fb6f2fc355d717d",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only workflow 48531401789; portable arithmetic checks where applicable. No native claim.",
+              "remaining": "Long-horizon abstraction, arbitrary-width clock persistence and cross-system simulation remain open."
+            }
           ]
         },
         {
@@ -10394,6 +10483,26 @@
               381,
               381
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                357,
+                360
+              ],
+              "responsibility": "COMBAT / CHAR / WORLD / UI",
+              "implementation": "Character-specific resource definitions and participant meters retain separate IDs and owner authority through shared admission, cost preflight, grant, cancel and encounter recovery; no universal resource normalization or new authored capacity was introduced.",
+              "evidence_commit": "1ed7c2e9dbe03ea12c914847cfdc14d87e49dedd",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatResourceDefinition.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatCheckpoint.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativeAbilities.cpp",
+                "Source/OfflineGame/Private/Combat/OGWorldAbilityRuntime.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only workflow 48531401789; portable arithmetic checks where applicable. No native claim.",
+              "remaining": "Bespoke HUD presentation, universal persistent exact resources, all shared Ultimate/state transitions and specialized timing still require semantic implementation review and native evidence."
+            }
           ]
         },
         {
@@ -10774,6 +10883,23 @@
               553,
               573
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                554,
+                559
+              ],
+              "responsibility": "STORE / PKG",
+              "implementation": "The due-resolution correction writes only into the existing canonical world database, including its durable pending registry. No parallel save authority added.",
+              "evidence_commit": "2f7dc0594fcfdf3dbe5c0f091fb6f2fc355d717d",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only workflow 48531401789; portable arithmetic checks where applicable. No native claim.",
+              "remaining": "Full uninstall-safe Android backup/restore and independent optional-package migration remain outside this correction."
+            }
           ]
         },
         {
@@ -17628,6 +17754,26 @@
               42,
               49
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                43,
+                49
+              ],
+              "responsibility": "PROD",
+              "implementation": "Source-only preflight completed on 9225ae6; prepared Windows smoke now requires the existing 67 selected native regression results in the actual report and rejects unsuccessful reported rows. This is not native execution.",
+              "evidence_commit": "9225ae63bbb4229f560338dfec1cc3d91de104fb",
+              "source_paths": [
+                ".github/workflows/unreal-cpp-preflight.yml",
+                "Scripts/windows_unreal_smoke.ps1",
+                "Scripts/production/qualification/verify_native_smoke_report.py",
+                "Scripts/android_unreal_package.ps1"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only workflow 48531401789; portable arithmetic checks where applicable. No native claim.",
+              "remaining": "UHT/UBT/MSVC/link, Unreal automation, Android cook/package/install and physical profiling remain prohibited until genuine source closure and authorization."
+            }
           ]
         },
         {
@@ -21568,6 +21714,24 @@
               489,
               489
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                489,
+                489
+              ],
+              "responsibility": "STORE / STRAT",
+              "implementation": "Checked exact projection preserves existing epoch/rate interpretation and integer persistence format, rejecting only a genuinely nonrepresentable final result at this specific projection boundary.",
+              "evidence_commit": "bae0e0c11e9ee751f57e55597c66c071a26d7d4d",
+              "source_paths": [
+                "Source/OfflineGame/Public/Math/OGCheckedTimeProjection.h",
+                "Source/OfflineGame/Private/World/OGWorldTimeService.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only workflow 48531401789; portable arithmetic checks where applicable. No native claim.",
+              "remaining": "The current INTEGER storage is not the final arbitrary-duration architecture; versioned wider storage and consumers remain unresolved."
+            }
           ]
         },
         {
@@ -23254,6 +23418,24 @@
               1020,
               1023
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                1022,
+                1023
+              ],
+              "responsibility": "STORE / STRAT",
+              "implementation": "Offline governor decision and actual approved due consequences commit together; deterministic rational endpoint arithmetic now avoids false intermediate-overflow failures.",
+              "evidence_commit": "2f7dc0594fcfdf3dbe5c0f091fb6f2fc355d717d",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Public/Math/OGCheckedTimeProjection.h"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only workflow 48531401789; portable arithmetic checks where applicable. No native claim.",
+              "remaining": "No claim about all authored scheduling bounds or complete simulation; native regressions selected, not run."
+            }
           ]
         },
         {
@@ -24543,6 +24725,24 @@
               387,
               387
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                385,
+                387
+              ],
+              "responsibility": "NUM / STRAT",
+              "implementation": "Projection uses authored rational rates and preserves calendar IDs; the correction does not prescribe an Earth-like universal day/night cycle.",
+              "evidence_commit": "bae0e0c11e9ee751f57e55597c66c071a26d7d4d",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGWorldTimeService.cpp",
+                "Source/OfflineGame/Public/Math/OGCheckedTimeProjection.h"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only workflow 48531401789; portable arithmetic checks where applicable. No native claim.",
+              "remaining": "Actual calendars, cyclic presentation and per-World authored timing remain content work; wider numerical storage remains structural."
+            }
           ]
         }
       ]
@@ -24977,6 +25177,25 @@
               129,
               129
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                121,
+                129
+              ],
+              "responsibility": "PROD",
+              "implementation": "The permanent source-only workflow and native report receipt guard enforce distinct evidence stages. The old exit-code-6 receipt remains historical and is not treated as qualification for newer source.",
+              "evidence_commit": "9225ae63bbb4229f560338dfec1cc3d91de104fb",
+              "source_paths": [
+                "Scripts/verify_unreal_cpp.py",
+                "Scripts/production/qualification/verify_native_smoke_report.py",
+                "Scripts/windows_unreal_smoke.ps1"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source-only workflow 48531401789; portable arithmetic checks where applicable. No native claim.",
+              "remaining": "Remaining native and physical steps are not executed. The separately reported cross-project pre-build system has not been identified and cannot be claimed recovered."
+            }
           ]
         }
       ]

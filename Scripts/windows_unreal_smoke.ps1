@@ -7,6 +7,10 @@ $ErrorActionPreference = "Stop"
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $Project = Join-Path $Root "OfflineGame.uproject"
+$SourceCommit = (& git -C $Root rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $SourceCommit -notmatch '^[0-9a-fA-F]{40}$') { throw "Native qualification needs an exact source commit." }
+$TrackedChanges = @(& git -C $Root status --porcelain --untracked-files=no)
+if ($LASTEXITCODE -ne 0 -or $TrackedChanges.Count -ne 0) { throw "Qualify an isolated committed source checkout." }
 $BuildConfigDir = Join-Path $Root "Saved\UnrealBuildTool"
 $BuildConfig = Join-Path $BuildConfigDir "BuildConfiguration.xml"
 $GateStamp = Join-Path $Root "Saved\Automation\last_unreal_gate.json"
@@ -141,6 +145,9 @@ $testArgs = @(
 Invoke-Checked -FilePath $EditorCmd -Arguments $testArgs
 
 $Head = (& git -C $Root rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $Head -ne $SourceCommit) { throw "Source commit changed during qualification." }
+$TrackedChanges = @(& git -C $Root status --porcelain --untracked-files=no)
+if ($LASTEXITCODE -ne 0 -or $TrackedChanges.Count -ne 0) { throw "Tracked source changed during qualification." }
 $ReportIndex = Join-Path $ReportDir "index.json"
 $ReportVerifier = Join-Path $Root "Scripts\production\qualification\verify_native_smoke_report.py"
 if ($python.Name -eq "py.exe") {
