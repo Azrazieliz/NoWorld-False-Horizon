@@ -34,7 +34,8 @@ bool AddUnitDelta(
     const FOGCombatUnitState& After,
     TArray<TSharedPtr<FJsonValue>>& OutDeltas)
 {
-    if (Before.CurrentHp == After.CurrentHp &&
+    if (Before.CurrentHp == After.CurrentHp && Before.Stats.MaxHp==After.Stats.MaxHp &&
+        Before.SkillSet.CurrentForm==After.SkillSet.CurrentForm && Before.IdentityId==After.IdentityId &&
         Before.Presence == After.Presence &&
         Before.NextActionValue == After.NextActionValue &&
         Before.OccupiedLaneIndex == After.OccupiedLaneIndex &&
@@ -47,6 +48,15 @@ bool AddUnitDelta(
     Delta->SetStringField(TEXT("unit_id"), After.UnitEntityId.ToString());
     Delta->SetStringField(TEXT("hp_before"), Before.CurrentHp.ToDebugString());
     Delta->SetStringField(TEXT("hp_after"), After.CurrentHp.ToDebugString());
+    Delta->SetStringField(TEXT("hp_exact_before"),Before.CurrentHp.ToExactString());
+    Delta->SetStringField(TEXT("hp_exact_after"),After.CurrentHp.ToExactString());
+    Delta->SetStringField(TEXT("max_hp_before"),Before.Stats.MaxHp.ToDebugString());
+    Delta->SetStringField(TEXT("max_hp_after"),After.Stats.MaxHp.ToDebugString());
+    Delta->SetStringField(TEXT("max_hp_exact_before"),Before.Stats.MaxHp.ToExactString());
+    Delta->SetStringField(TEXT("max_hp_exact_after"),After.Stats.MaxHp.ToExactString());
+    Delta->SetStringField(TEXT("identity_id"),After.IdentityId.ToString());
+    Delta->SetStringField(TEXT("version_before"),Before.SkillSet.CurrentForm.ToString());
+    Delta->SetStringField(TEXT("version_after"),After.SkillSet.CurrentForm.ToString());
     Delta->SetNumberField(TEXT("presence_before"),
         static_cast<double>(static_cast<uint8>(Before.Presence)));
     Delta->SetNumberField(TEXT("presence_after"),
@@ -92,6 +102,7 @@ bool AddUnitDelta(
             Row->SetStringField(TEXT("world_tick_interval_ms_exact"),LexToString(I.WorldTickIntervalMilliseconds));
             Row->SetStringField(TEXT("magnitude_per_stack"),I.MagnitudePerStack.ToDebugString());
             Row->SetStringField(TEXT("barrier_remaining"),I.BarrierRemaining.ToDebugString());
+            Row->SetStringField(TEXT("barrier_remaining_exact"),I.BarrierRemaining.ToExactString());
             Rows.Add(MakeShared<FJsonValueObject>(Row));
         }
         return Rows;
@@ -306,6 +317,14 @@ bool FOGCombatActionJournal::BuildEncounterStartedEvent(const FOGTurnBattleState
         Row->SetStringField(TEXT("version_id"),Unit.SkillSet.CurrentForm.ToString());
         Row->SetStringField(TEXT("hp_before"),Original->CurrentHp.ToDebugString());
         Row->SetStringField(TEXT("hp_after"),Unit.CurrentHp.ToDebugString());
+        Row->SetStringField(TEXT("hp_exact_before"),Original->CurrentHp.ToExactString());
+        Row->SetStringField(TEXT("hp_exact_after"),Unit.CurrentHp.ToExactString());
+        Row->SetStringField(TEXT("max_hp_before"),Original->Stats.MaxHp.ToDebugString());
+        Row->SetStringField(TEXT("max_hp_after"),Unit.Stats.MaxHp.ToDebugString());
+        Row->SetStringField(TEXT("max_hp_exact_before"),Original->Stats.MaxHp.ToExactString());
+        Row->SetStringField(TEXT("max_hp_exact_after"),Unit.Stats.MaxHp.ToExactString());
+        Row->SetStringField(TEXT("version_before"),Original->SkillSet.CurrentForm.ToString());
+        Row->SetStringField(TEXT("version_after"),Unit.SkillSet.CurrentForm.ToString());
         Row->SetStringField(TEXT("next_action_exact"),LexToString(Unit.NextActionValue));
         TArray<TSharedPtr<FJsonValue>> Resources;
         for (const auto& Value:Unit.BattleResources)

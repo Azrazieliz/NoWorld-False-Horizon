@@ -29,7 +29,7 @@ bool LifeId(const FJsonObject& Object,const FOGEntityId& Entity,FOGEntityId& Out
     { Error=TEXT("Canonical combat life identity is malformed."); return false; }
     return true;
 }
-bool LargeField(const FJsonObject& Object,const TCHAR* Key,FOGLargeNumber& Out)
+bool LargeField(const FJsonObject& Object,const TCHAR* Key,FOGLargeNumber& Out,bool RequireExact)
 {
     const TSharedPtr<FJsonObject>* Number=nullptr; FString Text; int64 Significand=0,Exponent=0;
     if (!Object.TryGetObjectField(Key,Number) || !Number || !Number->IsValid() ||
@@ -37,13 +37,23 @@ bool LargeField(const FJsonObject& Object,const TCHAR* Key,FOGLargeNumber& Out)
         Text!=LexToString(Significand) || Significand<0 || Significand>FOGLargeNumber::MaxSignificand ||
         !(*Number)->TryGetStringField(TEXT("exponent10_exact"),Text) || !LexTryParseString(Exponent,*Text) ||
         Text!=LexToString(Exponent) || Exponent<MIN_int32 || Exponent>MAX_int32) return false;
-    Out=FOGLargeNumber(Significand,static_cast<int32>(Exponent)); return true;
+    FOGLargeNumber Candidate(Significand,static_cast<int32>(Exponent));
+    if ((*Number)->HasField(TEXT("exact_decimal")))
+    {
+        if (!(*Number)->TryGetStringField(TEXT("exact_decimal"),Text) ||
+            !FOGLargeNumber::TryParseExactString(Text,Candidate) ||
+            Candidate.Significand!=Significand || Candidate.Exponent10!=Exponent || Candidate.GetSign()<0)
+            return false;
+    }
+    else if (RequireExact) return false;
+    Out=MoveTemp(Candidate); return true;
 }
 TSharedRef<FJsonObject> LargeJson(FOGLargeNumber Value)
 {
     Value.Normalize(); auto Out=MakeShared<FJsonObject>();
     Out->SetStringField(TEXT("significand_exact"),LexToString(Value.Significand));
-    Out->SetStringField(TEXT("exponent10_exact"),LexToString(Value.Exponent10)); return Out;
+    Out->SetStringField(TEXT("exponent10_exact"),LexToString(Value.Exponent10));
+    Out->SetStringField(TEXT("exact_decimal"),Value.ToExactString()); return Out;
 }
 bool ReadRoot(IOGWorldStore& Store,const FOGEntityId& Entity,FName& Kind,TSharedPtr<FJsonObject>& Root,FString& Error)
 {
@@ -73,21 +83,45 @@ bool Decode(const FOGEntityId& Entity,const FJsonObject& Root,bool& Found,FOGSto
     if (!Root.TryGetObjectField(VitalityField,Saved) || !Saved || !Saved->IsValid())
     { Error=TEXT("Stored combat vitality is malformed."); return false; }
     const auto& V=**Saved; double Schema=0; FString Identity,Version,Tick;
-    if (!V.TryGetNumberField(TEXT("schema"),Schema) || Schema!=1 ||
+    if (!V.TryGetNumberField(TEXT("schema"),Schema) || (Schema!=1 && Schema!=2) ||
         !GuidField(V,TEXT("entity_id"),Out.EntityId) || Out.EntityId!=Entity ||
         !GuidField(V,TEXT("life_id"),Out.LifeId) || !GuidField(V,TEXT("battle_id"),Out.BattleId) ||
         !GuidField(V,TEXT("receipt_id"),Out.ReceiptId) ||
         !V.TryGetStringField(TEXT("identity_id"),Identity) || !V.TryGetStringField(TEXT("version_id"),Version) ||
         !V.TryGetStringField(TEXT("world_tick_exact"),Tick) || !LexTryParseString(Out.WorldTick,*Tick) ||
         Tick!=LexToString(Out.WorldTick) || Out.WorldTick<0 ||
-        !LargeField(V,TEXT("hp"),Out.CurrentHp) || !LargeField(V,TEXT("maximum_hp"),Out.MaximumHpAtCommit) ||
+        !LargeField(V,TEXT("hp"),Out.CurrentHp,Schema==2) || !LargeField(V,TEXT("maximum_hp"),Out.MaximumHpAtCommit,Schema==2) ||
         Out.MaximumHpAtCommit.GetSign()<=0 || FOGLargeNumber::Compare(Out.CurrentHp,Out.MaximumHpAtCommit)>0)
     { Error=TEXT("Stored combat vitality has invalid exact values or provenance."); return false; }
     Out.IdentityId=FOGContentId(Identity); Out.VersionId=FOGContentId(Version);
+    Out.ReceiptSchema=static_cast<int32>(Schema);
     if (!Out.IdentityId.IsValid() || !Out.VersionId.IsValid())
     { Error=TEXT("Stored combat vitality has invalid character identity/version."); return false; }
     // Only the existing canonical life epoch can authorize a real respawn.
     Found=Out.LifeId==CurrentLife; return true;
+}
+bool MatchesNumber(const FJsonObject& Row,const TCHAR* Display,const TCHAR* Exact,
+    const FOGLargeNumber& Expected,bool RequireExact)
+{
+    FString Text; FOGLargeNumber Parsed;
+    if (!Expected.HasValidExactEncoding() ||
+        !Row.TryGetStringField(Display,Text) || Text!=Expected.ToDebugString()) return false;
+    if (Row.HasField(Exact))
+        return Row.TryGetStringField(Exact,Text) && FOGLargeNumber::TryParseExactString(Text,Parsed) &&
+            Parsed==Expected;
+    return !RequireExact && !Expected.HasExactAccumulation();
+}
+bool MatchesVitalityAfter(const FJsonObject& Row,const FOGStoredCombatVitality& Saved,bool Consumable)
+{
+    if (!MatchesNumber(Row,TEXT("hp_after"),TEXT("hp_exact_after"),Saved.CurrentHp,Saved.ReceiptSchema>=2))
+        return false;
+    if (Saved.ReceiptSchema<2) return true;
+    if (!MatchesNumber(Row,TEXT("max_hp_after"),TEXT("max_hp_exact_after"),Saved.MaximumHpAtCommit,true))
+        return false;
+    if (Consumable) return true; // inherited from the already proven vitality record
+    FString Identity,Version;
+    return Row.TryGetStringField(TEXT("identity_id"),Identity) && Identity==Saved.IdentityId.ToString() &&
+        Row.TryGetStringField(TEXT("version_after"),Version) && Version==Saved.VersionId.ToString();
 }
 bool ValidateSavedReceipt(IOGWorldStore& Store,const FOGStoredCombatVitality& Saved,FString& Error)
 {
@@ -110,14 +144,10 @@ bool ValidateSavedReceipt(IOGWorldStore& Store,const FOGStoredCombatVitality& Sa
         for (const auto& Value:*Rows)
         {
             if (!Value || Value->Type!=EJson::Object) continue;
-            const auto Row=Value->AsObject(); FString Id,Hp,Digits,Exponent;
+            const auto Row=Value->AsObject(); FString Id;
             if (!Row || !Row->TryGetStringField(TEXT("unit_id"),Id) || Id!=Saved.EntityId.ToString()) continue;
-            int64 Significand=0,Power=0;
-            if (!Row->TryGetStringField(TEXT("hp_after"),Hp) || !Hp.Split(TEXT("e"),&Digits,&Exponent) ||
-                !LexTryParseString(Significand,*Digits) || Significand<0 ||
-                !LexTryParseString(Power,*Exponent) || Power<MIN_int32 || Power>MAX_int32 ||
-                FOGLargeNumber::Compare(FOGLargeNumber(Significand,static_cast<int32>(Power)),Saved.CurrentHp)!=0)
-            { Error=TEXT("Stored HP conflicts with its gameplay receipt."); return false; }
+            if (!MatchesVitalityAfter(*Row,Saved,Consumable))
+            { Error=TEXT("Stored exact vitality conflicts with its gameplay receipt."); return false; }
             ++Matches;
         }
     if (Matches!=1) { Error=TEXT("Stored health has no unique proven HP result."); return false; }
@@ -125,7 +155,9 @@ bool ValidateSavedReceipt(IOGWorldStore& Store,const FOGStoredCombatVitality& Sa
 }
 bool EncodeVitality(const FOGStoredCombatVitality& Saved,FString& Json,FString& Error)
 {
-    auto State=MakeShared<FJsonObject>(); State->SetNumberField(TEXT("schema"),1);
+    if (!Saved.CurrentHp.HasValidExactEncoding() || !Saved.MaximumHpAtCommit.HasValidExactEncoding())
+    { Error=TEXT("Cannot persist malformed exact vitality."); return false; }
+    auto State=MakeShared<FJsonObject>(); State->SetNumberField(TEXT("schema"),Saved.ReceiptSchema);
     State->SetStringField(TEXT("entity_id"),Saved.EntityId.ToString());
     State->SetStringField(TEXT("life_id"),Saved.LifeId.ToString());
     State->SetStringField(TEXT("identity_id"),Saved.IdentityId.ToString());
@@ -141,8 +173,8 @@ bool EncodeVitality(const FOGStoredCombatVitality& Saved,FString& Json,FString& 
 }
 const FOGCombatUnitState* UnitById(const FOGTurnBattleState& State,const FOGEntityId& Id)
 { return State.Units.FindByPredicate([&](const auto& Unit){return Unit.UnitEntityId==Id;}); }
-bool HasHealthProof(const FJsonObject& Payload,const FOGEntityId& Entity,
-    const FOGLargeNumber& Before,const FOGLargeNumber& After,bool Opening)
+bool HasHealthProof(const FJsonObject& Payload,const FOGStoredCombatVitality& Saved,
+    const FOGLargeNumber& Before,bool Opening,bool Consumable)
 {
     const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
     if (!Payload.TryGetArrayField(Opening?TEXT("opening_units"):TEXT("unit_deltas"),Rows) || !Rows) return false;
@@ -150,11 +182,11 @@ bool HasHealthProof(const FJsonObject& Payload,const FOGEntityId& Entity,
     for (const auto& Value:*Rows)
     {
         if (!Value || Value->Type!=EJson::Object) return false;
-        const auto Row=Value->AsObject(); FString Id,Previous,Current;
+        const auto Row=Value->AsObject(); FString Id;
         if (!Row || !Row->TryGetStringField(TEXT("unit_id"),Id)) return false;
-        if (Id!=Entity.ToString()) continue;
-        if (!Row->TryGetStringField(TEXT("hp_before"),Previous) || !Row->TryGetStringField(TEXT("hp_after"),Current) ||
-            Previous!=Before.ToDebugString() || Current!=After.ToDebugString()) return false;
+        if (Id!=Saved.EntityId.ToString()) continue;
+        if (!MatchesNumber(*Row,TEXT("hp_before"),TEXT("hp_exact_before"),Before,Saved.ReceiptSchema>=2) ||
+            !MatchesVitalityAfter(*Row,Saved,Consumable)) return false;
         ++Matches;
     }
     return Matches==1;
@@ -167,10 +199,16 @@ bool FOGCombatVitalityService::Read(const FOGEntityId& Entity,bool& Found,FOGSto
     return ReadRoot(Store,Entity,Kind,Root,Error) && Decode(Entity,*Root,Found,Out,Error) &&
         (!Found || ValidateSavedReceipt(Store,Out,Error));
 }
-FOGLargeNumber FOGCombatVitalityService::ResolveRestoredHealth(const FOGStoredCombatVitality& Saved,int32 RestoreHealthBps)
+bool FOGCombatVitalityService::TryResolveRestoredHealth(const FOGStoredCombatVitality& Saved,int32 RestoreHealthBps,
+    FOGLargeNumber& Out,FString& Error)
 {
-    const auto Healed=FOGLargeNumber::Add(Saved.CurrentHp,FOGLargeNumber::ScaleByBasisPoints(Saved.MaximumHpAtCommit,RestoreHealthBps));
-    return FOGLargeNumber::Compare(Healed,Saved.MaximumHpAtCommit)>0?Saved.MaximumHpAtCommit:Healed;
+    FOGLargeNumber Healed;
+    if (RestoreHealthBps<1 || RestoreHealthBps>10000 || !Saved.MaximumHpAtCommit.HasValidExactEncoding() ||
+        !FOGLargeNumber::TryAccumulate(Saved.CurrentHp,
+            FOGLargeNumber::ScaleByBasisPoints(Saved.MaximumHpAtCommit,RestoreHealthBps),Healed))
+    { Error=TEXT("Cannot resolve exact consumable health restoration."); return false; }
+    Out=FOGLargeNumber::Compare(Healed,Saved.MaximumHpAtCommit)>0?Saved.MaximumHpAtCommit:Healed;
+    return true;
 }
 bool FOGCombatVitalityService::CommitConsumableRestoration(const FOGEntityId& Recipient,int32 RestoreHealthBps,
     const FOGWorldEvent& Receipt,FString& Error)
@@ -194,10 +232,12 @@ bool FOGCombatVitalityService::CommitConsumableRestoration(const FOGEntityId& Re
         !Proof->TryGetStringField(TEXT("battle_id"),Battle) || Battle!=Saved.BattleId.ToString() ||
         !Proof->TryGetStringField(TEXT("health_recipient_id"),ProvenRecipient) || ProvenRecipient!=Recipient.ToString())
     { Error=TEXT("Consumable recovery no longer matches this living character's saved vitality."); return false; }
-    const auto After=ResolveRestoredHealth(Saved,RestoreHealthBps);
-    if (FOGLargeNumber::Compare(After,Saved.CurrentHp)<=0 || !HasHealthProof(*Proof,Recipient,Saved.CurrentHp,After,false))
-    { Error=TEXT("The inventory receipt does not prove the quoted health recovery."); return false; }
-    Saved.CurrentHp=After;
+    FOGLargeNumber After;
+    if (!TryResolveRestoredHealth(Saved,RestoreHealthBps,After,Error)) return false;
+    const auto Before=Saved.CurrentHp;
+    Saved.CurrentHp=After; Saved.ReceiptSchema=2;
+    if (FOGLargeNumber::Compare(After,Before)<=0 || !HasHealthProof(*Proof,Saved,Before,false,true))
+    { Error=TEXT("The inventory receipt does not prove the quoted exact health recovery."); return false; }
     Saved.ReceiptId=Receipt.EventId;
     Saved.WorldTick=Receipt.WorldTick;
     FString Json;
@@ -241,6 +281,7 @@ bool FOGCombatVitalityService::Commit(const FOGTurnBattleState& Before,const FOG
         const auto* Previous=UnitById(Before,Unit.UnitEntityId);
         if (!Previous || Seen.Contains(Unit.UnitEntityId) || Unit.IdentityId!=Previous->IdentityId ||
             !Unit.IdentityId.IsValid() || !Unit.SkillSet.CurrentForm.IsValid() || Unit.Stats.MaxHp.GetSign()<=0 ||
+            !Unit.CurrentHp.HasValidExactEncoding() || !Unit.Stats.MaxHp.HasValidExactEncoding() ||
             Unit.CurrentHp.GetSign()<0 || FOGLargeNumber::Compare(Unit.CurrentHp,Unit.Stats.MaxHp)>0 ||
             (Unit.Presence==EOGCombatPresence::Defeated && Unit.IsAlive()))
         { Error=TEXT("Combat vitality cannot invent participants, invalid HP or ownership."); return false; }
@@ -260,7 +301,9 @@ bool FOGCombatVitalityService::Commit(const FOGTurnBattleState& Before,const FOG
             { Error=TEXT("Another encounter owns canonical vitality; stale encounter mutation is rejected."); return false; }
             if (Prior.ReceiptId==Receipt.EventId)
             {
-                if (FOGLargeNumber::Compare(Prior.CurrentHp,Unit.CurrentHp)!=0) { Error=TEXT("The same vitality receipt cannot have conflicting HP."); return false; }
+                if (Prior.CurrentHp!=Unit.CurrentHp || Prior.MaximumHpAtCommit!=Unit.Stats.MaxHp ||
+                    Prior.VersionId!=Unit.SkillSet.CurrentForm || Prior.BattleId!=After.BattleId)
+                { Error=TEXT("The same vitality receipt cannot have conflicting HP, maximum, Version or encounter."); return false; }
                 continue;
             }
             const auto Expected=FOGLargeNumber::Compare(Prior.CurrentHp,Previous->Stats.MaxHp)>0?Previous->Stats.MaxHp:Prior.CurrentHp;
@@ -272,14 +315,16 @@ bool FOGCombatVitalityService::Commit(const FOGTurnBattleState& Before,const FOG
         // Even unchanged opening HP belongs to this encounter and life. Inventory
         // recovery receipts inherit that provenance when healing a participant.
         if (!Opening && Found && FOGLargeNumber::Compare(Previous->CurrentHp,Unit.CurrentHp)==0 &&
-            FOGLargeNumber::Compare(Prior.CurrentHp,Unit.CurrentHp)==0) continue;
-        if (!HasHealthProof(*Proof,Unit.UnitEntityId,Previous->CurrentHp,Unit.CurrentHp,Opening))
-        { Error=TEXT("The durable receipt does not prove this actual HP projection."); return false; }
+            FOGLargeNumber::Compare(Prior.CurrentHp,Unit.CurrentHp)==0 &&
+            Prior.MaximumHpAtCommit==Unit.Stats.MaxHp && Prior.VersionId==Unit.SkillSet.CurrentForm) continue;
         FOGEntityId Life; if (!LifeId(*Root,Unit.UnitEntityId,Life,Error)) return false;
         FOGStoredCombatVitality Saved;
         Saved.EntityId=Unit.UnitEntityId; Saved.LifeId=Life; Saved.IdentityId=Unit.IdentityId;
         Saved.VersionId=Unit.SkillSet.CurrentForm; Saved.BattleId=After.BattleId; Saved.ReceiptId=Receipt.EventId;
         Saved.WorldTick=Receipt.WorldTick; Saved.CurrentHp=Unit.CurrentHp; Saved.MaximumHpAtCommit=Unit.Stats.MaxHp;
+        Saved.ReceiptSchema=2;
+        if (!HasHealthProof(*Proof,Saved,Previous->CurrentHp,Opening,false))
+        { Error=TEXT("The durable receipt does not prove this actual exact vitality projection."); return false; }
         FWrite Write; Write.Entity=VitalityRowId(Unit.UnitEntityId); Write.Kind=TEXT("combat_vitality");
         if (!EncodeVitality(Saved,Write.Json,Error)) return false;
         Writes.Add(MoveTemp(Write));

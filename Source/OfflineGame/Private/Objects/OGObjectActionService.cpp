@@ -134,11 +134,12 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
         {
             Out.bRestoresHealth=true; Out.HealthBattleId=Saved.BattleId; Out.HealthBefore=Saved.CurrentHp;
             Out.HealthMaximum=Saved.MaximumHpAtCommit;
-            Out.HealthAfter=FOGCombatVitalityService::ResolveRestoredHealth(Saved,D.RestoreHealthBps);
+            if (!FOGCombatVitalityService::TryResolveRestoredHealth(Saved,D.RestoreHealthBps,Out.HealthAfter,Error))
+                return false;
             if (FOGLargeNumber::Compare(Out.HealthAfter,Out.HealthBefore)<=0)
                 Out.MissingRequirements.Add(TEXT("This character would not regain any HP."));
             for (const auto& Value:{C.HealthRecipientId.ToString(),Saved.LifeId.ToString(),Saved.ReceiptId.ToString(),
-                Out.HealthBefore.ToDebugString(),Out.HealthAfter.ToDebugString(),Out.HealthMaximum.ToDebugString()})
+                Out.HealthBefore.ToExactString(),Out.HealthAfter.ToExactString(),Out.HealthMaximum.ToExactString()})
                 AppendObjectServicePart(Quote,Value);
         }
     }
@@ -527,6 +528,10 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
         Delta->SetStringField(TEXT("unit_id"),Fresh.Context.HealthRecipientId.ToString());
         Delta->SetStringField(TEXT("hp_before"),Fresh.HealthBefore.ToDebugString());
         Delta->SetStringField(TEXT("hp_after"),Fresh.HealthAfter.ToDebugString());
+        Delta->SetStringField(TEXT("hp_exact_before"),Fresh.HealthBefore.ToExactString());
+        Delta->SetStringField(TEXT("hp_exact_after"),Fresh.HealthAfter.ToExactString());
+        Delta->SetStringField(TEXT("max_hp_after"),Fresh.HealthMaximum.ToDebugString());
+        Delta->SetStringField(TEXT("max_hp_exact_after"),Fresh.HealthMaximum.ToExactString());
         TArray<TSharedPtr<FJsonValue>> Deltas;
         Deltas.Add(MakeShared<FJsonValueObject>(Delta));
         Receipt->SetArrayField(TEXT("unit_deltas"),MoveTemp(Deltas));

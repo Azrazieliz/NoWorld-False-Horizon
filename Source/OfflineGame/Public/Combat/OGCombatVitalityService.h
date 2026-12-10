@@ -12,6 +12,8 @@ struct OFFLINEGAME_API FOGStoredCombatVitality
     FOGContentId IdentityId,VersionId;
     FOGLargeNumber CurrentHp,MaximumHpAtCommit;
     int64 WorldTick=0;
+    /** v1 legacy rounded receipt; v2 exact HP/maximum and Version evidence. */
+    int32 ReceiptSchema=1;
 };
 class OFFLINEGAME_API FOGCombatVitalityService
 {
@@ -20,7 +22,8 @@ public:
     bool Read(const FOGEntityId& Entity,bool& Found,FOGStoredCombatVitality& Out,FString& Error) const;
     /** Project exact stored HP, clamped down to the current resolved maximum. Never grants healing. */
     bool Project(FOGCombatUnitState& Unit,FString& Error) const;
-    static FOGLargeNumber ResolveRestoredHealth(const FOGStoredCombatVitality& Saved,int32 RestoreHealthBps);
+    static bool TryResolveRestoredHealth(const FOGStoredCombatVitality& Saved,int32 RestoreHealthBps,
+        FOGLargeNumber& Out,FString& Error);
     bool CommitConsumableRestoration(const FOGEntityId& Recipient,int32 RestoreHealthBps,
         const FOGWorldEvent& Receipt,FString& Error);
     /** Caller owns the action transaction and rolls back on failure. Requires its already appended receipt. */

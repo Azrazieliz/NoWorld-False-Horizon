@@ -646,4 +646,36 @@ bool FOGNativeClockBoundaryTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGExactCombatAccumulationTest,
+    "OfflineGame.Combat.Numeric.ExactHpAndContributionsBelowDisplayResolution",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGExactCombatAccumulationTest::RunTest(const FString&)
+{
+    auto Source=NativeTestUnit(0,TEXT("test:exact.source"));
+    auto Target=NativeTestUnit(1,TEXT("test:exact.target"));
+    Target.Stats.MaxHp=Target.CurrentHp=FOGLargeNumber(1,40);
+    FOGTurnBattle Battle; FString Error;
+    if (!Battle.Initialize(NativeInitial(Source,{Target}),Error)) { AddError(Error); return false; }
+    const auto One=FOGLargeNumber::FromInt64(1);
+    const auto Skill=FOGContentId(TEXT("test:exact.damage"));
+    for (int32 I=0;I<3;++I)
+        if (!Battle.ApplyDamage(Source.UnitEntityId,Target.UnitEntityId,One,Skill,Error))
+        { AddError(Error); return false; }
+    FOGLargeNumber Lost,Decoded;
+    const auto& Remaining=Battle.GetState().Units[1].CurrentHp;
+    TestTrue(TEXT("Actual HP loss is retained below the display precision"),
+        FOGLargeNumber::TrySubtract(Target.CurrentHp,Remaining,Lost) && Lost==FOGLargeNumber::FromInt64(3));
+    TestTrue(TEXT("Exact HP round trips through its canonical decimal encoding"),
+        FOGLargeNumber::TryParseExactString(Remaining.ToExactString(),Decoded) && Decoded==Remaining);
+    TestTrue(TEXT("Restore one actual HP without losing the two remaining points"),
+        Battle.ApplyHealing(Source.UnitEntityId,Target.UnitEntityId,One,Skill,Error));
+    TestTrue(TEXT("Sub-display healing is authoritative"),
+        FOGLargeNumber::TrySubtract(Target.CurrentHp,Battle.GetState().Units[1].CurrentHp,Lost) &&
+        Lost==FOGLargeNumber::FromInt64(2));
+    FOGLargeNumber Huge(1,MAX_int32),Gap;
+    TestTrue(TEXT("Sparse borrow does not allocate the exponent gap"),
+        FOGLargeNumber::TrySubtract(Huge,One,Gap) && Gap.HasExactAccumulation() &&
+        FOGLargeNumber::TryAccumulate(Gap,One,Gap) && Gap==Huge);
+    return true;
+}
 #endif

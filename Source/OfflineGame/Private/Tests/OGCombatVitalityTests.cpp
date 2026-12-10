@@ -17,7 +17,7 @@ struct FVitalityFixture
     FString Original=TEXT("{\"approved_name\":\"Preserved fixture\",\"unrelated\":{\"value\":71}}");
     int64 Tick=1;
     ~FVitalityFixture() { Store.Close(); if (!Path.IsEmpty()) IFileManager::Get().Delete(*Path); }
-    bool Open()
+    bool Open(FOGLargeNumber InitialHp=FOGLargeNumber::FromInt64(100))
     {
         const auto Directory=FPaths::Combine(FPaths::ProjectSavedDir(),TEXT("Automation"));
         IFileManager::Get().MakeDirectory(*Directory,true);
@@ -30,7 +30,7 @@ struct FVitalityFixture
             FOGCombatUnitState U; U.UnitEntityId=I?Enemy:Ruler;
             U.IdentityId=FOGContentId(I?TEXT("test:vitality.enemy"):TEXT("test:vitality.ruler"));
             U.SkillSet.CurrentForm=FOGContentId(TEXT("test:vitality.version"));
-            U.Stats.MaxHp=U.CurrentHp=FOGLargeNumber::FromInt64(100);
+            U.Stats.MaxHp=U.CurrentHp=InitialHp;
             U.Presence=EOGCombatPresence::Active; U.TeamIndex=I; State.Units.Add(U);
             FOGTurnTeamState Team; Team.TeamIndex=I;
             FOGTurnSuccessionLane Lane; Lane.LaneIndex=0; Lane.OrderedUnitIds.Add(U.UnitEntityId);
@@ -48,11 +48,13 @@ struct FVitalityFixture
         return Store.CommitTransaction(Error);
     }
     bool ApplyHp(int64 Hp,bool Rollback=false,bool Stale=false)
+    { return ApplyExactHp(FOGLargeNumber::FromInt64(Hp),Rollback,Stale); }
+    bool ApplyExactHp(const FOGLargeNumber& Hp,bool Rollback=false,bool Stale=false)
     {
         auto Before=State;
         if (Stale) Before.Units[1].CurrentHp=FOGLargeNumber::FromInt64(100);
-        auto After=Before; After.Units[1].CurrentHp=FOGLargeNumber::FromInt64(Hp);
-        After.Units[1].Presence=Hp?EOGCombatPresence::Active:EOGCombatPresence::Defeated;
+        auto After=Before; After.Units[1].CurrentHp=Hp;
+        After.Units[1].Presence=Hp.GetSign()>0?EOGCombatPresence::Active:EOGCombatPresence::Defeated;
         FOGResolvedCombatAction Action; Action.ActionId=FOGEntityId::NewId(); Action.SourceUnitId=Ruler;
         Action.SkillId=FOGContentId(TEXT("test:vitality.damage")); Action.TargetUnitIds={Enemy}; Action.ActionDelay=100;
         FOGWorldEvent Receipt;
@@ -148,6 +150,30 @@ bool FOGCombatVitalityEncounterAuthorityTest::RunTest(const FString&)
         Found && Saved.BattleId==Current.BattleId && Saved.CurrentHp==FOGLargeNumber::FromInt64(100));
     F.State=Current;
     TestTrue(TEXT("Current encounter can still commit actual damage"),F.ApplyHp(25));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCombatVitalityExactRestartTest,
+    "OfflineGame.Combat.Persistence.ExactSubProjectionHpSurvivesRestart",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGCombatVitalityExactRestartTest::RunTest(const FString&)
+{
+    FVitalityFixture F; const FOGLargeNumber Maximum(1,40);
+    if (!F.Open(Maximum)) { AddError(F.Error); return false; }
+    FOGLargeNumber Damaged,Lost;
+    if (!FOGLargeNumber::TrySubtract(Maximum,FOGLargeNumber::FromInt64(3),Damaged)) return false;
+    TestTrue(TEXT("Below display resolution remains a distinct authoritative HP"),Damaged!=Maximum &&
+        Damaged.ToDebugString()==Maximum.ToDebugString());
+    if (!F.ApplyExactHp(Damaged)) { AddError(F.Error); return false; }
+    F.Store.Close();
+    if (!F.Store.Open(F.Path,F.Error)) { AddError(F.Error); return false; }
+    FOGStoredCombatVitality Saved; bool Found=false;
+    if (!F.Service.Read(F.Enemy,Found,Saved,F.Error)) { AddError(F.Error); return false; }
+    TestTrue(TEXT("Canonical persisted receipt retains exact HP"),Found && Saved.ReceiptSchema==2 && Saved.CurrentHp==Damaged);
+    TestTrue(TEXT("Recovery preserves the accumulated three-point loss"),
+        FOGLargeNumber::TrySubtract(Maximum,Saved.CurrentHp,Lost) && Lost==FOGLargeNumber::FromInt64(3));
+    FOGLargeNumber Restored;
+    TestTrue(TEXT("Consumable preview restores actual remaining HP, not the rounded proxy"),
+        FOGCombatVitalityService::TryResolveRestoredHealth(Saved,1,Restored,F.Error) && Restored==Maximum);
     return true;
 }
 #endif
