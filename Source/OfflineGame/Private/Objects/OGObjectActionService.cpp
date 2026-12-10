@@ -70,6 +70,21 @@ bool OwnedItems(IOGWorldStore& Store,const FOGEntityId& Owner,bool IncludeManife
             AppendObjectServicePart(Quote,B.SlotId.ToString()); AppendObjectServicePart(Quote,B.StateJson);
         }
     }
+    // Every candidate is checked against the global binding index, including
+    // invalid historical bindings outside the current ownership projection.
+    for (const auto& I:Out)
+    {
+        bool Bound=false; FOGEquipmentBindingRecord B;
+        if (!Store.TryReadEquipmentBindingByItem(I.ItemId,Bound,B,Error)) return false;
+        if (Bound && !Equipped.Contains(I.ItemId))
+        {
+            Equipped.Add(I.ItemId);
+            AppendObjectServicePart(Quote,B.ItemId.ToString());
+            AppendObjectServicePart(Quote,B.WearerEntityId.ToString());
+            AppendObjectServicePart(Quote,B.SlotId.ToString());
+            AppendObjectServicePart(Quote,B.StateJson);
+        }
+    }
     Out.Sort([](const auto& A,const auto& B){return A.ItemId.ToString()<B.ItemId.ToString();});
     return true;
 }
@@ -124,7 +139,7 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
         {
             FOGCharacterManifestationRecord Copy; bool Found=false;
             if (!Store.TryReadCharacterManifestation(C.HealthRecipientId,Found,Copy,Error)) return false;
-            if (!Found || Copy.OwningRulerId!=C.RulerId || Copy.LifecycleState!=TEXT("active"))
+            if (!Found || Copy.OwningRulerId!=C.RulerId || !Copy.IsLiveLifecycle())
             { Error=TEXT("Consumable recovery requires the Ruler or an active owned Manifestation."); return false; }
         }
         FOGStoredCombatVitality Saved; bool Found=false;
@@ -290,7 +305,7 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
         bool Found=false; FOGCharacterManifestationRecord Copy;
         if (C.PracticingManifestationId.IsValid() &&
             !Store.TryReadCharacterManifestation(C.PracticingManifestationId,Found,Copy,Error)) return false;
-        if (!Found || Copy.OwningRulerId!=C.RulerId || Copy.LifecycleState!=TEXT("active"))
+        if (!Found || Copy.OwningRulerId!=C.RulerId || !Copy.IsLiveLifecycle())
             Out.MissingRequirements.Add(TEXT("Choose the active owned character performing this practice."));
         else if (!Tool)
             Out.MissingRequirements.Add(TEXT("The practicing character needs the actual required tool."));

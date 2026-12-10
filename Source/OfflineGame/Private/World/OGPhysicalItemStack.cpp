@@ -51,6 +51,9 @@ bool FOGPhysicalItemStack::Take(IOGWorldStore& Store, const FOGItemInstanceRecor
         Error = TEXT("The reserved item changed identity or owner during this action.");
         return false;
     }
+    bool Equipped=false; FOGEquipmentBindingRecord Binding;
+    if (!Store.TryReadEquipmentBindingByItem(Current.ItemId,Equipped,Binding,Error)) return false;
+    if (Equipped) { Error=TEXT("Unequip the physical item before consuming or exchanging it."); return false; }
     FOGContainerContentRecord Placement;
     if (!Read(Store, Current, Placement, Error)) return false;
     if (Placement.Amount < Units)
@@ -77,8 +80,7 @@ bool FOGPhysicalItemStack::Take(IOGWorldStore& Store, const FOGItemInstanceRecor
     {
         Source.OwnerEntityId = Recipient;
         if (!bTransfer) History->SetStringField(TEXT("consumed_by_object_action_event"), EventId.ToString());
-        if (!Store.DeleteContainerContentsForItem(Item.ItemId, Error) ||
-            !Store.DeleteEquipmentBindingsForItem(Item.ItemId, Error)) return false;
+        if (!Store.DeleteContainerContentsForItem(Item.ItemId, Error)) return false;
         if (bTransfer) Received.Add(Item.ItemId);
     }
     if (!FJsonSerializer::Serialize(History.ToSharedRef(), TJsonWriterFactory<>::Create(&Source.HistoryStateJson)) ||

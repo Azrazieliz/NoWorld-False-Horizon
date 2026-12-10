@@ -317,6 +317,10 @@ public:
     virtual bool UpsertEquipmentBinding(const FOGEquipmentBindingRecord&, FString&) = 0;
     virtual bool TryReadEquipmentBinding(
         const FOGEntityId&, const FOGContentId&, bool&, FOGEquipmentBindingRecord&, FString&) const = 0;
+    // Global physical ownership lookup; never infer wearers from inventory ownership.
+    virtual bool TryReadEquipmentBindingByItem(const FOGEntityId&, bool& Found,
+        FOGEquipmentBindingRecord& Binding, FString& Error) const
+    { Found=false; Binding=FOGEquipmentBindingRecord(); Error=TEXT("Store does not support authoritative equipment lookup."); return false; }
     virtual bool ListEquipmentBindings(
         const FOGEntityId&, TArray<FOGEquipmentBindingRecord>&, FString&) const = 0;
     virtual bool DeleteEquipmentBindingsForItem(

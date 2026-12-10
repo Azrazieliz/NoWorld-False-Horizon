@@ -393,8 +393,8 @@ bool FOGFoundationCharacterRuntime::Equip(const FOGFoundationCharacterContext& C
     if (!Found) { Error = TEXT("Equipment references an unknown item."); return false; }
     if (!Guard(R.EntityId, Slot, Item, Error)) return false;
     if (!Store.BeginTransaction(Error)) return false;
-    return Finish(Store, Store.DeleteEquipmentBindingsForItem(ItemId, Error) &&
-        FOGInventoryEquipmentService(Store).EquipItem(R.EntityId, Slot, ItemId, Guard, Error), Error);
+    // A generic equip request must not silently detach another wearer's item.
+    return Finish(Store, FOGInventoryEquipmentService(Store).EquipItem(R.EntityId, Slot, ItemId, Guard, Error), Error);
 }
 bool FOGFoundationCharacterRuntime::Unequip(const FOGFoundationCharacterContext& C,
     const FOGContentId& Slot, FString& Error)
@@ -405,6 +405,10 @@ bool FOGFoundationCharacterRuntime::Unequip(const FOGFoundationCharacterContext&
     FOGEquipmentBindingRecord Binding;
     if (!Store.TryReadEquipmentBinding(R.EntityId, Slot, Found, Binding, Error)) return false;
     if (!Found) return true;
+    FOGEquipmentBindingRecord Exact;
+    if (!Store.TryReadEquipmentBindingByItem(Binding.ItemId,Found,Exact,Error)) return false;
+    if (!Found || Exact.WearerEntityId!=R.EntityId || Exact.SlotId!=Slot)
+    { Error=TEXT("Cannot remove an inconsistent physical binding."); return false; }
     return Store.DeleteEquipmentBindingsForItem(Binding.ItemId, Error);
 }
 bool FOGFoundationCharacterRuntime::SetAffinity(const FOGFoundationCharacterContext& C,

@@ -15,10 +15,10 @@ bool FOGCharacterProgressionService::ValidateManifestationExists(
         return false;
     }
 
-    if (!bFound)
+    if (!bFound || !Manifestation.IsLiveLifecycle())
     {
         OutError =
-            TEXT("Character progression references an unknown Manifestation.");
+            TEXT("Character progression requires a live canonical Manifestation.");
         return false;
     }
 

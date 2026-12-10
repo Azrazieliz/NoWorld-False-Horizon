@@ -31,29 +31,14 @@ bool ReadOwnedItem(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntity
     if (Item.OwnerEntityId==Ruler) return true;
     FOGCharacterManifestationRecord Owner;
     if (!Store.TryReadCharacterManifestation(Item.OwnerEntityId,Found,Owner,Error)) return false;
-    if (Found && Owner.OwningRulerId==Ruler && Owner.LifecycleState==TEXT("active")) return true;
+    if (Found && Owner.OwningRulerId==Ruler && Owner.IsLiveLifecycle()) return true;
     Error=TEXT("Only the Ruler's inventory and active owned characters may use this storage."); return false;
 }
 
-bool IsEquipped(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGItemInstanceRecord& Item,
-    bool& Equipped,FString& Error)
+bool IsEquipped(IOGWorldStore& Store,const FOGItemInstanceRecord& Item,bool& Equipped,FString& Error)
 {
-    TArray<FOGEntityId> Wearers={Item.OwnerEntityId};
-    if (Item.OwnerEntityId==Ruler)
-    {
-        TArray<FOGCharacterManifestationRecord> Copies;
-        if (!Store.ListCharacterManifestationsByOwner(Ruler,Copies,Error)) return false;
-        for (const auto& Copy:Copies) Wearers.AddUnique(Copy.ManifestationId);
-    }
-    Equipped=false;
-    for (const auto& Wearer:Wearers)
-    {
-        TArray<FOGEquipmentBindingRecord> Bindings;
-        if (!Store.ListEquipmentBindings(Wearer,Bindings,Error)) return false;
-        if (Bindings.ContainsByPredicate([&](const auto& Binding){return Binding.ItemId==Item.ItemId;}))
-        { Equipped=true; return true; }
-    }
-    return true;
+    FOGEquipmentBindingRecord Binding;
+    return Store.TryReadEquipmentBindingByItem(Item.ItemId,Equipped,Binding,Error);
 }
 
 bool AddBurden(const FOGStorageItemFootprint& Footprint,int64 Amount,TMap<FName,int64>& Used)
@@ -173,7 +158,7 @@ bool FOGInventoryStorageService::ReviewPlacement(const FOGEntityId& Ruler, const
     if (!ItemFootprint)
     { Out.Reason=TEXT("This storage type does not admit the selected item."); return true; }
     bool Equipped=false;
-    if (!IsEquipped(Store,Ruler,Item,Equipped,Error)) return false;
+    if (!IsEquipped(Store,Item,Equipped,Error)) return false;
     if (Equipped) { Out.Reason=TEXT("Unequip this item before moving it."); return true; }
 
     Out.Capacity=Definition->Capacity;

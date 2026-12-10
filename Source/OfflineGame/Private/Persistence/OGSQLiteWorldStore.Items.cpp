@@ -534,6 +534,34 @@ bool FOGSQLiteWorldStore::TryReadEquipmentBinding(
     return true;
 }
 
+bool FOGSQLiteWorldStore::TryReadEquipmentBindingByItem(
+    const FOGEntityId& ItemId, bool& Found, FOGEquipmentBindingRecord& Binding, FString& Error) const
+{
+    Found=false; Binding=FOGEquipmentBindingRecord(); Error.Reset();
+    if (!ItemId.IsValid()) { Error=TEXT("Equipment lookup requires a valid item."); return false; }
+    sqlite3_stmt* Statement=nullptr;
+    const char* Sql="SELECT wearer_entity_id, slot_content_id, state_json FROM equipment_bindings WHERE item_entity_id = ? LIMIT 2;";
+    if (sqlite3_prepare_v2(Database,Sql,-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare reverse equipment lookup")); return false; }
+    if (!BindItemText(Statement,1,ItemId.ToString()))
+    { Error=LastError(TEXT("Bind reverse equipment lookup")); sqlite3_finalize(Statement); return false; }
+    const int32 Step=sqlite3_step(Statement);
+    if (Step==SQLITE_DONE) { sqlite3_finalize(Statement); return true; }
+    if (Step!=SQLITE_ROW)
+    { Error=LastError(TEXT("Read reverse equipment lookup")); sqlite3_finalize(Statement); return false; }
+    FOGEquipmentBindingRecord Candidate;
+    Candidate.ItemId=ItemId; Candidate.WearerEntityId=ParseItemEntity(ItemColumnText(Statement,0));
+    Candidate.SlotId=FOGContentId(ItemColumnText(Statement,1)); Candidate.StateJson=ItemColumnText(Statement,2);
+    const int32 Next=sqlite3_step(Statement);
+    if (Next!=SQLITE_DONE || !Candidate.WearerEntityId.IsValid() || !Candidate.SlotId.IsValid())
+    {
+        Error=Next==SQLITE_ROW?TEXT("A physical item has multiple equipment bindings."):
+            Next!=SQLITE_DONE?LastError(TEXT("Complete reverse equipment lookup")):TEXT("Invalid stored equipment identity.");
+        sqlite3_finalize(Statement); return false;
+    }
+    sqlite3_finalize(Statement); Found=true; Binding=MoveTemp(Candidate); return true;
+}
+
 bool FOGSQLiteWorldStore::ListEquipmentBindings(
     const FOGEntityId& WearerId,
     TArray<FOGEquipmentBindingRecord>& OutBindings,

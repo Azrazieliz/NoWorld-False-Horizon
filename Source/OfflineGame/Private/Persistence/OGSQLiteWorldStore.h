@@ -297,6 +297,8 @@ public:
     virtual bool UpsertEquipmentBinding(const FOGEquipmentBindingRecord&, FString&) override;
     virtual bool TryReadEquipmentBinding(
         const FOGEntityId&, const FOGContentId&, bool&, FOGEquipmentBindingRecord&, FString&) const override;
+    virtual bool TryReadEquipmentBindingByItem(const FOGEntityId&, bool&,
+        FOGEquipmentBindingRecord&, FString&) const override;
     virtual bool ListEquipmentBindings(
         const FOGEntityId&, TArray<FOGEquipmentBindingRecord>&, FString&) const override;
     virtual bool DeleteEquipmentBindingsForItem(

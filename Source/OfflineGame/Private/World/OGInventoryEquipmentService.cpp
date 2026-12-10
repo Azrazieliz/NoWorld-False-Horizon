@@ -195,18 +195,13 @@ bool FOGInventoryEquipmentService::EquipItem(
     // Equipment requires the wearer to be the actual item owner, or an
     // independently owned Manifestation whose Ruler owns the item. This
     // prevents equipping equipment from unrelated NPC/player inventories.
-    bool bLawfulOwner = Item.OwnerEntityId == WearerEntityId;
-    if (!bLawfulOwner)
-    {
-        bool bManifestationFound = false;
-        FOGCharacterManifestationRecord Owned;
-        if (!Store.TryReadCharacterManifestation(
-                WearerEntityId, bManifestationFound, Owned, OutError))
-            return false;
-        bLawfulOwner = bManifestationFound &&
-            Owned.ManifestationId == WearerEntityId &&
-            Owned.OwningRulerId == Item.OwnerEntityId;
-    }
+    bool bManifestationFound=false;
+    FOGCharacterManifestationRecord Owned;
+    if (!Store.TryReadCharacterManifestation(WearerEntityId,bManifestationFound,Owned,OutError)) return false;
+    if (bManifestationFound && (!Owned.IsLiveLifecycle() || Owned.ManifestationId!=WearerEntityId))
+    { OutError=TEXT("Retired Manifestations cannot equip physical items."); return false; }
+    const bool bLawfulOwner=Item.OwnerEntityId==WearerEntityId ||
+        (bManifestationFound && Owned.OwningRulerId==Item.OwnerEntityId);
     if (!bLawfulOwner)
     {
         OutError = TEXT("Equipment owner mismatch: item does not belong to wearer or owning Ruler.");

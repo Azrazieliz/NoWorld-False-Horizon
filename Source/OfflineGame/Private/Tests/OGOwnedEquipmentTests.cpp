@@ -1,4 +1,5 @@
 #include "World/OGOwnedEquipmentService.h"
+#include "World/OGPhysicalItemStack.h"
 #include "Combat/OGCanonicalCombatOperations.h"
 #include "Combat/OGCombatActionJournal.h"
 #include "Combat/OGCombatVitalityService.h"
@@ -497,6 +498,19 @@ bool FOGOwnedEquipmentVitalityTransactionTest::RunTest(const FString&)
         !F.Store.CommitTransaction(F.Error))
     { FString R; F.Store.RollbackTransaction(R); AddError(F.Error); return false; }
 
+    FOGEquipmentBindingRecord ExactBinding; bool Bound=false;
+    TestTrue(TEXT("Global reverse lookup resolves actual wearer and slot"),
+        F.Store.TryReadEquipmentBindingByItem(F.Item,Bound,ExactBinding,F.Error)&&Bound&&
+        ExactBinding.WearerEntityId==Unit.UnitEntityId&&ExactBinding.ItemId==F.Item);
+    FOGItemInstanceRecord Physical; bool ItemFound=false;
+    if (!F.Store.TryReadItemInstance(F.Item,ItemFound,Physical,F.Error)||!ItemFound) return false;
+    if (!F.Store.BeginTransaction(F.Error)) return false;
+    TArray<FOGEntityId> Received;
+    TestFalse(TEXT("Physical stack consumption cannot silently detach equipped gear"),
+        FOGPhysicalItemStack::Take(F.Store,Physical,FOGEntityId(),1,FOGEntityId::NewId(),4,Received,F.Error));
+    if (!F.Store.RollbackTransaction(F.Error)) return false;
+    TestTrue(TEXT("Rejected consumption preserves the actual binding"),
+        F.Store.TryReadEquipmentBindingByItem(F.Item,Bound,ExactBinding,F.Error)&&Bound);
     FOGOwnedEquipmentPreview Remove;
     if (!F.Preview(F.Item,true,Remove)) { AddError(F.Error); return false; }
     const auto RemoveId=FOGEntityId::NewId();

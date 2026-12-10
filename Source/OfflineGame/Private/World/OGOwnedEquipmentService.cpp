@@ -212,6 +212,10 @@ bool FOGOwnedEquipmentService::Preview(const FOGEntityId& Ruler,
         { Error = TEXT("This equipment slot is already empty."); return false; }
         if (ItemId.IsValid() && ItemId != Previous.ItemId)
         { Error = TEXT("The equipped item changed. Review the slot again."); return false; }
+        bool Bound=false; FOGEquipmentBindingRecord Exact;
+        if (!Store.TryReadEquipmentBindingByItem(Previous.ItemId,Bound,Exact,Error)) return false;
+        if (!Bound || Exact.WearerEntityId!=Manifestation || Exact.SlotId!=SlotId)
+        { Error=TEXT("The physical equipment binding is inconsistent."); return false; }
         Out.Item = Out.PreviousItem;
     }
     else
@@ -264,10 +268,9 @@ bool FOGOwnedEquipmentService::Preview(const FOGEntityId& Ruler,
             Out.MissingRequirements.Add(TEXT("Restore this item's stored condition before equipping."));
         if (!Modifiers.IsEmpty())
             Out.MissingRequirements.Add(TEXT("This item's modifiers require an approved equipment resolver."));
-        FOGOwnedInventorySnapshot Inventory;
-        if (!ReadInventory(Ruler, Identity, Manifestation, Catalog, Inventory, Error)) return false;
-        const auto* Candidate = Inventory.Items.FindByPredicate([&](const auto& I) { return I.Item.ItemId == ItemId; });
-        if (Candidate && !Candidate->Bindings.IsEmpty())
+        bool Equipped=false; FOGEquipmentBindingRecord Existing;
+        if (!Store.TryReadEquipmentBindingByItem(ItemId,Equipped,Existing,Error)) return false;
+        if (Equipped)
             Out.MissingRequirements.Add(TEXT("Unequip this physical item from its current slot before equipping it here."));
     }
     FString Quote = Catalog.Fingerprint();
