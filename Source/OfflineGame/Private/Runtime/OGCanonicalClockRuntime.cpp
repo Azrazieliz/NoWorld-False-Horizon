@@ -285,72 +285,108 @@ bool FOGCanonicalClockRuntime::RecordBoundary(int64 NowUtcMilliseconds, FString&
     if (bDrainingDueActions || Store.IsWriteTransactionActive())
     { OutError = TEXT("Clock boundary requires an independent transaction boundary."); return false; }
     if (!bLoaded || NowUtcMilliseconds < 0) { OutError = TEXT("Cannot record unavailable canonical boundary."); return false; }
-    if (!Save(State, FMath::Max(NowUtcMilliseconds, LastUtcMilliseconds), OutError)) return false;
-    // Each registered simulation scope has an authoritative active-session anchor.
+    // The clock UTC anchor and every registered scope boundary describe the
+    // same active-session observation. Publish them as one durable transition.
+    const int64 Anchor=FMath::Max(NowUtcMilliseconds,LastUtcMilliseconds);
+    if (!Store.BeginTransaction(OutError)) return false;
+    auto Rollback=[&]()
+    {
+        FString Failure;
+        if (!Store.RollbackTransaction(Failure)) OutError+=TEXT("; rollback failed: ")+Failure;
+        return false;
+    };
     TSet<FOGEntityId> Scopes;
     for (const auto& Action : DueActions) Scopes.Add(Action.ScopeId);
     for (const auto& Scope : Scopes)
-        if (!Director.RecordActiveSessionBoundary(Scope, State.CurrentWorldTick, OutError)) return false;
+        if (!Director.RecordActiveSessionBoundary(Scope, State.CurrentWorldTick, OutError)) return Rollback();
+    if (!PersistClockRecord(State,Anchor,DueActions,OutError) ||
+        !Store.CommitTransaction(OutError)) return Rollback();
+    LastUtcMilliseconds=Anchor;
+    ++CommitRevision;
     return true;
 }
 
 void FOGCanonicalClockRuntime::RegisterResolver(FName Key, FOGCanonicalDueActionResolver Resolver)
 { if (!Key.IsNone() && Resolver) Resolvers.Add(Key, MoveTemp(Resolver)); }
 
-bool FOGCanonicalClockRuntime::RegisterDueAction(const FOGEntityId& ScheduleId, FName Key,
-    const FOGEntityId& ScopeId, int32 Loss, int32 MaxLoss, bool bLocked, bool bProtected, FString& OutError)
+bool FOGCanonicalClockRuntime::StageDueAction(TArray<FDueAction>& Candidate,const FOGEntityId& ScheduleId,FName Key,
+    const FOGEntityId& ScopeId,int32 Loss,int32 MaxLoss,bool bLocked,bool bProtected,FString& OutError)
 {
-    if (bDrainingDueActions)
-    { OutError = TEXT("Cannot register new due actions during an atomic due resolution."); return false; }
-    if (!bLoaded || !ScheduleId.IsValid() || Key.IsNone() || !ScopeId.IsValid() || Loss < 0 || Loss > 10000 || MaxLoss < 0 || MaxLoss > 10000)
-    { OutError = TEXT("Invalid canonical due action registration."); return false; }
-    for (const auto& Existing : DueActions)
-        if (Existing.ScheduleId == ScheduleId)
+    if (!Store.IsWriteTransactionActive() || !bLoaded || !ScheduleId.IsValid() || Key.IsNone() ||
+        !ScopeId.IsValid() || Loss<0 || Loss>10000 || MaxLoss<0 || MaxLoss>10000)
+    { OutError=TEXT("Invalid canonical due action registration or transaction."); return false; }
+    for (const auto& Existing:Candidate)
+        if (Existing.ScheduleId==ScheduleId)
         {
-            if (Existing.ResolverKey == Key && Existing.ScopeId == ScopeId && Existing.RequestedLossBps == Loss &&
-                Existing.MaximumLossBps == MaxLoss && Existing.bCausallyLocked == bLocked && Existing.bProtectedCollapse == bProtected) return true;
-            OutError = TEXT("Due action registration conflicts with persisted contract."); return false;
+            if (Existing.ResolverKey==Key && Existing.ScopeId==ScopeId && Existing.RequestedLossBps==Loss &&
+                Existing.MaximumLossBps==MaxLoss && Existing.bCausallyLocked==bLocked && Existing.bProtectedCollapse==bProtected) return true;
+            OutError=TEXT("Due action registration conflicts with persisted contract."); return false;
         }
-    bool bFound = false;
+    bool bFound=false;
     FOGWorldDirectorScheduleRecord Schedule;
-    if (!Store.TryReadWorldDirectorSchedule(ScheduleId, bFound, Schedule, OutError)) return false;
+    if (!Store.TryReadWorldDirectorSchedule(ScheduleId,bFound,Schedule,OutError)) return false;
     if (!bFound || !Schedule.bHasScheduledStartWorldTick)
-    { OutError = TEXT("Due action requires an existing Director schedule."); return false; }
-    if (Schedule.Status == FName(TEXT("completed"))) return true;
-    bool bBoundary = false;
+    { OutError=TEXT("Due action requires an existing Director schedule."); return false; }
+    if (Schedule.Status==FName(TEXT("completed"))) return true;
+    bool bBoundary=false;
     FOGOfflineSimulationStateRecord Boundary;
-    if (!Store.TryReadOfflineSimulationState(ScopeId, bBoundary, Boundary, OutError)) return false;
-    if (!bBoundary && !Director.RecordActiveSessionBoundary(ScopeId, State.CurrentWorldTick, OutError)) return false;
+    if (!Store.TryReadOfflineSimulationState(ScopeId,bBoundary,Boundary,OutError)) return false;
+    if (!bBoundary && !Director.RecordActiveSessionBoundary(ScopeId,State.CurrentWorldTick,OutError)) return false;
     FDueAction Action;
-    Action.ScheduleId = ScheduleId; Action.ResolverKey = Key; Action.ScopeId = ScopeId;
-    Action.RequestedLossBps = Loss; Action.MaximumLossBps = MaxLoss;
-    Action.bCausallyLocked = bLocked; Action.bProtectedCollapse = bProtected;
-    DueActions.Add(Action);
-    if (!Save(State, LastUtcMilliseconds, OutError)) { DueActions.Pop(); return false; }
+    Action.ScheduleId=ScheduleId; Action.ResolverKey=Key; Action.ScopeId=ScopeId;
+    Action.RequestedLossBps=Loss; Action.MaximumLossBps=MaxLoss;
+    Action.bCausallyLocked=bLocked; Action.bProtectedCollapse=bProtected;
+    Candidate.Add(Action);
+    return true;
+}
+
+bool FOGCanonicalClockRuntime::RegisterDueAction(const FOGEntityId& ScheduleId,FName Key,
+    const FOGEntityId& ScopeId,int32 Loss,int32 MaxLoss,bool bLocked,bool bProtected,FString& OutError)
+{
+    OutError.Reset();
+    if (bDrainingDueActions || Store.IsWriteTransactionActive())
+    { OutError=TEXT("Standalone due registration requires its own root transaction."); return false; }
+    if (!Store.BeginTransaction(OutError)) return false;
+    auto Candidate=DueActions;
+    if (!StageDueAction(Candidate,ScheduleId,Key,ScopeId,Loss,MaxLoss,bLocked,bProtected,OutError) ||
+        (Candidate.Num()!=DueActions.Num() && !PersistClockRecord(State,LastUtcMilliseconds,Candidate,OutError)) ||
+        !Store.CommitTransaction(OutError))
+    {
+        FString Failure;
+        if (!Store.RollbackTransaction(Failure)) OutError+=TEXT("; rollback failed: ")+Failure;
+        return false;
+    }
+    if (Candidate.Num()!=DueActions.Num()) { DueActions=MoveTemp(Candidate); ++CommitRevision; }
     return true;
 }
 
 bool FOGCanonicalClockRuntime::CommitTransactionWithDueActions(const TArray<FOGEntityId>& ScheduleIds,
-    FName Key, const FOGEntityId& ScopeId, FString& OutError)
+    FName Key,const FOGEntityId& ScopeId,FString& OutError)
 {
-    if (bDrainingDueActions || !Store.IsWriteTransactionActive())
-    {
-        OutError = TEXT("Due registration needs the originating World transaction outside a due resolution.");
-        return false;
-    }
+    OutError.Reset();
+    FOGCanonicalReadStamp Stamp;
+    if (bDrainingDueActions || !Store.IsWriteTransactionActive() ||
+        !Store.TryGetActiveTransactionReadStamp(Stamp) || Stamp.TransactionDepth!=1)
+    { OutError=TEXT("Due registration needs the originating root World transaction outside a due resolution."); return false; }
 
-    auto Previous = DueActions;
-    for (const FOGEntityId& Id : ScheduleIds)
-        if (!RegisterDueAction(Id, Key, ScopeId, 0, 0, false, false, OutError))
-        {
-            DueActions = MoveTemp(Previous);
-            return false;
-        }
-    if (!Store.CommitTransaction(OutError))
+    // Isolate staged boundary/registry writes from the caller's root. A
+    // failed batch leaves neither partially published entries nor memory
+    // changes; the caller can roll back its own gameplay consequences.
+    if (!Store.BeginTransaction(OutError)) return false;
+    auto Candidate=DueActions;
+    auto RollbackStage=[&]()
     {
-        DueActions = MoveTemp(Previous);
+        FString Failure;
+        if (!Store.RollbackTransaction(Failure)) OutError+=TEXT("; due staging rollback failed: ")+Failure;
         return false;
-    }
+    };
+    for (const FOGEntityId& Id:ScheduleIds)
+        if (!StageDueAction(Candidate,Id,Key,ScopeId,0,0,false,false,OutError)) return RollbackStage();
+    if (Candidate.Num()!=DueActions.Num() && !PersistClockRecord(State,LastUtcMilliseconds,Candidate,OutError))
+        return RollbackStage();
+    if (!Store.CommitTransaction(OutError)) return RollbackStage();
+    if (!Store.CommitTransaction(OutError)) return false; // caller retains root rollback responsibility
+    if (Candidate.Num()!=DueActions.Num()) { DueActions=MoveTemp(Candidate); ++CommitRevision; }
     return true;
 }
 

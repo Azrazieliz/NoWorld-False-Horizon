@@ -104,7 +104,27 @@ bool FOGCanonicalDueActionAtomicTest::RunTest(const FString& Parameters)
         FOGCanonicalClockRuntime Clock(Store);
         if (!TestTrue(TEXT("Initialize clock"),Clock.LoadOrCreate(Policy,0,Error))) return false;
         Clock.RegisterResolver(Key,Resolver);
-        if (!TestTrue(TEXT("Persist due action"),Clock.RegisterDueAction(Schedule.ScheduleId,Key,Scope,0,0,false,false,Error))) return false;
+        // Failing after a valid first registration must leave neither its
+        // initial governor boundary nor its in-memory due entry behind.
+        if (!TestTrue(TEXT("Begin originating transaction"),Store.BeginTransaction(Error))) return false;
+        TestFalse(TEXT("Standalone registration cannot publish into an unknown outer transaction"),
+            Clock.RegisterDueAction(Schedule.ScheduleId,Key,Scope,0,0,false,false,Error));
+        if (!TestTrue(TEXT("Begin nested transaction"),Store.BeginTransaction(Error))) return false;
+        TestFalse(TEXT("Nested transaction cannot masquerade as originating root"),
+            Clock.CommitTransactionWithDueActions({Schedule.ScheduleId},Key,Scope,Error));
+        if (!TestTrue(TEXT("Close nested savepoint"),Store.RollbackTransaction(Error))) return false;
+        TestFalse(TEXT("Second invalid schedule aborts whole staged registration"),
+            Clock.CommitTransactionWithDueActions({Schedule.ScheduleId,FOGEntityId::NewId()},Key,Scope,Error));
+        bool BoundaryFound=false;
+        FOGOfflineSimulationStateRecord Boundary;
+        TestTrue(TEXT("Read staged governor boundary"),Store.TryReadOfflineSimulationState(Scope,BoundaryFound,Boundary,Error));
+        TestFalse(TEXT("Failed batch leaves no governor boundary"),BoundaryFound);
+        if (!TestTrue(TEXT("Rollback originating transaction"),Store.RollbackTransaction(Error))) return false;
+        if (!TestTrue(TEXT("Begin retry originating transaction"),Store.BeginTransaction(Error))) return false;
+        if (!TestTrue(TEXT("Persist due action with originating root"),
+            Clock.CommitTransactionWithDueActions({Schedule.ScheduleId},Key,Scope,Error))) return false;
+        TestFalse(TEXT("Root and staged savepoint both committed"),Store.IsWriteTransactionActive());
+        if (!TestTrue(TEXT("Idempotent standalone registration"),Clock.RegisterDueAction(Schedule.ScheduleId,Key,Scope,0,0,false,false,Error))) return false;
         TestFalse(TEXT("Resolver failure rejects due resolution"),Clock.CatchupOffline(1,Error));
         TestEqual(TEXT("Elapsed time still committed once"),Clock.GetCanonicalWorldTick(),int64(1));
         Inspect(false);

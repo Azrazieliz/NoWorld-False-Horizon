@@ -57,6 +57,7 @@ public:
     /** Commits the caller's root WorldStore write and its no-new-loss due registrations together. */
     bool CommitTransactionWithDueActions(const TArray<FOGEntityId>& ScheduleIds, FName ResolverKey,
         const FOGEntityId& ScopeId, FString& OutError);
+    /** Standalone registration owns the root transaction; use the batch API for an originating transaction. */
     bool RegisterDueAction(const FOGEntityId& ScheduleId, FName ResolverKey,
         const FOGEntityId& ScopeId, int32 RequestedLossBps, int32 MaximumLossBps,
         bool bCausallyLocked, bool bProtectedCollapse, FString& OutError);
@@ -74,6 +75,8 @@ private:
         bool bProtectedCollapse = false;
         bool bOfflinePending = false;
     };
+    bool StageDueAction(TArray<FDueAction>& Candidate,const FOGEntityId& ScheduleId,FName Key,
+        const FOGEntityId& ScopeId,int32 Loss,int32 MaxLoss,bool bLocked,bool bProtected,FString& OutError);
     bool PersistClockRecord(const FOGCanonicalClockState& Candidate, int64 UtcAnchor,
         const TArray<FDueAction>& Actions, FString& OutError);
     bool Save(const FOGCanonicalClockState& Candidate, int64 UtcAnchor, FString& OutError);
