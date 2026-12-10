@@ -1988,6 +1988,24 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only run 48537708124 passed (exact 5e6748eea674bcf0fc20f38775015d9b6f693f85); no native execution.",
               "remaining": "Not a proof of all canonical writers, migrations, backup and recovery. Native test not executed."
+            },
+            {
+              "source_range": [
+                851,
+                858
+              ],
+              "responsibility": "STORE / CHAR / COMBAT",
+              "implementation": "SQLite exposes stable transaction-frame identity distinct from the read-invalidation stamp. Child savepoints may complete without invalidating the originating frame; siblings and replaced roots cannot reuse the capture. Equipment/development receipt and vitality writes share their canonical transaction.",
+              "evidence_commit": "5fc4e563c041c5cc8d5677da26c5f8f243d61d49",
+              "source_paths": [
+                "Source/OfflineGame/Public/Persistence/OGWorldStore.h",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatVitalityService.cpp",
+                "Source/OfflineGame/Private/Tests/OGCombatVitalityTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact source-only CI 48543956280 passed at a4270e315792add1a1c5dd17a1769898a9a06e96; native registrations verified, not executed.",
+              "remaining": "No proof of every transaction writer, full persistence migration, recovery or selective retention. Actual savepoint test not executed."
             }
           ]
         },
@@ -4200,6 +4218,26 @@
               497,
               512
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                508,
+                512
+              ],
+              "responsibility": "COMBAT / CHAR / STORE",
+              "implementation": "Managed owned equipment/development resolves installed base stats, managed gear and earned grants before and after the canonical write. Ordinary HP clamps to the normal maxima without free healing; resulting HP, maximum and Version share the originating receipt.",
+              "evidence_commit": "08ef907c2c3c6cc0cc8a83a14808320dc56b455b",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatVitalityService.cpp",
+                "Source/OfflineGame/Private/Characters/OGCharacterGameplayDefinition.cpp",
+                "Source/OfflineGame/Private/World/OGOwnedEquipmentService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact source-only CI 48543956280 passed at a4270e315792add1a1c5dd17a1769898a9a06e96; native registrations verified, not executed.",
+              "remaining": "Exceptional overflow HP, all special native stat resolvers, independent Version/form changes, other writers and live encounter re-admission remain unresolved."
+            }
           ]
         },
         {
@@ -4556,6 +4594,25 @@
               706,
               717
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                707,
+                714
+              ],
+              "responsibility": "CHAR / COMBAT / STORE",
+              "implementation": "Owned equipment command binds/unequips the real item and resolves managed mechanical contribution and resulting ordinary health capacity in the same transaction. An unavailable external mechanical resolver blocks a purported complete maximum; no new content discovery inside the transaction.",
+              "evidence_commit": "a4270e315792add1a1c5dd17a1769898a9a06e96",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGOwnedEquipmentService.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatVitalityService.cpp",
+                "Source/OfflineGame/Private/Tests/OGOwnedEquipmentTests.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact source-only CI 48543956280 passed at a4270e315792add1a1c5dd17a1769898a9a06e96; native registrations verified, not executed.",
+              "remaining": "Not a proof of all layouts, visual consequences, external modifiers, other durability/transfer paths, rarity/evolution or historical-object scope. Native rollback/reopen fixture not executed."
+            }
           ]
         },
         {
@@ -24300,6 +24357,27 @@
               246,
               250
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                242,
+                250
+              ],
+              "responsibility": "COMBAT / NUM",
+              "implementation": "Specialized Base/Alter own-action indices use checked int64; versioned exact future deadlines preserve prior sentinel and authored offsets at the signed endpoint. Earlier extension-state revisions remain readable. Old-width writes reject unrepresentable values; display no longer silently narrows the clock.",
+              "evidence_commit": "ceb053d23231e0291a831a11e179cf5ef090dcae",
+              "source_paths": [
+                "Source/OfflineGame/Public/Math/OGOwnerActionDeadline.h",
+                "Source/OfflineGame/Private/Combat/OGLegacyLuminousCombatState.h",
+                "Source/OfflineGame/Private/Combat/OGLegacyLuminousCombatState.cpp",
+                "Source/OfflineGame/Private/Tests/OGLegacyLuminousClockTests.cpp",
+                "Scripts/production/qualification/verify_checked_combat_arithmetic.cpp"
+              ],
+              "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact source-only CI 48543956280 passed at a4270e315792add1a1c5dd17a1769898a9a06e96; native registrations verified, not executed. 567,168 portable specialized deadline assertions passed.",
+              "remaining": "Representation corrected; owner-wide lifecycle dispatch across specialized/learned skills, field actions, reactions and staged World actions remains open. Native checkpoint migration unqualified."
+            }
           ]
         },
         {
