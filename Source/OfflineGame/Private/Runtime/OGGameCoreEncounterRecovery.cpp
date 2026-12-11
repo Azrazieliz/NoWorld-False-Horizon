@@ -464,6 +464,17 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
                 Physical.Casts.Add(MoveTemp(Saved));
             }
         }
+        // Contact commits before its live collision callback returns, so a
+        // live runner snapshot can still include the projectile being consumed.
+        // Persist its launch history, but only recoverable physical geometry.
+        for (auto& Saved:Physical.Casts)
+        {
+            FOGResolvedCombatAction Root; FOGWorldAbilitySpecification Spec; TSet<int32> Settled; int64 Started=0;
+            if (!Candidate.ReadWorldCastRecovery(Saved.CastId,Root,Spec,Settled,Started))
+            { Error=TEXT("Cannot match physical cast state to the accepted gameplay candidate."); return false; }
+            Saved.Projectiles.RemoveAll([&](const auto& Projectile)
+            { return Settled.Contains(Projectile.StepIndex); });
+        }
         // A paused legacy image can be re-saved without inventing class provenance.
         const bool bRequiresSources=Opening || !bNativeRecoveryAwaitingWorld ||
             !Physical.Bodies.ContainsByPredicate([](const auto& Body){return Body.SourceActorClassPath.IsEmpty();});

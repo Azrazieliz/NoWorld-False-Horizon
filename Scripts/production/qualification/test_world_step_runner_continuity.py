@@ -43,5 +43,23 @@ class WorldCastUnbindCustody(unittest.TestCase):
         self.assertIn("CanonicalBattleId==Battle && CanonicalCastId==Cast", action)
 
 
+class WorldOwnedGeometryAuthority(unittest.TestCase):
+    def test_reserved_body_cannot_supply_stale_owned_geometry_to_contacts(self):
+        path = Path(__file__).resolve().parents[3] / "Source/OfflineGame/Private/Combat"
+        runner = (path / "OGWorldAbilityExecutionComponent.cpp").read_text()
+        contact = runner.split("::IsAcceptedBodyCurrent(", 1)[1].split("::ClearSourceMotionTracking(", 1)[0]
+        self.assertIn("Binding->IsCurrentPhysicalBodyFor(BattleId,Root.SourceUnitId)", contact)
+        start = runner.split("::OwnsPendingStart(", 1)[1].split("::OwnsAcceptedImpact(", 1)[0]
+        self.assertIn("Binding->IsCurrentPhysicalBodyFor(PendingStart->Battle,Action.SourceUnitId)", start)
+        binding = (path / "OGCanonicalCombatActorBindingComponent.cpp").read_text()
+        proof, lookup = binding.split("::IsCurrentPhysicalBodyFor(", 1)[1].split("::FindActualWorldActor(", 1)
+        for token in ('Kind!=TEXT("character_manifestation")', "Copy.ActiveVersionId!=BoundVersion",
+                      "Copy.OwningRulerId!=BoundOwningRuler", "Copy.AcquisitionWorldTick>Tick",
+                      "Store->IsWriteTransactionActive()", "OwnedBody->MatchesOwnedCombatBody"):
+            self.assertIn(token, proof)
+        self.assertIn("Binding->IsCurrentPhysicalBodyFor(BattleId,UnitId)", lookup)
+        self.assertIn("Reservation->IsBoundTo(State.BattleId,UnitId)", binding)
+
+
 if __name__ == "__main__":
     unittest.main()

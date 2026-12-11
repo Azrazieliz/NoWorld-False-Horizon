@@ -112,12 +112,17 @@ bool UOGCanonicalCombatActorBindingComponent::BindActualNativeUnit(
     }
     // One actual world body per canonical unit; never duplicate actors while
     // streaming, and never confuse the player with an unrelated NPC.
-    if (AActor* Other=FindActualWorldActor(World,State.BattleId,UnitId))
-        if (Other!=Owner)
+    for (TActorIterator<AActor> It(World); It; ++It)
+    {
+        const auto* Other=*It;
+        if (!IsValid(Other) || Other==Owner || Other->IsActorBeingDestroyed()) continue;
+        const auto* Reservation=Other->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>();
+        if (Reservation && Reservation->IsBoundTo(State.BattleId,UnitId))
         {
             OutError=TEXT("This canonical battle unit is already embodied elsewhere.");
             return false;
         }
+    }
     // Existing native owned Luminous has stricter Registry/manifestation
     // checks. Do not bypass that through this actor visual binding.
     if (AOGLuminousV3PlayableCharacter* Luminous=
@@ -154,7 +159,9 @@ bool UOGCanonicalCombatActorBindingComponent::BindActualNativeUnit(
     Core->OnNativeBattleStateCommitted.AddUObject(this,&ThisClass::HandleCommittedState);
     Core->OnCanonicalRuntimeReleasing.AddUObject(this,&ThisClass::UnbindVisual);
     BoundBattleId=State.BattleId; bAutomaticBinding=false;
-    BoundUnitId=UnitId; LastVisualHp=Unit->CurrentHp; bHasVisualHp=true;
+    BoundUnitId=UnitId; BoundOwningRuler=Core->GetOwnedBattleRulerId();
+    BoundIdentity=Unit->IdentityId; BoundVersion=Unit->SkillSet.CurrentForm;
+    LastVisualHp=Unit->CurrentHp; bHasVisualHp=true;
     if (!Owner->FindComponentByClass<UOGWorldActionRuntimeComponent>())
     { auto* Actions=NewObject<UOGWorldActionRuntimeComponent>(Owner); Owner->AddInstanceComponent(Actions); Actions->RegisterComponent(); }
     if (!Owner->FindComponentByClass<UOGWorldAbilityExecutionComponent>())
@@ -196,7 +203,7 @@ void UOGCanonicalCombatActorBindingComponent::UnbindVisual()
     BoundCore.Reset();
     LastPresentedAction=FOGEntityId(); bHasVisualHp=false; bAutomaticBinding=false;
     BoundBattleId=FOGEntityId();
-    BoundUnitId=FOGEntityId();
+    BoundUnitId=FOGEntityId(); BoundOwningRuler={}; BoundIdentity={}; BoundVersion={};
     // Drop this reservation before callbacks; exact captured IDs cannot
     // release a different cast installed by the next embodiment.
     if (Motion && EndingBattle.IsValid()) Motion->CancelCombatActions(EndingBattle);
@@ -210,6 +217,41 @@ bool UOGCanonicalCombatActorBindingComponent::IsBoundTo(
         BoundBattleId==BattleId && BoundUnitId==UnitId;
 }
 
+bool UOGCanonicalCombatActorBindingComponent::IsCurrentPhysicalBodyFor(
+    const FOGEntityId& BattleId,const FOGEntityId& UnitId) const
+{
+    const auto* Owner=GetOwner();
+    if (!IsBoundTo(BattleId,UnitId) || !IsValid(Owner) || Owner->IsActorBeingDestroyed()) return false;
+    const auto* OwnedBody=Cast<IOGGate12OwnedWorldCharacterBinding>(Owner);
+    if (!OwnedBody) return true; // Established generic native/NPC embodiment.
+    const auto* Core=BoundCore.Get();
+    const auto* Store=Core?Core->GetWorldStore():nullptr;
+    const auto* Battle=Core?Core->GetOwnedLuminousTurnBattle():nullptr;
+    if (!IsInGameThread() || !Core || !Core->IsCoreReady() || !Store || !Store->IsOpen() ||
+        !Battle || Battle->GetState().BattleId!=BattleId || Core->GetOwnedBattleRulerId()!=BoundOwningRuler)
+        return false;
+    const auto* Unit=Battle->GetState().Units.FindByPredicate([&](const auto& Row){return Row.UnitEntityId==UnitId;});
+    if (!Unit || Unit->IdentityId!=BoundIdentity || Unit->SkillSet.CurrentForm!=BoundVersion) return false;
+    const int64 Tick=Core->GetCanonicalWorldTick();
+    bool Found=false;
+    FName Kind;
+    FString Json,Error;
+    int64 Revision=0;
+    FOGCharacterManifestationRecord Copy;
+    if (Tick<0 || !Store->TryReadEntity(UnitId,Found,Kind,Json,Revision,Error) ||
+        !Found || Kind!=TEXT("character_manifestation") ||
+        !Store->TryReadCharacterManifestation(UnitId,Found,Copy,Error) || !Found ||
+        Copy.ManifestationId!=UnitId || Copy.OwningRulerId!=BoundOwningRuler ||
+        Copy.IdentityId!=BoundIdentity || Copy.ActiveVersionId!=BoundVersion || !Copy.IsLiveLifecycle() ||
+        Copy.AcquisitionWorldTick<0 || Copy.AcquisitionWorldTick>Tick)
+        return false;
+    // The transaction's canonical geometry paths cannot ask presentation to
+    // read uncommitted wardrobes. The retained exact binding and canonical
+    // typed proof above still fence source/target geometry inside that scope.
+    return Store->IsWriteTransactionActive() ? HasNativeSkeletalBody(*Owner) :
+        OwnedBody->MatchesOwnedCombatBody(BoundOwningRuler,UnitId,BoundVersion);
+}
+
 AActor* UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(
     UWorld* World, const FOGEntityId& BattleId, const FOGEntityId& UnitId)
 {
@@ -221,7 +263,7 @@ AActor* UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(
         if (!IsValid(Actor) || Actor->IsActorBeingDestroyed()) continue;
         const UOGCanonicalCombatActorBindingComponent* Binding=
             Actor->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>();
-        if (Binding && Binding->IsBoundTo(BattleId,UnitId))
+        if (Binding && Binding->IsCurrentPhysicalBodyFor(BattleId,UnitId))
             return Actor;
     }
     return nullptr;

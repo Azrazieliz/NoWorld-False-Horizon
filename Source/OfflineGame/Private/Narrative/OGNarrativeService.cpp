@@ -100,7 +100,7 @@ bool VerifyQuestOpportunityEvidence(IOGWorldStore& Store,const FOGEntityId& Rule
 }
 bool VerifySavedQuestClosure(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGContentId& Quest,
     const FOGEntityId& Subject,const FOGProjectRecord& Project,const FObject& State,
-    const TCHAR* Kind,int64& CauseTick,FString& Error)
+    const TCHAR* Kind,int64& CauseTick,FString& Error,const FOGNarrativeEventRule* Rule=nullptr)
 {
     CauseTick=-1;
     FString CauseText; FGuid CauseGuid;
@@ -115,6 +115,9 @@ bool VerifySavedQuestClosure(IOGWorldStore& Store,const FOGEntityId& Ruler,const
     if (!Found || Cause.EventId!=CauseId || Cause.WorldTick<Project.StartWorldTick ||
         Cause.WorldTick>Project.ResolveWorldTick || (!AppliesToClosure(Ruler) && !AppliesToClosure(Subject)))
         return Fail(Error,TEXT("quest closure"),TEXT("saved source does not match the quest timeline or subject"));
+    if (Rule && (Rule->EventType.IsNone() || Cause.EventType!=Rule->EventType ||
+        !AppliesToClosure(Rule->bSubjectIsRuler ? Ruler : Subject)))
+        return Fail(Error,TEXT("quest closure"),TEXT("saved source does not match the authored closure event type and subject role"));
 
     const FOGEntityId ReceiptId=ProjectId(Ruler,Kind,Quest,CauseId);
     FOGWorldEvent Receipt;
@@ -907,6 +910,15 @@ bool FOGNarrativeService::ReconcileQuestLifecycle(const FOGNarrativeQuestDefinit
     FOGProjectRecord Project;
     FString Hash;
     if (!LoadQuest(Store, Ruler, Quest.QuestId, Out, Project, Hash, Error)) return false;
+    if (Out.bFailed && Hash==DefinitionHash(Quest))
+    {
+        FObject Saved;
+        int64 CauseTick=-1;
+        if (!ReadObject(Project.PayloadJson,Saved,Error) ||
+            !VerifySavedQuestClosure(Store,Ruler,Quest.QuestId,Out.SubjectId,Project,Saved,
+                TEXT("quest_failed"),CauseTick,Error,&Quest.ExpirationEvent))
+            return false;
+    }
     if (Out.bCompleted || Out.bFailed || Quest.ExpirationEvent.EventType.IsNone()) return true;
 
     const bool bAccepted = Out.bExists;
@@ -927,7 +939,8 @@ bool FOGNarrativeService::ReconcileQuestLifecycle(const FOGNarrativeQuestDefinit
         if (Project.Status == EOGProjectStatus::Failed)
         {
             int64 CauseTick=-1;
-            if (!VerifySavedQuestClosure(Store,Ruler,Quest.QuestId,Subject,Project,Payload,TEXT("quest_missed"),CauseTick,Error))
+            const auto* Rule=Hash==DefinitionHash(Quest) ? &Quest.ExpirationEvent : nullptr;
+            if (!VerifySavedQuestClosure(Store,Ruler,Quest.QuestId,Subject,Project,Payload,TEXT("quest_missed"),CauseTick,Error,Rule))
                 return false;
             bMissed = CauseTick <= Tick;
             return true;

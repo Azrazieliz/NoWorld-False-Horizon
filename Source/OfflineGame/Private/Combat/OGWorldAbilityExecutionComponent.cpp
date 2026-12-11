@@ -300,7 +300,7 @@ bool UOGWorldAbilityExecutionComponent::BeginNativeAction(const FOGResolvedComba
     const auto* Battle=Core->GetOwnedLuminousTurnBattle();
     const auto OriginalBattle=Battle->GetState().BattleId;
     const auto* OriginalBinding=GetOwner()->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>();
-    if (!OriginalBinding || !OriginalBinding->IsBoundTo(OriginalBattle,Request.SourceUnitId) ||
+    if (!OriginalBinding || !OriginalBinding->IsCurrentPhysicalBodyFor(OriginalBattle,Request.SourceUnitId) ||
         Battle->GetState().ExecutionMode!=EOGCombatExecutionMode::World || !HasStartControl(Request.SourceUnitId,FromAI))
     { Error=TEXT("World command does not belong to this current connected actor."); return false; }
     const auto* OriginalPawn=Cast<APawn>(GetOwner());
@@ -317,7 +317,7 @@ bool UOGWorldAbilityExecutionComponent::BeginNativeAction(const FOGResolvedComba
     const auto* Binding=GetOwner()->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>();
     const auto* Unit=Battle->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Request.SourceUnitId;});
     if (Battle->GetState().BattleId!=OriginalBattle || !Unit || !Binding ||
-        !Binding->IsBoundTo(OriginalBattle,Request.SourceUnitId) ||
+        !Binding->IsCurrentPhysicalBodyFor(OriginalBattle,Request.SourceUnitId) ||
         Battle->GetState().ExecutionMode!=EOGCombatExecutionMode::World)
     { Error=TEXT("World command source differs from this actual connected actor."); return false; }
     if (!HasStartControl(Unit->UnitEntityId,FromAI))
@@ -397,6 +397,8 @@ bool UOGWorldAbilityExecutionComponent::OwnsPendingStart(const FOGTurnBattle& Ba
     if (!bStartingNativeAction || !PendingStart || PendingStart->Action!=&Action ||
         PendingStart->Battle!=Battle.GetState().BattleId || !PendingStart->Specification ||
         !HasStartControl(Action.SourceUnitId,PendingStart->bFromAI)) return false;
+    const auto* Binding=GetOwner()?GetOwner()->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>():nullptr;
+    if (!Binding || !Binding->IsCurrentPhysicalBodyFor(PendingStart->Battle,Action.SourceUnitId)) return false;
     const auto* Pawn=Cast<APawn>(GetOwner());
     const auto* Controller=Pawn?Pawn->GetController():nullptr;
     if ((PendingStart->bHadController && !PendingStart->Controller.IsValid()) ||
@@ -415,7 +417,7 @@ bool UOGWorldAbilityExecutionComponent::OwnsAcceptedImpact(const FOGEntityId& Ba
 bool UOGWorldAbilityExecutionComponent::IsAcceptedBodyCurrent() const
 {
     const auto* Binding=GetOwner()?GetOwner()->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>():nullptr;
-    if (!ActiveCast.IsValid() || !Binding || !Binding->IsBoundTo(BattleId,Root.SourceUnitId)) return false;
+    if (!ActiveCast.IsValid() || !Binding || !Binding->IsCurrentPhysicalBodyFor(BattleId,Root.SourceUnitId)) return false;
     if (!bTracksSourceMotion) return true; // Motionless source staging remains valid.
     if (!SourceMotion.IsValid() || WorldMotion(GetOwner())!=SourceMotion.Get()) return false;
     const auto& Parts=SourceMotion->GetNativeParts();

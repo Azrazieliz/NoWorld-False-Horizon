@@ -36,7 +36,10 @@ public:
     UFUNCTION(BlueprintCallable, Category="OfflineGame|Combat|World")
     void UnbindVisual();
 
+    /** Raw reservation excludes duplicate embodiment even if it is now stale. */
     bool IsBoundTo(const FOGEntityId& BattleId, const FOGEntityId& UnitId) const;
+    /** Mechanics must use current canonical owned-body geometry, not a stale reservation. */
+    bool IsCurrentPhysicalBodyFor(const FOGEntityId& BattleId,const FOGEntityId& UnitId) const;
     FOGEntityId GetBoundBattleId() const { return BoundBattleId; }
     FOGEntityId GetBoundUnitId() const { return BoundUnitId; }
     static bool HasNativeSkeletalBody(const AActor& Actor);
@@ -51,6 +54,8 @@ private:
     friend struct FOGNativeCombatExecutionTestAccess;
     TWeakObjectPtr<UOGGameCoreSubsystem> BoundCore;
     FOGEntityId LastPresentedAction;
+    FOGEntityId BoundOwningRuler;
+    FOGContentId BoundIdentity, BoundVersion;
     FOGLargeNumber LastVisualHp;
     bool bHasVisualHp=false;
     bool bAutomaticBinding=false;
