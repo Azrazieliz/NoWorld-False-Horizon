@@ -40,6 +40,42 @@ class WorldBackupBoundaryTests(unittest.TestCase):
         self.assertIn("StepResult == SQLITE_DONE", method)
         self.assertNotIn(".Delete(", method)
 
+    def test_migration_promotion_waits_for_confirmed_source_checkpoint(self):
+        bootstrap = SOURCE.with_name("OGWorldBootstrap.cpp").read_text(encoding="utf-8")
+        helper = bootstrap.split("bool CheckpointSourceWithoutMigration(", 1)[1]
+        helper = helper.split("void DeleteSqliteSidecars(", 1)[0]
+        self.assertLess(helper.index("PRAGMA main.journal_mode;"), helper.index("sqlite3_wal_checkpoint_v2"))
+        self.assertIn("return CheckpointResult == SQLITE_OK", helper)
+        promotion = bootstrap.rsplit("if (!CheckpointSourceWithoutMigration(", 1)[1]
+        self.assertLess(promotion.index("return false;"), promotion.index("DeleteSqliteSidecars(AbsoluteDatabasePath)"))
+
+        # Separate fresh migration handle, with no writes to the source before
+        # checkpoint. An older reader leaves committed state in the WAL.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "legacy.db"
+            writer = sqlite3.connect(path, timeout=0)
+            reader = sqlite3.connect(path, timeout=0)
+            checkpointer = sqlite3.connect(path, timeout=0)
+            try:
+                writer.execute("PRAGMA journal_mode=WAL")
+                writer.execute("CREATE TABLE state (id INTEGER)")
+                self.assertEqual(writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0], 0)
+                reader.execute("BEGIN")
+                reader.execute("SELECT id FROM state").fetchall()
+                writer.execute("INSERT INTO state VALUES (1)")
+                writer.commit()
+
+                self.assertEqual(checkpointer.execute("PRAGMA main.journal_mode;").fetchone(), ("wal",))
+                self.assertEqual(checkpointer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0], 1)
+                self.assertGreater(path.with_name("legacy.db-wal").stat().st_size, 0)
+                reader.rollback()
+                self.assertEqual(checkpointer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0], 0)
+                self.assertEqual(checkpointer.execute("SELECT id FROM state").fetchall(), [(1,)])
+            finally:
+                checkpointer.close()
+                reader.close()
+                writer.close()
+
     def test_checkpoint_pragma_busy_row_requires_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "canonical.db"

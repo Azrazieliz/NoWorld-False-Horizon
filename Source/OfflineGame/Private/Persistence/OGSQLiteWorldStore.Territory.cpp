@@ -85,37 +85,23 @@ bool FOGSQLiteWorldStore::UpsertTerritory(
         return false;
     }
 
-    const bool bOwnTransaction =
-        !bTransactionActive;
-
-    if (bOwnTransaction &&
-        !BeginTransaction(OutError))
+    // The entity revision, Territory row and both Location projections are
+    // one mutation. Nested callers may handle a rejection and still commit.
+    if (!BeginTransaction(OutError))
     {
         return false;
     }
 
-    auto Fail =
-        [this, bOwnTransaction, &OutError](
-            const FString& Error)
+    auto Fail = [this, &OutError](const FString& Error)
+    {
+        OutError = Error;
+        FString RollbackError;
+        if (!RollbackTransaction(RollbackError))
         {
-            OutError = Error;
-
-            if (bOwnTransaction)
-            {
-                FString RollbackError;
-                RollbackTransaction(
-                    RollbackError);
-
-                if (!RollbackError.IsEmpty())
-                {
-                    OutError += FString::Printf(
-                        TEXT(" | Rollback error: %s"),
-                        *RollbackError);
-                }
-            }
-
-            return false;
-        };
+            OutError += TEXT(" | Rollback error: ") + RollbackError;
+        }
+        return false;
+    };
 
     FString EntityError;
     if (!UpsertEntity(
@@ -261,13 +247,9 @@ bool FOGSQLiteWorldStore::UpsertTerritory(
         return Fail(RelationError);
     }
 
-    if (bOwnTransaction &&
-        !CommitTransaction(OutError))
+    if (!CommitTransaction(OutError))
     {
-        FString RollbackError;
-        RollbackTransaction(
-            RollbackError);
-        return false;
+        return Fail(FString(OutError));
     }
 
     return true;

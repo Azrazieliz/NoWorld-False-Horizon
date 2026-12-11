@@ -49,6 +49,72 @@ bool PrepareRulerAndLocation(
 }
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FOGTerritoryWriterNestedAtomicityTest,
+    "OfflineGame.WorldState.Territory.RejectedMainWriteRollsBackOnlyItsOwnFrame",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FOGTerritoryWriterNestedAtomicityTest::RunTest(const FString&)
+{
+    const FString Directory = MakeTerritoryTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory, true);
+    FOGSQLiteWorldStore Store;
+    FString Error;
+    if (!TestTrue(TEXT("Open canonical store"), Store.Open(FPaths::Combine(Directory, TEXT("territories.db")), Error)))
+        return false;
+    const auto Ruler = FOGEntityId::NewId(), MainLocation = FOGEntityId::NewId(), OtherLocation = FOGEntityId::NewId();
+    if (!TestTrue(TEXT("Prepare Ruler and root locations"),
+        PrepareRulerAndLocation(Store, Ruler, MainLocation, Error) &&
+        PrepareRulerAndLocation(Store, Ruler, OtherLocation, Error))) return false;
+
+    FOGTerritoryRecord Main;
+    Main.TerritoryId = FOGEntityId::NewId();
+    Main.RulerId = Ruler;
+    Main.RootLocationId = MainLocation;
+    Main.bMainTerritory = true;
+    Main.ControlState = TEXT("controlled");
+    auto Holding = Main;
+    Holding.TerritoryId = FOGEntityId::NewId();
+    Holding.RootLocationId = OtherLocation;
+    Holding.bMainTerritory = false;
+    if (!TestTrue(TEXT("Persist Main Territory and ordinary holding"),
+        Store.UpsertTerritory(Main, 1, Error) && Store.UpsertTerritory(Holding, 1, Error))) return false;
+
+    bool bFound = false;
+    FName Kind;
+    FString State;
+    int64 RevisionBefore = 0;
+    if (!TestTrue(TEXT("Read original holding revision"),
+        Store.TryReadEntity(Holding.TerritoryId, bFound, Kind, State, RevisionBefore, Error) && bFound)) return false;
+    const auto RejectedId = FOGEntityId::NewId(), UnrelatedId = FOGEntityId::NewId();
+    auto Rejected = Holding;
+    Rejected.TerritoryId = RejectedId;
+    Rejected.bMainTerritory = true;
+    Holding.bMainTerritory = true;
+    if (!TestTrue(TEXT("Stage unrelated parent change"),
+        Store.BeginTransaction(Error) && Store.UpsertEntity(UnrelatedId, TEXT("ruler"), 2, TEXT("{}"), Error))) return false;
+    TestFalse(TEXT("Reject a second Main Territory"), Store.UpsertTerritory(Rejected, 2, Error));
+    TestFalse(TEXT("Reject promotion to a second Main Territory"), Store.UpsertTerritory(Holding, 2, Error));
+    if (!TestTrue(TEXT("Parent change still commits"), Store.CommitTransaction(Error))) return false;
+
+    int64 RevisionAfter = 0;
+    TestTrue(TEXT("No rejected Territory entity leaked"),
+        Store.TryReadEntity(RejectedId, bFound, Kind, State, RevisionAfter, Error) && !bFound);
+    TestTrue(TEXT("Holding revision did not change"),
+        Store.TryReadEntity(Holding.TerritoryId, bFound, Kind, State, RevisionAfter, Error) &&
+        bFound && RevisionAfter == RevisionBefore);
+    FOGTerritoryRecord Persisted;
+    TestTrue(TEXT("Rejected promotion leaves a normal holding"),
+        Store.TryReadTerritory(Holding.TerritoryId, bFound, Persisted, Error) && bFound && !Persisted.bMainTerritory);
+    TestTrue(TEXT("Parent entity survives both rejections"),
+        Store.TryReadEntity(UnrelatedId, bFound, Kind, State, RevisionAfter, Error) && bFound);
+
+    Store.Close();
+    IFileManager::Get().DeleteDirectory(*Directory, false, true);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FOGDomainCoreCaptureBreakTest,
     "OfflineGame.WorldState.DomainCore.CaptureRequiresIntactCore",

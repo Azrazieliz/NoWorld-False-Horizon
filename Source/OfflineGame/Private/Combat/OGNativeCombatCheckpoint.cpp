@@ -164,7 +164,8 @@ public:
             return false;
         if (Interval==0) return E.NextWorldTickMilliseconds==-1;
         if (E.NextWorldTickMilliseconds==-1)
-            return bFinite && E.ExpiresAtWorldMilliseconds-Now<Interval;
+            return bFinite ? E.ExpiresAtWorldMilliseconds-Now<Interval :
+                Interval>MAX_int64-Now; // Last representable tick already committed.
         return E.NextWorldTickMilliseconds>=Now && E.NextWorldTickMilliseconds-Now<=Interval &&
             (!bFinite || E.NextWorldTickMilliseconds<=E.ExpiresAtWorldMilliseconds);
     }

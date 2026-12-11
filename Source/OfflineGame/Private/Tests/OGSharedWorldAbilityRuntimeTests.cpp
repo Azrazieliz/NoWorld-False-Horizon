@@ -15,7 +15,7 @@ struct FSharedWorldFixture
     FOGWorldAbilitySpecification World;
     bool Granted=true,AuthorityAvailable=true;
     bool Open(EOGWorldAbilityCostTiming Cost=EOGWorldAbilityCostTiming::AcceptedStart,bool Refund=false,bool WithEffect=false,bool WithExtraTarget=false,bool WithCapability=false,
-        int64 Duration=1000,int64 Cooldown=1500,int64 EffectInterval=200)
+        int64 Duration=1000,int64 Cooldown=1500,int64 EffectInterval=200,bool EncounterEffect=false)
     {
         FOGCombatUnitState Source,Target; Source.UnitEntityId=A; Target.UnitEntityId=B;
         Source.IdentityId=WorldTestId(TEXT("source")); Target.IdentityId=WorldTestId(TEXT("target"));
@@ -51,7 +51,8 @@ struct FSharedWorldFixture
             FOGNativeEffectDefinition Effect; Effect.Effect.EffectId=WorldTestId(TEXT("periodic"));
             Effect.Effect.FamilyId=WorldTestId(TEXT("periodic_family")); Effect.Effect.MechanicKind=TEXT("periodic_hp");
             Effect.Effect.RulePriority.SourceRuleId=Effect.Effect.EffectId;
-            Effect.Effect.Lifetime.Kind=EOGEffectLifetimeKind::RealTimeMilliseconds; Effect.Effect.Lifetime.Magnitude=600;
+            Effect.Effect.Lifetime.Kind=EncounterEffect?EOGEffectLifetimeKind::Encounter:EOGEffectLifetimeKind::RealTimeMilliseconds;
+            Effect.Effect.Lifetime.Magnitude=EncounterEffect?0:600;
             Effect.Mechanic=EOGNativeEffectMechanic::PeriodicDamage; Effect.FlatMagnitude=FOGLargeNumber::FromInt64(5);
             Effect.WorldTickIntervalMilliseconds=EffectInterval; Effect.OriginalSourceReference=TEXT("isolated real-time fixture");
             if (!Battle.RegisterNativeEffect(Effect,Error)) return false;
@@ -380,6 +381,36 @@ bool FOGWorldClockEndpointTest::RunTest(const FString&)
     const auto Sequence=Restored.GetLog().GetNextSequence();
     TestTrue(TEXT("An empty endpoint can be advanced idempotently"),Restored.AdvanceWorldCombatClock(MAX_int64,F.Error));
     TestEqual(TEXT("Endpoint events cannot replay"),Restored.GetLog().GetNextSequence(),Sequence);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGWorldClockPermanentPeriodicEndpointTest,
+    "OfflineGame.Combat.World.PermanentPeriodicEffectCommitsLastRepresentableTick",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGWorldClockPermanentPeriodicEndpointTest::RunTest(const FString&)
+{
+    FSharedWorldFixture F;
+    if (!F.Open(EOGWorldAbilityCostTiming::AcceptedStart,false,true,false,false,700,700,200,true)) return false;
+    const int64 Start=MAX_int64-700;
+    const auto Root=F.Root();
+    if (!F.Battle.AdvanceWorldCombatClock(Start,F.Error) || !F.Battle.BeginWorldAbility(Root,F.Error)) return false;
+    for (int32 I=0;I<3;++I)
+        if (!F.Battle.AdvanceWorldCombatClock(Start+100+I*200,F.Error) ||
+            !F.Battle.ApplyWorldAbilityStep(Root.ActionId,I,{F.B},F.Error)) return false;
+    if (!TestTrue(TEXT("A present tick is not rolled back because its successor cannot be represented"),
+        F.Battle.AdvanceWorldCombatClock(MAX_int64,F.Error))) { AddError(F.Error); return false; }
+    TestTrue(TEXT("All three eligible ticks and contacts committed"),
+        F.Battle.GetState().Units[1].CurrentHp==FOGLargeNumber::FromInt64(55));
+    TestEqual(TEXT("Encounter-lifetime effect is not destroyed"),F.Battle.GetState().Units[1].NativeEffects.Num(),1);
+    TestEqual(TEXT("No fabricated or saturated successor is scheduled"),
+        F.Battle.GetNextNativeWorldEffectTime(),int64(-1));
+    TArray<uint8> Bytes;
+    if (!TestTrue(TEXT("Terminal periodic state can be checkpointed"),F.Battle.ExportNativeCheckpoint(Bytes,F.Error))) return false;
+    FOGTurnBattle Recovered;
+    if (!Recovered.RestoreNativeCheckpoint(Bytes,{},F.Error)) return false;
+    const auto Sequence=Recovered.GetLog().GetNextSequence();
+    TestTrue(TEXT("Recovered endpoint advances with no replay"),Recovered.AdvanceWorldCombatClock(MAX_int64,F.Error));
+    TestEqual(TEXT("Terminal tick never repeats"),Recovered.GetLog().GetNextSequence(),Sequence);
     return true;
 }
 

@@ -1,4 +1,5 @@
 #include "Combat/OGTurnBattle.h"
+#include "Math/OGCheckedCombatClock.h"
 
 bool FOGTurnBattle::ValidateNativeWorldEffectTiming(const FOGNativeEffectDefinition& D,FString& Error) const
 {
@@ -50,17 +51,15 @@ bool FOGTurnBattle::ProcessNativeWorldEffectClock(int64 At,FString& Error)
         const int64 Interval=Instance.WorldTickIntervalMilliseconds;
         if (Interval<=0)
         { Error=TEXT("World periodic interval is invalid."); return false; }
-        // A finite effect's final tick must commit even when a hypothetical
-        // subsequent tick would be past expiry or outside the clock domain.
-        if (Instance.ExpiresAtWorldMilliseconds>=0 &&
-            Interval>Instance.ExpiresAtWorldMilliseconds-Instance.NextWorldTickMilliseconds)
+        // Commit this due tick even when the next one is beyond expiry or
+        // beyond the current clock representation. Keep the effect itself;
+        // never saturate a successor into a duplicate at the clock endpoint.
+        int64 Next=0;
+        if (!OGCheckedCombatClock::TryAdd(Instance.NextWorldTickMilliseconds,Interval,Next) ||
+            (Instance.ExpiresAtWorldMilliseconds>=0 && Next>Instance.ExpiresAtWorldMilliseconds))
             Stored->NextWorldTickMilliseconds=-1;
         else
-        {
-            if (Interval>MAX_int64-Instance.NextWorldTickMilliseconds)
-            { Error=TEXT("World periodic interval is exhausted."); return false; }
-            Stored->NextWorldTickMilliseconds+=Interval;
-        }
+            Stored->NextWorldTickMilliseconds=Next;
         if (Target->IsAlive() && Target->Presence!=EOGCombatPresence::Removed)
         {
             FOGLargeNumber Amount;

@@ -272,27 +272,20 @@ bool CheckpointSourceWithoutMigration(
         return false;
     }
 
-    char* ErrorMessage = nullptr;
-    const int32 CheckpointResult = sqlite3_exec(
-        Database,
-        "PRAGMA wal_checkpoint(TRUNCATE);",
-        nullptr,
-        nullptr,
-        &ErrorMessage);
+    // Initialize the pager on this fresh, migration-free handle. Without a
+    // read, the C checkpoint API can report OK without detecting an active WAL.
+    const int32 JournalModeResult = sqlite3_exec(
+        Database, "PRAGMA main.journal_mode;", nullptr, nullptr, nullptr);
+    const int32 CheckpointResult = JournalModeResult == SQLITE_OK
+        ? sqlite3_wal_checkpoint_v2(
+            Database, "main", SQLITE_CHECKPOINT_TRUNCATE, nullptr, nullptr)
+        : JournalModeResult;
 
     if (CheckpointResult != SQLITE_OK)
     {
-        const FString Detail = ErrorMessage
-            ? UTF8_TO_TCHAR(ErrorMessage)
-            : UTF8_TO_TCHAR(sqlite3_errmsg(Database));
         OutError = FString::Printf(
-            TEXT("Failed to checkpoint source database before promotion: %s"),
-            *Detail);
-    }
-
-    if (ErrorMessage)
-    {
-        sqlite3_free(ErrorMessage);
+            TEXT("Failed to checkpoint source database before promotion (%d): %s"),
+            CheckpointResult, UTF8_TO_TCHAR(sqlite3_errmsg(Database)));
     }
 
     sqlite3_close_v2(Database);
