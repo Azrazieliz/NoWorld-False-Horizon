@@ -63,6 +63,20 @@ struct OFFLINEGAME_API FOGResolvedEncounterParticipant
     UPROPERTY(EditAnywhere,BlueprintReadWrite) bool bWorldActive=true;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) bool bTeamLeader=false;
 };
+/** Explicit encounter-requestable transition, with no universal player mode toggle. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGEncounterCombatPhaseEdge
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId EdgeId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString OriginalSourceReference;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGCombatExecutionMode From=EOGCombatExecutionMode::Turn;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGCombatExecutionMode To=EOGCombatExecutionMode::World;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId BossIdentityId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId BossVersionId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId CompletedSkillId;
+};
+
 UCLASS(BlueprintType)
 class OFFLINEGAME_API UOGNativeEncounterDefinition : public UOGReusableDefinition
 {
@@ -72,6 +86,7 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString OriginalSourceReference;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGCombatExecutionMode Mode=EOGCombatExecutionMode::Turn;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGEncounterRolePlan> Roles;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGEncounterCombatPhaseEdge> CombatPhaseEdges;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGDefinitionReference RankRules;
     /** Optional strategic commands granted by this encounter. Slot order is persistent. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> RulerCommands;

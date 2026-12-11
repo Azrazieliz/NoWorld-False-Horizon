@@ -242,6 +242,16 @@ bool ApplyTraining(IOGWorldStore& Store, const FOGProjectRecord& Project,
     return true;
 }
 
+bool ProjectPhaseFinishedBy(const FOGProjectPhaseRecord& Work, const FOGEntityId& ProjectId, int64 Cutoff)
+{
+    if (Work.ProjectId != ProjectId || Work.ResolveWorldTick > Cutoff) return false;
+    if (Work.Status == TEXT("completed") && Work.ProgressBps == 10000) return true;
+    if (Work.Status != TEXT("skipped")) return false;
+    FOGProjectPhasePlan WorkPlan;
+    FString PlanError;
+    return FOGProjectPhasePlan::ReadFrom(Work.PayloadJson, WorkPlan, PlanError) && WorkPlan.bOptional;
+}
+
 bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Project,
     FOGProjectPhaseRecord& Phase, const FOGProjectPhasePlan& Plan,
     const TArray<FOGProjectPhaseRecord>& Phases, const TMap<FOGContentId, int32>& PhaseIndices,
@@ -264,11 +274,21 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
 
     if (Unmet.IsEmpty() && !Plan.RequiredFacilityOrders.IsEmpty())
     {
+        // Old completion at this location is not present authority over
+        // a worksite that may have been captured or become contested.
+        bool bSecured = false;
+        if (!FOGTerritoryControlService(Store).HasSecuredControlAtLocation(
+                Project.LocationId, Project.OwnerEntityId, FOGEntityId(), Phase.ResolveWorldTick,
+                bSecured, Error)) return false;
+        if (!bSecured)
+            Unmet = TEXT("The Project location no longer has secured control for local facility work.");
         TArray<FOGProjectRecord> LocalOrders;
-        if (!FOGProjectService(Store).ListOwnedProjects(Project.OwnerEntityId, Project.LocationId, LocalOrders, Error))
+        if (bSecured &&
+            !FOGProjectService(Store).ListOwnedProjects(Project.OwnerEntityId, Project.LocationId, LocalOrders, Error))
             return false;
         for (const FOGContentId& Facility : Plan.RequiredFacilityOrders)
         {
+            if (!Unmet.IsEmpty()) break;
             bool bProven = false;
             for (const FOGProjectRecord& Order : LocalOrders)
             {
@@ -283,14 +303,7 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
                 if (!Store.ListProjectPhases(Order.ProjectId, FacilityPhases, Error)) return false;
                 bProven = !FacilityPhases.ContainsByPredicate([&](const auto& Work)
                 {
-                    if (!(Work.ProjectId == Order.ProjectId &&
-                          Work.ResolveWorldTick <= Phase.ResolveWorldTick)) return true;
-                    if (Work.Status == TEXT("completed") && Work.ProgressBps == 10000) return false;
-                    if (Work.Status != TEXT("skipped")) return true;
-                    FOGProjectPhasePlan WorkPlan;
-                    FString PlanError;
-                    return !FOGProjectPhasePlan::ReadFrom(Work.PayloadJson, WorkPlan, PlanError) ||
-                        !WorkPlan.bOptional;
+                    return !ProjectPhaseFinishedBy(Work, Order.ProjectId, Phase.ResolveWorldTick);
                 });
                 if (bProven) break;
             }
@@ -660,8 +673,13 @@ bool FOGProjectService::RefreshProject(
         {
             if (Project.ResolveWorldTick <= Project.StartWorldTick || CurrentWorldTick >= Project.ResolveWorldTick)
             {
-                Project.ProgressBps = 10000;
-                Project.Status = EOGProjectStatus::Completed;
+                const bool bFinishedWork = !Phases.ContainsByPredicate([&](const auto& Phase)
+                    { return !ProjectPhaseFinishedBy(Phase, ProjectId, CurrentWorldTick); });
+                if (bFinishedWork)
+                {
+                    Project.ProgressBps = 10000;
+                    Project.Status = EOGProjectStatus::Completed;
+                }
             }
             else if (CurrentWorldTick <= Project.StartWorldTick)
                 Project.ProgressBps = 0;
@@ -702,6 +720,12 @@ bool FOGProjectService::SetProjectPhase(
         return false;
     }
 
+    if (Phase.StartWorldTick < Project.StartWorldTick || Phase.ResolveWorldTick < Phase.StartWorldTick ||
+        Phase.ResolveWorldTick > Project.ResolveWorldTick)
+    {
+        OutError = TEXT("Project phase timing must be within the issued Project window.");
+        return false;
+    }
     FOGProjectPhasePlan Incoming;
     if (!FOGProjectPhasePlan::ReadFrom(Phase.PayloadJson, Incoming, OutError)) return false;
     TArray<FOGProjectPhaseRecord> Existing;
@@ -719,9 +743,7 @@ bool FOGProjectService::SetProjectPhase(
     }
     if (Incoming.Training.IsConfigured() &&
         (Project.Status != EOGProjectStatus::Active || Phase.Status != TEXT("planned") ||
-         Phase.ProgressBps != 0 || Phase.StartWorldTick < Project.StartWorldTick ||
-         Phase.ResolveWorldTick < Phase.StartWorldTick || Phase.ResolveWorldTick <= Project.StartWorldTick ||
-         Phase.ResolveWorldTick > Project.ResolveWorldTick ||
+         Phase.ProgressBps != 0 || Phase.ResolveWorldTick <= Project.StartWorldTick ||
          Incoming.Training.MinimumAssignmentWorldTicks > Phase.ResolveWorldTick - Phase.StartWorldTick))
     {
         OutError = TEXT("Training must be issued as a new phase with an achievable authored assignment duration.");

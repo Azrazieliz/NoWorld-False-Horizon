@@ -479,8 +479,9 @@ private:
     bool QueryNativeSourceCapabilities(const FOGCombatUnitState& Source,const FOGContentId& Skill,bool& Allowed,FString& Error) const;
     TMap<FString,FOGCombatResourceSpecification> NativeResourceSpecifications;
     TMap<FOGEntityId,int64> NativeOwnerActions;
-    // At most one immutable earlier completion witness per actually executed Unit/Skill.
+    // Most recent real completion witness per actually executed Unit/Skill.
     TMap<FOGEntityId,TMap<FOGContentId,int64>> NativeCompletedSkills;
+    int64 NativePhaseStartSequence=0;
     TMap<FString,int64> NativeAbilityReadyActions;
     const FOGNativeAbilityDefinition* FindNativeAbility(const FOGCombatUnitState& Source,const FOGContentId& Skill) const;
     /** Shared living-target/allegiance rule; only a proven reserve reaction may target its own source. */

@@ -187,6 +187,7 @@ bool FOGTurnBattle::SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString
         I.NextWorldTickMilliseconds=Interval>0?State.WorldElapsedMilliseconds+Interval:-1;
     }
     if (!TryAdvanceNativeAbilityRevision()) { Error=TEXT("Native ability revision exhausted."); return false; }
+    NativePhaseStartSequence=Log.GetNextSequence();
     LastNativeReactions.Reset(); return true;
 }
 bool FOGTurnBattle::CanBeginWorldAbility(const FOGResolvedCombatAction& Root,FString& Error) const

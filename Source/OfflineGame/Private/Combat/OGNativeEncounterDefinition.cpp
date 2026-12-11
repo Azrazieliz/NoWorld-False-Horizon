@@ -95,6 +95,16 @@ bool UOGNativeEncounterDefinition::ValidateDefinition_Implementation(FString& Er
         CanonicalIdentityField.IsNone() || CanonicalVersionField.IsNone() ||
         static_cast<uint8>(Mode)>static_cast<uint8>(EOGCombatExecutionMode::World))
     { Error=TEXT("Encounter plans require original source, roles, canonical field contracts and a supported mode."); return false; }
+    TSet<FOGContentId> PhaseIds;
+    for (const auto& Edge:CombatPhaseEdges)
+    {
+        if (!Edge.EdgeId.IsValid() || PhaseIds.Contains(Edge.EdgeId) || Edge.OriginalSourceReference.TrimStartAndEnd().IsEmpty() ||
+            Edge.From==Edge.To || static_cast<uint8>(Edge.From)>static_cast<uint8>(EOGCombatExecutionMode::World) ||
+            static_cast<uint8>(Edge.To)>static_cast<uint8>(EOGCombatExecutionMode::World) ||
+            !Edge.BossIdentityId.IsValid() || !Edge.BossVersionId.IsValid() || !Edge.CompletedSkillId.IsValid())
+        { Error=TEXT("Hybrid combat phase edges require unique sourced IDs, exact boss and skill, and distinct modes."); return false; }
+        PhaseIds.Add(Edge.EdgeId);
+    }
     TSet<FName> Names; TSet<int32> Teams;
     for (const auto& R:Roles)
     {

@@ -20,7 +20,8 @@ namespace
 // v7 admits distinct temporary HP/overheal layers without changing nominal vitality.
 // v8 records explicitly scoped specialized passive-action bindings.
 // v9 uses the same payload but requires live-authored effect clock invariants.
-constexpr int32 CheckpointVersion=11;
+constexpr int32 CheckpointVersion=12;
+constexpr int32 NativeCombatPhaseBoundaryVersion=12;
 constexpr int32 NativePriorSkillHistoryVersion=11;
 constexpr int32 CrossSourceStackOwnershipVersion=10;
 constexpr int32 ExactEffectClockVersion=9;
@@ -142,6 +143,7 @@ public:
         if (Version>=5) F.Map(B.NativeAbilityAssetPaths);
         if (Version>=NativePriorSkillHistoryVersion)
             F.MapWith(B.NativeCompletedSkills,[&](auto& History){ F.Map(History); });
+        if (Version>=NativeCombatPhaseBoundaryVersion) F.Field(B.NativePhaseStartSequence);
         return !Archive.IsError();
     }
     static bool HasExactEffectClock(const FOGTurnBattle& B,const FOGCombatUnitState& Target,
@@ -567,6 +569,7 @@ public:
                 E.PayloadJson!=TEXT("{\"world_action_cancelled_owner_action\":true}"))
                 ResolvedSkillReceipts.Add(E.Sequence,&E);
         }
+        if (B.NativePhaseStartSequence<0 || B.NativePhaseStartSequence>B.Log.NextSequence) return Bad();
         TSet<int64> ClaimedSkillReceipts;
         for (const auto& OwnerHistory:B.NativeCompletedSkills)
         {

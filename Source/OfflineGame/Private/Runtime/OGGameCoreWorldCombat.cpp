@@ -1,6 +1,8 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
+#include "Combat/OGNativeEncounterDefinition.h"
+#include "Content/OGDefinitionLibrary.h"
 #include "Combat/OGWorldAbilityExecutionComponent.h"
 #include "Combat/OGCombatActionJournal.h"
 #include "Combat/OGCombatVitalityService.h"
@@ -74,13 +76,14 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     ReleaseCompletedEncounterDefinitions();
     return true;
 }
-bool UOGGameCoreSubsystem::SetOwnedCombatExecutionMode(EOGCombatExecutionMode Mode,FString& Error)
+bool UOGGameCoreSubsystem::SetOwnedCombatExecutionMode(const FOGContentId& PhaseEdgeId,FString& Error)
 {
     Error.Reset();
     if (!IsInGameThread() || bSubmittingNativeAction || !bCoreReady || bReleasingCanonicalRuntime || !OwnedLuminousTurnBattle)
     { Error=TEXT("No live canonical encounter is available."); return false; }
     if (bNativeRecoveryAwaitingWorld) { Error=TEXT("Recovered World encounter is reconnecting its native bodies."); return false; }
-    if (OwnedLuminousTurnBattle->GetState().ExecutionMode==Mode) return true;
+    EOGCombatExecutionMode RequestedMode;
+    if (!ResolveOwnedCombatPhaseEdge(*OwnedLuminousTurnBattle,PhaseEdgeId,RequestedMode,Error)) return false;
     const auto Encounter=OwnedLuminousTurnBattle->GetState().BattleId;
     if (OwnedLuminousTurnBattle->GetState().ExecutionMode==EOGCombatExecutionMode::World)
     {
@@ -92,10 +95,15 @@ bool UOGGameCoreSubsystem::SetOwnedCombatExecutionMode(EOGCombatExecutionMode Mo
             OwnedLuminousTurnBattle->GetState().Status!=EOGTurnBattleStatus::Running)
         { Error=TEXT("The original World phase ended while settling its gameplay clock."); return false; }
     }
-    if (!CanSetOwnedCombatExecutionMode(Mode,Error)) return false;
+    if (!CanSetOwnedCombatExecutionMode(PhaseEdgeId,Error)) return false;
     TGuardValue<bool> Guard(bSubmittingNativeAction,true);
     if (!ExecuteWorldCombatMutation(TEXT("combat.world_mode_changed"),nullptr,INDEX_NONE,false,
-        [Mode](FOGTurnBattle& Candidate,FString& E){return Candidate.SetExecutionMode(Mode,E);},Error)) return false;
+        [&](FOGTurnBattle& Candidate,FString& E)
+        {
+            EOGCombatExecutionMode Target;
+            return ResolveOwnedCombatPhaseEdge(Candidate,PhaseEdgeId,Target,E) && Target==RequestedMode &&
+                Candidate.SetExecutionMode(Target,E);
+        },Error)) return false;
     LastWorldCombatSeconds=-1; WorldCombatFractionalMilliseconds=0; return true;
 }
 bool UOGGameCoreSubsystem::BeginOwnedWorldAbility(const UOGWorldAbilityExecutionComponent& Runner,
@@ -276,11 +284,39 @@ bool UOGGameCoreSubsystem::ValidateOwnedWorldParticipants(const FOGTurnBattleSta
     if (OwnedActive>3) { Error=TEXT("World Mode requires the protagonist and at most two companions."); return false; }
     return true;
 }
-bool UOGGameCoreSubsystem::CanSetOwnedCombatExecutionMode(EOGCombatExecutionMode Mode,FString& Error) const
+bool UOGGameCoreSubsystem::ResolveOwnedCombatPhaseEdge(const FOGTurnBattle& Battle,const FOGContentId& PhaseEdgeId,
+    EOGCombatExecutionMode& OutMode,FString& Error) const
+{
+    const auto& State=Battle.GetState();
+    auto* Library=UOGDefinitionLibrary::Get();
+    const auto* Definition=Library && State.EncounterDefinitionId.IsValid()?
+        Cast<UOGNativeEncounterDefinition>(Library->Resolve(TEXT("encounter"),State.EncounterDefinitionId)):nullptr;
+    const auto* Edge=Definition?Definition->CombatPhaseEdges.FindByPredicate([&](const auto& Candidate)
+    { return Candidate.EdgeId==PhaseEdgeId; }):nullptr;
+    if (!PhaseEdgeId.IsValid() || !Definition || !Definition->ValidateDefinition(Error) ||
+        !Edge || Edge->From!=State.ExecutionMode)
+    { if (Error.IsEmpty()) Error=TEXT("No authored transition edge grants this encounter phase change."); return false; }
+    const FOGCombatUnitState* Boss=nullptr;
+    for (const auto& Unit:State.Units)
+        if (Unit.IdentityId==Edge->BossIdentityId && Unit.SkillSet.CurrentForm==Edge->BossVersionId)
+        {
+            if (Boss) { Error=TEXT("Authored transition boss is ambiguous in this encounter."); return false; }
+            Boss=&Unit;
+        }
+    const auto* History=Boss?Battle.NativeCompletedSkills.Find(Boss->UnitEntityId):nullptr;
+    const auto* Receipt=History?History->Find(Edge->CompletedSkillId):nullptr;
+    if (!Receipt || *Receipt<Battle.NativePhaseStartSequence)
+    { Error=TEXT("The exact authored boss has not completed the transition skill in this phase."); return false; }
+    OutMode=Edge->To;
+    return true;
+}
+bool UOGGameCoreSubsystem::CanSetOwnedCombatExecutionMode(const FOGContentId& PhaseEdgeId,FString& Error) const
 {
     Error.Reset();
     if (!bCoreReady || bReleasingCanonicalRuntime || !OwnedLuminousTurnBattle)
     { Error=TEXT("No live canonical encounter is available."); return false; }
+    EOGCombatExecutionMode Mode;
+    if (!ResolveOwnedCombatPhaseEdge(*OwnedLuminousTurnBattle,PhaseEdgeId,Mode,Error)) return false;
     const auto Current=OwnedLuminousTurnBattle->GetState().ExecutionMode;
     if (Mode!=Current)
     {

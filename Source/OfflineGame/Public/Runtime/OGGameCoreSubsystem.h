@@ -197,8 +197,8 @@ public:
     bool StartOwnedNativeEncounter(const UOGNativeEncounterDefinition& Definition,
         const TArray<FOGResolvedEncounterParticipant>& Participants,const FOGEntityId& Ruler,
         FOGIdentityExclusivityContext IdentityContext,FString& Error,FName RecoveryProvider=NAME_None);
-    bool SetOwnedCombatExecutionMode(EOGCombatExecutionMode Mode,FString& Error);
-    bool CanSetOwnedCombatExecutionMode(EOGCombatExecutionMode Mode,FString& Error) const;
+    bool SetOwnedCombatExecutionMode(const FOGContentId& PhaseEdgeId,FString& Error);
+    bool CanSetOwnedCombatExecutionMode(const FOGContentId& PhaseEdgeId,FString& Error) const;
     bool CancelOwnedWorldAbility(const FOGEntityId& CastId,FString& Error);
     bool AdvanceOwnedWorldCombatTime(FString& Error);
     const FOGNativeBattleOutcome& GetLastNativeBattleOutcome() const { return LastNativeBattleOutcome; }
@@ -371,6 +371,8 @@ private:
     FOGNativeBattleOutcome LastNativeBattleOutcome;
     bool ExecuteWorldCombatMutation(FName Operation,const FOGResolvedCombatAction* Cause,
         int32 StepIndex,bool PublishRootMotion,TFunctionRef<bool(FOGTurnBattle&,FString&)> Execute,FString& Error);
+    bool ResolveOwnedCombatPhaseEdge(const FOGTurnBattle& Battle,const FOGContentId& PhaseEdgeId,
+        EOGCombatExecutionMode& OutMode,FString& Error) const;
     bool ValidateOwnedWorldParticipants(const FOGTurnBattleState& State,const FOGEntityId& Ruler,FString& Error) const;
     bool TickWorldCombat(float DeltaSeconds);
     FString LastWorldCombatClockError;

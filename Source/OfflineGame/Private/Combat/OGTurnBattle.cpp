@@ -76,7 +76,7 @@ bool FOGTurnBattle::Initialize(
     SourceCapabilities=FOGCombatSourceCapabilityResolver(); CanonicalOperations=FOGCombatCanonicalOperationExecutor();
     // Opening resource truth comes only from admitted shared specifications, never caller snapshots.
     for (auto& Unit:State.Units) { Unit.BattleResources.Reset(); Unit.NativeEffects.Reset(); }
-    NativeCompletedSkills.Reset();
+    NativeCompletedSkills.Reset(); NativePhaseStartSequence=0;
     NativeEffectDefinitions.Reset(); WorldAbilities.Reset(); WorldCasts.Reset(); WorldAbilityReadyAt.Reset(); WorldExecutionProof.Reset();
     State.WorldElapsedMilliseconds=0;
     NativeResourceSpecifications.Reset();
@@ -1010,7 +1010,7 @@ void FOGTurnBattle::RecordNativeCompletedSkill(const FOGResolvedCombatAction& Ac
 {
     if (!Action.SkillId.IsValid()) return;
     auto& History=NativeCompletedSkills.FindOrAdd(Action.SourceUnitId);
-    if (!History.Contains(Action.SkillId)) History.Add(Action.SkillId,Sequence);
+    History.Add(Action.SkillId,Sequence);
 }
 
 bool FOGTurnBattle::ChangePresenceMutating(

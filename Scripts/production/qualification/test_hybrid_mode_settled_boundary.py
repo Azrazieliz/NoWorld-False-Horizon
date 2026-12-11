@@ -19,7 +19,7 @@ class HybridModeSettledBoundaryTests(unittest.TestCase):
         setter = core.split("UOGGameCoreSubsystem::SetOwnedCombatExecutionMode", 1)[1].split(
             "UOGGameCoreSubsystem::BeginOwnedWorldAbility", 1)[0]
         self.assertLess(setter.index("AdvanceOwnedWorldCombatTime(Error)"),
-                        setter.index("CanSetOwnedCombatExecutionMode(Mode,Error)"))
+                        setter.index("CanSetOwnedCombatExecutionMode(PhaseEdgeId,Error)"))
         self.assertIn("GetState().BattleId!=Encounter", setter)
         admission = core.split("UOGGameCoreSubsystem::CanSetOwnedCombatExecutionMode", 1)[1]
         self.assertIn("WorldCombatFractionalMilliseconds>=1.0", admission)

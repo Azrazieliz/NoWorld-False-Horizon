@@ -13,8 +13,10 @@ class LocalFacilityFinishedPhases(unittest.TestCase):
         guard = src.split("if (Unmet.IsEmpty() && !Plan.RequiredFacilityOrders.IsEmpty())", 1)[1]
         guard = guard.split("if (Unmet.IsEmpty() && !Plan.RequiredAssignmentRoles.IsEmpty())", 1)[0]
         self.assertIn("Store.ListProjectPhases(Order.ProjectId, FacilityPhases, Error)", guard)
-        for marker in ('Work.ProjectId == Order.ProjectId', 'Work.ResolveWorldTick <= Phase.ResolveWorldTick',
+        self.assertIn("ProjectPhaseFinishedBy(Work, Order.ProjectId, Phase.ResolveWorldTick)", guard)
+        predicate = src.split("bool ProjectPhaseFinishedBy(", 1)[1].split("bool SettleConditionalPhase(", 1)[0]
+        for marker in ('Work.ProjectId != ProjectId', 'Work.ResolveWorldTick > Cutoff',
                        'Work.Status == TEXT("completed") && Work.ProgressBps == 10000',
-                       'Work.Status != TEXT("skipped")'):
-            self.assertIn(marker, guard)
+                       'Work.Status != TEXT("skipped")', 'WorkPlan.bOptional'):
+            self.assertIn(marker, predicate)
         self.assertIn("if (!bProven)", guard)
