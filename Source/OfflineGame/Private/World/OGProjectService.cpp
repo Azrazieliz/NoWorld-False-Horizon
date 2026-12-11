@@ -258,6 +258,7 @@ bool ProjectPhaseFinishedBy(const FOGProjectPhaseRecord& Work, const FOGEntityId
 bool VerifyProjectPhaseReceipt(IOGWorldStore& Store, const FOGProjectRecord& Project,
     const FOGProjectPhaseRecord& Phase, FString& Error)
 {
+    if (Phase.PayloadJson.TrimStartAndEnd().IsEmpty()) return true; // Legacy omitted metadata.
     TSharedPtr<FJsonObject> State;
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Phase.PayloadJson), State) || !State)
     {
@@ -319,7 +320,8 @@ bool AppendProjectPhaseReceipt(IOGWorldStore& Store, const FOGProjectRecord& Pro
         return false;
     }
     TSharedPtr<FJsonObject> State;
-    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Phase.PayloadJson), State) || !State)
+    if (Phase.PayloadJson.TrimStartAndEnd().IsEmpty()) State = MakeShared<FJsonObject>();
+    else if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Phase.PayloadJson), State) || !State)
     {
         Error = TEXT("Cannot link receipt to unreadable Project phase state.");
         return false;

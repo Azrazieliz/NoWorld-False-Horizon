@@ -22,7 +22,7 @@ const UOGInventoryStorageDefinition* ResolveStorage(const FOGInventoryContainerR
 }
 
 bool ReadOwnedItem(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& ItemId,
-    FOGItemInstanceRecord& Item,FString& Error)
+    FOGItemInstanceRecord& Item,FString& Error,TOptional<int64> AsOfWorldTick)
 {
     bool Found=false; FName Kind; FString Json; int64 Revision=0;
     if (!Ruler.IsValid() || !ItemId.IsValid() || !Store.TryReadEntity(Ruler,Found,Kind,Json,Revision,Error) ||
@@ -32,7 +32,9 @@ bool ReadOwnedItem(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntity
     if (Item.OwnerEntityId==Ruler) return true;
     FOGCharacterManifestationRecord Owner;
     if (!Store.TryReadCharacterManifestation(Item.OwnerEntityId,Found,Owner,Error)) return false;
-    if (Found && Owner.OwningRulerId==Ruler && Owner.IsLiveLifecycle()) return true;
+    if (Found && Owner.ManifestationId==Item.OwnerEntityId && Owner.OwningRulerId==Ruler &&
+        Owner.IsLiveLifecycle() && Owner.AcquisitionWorldTick>=0 &&
+        (!AsOfWorldTick.IsSet() || Owner.AcquisitionWorldTick<=AsOfWorldTick.GetValue())) return true;
     Error=TEXT("Only the Ruler's inventory and active owned characters may use this storage."); return false;
 }
 
@@ -103,7 +105,7 @@ bool FOGInventoryStorageService::ReadDestinations(const FOGEntityId& Ruler,const
 {
     Error.Reset(); Out.Reset();
     FOGItemInstanceRecord Owned;
-    if (!ReadOwnedItem(Store,Ruler,Item,Owned,Error)) return false;
+    if (!ReadOwnedItem(Store,Ruler,Item,Owned,Error,AsOfWorldTick)) return false;
     TArray<FOGInventoryContainerRecord> Containers;
     if (!Store.ListInventoryContainersByOwner(Owned.OwnerEntityId,Containers,Error)) return false;
     TArray<FOGInventoryStorageMove> Options;
@@ -131,7 +133,7 @@ bool FOGInventoryStorageService::ReviewPlacement(const FOGEntityId& Ruler, const
     if (bAwaitingHistory) *bAwaitingHistory=false;
     Out.Amount = UnstowedAmount;
     FOGItemInstanceRecord Item;
-    if (!ReadOwnedItem(Store,Ruler,ItemId,Item,Error)) return false;
+    if (!ReadOwnedItem(Store,Ruler,ItemId,Item,Error,AsOfWorldTick)) return false;
     FOGInventoryContainerRecord Container; bool Found=false;
     if (!Store.TryReadInventoryContainer(Destination,Found,Container,Error)) return false;
     if (!Found || Container.OwnerEntityId!=Item.OwnerEntityId)
@@ -139,6 +141,17 @@ bool FOGInventoryStorageService::ReviewPlacement(const FOGEntityId& Ruler, const
     Out.RulerId=Ruler; Out.ItemId=ItemId; Out.OwnerId=Item.OwnerEntityId; Out.Destination=Destination;
     const auto* Definition=ResolveStorage(Container);
     Out.DestinationName=Definition?Definition->DisplayName.ToString():Container.ContainerTypeId.ToString();
+    if (AsOfWorldTick.IsSet())
+    {
+        bool bAvailable=false;
+        if (!FOGPhysicalItemStack::ReadAvailableAt(Item,AsOfWorldTick.GetValue(),bAvailable,Error)) return false;
+        if (!bAvailable)
+        {
+            if (bAwaitingHistory) *bAwaitingHistory=true;
+            Out.Reason=TEXT("This item cannot prove its stock and custody at this World tick.");
+            return true;
+        }
+    }
 
     TArray<FOGContainerContentRecord> Locations;
     if (!Store.ListContainerPlacementsForItem(ItemId,Locations,Error)) return false;
@@ -358,12 +371,20 @@ bool FOGInventoryStorageService::Move(const FOGInventoryStorageMove& Reviewed,
     if (!Store.TryReadWorldEvent(Request,Found,Previous,Error)) return Rollback();
     if (Found)
     {
-        TSharedPtr<FJsonObject> Receipt; FString Token,Item,Destination;
-        if (Previous.EventType!=StorageMoveEvent || Previous.PrimaryEntity!=Reviewed.RulerId ||
+        TSharedPtr<FJsonObject> Receipt; FString Token,Item,Destination,Owner,From,Amount;
+        const FString ExpectedFrom=Reviewed.From.IsValid()?Reviewed.From.ToString():FString();
+        if (Previous.EventId!=Request || Previous.EventType!=StorageMoveEvent ||
+            Previous.PrimaryEntity!=Reviewed.RulerId || Previous.WorldTick<0 || Previous.WorldTick>Tick ||
+            !Previous.RelatedEntities.Contains(Reviewed.ItemId) ||
+            !Previous.RelatedEntities.Contains(Reviewed.Destination) ||
+            (Reviewed.From.IsValid() && !Previous.RelatedEntities.Contains(Reviewed.From)) ||
             !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Previous.PayloadJson),Receipt) || !Receipt ||
             !Receipt->TryGetStringField(TEXT("confirmation_token"),Token) || Token!=Reviewed.ConfirmationToken ||
             !Receipt->TryGetStringField(TEXT("item_id"),Item) || Item!=Reviewed.ItemId.ToString() ||
-            !Receipt->TryGetStringField(TEXT("destination_id"),Destination) || Destination!=Reviewed.Destination.ToString())
+            !Receipt->TryGetStringField(TEXT("destination_id"),Destination) || Destination!=Reviewed.Destination.ToString() ||
+            !Receipt->TryGetStringField(TEXT("owner_id"),Owner) || Owner!=Reviewed.OwnerId.ToString() ||
+            !Receipt->TryGetStringField(TEXT("from_id"),From) || From!=ExpectedFrom ||
+            !Receipt->TryGetStringField(TEXT("amount_exact"),Amount) || Amount!=LexToString(Reviewed.Amount))
         { Error=TEXT("Request ID belongs to a different storage move."); return Rollback(); }
         if (!Store.CommitTransaction(Error)) return Rollback();
         return true;
@@ -374,7 +395,7 @@ bool FOGInventoryStorageService::Move(const FOGInventoryStorageMove& Reviewed,
     { Error=Fresh.Reason.IsEmpty()?TEXT("Storage or the item changed. Review it again."):Fresh.Reason; return Rollback(); }
     FOGItemInstanceRecord Item;
     bool Available=false;
-    if (!ReadOwnedItem(Store,Fresh.RulerId,Fresh.ItemId,Item,Error) ||
+    if (!ReadOwnedItem(Store,Fresh.RulerId,Fresh.ItemId,Item,Error,TOptional<int64>(Tick)) ||
         !FOGPhysicalItemStack::ReadAvailableAt(Item,Tick,Available,Error)) return Rollback();
     if (!Available)
     { Error=TEXT("This storage move precedes the item's current physical history."); return Rollback(); }

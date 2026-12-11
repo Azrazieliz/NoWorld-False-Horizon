@@ -1,4 +1,6 @@
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
+#include "Misc/Paths.h"
+#include "Persistence/OGOpeningResumeValidation.h"
 #include "World/OGGatheringDispatch.h"
 
 #include "Engine/GameInstance.h"
@@ -78,6 +80,15 @@ bool UOGGate12RulerSessionSubsystem::CreateLocalRuler(FString& OutError)
     IOGWorldStore* Store = nullptr;
     if (!ResolveStore(Core, Store, OutError))
         return false;
+
+    const FString CanonicalPath = FPaths::Combine(
+        FPaths::ProjectSavedDir(), TEXT("OfflineGame"), TEXT("WorldState.db"));
+    if (!FOGOpeningResumeValidation::HasLiveReadableWorld(Store, CanonicalPath, true))
+    {
+        OutError = TEXT("The canonical World file is unavailable or invalid; recover it before creating a Ruler.");
+        UserFacingAvailability = OutError;
+        return false;
+    }
 
     FOGEntityId Created;
     if (!FOGGate12LocalRulerBootstrap::Create(

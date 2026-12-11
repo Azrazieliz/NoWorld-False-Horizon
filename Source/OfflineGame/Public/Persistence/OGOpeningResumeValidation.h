@@ -19,7 +19,7 @@ namespace FOGOpeningResumeValidation
         const IOGWorldStore* Store, const FString& DatabasePath,
         bool bForceIntegrityCheck = false);
 
-    // A first launch may enter Ruler setup without a world file. An existing
-    // unreadable world must instead go through recovery, never be replaced.
+    // The core creates the first World before it becomes ready. A missing
+    // or unreadable image after readiness must never authorize Ruler setup.
     OFFLINEGAME_API bool CanEnterRuler(bool bCoreReady, bool bWorldFilePresent, bool bReadableWorld);
 }

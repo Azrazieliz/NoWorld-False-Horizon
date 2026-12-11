@@ -880,4 +880,24 @@ bool FOGProjectPredecessorDeadlineTest::RunTest(const FString&)
     return bFuture && bLater && bSameTickEarlier;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGProjectPlanVersionCustodyTest,
+    "OfflineGame.WorldState.Project.AuthoredPlanVersionCustody",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGProjectPlanVersionCustodyTest::RunTest(const FString&)
+{
+    FOGProjectPhasePlan Plan;
+    FString Error;
+    TestTrue(TEXT("Omitted legacy metadata is genuinely timing-only"),
+        FOGProjectPhasePlan::ReadFrom(TEXT(""), Plan, Error) && !Plan.IsConfigured());
+    TestTrue(TEXT("A metadata-only object is genuinely timing-only"),
+        FOGProjectPhasePlan::ReadFrom(TEXT("{\"display_name\":\"Survey\"}"), Plan, Error) && !Plan.IsConfigured());
+    TestFalse(TEXT("Corrupt JSON cannot be treated as unconditional"),
+        FOGProjectPhasePlan::ReadFrom(TEXT("{\"conditional_ph"), Plan, Error));
+    TestFalse(TEXT("An unsupported conditional plan cannot become elapsed-only work"),
+        FOGProjectPhasePlan::ReadFrom(TEXT("{\"conditional_phase_v2\":{}}"), Plan, Error));
+    TestFalse(TEXT("A bad known plan could never supply a saved prerequisite"),
+        FOGProjectPhasePlan::ReadFrom(TEXT("{\"conditional_phase_v1\":null}"), Plan, Error));
+    return true;
+}
+
 #endif

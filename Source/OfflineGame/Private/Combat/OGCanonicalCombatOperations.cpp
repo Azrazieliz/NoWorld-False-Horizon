@@ -1,4 +1,5 @@
 #include "Combat/OGCanonicalCombatOperations.h"
+#include "Combat/OGCombatLog.h"
 #include "World/OGOwnedEquipmentService.h"
 #include "World/OGItemDurabilityState.h"
 #include "Progression/OGCharacterDevelopmentService.h"
@@ -14,6 +15,17 @@
 
 namespace
 {
+bool BuildOperationReceiptId(const FOGEntityId& Battle,const FOGEntityId& Action,int32 Index,
+    const FOGEntityId& Target,FOGEntityId& Out)
+{
+    const FString Key=TEXT("combat.canonical_operation|")+Battle.ToString()+TEXT("|")+Action.ToString()+
+        TEXT("|")+LexToString(Index)+TEXT("|")+Target.ToString();
+    FGuid Id;
+    if (!FGuid::ParseExact(FMD5::HashAnsiString(*Key),EGuidFormats::Digits,Id) || !Id.IsValid()) return false;
+    Out=FOGEntityId(Id);
+    return true;
+}
+
 bool ReadParticipant(IOGWorldStore& Store,const FOGCombatUnitState& Unit,TSharedPtr<FJsonObject>& State,FString& Error)
 {
     bool Found=false; FName Kind; FString Json; int64 Revision=0;
@@ -192,6 +204,35 @@ bool FOGCanonicalCombatOperations::Validate(const FOGNativeAbilityEffectOperatio
     Harmful=IsEquipmentDamage(Op); return true;
 }
 
+bool FOGCanonicalCombatOperations::ReadVerifiedReceipt(IOGWorldStore& Store,const FOGEntityId& BattleId,
+    const FOGCombatLogEvent& Log,int64 LatestTick,FOGWorldEvent& Receipt,FString& Error)
+{
+    bool Found=false;
+    if (!Store.TryReadWorldEvent(Log.CanonicalReceiptId,Found,Receipt,Error)) return false;
+    TSharedPtr<FJsonObject> Payload;
+    FString Battle,Source,Target,Skill,ActionText;
+    FGuid ActionId; double Index=-1;
+    FOGEntityId Expected;
+    if (Log.Type!=EOGCombatLogEventType::CanonicalOperationApplied || !Log.CanonicalReceiptId.IsValid() ||
+        !Found || Receipt.EventId!=Log.CanonicalReceiptId || Receipt.EventType!=TEXT("combat.canonical_operation") ||
+        Receipt.WorldTick<0 || Receipt.WorldTick>LatestTick || Receipt.PrimaryEntity!=Log.TargetUnitId ||
+        !Receipt.RelatedEntities.Contains(BattleId) || !Receipt.RelatedEntities.Contains(Log.SourceUnitId) ||
+        !Receipt.RelatedEntities.Contains(Log.TargetUnitId) ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Receipt.PayloadJson),Payload) || !Payload ||
+        !Payload->TryGetStringField(TEXT("battle_id"),Battle) || Battle!=BattleId.ToString() ||
+        !Payload->TryGetStringField(TEXT("source_unit_id"),Source) || Source!=Log.SourceUnitId.ToString() ||
+        !Payload->TryGetStringField(TEXT("target_unit_id"),Target) || Target!=Log.TargetUnitId.ToString() ||
+        !Payload->TryGetStringField(TEXT("skill_id"),Skill) || Skill!=Log.SkillId.ToString() ||
+        !Payload->TryGetStringField(TEXT("action_id"),ActionText) || !FGuid::Parse(ActionText,ActionId) || !ActionId.IsValid() ||
+        !Payload->HasTypedField<EJson::Number>(TEXT("operation_index")) ||
+        !Payload->TryGetNumberField(TEXT("operation_index"),Index) ||
+        !FMath::IsFinite(Index) || Index<0 || Index>MAX_int32 || Index!=static_cast<int32>(Index) ||
+        !BuildOperationReceiptId(BattleId,FOGEntityId(ActionId),static_cast<int32>(Index),Log.TargetUnitId,Expected) ||
+        Expected!=Log.CanonicalReceiptId)
+    { Error=TEXT("Canonical operation receipt does not match the accepted action consequence."); return false; }
+    return true;
+}
+
 bool FOGCanonicalCombatOperations::Execute(IOGWorldStore& Store,const FOGEntityId& BattleId,
     const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,FOGCombatUnitState& Target,
     const FOGNativeAbilityEffectOperation& Op,int32 Index,int64 Tick,FOGEntityId& Receipt,FString& Error,
@@ -207,12 +248,10 @@ bool FOGCanonicalCombatOperations::Execute(IOGWorldStore& Store,const FOGEntityI
     { Error=TEXT("Canonical operations require the admitted source, target and active owner transaction."); return false; }
     TSharedPtr<FJsonObject> SourceState,TargetState;
     if (!ReadParticipant(Store,Source,SourceState,Error) || !ReadParticipant(Store,Target,TargetState,Error)) return false;
-    const FString Key=TEXT("combat.canonical_operation|")+BattleId.ToString()+TEXT("|")+Action.ActionId.ToString()+
-        TEXT("|")+LexToString(Index)+TEXT("|")+Target.UnitEntityId.ToString();
-    FGuid Id;
-    if (!FGuid::ParseExact(FMD5::HashAnsiString(*Key),EGuidFormats::Digits,Id) || !Id.IsValid())
+    FOGEntityId EventId;
+    if (!BuildOperationReceiptId(BattleId,Action.ActionId,Index,Target.UnitEntityId,EventId))
     { Error=TEXT("Cannot derive canonical operation identity."); return false; }
-    const FOGEntityId EventId(Id); bool Found=false; FOGWorldEvent Previous;
+    bool Found=false; FOGWorldEvent Previous;
     if (!Store.TryReadWorldEvent(EventId,Found,Previous,Error)) return false;
     if (Found) { Error=TEXT("This authored operation was already committed for this action and target."); return false; }
     auto Payload=MakeShared<FJsonObject>();

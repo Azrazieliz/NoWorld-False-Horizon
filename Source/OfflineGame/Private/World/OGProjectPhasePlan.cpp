@@ -222,12 +222,20 @@ void FOGProjectPhasePlan::WriteTo(FJsonObject& Payload) const
 bool FOGProjectPhasePlan::ReadFrom(const FString& Payload, FOGProjectPhasePlan& Out, FString& Error)
 {
     Out = FOGProjectPhasePlan();
+    if (Payload.TrimStartAndEnd().IsEmpty()) return true; // An omitted legacy plan was timing-only.
     TSharedPtr<FJsonObject> Root;
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Payload), Root) || !Root)
     {
-        if (!Payload.Contains(PlanField)) return true;
         Error = TEXT("The saved Project phase plan could not be decoded.");
         return false;
+    }
+    for (const auto& Field : Root->Values)
+    {
+        if (Field.Key.StartsWith(TEXT("conditional_phase_"), ESearchCase::IgnoreCase) && !Field.Key.Equals(PlanField, ESearchCase::CaseSensitive))
+        {
+            Error = TEXT("The saved Project phase needs a supported authored plan version.");
+            return false;
+        }
     }
     if (!Root->HasField(PlanField)) return true;
     const TSharedPtr<FJsonObject>* Plan = nullptr;

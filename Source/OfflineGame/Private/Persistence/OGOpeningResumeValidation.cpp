@@ -37,7 +37,7 @@ bool HasLiveReadableWorld(const IOGWorldStore* Store,
 
 bool CanEnterRuler(bool bCoreReady, bool bWorldFilePresent, bool bReadableWorld)
 {
-    return bCoreReady && (!bWorldFilePresent || bReadableWorld);
+    return bCoreReady && bWorldFilePresent && bReadableWorld;
 }
 
 bool HasReadableWorld(const FString& DatabasePath, bool bForceRefresh)

@@ -77,9 +77,9 @@ bool FOGGate12OpeningResumeIntegrityTest::RunTest(const FString&)
             FOGOpeningResumeValidation::HasReadableWorld(EmptySchemaDb));
     }
 
-    // Entry is legal on first install or a healthy unowned world; it must
-    // never create/replace an existing invalid save or bypass a failed core.
-    bPassed &= TestTrue(TEXT("Fresh install may enter Ruler setup"),
+    // A real first install receives its World through Core bootstrap; once
+    // ready, an absent image signals loss, not an invitation to initialize.
+    bPassed &= TestFalse(TEXT("Ready core cannot admit Ruler setup over a missing World"),
         FOGOpeningResumeValidation::CanEnterRuler(true, false, false));
     bPassed &= TestTrue(TEXT("Healthy world without Ruler may enter setup"),
         FOGOpeningResumeValidation::CanEnterRuler(true, true, true));

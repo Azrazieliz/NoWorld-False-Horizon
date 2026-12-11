@@ -4,6 +4,7 @@
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Combat/OGNativeEncounterDefinition.h"
+#include "Combat/OGCanonicalCombatOperations.h"
 #include "Combat/OGNativeTurnAgentComponent.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -639,6 +640,13 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
     { if (Error.IsEmpty()) Error=TEXT("Encounter recovery identity differs."); return false; }
     if (!SameAdmission())
     { Error=TEXT("Canonical World changed while rebinding native recovery callbacks."); return false; }
+    for (const auto& Log:Candidate->GetLog().GetEvents())
+        if (Log.Type==EOGCombatLogEventType::CanonicalOperationApplied)
+        {
+            FOGWorldEvent Operation;
+            if (!FOGCanonicalCombatOperations::ReadVerifiedReceipt(*WorldStore,BattleId,Log,
+                Committed.WorldTick,Operation,Error)) return false;
+        }
     if (Committed.EventType==TEXT("combat.world_mode_changed"))
     {
         TSharedPtr<FJsonObject> Payload;

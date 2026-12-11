@@ -80,17 +80,13 @@ bool UOGGameCoreSubsystem::AttachCanonicalCombatEvidence(const FOGTurnBattle& Ca
             continue;
         }
         if (Log.Type!=EOGCombatLogEventType::CanonicalOperationApplied) continue;
-        bool Found=false; FOGWorldEvent Child;
+        FOGWorldEvent Child;
         if (!Log.CanonicalReceiptId.IsValid() || Seen.Contains(Log.CanonicalReceiptId))
         { Error=TEXT("Canonical operation receipt is missing or repeated."); return false; }
-        if (!WorldStore->TryReadWorldEvent(Log.CanonicalReceiptId,Found,Child,Error)) return false;
-        TSharedPtr<FJsonObject> Payload; FString Skill;
-        if (!Found || Child.EventType!=TEXT("combat.canonical_operation") || Child.WorldTick!=Event.WorldTick ||
-            Child.PrimaryEntity!=Log.TargetUnitId || !Child.RelatedEntities.Contains(Candidate.GetState().BattleId) ||
-            !Child.RelatedEntities.Contains(Log.SourceUnitId) ||
-            !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Child.PayloadJson),Payload) || !Payload ||
-            !Payload->TryGetStringField(TEXT("skill_id"),Skill) || Skill!=Log.SkillId.ToString())
-        { Error=TEXT("Canonical operation receipt does not match the accepted action consequence."); return false; }
+        if (!FOGCanonicalCombatOperations::ReadVerifiedReceipt(*WorldStore,Candidate.GetState().BattleId,Log,
+            Event.WorldTick,Child,Error)) return false;
+        if (Child.WorldTick!=Event.WorldTick)
+        { Error=TEXT("Canonical operation receipt is outside its owning action tick."); return false; }
         Seen.Add(Log.CanonicalReceiptId);
         Receipts.Add(MakeShared<FJsonValueString>(Log.CanonicalReceiptId.ToString()));
         for (const auto& Related:Child.RelatedEntities)
