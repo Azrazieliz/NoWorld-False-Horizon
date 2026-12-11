@@ -4221,6 +4221,23 @@
               "evidence_commit": "ac766303c055a3cff88c1ddb29421d1dfb40c637",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Full original range read and exact repository source traced at the pinned commit. No native or physical execution in this review."
+            },
+            {
+              "source_range": [
+                631,
+                651
+              ],
+              "responsibility": "WORLD / NUM",
+              "implementation": "Authored local-turn rational denominator division cancels factors before checked multiplication; representable exact rates are no longer rejected by temporary overflow. Existing frame retains and restores the original saved rate pair and exact epochs.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Public/Math/OGCheckedTimeProjection.h",
+                "Scripts/production/qualification/test_authored_time_rate_division.py"
+              ],
+              "remaining": "Current guarded request route is diagnostic. Production local-turn wiring and earlier piecewise historical projection remain open; no new rate or global clock rule.",
+              "evidence_commit": "606413c8de51dcf2100e9ab10fc30c32ad6129e9",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Two portable source/Fraction oracle checks passed; no Unreal."
             }
           ]
         },
@@ -7746,6 +7763,23 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Read original authority and current source. No native, physical or owner result.",
               "remaining": "Cross-body slots, persistent modifiers and evolution/generator integration remain; per-item art/tuning/natively playable results separate."
+            },
+            {
+              "source_range": [
+                706,
+                718
+              ],
+              "responsibility": "CHAR / ECON / STORE",
+              "implementation": "Atomic equipment binding requires exact lawful owner and active/grand valid Manifestation (or lawful exact non-copy owner), and guards a single instance in one physical slot. Valid updates and historical bindings retained.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Items.cpp",
+                "docs/EQUIPMENT_CATALOG.md",
+                "Scripts/production/qualification/test_equipment_binding_authority.py"
+              ],
+              "remaining": "Legal contextual permission/content requirements and native item/copy lifetime remain separate. Existing historical instances are not silently rewritten.",
+              "evidence_commit": "606413c8de51dcf2100e9ab10fc30c32ad6129e9",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Targeted SQLite raw-writer admission scenarios passed; no native run."
             }
           ]
         },
@@ -11529,6 +11563,22 @@
               "evidence_commit": "54fa99e044796fe43fd73f1fb8ec7a04b1d8b58a",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Targeted portable source test red/green; native saved-credited-event tamper fixture authored, not run."
+            },
+            {
+              "source_range": [
+                610,
+                629
+              ],
+              "responsibility": "ECON / COMBAT / STORE",
+              "implementation": "Historical deterministic reward claim proves earlier completed battle plus actual matching deterministic inventory grant receipt, equal tick and correct owner/scope. Orphan grant cannot be converted into a fresh reward. Historical evidence does not depend on current installed presentation.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatRewardDefinition.cpp",
+                "Scripts/production/qualification/test_combat_reward_replay_proof.py"
+              ],
+              "remaining": "Related integrity/legacy and actual authored reward functionality remains separately owned. No duplicate payout or new formula.",
+              "evidence_commit": "606413c8de51dcf2100e9ab10fc30c32ad6129e9",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable replay-proof regression passed; no Unreal."
             }
           ]
         },
@@ -16409,6 +16459,23 @@
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Both targeted protocol-seam tests reproduced baseline failure and passed after the repair; ten intake tests passed. No native Asterion invocation.",
               "remaining": "Windows only portable file sync plus atomic replacement; no NTFS directory/power-loss claim. Candidate evidence remains distinct from importer acceptance, package trust, compiled native assets and actual Asterion competence."
+            },
+            {
+              "source_range": [
+                753,
+                757
+              ],
+              "responsibility": "STORE",
+              "implementation": "Canonical World event writer now normalizes bytes once; absent payload becomes the same {} for both SQLite and live committed subscribers, within standalone and transaction publication. Explicit nonempty bytes retained.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.cpp",
+                "Source/OfflineGame/Private/Tests/OGCommittedEventFeedTests.cpp",
+                "Scripts/production/qualification/test_committed_event_payload.py"
+              ],
+              "remaining": "Full deterministic replay and all consumer mutations remain separately reconciled.",
+              "evidence_commit": "606413c8de51dcf2100e9ab10fc30c32ad6129e9",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable integration contract passed. Native standalone/frame feed fixture written but unexecuted."
             }
           ]
         },
@@ -16649,6 +16716,23 @@
               "evidence_commit": "f98ec09025d421f42749da9f72b0283521735fa6",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact code inspection and portable baseline, no native run."
+            },
+            {
+              "source_range": [
+                759,
+                773
+              ],
+              "responsibility": "PKG",
+              "implementation": "Optional reverse asset lookup retains stable primary key and obtains all legitimate registered same-owner alias dependency closures, deduplicated under the existing verified lease, rather than choosing an arbitrary incomplete alias. Cross-owner ambiguity still fails.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Content/OGDefinitionLibrary.cpp",
+                "Source/OfflineGame/Public/Content/OGDefinitionLibrary.h",
+                "Source/OfflineGame/Private/Tests/OGOptionalPackageClosureTests.cpp"
+              ],
+              "remaining": "All actual native consumers, separate cooked registry and engine unmount remain distinct. No change to release admission or creative definitions.",
+              "evidence_commit": "606413c8de51dcf2100e9ab10fc30c32ad6129e9",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable baseline passed; expanded optional closure native fixture unexecuted."
             }
           ]
         },
@@ -17721,6 +17805,23 @@
               "evidence_commit": "54fa99e044796fe43fd73f1fb8ec7a04b1d8b58a",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Two real SQLite migration/DML tests red/green with independent parent and revision checks."
+            },
+            {
+              "source_range": [
+                47,
+                57
+              ],
+              "responsibility": "WORLD / NUM",
+              "implementation": "Authored local-turn rational denominator division cancels factors before checked multiplication; representable exact rates are no longer rejected by temporary overflow. Existing frame retains and restores the original saved rate pair and exact epochs.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Public/Math/OGCheckedTimeProjection.h",
+                "Scripts/production/qualification/test_authored_time_rate_division.py"
+              ],
+              "remaining": "Current guarded request route is diagnostic. Production local-turn wiring and earlier piecewise historical projection remain open; no new rate or global clock rule.",
+              "evidence_commit": "606413c8de51dcf2100e9ab10fc30c32ad6129e9",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Two portable source/Fraction oracle checks passed; no Unreal."
             }
           ]
         },
@@ -18781,6 +18882,24 @@
               "evidence_commit": "05f6522967414b4aa1b30c9f569b1d81cee25358",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable actual native source wiring failed before and passed after. Expanded native fixture unexecuted."
+            },
+            {
+              "source_range": [
+                314,
+                329
+              ],
+              "responsibility": "COMBAT / MOTION",
+              "implementation": "Physical Turn staging rederives exact source/owned skill/branch semantic and rechecks at contact. Shared motion marks transient emitting generation and accepted battle action, distinguishing natural animation end from explicit stop. Existing direct headless compatibility remains.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Animation/OGSharedMotionControllerComponent.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnContactActionComponent.cpp",
+                "Source/OfflineGame/Public/Animation/OGSharedMotionControllerComponent.h",
+                "Scripts/production/qualification/test_turn_contact_motion_authority.py"
+              ],
+              "remaining": "Later mode conversion, source admission and per-character motions/fixtures remain separate; this is not native verification.",
+              "evidence_commit": "ee932655a0a049093b1f60b234db62aef51805b9",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Three portable wiring checks red/green. No native run."
             }
           ]
         },
@@ -34900,6 +35019,24 @@
               "executed_evidence": "Full pinned authority range and exact source inspected. Historical acceptance checked against https://github.com/Azrazieliz/NoWorld-False-Horizon/issues/30. No Unreal or phone validation.",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "evidence_commit": "4df8ae9a62b1dbdca1904b39cb576c735c357cef"
+            },
+            {
+              "source_range": [
+                147,
+                152
+              ],
+              "responsibility": "COMBAT / MOTION",
+              "implementation": "Physical Turn staging rederives exact source/owned skill/branch semantic and rechecks at contact. Shared motion marks transient emitting generation and accepted battle action, distinguishing natural animation end from explicit stop. Existing direct headless compatibility remains.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Animation/OGSharedMotionControllerComponent.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnContactActionComponent.cpp",
+                "Source/OfflineGame/Public/Animation/OGSharedMotionControllerComponent.h",
+                "Scripts/production/qualification/test_turn_contact_motion_authority.py"
+              ],
+              "remaining": "Later mode conversion, source admission and per-character motions/fixtures remain separate; this is not native verification.",
+              "evidence_commit": "ee932655a0a049093b1f60b234db62aef51805b9",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Three portable wiring checks red/green. No native run."
             }
           ]
         },
@@ -35119,6 +35256,24 @@
               "executed_evidence": "Full pinned authority range and exact source inspected. Historical acceptance checked against https://github.com/Azrazieliz/NoWorld-False-Horizon/issues/34. No Unreal or phone validation.",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "evidence_commit": "4df8ae9a62b1dbdca1904b39cb576c735c357cef"
+            },
+            {
+              "source_range": [
+                171,
+                176
+              ],
+              "responsibility": "COMBAT / MOTION",
+              "implementation": "Physical Turn staging rederives exact source/owned skill/branch semantic and rechecks at contact. Shared motion marks transient emitting generation and accepted battle action, distinguishing natural animation end from explicit stop. Existing direct headless compatibility remains.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Animation/OGSharedMotionControllerComponent.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnContactActionComponent.cpp",
+                "Source/OfflineGame/Public/Animation/OGSharedMotionControllerComponent.h",
+                "Scripts/production/qualification/test_turn_contact_motion_authority.py"
+              ],
+              "remaining": "Later mode conversion, source admission and per-character motions/fixtures remain separate; this is not native verification.",
+              "evidence_commit": "ee932655a0a049093b1f60b234db62aef51805b9",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Three portable wiring checks red/green. No native run."
             }
           ]
         },
@@ -41407,6 +41562,23 @@
               "evidence_commit": "ed004e8fc49028d234dc6a59aa5f772b6a9cccfb",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source guard and existing native reentrant fixture authored; no native run."
+            },
+            {
+              "source_range": [
+                789,
+                806
+              ],
+              "responsibility": "PKG",
+              "implementation": "Optional reverse asset lookup retains stable primary key and obtains all legitimate registered same-owner alias dependency closures, deduplicated under the existing verified lease, rather than choosing an arbitrary incomplete alias. Cross-owner ambiguity still fails.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Content/OGDefinitionLibrary.cpp",
+                "Source/OfflineGame/Public/Content/OGDefinitionLibrary.h",
+                "Source/OfflineGame/Private/Tests/OGOptionalPackageClosureTests.cpp"
+              ],
+              "remaining": "All actual native consumers, separate cooked registry and engine unmount remain distinct. No change to release admission or creative definitions.",
+              "evidence_commit": "606413c8de51dcf2100e9ab10fc30c32ad6129e9",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable baseline passed; expanded optional closure native fixture unexecuted."
             }
           ]
         },
