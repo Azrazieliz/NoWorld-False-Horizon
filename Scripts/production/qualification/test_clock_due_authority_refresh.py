@@ -9,7 +9,7 @@ class ClockDueAuthorityTests(unittest.TestCase):
     def test_registration_checks_existing_authored_resolver_and_scope(self):
         src = SOURCE.read_text(encoding="utf-8")
         stage = src.split("::StageDueAction(", 1)[1].split("::RegisterDueAction(", 1)[0]
-        self.assertIn("ValidateDueResolverBinding(Schedule,Key,ScopeId,OutError)", stage)
+        self.assertIn("ValidateDueResolverBinding(Store,Schedule,Key,ScopeId,OutError)", stage)
         proof = src.split("bool ValidateDueResolverBinding(", 1)[1].split(
             "bool SameDueSchedule(", 1)[0]
         self.assertIn('HasField(TEXT("resolver_key"))', proof)
@@ -24,7 +24,7 @@ class ClockDueAuthorityTests(unittest.TestCase):
         self.assertLess(body.index("Store.BeginTransaction("), body.index("Store.TryReadWorldDirectorSchedule("))
         self.assertLess(body.index("!SameDueSchedule(Current,Entry.Schedule)"),
                         body.index("Director.EvaluateOfflineCatchupGovernor("))
-        self.assertLess(body.index("ValidateDueResolverBinding(Current,Entry.Action.ResolverKey,Entry.Action.ScopeId,OutError)"),
+        self.assertLess(body.index("ValidateDueResolverBinding(Store,Current,Entry.Action.ResolverKey,Entry.Action.ScopeId,OutError)"),
                         body.index("if (!Resolver(Store,"))
         stale = body.split("!SameDueSchedule(Current,Entry.Schedule)", 1)[1].split("ValidateDueResolverBinding", 1)[0]
         self.assertIn("Store.CommitTransaction(", stale)

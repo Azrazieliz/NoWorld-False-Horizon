@@ -8,6 +8,11 @@
 
 FName FOGDispatchService::AuthoredResolverKey() { return TEXT("noworld.gathering_dispatch.v1"); }
 
+FOGContentId FOGDispatchService::AuthoredDueContentId(const FOGEntityId& DispatchId)
+{
+    return FOGContentId(TEXT("gathering_dispatch:due/") + DispatchId.ToString());
+}
+
 namespace
 {
 bool IsOwnedAuthoredDispatchPolicy(const FString& Text)
@@ -65,6 +70,43 @@ TSharedRef<FJsonObject> EncodeAdmittedDispatchPolicy(const FOGDispatchRecord& Di
     Policy->SetArrayField(TEXT("hard_constraints"),MoveTemp(ConstraintRows));
     return Policy;
 }
+}
+
+bool FOGDispatchService::VerifyAuthoredClockOwnership(
+    IOGWorldStore& Store, const FOGWorldDirectorScheduleRecord& Schedule,
+    FName Key, const FOGEntityId& ScopeId, FString& Error)
+{
+    const bool bAuthoredDeadline = Schedule.ContentId.ToString().StartsWith(TEXT("gathering_dispatch:due/"), ESearchCase::CaseSensitive);
+    if (!bAuthoredDeadline && Key != AuthoredResolverKey()) return true;
+    if (!bAuthoredDeadline || Key != AuthoredResolverKey() || !ScopeId.IsValid())
+    {
+        Error = TEXT("Authored Dispatch deadlines require their own canonical resolver and scope.");
+        return false;
+    }
+
+    TSharedPtr<FJsonObject> Provenance;
+    FString DispatchText;
+    FOGEntityId DispatchId;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Schedule.DecisionProvenanceJson), Provenance) ||
+        !Provenance || !Provenance->TryGetStringField(TEXT("dispatch_id"), DispatchText) ||
+        !FGuid::Parse(DispatchText, DispatchId.Value) || !DispatchId.IsValid() ||
+        Schedule.ContentId != AuthoredDueContentId(DispatchId))
+    {
+        Error = TEXT("Authored Dispatch deadline does not identify its canonical order.");
+        return false;
+    }
+
+    bool bFound = false;
+    FOGDispatchRecord Dispatch;
+    if (!Store.TryReadDispatch(DispatchId, bFound, Dispatch, Error)) return false;
+    if (!bFound || Dispatch.DispatchId != DispatchId || Dispatch.OwnerEntityId != ScopeId ||
+        !Schedule.bHasScheduledStartWorldTick || Dispatch.ResolveWorldTick != Schedule.ScheduledStartWorldTick ||
+        Dispatch.ResolutionSeed != Schedule.ResolutionSeed || !IsOwnedAuthoredDispatchPolicy(Dispatch.AbortPolicyJson))
+    {
+        Error = TEXT("Authored Dispatch clock scope, deadline or seed disagrees with the canonical owner order.");
+        return false;
+    }
+    return true;
 }
 
 bool FOGDispatchService::StartDispatch(

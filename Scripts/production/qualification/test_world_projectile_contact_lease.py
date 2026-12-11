@@ -13,7 +13,7 @@ class WorldProjectileContactLease(unittest.TestCase):
         self.assertNotIn("CommitProjectileContact", runner.split("private:", 1)[0])
         self.assertIn("friend class AOGNativeWorldProjectile;", runner)
         cpp = (SOURCE / "Private/Combat/OGWorldAbilityExecutionComponent.cpp").read_text()
-        self.assertIn("CommitProjectileContact(this,CastId,StepIndex,Other,Error)", cpp)
+        self.assertIn("CommitProjectileContact(this,CastId,StepIndex,Other,ContactPoint,Error)", cpp)
         gate = cpp.split("::CommitProjectileContact(", 1)[1].split("::TickComponent", 1)[0]
         self.assertIn("Projectile->Source.Get()!=this", gate)
         self.assertIn("Projectile->CastId!=Cast", gate)

@@ -9,6 +9,7 @@
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 #include "World/OGWorldTimeService.h"
+#include "World/OGDispatchService.h"
 
 namespace
 {
@@ -84,7 +85,7 @@ namespace
         { Error = FString::Printf(TEXT("Invalid clock registry ID %s."), Key); return false; }
         return true;
     }
-    bool ValidateDueResolverBinding(const FOGWorldDirectorScheduleRecord& Schedule,
+    bool ValidateDueResolverBinding(IOGWorldStore& Store, const FOGWorldDirectorScheduleRecord& Schedule,
         FName Key, const FOGEntityId& ScopeId, FString& Error)
     {
         TSharedPtr<FJsonObject> Provenance;
@@ -97,7 +98,7 @@ namespace
         if (Provenance->HasField(TEXT("owner_id")) &&
             (!ReadId(Provenance,TEXT("owner_id"),RecordedOwner,Error) || RecordedOwner!=ScopeId))
         { Error=TEXT("Due action scope disagrees with its authored Director owner."); return false; }
-        return true;
+        return FOGDispatchService::VerifyAuthoredClockOwnership(Store, Schedule, Key, ScopeId, Error);
     }
 
     bool SameDueSchedule(const FOGWorldDirectorScheduleRecord& A, const FOGWorldDirectorScheduleRecord& B)
@@ -423,12 +424,12 @@ bool FOGCanonicalClockRuntime::StageDueAction(TArray<FDueAction>& Candidate,cons
     { OutError=TEXT("Due action requires an existing Director schedule."); return false; }
     if (Schedule.Status==FName(TEXT("completed")))
     {
-        if (!ValidateDueResolverBinding(Schedule,Key,ScopeId,OutError)) return false;
+        if (!ValidateDueResolverBinding(Store,Schedule,Key,ScopeId,OutError)) return false;
         FOGWorldEvent Completion;
         return Director.ReadCanonicalCompletion(Schedule, State.CurrentWorldTick, Completion, OutError);
     }
     if ((Schedule.Status!=TEXT("scheduled") && Schedule.Status!=TEXT("active")) ||
-        !ValidateDueResolverBinding(Schedule,Key,ScopeId,OutError))
+        !ValidateDueResolverBinding(Store,Schedule,Key,ScopeId,OutError))
     { if (OutError.IsEmpty()) OutError=TEXT("Due action requires pending Director content."); return false; }
     for (const auto& Existing:Candidate)
         if (Existing.ScheduleId==ScheduleId)
@@ -516,7 +517,7 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
         if (Schedule.Status == FName(TEXT("completed")))
         {
             FOGWorldEvent Completion;
-            if (!ValidateDueResolverBinding(Schedule, Action.ResolverKey, Action.ScopeId, OutError) ||
+            if (!ValidateDueResolverBinding(Store,Schedule, Action.ResolverKey, Action.ScopeId, OutError) ||
                 !Director.ReadCanonicalCompletion(Schedule, State.CurrentWorldTick, Completion, OutError)) return false;
             Completed.Add(Action.ScheduleId);
         }
@@ -570,7 +571,7 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
             if (!Store.CommitTransaction(OutError)) return Rollback();
             return true;
         }
-        if (!ValidateDueResolverBinding(Current,Entry.Action.ResolverKey,Entry.Action.ScopeId,OutError)) return Rollback();
+        if (!ValidateDueResolverBinding(Store,Current,Entry.Action.ResolverKey,Entry.Action.ScopeId,OutError)) return Rollback();
         const FOGCanonicalDueActionResolver* FoundResolver = Resolvers.Find(Entry.Action.ResolverKey);
         if (!FoundResolver)
         {

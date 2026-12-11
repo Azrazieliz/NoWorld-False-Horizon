@@ -140,7 +140,7 @@ private:
     friend class UOGGameCoreSubsystem;
     friend class AOGNativeWorldProjectile;
     bool CommitProjectileContact(const AOGNativeWorldProjectile* Projectile,const FOGEntityId& Cast,int32 Step,
-        AActor* Contact,FString& Error);
+        AActor* Contact,const FVector& ContactPoint,FString& Error);
     bool ResumePreparedRecoveredCast(const FOGEntityId& Cast,FString& Error);
     void PausePreparedRecoveredCast();
     struct FPendingWorldStart

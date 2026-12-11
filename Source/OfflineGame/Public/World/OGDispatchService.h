@@ -15,6 +15,10 @@ public:
 
     /** Stable identifier of the existing authored World plan and clock resolver. */
     static FName AuthoredResolverKey();
+    static FOGContentId AuthoredDueContentId(const FOGEntityId& DispatchId);
+    /** Resolve canonical ownership even for legacy schedules without explicit scope tags. */
+    static bool VerifyAuthoredClockOwnership(IOGWorldStore& Store, const FOGWorldDirectorScheduleRecord& Schedule,
+        FName Key, const FOGEntityId& ScopeId, FString& Error);
 
     bool StartDispatch(
         const FOGEntityId& OwnerEntityId,

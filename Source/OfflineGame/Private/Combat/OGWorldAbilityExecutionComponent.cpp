@@ -50,9 +50,12 @@ bool KeepEligiblePhysicalContacts(const FOGTurnBattle& Battle,const FOGResolvedC
     Contacts.RemoveAll([&](const auto& Contact){return !Eligible.Contains(Contact.UnitId);});
     return true;
 }
-bool VisibleBetween(UWorld* World,AActor* Source,AActor* Target,const FVector& From,const FVector& To,ECollisionChannel Channel)
+bool VisibleBetween(UWorld* World,AActor* Source,AActor* Target,const FVector& From,const FVector& To,
+    ECollisionChannel Channel,const AActor* AlsoIgnore=nullptr)
 {
+    if (!World || From.ContainsNaN() || To.ContainsNaN()) return false;
     FHitResult Hit; FCollisionQueryParams Query(SCENE_QUERY_STAT(NativeWorldAbilityVisibility),false,Source);
+    if (AlsoIgnore) Query.AddIgnoredActor(AlsoIgnore);
     return !World->LineTraceSingleByChannel(Hit,From,To,Channel,Query) || Hit.GetActor()==Target;
 }
 }
@@ -148,7 +151,7 @@ void AOGNativeWorldProjectile::OnPhysicalHit(UPrimitiveComponent*,AActor* Other,
     // A recovered projectile retains its original LaunchOrigin.
     const FVector ContactPoint=Hit.bBlockingHit && !Hit.ImpactPoint.ContainsNaN()
         ? Hit.ImpactPoint : GetActorLocation();
-    if (MaximumTravelCentimeters<=0.f ||
+    if (MaximumTravelCentimeters<=0.f || ContactPoint.ContainsNaN() || LaunchOrigin.ContainsNaN() ||
         FVector::DistSquared(LaunchOrigin,ContactPoint)>
             FMath::Square(MaximumTravelCentimeters))
     {
@@ -158,7 +161,7 @@ void AOGNativeWorldProjectile::OnPhysicalHit(UPrimitiveComponent*,AActor* Other,
     if (Source.IsValid())
     {
         FString Error;
-        Source->CommitProjectileContact(this,CastId,StepIndex,Other,Error);
+        Source->CommitProjectileContact(this,CastId,StepIndex,Other,ContactPoint,Error);
     }
     Destroy();
 }
@@ -701,7 +704,7 @@ bool UOGWorldAbilityExecutionComponent::CommitContacts(int32 Step,const TArray<F
     return true;
 }
 bool UOGWorldAbilityExecutionComponent::CommitProjectileContact(const AOGNativeWorldProjectile* Projectile,
-    const FOGEntityId& Cast,int32 Step,AActor* Contact,FString& Error)
+    const FOGEntityId& Cast,int32 Step,AActor* Contact,const FVector& ContactPoint,FString& Error)
 {
     if (Cast!=ActiveCast || Completed.Contains(Step) || !Specification.Steps.IsValidIndex(Step)) return false;
     if (!IsAcceptedBodyCurrent())
@@ -719,7 +722,11 @@ bool UOGWorldAbilityExecutionComponent::CommitProjectileContact(const AOGNativeW
     // but must never become an unauthorized damage recipient.
     TArray<FOGWorldPhysicalContact> PhysicalContacts;
     const FOGEntityId Id=BodyId(Contact,BattleId);
-    AddPhysicalContact(PhysicalContacts,Id,Contact);
+    const auto& AcceptedStep=Specification.Steps[Step];
+    if (Id.IsValid() && (!AcceptedStep.bRequireLineOfSight ||
+        VisibleBetween(GetWorld(),GetOwner(),Contact,Projectile->LaunchOrigin,ContactPoint,
+            AcceptedStep.VisibilityChannel,Projectile)))
+        AddPhysicalContact(PhysicalContacts,Id,Contact);
     const FOGTurnBattle* Battle=Core.IsValid()?Core->GetOwnedLuminousTurnBattle():nullptr;
     if (!Battle || Battle->GetState().BattleId!=BattleId ||
         !KeepEligiblePhysicalContacts(*Battle,Root,PhysicalContacts,Error))

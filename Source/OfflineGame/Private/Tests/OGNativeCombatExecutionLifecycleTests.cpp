@@ -26,7 +26,7 @@ struct FOGNativeCombatExecutionTestAccess
     static void LoseMotion(UOGWorldAbilityExecutionComponent& R)
     { R.bTracksSourceMotion=true; R.bSourceMotionFinished=false; R.SourceMotion.Reset(); }
     static bool AttemptUnissuedProjectileContact(UOGWorldAbilityExecutionComponent& R,const FOGEntityId& Cast,FString& Error)
-    { return R.CommitProjectileContact(nullptr,Cast,0,nullptr,Error); }
+    { return R.CommitProjectileContact(nullptr,Cast,0,nullptr,FVector::ZeroVector,Error); }
     static bool BodyCurrent(const UOGWorldAbilityExecutionComponent& R) { return R.IsAcceptedBodyCurrent(); }
     static FOGResolvedCombatAction Accepted(const UOGWorldAbilityExecutionComponent& R) { return R.Root; }
     static bool OwnsImpact(const UOGWorldAbilityExecutionComponent& R,const FOGResolvedCombatAction& Root,int32 Step)

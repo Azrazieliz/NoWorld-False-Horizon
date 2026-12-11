@@ -120,7 +120,7 @@ bool IsDistinctDispatchParty(const TArray<FOGEntityId>& Participants)
 }
 
 FOGContentId DueContent(const FOGEntityId& Dispatch)
-{ return FOGContentId(TEXT("gathering_dispatch:due/")+Dispatch.ToString()); }
+{ return FOGDispatchService::AuthoredDueContentId(Dispatch); }
 
 bool HasHoldingAccess(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& Territory,
     const FOGEntityId& Location,int64 Tick,bool& Allowed,FString& Error)
