@@ -17226,6 +17226,26 @@
               "evidence_commit": "7382a2a535004c29343c02d1a784df0580a97d5a",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable actual maintained reserve paths passed; updated native fixture unexecuted."
+            },
+            {
+              "source_range": [
+                217,
+                234
+              ],
+              "responsibility": "ECON / STRAT / STORE",
+              "implementation": "Actual authored Craft definition can require an exact independent operational facility at its already required physical station Location. Preview proves the same receipt-backed lifecycle as Projects, incorporates facility entity and current exact successful lifecycle receipt into its quote, and the apply transaction's fresh preview rejects stale or missing proof. Successful object action receipt retains both IDs; merchant presence or a completed construction order alone cannot substitute for explicit operational requirement. Existing offer and recipe knowledge authority remain unchanged.",
+              "source_paths": [
+                "Source/OfflineGame/Public/Objects/OGObjectActionDefinition.h",
+                "Source/OfflineGame/Private/Objects/OGObjectActionDefinition.cpp",
+                "Source/OfflineGame/Private/Objects/OGObjectActionService.cpp",
+                "Source/OfflineGame/Private/Tests/OGObjectActionRuntimeTests.cpp",
+                "Scripts/production/qualification/test_object_operational_facility_custody.py",
+                "Source/OfflineGame/Private/World/OGProjectService.cpp"
+              ],
+              "remaining": "This closes the scoped live-facility dependency between Project phase production and Craft quote/apply at source level. Generalized cross-action prerequisites beyond these consumers, actual physical damage/capture lifecycle, authored recipes/assets and native/physical qualification remain distinct.",
+              "evidence_commit": "dffbdbb9a9de3f20dc76500d4baa4dcd990050fa",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact hosted source-only preflight 48804998826, job 150052832491, passed. Native Craft fixture was extended but remains unexecuted."
             }
           ]
         },
@@ -17285,6 +17305,47 @@
               "evidence_commit": "dcd46780db72d62baabe29840501a66ecad95f98",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable source guard failed baseline and passed corrected path; native fixture not run."
+            },
+            {
+              "source_range": [
+                235,
+                244
+              ],
+              "responsibility": "ECON / STRAT / STORE",
+              "implementation": "Installed Project phase plan v2 admits typed exact operational-facility dependencies and authored commission, withdraw and restore operations. Old v1 historical completed-order dependencies retain their distinct meaning. Issued-phase resolution proves secured site control, reads independent facility projection against complete retained transition chain, binds successful requirements to exact receipts, and writes facility state and same successful phase receipt atomically. Generic raw phase authoring cannot introduce these operations. No facility kind, resource value, duration or universal production cap is invented.",
+              "source_paths": [
+                "Source/OfflineGame/Public/World/OGProjectPhasePlan.h",
+                "Source/OfflineGame/Private/World/OGProjectPhasePlan.cpp",
+                "Source/OfflineGame/Private/World/OGProjectService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.StrategyExpansion.cpp",
+                "Source/OfflineGame/Private/UI/OGGate12NativeRulerProjects.cpp",
+                "Source/OfflineGame/Private/Tests/OGTerritoryProjectTests.cpp",
+                "Scripts/production/qualification/test_project_operational_facility_authority.py"
+              ],
+              "remaining": "Exact installed Project lifecycle and production dependency are source-integrated. Actual physical destruction/damage, capture/ownership transitions and broader cross-action typed dependencies still need authoritative producers/consumers. Individual authored facilities and production content are gameplay/artistic work. Full positive native lifecycle, recovery and physical behavior unexecuted.",
+              "evidence_commit": "1286587ad6e9cadb276cf02120206f8e993ffd42",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact hosted source-only preflight 48804759489 passed. Native Project fixture source guards and plan round-trip/injection/absent-facility cases added, not run in Unreal."
+            },
+            {
+              "source_range": [
+                235,
+                244
+              ],
+              "responsibility": "ECON / STRAT / STORE",
+              "implementation": "Actual authored Craft definition can require an exact independent operational facility at its already required physical station Location. Preview proves the same receipt-backed lifecycle as Projects, incorporates facility entity and current exact successful lifecycle receipt into its quote, and the apply transaction's fresh preview rejects stale or missing proof. Successful object action receipt retains both IDs; merchant presence or a completed construction order alone cannot substitute for explicit operational requirement. Existing offer and recipe knowledge authority remain unchanged.",
+              "source_paths": [
+                "Source/OfflineGame/Public/Objects/OGObjectActionDefinition.h",
+                "Source/OfflineGame/Private/Objects/OGObjectActionDefinition.cpp",
+                "Source/OfflineGame/Private/Objects/OGObjectActionService.cpp",
+                "Source/OfflineGame/Private/Tests/OGObjectActionRuntimeTests.cpp",
+                "Scripts/production/qualification/test_object_operational_facility_custody.py",
+                "Source/OfflineGame/Private/World/OGProjectService.cpp"
+              ],
+              "remaining": "This closes the scoped live-facility dependency between Project phase production and Craft quote/apply at source level. Generalized cross-action prerequisites beyond these consumers, actual physical damage/capture lifecycle, authored recipes/assets and native/physical qualification remain distinct.",
+              "evidence_commit": "dffbdbb9a9de3f20dc76500d4baa4dcd990050fa",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact hosted source-only preflight 48804998826, job 150052832491, passed. Native Craft fixture was extended but remains unexecuted."
             }
           ]
         },
@@ -27185,6 +27246,24 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact-source CI 48645725271 passed at 6a1739dd4cb050d8e5f4a77a161e0def224d1d7e (50 qualification, 56 lifecycle, 9 registry tests; native fixture registrations checked only).",
               "remaining": "Actual Class-specific recognition and eligibility, causal vacancy authorization and mandate capability consequences; verify raw lifecycle access, retained legacy malformed histories and native save integration."
+            },
+            {
+              "source_range": [
+                748,
+                761
+              ],
+              "responsibility": "CHAR / STORE",
+              "implementation": "Grand office appointment, vacancy and mandate updates retain exact positive causal transition ordinals, validate paginated Class history and refuse duplicate, noncausal or ambiguous legacy chronology. Latest rich receipt must match normalized bearer, appointment, state and exact mandate JSON. An altered or missing normalized office cannot grant active mandate authority or be overwritten as if attested. Prior appointment and independently acquired live Crown mastery remain separate requirements; no invented eligibility policy.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp",
+                "Scripts/production/qualification/test_grand_mandate_history_custody.py",
+                "Scripts/production/qualification/test_grand_mandate_authored_capability.py"
+              ],
+              "remaining": "Authored Class-specific recognition and dimensional candidate/need eligibility, actual production appointment/vacancy causes (including death and revocation), and policy for a retiring Convergence bearer remain unresolved. Native execution/recovery and legacy-history repair where evidence is missing remain separate. No automatic title or unrelated power is granted.",
+              "evidence_commit": "fe9a3f2d3b2f48f595857059bdac181f508f4a30",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact hosted source-only preflight 48803196935 passed at this commit; latest cumulative exact-source preflight 48804998826 passed. Native fixture unexecuted."
             }
           ]
         },
@@ -35851,6 +35930,24 @@
               "evidence_commit": "e8fca3f6d400df245e6efd626a5f6ae77d395a04",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Original AV.4/AV.5 compared with actual call sites; no implementation or qualification claimed."
+            },
+            {
+              "source_range": [
+                341,
+                360
+              ],
+              "responsibility": "CHAR / STORE",
+              "implementation": "Grand office appointment, vacancy and mandate updates retain exact positive causal transition ordinals, validate paginated Class history and refuse duplicate, noncausal or ambiguous legacy chronology. Latest rich receipt must match normalized bearer, appointment, state and exact mandate JSON. An altered or missing normalized office cannot grant active mandate authority or be overwritten as if attested. Prior appointment and independently acquired live Crown mastery remain separate requirements; no invented eligibility policy.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp",
+                "Scripts/production/qualification/test_grand_mandate_history_custody.py",
+                "Scripts/production/qualification/test_grand_mandate_authored_capability.py"
+              ],
+              "remaining": "Authored Class-specific recognition and dimensional candidate/need eligibility, actual production appointment/vacancy causes (including death and revocation), and policy for a retiring Convergence bearer remain unresolved. Native execution/recovery and legacy-history repair where evidence is missing remain separate. No automatic title or unrelated power is granted.",
+              "evidence_commit": "fe9a3f2d3b2f48f595857059bdac181f508f4a30",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact hosted source-only preflight 48803196935 passed at this commit; latest cumulative exact-source preflight 48804998826 passed. Native fixture unexecuted."
             }
           ]
         },
@@ -35980,6 +36077,24 @@
               "evidence_commit": "e8fca3f6d400df245e6efd626a5f6ae77d395a04",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Original AV.4/AV.5 compared with actual call sites; no implementation or qualification claimed."
+            },
+            {
+              "source_range": [
+                361,
+                372
+              ],
+              "responsibility": "CHAR / STORE",
+              "implementation": "Grand office appointment, vacancy and mandate updates retain exact positive causal transition ordinals, validate paginated Class history and refuse duplicate, noncausal or ambiguous legacy chronology. Latest rich receipt must match normalized bearer, appointment, state and exact mandate JSON. An altered or missing normalized office cannot grant active mandate authority or be overwritten as if attested. Prior appointment and independently acquired live Crown mastery remain separate requirements; no invented eligibility policy.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp",
+                "Scripts/production/qualification/test_grand_mandate_history_custody.py",
+                "Scripts/production/qualification/test_grand_mandate_authored_capability.py"
+              ],
+              "remaining": "Authored Class-specific recognition and dimensional candidate/need eligibility, actual production appointment/vacancy causes (including death and revocation), and policy for a retiring Convergence bearer remain unresolved. Native execution/recovery and legacy-history repair where evidence is missing remain separate. No automatic title or unrelated power is granted.",
+              "evidence_commit": "fe9a3f2d3b2f48f595857059bdac181f508f4a30",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact hosted source-only preflight 48803196935 passed at this commit; latest cumulative exact-source preflight 48804998826 passed. Native fixture unexecuted."
             }
           ]
         },
@@ -37478,6 +37593,26 @@
               "evidence_commit": "9b57b3c061e2c8f4edf072a12ff8f092a1d50a29",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable actor-owner SQLite checks above 2^53; no real user save used."
+            },
+            {
+              "source_range": [
+                714,
+                730
+              ],
+              "responsibility": "ECON / STRAT / STORE",
+              "implementation": "Actual authored Craft definition can require an exact independent operational facility at its already required physical station Location. Preview proves the same receipt-backed lifecycle as Projects, incorporates facility entity and current exact successful lifecycle receipt into its quote, and the apply transaction's fresh preview rejects stale or missing proof. Successful object action receipt retains both IDs; merchant presence or a completed construction order alone cannot substitute for explicit operational requirement. Existing offer and recipe knowledge authority remain unchanged.",
+              "source_paths": [
+                "Source/OfflineGame/Public/Objects/OGObjectActionDefinition.h",
+                "Source/OfflineGame/Private/Objects/OGObjectActionDefinition.cpp",
+                "Source/OfflineGame/Private/Objects/OGObjectActionService.cpp",
+                "Source/OfflineGame/Private/Tests/OGObjectActionRuntimeTests.cpp",
+                "Scripts/production/qualification/test_object_operational_facility_custody.py",
+                "Source/OfflineGame/Private/World/OGProjectService.cpp"
+              ],
+              "remaining": "This closes the scoped live-facility dependency between Project phase production and Craft quote/apply at source level. Generalized cross-action prerequisites beyond these consumers, actual physical damage/capture lifecycle, authored recipes/assets and native/physical qualification remain distinct.",
+              "evidence_commit": "dffbdbb9a9de3f20dc76500d4baa4dcd990050fa",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact hosted source-only preflight 48804998826, job 150052832491, passed. Native Craft fixture was extended but remains unexecuted."
             }
           ]
         },
@@ -42425,6 +42560,27 @@
               "evidence_commit": "9b57b3c061e2c8f4edf072a12ff8f092a1d50a29",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable actual SQLite above 2^53 and lifecycle checks passed; native fixtures unexecuted."
+            },
+            {
+              "source_range": [
+                496,
+                507
+              ],
+              "responsibility": "ECON / STRAT / STORE",
+              "implementation": "Installed Project phase plan v2 admits typed exact operational-facility dependencies and authored commission, withdraw and restore operations. Old v1 historical completed-order dependencies retain their distinct meaning. Issued-phase resolution proves secured site control, reads independent facility projection against complete retained transition chain, binds successful requirements to exact receipts, and writes facility state and same successful phase receipt atomically. Generic raw phase authoring cannot introduce these operations. No facility kind, resource value, duration or universal production cap is invented.",
+              "source_paths": [
+                "Source/OfflineGame/Public/World/OGProjectPhasePlan.h",
+                "Source/OfflineGame/Private/World/OGProjectPhasePlan.cpp",
+                "Source/OfflineGame/Private/World/OGProjectService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.StrategyExpansion.cpp",
+                "Source/OfflineGame/Private/UI/OGGate12NativeRulerProjects.cpp",
+                "Source/OfflineGame/Private/Tests/OGTerritoryProjectTests.cpp",
+                "Scripts/production/qualification/test_project_operational_facility_authority.py"
+              ],
+              "remaining": "Exact installed Project lifecycle and production dependency are source-integrated. Actual physical destruction/damage, capture/ownership transitions and broader cross-action typed dependencies still need authoritative producers/consumers. Individual authored facilities and production content are gameplay/artistic work. Full positive native lifecycle, recovery and physical behavior unexecuted.",
+              "evidence_commit": "1286587ad6e9cadb276cf02120206f8e993ffd42",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact hosted source-only preflight 48804759489 passed. Native Project fixture source guards and plan round-trip/injection/absent-facility cases added, not run in Unreal."
             }
           ]
         },
@@ -48332,6 +48488,26 @@
               "executed_evidence": "Full indexed source range and actual current implementation inspected; no new native or physical execution.",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "evidence_commit": "4df8ae9a62b1dbdca1904b39cb576c735c357cef"
+            },
+            {
+              "source_range": [
+                243,
+                248
+              ],
+              "responsibility": "ECON / STRAT / STORE",
+              "implementation": "Actual authored Craft definition can require an exact independent operational facility at its already required physical station Location. Preview proves the same receipt-backed lifecycle as Projects, incorporates facility entity and current exact successful lifecycle receipt into its quote, and the apply transaction's fresh preview rejects stale or missing proof. Successful object action receipt retains both IDs; merchant presence or a completed construction order alone cannot substitute for explicit operational requirement. Existing offer and recipe knowledge authority remain unchanged.",
+              "source_paths": [
+                "Source/OfflineGame/Public/Objects/OGObjectActionDefinition.h",
+                "Source/OfflineGame/Private/Objects/OGObjectActionDefinition.cpp",
+                "Source/OfflineGame/Private/Objects/OGObjectActionService.cpp",
+                "Source/OfflineGame/Private/Tests/OGObjectActionRuntimeTests.cpp",
+                "Scripts/production/qualification/test_object_operational_facility_custody.py",
+                "Source/OfflineGame/Private/World/OGProjectService.cpp"
+              ],
+              "remaining": "This closes the scoped live-facility dependency between Project phase production and Craft quote/apply at source level. Generalized cross-action prerequisites beyond these consumers, actual physical damage/capture lifecycle, authored recipes/assets and native/physical qualification remain distinct.",
+              "evidence_commit": "dffbdbb9a9de3f20dc76500d4baa4dcd990050fa",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact hosted source-only preflight 48804998826, job 150052832491, passed. Native Craft fixture was extended but remains unexecuted."
             }
           ]
         },
@@ -51135,6 +51311,24 @@
               "evidence_commit": "e448c4a8a887b3c4687ec27e98525f0149ceb141",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Actual SQL reproduced pre-creation and retired eligibility. Eleven lane cohort tests passed; not native."
+            },
+            {
+              "source_range": [
+                332,
+                341
+              ],
+              "responsibility": "CHAR / STORE",
+              "implementation": "Grand office appointment, vacancy and mandate updates retain exact positive causal transition ordinals, validate paginated Class history and refuse duplicate, noncausal or ambiguous legacy chronology. Latest rich receipt must match normalized bearer, appointment, state and exact mandate JSON. An altered or missing normalized office cannot grant active mandate authority or be overwritten as if attested. Prior appointment and independently acquired live Crown mastery remain separate requirements; no invented eligibility policy.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGClassRecognitionService.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp",
+                "Scripts/production/qualification/test_grand_mandate_history_custody.py",
+                "Scripts/production/qualification/test_grand_mandate_authored_capability.py"
+              ],
+              "remaining": "Authored Class-specific recognition and dimensional candidate/need eligibility, actual production appointment/vacancy causes (including death and revocation), and policy for a retiring Convergence bearer remain unresolved. Native execution/recovery and legacy-history repair where evidence is missing remain separate. No automatic title or unrelated power is granted.",
+              "evidence_commit": "fe9a3f2d3b2f48f595857059bdac181f508f4a30",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact hosted source-only preflight 48803196935 passed at this commit; latest cumulative exact-source preflight 48804998826 passed. Native fixture unexecuted."
             }
           ]
         },
@@ -52839,6 +53033,27 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Original migration section, actual versioned DDL and cited C++ persistence/read-write paths inspected at this checkpoint. No new native or physical execution; no claim that table existence proves all gameplay consumers.",
               "remaining": "Verify optional one-phase lazy project, exact assigned-role/capability consequences and phase chronology, interruption and deterministic resolve."
+            },
+            {
+              "source_range": [
+                592,
+                601
+              ],
+              "responsibility": "ECON / STRAT / STORE",
+              "implementation": "Installed Project phase plan v2 admits typed exact operational-facility dependencies and authored commission, withdraw and restore operations. Old v1 historical completed-order dependencies retain their distinct meaning. Issued-phase resolution proves secured site control, reads independent facility projection against complete retained transition chain, binds successful requirements to exact receipts, and writes facility state and same successful phase receipt atomically. Generic raw phase authoring cannot introduce these operations. No facility kind, resource value, duration or universal production cap is invented.",
+              "source_paths": [
+                "Source/OfflineGame/Public/World/OGProjectPhasePlan.h",
+                "Source/OfflineGame/Private/World/OGProjectPhasePlan.cpp",
+                "Source/OfflineGame/Private/World/OGProjectService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.StrategyExpansion.cpp",
+                "Source/OfflineGame/Private/UI/OGGate12NativeRulerProjects.cpp",
+                "Source/OfflineGame/Private/Tests/OGTerritoryProjectTests.cpp",
+                "Scripts/production/qualification/test_project_operational_facility_authority.py"
+              ],
+              "remaining": "Exact installed Project lifecycle and production dependency are source-integrated. Actual physical destruction/damage, capture/ownership transitions and broader cross-action typed dependencies still need authoritative producers/consumers. Individual authored facilities and production content are gameplay/artistic work. Full positive native lifecycle, recovery and physical behavior unexecuted.",
+              "evidence_commit": "1286587ad6e9cadb276cf02120206f8e993ffd42",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact hosted source-only preflight 48804759489 passed. Native Project fixture source guards and plan round-trip/injection/absent-facility cases added, not run in Unreal."
             }
           ]
         },
