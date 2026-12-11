@@ -1528,6 +1528,9 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
             {
                 OpeningPayload->SetStringField(TEXT("previous_authored_victory_receipt_id"),PreviousVictory.EventId.ToString());
                 OpeningPayload->SetStringField(TEXT("previous_authored_victory_opening_id"),PreviousOpening.ToString());
+                if (FOGCombatActionJournal::PreviousManualTurnOpeningSetupMatches(*WorldStore,OpeningEvent,
+                    PreviousVictory,PreviousOpening))
+                    OpeningPayload->SetBoolField(TEXT("previous_manual_turn_same_opening_setup_evidence"),true);
                 FString WithContext;
                 if (FJsonSerializer::Serialize(OpeningPayload.ToSharedRef(),TJsonWriterFactory<>::Create(&WithContext)))
                     OpeningEvent.PayloadJson=MoveTemp(WithContext);

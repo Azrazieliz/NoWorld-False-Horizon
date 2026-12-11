@@ -456,6 +456,8 @@ bool FOGTurnBattle::ProcessNativeEffectOwnerAction(const FOGEntityId& Owner,FStr
         if (!Stored) continue;
         const auto Instance=*Stored; const auto* D=NativeEffectDefinitions.Find(Instance.EffectId);
         if (!D) { Error=TEXT("An active effect lost its admitted definition."); return false; }
+        // Q.3 freezes a reserve's effects even when a different, active unit owns their clock.
+        if (Target->Presence==EOGCombatPresence::Reserve && !D->bAdvanceInTurnReserve) continue;
         if (Target->IsAlive() && Target->Presence!=EOGCombatPresence::Removed &&
             (D->Mechanic==EOGNativeEffectMechanic::PeriodicDamage || D->Mechanic==EOGNativeEffectMechanic::PeriodicHealing))
         {

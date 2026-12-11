@@ -53,6 +53,8 @@ struct OFFLINEGAME_API FOGNativeEffectDefinition
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bBeneficial=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bDispellable=true;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRemoveOnDefeat=true;
+    /** Original effect may explicitly advance while its target occupies a Turn reserve. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAdvanceInTurnReserve=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRefillBarrierOnRefresh=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeEffectModifier> Modifiers;
     /** Captured at application from effective source stats; periodic packets never reroll scaling. */

@@ -518,6 +518,94 @@ bool FOGCombatActionJournal::MatchesSavedTurnOpeningSetupReferences(IOGWorldStor
     return SameSetupObjects(**Saved,*Current);
 }
 
+namespace
+{
+const FJsonObject* MatchingSetupFormation(const FJsonObject& Opening,const FJsonObject& Setup)
+{
+    double Team=-1;
+    const TArray<TSharedPtr<FJsonValue>>* Formation=nullptr;
+    if (!Setup.TryGetNumberField(TEXT("team_index"),Team) || !FMath::IsFinite(Team) ||
+        Team<0 || Team>MAX_int32 || Team!=FMath::TruncToDouble(Team) ||
+        !Opening.TryGetArrayField(TEXT("opening_formation"),Formation) || !Formation) return nullptr;
+    const FJsonObject* Match=nullptr;
+    for (const auto& Value:*Formation)
+    {
+        const TSharedPtr<FJsonObject>* Row=nullptr;
+        double RowTeam=-1;
+        if (!Value.IsValid() || !Value->TryGetObject(Row) || !Row || !Row->IsValid() ||
+            !(*Row)->TryGetNumberField(TEXT("team_index"),RowTeam)) return nullptr;
+        if (RowTeam!=Team) continue;
+        if (Match) return nullptr;
+        Match=Row->Get();
+    }
+    return Match;
+}
+}
+
+bool FOGCombatActionJournal::PreviousManualTurnOpeningSetupMatches(IOGWorldStore& Store,
+    const FOGWorldEvent& CurrentOpening,const FOGWorldEvent& PreviousVictory,const FOGEntityId& PreviousOpeningId)
+{
+    if (!Store.IsWriteTransactionActive() || CurrentOpening.EventType!=TEXT("combat.encounter_started") ||
+        PreviousVictory.EventType!=TEXT("combat.victory_resolved") || !PreviousOpeningId.IsValid() ||
+        CurrentOpening.EventId==PreviousOpeningId || PreviousVictory.PrimaryEntity!=CurrentOpening.PrimaryEntity ||
+        PreviousVictory.WorldTick<0 || PreviousVictory.WorldTick>CurrentOpening.WorldTick ||
+        !PreviousVictory.RelatedEntities.Contains(PreviousOpeningId)) return false;
+    const auto Read=[](const FOGWorldEvent& Event,TSharedPtr<FJsonObject>& Payload)
+    { return FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Payload) && Payload.IsValid(); };
+    TSharedPtr<FJsonObject> Victory,Current,Prior,Terminal;
+    FString PriorOpeningText,CompletionText,ExpectedEncounter,PreviousEncounter,Battle;
+    FGuid CompletionGuid;
+    if (!Read(PreviousVictory,Victory) || !Read(CurrentOpening,Current) ||
+        !Current->TryGetStringField(TEXT("encounter_definition_id"),ExpectedEncounter) ||
+        !FOGContentId(ExpectedEncounter).IsValid() ||
+        !Victory->TryGetStringField(TEXT("encounter_definition_id"),PreviousEncounter) ||
+        !PreviousEncounter.Equals(ExpectedEncounter,ESearchCase::CaseSensitive) ||
+        !Victory->TryGetStringField(TEXT("battle_id"),Battle) ||
+        !Victory->TryGetStringField(TEXT("opening_event_id"),PriorOpeningText) ||
+        !PriorOpeningText.Equals(PreviousOpeningId.ToString(),ESearchCase::CaseSensitive) ||
+        !Victory->TryGetStringField(TEXT("completion_event_id"),CompletionText) ||
+        !FGuid::Parse(CompletionText,CompletionGuid) || !CompletionGuid.IsValid()) return false;
+    const FOGEntityId CompletionId(CompletionGuid);
+    if (!PreviousVictory.RelatedEntities.Contains(CompletionId)) return false;
+
+    FOGWorldEvent PriorOpening,PriorCompletion;
+    bool bFound=false; FString Error;
+    if (!Store.TryReadWorldEvent(PreviousOpeningId,bFound,PriorOpening,Error) || !bFound ||
+        PriorOpening.EventId!=PreviousOpeningId || PriorOpening.EventType!=TEXT("combat.encounter_started") ||
+        PriorOpening.PrimaryEntity!=PreviousVictory.PrimaryEntity ||
+        PriorOpening.WorldTick<0 || PriorOpening.WorldTick>PreviousVictory.WorldTick || !Read(PriorOpening,Prior))
+        return false;
+    if (!Store.TryReadWorldEvent(CompletionId,bFound,PriorCompletion,Error) || !bFound ||
+        PriorCompletion.EventId!=CompletionId || PriorCompletion.EventType!=TEXT("combat.turn_action_resolved") ||
+        PriorCompletion.PrimaryEntity!=PreviousVictory.PrimaryEntity ||
+        PriorCompletion.WorldTick!=PreviousVictory.WorldTick || !Read(PriorCompletion,Terminal)) return false;
+
+    FString TerminalBattle,TerminalOpening;
+    bool bManual=false,bAllCommandsMatch=false;
+    if (!Terminal->TryGetStringField(TEXT("battle_id"),TerminalBattle) ||
+        !TerminalBattle.Equals(Battle,ESearchCase::CaseSensitive) ||
+        !Terminal->TryGetStringField(TEXT("manual_turn_opening_receipt_id"),TerminalOpening) ||
+        !TerminalOpening.Equals(PriorOpeningText,ESearchCase::CaseSensitive) ||
+        !Terminal->HasTypedField<EJson::Boolean>(TEXT("manual_turn_participation_verified")) ||
+        !Terminal->HasTypedField<EJson::Boolean>(TEXT("opening_setup_references_match_at_all_recorded_turn_commands")) ||
+        !Terminal->TryGetBoolField(TEXT("manual_turn_participation_verified"),bManual) || !bManual ||
+        !Terminal->TryGetBoolField(TEXT("opening_setup_references_match_at_all_recorded_turn_commands"),bAllCommandsMatch) ||
+        !bAllCommandsMatch) return false;
+
+    const TSharedPtr<FJsonObject>* PriorSetup=nullptr;
+    const TSharedPtr<FJsonObject>* CurrentSetup=nullptr;
+    const auto* PriorCommands=Prior->Values.Find(TEXT("opening_ruler_command_slots"));
+    const auto* CurrentCommands=Current->Values.Find(TEXT("opening_ruler_command_slots"));
+    if (!Prior->TryGetObjectField(TEXT("opening_setup_references"),PriorSetup) || !PriorSetup || !PriorSetup->IsValid() ||
+        !Current->TryGetObjectField(TEXT("opening_setup_references"),CurrentSetup) || !CurrentSetup || !CurrentSetup->IsValid() ||
+        !SameSetupObjects(**PriorSetup,**CurrentSetup) || !PriorCommands || !PriorCommands->IsValid() ||
+        (*PriorCommands)->Type!=EJson::Array || !CurrentCommands || !SameSetupValues(*PriorCommands,*CurrentCommands))
+        return false;
+    const auto* PriorFormation=MatchingSetupFormation(*Prior,**PriorSetup);
+    const auto* CurrentFormation=MatchingSetupFormation(*Current,**CurrentSetup);
+    return PriorFormation && CurrentFormation && SameSetupObjects(*PriorFormation,*CurrentFormation);
+}
+
 bool FOGCombatActionJournal::BuildEncounterStartedEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,
     const TArray<FOGNativeReactionRecord>& Reactions,const FOGEntityId& Ruler,int64 Tick,FOGWorldEvent& Out,FString& Error,
     const TSharedPtr<FJsonObject>& SetupReferences)

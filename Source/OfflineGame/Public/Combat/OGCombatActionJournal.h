@@ -30,6 +30,9 @@ public:
         const FString& DefinitionPackageClosure,const FString& DefinitionSourceClosure);
     static bool MatchesSavedTurnOpeningSetupReferences(class IOGWorldStore& Store,const FOGEntityId& Battle,
         const FOGEntityId& Ruler,int64 WorldTick,const TSharedPtr<class FJsonObject>& Current);
+    /** Exact matching setup-reference evidence distinct from trusted replay. */
+    static bool PreviousManualTurnOpeningSetupMatches(class IOGWorldStore& Store,const FOGWorldEvent& CurrentOpening,
+        const FOGWorldEvent& PreviousVictory,const FOGEntityId& PreviousOpeningId);
     static bool BuildEncounterStartedEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,
         const TArray<FOGNativeReactionRecord>& Reactions,const FOGEntityId& RulerId,int64 WorldTick,
         FOGWorldEvent& Out,FString& Error,const TSharedPtr<class FJsonObject>& SetupReferences=TSharedPtr<FJsonObject>());

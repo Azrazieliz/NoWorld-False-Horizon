@@ -62,7 +62,7 @@ bool FOGNativeEffectDefinition::operator==(const FOGNativeEffectDefinition& V) c
         DisplayName.EqualTo(V.DisplayName) && Mechanic==V.Mechanic && Stacking==V.Stacking && Clock==V.Clock &&
         WorldDurationMilliseconds==V.WorldDurationMilliseconds && WorldTickIntervalMilliseconds==V.WorldTickIntervalMilliseconds &&
         bPerSource==V.bPerSource && bBeneficial==V.bBeneficial && bDispellable==V.bDispellable &&
-        bRemoveOnDefeat==V.bRemoveOnDefeat && bRefillBarrierOnRefresh==V.bRefillBarrierOnRefresh &&
+        bRemoveOnDefeat==V.bRemoveOnDefeat && bAdvanceInTurnReserve==V.bAdvanceInTurnReserve && bRefillBarrierOnRefresh==V.bRefillBarrierOnRefresh &&
         Modifiers==V.Modifiers && FlatMagnitude==V.FlatMagnitude && AttackScalingBps==V.AttackScalingBps &&
         DefenseScalingBps==V.DefenseScalingBps && MaxHpScalingBps==V.MaxHpScalingBps;
 }
