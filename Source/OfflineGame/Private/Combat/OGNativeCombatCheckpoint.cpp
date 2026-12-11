@@ -441,8 +441,13 @@ public:
         {
             if (!Pair.Value.Validate(Error)) return false;
             for (const auto& Packet:Pair.Value.Packets)
+            {
                 if (!Packet.DamageConversionSourceEffectId.IsEmpty() && !B.NativeEffectDefinitions.Contains(Packet.DamageConversionSourceEffectId))
                 { Error=TEXT("Encounter checkpoint packet lacks its damage conversion definition."); return false; }
+                for (const auto& Scale:Packet.Scaling)
+                    if (Scale.IsEffectStackScale() && !B.NativeEffectDefinitions.Contains(Scale.EffectStackTypeId))
+                    { Error=TEXT("Encounter checkpoint packet lacks its exact stack scaling effect definition."); return false; }
+            }
             for (const auto& Condition:Pair.Value.SourceEffectReadiness)
                 if (!B.NativeEffectDefinitions.Contains(Condition.EffectId))
                 { Error=TEXT("Encounter checkpoint ability is missing an admitted effect readiness definition."); return false; }

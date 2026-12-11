@@ -1179,7 +1179,11 @@ bool AdmitSharedNativeEffects(FOGTurnBattle& Battle,const FOGNativeAbilityDefini
         return true;
     };
     for (const auto& Packet:Ability.Packets)
+    {
         if (!Packet.DamageConversionSourceEffectId.IsEmpty() && !Admit(Packet.DamageConversionSourceEffectId)) return false;
+        for (const auto& Scale:Packet.Scaling)
+            if (Scale.IsEffectStackScale() && !Admit(Scale.EffectStackTypeId)) return false;
+    }
     for (const auto& Condition:Ability.SourceEffectReadiness)
         if (!Admit(Condition.EffectId)) return false;
     for (const auto& Operation:Ability.Effects)

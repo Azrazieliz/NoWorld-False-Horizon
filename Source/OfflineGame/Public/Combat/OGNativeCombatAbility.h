@@ -10,7 +10,7 @@ enum class EOGNativeAbilityTargets : uint8 { SingleEnemy, SingleAlly, Self, AllE
 UENUM(BlueprintType)
 enum class EOGNativeAbilityEffect : uint8 { Damage, Healing };
 UENUM(BlueprintType)
-enum class EOGNativeScaleStat : uint8 { Attack, MaxHp, Defense, TargetMissingNominalHp, TargetCurrentNominalHp, TargetAttack, TargetDefense };
+enum class EOGNativeScaleStat : uint8 { Attack, MaxHp, Defense, TargetMissingNominalHp, TargetCurrentNominalHp, TargetAttack, TargetDefense, SourceExactEffectStacks, TargetExactEffectStacks };
 UENUM(BlueprintType)
 enum class EOGNativeDefenseReference : uint8 { Unspecified, Attack, MaxHp, Defense, Fixed };
 
@@ -20,7 +20,12 @@ struct OFFLINEGAME_API FOGNativeAbilityScale
     GENERATED_BODY()
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeScaleStat Stat=EOGNativeScaleStat::Attack;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MultiplierBps=0;
-    bool operator==(const FOGNativeAbilityScale& V) const { return Stat==V.Stat && MultiplierBps==V.MultiplierBps; }
+    /** Exact effect identity for Source/TargetExactEffectStacks; never inferred from a family. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId EffectStackTypeId;
+    bool IsEffectStackScale() const
+    { return Stat==EOGNativeScaleStat::SourceExactEffectStacks || Stat==EOGNativeScaleStat::TargetExactEffectStacks; }
+    bool operator==(const FOGNativeAbilityScale& V) const
+    { return Stat==V.Stat && MultiplierBps==V.MultiplierBps && EffectStackTypeId==V.EffectStackTypeId; }
 };
 /** An authored ordinary packet; no guessed scale/reference, status or resurrection. */
 USTRUCT(BlueprintType)

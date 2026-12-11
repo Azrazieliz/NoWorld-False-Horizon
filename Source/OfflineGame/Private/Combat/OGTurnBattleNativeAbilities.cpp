@@ -124,8 +124,13 @@ bool FOGTurnBattle::RegisterNativeAbility(const FOGNativeAbilityDefinition& Defi
                     { Error=TEXT("A shared ability references a battle resource not admitted for an actual source unit."); return false; }
                 }
     for (const auto& Packet:Definition.Packets)
+    {
         if (!Packet.DamageConversionSourceEffectId.IsEmpty() && !NativeEffectDefinitions.Contains(Packet.DamageConversionSourceEffectId))
         { Error=TEXT("Packet damage conversion needs an admitted source effect definition."); return false; }
+        for (const auto& Scale:Packet.Scaling)
+            if (Scale.IsEffectStackScale() && !NativeEffectDefinitions.Contains(Scale.EffectStackTypeId))
+            { Error=TEXT("Packet stack scaling needs an admitted exact effect definition."); return false; }
+    }
     for (const auto& Condition:Definition.SourceEffectReadiness)
         if (!NativeEffectDefinitions.Contains(Condition.EffectId))
         { Error=TEXT("Ability readiness references an effect not admitted to this encounter."); return false; }
@@ -434,7 +439,20 @@ bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Act
         for (const auto& Term:Packet.Scaling)
         {
             FOGLargeNumber Stat;
-            if (!ResolvePacketScaleStat(Attacker,Defender,*Target,Term.Stat,Stat,Error)) return false;
+            if (Term.IsEffectStackScale())
+            {
+                if (!NativeEffectDefinitions.Contains(Term.EffectStackTypeId))
+                { Error=TEXT("Packet stack scaling lost its admitted exact effect."); return false; }
+                const auto& Holder=Term.Stat==EOGNativeScaleStat::SourceExactEffectStacks?Source:*Target;
+                int64 Count=0;
+                for (const auto& I:Holder.NativeEffects) if (I.EffectId==Term.EffectStackTypeId)
+                {
+                    if (I.Stacks<=0) { Error=TEXT("Exact active stack count is invalid."); return false; }
+                    Count+=I.Stacks;
+                }
+                Stat=FOGLargeNumber::FromInt64(Count);
+            }
+            else if (!ResolvePacketScaleStat(Attacker,Defender,*Target,Term.Stat,Stat,Error)) return false;
             Amount=FOGLargeNumber::Add(Amount,FOGLargeNumber::ScaleByBasisPoints(Stat,Term.MultiplierBps));
         }
         if (Amount.GetSign()<0) { Error=TEXT("Authored scaling resolved to negative magnitude."); return false; }
