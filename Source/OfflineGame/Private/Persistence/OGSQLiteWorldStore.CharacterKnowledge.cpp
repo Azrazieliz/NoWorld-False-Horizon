@@ -1,6 +1,7 @@
 #include "Persistence/OGSQLiteWorldStore.h"
 
 #include "sqlite/sqlite3.h"
+#include "Persistence/OGSQLiteExactInteger.h"
 
 namespace
 {
@@ -566,7 +567,10 @@ bool FOGSQLiteWorldStore::UpsertCharacterAdultRuntimeState(
         "ON CONFLICT(character_entity_id) DO UPDATE SET "
         "current_profile_variant_content_id = excluded.current_profile_variant_content_id, "
         "mutable_context_state_json = excluded.mutable_context_state_json, "
-        "updated_world_tick = excluded.updated_world_tick;";
+        "updated_world_tick = excluded.updated_world_tick "
+        "WHERE typeof(character_adult_runtime_state.updated_world_tick) = 'integer' "
+        "AND character_adult_runtime_state.updated_world_tick >= 0 "
+        "AND excluded.updated_world_tick >= character_adult_runtime_state.updated_world_tick;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -574,7 +578,7 @@ bool FOGSQLiteWorldStore::UpsertCharacterAdultRuntimeState(
         return false;
     }
 
-    const bool bSucceeded =
+    const bool bExecuted =
         BindCharacterText(Statement, 1, State.CharacterEntityId.ToString()) &&
         BindOptionalCharacterContent(Statement, 2, State.CurrentProfileVariantId) &&
         BindCharacterText(
@@ -586,9 +590,14 @@ bool FOGSQLiteWorldStore::UpsertCharacterAdultRuntimeState(
         sqlite3_bind_int64(Statement, 4, State.UpdatedWorldTick) == SQLITE_OK &&
         sqlite3_step(Statement) == SQLITE_DONE;
 
-    if (!bSucceeded)
+    const bool bSucceeded = bExecuted && sqlite3_changes(Database) == 1;
+    if (!bExecuted)
     {
         OutError = LastError(TEXT("Upsert character adult runtime"));
+    }
+    else if (!bSucceeded)
+    {
+        OutError = TEXT("Interaction context cannot replace more recent or invalid canonical state.");
     }
     sqlite3_finalize(Statement);
     return bSucceeded;
@@ -631,6 +640,12 @@ bool FOGSQLiteWorldStore::TryReadCharacterAdultRuntimeState(
     const int32 Step = sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
+        if (!OGSQLiteExactInteger::InRange(Statement, 2, 0, MAX_int64))
+        {
+            OutError = TEXT("Stored interaction context has an invalid canonical tick.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
         bOutFound = true;
         OutState.CharacterEntityId = EntityId;
         OutState.CurrentProfileVariantId = FOGContentId(CharacterColumnText(Statement, 0));

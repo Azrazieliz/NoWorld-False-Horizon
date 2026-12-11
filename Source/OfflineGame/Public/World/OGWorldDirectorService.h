@@ -77,6 +77,10 @@ public:
         FString& OutError,
         bool bActivateAtObservation = false);
 
+    /** Validate the exact activation witness for a store-pinned active schedule. */
+    bool ReadCanonicalActivation(const FOGWorldDirectorScheduleRecord& Schedule,
+        int64 ObservedWorldTick, FOGWorldEvent& OutActivation, FString& OutError) const;
+
     bool CompleteSchedule(
         const FOGEntityId& ScheduleId,
         int64 WorldTick,

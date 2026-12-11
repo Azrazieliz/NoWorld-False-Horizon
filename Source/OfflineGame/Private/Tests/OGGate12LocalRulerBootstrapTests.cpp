@@ -117,6 +117,10 @@ bool FOGOwnedWorldDeploymentAuthorityTest::RunTest(const FString&)
             Store, Ruler, Copy.IdentityId, Copy.ManifestationId, Tick, Out, Error);
     };
     TestFalse(TEXT("Saved roster row cannot grant deployment before acquisition"), Available(9));
+    TestFalse(TEXT("Raw selection save cannot bypass acquisition admission"),
+        FOGGate12LocalRulerBootstrap::SaveWorldSelection(Store, Ruler, Copy.ManifestationId, Copy.IdentityId, 9, Error));
+    TestTrue(TEXT("Acquire and save the exact choice once it actually exists"),
+        FOGGate12LocalRulerBootstrap::SaveWorldSelection(Store, Ruler, Copy.ManifestationId, Copy.IdentityId, 10, Error));
     TestTrue(TEXT("No new blanket anchor gate on a valid legacy-owned copy"), Available(10));
     FOGDispatchRecord Order;
     Order.DispatchId = FOGEntityId::NewId(); Order.OwnerEntityId = Ruler;
@@ -125,6 +129,11 @@ bool FOGOwnedWorldDeploymentAuthorityTest::RunTest(const FString&)
     if (!Store.UpsertDispatch(Order, 11, Error)) { AddError(Error); return false; }
     TestFalse(TEXT("A later physical reservation invalidates the previously deployable choice"), Available(12));
     TestTrue(TEXT("Deployment denial identifies actual dispatch reservation"), Error.Contains(TEXT("away on a dispatch")));
+    TestFalse(TEXT("Restored UUID derives Identity but still cannot ignore reservation"),
+        FOGGate12LocalRulerBootstrap::ReadDeployableWorldManifestation(
+            Store, Ruler, FOGContentId(), Copy.ManifestationId, 12, Out, Error));
+    TestTrue(TEXT("Player can always select the Ruler without a deployment gate"),
+        FOGGate12LocalRulerBootstrap::SaveWorldSelection(Store, Ruler, FOGEntityId(), FOGContentId(), 12, Error));
     Order.Status = EOGDispatchStatus::Succeeded;
     if (!Store.UpsertDispatch(Order, 11, Error)) { AddError(Error); return false; }
     TestTrue(TEXT("Legitimate return restores deployment"), Available(20));

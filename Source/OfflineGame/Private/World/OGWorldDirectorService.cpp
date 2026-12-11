@@ -658,6 +658,38 @@ bool FOGWorldDirectorService::ActivateDueContent(
     return true;
 }
 
+bool FOGWorldDirectorService::ReadCanonicalActivation(
+    const FOGWorldDirectorScheduleRecord& Schedule,
+    int64 ObservedWorldTick, FOGWorldEvent& OutActivation, FString& OutError) const
+{
+    OutActivation = FOGWorldEvent();
+    OutError.Reset();
+    if (!Schedule.ScheduleId.IsValid() || Schedule.Status != TEXT("active") ||
+        !Schedule.bHasScheduledStartWorldTick || ObservedWorldTick < Schedule.ScheduledStartWorldTick)
+    {
+        OutError = TEXT("Director activation proof needs a due canonical active schedule.");
+        return false;
+    }
+
+    TArray<FOGWorldEvent> Activation;
+    if (!Store.ListWorldEvents(Schedule.ScheduleId, TEXT("world_director.activated"), false, 2, Activation, OutError))
+        return false;
+    TSharedPtr<FJsonObject> ActivationProof;
+    FString ActivatedContent;
+    if (Activation.Num() != 1 || Activation[0].PrimaryEntity != Schedule.ScheduleId ||
+        Activation[0].WorldTick < Schedule.ScheduledStartWorldTick || ObservedWorldTick < Activation[0].WorldTick ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Activation[0].PayloadJson), ActivationProof) ||
+        !ActivationProof.IsValid() || !ActivationProof->TryGetStringField(TEXT("content"), ActivatedContent) ||
+        ActivatedContent != Schedule.ContentId.ToString())
+    {
+        OutError = TEXT("Director requires one direct, causal activation receipt for the scheduled content.");
+        return false;
+    }
+
+    OutActivation = MoveTemp(Activation[0]);
+    return true;
+}
+
 bool FOGWorldDirectorService::CompleteSchedule(
     const FOGEntityId& ScheduleId,
     int64 WorldTick,
@@ -710,19 +742,8 @@ bool FOGWorldDirectorService::CompleteSchedule(
         return false;
     }
 
-    TArray<FOGWorldEvent> Activation;
-    if (!Store.ListWorldEvents(ScheduleId, TEXT("world_director.activated"), false, 2, Activation, OutError)) return false;
-    TSharedPtr<FJsonObject> ActivationProof;
-    FString ActivatedContent;
-    if (Activation.Num() != 1 || Activation[0].PrimaryEntity != ScheduleId ||
-        Activation[0].WorldTick < Schedule.ScheduledStartWorldTick || WorldTick < Activation[0].WorldTick ||
-        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Activation[0].PayloadJson), ActivationProof) ||
-        !ActivationProof.IsValid() || !ActivationProof->TryGetStringField(TEXT("content"), ActivatedContent) ||
-        ActivatedContent != Schedule.ContentId.ToString())
-    {
-        OutError = TEXT("Director completion requires one direct, causal activation receipt for the scheduled content.");
-        return false;
-    }
+    FOGWorldEvent Activation;
+    if (!ReadCanonicalActivation(Schedule, WorldTick, Activation, OutError)) return false;
 
     Schedule.Status =
         FName(TEXT("completed"));
@@ -749,8 +770,8 @@ bool FOGWorldDirectorService::CompleteSchedule(
     Event.PayloadJson = FString::Printf(
         TEXT("{\"content\":\"%s\",\"activation_event_id\":\"%s\",\"activation_tick_i64\":\"%lld\",\"outcome\":%s}"),
         *Schedule.ContentId.ToString(),
-        *Activation[0].EventId.ToString(),
-        static_cast<long long>(Activation[0].WorldTick),
+        *Activation.EventId.ToString(),
+        static_cast<long long>(Activation.WorldTick),
         *OutcomeJson);
 
     if (!Store.AppendWorldEvent(

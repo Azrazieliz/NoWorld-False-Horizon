@@ -104,12 +104,13 @@ bool FOGGate12LocalRulerBootstrap::ReadDeployableWorldManifestation(IOGWorldStor
     bool Found = false;
     FOGEntityId LocalRuler;
     if (!TryLoad(Store, Found, LocalRuler, OutError)) return false;
-    if (!Found || LocalRuler != RulerId || !IdentityId.IsValid() || !ManifestationId.IsValid() || WorldTick < 0)
+    if (!Found || LocalRuler != RulerId || (!IdentityId.IsEmpty() && !IdentityId.IsValid()) || !ManifestationId.IsValid() || WorldTick < 0)
     { OutError = TEXT("World deployment requires the actual local Ruler, owned Identity and canonical tick."); return false; }
     FOGCharacterManifestationRecord Copy;
     if (!Store.TryReadCharacterManifestation(ManifestationId, Found, Copy, OutError)) return false;
     if (!Found || Copy.ManifestationId != ManifestationId || Copy.OwningRulerId != RulerId ||
-        Copy.IdentityId != IdentityId || !Copy.ActiveVersionId.IsValid() || !Copy.IsLiveLifecycle() ||
+        !Copy.IdentityId.IsValid() || (!IdentityId.IsEmpty() && Copy.IdentityId != IdentityId) ||
+        !Copy.ActiveVersionId.IsValid() || !Copy.IsLiveLifecycle() ||
         Copy.AcquisitionWorldTick < 0 || Copy.AcquisitionWorldTick > WorldTick)
     { OutError = TEXT("Selected body is no longer an active, already acquired owned Manifestation."); return false; }
     bool Assigned = false;
@@ -121,7 +122,8 @@ bool FOGGate12LocalRulerBootstrap::ReadDeployableWorldManifestation(IOGWorldStor
 }
 
 bool FOGGate12LocalRulerBootstrap::SaveWorldSelection(
-    IOGWorldStore& Store, const FOGEntityId& RulerId, const FOGEntityId& ManifestationId, FString& OutError)
+    IOGWorldStore& Store, const FOGEntityId& RulerId, const FOGEntityId& ManifestationId,
+    const FOGContentId& IdentityId, int64 WorldTick, FString& OutError)
 {
     bool bBound = false;
     FOGEntityId BoundRuler;
@@ -133,14 +135,9 @@ bool FOGGate12LocalRulerBootstrap::SaveWorldSelection(
     if (ManifestationId.IsValid())
     {
         FOGCharacterManifestationRecord Manifestation;
-        bool bFound = false;
-        if (!Store.TryReadCharacterManifestation(ManifestationId, bFound, Manifestation, OutError) ||
-            !bFound || Manifestation.OwningRulerId != RulerId ||
-            !Manifestation.IsLiveLifecycle() || !Manifestation.ActiveVersionId.IsValid())
-        {
-            if (OutError.IsEmpty()) OutError = TEXT("The World selection is no longer an active owned Manifestation.");
+        if (!ReadDeployableWorldManifestation(
+                Store, RulerId, IdentityId, ManifestationId, WorldTick, Manifestation, OutError))
             return false;
-        }
     }
 
     FName Kind;

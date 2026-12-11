@@ -217,13 +217,10 @@ bool UOGGate12RulerSessionSubsystem::BindExistingRuler(
             *Store, bLocalBinding, LocalRuler, SelectionError, &SavedWorldSelection) &&
         bLocalBinding && LocalRuler == BoundRulerId && SavedWorldSelection.IsValid())
     {
-        bool bCopyFound = false, bAssigned = false;
         FOGCharacterManifestationRecord Copy;
-        if (Store->TryReadCharacterManifestation(SavedWorldSelection, bCopyFound, Copy, SelectionError) &&
-            bCopyFound && Copy.OwningRulerId == BoundRulerId && Copy.IsLiveLifecycle() &&
-            Copy.ActiveVersionId.IsValid() &&
-            FOGGatheringDispatch::IsAssigned(*Store, BoundRulerId, SavedWorldSelection, bAssigned, SelectionError) &&
-            !bAssigned && OwnedRoster.ContainsByPredicate([&](const auto& Identity)
+        if (FOGGate12LocalRulerBootstrap::ReadDeployableWorldManifestation(
+                *Store, BoundRulerId, FOGContentId(), SavedWorldSelection, Core->GetCanonicalWorldTick(), Copy, SelectionError) &&
+            OwnedRoster.ContainsByPredicate([&](const auto& Identity)
             {
                 return Identity.IdentityId == Copy.IdentityId &&
                     Identity.Manifestations.ContainsByPredicate([&](const auto& Row)
@@ -494,7 +491,8 @@ bool UOGGate12RulerSessionSubsystem::SelectRulerForWorld(FString& OutError)
     UOGGameCoreSubsystem* Core = nullptr;
     IOGWorldStore* Store = nullptr;
     if (!ResolveStore(Core, Store, OutError) ||
-        !FOGGate12LocalRulerBootstrap::SaveWorldSelection(*Store, BoundRulerId, FOGEntityId(), OutError))
+        !FOGGate12LocalRulerBootstrap::SaveWorldSelection(*Store, BoundRulerId, FOGEntityId(), FOGContentId(),
+            Core->GetCanonicalWorldTick(), OutError))
     {
         return false;
     }
@@ -570,11 +568,8 @@ bool UOGGate12RulerSessionSubsystem::SelectOwnedManifestation(
     Selection.UpdatedWorldTick = Tick;
 
     if (!Store->BeginTransaction(OutError)) return false;
-    FOGCharacterManifestationRecord Deployable;
-    if (!FOGGate12LocalRulerBootstrap::ReadDeployableWorldManifestation(
-            *Store, BoundRulerId, IdentityId, ManifestationId, Tick, Deployable, OutError) ||
+    if (!FOGGate12LocalRulerBootstrap::SaveWorldSelection(*Store, BoundRulerId, ManifestationId, IdentityId, Tick, OutError) ||
         !Store->UpsertManifestationContextSelection(Selection, OutError) ||
-        !FOGGate12LocalRulerBootstrap::SaveWorldSelection(*Store, BoundRulerId, ManifestationId, OutError) ||
         !Store->CommitTransaction(OutError))
     {
         FString RollbackError;

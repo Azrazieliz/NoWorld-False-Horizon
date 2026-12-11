@@ -219,7 +219,24 @@ def _validate_asterion_export(binding, provenance, source, verified):
         # The producer records both the raw retained invocation and exported
         # bytes. A sidecar descriptor alone does not establish that the exact
         # resource was produced by this invocation (including nested outputs).
-        work = [receipt["native_result"]]
+        native_result, request = receipt["native_result"], receipt["request"]
+        input_binding = native_result["inputBinding"]
+        root = (request.get("namespace"), request.get("revision"))
+        roles, native_digest = input_binding.get("roles"), input_binding.get("inputsDigest")
+        request_inputs = request.get("inputs")
+        _require(root in pins and request.get("method") == "derivativeInvoke" and
+                 isinstance(request.get("operation"), str) and request["operation"].strip() and
+                 (native_result.get("namespace"), native_result.get("revision")) == root and
+                 (input_binding.get("namespace"), input_binding.get("revision")) == root and
+                 request.get("seed") is not None and
+                 _canonical(request["seed"]) == _canonical(input_binding.get("seed")) and
+                 isinstance(request_inputs, dict) and isinstance(roles, list) and
+                 all(isinstance(role, str) and role.strip() for role in roles) and
+                 len(roles) == len(set(roles)) and set(request_inputs) <= set(roles) and
+                 isinstance(input_binding.get("contract"), str) and input_binding["contract"].strip() and
+                 isinstance(native_digest, str) and re.fullmatch("[0-9a-f]{64}", native_digest),
+                 "Asterion invocation input binding does not cover the exact request")
+        work = [native_result]
         found_invocation_artifact = False
         while work:
             invocation = work.pop()

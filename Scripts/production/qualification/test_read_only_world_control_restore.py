@@ -20,10 +20,15 @@ class ReadOnlyWorldControlRestoreTests(unittest.TestCase):
         fresh = bind.split("BoundRulerId = CandidateOwner;", 1)[1]
         proof = fresh.split("RestoreOwnedNativeEncounter(", 1)[0]
         for exact in ("FOGGate12LocalRulerBootstrap::TryLoad(", "LocalRuler == BoundRulerId",
-                      "Copy.OwningRulerId == BoundRulerId", "Copy.IsLiveLifecycle()",
-                      "Copy.ActiveVersionId.IsValid()", "!Row.bLocked", "!bAssigned",
+                      "FOGGate12LocalRulerBootstrap::ReadDeployableWorldManifestation(",
+                      "SavedWorldSelection, Core->GetCanonicalWorldTick()", "!Row.bLocked",
                       "SelectedManifestationId = SavedWorldSelection"):
             self.assertIn(exact, proof)
+        boot = (RUNTIME / "OGGate12LocalRulerBootstrap.cpp").read_text()
+        admission = boot.split("::ReadDeployableWorldManifestation(", 1)[1]
+        for exact in ("Copy.OwningRulerId != RulerId", "Copy.IsLiveLifecycle()",
+                      "Copy.ActiveVersionId.IsValid()", "Copy.AcquisitionWorldTick", "FOGGatheringDispatch::IsAssigned("):
+            self.assertIn(exact, admission)
         self.assertNotIn("SaveWorldSelection(", fresh)
         self.assertNotIn("UpsertManifestationContextSelection(", fresh)
         restore = session.split("::TryRestoreLocalRuler(", 1)[1].split("::CreateLocalRuler(", 1)[0]

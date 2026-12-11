@@ -614,13 +614,16 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
                 Entry.Action.bDeferredUntilActive)) return Rollback();
             Entry.Schedule.Status = FName(TEXT("active"));
         }
+        FOGWorldEvent Activation;
+        if (!Director.ReadCanonicalActivation(Entry.Schedule, State.CurrentWorldTick, Activation, OutError)) return Rollback();
         FString Outcome;
         if (!Resolver(Store, Entry.Schedule, State.CurrentWorldTick, bGovernOffline, Outcome, OutError)) return Rollback();
         FOGCanonicalReadStamp Stamp;
         if (!Store.IsWriteTransactionActive() ||
             (Store.TryGetActiveTransactionReadStamp(Stamp) && Stamp.TransactionDepth != 1))
         { OutError = TEXT("Due resolver violated root transaction ownership."); return Rollback(); }
-        const int64 CompletionTick = Entry.Action.bDeferredUntilActive ? State.CurrentWorldTick : Entry.Schedule.ScheduledStartWorldTick;
+        const int64 NominalCompletionTick = Entry.Action.bDeferredUntilActive ? State.CurrentWorldTick : Entry.Schedule.ScheduledStartWorldTick;
+        const int64 CompletionTick = FMath::Max(NominalCompletionTick, Activation.WorldTick);
         if (!Director.CompleteSchedule(Entry.Action.ScheduleId, CompletionTick, Outcome, OutError)) return Rollback();
         auto Previous = DueActions;
         DueActions.RemoveAll([&Entry](const FDueAction& Action) { return Action.ScheduleId == Entry.Action.ScheduleId; });

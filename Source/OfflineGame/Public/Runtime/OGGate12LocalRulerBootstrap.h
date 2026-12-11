@@ -28,14 +28,16 @@ struct OFFLINEGAME_API FOGGate12LocalRulerBootstrap
         FString& OutError,
         FOGEntityId* OutWorldSelection = nullptr);
 
-    /** Recheck a candidate against the actual local owner, clock and physical reservations. */
+    /** Recheck the actual local owner, clock and physical reservations.
+     * An empty Identity means derive the exact Identity from the stored copy. */
     static bool ReadDeployableWorldManifestation(IOGWorldStore& Store, const FOGEntityId& RulerId,
         const FOGContentId& IdentityId, const FOGEntityId& ManifestationId, int64 WorldTick,
         FOGCharacterManifestationRecord& Out, FString& OutError);
 
     /** Optional local control choice in the same saved binding. Empty selects the Ruler. */
     static bool SaveWorldSelection(IOGWorldStore& Store, const FOGEntityId& RulerId,
-        const FOGEntityId& ManifestationId, FString& OutError);
+        const FOGEntityId& ManifestationId, const FOGContentId& IdentityId,
+        int64 WorldTick, FString& OutError);
 
     /**
      * Explicit new-game operation. Entire world-store write is transactional,
