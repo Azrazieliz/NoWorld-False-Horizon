@@ -996,7 +996,17 @@ bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 
         if (!ApplyStatePatches(*Consequences, Tick, Error)) return Abort();
         for (auto Record : Consequences->Knowledge)
         {
-            Record.SourceEventId = Event.EventId; Record.UpdatedWorldTick = Tick;
+            bool PreviouslyLearned=false;
+            FOGKnowledgeFactRecord Previous;
+            if (!Store.TryReadKnowledgeFact(Record.OwnerEntityId,Record.FactKey,Record.SubjectEntityId,
+                    PreviouslyLearned,Previous,Error)) return Abort();
+            // The authored consequence describes what is learned, not when
+            // this particular World action happened. Preserve first contact.
+            Record.LearnedWorldTick = PreviouslyLearned ? Previous.LearnedWorldTick : Event.WorldTick;
+            Record.UpdatedWorldTick = Event.WorldTick;
+            Record.SourceEventId = Event.EventId;
+            Record.bHasEvidenceWorldTick = true;
+            Record.EvidenceWorldTick = Event.WorldTick;
             if (!Store.UpsertKnowledgeFact(Record, Error)) return Abort();
         }
         for (auto Record : Consequences->Memories)

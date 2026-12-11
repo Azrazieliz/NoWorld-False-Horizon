@@ -191,6 +191,32 @@ class FixtureTest(unittest.TestCase):
         with self.assertRaisesRegex(Rejected,'duplicate JSON key'):validate_plan(self.path)
 
 class PakPlanTest(unittest.TestCase):
+    def test_pak_inputs_are_exact_private_snapshots_not_mutable_originals(self):
+        import package_cooked
+        with tempfile.TemporaryDirectory() as t:
+            parent=Path(t)
+            root=parent/'Content'
+            logical='/Game/NoWorld/Packages/Example/Bundle.uasset'
+            original=root/logical.removeprefix('/Game/')
+            original.parent.mkdir(parents=True)
+            original.write_bytes(b'original cooked fixture')
+            _, rows=prepare(root,[logical],[],parent/'output')
+            stale=parent/'stale_snapshot'
+            stale.mkdir()
+            original.write_bytes(b'changed after the preflight')
+            with self.assertRaisesRegex(Rejected,'cooked input changed before packaging'):
+                package_cooked.snapshot_inputs(root,rows,stale)
+            original.write_bytes(b'original cooked fixture')
+            stable=parent/'stable_snapshot'
+            stable.mkdir()
+            lines=package_cooked.snapshot_inputs(root,rows,stable)
+            snapshot=stable/logical.removeprefix('/Game/')
+            self.assertIn(str(snapshot),lines[0])
+            self.assertNotIn(str(original),lines[0])
+            original.write_bytes(b'changed during later packaging')
+            self.assertEqual(digest(snapshot),rows[0]['sha256'])
+            self.assertIn('../../../OfflineGame/Content/'+logical.removeprefix('/Game/'),lines[0])
+
     def test_response_and_dry_run(self):
         with tempfile.TemporaryDirectory() as t:
             root=Path(t)/'Content';path=root/'NoWorld/Packages/Example/Bundle.uasset';path.parent.mkdir(parents=True);path.write_bytes(b'fake-cooked-test');inv=['/Game/NoWorld/Packages/Example/Bundle.uasset'];lines,source=prepare(root,inv,[],Path(t)/'out');self.assertIn('../../../OfflineGame/Content/NoWorld/Packages/Example/Bundle.uasset',lines[0]);self.assertEqual(source[0]['sha256'],digest(path));self.assertFalse((Path(t)/'out').exists())

@@ -1087,6 +1087,19 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
         Perform(Result,{SourceA},{SameLineage},*Definition.Get(),119,ConvergenceId));
     TestFalse(TEXT("Duplicate declared lineages cannot satisfy initial Convergence"),
         Perform(Result,{SourceA,SourceB},{SameLineage,SameLineage},*Definition.Get(),119,ConvergenceId));
+    // Inject the exact committed event kind used by the Version writer.
+    // The source is already set to the destination Version in this fixture.
+    FOGWorldEvent SourceVersion;
+    SourceVersion.EventId=FOGEntityId::NewId();
+    SourceVersion.EventType=TEXT("character.version_transition");
+    SourceVersion.PrimaryEntity=SourceB;
+    SourceVersion.WorldTick=120;
+    SourceVersion.PayloadJson=TEXT("{}");
+    if (!TestTrue(TEXT("Record later source Version evidence"), Store.AppendWorldEvent(SourceVersion,Error))) return false;
+    TestFalse(TEXT("Current source Version cannot qualify a backdated Convergence"),
+        Perform(Result,{SourceA,SourceB},{SameLineage,OtherLineage},*Definition.Get(),119,ConvergenceId));
+    TestTrue(TEXT("Reject specifically because the source Version is not yet true"),
+        Error.Contains(TEXT("committed Version transition")));
     FOGCharacterManifestationRecord Before; bool BeforeFound=false;
     TestTrue(TEXT("Invalid initial synthesis retains the source"),
         Store.TryReadCharacterManifestation(SourceA,BeforeFound,Before,Error)&&BeforeFound&&Before.IsLiveLifecycle());

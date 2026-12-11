@@ -2,7 +2,7 @@
 """Create and verify a local Pak from explicit cooked files, never run a cook/build/device command.
 Dry-run by default; --execute-local requires the operator's separate approval.
 """
-import argparse,json,re,subprocess,sys
+import argparse,hashlib,json,re,subprocess,sys,tempfile
 from pathlib import Path
 from validate import inventory,read_json,require,digest,Rejected,EXT
 
@@ -30,6 +30,35 @@ def prepare(cooked_content, inv, base_inv, output):
             p=stem.with_suffix(extension)
             if p.exists():require('/Game/'+p.relative_to(root).as_posix() in inv,'missing companion file: '+str(p))
     return lines,source
+
+def snapshot_inputs(root, source, directory):
+    """Make the exact receipted cooked bytes the UnrealPak response inputs."""
+    root=Path(root).resolve(strict=True)
+    require(not directory.resolve().is_relative_to(root),'snapshot must be outside cooked Content')
+    inventory([item['file'] for item in source])
+    lines=[]
+    for item in source:
+        rel=item['file'].removeprefix('/Game/')
+        original=root/rel
+        require(original.is_file() and original.resolve().is_relative_to(root),'cooked input missing or escaped: '+str(original))
+        for component in (original,*original.parents):
+            if component==root:break
+            require(not component.is_symlink(),'symlink in cooked payload')
+        target=directory/rel
+        require(not any(ch in str(target) for ch in ('"', '\n', '\r')),'unsafe response path')
+        target.parent.mkdir(parents=True,exist_ok=True)
+        hashed=hashlib.sha256()
+        size=0
+        with original.open('rb') as src,target.open('xb') as dst:
+            for chunk in iter(lambda: src.read(1024*1024),b''):
+                dst.write(chunk)
+                hashed.update(chunk)
+                size+=len(chunk)
+        require(size==item['size'] and hashed.hexdigest()==item['sha256'],
+                'cooked input changed before packaging: '+item['file'])
+        lines.append('"'+str(target)+'" "../../../OfflineGame/Content/'+rel+'"')
+    return lines
+
 
 def parse_list(log):
     # UnrealPak logs may list relative filenames with a common mount point or full mounted paths.
@@ -69,8 +98,15 @@ def main():
         result={'status':'DRY_RUN_ONLY','input_files':source,'response_lines':lines,'runtime_verified':False}
         if args.execute_local:
             require(args.unrealpak,'explicit matching UnrealPak executable required');tool=Path(args.unrealpak).resolve(strict=True);require(tool.is_file(),'UnrealPak missing');out.mkdir(parents=True,exist_ok=False)
-            response=out/'pak_response.txt';response.write_text('\n'.join(lines)+'\n',encoding='utf-8');pak=out/'content.pak'
-            run_tool(tool,[str(pak),'-Create='+str(response),'-compress','-compressionformats=Zlib'],out/'pak_create.log')
+            response=out/'pak_response.txt';pak=out/'content.pak'
+            with tempfile.TemporaryDirectory(prefix='noworld_cooked_',dir=out.parent) as staged:
+                staged=Path(staged)
+                snapshot_lines=snapshot_inputs(args.cooked_content,source,staged)
+                response.write_text('\n'.join(snapshot_lines)+'\n',encoding='utf-8')
+                run_tool(tool,[str(pak),'-Create='+str(response),'-compress','-compressionformats=Zlib'],out/'pak_create.log')
+                for item in source:
+                    require(digest(staged/item['file'].removeprefix('/Game/'))==item['sha256'],
+                            'verified cooked snapshot changed during packaging')
             for item in source:
                 p=Path(args.cooked_content)/item['file'].removeprefix('/Game/');require(digest(p)==item['sha256'],'cooked input changed during packing')
             receipt=out/'cooked_input_receipt.json'

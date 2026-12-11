@@ -311,6 +311,8 @@ bool FOGSystemicInteractionClockPersistenceTest::RunTest(const FString& Paramete
     TestTrue(TEXT("Authored knowledge survives restart"), Found);
     TestTrue(TEXT("Knowledge source is the actual completed-action event"), Fact.SourceEventId == ConsequenceEvent);
     TestEqual(TEXT("Consequence uses independently committed world tick"), Fact.UpdatedWorldTick, int64(6));
+    TestTrue(TEXT("First knowledge and its exact evidence date from the completed action, not the authored placeholder"),
+        Fact.LearnedWorldTick == 6 && Fact.bHasEvidenceWorldTick && Fact.EvidenceWorldTick == 6);
     FOGSemanticMemoryRecord Memory;
     TestTrue(TEXT("Read authored semantic memory"), F.Store.TryReadSemanticMemory(F.Memory, Found, Memory, F.Error));
     TestTrue(TEXT("Memory shares the same causal event"), Found && Memory.SourceEventId == ConsequenceEvent);

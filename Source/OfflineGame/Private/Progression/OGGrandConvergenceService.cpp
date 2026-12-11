@@ -173,6 +173,11 @@ bool FOGGrandConvergenceService::PerformResolved(
             OutError=TEXT("A retired source or the existing Grand Manifestation cannot be consumed as a separate copy.");
             return false;
         }
+        TArray<FOGWorldEvent> LatestSourceVersion;
+        if (!Store.ListWorldEvents(SourceId,TEXT("character.version_transition"),false,1,LatestSourceVersion,OutError))
+            return false;
+        if (!LatestSourceVersion.IsEmpty() && LatestSourceVersion[0].WorldTick>WorldTick)
+        { OutError=TEXT("Convergence cannot consume a source before its committed Version transition."); return false; }
         if (!FOGCombatVitalityService(Store).RequireOutsideCommittedEncounter(Source.ManifestationId,OutError))
             return false;
 
@@ -268,6 +273,11 @@ bool FOGGrandConvergenceService::PerformResolved(
         { OutError=TEXT("Existing Grand does not meet the authored extension prerequisite."); return false; }
         if (ExistingResult.AcquisitionWorldTick>WorldTick)
         { OutError=TEXT("Grand extension cannot precede the original Grand acquisition."); return false; }
+        TArray<FOGWorldEvent> LatestGrandVersion;
+        if (!Store.ListWorldEvents(ExistingResult.ManifestationId,TEXT("character.version_transition"),false,1,LatestGrandVersion,OutError))
+            return false;
+        if (!LatestGrandVersion.IsEmpty() && LatestGrandVersion[0].WorldTick>WorldTick)
+        { OutError=TEXT("Grand extension cannot precede its committed Version transition."); return false; }
         ResultManifestation=ExistingResult;
     }
     else

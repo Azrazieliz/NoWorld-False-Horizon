@@ -68,10 +68,22 @@ bool FOGNativeEffectDefinition::operator==(const FOGNativeEffectDefinition& V) c
 }
 bool FOGNativeAbilityEffectOperation::Validate(FString& Error) const
 {
+    const bool bDispel=Operation==EOGNativeEffectOperation::DispelEffect || Operation==EOGNativeEffectOperation::DispelFamily;
+    const bool bHasDispelScope=MinimumDispelPotencyTier!=-1 || MaximumDispelPotencyTier!=-1 || !AllowedDispelMechanics.IsEmpty();
+    if ((!bDispel && bHasDispelScope) || MinimumDispelPotencyTier< -1 || MaximumDispelPotencyTier< -1 ||
+        (MinimumDispelPotencyTier>=0 && MaximumDispelPotencyTier>=0 && MaximumDispelPotencyTier<MinimumDispelPotencyTier))
+    { Error=TEXT("Only authored cleanse operations may constrain effect grade or mechanic."); return false; }
+    TSet<EOGNativeEffectMechanic> Mechanics;
+    for (const auto Mechanic:AllowedDispelMechanics)
+    {
+        if (static_cast<uint8>(Mechanic)>static_cast<uint8>(EOGNativeEffectMechanic::OverhealBarrier) || Mechanics.Contains(Mechanic))
+        { Error=TEXT("Cleanse mechanism constraints require distinct existing mechanics."); return false; }
+        Mechanics.Add(Mechanic);
+    }
     if (!Id.IsValid() || static_cast<uint8>(Operation)>static_cast<uint8>(EOGNativeEffectOperation::CanonicalOperation) ||
         static_cast<uint8>(DispelSelection)>static_cast<uint8>(EOGNativeDispelSelection::Harmful) ||
         Stacks<1 || Stacks>10000 || ApplicationChanceBps<0 || ApplicationChanceBps>10000 ||
-        MaximumRemovals<1 || ((Operation==EOGNativeEffectOperation::DispelEffect || Operation==EOGNativeEffectOperation::DispelFamily) && !RemovalPriority.SourceRuleId.IsValid()))
+        MaximumRemovals<1 || (bDispel && !RemovalPriority.SourceRuleId.IsValid()))
     { Error=TEXT("Effect operations require a real ID, explicit stack/chance/removal bounds and sourced removal priority."); return false; }
     if (bUseControlRankChannel && (Operation!=EOGNativeEffectOperation::Apply || bToSource))
     { Error=TEXT("Only authored control effects applied to a target may select the control Rank channel."); return false; }
@@ -92,7 +104,9 @@ bool FOGNativeAbilityEffectOperation::operator==(const FOGNativeAbilityEffectOpe
 {
     return Operation==V.Operation && Id==V.Id && bToSource==V.bToSource && bBeforePackets==V.bBeforePackets &&
         Stacks==V.Stacks && ApplicationChanceBps==V.ApplicationChanceBps && bUseControlRankChannel==V.bUseControlRankChannel && MaximumRemovals==V.MaximumRemovals &&
-        RankChannelBypassSourceReference==V.RankChannelBypassSourceReference && bOnlyOwnSource==V.bOnlyOwnSource && DispelSelection==V.DispelSelection && SamePriority(RemovalPriority,V.RemovalPriority) &&
+        RankChannelBypassSourceReference==V.RankChannelBypassSourceReference && bOnlyOwnSource==V.bOnlyOwnSource && DispelSelection==V.DispelSelection &&
+        MinimumDispelPotencyTier==V.MinimumDispelPotencyTier && MaximumDispelPotencyTier==V.MaximumDispelPotencyTier &&
+        AllowedDispelMechanics==V.AllowedDispelMechanics && SamePriority(RemovalPriority,V.RemovalPriority) &&
         CanonicalOperationVersion==V.CanonicalOperationVersion && CanonicalState==V.CanonicalState &&
         CanonicalMagnitudeBps==V.CanonicalMagnitudeBps && CanonicalEquipmentSlot==V.CanonicalEquipmentSlot &&
         bAllowEmptyEquipmentSlot==V.bAllowEmptyEquipmentSlot;

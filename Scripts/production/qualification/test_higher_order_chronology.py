@@ -126,6 +126,10 @@ class HigherOrderChronologyTests(unittest.TestCase):
             self.assertIn("Store.RollbackTransaction",section)
         self.assertIn("R.WorldTick>WorldTick",GRAND)
         self.assertIn("ExistingResult.AcquisitionWorldTick>WorldTick",GRAND)
+        for subject, evidence in [("SourceId", "LatestSourceVersion"),
+                                  ("ExistingResult.ManifestationId", "LatestGrandVersion")]:
+            self.assertIn(f'Store.ListWorldEvents({subject},TEXT("character.version_transition"),false,1,{evidence}', GRAND)
+            self.assertIn(f'{evidence}[0].WorldTick>WorldTick', GRAND)
 
 if __name__ == "__main__":
     unittest.main()

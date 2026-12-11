@@ -339,6 +339,9 @@ bool FOGTurnBattle::ExecuteNativeEffects(const FOGResolvedCombatAction& Action,b
                         (Op.Operation==EOGNativeEffectOperation::DispelEffect?I.EffectId!=Op.Id:D->Effect.FamilyId!=Op.Id) ||
                         (Op.DispelSelection==EOGNativeDispelSelection::Beneficial && !D->bBeneficial) ||
                         (Op.DispelSelection==EOGNativeDispelSelection::Harmful && D->bBeneficial) ||
+                        (Op.MinimumDispelPotencyTier>=0 && D->Effect.PotencyTier<Op.MinimumDispelPotencyTier) ||
+                        (Op.MaximumDispelPotencyTier>=0 && D->Effect.PotencyTier>Op.MaximumDispelPotencyTier) ||
+                        (!Op.AllowedDispelMechanics.IsEmpty() && !Op.AllowedDispelMechanics.Contains(D->Mechanic)) ||
                         FOGRulePriority::Compare(Op.RemovalPriority,D->Effect.RulePriority)<0) continue;
                     if (Op.bOnlyOwnSource)
                     {

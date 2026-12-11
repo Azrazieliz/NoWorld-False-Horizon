@@ -86,6 +86,11 @@ struct OFFLINEGAME_API FOGNativeAbilityEffectOperation
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumRemovals=1;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bOnlyOwnSource=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeDispelSelection DispelSelection=EOGNativeDispelSelection::Any;
+    /** Optional inclusive authored grade range; -1 is not constrained. Authority stays separate. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumDispelPotencyTier=-1;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumDispelPotencyTier=-1;
+    /** Empty admits any existing mechanic; otherwise require an explicitly listed executable kind. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<EOGNativeEffectMechanic> AllowedDispelMechanics;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGRulePriority RemovalPriority;
     /** Versioned typed native operation. Never supplied by a resolved command. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 CanonicalOperationVersion=0;
