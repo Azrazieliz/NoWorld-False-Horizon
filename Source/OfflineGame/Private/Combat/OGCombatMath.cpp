@@ -445,10 +445,10 @@ FOGDamageResolution FOGCombatMath::ResolveDamage(
 
     Result.DamagePerHit = Damage;
 
-    // This baseline resolves one damage amount for all replicated instances.
-    // Multiply by the exact instance count once instead of repeatedly rounding
-    // an accumulating sum. No per-hit trigger or RNG draw is removed here.
-    Result.TotalDamage = FOGLargeNumber::Multiply(
-        Damage, FOGLargeNumber::FromInt64(Result.Hit.ResolvedHitInstances));
+    // This baseline already resolves one authored amount for all replicated
+    // instances. Settle the integer count exactly; projecting its product
+    // would lose HP or create it at the ten-digit boundary. The normalized
+    // formula amount and full int32 Hit/Dodge difference fit sparse arithmetic.
+    verify(FOGLargeNumber::TryMultiplyByInt64Exact(Damage,Result.Hit.ResolvedHitInstances,Result.TotalDamage));
     return Result;
 }

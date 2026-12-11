@@ -416,4 +416,23 @@ bool FOGCombatTransientRateTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCombatExactReplicatedTotalTest,
+    "OfflineGame.Combat.Math.ReplicatedDamageKeepsExactCommittedTotal",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGCombatExactReplicatedTotalTest::RunTest(const FString&)
+{
+    FOGCombatStats Source,Target;
+    Source.HitBps=20000; Target.DodgeBps=0;
+    FOGDamageRequest Request;
+    Request.BaseDamage=FOGLargeNumber::FromInt64(999999999);
+    Request.DamageType=EOGBaseDamageType::TrueDamage;
+    Request.bCanBeBlocked=false; Request.bCanCrit=false;
+    FOGDeterministicRng Rng(1);
+    const auto Result=FOGCombatMath::ResolveDamage(Request,Source,Target,Rng);
+    FOGLargeNumber Expected;
+    if (!FOGLargeNumber::TryFromInt64Exact(1999999998,Expected)) return false;
+    TestEqual(TEXT("Two authored guaranteed instances"),Result.Hit.ResolvedHitInstances,2);
+    return TestTrue(TEXT("No projection is applied to the aggregate committed amount"),Result.TotalDamage==Expected);
+}
+
 #endif

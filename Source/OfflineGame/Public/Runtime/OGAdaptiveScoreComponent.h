@@ -77,6 +77,7 @@ private:
     FName PendingRule;
     double CurrentStartedAt = 0.0;
     bool bAttemptedLoad = false;
+    int64 LastAttemptedScoreRevision = -2;
     void HandleBattleCommitted(const FOGTurnBattleState& State, const FOGEntityId& Receipt);
     void HandleEventPlayed(FName Event, UAudioComponent* Component);
     void CommitTransition(FName RuleId);

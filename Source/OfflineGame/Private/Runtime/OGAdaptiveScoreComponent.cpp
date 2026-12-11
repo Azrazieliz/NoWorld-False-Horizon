@@ -6,6 +6,8 @@
 #include "GameFramework/Pawn.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGPresentationModeSubsystem.h"
+#include "Sound/SoundAttenuation.h"
+#include "Sound/SoundBase.h"
 #include "World/OGTraversalFramework.h"
 
 namespace
@@ -14,6 +16,17 @@ const FName SwimmingTag(TEXT("environment.water.swimming"));
 const FName DivingTag(TEXT("environment.water.diving"));
 const FName TurnBattleTag(TEXT("battle.turn"));
 const FName WorldBattleTag(TEXT("battle.world"));
+
+bool VerifyScoreAudioSources(const FOGSemanticAudioEventDefinition& Definition,
+    const FOGDefinitionConsumerLease& Lease,FString& Error)
+{
+    // Rule metadata is not authority over a dynamically selected Sound or
+    // attenuation asset. Validate both hard and soft authored references.
+    return (!Definition.Sound || Lease.ValidateAsset(FSoftObjectPath(Definition.Sound.Get()),Error)) &&
+        (Definition.SoftSound.IsNull() || Lease.ValidateAsset(Definition.SoftSound.ToSoftObjectPath(),Error)) &&
+        (!Definition.Attenuation || Lease.ValidateAsset(FSoftObjectPath(Definition.Attenuation.Get()),Error)) &&
+        (Definition.SoftAttenuation.IsNull() || Lease.ValidateAsset(Definition.SoftAttenuation.ToSoftObjectPath(),Error));
+}
 
 bool ReservedScoreTag(FName Tag)
 {
@@ -171,36 +184,43 @@ void UOGAdaptiveScoreComponent::RefreshScore()
     const auto* Traversal = bWorld && Pawn ? Pawn->FindComponentByClass<UOGTraversalCapabilityComponent>() : nullptr;
     ApplyNativeAudioContext(*Audio, Battle ? &Battle->GetState() : nullptr, Traversal, &Tags);
 
-    if (!bAttemptedLoad)
+    auto* Library=UOGDefinitionLibrary::Get();
+    const int64 DefinitionRevision=Library?Library->GetRevision():-1;
+    auto* Host=Core->GetOptionalPackageHost();
+    const FSoftObjectPath ScorePath=Score.ToSoftObjectPath();
+    if (!bAttemptedLoad || (!ActiveScore && LastAttemptedScoreRevision!=DefinitionRevision))
     {
-        bAttemptedLoad = true;
-        ActiveScore = Score.LoadSynchronous();
+        bAttemptedLoad=true;
+        LastAttemptedScoreRevision=DefinitionRevision;
+        if (Score.IsNull()) return;
         FString Error;
-        if (ActiveScore && !ActiveScore->Validate(Error))
+        TUniquePtr<FOGDefinitionConsumerLease> Lease;
+        if (auto* Published=Score.Get(); Library && Published)
+            Lease=Library->AcquireAssetConsumer(Published,Host,Error,true);
+        else Lease=FOGDefinitionConsumerLease::ForBase(Host,ScorePath,Error);
+        if (!Lease || !Lease->ValidateAsset(ScorePath,Error))
+        { UE_LOG(LogTemp,Warning,TEXT("Adaptive score has no verified source: %s"),*Error); return; }
+        auto* Candidate=Score.LoadSynchronous();
+        if (!Candidate || FSoftObjectPath(Candidate)!=ScorePath || !Candidate->Validate(Error))
+        { UE_LOG(LogTemp,Warning,TEXT("Exact authored adaptive score unavailable: %s"),*Error); return; }
+        for (const FOGAdaptiveScoreRule& Rule:Candidate->Rules)
+            if (!VerifyScoreAudioSources(Rule.Audio,*Lease,Error))
+            { UE_LOG(LogTemp,Warning,TEXT("Adaptive score rule has no verified native source: %s"),*Error); return; }
+
+        ActiveScore=Candidate;
+        ActiveScoreLease=MoveTemp(Lease);
+        for (const FOGAdaptiveScoreRule& Rule : ActiveScore->Rules)
         {
-            UE_LOG(LogTemp, Error, TEXT("Authored adaptive score rejected: %s"), *Error);
-            ActiveScore = nullptr;
+            const FName Event(*FString::Printf(TEXT("Score.%s.%s"), *GetName(), *Rule.RuleId.ToString()));
+            Audio->RegisterEventDefinition(Event, Rule.Audio);
+            EventsByRule.Add(Rule.RuleId, Event);
         }
-        if (ActiveScore)
-        {
-            auto* Library=UOGDefinitionLibrary::Get();
-            ActiveScoreLease=Library?Library->AcquireAssetConsumer(
-                ActiveScore.Get(),Core->GetOptionalPackageHost(),Error,true):nullptr;
-            if (!ActiveScoreLease)
-            {
-                UE_LOG(LogTemp,Error,TEXT("Adaptive score does not have a verified consumer source: %s"),*Error);
-                ActiveScore=nullptr;
-            }
-        }
-        if (ActiveScore)
-            for (const FOGAdaptiveScoreRule& Rule : ActiveScore->Rules)
-            {
-                const FName Event(*FString::Printf(TEXT("Score.%s.%s"), *GetName(), *Rule.RuleId.ToString()));
-                Audio->RegisterEventDefinition(Event, Rule.Audio);
-                EventsByRule.Add(Rule.RuleId, Event);
-            }
     }
     if (!ActiveScore) return;
+    FString ResidencyError;
+    if (!ActiveScoreLease || FSoftObjectPath(ActiveScore.Get())!=ScorePath ||
+        !ActiveScoreLease->ValidateAsset(ScorePath,ResidencyError))
+    { ClearOwnedScore(); return; }
     for (const auto& Pair : ProviderTags) for (FName Tag : Pair.Value) Tags.Add(Tag);
     const FOGAdaptiveScoreRule* Desired = ActiveScore->Select(Tags, bWorld);
     const FName DesiredId = Desired ? Desired->RuleId : NAME_None;
