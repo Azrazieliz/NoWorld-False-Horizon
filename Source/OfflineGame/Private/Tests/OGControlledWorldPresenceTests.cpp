@@ -112,7 +112,12 @@ bool FOGControlledPresenceOwnershipTest::RunTest(const FString&)
     FOGFoundationWorldSimulationRuntime Runtime(F.Store); FOGFoundationWorldBodyState Before;
     if (!TestTrue(TEXT("Exact active locally owned Manifestation reads"), Runtime.Read(*F.Definition, M.ManifestationId, 0, Before, F.Error))) return false;
     M.ActiveVersionId = FOGContentId(TEXT("test:presence_other_version"));
-    if (!F.Store.UpsertCharacterManifestation(M, 1, F.Error) ||
+    TestFalse(TEXT("Generic metadata upsert cannot switch the Version"),
+        F.Store.UpsertCharacterManifestation(M, 1, F.Error));
+    const FString RestoredVersion = FString::Printf(
+        TEXT("UPDATE character_manifestations SET active_version_content_id='%s' WHERE manifestation_entity_id='%s';"),
+        *M.ActiveVersionId.ToString(), *M.ManifestationId.ToString());
+    if (!F.Store.ExecuteSql(RestoredVersion, F.Error) ||
         !F.Store.UpsertEntity(M.ManifestationId, F.Definition->EntityKind, 1, TEXT("{\"state\":\"ready\"}"), F.Error)) return false;
     FOGFoundationWorldBodyState Replaced;
     if (!Runtime.Read(*F.Definition, M.ManifestationId, 1, Replaced, F.Error)) return false;

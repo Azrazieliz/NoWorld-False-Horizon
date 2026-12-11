@@ -109,7 +109,13 @@ bool FOGParticipantOwnershipTest::RunTest(const FString& Parameters)
         F.Binding->BindFromCanonicalStore(FOGEntityId::NewId(), F.Rig, F.Store, nullptr, F.Error));
     TestTrue(TEXT("Failed bind preserves previous valid selection"), F.Binding->BuildParticipant(TEXT("npc"), Participant, F.Error));
     F.Manifestation.ActiveVersionId = FOGContentId(TEXT("test:version.current"));
-    TestTrue(TEXT("Canonical factory changes actual Version"), F.Store.UpsertCharacterManifestation(F.Manifestation, 8, F.Error));
+    // Model an already committed Version change in the saved body; mutation
+    // through the authored Version service has separate native coverage.
+    const FString RestoredVersion = FString::Printf(
+        TEXT("UPDATE character_manifestations SET active_version_content_id='%s' WHERE manifestation_entity_id='%s';"),
+        *F.Manifestation.ActiveVersionId.ToString(), *F.Entity.ToString());
+    if (!TestTrue(TEXT("Read-side fixture receives a changed Version"), F.Store.ExecuteSql(RestoredVersion, F.Error)))
+        return false;
     TestFalse(TEXT("Stale visual Version does not escape as a playable binding"), F.Binding->BuildParticipant(TEXT("npc"), Participant, F.Error));
     TestTrue(TEXT("Refresh adopts exact current Version on regular adapter"), F.Binding->RefreshFromCanonical(F.Error));
     TestTrue(TEXT("Read refreshed canonical Version"), F.Binding->GetCurrentProjection(P, F.Error));

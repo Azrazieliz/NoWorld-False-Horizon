@@ -199,7 +199,7 @@ bool FOGSnapshotService::CreateRotatingSnapshot(
             return A > B;
         });
 
-    TSet<FString> RemovedBackupIds;
+    TArray<FString> RemovedBackupIds;
     FString RotationError;
     for (int32 Index = KeepCount;
          Index < SnapshotFiles.Num();

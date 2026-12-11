@@ -252,8 +252,43 @@ bool ProjectPhaseFinishedBy(const FOGProjectPhaseRecord& Work, const FOGEntityId
     return FOGProjectPhasePlan::ReadFrom(Work.PayloadJson, WorkPlan, PlanError) && WorkPlan.bOptional;
 }
 
+bool VerifyProjectPhaseReceipt(IOGWorldStore& Store, const FOGProjectRecord& Project,
+    const FOGProjectPhaseRecord& Phase, FString& Error)
+{
+    TSharedPtr<FJsonObject> State;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Phase.PayloadJson), State) || !State)
+    {
+        Error = TEXT("Persisted Project phase outcome is not readable.");
+        return false;
+    }
+    const TCHAR* ReceiptField = TEXT("phase_receipt_event_id");
+    // Previously shipped phase records had no back-reference. Do not invent
+    // old events; enforce the link whenever the settled phase records one.
+    if (!State->HasField(ReceiptField)) return true;
+    FGuid Guid;
+    FString Id;
+    if (State->TryGetStringField(ReceiptField, Id) &&
+        FGuid::ParseExact(Id, EGuidFormats::DigitsWithHyphens, Guid) && Guid.IsValid())
+    {
+        bool bFound = false;
+        FOGWorldEvent Event;
+        if (!Store.TryReadWorldEvent(FOGEntityId(Guid), bFound, Event, Error)) return false;
+        TSharedPtr<FJsonObject> Evidence;
+        FString PhaseId, Status;
+        if (bFound && Event.EventId == FOGEntityId(Guid) && Event.EventType == TEXT("project.phase_resolved") &&
+            Event.WorldTick == Phase.ResolveWorldTick && Event.PrimaryEntity == Project.OwnerEntityId &&
+            Event.RelatedEntities.Contains(Project.ProjectId) &&
+            FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson), Evidence) && Evidence &&
+            Evidence->TryGetStringField(TEXT("phase_id"), PhaseId) && PhaseId == Phase.PhaseId.ToString() &&
+            Evidence->TryGetStringField(TEXT("status"), Status) && FName(*Status) == Phase.Status)
+            return true;
+    }
+    Error = TEXT("Project phase outcome does not match its saved canonical receipt.");
+    return false;
+}
+
 bool AppendProjectPhaseReceipt(IOGWorldStore& Store, const FOGProjectRecord& Project,
-    const FOGProjectPhaseRecord& Phase, const FString& Unmet, const FOGContentId& TrainingSkillId,
+    FOGProjectPhaseRecord& Phase, const FString& Unmet, const FOGContentId& TrainingSkillId,
     const TArray<FOGEntityId>& Learners, FOGEntityId& OutReceiptId, FString& Error)
 {
     auto Receipt = MakeShared<FJsonObject>();
@@ -280,6 +315,19 @@ bool AppendProjectPhaseReceipt(IOGWorldStore& Store, const FOGProjectRecord& Pro
         Error = TEXT("Could not save the Project phase receipt.");
         return false;
     }
+    TSharedPtr<FJsonObject> State;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Phase.PayloadJson), State) || !State)
+    {
+        Error = TEXT("Cannot link receipt to unreadable Project phase state.");
+        return false;
+    }
+    State->SetStringField(TEXT("phase_receipt_event_id"), Event.EventId.ToString());
+    Phase.PayloadJson.Reset();
+    if (!FJsonSerializer::Serialize(State.ToSharedRef(), TJsonWriterFactory<>::Create(&Phase.PayloadJson)))
+    {
+        Error = TEXT("Could not save the Project phase receipt link.");
+        return false;
+    }
     if (!Store.AppendWorldEvent(Event, Error)) return false;
     OutReceiptId = Event.EventId;
     return true;
@@ -297,12 +345,13 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
         const auto* Earlier = Index && Phases.IsValidIndex(*Index) ? &Phases[*Index] : nullptr;
         // The persisted prerequisite must still match the issuance contract:
         // earlier authored sequence, due by this phase (including same-tick order).
-        if (!Earlier || Earlier->Status != TEXT("completed") || Earlier->ProjectId != Project.ProjectId ||
+        if (!Earlier || Earlier->Status != TEXT("completed") || Earlier->ProgressBps != 10000 || Earlier->ProjectId != Project.ProjectId ||
             Earlier->Sequence >= Phase.Sequence || Earlier->ResolveWorldTick > Phase.ResolveWorldTick)
         {
             Unmet = TEXT("Requires the completion of ") + Prerequisite.ToString();
             break;
         }
+        if (!VerifyProjectPhaseReceipt(Store, Project, *Earlier, Error)) return false;
     }
 
     if (Unmet.IsEmpty() && !Plan.RequiredFacilityOrders.IsEmpty())
@@ -334,10 +383,16 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
                 // the actual joined work before granting dependent production.
                 TArray<FOGProjectPhaseRecord> FacilityPhases;
                 if (!Store.ListProjectPhases(Order.ProjectId, FacilityPhases, Error)) return false;
-                bProven = !FacilityPhases.ContainsByPredicate([&](const auto& Work)
+                bProven = true;
+                for (const FOGProjectPhaseRecord& Work : FacilityPhases)
                 {
-                    return !ProjectPhaseFinishedBy(Work, Order.ProjectId, Phase.ResolveWorldTick);
-                });
+                    if (!ProjectPhaseFinishedBy(Work, Order.ProjectId, Phase.ResolveWorldTick))
+                    {
+                        bProven = false;
+                        break;
+                    }
+                    if (!VerifyProjectPhaseReceipt(Store, Order, Work, Error)) return false;
+                }
                 if (bProven) break;
             }
             if (!bProven)

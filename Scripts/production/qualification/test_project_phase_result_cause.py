@@ -31,6 +31,20 @@ class ProjectPhaseResultCauseTests(unittest.TestCase):
         self.assertLess(completion.index("Store.UpsertProjectPhase(Phase"),
                         completion.index("Store.CommitTransaction("))
 
+    def test_settled_receipt_is_persisted_and_verified_before_dependent_work(self):
+        src = (ROOT / "World/OGProjectService.cpp").read_text()
+        verify = src.split("bool VerifyProjectPhaseReceipt(", 1)[1].split("bool AppendProjectPhaseReceipt(", 1)[0]
+        self.assertIn("Store.TryReadWorldEvent(FOGEntityId(Guid)", verify)
+        for link in ("Event.WorldTick == Phase.ResolveWorldTick", "Event.PrimaryEntity == Project.OwnerEntityId",
+                     "Event.RelatedEntities.Contains(Project.ProjectId)", "FName(*Status) == Phase.Status",
+                     "PhaseId == Phase.PhaseId.ToString()"):
+            self.assertIn(link, verify)
+        writer = src.split("bool AppendProjectPhaseReceipt(", 1)[1].split("bool SettleConditionalPhase(", 1)[0]
+        self.assertLess(writer.index('State->SetStringField(TEXT("phase_receipt_event_id")'),
+                        writer.index("Store.AppendWorldEvent(Event"))
+        self.assertIn("VerifyProjectPhaseReceipt(Store, Project, *Earlier, Error)", src)
+        self.assertIn("VerifyProjectPhaseReceipt(Store, Order, Work, Error)", src)
+
     def test_phase_only_settlement_is_not_crud_replay(self):
         runtime = (ROOT / "Runtime/OGFoundationStrategicRuntime.cpp").read_text()
         refresh = runtime.split("case EOGFoundationStrategicAction::RefreshProject:", 1)[1].split("case ", 1)[0]

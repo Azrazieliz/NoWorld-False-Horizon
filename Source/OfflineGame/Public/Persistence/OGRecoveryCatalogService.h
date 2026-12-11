@@ -29,7 +29,7 @@ public:
 
     static bool RemoveEntriesByBackupIds(
         const FString& CatalogPath,
-        const TSet<FString>& BackupIds,
+        const TArray<FString>& BackupIds,
         FString& OutError);
 
     /**

@@ -518,7 +518,7 @@ bool FOGFoundationStrategicRuntime::BuildProjection(const FOGFoundationStrategic
     {
         FOGResourceBalance Balance; bool bKnown = false;
         Balance.OwnerEntityId = C.OwnerId; Balance.ResourceId = ResourceId;
-        if (!Store.TryReadResourceBalance(C.OwnerId, ResourceId, bKnown, Balance.Amount, Error)) return false;
+        if (!Store.TryReadResourceBalance(C.OwnerId, ResourceId, bKnown, Balance.Amount, Error, Tick)) return false;
         if (bKnown) P.Resources.Add(Balance);
     }
     if (!Store.ListWorldEvents(C.OwnerId, NAME_None, false, 256, P.Events, Error)) return false;
@@ -888,7 +888,11 @@ bool FOGFoundationStrategicRuntime::BindScheduledActions(const FOGFoundationStra
 {
     RegisterClockResolvers(Clock);
     FOGFoundationStrategicProjection Projection;
-    if (!BuildProjection(Context, Clock.GetCanonicalWorldTick(), Projection, Error)) return false;
+    // Loading an existing deadline must not depend on pricing a new
+    // order or on having a current display snapshot of unrelated wallets.
+    FOGFoundationStrategicContext ScheduleContext = Context;
+    ScheduleContext.ResourceIds.Reset();
+    if (!BuildProjection(ScheduleContext, Clock.GetCanonicalWorldTick(), Projection, Error)) return false;
     for (const auto& Schedule : Projection.Schedules)
     {
         if (Schedule.Status != FName(TEXT("scheduled")) && Schedule.Status != FName(TEXT("active"))) continue;

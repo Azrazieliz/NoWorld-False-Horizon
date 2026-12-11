@@ -1,6 +1,7 @@
 #include "Diagnostics/OGDiagnosticsBundle.h"
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "Persistence/OGSnapshotService.h"
+#include "Persistence/OGRecoveryCatalogService.h"
 #include "Persistence/OGWorldBootstrap.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -190,6 +191,44 @@ bool FOGRecoverySnapshotPublicationFailureTest::RunTest(const FString&)
     FString Validation;
     TestTrue(TEXT("Prior fallback still validates"),Previous.RunApplicationValidation(Validation,Error));
     Previous.Close(); Store.Close();
+    IFileManager::Get().DeleteDirectory(*Directory,false,true);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FOGRecoveryCatalogExactMutationTest,
+    "OfflineGame.Persistence.Recovery.CatalogMutationPreservesUnreadableAndCaseDistinctEntries",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FOGRecoveryCatalogExactMutationTest::RunTest(const FString&)
+{
+    const FString Directory=MakeRecoveryTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory,true);
+    const FString CatalogPath=Directory/TEXT("RecoveryCatalog.json");
+    FString Error,Actual;
+    FOGBackupCatalogEntry Update;
+    Update.BackupId=TEXT("Legacy-ID"); Update.BackupPathOrUri=TEXT("updated.db"); Update.SchemaVersion=1;
+    Update.WorldIdentity=TEXT("fixture:world"); Update.CreatedUtc=TEXT("2026-01-01T00:00:00Z");
+    Update.ContentHash=TEXT("fixture-hash"); Update.SourceBuildVersion=TEXT("fixture-build");
+    const FString Legacy=TEXT("{\"entries\":[{\"backup_id\":\"Legacy-ID\",\"path_or_uri\":\"first.db\"},")
+        TEXT("{\"backup_id\":\"legacy-id\",\"path_or_uri\":\"other.db\"}]}");
+    if (!FFileHelper::SaveStringToFile(Legacy,*CatalogPath) ||
+        !FOGRecoveryCatalogService::AddOrUpdateEntry(CatalogPath,Update,Error)) return false;
+    TArray<FOGBackupCatalogEntry> Entries;
+    if (!FOGRecoveryCatalogService::LoadEntries(CatalogPath,Entries,Error)) return false;
+    TestTrue(TEXT("Update only changes the exact-case historical backup"),
+        Entries.Num()==2 && Entries[0].BackupPathOrUri==TEXT("updated.db") && Entries[1].BackupPathOrUri==TEXT("other.db"));
+    if (!FOGRecoveryCatalogService::RemoveEntriesByBackupIds(CatalogPath,{TEXT("Legacy-ID")},Error) ||
+        !FOGRecoveryCatalogService::LoadEntries(CatalogPath,Entries,Error)) return false;
+    TestTrue(TEXT("Pruning preserves the distinct lowercase artifact"),
+        Entries.Num()==1 && Entries[0].BackupId.Equals(TEXT("legacy-id"),ESearchCase::CaseSensitive));
+
+    const FString Malformed=TEXT("{\"version\":1,\"entries\":[{\"backup_id\":\"real\",\"path_or_uri\":\"original.db\"},false]}");
+    if (!FFileHelper::SaveStringToFile(Malformed,*CatalogPath)) return false;
+    TestFalse(TEXT("A malformed row blocks catalog rewrite rather than dropping other history"),
+        FOGRecoveryCatalogService::AddOrUpdateEntry(CatalogPath,Update,Error));
+    TestTrue(TEXT("The complete malformed catalog is retained for recovery"),
+        FFileHelper::LoadFileToString(Actual,*CatalogPath) && Actual.Equals(Malformed,ESearchCase::CaseSensitive));
     IFileManager::Get().DeleteDirectory(*Directory,false,true);
     return true;
 }

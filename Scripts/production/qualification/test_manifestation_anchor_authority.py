@@ -39,13 +39,22 @@ class ManifestationAnchorAuthorityTests(unittest.TestCase):
         return self.db.execute("SELECT changes()").fetchone()[0]
 
     def row(self, territory=None, tick=None, level=1, acquired=10, ordinal=0,
-            pull=None, reconstruct=False, lifecycle="active"):
-        return ("copy", "ruler", "identity", "version", level, "MR", "{}", acquired, ordinal,
-                pull, territory, tick, lifecycle, "", int(reconstruct))
+            pull=None, reconstruct=False, lifecycle="active", version="version", authored_version=False):
+        return ("copy", "ruler", "identity", version, level, "MR", "{}", acquired, ordinal,
+                pull, territory, tick, lifecycle, "", int(reconstruct), int(authored_version))
 
     def read(self):
         return self.db.execute("SELECT world_mode_anchor_territory_id,world_mode_anchor_tick,level "
                                "FROM character_manifestations WHERE manifestation_entity_id = 'copy'").fetchone()
+
+    def test_existing_version_is_writable_only_by_its_owned_authored_writer(self):
+        self.assertEqual(self.write(self.upsert, self.row(version="other")), 0)
+        self.assertEqual(self.write(self.upsert, self.row(level=2)), 1)
+        self.assertEqual(self.write(self.upsert, self.row(level=2, version="other", authored_version=True)), 1)
+        self.assertEqual(self.write(self.upsert, self.row(level=3)), 0)
+        self.assertEqual(self.write(self.upsert, self.row(level=3, version="other")), 1)
+        self.assertEqual(self.db.execute("SELECT active_version_content_id,level FROM character_manifestations").fetchone(),
+                         ("other", 3))
 
     def test_shared_body_decoder_consumes_exact_acquisition_and_anchor_types(self):
         read_sql = sql("OGSQLiteWorldStore.Content.cpp", "TryReadCharacterManifestation")

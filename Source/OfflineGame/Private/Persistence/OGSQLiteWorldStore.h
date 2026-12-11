@@ -419,7 +419,8 @@ private:
     virtual bool UpsertManifestationWorldFantasmState(
         const FOGManifestationWorldFantasmStateRecord&, FString&) override;
     bool UpsertCharacterManifestationRow(
-        const FOGCharacterManifestationRecord&, int64, bool bReconstructLegacyAcquisition, FString&);
+        const FOGCharacterManifestationRecord&, int64, bool bReconstructLegacyAcquisition, FString&,
+        bool bAllowActiveVersionChange = false);
 
     virtual bool UpsertEntityTranscendenceState(
         const FOGEntityTranscendenceStateRecord&, FString&) override;
@@ -433,6 +434,8 @@ private:
         const FOGEntityId&, const FOGEntityId&, int64, FString&) override;
     virtual bool UpsertCharacterConvergence(
         const FOGCharacterConvergenceRecord&, int64, FString&) override;
+    virtual bool UpsertManifestationWithVersionEvidence(
+        const FOGCharacterManifestationRecord&, int64, FString&) override;
     virtual bool UpsertCharacterConvergenceSource(
         const FOGCharacterConvergenceSourceRecord&, FString&) override;
     virtual bool UpsertProtagonistWorldManifestationState(

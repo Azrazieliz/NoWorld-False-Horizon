@@ -302,6 +302,18 @@ public:
             S.WorldElapsedMilliseconds<0 || S.CurrentActionValue<0 ||
             B.Log.NextSequence<0 || B.TriggerRuntime.NextQueueSequence<0 ||
             B.NativeAbilityRevision<0 || B.bNativeAbilityRevisionFailure) return Bad();
+        if (Version>=NativeCombatPhaseBoundaryVersion && S.Status==EOGTurnBattleStatus::Completed)
+        {
+            TSet<int32> ContendingTeams;
+            for (const auto& Unit:S.Units)
+            {
+                if (S.KeepsTeamInContention(Unit)) ContendingTeams.Add(Unit.TeamIndex);
+                if (!Unit.NativeEffects.IsEmpty())
+                { Error=TEXT("A completed encounter cannot retain cleared native effects."); return false; }
+            }
+            if (!B.WorldCasts.IsEmpty() || ContendingTeams.Num()>1)
+            { Error=TEXT("Completed encounter still contains accepted casts or opposing contenders."); return false; }
+        }
         if (S.ResolvedOrdinaryTurns < 0 || (!S.RulerCommandSlots.IsEmpty() &&
             S.RulerCommandSlots.Num() != UOGRulerTurnCommand::SlotCount)) return Bad();
         TSet<FOGContentId> Commands;
@@ -612,6 +624,7 @@ public:
         for (const auto& Pair:B.LastEffectiveHpDamage)
             if (!Units.Contains(Pair.Key) || !Pair.Value.HasValidExactEncoding() || Pair.Value.GetSign()<0) return Bad();
         int64 Previous=-1;
+        int32 BattleEndReceipts=0;
         TSet<FOGEntityId> OperationReceipts;
         struct FRetainedQueueWitness
         {
@@ -625,6 +638,7 @@ public:
         {
             if (E.Sequence<=Previous || E.Sequence>=B.Log.NextSequence ||
                 static_cast<uint8>(E.Type)>static_cast<uint8>(EOGCombatLogEventType::CanonicalOperationApplied)) return Bad();
+            if (E.Type==EOGCombatLogEventType::BattleEnded) ++BattleEndReceipts;
             if (E.Type==EOGCombatLogEventType::CanonicalOperationApplied)
             {
                 if (!E.CanonicalReceiptId.IsValid() || OperationReceipts.Contains(E.CanonicalReceiptId) ||
@@ -659,6 +673,9 @@ public:
                 E.PayloadJson!=TEXT("{\"world_action_cancelled_owner_action\":true}"))
                 ResolvedSkillReceipts.Add(E.Sequence,&E);
         }
+        if (Version>=NativeCombatPhaseBoundaryVersion &&
+            BattleEndReceipts!=(S.Status==EOGTurnBattleStatus::Completed?1:0))
+        { Error=TEXT("Encounter checkpoint outcome contradicts its terminal combat receipt."); return false; }
         if (Version>=NativeCombatPhaseBoundaryVersion)
         {
             TSet<int64> RecentQueues;

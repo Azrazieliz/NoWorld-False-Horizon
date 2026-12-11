@@ -481,6 +481,8 @@ private:
     friend class FOGGrandConvergenceService;
     virtual bool UpsertCharacterConvergence(
         const FOGCharacterConvergenceRecord&, int64, FString&) = 0;
+    virtual bool UpsertManifestationWithVersionEvidence(
+        const FOGCharacterManifestationRecord&, int64, FString&) = 0;
     virtual bool UpsertCharacterConvergenceSource(
         const FOGCharacterConvergenceSourceRecord&, FString&) = 0;
 

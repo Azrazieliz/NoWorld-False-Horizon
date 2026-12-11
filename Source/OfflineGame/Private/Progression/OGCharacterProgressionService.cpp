@@ -263,7 +263,7 @@ bool FOGCharacterProgressionService::TransitionResolved(const FOGEntityId& Owner
     }
     FOGCombatVitalityService Vitality(Store); FOGOwnedVitalityTransition Before;
     if (!Vitality.CaptureOwnedStatTransition(Copy,MechanicalCatalog,Before,Error) ||
-        !Store.UpsertCharacterManifestation(Next,WorldTick,Error)) return false;
+        !Store.UpsertManifestationWithVersionEvidence(Next,WorldTick,Error)) return false;
     FOGWorldEvent Event; Event.EventId=FOGEntityId::NewId(); Event.EventType=TEXT("character.version_transition");
     Event.WorldTick=WorldTick; Event.PrimaryEntity=Copy; Event.RelatedEntities={Copy,Owner}; Event.bChronicleEligible=true;
     auto Payload=MakeShared<FJsonObject>();

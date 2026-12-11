@@ -248,7 +248,7 @@ void UOGGate12NativeRulerWidget::BuildTerritoryProjectOrders(const UOGGate12Rule
         {
             bool bFound = false;
             int64 Balance = 0;
-            if (!Runtime.Store->TryReadResourceBalance(Session.BoundRulerId, Cost.ResourceId, bFound, Balance, Error))
+            if (!Runtime.Store->TryReadResourceBalance(Session.BoundRulerId, Cost.ResourceId, bFound, Balance, Error, Runtime.Tick))
             {
                 bAffordable = false;
                 AddMessage(Content, Error, 15, ProjectWarning);

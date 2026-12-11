@@ -571,6 +571,28 @@ bool FOGLocallyInstalledPackageProvider::HashFileSha256(const FString& Filename,
     return HashArchiveSha256(*Reader,Hash,Error);
 }
 
+namespace
+{
+FString BaseCookedRegistryPath()
+{
+    return Normalize(FPaths::ProjectDir()/TEXT("AssetRegistry.bin"));
+}
+
+bool VerifyDeclaredCookedCompatibility(const FOGOptionalPackageContainer& Evidence,FString& Error)
+{
+    if (Evidence.CookedRegistryFile.IsEmpty()) return true; // No new requirement for legacy receipts.
+    const FString BasePath=BaseCookedRegistryPath();
+    FString Actual;
+    if (BasePath.IsEmpty() || !FOGLocallyInstalledPackageProvider::HashFileSha256(BasePath,Actual,Error) ||
+        !Actual.Equals(Evidence.BaseRegistrySha256,ESearchCase::CaseSensitive))
+    {
+        if (Error.IsEmpty()) Error=TEXT("This native package revision does not target the installed application's cooked registry.");
+        return false;
+    }
+    return true;
+}
+}
+
 bool FOGLocallyInstalledPackageProvider::ReadCookedNativeReferences(const FString& Filename,
     const FString& ExpectedSha256,const TArray<FName>& Owned,TArray<FOGCookedNativeReference>& Out,FString& Error)
 {
@@ -862,7 +884,7 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
             // The installed application's root registry is outside the allowed
             // optional Content mount tree. A foreign mount or an on-disk
             // package alone cannot satisfy base ownership.
-            const FString BaseFile=Normalize(FPaths::ProjectDir()/TEXT("AssetRegistry.bin"));
+            const FString BaseFile=BaseCookedRegistryPath();
             FAssetRegistryState BaseRegistry;
             FAssetRegistryLoadOptions BaseOptions;
             BaseOptions.bLoadDependencies=false; BaseOptions.bLoadPackageData=true;
@@ -1019,6 +1041,9 @@ bool FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(IOGWorldStore& 
     Package.bInstalled=true; Package.bValidated=true; Package.bActivated=false;
     Package.DownloadState=FName(TEXT("installed"));
     if (!Found) Package.Category=FName(TEXT("optional"));
+    FOGOptionalPackageContainer RegistryEvidence;
+    if (!ParseCookedRegistry(Package.ManifestJson,RegistryEvidence,Error) ||
+        !VerifyDeclaredCookedCompatibility(RegistryEvidence,Error)) return false;
     TArray<FOGPackageDependencyRecord> Dependencies;
     if (!ParseTrustedDependencies(Package.ManifestJson,Package.PackageId,Dependencies,Error)) return false;
     TArray<FOGPackagedWorldRegion> Regions;
@@ -1084,7 +1109,8 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Expected.ManifestJson), Manifest) || !Manifest)
     { Error = TEXT("Trusted optional installation manifest is invalid."); return false; }
     FOGOptionalPackageContainer RegistryEvidence;
-    if (!ParseCookedRegistry(Expected.ManifestJson,RegistryEvidence,Error)) return false;
+    if (!ParseCookedRegistry(Expected.ManifestJson,RegistryEvidence,Error) ||
+        !VerifyDeclaredCookedCompatibility(RegistryEvidence,Error)) return false;
     TArray<FOGPackageDependencyRecord> Dependencies;
     if (!ParseTrustedDependencies(Expected.ManifestJson,Expected.PackageId,Dependencies,Error)) return false;
     TArray<FSoftObjectPath> BundlePaths;

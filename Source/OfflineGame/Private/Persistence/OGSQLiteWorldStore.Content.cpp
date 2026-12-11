@@ -31,11 +31,20 @@ bool FOGSQLiteWorldStore::UpsertCharacterManifestation(
     return UpsertCharacterManifestationRow(Manifestation, CreatedWorldTick, false, OutError);
 }
 
+bool FOGSQLiteWorldStore::UpsertManifestationWithVersionEvidence(
+    const FOGCharacterManifestationRecord& Manifestation, int64 WorldTick, FString& Error)
+{
+    if (!IsWriteTransactionActive())
+    { Error = TEXT("An owned Version mutation requires its authored canonical transaction."); return false; }
+    return UpsertCharacterManifestationRow(Manifestation, WorldTick, false, Error, true);
+}
+
 bool FOGSQLiteWorldStore::UpsertCharacterManifestationRow(
     const FOGCharacterManifestationRecord& Manifestation,
     int64 CreatedWorldTick,
     bool bReconstructLegacyAcquisition,
-    FString& OutError)
+    FString& OutError,
+    bool bAllowActiveVersionChange)
 {
     OutError.Reset();
 
@@ -144,6 +153,7 @@ bool FOGSQLiteWorldStore::UpsertCharacterManifestationRow(
         "AND character_manifestations.world_mode_anchor_tick IS excluded.world_mode_anchor_tick "
         "AND (lower(character_manifestations.lifecycle_state) <> 'converged' "
         "OR lower(excluded.lifecycle_state) = 'converged') "
+        "AND (?15 = 1 OR ?16 = 1 OR character_manifestations.active_version_content_id IS excluded.active_version_content_id) "
         "AND (?15 = 1 OR ("
         "character_manifestations.acquisition_world_tick IS excluded.acquisition_world_tick "
         "AND character_manifestations.acquisition_ordinal IS excluded.acquisition_ordinal "
@@ -203,12 +213,13 @@ bool FOGSQLiteWorldStore::UpsertCharacterManifestationRow(
             Statement,
             14,
             Manifestation.BuildLabel) &&
-        sqlite3_bind_int(Statement, 15, bReconstructLegacyAcquisition ? 1 : 0) == SQLITE_OK;
+        sqlite3_bind_int(Statement, 15, bReconstructLegacyAcquisition ? 1 : 0) == SQLITE_OK &&
+        sqlite3_bind_int(Statement, 16, bAllowActiveVersionChange ? 1 : 0) == SQLITE_OK;
 
     const bool bStepped = bBound && sqlite3_step(Statement) == SQLITE_DONE;
     const bool bSucceeded = bStepped && sqlite3_changes(Database) == 1;
     const FString SqlError = bSucceeded ? FString() :
-        (bStepped ? TEXT("Manifestation update cannot alter acquisition, first World Mode anchor, or terminal Convergence lifecycle.") :
+        (bStepped ? TEXT("Manifestation update cannot alter acquisition, active Version, first World Mode anchor, or terminal Convergence lifecycle.") :
             LastError(TEXT("Upsert Character Manifestation")));
     sqlite3_finalize(Statement);
 

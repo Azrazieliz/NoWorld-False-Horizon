@@ -18,6 +18,28 @@
 
 namespace
 {
+bool ReadOptionalCatalogText(const FJsonObject& Object,const TCHAR* Field,FString& Out)
+{
+    return !Object.HasField(Field) || Object.TryGetStringField(Field,Out);
+}
+
+FString ExactCatalogIdentityKey(const FString& BackupId)
+{
+    // Match the exact-byte identity already used for Canvas selection. TSet's
+    // FString case behavior cannot collapse distinct case-only IDs in hex.
+    const FTCHARToUTF8 Utf8(*BackupId);
+    constexpr TCHAR Hex[]=TEXT("0123456789abcdef");
+    FString Key;
+    Key.Reserve(Utf8.Length()*2);
+    for (int32 Index=0;Index<Utf8.Length();++Index)
+    {
+        const uint8 Byte=static_cast<uint8>(Utf8.Get()[Index]);
+        Key.AppendChar(Hex[Byte>>4]);
+        Key.AppendChar(Hex[Byte&15]);
+    }
+    return Key;
+}
+
 bool WriteRecoveryCatalogEntries(
     const FString& CatalogPath,
     const TArray<FOGBackupCatalogEntry>& Entries,
@@ -117,6 +139,8 @@ bool FOGRecoveryCatalogService::LoadEntries(
         return false;
     }
 
+    if (IFileManager::Get().DirectoryExists(*CatalogPath))
+    { OutError=TEXT("Recovery catalog path is a directory."); return false; }
     if (!IFileManager::Get().FileExists(
             *CatalogPath))
     {
@@ -146,34 +170,40 @@ bool FOGRecoveryCatalogService::LoadEntries(
         return false;
     }
 
-    const TArray<TSharedPtr<FJsonValue>>* Entries = nullptr;
-    if (!Root->TryGetArrayField(
-            TEXT("entries"),
-            Entries) ||
-        !Entries)
+    auto Malformed=[&](const TCHAR* Reason)
     {
-        return true;
-    }
+        OutEntries.Reset();
+        OutError=FString::Printf(TEXT("Recovery catalog: %s; original catalog preserved."),Reason);
+        return false;
+    };
 
-    for (const TSharedPtr<FJsonValue>& Value :
-         *Entries)
+    double Version=0;
+    if (Root->HasField(TEXT("version")) &&
+        (!Root->HasTypedField<EJson::Number>(TEXT("version")) ||
+         !Root->TryGetNumberField(TEXT("version"),Version) || Version!=1))
+        return Malformed(TEXT("unsupported or malformed catalog version"));
+
+    // An empty legacy object represents no entries. A present non-array, or
+    // a versioned/nonempty envelope missing the list, is not an empty catalog.
+    if (!Root->HasField(TEXT("entries")) && Root->Values.IsEmpty()) return true;
+    const TArray<TSharedPtr<FJsonValue>>* Entries=nullptr;
+    if (!Root->TryGetArrayField(TEXT("entries"),Entries) || !Entries)
+        return Malformed(TEXT("entries must be an array"));
+
+    TSet<FString> SeenIds;
+    for (const auto& Value:*Entries)
     {
-        const TSharedPtr<FJsonObject>* Object = nullptr;
-        if (!Value.IsValid() ||
-            !Value->TryGetObject(Object) ||
-            !Object ||
-            !Object->IsValid())
-        {
-            continue;
-        }
+        const TSharedPtr<FJsonObject>* Object=nullptr;
+        if (!Value.IsValid() || !Value->TryGetObject(Object) || !Object || !Object->IsValid())
+            return Malformed(TEXT("Rows must be exact objects"));
 
         FOGBackupCatalogEntry Entry;
-        (*Object)->TryGetStringField(
-            TEXT("backup_id"),
-            Entry.BackupId);
-        (*Object)->TryGetStringField(
-            TEXT("path_or_uri"),
-            Entry.BackupPathOrUri);
+        if (!(*Object)->TryGetStringField(TEXT("backup_id"),Entry.BackupId) || Entry.BackupId.IsEmpty() ||
+            !(*Object)->TryGetStringField(TEXT("path_or_uri"),Entry.BackupPathOrUri) || Entry.BackupPathOrUri.IsEmpty())
+            return Malformed(TEXT("a row has no exact backup identity or path"));
+        const FString ExactKey=ExactCatalogIdentityKey(Entry.BackupId);
+        if (SeenIds.Contains(ExactKey)) return Malformed(TEXT("duplicate exact backup identity"));
+        SeenIds.Add(ExactKey);
         // Zero remains the legacy/unknown schema marker. An explicit
         // value must be an exact representable version before narrowing.
         double Schema = 0.0;
@@ -190,33 +220,15 @@ bool FOGRecoveryCatalogService::LoadEntries(
         }
         Entry.SchemaVersion =
             static_cast<int32>(Schema);
-        (*Object)->TryGetStringField(
-            TEXT("world_identity"),
-            Entry.WorldIdentity);
-        (*Object)->TryGetStringField(
-            TEXT("created_utc"),
-            Entry.CreatedUtc);
-        (*Object)->TryGetStringField(
-            TEXT("hash"),
-            Entry.ContentHash);
-        (*Object)->TryGetStringField(
-            TEXT("source_build_version"),
-            Entry.SourceBuildVersion);
         FString Validation;
-        (*Object)->TryGetStringField(
-            TEXT("validation_state"),
-            Validation);
-        Entry.ValidationState =
-            Validation.IsEmpty()
-                ? FName(TEXT("unverified"))
-                : FName(*Validation);
-
-        if (!Entry.BackupId.IsEmpty() &&
-            !Entry.BackupPathOrUri.IsEmpty())
-        {
-            OutEntries.Add(
-                MoveTemp(Entry));
-        }
+        if (!ReadOptionalCatalogText(**Object,TEXT("world_identity"),Entry.WorldIdentity) ||
+            !ReadOptionalCatalogText(**Object,TEXT("created_utc"),Entry.CreatedUtc) ||
+            !ReadOptionalCatalogText(**Object,TEXT("hash"),Entry.ContentHash) ||
+            !ReadOptionalCatalogText(**Object,TEXT("source_build_version"),Entry.SourceBuildVersion) ||
+            !ReadOptionalCatalogText(**Object,TEXT("validation_state"),Validation))
+            return Malformed(TEXT("a row has malformed metadata"));
+        Entry.ValidationState=Validation.IsEmpty()?FName(TEXT("unverified")):FName(*Validation);
+        OutEntries.Add(MoveTemp(Entry));
     }
 
     return true;
@@ -257,8 +269,7 @@ bool FOGRecoveryCatalogService::AddOrUpdateEntry(
     for (FOGBackupCatalogEntry& Existing :
          Entries)
     {
-        if (Existing.BackupId ==
-            Entry.BackupId)
+        if (Existing.BackupId.Equals(Entry.BackupId,ESearchCase::CaseSensitive))
         {
             Existing =
                 Entry;
@@ -281,7 +292,7 @@ bool FOGRecoveryCatalogService::AddOrUpdateEntry(
 
 bool FOGRecoveryCatalogService::RemoveEntriesByBackupIds(
     const FString& CatalogPath,
-    const TSet<FString>& BackupIds,
+    const TArray<FString>& BackupIds,
     FString& OutError)
 {
     OutError.Reset();
@@ -307,13 +318,12 @@ bool FOGRecoveryCatalogService::RemoveEntriesByBackupIds(
         return false;
     }
 
-    Entries.RemoveAll(
-        [&BackupIds](
-            const FOGBackupCatalogEntry& Entry)
-        {
-            return BackupIds.Contains(
-                Entry.BackupId);
-        });
+    const int32 Removed=Entries.RemoveAll([&BackupIds](const FOGBackupCatalogEntry& Entry)
+    {
+        return BackupIds.ContainsByPredicate([&Entry](const FString& Id)
+        { return Entry.BackupId.Equals(Id,ESearchCase::CaseSensitive); });
+    });
+    if (Removed==0) return true;
 
     return WriteRecoveryCatalogEntries(
         CatalogPath,

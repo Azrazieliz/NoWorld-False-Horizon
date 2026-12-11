@@ -359,7 +359,7 @@ bool FOGGrandConvergenceService::PerformResolved(
             ResultManifestation.ManifestationId,nullptr,Vitality,OutError)) return false;
     ResultManifestation.LifecycleState=FName(TEXT("grand"));
 
-    if (!Store.UpsertCharacterManifestation(
+    if (!Store.UpsertManifestationWithVersionEvidence(
             ResultManifestation,
             WorldTick,
             OutError))

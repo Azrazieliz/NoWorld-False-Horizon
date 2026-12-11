@@ -6,6 +6,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = ROOT / "Source/OfflineGame"
 OWNERS = {
+    "UpsertManifestationWithVersionEvidence": {"Private/Progression/OGCharacterProgressionService.cpp",
+                                               "Private/Progression/OGGrandConvergenceService.cpp"},
     "UpsertFactorInstance": {"Private/Progression/OGFactorService.cpp"},
     "UpsertFactorLineage": {"Private/Progression/OGFactorService.cpp"},
     "UpsertEntitySkill": {"Private/Progression/OGCharacterProgressionService.cpp"},
