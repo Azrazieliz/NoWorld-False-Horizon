@@ -322,7 +322,7 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
     if (Profile.bReducedMotion && GachaRevealEndsAt>0.0) FinishGachaReveal();
     auto Artwork=[this,&Profile](const FOGContentId& Identity,const FOGContentId& Version)->UWidget*
     {
-        const auto* Visual=VisualCatalog?VisualCatalog->FindExact(Identity,Version):nullptr;
+        const auto* Visual=VisualCatalog?VisualCatalog->FindExact(Identity,Version,GetVisualPackageHost()):nullptr;
         if (!Visual) return nullptr;
         auto* GI=GetGameInstance();
         auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;

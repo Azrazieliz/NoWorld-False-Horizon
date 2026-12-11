@@ -18,6 +18,8 @@
 #include "Content/OGDefinitionLibrary.h"
 #include "OGGate12NativeRulerWidget.generated.h"
 
+class FOGOptionalPackageHost;
+
 class UVerticalBox;
 class UTextBlock;
 class UProgressBar;
@@ -110,6 +112,7 @@ protected:
     virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
 
 private:
+    FOGOptionalPackageHost* GetVisualPackageHost() const;
     UPROPERTY(Transient)
     TObjectPtr<UVerticalBox> Screen;
 

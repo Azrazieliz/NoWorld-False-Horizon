@@ -43,6 +43,13 @@ struct OFFLINEGAME_API FOGNarrativeSubjectFact
     FOGContentId ValueId;
 };
 
+struct OFFLINEGAME_API FOGNarrativeLanguageCondition
+{
+    FOGContentId LanguageId;
+    bool bWritten = false;
+    int32 MinimumProficiencyBps = 0;
+};
+
 struct OFFLINEGAME_API FOGNarrativeConditions
 {
     TArray<FOGContentId> CompletedQuests;
@@ -52,6 +59,7 @@ struct OFFLINEGAME_API FOGNarrativeConditions
     TArray<FOGContentId> RequiredDiscoveries;
     TMap<FString, FString> InteractorStateEquals;
     TArray<FOGNarrativeSubjectFact> RequiredSubjectFacts;
+    TArray<FOGNarrativeLanguageCondition> RequiredLanguages;
 };
 
 struct OFFLINEGAME_API FOGNarrativeResource

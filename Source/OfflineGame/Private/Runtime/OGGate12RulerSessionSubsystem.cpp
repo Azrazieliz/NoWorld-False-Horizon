@@ -649,7 +649,7 @@ bool UOGGate12RulerSessionSubsystem::SelectOwnedWardrobeChoice(
     }
 
     const FOGGate12CharacterVisualEntry* Entry =
-        VisualCatalog->FindExact(IdentityId, Record.ActiveVersionId);
+        VisualCatalog->FindExact(IdentityId, Record.ActiveVersionId,Core->GetOptionalPackageHost());
     if (!Entry || Entry->WardrobeStateJsonField.IsNone() ||
         !Entry->ApprovedWardrobeChoices.Contains(WardrobeChoice))
     {
@@ -752,7 +752,7 @@ bool UOGGate12RulerSessionSubsystem::ResolveSelectedOwnedWorldPawn(
             Core->GetCanonicalWorldTick(), Owned, OutError)) return false;
 
     const FOGGate12CharacterVisualEntry* Assets = VisualCatalog
-        ? VisualCatalog->FindExact(SelectedIdentityId, Owned.ActiveVersionId)
+        ? VisualCatalog->FindExact(SelectedIdentityId, Owned.ActiveVersionId,Core->GetOptionalPackageHost())
         : nullptr;
     if (!Assets || Assets->ApprovedWorldPlayableClass.IsNull())
     {

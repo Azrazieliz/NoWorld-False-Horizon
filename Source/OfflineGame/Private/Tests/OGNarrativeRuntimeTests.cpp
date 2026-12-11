@@ -205,6 +205,36 @@ bool FOGNarrativeExactWorldOutcomeTest::RunTest(const FString&)
     return TestTrue(TEXT("Only actual qualifying World outcome was credited"),
         Credits && Credits->Num()==1 && (*Credits)[0]==Success.EventId);
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNarrativeLanguageConditionTest,
+    "OfflineGame.Narrative.Dialogue.AuthorLanguageUsesExactInteractorAndChannel",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGNarrativeLanguageConditionTest::RunTest(const FString&)
+{
+    FFixture F; FString Error;
+    if (!F.Open(Error)) return false;
+    FOGNarrativeLanguageCondition Language;
+    Language.LanguageId=FOGContentId(TEXT("test:language.fixture"));
+    Language.bWritten=true; Language.MinimumProficiencyBps=5000;
+    F.Catalog.Dialogues[0].Conditions.RequiredLanguages.Add(Language);
+    const auto Start=F.Command(EOGNarrativeCommand::StartDialogue);
+    FOGNarrativeService Narrative(F.Store);
+    FOGNarrativePreview Quote;
+    if (!TestTrue(TEXT("Catalog access alone cannot invent literacy"),
+        Narrative.Preview(F.Catalog,Start,1,Quote,Error) && !Quote.bCanApply)) return false;
+    FOGEntityLanguageRecord Evidence;
+    Evidence.EntityId=F.Context.RulerId; Evidence.LanguageId=Language.LanguageId;
+    Evidence.SpokenProficiencyBps=10000; Evidence.WrittenProficiencyBps=2000;
+    Evidence.bHasObservedWorldTick=true; Evidence.ObservedWorldTick=1;
+    if (!F.Store.UpsertEntityLanguage(Evidence,Error)) return false;
+    TestTrue(TEXT("Speech does not substitute for writing"),
+        Narrative.Preview(F.Catalog,Start,1,Quote,Error) && !Quote.bCanApply);
+    Evidence.ObservedWorldTick=2; Evidence.WrittenProficiencyBps=7000;
+    if (!F.Store.UpsertEntityLanguage(Evidence,Error)) return false;
+    TestTrue(TEXT("A later language observation cannot establish an earlier conversation"),
+        Narrative.Preview(F.Catalog,Start,1,Quote,Error) && !Quote.bCanApply);
+    return TestTrue(TEXT("The actual authored requirement admits established literacy"),
+        Narrative.Preview(F.Catalog,Start,2,Quote,Error) && Quote.bCanApply);
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNarrativeCatalogContractTest,
     "OfflineGame.Narrative.Catalog.StrictTypedContract",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)

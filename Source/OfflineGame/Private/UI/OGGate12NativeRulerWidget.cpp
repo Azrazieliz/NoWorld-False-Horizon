@@ -145,6 +145,13 @@ void UOGGate12NativeRulerWidget::NativeOnInitialized()
     BuildRoot();
 }
 
+FOGOptionalPackageHost* UOGGate12NativeRulerWidget::GetVisualPackageHost() const
+{
+    const auto* GI=GetGameInstance();
+    const auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    return Core?Core->GetOptionalPackageHost():nullptr;
+}
+
 void UOGGate12NativeRulerWidget::NativeConstruct()
 {
     Super::NativeConstruct();
@@ -432,7 +439,7 @@ void UOGGate12NativeRulerWidget::RefreshFrozenScene(
             continue;
 
         const FOGGate12CharacterVisualEntry* Approved =
-            VisualCatalog->FindExact(Identity.IdentityId, Owned->ActiveVersionId);
+            VisualCatalog->FindExact(Identity.IdentityId, Owned->ActiveVersionId,GetVisualPackageHost());
         if (!Approved)
             continue;
 
@@ -1258,7 +1265,7 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
         }
         const FOGGate12CharacterVisualEntry* Entry = Selected && VisualCatalog
             ? VisualCatalog->FindExact(Identity.IdentityId,
-                Selected->ActiveVersionId) : nullptr;
+                Selected->ActiveVersionId,GetVisualPackageHost()) : nullptr;
         const bool bCard3D = Selected && Cached3DPreferences.FindRef(
             FOGGate12CharacterPresentationPreferences::MakeKey(
                 Session->BoundRulerId, Identity.IdentityId,
@@ -1860,7 +1867,7 @@ void UOGGate12NativeRulerWidget::AddCharacterVisual(
     }
 
     const FOGGate12CharacterVisualEntry* Entry =
-        VisualCatalog->FindExact(Identity.IdentityId, Selected->ActiveVersionId);
+        VisualCatalog->FindExact(Identity.IdentityId, Selected->ActiveVersionId,GetVisualPackageHost());
     if (!Entry)
     {
         AddMessage(Parent, TEXT("No unambiguous approved visual package for this version."), 15, TextMuted);
@@ -2031,7 +2038,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterDetail()
     {
         const FOGGate12CharacterVisualEntry* Art =
             VisualCatalog->FindExact(Identity.IdentityId,
-                Selected->ActiveVersionId);
+                Selected->ActiveVersionId,GetVisualPackageHost());
         if (Art && !Art->WardrobeStateJsonField.IsNone() &&
             !Art->ApprovedWardrobeChoices.IsEmpty())
         {
@@ -2233,7 +2240,7 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
             {
                 const FOGGate12CharacterVisualEntry* Art =
                     VisualCatalog->FindExact(Identity.IdentityId,
-                        Selected->ActiveVersionId);
+                        Selected->ActiveVersionId,GetVisualPackageHost());
                 if (Art && Art->ApprovedWardrobeChoices.IsValidIndex(Index))
                     Session->SelectOwnedWardrobeChoice(
                         Identity.IdentityId, Selected->ManifestationId,

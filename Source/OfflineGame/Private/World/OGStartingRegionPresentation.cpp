@@ -5867,13 +5867,19 @@ void AOGWorldPresentationHud::SetFoundationRulerPresentationOwner(
 
 namespace
 {
+FOGOptionalPackageHost* ResolveVisualPackageHost(const UWorld* World)
+{
+    const auto* GI=World?World->GetGameInstance():nullptr;
+    const auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    return Core?Core->GetOptionalPackageHost():nullptr;
+}
 bool ValidateInstalledPlayableGachaPool(
     const FOGGachaBannerDefinition& Banner,FOGOptionalPackageHost* Host,FString& OutError)
 {
     // A syntactically valid weighted pool is not D04 eligibility.
     // Never charge the Ruler for a nonexistent/unauthorized Version or
     // grant an empty placeholder Manifestation with no real World actor.
-    UOGGate12CharacterVisualCatalog* Catalog = UOGGate12CharacterVisualCatalog::GetRuntimeCatalog();
+    UOGGate12CharacterVisualCatalog* Catalog = UOGGate12CharacterVisualCatalog::GetRuntimeCatalog(Host);
     if (!Catalog)
     {
         OutError=TEXT("No installed accepted character visual Registry catalog.");
@@ -5882,7 +5888,7 @@ bool ValidateInstalledPlayableGachaPool(
     auto CheckMember=[&](const FOGGachaPoolEntry& Pool)
     {
         const FOGGate12CharacterVisualEntry* Installed =
-            Catalog->FindExact(Pool.IdentityId,Pool.VersionId);
+            Catalog->FindExact(Pool.IdentityId,Pool.VersionId,Host);
         if (!Installed || Installed->ApprovedWorldPlayableClass.IsNull())
         {
             OutError=FString::Printf(
@@ -6260,7 +6266,7 @@ void AOGWorldPresentationHud::OnGate12NativeWorldRequested()
     else
     {
         UOGGate12CharacterVisualCatalog* Catalog = Gate12NativeRulerWidget
-            ? Gate12NativeRulerWidget->GetVisualCatalog() : UOGGate12CharacterVisualCatalog::GetRuntimeCatalog();
+            ? Gate12NativeRulerWidget->GetVisualCatalog() : UOGGate12CharacterVisualCatalog::GetRuntimeCatalog(ResolveVisualPackageHost(GetWorld()));
         const FOGEntityId RequestedRuler = Session->BoundRulerId;
         const FOGEntityId RequestedCopy = Session->SelectedManifestationId;
         const FOGContentId RequestedIdentity = Session->SelectedIdentityId;
@@ -6523,7 +6529,7 @@ void AOGWorldPresentationHud::SynchronizeGate12NativeRulerUMG(bool bShouldShow)
             PlayerOwner, ScreenClass);
         if (!Gate12NativeRulerWidget)
             return;
-        if (UOGGate12CharacterVisualCatalog* Catalog = UOGGate12CharacterVisualCatalog::GetRuntimeCatalog())
+        if (UOGGate12CharacterVisualCatalog* Catalog = UOGGate12CharacterVisualCatalog::GetRuntimeCatalog(ResolveVisualPackageHost(GetWorld())))
         {
             Gate12NativeRulerWidget->SetVisualCatalog(Catalog);
         }

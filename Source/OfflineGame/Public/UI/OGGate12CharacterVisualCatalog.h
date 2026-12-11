@@ -63,7 +63,7 @@ public:
     TArray<FOGGate12CharacterVisualEntry> Entries;
 
     /** Registry-first resolver; legacy embedded visual data is optional. */
-    static UOGGate12CharacterVisualCatalog* GetRuntimeCatalog();
+    static UOGGate12CharacterVisualCatalog* GetRuntimeCatalog(FOGOptionalPackageHost* Host=nullptr);
 
     /** The caller keeps OutLease until its native brush has been cleared. */
     static UTexture2D* LoadExactArtwork(const FOGGate12CharacterVisualEntry& Entry,
@@ -72,5 +72,5 @@ public:
 
     /** Fails closed for missing and duplicate entries. */
     const FOGGate12CharacterVisualEntry* FindExact(
-        const FOGContentId& IdentityId, const FOGContentId& VersionId) const;
+        const FOGContentId& IdentityId,const FOGContentId& VersionId,FOGOptionalPackageHost* Host=nullptr) const;
 };

@@ -46,6 +46,17 @@ void EventPayload(FString& S,const FOGNarrativeEventRule& Event)
 void Conditions(FString& S, const FOGNarrativeConditions& C)
 {
     SubjectFacts(S,TEXT("required_subject_facts.v1"),C.RequiredSubjectFacts);
+    if (!C.RequiredLanguages.IsEmpty())
+    {
+        Part(S,TEXT("required_languages.v1"));
+        Part(S,LexToString(C.RequiredLanguages.Num()));
+        for (const auto& Language:C.RequiredLanguages)
+        {
+            Part(S,Language.LanguageId.ToString());
+            Part(S,Language.bWritten?TEXT("written"):TEXT("spoken"));
+            Part(S,LexToString(Language.MinimumProficiencyBps));
+        }
+    }
     AppendNarrativeFingerprintPart(S,LexToString(C.CompletedQuests.Num())); for (const auto& Id : C.CompletedQuests) AppendNarrativeFingerprintPart(S,Id.Value);
     for (const auto* List : {&C.RequiredEvents,&C.ExcludedEvents})
     {

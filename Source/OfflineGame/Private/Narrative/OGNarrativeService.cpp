@@ -683,6 +683,29 @@ bool Conditions(IOGWorldStore& Store, const FOGNarrativeConditions& C, const FOG
     const FLocks& Locks, int64 Tick, FString& Stamp, TArray<FString>& Missing, FString& Error)
 {
     if (!ReviewSubjectFacts(Store,Context,C.RequiredSubjectFacts,Tick,Stamp,&Missing,Error)) return false;
+    if (!C.RequiredLanguages.IsEmpty())
+    {
+        const auto Interactor=Context.InteractorEntityId.IsValid()?Context.InteractorEntityId:Context.RulerId;
+        TArray<FOGEntityLanguageRecord> Languages;
+        if (!Store.ListEntityLanguages(Interactor,Languages,Error)) return false;
+        for (const auto& Need:C.RequiredLanguages)
+        {
+            const auto* Proof=Languages.FindByPredicate([&](const auto& Language)
+            { return Language.EntityId==Interactor && Language.LanguageId==Need.LanguageId; });
+            const bool Known=Proof && Proof->bHasObservedWorldTick &&
+                Proof->ObservedWorldTick>=0 && Proof->ObservedWorldTick<=Tick;
+            const int32 Proficiency=Known ? (Need.bWritten ? Proof->WrittenProficiencyBps : Proof->SpokenProficiencyBps) : 0;
+            Part(Stamp,Interactor.ToString()); Part(Stamp,Need.LanguageId.ToString());
+            Part(Stamp,LexToString(Known));
+            if (Known)
+            {
+                Part(Stamp,LexToString(Proficiency));
+                Part(Stamp,LexToString(Proof->ObservedWorldTick));
+            }
+            if (!Known || Proficiency<Need.MinimumProficiencyBps)
+                Missing.AddUnique(TEXT("The current character cannot establish the required language understanding."));
+        }
+    }
     for (const auto& Id : C.CompletedQuests)
     {
         FOGNarrativeQuestState State; FOGProjectRecord P; FString Hash;

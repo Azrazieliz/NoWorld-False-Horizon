@@ -159,7 +159,7 @@ void UOGGate12NativeRulerWidget::BuildTurnFormationEditor(const UOGGate12RulerSe
         Body->AddChildToVerticalBox(SlotName);
 
         if (Owner && VisualCatalog)
-            if (const auto* Entry = VisualCatalog->FindExact(Owner->Identity, Owner->Version))
+            if (const auto* Entry = VisualCatalog->FindExact(Owner->Identity, Owner->Version,GetVisualPackageHost()))
             {
                 TUniquePtr<FOGDefinitionConsumerLease> Lease;
                 if (auto* Texture = LoadArtwork(*Entry,*Owner,Lease))

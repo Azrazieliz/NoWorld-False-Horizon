@@ -695,7 +695,7 @@ bool FOGSQLiteWorldStore::UpsertInventoryContainer(
 {
     OutError.Reset();
 
-    if (!Container.ContainerId.IsValid() ||
+    if (CreatedWorldTick < 0 || !Container.ContainerId.IsValid() ||
         !Container.OwnerEntityId.IsValid() ||
         !Container.ContainerTypeId.IsValid())
     {
@@ -703,20 +703,19 @@ bool FOGSQLiteWorldStore::UpsertInventoryContainer(
         return false;
     }
 
-    const bool bOwnTransaction = !bTransactionActive;
-    if (bOwnTransaction && !BeginTransaction(OutError))
+    // Own a local savepoint even if the storage/economy caller already
+    // has a wider transaction. A refused typed row cannot alter its entity.
+    if (!BeginTransaction(OutError))
     {
         return false;
     }
 
-    auto Fail = [this, bOwnTransaction, &OutError](const FString& Error)
+    auto Fail = [this, &OutError](const FString& Error)
     {
         OutError = Error;
-        if (bOwnTransaction)
-        {
-            FString RollbackError;
-            RollbackTransaction(RollbackError);
-        }
+        FString RollbackError;
+        if (!RollbackTransaction(RollbackError))
+            OutError += TEXT(" | Rollback error: ") + RollbackError;
         return false;
     };
 
@@ -730,12 +729,19 @@ bool FOGSQLiteWorldStore::UpsertInventoryContainer(
     if (bCustodyConflict)
         return Fail(TEXT("Empty the physical compartment before changing its owner."));
 
-    FString Error;
+    FString Error, ExistingState;
+    bool bExisting = false;
+    FName ExistingKind;
+    int64 ExistingRevision = 0;
+    if (!TryReadEntity(Container.ContainerId, bExisting, ExistingKind, ExistingState, ExistingRevision, Error))
+        return Fail(Error);
+    if (bExisting && ExistingKind != TEXT("inventory_container"))
+        return Fail(TEXT("An inventory compartment cannot replace an unrelated canonical entity."));
     if (!UpsertEntity(
             Container.ContainerId,
             FName(TEXT("inventory_container")),
             CreatedWorldTick,
-            TEXT("{}"),
+            bExisting ? ExistingState : TEXT("{}"),
             Error))
     {
         return Fail(Error);
@@ -770,12 +776,8 @@ bool FOGSQLiteWorldStore::UpsertInventoryContainer(
         return Fail(SqlError);
     }
 
-    if (bOwnTransaction && !CommitTransaction(OutError))
-    {
-        FString RollbackError;
-        RollbackTransaction(RollbackError);
-        return false;
-    }
+    if (!CommitTransaction(OutError))
+        return Fail(FString(OutError));
     return true;
 }
 

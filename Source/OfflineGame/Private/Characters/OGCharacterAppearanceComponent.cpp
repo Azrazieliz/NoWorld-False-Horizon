@@ -112,7 +112,9 @@ UOGCharacterAppearanceDefinition* UOGCharacterAppearanceComponent::FindDefinitio
         FString Source;
         const FString Registry=FPaths::Combine(FPaths::ProjectContentDir(),
             TEXT("NoWorld/ContentFactory/Characters.json"));
-        if (FFileHelper::LoadFileToString(Source,*Registry))
+        const auto Legacy=FOGDefinitionConsumerLease::ForCatalogSource(Host,FOGContentId(),Error);
+        if (Legacy && Legacy->ValidateContentFile(Registry,false,Error) &&
+            FFileHelper::LoadFileToString(Source,*Registry))
         {
             TSharedPtr<FJsonObject> Root;
             if (FJsonSerializer::Deserialize(

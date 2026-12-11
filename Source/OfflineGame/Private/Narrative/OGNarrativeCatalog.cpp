@@ -98,8 +98,23 @@ bool ValidSubjectFacts(const TArray<FOGNarrativeSubjectFact>& Facts, bool bHasSu
 bool ReadConditions(const FObject& O, FOGNarrativeConditions& Out, const FString& At, FString& Error)
 {
     if (!Fields(O,{TEXT("completed_quests"),TEXT("required_events"),TEXT("excluded_events"),TEXT("required_branches"),
-        TEXT("required_discoveries"),TEXT("interactor_state_equals"),TEXT("required_subject_facts")},At,Error) ||
+        TEXT("required_discoveries"),TEXT("interactor_state_equals"),TEXT("required_subject_facts"),TEXT("required_languages")},At,Error) ||
         !ReadSubjectFacts(O,TEXT("required_subject_facts"),Out.RequiredSubjectFacts,At,Error)) return false;
+    const FArray* Languages=nullptr;
+    if (!Array(O,TEXT("required_languages"),Languages,At,Error,false,64)) return false;
+    for (const auto& Value:*Languages)
+    {
+        FObject Rule; FString Channel; FOGNarrativeLanguageCondition Language;
+        if (!Object(Value,Rule,At,Error) ||
+            !Fields(Rule,{TEXT("language_id"),TEXT("channel"),TEXT("minimum_proficiency_bps")},At,Error) ||
+            !Id(Rule,TEXT("language_id"),Language.LanguageId,At,Error) ||
+            !String(Rule,TEXT("channel"),Channel,At,Error) ||
+            (Channel!=TEXT("spoken") && Channel!=TEXT("written")) ||
+            !Integer(Rule,TEXT("minimum_proficiency_bps"),Language.MinimumProficiencyBps,At,Error,0,10000))
+            return Fail(Error,At,TEXT("language condition needs an exact ID, channel and authored proficiency"));
+        Language.bWritten=Channel==TEXT("written");
+        Out.RequiredLanguages.Add(MoveTemp(Language));
+    }
     const FArray* A = nullptr; if (!Array(O,TEXT("completed_quests"),A,At,Error,false,64)) return false;
     for (const auto& V : *A)
     {
@@ -214,6 +229,16 @@ bool ValidConditions(const FOGNarrativeConditions& C, bool HasSubject, const FSt
     if (C.CompletedQuests.Num() > 64 || C.RequiredEvents.Num() > 64 || C.ExcludedEvents.Num() > 64 ||
         C.RequiredDiscoveries.Num() > 64 || C.InteractorStateEquals.Num() > 64 ||
         !ValidBranches(C.RequiredBranches,At,Error)) return Fail(Error,At,TEXT("invalid or oversized conditions"));
+    TSet<FString> Languages;
+    if (C.RequiredLanguages.Num()>64) return Fail(Error,At,TEXT("too many authored language requirements"));
+    for (const auto& Language:C.RequiredLanguages)
+    {
+        const FString Key=Language.LanguageId.ToString()+(Language.bWritten?TEXT("|written"):TEXT("|spoken"));
+        if (!Language.LanguageId.IsValid() || Languages.Contains(Key) ||
+            Language.MinimumProficiencyBps<0 || Language.MinimumProficiencyBps>10000)
+            return Fail(Error,At,TEXT("invalid or duplicate exact language requirement"));
+        Languages.Add(Key);
+    }
     TSet<FOGContentId> Discoveries;
     for (const FOGContentId& Id : C.RequiredDiscoveries)
     {

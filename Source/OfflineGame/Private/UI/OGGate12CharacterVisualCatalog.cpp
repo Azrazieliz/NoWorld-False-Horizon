@@ -17,10 +17,13 @@ namespace
 // Compatibility data is local authored content; no particular identity is a
 // required member of the native catalog. Ambiguous source keys fail closed.
 TSharedPtr<FJsonObject> ReadExactRow(const TCHAR* Filename,const TCHAR* SchemaName,
-    const FOGContentId& Identity,const FOGContentId& Version)
+    const FOGContentId& Identity,const FOGContentId& Version,FOGOptionalPackageHost* Host)
 {
-    FString Manifest;
-    if (!FFileHelper::LoadFileToString(Manifest,*FPaths::Combine(FPaths::ProjectContentDir(),Filename))) return nullptr;
+    FString Manifest,Error;
+    const FString File=FPaths::Combine(FPaths::ProjectContentDir(),Filename);
+    const auto Lease=FOGDefinitionConsumerLease::ForCatalogSource(Host,FOGContentId(),Error);
+    if (!Lease || !Lease->ValidateContentFile(File,false,Error) ||
+        !FFileHelper::LoadFileToString(Manifest,*File)) return nullptr;
     TSharedPtr<FJsonObject> Root;
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Manifest),Root) || !Root) return nullptr;
     FString Schema; const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
@@ -46,16 +49,19 @@ void ApplyAppearance(FOGGate12CharacterVisualEntry& Entry,const UOGCharacterAppe
     Entry.ApprovedWorldPlayableClass=TSoftClassPtr<AOGWorldPrototypeCharacter>(AOGContentPlayableCharacter::StaticClass());
 }
 bool ApplyLegacyVisual(const FOGContentId& Identity,const FOGContentId& Version,
-    FOGGate12CharacterVisualEntry& Entry,bool HasDeclared)
+    FOGGate12CharacterVisualEntry& Entry,bool HasDeclared,FOGOptionalPackageHost* Host)
 {
     const auto Row=ReadExactRow(TEXT("NoWorld/ContentFactory/LegacyCharacterVisuals.json"),
-        TEXT("noworld.character_visual_compatibility.v1"),Identity,Version);
+        TEXT("noworld.character_visual_compatibility.v1"),Identity,Version,Host);
     if (!Row) return false;
     FString Source;
     if (!Row->TryGetStringField(TEXT("artwork_source"),Source) ||
         !Source.StartsWith(TEXT("NoWorld/"),ESearchCase::CaseSensitive) ||
         Source.Contains(TEXT("..")) || Source.Contains(TEXT(":")) || Source.Contains(TEXT("\\"))) return false;
     const FString File=FPaths::Combine(FPaths::ProjectContentDir(),Source);
+    FString Error;
+    const auto Lease=FOGDefinitionConsumerLease::ForCatalogSource(Host,FOGContentId(),Error);
+    if (!Lease || !Lease->ValidateContentFile(File,false,Error)) return false;
     // An absent compatibility payload cannot invent a new roster presentation.
     if (!HasDeclared && !FPaths::FileExists(File)) return false;
     FString Preview,World;
@@ -89,18 +95,20 @@ bool ApplyLegacyVisual(const FOGContentId& Identity,const FOGContentId& Version,
 }
 }
 
-UOGGate12CharacterVisualCatalog* UOGGate12CharacterVisualCatalog::GetRuntimeCatalog()
+UOGGate12CharacterVisualCatalog* UOGGate12CharacterVisualCatalog::GetRuntimeCatalog(FOGOptionalPackageHost* Host)
 {
     // Do not require the historical character catalog merely to consult the
     // installed definition registry. Preserve optional authored legacy data.
-    if (auto* Legacy=LoadObject<UOGGate12CharacterVisualCatalog>(nullptr,
-        TEXT("/Game/NoWorld/UI/DA_NoWorld_CharacterVisuals.DA_NoWorld_CharacterVisuals"),nullptr,LOAD_NoWarn))
-        return Legacy;
+    const FSoftObjectPath LegacyPath(TEXT("/Game/NoWorld/UI/DA_NoWorld_CharacterVisuals.DA_NoWorld_CharacterVisuals"));
+    FString Error;
+    if (FOGDefinitionConsumerLease::ForBase(Host,LegacyPath,Error))
+        if (auto* Legacy=LoadObject<UOGGate12CharacterVisualCatalog>(nullptr,*LegacyPath.ToString(),nullptr,LOAD_NoWarn);
+            Legacy && FSoftObjectPath(Legacy)==LegacyPath) return Legacy;
     return GetMutableDefault<UOGGate12CharacterVisualCatalog>();
 }
 
 const FOGGate12CharacterVisualEntry* UOGGate12CharacterVisualCatalog::FindExact(
-    const FOGContentId& IdentityId,const FOGContentId& VersionId) const
+    const FOGContentId& IdentityId,const FOGContentId& VersionId,FOGOptionalPackageHost* Host) const
 {
     if (!IdentityId.IsValid() || !VersionId.IsValid()) return nullptr;
     auto* Library=UOGDefinitionLibrary::Get();
@@ -131,17 +139,18 @@ const FOGGate12CharacterVisualEntry* UOGGate12CharacterVisualCatalog::FindExact(
             Resolved=true;
         }
     if (!Resolved)
-        Resolved=ApplyLegacyVisual(IdentityId,VersionId,Entry,Declared!=nullptr);
+        Resolved=ApplyLegacyVisual(IdentityId,VersionId,Entry,Declared!=nullptr,Host);
     if (!Resolved && Declared) return Declared;
     if (!Resolved)
     {
         const auto Exact=ReadExactRow(TEXT("NoWorld/ContentFactory/Characters.json"),
-            TEXT("noworld.content_factory.index.v1"),IdentityId,VersionId);
+            TEXT("noworld.content_factory.index.v1"),IdentityId,VersionId,Host);
         FString Asset;
         if (!Exact || !Exact->TryGetStringField(TEXT("appearance"),Asset) ||
             !Asset.StartsWith(TEXT("/Game/NoWorld/ContentFactory/Appearances/"))) return nullptr;
-        auto* Native=LoadObject<UOGCharacterAppearanceDefinition>(nullptr,*Asset);
         FString Error;
+        if (!FOGDefinitionConsumerLease::ForBase(Host,FSoftObjectPath(Asset),Error)) return nullptr;
+        auto* Native=LoadObject<UOGCharacterAppearanceDefinition>(nullptr,*Asset);
         if (!Native || Native->GetPathName()!=Asset || Native->IdentityId!=IdentityId ||
             Native->VersionId!=VersionId || !Native->ValidateContract(Error)) return nullptr;
         ApplyAppearance(Entry,*Native);
