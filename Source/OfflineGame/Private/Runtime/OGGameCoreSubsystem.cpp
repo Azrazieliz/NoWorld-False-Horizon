@@ -1706,9 +1706,10 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
     const FOGTurnBattleState Before=Candidate.GetState();
     const int64 WorldTick = CanonicalClock ? CanonicalClock->GetCanonicalWorldTick() : -1;
     bool bOpeningSetupReferencesMatch=false;
+    FString PackageClosure,SourceClosure;
     if (Before.EncounterDefinitionId.IsValid())
     {
-        FString PackageClosure,SourceClosure,SetupError;
+        FString SetupError;
         if (EncodeEncounterDefinitionClosure(ActiveEncounterDefinitionConsumers,PackageClosure,SetupError) &&
             EncodeEncounterDefinitionSources(ActiveEncounterDefinitionConsumers,SourceClosure,SetupError))
         {
@@ -1728,6 +1729,15 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
             return RollbackAction();
         }
         if (!Candidate.ApplyResolvedAction(CompleteAction,OutError,Contact!=nullptr)) return RollbackAction();
+    }
+    if (bOpeningSetupReferencesMatch)
+    {
+        // Canonical operations run within the action and can change gear or
+        // form. The last action's preflight snapshot alone is not proof.
+        const auto SetupAfter=FOGCombatActionJournal::CaptureTurnOpeningSetupReferences(*WorldStore,Candidate.GetState(),
+            ActiveCombatRulerId,GetPlayerTurnTactics(),PackageClosure,SourceClosure);
+        bOpeningSetupReferencesMatch=FOGCombatActionJournal::MatchesSavedTurnOpeningSetupReferences(*WorldStore,
+            Before.BattleId,ActiveCombatRulerId,WorldTick,SetupAfter);
     }
     FOGWorldEvent ActionEvent;
     if(!FOGCombatActionJournal::BuildResolvedActionEvent(

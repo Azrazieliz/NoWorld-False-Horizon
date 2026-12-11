@@ -28,12 +28,19 @@ class RankOwnerAuthorityTests(unittest.TestCase):
                        "identity_content_id,active_version_content_id,acquisition_world_tick) "
                        "VALUES('copy','owner','identity','version',?)", (exact,))
             self.assertEqual(db.execute(write, (*learned[:7], exact - 1, "{}")).rowcount, 0)
+            db.execute("UPDATE entities SET created_world_tick=? WHERE id='copy'", (exact + 1,))
+            self.assertEqual(db.execute(write, learned).rowcount, 0)
+            db.execute("UPDATE entities SET created_world_tick=? WHERE id='copy'", (exact,))
             self.assertEqual(db.execute(write, learned).rowcount, 1)
             restored = ("copy","rank:known",90,None,None,"rank:peak",95,exact+1,"{}")
             self.assertEqual(db.execute(write, restored).rowcount, 1)
             self.assertEqual(db.execute(write, learned).rowcount, 0)
             db.execute("UPDATE character_manifestations SET lifecycle_state='converged'")
             self.assertEqual(db.execute(write, (*learned[:7], exact + 2, "{}")).rowcount, 0)
+            for bad_tick in (exact + 1, -1, "unproved", 1.5):
+                db.execute("UPDATE entities SET created_world_tick=? WHERE id='owner'", (bad_tick,))
+                self.assertEqual(db.execute(write, ("owner",*learned[1:])).rowcount, 0)
+            db.execute("UPDATE entities SET created_world_tick=? WHERE id='owner'", (exact,))
             self.assertEqual(db.execute(write, ("owner",*learned[1:])).rowcount, 1)
             self.assertEqual(db.execute("SELECT attained_level,effective_level,peak_level,updated_world_tick "
                                         "FROM entity_rank_state WHERE entity_id='copy'").fetchone(),

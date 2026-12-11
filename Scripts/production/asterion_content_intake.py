@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import tempfile
 
 from character_package_import import reproducible_bound_input_digest
 
@@ -114,6 +115,28 @@ def stage(plan, library, trust, output, *, chunk_bytes=65536, runtime_identity=N
         identity = key(row)
         require(identity not in selected, "Duplicate exact source pin")
         selected[identity] = pinned_path(row["path"], row["sha256"])
+    output = Path(output).resolve()
+    if output.exists():
+        raise FileExistsError(output)
+    # Native open consumes path-based neutral containers and explicitly routed
+    # dependency paths. Never give either session the mutable original paths:
+    # independent closure observation and derivative execution use one snapshot.
+    with tempfile.TemporaryDirectory(prefix="noworld_asterion_source_",dir=output.parent) as scratch:
+        originals=selected
+        selected={}
+        for index,row in enumerate(pins):
+            identity=key(row)
+            target=Path(scratch)/str(index)/originals[identity].name
+            target.parent.mkdir()
+            shutil.copyfile(originals[identity],target)
+            require(digest(target)==row["sha256"], "Source bytes changed before native snapshot")
+            selected[identity]=target
+        return _stage_verified_sources(plan,library,trust,output,pins,originals,selected,
+                                       chunk_bytes,runtime_identity,verify_runtime)
+
+
+def _stage_verified_sources(plan,library,trust,output,pins,originals,selected,
+                            chunk_bytes,runtime_identity,verify_runtime):
     root = pins[0]
 
     def options(row, compute):
@@ -277,7 +300,9 @@ def stage(plan, library, trust, output, *, chunk_bytes=65536, runtime_identity=N
             require(records, "Native output must retain exportable typed objects or artifacts")
             check_session(session, root, True)
         for row in pins:
-            require(digest(selected[key(row)]) == row["sha256"], "Native source bytes changed during intake")
+            identity=key(row)
+            require(digest(selected[identity])==row["sha256"], "Native source snapshot changed during intake")
+            require(digest(originals[identity])==row["sha256"], "Native source bytes changed during intake")
         receipt = {"schema": RECEIPT, "state": "candidate-needs-independent-review", "published": False,
                    "runtime_verified": False, "sources": observations, "trust_sha256": hashlib.sha256(encode(trust)).hexdigest(),
                    "request": request, "native_result": reply, "semantic_records": records, "artifacts": artifacts}

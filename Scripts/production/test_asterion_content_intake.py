@@ -142,6 +142,29 @@ class IntakeTests(unittest.TestCase):
                 self.assertFalse(self.out.exists())
                 self.source.write_bytes(b"NONCANONICAL SOURCE")
 
+    def test_only_exact_private_source_bytes_reach_native_open_and_derivation(self):
+        original=self.source
+        original_bytes=original.read_bytes()
+        opens=[]
+        class SwappableOriginal(FakeLibrary):
+            @contextmanager
+            def open(inner, path, **options):
+                opens.append(path)
+                original.write_bytes(b"transient replacement")
+                try:
+                    self.assertNotEqual(path,original)
+                    self.assertEqual(path.read_bytes(),original_bytes)
+                    with super().open(path,**options) as session:
+                        yield session
+                finally:
+                    original.write_bytes(original_bytes)
+        receipt=stage(self.plan,SwappableOriginal(),{"fixture":"key"},self.out)
+        self.assertEqual(len(opens),2)
+        self.assertEqual(opens[0],opens[1])
+        self.assertFalse(opens[0].exists())
+        self.assertEqual(receipt["sources"][0]["sha256"],hashlib.sha256(original_bytes).hexdigest())
+        self.assertTrue((self.out/"receipt.json").is_file())
+
     def test_native_rights_must_be_explicit_token_lists(self):
         for flaw in ("string-rights", "string-retention"):
             with self.subTest(flaw=flaw):

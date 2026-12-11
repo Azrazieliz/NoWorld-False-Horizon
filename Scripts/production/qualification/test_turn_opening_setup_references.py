@@ -13,10 +13,10 @@ class TurnOpeningSetupReferencesTests(unittest.TestCase):
         for exact in ("Store.IsWriteTransactionActive()", "State.EncounterDefinitionId.IsValid()",
                       "Copy.OwningRulerId!=Ruler", "Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm",
                       "Store.ListEquipmentBindings(", "Store.TryReadItemInstance(", "Binding.SlotId",
-                      "Item.DefinitionId", "Item.CurrentRankId", "Item.QualityId",
+                      "Item.DefinitionId", "Item.CurrentRankId", "Item.QualityId", "Item.DurabilityStateJson",
                       "Tactics.EncodeApplicableRules(", "DefinitionPackageClosure", "DefinitionSourceClosure"):
             self.assertIn(exact, proof)
-        for absent in ("CurrentHp", "DurabilityStateJson", "Stats.Attack"):
+        for absent in ("CurrentHp", "Stats.Attack", "Stats.Defense"):
             self.assertNotIn(absent, proof)
         tactics = (SOURCE / "Combat/OGPlayerTurnTactics.cpp").read_text()
         encoder = tactics.split("::EncodeApplicableRules(", 1)[1].split("::Read(", 1)[0]

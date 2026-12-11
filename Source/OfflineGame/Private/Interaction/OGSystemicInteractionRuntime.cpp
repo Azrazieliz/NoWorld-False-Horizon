@@ -527,9 +527,59 @@ bool FOGSystemicInteractionRuntime::SolveStaging(const FVector& Preferred, const
     return FailSystemicInteraction(Error, TEXT("No collision-safe nearby staging solution found; ordinary gameplay is preserved."));
 }
 
+namespace
+{
+bool ValidateParticipantContinuity(IOGWorldStore& Store, const FOGInteractionParticipantState& Participant,
+    int64 Tick, bool& Found, FOGCharacterManifestationRecord& Current, FString& Error)
+{
+    if (!Store.TryReadCharacterManifestation(Participant.Binding.Character.EntityId, Found, Current, Error)) return false;
+    const FOGEntityId Entity=Participant.Binding.Character.EntityId;
+    bool EntityFound=false; FName Kind; FString State; int64 Revision=0;
+    if (!Store.TryReadEntity(Entity,EntityFound,Kind,State,Revision,Error)) return false;
+    if (!EntityFound || Kind!=Participant.Character.EntityKind)
+    {
+        Error=TEXT("An admitted interaction participant no longer has the same canonical entity.");
+        return false;
+    }
+    // Staging is presentation only. A real location change during
+    // playback cannot witness a local action at the old location.
+    if (Participant.Character.bHasPresence)
+    {
+        bool bPresent=false; FOGWorldPresenceRecord Presence;
+        if (!Store.TryReadWorldPresence(Entity,bPresent,Presence,Error)) return false;
+        if (!bPresent || Presence.LocationId!=Participant.Character.Presence.LocationId ||
+            Presence.UpdatedWorldTick>Tick)
+        {
+            Error=TEXT("An admitted interaction participant's canonical presence changed locations or is not effective yet.");
+            return false;
+        }
+    }
+    const auto& Admitted = Participant.Character.Manifestation;
+    if (Found != Participant.Character.bHasManifestation ||
+        (Found && (!Current.IsLiveLifecycle() || Current.AcquisitionWorldTick<0 || Current.AcquisitionWorldTick>Tick ||
+            Current.ManifestationId != Admitted.ManifestationId ||
+            Current.OwningRulerId != Admitted.OwningRulerId || Current.IdentityId != Admitted.IdentityId ||
+            Current.ActiveVersionId != Admitted.ActiveVersionId)))
+    {
+        Error = TEXT("An admitted interaction participant changed its canonical Manifestation or Version.");
+        return false;
+    }
+    return true;
+}
+}
+
 bool FOGSystemicInteractionRuntime::Restage(const FVector& Location, FString& Error)
 {
     if (!bActive) return FailSystemicInteraction(Error, TEXT("No active interaction."));
+    if (bCommittingEvent || Store.IsWriteTransactionActive())
+        return FailSystemicInteraction(Error, TEXT("Interaction restaging requires committed canonical state."));
+    // Do not move an old staged actor after its current canonical body has
+    // left the interaction. Use the same proof as the completion boundary.
+    for (const auto& Participant : Participants)
+    {
+        bool Found = false; FOGCharacterManifestationRecord Current;
+        if (!ValidateParticipantContinuity(Store,Participant,LastWorldTick,Found,Current,Error)) return false;
+    }
     const auto* Node = FindNode(CurrentNode);
     if (!SolveStaging(Location, Node, Error, false)) return false;
     Entry.PreferredLocation = Location;
@@ -961,41 +1011,12 @@ bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 
         Binding->SetStringField(TEXT("entity_id"), Participant.Binding.Character.EntityId.ToString());
         Binding->SetStringField(TEXT("role"), Participant.Binding.Role.ToString());
         bool Found = false; FOGCharacterManifestationRecord Current;
-        if (!Store.TryReadCharacterManifestation(Participant.Binding.Character.EntityId, Found, Current, Error)) return Abort();
         if (bEntering || Consequences)
         {
-            const FOGEntityId Entity=Participant.Binding.Character.EntityId;
-            bool EntityFound=false; FName Kind; FString State; int64 Revision=0;
-            if (!Store.TryReadEntity(Entity,EntityFound,Kind,State,Revision,Error)) return Abort();
-            if (!EntityFound || Kind!=Participant.Character.EntityKind)
-            {
-                Error=TEXT("An admitted interaction participant no longer has the same canonical entity.");
-                return Abort();
-            }
-            // Staging is presentation only. A real location change during
-            // playback cannot witness a local action at the old location.
-            if (Participant.Character.bHasPresence)
-            {
-                bool bPresent=false; FOGWorldPresenceRecord Presence;
-                if (!Store.TryReadWorldPresence(Entity,bPresent,Presence,Error)) return Abort();
-                if (!bPresent || Presence.LocationId!=Participant.Character.Presence.LocationId ||
-                    Presence.UpdatedWorldTick>Tick)
-                {
-                    Error=TEXT("An admitted interaction participant's canonical presence changed locations or is not effective yet.");
-                    return Abort();
-                }
-            }
-            const auto& Admitted = Participant.Character.Manifestation;
-            if (Found != Participant.Character.bHasManifestation ||
-                (Found && (!Current.IsLiveLifecycle() || Current.AcquisitionWorldTick<0 || Current.AcquisitionWorldTick>Tick ||
-                    Current.ManifestationId != Admitted.ManifestationId ||
-                    Current.OwningRulerId != Admitted.OwningRulerId || Current.IdentityId != Admitted.IdentityId ||
-                    Current.ActiveVersionId != Admitted.ActiveVersionId)))
-            {
-                Error = TEXT("An admitted interaction participant changed its canonical Manifestation or Version.");
-                return Abort();
-            }
+            if (!ValidateParticipantContinuity(Store,Participant,Tick,Found,Current,Error)) return Abort();
         }
+        else if (!Store.TryReadCharacterManifestation(Participant.Binding.Character.EntityId, Found, Current, Error))
+            return Abort();
         if (Found) Binding->SetStringField(TEXT("manifestation_id"), Current.ManifestationId.ToString());
         Bindings.Add(MakeShared<FJsonValueObject>(Binding));
     }

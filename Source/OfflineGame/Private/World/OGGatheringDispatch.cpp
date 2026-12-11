@@ -587,16 +587,8 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
         !GuidField(*Provenance,TEXT("dispatch_id"),Id) || Current.ContentId!=DueContent(Id))
     { Error=TEXT("The gathering deadline does not match the canonical active dispatch."); return Rollback(); }
 
-    TArray<FOGWorldEvent> Activation;
-    if (!Store.ListWorldEvents(Current.ScheduleId,TEXT("world_director.activated"),false,2,Activation,Error))
-        return Rollback();
-    TSharedPtr<FJsonObject> ActivationProof; FString ActivatedContent;
-    if (Activation.Num()!=1 || Activation[0].PrimaryEntity!=Current.ScheduleId ||
-        Activation[0].WorldTick<Current.ScheduledStartWorldTick || Activation[0].WorldTick>Tick ||
-        !Parse(Activation[0].PayloadJson,ActivationProof) ||
-        !ActivationProof->TryGetStringField(TEXT("content"),ActivatedContent) ||
-        ActivatedContent!=Current.ContentId.ToString())
-    { Error=TEXT("Dispatch settlement needs one direct, causal Director activation receipt."); return Rollback(); }
+    FOGWorldEvent Activation;
+    if (!FOGWorldDirectorService(Store).ReadCanonicalActivation(Current,Tick,Activation,Error)) return Rollback();
 
     bool Found=false; FOGDispatchRecord Order; FGatheringPlan Plan;
     if (!Store.TryReadDispatch(Id,Found,Order,Error) || !Found || !DecodePlan(Order,Plan) ||
@@ -624,7 +616,7 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
         const FName Expected=Order.Type==EOGDispatchType::Gathering?ResolvedEvent:AuthoredResolvedEvent;
         if (!Store.TryReadWorldEvent(Current.ScheduleId,Found,Receipt,Error)) return Rollback();
         if (!Found || Receipt.EventType!=Expected || Receipt.PrimaryEntity!=Order.OwnerEntityId ||
-            Receipt.WorldTick<Activation[0].WorldTick || Receipt.WorldTick>Tick ||
+            Receipt.WorldTick<Activation.WorldTick || Receipt.WorldTick>Tick ||
             Receipt.PayloadJson!=Order.ResultJson || !Receipt.RelatedEntities.Contains(Id))
         { Error=TEXT("The terminal Dispatch has no matching authored settlement receipt."); return Rollback(); }
         for (const auto& Participant:Order.ParticipantEntityIds)

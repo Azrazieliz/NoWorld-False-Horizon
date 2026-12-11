@@ -114,6 +114,25 @@ class ProgressionHistoryTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT attained_tier,current_expression_state FROM entity_classes").fetchone(),
                          ("crown","suppressed"))
 
+    def test_first_class_recognition_cannot_predate_physical_origin(self):
+        write = sql("OGSQLiteWorldStore.Progression.cpp", "UpsertEntityClass")
+        exact = 2 ** 53 + 1
+        self.db.execute("UPDATE entities SET created_world_tick=? WHERE id='owner'", (exact,))
+        values = ("owner", "sword", "crown", "expressible")
+        self.assertEqual(self.changes(write, (*values, exact - 1, exact + 1, "{}")), 0)
+        self.assertEqual(self.changes(write, (*values, exact, exact, "{}")), 1)
+
+        self.db.execute("UPDATE entities SET kind='character_manifestation' WHERE id='factor'")
+        self.db.execute("INSERT INTO character_manifestations "
+                        "(manifestation_entity_id,owning_ruler_entity_id,identity_content_id,active_version_content_id,"
+                        " acquisition_world_tick) VALUES('factor','owner','identity','version',?)", (exact + 1,))
+        values = ("factor", "sword", "normal", "expressible")
+        self.assertEqual(self.changes(write, (*values, exact, exact + 1, "{}")), 0)
+        self.assertEqual(self.changes(write, (*values, exact + 1, exact + 1, "{}")), 1)
+        self.assertEqual(self.changes(write, (*values[:3], "suppressed", exact, exact + 2, "{}")), 1)
+        self.assertEqual(self.db.execute("SELECT recognized_world_tick, updated_world_tick FROM entity_classes "
+                                         "WHERE owner_entity_id='factor'").fetchone(), (exact + 1, exact + 2))
+
     def test_raw_grand_seat_requires_crown_and_exact_appointment(self):
         write = sql("OGSQLiteWorldStore.Progression.cpp", "UpsertGrandClassSeat")
         seat = ("sword", "owner", 20, "active", "{}")

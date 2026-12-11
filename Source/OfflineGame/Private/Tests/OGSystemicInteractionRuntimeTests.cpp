@@ -966,6 +966,8 @@ bool FOGInteractionParticipantContinuityTest::RunTest(const FString&)
     if (!F.Store.UpsertLocation(Other,7,F.Error) || !F.Store.UpsertWorldPresence(Moved,F.Error)) return false;
     TestFalse(TEXT("Moving the NPC to another location cannot complete the old location's action"),
         Runtime.Advance(0,7,F.Error));
+    TestFalse(TEXT("An open scene cannot restage that NPC at its obsolete location"),
+        Runtime.Restage(FVector::ZeroVector,F.Error));
     TArray<FOGWorldEvent> Events;
     TestTrue(TEXT("No incompatible action outcome was committed"),F.Events(Events) && Events.Num()==1);
     Moved.LocationId=F.Location; Moved.UpdatedWorldTick=8;

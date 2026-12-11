@@ -12,7 +12,7 @@ class DispatchTerminalReplayTests(unittest.TestCase):
         replay = resolve.split("if (Order.Status!=EOGDispatchStatus::Active)", 1)[1].split("FOGDispatchRecord Settled", 1)[0]
         self.assertLess(replay.index("Store.TryReadWorldEvent(Current.ScheduleId"), replay.index("Outcome=Order.ResultJson"))
         for proof in ("Receipt.EventType!=Expected", "Receipt.PrimaryEntity!=Order.OwnerEntityId",
-                      "Receipt.WorldTick<Activation[0].WorldTick", "Receipt.WorldTick>Tick", "Receipt.PayloadJson!=Order.ResultJson",
+                      "Receipt.WorldTick<Activation.WorldTick", "Receipt.WorldTick>Tick", "Receipt.PayloadJson!=Order.ResultJson",
                       "Receipt.RelatedEntities.Contains(Id)", "Receipt.RelatedEntities.Contains(Participant)"):
             self.assertIn(proof, replay)
 

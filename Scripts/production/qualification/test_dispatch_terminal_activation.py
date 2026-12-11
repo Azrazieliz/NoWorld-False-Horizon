@@ -14,12 +14,9 @@ class DispatchTerminalActivationTests(unittest.TestCase):
         self.assertIn("Current.Status!=TEXT(\"active\")", fence)
         self.assertIn("Current.DecisionProvenanceJson!=Schedule.DecisionProvenanceJson", fence)
         self.assertIn("Current.ResolutionSeed!=Schedule.ResolutionSeed", fence)
-        self.assertIn("world_director.activated", fence)
-        self.assertIn("Activation.Num()!=1", fence)
-        self.assertIn("Activation[0].PrimaryEntity!=Current.ScheduleId", fence)
-        self.assertIn("Activation[0].WorldTick<Current.ScheduledStartWorldTick || Activation[0].WorldTick>Tick", fence)
-        self.assertIn("ActivatedContent!=Current.ContentId.ToString()", fence)
-        self.assertLess(src.index("world_director.activated"), src.index("ResolveDispatchWithAuthority("))
+        self.assertIn("ReadCanonicalActivation(Current,Tick,Activation,Error)", fence)
+        self.assertLess(src.index("ReadCanonicalActivation(Current,Tick,Activation,Error)"),
+                        src.index("ResolveDispatchWithAuthority("))
 
 
 if __name__ == "__main__":

@@ -7,8 +7,12 @@ SOURCE = Path(__file__).resolve().parents[3] / "Source/OfflineGame/Private/Inter
 
 class InteractionParticipantContinuityTests(unittest.TestCase):
     def test_completion_cannot_outlive_its_current_npc_and_location(self):
-        text = SOURCE.read_text(encoding="utf-8").split("bool FOGSystemicInteractionRuntime::CommitEvent(", 1)[1]
-        bound = text.split("if (bEntering || Consequences)", 1)[1].split("if (Found) Binding->SetStringField", 1)[0]
+        source = SOURCE.read_text(encoding="utf-8")
+        text = source.split("bool FOGSystemicInteractionRuntime::CommitEvent(", 1)[1]
+        guarded = text.split("if (bEntering || Consequences)", 1)[1].split("if (Found) Binding->SetStringField", 1)[0]
+        self.assertIn("ValidateParticipantContinuity(Store,Participant,Tick,Found,Current,Error)", guarded)
+        bound = source.split("bool ValidateParticipantContinuity(", 1)[1]
+        bound = bound.split("bool FOGSystemicInteractionRuntime::Restage(", 1)[0]
         self.assertIn("Store.TryReadEntity(Entity,EntityFound,Kind,State,Revision,Error)", bound)
         self.assertIn("!EntityFound || Kind!=Participant.Character.EntityKind", bound)
         self.assertIn("Participant.Character.bHasPresence", bound)

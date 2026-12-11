@@ -1335,7 +1335,15 @@ bool FOGSQLiteWorldStore::UpsertProject(
         "resolve_world_tick = excluded.resolve_world_tick, "
         "progress_bps = excluded.progress_bps, "
         "payload_json = excluded.payload_json "
-        "WHERE projects.owner_entity_id = excluded.owner_entity_id;";
+        "WHERE projects.owner_entity_id = excluded.owner_entity_id "
+        "AND ((projects.start_world_tick = excluded.start_world_tick "
+        "AND projects.resolve_world_tick = excluded.resolve_world_tick "
+        "AND projects.location_entity_id = excluded.location_entity_id "
+        "AND projects.project_type_content_id = excluded.project_type_content_id) "
+        "OR NOT EXISTS (SELECT 1 FROM project_phases p WHERE p.project_entity_id = projects.project_entity_id "
+        "AND (p.start_world_tick < excluded.start_world_tick OR p.resolve_world_tick > excluded.resolve_world_tick "
+        "OR projects.location_entity_id <> excluded.location_entity_id "
+        "OR projects.project_type_content_id <> excluded.project_type_content_id)));";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -1414,7 +1422,7 @@ bool FOGSQLiteWorldStore::UpsertProject(
     }
 
     if (!bApplied)
-        return Fail(TEXT("A Project cannot be reassigned to another owner."));
+        return Fail(TEXT("Project write would reassign ownership or contradict retained phases."));
     if (!CommitTransaction(OutError))
         return Fail(FString(OutError));
 

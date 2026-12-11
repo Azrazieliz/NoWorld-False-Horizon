@@ -32,7 +32,7 @@ class DirectorCompositionAuthorityTests(unittest.TestCase):
         self.assertIn("Epoch != Receipts[0].WorldTick", proof)
         activation = src.split("::ActivateDueContent(", 1)[1].split("::CompleteSchedule(", 1)[0]
         self.assertLess(activation.index("ReadInitialComposition("), activation.index("Store.UpsertContentUnlockState("))
-        self.assertIn("*ActivationProvenance);", activation)
+        self.assertRegex(activation, r"\*ActivationProvenance,\s*\*ExactEvidence\);")
 
 
 if __name__ == "__main__":

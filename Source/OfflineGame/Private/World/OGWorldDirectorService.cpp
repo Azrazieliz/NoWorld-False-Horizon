@@ -580,8 +580,20 @@ bool FOGWorldDirectorService::ActivateDueContent(
         if (!ReadInitialComposition(Schedule, ActivationProvenance, InitialParticipants, OutError)) return false;
     }
 
+    if (!ValidateJsonObject(ActivationProvenance,OutError)) return false;
     const int64 EffectiveStartTick =
         bActivateAtObservation ? ObservedWorldTick : Schedule.ScheduledStartWorldTick;
+    auto Evidence=MakeShared<FJsonObject>();
+    Evidence->SetStringField(TEXT("schema"),TEXT("noworld.director.activation.v1"));
+    Evidence->SetStringField(TEXT("scheduled_tick_i64"),LexToString(Schedule.ScheduledStartWorldTick));
+    Evidence->SetStringField(TEXT("effective_tick_i64"),LexToString(EffectiveStartTick));
+    Evidence->SetStringField(TEXT("observed_tick_i64"),LexToString(ObservedWorldTick));
+    Evidence->SetStringField(TEXT("seed_i64"),LexToString(Schedule.ResolutionSeed));
+    Evidence->SetStringField(TEXT("template_content_id"),Schedule.TemplateId.ToString());
+    Evidence->SetBoolField(TEXT("at_observation"),bActivateAtObservation);
+    FString ExactEvidence;
+    if (!FJsonSerializer::Serialize(Evidence,TJsonWriterFactory<>::Create(&ExactEvidence)))
+    { OutError=TEXT("Cannot encode exact Director activation evidence."); return false; }
     Schedule.Status =
         FName(TEXT("active"));
 
@@ -637,7 +649,7 @@ bool FOGWorldDirectorService::ActivateDueContent(
     Event.bChronicleEligible =
         true;
     Event.PayloadJson = FString::Printf(
-        TEXT("{\"content\":\"%s\",\"effective_start\":%lld,\"observed_tick\":%lld,\"seed\":%lld,\"provenance\":%s}"),
+        TEXT("{\"content\":\"%s\",\"effective_start\":%lld,\"observed_tick\":%lld,\"seed\":%lld,\"provenance\":%s,\"activation_evidence\":%s}"),
         *Schedule.ContentId.ToString(),
         static_cast<long long>(
             EffectiveStartTick),
@@ -645,7 +657,8 @@ bool FOGWorldDirectorService::ActivateDueContent(
             ObservedWorldTick),
         static_cast<long long>(
             Schedule.ResolutionSeed),
-        *ActivationProvenance);
+        *ActivationProvenance,
+        *ExactEvidence);
 
     if (!Store.AppendWorldEvent(
             Event,
@@ -673,7 +686,8 @@ bool FOGWorldDirectorService::ReadCanonicalActivation(
     const bool bActivated = Schedule.Status==TEXT("active") ||
         (bAllowCompleted && Schedule.Status==TEXT("completed"));
     if (!Schedule.ScheduleId.IsValid() || !bActivated ||
-        !Schedule.bHasScheduledStartWorldTick || ObservedWorldTick < Schedule.ScheduledStartWorldTick)
+        !Schedule.bHasScheduledStartWorldTick || Schedule.ScheduledStartWorldTick<0 ||
+        ObservedWorldTick < Schedule.ScheduledStartWorldTick)
     {
         OutError = TEXT("Director activation proof needs a due canonical active schedule.");
         return false;
@@ -692,6 +706,31 @@ bool FOGWorldDirectorService::ReadCanonicalActivation(
     {
         OutError = TEXT("Director requires one direct, causal activation receipt for the scheduled content.");
         return false;
+    }
+
+    // Existing receipts establish their effective tick from the retained
+    // integer World event. Their numeric JSON summaries are not exact proof.
+    if (ActivationProof->HasField(TEXT("activation_evidence")))
+    {
+        const TSharedPtr<FJsonObject>* Evidence=nullptr;
+        FString Schema,Template;
+        int64 Scheduled=0,Effective=0,Observed=0,Seed=0;
+        bool bAtObservation=false;
+        if (!ActivationProof->TryGetObjectField(TEXT("activation_evidence"),Evidence) || !Evidence || !Evidence->IsValid() ||
+            !(*Evidence)->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.director.activation.v1") ||
+            !ReadDirectorReceiptInteger(*Evidence->Get(),TEXT("scheduled_tick_i64"),Scheduled) ||
+            !ReadDirectorReceiptInteger(*Evidence->Get(),TEXT("effective_tick_i64"),Effective) ||
+            !ReadDirectorReceiptInteger(*Evidence->Get(),TEXT("observed_tick_i64"),Observed) ||
+            !ReadDirectorReceiptInteger(*Evidence->Get(),TEXT("seed_i64"),Seed) ||
+            !(*Evidence)->TryGetStringField(TEXT("template_content_id"),Template) || Template!=Schedule.TemplateId.ToString() ||
+            !(*Evidence)->HasTypedField<EJson::Boolean>(TEXT("at_observation")) ||
+            !(*Evidence)->TryGetBoolField(TEXT("at_observation"),bAtObservation) ||
+            Scheduled!=Schedule.ScheduledStartWorldTick || Effective!=Activation[0].WorldTick ||
+            Observed<Scheduled || Seed!=Schedule.ResolutionSeed || Effective!=(bAtObservation?Observed:Scheduled))
+        {
+            OutError=TEXT("Director activation does not match its saved exact clock, seed and authored placement.");
+            return false;
+        }
     }
 
     OutActivation = MoveTemp(Activation[0]);

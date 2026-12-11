@@ -393,6 +393,7 @@ TSharedPtr<FJsonObject> FOGCombatActionJournal::CaptureTurnOpeningSetupReference
     FString Error;
     TOptional<int32> TeamIndex;
     TArray<const FOGCombatUnitState*> Owned;
+    TMap<FOGEntityId,int32> ManifestationLevels;
     for (const auto& Unit:State.Units)
     {
         if (Unit.UnitEntityId!=Ruler)
@@ -402,6 +403,7 @@ TSharedPtr<FJsonObject> FOGCombatActionJournal::CaptureTurnOpeningSetupReference
             if (!bFound || Copy.OwningRulerId!=Ruler) continue;
             if (!Copy.IsLiveLifecycle() || Copy.IdentityId!=Unit.IdentityId ||
                 Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm) return nullptr;
+            ManifestationLevels.Add(Unit.UnitEntityId,Copy.Level);
         }
         if (!Unit.IdentityId.IsValid() || !Unit.SkillSet.CurrentForm.IsValid() ||
             (TeamIndex.IsSet() && TeamIndex.GetValue()!=Unit.TeamIndex)) return nullptr;
@@ -412,6 +414,12 @@ TSharedPtr<FJsonObject> FOGCombatActionJournal::CaptureTurnOpeningSetupReference
     Owned.Sort([](const auto& A,const auto& B){return A.UnitEntityId.ToString()<B.UnitEntityId.ToString();});
     TArray<FOGEntityId> TeamIds;
     TArray<TSharedPtr<FJsonValue>> Participants;
+    auto SkillIds=[](const TArray<FOGContentId>& Skills)
+    {
+        TArray<TSharedPtr<FJsonValue>> Values;
+        for (const auto& Skill:Skills) Values.Add(MakeShared<FJsonValueString>(Skill.ToString()));
+        return Values;
+    };
     for (const auto* Unit:Owned)
     {
         TeamIds.Add(Unit->UnitEntityId);
@@ -419,6 +427,14 @@ TSharedPtr<FJsonObject> FOGCombatActionJournal::CaptureTurnOpeningSetupReference
         Participant->SetStringField(TEXT("unit_id"),Unit->UnitEntityId.ToString());
         Participant->SetStringField(TEXT("identity_id"),Unit->IdentityId.ToString());
         Participant->SetStringField(TEXT("version_id"),Unit->SkillSet.CurrentForm.ToString());
+        if (const auto* Level=ManifestationLevels.Find(Unit->UnitEntityId))
+            Participant->SetNumberField(TEXT("manifestation_level"),*Level);
+        Participant->SetStringField(TEXT("effective_rank_id"),Unit->RankProjection.RankId.ToString());
+        Participant->SetNumberField(TEXT("effective_rank_level"),Unit->RankProjection.Level);
+        Participant->SetBoolField(TEXT("using_effective_rank_override"),Unit->RankProjection.bUsingEffectiveOverride);
+        Participant->SetArrayField(TEXT("active_skills"),SkillIds(Unit->SkillSet.ActiveSkills));
+        Participant->SetArrayField(TEXT("passive_skills"),SkillIds(Unit->SkillSet.PassiveSkills));
+        Participant->SetArrayField(TEXT("ultimate_skills"),SkillIds(Unit->SkillSet.GetUltimateSkills()));
         TArray<FOGEquipmentBindingRecord> Bindings;
         if (!Store.ListEquipmentBindings(Unit->UnitEntityId,Bindings,Error)) return nullptr;
         Bindings.Sort([](const auto& A,const auto& B){return A.SlotId.ToString()<B.SlotId.ToString();});
@@ -436,13 +452,33 @@ TSharedPtr<FJsonObject> FOGCombatActionJournal::CaptureTurnOpeningSetupReference
             Row->SetStringField(TEXT("definition_id"),Item.DefinitionId.ToString());
             Row->SetStringField(TEXT("rank_id"),Item.CurrentRankId.ToString());
             Row->SetStringField(TEXT("quality_id"),Item.QualityId.ToString());
+            // These are exact existing equipment inputs, not combat stats
+            // to restore. Keep persisted strings exact rather than round JSON numbers.
+            Row->SetStringField(TEXT("wearer_binding_state"),Binding.StateJson);
+            Row->SetStringField(TEXT("durability_state"),Item.DurabilityStateJson);
+            Row->SetStringField(TEXT("evolution_state"),Item.EvolutionStateJson);
+            TArray<FOGItemModifierRecord> Modifiers;
+            if (!Store.ListItemModifiers(Item.ItemId,Modifiers,Error)) return nullptr;
+            Modifiers.Sort([](const auto& A,const auto& B)
+            { return A.Ordinal==B.Ordinal?A.ModifierId.ToString()<B.ModifierId.ToString():A.Ordinal<B.Ordinal; });
+            TArray<TSharedPtr<FJsonValue>> ModifierProof;
+            for (const auto& Modifier:Modifiers)
+            {
+                if (Modifier.ItemId!=Item.ItemId || !Modifier.ModifierId.IsValid() || Modifier.Ordinal<0) return nullptr;
+                auto Entry=MakeShared<FJsonObject>();
+                Entry->SetStringField(TEXT("modifier_id"),Modifier.ModifierId.ToString());
+                Entry->SetNumberField(TEXT("ordinal"),Modifier.Ordinal);
+                Entry->SetStringField(TEXT("state"),Modifier.StateJson);
+                ModifierProof.Add(MakeShared<FJsonValueObject>(Entry));
+            }
+            Row->SetArrayField(TEXT("ordered_modifiers"),MoveTemp(ModifierProof));
             Equipment.Add(MakeShared<FJsonValueObject>(Row));
         }
         Participant->SetArrayField(TEXT("equipment"),MoveTemp(Equipment));
         Participants.Add(MakeShared<FJsonValueObject>(Participant));
     }
     auto Proof=MakeShared<FJsonObject>();
-    Proof->SetStringField(TEXT("schema"),TEXT("noworld.turn_opening_setup_references.v1"));
+    Proof->SetStringField(TEXT("schema"),TEXT("noworld.turn_opening_setup_references.v2"));
     Proof->SetStringField(TEXT("encounter_definition_id"),State.EncounterDefinitionId.ToString());
     Proof->SetNumberField(TEXT("team_index"),TeamIndex.GetValue());
     Proof->SetArrayField(TEXT("owned_participants"),MoveTemp(Participants));

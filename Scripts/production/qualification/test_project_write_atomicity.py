@@ -21,14 +21,16 @@ class ProjectWriteAtomicityTests(unittest.TestCase):
                 owner_entity_id TEXT REFERENCES entities(id), location_entity_id TEXT REFERENCES entities(id),
                 project_type_content_id TEXT, status INTEGER, start_world_tick INTEGER,
                 resolve_world_tick INTEGER, progress_bps INTEGER, payload_json TEXT);
+            CREATE TABLE project_phases(project_entity_id TEXT REFERENCES projects(project_entity_id),
+                start_world_tick INTEGER, resolve_world_tick INTEGER);
             INSERT INTO entities VALUES ('project',0,'{"provenance":"retained"}'),('owner',0,'{}'),
-                ('other-owner',0,'{}'),('location',0,'{}');
+                ('other-owner',0,'{}'),('location',0,'{}'),('other-location',0,'{}');
         """)
         self.save("owner", "location", 2, 0)
         self.db.commit()
 
-    def save(self, owner, location, deadline, progress):
-        return self.db.execute(self.sql, ("project", owner, location, "type:work", 1, 1, deadline,
+    def save(self, owner, location, deadline, progress, start=1, kind="type:work"):
+        return self.db.execute(self.sql, ("project", owner, location, kind, 1, start, deadline,
                                          progress, '{"progress-data":"retained"}')).rowcount
 
     def test_owner_fixed_but_project_progress_and_deadline_can_change(self):
@@ -38,6 +40,18 @@ class ProjectWriteAtomicityTests(unittest.TestCase):
         self.assertEqual(self.save("owner", "location", 3, 10), 1)
         self.assertEqual(self.db.execute("SELECT owner_entity_id,resolve_world_tick,progress_bps FROM projects").fetchone(),
                          ("owner", 3, 10))
+
+    def test_parent_cannot_detach_an_issued_phase_from_its_execution_context(self):
+        self.assertEqual(self.save("owner", "location", 20, 0), 1)
+        self.db.execute("INSERT INTO project_phases VALUES ('project', 5, 15)")
+        self.assertEqual(self.save("owner", "location", 14, 100), 0)
+        self.assertEqual(self.save("owner", "location", 20, 100, start=6), 0)
+        self.assertEqual(self.save("owner", "other-location", 20, 100), 0)
+        self.assertEqual(self.save("owner", "location", 20, 100, kind="type:substitute"), 0)
+        self.assertEqual(self.save("owner", "location", 15, 100, start=5), 1)
+        self.assertEqual(self.db.execute("SELECT start_world_tick,resolve_world_tick,location_entity_id,"
+                                         "project_type_content_id FROM projects").fetchone(),
+                         (5, 15, "location", "type:work"))
 
     def test_typed_failure_cannot_leave_project_entity_revision_in_outer_work(self):
         self.assertIn("if (!BeginTransaction(OutError))", self.writer)

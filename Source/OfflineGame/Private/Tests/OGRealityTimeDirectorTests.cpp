@@ -996,6 +996,17 @@ bool FOGWorldDirectorDeterminismAndBoundsTest::RunTest(
             250,
             Error));
 
+    FOGWorldDirectorScheduleRecord ActivatedSchedule;
+    bool FoundActivation=false; FOGWorldEvent ActivationReceipt;
+    if (!Store.TryReadWorldDirectorSchedule(First.ScheduleId,FoundActivation,ActivatedSchedule,Error) || !FoundActivation)
+        return false;
+    TestTrue(TEXT("Exact activation can be observed at effective scheduled tick after catch-up"),
+        Director.ReadCanonicalActivation(ActivatedSchedule,Request.LatestStartWorldTick,ActivationReceipt,Error));
+    auto WrongSeed=ActivatedSchedule;
+    WrongSeed.ResolutionSeed^=1;
+    TestFalse(TEXT("Typed content and event tick alone cannot bless a mismatched authored seed"),
+        Director.ReadCanonicalActivation(WrongSeed,250,ActivationReceipt,Error));
+
     TestFalse(TEXT("Map visibility cannot observe the release before its exact causal tick"),
         FOGWorldRegionManifest::HasCommittedFirstRelease(Store,Request.ContentId,
             Request.LatestStartWorldTick-1,Error));
