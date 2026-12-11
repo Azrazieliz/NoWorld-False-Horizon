@@ -1111,6 +1111,12 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
     TestTrue(
         TEXT("Convergence gets a persistent entity ID"),
         ConvergenceId.IsValid());
+    TArray<FOGSkillProvenanceRecord> SynthesisProofs;
+    TestTrue(TEXT("Synthesized skill has the exact canonical Convergence cause"),
+        Store.ListSkillProvenance(GrandResultId, OutputSkill, SynthesisProofs, Error) &&
+        SynthesisProofs.Num() == 1 && SynthesisProofs[0].SourceKind == TEXT("grand_convergence") &&
+        SynthesisProofs[0].SourceWorldTick == 120 &&
+        SynthesisProofs[0].SourceContentOrEntityId == ConvergenceId.ToString());
 
     bool bFound = false;
     FOGCharacterManifestationRecord SourceAfterA;

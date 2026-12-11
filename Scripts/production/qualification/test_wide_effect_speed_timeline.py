@@ -12,10 +12,10 @@ class WideEffectSpeedTimelineTests(unittest.TestCase):
         effects = (SRC / "Private/Combat/OGTurnBattleNativeEffects.cpp").read_text()
         delay = effects.split("FOGTurnBattle::NativeEffectActionDelay", 1)[1].split(
             "FOGTurnBattle::HasNativeEffect", 1)[0]
-        self.assertIn("GetNativeEffectiveStatsWithSpeed", delay)
+        self.assertIn("GetNativeEffectiveStatsWithRates", delay)
         self.assertIn("TryScaleDelayWide(Delay,Base,Effective", delay)
-        self.assertNotIn(".Speed);", delay)
-        self.assertIn("OutSpeed=OGStackedEffectArithmetic::ResolveRateWide", effects)
+        self.assertNotIn("GetNativeEffectiveStats(Source.UnitEntityId).Speed", delay)
+        self.assertIn("Rates.Speed=OGStackedEffectArithmetic::ResolveRateWide", effects)
 
     def test_wide_fraction_matches_bigint_floor_without_collapsing_high_speeds(self):
         def wide(delay, numerator, denominator):

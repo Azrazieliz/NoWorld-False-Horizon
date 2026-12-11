@@ -701,6 +701,13 @@ bool FOGProjectTrainingCausalityTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("No implicit restoration"), Retained->CurrentState, Sealed.CurrentState);
         TestEqual(TEXT("Original learning time retained"), Retained->LearnedWorldTick, Sealed.LearnedWorldTick);
         TestEqual(TEXT("Development state retained"), Retained->DevelopmentStateJson, Sealed.DevelopmentStateJson);
+        if (!Store.ListSkillProvenance(Learner, SkillId, Sources, Error)) return false;
+        TestTrue(TEXT("Repeat training adds its exact causal source without changing the existing technique"),
+            Sources.Num() == 2 && Sources.ContainsByPredicate([&](const auto& Proof)
+            {
+                return Proof.SourceKind == TEXT("training") && Proof.SourceWorldTick == 100 &&
+                    Proof.SourceContentOrEntityId == Second.ToString() + TEXT("/") + Phase.PhaseId.ToString();
+            }));
 
         FOGEntityId Late;
         const FOGContentId LateSkill(TEXT("test:skill.late"));

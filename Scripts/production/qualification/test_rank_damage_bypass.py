@@ -16,7 +16,7 @@ class RankDamageBypass(unittest.TestCase):
         self.assertIn("Packet.Effect!=EOGNativeAbilityEffect::Damage || Packet.RankDamageBypassSourceReference.TrimStartAndEnd().IsEmpty()", definition)
         runtime = read("Private/Combat/OGTurnBattleNativeAbilities.cpp")
         self.assertIn("if (Packet.RankDamageBypassSourceReference.IsEmpty() &&\n            !ResolveRankSuppressionMultiplier(Source.UnitEntityId,Id,OGRankSuppressionChannels::Damage()", runtime)
-        self.assertIn("ResolveDamage(Request,Attacker,GetNativeEffectiveStats(Id),Rng)", runtime)
+        self.assertIn("ResolveDamage(Request,Attacker,Defender,Rng,WideBonuses)", runtime)
 
 
 if __name__ == "__main__":

@@ -106,7 +106,8 @@ bool AOGNativeWorldProjectile::CaptureCheckpoint(FOGNativeProjectileCheckpoint& 
 {
     if (!Source.IsValid() || !CastId.IsValid() || StepIndex<0 || !Movement || IsActorBeingDestroyed()) return false;
     Out.StepIndex=StepIndex; Out.Transform=GetActorTransform(); Out.Velocity=Movement->Velocity;
-    Out.LaunchOrigin=LaunchOrigin; Out.RemainingLifeSeconds=RecoveryRemainingLife;
+    Out.LaunchOrigin=LaunchOrigin;
+    Out.RemainingLifeSeconds=bRecoveryPaused?RecoveryRemainingLife:GetLifeSpan();
     // Checkpoints must never persist an already expired or nonphysical missile.
     return FMath::IsFinite(Out.RemainingLifeSeconds) && Out.RemainingLifeSeconds>0.f &&
         !Out.Velocity.ContainsNaN() && !Out.LaunchOrigin.ContainsNaN() &&
@@ -528,7 +529,9 @@ bool UOGWorldAbilityExecutionComponent::RecoverAcceptedCast(const FOGWorldCastPr
     const int64 Now=Battle->GetState().WorldElapsedMilliseconds;
     const auto* Unit=Battle->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==RecoveredSource;});
     const FName Semantic=Unit?Battle->ResolveNativeAbilityMotion(*Unit,Root.SkillId):NAME_None;
-    const float Elapsed=static_cast<float>((Now-StartedAt)/1000.0);
+    if (Now<StartedAt) { Error=TEXT("Recovered World cast starts after the canonical clock."); return false; }
+    const int64 ElapsedMilliseconds=Now-StartedAt;
+    const float Elapsed=static_cast<float>(ElapsedMilliseconds/1000.0);
     BattleId=RecoveredBattle; ActiveCast=Saved.CastId; SpawnedProjectiles=Saved.SpawnedSteps;
     PreviousStarts=Saved.PreviousStarts; PreviousEnds=Saved.PreviousEnds;
     const auto StillRecovering=[&]()
@@ -548,12 +551,19 @@ bool UOGWorldAbilityExecutionComponent::RecoverAcceptedCast(const FOGWorldCastPr
     {
         if (Completed.Contains(State.StepIndex)) continue; // Contact already committed; never recreate its hit.
         const auto Step=Specification.Steps[State.StepIndex];
+        // Never respawn a physical projectile after its original contact
+        // window. Its pending canonical step can still settle as a miss.
+        if (ElapsedMilliseconds>Step.ClosesAtMilliseconds) continue;
+        auto BoundedState=State;
+        const float RemainingContactSeconds=FMath::Max(.001f,
+            static_cast<float>(Step.ClosesAtMilliseconds-ElapsedMilliseconds)/1000.f);
+        BoundedState.RemainingLifeSeconds=FMath::Min(State.RemainingLifeSeconds,RemainingContactSeconds);
         FActorSpawnParameters Params; Params.Owner=GetOwner(); Params.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
         auto* Projectile=GetWorld()->SpawnActor<AOGNativeWorldProjectile>(AOGNativeWorldProjectile::StaticClass(),State.Transform,Params);
         FVector Direction=State.Velocity.GetSafeNormal(); if (Direction.IsNearlyZero()) Direction=State.Transform.GetRotation().GetForwardVector();
         if (!IsValid(Projectile) || !StillRecovering() ||
             !Projectile->InitializeAcceptedStep(this,ActiveCast,State.StepIndex,Step,Direction,Error) ||
-            !Projectile->RestoreCheckpoint(State,Error))
+            !Projectile->RestoreCheckpoint(BoundedState,Error))
         {
             if (IsValid(Projectile)) Projectile->Destroy();
             return Failed();

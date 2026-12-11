@@ -373,12 +373,12 @@ FOGDamageResolution FOGCombatMath::ResolveDamage(
         Damage =
             FOGLargeNumber::ScaleByBasisPoints(
                 Damage,
-                Attacker.DamageDealtMultiplierBps);
+                Attacker.DamageDealtMultiplierBps+Bonuses.DamageDealtProjectionDeltaBps);
 
         Damage =
             FOGLargeNumber::ScaleByBasisPoints(
                 Damage,
-                Defender.DamageTakenMultiplierBps);
+                Defender.DamageTakenMultiplierBps+Bonuses.DamageTakenProjectionDeltaBps);
 
         for (const int32 MultiplierBps : Request.AdditionalMultiplierBps)
         {
@@ -404,7 +404,7 @@ FOGDamageResolution FOGCombatMath::ResolveDamage(
         Damage =
             FOGLargeNumber::ScaleByBasisPoints(
                 Damage,
-                Attacker.DamageDealtMultiplierBps);
+                Attacker.DamageDealtMultiplierBps+Bonuses.DamageDealtProjectionDeltaBps);
 
         for (const int32 MultiplierBps : Request.AdditionalMultiplierBps)
         {

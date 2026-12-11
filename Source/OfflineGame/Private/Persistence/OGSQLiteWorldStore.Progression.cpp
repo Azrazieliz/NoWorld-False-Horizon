@@ -165,7 +165,7 @@ bool FOGSQLiteWorldStore::UpsertEntityRankState(
          !IsProgressionLevelValid(
              State.EffectiveLevel)) ||
         (!bHasEffective &&
-         State.EffectiveLevel != 0) ||
+         (State.EffectiveLevel != 0 || !State.EffectiveRankId.IsEmpty())) ||
         State.UpdatedWorldTick < 0)
     {
         OutError =
@@ -179,7 +179,11 @@ bool FOGSQLiteWorldStore::UpsertEntityRankState(
         "entity_id, attained_rank_content_id, attained_level, "
         "effective_rank_content_id, effective_level, peak_rank_content_id, "
         "peak_level, updated_world_tick, state_json"
-        ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 FROM entities e "
+        "LEFT JOIN character_manifestations m ON m.manifestation_entity_id = e.id "
+        "WHERE e.id = ?1 AND ((m.manifestation_entity_id IS NULL AND lower(e.kind) <> 'character_manifestation') "
+        "OR (lower(e.kind) = 'character_manifestation' AND lower(m.lifecycle_state) IN ('active', 'grand') "
+        "AND typeof(m.acquisition_world_tick) = 'integer' AND m.acquisition_world_tick BETWEEN 0 AND ?8)) "
         "ON CONFLICT(entity_id) DO UPDATE SET "
         "attained_rank_content_id = excluded.attained_rank_content_id, "
         "attained_level = excluded.attained_level, "
@@ -188,7 +192,9 @@ bool FOGSQLiteWorldStore::UpsertEntityRankState(
         "peak_rank_content_id = excluded.peak_rank_content_id, "
         "peak_level = excluded.peak_level, "
         "updated_world_tick = excluded.updated_world_tick, "
-        "state_json = excluded.state_json;";
+        "state_json = excluded.state_json "
+        "WHERE typeof(entity_rank_state.updated_world_tick) = 'integer' "
+        "AND entity_rank_state.updated_world_tick BETWEEN 0 AND excluded.updated_world_tick;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -246,15 +252,13 @@ bool FOGSQLiteWorldStore::UpsertEntityRankState(
                 ? TEXT("{}")
                 : State.StateJson);
 
-    const bool bSucceeded =
-        bBound &&
-        sqlite3_step(Statement) ==
-            SQLITE_DONE;
-
+    const bool bStepped = bBound && sqlite3_step(Statement) == SQLITE_DONE;
+    const bool bSucceeded = bStepped && sqlite3_changes(Database) == 1;
     if (!bSucceeded)
     {
-        OutError =
-            LastError(TEXT("Upsert Rank state"));
+        OutError = bStepped
+            ? TEXT("Rank mutation requires a live acquired subject and cannot predate retained Rank state.")
+            : LastError(TEXT("Upsert Rank state"));
     }
 
     sqlite3_finalize(Statement);
@@ -313,6 +317,17 @@ bool FOGSQLiteWorldStore::TryReadEntityRankState(
         sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
+        const bool HasEffective = sqlite3_column_type(Statement, 2) != SQLITE_NULL;
+        if (!OGSQLiteExactInteger::InRange(Statement, 1, 1, 100) ||
+            !OGSQLiteExactInteger::InRange(Statement, 5, 1, 100) ||
+            !OGSQLiteExactInteger::InRange(Statement, 6, 0, MAX_int64) ||
+            (HasEffective ? !OGSQLiteExactInteger::InRange(Statement, 3, 1, 100) :
+                sqlite3_column_type(Statement, 3) != SQLITE_NULL))
+        {
+            OutError = TEXT("Stored Rank has invalid exact levels or chronology; state retained for recovery.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
         bOutFound = true;
         OutState.EntityId =
             EntityId;
@@ -361,6 +376,7 @@ bool FOGSQLiteWorldStore::TryReadEntityRankState(
 
         if (!OutState.AttainedRankId.IsValid() ||
             !OutState.PeakRankId.IsValid() ||
+            (HasEffective && !OutState.EffectiveRankId.IsValid()) ||
             !IsProgressionLevelValid(
                 OutState.AttainedLevel) ||
             !IsProgressionLevelValid(

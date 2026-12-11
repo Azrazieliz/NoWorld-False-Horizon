@@ -1,5 +1,6 @@
 #include "UI/OGGate12NativeRulerWidget.h"
 #include "World/OGWorldRegionManifest.h"
+#include "Events/OGWorldEvent.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Runtime/OGAndroidBackupDocumentBridge.h"
@@ -72,6 +73,15 @@ void UOGGate12NativeRulerWidget::BuildContentPackages(UOGGate12RulerSessionSubsy
         }
     }
     if (VisibleContentPackages.IsEmpty()) AddMessage(Content,TEXT("No content packages available."),16);
+}
+
+void UOGGate12NativeRulerWidget::HandleContentPackageReleaseEvents(const TArray<FOGWorldEvent>& Events)
+{
+    // An event invalidates the displayed projection only; it is not itself
+    // package authority. Rebuilding rechecks each exact canonical release.
+    if (Events.ContainsByPredicate([](const FOGWorldEvent& Event)
+        { return Event.EventType==TEXT("world_director.activated"); }))
+        bContentPackagesRefresh=true;
 }
 
 void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Action,UOGGate12RulerSessionSubsystem& Session)

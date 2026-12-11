@@ -115,6 +115,12 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
         Presence.UpdatedWorldTick<0 || Presence.UpdatedWorldTick>WorldTick || Presence.LocalPosition.ContainsNaN())
     { Error=TEXT("The saved Ruler presence is not a causal World-entry checkpoint."); return false; }
 
+    // A previous lease is not admission for another canonical owner/location.
+    // Retire it even when the new location is still sealed or fails verification;
+    // otherwise generic readiness and actor queries keep seeing the old region.
+    if (Lease.IsValid() && (StreamingWorld.Get()!=World || OwnerId!=Ruler || LocationId!=Presence.LocationId) &&
+        !ReleaseRegion(Error)) return false;
+
     TArray<FOGContentPackageRecord> Packages;
     if (!Store->ListContentPackageRecords(Packages,Error)) return false;
     FOGContentPackageRecord Selected; FOGPackagedWorldRegion Region;

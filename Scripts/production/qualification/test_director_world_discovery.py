@@ -28,6 +28,18 @@ class DirectorWorldDiscoveryTests(unittest.TestCase):
         self.assertLess(legacy.index("IsPlayerVisible(Current"), legacy.index("ResolveInstalledPackageFile"))
         self.assertLess(legacy.index("IsPlayerVisible(Current"), legacy.index("MoveInstalledPackageStorage"))
 
+    def test_committed_director_events_refresh_the_visible_listing_not_package_activation(self):
+        widget = (PRIVATE / "UI/OGGate12NativeRulerWidget.cpp").read_text()
+        callback = (PRIVATE / "UI/OGNativeRulerContentPackages.cpp").read_text().split(
+            "::HandleContentPackageReleaseEvents(", 1)[1].split("::HandleContentPackageAction(", 1)[0]
+        self.assertIn("OnCanonicalWorldEventsCommitted.AddUObject(this,&UOGGate12NativeRulerWidget::HandleContentPackageReleaseEvents)", widget)
+        self.assertIn('Event.EventType==TEXT("world_director.activated")', callback)
+        self.assertIn("bContentPackagesRefresh=true", callback)
+        self.assertNotIn("ActivateInstalledDefinitionPackage", callback)
+        tick = widget.split("::NativeTick(", 1)[1]
+        self.assertIn("Session->CurrentDestination==EOGRulerPrimaryDestination::Records && RecordsSection==4", tick)
+        self.assertIn("if (bRefreshPackages) BuildCurrentPage();", tick)
+
 
 if __name__ == "__main__":
     unittest.main()

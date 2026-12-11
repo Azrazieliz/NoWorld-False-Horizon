@@ -209,10 +209,10 @@ bool ApplyTraining(IOGWorldStore& Store, const FOGProjectRecord& Project,
         if (!Store.ListEntitySkills(Learner, Skills, Error)) return false;
         const auto* Existing = Skills.FindByPredicate([&](const auto& Skill)
             { return Skill.SkillId == Training.SkillId; });
-        FOGEntitySkillRecord Skill;
+        FOGEntitySkillRecord Skill = Existing ? *Existing : FOGEntitySkillRecord();
         Skill.OwnerEntityId = Learner;
         Skill.SkillId = Training.SkillId;
-        Skill.LearnedWorldTick = Phase.ResolveWorldTick;
+        if (!Existing) Skill.LearnedWorldTick = Phase.ResolveWorldTick;
         FOGSkillProvenanceRecord Source;
         Source.OwnerEntityId = Learner;
         Source.SkillId = Training.SkillId;
@@ -221,11 +221,7 @@ bool ApplyTraining(IOGWorldStore& Store, const FOGProjectRecord& Project,
         Source.SourceWorldTick = Phase.ResolveWorldTick;
         // An existing learned, integrated, sealed or lost technique is never
         // restored or reset merely because this training source is recorded.
-        if (Existing)
-        {
-            if (!Store.UpsertSkillProvenance(Source, Error)) return false;
-        }
-        else if (!FOGCharacterProgressionService(Store).LearnSkill(Skill, {Source}, Error)) return false;
+        if (!FOGCharacterProgressionService(Store).LearnSkill(Skill, {Source}, Error)) return false;
     }
     return true;
 }

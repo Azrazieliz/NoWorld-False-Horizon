@@ -6,6 +6,9 @@
 #include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 namespace
 {
@@ -463,6 +466,33 @@ struct FNativeGachaQuoteFixture
     { bool Found=false; int64 Amount=-1; Store.TryReadResourceBalance(Ruler,Resource,Found,Amount,Error); return Amount; }
     ~FNativeGachaQuoteFixture() { Store.Close(); IFileManager::Get().DeleteDirectory(*Directory,false,true); }
 };
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGGachaHistoryEncodingTest,
+    "OfflineGame.Gacha.History.ExactAuthoredLabelsAndSeed",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGGachaHistoryEncodingTest::RunTest(const FString&)
+{
+    FNativeGachaQuoteFixture F;
+    if (!F.Open()) return false;
+    F.Banner.TopRarity=TEXT("UR \"authored\"");
+    F.Banner.Entries[0].Rarity=F.Banner.TopRarity;
+    FOGGachaPullResult Result;
+    if (!FOGGachaService(F.Store).Pull(F.Banner,F.Ruler,5,MAX_int64,Result,F.Error)) return false;
+    TArray<FOGWorldEvent> Events;
+    if (!F.Store.ListWorldEvents(F.Ruler,TEXT("gacha_pull"),false,5,Events,F.Error) || Events.Num()!=1) return false;
+    TSharedPtr<FJsonObject> Payload;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Events[0].PayloadJson),Payload,
+            FJsonSerializer::EFlags::StoreNumbersAsStrings) || !Payload) return false;
+    FString Rarity;
+    TestTrue(TEXT("Authored rarity label survives JSON escaping"),
+        Payload->TryGetStringField(TEXT("rarity"),Rarity) && Rarity==F.Banner.TopRarity.ToString());
+    const auto* Seed=Payload->Values.Find(TEXT("seed"));
+    FString SeedText;
+    TestTrue(TEXT("Persisted seed stays a JSON number with all 64 bits intact"),
+        Seed && Seed->IsValid() && (*Seed)->Type==EJson::Number && (*Seed)->TryGetString(SeedText) &&
+        SeedText==LexToString(MAX_int64));
+    return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGGachaReviewedPaymentTest,
     "OfflineGame.Gacha.NativeReview.ExactPaymentReadOnlyAndReplay",

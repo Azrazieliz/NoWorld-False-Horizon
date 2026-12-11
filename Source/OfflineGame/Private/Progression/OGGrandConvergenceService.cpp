@@ -1,6 +1,7 @@
 #include "Progression/OGGrandConvergenceService.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "Progression/OGGrandConvergenceDefinition.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
@@ -416,11 +417,10 @@ bool FOGGrandConvergenceService::PerformResolved(
         FOGEntitySkillRecord Skill=Previous?*Previous:FOGEntitySkillRecord();
         Skill.OwnerEntityId=ResultManifestation.ManifestationId; Skill.SkillId=Id; Skill.CurrentState=State;
         if (!Previous) Skill.LearnedWorldTick=WorldTick;
-        if ((!Previous || Previous->CurrentState!=State) && !Store.UpsertEntitySkill(Skill,OutError)) return false;
         FOGSkillProvenanceRecord Proof; Proof.OwnerEntityId=Skill.OwnerEntityId; Proof.SkillId=Id;
         Proof.SourceKind=TEXT("grand_convergence"); Proof.SourceContentOrEntityId=Convergence.ConvergenceId.ToString();
         Proof.SourceWorldTick=WorldTick;
-        return Store.UpsertSkillProvenance(Proof,OutError);
+        return FOGCharacterProgressionService(Store).LearnSkill(Skill, {Proof}, OutError);
     };
     TSet<FOGContentId> WrittenSkills;
     for (const auto& R:Rule.SkillSynthesis)

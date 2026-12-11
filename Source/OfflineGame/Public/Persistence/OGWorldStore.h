@@ -225,12 +225,8 @@ public:
     virtual bool UpsertDispatch(const FOGDispatchRecord&, int64, FString&) = 0;
     virtual bool TryReadDispatch(const FOGEntityId&, bool&, FOGDispatchRecord&, FString&) const = 0;
 
-    virtual bool UpsertDispatchObjective(
-        const FOGDispatchObjectiveRecord&, FString&) = 0;
     virtual bool ListDispatchObjectives(
         const FOGEntityId&, TArray<FOGDispatchObjectiveRecord>&, FString&) const = 0;
-    virtual bool UpsertDispatchConstraint(
-        const FOGDispatchConstraintRecord&, FString&) = 0;
     virtual bool ListDispatchConstraints(
         const FOGEntityId&, TArray<FOGDispatchConstraintRecord>&, FString&) const = 0;
 
@@ -443,6 +439,14 @@ public:
     virtual const FString& GetDatabasePath() const = 0;
 
 private:
+    // Dispatch creation admits the ordered mandatory objectives and hard
+    // constraints, not a later generic strategic mutation.
+    friend class FOGDispatchService;
+    virtual bool UpsertDispatchObjective(
+        const FOGDispatchObjectiveRecord&, FString&) = 0;
+    virtual bool UpsertDispatchConstraint(
+        const FOGDispatchConstraintRecord&, FString&) = 0;
+
     // World Fantasm mutations require the qualified service's exact published
     // Origin Rarity evidence and encounter/lifecycle admission.
     friend class FOGHigherOrderProgressionService;

@@ -159,6 +159,7 @@ void UOGGate12NativeRulerWidget::NativeConstruct()
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetTurnFormationEditor);
         Core->OnCanonicalWorldEventsCommitted.RemoveAll(this);
         Core->OnCanonicalWorldEventsCommitted.AddUObject(this,&UOGGate12NativeRulerWidget::HandleGatheringEvents);
+        Core->OnCanonicalWorldEventsCommitted.AddUObject(this,&UOGGate12NativeRulerWidget::HandleContentPackageReleaseEvents);
         Core->OnCanonicalRuntimeReleasing.AddUObject(
             this, &UOGGate12NativeRulerWidget::ResetCharacterDevelopment);
         Core->OnCanonicalRuntimeReleasing.AddUObject(
@@ -202,6 +203,13 @@ void UOGGate12NativeRulerWidget::NativeTick(
     const UGameInstance* GI = GetGameInstance();
     const UOGGate12RulerSessionSubsystem* Session =
         GI ? GI->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
+    if (bContentPackagesRefresh && !bContentPackageCommandInFlight)
+    {
+        bContentPackagesRefresh=false;
+        const bool bRefreshPackages=Session && Session->IsBoundToStoredRuler() &&
+            Session->CurrentDestination==EOGRulerPrimaryDestination::Records && RecordsSection==4;
+        if (bRefreshPackages) BuildCurrentPage();
+    }
     const bool bInventoryContextChanged = SynchronizeInventoryContext(Session);
     const bool bNarrativeContextChanged = NarrativePageRulerId.IsValid() &&
         (!Session || !Session->IsBoundToStoredRuler() || Session->BoundRulerId != NarrativePageRulerId);

@@ -156,8 +156,13 @@ bool FOGSQLiteWorldStore::UpsertDispatchObjective(
         "dispatch_entity_id, objective_content_id, priority, mandatory, target_entity_id, state_json"
         ") VALUES(?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(dispatch_entity_id, objective_content_id) DO UPDATE SET "
-        "priority = excluded.priority, mandatory = excluded.mandatory, "
-        "target_entity_id = excluded.target_entity_id, state_json = excluded.state_json;";
+        "state_json = excluded.state_json "
+        "WHERE typeof(dispatch_objectives.priority) = 'integer' "
+        "AND typeof(dispatch_objectives.mandatory) = 'integer' "
+        "AND dispatch_objectives.priority = excluded.priority "
+        "AND dispatch_objectives.mandatory = excluded.mandatory "
+        "AND dispatch_objectives.target_entity_id IS excluded.target_entity_id "
+        "AND dispatch_objectives.state_json = excluded.state_json;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -206,8 +211,11 @@ bool FOGSQLiteWorldStore::UpsertDispatchObjective(
             LastError(TEXT("Upsert dispatch objective"));
     }
 
+    const bool bAccepted = bSucceeded && sqlite3_changes(Database) == 1;
+    if (bSucceeded && !bAccepted)
+        OutError = TEXT("An admitted Dispatch objective cannot be rewritten.");
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    return bAccepted;
 }
 
 bool FOGSQLiteWorldStore::ListDispatchObjectives(
@@ -273,6 +281,14 @@ bool FOGSQLiteWorldStore::ListDispatchObjectives(
             return false;
         }
 
+        if (!OGSQLiteExactInteger::InRange(Statement, 1, MIN_int32, MAX_int32) ||
+            !OGSQLiteExactInteger::InRange(Statement, 2, 0, 1))
+        {
+            OutError = TEXT("Stored Dispatch objective has noncanonical priority or mandatory flag.");
+            sqlite3_finalize(Statement);
+            OutObjectives.Reset();
+            return false;
+        }
         FOGDispatchObjectiveRecord Objective;
         Objective.DispatchId =
             DispatchId;
@@ -299,10 +315,11 @@ bool FOGSQLiteWorldStore::ListDispatchObjectives(
                 Statement,
                 4);
 
-        if (!Objective.ObjectiveId.IsValid())
+        if (!Objective.ObjectiveId.IsValid() ||
+            (sqlite3_column_type(Statement, 3) != SQLITE_NULL && !Objective.TargetEntityId.IsValid()))
         {
             OutError =
-                TEXT("Stored Dispatch objective has an invalid content ID.");
+                TEXT("Stored Dispatch objective has invalid content or target identity.");
             sqlite3_finalize(Statement);
             OutObjectives.Reset();
             return false;
@@ -336,7 +353,8 @@ bool FOGSQLiteWorldStore::UpsertDispatchConstraint(
         "dispatch_entity_id, constraint_content_id, state_json"
         ") VALUES(?, ?, ?) "
         "ON CONFLICT(dispatch_entity_id, constraint_content_id) DO UPDATE SET "
-        "state_json = excluded.state_json;";
+        "state_json = excluded.state_json "
+        "WHERE dispatch_constraints.state_json = excluded.state_json;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -373,8 +391,11 @@ bool FOGSQLiteWorldStore::UpsertDispatchConstraint(
             LastError(TEXT("Upsert dispatch constraint"));
     }
 
+    const bool bAccepted = bSucceeded && sqlite3_changes(Database) == 1;
+    if (bSucceeded && !bAccepted)
+        OutError = TEXT("An admitted Dispatch constraint cannot be rewritten.");
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    return bAccepted;
 }
 
 bool FOGSQLiteWorldStore::ListDispatchConstraints(

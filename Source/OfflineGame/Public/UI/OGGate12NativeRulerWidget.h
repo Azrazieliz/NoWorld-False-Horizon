@@ -174,6 +174,7 @@ private:
     FOGEntityId ContentPackageRulerId;
     FString ContentPackageFeedback;
     bool bContentPackageCommandInFlight=false;
+    bool bContentPackagesRefresh=false;
     FOGEntityId ExpandedReportId;
     FOGEntityId ExpandedReportOwner;
     FOGEntityId GachaContextRulerId;
@@ -336,6 +337,7 @@ private:
     void LoadSelectedPresentationPreference(const UOGGate12RulerSessionSubsystem* Session, FString& OutError);
     void BuildRecords();
     void BuildContentPackages(UOGGate12RulerSessionSubsystem& Session);
+    void HandleContentPackageReleaseEvents(const TArray<FOGWorldEvent>& Events);
     void HandleContentPackageAction(const FString& Action,UOGGate12RulerSessionSubsystem& Session);
     void BuildNarrativeJournal();
     void BuildNarrativeCodex(UVerticalBox* Parent);

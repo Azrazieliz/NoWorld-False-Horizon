@@ -1,6 +1,10 @@
 #include "Gacha/OGGachaService.h"
 
 #include "Events/OGWorldEvent.h"
+#include "Dom/JsonObject.h"
+#include "Dom/JsonValue.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
 #include "Gacha/OGRulerGachaAccessService.h"
 #include "Random/OGDeterministicRng.h"
 
@@ -723,26 +727,24 @@ bool FOGGachaService::PullInternal(
 
     const int64 PaymentAmount=bPrepaid?(bFirstPrepaidPull?1:0):(bUsedTicket?1:Banner.PullCost);
     Event.RelatedEntities.Add(Manifestation.ManifestationId);
-    Event.PayloadJson = FString::Printf(
-        TEXT("{\"banner\":\"%s\",\"identity\":\"%s\",\"version\":\"%s\",")
-        TEXT("\"rarity\":\"%s\",\"featured\":%s,\"duplicate\":%s,")
-        TEXT("\"payment_resource\":\"%s\",\"used_ticket\":%s,")
-        TEXT("\"payment_amount_exact\":\"%lld\",\"payment_batch_id\":\"%s\",\"advances_banner_pity\":%s,")
-        TEXT("\"designated\":%s,\"seed\":%lld,\"rng_draws\":%llu}"),
-        *Banner.BannerId.ToString(),
-        *Selected->IdentityId.ToString(),
-        *Selected->VersionId.ToString(),
-        *Selected->Rarity.ToString(),
-        Selected->bFeatured ? TEXT("true") : TEXT("false"),
-        bDuplicate ? TEXT("true") : TEXT("false"),
-        *PaymentResourceId.ToString(),
-        bUsedTicket ? TEXT("true") : TEXT("false"),
-        PaymentAmount,
-        *(PaymentBatchId.IsValid()?PaymentBatchId.ToString():FString()),
-        bPreserveBannerPity?TEXT("false"):TEXT("true"),
-        Designation ? TEXT("true") : TEXT("false"),
-        Seed,
-        static_cast<unsigned long long>(Rng.GetDrawCount()));
+    auto Payload=MakeShared<FJsonObject>();
+    Payload->SetStringField(TEXT("banner"),Banner.BannerId.ToString());
+    Payload->SetStringField(TEXT("identity"),Selected->IdentityId.ToString());
+    Payload->SetStringField(TEXT("version"),Selected->VersionId.ToString());
+    Payload->SetStringField(TEXT("rarity"),Selected->Rarity.ToString());
+    Payload->SetBoolField(TEXT("featured"),Selected->bFeatured);
+    Payload->SetBoolField(TEXT("duplicate"),bDuplicate);
+    Payload->SetStringField(TEXT("payment_resource"),PaymentResourceId.ToString());
+    Payload->SetBoolField(TEXT("used_ticket"),bUsedTicket);
+    Payload->SetStringField(TEXT("payment_amount_exact"),LexToString(PaymentAmount));
+    Payload->SetStringField(TEXT("payment_batch_id"),PaymentBatchId.IsValid()?PaymentBatchId.ToString():FString());
+    Payload->SetBoolField(TEXT("advances_banner_pity"),!bPreserveBannerPity);
+    Payload->SetBoolField(TEXT("designated"),Designation!=nullptr);
+    // Keep the existing JSON number schema without conversion through double.
+    Payload->SetField(TEXT("seed"),MakeShared<FJsonValueNumberString>(LexToString(Seed)));
+    Payload->SetField(TEXT("rng_draws"),MakeShared<FJsonValueNumberString>(LexToString(Rng.GetDrawCount())));
+    if (!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Event.PayloadJson)))
+        return Fail(TEXT("Could not encode the exact acquisition history."));
 
     if (!Store.AppendWorldEvent(Event, Error))
     {
