@@ -233,7 +233,7 @@ def validate_asterion(prov, root, release, mode):
         object_package(link.get('native_asset'),True)
     return links
 
-def validate_plan(path, mode='fixture'):
+def validate_plan(path, mode='fixture', *, return_plan=False):
     path=Path(path).resolve(); root=path.parent; plan=read_json(path)
     require(plan.get('kit_schema')==1,'unsupported kit schema')
     release=obj(plan.get('release'),'release')
@@ -349,7 +349,8 @@ def validate_plan(path, mode='fixture'):
         for mapping in mappings_by_id[pid]:
             key=object_package(mapping['native_asset'],True).casefold();require(ownership.get(key)==pid,'provenance output not owned by package')
             # The mapping can identify a territory/domain content ID not published in the definition library.
-    return {'status':'OFFLINE_FIXTURE_PREFLIGHT_PASS' if mode=='fixture' else 'OFFLINE_ARTIFACT_PREFLIGHT_PASS_NOT_NATIVE_ADMISSION', 'source_commit':release['source_commit'],'source_tree':release.get('source_tree'),'packages':versions,'dependency_order':order,'location_claims':locations,'native_packages':len(ownership),'native_admission_verified':False,'android_verified':False}
+    result={'status':'OFFLINE_FIXTURE_PREFLIGHT_PASS' if mode=='fixture' else 'OFFLINE_ARTIFACT_PREFLIGHT_PASS_NOT_NATIVE_ADMISSION', 'source_commit':release['source_commit'],'source_tree':release.get('source_tree'),'packages':versions,'dependency_order':order,'location_claims':locations,'native_packages':len(ownership),'native_admission_verified':False,'android_verified':False}
+    return (result,plan) if return_plan else result
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('plan',type=Path);ap.add_argument('--mode',choices=['fixture','artifact'],default='fixture');args=ap.parse_args()

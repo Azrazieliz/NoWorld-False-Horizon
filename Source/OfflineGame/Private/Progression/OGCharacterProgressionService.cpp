@@ -235,6 +235,15 @@ bool FOGCharacterProgressionService::TransitionResolved(const FOGEntityId& Owner
     FOGCharacterManifestationRecord Next=M; Next.ActiveVersionId=Rule.ToVersionId;
     TArray<FOGEquipmentBindingRecord> Bindings;
     if (!Store.ListEquipmentBindings(Copy,Bindings,Error)) return false;
+    for (const auto& Binding : Bindings)
+    {
+        bool bUnique = false;
+        FOGEquipmentBindingRecord ExactBinding;
+        if (!Store.TryReadEquipmentBindingByItem(Binding.ItemId,bUnique,ExactBinding,Error)) return false;
+        if (!bUnique || ExactBinding.WearerEntityId != Copy || ExactBinding.SlotId != Binding.SlotId ||
+            ExactBinding.StateJson != Binding.StateJson)
+        { Error=TEXT("Version transition requires a single exact physical claim for each retained item."); return false; }
+    }
     FOGEquipmentCatalog Catalog;
     const FOGEquipmentCatalog* MechanicalCatalog=nullptr;
     if (!Bindings.IsEmpty())

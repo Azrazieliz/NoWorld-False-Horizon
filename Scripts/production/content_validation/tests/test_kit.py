@@ -47,6 +47,36 @@ class FixtureTest(unittest.TestCase):
             else:
                 with self.assertRaisesRegex(Rejected,'first-release binding changed'):
                     compare_plans(self.path,target,WORLD)
+    def test_comparison_uses_validated_plan_snapshot_and_repins_mutable_sidecars(self):
+        import compare_revisions
+        from unittest.mock import patch
+        target=self.root/'territory_v2.json'
+        unchanged=read_json(target)
+
+        def change_plan_after_validation(path,*args,**kwargs):
+            result=validate_plan(path,*args,**kwargs)
+            if path==target:
+                tampered=copy.deepcopy(unchanged)
+                tampered['release']['engine_association']='unreviewed'
+                self.write(target,tampered)
+            return result
+        with patch.object(compare_revisions,'validate_plan',side_effect=change_plan_after_validation):
+            self.assertEqual(compare_plans(self.path,target,WORLD)['operation'],'update')
+        self.write(target,unchanged)
+
+        def change_manifest_after_validation(path,*args,**kwargs):
+            result=validate_plan(path,*args,**kwargs)
+            if path==target:
+                item=next(row for row in unchanged['packages'] if row['package_id']==WORLD)
+                manifest_path=self.root/item['manifest']
+                changed=read_json(manifest_path)
+                changed['director_first_release_content_id']='kit:release.unauthenticated'
+                self.write(manifest_path,changed)
+            return result
+        with patch.object(compare_revisions,'validate_plan',side_effect=change_manifest_after_validation):
+            with self.assertRaisesRegex(Rejected,'manifest byte hash mismatch'):
+                compare_plans(self.path,target,WORLD)
+
     def test_update_preserves_saved_character_wardrobe_selector(self):
         target=self.root/'character_v2.json'
         update=read_json(target)

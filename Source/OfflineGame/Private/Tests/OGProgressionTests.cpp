@@ -1301,6 +1301,22 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
     TestFalse(TEXT("Acquired form cannot backdate the continuing Version before actual Grand extension"),
         Progression.TransitionResolved(RulerId,GrandResultId,*Switch.Get(),123,Error));
     TestTrue(TEXT("The actual committed Convergence supplies the causal fence"), Error.Contains(TEXT("prior committed Convergence")));
+    FOGItemInstanceRecord TransitionItem;
+    TransitionItem.ItemId=FOGEntityId::NewId(); TransitionItem.OwnerEntityId=RulerId;
+    TransitionItem.DefinitionId=FOGContentId(TEXT("test:object.transition_custody"));
+    if (!TestTrue(TEXT("Persist retained equipment fixture"),Store.UpsertItemInstance(TransitionItem,124,Error))) return false;
+    const FString DuplicateCustody=FString::Printf(
+        TEXT("INSERT INTO equipment_bindings(wearer_entity_id,slot_content_id,item_entity_id) VALUES('%s','test:slot.transition','%s'),('%s','test:slot.transition','%s');"),
+        *GrandResultId.ToString(),*TransitionItem.ItemId.ToString(),
+        *Ordinary.ToString(),*TransitionItem.ItemId.ToString());
+    if (!TestTrue(TEXT("Inject legacy duplicate physical custody"),Store.ExecuteSql(DuplicateCustody,Error))) return false;
+    TestFalse(TEXT("Version cannot carry retained equipment claimed by a second physical body"),
+        Progression.TransitionResolved(RulerId,GrandResultId,*Switch.Get(),125,Error));
+    TestTrue(TEXT("Rejection identifies physical custody, not missing catalog content"),
+        Error.Contains(TEXT("multiple equipment bindings")));
+    const FString RecoverCustody=FString::Printf(TEXT("DELETE FROM equipment_bindings WHERE item_entity_id='%s';"),
+        *TransitionItem.ItemId.ToString());
+    if (!TestTrue(TEXT("Repair legacy fixture custody"),Store.ExecuteSql(RecoverCustody,Error))) return false;
     if (!TestTrue(TEXT("Grand can express its independently acquired form"),Progression.TransitionResolved(RulerId,GrandResultId,*Switch.Get(),125,Error))) return false;
     TestFalse(TEXT("Stale source Version transition cannot replay"),Progression.TransitionResolved(RulerId,GrandResultId,*Switch.Get(),126,Error));
     FOGCharacterManifestationRecord Independent;
