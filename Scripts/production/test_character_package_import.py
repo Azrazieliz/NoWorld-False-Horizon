@@ -416,14 +416,22 @@ class CharacterPackageTests(unittest.TestCase):
             with self.assertRaisesRegex(self.mod.ValidationError, "exact|references mismatch"):
                 self.mod._verify_native(u, plan, {"observations": []})
 
-    def test_native_skeleton_rejects_extra_missing_or_reordered_bones(self):
+    def test_native_skeleton_uses_editor_pose_api_and_checks_exact_order(self):
         contract = self.doc["wardrobes"][0]["skeleton"]
-        for names in (["root", "joint"], ["root", "joint", "extra", "unwanted"],
+        skeleton = object()
+        for names in (contract["bone_names"], ["root", "joint"], ["root", "joint", "extra", "unwanted"],
                       ["root", "extra", "joint"]):
-            api = SimpleNamespace(AnimPoseExtensions=SimpleNamespace(get_bone_names=lambda pose: pose))
-            asset = SimpleNamespace(get_reference_pose=lambda: names)
-            with self.subTest(names=names), self.assertRaises(self.mod.ValidationError):
-                self.mod._verify_skeleton(api, asset, contract)
+            def get_reference_pose(asset):
+                self.assertIs(asset, skeleton)
+                return names
+            api = SimpleNamespace(AnimPoseExtensions=SimpleNamespace(
+                get_reference_pose=get_reference_pose, get_bone_names=lambda pose: pose))
+            with self.subTest(names=names):
+                if names == contract["bone_names"]:
+                    self.assertEqual(self.mod._verify_skeleton(api, skeleton, contract), names)
+                else:
+                    with self.assertRaises(self.mod.ValidationError):
+                        self.mod._verify_skeleton(api, skeleton, contract)
 
     def test_import_rejects_an_undeclared_native_factory_output(self):
         class Task:

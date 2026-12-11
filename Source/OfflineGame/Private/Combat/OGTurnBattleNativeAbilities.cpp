@@ -123,6 +123,9 @@ bool FOGTurnBattle::RegisterNativeAbility(const FOGNativeAbilityDefinition& Defi
                     if (!Meter || !ValidateNativeResource(Unit,*Meter,Error))
                     { Error=TEXT("A shared ability references a battle resource not admitted for an actual source unit."); return false; }
                 }
+    for (const auto& Packet:Definition.Packets)
+        if (!Packet.DamageConversionSourceEffectId.IsEmpty() && !NativeEffectDefinitions.Contains(Packet.DamageConversionSourceEffectId))
+        { Error=TEXT("Packet damage conversion needs an admitted source effect definition."); return false; }
     for (const auto& Condition:Definition.SourceEffectReadiness)
         if (!NativeEffectDefinitions.Contains(Condition.EffectId))
         { Error=TEXT("Ability readiness references an effect not admitted to this encounter."); return false; }
@@ -217,6 +220,17 @@ bool FOGTurnBattle::QueryNativeSourceCapabilities(const FOGCombatUnitState& Sour
     { Error=TEXT("Canonical ability constitution authority is unavailable."); return false; }
     if (!SourceCapabilities(Source,Definition->RequiredSourceCapabilities,Allowed,Error))
     { if (Error.IsEmpty()) Error=TEXT("Canonical ability constitution could not be evaluated."); return false; }
+    return true;
+}
+bool FOGTurnBattle::ResolveNativePacketDamageType(const FOGCombatUnitState& Source,const FOGNativeAbilityPacket& Packet,
+    EOGBaseDamageType& Type,FString& Error) const
+{
+    Type=Packet.DamageType;
+    if (Packet.DamageConversionSourceEffectId.IsEmpty()) return true;
+    if (!NativeEffectDefinitions.Contains(Packet.DamageConversionSourceEffectId))
+    { Error=TEXT("Packet has no admitted damage conversion effect authority."); return false; }
+    if (HasNativeEffect(Source.UnitEntityId,Packet.DamageConversionSourceEffectId,false))
+        Type=Packet.ConvertedDamageType;
     return true;
 }
 bool FOGTurnBattle::ValidateNativePacketCapabilities(const FOGCombatUnitState& Source,const FOGContentId& Skill,FString& Error) const
@@ -325,11 +339,17 @@ bool FOGTurnBattle::ValidateNativeAbility(const FOGResolvedCombatAction& Action,
         Seen.Add(Id);
     }
     for (const auto& Packet:Definition->Packets)
-        if (Packet.Effect==EOGNativeAbilityEffect::Damage && Packet.DamageType==EOGBaseDamageType::Physical)
+        if (Packet.Effect==EOGNativeAbilityEffect::Damage)
         {
-            const auto Effective=GetNativeEffectiveStats(Source.UnitEntityId);
-            const auto Reference=Packet.ResolveDefenseReference(Effective);
-            if (Reference.GetSign()<=0) { Error=TEXT("Authored physical damage requires its positive resolved reference."); return false; }
+            EOGBaseDamageType Type;
+            if (!ResolveNativePacketDamageType(Source,Packet,Type,Error))
+            { if (AuthorityFailed) *AuthorityFailed=true; return false; }
+            if (Type==EOGBaseDamageType::Physical)
+            {
+                const auto Effective=GetNativeEffectiveStats(Source.UnitEntityId);
+                const auto Reference=Packet.ResolveDefenseReference(Effective);
+                if (Reference.GetSign()<=0) { Error=TEXT("Authored physical damage requires its positive resolved reference."); return false; }
+            }
         }
     return true;
 }
@@ -417,10 +437,11 @@ bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Act
             if (!ApplyHealingMutating(Source.UnitEntityId,Id,Amount,Action.SkillId,Error)) return false;
             continue;
         }
-        FOGDamageRequest Request; Request.BaseDamage=Amount; Request.DamageType=Packet.DamageType;
+        FOGDamageRequest Request; Request.BaseDamage=Amount;
+        if (!ResolveNativePacketDamageType(Source,Packet,Request.DamageType,Error)) return false;
         Request.DefenseReference=Packet.ResolveDefenseReference(Attacker);
         Request.NegativeDefenseBase=Packet.NegativeDefenseBase;
-        if (Packet.DamageType==EOGBaseDamageType::Physical && Request.DefenseReference.GetSign()<=0)
+        if (Request.DamageType==EOGBaseDamageType::Physical && Request.DefenseReference.GetSign()<=0)
         { Error=TEXT("Authored physical damage requires its positive resolved reference at contact."); return false; }
         Request.bCanCrit=Packet.bCanCrit; Request.bCanBeBlocked=Packet.bCanBeBlocked;
         Request.bAllowHitOverflowReplication=Packet.bAllowHitOverflow;

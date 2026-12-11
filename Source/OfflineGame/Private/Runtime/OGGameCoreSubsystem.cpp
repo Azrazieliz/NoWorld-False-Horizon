@@ -1178,6 +1178,8 @@ bool AdmitSharedNativeEffects(FOGTurnBattle& Battle,const FOGNativeAbilityDefini
         { if (Error.IsEmpty()) Error=TEXT("Missing installed shared effect: ")+Id.ToString(); return false; }
         return true;
     };
+    for (const auto& Packet:Ability.Packets)
+        if (!Packet.DamageConversionSourceEffectId.IsEmpty() && !Admit(Packet.DamageConversionSourceEffectId)) return false;
     for (const auto& Condition:Ability.SourceEffectReadiness)
         if (!Admit(Condition.EffectId)) return false;
     for (const auto& Operation:Ability.Effects)

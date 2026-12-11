@@ -5,7 +5,8 @@ bool FOGNativeAbilityPacket::operator==(const FOGNativeAbilityPacket& V) const
 {
     return Effect==V.Effect && Scaling==V.Scaling && FlatAmount==V.FlatAmount && DefenseReference==V.DefenseReference &&
         FixedDefenseReference==V.FixedDefenseReference && NegativeDefenseBase==V.NegativeDefenseBase &&
-        DamageType==V.DamageType && Repeats==V.Repeats && bCanCrit==V.bCanCrit &&
+        DamageType==V.DamageType && DamageConversionSourceEffectId==V.DamageConversionSourceEffectId &&
+        ConvertedDamageType==V.ConvertedDamageType && Repeats==V.Repeats && bCanCrit==V.bCanCrit &&
         bCanBeBlocked==V.bCanBeBlocked && bAllowHitOverflow==V.bAllowHitOverflow &&
         RankDamageBypassSourceReference==V.RankDamageBypassSourceReference;
 }
@@ -101,7 +102,16 @@ bool FOGNativeAbilityDefinition::Validate(FString& Error) const
         if (!Packet.RankDamageBypassSourceReference.IsEmpty() &&
             (Packet.Effect!=EOGNativeAbilityEffect::Damage || Packet.RankDamageBypassSourceReference.TrimStartAndEnd().IsEmpty()))
         { Error=TEXT("Only a damage packet with explicit original authority may bypass damage Rank suppression."); return false; }
-        const bool bPhysicalDamage=Packet.Effect==EOGNativeAbilityEffect::Damage && Packet.DamageType==EOGBaseDamageType::Physical;
+        const bool bConvertsDamage=!Packet.DamageConversionSourceEffectId.IsEmpty();
+        if (bConvertsDamage ?
+            (!Packet.DamageConversionSourceEffectId.IsValid() || Packet.Effect!=EOGNativeAbilityEffect::Damage ||
+             static_cast<uint8>(Packet.ConvertedDamageType)>static_cast<uint8>(EOGBaseDamageType::TrueDamage) ||
+             Packet.ConvertedDamageType==Packet.DamageType) :
+            Packet.ConvertedDamageType!=EOGBaseDamageType::Physical)
+        { Error=TEXT("Damage conversion requires an exact source effect and a distinct authored damage type."); return false; }
+        const bool bPhysicalDamage=Packet.Effect==EOGNativeAbilityEffect::Damage &&
+            (Packet.DamageType==EOGBaseDamageType::Physical ||
+             (bConvertsDamage && Packet.ConvertedDamageType==EOGBaseDamageType::Physical));
         if (!Packet.NegativeDefenseBase.HasValidExactEncoding() || Packet.NegativeDefenseBase.GetSign()<=0 ||
             (!bPhysicalDamage && FOGLargeNumber::Compare(Packet.NegativeDefenseBase,FOGLargeNumber::FromInt64(2))!=0) ||
             (Packet.DefenseReference==EOGNativeDefenseReference::Fixed ?

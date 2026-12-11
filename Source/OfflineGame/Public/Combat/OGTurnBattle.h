@@ -471,6 +471,8 @@ private:
     TMap<FString,FString> NativeAbilityAssetPaths;
     FOGCombatSourceCapabilityResolver SourceCapabilities;
     FOGCombatCanonicalOperationExecutor CanonicalOperations;
+    bool ResolveNativePacketDamageType(const FOGCombatUnitState& Source,const FOGNativeAbilityPacket& Packet,
+        EOGBaseDamageType& Type,FString& Error) const;
     bool ValidateNativePacketCapabilities(const FOGCombatUnitState& Source,const FOGContentId& Skill,FString& Error) const;
     bool QueryNativeSourceCapabilities(const FOGCombatUnitState& Source,const FOGContentId& Skill,bool& Allowed,FString& Error) const;
     TMap<FString,FOGCombatResourceSpecification> NativeResourceSpecifications;

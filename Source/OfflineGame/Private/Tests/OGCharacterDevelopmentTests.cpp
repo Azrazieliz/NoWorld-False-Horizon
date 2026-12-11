@@ -5,6 +5,7 @@
 #include "Combat/OGCombatActionJournal.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "Progression/OGGrandConvergenceService.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
@@ -69,6 +70,44 @@ struct FDevelopmentFixture
         IFileManager::Get().DeleteDirectory(*Directory, false, true);
     }
 };
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCharacterDevelopmentLearnedProofClockTest,
+    "OfflineGame.Progression.Development.RequiredLearnedProofChronology",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FOGCharacterDevelopmentLearnedProofClockTest::RunTest(const FString& Parameters)
+{
+    FDevelopmentFixture F;
+    if (!TestTrue(TEXT("Canonical development fixture"), F.Initialize())) return false;
+    auto Definition = F.Definition();
+    FOGEntitySkillRecord Skill;
+    Skill.OwnerEntityId = F.CopyA;
+    Skill.SkillId = FOGContentId(TEXT("fixture:skill.development_prerequisite"));
+    Skill.CurrentState = TEXT("learned");
+    Skill.LearnedWorldTick = 21;
+    FOGSkillProvenanceRecord Proof;
+    Proof.OwnerEntityId = F.CopyA;
+    Proof.SkillId = Skill.SkillId;
+    Proof.SourceKind = TEXT("authored_lesson");
+    Proof.SourceContentOrEntityId = TEXT("fixture:lesson.development_prerequisite");
+    Proof.SourceWorldTick = Skill.LearnedWorldTick;
+    if (!TestTrue(TEXT("Commit exact learned prerequisite"),
+        FOGCharacterProgressionService(F.Store).LearnSkill(Skill, {Proof}, F.Error))) return false;
+    Definition.RequiredSkills.Add({Skill.SkillId, Skill.CurrentState, TEXT("Learn the prerequisite technique")});
+
+    FOGCharacterDevelopmentService Service(F.Store);
+    FOGCharacterDevelopmentPreview Quote;
+    if (!TestTrue(TEXT("Preview canonical skill prerequisite"), Service.Preview(F.Ruler, F.CopyA, Definition, Quote, F.Error)))
+        return false;
+    TestEqual(TEXT("The learned tick is the earliest eligible action"), Quote.EarliestWorldTick, int64(21));
+    const FOGEntityId Request = FOGEntityId::NewId();
+    bool Already = false;
+    TestFalse(TEXT("Reject development before the exact technique was learned"),
+        Service.Apply(F.Ruler, F.CopyA, Definition, Quote.ConfirmationToken, Request, 20, Already, F.Error));
+    TestTrue(TEXT("Existing same-tick eligibility is preserved"),
+        Service.Apply(F.Ruler, F.CopyA, Definition, Quote.ConfirmationToken, Request, 21, Already, F.Error));
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCharacterDevelopmentRouteProofTest,

@@ -298,6 +298,8 @@ bool PreviewProgressionRequirements(IOGWorldStore& Store, const FOGCharacterMani
             { return Row.OwnerEntityId == Copy && Row.SkillId == Need.SkillId; });
         if (!Skill || Skill->CurrentState != Need.State)
             Out.MissingRequirements.Add(Need.DisplayName);
+        else
+            Out.EarliestWorldTick = FMath::Max(Out.EarliestWorldTick, Skill->LearnedWorldTick);
         FingerprintPart(Token,LexToString(Skill != nullptr));
         if (Skill)
             for (const auto& Value : {Skill->CurrentState.ToString(),LexToString(Skill->LearnedWorldTick),
@@ -312,6 +314,8 @@ bool PreviewProgressionRequirements(IOGWorldStore& Store, const FOGCharacterMani
         if (!bFound || Proficiency.OwnerEntityId != Copy || Proficiency.ProficiencyId != Need.ProficiencyId ||
             Proficiency.GradeId != Need.GradeId)
             Out.MissingRequirements.Add(Need.DisplayName);
+        else
+            Out.EarliestWorldTick = FMath::Max(Out.EarliestWorldTick, Proficiency.UpdatedWorldTick);
         FingerprintPart(Token,LexToString(bFound));
         if (bFound)
             for (const auto& Value : {Proficiency.GradeId.Value,LexToString(Proficiency.ProficiencyValue),
@@ -358,6 +362,8 @@ bool PreviewProgressionRequirements(IOGWorldStore& Store, const FOGCharacterMani
             if (!bFound || Affinity.ItemId != Item.ItemId || Affinity.OwnerEntityId != Copy ||
                 Affinity.MilestoneId != Need.AffinityMilestoneId)
                 Out.MissingRequirements.Add(Need.DisplayName);
+            else
+                Out.EarliestWorldTick = FMath::Max(Out.EarliestWorldTick, Affinity.UpdatedWorldTick);
             FingerprintPart(Token,LexToString(bFound));
             if (bFound)
                 for (const auto& Value : {Affinity.MilestoneId.Value,LexToString(Affinity.AffinityValue),

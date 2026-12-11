@@ -481,7 +481,8 @@ def _load_exact(u, path, asset_class):
 
 
 def _verify_skeleton(u, asset, contract):
-    names = [str(name) for name in u.AnimPoseExtensions.get_bone_names(asset.get_reference_pose())]
+    pose = u.AnimPoseExtensions.get_reference_pose(asset)
+    names = [str(name) for name in u.AnimPoseExtensions.get_bone_names(pose)]
     _require(names == contract["bone_names"], "Native skeleton bone order/names/count mismatch: " + contract["object_path"])
     return names
 
