@@ -709,3 +709,7 @@ See the [existing register and exact remaining work](REQUIREMENT_SOURCE_REGISTER
 ### 2026-12-11 — current continuation checkpoint (OPEN)
 
 The existing [requirement source register](REQUIREMENT_SOURCE_REGISTER_20261210.md#2026-12-11--implementation-canonical-chronology-terminal-strategy-and-real-producer-evidence-open) records the current named-branch implementation and exact residual IDs. Latest documented source: `aa34c74f7c7a337fa4cb892617c88af5fe1add6e`, tree `1609ba767f9430f2dc8ad9d34128ceff59efe990`; 673 engine-free offline checks passed in exact local preflight. All 704 original sections reviewed, but 595 remain open. No Unreal invocation, native execution or Android qualification.
+
+### 2026-12-11 — exact installed acquisition and canonical execution checkpoint (OPEN)
+
+The [existing source register](REQUIREMENT_SOURCE_REGISTER_20261210.md#2026-12-11--implementation-actual-mr-acquisition-exact-combat-settlement-and-installed-presentation-custody-open) is the authoritative continuation. Verified exact source: `9b57b3c061e2c8f4edf072a12ff8f092a1d50a29`, tree `eca99a202f08102387870f819807cd21abed3c00`; 1,189 engine-free offline checks passed in exact local portable preflight. All 704 original sections reviewed, 595 broad reviewed/open, 104 authority/context and five supersession/owner overrides. Total 1,808 scoped source dispositions. This is not closure or native, physical or external production qualification. No Unreal invocation, packaging or device action.
