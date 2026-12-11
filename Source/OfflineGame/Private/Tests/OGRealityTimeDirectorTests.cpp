@@ -905,6 +905,26 @@ bool FOGWorldDirectorDeterminismAndBoundsTest::RunTest(
                 TEXT("bounded_surprise_delay")),
             Error));
 
+    auto AuthoredAction = Request;
+    AuthoredAction.ContentId = FOGContentId(TEXT("test:event.generic_due"));
+    AuthoredAction.TemplateId = FOGContentId();
+    AuthoredAction.DecisionProvenanceJson = ValidDirectorProvenance(TEXT("born_action"));
+    AuthoredAction.DecisionProvenanceJson.ReplaceInline(TEXT("\"audit_reason\""),
+        TEXT("\"resolver_key\":\"test.born_resolver\",\"subject_id\":\"born_subject\",\"audit_reason\""));
+    FOGWorldDirectorScheduleRecord Born, Delayed;
+    if (!TestTrue(TEXT("Issue standalone execution provenance"), Director.ScheduleEligibleContent(AuthoredAction,Born,Error)))
+        return false;
+    FString Rerouted = ValidDirectorProvenance(TEXT("reroute"));
+    Rerouted.ReplaceInline(TEXT("\"audit_reason\""), TEXT("\"resolver_key\":\"test.other_resolver\",\"audit_reason\""));
+    TestFalse(TEXT("Uncomposed timing cannot take over a different resolver"),
+        Director.DelayScheduleWithinAuthoredBound(Born.ScheduleId,AuthoredAction.LatestStartWorldTick,111,Rerouted,Error));
+    bool bDelayed = false;
+    TestTrue(TEXT("Uncomposed timing need not duplicate the original execution payload"),
+        Director.DelayScheduleWithinAuthoredBound(Born.ScheduleId,AuthoredAction.LatestStartWorldTick,111,
+            ValidDirectorProvenance(TEXT("timing_only")),Error) &&
+        Store.TryReadWorldDirectorSchedule(Born.ScheduleId,bDelayed,Delayed,Error) && bDelayed);
+    TestEqual(TEXT("Original execution basis survives independently"), Delayed.DecisionProvenanceJson, Born.DecisionProvenanceJson);
+
     int64 ReplayedBeforeDelay = 0;
     TestTrue(TEXT("Later delay does not rewrite the initial decision receipt"),
         Director.ReplayInitialScheduleStart(First.ScheduleId, ReplayedBeforeDelay, Error));

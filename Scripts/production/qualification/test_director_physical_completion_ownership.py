@@ -32,6 +32,7 @@ class DirectorPhysicalCompletionOwnershipTests(unittest.TestCase):
         source = (SOURCE / "Private/World/OGWorldDirectorService.cpp").read_text()
         delay = source.split("::DelayScheduleWithinAuthoredBound(", 1)[1].split("::ActivateDueContent(", 1)[0]
         self.assertIn("bNativeNavigation=PreviousResolver==NativeNavigationResolverKey()", delay)
-        self.assertIn("!bNativeNavigation && ProposedResolver==NativeNavigationResolverKey()", delay)
-        self.assertIn("if (!bNativeNavigation)", delay)
-        self.assertLess(delay.index("if (!bNativeNavigation)"), delay.index("Schedule.DecisionProvenanceJson ="))
+        self.assertIn("!ProposedResolver.IsNone() && ProposedResolver != PreviousResolver", delay)
+        self.assertNotIn("Schedule.DecisionProvenanceJson = DecisionProvenanceJson", delay)
+        self.assertLess(delay.index("Schedule.TemplateId.IsValid() && !bNativeNavigation"),
+                        delay.index("Schedule.DecisionProvenanceJson ="))

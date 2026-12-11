@@ -431,8 +431,8 @@ bool FOGWorldDirectorService::DelayScheduleWithinAuthoredBound(
     if (!ReadAuthoredResolver(Schedule.DecisionProvenanceJson,PreviousPolicy,PreviousResolver,OutError) ||
         !ReadAuthoredResolver(DecisionProvenanceJson,DelayDecision,ProposedResolver,OutError)) return false;
     const bool bNativeNavigation=PreviousResolver==NativeNavigationResolverKey();
-    if (!bNativeNavigation && ProposedResolver==NativeNavigationResolverKey())
-    { OutError=TEXT("A timing decision cannot make another schedule owned by native navigation."); return false; }
+    if (!ProposedResolver.IsNone() && ProposedResolver != PreviousResolver)
+    { OutError=TEXT("A timing decision cannot reassign the canonical execution resolver."); return false; }
 
     FString InitialProvenance;
     TArray<FOGContentId> ProposedParticipants;
@@ -473,15 +473,11 @@ bool FOGWorldDirectorService::DelayScheduleWithinAuthoredBound(
         Schedule.ScheduledStartWorldTick;
     Schedule.ScheduledStartWorldTick =
         NewStartWorldTick;
-    // Timing provenance remains in the delay receipt; it cannot reassign
-    // the physical schedule's original resolver, body or destination.
-    if (!bNativeNavigation)
-    {
-        if (Schedule.TemplateId.IsValid())
-            Schedule.DecisionProvenanceJson = MoveTemp(InitialProvenance);
-        else
-            Schedule.DecisionProvenanceJson = DecisionProvenanceJson;
-    }
+    // Timing provenance belongs only to its own receipt. Keep the existing
+    // execution basis for every schedule; composed legacy rows additionally
+    // recover their immutable initial basis where already proven.
+    if (Schedule.TemplateId.IsValid() && !bNativeNavigation)
+        Schedule.DecisionProvenanceJson = MoveTemp(InitialProvenance);
 
     if (!Store.UpsertWorldDirectorSchedule(
             Schedule,
