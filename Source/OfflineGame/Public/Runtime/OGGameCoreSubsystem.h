@@ -17,6 +17,8 @@
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "OGGameCoreSubsystem.generated.h"
 
+struct FOGCombatPhaseTransitionWitness;
+
 struct FOGWorldPhysicalContact;
 
 class FOGLocallyInstalledPackageProvider;
@@ -380,9 +382,10 @@ private:
         int64 DefinitionRevision,const FGuid& Generation,bool bAdmitted);
     FOGNativeBattleOutcome LastNativeBattleOutcome;
     bool ExecuteWorldCombatMutation(FName Operation,const FOGResolvedCombatAction* Cause,
-        int32 StepIndex,bool PublishRootMotion,TFunctionRef<bool(FOGTurnBattle&,FString&)> Execute,FString& Error);
+        int32 StepIndex,bool PublishRootMotion,TFunctionRef<bool(FOGTurnBattle&,FString&)> Execute,FString& Error,
+        const FOGCombatPhaseTransitionWitness* PhaseWitness=nullptr);
     bool ResolveOwnedCombatPhaseEdge(const FOGTurnBattle& Battle,const FOGContentId& PhaseEdgeId,
-        EOGCombatExecutionMode& OutMode,FString& Error) const;
+        EOGCombatExecutionMode& OutMode,FString& Error,FOGCombatPhaseTransitionWitness* OutWitness=nullptr) const;
     bool ValidateOwnedWorldParticipants(const FOGTurnBattleState& State,const FOGEntityId& Ruler,FString& Error) const;
     bool TickWorldCombat(float DeltaSeconds);
     FString LastWorldCombatClockError;

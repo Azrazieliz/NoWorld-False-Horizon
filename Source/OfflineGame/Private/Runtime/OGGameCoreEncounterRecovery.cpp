@@ -12,6 +12,7 @@
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Dom/JsonObject.h"
 #include "Misc/Base64.h"
+#include "Misc/LexFromString.h"
 #include "Misc/SecureHash.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -531,6 +532,51 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
     { if (Error.IsEmpty()) Error=TEXT("Encounter recovery identity differs."); return false; }
     if (!SameAdmission())
     { Error=TEXT("Canonical World changed while rebinding native recovery callbacks."); return false; }
+    if (Committed.EventType==TEXT("combat.world_mode_changed"))
+    {
+        TSharedPtr<FJsonObject> Payload;
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Committed.PayloadJson),Payload) || !Payload)
+        { Error=TEXT("Recovered hybrid receipt is malformed."); return false; }
+        // Earlier source builds wrote mode projections without a phase witness.
+        // Preserve those images, but do not infer an authored edge from them.
+        if (Payload->HasField(TEXT("phase_transition")))
+        {
+            const TSharedPtr<FJsonObject>* Proof=nullptr;
+            FString EdgeText,SkillText,CompletionText,PreviousText,NextText;
+            int64 Completion=-1,PreviousPhase=-1,NextPhase=-1;
+            double BeforeMode=-1,AfterMode=-1;
+            FOGEntityId BossId;
+            const auto InvalidPhase=[&](){Error=TEXT("Recovered hybrid phase contradicts its accepted source or phase boundary."); return false;};
+            if (!Payload->TryGetObjectField(TEXT("phase_transition"),Proof) || !Proof || !Proof->IsValid() ||
+                !(*Proof)->TryGetStringField(TEXT("edge_id"),EdgeText) ||
+                !(*Proof)->TryGetStringField(TEXT("boss_skill_id"),SkillText) ||
+                !ReadEncounterRecoveryId(**Proof,TEXT("boss_unit_id"),BossId) || !Committed.RelatedEntities.Contains(BossId) ||
+                !(*Proof)->TryGetStringField(TEXT("boss_completed_skill_sequence_exact"),CompletionText) ||
+                !(*Proof)->TryGetStringField(TEXT("previous_phase_start_sequence_exact"),PreviousText) ||
+                !(*Proof)->TryGetStringField(TEXT("next_phase_start_sequence_exact"),NextText) ||
+                !LexTryParseString(Completion,*CompletionText) || CompletionText!=LexToString(Completion) ||
+                !LexTryParseString(PreviousPhase,*PreviousText) || PreviousText!=LexToString(PreviousPhase) ||
+                !LexTryParseString(NextPhase,*NextText) || NextText!=LexToString(NextPhase) ||
+                !Payload->TryGetNumberField(TEXT("mode_before"),BeforeMode) ||
+                !Payload->TryGetNumberField(TEXT("mode_after"),AfterMode) ||
+                PreviousPhase<0 || Completion<PreviousPhase || Completion>=NextPhase ||
+                Candidate->NativePhaseStartSequence!=NextPhase)
+                return InvalidPhase();
+            const FOGContentId EdgeId(EdgeText),SkillId(SkillText);
+            const auto& State=Candidate->GetState();
+            auto* Library=UOGDefinitionLibrary::Get();
+            const auto* Plan=Library?Cast<UOGNativeEncounterDefinition>(Library->Resolve(TEXT("encounter"),State.EncounterDefinitionId)):nullptr;
+            const auto* Edge=Plan?Plan->CombatPhaseEdges.FindByPredicate([&](const auto& Row){return Row.EdgeId==EdgeId;}):nullptr;
+            const auto* Boss=State.Units.FindByPredicate([&](const auto& Unit){return Unit.UnitEntityId==BossId;});
+            const auto* History=Candidate->NativeCompletedSkills.Find(BossId);
+            const auto* Latest=History?History->Find(SkillId):nullptr;
+            if (!Plan || !EdgeId.IsValid() || !SkillId.IsValid() || !Edge || !Boss || !Latest || *Latest!=Completion ||
+                !(Edge->CompletedSkillId==SkillId) || Edge->BossIdentityId!=Boss->IdentityId ||
+                Edge->BossVersionId!=Boss->SkillSet.CurrentForm || Edge->To!=State.ExecutionMode ||
+                BeforeMode!=static_cast<uint8>(Edge->From) || AfterMode!=static_cast<uint8>(Edge->To))
+                return InvalidPhase();
+        }
+    }
     bool HealthChanged=false;
     if (!ValidateCanonicalEncounterParticipants(Candidate->GetState(),Ruler,Committed.WorldTick,Error) ||
         !Candidate->ReconcileCommittedHealth(*WorldStore,Ruler,Committed.WorldTick,AdmissionWorldTick,HealthChanged,Error) ||

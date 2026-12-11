@@ -81,6 +81,7 @@
 #include "Runtime/OGAndroidBackupDocumentBridge.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
+#include "Runtime/OGGate12LocalRulerBootstrap.h"
 #include "Runtime/OGPresentationModeSubsystem.h"
 #include "Runtime/OGReportService.h"
 #include "Runtime/OGPackageManagerService.h"
@@ -6247,12 +6248,17 @@ void AOGWorldPresentationHud::OnGate12NativeWorldRequested()
     {
         UOGGate12CharacterVisualCatalog* Catalog = Gate12NativeRulerWidget
             ? Gate12NativeRulerWidget->GetVisualCatalog() : UOGGate12CharacterVisualCatalog::GetRuntimeCatalog();
+        const FOGEntityId RequestedRuler = Session->BoundRulerId;
+        const FOGEntityId RequestedCopy = Session->SelectedManifestationId;
+        const FOGContentId RequestedIdentity = Session->SelectedIdentityId;
         TSubclassOf<AOGWorldPrototypeCharacter> Class;
         FOGContentId VersionId;
         TUniquePtr<FOGDefinitionConsumerLease> BodyLease;
         FString Error;
         if (!Session->ResolveSelectedOwnedWorldPawn(
-                Catalog, Class, VersionId, BodyLease, Error) || !Class)
+                Catalog, Class, VersionId, BodyLease, Error) || !Class ||
+            Session->BoundRulerId != RequestedRuler || Session->SelectedManifestationId != RequestedCopy ||
+            Session->SelectedIdentityId != RequestedIdentity)
         {
             FailAndReturnToRuler(
                 Error.IsEmpty() ? TEXT("Approved owned World character not installed.") : Error);
@@ -6317,9 +6323,9 @@ void AOGWorldPresentationHud::OnGate12NativeWorldRequested()
         const bool bSafePresentation = !bProfileLoaded || Profile.bSfwPresentation;
         const bool bBound = bReusingBody ||
             IOGGate12OwnedWorldCharacterBinding::Execute_BindOwnedWorldCharacter(
-                Replacement, Session->BoundRulerId,
-                Session->SelectedIdentityId, VersionId,
-                Session->SelectedManifestationId, bSafePresentation);
+                Replacement, RequestedRuler,
+                RequestedIdentity, VersionId,
+                RequestedCopy, bSafePresentation);
         if (!bBound)
         {
             if (!bReusingBody) Replacement->Destroy();
@@ -6356,13 +6362,48 @@ void AOGWorldPresentationHud::OnGate12NativeWorldRequested()
                 : ExplorationError);
             return;
         }
-        PlayerOwner->Possess(Replacement);
-        if (PlayerOwner->GetPawn() != Replacement)
+        // Asset loading, actor activation, participant attachment and journal
+        // flushing may callback. Do not hand over possession using the old proof.
+        auto StillOwnsHandoff = [&]()
         {
-            if (!bReusingBody) Replacement->Destroy();
-            if (IsValid(Previous)) PlayerOwner->Possess(Previous);
+            if (!IsValid(Session) || !IsValid(Replacement) || !IsValid(PlayerOwner) ||
+                Session->BoundRulerId != RequestedRuler || Session->SelectedManifestationId != RequestedCopy ||
+                Session->SelectedIdentityId != RequestedIdentity)
+                return false;
+            auto* Core = GetGameInstance() ? GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
+            auto* Store = Core ? Core->GetWorldStore() : nullptr;
+            FOGCharacterManifestationRecord Current;
+            const auto* Binding = Cast<IOGGate12OwnedWorldCharacterBinding>(Replacement);
+            return Core && Core->IsCoreReady() && Store && !Store->IsWriteTransactionActive() &&
+                Binding && Binding->MatchesOwnedCombatBody(RequestedRuler, RequestedCopy, VersionId) &&
+                FOGGate12LocalRulerBootstrap::ReadDeployableWorldManifestation(
+                    *Store, RequestedRuler, RequestedIdentity, RequestedCopy,
+                    Core->GetCanonicalWorldTick(), Current, Error) &&
+                Current.ActiveVersionId == VersionId;
+        };
+        if (!StillOwnsHandoff() || PlayerOwner->GetPawn() != Previous)
+        {
+            if (IsValid(PlayerOwner) && PlayerOwner->GetPawn() == Replacement && IsValid(Previous))
+                PlayerOwner->Possess(Previous);
+            if (!bReusingBody && IsValid(Replacement) &&
+                (!IsValid(PlayerOwner) || PlayerOwner->GetPawn() != Replacement))
+                Replacement->Destroy();
+            FailAndReturnToRuler(Error.IsEmpty()
+                ? TEXT("Owned World body authority changed during staging; the previous pawn was preserved.") : Error);
+            return;
+        }
+        PlayerOwner->Possess(Replacement);
+        if (!StillOwnsHandoff() || PlayerOwner->GetPawn() != Replacement)
+        {
+            if (IsValid(PlayerOwner) && PlayerOwner->GetPawn() == Replacement && IsValid(Previous))
+                PlayerOwner->Possess(Previous);
+            else if (IsValid(PlayerOwner) && !PlayerOwner->GetPawn() && IsValid(Previous))
+                PlayerOwner->Possess(Previous);
+            if (!bReusingBody && IsValid(Replacement) &&
+                (!IsValid(PlayerOwner) || PlayerOwner->GetPawn() != Replacement))
+                Replacement->Destroy();
             FailAndReturnToRuler(
-                TEXT("Player possession failed; old playable character restored."));
+                TEXT("Player possession failed or authority changed during handoff."));
             return;
         }
         Replacement->RefreshR1ExplorationAfterPossession();

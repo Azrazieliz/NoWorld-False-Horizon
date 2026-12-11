@@ -12,7 +12,7 @@ class AuthoredHybridPhaseEdge(unittest.TestCase):
         self.assertIn("Unit.IdentityId==Edge->BossIdentityId && Unit.SkillSet.CurrentForm==Edge->BossVersionId", cpp)
         self.assertIn("History->Find(Edge->CompletedSkillId)", cpp)
         self.assertIn("*Receipt<Battle.NativePhaseStartSequence", cpp)
-        self.assertIn("ResolveOwnedCombatPhaseEdge(Candidate,PhaseEdgeId,Target,E)", cpp)
+        self.assertIn("ResolveOwnedCombatPhaseEdge(Candidate,PhaseEdgeId,Target,E,&PhaseWitness)", cpp)
         self.assertIn("Candidate.SetExecutionMode(Target,E)", cpp)
         self.assertIn("!ResolveOwnedCombatPhaseEdge(*OwnedLuminousTurnBattle,PhaseEdgeId,Mode,Error)", cpp)
 

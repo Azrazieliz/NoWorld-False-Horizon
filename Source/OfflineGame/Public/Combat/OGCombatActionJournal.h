@@ -5,6 +5,16 @@
 #include "Combat/OGTurnBattle.h"
 #include "Events/OGWorldEvent.h"
 
+/** Exact already-accepted boss/phase evidence supplied by the owning World transaction. */
+struct FOGCombatPhaseTransitionWitness
+{
+    FOGContentId EdgeId,CompletedSkillId;
+    FOGEntityId BossUnitId;
+    int64 BossCompletionSequence=-1;
+    int64 PreviousPhaseStartSequence=-1;
+    int64 NextPhaseStartSequence=-1;
+};
+
 /**
  * Builds the canonical causal record for an already accepted turn action.
  *
@@ -23,7 +33,7 @@ public:
     static bool BuildWorldRuntimeEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,
         const TArray<FOGNativeReactionRecord>& Reactions,const FOGEntityId& Ruler,int64 Tick,FName Operation,
         const FOGResolvedCombatAction* Cause,int32 StepIndex,const TArray<FOGWorldAbilityCastView>& ActiveCasts,
-        FOGWorldEvent& Out,FString& Error);
+        FOGWorldEvent& Out,FString& Error,const FOGCombatPhaseTransitionWitness* PhaseWitness=nullptr);
     /** Optional exact setup references, never eligibility or a stats snapshot. */
     static TSharedPtr<class FJsonObject> CaptureTurnOpeningSetupReferences(class IOGWorldStore& Store,
         const FOGTurnBattleState& State,const FOGEntityId& Ruler,const struct FOGPlayerTurnTactics& Tactics,

@@ -1,4 +1,5 @@
 #include "Persistence/OGSQLiteWorldStore.h"
+#include "Persistence/OGSQLiteExactInteger.h"
 
 #include "Misc/SecureHash.h"
 #include "sqlite/sqlite3.h"
@@ -598,6 +599,24 @@ bool FOGSQLiteWorldStore::TryReadTerritoryClaim(
             return false;
         }
 
+        using OGSQLiteExactInteger::InRange;
+        const int64 Start = sqlite3_column_int64(Statement, 5);
+        const int64 Updated = sqlite3_column_int64(Statement, 9);
+        const bool bEffective = sqlite3_column_type(Statement, 6) != SQLITE_NULL;
+        const bool bDisplaced = sqlite3_column_type(Statement, 7) != SQLITE_NULL;
+        const bool bDeadline = sqlite3_column_type(Statement, 8) != SQLITE_NULL;
+        if (!InRange(Statement, 4, 0, 10000) || !InRange(Statement, 5, 0, MAX_int64) ||
+            !InRange(Statement, 9, Start, MAX_int64) ||
+            (bEffective && !InRange(Statement, 6, Start, Updated)) ||
+            (bDisplaced && !InRange(Statement, 7,
+                bEffective ? sqlite3_column_int64(Statement, 6) : Start, Updated)) ||
+            (bDeadline && (!bDisplaced || !InRange(Statement, 8, sqlite3_column_int64(Statement, 7), MAX_int64))))
+        {
+            OutError = TEXT("Stored Territory claim dates or control strength contradict the canonical timeline.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+
         bOutFound = true;
         OutClaim.ClaimId = ClaimId;
         OutClaim.TerritoryId = TerritoryId;
@@ -882,6 +901,7 @@ bool FOGSQLiteWorldStore::ListActiveClaimsForLocation(
             "JOIN entities place ON place.id = lt.location_entity_id "
             "JOIN entities territory ON territory.id = lt.territory_entity_id "
             "JOIN entities claim ON claim.id = tc.claim_entity_id "
+            "JOIN entities ruler ON ruler.id = tc.ruler_entity_id "
             // Retained zero-coverage links prove no physical claim here.
             // These are exact existence floors, not historical geographic revision snapshots.
             "WHERE lt.location_entity_id = ?1 AND lt.coverage_bps > 0 "
@@ -892,6 +912,8 @@ bool FOGSQLiteWorldStore::ListActiveClaimsForLocation(
             "AND territory.created_world_tick BETWEEN 0 AND CAST(?2 AS INTEGER) "
             "AND typeof(claim.created_world_tick) = 'integer' "
             "AND claim.created_world_tick BETWEEN 0 AND CAST(?2 AS INTEGER) "
+            "AND typeof(ruler.created_world_tick) = 'integer' "
+            "AND ruler.created_world_tick BETWEEN 0 AND CAST(?2 AS INTEGER) "
             "AND typeof(tc.updated_world_tick) = 'integer' "
             "AND tc.updated_world_tick BETWEEN 0 AND CAST(?2 AS INTEGER) "
             "ORDER BY tc.updated_world_tick DESC, tc.claim_entity_id ASC;",

@@ -45,7 +45,19 @@ class LocationClaimCoverageTests(unittest.TestCase):
             db.execute("UPDATE territory_claims SET updated_world_tick=11 WHERE claim_entity_id='c2'")
             self.assertEqual(db.execute(sql, ("l", "10")).fetchall(), [])
             self.assertEqual(db.execute(sql, ("l", "11")).fetchall(), [("c2",)])
+            db.execute("UPDATE entities SET created_world_tick=12 WHERE id='b'")
+            self.assertEqual(db.execute(sql, ("l", "11")).fetchall(), [])
+            self.assertEqual(db.execute(sql, ("l", "12")).fetchall(), [("c2",)])
             self.assertEqual(db.execute("SELECT COUNT(*) FROM location_territories").fetchone()[0], 2)
+
+    def test_exact_claim_timestamps_are_checked_before_projection(self):
+        reader = SOURCE.read_text().split("::TryReadTerritoryClaim(",1)[1]
+        timeline = reader.split("bOutFound = true",1)[0].split("using OGSQLiteExactInteger::InRange;",1)[1]
+        for field in ("InRange(Statement, 5, 0, MAX_int64)", "InRange(Statement, 9, Start, MAX_int64)",
+                      "InRange(Statement, 6, Start, Updated)", "InRange(Statement, 7,",
+                      "bDeadline && (!bDisplaced || !InRange(Statement, 8"):
+            self.assertIn(field, timeline)
+
 
 
 if __name__ == "__main__":

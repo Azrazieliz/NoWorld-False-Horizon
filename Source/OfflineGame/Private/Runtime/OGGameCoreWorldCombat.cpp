@@ -12,7 +12,7 @@
 
 bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     const FOGResolvedCombatAction* Cause,int32 StepIndex,bool PublishRoot,
-    TFunctionRef<bool(FOGTurnBattle&,FString&)> Execute,FString& Error)
+    TFunctionRef<bool(FOGTurnBattle&,FString&)> Execute,FString& Error,const FOGCombatPhaseTransitionWitness* PhaseWitness)
 {
     if (!IsInGameThread() || !bSubmittingNativeAction || !OwnedLuminousTurnBattle ||
         !WorldStore || !WorldStore->IsOpen() || WorldStore->IsWriteTransactionActive())
@@ -45,7 +45,7 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     TArray<FOGWorldAbilityCastView> Casts; Candidate.GetWorldCasts(Casts);
     FOGWorldEvent Event;
     if (!FOGCombatActionJournal::BuildWorldRuntimeEvent(Before,Candidate.GetState(),Candidate.GetLastNativeReactions(),
-        ActiveCombatRulerId,GetCanonicalWorldTick(),Operation,Cause,StepIndex,Casts,Event,Error)) return Fail();
+        ActiveCombatRulerId,GetCanonicalWorldTick(),Operation,Cause,StepIndex,Casts,Event,Error,PhaseWitness)) return Fail();
     FOGNativeBattleOutcome Outcome;
     if (!AttachCanonicalCombatEvidence(Candidate,OwnedLuminousTurnBattle->GetLog().GetNextSequence(),Event,Error) ||
         !WorldStore->AppendWorldEvent(Event,Error) ||
@@ -97,13 +97,17 @@ bool UOGGameCoreSubsystem::SetOwnedCombatExecutionMode(const FOGContentId& Phase
     }
     if (!CanSetOwnedCombatExecutionMode(PhaseEdgeId,Error)) return false;
     TGuardValue<bool> Guard(bSubmittingNativeAction,true);
+    FOGCombatPhaseTransitionWitness PhaseWitness;
     if (!ExecuteWorldCombatMutation(TEXT("combat.world_mode_changed"),nullptr,INDEX_NONE,false,
         [&](FOGTurnBattle& Candidate,FString& E)
         {
             EOGCombatExecutionMode Target;
-            return ResolveOwnedCombatPhaseEdge(Candidate,PhaseEdgeId,Target,E) && Target==RequestedMode &&
-                Candidate.SetExecutionMode(Target,E);
-        },Error)) return false;
+            if (!ResolveOwnedCombatPhaseEdge(Candidate,PhaseEdgeId,Target,E,&PhaseWitness)) return false;
+            if (Target!=RequestedMode) { E=TEXT("Authored transition changed before commit."); return false; }
+            if (!Candidate.SetExecutionMode(Target,E)) return false;
+            PhaseWitness.NextPhaseStartSequence=Candidate.NativePhaseStartSequence;
+            return true;
+        },Error,&PhaseWitness)) return false;
     LastWorldCombatSeconds=-1; WorldCombatFractionalMilliseconds=0; return true;
 }
 bool UOGGameCoreSubsystem::BeginOwnedWorldAbility(const UOGWorldAbilityExecutionComponent& Runner,
@@ -285,7 +289,7 @@ bool UOGGameCoreSubsystem::ValidateOwnedWorldParticipants(const FOGTurnBattleSta
     return true;
 }
 bool UOGGameCoreSubsystem::ResolveOwnedCombatPhaseEdge(const FOGTurnBattle& Battle,const FOGContentId& PhaseEdgeId,
-    EOGCombatExecutionMode& OutMode,FString& Error) const
+    EOGCombatExecutionMode& OutMode,FString& Error,FOGCombatPhaseTransitionWitness* OutWitness) const
 {
     const auto& State=Battle.GetState();
     auto* Library=UOGDefinitionLibrary::Get();
@@ -308,6 +312,14 @@ bool UOGGameCoreSubsystem::ResolveOwnedCombatPhaseEdge(const FOGTurnBattle& Batt
     if (!Receipt || *Receipt<Battle.NativePhaseStartSequence)
     { Error=TEXT("The exact authored boss has not completed the transition skill in this phase."); return false; }
     OutMode=Edge->To;
+    if (OutWitness)
+    {
+        OutWitness->EdgeId=Edge->EdgeId;
+        OutWitness->BossUnitId=Boss->UnitEntityId;
+        OutWitness->CompletedSkillId=Edge->CompletedSkillId;
+        OutWitness->BossCompletionSequence=*Receipt;
+        OutWitness->PreviousPhaseStartSequence=Battle.NativePhaseStartSequence;
+    }
     return true;
 }
 bool UOGGameCoreSubsystem::CanSetOwnedCombatExecutionMode(const FOGContentId& PhaseEdgeId,FString& Error) const

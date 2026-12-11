@@ -739,7 +739,7 @@ bool FOGCombatActionJournal::BuildEncounterStartedEvent(const FOGTurnBattleState
 bool FOGCombatActionJournal::BuildWorldRuntimeEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,
     const TArray<FOGNativeReactionRecord>& Reactions,const FOGEntityId& Ruler,int64 Tick,FName Operation,
     const FOGResolvedCombatAction* Cause,int32 StepIndex,const TArray<FOGWorldAbilityCastView>& ActiveCasts,
-    FOGWorldEvent& Out,FString& Error)
+    FOGWorldEvent& Out,FString& Error,const FOGCombatPhaseTransitionWitness* PhaseWitness)
 {
     Out=FOGWorldEvent(); Error.Reset();
     if (!Before.BattleId.IsValid() || Before.BattleId!=After.BattleId || !Ruler.IsValid() || Tick<0 ||
@@ -754,6 +754,26 @@ bool FOGCombatActionJournal::BuildWorldRuntimeEvent(const FOGTurnBattleState& Be
     Payload->SetStringField(TEXT("world_milliseconds_after_exact"),LexToString(After.WorldElapsedMilliseconds));
     AddOutcomeState(After,Payload); Payload->SetNumberField(TEXT("step_index"),StepIndex);
     TArray<FOGEntityId> Related; Related.Add(After.BattleId);
+    if ((Operation==TEXT("combat.world_mode_changed"))!=bool(PhaseWitness))
+    { Error=TEXT("Exactly a hybrid phase transition requires its accepted boss skill evidence."); return false; }
+    if (PhaseWitness)
+    {
+        const auto& W=*PhaseWitness;
+        if (Cause || !Before.EncounterDefinitionId.IsValid() || Before.EncounterDefinitionId!=After.EncounterDefinitionId ||
+            Before.ExecutionMode==After.ExecutionMode || !W.EdgeId.IsValid() || !W.CompletedSkillId.IsValid() ||
+            !FindUnit(Before,W.BossUnitId) || !FindUnit(After,W.BossUnitId) || W.PreviousPhaseStartSequence<0 ||
+            W.BossCompletionSequence<W.PreviousPhaseStartSequence || W.BossCompletionSequence>=W.NextPhaseStartSequence)
+        { Error=TEXT("Hybrid transition receipt contradicts its authored phase and boss completion."); return false; }
+        auto Proof=MakeShared<FJsonObject>();
+        Proof->SetStringField(TEXT("edge_id"),W.EdgeId.ToString());
+        Proof->SetStringField(TEXT("boss_unit_id"),W.BossUnitId.ToString());
+        Proof->SetStringField(TEXT("boss_skill_id"),W.CompletedSkillId.ToString());
+        Proof->SetStringField(TEXT("boss_completed_skill_sequence_exact"),LexToString(W.BossCompletionSequence));
+        Proof->SetStringField(TEXT("previous_phase_start_sequence_exact"),LexToString(W.PreviousPhaseStartSequence));
+        Proof->SetStringField(TEXT("next_phase_start_sequence_exact"),LexToString(W.NextPhaseStartSequence));
+        Payload->SetObjectField(TEXT("phase_transition"),Proof);
+        Related.AddUnique(W.BossUnitId);
+    }
     if (Cause)
     {
         if (!Cause->ActionId.IsValid() || !FindUnit(Before,Cause->SourceUnitId) || !Cause->SkillId.IsValid())

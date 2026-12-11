@@ -18,5 +18,24 @@ class OwnedWorldEarlySourceLeaseTests(unittest.TestCase):
         self.assertNotIn("AcquireConsumer(", hud.split("RetainOwnedWorldVisualLease", 1)[0])
 
 
+class OwnedWorldHandoffCustodyTests(unittest.TestCase):
+    def test_exact_request_and_live_deployment_are_rechecked_at_possession(self):
+        root = Path(__file__).resolve().parents[3]
+        source = (root / "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp").read_text(
+            encoding="utf-8")
+        handoff = source.split("const FOGEntityId RequestedRuler", 1)[1].split(
+            "Replacement->RefreshR1ExplorationAfterPossession();", 1)[0]
+        self.assertIn("Session->SelectedManifestationId != RequestedCopy", handoff)
+        self.assertIn("Binding->MatchesOwnedCombatBody(RequestedRuler, RequestedCopy, VersionId)", handoff)
+        self.assertIn("ReadDeployableWorldManifestation(", handoff)
+        self.assertIn("Current.ActiveVersionId == VersionId", handoff)
+        self.assertLess(handoff.index("FlushR1ExplorationBeforePossession("),
+                        handoff.index("if (!StillOwnsHandoff()"))
+        before, after = handoff.split("PlayerOwner->Possess(Replacement);", 1)
+        self.assertIn("!StillOwnsHandoff()", before)
+        self.assertIn("!StillOwnsHandoff()", after)
+        self.assertIn("PlayerOwner->Possess(Previous);", after)
+
+
 if __name__ == "__main__":
     unittest.main()
