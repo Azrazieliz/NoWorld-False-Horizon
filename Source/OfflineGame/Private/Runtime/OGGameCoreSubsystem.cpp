@@ -1803,6 +1803,29 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
                     OpeningEvent.PayloadJson=MoveTemp(WithContext);
             }
         }
+        // Match the exact current setup against retained manual victories,
+        // not just the latest victory pointer (which can change after Auto
+        // or a different team clears). Keep these two contexts distinct.
+        if (SetupReferences.IsValid())
+        {
+            FOGWorldEvent MatchingVictory; FOGEntityId MatchingOpening;
+            FString MatchingError;
+            if (FOGCombatRewardService(*WorldStore).FindMatchingManualTurnVictory(
+                    OpeningEvent,MatchingVictory,MatchingOpening,MatchingError) &&
+                MatchingVictory.EventId.IsValid())
+            {
+                TSharedPtr<FJsonObject> OpeningPayload;
+                if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(OpeningEvent.PayloadJson),OpeningPayload) &&
+                    OpeningPayload.IsValid())
+                {
+                    OpeningPayload->SetStringField(TEXT("matching_manual_turn_victory_receipt_id"),MatchingVictory.EventId.ToString());
+                    OpeningPayload->SetStringField(TEXT("matching_manual_turn_opening_id"),MatchingOpening.ToString());
+                    FString WithContext;
+                    if (FJsonSerializer::Serialize(OpeningPayload.ToSharedRef(),TJsonWriterFactory<>::Create(&WithContext)))
+                        OpeningEvent.PayloadJson=MoveTemp(WithContext);
+                }
+            }
+        }
         // Previous win context is historical evidence only. Missing or older
         // unsupported context neither blocks a new battle nor grants auto-play.
     }

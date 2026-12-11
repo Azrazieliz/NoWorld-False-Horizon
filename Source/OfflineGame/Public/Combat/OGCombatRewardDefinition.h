@@ -57,6 +57,11 @@ public:
      * Absence does not imply failure; no replay/eligibility is granted. */
     bool ReadLastAuthoredVictory(const FOGEntityId& Ruler,const FOGContentId& Encounter,
         FOGWorldEvent& Out,FOGEntityId& OutOpening,FString& Error) const;
+    /** Search durable wins for this exact configuration, including earlier
+     * manual clears superseded by newer unrelated/automatic victories.
+     * Positive evidence only; not replay admission or an outcome grant. */
+    bool FindMatchingManualTurnVictory(const FOGWorldEvent& CurrentOpening,
+        FOGWorldEvent& Out,FOGEntityId& OutOpening,FString& Error) const;
 private:
     IOGWorldStore& Store;
 };

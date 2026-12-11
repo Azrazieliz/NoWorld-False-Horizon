@@ -280,6 +280,67 @@ bool FOGCombatRewardService::ReadLastAuthoredVictory(const FOGEntityId& Ruler,co
     return ReadLastVictoryContext(Store,Ruler,Encounter,Out,OutOpening,Error);
 }
 
+bool FOGCombatRewardService::FindMatchingManualTurnVictory(const FOGWorldEvent& CurrentOpening,
+    FOGWorldEvent& Out,FOGEntityId& OutOpening,FString& Error) const
+{
+    Out=FOGWorldEvent(); OutOpening=FOGEntityId(); Error.Reset();
+    TSharedPtr<FJsonObject> Current;
+    FString Encounter;
+    FOGEntityId CurrentBattle;
+    const auto Ruler=CurrentOpening.PrimaryEntity;
+    const TSharedPtr<FJsonObject>* Setup=nullptr;
+    if (!Store.IsWriteTransactionActive() || CurrentOpening.EventType!=TEXT("combat.encounter_started") ||
+        !Ruler.IsValid() || CurrentOpening.WorldTick<0 || !Json(CurrentOpening.PayloadJson,Current) ||
+        !RewardGuid(*Current,TEXT("battle_id"),CurrentBattle) ||
+        CurrentOpening.EventId!=FOGCombatActionJournal::EncounterOpeningReceiptId(CurrentBattle) ||
+        !CurrentOpening.RelatedEntities.Contains(CurrentBattle) ||
+        !Current->TryGetStringField(TEXT("encounter_definition_id"),Encounter) || !FOGContentId(Encounter).IsValid() ||
+        !Current->TryGetObjectField(TEXT("opening_setup_references"),Setup) || !Setup || !Setup->IsValid())
+    { Error=TEXT("Matching manual history needs the actual admitted Turn opening setup."); return false; }
+
+    // The last-win pointer is a useful context but never the sole history.
+    // The canonical event journal retains every actual victory, including
+    // different configurations and later victories without manual proof.
+    FOGWorldEventCursor Before;
+    TSet<FOGEntityId> SeenCursors;
+    for (;;)
+    {
+        TArray<FOGWorldEvent> Events;
+        FOGWorldEventCursor Next;
+        if (!Store.ListWorldEventsPage(Ruler,TEXT("combat.victory_resolved"),false,128,Before,Events,Next,Error))
+            return false;
+        for (const auto& Victory:Events)
+        {
+            if (Victory.PrimaryEntity!=Ruler || Victory.EventType!=TEXT("combat.victory_resolved") ||
+                Victory.WorldTick<0 || Victory.WorldTick>CurrentOpening.WorldTick) continue;
+            TSharedPtr<FJsonObject> Payload;
+            FString Schema,PriorEncounter;
+            FOGEntityId Battle,Opening,Completion;
+            if (!Json(Victory.PayloadJson,Payload) ||
+                !Payload->TryGetStringField(TEXT("schema"),Schema) ||
+                !Schema.Equals(TEXT("noworld.combat.victory.v1"),ESearchCase::CaseSensitive) ||
+                !Payload->TryGetStringField(TEXT("encounter_definition_id"),PriorEncounter) ||
+                !PriorEncounter.Equals(Encounter,ESearchCase::CaseSensitive) ||
+                !RewardGuid(*Payload,TEXT("battle_id"),Battle) || Battle==CurrentBattle ||
+                Victory.EventId!=AuthoredVictoryReceiptId(Ruler,Battle) ||
+                !RewardGuid(*Payload,TEXT("opening_event_id"),Opening) ||
+                Opening!=FOGCombatActionJournal::EncounterOpeningReceiptId(Battle) ||
+                !RewardGuid(*Payload,TEXT("completion_event_id"),Completion) ||
+                !Victory.RelatedEntities.Contains(Battle) || !Victory.RelatedEntities.Contains(Opening) ||
+                !Victory.RelatedEntities.Contains(Completion)) continue;
+            if (!FOGCombatActionJournal::PreviousManualTurnOpeningSetupMatches(Store,CurrentOpening,Victory,Opening,true))
+                continue;
+            Out=Victory; OutOpening=Opening;
+            return true;
+        }
+        if (!Next.EventId.IsValid()) return true;
+        if (SeenCursors.Contains(Next.EventId))
+        { Error=TEXT("Manual victory history pagination did not advance."); return false; }
+        SeenCursors.Add(Next.EventId);
+        Before=Next;
+    }
+}
+
 bool FOGCombatRewardService::ApplyCommittedVictory(const FOGTurnBattleState& State,const FOGEntityId& Ruler,
     const FOGWorldEvent& Completion,FOGNativeBattleOutcome& Out,FString& Error)
 {
