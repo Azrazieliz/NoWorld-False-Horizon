@@ -1488,7 +1488,7 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
             if (Candidate->GetState().Units.ContainsByPredicate([&](const auto& Unit)
                 { return D->Specification.Matches(Unit) && Candidate->CanAdmitNativeAbility(Unit,D->Specification.SkillId) &&
                     !FOGNativeCombatMechanisms::FindForSkill(Unit,D->Specification.SkillId); }) &&
-                (!D->ValidateDefinition(OutError) || !Candidate->RegisterWorldAbility(D->Specification,OutError))) return false;
+                (!D->ValidateDefinition(OutError) || !Candidate->RegisterWorldAbility(D->Specification,OutError,D->DefinitionId))) return false;
         }
     }
     if (RequestedMode!=EOGCombatExecutionMode::Turn && !Candidate->SetExecutionMode(RequestedMode,OutError)) return false;

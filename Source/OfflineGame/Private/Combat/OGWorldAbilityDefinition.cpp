@@ -3,6 +3,18 @@
 
 bool FOGWorldAbilitySpecification::Matches(const FOGCombatUnitState& Unit) const
 { return (IdentityId.IsEmpty() || IdentityId==Unit.IdentityId) && (VersionId.IsEmpty() || VersionId==Unit.SkillSet.CurrentForm); }
+bool FOGWorldAbilitySpecification::AcceptsDefinitionId(const FOGContentId& Id) const
+{
+    // Legacy unscoped staging keeps its skill ID. Explicit owner variants
+    // may use their own authored package keys without inventing a new skill.
+    return Id.IsValid() && (Id==SkillId || IdentityId.IsValid() || VersionId.IsValid());
+}
+bool FOGWorldAbilitySpecification::OverlapsSourceScope(const FOGWorldAbilitySpecification& Other) const
+{
+    return SkillId==Other.SkillId &&
+        (IdentityId.IsEmpty() || Other.IdentityId.IsEmpty() || IdentityId==Other.IdentityId) &&
+        (VersionId.IsEmpty() || Other.VersionId.IsEmpty() || VersionId==Other.VersionId);
+}
 bool FOGWorldAbilitySpecification::Validate(FString& Error) const
 {
     Error.Reset();
@@ -66,8 +78,8 @@ bool FOGWorldAbilitySpecification::ValidatePackets(const FOGNativeAbilityDefinit
 bool UOGWorldAbilityDefinition::ValidateDefinition_Implementation(FString& Error) const
 {
     if (!Super::ValidateDefinition_Implementation(Error)) return false;
-    if (System!=TEXT("world_ability") || DefinitionId!=Specification.SkillId)
-    { Error=TEXT("World ability key must equal its actual shared skill ID."); return false; }
+    if (System!=TEXT("world_ability") || !Specification.AcceptsDefinitionId(DefinitionId))
+    { Error=TEXT("A distinct World staging key requires an explicit source Identity or Version."); return false; }
     return Specification.Validate(Error);
 }
 void UOGWorldAbilityDefinition::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const

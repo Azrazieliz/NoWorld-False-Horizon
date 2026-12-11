@@ -20,10 +20,23 @@ uint64 WorldSeed(const FOGEntityId& Battle,const FOGEntityId& Unit,const FOGCont
 }
 }
 const FOGWorldAbilitySpecification* FOGTurnBattle::FindWorldAbility(const FOGCombatUnitState& Unit,const FOGContentId& Skill) const
-{ const auto* Found=WorldAbilities.Find(Skill); return Found && Found->Matches(Unit) && !FOGNativeCombatMechanisms::FindForSkill(Unit,Skill)?Found:nullptr; }
-bool FOGTurnBattle::RegisterWorldAbility(const FOGWorldAbilitySpecification& Spec,FString& Error)
+{
+    if (FOGNativeCombatMechanisms::FindForSkill(Unit,Skill)) return nullptr;
+    const FOGWorldAbilitySpecification* Found=nullptr;
+    for (const auto& Pair:WorldAbilities)
+        if (Pair.Value.SkillId==Skill && Pair.Value.Matches(Unit))
+        {
+            if (Found) return nullptr; // Never pick an ambiguous source by map order.
+            Found=&Pair.Value;
+        }
+    return Found;
+}
+bool FOGTurnBattle::RegisterWorldAbility(const FOGWorldAbilitySpecification& Spec,FString& Error,const FOGContentId& DefinitionId)
 {
     if (State.Status!=EOGTurnBattleStatus::Running || !Spec.Validate(Error)) return false;
+    const auto& Key=DefinitionId.IsEmpty()?Spec.SkillId:DefinitionId;
+    if (!Spec.AcceptsDefinitionId(Key))
+    { Error=TEXT("A distinct World staging key requires an explicit source Identity or Version."); return false; }
     bool Used=false;
     for (const auto& Unit:State.Units) if (Spec.Matches(Unit) && CanAdmitNativeAbility(Unit,Spec.SkillId) &&
         !FOGNativeCombatMechanisms::FindForSkill(Unit,Spec.SkillId))
@@ -35,13 +48,16 @@ bool FOGTurnBattle::RegisterWorldAbility(const FOGWorldAbilitySpecification& Spe
         Used=true;
     }
     if (!Used) { Error=TEXT("World timing has no matching actual ability owner."); return false; }
-    if (const auto* Previous=WorldAbilities.Find(Spec.SkillId))
+    if (const auto* Previous=WorldAbilities.Find(Key))
     {
         if (FOGWorldAbilitySpecification::StaticStruct()->CompareScriptStruct(Previous,&Spec,0)) return true;
         Error=TEXT("An admitted World ability cannot change during an encounter."); return false;
     }
+    for (const auto& Pair:WorldAbilities)
+        if (Pair.Value.OverlapsSourceScope(Spec))
+        { Error=TEXT("World ability sources overlap for the same actual skill."); return false; }
     if (!TryAdvanceNativeAbilityRevision()) { Error=TEXT("Native ability revision exhausted."); return false; }
-    WorldAbilities.Add(Spec.SkillId,Spec); return true;
+    WorldAbilities.Add(Key,Spec); return true;
 }
 int64 FOGTurnBattle::GetWorldAbilityReadyAt(const FOGEntityId& Unit,const FOGContentId& Skill) const
 { return WorldAbilityReadyAt.FindRef(WorldKey(Unit,Skill)); }

@@ -55,6 +55,8 @@ struct OFFLINEGAME_API FOGWorldAbilitySpecification
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGWorldActionState TraversalAndCancel;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldAbilityStep> Steps;
     bool Matches(const FOGCombatUnitState& Unit) const;
+    bool AcceptsDefinitionId(const FOGContentId& Id) const;
+    bool OverlapsSourceScope(const FOGWorldAbilitySpecification& Other) const;
     bool Validate(FString& Error) const;
     bool ValidatePackets(const FOGNativeAbilityDefinition& Ability,FString& Error) const;
 };

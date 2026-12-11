@@ -386,7 +386,18 @@ public:
             if (!B.NativeAbilities.Contains(Pair.Key) || !FSoftObjectPath(Pair.Value).IsValid() ||
                 !Pair.Value.StartsWith(TEXT("/Game/"))) return Bad();
         for (const auto& Pair:B.NativeEffectDefinitions) if (!Pair.Value.Validate(Error)) return false;
-        for (const auto& Pair:B.WorldAbilities) if (!Pair.Value.Validate(Error)) return false;
+        TMap<FOGContentId,TArray<const FOGWorldAbilitySpecification*>> WorldStagingBySkill;
+        for (const auto& Pair:B.WorldAbilities)
+        {
+            if (!Pair.Value.Validate(Error)) return false;
+            if (!Pair.Value.AcceptsDefinitionId(Pair.Key))
+            { Error=TEXT("Encounter checkpoint World staging does not match an authored definition key."); return false; }
+            auto& Peers=WorldStagingBySkill.FindOrAdd(Pair.Value.SkillId);
+            for (const auto* Previous:Peers)
+                if (Previous->OverlapsSourceScope(Pair.Value))
+                { Error=TEXT("Encounter checkpoint has ambiguous source scopes for one World skill."); return false; }
+            Peers.Add(&Pair.Value);
+        }
         TSet<FOGEntityId> Casters;
         for (const auto& Pair:B.WorldCasts)
         {

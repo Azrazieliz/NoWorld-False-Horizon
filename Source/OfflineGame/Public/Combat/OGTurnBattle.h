@@ -279,7 +279,8 @@ public:
     bool RegisterNativeAbility(const FOGNativeAbilityDefinition& Definition,FString& Error);
     bool HasNativeActionExecutor(const FOGCombatUnitState& Source,const FOGContentId& Skill,FString& Error) const;
     FName ResolveNativeAbilityMotion(const FOGCombatUnitState& Source,const FOGContentId& Skill) const;
-    bool RegisterWorldAbility(const FOGWorldAbilitySpecification& Specification,FString& Error);
+    bool RegisterWorldAbility(const FOGWorldAbilitySpecification& Specification,FString& Error,
+        const FOGContentId& DefinitionId={});
     const FOGWorldAbilitySpecification* FindWorldAbility(const FOGCombatUnitState& Unit,const FOGContentId& Skill) const;
     bool IsWorldDamagingStep(const FOGCombatUnitState& Unit,const FOGContentId& Skill,int32 Step) const;
     bool FilterWorldContacts(const FOGResolvedCombatAction& Root,const TArray<FOGEntityId>& Raw,TArray<FOGEntityId>& Out,FString& Error) const;
