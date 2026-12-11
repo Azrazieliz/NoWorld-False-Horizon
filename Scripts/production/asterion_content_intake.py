@@ -41,7 +41,7 @@ def encode(value):
                       separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
-def read_json(path):
+def read_json(path, *, expected_sha256=None):
     def pairs(items):
         value = {}
         for key, item in items:
@@ -51,8 +51,10 @@ def read_json(path):
 
     def reject(value):
         raise ValueError("Nonfinite JSON: " + value)
-    return json.loads(Path(path).read_text("utf-8"), object_pairs_hook=pairs,
-                      parse_constant=reject)
+    raw = Path(path).read_bytes()
+    if expected_sha256 is not None:
+        require(hashlib.sha256(raw).hexdigest() == expected_sha256, "JSON input bytes differ from pinned SHA256")
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_constant=reject)
 
 
 def pinned_path(path, sha256):
@@ -149,7 +151,7 @@ def stage(plan, library, trust, output, *, chunk_bytes=65536, runtime_identity=N
             # operation contract. Do not silently accept dropped host inputs;
             # optional contract roles may still be injected by native binding.
             require(key(reply) == key(root) and reply.get("published") is False
-                    and key(binding) == key(root) and binding.get("seed") == plan["seed"]
+                    and key(binding) == key(root) and encode(binding.get("seed")) == encode(plan["seed"])
                     and isinstance(binding.get("contract"),str) and binding["contract"].strip()
                     and isinstance(roles,list) and all(isinstance(role,str) and role.strip() for role in roles)
                     and len(roles)==len(set(roles)) and set(plan["inputs"])<=set(roles)
@@ -317,7 +319,8 @@ def main(argv=None):
     def verify_runtime():
         require(digest(native) == args.native_sha256 and digest(trust) == args.trusted_keys_sha256,
                 "Native library or trust input changed during intake")
-    receipt = stage(plan, NativeLibrary(native), read_json(trust), args.output,
+    trusted_keys = read_json(trust, expected_sha256=args.trusted_keys_sha256)
+    receipt = stage(plan, NativeLibrary(native), trusted_keys, args.output,
                     runtime_identity={"native_library_sha256": args.native_sha256,
                                       "trust_file_sha256": args.trusted_keys_sha256},
                     verify_runtime=verify_runtime)

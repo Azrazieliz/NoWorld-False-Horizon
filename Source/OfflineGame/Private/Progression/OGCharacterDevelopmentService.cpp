@@ -348,6 +348,17 @@ bool PreviewProgressionRequirements(IOGWorldStore& Store, const FOGCharacterMani
             Out.MissingRequirements.Add(Need.DisplayName);
             continue;
         }
+        // A per-slot read alone cannot establish physical custody after a
+        // legacy/imported duplicate. Use the same reverse proof as body projection.
+        bool bUniqueBinding = false;
+        FOGEquipmentBindingRecord ExactBinding;
+        if (!Store.TryReadEquipmentBindingByItem(Item.ItemId,bUniqueBinding,ExactBinding,Error)) return false;
+        if (!bUniqueBinding || ExactBinding.WearerEntityId != Copy || ExactBinding.SlotId != Need.SlotId ||
+            ExactBinding.StateJson != Binding.StateJson)
+        {
+            Out.MissingRequirements.Add(Need.DisplayName);
+            continue;
+        }
         FOGItemDurabilityState Condition;
         if (!FOGItemDurabilityState::Read(Item.DurabilityStateJson,Condition,Error)) return false;
         if (!Condition.IsUsable())

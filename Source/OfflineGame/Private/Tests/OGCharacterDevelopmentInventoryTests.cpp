@@ -118,6 +118,41 @@ struct FDevelopmentInventoryFixture
 };
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGDevelopmentRequiredEquipmentCustodyTest,
+    "OfflineGame.Progression.Development.Inventory.RequiredEquipmentUsesUniqueCustody",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOGDevelopmentRequiredEquipmentCustodyTest::RunTest(const FString&)
+{
+    FDevelopmentInventoryFixture F;
+    if (!TestTrue(TEXT("Create canonical fixture"), F.Initialize())) return false;
+    FOGItemInstanceRecord Item;
+    if (!TestTrue(TEXT("Persist owned prerequisite item"), F.AddItem(F.Ruler, Item))) return false;
+    const FOGContentId Slot(TEXT("test:development_inventory.required_slot"));
+    FOGEquipmentBindingRecord Binding;
+    Binding.WearerEntityId = F.Copy;
+    Binding.SlotId = Slot;
+    Binding.ItemId = Item.ItemId;
+    if (!TestTrue(TEXT("Equip one exact item"), F.Store.UpsertEquipmentBinding(Binding, F.Error))) return false;
+    auto Definition = F.Offer;
+    Definition.ItemCosts.Reset(); // Test the prerequisite, not consumable selection.
+    Definition.RequiredEquipment.Add({Slot, Item.DefinitionId, {}, TEXT("Equip the proof item")});
+    FOGCharacterDevelopmentService Service(F.Store);
+    FOGCharacterDevelopmentPreview Review;
+    if (!TestTrue(TEXT("A unique physical prerequisite admits review"),
+        Service.Preview(F.Ruler, F.Copy, Definition, Review, F.Error) && Review.bCanApply)) return false;
+    const FString LegacyDuplicate = FString::Printf(
+        TEXT("INSERT INTO equipment_bindings(wearer_entity_id,slot_content_id,item_entity_id) VALUES('%s','test:legacy_slot','%s');"),
+        *F.OtherCopy.ToString(), *Item.ItemId.ToString());
+    if (!TestTrue(TEXT("Inject legacy duplicate custody"), F.Store.ExecuteSql(LegacyDuplicate, F.Error))) return false;
+    FOGCharacterDevelopmentPreview Rejected;
+    TestFalse(TEXT("Duplicate item cannot act as a physical development prerequisite"),
+        Service.Preview(F.Ruler, F.Copy, Definition, Rejected, F.Error));
+    bool Already = false;
+    TestFalse(TEXT("Previously reviewed custody cannot charge or grant development after the duplicate"),
+        Service.Apply(F.Ruler, F.Copy, Definition, Review.ConfirmationToken, FOGEntityId::NewId(), 1, Already, F.Error));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGDevelopmentInventoryBundleTransactionTest,
     "OfflineGame.Progression.Development.Inventory.BundleDiscoveryAtomicReplayAndReopen",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

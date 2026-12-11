@@ -50,6 +50,8 @@ class FakeLibrary:
             binding=dict(self.pin,seed=q["seed"],contract="fixture:contract",roles=bound_roles,
                          inputsDigest=("1"*64 if self.flaw=="wrong-input-digest" else
                                        self.bound_digest(q["inputs"])))
+            if self.flaw == "numerically-equal-seed":
+                binding["seed"] = float(q["seed"])
             handle = dict(pin, id="root:out", resource="root:out", mime="image/png", size=len(self.raw),
                           sha256=self.sha, filename="native.png", outputView=False)
             if self.flaw == "filename-absent":
@@ -157,6 +159,22 @@ class IntakeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"bound input digest"):
             self.run_stage("wrong-input-digest")
         self.assertFalse(self.out.exists())
+
+    def test_producer_rejects_seed_type_changed_by_native_binding(self):
+        with self.assertRaisesRegex(ValueError, "exact retained candidate provenance"):
+            self.run_stage("numerically-equal-seed")
+        self.assertFalse(self.out.exists())
+
+    def test_trust_parser_checks_the_exact_bytes_it_decodes(self):
+        import asterion_content_intake as intake
+        trust = self.root / "trust.json"
+        original = b'{"fixture":"approved"}'
+        trust.write_bytes(original)
+        expected = hashlib.sha256(original).hexdigest()
+        self.assertEqual(intake.read_json(trust, expected_sha256=expected), {"fixture": "approved"})
+        trust.write_bytes(b'{"fixture":"changed"}')
+        with self.assertRaisesRegex(ValueError, r"pinned SHA256"):
+            intake.read_json(trust, expected_sha256=expected)
 
     def test_retained_aliases_and_nested_outputs(self):
         receipt, library = self.run_stage("nested")
