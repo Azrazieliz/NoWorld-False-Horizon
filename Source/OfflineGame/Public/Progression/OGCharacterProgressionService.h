@@ -46,6 +46,10 @@ public:
         FString& OutError);
 
     /** Published, acquired continuing-state transition; owner and copy are mandatory. */
+    /** A current acquired body must not lend a newer Version to an earlier action. */
+    static bool ValidateCurrentVersionAt(const IOGWorldStore& Store,const FOGCharacterManifestationRecord& Copy,
+        int64 Tick,FString& Error);
+
     bool TransitionVersion(const FOGEntityId& Owner,const FOGEntityId& Copy,
         const FOGContentId& RuleId,int64 WorldTick,FString& Error);
 

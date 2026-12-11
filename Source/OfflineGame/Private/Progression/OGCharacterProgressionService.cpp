@@ -330,3 +330,27 @@ bool FOGCharacterProgressionService::TransitionResolved(const FOGEntityId& Owner
     Committed=true;
     return true;
 }
+
+bool FOGCharacterProgressionService::ValidateCurrentVersionAt(const IOGWorldStore& Store,const FOGCharacterManifestationRecord& Copy,
+    int64 Tick,FString& Error)
+{
+    if (Tick<0 || !Copy.IsLiveLifecycle() || Copy.AcquisitionWorldTick<0 || Copy.AcquisitionWorldTick>Tick)
+        { Error=TEXT("Current Version requires a live owned body acquired by this action."); return false; }
+    // The projected Version is the current one. Never apply a later
+    // expression to an older action, or fabricate an earlier body profile.
+    TArray<FOGWorldEvent> LatestVersion;
+    if (!Store.ListWorldEvents(Copy.ManifestationId,TEXT("character.version_transition"),false,1,LatestVersion,Error))
+        return false;
+    if (!LatestVersion.IsEmpty() && LatestVersion[0].WorldTick>Tick)
+        { Error=TEXT("Current Version is from after this action."); return false; }
+    if (Copy.LifecycleState==TEXT("grand"))
+    {
+        TArray<FOGCharacterConvergenceRecord> Convergences;
+        if (!Store.ListCharacterConvergencesByIdentity(Copy.IdentityId,Convergences,Error))
+            return false;
+        if (Convergences.ContainsByPredicate([&](const auto& Row)
+            { return Row.ResultManifestationId==Copy.ManifestationId && Row.WorldTick>Tick; }))
+            { Error=TEXT("Current Grand Version is from after this action."); return false; }
+    }
+    return true;
+}

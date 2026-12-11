@@ -1,4 +1,5 @@
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "Combat/OGCombatIntentKnowledge.h"
 #include "Combat/OGTurnFormationPresets.h"
 #include "Combat/OGTurnContactActionComponent.h"
@@ -1426,6 +1427,7 @@ bool UOGGameCoreSubsystem::ReadOwnedCharacterSkills(
         !Record.IdentityId.IsValid() || !Record.ActiveVersionId.IsValid() || !Record.IsLiveLifecycle() ||
         Record.AcquisitionWorldTick<0 || Record.AcquisitionWorldTick>Tick)
     { OutError=TEXT("Manifestation is not active and acquired by this Ruler at the current tick."); return false; }
+    if (!FOGCharacterProgressionService::ValidateCurrentVersionAt(*Store,Record,Tick,OutError)) return false;
     FOGResolvedSkillSet Candidate;
     if (!UOGCharacterGameplayDefinition::ResolveInstalledKit(
         Record.IdentityId,Record.ActiveVersionId,Candidate,OutError)) return false;

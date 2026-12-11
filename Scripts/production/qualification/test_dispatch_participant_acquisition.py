@@ -26,7 +26,7 @@ class DispatchAcquisitionTests(unittest.TestCase):
     def test_all_live_participant_checks_use_their_operation_tick(self):
         callers = [line.strip() for line in SRC.splitlines() if "!IsActiveOwned(" in line]
         self.assertEqual(callers, [
-            "!IsActiveOwned(Store, Order.OwnerEntityId, Participant, Tick, bOwned, Error) ||",
+            "(bAccess && !IsActiveOwned(Store, Order.OwnerEntityId, Participant, Tick, bOwned, Error)))",
             "if (!IsActiveOwned(Store,Ruler,Participant,Tick,Owned,Error)) return false;",
             "if (!IsActiveOwned(Store,Order.OwnerEntityId,Participant,Tick,Owned,Failure)) return false;",
             "(Access && !IsActiveOwned(Store,Order.OwnerEntityId,Order.ParticipantEntityIds[0],Tick,Owned,Failure))) return false;",

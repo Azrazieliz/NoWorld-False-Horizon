@@ -184,6 +184,20 @@ bool CheckExtractionReceiptJoin(IOGWorldStore& Store, const FOGWorldEvent& Recei
     return true;
 }
 
+bool ReadAccessibleEcologyDispatchSite(IOGWorldStore& Store, const FOGEntityId& SiteId,
+    int64 Tick, bool& bAccessible, FString& Error)
+{
+    bAccessible = false;
+    bool bFound = false;
+    FOGLocationRecord Site;
+    if (!Store.TryReadLocation(SiteId, bFound, Site, Error)) return false;
+    if (!bFound || Site.CreatedWorldTick > Tick) return true;
+    if (Site.LatestGeometryWorldTick > Tick)
+    { Error = TEXT("Current ecology Location geometry cannot prove earlier physical access."); return false; }
+    bAccessible = Site.LocationId == SiteId && Site.bPhysicallyAccessible;
+    return true;
+}
+
 bool SettleEcologyExtraction(IOGWorldStore& Store, const FOGDispatchRecord& Order, const FGatheringPlan& Plan,
     int64 Tick, const FOGEntityId& ReceiptId, bool bOffline, FOGDispatchResolutionResult& Result,
     FOGWorldEvent& OutExtraction, FString& Error)
@@ -191,27 +205,41 @@ bool SettleEcologyExtraction(IOGWorldStore& Store, const FOGDispatchRecord& Orde
     const auto& Participant = Order.ParticipantEntityIds[0];
     FOGEcologySourceState Source;
     bool bAccess = false, bOwned = false, bKnown = false;
+    Source.Id = FOGEcologySourceState::SourceId(Plan.Ecology.OriginalId);
+    if (!Source.Id.IsValid())
+    { Error = TEXT("Authored extraction has no exact ecology source identity."); return false; }
     if (!HasHoldingAccess(Store, Order.OwnerEntityId, Plan.Territory, Plan.Origin, Tick, bAccess, Error) ||
-        !IsActiveOwned(Store, Order.OwnerEntityId, Participant, Tick, bOwned, Error) ||
-        !Source.Read(Store, Plan.Ecology.OriginalId, Error) ||
-        !Source.RequirePopulationStateAt(Tick, Error) ||
-        !Source.IsKnownTo(Store, Order.OwnerEntityId, Order.ResolveWorldTick, bKnown, Error))
+        (bAccess && !IsActiveOwned(Store, Order.OwnerEntityId, Participant, Tick, bOwned, Error)))
         return false;
 
-    const auto* Rule = FindEcologyRule(Plan.Ecology.HarvestRule);
     FString Unmet;
     if (!bAccess) Unmet = TEXT("The holding lost control of the source location.");
     else if (!bOwned) Unmet = TEXT("The assigned character is no longer available.");
-    else if (!bKnown || Source.Location != Plan.Origin || Source.HarvestRule != Plan.Ecology.HarvestRule)
-        Unmet = TEXT("The surveyed source could no longer be reached.");
-    else if (Source.bRemoved) Unmet = TEXT("The source was depleted before the party arrived.");
-    else if (!Rule || !MatchesEcologySite(*Rule, Plan.Ecology.OriginalId, Plan.Origin, Plan.Resource, Plan.Amount) ||
-        Rule->RewardItem != Plan.Ecology.RewardItem || Rule->RewardContainerType != Plan.Ecology.CompartmentType)
+    if (Unmet.IsEmpty())
     {
-        Error = TEXT("Gathering cannot settle without the installed original ecology rule and exact reward contract.");
-        return false;
+        bool bAccessible = false;
+        if (!ReadAccessibleEcologyDispatchSite(Store, Plan.Origin, Tick, bAccessible, Error)) return false;
+        if (!bAccessible) Unmet = TEXT("The surveyed source could no longer be reached physically.");
     }
-    else if (!Rule->ReadQualification(Store, Order.OwnerEntityId, Participant, Order.ResolveWorldTick, Unmet, Error)) return false;
+    if (Unmet.IsEmpty() && (!Source.Read(Store, Plan.Ecology.OriginalId, Error) ||
+        !Source.RequirePopulationStateAt(Tick, Error) ||
+        !Source.IsKnownTo(Store, Order.OwnerEntityId, Order.ResolveWorldTick, bKnown, Error)))
+        return false;
+
+    if (Unmet.IsEmpty())
+    {
+        const auto* Rule = FindEcologyRule(Plan.Ecology.HarvestRule);
+        if (!bKnown || Source.Location != Plan.Origin || Source.HarvestRule != Plan.Ecology.HarvestRule)
+            Unmet = TEXT("The surveyed source could no longer be reached.");
+        else if (Source.bRemoved) Unmet = TEXT("The source was depleted before the party arrived.");
+        else if (!Rule || !MatchesEcologySite(*Rule, Plan.Ecology.OriginalId, Plan.Origin, Plan.Resource, Plan.Amount) ||
+            Rule->RewardItem != Plan.Ecology.RewardItem || Rule->RewardContainerType != Plan.Ecology.CompartmentType)
+        {
+            Error = TEXT("Gathering cannot settle without the installed original ecology rule and exact reward contract.");
+            return false;
+        }
+        else if (!Rule->ReadQualification(Store, Order.OwnerEntityId, Participant, Order.ResolveWorldTick, Unmet, Error)) return false;
+    }
 
     FOGEntityId Item, Compartment;
     if (Unmet.IsEmpty() && Plan.Ecology.RewardItem.IsValid())
@@ -523,6 +551,13 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
             !Source.IsKnownTo(Store, Ruler, Tick, bKnown, Error)) return false;
         Out.bVisible = bKnown && Source.Location == Definition.LocationId;
         if (!Out.bVisible) return true;
+        bool bAccessible = false;
+        if (!ReadAccessibleEcologyDispatchSite(Store, Definition.LocationId, Tick, bAccessible, Error)) return false;
+        if (!bAccessible)
+        {
+            Out.Reason = TEXT("The surveyed source cannot currently be reached physically.");
+            return true;
+        }
         EcologyRule = FindEcologyRule(Source.HarvestRule);
         if (!EcologyRule || !MatchesEcologySite(*EcologyRule, Definition.EcologySourceId, Definition.LocationId,
             Definition.ResourceId, Definition.Amount))
