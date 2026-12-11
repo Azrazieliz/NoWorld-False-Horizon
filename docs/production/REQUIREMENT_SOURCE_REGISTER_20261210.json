@@ -7607,6 +7607,23 @@
               "evidence_commit": "e61dda0fc5d74b94731e107652b6a9e698b7bc7e",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable source or source-extracted SQL checks passed; no native execution."
+            },
+            {
+              "source_range": [
+                514,
+                549
+              ],
+              "responsibility": "COMBAT / NUM",
+              "implementation": "Explicit packet scaling may sample existing admitted Source/Target exact native effect stack count on actual repeat; deterministic defined type resolves zero when absent. Existing families/ownership/consume distinctions remain.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGNativeCombatAbility.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativeAbilities.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatCheckpoint.cpp"
+              ],
+              "remaining": "No intrinsic detonation consume/potency/partial mixed stack semantics.",
+              "evidence_commit": "fa1224b01d500b80c4685252c28c963d85ba7beb",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source or source-extracted SQL checks passed; no native execution."
             }
           ]
         },
@@ -18159,6 +18176,23 @@
               "evidence_commit": "a3d2b7d716fcc24698652377fc854b1d370e4093",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable exact contract passed; native tool not run."
+            },
+            {
+              "source_range": [
+                729,
+                758
+              ],
+              "responsibility": "PROD / PKG",
+              "implementation": "Package revision comparator and native scenario staging consume the exact parsed approved semantic document instead of rereading mutable plans after validation; any additional sidecar reads match approved pins. Baseline drift and unbound map semantics refuse publication.",
+              "source_paths": [
+                "Scripts/production/content_validation/scripts/compare_revisions.py",
+                "Scripts/production/content_validation/scripts/make_native_scenario.py",
+                "Scripts/production/content_validation/scripts/validate.py"
+              ],
+              "remaining": "Actual native scenario, cooking and physical installation remain untested.",
+              "evidence_commit": "f88707a5d21e577ad3149cfaef02d0415acc0d21",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable content kit buffer-drift regression passed; no native tooling."
             }
           ]
         },
@@ -19677,6 +19711,21 @@
               ],
               "remaining": "Real operational facility beyond exact finished order remains distinct.",
               "evidence_commit": "a3d2b7d716fcc24698652377fc854b1d370e4093",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source or source-extracted SQL checks passed; no native execution."
+            },
+            {
+              "source_range": [
+                919,
+                929
+              ],
+              "responsibility": "WORLD / STRAT",
+              "implementation": "Parent Project cannot complete while actual valid authored phases remain pending; phase writing honors existing Project time window. Facility-backed work additionally needs existing secured physical site control at exact deadline. Legacy phaseless orders remain compatible.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGProjectService.cpp"
+              ],
+              "remaining": "Real independent operational Facility authority still distinct; no invented facility classes or rates.",
+              "evidence_commit": "6cd73b74370f3679b7ba98640ebb3254d3106873",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable source or source-extracted SQL checks passed; no native execution."
             }
@@ -21942,6 +21991,21 @@
               "evidence_commit": "05f6522967414b4aa1b30c9f569b1d81cee25358",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable actual native source wiring failed before and passed after. Expanded native fixture unexecuted."
+            },
+            {
+              "source_range": [
+                383,
+                395
+              ],
+              "responsibility": "COMBAT / WORLD",
+              "implementation": "Exact real issued projectile impact honors its already-authored visibility channel using accepted launch and finite actual collision geometry, shared between player/AI. When blocked it records empty contact.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGWorldAbilityExecutionComponent.cpp"
+              ],
+              "remaining": "Native geometry/physics and full authored skills separate.",
+              "evidence_commit": "634f7a6a54941f58a9af2fb41fd42d2d9cc38d79",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source or source-extracted SQL checks passed; no native execution."
             }
           ]
         },
@@ -22092,6 +22156,23 @@
               "evidence_commit": "913f95c1dfa73af0b22fd788dd690af066dd83dd",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Two portable source checks passed."
+            },
+            {
+              "source_range": [
+                405,
+                414
+              ],
+              "responsibility": "COMBAT / WORLD",
+              "implementation": "Canonical hybrid request uses exact authored encounter From→To edge, exact boss Identity/Version and actually completed named skill in current phase. v12 carries exact frontier to re-evaluate after recovery and on re-entry.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGNativeEncounterDefinition.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreWorldCombat.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatCheckpoint.cpp"
+              ],
+              "remaining": "No authored automatic dispatcher or finite transition timing, cooldown/effect conversion or boss asset invented.",
+              "evidence_commit": "6cd73b74370f3679b7ba98640ebb3254d3106873",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source or source-extracted SQL checks passed; no native execution."
             }
           ]
         },
@@ -26219,6 +26300,21 @@
               "evidence_commit": "d1d3a028739784d25d905eee4e3545446efce196",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Two portable source checks passed."
+            },
+            {
+              "source_range": [
+                516,
+                529
+              ],
+              "responsibility": "CHAR / ECON",
+              "implementation": "Canonical Version transition retaining item binding proves unique physical item custody before applying Version changes, including legal no-HP historical bodies.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp"
+              ],
+              "remaining": "Native atomic body replacement/qualifying action remains separate.",
+              "evidence_commit": "f88707a5d21e577ad3149cfaef02d0415acc0d21",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source or source-extracted SQL checks passed; no native execution."
             }
           ]
         },
@@ -28469,6 +28565,22 @@
               "evidence_commit": "dbdd5a7ea920ccb2102b9908bb0bd484a2482dba",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Two portable source checks passed."
+            },
+            {
+              "source_range": [
+                853,
+                871
+              ],
+              "responsibility": "WORLD / STORE",
+              "implementation": "Actual authored Dispatch clock binds exact existing resolver, saved typed order owner/plan/deadline/seed even when older schedule lacked explicit tags. Wrong scope cannot charge another sovereign loss budget.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Private/World/OGGatheringDispatch.cpp"
+              ],
+              "remaining": "No risk or offline budget changes.",
+              "evidence_commit": "634f7a6a54941f58a9af2fb41fd42d2d9cc38d79",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source or source-extracted SQL checks passed; no native execution."
             }
           ]
         },
@@ -34155,6 +34267,23 @@
               ],
               "remaining": "Preserves privacy and no authored creative limitations.",
               "evidence_commit": "abe2ee5d4b71f20b11910b1fec4ef250a2d15993",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source or source-extracted SQL checks passed; no native execution."
+            },
+            {
+              "source_range": [
+                20,
+                105
+              ],
+              "responsibility": "WORLD / STORE / NUM",
+              "implementation": "Migration 0018 adds exact append-only Time Domain mapping revisions; legacy captures actual canonical saved frontier only. Historical projection selects each exact as-of parent/rate/epochs/calendar; Gacha duration counts continuous proven suffix across real coordinate/calendar changes, preserving existing threshold and permanent entitlement.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.RealityTime.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.cpp",
+                "Source/OfflineGame/Private/World/OGWorldTimeService.cpp"
+              ],
+              "remaining": "No historical pre-frontier invention, no actual Location→Domain assignment; semantic and native qualification remain separate.",
+              "evidence_commit": "dee23811930b5d04aeed590d34384e439a30294e",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable source or source-extracted SQL checks passed; no native execution."
             }
