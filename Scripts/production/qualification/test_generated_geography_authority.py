@@ -21,7 +21,7 @@ class GeneratedGeographyAuthorityTests(unittest.TestCase):
         self.assertLess(seed.index("Store->BeginTransaction("), seed.index("for (const FOGLocationRecord& Location"))
         self.assertIn("Store->RollbackTransaction(", seed)
         self.assertGreater(seed.index("Store->CommitTransaction("), seed.index("Store->UpsertLocation("))
-        self.assertIn("if (!bGate02R1RegionSource)\n        PersistCanonicalLocations(Seed);", SRC)
+        self.assertIn("if (bCanonicalSeed)\n        PersistCanonicalLocations(Seed);", SRC)
 
 
 if __name__ == "__main__":

@@ -11,12 +11,16 @@ inline bool CompareAlterNominalHp(const FOGLargeNumber& Hp,const FOGLargeNumber&
         FOGLargeNumber::TryCompareIntegerScaled(Hp,10000,MaxHp,Bps,Order);
 }
 
-inline bool AlterSelfPaymentAllowed(const FOGCombatUnitState& Source,const FOGLargeNumber& Remaining,bool bA1,bool bA3)
+inline bool AlterSelfPaymentAllowed(const FOGCombatUnitState& Source,const FOGLargeNumber& Remaining,bool bA1,bool bA2,bool bA3)
 {
     int32 Order=0;
     if (bA3 && (!CompareAlterNominalHp(Source.CurrentHp,Source.Stats.MaxHp,1500,Order) || Order<=0))
         return false;
-    if (bA1)
+    // Vitality Offering gates the payer before the third-swing offering;
+    // Sacrificial Blood Supply gates the remaining life after the cast cost.
+    if (bA1 && (!CompareAlterNominalHp(Source.CurrentHp,Source.Stats.MaxHp,800,Order) || Order<=0))
+        return false;
+    if (bA2)
         return CompareAlterNominalHp(Remaining,Source.Stats.MaxHp,800,Order) && Order>0;
     // Martyr Communion's approved post-payment boundary is strictly >1 HP.
     return Remaining.HasValidExactEncoding() && FOGLargeNumber::Compare(Remaining,FOGLargeNumber::FromInt64(bA3?1:0))>0;

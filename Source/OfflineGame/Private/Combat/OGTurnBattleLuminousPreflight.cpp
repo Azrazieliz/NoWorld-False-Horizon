@@ -207,7 +207,7 @@ bool FOGTurnBattle::PrevalidateLuminousActionWithoutSideEffects(
             FOGLargeNumber::ScaleByBasisPoints(Source.Stats.MaxHp,SelfCostBps),Remaining))
             return FailPreflight(OutError,TEXT("Invalid exact self payment projection."));
         if(AlterCurrentTithe<TitheCost || CurrentCharge<ChargeCost ||
-           !AlterSelfPaymentAllowed(Source,Remaining,bA1,bA3))
+           !AlterSelfPaymentAllowed(Source,Remaining,bA1,bA2,bA3))
             return FailPreflight(OutError,
                 TEXT("Alter lacks Tithe, charge, or safe actual HP for lawful cast."));
     }

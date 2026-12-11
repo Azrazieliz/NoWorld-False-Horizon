@@ -150,6 +150,9 @@ bool ConditionMatches(const FOGConstitutionCondition& C,const FOGFoundationChara
     case EOGConstitutionConditionKind::WorldManifestation:
         Match=P.bHasWorldManifestation && P.WorldManifestation.ExpressionProfileId==C.Id; break;
     case EOGConstitutionConditionKind::EntityState:
+        if (C.EntityField==TEXT("injury_state") && AsOfWorldTick.IsSet() &&
+            !FOGFoundationCharacterRuntime::ValidateInjuryObservationTick(Entity,AsOfWorldTick.GetValue(),Error))
+            return false;
         if (Entity.HasField(C.EntityField.ToString()))
         {
             FString Value;
@@ -160,6 +163,8 @@ bool ConditionMatches(const FOGConstitutionCondition& C,const FOGFoundationChara
         break;
     case EOGConstitutionConditionKind::InjurySeverity:
         {
+            if (AsOfWorldTick.IsSet() && !FOGFoundationCharacterRuntime::ValidateInjuryObservationTick(
+                    Entity,AsOfWorldTick.GetValue(),Error)) return false;
             double Severity=0;
             if (Entity.HasField(TEXT("injury_severity_bps")) &&
                 (!Entity.TryGetNumberField(TEXT("injury_severity_bps"),Severity) ||

@@ -10,10 +10,21 @@ class NativeInjuryMeaningfulConsequence(unittest.TestCase):
         cpp = (SOURCE / "Private/Runtime/OGFoundationCharacterRuntime.cpp").read_text()
         branch = cpp.split("bool FOGFoundationCharacterRuntime::SetInjury", 1)[1]
         duplicate = branch.index("FName(*PreviousState)==Injury && PreviousSeverity==Severity")
-        self.assertLess(branch.index("PriorTick > Tick"), duplicate)
+        self.assertLess(branch.index("ValidateInjuryObservationTick(*State,Tick,Error)"), duplicate)
+        self.assertIn("PriorTick > Tick", cpp.split("::ValidateInjuryObservationTick(", 1)[1]
+                      .split("::SetInjury(", 1)[0])
         self.assertLess(duplicate, branch.index("AddHistory(State, Severity == 0"))
         header = (SOURCE / "Public/Runtime/OGFoundationCharacterRuntime.h").read_text()
         self.assertIn("bool bOnlyOnStateChange=false", header)
+
+    def test_scoped_constitution_cannot_borrow_future_injury_state_or_severity(self):
+        cpp = (SOURCE / "Private/Characters/OGCharacterConstitution.cpp").read_text()
+        state = cpp.split("case EOGConstitutionConditionKind::EntityState:", 1)[1]
+        state, severity = state.split("case EOGConstitutionConditionKind::InjurySeverity:", 1)
+        severity = severity.split("default:", 1)[0]
+        self.assertIn('C.EntityField==TEXT("injury_state")', state)
+        for condition, match in [(state, "Match=Value"), (severity, "Match=Severity")]:
+            self.assertLess(condition.index("ValidateInjuryObservationTick("), condition.index(match))
 
     def test_both_operation_bodies_require_exact_owned_manifestation_as_of_action(self):
         cpp = (SOURCE / "Private/Combat/OGCanonicalCombatOperations.cpp").read_text()

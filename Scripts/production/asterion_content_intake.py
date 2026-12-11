@@ -15,7 +15,8 @@ import shutil
 import tempfile
 
 from character_package_import import (native_export_consumption_is_bound, native_output_view_matches,
-                                      native_source_observation_is_bound, reproducible_bound_input_digest)
+                                      native_semantic_namespace_matches, native_source_observation_is_bound,
+                                      reproducible_bound_input_digest)
 
 SCHEMA = "noworld.asterion.intake/1"
 RECEIPT = "noworld.asterion.intake-receipt/1"
@@ -189,6 +190,8 @@ def _stage_verified_sources(plan,library,trust,output,pins,originals,selected,
                         and handle["id"].strip(), "Missing exact retained handle identity")
                 identity = key(handle)
                 require(identity in selected, "Output producer is not an explicitly verified native source")
+                require(native_semantic_namespace_matches(handle["id"],identity[0]),
+                        "Retained output semantic namespace differs from its pinned producer")
                 foreign = identity != key(root)
                 require(native_output_view_matches(handle,identity,key(root)), "Incorrect retained output view")
                 return dict(namespace=identity[0], revision=identity[1], outputView=foreign)

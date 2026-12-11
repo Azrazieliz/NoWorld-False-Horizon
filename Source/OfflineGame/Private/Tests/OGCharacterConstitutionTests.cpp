@@ -103,6 +103,11 @@ bool FOGCanonicalConstitutionCausalTest::RunTest(const FString&)
         !Runtime.DamageEquipment(F.Context,Item,10000,F.Witness,5,F.Error)) return false;
     if (!TestTrue(TEXT("Recompute injury and lost equipment"),Project())) return false;
     TestEqual(TEXT("Higher-authority part loss also suppresses its child"),P.PresentParts.Num(),1);
+    FOGCharacterConstitutionProjection Historical;
+    TestFalse(TEXT("Latest injury cannot resolve the body's earlier physical affordance"),
+        D->Evaluate(Physical,Historical,F.Error,nullptr,TOptional<int64>(3)));
+    TestTrue(TEXT("Same-tick injury is authoritative"),
+        D->Evaluate(Physical,Historical,F.Error,nullptr,TOptional<int64>(4)));
     TestFalse(TEXT("Dependent anatomy no longer supports climb"),P.Capabilities.Contains(FOGTraversalCapabilityIds::Climb));
     TestFalse(TEXT("Compound skill cannot bypass absent physical prerequisites"),P.Capabilities.Contains(FOGTraversalCapabilityIds::Flight));
     TestFalse(TEXT("Broken item cannot supply function"),P.Capabilities.Contains(FOGTraversalCapabilityIds::Swim));

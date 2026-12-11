@@ -578,6 +578,30 @@ bool FOGFoundationCharacterRuntime::SetPresentation(const FOGFoundationCharacter
     Committed = true;
     return true;
 }
+bool FOGFoundationCharacterRuntime::ValidateInjuryObservationTick(const FJsonObject& State,
+    int64 Tick,FString& Error)
+{
+    if (Tick<0) { Error=TEXT("Injury observation requires a valid World tick."); return false; }
+    const TArray<TSharedPtr<FJsonValue>>* History = nullptr;
+    if (State.HasField(TEXT("foundation_changes")) &&
+        !State.TryGetArrayField(TEXT("foundation_changes"), History))
+    { Error = TEXT("Cannot observe injury with unreadable retained character history."); return false; }
+    if (History)
+        for (const auto& Entry : *History)
+        {
+            const TSharedPtr<FJsonObject>* Change = nullptr;
+            FString Action, ExactTick;
+            if (!Entry || !Entry->TryGetObject(Change) || !Change || !*Change ||
+                !(*Change)->TryGetStringField(TEXT("action"), Action) ||
+                (Action != TEXT("injured") && Action != TEXT("injury_restored"))) continue;
+            int64 PriorTick = 0;
+            if (!(*Change)->TryGetStringField(TEXT("world_tick"), ExactTick) ||
+                !LexTryParseString(PriorTick, *ExactTick) || PriorTick < 0 ||
+                LexToString(PriorTick) != ExactTick || PriorTick > Tick)
+            { Error = TEXT("Current injury state cannot precede retained injury history or rely on an invalid tick."); return false; }
+        }
+    return true;
+}
 bool FOGFoundationCharacterRuntime::SetInjury(const FOGFoundationCharacterContext& C,
     FName Injury, int32 Severity, const FOGEntityId& Event, int64 Tick, FString& Error,bool bOnlyOnStateChange)
 {
@@ -595,24 +619,7 @@ bool FOGFoundationCharacterRuntime::SetInjury(const FOGFoundationCharacterContex
     if (!Store.TryReadEntity(R.EntityId, Found, Kind, Json, Revision, Error)) return false;
     TSharedPtr<FJsonObject> State;
     if (!Found || !ReadObject(Json, State, Error)) return false;
-    const TArray<TSharedPtr<FJsonValue>>* History = nullptr;
-    if (State->HasField(TEXT("foundation_changes")) &&
-        !State->TryGetArrayField(TEXT("foundation_changes"), History))
-    { Error = TEXT("Cannot change injury with unreadable retained character history."); return false; }
-    if (History)
-        for (const auto& Entry : *History)
-        {
-            const TSharedPtr<FJsonObject>* Change = nullptr;
-            FString Action, ExactTick;
-            if (!Entry || !Entry->TryGetObject(Change) || !Change || !*Change ||
-                !(*Change)->TryGetStringField(TEXT("action"), Action) ||
-                (Action != TEXT("injured") && Action != TEXT("injury_restored"))) continue;
-            int64 PriorTick = 0;
-            if (!(*Change)->TryGetStringField(TEXT("world_tick"), ExactTick) ||
-                !LexTryParseString(PriorTick, *ExactTick) || PriorTick < 0 ||
-                LexToString(PriorTick) != ExactTick || PriorTick > Tick)
-            { Error = TEXT("Injury changes may not precede retained injury history or rely on an invalid tick."); return false; }
-        }
+    if (!ValidateInjuryObservationTick(*State,Tick,Error)) return false;
     if (bOnlyOnStateChange)
     {
         FString PreviousState; double PreviousSeverity=0;

@@ -185,6 +185,15 @@ class CharacterPackageTests(unittest.TestCase):
             row.update(foreign)
         resource_payload=receipt["semantic_records"][0]["record"]["payload"]
         resource_payload["outputRights"]["originRevision"]=foreign["revision"]
+        handle["outputView"]=export["outputView"]=True
+        write_receipt()
+        with self.assertRaisesRegex(self.mod.ValidationError,"semantic namespace"):
+            self.validate()
+        # A genuine cross-native output retains its own qualified semantic ID.
+        foreign_id=foreign["namespace"]+":color"
+        handle["id"]=handle["resource"]=export["resource"]=proof["asterion_export"]["resource"]=foreign_id
+        receipt["semantic_records"][0]["record"]["id"]=foreign_id
+        handle["outputView"]=export["outputView"]=False
         write_receipt()
         with self.assertRaisesRegex(self.mod.ValidationError,"output view"):
             self.validate()
@@ -196,6 +205,8 @@ class CharacterPackageTests(unittest.TestCase):
                     receipt["native_result"]["outputs"][0]["production"]):
             row.update(pin)
         resource_payload["outputRights"]["originRevision"]=pin["revision"]
+        handle["id"]=handle["resource"]=export["resource"]=proof["asterion_export"]["resource"]="fixture:color"
+        receipt["semantic_records"][0]["record"]["id"]="fixture:color"
         handle["outputView"]=export["outputView"]=False
 
         observation=receipt["sources"][0]

@@ -171,6 +171,9 @@ public:
         const FOGEntityId&, int64, FString&);
     bool SetPresentation(const FOGFoundationCharacterContext&,
         FOGManifestationPresentationStateRecord, int64, FString&);
+    // Current injury fields are not a historical snapshot. Shared writer and
+    // scoped body readers reject an earlier tick rather than inventing state.
+    static bool ValidateInjuryObservationTick(const class FJsonObject& State,int64 Tick,FString& Error);
     bool SetInjury(const FOGFoundationCharacterContext&, FName, int32,
         const FOGEntityId&, int64, FString&,bool bOnlyOnStateChange=false);
     bool RestoreInjury(const FOGFoundationCharacterContext&, const FOGEntityId&, int64, FString&);

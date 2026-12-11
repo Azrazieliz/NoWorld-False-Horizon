@@ -75,6 +75,8 @@ class FakeLibrary:
                 # A second export for the same ID falsely changes its descriptor.
                 return dict(pin, published=False, inputBinding=binding,
                             invocation={"fuel": 12}, artifacts=[handle, dict(handle, sha256="0"*64)], objects=objects)
+            if self.flaw == "wrong-output-id-namespace":
+                outputs[0]["object"]="other:semantic"
             if self.flaw == "unbound-output":
                 outputs[0]["namespace"] = "unknown"
             if self.flaw == "malformed-output":
@@ -149,6 +151,11 @@ class IntakeTests(unittest.TestCase):
     def test_native_root_handles_must_explicitly_declare_output_view(self):
         with self.assertRaisesRegex(ValueError, "retained output view"):
             self.run_stage("view-absent")
+        self.assertFalse(self.out.exists())
+
+    def test_retained_object_id_cannot_cross_the_pinned_producer_namespace(self):
+        with self.assertRaisesRegex(ValueError,"namespace"):
+            self.run_stage("wrong-output-id-namespace")
         self.assertFalse(self.out.exists())
 
     def test_exact_native_operations_and_hash_preservation(self):

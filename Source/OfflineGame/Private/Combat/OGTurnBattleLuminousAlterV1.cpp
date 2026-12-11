@@ -149,7 +149,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
     if (!FOGLargeNumber::TrySubtract(Source.CurrentHp,SelfCost,PostPayment))
     { OutError=TEXT("Invalid exact self payment."); return false; }
     if(Own.RedTithe<CostRed || Own.UltimateChargePercent<CostCharge ||
-       !AlterSelfPaymentAllowed(Source,PostPayment,bA1,bA3))
+       !AlterSelfPaymentAllowed(Source,PostPayment,bA1,bA2,bA3))
     {
         OutError=TEXT("Alter lacks Red Tithe, ultimate charge or safe HP for the lawful self-cost.");
         return false;
@@ -393,16 +393,15 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
         // The v1 vitality offering is committed AFTER the third blade
         // swing, once even if that swing missed. It is not free opening
         // Momentum on the earlier two strikes.
+        const auto DeferredCost=FOGLargeNumber::ScaleByBasisPoints(Source.Stats.MaxHp,SelfCostBps);
         FOGLargeNumber FinalPost;
-        if (!FOGLargeNumber::TrySubtract(Source.CurrentHp,SelfCost,FinalPost))
+        if (!FOGLargeNumber::TrySubtract(Source.CurrentHp,DeferredCost,FinalPost) ||
+            !AlterSelfPaymentAllowed(Source,FinalPost,bA1,bA2,bA3))
         { OutError=TEXT("Invalid exact deferred self payment."); return false; }
-        if(FOGLargeNumber::Compare(FinalPost,FOGLargeNumber())>0)
-        {
-            Source.CurrentHp=FinalPost;
-            Own.RedTithe=FMath::Min(100,Own.RedTithe+8);
-            Own.MartyrMomentum=FMath::Min(3,Own.MartyrMomentum+1);
-            Own.MomentumExpiresOwnerAction=FOGOwnerActionDeadline::After(Current,2);
-        }
+        Source.CurrentHp=FinalPost;
+        Own.RedTithe=FMath::Min(100,Own.RedTithe+8);
+        Own.MartyrMomentum=FMath::Min(3,Own.MartyrMomentum+1);
+        Own.MomentumExpiresOwnerAction=FOGOwnerActionDeadline::After(Current,2);
     }
     else if (bA2)
     {

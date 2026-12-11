@@ -11,8 +11,8 @@ class AlterExactApprovedHealthGates(unittest.TestCase):
         cpp = (SOURCE / "OGTurnBattleLuminousAlterV1.cpp").read_text()
         preflight = (SOURCE / "OGTurnBattleLuminousPreflight.cpp").read_text()
         helper = (SOURCE / "OGLegacyLuminousCombatState.h").read_text()
-        self.assertIn("AlterSelfPaymentAllowed(Source,PostPayment,bA1,bA3)", cpp)
-        self.assertIn("AlterSelfPaymentAllowed(Source,Remaining,bA1,bA3)", preflight)
+        self.assertIn("AlterSelfPaymentAllowed(Source,PostPayment,bA1,bA2,bA3)", cpp)
+        self.assertIn("AlterSelfPaymentAllowed(Source,Remaining,bA1,bA2,bA3)", preflight)
         self.assertIn("CompareAlterNominalHp(Source.CurrentHp,Source.Stats.MaxHp,1500,Order)", helper)
         self.assertIn("FOGLargeNumber::FromInt64(bA3?1:0))>0", helper)
         before, maximum = Fraction(18, 10), 10

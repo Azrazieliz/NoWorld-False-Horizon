@@ -209,6 +209,14 @@ def native_source_observation_is_bound(reply, scope):
                 for role,table in tables.items()))
 
 
+def native_semantic_namespace_matches(semantic_id, namespace):
+    """Match the qualified ID to the producer, never to the invoking session."""
+    if not isinstance(semantic_id, str):
+        return False
+    owner, separator, local = semantic_id.partition(":")
+    return separator == ":" and owner == namespace and bool(local) and ":" not in local
+
+
 def native_output_view_matches(row, producer, root):
     """The native production host is a root session, not an output-only view."""
     return isinstance(row, dict) and row.get("outputView") is (producer != root)
@@ -294,6 +302,8 @@ def _validate_asterion_export(binding, provenance, source, verified):
             pins[pin] = row
         wanted = (binding["namespace"], binding["revision"])
         _require(wanted in pins, "Asterion artifact producer is not pinned")
+        _require(native_semantic_namespace_matches(binding["resource"],wanted[0]),
+                 "Asterion artifact semantic namespace differs from its pinned producer")
         matches = [row for row in receipt["artifacts"] if
                    (row["namespace"], row["revision"], row["resource"]) == (*wanted, binding["resource"])]
         _require(len(matches) == 1, "Missing or ambiguous exact Asterion artifact")

@@ -374,11 +374,12 @@ void AOGStartingRegionGenerator::BeginPlay()
     int32 Seed = EditorPreviewSeed;
     // R1 is a protected candidate region source, NOT yet accepted as canonical
     // locations. Do not write candidate IDs, locations or random settlements.
-    if (!bGate02R1RegionSource) ResolveCanonicalSeed(Seed);
+    bool bCanonicalSeed = false;
+    if (!bGate02R1RegionSource) bCanonicalSeed = ResolveCanonicalSeed(Seed);
     else Seed = 1412; // Original authored Gate02 ecology seed.
     ActiveSeed = Seed;
     GenerateRegion(Seed);
-    if (!bGate02R1RegionSource)
+    if (bCanonicalSeed)
         PersistCanonicalLocations(Seed);
     SetActorTickEnabled(bGate02R1RegionSource && bR1DatasetLoaded);
 
@@ -438,7 +439,7 @@ bool AOGStartingRegionGenerator::ResolveCanonicalSeed(int32& OutSeed)
         : nullptr;
     IOGWorldStore* Store = Core ? Core->GetWorldStore() : nullptr;
 
-    if (!Store)
+    if (!Core || !Core->IsCoreReady() || !Store || !Store->IsOpen())
     {
         UE_LOG(
             LogOfflineGame,
@@ -474,13 +475,18 @@ bool AOGStartingRegionGenerator::ResolveCanonicalSeed(int32& OutSeed)
         const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(StateJson);
         double SeedNumber = 0.0;
         double VersionNumber = 0.0;
-        if (FJsonSerializer::Deserialize(Reader, Json) &&
+        if (Kind == FName(TEXT("world_region_generation")) &&
+            FJsonSerializer::Deserialize(Reader, Json) &&
             Json.IsValid() &&
+            Json->HasTypedField<EJson::Number>(TEXT("seed")) &&
             Json->TryGetNumberField(TEXT("seed"), SeedNumber) &&
+            FMath::IsFinite(SeedNumber) && SeedNumber >= 1.0 && SeedNumber <= MAX_int32 &&
+            FMath::TruncToDouble(SeedNumber) == SeedNumber &&
+            Json->HasTypedField<EJson::Number>(TEXT("generator_version")) &&
             Json->TryGetNumberField(TEXT("generator_version"), VersionNumber) &&
-            FMath::RoundToInt(VersionNumber) == GeneratorVersion)
+            VersionNumber == GeneratorVersion)
         {
-            OutSeed = FMath::Max(1, FMath::RoundToInt(SeedNumber));
+            OutSeed = static_cast<int32>(SeedNumber);
             return true;
         }
 
@@ -496,7 +502,7 @@ bool AOGStartingRegionGenerator::ResolveCanonicalSeed(int32& OutSeed)
     uint32 Hash = GetTypeHash(FGuid::NewGuid()) & 0x7fffffffu;
     if (Hash == 0)
     {
-        Hash = static_cast<uint32>(EditorPreviewSeed);
+        Hash = static_cast<uint32>(FMath::Max(1, EditorPreviewSeed));
     }
     OutSeed = static_cast<int32>(Hash);
 
@@ -517,6 +523,7 @@ bool AOGStartingRegionGenerator::ResolveCanonicalSeed(int32& OutSeed)
             Error))
     {
         UE_LOG(LogOfflineGame, Warning, TEXT("Starting-region seed persistence failed: %s"), *Error);
+        OutSeed = EditorPreviewSeed;
         return false;
     }
 

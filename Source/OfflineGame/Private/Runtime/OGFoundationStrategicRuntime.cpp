@@ -286,6 +286,8 @@ bool FOGFoundationStrategicRuntime::ExecuteInternal(FOGFoundationStrategicContex
         break;
     }
     case EOGFoundationStrategicAction::StartDispatch:
+        if (!Context.bDiagnostic)
+            return Fail(Error, TEXT("Production Dispatches must be issued by their authored mission service."));
         if (!CheckDispatchParticipants(Store, Context, C.Participants, Error)) return false;
         if (C.TargetId.IsValid())
         {
@@ -300,6 +302,8 @@ bool FOGFoundationStrategicRuntime::ExecuteInternal(FOGFoundationStrategicContex
         break;
     case EOGFoundationStrategicAction::ResolveDispatch:
     {
+        if (!Context.bDiagnostic)
+            return Fail(Error, TEXT("Production Dispatches must settle through their authored mission resolver."));
         FOGDispatchRecord Before, After;
         if (!CheckOwnedDispatch(Store, Context.OwnerId, C.SubjectId, Before, Error)) return false;
         if (Before.Status != EOGDispatchStatus::Active) { bOk = true; Result.bChanged = false; break; }
@@ -622,7 +626,8 @@ TArray<FOGFoundationStrategicMenuEntry> FOGFoundationStrategicRuntime::GetMenuEn
     auto Add = [&Entries](EOGFoundationStrategicAction Action, const TCHAR* Label, bool bReady, const TCHAR* Reason)
     { Entries.Add({ Action, Label, bReady, bReady ? FString() : FString(Reason) }); };
     Add(EOGFoundationStrategicAction::StartProject, TEXT("Start construction Project"), C.OwnerId.IsValid() && C.LocationId.IsValid(), TEXT("Select owner and Location; an authored Project definition is required."));
-    Add(EOGFoundationStrategicAction::StartDispatch, TEXT("Dispatch exploration party"), C.OwnerId.IsValid(), TEXT("Select an owner and actual party participants."));
+    Add(EOGFoundationStrategicAction::StartDispatch, TEXT("Diagnostic: dispatch exploration party"),
+        C.bDiagnostic && C.OwnerId.IsValid(), TEXT("Production Dispatches require an authored mission."));
     Add(EOGFoundationStrategicAction::RefreshProject, TEXT("Diagnostic: refresh Project progress"),
         C.bDiagnostic && !C.ProjectIds.IsEmpty(), TEXT("Production Projects settle through their canonical deadlines."));
     Add(EOGFoundationStrategicAction::ResolveDispatch, TEXT("Resolve due Dispatch"), C.bDiagnostic && !C.DispatchIds.IsEmpty(), TEXT("Resolution requires an authored mission resolver."));
@@ -1272,6 +1277,8 @@ bool FOGFoundationStrategicRuntime::ResolveDueAction(IOGWorldStore& Store,
     }
     else if (Kind == TEXT("dispatch"))
     {
+        if (!Context.bDiagnostic)
+            return Fail(Error, TEXT("Generic strategic deadlines cannot resolve production Dispatches."));
         FOGDispatchRecord Dispatch;
         if (!CheckOwnedDispatch(Store, Context.OwnerId, C.SubjectId, Dispatch, Error)) return false;
         if (Dispatch.ResolveWorldTick != C.WorldTick) return Fail(Error, TEXT("Director and Dispatch canonical deadlines disagree."));
