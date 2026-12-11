@@ -56,12 +56,7 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
         !WorldStore->CommitTransaction(Error)) return Fail();
     *OwnedLuminousTurnBattle=MoveTemp(Candidate); LastNativeBattleOutcome=MoveTemp(Outcome); LastNativeBattleReceipt=Event.EventId;
     const auto State=OwnedLuminousTurnBattle->GetState(); const auto Reactions=OwnedLuminousTurnBattle->GetLastNativeReactions();
-    LastNativeCombatEvent=FOGNativeCombatEventProvenance(); LastNativeCombatEvent.EventId=Event.EventId;
-    LastNativeCombatEvent.BattleId=State.BattleId; LastNativeCombatEvent.OwningRulerId=ActiveCombatRulerId;
-    LastNativeCombatEvent.WorldTick=Event.WorldTick; LastNativeCombatEvent.BattleStatus=State.Status;
-    if (Cause)
-    { LastNativeCombatEvent.ActionId=Cause->ActionId; LastNativeCombatEvent.SourceUnitId=Cause->SourceUnitId;
-      LastNativeCombatEvent.SkillId=Cause->SkillId; LastNativeCombatEvent.TargetUnitIds=Cause->TargetUnitIds; }
+    SetCommittedNativeCombatProvenance(Event,State,Cause);
     if (Operation==TEXT("combat.world_cast_started") && Cause) CommittedNativeActionIds.Add(Cause->ActionId);
     for (const auto& R:Reactions) if (R.bExecuted) CommittedNativeActionIds.Add(R.Action.ActionId);
     for (auto It=NativeWorldCastRequests.CreateIterator();It;++It)

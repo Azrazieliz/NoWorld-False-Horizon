@@ -2,6 +2,7 @@
 #include "World/OGTraversalFramework.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Rules/OGRuleResolver.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -78,8 +79,21 @@ bool ValidCondition(const FOGConstitutionCondition& C,FString& Error)
         return Fail(Error,TEXT("A form or route claim must name its actual required state."));
     return true;
 }
+FOGConstitutionSkillObserver ObserveSkillAt(IOGWorldStore& Store,int64 Tick)
+{
+    return [&Store,Tick](const FOGEntitySkillRecord& Skill,FName Required,bool& Matched,FString& Error)
+    {
+        if (Required.IsNone())
+        {
+            // Possession-only predicates need acquisition, not current expression.
+            Matched=Skill.LearnedWorldTick>=0 && Skill.LearnedWorldTick<=Tick;
+            return true;
+        }
+        return FOGCharacterProgressionService(Store).ReadSkillStateAt(Skill,Required,Tick,Matched,Error);
+    };
+}
 bool ConditionMatches(const FOGConstitutionCondition& C,const FOGFoundationCharacterPhysicalProjection& P,
-    const FJsonObject& Entity,bool& Out,FString& Error)
+    const FJsonObject& Entity,bool& Out,FString& Error,const FOGConstitutionSkillObserver* SkillObserver)
 {
     bool Match=false;
     switch (C.Kind)
@@ -97,8 +111,15 @@ bool ConditionMatches(const FOGConstitutionCondition& C,const FOGFoundationChara
         Match=P.Classes.ContainsByPredicate([&](const auto& R){ return R.ClassId==C.Id &&
             (C.State.IsNone() || R.CurrentExpressionState==C.State); }); break;
     case EOGConstitutionConditionKind::Skill:
-        Match=P.Skills.ContainsByPredicate([&](const auto& R){ return R.SkillId==C.Id &&
-            (C.State.IsNone() || R.CurrentState==C.State); }); break;
+        if (const auto* Skill=P.Skills.FindByPredicate([&](const auto& R){return R.SkillId==C.Id;}))
+        {
+            if (SkillObserver)
+            {
+                if (!(*SkillObserver)(*Skill,C.State,Match,Error)) return false;
+            }
+            else Match=C.State.IsNone() || Skill->CurrentState==C.State;
+        }
+        break;
     case EOGConstitutionConditionKind::Form:
         Match=P.Forms.ContainsByPredicate([&](const auto& R){ return R.FormId==C.Id && R.State==C.State; }); break;
     case EOGConstitutionConditionKind::Equipment:
@@ -193,7 +214,7 @@ bool UOGCharacterConstitutionDefinition::ValidateDefinition_Implementation(FStri
     return true;
 }
 bool UOGCharacterConstitutionDefinition::Evaluate(const FOGFoundationCharacterPhysicalProjection& State,
-    FOGCharacterConstitutionProjection& Out,FString& Error) const
+    FOGCharacterConstitutionProjection& Out,FString& Error,const FOGConstitutionSkillObserver* SkillObserver) const
 {
     Out={}; Error.Reset();
     if (!ValidateDefinition(Error)) return false;
@@ -212,7 +233,7 @@ bool UOGCharacterConstitutionDefinition::Evaluate(const FOGFoundationCharacterPh
         for (const auto& Condition:Claim.Conditions)
         {
             bool Matches=false;
-            if (!ConditionMatches(Condition,State,*Entity,Matches,Error)) return false;
+            if (!ConditionMatches(Condition,State,*Entity,Matches,Error,SkillObserver)) return false;
             Applicable &= Matches;
         }
         if (!Applicable) continue;
@@ -257,21 +278,25 @@ bool UOGCharacterConstitutionDefinition::Evaluate(const FOGFoundationCharacterPh
 
 bool FOGCharacterConstitutionQuery::ResolveCommitted(IOGWorldStore& Store,
     const FOGFoundationCharacterContext& Context,FOGOptionalPackageHost* Host,
-    FOGCommittedCharacterConstitution& Out,FString& Error)
+    FOGCommittedCharacterConstitution& Out,FString& Error,TOptional<int64> AsOfWorldTick)
 {
-    return ResolveScoped(Store,Context,Host,Out,Error,false);
+    return ResolveScoped(Store,Context,Host,Out,Error,false,AsOfWorldTick);
 }
 bool FOGCharacterConstitutionQuery::ResolveInActionTransaction(IOGWorldStore& Store,
     const FOGFoundationCharacterContext& Context,FOGOptionalPackageHost* Host,
-    FOGCommittedCharacterConstitution& Out,FString& Error)
+    FOGCommittedCharacterConstitution& Out,FString& Error,TOptional<int64> AsOfWorldTick)
 {
-    return ResolveScoped(Store,Context,Host,Out,Error,true);
+    return ResolveScoped(Store,Context,Host,Out,Error,true,AsOfWorldTick);
 }
 bool FOGCharacterConstitutionQuery::ResolveScoped(IOGWorldStore& Store,
     const FOGFoundationCharacterContext& Context,FOGOptionalPackageHost* Host,
-    FOGCommittedCharacterConstitution& Out,FString& Error,bool bActionTransaction)
+    FOGCommittedCharacterConstitution& Out,FString& Error,bool bActionTransaction,TOptional<int64> AsOfWorldTick)
 {
     Out=FOGCommittedCharacterConstitution(); Error.Reset();
+    if (AsOfWorldTick.IsSet() && AsOfWorldTick.GetValue()<0)
+        return Fail(Error,TEXT("Constitution observation requires a nonnegative canonical World tick."));
+    const FOGConstitutionSkillObserver Observer=AsOfWorldTick.IsSet() ?
+        ObserveSkillAt(Store,AsOfWorldTick.GetValue()) : FOGConstitutionSkillObserver();
     if (!IsInGameThread() || !Store.IsOpen() || Store.IsWriteTransactionActive()!=bActionTransaction)
         return Fail(Error,TEXT("Constitution requires its authorized canonical read scope on the game thread."));
     auto* Library=UOGDefinitionLibrary::Get();
@@ -320,7 +345,8 @@ bool FOGCharacterConstitutionQuery::ResolveScoped(IOGWorldStore& Store,
                 return Fail(Error,TEXT("Declared canonical constitution is unavailable."));
             auto Lease=Library->AcquireConsumerInternal(TEXT("constitution"),Entry.Definition.Id,
                 Definition.Get(),Host,Error,false,bActionTransaction);
-            if (!Lease || !Definition->Evaluate(Physical,Candidate.Projection,Error)) return false;
+            if (!Lease || !Definition->Evaluate(Physical,Candidate.Projection,Error,
+                    AsOfWorldTick.IsSet()?&Observer:nullptr)) return false;
             Candidate.Consumers.Add(MoveTemp(Lease));
             Candidate.DefinitionId=Entry.Definition.Id; Candidate.bHasConstitution=true;
         }
@@ -352,8 +378,11 @@ bool UOGCharacterConstitutionReceiver::PrepareDefinition_Implementation(UDataAss
     FOGFoundationCharacterContext Selected; Selected.EntityId=Context.EntityId;
     FOGFoundationCharacterPhysicalProjection Physical;
     FOGCharacterConstitutionProjection Projection;
+    const int64 Tick=Runtime->GetCanonicalWorldTick();
+    if (Tick<0) return Fail(Error,TEXT("Native constitution preparation requires a canonical World tick."));
+    const auto Observer=ObserveSkillAt(*Store,Tick);
     if (!FOGFoundationCharacterRuntime(*Store).ProjectPhysicalState(Selected,Physical,Error) ||
-        Physical.EntityKind!=Context.EntityKind || !Definition->Evaluate(Physical,Projection,Error)) return false;
+        Physical.EntityKind!=Context.EntityKind || !Definition->Evaluate(Physical,Projection,Error,&Observer)) return false;
     Prepared=Definition; Core=Runtime; bTraversalExpected=Components.Num()==1;
     Traversal=bTraversalExpected?Components[0]:nullptr;
     BoundContext=Context; Cached=MoveTemp(Projection); bHasCache=false; return true;
@@ -388,13 +417,15 @@ bool UOGCharacterConstitutionReceiver::RefreshProjection(FString& Error)
         return Fail(Error,TEXT("Constitution definition publication changed; refresh the exact composition."));
     }
     FOGCanonicalReadStamp Stamp;
+    const int64 Tick=Core->GetCanonicalWorldTick();
     const bool HasStamp=Store->TryGetCanonicalReadStamp(Stamp);
-    if (HasStamp && bHasCache && CachedStore==Store && CachedStamp==Stamp && CachedLibraryRevision==Revision)
+    if (HasStamp && bHasCache && CachedStore==Store && CachedStamp==Stamp &&
+        CachedLibraryRevision==Revision && CachedWorldTick==Tick)
         return true;
     bHasCache=false;
     FOGFoundationCharacterContext Selected; Selected.EntityId=BoundContext.EntityId;
     FOGCommittedCharacterConstitution Resolved;
-    if (!FOGCharacterConstitutionQuery::ResolveCommitted(*Store,Selected,Core->GetOptionalPackageHost(),Resolved,Error))
+    if (!FOGCharacterConstitutionQuery::ResolveCommitted(*Store,Selected,Core->GetOptionalPackageHost(),Resolved,Error,Tick))
         return false;
     if (!Resolved.bHasConstitution || Resolved.EntityKind!=BoundContext.EntityKind ||
         Resolved.ProfileId!=BoundContext.ProfileId || Resolved.DefinitionId!=Prepared->DefinitionId)
@@ -405,12 +436,12 @@ bool UOGCharacterConstitutionReceiver::RefreshProjection(FString& Error)
     }
     Cached=MoveTemp(Resolved.Projection);
     if (!Core.IsValid() || Core->GetWorldStore()!=Store || !Core->IsCoreReady() || Store->IsWriteTransactionActive() ||
-        Library->GetRevision()!=Revision)
+        Library->GetRevision()!=Revision || Core->GetCanonicalWorldTick()!=Tick)
         return Fail(Error,TEXT("Canonical constitution changed during projection."));
     FOGCanonicalReadStamp After;
     if (HasStamp && (!Store->TryGetCanonicalReadStamp(After) || After!=Stamp))
         return Fail(Error,TEXT("Canonical state changed during constitution projection."));
-    CachedStore=Store; CachedStamp=Stamp; CachedLibraryRevision=Revision; bHasCache=HasStamp;
+    CachedStore=Store; CachedStamp=Stamp; CachedLibraryRevision=Revision; CachedWorldTick=Tick; bHasCache=HasStamp;
     return true;
 }
 bool UOGCharacterConstitutionReceiver::ReadProjection(FOGCharacterConstitutionProjection& Out,FString& Error)

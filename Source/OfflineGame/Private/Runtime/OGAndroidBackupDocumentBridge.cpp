@@ -93,6 +93,11 @@ bool FOGAndroidBackupDocumentBridge::LaunchExport(
 {
     OutError.Reset();
 #if PLATFORM_ANDROID
+    const FName TransferState=GetTransferState(OutError);
+    if (TransferState==FName(TEXT("pending_export")) || TransferState==FName(TEXT("pending_import")))
+    { OutError=TEXT("Finish the pending Android document transfer first."); return false; }
+    OutError.Reset();
+
     if (SourceBackupPath.IsEmpty() ||
         SuggestedFileName.IsEmpty())
     {
@@ -117,6 +122,11 @@ bool FOGAndroidBackupDocumentBridge::LaunchImport(
 {
     OutError.Reset();
 #if PLATFORM_ANDROID
+    const FName TransferState=GetTransferState(OutError);
+    if (TransferState==FName(TEXT("pending_export")) || TransferState==FName(TEXT("pending_import")))
+    { OutError=TEXT("Finish the pending Android document transfer first."); return false; }
+    OutError.Reset();
+
     if (InternalDestinationPath.IsEmpty())
     {
         OutError = TEXT("Backup import destination is empty.");

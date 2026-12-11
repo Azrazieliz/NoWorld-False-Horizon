@@ -31,10 +31,36 @@ bool UOGGameCoreSubsystem::AttachCanonicalCombatEvidence(const FOGTurnBattle& Ca
     if (!WorldStore || !WorldStore->IsWriteTransactionActive() || FirstSequence<0 ||
         FirstSequence>Candidate.GetLog().GetNextSequence())
     { Error=TEXT("Cannot attach combat evidence outside the owning action transaction."); return false; }
-    TSet<FOGEntityId> Seen; TArray<TSharedPtr<FJsonValue>> Receipts,Applications;
+    TSet<FOGEntityId> Seen,SeenTerminals; TArray<TSharedPtr<FJsonValue>> Receipts,Applications,Terminals;
     for (const auto& Log:Candidate.GetLog().GetEvents())
     {
         if (Log.Sequence<FirstSequence) continue;
+        if (Log.Type==EOGCombatLogEventType::ActionResolved && !Log.bInterrupt &&
+            Event.EventType.ToString().StartsWith(TEXT("combat.world_")))
+        {
+            TSharedPtr<FJsonObject> Terminal;
+            if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Log.PayloadJson),Terminal) && Terminal &&
+                Terminal->HasField(TEXT("world_terminal_cast_id")))
+            {
+                FString Text; FGuid Guid;
+                bool Completed=false,Cancelled=false;
+                Terminal->TryGetBoolField(TEXT("world_action_complete"),Completed);
+                Terminal->TryGetBoolField(TEXT("world_cast_cancelled"),Cancelled);
+                if (Completed==Cancelled || !Log.SourceUnitId.IsValid() || !Log.SkillId.IsValid() ||
+                    !Terminal->TryGetStringField(TEXT("world_terminal_cast_id"),Text) ||
+                    !FGuid::Parse(Text,Guid) || !Guid.IsValid())
+                { Error=TEXT("Accepted World cast terminal is missing exact causality."); return false; }
+                const FOGEntityId CastId(Guid);
+                if (SeenTerminals.Contains(CastId))
+                { Error=TEXT("One World cast cannot have two terminal outcomes."); return false; }
+                SeenTerminals.Add(CastId);
+                Terminal->SetStringField(TEXT("sequence_exact"),LexToString(Log.Sequence));
+                Terminal->SetStringField(TEXT("source_id"),Log.SourceUnitId.ToString());
+                Terminal->SetStringField(TEXT("skill_id"),Log.SkillId.ToString());
+                Terminals.Add(MakeShared<FJsonValueObject>(Terminal));
+                Event.RelatedEntities.AddUnique(Log.SourceUnitId);
+            }
+        }
         if (Log.Type==EOGCombatLogEventType::EffectApplied)
         {
             // New entries are taken from the accepted candidate only. Earlier
@@ -87,6 +113,7 @@ bool UOGGameCoreSubsystem::AttachCanonicalCombatEvidence(const FOGTurnBattle& Ca
     }
     if (!Receipts.IsEmpty()) Payload->SetArrayField(TEXT("canonical_operation_receipts"),MoveTemp(Receipts));
     if (!Applications.IsEmpty()) Payload->SetArrayField(TEXT("native_effect_applications"),MoveTemp(Applications));
+    if (!Terminals.IsEmpty()) Payload->SetArrayField(TEXT("world_cast_terminals"),MoveTemp(Terminals));
     FString Json;
     if (!FJsonSerializer::Serialize(Payload.ToSharedRef(),TJsonWriterFactory<>::Create(&Json)))
     { Error=TEXT("Cannot encode canonical combat evidence."); return false; }

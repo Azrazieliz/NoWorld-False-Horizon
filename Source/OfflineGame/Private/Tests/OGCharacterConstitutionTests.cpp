@@ -1,5 +1,6 @@
 #include "Characters/OGCharacterConstitution.h"
 #include "Persistence/OGSQLiteWorldStore.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "World/OGTraversalFramework.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -206,6 +207,10 @@ bool FOGCommittedConstitutionWithoutActorTest::RunTest(const FString&)
     auto Disable=Claim(TEXT("test:headless.injury"),TEXT("Test.HeadlessFunction"),false);
     FOGConstitutionCondition Injury; Injury.Kind=EOGConstitutionConditionKind::InjurySeverity;
     Injury.MinimumInjuryBps=5000; Disable.Conditions.Add(Injury); Body->Claims.Add(Disable);
+    auto TechniqueBodyClaim=Claim(TEXT("test:headless.technique"),TEXT("Test.ObservedTechniqueFunction"),true);
+    FOGConstitutionCondition NeedTechnique; NeedTechnique.Kind=EOGConstitutionConditionKind::Skill;
+    NeedTechnique.Id=Id(TEXT("test:headless.technique")); NeedTechnique.State=TEXT("learned");
+    TechniqueBodyClaim.Conditions.Add(NeedTechnique); Body->Claims.Add(TechniqueBodyClaim);
     auto* Profile=NewObject<UOGSystemBindingDefinition>(Package,TEXT("Profile"),RF_Public|RF_Standalone);
     Profile->DefinitionId=FOGContentId(TEXT("test:constitution.profile.")+Suffix);
     FOGSystemBindingEntry Binding; Binding.Slot=TEXT("body"); Binding.Definition.System=TEXT("constitution");
@@ -226,6 +231,26 @@ bool FOGCommittedConstitutionWithoutActorTest::RunTest(const FString&)
     TestTrue(TEXT("Exact definition and committed capability retained"),Result.bHasConstitution &&
         Result.DefinitionId==Body->DefinitionId && Result.Projection.Capabilities.Contains(TEXT("Test.HeadlessFunction")));
     TestEqual(TEXT("Both exact published consumers are owned"),Result.Consumers.Num(),2);
+    Result=FOGCommittedCharacterConstitution();
+    FOGEntitySkillRecord Technique; Technique.OwnerEntityId=F.Entity;
+    Technique.SkillId=NeedTechnique.Id; Technique.LearnedWorldTick=1;
+    FOGSkillProvenanceRecord Lesson; Lesson.OwnerEntityId=F.Entity; Lesson.SkillId=Technique.SkillId;
+    Lesson.SourceKind=TEXT("authored_lesson"); Lesson.SourceContentOrEntityId=TEXT("test:lesson.headless_body");
+    Lesson.SourceWorldTick=1;
+    FOGCharacterProgressionService Progression(F.Store);
+    if (!Progression.LearnSkill(Technique,{Lesson},F.Error)) return false;
+    Technique.CurrentState=TEXT("sealed"); Lesson.SourceContentOrEntityId=TEXT("test:lesson.headless_seal");
+    Lesson.SourceWorldTick=2;
+    if (!Progression.LearnSkill(Technique,{Lesson},F.Error)) return false;
+    Technique.CurrentState=TEXT("learned"); Lesson.SourceContentOrEntityId=TEXT("test:lesson.headless_restore");
+    Lesson.SourceWorldTick=3;
+    if (!Progression.LearnSkill(Technique,{Lesson},F.Error)) return false;
+    TestFalse(TEXT("Current restored technique cannot fulfil a physical condition at its earlier sealed tick"),
+        FOGCharacterConstitutionQuery::ResolveCommitted(F.Store,F.Context,nullptr,Result,F.Error,2));
+    if (!TestTrue(TEXT("Exact current technique observation restores the physical capability"),
+        FOGCharacterConstitutionQuery::ResolveCommitted(F.Store,F.Context,nullptr,Result,F.Error,3))) return false;
+    TestTrue(TEXT("Authored physical technique condition uses the exact restored state"),
+        Result.Projection.Capabilities.Contains(TEXT("Test.ObservedTechniqueFunction")));
     Result=FOGCommittedCharacterConstitution();
     if (!F.Store.BeginTransaction(F.Error)) return false;
     const FString InjuredState=FString::Printf(TEXT("{\"system_binding_id\":\"%s\",\"injury_severity_bps\":8000}"),

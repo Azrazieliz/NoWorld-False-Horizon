@@ -377,9 +377,10 @@ bool UOGGameCoreSubsystem::CommitRulerTurnCommand(const FOGEntityId& Participant
     *OwnedLuminousTurnBattle = MoveTemp(Candidate);
     LastNativeBattleOutcome = MoveTemp(Outcome);
     LastNativeBattleReceipt = Event.EventId;
-    SetPlayerTurnAutoEnabled(false);
     const auto State = OwnedLuminousTurnBattle->GetState();
     const auto Reactions = OwnedLuminousTurnBattle->GetLastNativeReactions();
+    SetCommittedNativeCombatProvenance(Event,State,&Action);
+    SetPlayerTurnAutoEnabled(false);
     CommittedNativeActionIds.Add(Action.ActionId);
     for (const auto& Reaction : Reactions)
         if (Reaction.bExecuted) CommittedNativeActionIds.Add(Reaction.Action.ActionId);

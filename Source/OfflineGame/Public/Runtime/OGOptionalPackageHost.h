@@ -74,7 +74,8 @@ struct FOGOptionalPackageEngineAdapter
 class OFFLINEGAME_API FOGOptionalPackageHost
 {
 public:
-    FOGOptionalPackageHost(IOGWorldStore& InStore, FOGOptionalPackageHostCallbacks InCallbacks);
+    FOGOptionalPackageHost(IOGWorldStore& InStore, FOGOptionalPackageHostCallbacks InCallbacks,
+        TFunction<int64()> InReadCanonicalWorldTick = {});
 #if WITH_DEV_AUTOMATION_TESTS
     FOGOptionalPackageHost(IOGWorldStore& InStore, FOGOptionalPackageHostCallbacks InCallbacks,
         FOGOptionalPackageEngineAdapter InTestEngine);
@@ -138,6 +139,7 @@ private:
 #endif
     IOGWorldStore& Store;
     FOGOptionalPackageHostCallbacks Callbacks;
+    TFunction<int64()> ReadCanonicalWorldTick;
     TMap<FOGContentId, FMounted> Mounted;
     TMap<FGuid, TArray<FOGContentId>> Leases;
     TArray<FOGContentId> MountSequence;

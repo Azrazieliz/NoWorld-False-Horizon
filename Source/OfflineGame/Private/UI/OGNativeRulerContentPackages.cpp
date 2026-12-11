@@ -129,7 +129,7 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
         FString Path;
         bOk=Core->ResolveInstalledPackageFile(Id,Path,Error) &&
             FOGAndroidBackupDocumentBridge::LaunchExport(Path,
-                FPaths::MakeValidFileName(IdText)+TEXT(".pak"),Error);
+                FPaths::MakeValidFileName(IdText)+TEXT(".pak"),Error,Current.ContentHash);
     }
 #endif
     else Error=TEXT("Package action no longer available.");

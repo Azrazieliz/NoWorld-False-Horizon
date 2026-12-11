@@ -71,6 +71,33 @@ bool SavedIdentity(const FObject& Root, const FOGContentId& Content, FOGEntityId
     if (!FGuid::ParseExact(Text,EGuidFormats::DigitsWithHyphens,Guid) || !Guid.IsValid()) return Fail(Error,TEXT("state.subject_id"),TEXT("invalid entity UUID"));
     Subject = FOGEntityId(Guid); return true;
 }
+bool VerifyQuestOpportunityEvidence(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGContentId& Quest,
+    const FOGEntityId& Subject,const FOGProjectRecord& Project,const FObject& State,const FString& Hash,FString& Error)
+{
+    if (!State->HasField(TEXT("observation_event_id"))) return true;
+    const auto FailObservation=[&]()
+    { return Fail(Error,TEXT("quest opportunity"),TEXT("saved reviewed offer lacks exact observation evidence")); };
+    FString IdText; FGuid Guid;
+    if (!State->TryGetStringField(TEXT("observation_event_id"),IdText) ||
+        !FGuid::ParseExact(IdText,EGuidFormats::DigitsWithHyphens,Guid) || !Guid.IsValid())
+        return FailObservation();
+    const FOGEntityId EventId(Guid);
+    FOGWorldEvent Event; bool Found=false;
+    if (!Store.TryReadWorldEvent(EventId,Found,Event,Error)) return false;
+    FObject Evidence;
+    FString Content,SubjectLookup,RecordedHash,Token;
+    if (Found && Event.EventId==EventId && Event.EventType==TEXT("narrative.quest_opportunity_observed") &&
+        Event.PrimaryEntity==Ruler && Event.WorldTick==Project.StartWorldTick &&
+        (!Subject.IsValid() || Event.RelatedEntities.Contains(Subject)) &&
+        ReadObject(Event.PayloadJson,Evidence,Error) &&
+        Evidence->TryGetStringField(TEXT("quest_id"),Content) && Content==Quest.ToString() &&
+        Evidence->TryGetStringField(TEXT("subject_id"),SubjectLookup) &&
+        SubjectLookup==(Subject.IsValid()?Subject.ToString():FString()) &&
+        Evidence->TryGetStringField(TEXT("definition_hash"),RecordedHash) && RecordedHash==Hash &&
+        Evidence->TryGetStringField(TEXT("confirmation_token"),Token) && !Token.IsEmpty())
+        return true;
+    return FailObservation();
+}
 bool VerifySavedQuestClosure(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGContentId& Quest,
     const FOGEntityId& Subject,const FOGProjectRecord& Project,const FObject& State,
     const TCHAR* Kind,int64& CauseTick,FString& Error)
@@ -111,7 +138,7 @@ bool LoadQuest(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGContentI
     Out = FOGNarrativeQuestState(); FObject Root;
     if (!Load(Store,Ruler,TEXT("quest"),Id,FOGEntityId(),Out.bExists,P,Root,Error)) return false;
     if (!Out.bExists) return true;
-    if (!Fields(Root,{TEXT("schema"),TEXT("content_id"),TEXT("definition_hash"),TEXT("subject_id"),TEXT("completed"),TEXT("objectives"),TEXT("acceptance_baseline"),TEXT("acceptance_event_id"),TEXT("closure_event_id")},TEXT("quest state"),Error) ||
+    if (!Fields(Root,{TEXT("schema"),TEXT("content_id"),TEXT("definition_hash"),TEXT("subject_id"),TEXT("completed"),TEXT("objectives"),TEXT("acceptance_baseline"),TEXT("acceptance_event_id"),TEXT("completion_event_id"),TEXT("closure_event_id")},TEXT("quest state"),Error) ||
         !SavedIdentity(Root,Id,Out.SubjectId,Definition,Error) || !Root->HasField(TEXT("completed")) ||
         !Boolean(Root,TEXT("completed"),Out.bCompleted,TEXT("quest state"),Error)) return Fail(Error,TEXT("quest state"),TEXT("invalid saved quest fields"));
     if (Root->HasField(TEXT("acceptance_event_id")))
@@ -172,6 +199,34 @@ bool LoadQuest(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGContentI
     else if (Root->HasField(TEXT("closure_event_id")) ||
         P.Status != (Out.bCompleted ? EOGProjectStatus::Completed : EOGProjectStatus::Active))
         return Fail(Error,TEXT("quest state"),TEXT("saved completion/status mismatch"));
+    // Terminal projection must reflect the particular command that committed
+    // the payout, not a mutable project flag or an unrelated same-tick event.
+    // Saves written before the terminal link retain their original format.
+    if (Root->HasField(TEXT("completion_event_id")))
+    {
+        FString IdText; FGuid Guid;
+        if (!Out.bCompleted || !Root->TryGetStringField(TEXT("completion_event_id"),IdText) ||
+            !FGuid::ParseExact(IdText,EGuidFormats::DigitsWithHyphens,Guid) || !Guid.IsValid())
+            return Fail(Error,TEXT("quest completion"),TEXT("saved completion identity is invalid"));
+        const FOGEntityId CompletionId(Guid);
+        bool Found=false;
+        FOGWorldEvent Receipt;
+        if (!Store.TryReadWorldEvent(CompletionId,Found,Receipt,Error)) return false;
+        FObject Evidence;
+        FString Schema, Kind, Content, Subject, Hash, Token;
+        if (!Found || Receipt.EventId!=CompletionId || Receipt.EventType!=NarrativeReceiptType ||
+            Receipt.PrimaryEntity!=Ruler || Receipt.WorldTick!=P.ResolveWorldTick ||
+            !ReadObject(Receipt.PayloadJson,Evidence,Error) ||
+            !Evidence->TryGetStringField(TEXT("schema"),Schema) || !IsNarrativeReceiptSchema(Schema) ||
+            !Evidence->TryGetStringField(TEXT("kind"),Kind) ||
+            Kind!=LexToString(static_cast<int32>(EOGNarrativeCommand::CompleteQuest)) ||
+            !Evidence->TryGetStringField(TEXT("content_id"),Content) || Content!=Id.ToString() ||
+            !Evidence->TryGetStringField(TEXT("completed_quest_subject_id"),Subject) ||
+            Subject!=Out.SubjectId.ToString() ||
+            !Evidence->TryGetStringField(TEXT("command_hash"),Hash) || Hash.IsEmpty() ||
+            !Evidence->TryGetStringField(TEXT("confirmation_token"),Token) || Token.IsEmpty())
+            return Fail(Error,TEXT("quest completion"),TEXT("saved quest has no matching completion command receipt"));
+    }
     Out.StartedWorldTick = P.StartWorldTick; Out.UpdatedWorldTick = P.ResolveWorldTick; return true;
 }
 bool LoadDialogue(IOGWorldStore& Store, const FOGNarrativeContext& Context, const FOGContentId& Id,
@@ -706,12 +761,27 @@ bool FOGNarrativeService::RememberReviewedQuestOffer(const FOGNarrativeCatalog& 
             return Fail(Error, TEXT("quest opportunity"), TEXT("the reviewed offer requires a definition migration"));
         // Keep the first observed opportunity. It remains tied to the exact
         // subject the player met even when the same definition appears elsewhere.
-        return Transaction.Commit();
+        return VerifyQuestOpportunityEvidence(Store,Context.RulerId,Quest->QuestId,Subject,Existing,Old,Hash,Error) &&
+            Transaction.Commit();
     }
 
     auto Payload = Base(Quest->QuestId, Fresh.Quest.SubjectId, Hash, false);
     Payload->SetStringField(TEXT("display_name"), Quest->DisplayName);
-    return Save(Store, Context, TEXT("quest_opportunity"), Quest->QuestId, FOGEntityId(),
+    FOGWorldEvent Observation;
+    Observation.EventId=FOGEntityId::NewId();
+    Observation.EventType=TEXT("narrative.quest_opportunity_observed");
+    Observation.PrimaryEntity=Context.RulerId;
+    Observation.WorldTick=Tick;
+    if (Fresh.Quest.SubjectId.IsValid()) Observation.RelatedEntities.Add(Fresh.Quest.SubjectId);
+    auto Evidence=MakeShared<FJsonObject>();
+    Evidence->SetStringField(TEXT("quest_id"),Quest->QuestId.ToString());
+    Evidence->SetStringField(TEXT("subject_id"),Fresh.Quest.SubjectId.IsValid()?Fresh.Quest.SubjectId.ToString():FString());
+    Evidence->SetStringField(TEXT("definition_hash"),Hash);
+    Evidence->SetStringField(TEXT("confirmation_token"),Token);
+    Observation.PayloadJson=Write(Evidence);
+    Payload->SetStringField(TEXT("observation_event_id"),Observation.EventId.ToString());
+    return Store.AppendWorldEvent(Observation,Error) &&
+        Save(Store, Context, TEXT("quest_opportunity"), Quest->QuestId, FOGEntityId(),
             Payload, Tick, false, 0, Error) && Transaction.Commit();
 }
 
@@ -768,7 +838,8 @@ bool FOGNarrativeService::ReconcileQuestLifecycle(const FOGNarrativeQuestDefinit
         if (!Load(Store, Ruler, TEXT("quest_opportunity"), Quest.QuestId, FOGEntityId(),
                 bFound, Project, Payload, Error)) return false;
         if (!bFound) return true;
-        if (!SavedIdentity(Payload, Quest.QuestId, Subject, Hash, Error)) return false;
+        if (!SavedIdentity(Payload, Quest.QuestId, Subject, Hash, Error) ||
+            !VerifyQuestOpportunityEvidence(Store,Ruler,Quest.QuestId,Subject,Project,Payload,Hash,Error)) return false;
         if (Project.Status == EOGProjectStatus::Failed)
         {
             int64 CauseTick=-1;
@@ -1094,6 +1165,8 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
         Root->SetObjectField(TEXT("acceptance_baseline"),Baseline);
         const FOGEntityId Accepted=Command.Kind==EOGNarrativeCommand::AcceptQuest ? RequestId : State.AcceptanceEventId;
         if (Accepted.IsValid()) Root->SetStringField(TEXT("acceptance_event_id"),Accepted.ToString());
+        if (Command.Kind==EOGNarrativeCommand::CompleteQuest)
+            Root->SetStringField(TEXT("completion_event_id"),RequestId.ToString());
         const int32 Progress = State.bCompleted ? 10000 : static_cast<int32>(Completed * 10000 / Required);
         if (!Save(Store,C,TEXT("quest"),Q->QuestId,FOGEntityId(),Root,Tick,State.bCompleted,Progress,Error)) return false;
     }
@@ -1146,6 +1219,8 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
     Receipt->SetStringField(TEXT("command_hash"),CommandHash(Command)); Receipt->SetStringField(TEXT("confirmation_token"),Token);
     Receipt->SetStringField(TEXT("content_id"),Command.ContentId.Value); Receipt->SetStringField(TEXT("choice_id"),Command.ChoiceId.Value);
     Receipt->SetStringField(TEXT("kind"),LexToString(static_cast<int32>(Command.Kind)));
+    if (Command.Kind==EOGNarrativeCommand::CompleteQuest)
+        Receipt->SetStringField(TEXT("completed_quest_subject_id"),Quote.Quest.SubjectId.ToString());
     FArray Changes;
     for (const auto& R : Quote.Resources)
     {

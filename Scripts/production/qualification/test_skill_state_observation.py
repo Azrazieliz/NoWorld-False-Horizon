@@ -105,5 +105,22 @@ class DevelopmentSkillObservationTests(unittest.TestCase):
                         apply.index("SetResourceBalance("))
 
 
+class ConstitutionTechniqueAuthorityTests(unittest.TestCase):
+    def test_scoped_constitution_applies_exact_skill_clock_to_combat_world_and_live_body(self):
+        path = ROOT / "Source/OfflineGame"
+        definitions = (path / "Public/Characters/OGCharacterConstitution.h").read_text()
+        self.assertIn("friend class FOGFoundationWorldSimulationRuntime;", definitions.split("private:", 1)[1])
+        self.assertIn("static bool ResolveInActionTransaction(", definitions.split("private:", 1)[1])
+        evaluator = (path / "Private/Characters/OGCharacterConstitution.cpp").read_text()
+        self.assertIn("ReadSkillStateAt(Skill,Required,Tick,Matched,Error)", evaluator)
+        self.assertIn("if (!(*SkillObserver)(*Skill,C.State,Match,Error)) return false;", evaluator)
+        self.assertIn("CachedLibraryRevision==Revision && CachedWorldTick==Tick", evaluator)
+        combat = (path / "Private/Runtime/OGGameCoreEncounterDefinitions.cpp").read_text()
+        self.assertIn("ResolveInActionTransaction(*Store,Context,Core->GetOptionalPackageHost(),Resolved,Error,WorldTick)", combat)
+        world = (path / "Private/Runtime/OGFoundationWorldSimulationRuntime.cpp").read_text()
+        self.assertIn("ResolveInActionTransaction(Store, Context, Host, Proof, Error, Tick)", world)
+        self.assertIn("ReadMovementAuthority(D, Current.EntityId, InTransaction, Error, Tick, true)", world)
+
+
 if __name__ == "__main__":
     unittest.main()

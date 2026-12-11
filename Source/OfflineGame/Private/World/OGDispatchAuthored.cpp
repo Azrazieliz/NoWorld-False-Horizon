@@ -123,7 +123,7 @@ bool FindDispatchEvidence(IOGWorldStore& Store,const FOGDispatchRecord& Order,FN
 }
 
 bool EvaluateDispatchObjectives(IOGWorldStore& Store,const FOGDispatchRecord& Order,
-    const TArray<FOGDispatchObjectiveRecord>& Objectives,bool bAccessible,bool& AllMet,
+    const TArray<FOGDispatchObjectiveRecord>& Objectives,TOptional<bool> Accessible,bool& AllMet,
     TArray<TSharedPtr<FJsonValue>>& Outcomes,FString& Error)
 {
     AllMet=true;
@@ -141,7 +141,10 @@ bool EvaluateDispatchObjectives(IOGWorldStore& Store,const FOGDispatchRecord& Or
         FOGEntityId Evidence;
         const FName RequiredEvent(*EventType);
         if (!FindDispatchEvidence(Store,Order,RequiredEvent,bPrior,Evidence,Error)) return false;
-        const bool bMet=(!bNeedsAccess || bAccessible) && (RequiredEvent.IsNone() || Evidence.IsValid());
+        const bool bHasRequiredEvidence=RequiredEvent.IsNone() || Evidence.IsValid();
+        if (bHasRequiredEvidence && bNeedsAccess && !Accessible.IsSet())
+            return DispatchError(Error,TEXT("Newer target geometry cannot establish accessibility at the Dispatch deadline."));
+        const bool bMet=bHasRequiredEvidence && (!bNeedsAccess || Accessible.Get(false));
         AllMet &= bMet;
         auto Result=MakeShared<FJsonObject>();
         Result->SetStringField(TEXT("objective_id"),Objective.ObjectiveId.Value);
@@ -323,15 +326,18 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
     if (!Store.TryReadLocation(Target,bTarget,Location,Error) ||
         !ReadQualifiedDispatchParty(Store,Order.ParticipantEntityIds,UnavailableParticipants,
             FOGContentId(Skill),FName(*SkillState),Order.ResolveWorldTick,Qualified,Error)) return false;
-    // A late observation cannot supply geographic existence at the authored
-    // objective deadline. Do not infer prior accessibility from future sites.
+    // An existence test is determinate; prior accessibility is not when its
+    // latest observation is newer than the authored objective deadline.
     bTarget = bTarget && Location.CreatedWorldTick <= Order.ResolveWorldTick;
+    TOptional<bool> Accessible;
+    if (!bTarget || Location.LatestGeometryWorldTick <= Order.ResolveWorldTick)
+        Accessible = bTarget && Location.bPhysicallyAccessible;
     const bool bQualified=Skill.IsEmpty() || Qualified.Num()>=MinimumQualified;
     const bool bParticipantAvailable=UnavailableParticipants.IsEmpty();
     auto Outcome=MakeShared<FJsonObject>();
     TArray<TSharedPtr<FJsonValue>> ObjectiveResults;
     bool bMandatory=false,bSecondary=true;
-    if (!EvaluateDispatchObjectives(Store,Order,Policy.MandatoryObjectives,bTarget && Location.bPhysicallyAccessible,
+    if (!EvaluateDispatchObjectives(Store,Order,Policy.MandatoryObjectives,Accessible,
         bMandatory,ObjectiveResults,Error)) return false;
     Result.bMandatoryObjectivesEvaluated=true;
     const bool bHardConstraints=bHoldingAccess && bTarget && bQualified;
@@ -346,7 +352,7 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
         TEXT("The required objectives were not met by the deadline.");
     const bool bSecondaryEvaluated=bSuccess;
     if (bSecondaryEvaluated && !EvaluateDispatchObjectives(Store,Order,Policy.SecondaryObjectives,
-        bTarget && Location.bPhysicallyAccessible,bSecondary,ObjectiveResults,Error)) return false;
+        Accessible,bSecondary,ObjectiveResults,Error)) return false;
 
     bool bTransfer=false,bReveal=false;
     FString Resource,ResourceName,AmountText,FactKey,KnowledgeSummary,Belief;

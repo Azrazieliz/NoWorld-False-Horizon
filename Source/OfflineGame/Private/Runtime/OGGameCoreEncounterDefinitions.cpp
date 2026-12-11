@@ -37,8 +37,8 @@ FOGCombatSourceCapabilityResolver UOGGameCoreSubsystem::MakeCanonicalCombatCapab
         FOGFoundationCharacterContext Context; Context.EntityId=Unit.UnitEntityId;
         FOGCommittedCharacterConstitution Resolved;
         const bool bRead=Store->IsWriteTransactionActive()
-            ? FOGCharacterConstitutionQuery::ResolveInActionTransaction(*Store,Context,Core->GetOptionalPackageHost(),Resolved,Error)
-            : FOGCharacterConstitutionQuery::ResolveCommitted(*Store,Context,Core->GetOptionalPackageHost(),Resolved,Error);
+            ? FOGCharacterConstitutionQuery::ResolveInActionTransaction(*Store,Context,Core->GetOptionalPackageHost(),Resolved,Error,WorldTick)
+            : FOGCharacterConstitutionQuery::ResolveCommitted(*Store,Context,Core->GetOptionalPackageHost(),Resolved,Error,WorldTick);
         if (!bRead) return false;
         if (!Resolved.bHasConstitution) return true;
         for (FName Capability:Requirements)

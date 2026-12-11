@@ -34,6 +34,21 @@ class DispatchGeographyAsOfTests(unittest.TestCase):
         self.assertIn("Fact.UpdatedWorldTick > AsOfWorldTick", reader)
         self.assertIn("Fact.EvidenceWorldTick > AsOfWorldTick", reader)
 
+    def test_only_objectives_requiring_access_consume_as_of_geometry(self):
+        plan = (ROOT / "World/OGDispatchAuthored.cpp").read_text()
+        objectives = plan.split("bool EvaluateDispatchObjectives(",1)[1].split("bool OGDispatchAuthored::Validate(",1)[0]
+        self.assertIn("TOptional<bool> Accessible",objectives)
+        self.assertLess(objectives.index("FindDispatchEvidence("),
+                        objectives.index("bHasRequiredEvidence && bNeedsAccess && !Accessible.IsSet()"))
+        self.assertIn("bHasRequiredEvidence && (!bNeedsAccess || Accessible.Get(false))",objectives)
+        resolver = plan.split("bool OGDispatchAuthored::Evaluate(",1)[1]
+        self.assertIn("Location.LatestGeometryWorldTick <= Order.ResolveWorldTick",resolver)
+        self.assertIn("Policy.MandatoryObjectives,Accessible",resolver)
+        self.assertIn("Accessible,bSecondary,ObjectiveResults,Error",resolver)
+        self.assertLess(resolver.index("Policy.MandatoryObjectives,Accessible"),
+                        resolver.index("Store.SetResourceBalance("))
+
+
 
 if __name__ == "__main__":
     unittest.main()

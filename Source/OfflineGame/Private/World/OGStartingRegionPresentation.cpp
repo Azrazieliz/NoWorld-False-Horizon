@@ -11631,12 +11631,12 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 
             const FOGPackageStorageEntryViewModel Entry =
                 CachedPackageEntries[Index];
+            FOGContentPackageRecord Current;
 
             {
                 auto* GI=GetGameInstance();
                 auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
                 auto* Store=Core?Core->GetWorldStore():nullptr;
-                FOGContentPackageRecord Current;
                 bool bFound=false;
                 FString Error;
                 // Index-based hit boxes may outlive their displayed revision.
@@ -11680,7 +11680,8 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                 if (FOGAndroidBackupDocumentBridge::LaunchExport(
                         VerifiedPath,
                         SuggestedName,
-                        Error))
+                        Error,
+                        Current.ContentHash))
                 {
                     FoundationStatusMessage =
                         TEXT("Choose an archive destination in Android Files.");

@@ -37,5 +37,5 @@ class ImportStandaloneImageTests(unittest.TestCase):
         self.assertIn("HasStandaloneImportSource()", remainder.split("PrepareWorld(", 1)[0])
         validated = remainder.split("StagedStore.Close();")[-1]
         self.assertIn("HasStandaloneImportSource()", validated.split("ResolveInterruptedWorldImport(", 1)[0])
-        self.assertIn("HasStandaloneImportSource()", remainder.split("FinalBootstrap", 1)[1])
+        self.assertIn("HasStandaloneImportSource()", remainder.split("FinalApplicationReport", 1)[1])
         self.assertIn("Files.FileSize(*Sidecar) != 0", importer[0])

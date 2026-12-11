@@ -82,6 +82,8 @@ struct OFFLINEGAME_API FOGCharacterConstitutionProjection
     TMap<FName,FOGContentId> CapabilityCauses;
 };
 
+using FOGConstitutionSkillObserver = TFunction<bool(const FOGEntitySkillRecord&,FName,bool&,FString&)>;
+
 /** Same authored model for a Manifestation, Ruler, NPC or procedural body.
  * Neither appearance assets nor privacy/presentation state grant gameplay capability. */
 UCLASS(BlueprintType)
@@ -97,7 +99,8 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGConstitutionClaim> Claims;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
     bool Evaluate(const FOGFoundationCharacterPhysicalProjection& State,
-        FOGCharacterConstitutionProjection& Out,FString& Error) const;
+        FOGCharacterConstitutionProjection& Out,FString& Error,
+        const FOGConstitutionSkillObserver* SkillObserver=nullptr) const;
 };
 
 /** Value-only committed constitution plus exact published definition consumers.
@@ -118,18 +121,22 @@ class OFFLINEGAME_API FOGCharacterConstitutionQuery
 {
 public:
     static bool ResolveCommitted(IOGWorldStore& Store,const FOGFoundationCharacterContext& Context,
-        FOGOptionalPackageHost* Host,FOGCommittedCharacterConstitution& Out,FString& Error);
+        FOGOptionalPackageHost* Host,FOGCommittedCharacterConstitution& Out,FString& Error,
+        TOptional<int64> AsOfWorldTick={});
 private:
     friend class UOGGameCoreSubsystem;
+    friend class FOGFoundationWorldSimulationRuntime;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FOGCommittedConstitutionWithoutActorTest;
 #endif
-    // The existing GameCore-owned action is the only production caller of the
-    // transaction view. Actor/UI/ordinary committed consumers cannot use it.
+    // Only the canonical combat and physical World movement transactions own
+    // this transaction view. Actor/UI/ordinary consumers cannot use it.
     static bool ResolveInActionTransaction(IOGWorldStore& Store,const FOGFoundationCharacterContext& Context,
-        FOGOptionalPackageHost* Host,FOGCommittedCharacterConstitution& Out,FString& Error);
+        FOGOptionalPackageHost* Host,FOGCommittedCharacterConstitution& Out,FString& Error,
+        TOptional<int64> AsOfWorldTick={});
     static bool ResolveScoped(IOGWorldStore& Store,const FOGFoundationCharacterContext& Context,
-        FOGOptionalPackageHost* Host,FOGCommittedCharacterConstitution& Out,FString& Error,bool bActionTransaction);
+        FOGOptionalPackageHost* Host,FOGCommittedCharacterConstitution& Out,FString& Error,bool bActionTransaction,
+        TOptional<int64> AsOfWorldTick);
 };
 
 /** The existing system binding owns the package closure. This receiver projects
@@ -157,6 +164,7 @@ private:
     const IOGWorldStore* CachedStore=nullptr; // identity comparison only
     FOGCanonicalReadStamp CachedStamp;
     int64 CachedLibraryRevision=-1;
+    int64 CachedWorldTick=-1;
     FOGCharacterConstitutionProjection Cached;
     bool bHasCache=false,bActive=false,bTraversalExpected=false;
     bool RefreshProjection(FString& Error);

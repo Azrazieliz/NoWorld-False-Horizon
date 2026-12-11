@@ -19,6 +19,7 @@ class CatalogExportDigestCustody(unittest.TestCase):
         self.assertIn('java.security.MessageDigest.getInstance("MD5")', java)
         self.assertIn("catalogDigest.update(buffer, 0, read)", java)
         self.assertLess(java.index("OGMatchesCatalogDigest(catalogDigest.digest(), expectedCatalogHash)"),
-                        java.index("MessageDigest.isEqual(expected.digest(), written.digest())"))
+                        java.index("MessageDigest.isEqual(transferred, written.digest())"))
+        self.assertIn("final byte[] transferred = expected.digest();", java)
         callback = apl.findtext("gameActivityOnActivityResultAdditions/insert")
         self.assertIn("OGCopyFileToUri(OGBackupExportSource, uri, OGBackupExportExpectedHash)", callback)

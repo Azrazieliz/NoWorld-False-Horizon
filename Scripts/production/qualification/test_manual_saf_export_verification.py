@@ -18,6 +18,6 @@ class ManualSafExportVerification(unittest.TestCase):
         self.assertLess(export.index("output.flush()"), export.index("openInputStream(destination)"))
         self.assertIn("expected.update(buffer, 0, read)", export)
         self.assertIn("written.update(buffer, 0, read)", export)
-        self.assertIn("MessageDigest.isEqual(expected.digest(), written.digest())", export)
+        self.assertIn("MessageDigest.isEqual(transferred, written.digest())", export)
         callback = tree.findtext("gameActivityOnActivityResultAdditions/insert")
-        self.assertLess(callback.index("if (OGCopyFileToUri("), callback.index('OGBackupTransferState = "exported"'))
+        self.assertLess(callback.index("OGCopyFileToUri(OGBackupExportSource, uri, OGBackupExportExpectedHash)"), callback.index('OGBackupTransferState = "exported"'))

@@ -11,6 +11,13 @@ namespace
 {
 FString WorldKey(const FOGEntityId& Unit,const FOGContentId& Skill)
 { return Unit.ToString()+TEXT("|")+Skill.ToString(); }
+bool SetWorldTerminalPayload(const FOGEntityId& ActionId,bool bCompleted,FString& Out)
+{
+    auto Receipt=MakeShared<FJsonObject>();
+    Receipt->SetBoolField(bCompleted?TEXT("world_action_complete"):TEXT("world_cast_cancelled"),true);
+    Receipt->SetStringField(TEXT("world_terminal_cast_id"),ActionId.ToString());
+    return FJsonSerializer::Serialize(Receipt,TJsonWriterFactory<>::Create(&Out));
+}
 }
 uint64 FOGTurnBattle::BuildWorldCastSeed(const FOGEntityId& Battle,const FOGEntityId& Unit,const FOGContentId& Skill,int64 Sequence)
 {
@@ -322,8 +329,12 @@ bool FOGTurnBattle::CompleteWorldOwnerAction(const FOGResolvedCombatAction& Root
     if (!ProcessNativeEffectOwnerAction(Root.SourceUnitId,Error)) return false;
     FOGCombatLogEvent Event; Event.Type=EOGCombatLogEventType::ActionResolved; Event.SourceUnitId=Root.SourceUnitId;
     Event.SkillId=Root.SkillId;
-    Event.PayloadJson=bCompletedCast?TEXT("{\"world_action_complete\":true}"):
-        TEXT("{\"world_action_cancelled_owner_action\":true}");
+    if (bCompletedCast)
+    {
+        if (!SetWorldTerminalPayload(Root.ActionId,true,Event.PayloadJson))
+        { Error=TEXT("Cannot write the completed World cast evidence."); return false; }
+    }
+    else Event.PayloadJson=TEXT("{\"world_action_cancelled_owner_action\":true}");
     const int64 Sequence=Log.GetNextSequence(); Log.Append(MoveTemp(Event));
     if (bCompletedCast) RecordNativeCompletedSkill(Root,Sequence);
     QueueTriggerEvent(TEXT("OnActionResolved"),Root.SourceUnitId,Root.TargetUnitIds.IsEmpty()?FOGEntityId():Root.TargetUnitIds[0],Root.SkillId,Sequence);
@@ -361,7 +372,9 @@ bool FOGTurnBattle::CancelWorldAbilityMutating(const FOGEntityId& Id,FString& Er
     const auto Cast=*Found; WorldCasts.Remove(Id); auto* Owner=FindMutableUnit(Cast.Root.SourceUnitId);
     FOGCombatLogEvent Cancelled; Cancelled.Type=EOGCombatLogEventType::ActionResolved;
     Cancelled.SourceUnitId=Cast.Root.SourceUnitId; Cancelled.SkillId=Cast.Root.SkillId;
-    Cancelled.PayloadJson=TEXT("{\"world_cast_cancelled\":true}"); Log.Append(MoveTemp(Cancelled));
+    if (!SetWorldTerminalPayload(Cast.Root.ActionId,false,Cancelled.PayloadJson))
+    { Error=TEXT("Cannot write the cancelled World cast evidence."); return false; }
+    Log.Append(MoveTemp(Cancelled));
     if (Cast.bCostsPaid && Cast.Specification.bRefundCostsOnCancel)
     {
         if (!Owner) { Error=TEXT("Cancelled cast lost its admitted resource owner."); return false; }

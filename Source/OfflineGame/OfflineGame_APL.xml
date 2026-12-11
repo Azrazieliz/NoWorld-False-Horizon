@@ -70,6 +70,7 @@ private String OGBackupTransferDetail = "";
 
 public void AndroidThunkJava_OGExportBackup(String sourcePath, String suggestedName, String expectedCatalogHash)
 {
+    if ("pending_export".equals(OGBackupTransferState) || "pending_import".equals(OGBackupTransferState)) return;
     OGBackupExportSource = sourcePath != null ? sourcePath : "";
     OGBackupExportExpectedHash = expectedCatalogHash != null ? expectedCatalogHash : "";
     OGBackupTransferState = "pending_export";
@@ -84,6 +85,7 @@ public void AndroidThunkJava_OGExportBackup(String sourcePath, String suggestedN
 
 public void AndroidThunkJava_OGImportBackup(String destinationPath)
 {
+    if ("pending_export".equals(OGBackupTransferState) || "pending_import".equals(OGBackupTransferState)) return;
     OGBackupImportDestination = destinationPath != null ? destinationPath : "";
     OGBackupTransferState = "pending_import";
     OGBackupTransferDetail = "";
@@ -118,7 +120,8 @@ private boolean OGCopyFileToUri(String sourcePath, Uri destination, String expec
         java.security.MessageDigest expected = java.security.MessageDigest.getInstance("SHA-256");
         // The existing catalog stores MD5; keep that format for selection
         // custody independently of the SHA-256 transfer/readback check.
-        java.security.MessageDigest catalogDigest = expectedCatalogHash.isEmpty()
+        final boolean packageHash = expectedCatalogHash.startsWith("sha256:");
+        java.security.MessageDigest catalogDigest = expectedCatalogHash.isEmpty() || packageHash
                 ? null : java.security.MessageDigest.getInstance("MD5");
         byte[] buffer = new byte[1024 * 1024];
         try (InputStream input = new FileInputStream(new File(sourcePath));
@@ -163,7 +166,13 @@ private boolean OGCopyFileToUri(String sourcePath, Uri destination, String expec
                 if (read > 0) written.update(buffer, 0, read);
             }
         }
-        if (!java.security.MessageDigest.isEqual(expected.digest(), written.digest()))
+        final byte[] transferred = expected.digest();
+        if (packageHash && !OGMatchesCatalogDigest(transferred, expectedCatalogHash.substring(7)))
+        {
+            OGBackupTransferDetail = "The exported package no longer matched its verified installation.";
+            return false;
+        }
+        if (!java.security.MessageDigest.isEqual(transferred, written.digest()))
         {
             OGBackupTransferDetail = "The exported backup bytes did not match the source.";
             return false;
@@ -174,6 +183,53 @@ private boolean OGCopyFileToUri(String sourcePath, Uri destination, String expec
     {
         OGBackupTransferDetail = e.toString();
         return false;
+    }
+}
+
+private boolean OGCopyPinnedPackageToUri(String sourcePath, String sourceHash, Uri destination)
+{
+    File staged = null;
+    try
+    {
+        // The user can leave the picker open while the installed source moves
+        // or changes. Read it once into a private image verified before SAF IO.
+        staged = File.createTempFile("og-package-export-", ".pak", getCacheDir());
+        java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+        byte[] buffer = new byte[1024 * 1024];
+        try (InputStream input = new FileInputStream(new File(sourcePath));
+             OutputStream output = new FileOutputStream(staged))
+        {
+            for (int read; (read = input.read(buffer)) != -1; )
+            {
+                if (read > 0)
+                {
+                    digest.update(buffer, 0, read);
+                    output.write(buffer, 0, read);
+                }
+            }
+        }
+        StringBuilder observed = new StringBuilder(64);
+        final char[] alphabet = "0123456789abcdef".toCharArray();
+        for (byte value : digest.digest())
+        {
+            observed.append(alphabet[(value & 0xFF) >>> 4]);
+            observed.append(alphabet[value & 0x0F]);
+        }
+        if (!sourceHash.equals(observed.toString()))
+        {
+            OGBackupTransferDetail = "The selected package no longer matches the verified installation.";
+            return false;
+        }
+        return OGCopyFileToUri(staged.getPath(), destination, "sha256:" + sourceHash);
+    }
+    catch (Exception e)
+    {
+        OGBackupTransferDetail = e.toString();
+        return false;
+    }
+    finally
+    {
+        if (staged != null) staged.delete();
     }
 }
 
@@ -249,7 +305,9 @@ if (requestCode == OG_BACKUP_EXPORT_REQUEST)
     if (resultCode == RESULT_OK && data != null && data.getData() != null)
     {
         Uri uri = data.getData();
-        if (OGCopyFileToUri(OGBackupExportSource, uri, OGBackupExportExpectedHash))
+        if (OGBackupExportExpectedHash.startsWith("sha256:") ?
+                OGCopyPinnedPackageToUri(OGBackupExportSource, OGBackupExportExpectedHash.substring(7), uri) :
+                OGCopyFileToUri(OGBackupExportSource, uri, OGBackupExportExpectedHash))
         {
             OGBackupTransferState = "exported";
             OGBackupTransferDetail = uri.toString();
@@ -264,6 +322,8 @@ if (requestCode == OG_BACKUP_EXPORT_REQUEST)
         OGBackupTransferState = "cancelled";
         OGBackupTransferDetail = "";
     }
+    OGBackupExportSource = "";
+    OGBackupExportExpectedHash = "";
 }
 
 if (requestCode == OG_BACKUP_IMPORT_REQUEST)

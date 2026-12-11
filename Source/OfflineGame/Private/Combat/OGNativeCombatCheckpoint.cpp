@@ -707,10 +707,19 @@ public:
                 }
             }
             Previous=E.Sequence;
-            if (E.Type==EOGCombatLogEventType::ActionResolved && !E.bInterrupt &&
-                E.PayloadJson!=TEXT("{\"world_cast_cancelled\":true}") &&
-                E.PayloadJson!=TEXT("{\"world_action_cancelled_owner_action\":true}"))
-                ResolvedSkillReceipts.Add(E.Sequence,&E);
+            if (E.Type==EOGCombatLogEventType::ActionResolved && !E.bInterrupt)
+            {
+                bool Cancelled=false;
+                TSharedPtr<FJsonObject> Terminal;
+                if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(E.PayloadJson),Terminal) && Terminal)
+                {
+                    bool CancelledOwnerAction=false;
+                    Terminal->TryGetBoolField(TEXT("world_cast_cancelled"),Cancelled);
+                    Terminal->TryGetBoolField(TEXT("world_action_cancelled_owner_action"),CancelledOwnerAction);
+                    Cancelled|=CancelledOwnerAction;
+                }
+                if (!Cancelled) ResolvedSkillReceipts.Add(E.Sequence,&E);
+            }
         }
         if (Version>=NativeCombatPhaseBoundaryVersion &&
             BattleEndReceipts!=(S.Status==EOGTurnBattleStatus::Completed?1:0))

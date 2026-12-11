@@ -259,7 +259,8 @@ bool UOGGameCoreSubsystem::InitializeCanonicalClock(FString& OutError)
     StrategicRuntime = MakeUnique<FOGFoundationStrategicRuntime>(*WorldStore);
     if (bOptionalPackageHostConfigured)
     {
-        OptionalPackageHost = MakeUnique<FOGOptionalPackageHost>(*WorldStore, OptionalPackageCallbacks);
+        OptionalPackageHost = MakeUnique<FOGOptionalPackageHost>(*WorldStore, OptionalPackageCallbacks,
+            [this] { return GetCanonicalWorldTick(); });
     }
     else
     {
@@ -328,7 +329,8 @@ bool UOGGameCoreSubsystem::ConfigureOptionalPackageHost(
     }
     OptionalPackageCallbacks = MoveTemp(Callbacks);
     bOptionalPackageHostConfigured = true;
-    OptionalPackageHost = MakeUnique<FOGOptionalPackageHost>(*WorldStore, OptionalPackageCallbacks);
+    OptionalPackageHost = MakeUnique<FOGOptionalPackageHost>(*WorldStore, OptionalPackageCallbacks,
+            [this] { return GetCanonicalWorldTick(); });
     return true;
 }
 
@@ -1832,6 +1834,7 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
     CommittedNativeActionIds.Add(CompleteAction.ActionId);
     for (const auto& Reaction:Reactions) if (Reaction.bExecuted) CommittedNativeActionIds.Add(Reaction.Action.ActionId);
     LastNativeBattleReceipt=ActionEvent.EventId;
+    SetCommittedNativeCombatProvenance(ActionEvent,AcceptedState,&CompleteAction);
     if (!LastNativeBattleOutcome.RewardEventIds.IsEmpty())
         if (auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
             Session && Session->BoundRulerId==ActiveCombatRulerId)
@@ -1861,16 +1864,26 @@ bool UOGGameCoreSubsystem::ResolveOwnedLuminousRegisteredContest(
         Contest,RemoveExactRegisteredInstance,bOutWon,OutError);
 }
 
+void UOGGameCoreSubsystem::SetCommittedNativeCombatProvenance(const FOGWorldEvent& Event,
+    const FOGTurnBattleState& Accepted,const FOGResolvedCombatAction* Action)
+{
+    LastNativeCombatEvent=FOGNativeCombatEventProvenance();
+    LastNativeCombatEvent.EventId=Event.EventId; LastNativeCombatEvent.BattleId=Accepted.BattleId;
+    LastNativeCombatEvent.OwningRulerId=Event.PrimaryEntity;
+    LastNativeCombatEvent.WorldTick=Event.WorldTick; LastNativeCombatEvent.BattleStatus=Accepted.Status;
+    if (Action)
+    {
+        LastNativeCombatEvent.ActionId=Action->ActionId; LastNativeCombatEvent.SourceUnitId=Action->SourceUnitId;
+        LastNativeCombatEvent.TargetUnitIds=Action->TargetUnitIds; LastNativeCombatEvent.SkillId=Action->SkillId;
+    }
+}
+
 void UOGGameCoreSubsystem::PublishNativeAction(const FOGResolvedCombatAction& Action,
     const FOGWorldEvent& Event,const FOGTurnBattleState& Accepted)
 {
     if (!bCoreReady || bReleasingCanonicalRuntime || !OwnedLuminousTurnBattle ||
         OwnedLuminousTurnBattle->GetState().BattleId!=Accepted.BattleId || ActiveCombatRulerId!=Event.PrimaryEntity) return;
-    LastNativeCombatEvent.EventId=Event.EventId; LastNativeCombatEvent.BattleId=Accepted.BattleId;
-    LastNativeCombatEvent.OwningRulerId=Event.PrimaryEntity; LastNativeCombatEvent.ActionId=Action.ActionId;
-    LastNativeCombatEvent.SourceUnitId=Action.SourceUnitId; LastNativeCombatEvent.TargetUnitIds=Action.TargetUnitIds;
-    LastNativeCombatEvent.SkillId=Action.SkillId; LastNativeCombatEvent.WorldTick=Event.WorldTick;
-    LastNativeCombatEvent.BattleStatus=Accepted.Status;
+    SetCommittedNativeCombatProvenance(Event,Accepted,&Action);
     OnLuminousCombatActionResolved.Broadcast(Action.SourceUnitId,Action.SkillId);
     if (bCoreReady && !bReleasingCanonicalRuntime && OwnedLuminousTurnBattle &&
         OwnedLuminousTurnBattle->GetState().BattleId==Accepted.BattleId) OnNativeCombatActionResolved.Broadcast(Action);

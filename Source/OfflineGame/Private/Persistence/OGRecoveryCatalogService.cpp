@@ -1197,6 +1197,22 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         return false;
     }
 
+    // Before the pending intent can be retired, qualify the actual
+    // canonical destination through the same full application validator.
+    // The target must already match the staged schema; do not migrate it
+    // again to conceal a mismatched or incomplete replacement.
+    FString FinalApplicationReport;
+    if (!TargetStore.RunApplicationValidation(FinalApplicationReport, OutError) ||
+        TargetStore.GetSchemaVersion(OutError) != ImportedSchemaVersion)
+    {
+        TargetStore.Close();
+        CleanupStaging();
+        OutError = FString::Printf(
+            TEXT("The restored canonical World failed validation or does not match the imported schema: %s"),
+            *OutError);
+        return false;
+    }
+
     FString CheckpointError;
     if (!TargetStore.Checkpoint(
             CheckpointError))
@@ -1210,16 +1226,6 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         return false;
     }
     TargetStore.Close();
-
-    FOGWorldBootstrapResult FinalBootstrap;
-    if (!FOGWorldBootstrap::PrepareWorld(
-            WorldDatabasePath,
-            FinalBootstrap,
-            OutError))
-    {
-        CleanupStaging();
-        return false;
-    }
 
     FOGBackupCatalogEntry ImportedEntry;
     ImportedEntry.BackupId =

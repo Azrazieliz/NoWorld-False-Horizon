@@ -7,8 +7,9 @@
 #include "Runtime/OGPackageManagerService.h"
 #include "World/OGWorldRegionManifest.h"
 
-FOGOptionalPackageHost::FOGOptionalPackageHost(IOGWorldStore& InStore, FOGOptionalPackageHostCallbacks InCallbacks)
-    : Store(InStore), Callbacks(MoveTemp(InCallbacks)) {}
+FOGOptionalPackageHost::FOGOptionalPackageHost(IOGWorldStore& InStore, FOGOptionalPackageHostCallbacks InCallbacks,
+    TFunction<int64()> InReadCanonicalWorldTick)
+    : Store(InStore), Callbacks(MoveTemp(InCallbacks)), ReadCanonicalWorldTick(MoveTemp(InReadCanonicalWorldTick)) {}
 
 #if WITH_DEV_AUTOMATION_TESTS
 FOGOptionalPackageHost::FOGOptionalPackageHost(IOGWorldStore& InStore,
@@ -109,6 +110,11 @@ bool FOGOptionalPackageHost::ResolveAndVerify(const FOGContentPackageRecord& Rec
         return true;
     }
     if (!Callbacks.ResolveContainer(Record, Container, Error)) return false;
+    // Existing optional presentation loaders have no independent gameplay
+    // clock. Reuse this host's live canonical owner instead of treating a
+    // released map dependency as permanently sealed on that path.
+    if (WorldTick<0 && ReadCanonicalWorldTick && Container.DirectorFirstReleaseContentId.IsValid())
+        WorldTick=ReadCanonicalWorldTick();
     if (!FOGWorldRegionManifest::HasCommittedFirstRelease(
             Store,Container.DirectorFirstReleaseContentId,WorldTick,Error)) return false;
     const FString Extension = FPaths::GetExtension(Container.Filename).ToLower();

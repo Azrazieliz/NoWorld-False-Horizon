@@ -89,14 +89,14 @@ bool FOGFoundationWorldSimulationRuntime::SameAuthority(
 }
 
 bool FOGFoundationWorldSimulationRuntime::ReadMovementAuthority(const UOGWorldSimulationDefinition& D,
-    const FOGEntityId& Entity, FOGCommittedCharacterConstitution& Proof, FString& Error, bool bWriteScope) const
+    const FOGEntityId& Entity, FOGCommittedCharacterConstitution& Proof, FString& Error, int64 Tick, bool bWriteScope) const
 {
     Error.Reset();
     if (D.RequiredMovementCapabilities.IsEmpty()) return true;
     FOGFoundationCharacterContext Context; Context.EntityId = Entity;
     const bool bResolved = bWriteScope ?
-        FOGCharacterConstitutionQuery::ResolveInActionTransaction(Store, Context, Host, Proof, Error) :
-        FOGCharacterConstitutionQuery::ResolveCommitted(Store, Context, Host, Proof, Error);
+        FOGCharacterConstitutionQuery::ResolveInActionTransaction(Store, Context, Host, Proof, Error, Tick) :
+        FOGCharacterConstitutionQuery::ResolveCommitted(Store, Context, Host, Proof, Error, Tick);
     if (!bResolved) return false;
     if (!Proof.bHasConstitution)
         return FailFoundationWorldSimulation(Error, TEXT("Authored movement requires a canonical constitution."));
@@ -118,10 +118,10 @@ void ApplyMovementAuthority(FOGFoundationWorldBodyState& State, const FOGCommitt
 }
 
 bool FOGFoundationWorldSimulationRuntime::CheckTransactionalMovementAuthority(const UOGWorldSimulationDefinition& D,
-    const FOGCommittedCharacterConstitution& Prepared, FOGFoundationWorldBodyState& Current, FString& Error) const
+    const FOGCommittedCharacterConstitution& Prepared, FOGFoundationWorldBodyState& Current, FString& Error, int64 Tick) const
 {
     FOGCommittedCharacterConstitution InTransaction;
-    if (!ReadMovementAuthority(D, Current.EntityId, InTransaction, Error, true)) return false;
+    if (!ReadMovementAuthority(D, Current.EntityId, InTransaction, Error, Tick, true)) return false;
     // The preflight leases the precise definitions. Only the projection made
     // under the root write may authorize the schedule or physical mutation.
     if (InTransaction.ProfileId!=Prepared.ProfileId || InTransaction.DefinitionId!=Prepared.DefinitionId)
@@ -135,7 +135,7 @@ bool FOGFoundationWorldSimulationRuntime::Read(const UOGWorldSimulationDefinitio
 {
     if (!ReadCanonical(D, Entity, Tick, Out, Error)) return false;
     FOGCommittedCharacterConstitution Proof; FString MovementError;
-    const bool bPermitted = ReadMovementAuthority(D, Entity, Proof, MovementError);
+    const bool bPermitted = ReadMovementAuthority(D, Entity, Proof, MovementError, Tick);
     ApplyMovementAuthority(Out, Proof, bPermitted, MovementError);
     return true;
 }
@@ -241,13 +241,13 @@ bool FOGFoundationWorldSimulationRuntime::ActivateDue(const UOGWorldSimulationDe
     // Prepare/pin published definitions first. Recheck mutable capability and
     // the canonical body under the same root transaction before changing either.
     FOGCommittedCharacterConstitution Proof; FString MovementError;
-    const bool bPermitted = ReadMovementAuthority(D, Expected.EntityId, Proof, MovementError);
+    const bool bPermitted = ReadMovementAuthority(D, Expected.EntityId, Proof, MovementError, Tick);
     FBodyTransaction Transaction(Store);
     if (!Transaction.Begin(Error)) return false;
     FOGFoundationWorldBodyState Current;
     if (!ReadCanonical(D, Expected.EntityId, Tick, Current, Error)) return false;
     if (!bPermitted) { Error = MovementError; return false; }
-    if (!CheckTransactionalMovementAuthority(D, Proof, Current, Error)) return false;
+    if (!CheckTransactionalMovementAuthority(D, Proof, Current, Error, Tick)) return false;
     if (!SameAuthority(Current, Expected) || !Current.bAvailable || !Current.bHasSchedule ||
         Tick < Current.Schedule.ScheduledStartWorldTick)
         return FailFoundationWorldSimulation(Error, TEXT("Canonical state changed, is unavailable, or the NPC schedule is not due."));
@@ -266,7 +266,7 @@ bool FOGFoundationWorldSimulationRuntime::Checkpoint(const UOGWorldSimulationDef
     // Prepare/pin published definitions first. Recheck mutable capability and
     // the canonical body under the same root transaction before changing either.
     FOGCommittedCharacterConstitution Proof; FString MovementError;
-    const bool bPermitted = ReadMovementAuthority(D, Expected.EntityId, Proof, MovementError);
+    const bool bPermitted = ReadMovementAuthority(D, Expected.EntityId, Proof, MovementError, Tick);
     FBodyTransaction Transaction(Store);
     if (!Transaction.Begin(Error)) return false;
     FOGFoundationWorldBodyState Current;
@@ -276,7 +276,7 @@ bool FOGFoundationWorldSimulationRuntime::Checkpoint(const UOGWorldSimulationDef
         Current.Schedule.ScheduleId == Expected.Schedule.ScheduleId && Current.Schedule.Status == TEXT("completed"))
         return Transaction.Commit(Error);
     if (!bPermitted) { Error = MovementError; return false; }
-    if (!CheckTransactionalMovementAuthority(D, Proof, Current, Error)) return false;
+    if (!CheckTransactionalMovementAuthority(D, Proof, Current, Error, Tick)) return false;
     if (!SameAuthority(Current, Expected) || !Current.bAvailable || !Current.bHasSchedule ||
         Current.Schedule.Status != TEXT("active") || Tick < Current.Schedule.ScheduledStartWorldTick)
         return FailFoundationWorldSimulation(Error, TEXT("Obsolete or unavailable World body cannot overwrite canonical presence or activity."));

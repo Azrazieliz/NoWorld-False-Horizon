@@ -320,6 +320,8 @@ private:
     // enclosing canonical action transaction; never an actor/UI permission.
     bool bEvaluatingCanonicalCombatTransaction=false;
     TSet<FOGEntityId> CommittedNativeActionIds;
+    void SetCommittedNativeCombatProvenance(const FOGWorldEvent& Event,const FOGTurnBattleState& Accepted,
+        const FOGResolvedCombatAction* Action);
     void PublishNativeAction(const FOGResolvedCombatAction& Action,const FOGWorldEvent& Event,const FOGTurnBattleState& Accepted);
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FOGNativeCombatEventProvenanceTest;
