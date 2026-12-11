@@ -9,7 +9,7 @@ class InstalledCalendarAuthorityTests(unittest.TestCase):
     def test_domain_projects_first_then_selects_exact_admitted_calendar(self):
         src = (ROOT / "Private/World/OGWorldTimeService.cpp").read_text()
         body = src.split("bool FOGWorldTimeService::HasCalendarDuration(", 1)[1]
-        self.assertIn("Start.CalendarId !=", body)
+        self.assertIn("Reopened.Last().CalendarId!=CalendarId", body)
         self.assertIn("if (Resolver) return Resolver(Query, bOutElapsed, OutError)", body)
         self.assertIn("Library->Resolve(UOGFixedDayCalendarDefinition::SystemId(), Query.CalendarId)", body)
         self.assertIn("Definition->DefinitionId != Query.CalendarId", body)

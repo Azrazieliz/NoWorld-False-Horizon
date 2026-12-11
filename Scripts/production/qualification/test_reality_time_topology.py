@@ -75,8 +75,9 @@ class RealityTimeTopologyTests(unittest.TestCase):
         src = (ROOT / "Source/OfflineGame/Private/World/OGWorldTimeService.cpp").read_text()
         body = src.split("bool FOGWorldTimeService::ProjectCanonicalTick(", 1)[1]
         self.assertIn("Domain.CreatedWorldTick > CanonicalWorldTick", body)
+        self.assertIn("BuildHistoricalDomainChain(TimeDomainId,CanonicalWorldTick", body)
         self.assertLess(body.index("Domain.CreatedWorldTick > CanonicalWorldTick"),
-                        body.index("if (!ProjectOneDomain("))
+                        body.index("if (!ProjectDomainChain("))
 
     def test_reality(self):
         self.exercise("reality_nodes", "reality_entity_id", "reality_node", "UpsertRealityNode",

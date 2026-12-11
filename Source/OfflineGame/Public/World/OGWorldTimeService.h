@@ -50,7 +50,7 @@ public:
     static FOGCalendarElapsedResolver MakeFixedDayCalendarResolver(
         const FOGContentId& CalendarId, int64 LocalTicksPerDay, int64 DaysPerMonth);
 
-    /** Uses the current saved domain mapping; it does not reconstruct past rate/calendar revisions. */
+    /** Prove elapsed local calendar time from exact retained ancestry and continuous mapping history. */
     bool HasCalendarDuration(
         const FOGEntityId& TimeDomainId, int64 StartCanonicalWorldTick, int64 EndCanonicalWorldTick,
         FName DurationKind, int32 DurationCount, bool bStrictlyMoreThan,
@@ -67,10 +67,10 @@ public:
         FString& OutError) const;
 
 private:
-    bool BuildDomainChain(
-        const FOGEntityId& TimeDomainId,
-        TArray<FOGTimeDomainRecord>& OutRootToLeaf,
-        FString& OutError) const;
+    bool BuildHistoricalDomainChain(const FOGEntityId& TimeDomainId,int64 CanonicalTick,
+        TArray<FOGTimeDomainRecord>& OutRootToLeaf,int64& NextKnownTick,FString& OutError) const;
+    static bool ProjectDomainChain(const TArray<FOGTimeDomainRecord>& Chain,int64 CanonicalTick,
+        int64& OutLocalTick,FString& OutError);
 
     static bool ProjectOneDomain(
         const FOGTimeDomainRecord& Domain,

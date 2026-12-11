@@ -601,6 +601,19 @@ static const TCHAR* Migration0017Sql =
     TEXT("BEFORE DELETE ON domain_cores WHEN OLD.lifecycle IN (2,3) ")
     TEXT("BEGIN SELECT RAISE(ABORT, 'Retained terminal Domain Core history cannot be deleted'); END; ");
 
+static const TCHAR* Migration0018Sql =
+    TEXT("CREATE TABLE time_domain_mapping_history ( ")
+    TEXT("time_domain_entity_id TEXT NOT NULL REFERENCES time_domains(time_domain_entity_id), ")
+    TEXT("effective_world_tick INTEGER NOT NULL CHECK(typeof(effective_world_tick)='integer' AND effective_world_tick>=0), ")
+    TEXT("parent_time_domain_entity_id TEXT REFERENCES time_domains(time_domain_entity_id), ")
+    TEXT("rate_numerator INTEGER NOT NULL CHECK(typeof(rate_numerator)='integer' AND rate_numerator>0), ")
+    TEXT("rate_denominator INTEGER NOT NULL CHECK(typeof(rate_denominator)='integer' AND rate_denominator>0), ")
+    TEXT("parent_epoch_tick INTEGER NOT NULL CHECK(typeof(parent_epoch_tick)='integer'), ")
+    TEXT("local_epoch_tick INTEGER NOT NULL CHECK(typeof(local_epoch_tick)='integer'), ")
+    TEXT("calendar_content_id TEXT, ")
+    TEXT("PRIMARY KEY (time_domain_entity_id,effective_world_tick) ")
+    TEXT("); ");
+
 static const FOGMigrationDefinition Migrations[] =
 {
     {1, TEXT("bootstrap"), Migration0001Sql, {}, {}},
@@ -741,6 +754,19 @@ static const FOGMigrationDefinition Migrations[] =
         [](FOGSQLiteWorldStore& Store, FString& Error)
         {
             return Store.ValidateDomainCoreHistoryMigration0017(Error);
+        }
+    },
+    {
+        18,
+        TEXT("time_domain_mapping_history"),
+        Migration0018Sql,
+        [](FOGSQLiteWorldStore& Store, FString& Error)
+        {
+            return Store.MigrateTimeDomainMapping0018(Error);
+        },
+        [](FOGSQLiteWorldStore& Store, FString& Error)
+        {
+            return Store.ValidateTimeDomainMappingMigration0018(Error);
         }
     },
 };
@@ -1174,7 +1200,8 @@ bool FOGSQLiteWorldStore::RunApplicationValidation(
             OutError) ||
         !ValidateDomainCoreDurability0015(OutError) ||
         !ValidateCanonicalAuthorityMigration0016(OutError) ||
-        !ValidateDomainCoreHistoryMigration0017(OutError))
+        !ValidateDomainCoreHistoryMigration0017(OutError) ||
+        !ValidateTimeDomainMappingMigration0018(OutError))
     {
         return false;
     }
@@ -1188,7 +1215,7 @@ bool FOGSQLiteWorldStore::RunApplicationValidation(
     }
 
     OutReport = FString::Printf(
-        TEXT("schema=%d; migrations=%d; foreign_keys=ok; semantic_validators=0007-0017:ok; integrity=%s"),
+        TEXT("schema=%d; migrations=%d; foreign_keys=ok; semantic_validators=0007-0018:ok; integrity=%s"),
         SchemaVersion,
         MigrationCount,
         *IntegrityReport);

@@ -9,6 +9,7 @@
 
 #include "Dom/JsonObject.h"
 #include "HAL/FileManager.h"
+#include "Misc/ScopeExit.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
 #include "Serialization/JsonSerializer.h"
@@ -376,6 +377,52 @@ bool FOGWorldTimeExactEndpointTest::RunTest(const FString& Parameters)
     Check(0,MAX_int64,0,1,2,true,-MAX_int64/2);
     Check(MAX_int64,0,0,2,1,false,0);
     Store.Close(); IFileManager::Get().DeleteDirectory(*Directory,false,true);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FOGWorldTimeRetainedCalendarAuthorityTest,
+    "OfflineGame.World.Time.RetainedAncestorMappingsQualifyActualElapsedCalendarTime",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGWorldTimeRetainedCalendarAuthorityTest::RunTest(const FString&)
+{
+    const FString Directory=MakeRealityTimeTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory,true);
+    const FString Path=FPaths::Combine(Directory,TEXT("historical-ratios.db"));
+    FOGSQLiteWorldStore Store;
+    FString Error;
+    ON_SCOPE_EXIT { Store.Close(); IFileManager::Get().DeleteDirectory(*Directory,false,true); };
+    if (!Store.Open(Path,Error)) return false;
+    FOGWorldTimeService Time(Store);
+    FOGTimeDomainRecord Root,Child;
+    Root.TimeDomainId=FOGEntityId::NewId(); Child.TimeDomainId=FOGEntityId::NewId();
+    Child.ParentTimeDomainId=Root.TimeDomainId;
+    Child.CalendarId=FOGContentId(TEXT("test:calendar.retained"));
+    if (!Time.SaveTimeDomain(Root,0,Error) || !Time.SaveTimeDomain(Child,0,Error)) return false;
+
+    // Continuous slowdown in an ancestor: 60 local ticks + 20, not the
+    // 50 ticks obtained by applying the newer rate to the whole interval.
+    Root.RateDenominator=2; Root.ParentEpochTick=60; Root.LocalEpochTick=60;
+    if (!Time.SaveTimeDomain(Root,60,Error)) return false;
+    Store.Close(); if (!Store.Open(Path,Error)) return false;
+    FOGLocalTimeProjection Earlier;
+    if (!Time.ProjectCanonicalTick(Child.TimeDomainId,20,Earlier,Error)) return false;
+    TestEqual(TEXT("Earlier child date uses the original ancestor ratio"),Earlier.LocalTick,static_cast<int64>(20));
+    const auto Calendar=FOGWorldTimeService::MakeFixedDayCalendarResolver(Child.CalendarId,1,70);
+    bool Elapsed=false;
+    if (!Time.HasStrictlyMoreThanCalendarDuration(Child.TimeDomainId,0,100,TEXT("month"),1,Calendar,Elapsed,Error))
+        return false;
+    TestTrue(TEXT("A continuous ancestor change preserves actual prior elapsed time"),Elapsed);
+
+    // Replacing a local coordinate is not an interval of elapsed gameplay.
+    Root.RateDenominator=1; Root.ParentEpochTick=110; Root.LocalEpochTick=1000;
+    if (!Time.SaveTimeDomain(Root,110,Error)) return false;
+    if (!Time.HasStrictlyMoreThanCalendarDuration(Child.TimeDomainId,0,120,TEXT("month"),1,Calendar,Elapsed,Error))
+        return false;
+    TestFalse(TEXT("A coordinate jump cannot qualify a month"),Elapsed);
+    if (!Time.HasStrictlyMoreThanCalendarDuration(Child.TimeDomainId,0,181,TEXT("month"),1,Calendar,Elapsed,Error))
+        return false;
+    TestTrue(TEXT("Continuous time after a jump can still establish positive proof"),Elapsed);
     return true;
 }
 

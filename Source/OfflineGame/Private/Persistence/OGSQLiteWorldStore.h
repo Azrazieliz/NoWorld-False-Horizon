@@ -168,6 +168,8 @@ public:
     bool ValidateProgressionMigration0010(FString& OutError) const;
 
     virtual bool UpsertTimeDomain(const FOGTimeDomainRecord&, int64, FString&) override;
+    virtual bool TryReadTimeDomainMappingAt(const FOGEntityId&,int64,FOGTimeDomainRecord&,int64&,FString&) const override;
+    virtual bool TryReadNextTimeDomainMappingTick(const FOGEntityId&,int64,TOptional<int64>&,FString&) const override;
     virtual bool TryReadTimeDomain(
         const FOGEntityId&, bool&, FOGTimeDomainRecord&, FString&) const override;
     virtual bool UpsertRealityNode(const FOGRealityNodeRecord&, int64, FString&) override;
@@ -391,6 +393,8 @@ public:
     bool ValidateDomainCoreDurability0015(FString& OutError) const;
     bool ValidateCanonicalAuthorityMigration0016(FString& OutError) const;
     bool ValidateDomainCoreHistoryMigration0017(FString& OutError) const;
+    bool MigrateTimeDomainMapping0018(FString& Error);
+    bool ValidateTimeDomainMappingMigration0018(FString& Error) const;
 
     virtual bool UpsertContentPackage(const FOGContentId&, int32, const FString&, bool, bool, const FString&, FString&) override;
     virtual bool SetContentPackageActivated(const FOGContentId&, bool, FString&) override;

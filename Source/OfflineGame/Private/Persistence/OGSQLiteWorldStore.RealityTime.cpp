@@ -2,6 +2,10 @@
 
 #include "sqlite/sqlite3.h"
 #include "Persistence/OGSQLiteExactInteger.h"
+#include "Runtime/OGCanonicalClockRuntime.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 namespace
 {
@@ -129,7 +133,14 @@ bool FOGSQLiteWorldStore::UpsertTimeDomain(
         return false;
     };
 
-    FString Error;
+    FString Error,ExistingJson;
+    bool Found=false;
+    FName ExistingKind;
+    int64 ExistingRevision=0;
+    if (!TryReadEntity(Domain.TimeDomainId,Found,ExistingKind,ExistingJson,ExistingRevision,Error))
+        return Fail(Error);
+    if (Found && ExistingKind!=TEXT("time_domain"))
+        return Fail(TEXT("Time Domain identity belongs to another canonical entity kind."));
     if (!UpsertEntity(
             Domain.TimeDomainId,
             TEXT("time_domain"),
@@ -152,7 +163,9 @@ bool FOGSQLiteWorldStore::UpsertTimeDomain(
         "rate_numerator, rate_denominator, parent_epoch_tick, "
         "local_epoch_tick, calendar_content_id, state_json"
         ") SELECT ?1,?2,?3,?4,?5,?6,?7,?8 "
-        "WHERE EXISTS (SELECT 1 FROM entities WHERE id=?1 AND typeof(created_world_tick)='integer' "
+        "WHERE NOT EXISTS (SELECT 1 FROM time_domain_mapping_history "
+        "WHERE time_domain_entity_id=?1 AND effective_world_tick>?9) "
+        "AND EXISTS (SELECT 1 FROM entities WHERE id=?1 AND typeof(created_world_tick)='integer' "
         "AND created_world_tick BETWEEN 0 AND ?9) AND (?2 IS NULL OR ("
         "EXISTS (SELECT 1 FROM parent_chain WHERE parent_id IS NULL) "
         "AND NOT EXISTS (SELECT 1 FROM parent_chain WHERE id=?1) "
@@ -233,6 +246,31 @@ bool FOGSQLiteWorldStore::UpsertTimeDomain(
     {
         return Fail(TEXT("Time Domain and its acyclic parent hierarchy must exist at the write tick."));
     }
+
+    const char* MappingSql =
+        "INSERT INTO time_domain_mapping_history "
+        "(time_domain_entity_id,effective_world_tick,parent_time_domain_entity_id,rate_numerator,rate_denominator,"
+        "parent_epoch_tick,local_epoch_tick,calendar_content_id) "
+        "SELECT d.time_domain_entity_id,?2,d.parent_time_domain_entity_id,d.rate_numerator,d.rate_denominator,"
+        "d.parent_epoch_tick,d.local_epoch_tick,d.calendar_content_id FROM time_domains d "
+        "WHERE d.time_domain_entity_id=?1 AND NOT EXISTS (SELECT 1 FROM time_domain_mapping_history h "
+        "WHERE h.time_domain_entity_id=?1 AND h.effective_world_tick=(SELECT max(effective_world_tick) "
+        "FROM time_domain_mapping_history WHERE time_domain_entity_id=?1) "
+        "AND h.parent_time_domain_entity_id IS d.parent_time_domain_entity_id "
+        "AND h.rate_numerator=d.rate_numerator AND h.rate_denominator=d.rate_denominator "
+        "AND h.parent_epoch_tick=d.parent_epoch_tick AND h.local_epoch_tick=d.local_epoch_tick "
+        "AND h.calendar_content_id IS d.calendar_content_id) "
+        "ON CONFLICT(time_domain_entity_id,effective_world_tick) DO UPDATE SET "
+        "parent_time_domain_entity_id=excluded.parent_time_domain_entity_id,rate_numerator=excluded.rate_numerator,"
+        "rate_denominator=excluded.rate_denominator,parent_epoch_tick=excluded.parent_epoch_tick,"
+        "local_epoch_tick=excluded.local_epoch_tick,calendar_content_id=excluded.calendar_content_id;";
+    if (sqlite3_prepare_v2(Database,MappingSql,-1,&Statement,nullptr)!=SQLITE_OK)
+        return Fail(LastError(TEXT("Prepare exact Time Domain mapping write")));
+    const bool bMappingSaved=BindRealityText(Statement,1,Domain.TimeDomainId.ToString()) &&
+        sqlite3_bind_int64(Statement,2,CreatedWorldTick)==SQLITE_OK && sqlite3_step(Statement)==SQLITE_DONE;
+    const FString MappingError=bMappingSaved?FString():LastError(TEXT("Write exact Time Domain mapping"));
+    sqlite3_finalize(Statement);
+    if (!bMappingSaved) return Fail(MappingError);
 
     if (!CommitTransaction(OutError))
     {
@@ -364,6 +402,124 @@ bool FOGSQLiteWorldStore::TryReadTimeDomain(
 
     sqlite3_finalize(Statement);
     return true;
+}
+
+bool FOGSQLiteWorldStore::TryReadTimeDomainMappingAt(const FOGEntityId& Id,int64 Tick,
+    FOGTimeDomainRecord& Out,int64& KnownTick,FString& Error) const
+{
+    Out={}; KnownTick=INDEX_NONE; Error.Reset();
+    if (!Id.IsValid() || Tick<0)
+    { Error=TEXT("Historical Time Domain projection requires an exact Domain and canonical tick."); return false; }
+    sqlite3_stmt* Statement=nullptr;
+    const char* Sql =
+        "SELECT h.parent_time_domain_entity_id,h.rate_numerator,h.rate_denominator,h.parent_epoch_tick,"
+        "h.local_epoch_tick,h.calendar_content_id,h.effective_world_tick,e.created_world_tick "
+        "FROM time_domain_mapping_history h JOIN entities e ON e.id=h.time_domain_entity_id "
+        "WHERE h.time_domain_entity_id=?1 AND h.effective_world_tick=COALESCE("
+        "(SELECT max(effective_world_tick) FROM time_domain_mapping_history WHERE time_domain_entity_id=?1 AND effective_world_tick<=?2),"
+        "(SELECT min(effective_world_tick) FROM time_domain_mapping_history WHERE time_domain_entity_id=?1));";
+    if (sqlite3_prepare_v2(Database,Sql,-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare historical Time Domain mapping read")); return false; }
+    const int32 Step=BindRealityText(Statement,1,Id.ToString()) && sqlite3_bind_int64(Statement,2,Tick)==SQLITE_OK
+        ? sqlite3_step(Statement):SQLITE_ERROR;
+    if (Step==SQLITE_ROW)
+    {
+        const auto Parent=ParseRealityEntityId(RealityColumnText(Statement,0));
+        const FOGContentId Calendar(RealityColumnText(Statement,5));
+        if ((sqlite3_column_type(Statement,0)!=SQLITE_NULL && (!Parent.IsValid() || Parent==Id)) ||
+            (sqlite3_column_type(Statement,5)!=SQLITE_NULL && !Calendar.IsValid()) ||
+            !OGSQLiteExactInteger::InRange(Statement,1,1,MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement,2,1,MAX_int64) ||
+            !OGSQLiteExactInteger::IsExact(Statement,3) || !OGSQLiteExactInteger::IsExact(Statement,4) ||
+            !OGSQLiteExactInteger::InRange(Statement,6,0,MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement,7,0,sqlite3_column_int64(Statement,6)))
+        { Error=TEXT("Saved historical Time Domain mapping is invalid."); sqlite3_finalize(Statement); return false; }
+        KnownTick=sqlite3_column_int64(Statement,6);
+        if (KnownTick<=Tick)
+        {
+            Out.TimeDomainId=Id; Out.ParentTimeDomainId=Parent; Out.CalendarId=Calendar;
+            Out.RateNumerator=sqlite3_column_int64(Statement,1); Out.RateDenominator=sqlite3_column_int64(Statement,2);
+            Out.ParentEpochTick=sqlite3_column_int64(Statement,3); Out.LocalEpochTick=sqlite3_column_int64(Statement,4);
+            Out.CreatedWorldTick=sqlite3_column_int64(Statement,7);
+        }
+    }
+    else if (Step!=SQLITE_DONE) Error=LastError(TEXT("Read historical Time Domain mapping"));
+    sqlite3_finalize(Statement);
+    return Error.IsEmpty();
+}
+
+bool FOGSQLiteWorldStore::TryReadNextTimeDomainMappingTick(const FOGEntityId& Id,int64 Tick,
+    TOptional<int64>& Next,FString& Error) const
+{
+    Next.Reset(); Error.Reset();
+    sqlite3_stmt* Statement=nullptr;
+    const char* Sql =
+        "SELECT min(effective_world_tick) FROM time_domain_mapping_history "
+        "WHERE time_domain_entity_id=?1 AND effective_world_tick>?2;";
+    if (sqlite3_prepare_v2(Database,Sql,-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare next Time Domain mapping tick")); return false; }
+    const bool bRead=BindRealityText(Statement,1,Id.ToString()) &&
+        sqlite3_bind_int64(Statement,2,Tick)==SQLITE_OK && sqlite3_step(Statement)==SQLITE_ROW;
+    if (!bRead) Error=LastError(TEXT("Read next Time Domain mapping tick"));
+    else if (sqlite3_column_type(Statement,0)!=SQLITE_NULL)
+    {
+        if (OGSQLiteExactInteger::InRange(Statement,0,0,MAX_int64) && sqlite3_column_int64(Statement,0)>Tick)
+            Next=sqlite3_column_int64(Statement,0);
+        else Error=TEXT("Saved Time Domain mapping tick is not causal and exact.");
+    }
+    sqlite3_finalize(Statement);
+    return Error.IsEmpty();
+}
+
+bool FOGSQLiteWorldStore::MigrateTimeDomainMapping0018(FString& Error)
+{
+    // Do not infer the effective start of the mutable legacy mapping from the
+    // Domain entity birth. Only the exact saved clock frontier is an observation.
+    bool Found=false; FName Kind; FString Json; int64 Revision=0;
+    if (!TryReadEntity(FOGCanonicalClockRuntime::ClockEntityId(),Found,Kind,Json,Revision,Error)) return false;
+    if (!Found) return true;
+    TSharedPtr<FJsonObject> Clock; FString Tick; int64 Frontier=0;
+    if (Kind!=TEXT("runtime.canonical_clock") ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Clock) || !Clock ||
+        !Clock->TryGetStringField(TEXT("world_tick"),Tick) || !LexTryParseString(Frontier,*Tick) ||
+        Frontier<0 || Tick!=LexToString(Frontier)) return true;
+
+    sqlite3_stmt* Statement=nullptr;
+    const char* Sql =
+        "INSERT INTO time_domain_mapping_history "
+        "SELECT d.time_domain_entity_id,?1,d.parent_time_domain_entity_id,d.rate_numerator,d.rate_denominator,"
+        "d.parent_epoch_tick,d.local_epoch_tick,d.calendar_content_id "
+        "FROM time_domains d JOIN entities e ON e.id=d.time_domain_entity_id "
+        "WHERE typeof(e.created_world_tick)='integer' AND e.created_world_tick BETWEEN 0 AND ?1;";
+    if (sqlite3_prepare_v2(Database,Sql,-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare legacy Time Domain frontier capture")); return false; }
+    const bool bSaved=sqlite3_bind_int64(Statement,1,Frontier)==SQLITE_OK && sqlite3_step(Statement)==SQLITE_DONE;
+    if (!bSaved) Error=LastError(TEXT("Capture legacy Time Domain mapping at saved clock frontier"));
+    sqlite3_finalize(Statement);
+    return bSaved;
+}
+
+bool FOGSQLiteWorldStore::ValidateTimeDomainMappingMigration0018(FString& Error) const
+{
+    Error.Reset();
+    sqlite3_stmt* Statement=nullptr;
+    const char* Sql =
+        "SELECT 1 FROM time_domain_mapping_history h JOIN entities e ON e.id=h.time_domain_entity_id "
+        "JOIN time_domains d ON d.time_domain_entity_id=h.time_domain_entity_id "
+        "WHERE typeof(e.created_world_tick)<>'integer' OR e.created_world_tick<0 OR e.created_world_tick>h.effective_world_tick "
+        "OR h.parent_time_domain_entity_id=h.time_domain_entity_id OR ("
+        "h.effective_world_tick=(SELECT max(effective_world_tick) FROM time_domain_mapping_history "
+        "WHERE time_domain_entity_id=h.time_domain_entity_id) AND NOT ("
+        "h.parent_time_domain_entity_id IS d.parent_time_domain_entity_id AND h.rate_numerator=d.rate_numerator "
+        "AND h.rate_denominator=d.rate_denominator AND h.parent_epoch_tick=d.parent_epoch_tick "
+        "AND h.local_epoch_tick=d.local_epoch_tick AND h.calendar_content_id IS d.calendar_content_id)) LIMIT 1;";
+    if (sqlite3_prepare_v2(Database,Sql,-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare Time Domain history validation")); return false; }
+    const int32 Step=sqlite3_step(Statement);
+    if (Step==SQLITE_ROW) Error=TEXT("Canonical Time Domain projection history contradicts the present mapping or its birth.");
+    else if (Step!=SQLITE_DONE) Error=LastError(TEXT("Validate Time Domain history"));
+    sqlite3_finalize(Statement);
+    return Step==SQLITE_DONE;
 }
 
 bool FOGSQLiteWorldStore::UpsertRealityNode(

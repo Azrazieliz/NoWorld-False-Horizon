@@ -191,6 +191,11 @@ public:
         const FOGEntityId&, TArray<FOGCharacterConvergenceSourceRecord>&, FString&) const = 0;
 
     virtual bool UpsertTimeDomain(const FOGTimeDomainRecord&, int64, FString&) = 0;
+    // Returns the selected mapping tick, the earliest known future tick, or INDEX_NONE.
+    virtual bool TryReadTimeDomainMappingAt(const FOGEntityId&,int64,FOGTimeDomainRecord&,int64& KnownTick,FString&) const
+    { KnownTick=INDEX_NONE; return true; }
+    virtual bool TryReadNextTimeDomainMappingTick(const FOGEntityId&,int64,TOptional<int64>& Next,FString&) const
+    { Next.Reset(); return true; }
     virtual bool TryReadTimeDomain(
         const FOGEntityId&, bool&, FOGTimeDomainRecord&, FString&) const = 0;
     virtual bool UpsertRealityNode(const FOGRealityNodeRecord&, int64, FString&) = 0;

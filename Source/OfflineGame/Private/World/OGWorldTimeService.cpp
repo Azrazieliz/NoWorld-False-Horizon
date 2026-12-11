@@ -76,65 +76,47 @@ bool FOGWorldTimeService::SaveTimeDomain(
         OutError);
 }
 
-bool FOGWorldTimeService::BuildDomainChain(
-    const FOGEntityId& TimeDomainId,
-    TArray<FOGTimeDomainRecord>& OutRootToLeaf,
-    FString& OutError) const
+bool FOGWorldTimeService::BuildHistoricalDomainChain(const FOGEntityId& TimeDomainId,int64 CanonicalTick,
+    TArray<FOGTimeDomainRecord>& OutRootToLeaf,int64& NextKnownTick,FString& OutError) const
 {
-    OutRootToLeaf.Reset();
-    OutError.Reset();
-
-    if (!TimeDomainId.IsValid())
-    {
-        OutError =
-            TEXT("Time projection requires a valid Time Domain ID.");
-        return false;
-    }
-
+    OutRootToLeaf.Reset(); NextKnownTick=INDEX_NONE; OutError.Reset();
+    if (!TimeDomainId.IsValid() || CanonicalTick<0)
+    { OutError=TEXT("Time projection requires an exact Time Domain and canonical tick."); return false; }
     TSet<FOGEntityId> Visited;
-    FOGEntityId Cursor =
-        TimeDomainId;
-
+    auto Cursor=TimeDomainId;
     while (Cursor.IsValid())
     {
         if (Visited.Contains(Cursor))
-        {
-            OutError =
-                TEXT("Time Domain hierarchy contains a cycle.");
-            OutRootToLeaf.Reset();
-            return false;
-        }
-
+        { OutError=TEXT("Historical Time Domain hierarchy contains a cycle."); OutRootToLeaf.Reset(); return false; }
         Visited.Add(Cursor);
-
-        bool bFound = false;
-        FOGTimeDomainRecord Domain;
-        if (!Store.TryReadTimeDomain(
-                Cursor,
-                bFound,
-                Domain,
-                OutError))
+        FOGTimeDomainRecord Domain; int64 MappingTick=INDEX_NONE;
+        if (!Store.TryReadTimeDomainMappingAt(Cursor,CanonicalTick,Domain,MappingTick,OutError))
+        { OutRootToLeaf.Reset(); return false; }
+        if (MappingTick==INDEX_NONE || MappingTick>CanonicalTick)
         {
+            NextKnownTick=MappingTick;
             OutRootToLeaf.Reset();
-            return false;
+            return true;
         }
-
-        if (!bFound)
-        {
-            OutError =
-                TEXT("Time projection references an unknown Time Domain.");
-            OutRootToLeaf.Reset();
-            return false;
-        }
-
-        OutRootToLeaf.Add(
-            Domain);
-        Cursor =
-            Domain.ParentTimeDomainId;
+        if (Domain.TimeDomainId!=Cursor)
+        { OutError=TEXT("Historical Time Domain mapping lost its exact authority."); OutRootToLeaf.Reset(); return false; }
+        Cursor=Domain.ParentTimeDomainId;
+        OutRootToLeaf.Add(MoveTemp(Domain));
     }
+    Algo::Reverse(OutRootToLeaf);
+    return true;
+}
 
-    Algo::Reverse(
-        OutRootToLeaf);
+bool FOGWorldTimeService::ProjectDomainChain(const TArray<FOGTimeDomainRecord>& Chain,int64 CanonicalTick,
+    int64& OutLocalTick,FString& OutError)
+{
+    OutLocalTick=CanonicalTick;
+    for (const auto& Domain:Chain)
+    {
+        int64 Next=0;
+        if (!ProjectOneDomain(Domain,OutLocalTick,Next,OutError)) return false;
+        OutLocalTick=Next;
+    }
     return true;
 }
 
@@ -180,38 +162,15 @@ bool FOGWorldTimeService::ProjectCanonicalTick(
     }
 
     TArray<FOGTimeDomainRecord> Chain;
-    if (!BuildDomainChain(
-            TimeDomainId,
-            Chain,
-            OutError))
-    {
-        return false;
-    }
-
-    int64 CurrentTick =
-        CanonicalWorldTick;
-
-    for (const FOGTimeDomainRecord& Domain :
-         Chain)
-    {
+    int64 NextKnownTick=INDEX_NONE;
+    if (!BuildHistoricalDomainChain(TimeDomainId,CanonicalWorldTick,Chain,NextKnownTick,OutError)) return false;
+    if (Chain.IsEmpty())
+    { OutError=TEXT("No retained Time Domain mapping proves this requested canonical tick."); return false; }
+    for (const auto& Domain:Chain)
         if (Domain.CreatedWorldTick < 0 || Domain.CreatedWorldTick > CanonicalWorldTick)
-        {
-            OutError = TEXT("Local time cannot be projected before this canonical Time Domain hierarchy existed.");
-            return false;
-        }
-        int64 NextTick = 0;
-        if (!ProjectOneDomain(
-                Domain,
-                CurrentTick,
-                NextTick,
-                OutError))
-        {
-            return false;
-        }
-
-        CurrentTick =
-            NextTick;
-    }
+        { OutError=TEXT("Local time cannot precede creation of its canonical Time Domain hierarchy."); return false; }
+    int64 CurrentTick=0;
+    if (!ProjectDomainChain(Chain,CanonicalWorldTick,CurrentTick,OutError)) return false;
 
     OutProjection.TimeDomainId =
         TimeDomainId;
@@ -262,39 +221,64 @@ bool FOGWorldTimeService::HasCalendarDuration(
         return false;
     }
 
-    FOGLocalTimeProjection Start;
-    FOGLocalTimeProjection End;
-
-    if (!ProjectCanonicalTick(
-            TimeDomainId,
-            StartCanonicalWorldTick,
-            Start,
-            OutError) ||
-        !ProjectCanonicalTick(
-            TimeDomainId,
-            EndCanonicalWorldTick,
-            End,
-            OutError))
+    auto ReadProvenChain=[&](int64& Cursor,TArray<FOGTimeDomainRecord>& Chain)
     {
-        return false;
-    }
-
-    if (!Start.CalendarId.IsValid() ||
-        Start.CalendarId !=
-            End.CalendarId)
+        for (;;)
+        {
+            int64 NextKnownTick=INDEX_NONE;
+            if (!BuildHistoricalDomainChain(TimeDomainId,Cursor,Chain,NextKnownTick,OutError)) return false;
+            if (!Chain.IsEmpty() || NextKnownTick==INDEX_NONE || NextKnownTick>EndCanonicalWorldTick) return true;
+            if (NextKnownTick<=Cursor)
+            { OutError=TEXT("Retained Time Domain history cannot establish a causal frontier."); return false; }
+            Cursor=NextKnownTick;
+        }
+    };
+    int64 Cursor=StartCanonicalWorldTick;
+    TArray<FOGTimeDomainRecord> Chain;
+    if (!ReadProvenChain(Cursor,Chain)) return false;
+    if (Chain.IsEmpty()) return true; // No duration can be proved yet; do not reset territory continuity.
+    int64 StartLocalTick=0;
+    if (!ProjectDomainChain(Chain,Cursor,StartLocalTick,OutError)) return false;
+    FOGContentId CalendarId=Chain.Last().CalendarId;
+    while (Cursor<EndCanonicalWorldTick)
     {
-        OutError =
-            TEXT("Calendar-duration query requires one stable authored calendar.");
-        return false;
+        TOptional<int64> Boundary;
+        for (const auto& Domain:Chain)
+        {
+            TOptional<int64> Change;
+            if (!Store.TryReadNextTimeDomainMappingTick(Domain.TimeDomainId,Cursor,Change,OutError)) return false;
+            if (Change.IsSet() && Change.GetValue()<=EndCanonicalWorldTick &&
+                (!Boundary.IsSet() || Change.GetValue()<Boundary.GetValue())) Boundary=Change.GetValue();
+        }
+        if (!Boundary.IsSet()) break;
+        const int64 OldBoundary=Boundary.GetValue();
+        if (OldBoundary<=Cursor)
+        { OutError=TEXT("Retained Time Domain history is not strictly ordered."); return false; }
+        int64 BoundaryLocal=0,ReopenedLocal=0;
+        if (!ProjectDomainChain(Chain,OldBoundary,BoundaryLocal,OutError)) return false;
+        TArray<FOGTimeDomainRecord> Reopened;
+        Cursor=OldBoundary;
+        if (!ReadProvenChain(Cursor,Reopened)) return false;
+        if (Reopened.IsEmpty()) return true;
+        if (!ProjectDomainChain(Reopened,Cursor,ReopenedLocal,OutError)) return false;
+        // A coordinate jump, unknown interval or different calendar cannot
+        // supply elapsed qualification time. Retain the proven suffix only.
+        if (Cursor!=OldBoundary || BoundaryLocal!=ReopenedLocal || Reopened.Last().CalendarId!=CalendarId)
+        {
+            StartLocalTick=ReopenedLocal;
+            CalendarId=Reopened.Last().CalendarId;
+        }
+        Chain=MoveTemp(Reopened);
     }
+    if (!CalendarId.IsValid())
+    { OutError=TEXT("Calendar-duration query requires an authored calendar."); return false; }
+    int64 EndLocalTick=0;
+    if (!ProjectDomainChain(Chain,EndCanonicalWorldTick,EndLocalTick,OutError)) return false;
 
     FOGCalendarElapsedQuery Query;
-    Query.CalendarId =
-        Start.CalendarId;
-    Query.StartLocalTick =
-        Start.LocalTick;
-    Query.EndLocalTick =
-        End.LocalTick;
+    Query.CalendarId=CalendarId;
+    Query.StartLocalTick=StartLocalTick;
+    Query.EndLocalTick=EndLocalTick;
     Query.DurationKind =
         DurationKind;
     Query.DurationCount =

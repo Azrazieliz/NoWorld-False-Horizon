@@ -46,7 +46,7 @@ class DomainCoreHistoryMigrationTests(unittest.TestCase):
         sql = migration.read_text(encoding="utf-8")
         source = STORE.read_text(encoding="utf-8")
         const = source.split("static const TCHAR* Migration0017Sql =", 1)[1].split(
-            "static const FOGMigrationDefinition Migrations[]", 1)[0]
+            "static const TCHAR* Migration0018Sql =", 1)[0]
         native_sql = "".join(re.findall(r'TEXT\("([^"]*)"\)', const))
         portable_sql = " ".join(line.strip() for line in sql.splitlines() if line.strip() and not line.lstrip().startswith("--"))
         self.assertEqual(portable_sql.strip(), native_sql.strip())
