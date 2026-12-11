@@ -1,6 +1,7 @@
 #include "Progression/OGCharacterDevelopmentService.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "Progression/OGRankService.h"
+#include "Progression/OGHigherOrderProgressionService.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "World/OGItemDurabilityState.h"
 #include "World/OGPhysicalItemStack.h"
@@ -874,8 +875,11 @@ bool FOGCharacterDevelopmentService::Apply(const FOGEntityId& RulerId,
     Event.WorldTick = Tick;
     Event.bChronicleEligible = true;
     Event.PayloadJson = WriteState(Payload);
-    if (!FOGCombatVitalityService(Store).AppendOwnedStatTransitionReceipt(Vitality,nullptr,Event,Error) ||
-        !Store.CommitTransaction(Error)) return Fail();
+    if (!FOGCombatVitalityService(Store).AppendOwnedStatTransitionReceipt(Vitality,nullptr,Event,Error)) return Fail();
+    if (Quote.Current.CurrentRarity!=TEXT("MR") && Quote.Result.CurrentRarity==TEXT("MR") &&
+        !FOGHigherOrderProgressionService(Store,PackageHost).AcquireWorldFantasmFromDevelopment(
+            ManifestationId,Event.EventId,Tick,Error)) return Fail();
+    if (!Store.CommitTransaction(Error)) return Fail();
     return true;
 }
 

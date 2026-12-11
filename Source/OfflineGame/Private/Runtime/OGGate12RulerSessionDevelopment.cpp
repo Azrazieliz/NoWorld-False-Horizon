@@ -259,7 +259,7 @@ bool UOGGate12RulerSessionSubsystem::ConfirmOwnedDevelopment(
     }
 
     bool bAlreadyApplied = false;
-    FOGCharacterDevelopmentService Development(*Store);
+    FOGCharacterDevelopmentService Development(*Store,Core->GetOptionalPackageHost());
     if (!Development.Apply(BoundRulerId, ManifestationId, *Definition,
             ConfirmationToken, RequestId, Tick, bAlreadyApplied, OutError))
         return false;

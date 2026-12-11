@@ -32,6 +32,11 @@ public:
         FString& OutError);
 
 private:
+    friend class FOGCharacterDevelopmentService;
+    // The issuing development transaction supplies its already written
+    // canonical promotion receipt, never an arbitrary grant request.
+    bool AcquireWorldFantasmFromDevelopment(const FOGEntityId& Copy,const FOGEntityId& Promotion,
+        int64 Tick,FString& Error);
     IOGWorldStore& Store;
     FOGOptionalPackageHost* PackageHost=nullptr;
 };

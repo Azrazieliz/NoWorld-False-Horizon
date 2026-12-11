@@ -130,6 +130,30 @@ bool FOGCanonicalWarHistoryTest::RunTest(const FString& Parameters)
         return false;
     }
 
+    auto LaterPlace = Location;
+    LaterPlace.LocationId = FOGEntityId::NewId();
+    if (!Store.UpsertLocation(LaterPlace, 14, Error)) return false;
+    FOGEntityId LaterFrontId;
+    TestFalse(TEXT("Future Location cannot host an earlier front"),
+        Wars.CreateWarFront(WarA, LaterPlace.LocationId, FOGEntityId(), 13, TEXT("{}"), LaterFrontId, Error));
+    if (!TestTrue(TEXT("Open when the exact Location actually exists"),
+        Wars.CreateWarFront(WarA, LaterPlace.LocationId, FOGEntityId(), 14, TEXT("{}"), LaterFrontId, Error))) return false;
+    TArray<FOGWorldEvent> Openings;
+    TestTrue(TEXT("Actual front opening retains exact owner and causal geography"),
+        Store.ListWorldEvents(LaterFrontId, TEXT("war.front_opened"), true, 2, Openings, Error) &&
+        Openings.Num() == 1 && Openings[0].WorldTick == 14 && Openings[0].PrimaryEntity == LaterFrontId &&
+        Openings[0].RelatedEntities.Contains(WarA) && Openings[0].RelatedEntities.Contains(LaterPlace.LocationId));
+    FOGWarFrontRecord Ended;
+    bool bEndedFound = false;
+    if (!Store.TryReadWarFront(LaterFrontId, bEndedFound, Ended, Error) || !bEndedFound) return false;
+    Ended.bHasEndWorldTick = true;
+    Ended.EndWorldTick = 16;
+    if (!Store.UpsertWarFront(Ended, 14, Error)) return false;
+    FOGEntityId NewOrder;
+    TestFalse(TEXT("An ended front cannot receive a new live order"),
+        Wars.IssueWarOrder(WarA, LaterFrontId, Attacker.FactionId, Defender.FactionId,
+            FOGContentId(TEXT("test:war_intent.hold")), TEXT("{}"), 16, NewOrder, Error));
+
     FOGWarObjectiveRecord Objective;
     Objective.WarId = WarB;
     Objective.FrontId = FrontId;

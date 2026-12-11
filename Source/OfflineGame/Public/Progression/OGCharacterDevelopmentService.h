@@ -161,10 +161,13 @@ public:
 
 /** Owned development commands share SQLite transactions, world events and
  * progression records with combat, roster and Grand Convergence. */
+class FOGOptionalPackageHost;
+
 class OFFLINEGAME_API FOGCharacterDevelopmentService
 {
 public:
-    explicit FOGCharacterDevelopmentService(IOGWorldStore& InStore) : Store(InStore) {}
+    explicit FOGCharacterDevelopmentService(IOGWorldStore& InStore,FOGOptionalPackageHost* InPackageHost=nullptr)
+        : Store(InStore), PackageHost(InPackageHost) {}
 
     bool Preview(const FOGEntityId& RulerId, const FOGEntityId& ManifestationId,
         const FOGCharacterDevelopmentDefinition& Definition,
@@ -186,4 +189,5 @@ public:
 
 private:
     IOGWorldStore& Store;
+    FOGOptionalPackageHost* PackageHost=nullptr;
 };

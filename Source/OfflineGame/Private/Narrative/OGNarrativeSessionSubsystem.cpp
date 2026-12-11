@@ -314,7 +314,7 @@ bool UOGNarrativeSessionSubsystem::SetQuestTracking(const FOGEntityId& ExpectedR
         Catalog, Context.RulerId, QuestId, bTrack, Core->GetCanonicalWorldTick(), Error);
 }
 
-bool UOGNarrativeSessionSubsystem::ReadSubjectDialogues(TArray<FOGNarrativeDialogueDefinition>& Out, FString& Error) const
+bool UOGNarrativeSessionSubsystem::ReadSubjectDialogues(TArray<FOGNarrativeDialogueMenuEntry>& Out, FString& Error) const
 {
     Out.Reset();
     if (!SubjectActor.IsValid()) return true;
@@ -323,20 +323,7 @@ bool UOGNarrativeSessionSubsystem::ReadSubjectDialogues(TArray<FOGNarrativeDialo
     FOGNarrativeCatalog Catalog;
     FOGNarrativeContext Context;
     if (!ResolveRuntime(Core, Store, Catalog, Context, true, Error)) return false;
-    for (const FOGNarrativeDialogueDefinition& Definition : Catalog.Dialogues)
-    {
-        FOGNarrativeCommand Command;
-        Command.Context = Context;
-        Command.ContentId = Definition.DialogueId;
-        Command.Kind = EOGNarrativeCommand::StartDialogue;
-        FOGNarrativePreview Preview;
-        FOGNarrativeDialogueState State;
-        if (!FOGNarrativeService(*Store).ReadDialogue(Context, Definition.DialogueId, State, Error)) return false;
-        FString PreviewError;
-        if (State.bExists || (FOGNarrativeService(*Store).Preview(Catalog, Command, Core->GetCanonicalWorldTick(), Preview, PreviewError) && Preview.bCanApply))
-            Out.Add(Definition);
-    }
-    return true;
+    return FOGNarrativeService(*Store).ListVisibleDialogues(Catalog, Context, Core->GetCanonicalWorldTick(), Out, Error);
 }
 
 bool UOGNarrativeSessionSubsystem::ReadConversation(const FOGContentId& DialogueId,

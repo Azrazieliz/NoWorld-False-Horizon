@@ -12,6 +12,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Engine/SkeletalMesh.h"
+#include "Kismet/KismetRenderingLibrary.h"
 #include "World/OGStartingRegionPresentation.h"
 
 AOGGate12CharacterPreviewStage::AOGGate12CharacterPreviewStage()
@@ -86,6 +87,7 @@ bool AOGGate12CharacterPreviewStage::InitializeApprovedPreview(
         return false;
     if (Lease)
     {
+        PreviewClassPath=ClassPath;
         PreviewDefinitionLease=MoveTemp(Lease);
         Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&ThisClass::ReleasePreview);
@@ -121,7 +123,11 @@ bool AOGGate12CharacterPreviewStage::InitializeApprovedPreview(
     }
     PreviewActor->AttachToComponent(ModelTurntable,
         FAttachmentTransformRules::KeepWorldTransform);
+    if (!ValidatePreviewSource()) return false;
     Capture->ShowOnlyActorComponents(PreviewActor, true);
+    Capture->bCaptureEveryFrame=true;
+    SetActorTickInterval(1.f/30.f);
+    SetActorTickEnabled(PreviewDefinitionLease.IsValid());
     Capture->CaptureScene();
     return true;
 }
@@ -249,23 +255,37 @@ bool AOGGate12CharacterPreviewStage::InitializeDevelopmentQaPreview(
     Capture->SetRelativeLocation(FVector(-232.f, 0.f, -18.f));
     Capture->SetRelativeRotation(FRotator::ZeroRotator);
     Capture->ShowOnlyActorComponents(this, true);
+    Capture->bCaptureEveryFrame=true;
     Capture->CaptureScene();
     return true;
 #endif
 }
 
+bool AOGGate12CharacterPreviewStage::ValidatePreviewSource()
+{
+    if (!PreviewDefinitionLease) return true;
+    FString Error;
+    if (PreviewDefinitionLease->ValidateAsset(PreviewClassPath,Error)) return true;
+    ReleasePreview();
+    return false;
+}
+
 void AOGGate12CharacterPreviewStage::SetLiveCapture(bool bLive)
 {
-    if (!Capture || !RenderTarget) return;
+    if (!Capture || !RenderTarget || !ValidatePreviewSource()) return;
     Capture->bCaptureEveryFrame = bLive;
-    SetActorTickEnabled(bLive);
+    SetActorTickInterval(bLive?1.f/30.f:0.25f);
+    // A frozen Slate brush still holds our texture. Keep only a lightweight
+    // ownership witness ticking; do not capture or rotate frozen geometry.
+    SetActorTickEnabled(bLive || PreviewDefinitionLease.IsValid());
     if (!bLive) Capture->CaptureScene();
 }
 
 void AOGGate12CharacterPreviewStage::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
-    if (ModelTurntable && RenderTarget &&
+    if (!ValidatePreviewSource()) return;
+    if (Capture && Capture->bCaptureEveryFrame && ModelTurntable && RenderTarget &&
         (IsValid(PreviewActor) || !DevelopmentQaMeshParts.IsEmpty()))
     {
         // Actual source geometry, live 3D turntable. This solves the
@@ -279,10 +299,15 @@ void AOGGate12CharacterPreviewStage::ReleasePreview()
 {
     if (Capture)
     {
+        Capture->bCaptureEveryFrame=false;
         Capture->ShowOnlyActors.Empty();
         Capture->ShowOnlyComponents.Empty();
         Capture->TextureTarget = nullptr;
     }
+    // A frozen brush may still own the transient texture. Return it to its
+    // same empty inverse-alpha state instead of leaving revoked content.
+    if (RenderTarget && GetWorld())
+        UKismetRenderingLibrary::ClearRenderTarget2D(this,RenderTarget,RenderTarget->ClearColor);
     for (USkeletalMeshComponent* Part : DevelopmentQaMeshParts)
         if (IsValid(Part)) Part->DestroyComponent();
     DevelopmentQaMeshParts.Reset();
@@ -302,6 +327,7 @@ void AOGGate12CharacterPreviewStage::ReleasePreview()
     PreviewActor = nullptr;
     RenderTarget = nullptr;
     PreviewDefinitionLease.Reset();
+    PreviewClassPath.Reset();
 }
 
 void AOGGate12CharacterPreviewStage::EndPlay(

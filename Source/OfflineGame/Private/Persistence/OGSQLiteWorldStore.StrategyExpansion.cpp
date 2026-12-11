@@ -731,7 +731,14 @@ bool FOGSQLiteWorldStore::UpsertWarFront(
         "INSERT INTO war_fronts("
         "front_entity_id, war_entity_id, location_entity_id, reality_entity_id, "
         "state, start_world_tick, end_world_tick, state_json"
-        ") VALUES(?, ?, ?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 "
+        "WHERE EXISTS(SELECT 1 FROM war_fronts retained WHERE retained.front_entity_id = ?1) "
+        "OR ((?3 IS NULL OR EXISTS (SELECT 1 FROM locations l JOIN entities place ON place.id = l.location_entity_id "
+        "WHERE l.location_entity_id = ?3 AND typeof(place.created_world_tick) = 'integer' "
+        "AND place.created_world_tick BETWEEN 0 AND ?6)) "
+        "AND (?4 IS NULL OR EXISTS (SELECT 1 FROM reality_nodes r JOIN entities node ON node.id = r.reality_entity_id "
+        "WHERE r.reality_entity_id = ?4 AND typeof(node.created_world_tick) = 'integer' "
+        "AND node.created_world_tick BETWEEN 0 AND ?6))) "
         "ON CONFLICT(front_entity_id) DO UPDATE SET "
         "war_entity_id = excluded.war_entity_id, "
         "location_entity_id = excluded.location_entity_id, "
@@ -788,13 +795,13 @@ bool FOGSQLiteWorldStore::UpsertWarFront(
                 : Front.StateJson) &&
         sqlite3_step(Statement) == SQLITE_DONE;
 
-    const FString SqlError =
-        bSucceeded
-            ? FString()
-            : LastError(TEXT("Upsert War front"));
+    const bool bApplied = bSucceeded && sqlite3_changes(Database) == 1;
+    const FString SqlError = bApplied ? FString() :
+        (bSucceeded ? TEXT("New War fronts require their exact Location or Reality to exist at the opening tick.") :
+            LastError(TEXT("Upsert War front")));
     sqlite3_finalize(Statement);
 
-    if (!bSucceeded)
+    if (!bApplied)
     {
         return Fail(SqlError);
     }

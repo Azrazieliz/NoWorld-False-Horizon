@@ -1266,7 +1266,10 @@ bool FOGSQLiteWorldStore::UpsertEquipmentProficiency(
     const char* Sql =
         "INSERT INTO entity_equipment_proficiency("
         "owner_entity_id, proficiency_content_id, proficiency_value, grade_content_id, updated_world_tick, state_json"
-        ") VALUES(?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE EXISTS( "
+        "SELECT 1 FROM entities owner WHERE owner.id = ?1 "
+        "AND typeof(owner.created_world_tick) = 'integer' "
+        "AND owner.created_world_tick BETWEEN 0 AND ?5) "
         "ON CONFLICT(owner_entity_id, proficiency_content_id) DO UPDATE SET "
         "proficiency_value = excluded.proficiency_value, grade_content_id = excluded.grade_content_id, "
         "updated_world_tick = excluded.updated_world_tick, state_json = excluded.state_json "
@@ -1294,7 +1297,7 @@ bool FOGSQLiteWorldStore::UpsertEquipmentProficiency(
     const bool bPersisted = bSucceeded && sqlite3_changes(Database) == 1;
     if (!bPersisted)
     {
-        OutError = bSucceeded ? TEXT("Equipment proficiency cannot replace newer or malformed history.")
+        OutError = bSucceeded ? TEXT("Equipment proficiency cannot predate its exact owner or replace newer or malformed history.")
             : LastError(TEXT("Upsert equipment proficiency"));
     }
     sqlite3_finalize(Statement);
@@ -1320,8 +1323,9 @@ bool FOGSQLiteWorldStore::TryReadEquipmentProficiency(
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
-        "SELECT proficiency_value, grade_content_id, updated_world_tick, state_json "
-        "FROM entity_equipment_proficiency WHERE owner_entity_id = ? AND proficiency_content_id = ?;";
+        "SELECT p.proficiency_value, p.grade_content_id, p.updated_world_tick, p.state_json, owner.created_world_tick "
+        "FROM entity_equipment_proficiency p LEFT JOIN entities owner ON owner.id=p.owner_entity_id "
+        "WHERE p.owner_entity_id = ? AND p.proficiency_content_id = ?;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -1340,21 +1344,24 @@ bool FOGSQLiteWorldStore::TryReadEquipmentProficiency(
     const int32 Step = sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
-        bOutFound = true;
+        const FOGContentId Grade(ItemColumnText(Statement, 1));
         if (!OGSQLiteExactInteger::InRange(Statement, 0, 0, MAX_int64) ||
-            !OGSQLiteExactInteger::InRange(Statement, 2, 0, MAX_int64))
+            !OGSQLiteExactInteger::InRange(Statement, 2, 0, MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement, 4, 0, MAX_int64) ||
+            sqlite3_column_int64(Statement, 2) < sqlite3_column_int64(Statement, 4) ||
+            (sqlite3_column_type(Statement, 1) != SQLITE_NULL && !Grade.IsValid()))
         {
-            bOutFound = false;
-            OutError = TEXT("Stored equipment proficiency value or chronology is not an exact nonnegative integer.");
+            OutError = TEXT("Stored equipment proficiency has invalid value, grade or canonical chronology.");
             sqlite3_finalize(Statement);
             return false;
         }
         OutProficiency.OwnerEntityId = OwnerId;
         OutProficiency.ProficiencyId = ProficiencyId;
         OutProficiency.ProficiencyValue = sqlite3_column_int64(Statement, 0);
-        OutProficiency.GradeId = FOGContentId(ItemColumnText(Statement, 1));
+        OutProficiency.GradeId = Grade;
         OutProficiency.UpdatedWorldTick = sqlite3_column_int64(Statement, 2);
         OutProficiency.StateJson = ItemColumnText(Statement, 3);
+        bOutFound = true;
     }
     else if (Step != SQLITE_DONE)
     {
@@ -1383,9 +1390,10 @@ bool FOGSQLiteWorldStore::ListEquipmentProficienciesByOwner(
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
-        "SELECT proficiency_content_id, proficiency_value, grade_content_id, updated_world_tick, state_json "
-        "FROM entity_equipment_proficiency WHERE owner_entity_id = ? "
-        "ORDER BY proficiency_content_id;";
+        "SELECT p.proficiency_content_id, p.proficiency_value, p.grade_content_id, p.updated_world_tick, "
+        "p.state_json, owner.created_world_tick "
+        "FROM entity_equipment_proficiency p LEFT JOIN entities owner ON owner.id=p.owner_entity_id "
+        "WHERE p.owner_entity_id = ? ORDER BY p.proficiency_content_id;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -1429,10 +1437,13 @@ bool FOGSQLiteWorldStore::ListEquipmentProficienciesByOwner(
             ItemColumnText(Statement, 4);
 
         if (!Row.ProficiencyId.IsValid() ||
-            (!Row.GradeId.IsEmpty() &&
-             !Row.GradeId.IsValid()))
+            (sqlite3_column_type(Statement, 2) != SQLITE_NULL && !Row.GradeId.IsValid()) ||
+            !OGSQLiteExactInteger::InRange(Statement, 1, 0, MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement, 3, 0, MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement, 5, 0, MAX_int64) ||
+            Row.UpdatedWorldTick < sqlite3_column_int64(Statement, 5))
         {
-            OutError = TEXT("Stored equipment proficiency list contains invalid content IDs.");
+            OutError = TEXT("Stored equipment proficiency list contains invalid values, content IDs or chronology.");
             sqlite3_finalize(Statement);
             OutProficiencies.Reset();
             return false;

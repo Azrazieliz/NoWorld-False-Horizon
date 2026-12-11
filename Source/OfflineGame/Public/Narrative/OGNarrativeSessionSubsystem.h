@@ -54,7 +54,7 @@ public:
         FOGWorldEventCursor& Next, FString& Error) const;
     bool ReadCodexDiscoveries(const FString& SearchText, FName CategoryFilter,
         TArray<FOGNarrativeCodexEntry>& Out, FString& Error) const;
-    bool ReadSubjectDialogues(TArray<FOGNarrativeDialogueDefinition>& Out, FString& Error) const;
+    bool ReadSubjectDialogues(TArray<FOGNarrativeDialogueMenuEntry>& Out, FString& Error) const;
     bool ReadConversation(const FOGContentId& DialogueId, FOGNarrativeConversationView& Out, FString& Error) const;
     bool ReviewQuest(const FOGContentId& QuestId, EOGNarrativeCommand Kind,
         FOGNarrativePreview& Out, FString& Error);

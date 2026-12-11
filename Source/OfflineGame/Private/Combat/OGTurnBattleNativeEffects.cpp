@@ -240,9 +240,21 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
         ((!New && D.Stacking==EOGNativeEffectStacking::AddAndRefresh)?I.Stacks:0));
     const auto Stats=GetNativeEffectiveStats(Action.SourceUnitId);
     I.MagnitudePerStack=D.FlatMagnitude;
-    I.MagnitudePerStack=FOGLargeNumber::Add(I.MagnitudePerStack,FOGLargeNumber::ScaleByBasisPoints(Stats.Attack,D.AttackScalingBps));
-    I.MagnitudePerStack=FOGLargeNumber::Add(I.MagnitudePerStack,FOGLargeNumber::ScaleByBasisPoints(Stats.Defense,D.DefenseScalingBps));
-    I.MagnitudePerStack=FOGLargeNumber::Add(I.MagnitudePerStack,FOGLargeNumber::ScaleByBasisPoints(Stats.MaxHp,D.MaxHpScalingBps));
+    const int32 NonzeroScales=(D.AttackScalingBps!=0)+(D.DefenseScalingBps!=0)+(D.MaxHpScalingBps!=0);
+    const FOGLargeNumber* IdentityScale=D.AttackScalingBps==10000 ? &Stats.Attack :
+        D.DefenseScalingBps==10000 ? &Stats.Defense : D.MaxHpScalingBps==10000 ? &Stats.MaxHp : nullptr;
+    // A flat or sole 100% contribution is the exact settled per-stack
+    // quantity. Keep the existing staged arithmetic for composite formulas.
+    if (NonzeroScales==1 && D.FlatMagnitude.IsZero() && IdentityScale)
+        I.MagnitudePerStack=*IdentityScale;
+    else if (NonzeroScales>0)
+    {
+        I.MagnitudePerStack=FOGLargeNumber::Add(I.MagnitudePerStack,FOGLargeNumber::ScaleByBasisPoints(Stats.Attack,D.AttackScalingBps));
+        I.MagnitudePerStack=FOGLargeNumber::Add(I.MagnitudePerStack,FOGLargeNumber::ScaleByBasisPoints(Stats.Defense,D.DefenseScalingBps));
+        I.MagnitudePerStack=FOGLargeNumber::Add(I.MagnitudePerStack,FOGLargeNumber::ScaleByBasisPoints(Stats.MaxHp,D.MaxHpScalingBps));
+    }
+    if (!I.MagnitudePerStack.HasValidExactEncoding() || I.MagnitudePerStack.GetSign()<0)
+    { Error=TEXT("Resolved native effect magnitude is invalid."); return false; }
     if (D.Mechanic==EOGNativeEffectMechanic::Barrier)
     {
         if (New || D.bRefillBarrierOnRefresh)

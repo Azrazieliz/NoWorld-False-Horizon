@@ -1,5 +1,6 @@
 #include "Progression/OGHigherOrderProgressionService.h"
 #include "Combat/OGCombatVitalityService.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "Characters/OGCharacterSourceDefinition.h"
 #include "Runtime/OGGate12LocalRulerBootstrap.h"
 #include "Events/OGWorldEvent.h"
@@ -18,7 +19,8 @@ const FString& NormalizeHigherOrderJson(const FString& Value)
 
 bool AppendHigherOrderHistory(IOGWorldStore& Store,const FOGEntityId& Entity,FName Type,
     int64 UnlockedTick,int64 Tick,const FOGContentId& Grade,const FOGContentId& PreviousProfile,
-    const FOGContentId& Profile,const FString& Evolution,const FString& Provenance,FString& Error)
+    const FOGContentId& Profile,const FString& Evolution,const FString& Provenance,FString& Error,
+    const FOGEntityId& Cause=FOGEntityId())
 {
     const auto Payload=MakeShared<FJsonObject>();
     Payload->SetStringField(TEXT("unlocked_world_tick_exact"),LexToString(UnlockedTick));
@@ -31,6 +33,11 @@ bool AppendHigherOrderHistory(IOGWorldStore& Store,const FOGEntityId& Entity,FNa
     FOGWorldEvent Event;
     Event.EventId=FOGEntityId::NewId(); Event.EventType=Type;
     Event.PrimaryEntity=Entity; Event.WorldTick=Tick; Event.bChronicleEligible=true;
+    if (Cause.IsValid())
+    {
+        Payload->SetStringField(TEXT("source_event_id"),Cause.ToString());
+        Event.RelatedEntities.Add(Cause);
+    }
     if (!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Event.PayloadJson)))
     { Error=TEXT("Cannot serialize canonical higher-order history."); return false; }
     return Store.AppendWorldEvent(Event,Error);
@@ -209,6 +216,58 @@ bool FOGHigherOrderProgressionService::CommitValidatedTranscendence(
     if (!Store.AppendWorldEvent(Event,OutError) || !Store.CommitTransaction(OutError)) return false;
     Committed=true;
     return true;
+}
+
+bool FOGHigherOrderProgressionService::AcquireWorldFantasmFromDevelopment(const FOGEntityId& CopyId,
+    const FOGEntityId& Promotion,int64 Tick,FString& Error)
+{
+    if (!Store.IsWriteTransactionActive() || !Promotion.IsValid())
+    { Error=TEXT("A World Fantasm acquisition requires its issuing development transaction."); return false; }
+    bool HasCopy=false; FOGCharacterManifestationRecord Copy;
+    if (!CheckOwnedProgression(Store,CopyId,Tick,true,HasCopy,Copy,Error) ||
+        !FOGCharacterProgressionService::ValidateCurrentVersionAt(Store,Copy,Tick,Error)) return false;
+    bool Found=false; FOGWorldEvent Receipt;
+    if (!Store.TryReadWorldEvent(Promotion,Found,Receipt,Error)) return false;
+    TSharedPtr<FJsonObject> Payload;
+    FString Ruler,Before,After;
+    if (!Found || Receipt.EventId!=Promotion || Receipt.EventType!=TEXT("character.development_applied") ||
+        Receipt.WorldTick!=Tick || Receipt.PrimaryEntity!=CopyId ||
+        !Receipt.RelatedEntities.Contains(Copy.OwningRulerId) || Copy.CurrentRarity!=TEXT("MR") ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Receipt.PayloadJson),Payload) || !Payload ||
+        !Payload->TryGetStringField(TEXT("ruler_id"),Ruler) || Ruler!=Copy.OwningRulerId.ToString() ||
+        !Payload->TryGetStringField(TEXT("previous_rarity"),Before) || Before.IsEmpty() || FName(*Before)==TEXT("MR") ||
+        !Payload->TryGetStringField(TEXT("result_rarity"),After) || FName(*After)!=TEXT("MR"))
+    { Error=TEXT("World Fantasm acquisition requires this copy's exact promotion to Current Rarity MR."); return false; }
+
+    FOGManifestationWorldFantasmStateRecord State;
+    if (!Store.TryReadManifestationWorldFantasmState(CopyId,Found,State,Error)) return false;
+    if (Found)
+    {
+        if (State.UnlockedWorldTick<=Tick) return true;
+        Error=TEXT("Current Rarity MR promotion cannot predate the retained World Fantasm acquisition.");
+        return false;
+    }
+    auto* Library=UOGDefinitionLibrary::Get();
+    if (!Library || !Library->bDiscovered || Library->bDiscovering || Library->bPublishing)
+    { Error=TEXT("MR promotion requires the already published immutable Character Identity."); return false; }
+    auto* Source=Cast<UOGCharacterIdentityAsset>(Library->Resolve(TEXT("character_identity"),Copy.IdentityId));
+    if (!Source || Source->DefinitionId!=Copy.IdentityId || Source->Identity.IdentityId!=Copy.IdentityId ||
+        !Source->ValidateDefinition(Error))
+    { if (Error.IsEmpty()) Error=TEXT("MR promotion could not prove an immutable Character Origin Rarity."); return false; }
+    auto Lease=Library->AcquireConsumerInternal(TEXT("character_identity"),Copy.IdentityId,
+        Source,PackageHost,Error,false,true);
+    if (!Lease) return false;
+    for (const auto& Band:OriginGradeBands)
+        if (Band.Rarity==Source->Identity.OriginRarity)
+        { State.GradeId=FOGContentId(Band.Fantasm); break; }
+    if (!State.GradeId.IsValid())
+    { Error=TEXT("The immutable Origin Rarity has no established World Fantasm grade."); return false; }
+    State.ManifestationId=CopyId;
+    State.UnlockedWorldTick=State.UpdatedWorldTick=Tick;
+    // Acquisition grants the grade only, not a guessed battlefield expression.
+    return Store.UpsertManifestationWorldFantasmState(State,Error) &&
+        AppendHigherOrderHistory(Store,CopyId,TEXT("progression.world_fantasm_unlocked"),Tick,Tick,
+            State.GradeId,FOGContentId(),State.ExpressionProfileId,State.EvolutionStateJson,FString(),Error,Promotion);
 }
 
 bool FOGHigherOrderProgressionService::UnlockOrEvolveWorldFantasm(

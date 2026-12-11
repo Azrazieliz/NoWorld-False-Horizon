@@ -240,6 +240,12 @@ struct OFFLINEGAME_API FOGNarrativeChoiceView
     TArray<FString> MissingRequirements;
 };
 
+struct FOGNarrativeDialogueMenuEntry
+{
+    FOGContentId DialogueId;
+    FString DisplayName;
+};
+
 struct OFFLINEGAME_API FOGNarrativeConversationView
 {
     FString DisplayName;
@@ -283,6 +289,8 @@ public:
         const FOGEntityId& Subject, int64 WorldTick, bool& bExpired, FString& Error) const;
     bool ReadDialogue(const FOGNarrativeContext& Context, const FOGContentId& DialogueId,
         FOGNarrativeDialogueState& Out, FString& Error) const;
+    bool ListVisibleDialogues(const FOGNarrativeCatalog& Catalog, const FOGNarrativeContext& Context,
+        int64 WorldTick, TArray<FOGNarrativeDialogueMenuEntry>& Out, FString& Error) const;
     bool GetConversation(const FOGNarrativeCatalog& Catalog, const FOGNarrativeContext& Context,
         const FOGContentId& DialogueId, int64 WorldTick,
         FOGNarrativeConversationView& Out, FString& Error) const;

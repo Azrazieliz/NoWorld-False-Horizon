@@ -205,9 +205,9 @@ void UOGGate12NativeRulerWidget::BuildNarrativeJournal()
         }
         if (Narrative->HasOpenSubject())
         {
-            TArray<FOGNarrativeDialogueDefinition> Dialogues;
+            TArray<FOGNarrativeDialogueMenuEntry> Dialogues;
             if (!Narrative->ReadSubjectDialogues(Dialogues, Error)) AddMessage(Body, Error, 18, JournalWarning);
-            for (const FOGNarrativeDialogueDefinition& Dialogue : Dialogues)
+            for (const FOGNarrativeDialogueMenuEntry& Dialogue : Dialogues)
                 AddAction(Body, Dialogue.DisplayName, TEXT("narrative/dialogue/") + Dialogue.DialogueId.ToString());
         }
         if (Quests.IsEmpty()) AddMessage(Body, TEXT("No quests are available in your current history."), 19, JournalMuted);

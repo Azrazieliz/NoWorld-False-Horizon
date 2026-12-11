@@ -52,6 +52,8 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+    bool ValidatePreviewSource();
+    FSoftObjectPath PreviewClassPath;
     TUniquePtr<FOGDefinitionConsumerLease> PreviewDefinitionLease;
     UPROPERTY(VisibleAnywhere)
     TObjectPtr<USceneComponent> StageRoot;

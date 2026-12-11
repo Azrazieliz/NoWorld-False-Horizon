@@ -20,8 +20,8 @@ class EquipmentProficiencyAuthorityTests(unittest.TestCase):
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
         self.db.execute("PRAGMA foreign_keys=ON")
-        self.db.execute("CREATE TABLE entities(id TEXT PRIMARY KEY)")
-        self.db.execute("INSERT INTO entities(id) VALUES('wearer')")
+        self.db.execute("CREATE TABLE entities(id TEXT PRIMARY KEY, created_world_tick INTEGER)")
+        self.db.execute("INSERT INTO entities(id, created_world_tick) VALUES('wearer',0)")
         ddl = "CREATE TABLE IF NOT EXISTS entity_equipment_proficiency (" + (
             DDL.read_text(encoding="utf-8").split(
                 "CREATE TABLE IF NOT EXISTS entity_equipment_proficiency (", 1)[1].split(";", 1)[0])
@@ -48,6 +48,22 @@ class EquipmentProficiencyAuthorityTests(unittest.TestCase):
         self.assertIn("OGSQLiteExactInteger::InRange(Statement, 2, 0, MAX_int64)", self.read)
         self.assertIn("sqlite3_changes(Database) == 1", self.write)
         self.assertIn("Out.PracticeBefore.UpdatedWorldTick>Tick", ACTION.read_text(encoding="utf-8"))
+
+
+    def test_exact_owner_birth_is_a_write_lower_bound(self):
+        born = 9007199254740993
+        self.db.execute("UPDATE entities SET created_world_tick=?", (born,))
+        self.assertEqual(self.put(1, born - 1), 0)
+        self.assertEqual(self.put(1, born), 1)
+        self.db.execute("UPDATE entities SET created_world_tick=14.75")
+        self.assertEqual(self.put(2, born + 1), 0)
+
+    def test_bulk_projection_rejects_nonexact_value_and_chronology(self):
+        listing = self.read.split("::ListEquipmentProficienciesByOwner(", 1)[1]
+        listing = listing.split("::UpsertManifestationPresentationState(", 1)[0]
+        self.assertIn("OGSQLiteExactInteger::InRange(Statement, 1, 0, MAX_int64)", listing)
+        self.assertIn("OGSQLiteExactInteger::InRange(Statement, 3, 0, MAX_int64)", listing)
+        self.assertIn("Row.UpdatedWorldTick < sqlite3_column_int64(Statement, 5)", listing)
 
 
 if __name__ == "__main__":

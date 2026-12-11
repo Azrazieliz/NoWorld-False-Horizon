@@ -1621,6 +1621,60 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
     return Transaction.Commit();
 }
 
+namespace
+{
+bool ReviewDialogueVisibility(IOGWorldStore& Store, const FOGNarrativeDialogueDefinition& D,
+    const FOGNarrativeContext& C, int64 Tick, FOGNarrativeDialogueState& State,
+    const FOGNarrativeNodeDefinition*& Node, TArray<FString>& Missing, FString& Error)
+{
+    FString Stamp;
+    if (!ContextCheck(Store,C,true,Tick,Stamp,Missing,Error) ||
+        !SubjectCheck(Store,D.Subject,C,true,Tick,Stamp,Missing,Error)) return false;
+    FLocks Locks; bool LockFound = false; FOGProjectRecord BranchProject;
+    if (!LoadLocks(Store,C.RulerId,Locks,LockFound,BranchProject,Error) ||
+        !Conditions(Store,D.Conditions,C,Locks,Tick,Stamp,Missing,Error)) return false;
+    if (!Missing.IsEmpty()) return true;
+    FOGProjectRecord P; FString Hash;
+    if (!LoadDialogue(Store,C,D.DialogueId,State,P,Hash,Error)) return false;
+    if (State.bExists && Hash != DefinitionHash(D))
+    { Missing.Add(TEXT("Content changed; explicit save migration required.")); return true; }
+    const auto NodeId = State.bExists ? State.NodeId : D.EntryNodeId;
+    Node = D.Nodes.FindByPredicate([&](const auto& V){return V.NodeId == NodeId;});
+    if (!Node) Missing.Add(TEXT("Saved node is missing."));
+    else if (State.bExists && (State.bCompleted != Node->bTerminal || Tick < State.UpdatedWorldTick))
+        Missing.Add(TEXT("Saved node/status or world tick mismatch."));
+    return true;
+}
+}
+
+bool FOGNarrativeService::ListVisibleDialogues(const FOGNarrativeCatalog& Catalog,
+    const FOGNarrativeContext& C, int64 Tick, TArray<FOGNarrativeDialogueMenuEntry>& Out,
+    FString& Error) const
+{
+    Out.Reset(); Error.Reset();
+    if (Tick < 0 || !FOGNarrativeCatalog::Validate(Catalog,Error)) return false;
+    TArray<FOGNarrativeDialogueMenuEntry> Visible;
+    for (const FOGNarrativeDialogueDefinition& D : Catalog.Dialogues)
+    {
+        FOGNarrativeDialogueState State;
+        const FOGNarrativeNodeDefinition* Node = nullptr;
+        TArray<FString> Missing;
+        if (!ReviewDialogueVisibility(Store,D,C,Tick,State,Node,Missing,Error)) return false;
+        if (!Missing.IsEmpty()) continue;
+        if (!State.bExists)
+        {
+            FOGNarrativeCommand Command;
+            Command.Context = C; Command.ContentId = D.DialogueId;
+            Command.Kind = EOGNarrativeCommand::StartDialogue;
+            FOGNarrativePreview Quote; FString PreviewError;
+            if (!Preview(Catalog,Command,Tick,Quote,PreviewError) || !Quote.bCanApply) continue;
+        }
+        Visible.Add({D.DialogueId, D.DisplayName});
+    }
+    Out = MoveTemp(Visible);
+    return true;
+}
+
 bool FOGNarrativeService::GetConversation(const FOGNarrativeCatalog& Catalog, const FOGNarrativeContext& C,
     const FOGContentId& Id, int64 Tick, FOGNarrativeConversationView& Out, FString& Error) const
 {
@@ -1628,20 +1682,10 @@ bool FOGNarrativeService::GetConversation(const FOGNarrativeCatalog& Catalog, co
     if (Tick < 0 || !FOGNarrativeCatalog::Validate(Catalog,Error)) return false;
     const auto* D = Catalog.Dialogues.FindByPredicate([&](const auto& V){return V.DialogueId == Id;});
     if (!D) return Fail(Error,TEXT("dialogue"),TEXT("unknown authored conversation"));
-    FString Stamp; TArray<FString> Missing;
-    if (!ContextCheck(Store,C,true,Tick,Stamp,Missing,Error) || !SubjectCheck(Store,D->Subject,C,true,Tick,Stamp,Missing,Error)) return false;
-    FLocks Locks; bool LockFound = false; FOGProjectRecord BranchProject;
-    if (!LoadLocks(Store,C.RulerId,Locks,LockFound,BranchProject,Error) ||
-        !Conditions(Store,D->Conditions,C,Locks,Tick,Stamp,Missing,Error)) return false;
+    TArray<FString> Missing;
+    const FOGNarrativeNodeDefinition* N = nullptr;
+    if (!ReviewDialogueVisibility(Store,*D,C,Tick,Out.State,N,Missing,Error)) return false;
     if (!Missing.IsEmpty()) return Fail(Error,TEXT("dialogue"),FString::Join(Missing,TEXT("\n")));
-    FOGProjectRecord P; FString Hash;
-    if (!LoadDialogue(Store,C,Id,Out.State,P,Hash,Error)) return false;
-    if (Out.State.bExists && Hash != DefinitionHash(*D)) return Fail(Error,TEXT("dialogue"),TEXT("content changed; explicit save migration required"));
-    const auto NodeId = Out.State.bExists ? Out.State.NodeId : D->EntryNodeId;
-    const auto* N = D->Nodes.FindByPredicate([&](const auto& V){return V.NodeId == NodeId;});
-    if (!N) return Fail(Error,TEXT("dialogue"),TEXT("saved node is missing"));
-    if (Out.State.bExists && (Out.State.bCompleted != N->bTerminal || Tick < Out.State.UpdatedWorldTick))
-        return Fail(Error,TEXT("dialogue"),TEXT("saved node/status or world tick mismatch"));
     Out.DisplayName = D->DisplayName; Out.Text = N->Text;
     if (!Out.State.bExists || Out.State.bCompleted) return true; // Reading never starts or advances a scene.
     for (const auto& Choice : N->Choices)

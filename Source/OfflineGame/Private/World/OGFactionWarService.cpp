@@ -500,6 +500,17 @@ bool FOGFactionWarService::CreateWarFront(
         return false;
     }
 
+    FOGWorldEvent Event;
+    Event.EventId = FOGEntityId::NewId();
+    Event.EventType = TEXT("war.front_opened");
+    Event.WorldTick = WorldTick;
+    Event.PrimaryEntity = Front.FrontId;
+    Event.RelatedEntities.Add(Front.WarId);
+    if (Front.LocationId.IsValid()) Event.RelatedEntities.AddUnique(Front.LocationId);
+    if (Front.RealityId.IsValid()) Event.RelatedEntities.AddUnique(Front.RealityId);
+    Event.bChronicleEligible = true;
+    if (!Store.AppendWorldEvent(Event, OutError)) return false;
+
     if (!Store.CommitTransaction(OutError))
     {
         return false;
@@ -638,6 +649,11 @@ bool FOGFactionWarService::IssueWarOrder(
         {
             OutError =
                 TEXT("War order front does not belong to the parent War.");
+            return false;
+        }
+        if (Front.bHasEndWorldTick && WorldTick >= Front.EndWorldTick)
+        {
+            OutError = TEXT("New War orders cannot be issued on an ended front.");
             return false;
         }
     }
