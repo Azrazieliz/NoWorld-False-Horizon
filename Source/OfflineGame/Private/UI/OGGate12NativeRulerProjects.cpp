@@ -76,16 +76,7 @@ bool CanIssueProject(const FProjectOrdersRuntime& Runtime, const FOGEntityId& Ru
     return false;
 }
 
-bool RegisterProjectDeadline(FProjectOrdersRuntime& Runtime, FOGFoundationStrategicContext& Context,
-    const FOGProjectRecord& Project, FString& Error)
-{
-    if (Project.Status != EOGProjectStatus::Active) return true;
-    FOGWorldDirectorScheduleRecord Schedule;
-    return Runtime.Strategy->ScheduleDueAction(Context, Project.ProjectId, FName(TEXT("project")),
-            Runtime.Tick, Project.ResolveWorldTick, Schedule, Error) &&
-        Runtime.Clock->RegisterDueAction(Schedule.ScheduleId, FOGFoundationStrategicRuntime::DueResolverKey(),
-            Context.OwnerId, 0, 0, false, false, Error);
-}
+
 }
 
 void UOGGate12NativeRulerWidget::ClearTerritoryProjectReview()
@@ -102,43 +93,6 @@ void UOGGate12NativeRulerWidget::ResetTerritoryProjectOrders()
     ProjectOrdersTerritoryId = FOGEntityId();
     bProjectOrdersOpen = false;
     ProjectOrderFeedback.Reset();
-}
-
-void UOGGate12NativeRulerWidget::RestoreTerritoryProjectDeadlines(const UOGGate12RulerSessionSubsystem& Session)
-{
-    if (bProjectOrderInFlight) return;
-    TGuardValue<bool> InFlight(bProjectOrderInFlight, true);
-    FProjectOrdersRuntime Runtime(GetGameInstance());
-    if (!Runtime.IsReady()) return;
-
-    FString Error;
-    TArray<FOGProjectRecord> Orders;
-    if (!FOGProjectService(*Runtime.Store).ListOwnedProjects(Session.BoundRulerId, FOGEntityId(), Orders, Error))
-    {
-        UE_LOG(LogTemp, Warning, TEXT("Territory project restore: %s"), *Error);
-        return;
-    }
-
-    FOGFoundationStrategicContext Context;
-    Context.OwnerId = Session.BoundRulerId;
-    for (const FOGProjectRecord& Order : Orders)
-    {
-        if (Order.Status != EOGProjectStatus::Active) continue;
-        if (Runtime.Tick < Order.ResolveWorldTick)
-        {
-            if (RegisterProjectDeadline(Runtime, Context, Order, Error)) continue;
-        }
-        else
-        {
-            FOGFoundationStrategicCommand Command;
-            Command.Action = EOGFoundationStrategicAction::RefreshProject;
-            Command.SubjectId = Order.ProjectId;
-            Command.WorldTick = Runtime.Tick;
-            FOGFoundationStrategicCommandResult Result;
-            if (Runtime.Strategy->Execute(Context, Command, Result, Error)) continue;
-        }
-        UE_LOG(LogTemp, Warning, TEXT("Territory project restore: %s"), *Error);
-    }
 }
 
 void UOGGate12NativeRulerWidget::BuildTerritoryProjectOrders(const UOGGate12RulerSessionSubsystem& Session,
@@ -174,9 +128,13 @@ void UOGGate12NativeRulerWidget::BuildTerritoryProjectOrders(const UOGGate12Rule
         if (Orders.IsEmpty()) AddMessage(Content, TEXT("No orders have been issued here."), 16);
         for (const FOGProjectRecord& Project : Orders)
         {
+            const bool bPending = Project.Status == EOGProjectStatus::Active;
+            const int32 VisibleProgress = bPending ? FOGProjectService::ObservedPendingProgress(
+                Project.StartWorldTick, Project.ResolveWorldTick, Runtime.Tick, Project.ProgressBps) : Project.ProgressBps;
             AddMessage(Content, FString::Printf(TEXT("%s / %s / %.2f%%"),
                 *SavedOrderLabel(Project.PayloadJson, Project.ProjectTypeId),
-                ProjectStatus(Project.Status), Project.ProgressBps / 100.0), 17);
+                bPending && Runtime.Tick >= Project.ResolveWorldTick ? TEXT("Awaiting resolution") : ProjectStatus(Project.Status),
+                VisibleProgress / 100.0), 17);
             TArray<FOGProjectPhaseRecord> Phases;
             if (!Runtime.Store->ListProjectPhases(Project.ProjectId, Phases, Error))
             {
@@ -193,9 +151,12 @@ void UOGGate12NativeRulerWidget::BuildTerritoryProjectOrders(const UOGGate12Rule
                     if (FOGProjectPhasePlan::ReadFrom(Phase.PayloadJson, Plan, Error))
                         for (const FOGContentId& Role : Plan.RequiredAssignmentRoles) OpenRoles.Add(Role);
                 }
+                const bool bPendingPhase = bPending && (Phase.Status == TEXT("planned") || Phase.Status == TEXT("active"));
+                const int32 VisiblePhaseProgress = bPendingPhase ? FOGProjectService::ObservedPendingProgress(
+                    Phase.StartWorldTick, Phase.ResolveWorldTick, Runtime.Tick, Phase.ProgressBps) : Phase.ProgressBps;
                 AddMessage(Content, FString::Printf(TEXT("%s / %s / %.2f%%"),
                     *SavedOrderLabel(Phase.PayloadJson, Phase.PhaseId), *Phase.Status.ToString(),
-                    Phase.ProgressBps / 100.0), 15);
+                    VisiblePhaseProgress / 100.0), 15);
                 TSharedPtr<FJsonObject> Details;
                 FString Reason;
                 if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Phase.PayloadJson), Details) && Details)
@@ -459,32 +420,9 @@ void UOGGate12NativeRulerWidget::HandleTerritoryProjectAction(const FString& Act
     }
     else if (Action == TEXT("project-orders/refresh") || Action == TEXT("project-orders/toggle"))
     {
+        // Rebuild the read-only progress projection. Clock recovery owns
+        // persisted deadlines, including already-due orders and phases.
         ClearTerritoryProjectReview();
-        TArray<FOGProjectRecord> Orders;
-        if (FOGProjectService(*Runtime.Store).ListOwnedProjects(Context.OwnerId, Context.LocationId, Orders, Error))
-        {
-            TArray<FString> Warnings;
-            for (const FOGProjectRecord& Order : Orders)
-            {
-                if (Order.Status != EOGProjectStatus::Active && Order.Status != EOGProjectStatus::Completed)
-                    continue;
-                FString Warning;
-                FOGFoundationStrategicCommand Command;
-                Command.Action = EOGFoundationStrategicAction::RefreshProject;
-                Command.SubjectId = Order.ProjectId;
-                Command.WorldTick = Runtime.Tick;
-                FOGFoundationStrategicCommandResult Result;
-                FOGProjectRecord Current;
-                bool bFound = false;
-                if (!Runtime.Strategy->Execute(Context, Command, Result, Warning) ||
-                    !Runtime.Store->TryReadProject(Order.ProjectId, bFound, Current, Warning) || !bFound ||
-                    !RegisterProjectDeadline(Runtime, Context, Current, Warning))
-                {
-                    Warnings.Add(Warning.IsEmpty() ? TEXT("A saved order could not refresh.") : Warning);
-                }
-            }
-            ProjectOrderFeedback = FString::Join(Warnings, TEXT(" "));
-        }
     }
     if (!Error.IsEmpty()) ProjectOrderFeedback = Error;
     BuildCurrentPage();

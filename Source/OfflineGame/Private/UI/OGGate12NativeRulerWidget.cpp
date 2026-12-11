@@ -682,11 +682,7 @@ void UOGGate12NativeRulerWidget::RefreshFromCanonical()
         {
             if (!Session->RefreshCanonicalProjections(Error))
                 LastUiError = Error;
-            else
-            {
-                LastUiError.Reset();
-                RestoreTerritoryProjectDeadlines(*Session);
-            }
+            else LastUiError.Reset();
         }
         else if (!Error.IsEmpty())
         {

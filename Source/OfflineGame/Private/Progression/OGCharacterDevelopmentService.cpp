@@ -415,6 +415,23 @@ bool AddStatGrants(FOGCombatStats& Stats, const TMap<FName, FOGLargeNumber>& Gra
 }
 }
 
+namespace
+{
+bool RequireCanonicalDevelopmentBody(IOGWorldStore& Store, const FOGEntityId& ManifestationId,
+    const FOGCharacterManifestationRecord& Copy, FString& Error)
+{
+    bool Found = false;
+    FName Kind;
+    FString State;
+    int64 Revision = 0;
+    if (!Store.TryReadEntity(ManifestationId, Found, Kind, State, Revision, Error)) return false;
+    if (Found && Kind == TEXT("character_manifestation") && Copy.ManifestationId == ManifestationId)
+        return true;
+    Error = TEXT("Development requires an exact canonical Manifestation body.");
+    return false;
+}
+}
+
 bool FOGCharacterDevelopmentService::Preview(const FOGEntityId& RulerId,
     const FOGEntityId& ManifestationId, const FOGCharacterDevelopmentDefinition& D,
     FOGCharacterDevelopmentPreview& Out, FString& Error) const
@@ -441,6 +458,7 @@ bool FOGCharacterDevelopmentService::Preview(const FOGEntityId& RulerId,
     if (!Found || M.OwningRulerId != RulerId || M.IdentityId != D.IdentityId ||
         M.ActiveVersionId != D.VersionId || !M.IsLiveLifecycle())
     { Error = TEXT("Development choice does not belong to this active owned Manifestation."); return false; }
+    if (!RequireCanonicalDevelopmentBody(Store, ManifestationId, M, Error)) return false;
     FOGManifestationReinforcementRecord R;
     if (!Store.TryReadManifestationReinforcement(ManifestationId, Found, R, Error)) return false;
     if (!Found) R.ManifestationId = ManifestationId;
@@ -852,6 +870,7 @@ bool FOGCharacterDevelopmentService::ProjectCombatUnit(FOGCombatUnitState& Unit,
     if (M.IdentityId != Unit.IdentityId || M.ActiveVersionId != Unit.SkillSet.CurrentForm ||
         !M.IsLiveLifecycle())
     { Error = TEXT("Combat snapshot does not match the current active Manifestation."); return false; }
+    if (!RequireCanonicalDevelopmentBody(Store, Unit.UnitEntityId, M, Error)) return false;
     const FOGCombatStats Base = Unit.bHasDevelopmentStatProjection ? Unit.DevelopmentBaseStats : Unit.Stats;
     FOGCombatStats Developed = Base;
     if (!ApplyEarnedStats(Unit.UnitEntityId, Developed, Error)) return false;

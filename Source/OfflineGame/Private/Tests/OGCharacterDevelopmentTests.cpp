@@ -85,6 +85,24 @@ bool FOGCharacterDevelopmentTransactionTest::RunTest(const FString& Parameters)
     if (!TestTrue(TEXT("Preview owned upgrade"), Service.Preview(F.Ruler, F.CopyA, D, Quote, F.Error))) return false;
     TestTrue(TEXT("Resources satisfy authored cost"), Quote.bCanApply);
     TestEqual(TEXT("Exact cost preview"), Quote.Costs[0].Balance, int64(500));
+    if (!TestTrue(TEXT("Retag stored body to emulate a legacy mismatch"),
+        F.Store.UpsertEntity(F.CopyA, TEXT("character"), 0, TEXT("{}"), F.Error))) return false;
+    FOGCharacterDevelopmentPreview Mismatched;
+    TestFalse(TEXT("Retained ownership alone cannot preview another physical entity kind"),
+        Service.Preview(F.Ruler, F.CopyA, D, Mismatched, F.Error));
+    bool InvalidApplied = false;
+    TestFalse(TEXT("An older confirmation cannot spend resources on a mismatched physical entity"),
+        Service.Apply(F.Ruler, F.CopyA, D, Quote.ConfirmationToken, FOGEntityId::NewId(), 1, InvalidApplied, F.Error));
+    FOGCombatUnitState MismatchedCombat;
+    MismatchedCombat.UnitEntityId = F.CopyA;
+    MismatchedCombat.IdentityId = F.Identity;
+    MismatchedCombat.SkillSet.CurrentForm = F.Version;
+    TestFalse(TEXT("Retained development cannot contribute to a mismatched combat entity"),
+        Service.ProjectCombatUnit(MismatchedCombat, F.Error));
+    if (!TestTrue(TEXT("Restore actual canonical Manifestation kind"),
+        F.Store.UpsertEntity(F.CopyA, TEXT("character_manifestation"), 0, TEXT("{}"), F.Error)) ||
+        !TestTrue(TEXT("Review the restored exact body"), Service.Preview(F.Ruler, F.CopyA, D, Quote, F.Error)))
+        return false;
     const FOGEntityId Request = FOGEntityId::NewId();
     bool Already = false;
     TestFalse(TEXT("Another ruler cannot spend the owner's resources"),

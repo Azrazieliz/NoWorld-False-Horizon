@@ -242,6 +242,8 @@ bool FOGFoundationStrategicRuntime::ExecuteInternal(FOGFoundationStrategicContex
         break;
     case EOGFoundationStrategicAction::RefreshProject:
     {
+        if (!Context.bDiagnostic && !bValidatedStrategicDeadline)
+            return Fail(Error, TEXT("Project settlement belongs to its canonical Director deadline."));
         FOGProjectRecord Before, After;
         if (!CheckOwnedProject(Store, Context.OwnerId, C.SubjectId, Before, Error)) return false;
         TArray<FOGEntityId> PhaseReceipts;
@@ -601,7 +603,8 @@ TArray<FOGFoundationStrategicMenuEntry> FOGFoundationStrategicRuntime::GetMenuEn
     { Entries.Add({ Action, Label, bReady, bReady ? FString() : FString(Reason) }); };
     Add(EOGFoundationStrategicAction::StartProject, TEXT("Start construction Project"), C.OwnerId.IsValid() && C.LocationId.IsValid(), TEXT("Select owner and Location; an authored Project definition is required."));
     Add(EOGFoundationStrategicAction::StartDispatch, TEXT("Dispatch exploration party"), C.OwnerId.IsValid(), TEXT("Select an owner and actual party participants."));
-    Add(EOGFoundationStrategicAction::RefreshProject, TEXT("Refresh Project progress"), !C.ProjectIds.IsEmpty(), TEXT("No selected canonical Project."));
+    Add(EOGFoundationStrategicAction::RefreshProject, TEXT("Diagnostic: refresh Project progress"),
+        C.bDiagnostic && !C.ProjectIds.IsEmpty(), TEXT("Production Projects settle through their canonical deadlines."));
     Add(EOGFoundationStrategicAction::ResolveDispatch, TEXT("Resolve due Dispatch"), C.bDiagnostic && !C.DispatchIds.IsEmpty(), TEXT("Resolution requires an authored mission resolver."));
     Add(EOGFoundationStrategicAction::ActivateCore, TEXT("Activate awakened Domain Core"), C.CoreId.IsValid(), TEXT("Select an awakened controlled Core."));
     Add(EOGFoundationStrategicAction::ReclaimClaim, TEXT("Reclaim displaced Territory"), C.ClaimId.IsValid(), TEXT("Select a displaced owned claim."));
@@ -1082,6 +1085,17 @@ bool FOGFoundationStrategicRuntime::ResolveDueAction(IOGWorldStore& Store,
         return Fail(Error, TEXT("Strategic schedule contains invalid entity IDs."));
     FOGFoundationStrategicContext Context; Context.OwnerId = FOGEntityId(OwnerGuid);
     Context.bDiagnostic = Context.OwnerId == DiagnosticOwner();
+    if (!Context.bDiagnostic && !Store.IsWriteTransactionActive())
+        return Fail(Error, TEXT("A production deadline requires the owning World Clock transaction."));
+    FOGWorldDirectorScheduleRecord Canonical;
+    bool bScheduleFound = false;
+    FOGWorldEvent Activation;
+    if (!Store.TryReadWorldDirectorSchedule(Schedule.ScheduleId, bScheduleFound, Canonical, Error)) return false;
+    if (!bScheduleFound || Canonical.ContentId != Schedule.ContentId ||
+        Canonical.DecisionProvenanceJson != Schedule.DecisionProvenanceJson ||
+        Canonical.ScheduledStartWorldTick != Schedule.ScheduledStartWorldTick)
+        return Fail(Error, TEXT("Strategic deadline no longer matches its canonical Director record."));
+    if (!FOGWorldDirectorService(Store).ReadCanonicalActivation(Canonical, ObservedTick, Activation, Error)) return false;
     FOGFoundationStrategicCommand C; C.SubjectId = FOGEntityId(SubjectGuid);
     C.WorldTick = Schedule.ScheduledStartWorldTick;
     if (Schedule.ContentId != StrategicDueContent(FName(*Kind), C.SubjectId, C.WorldTick))
@@ -1108,7 +1122,7 @@ bool FOGFoundationStrategicRuntime::ResolveDueAction(IOGWorldStore& Store,
     }
     else return Fail(Error, TEXT("No strategic due resolver is registered for this kind."));
     FOGFoundationStrategicCommandResult Result;
-    if (!FOGFoundationStrategicRuntime(Store).Execute(Context, C, Result, Error)) return false;
+    if (!FOGFoundationStrategicRuntime(Store).ExecuteInternal(Context, C, Result, Error, true)) return false;
     auto Outcome = MakeShared<FJsonObject>(); Outcome->SetStringField(TEXT("subject_id"), C.SubjectId.ToString());
     Outcome->SetStringField(TEXT("action_kind"), Kind); Outcome->SetBoolField(TEXT("offline"), bOffline);
     Outcome->SetBoolField(TEXT("changed"), Result.bChanged); Outcome->SetBoolField(TEXT("idempotent_replay"), !Result.bChanged);

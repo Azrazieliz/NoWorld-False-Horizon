@@ -374,7 +374,6 @@ private:
     void BuildTerritoryProjectOrders(const UOGGate12RulerSessionSubsystem& Session,
         const FOGTerritorySummaryViewModel& Holding);
     void HandleTerritoryProjectAction(const FString& Action, UOGGate12RulerSessionSubsystem& Session);
-    void RestoreTerritoryProjectDeadlines(const UOGGate12RulerSessionSubsystem& Session);
     void ClearTerritoryProjectReview();
     void ResetTerritoryProjectOrders();
     void BuildNav();

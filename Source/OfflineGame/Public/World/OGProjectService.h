@@ -19,6 +19,9 @@ public:
     {
     }
 
+    /** Lazy display only; never credits completion or runs a phase at/after its deadline. */
+    static int32 ObservedPendingProgress(int64 Start, int64 Due, int64 Tick, int32 StoredBps);
+
     bool StartProject(
         const FOGEntityId& OwnerEntityId,
         const FOGEntityId& LocationId,

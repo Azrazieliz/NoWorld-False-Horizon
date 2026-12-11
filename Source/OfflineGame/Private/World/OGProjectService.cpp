@@ -446,6 +446,15 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
 }
 
 
+int32 FOGProjectService::ObservedPendingProgress(int64 Start, int64 Due, int64 Tick, int32 StoredBps)
+{
+    if (Tick < Start) return 0;
+    if (Tick >= Due) return StoredBps; // Only the owning timer can settle.
+    int32 Progress = StoredBps;
+    FString Error;
+    return ProjectProgressAt(Start, Due, Tick, Progress, Error) ? Progress : StoredBps;
+}
+
 bool FOGProjectService::StartProject(
     const FOGEntityId& OwnerEntityId,
     const FOGEntityId& LocationId,
