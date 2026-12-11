@@ -38,8 +38,8 @@ class TerritoryAuthorityAtomicityTests(unittest.TestCase):
                             ("main", "territory"), ("holding", "territory")))
             db.executemany("INSERT INTO locations(location_entity_id,kind) VALUES (?,'region')",
                            (("home",), ("elsewhere",)))
-            db.execute(territory_sql, ("main", "ruler", "home", 1, 0, "controlled"))
-            db.execute(territory_sql, ("holding", "ruler", "elsewhere", 0, 0, "controlled"))
+            db.execute(territory_sql, ("main", "ruler", "home", 1, 0, "controlled", 0))
+            db.execute(territory_sql, ("holding", "ruler", "elsewhere", 0, 0, "controlled", 0))
             db.commit()
             db.execute("BEGIN IMMEDIATE")
             db.execute(entity_sql, ("unrelated", "ruler", 2, "{}"))
@@ -49,7 +49,7 @@ class TerritoryAuthorityAtomicityTests(unittest.TestCase):
                     db.execute("SAVEPOINT territory_write")
                 try:
                     db.execute(entity_sql, (identifier, "territory", 2, "{}"))
-                    db.execute(territory_sql, (identifier, "ruler", "elsewhere", 1, 0, "controlled"))
+                    db.execute(territory_sql, (identifier, "ruler", "elsewhere", 1, 0, "controlled", 2))
                 except sqlite3.IntegrityError as error:
                     self.assertIn("UNIQUE", str(error))
                     if always_opens_frame:
@@ -64,6 +64,25 @@ class TerritoryAuthorityAtomicityTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT territory_entity_id,is_main FROM territories "
                                         "ORDER BY territory_entity_id").fetchall(),
                              [("holding", 0), ("main", 1)])
+
+    def test_exact_owner_site_and_territory_must_exist_and_identity_cannot_be_substituted(self):
+        with sqlite3.connect(":memory:") as db:
+            db.execute("PRAGMA foreign_keys=ON")
+            for path in sorted((ROOT / "Database" / "Migrations").glob("*.sql")):
+                db.executescript(path.read_text(encoding="utf-8"))
+            territory = writer("OGSQLiteWorldStore.Territory.cpp", "UpsertTerritory")
+            sql = statement(territory)
+            born = 2**53 + 1
+            db.executemany("INSERT INTO entities(id,kind,created_world_tick) VALUES (?,?,?)",
+                           (("ruler","ruler",born),("site","location",born+1),("holding","territory",born-1)))
+            db.execute("INSERT INTO locations(location_entity_id,kind) VALUES ('site','region')")
+            self.assertEqual(db.execute(sql, ("holding","ruler","site",0,0,"controlled",born-2)).rowcount,0)
+            self.assertEqual(db.execute(sql, ("holding","ruler","site",0,0,"controlled",born)).rowcount,0)
+            self.assertEqual(db.execute(sql, ("holding","ruler","site",0,0,"controlled",born+1)).rowcount,1)
+            self.assertIn("bRootFound || Root.LatestGeometryWorldTick > CreatedWorldTick",territory)
+            self.assertLess(territory.index('ExistingKind != TEXT("territory")'),territory.index("if (!UpsertEntity("))
+            self.assertIn('bEntityFound ? ExistingState : TEXT("{}")',territory)
+
 
 
 if __name__ == "__main__":

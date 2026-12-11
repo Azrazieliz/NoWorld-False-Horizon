@@ -782,6 +782,8 @@ bool FOGCombatActionJournal::BuildWorldRuntimeEvent(const FOGTurnBattleState& Be
         Proof->SetStringField(TEXT("boss_completed_skill_sequence_exact"),LexToString(W.BossCompletionSequence));
         Proof->SetStringField(TEXT("previous_phase_start_sequence_exact"),LexToString(W.PreviousPhaseStartSequence));
         Proof->SetStringField(TEXT("next_phase_start_sequence_exact"),LexToString(W.NextPhaseStartSequence));
+        if (W.bRequestedByNamedSkillCompletion)
+            Proof->SetBoolField(TEXT("requested_by_named_skill_completion"),true);
         Payload->SetObjectField(TEXT("phase_transition"),Proof);
         Related.AddUnique(W.BossUnitId);
     }

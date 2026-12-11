@@ -17,6 +17,7 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     if (!IsInGameThread() || !bSubmittingNativeAction || !OwnedLuminousTurnBattle ||
         !WorldStore || !WorldStore->IsOpen() || WorldStore->IsWriteTransactionActive())
     { Error=TEXT("Canonical World combat requires its own live action transaction."); return false; }
+    const int64 FirstSequence=OwnedLuminousTurnBattle->GetLog().GetNextSequence();
     FOGTurnBattle Candidate=*OwnedLuminousTurnBattle;
     if (!WorldStore->BeginTransaction(Error)) return false;
     auto Fail=[&](){FString Ignored; WorldStore->RollbackTransaction(Ignored); return false;};
@@ -47,7 +48,7 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     if (!FOGCombatActionJournal::BuildWorldRuntimeEvent(Before,Candidate.GetState(),Candidate.GetLastNativeReactions(),
         ActiveCombatRulerId,GetCanonicalWorldTick(),Operation,Cause,StepIndex,Casts,Event,Error,PhaseWitness)) return Fail();
     FOGNativeBattleOutcome Outcome;
-    if (!AttachCanonicalCombatEvidence(Candidate,OwnedLuminousTurnBattle->GetLog().GetNextSequence(),Event,Error) ||
+    if (!AttachCanonicalCombatEvidence(Candidate,FirstSequence,Event,Error) ||
         !WorldStore->AppendWorldEvent(Event,Error) ||
         !FOGCombatVitalityService(*WorldStore).Commit(Before,Candidate.GetState(),ActiveCombatRulerId,Event,Error) ||
         (Candidate.GetState().Status==EOGTurnBattleStatus::Completed &&
@@ -57,6 +58,7 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     *OwnedLuminousTurnBattle=MoveTemp(Candidate); LastNativeBattleOutcome=MoveTemp(Outcome); LastNativeBattleReceipt=Event.EventId;
     const auto State=OwnedLuminousTurnBattle->GetState(); const auto Reactions=OwnedLuminousTurnBattle->GetLastNativeReactions();
     SetCommittedNativeCombatProvenance(Event,State,Cause);
+    if (Operation!=TEXT("combat.world_mode_changed")) QueueCommittedAuthoredPhaseRequest(Event,FirstSequence);
     if (Operation==TEXT("combat.world_cast_started") && Cause) CommittedNativeActionIds.Add(Cause->ActionId);
     for (const auto& R:Reactions) if (R.bExecuted) CommittedNativeActionIds.Add(R.Action.ActionId);
     for (auto It=NativeWorldCastRequests.CreateIterator();It;++It)
@@ -71,12 +73,77 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     ReleaseCompletedEncounterDefinitions();
     return true;
 }
+bool UOGGameCoreSubsystem::FindCommittedAuthoredPhaseRequest(const FOGTurnBattle& Battle,
+    const FOGEntityId& Receipt,int64 FirstSequence,FAuthoredPhaseRequest& Request) const
+{
+    const auto& State=Battle.GetState();
+    if (!Receipt.IsValid() || State.Status!=EOGTurnBattleStatus::Running ||
+        FirstSequence<0 || FirstSequence>=Battle.GetLog().GetNextSequence()) return false;
+    const auto* Library=UOGDefinitionLibrary::Get();
+    const auto* Plan=Library && State.EncounterDefinitionId.IsValid()?
+        Cast<UOGNativeEncounterDefinition>(Library->Resolve(TEXT("encounter"),State.EncounterDefinitionId)):nullptr;
+    if (!Plan) return false;
+    TOptional<FAuthoredPhaseRequest> Out;
+    for (const auto& Edge:Plan->CombatPhaseEdges)
+    {
+        if (!Edge.bRequestOnNamedSkillCompletion) continue;
+        EOGCombatExecutionMode Target;
+        FOGCombatPhaseTransitionWitness Witness;
+        FString Ignored;
+        if (!ResolveOwnedCombatPhaseEdge(Battle,Edge.EdgeId,Target,Ignored,&Witness) ||
+            Witness.BossCompletionSequence<FirstSequence ||
+            Witness.BossCompletionSequence>=Battle.GetLog().GetNextSequence()) continue;
+        if (Out.IsSet()) return false; // No priority is implied by content or iteration order.
+        Out=FAuthoredPhaseRequest{State.BattleId,Receipt,Witness.BossUnitId,Witness.EdgeId,Witness.CompletedSkillId,
+            FirstSequence,Witness.BossCompletionSequence,Witness.PreviousPhaseStartSequence};
+    }
+    if (!Out.IsSet()) return false;
+    Request=Out.GetValue();
+    return true;
+}
+
+void UOGGameCoreSubsystem::QueueCommittedAuthoredPhaseRequest(const FOGWorldEvent& Event,int64 FirstSequence)
+{
+    PendingAuthoredPhaseRequest.Reset();
+    FAuthoredPhaseRequest Request;
+    if (OwnedLuminousTurnBattle && LastNativeBattleReceipt==Event.EventId &&
+        FindCommittedAuthoredPhaseRequest(*OwnedLuminousTurnBattle,Event.EventId,FirstSequence,Request))
+        PendingAuthoredPhaseRequest=Request;
+}
+
+// Called after the accepted action's mutation and presentation callbacks
+// unwind. An unsettled, stale or ambiguous request is never retried.
+void UOGGameCoreSubsystem::DispatchCommittedAuthoredPhaseRequest()
+{
+    if (!PendingAuthoredPhaseRequest.IsSet()) return;
+    const auto Request=PendingAuthoredPhaseRequest.GetValue();
+    PendingAuthoredPhaseRequest.Reset();
+    FString Ignored;
+    SetOwnedCombatExecutionModeInternal(Request.Edge,&Request,Ignored);
+}
+
 bool UOGGameCoreSubsystem::SetOwnedCombatExecutionMode(const FOGContentId& PhaseEdgeId,FString& Error)
+{
+    return SetOwnedCombatExecutionModeInternal(PhaseEdgeId,nullptr,Error);
+}
+bool UOGGameCoreSubsystem::SetOwnedCombatExecutionModeInternal(const FOGContentId& PhaseEdgeId,
+    const FAuthoredPhaseRequest* Request,FString& Error)
 {
     Error.Reset();
     if (!IsInGameThread() || bSubmittingNativeAction || !bCoreReady || bReleasingCanonicalRuntime || !OwnedLuminousTurnBattle)
     { Error=TEXT("No live canonical encounter is available."); return false; }
     if (bNativeRecoveryAwaitingWorld) { Error=TEXT("Recovered World encounter is reconnecting its native bodies."); return false; }
+    const auto StillAuthorized=[&](const FOGTurnBattle& Battle)
+    {
+        if (!Request) return true;
+        FAuthoredPhaseRequest Current;
+        return LastNativeBattleReceipt==Request->Receipt &&
+            FindCommittedAuthoredPhaseRequest(Battle,Request->Receipt,Request->FirstSequence,Current) &&
+            Current.Battle==Request->Battle && Current.Edge==Request->Edge && Current.Boss==Request->Boss &&
+            Current.Skill==Request->Skill && Current.Completion==Request->Completion && Current.Phase==Request->Phase;
+    };
+    if (!StillAuthorized(*OwnedLuminousTurnBattle))
+    { Error=TEXT("Authored phase request no longer owns its original committed completion."); return false; }
     EOGCombatExecutionMode RequestedMode;
     if (!ResolveOwnedCombatPhaseEdge(*OwnedLuminousTurnBattle,PhaseEdgeId,RequestedMode,Error)) return false;
     const auto Encounter=OwnedLuminousTurnBattle->GetState().BattleId;
@@ -90,6 +157,8 @@ bool UOGGameCoreSubsystem::SetOwnedCombatExecutionMode(const FOGContentId& Phase
             OwnedLuminousTurnBattle->GetState().Status!=EOGTurnBattleStatus::Running)
         { Error=TEXT("The original World phase ended while settling its gameplay clock."); return false; }
     }
+    if (!StillAuthorized(*OwnedLuminousTurnBattle))
+    { Error=TEXT("Authored phase request lost its original receipt while settling the clock."); return false; }
     if (!CanSetOwnedCombatExecutionMode(PhaseEdgeId,Error)) return false;
     TGuardValue<bool> Guard(bSubmittingNativeAction,true);
     FOGCombatPhaseTransitionWitness PhaseWitness;
@@ -97,7 +166,10 @@ bool UOGGameCoreSubsystem::SetOwnedCombatExecutionMode(const FOGContentId& Phase
         [&](FOGTurnBattle& Candidate,FString& E)
         {
             EOGCombatExecutionMode Target;
+            if (!StillAuthorized(Candidate))
+            { E=TEXT("Authored phase request changed inside the canonical transaction."); return false; }
             if (!ResolveOwnedCombatPhaseEdge(Candidate,PhaseEdgeId,Target,E,&PhaseWitness)) return false;
+            PhaseWitness.bRequestedByNamedSkillCompletion=Request!=nullptr;
             if (Target!=RequestedMode) { E=TEXT("Authored transition changed before commit."); return false; }
             if (!Candidate.SetExecutionMode(Target,E)) return false;
             PhaseWitness.NextPhaseStartSequence=Candidate.NativePhaseStartSequence;
@@ -255,6 +327,7 @@ bool UOGGameCoreSubsystem::TickWorldCombat(float)
             if (Error!=LastWorldCombatClockError) UE_LOG(LogTemp,Warning,TEXT("Native World recovery waits: %s"),*Error);
             LastWorldCombatClockError=Error; return true;
         }
+        DispatchCommittedAuthoredPhaseRequest();
         if (!AdvanceOwnedWorldCombatTime(Error))
         {
             if (Error!=LastWorldCombatClockError)

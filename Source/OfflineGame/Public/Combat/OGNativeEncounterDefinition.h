@@ -75,6 +75,8 @@ struct OFFLINEGAME_API FOGEncounterCombatPhaseEdge
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId BossIdentityId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId BossVersionId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId CompletedSkillId;
+    /** Original encounter explicitly requests this edge on that skill's committed completion. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRequestOnNamedSkillCompletion=false;
 };
 
 UCLASS(BlueprintType)

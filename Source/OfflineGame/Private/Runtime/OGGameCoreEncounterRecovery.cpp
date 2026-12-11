@@ -682,6 +682,14 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
                 Edge->BossVersionId!=Boss->SkillSet.CurrentForm || Edge->To!=State.ExecutionMode ||
                 BeforeMode!=static_cast<uint8>(Edge->From) || AfterMode!=static_cast<uint8>(Edge->To))
                 return InvalidPhase();
+            if ((*Proof)->HasField(TEXT("requested_by_named_skill_completion")))
+            {
+                bool Requested=false;
+                if (!(*Proof)->HasTypedField<EJson::Boolean>(TEXT("requested_by_named_skill_completion")) ||
+                    !(*Proof)->TryGetBoolField(TEXT("requested_by_named_skill_completion"),Requested) ||
+                    !Requested || !Edge->bRequestOnNamedSkillCompletion)
+                    return InvalidPhase();
+            }
             // The live edge cannot choose between two copies with the exact
             // authored Identity and Version, even if only one has a receipt.
             if (State.Units.ContainsByPredicate([&](const auto& Other)

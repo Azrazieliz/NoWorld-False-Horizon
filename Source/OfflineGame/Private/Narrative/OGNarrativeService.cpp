@@ -154,13 +154,61 @@ FString AcceptanceBaselineFingerprint(const FOGNarrativeQuestState& State)
     }
     return Digest(Stamp);
 }
+FString QuestCreditFingerprint(const FOGNarrativeQuestState& State)
+{
+    FString Stamp;
+    Part(Stamp,TEXT("noworld.quest_credit.v1"));
+    TArray<FOGContentId> Keys;
+    State.CreditedEvents.GetKeys(Keys);
+    Keys.Sort([](const auto& A,const auto& B){return A.Value<B.Value;});
+    Part(Stamp,LexToString(Keys.Num()));
+    for (const auto& Key:Keys)
+    {
+        Part(Stamp,Key.ToString());
+        TArray<FString> Events;
+        for (const auto& Event:State.CreditedEvents.FindChecked(Key)) Events.Add(Event.ToString());
+        Events.Sort();
+        Part(Stamp,LexToString(Events.Num()));
+        for (const auto& Event:Events) Part(Stamp,Event);
+    }
+    return Digest(Stamp);
+}
+bool VerifyQuestCreditReceipt(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGContentId& Quest,
+    const FOGNarrativeQuestState& State,const FOGProjectRecord& P,const FObject& Root,FString& Error)
+{
+    if (!Root->HasField(TEXT("quest_credit_event_id"))) return true;
+    FString IdText; FGuid Guid;
+    if (!Root->TryGetStringField(TEXT("quest_credit_event_id"),IdText) ||
+        !FGuid::ParseExact(IdText,EGuidFormats::DigitsWithHyphens,Guid) || !Guid.IsValid())
+        return Fail(Error,TEXT("quest credit"),TEXT("invalid committed credit identity"));
+    const FOGEntityId CreditId(Guid);
+    bool Found=false;
+    FOGWorldEvent Receipt;
+    if (!Store.TryReadWorldEvent(CreditId,Found,Receipt,Error)) return false;
+    FObject Evidence;
+    FString Schema, Kind, Content, Subject, CreditHash, Hash, Token;
+    const auto ExpectedKind=State.bCompleted ? EOGNarrativeCommand::CompleteQuest : EOGNarrativeCommand::AdvanceQuest;
+    if (!Found || Receipt.EventId!=CreditId || Receipt.EventType!=NarrativeReceiptType ||
+        Receipt.PrimaryEntity!=Ruler || Receipt.WorldTick<P.StartWorldTick || Receipt.WorldTick>P.ResolveWorldTick ||
+        (!State.bFailed && Receipt.WorldTick!=P.ResolveWorldTick) ||
+        !ReadObject(Receipt.PayloadJson,Evidence,Error) ||
+        !Evidence->TryGetStringField(TEXT("schema"),Schema) || !IsNarrativeReceiptSchema(Schema) ||
+        !Evidence->TryGetStringField(TEXT("kind"),Kind) || Kind!=LexToString(static_cast<int32>(ExpectedKind)) ||
+        !Evidence->TryGetStringField(TEXT("content_id"),Content) || Content!=Quest.ToString() ||
+        !Evidence->TryGetStringField(TEXT("quest_credit_subject_id"),Subject) || Subject!=State.SubjectId.ToString() ||
+        !Evidence->TryGetStringField(TEXT("quest_credit_hash"),CreditHash) || CreditHash!=QuestCreditFingerprint(State) ||
+        !Evidence->TryGetStringField(TEXT("command_hash"),Hash) || Hash.IsEmpty() ||
+        !Evidence->TryGetStringField(TEXT("confirmation_token"),Token) || Token.IsEmpty())
+        return Fail(Error,TEXT("quest credit"),TEXT("saved credits differ from the committed quest outcome"));
+    return true;
+}
 bool LoadQuest(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGContentId& Id,
     FOGNarrativeQuestState& Out, FOGProjectRecord& P, FString& Definition, FString& Error)
 {
     Out = FOGNarrativeQuestState(); FObject Root;
     if (!Load(Store,Ruler,TEXT("quest"),Id,FOGEntityId(),Out.bExists,P,Root,Error)) return false;
     if (!Out.bExists) return true;
-    if (!Fields(Root,{TEXT("schema"),TEXT("content_id"),TEXT("definition_hash"),TEXT("subject_id"),TEXT("completed"),TEXT("objectives"),TEXT("acceptance_baseline"),TEXT("acceptance_event_id"),TEXT("completion_event_id"),TEXT("closure_event_id")},TEXT("quest state"),Error) ||
+    if (!Fields(Root,{TEXT("schema"),TEXT("content_id"),TEXT("definition_hash"),TEXT("subject_id"),TEXT("completed"),TEXT("objectives"),TEXT("acceptance_baseline"),TEXT("acceptance_event_id"),TEXT("completion_event_id"),TEXT("quest_credit_event_id"),TEXT("closure_event_id")},TEXT("quest state"),Error) ||
         !SavedIdentity(Root,Id,Out.SubjectId,Definition,Error) || !Root->HasField(TEXT("completed")) ||
         !Boolean(Root,TEXT("completed"),Out.bCompleted,TEXT("quest state"),Error)) return Fail(Error,TEXT("quest state"),TEXT("invalid saved quest fields"));
     FString AcceptedBaselineHash;
@@ -255,6 +303,7 @@ bool LoadQuest(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGContentI
             !Evidence->TryGetStringField(TEXT("confirmation_token"),Token) || Token.IsEmpty())
             return Fail(Error,TEXT("quest completion"),TEXT("saved quest has no matching completion command receipt"));
     }
+    if (!VerifyQuestCreditReceipt(Store,Ruler,Id,Out,P,Root,Error)) return false;
     Out.StartedWorldTick = P.StartWorldTick; Out.UpdatedWorldTick = P.ResolveWorldTick; return true;
 }
 bool LoadDialogue(IOGWorldStore& Store, const FOGNarrativeContext& Context, const FOGContentId& Id,
@@ -1289,6 +1338,8 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
         if (Accepted.IsValid()) Root->SetStringField(TEXT("acceptance_event_id"),Accepted.ToString());
         if (Command.Kind==EOGNarrativeCommand::CompleteQuest)
             Root->SetStringField(TEXT("completion_event_id"),RequestId.ToString());
+        if (Command.Kind==EOGNarrativeCommand::AdvanceQuest || Command.Kind==EOGNarrativeCommand::CompleteQuest)
+            Root->SetStringField(TEXT("quest_credit_event_id"),RequestId.ToString());
         const int32 Progress = State.bCompleted ? 10000 : static_cast<int32>(Completed * 10000 / Required);
         if (!Save(Store,C,TEXT("quest"),Q->QuestId,FOGEntityId(),Root,Tick,State.bCompleted,Progress,Error)) return false;
     }
@@ -1354,6 +1405,11 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
     }
     if (Command.Kind==EOGNarrativeCommand::AcceptQuest)
         Receipt->SetStringField(TEXT("acceptance_baseline_hash"),AcceptanceBaselineFingerprint(Quote.Quest));
+    if (Command.Kind==EOGNarrativeCommand::AdvanceQuest || Command.Kind==EOGNarrativeCommand::CompleteQuest)
+    {
+        Receipt->SetStringField(TEXT("quest_credit_subject_id"),Quote.Quest.SubjectId.ToString());
+        Receipt->SetStringField(TEXT("quest_credit_hash"),QuestCreditFingerprint(Quote.Quest));
+    }
     FArray Changes;
     for (const auto& R : Quote.Resources)
     {

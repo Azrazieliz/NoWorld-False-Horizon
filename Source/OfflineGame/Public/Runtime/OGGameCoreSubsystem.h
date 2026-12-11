@@ -388,6 +388,18 @@ private:
         const FOGCombatPhaseTransitionWitness* PhaseWitness=nullptr);
     bool ResolveOwnedCombatPhaseEdge(const FOGTurnBattle& Battle,const FOGContentId& PhaseEdgeId,
         EOGCombatExecutionMode& OutMode,FString& Error,FOGCombatPhaseTransitionWitness* OutWitness=nullptr) const;
+    struct FAuthoredPhaseRequest
+    {
+        FOGEntityId Battle,Receipt,Boss;
+        FOGContentId Edge,Skill;
+        int64 FirstSequence=-1,Completion=-1,Phase=-1;
+    };
+    TOptional<FAuthoredPhaseRequest> PendingAuthoredPhaseRequest;
+    bool FindCommittedAuthoredPhaseRequest(const FOGTurnBattle& Battle,const FOGEntityId& Receipt,
+        int64 FirstSequence,FAuthoredPhaseRequest& Out) const;
+    void QueueCommittedAuthoredPhaseRequest(const FOGWorldEvent& Event,int64 FirstSequence);
+    void DispatchCommittedAuthoredPhaseRequest();
+    bool SetOwnedCombatExecutionModeInternal(const FOGContentId& PhaseEdgeId,const FAuthoredPhaseRequest* Request,FString& Error);
     bool ValidateOwnedWorldParticipants(const FOGTurnBattleState& State,const FOGEntityId& Ruler,FString& Error) const;
     bool TickWorldCombat(float DeltaSeconds);
     FString LastWorldCombatClockError;

@@ -108,11 +108,22 @@ bool FOGSQLiteWorldStore::UpsertTerritory(
     FOGTerritoryRecord Prior;
     if (!TryReadTerritory(Territory.TerritoryId, bPriorFound, Prior, EntityError))
         return Fail(EntityError);
+    bool bEntityFound = false, bRootFound = false;
+    FName ExistingKind;
+    FString ExistingState;
+    int64 Revision = 0;
+    FOGLocationRecord Root;
+    if (!TryReadEntity(Territory.TerritoryId, bEntityFound, ExistingKind, ExistingState, Revision, EntityError) ||
+        !TryReadLocation(Territory.RootLocationId, bRootFound, Root, EntityError)) return Fail(EntityError);
+    if (bEntityFound && ExistingKind != TEXT("territory"))
+        return Fail(TEXT("A Territory cannot replace another canonical entity kind."));
+    if (!bRootFound || Root.LatestGeometryWorldTick > CreatedWorldTick)
+        return Fail(TEXT("Territory root geometry must already exist at the exact World operation tick."));
     if (!UpsertEntity(
             Territory.TerritoryId,
             TEXT("territory"),
             CreatedWorldTick,
-            TEXT("{}"),
+            bEntityFound ? ExistingState : TEXT("{}"),
             EntityError))
     {
         return Fail(EntityError);
@@ -123,7 +134,13 @@ bool FOGSQLiteWorldStore::UpsertTerritory(
         "INSERT INTO territories("
         "territory_entity_id, ruler_entity_id, root_location_entity_id, "
         "is_main, population, control_state"
-        ") VALUES(?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5, ?6 "
+        "WHERE EXISTS (SELECT 1 FROM entities identity WHERE identity.id=?1 "
+        "AND typeof(identity.created_world_tick)='integer' AND identity.created_world_tick BETWEEN 0 AND ?7) "
+        "AND EXISTS (SELECT 1 FROM locations l JOIN entities site ON site.id=l.location_entity_id "
+        "WHERE site.id=?3 AND typeof(site.created_world_tick)='integer' AND site.created_world_tick BETWEEN 0 AND ?7) "
+        "AND (?2 IS NULL OR EXISTS (SELECT 1 FROM entities owner WHERE owner.id=?2 "
+        "AND typeof(owner.created_world_tick)='integer' AND owner.created_world_tick BETWEEN 0 AND ?7)) "
         "ON CONFLICT(territory_entity_id) DO UPDATE SET "
         "ruler_entity_id = excluded.ruler_entity_id, "
         "root_location_entity_id = excluded.root_location_entity_id, "
@@ -169,22 +186,21 @@ bool FOGSQLiteWorldStore::UpsertTerritory(
         BindTerritoryText(
             Statement,
             6,
-            Territory.ControlState.ToString());
+            Territory.ControlState.ToString()) &&
+        sqlite3_bind_int64(Statement, 7, CreatedWorldTick) == SQLITE_OK;
 
     const bool bSucceeded =
         bBound &&
         sqlite3_step(Statement) ==
             SQLITE_DONE;
 
-    const FString SqlError =
-        bSucceeded
-            ? FString()
-            : LastError(
-                TEXT("Upsert territory"));
+    const bool bApplied = bSucceeded && sqlite3_changes(Database) == 1;
+    const FString SqlError = !bSucceeded ? LastError(TEXT("Upsert territory")) :
+        !bApplied ? TEXT("Territory identity, Ruler and root must already exist at the World operation tick.") : FString();
 
     sqlite3_finalize(Statement);
 
-    if (!bSucceeded)
+    if (!bApplied)
     {
         return Fail(SqlError);
     }
