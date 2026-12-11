@@ -112,6 +112,10 @@ class CharacterPackageTests(unittest.TestCase):
         pin = {"namespace": "fixture", "revision": "fixture-revision"}
         metadata = {"mime": "image/png", "filename": "color.png", "sha256": source["sha256"],
                     "size": (self.root / source["path"]).stat().st_size}
+        domain=b"derivative-bound-native-input"
+        raw=b'{"color":"blue"}'
+        correct_digest=hashlib.sha256(b"ASTERION/request/v1\0"+
+            len(domain).to_bytes(8,"little")+domain+len(raw).to_bytes(8,"little")+raw).hexdigest()
         receipt = {"schema": "noworld.asterion.intake-receipt/1",
                    "state": "candidate-needs-independent-review", "published": False, "runtime_verified": False,
                    "runtime_identity": {"native_library_sha256": "1"*64, "trust_file_sha256": "2"*64},
@@ -122,7 +126,7 @@ class CharacterPackageTests(unittest.TestCase):
                                             "report": dict(pin, authority="authorized-for-observation")})],
                    "request": dict(pin,method="derivativeInvoke",operation="fixture",seed=4,inputs={"color":"blue"}),
                    "native_result": dict(pin,published=False,artifacts=[],inputBinding=dict(pin,seed=4,
-                       roles=["color"],contract="fixture:contract",inputsDigest="4"*64)),
+                       roles=["color"],contract="fixture:contract",inputsDigest=correct_digest)),
                    "artifacts": [dict(pin, resource="fixture:color", published=False, outputView=False, **metadata)],
                    "semantic_records": [dict(pin, record={"id": "fixture:color", "type": "native:resource",
                        "payload": {"outputRights": {"modes": ["export"], "originRevision": pin["revision"]},
@@ -144,6 +148,11 @@ class CharacterPackageTests(unittest.TestCase):
         with self.assertRaisesRegex(self.mod.ValidationError,"invocation input binding"):
             self.validate()
         del receipt["request"]["inputs"]["omitted"]
+        receipt["native_result"]["inputBinding"]["inputsDigest"]="4"*64
+        write_receipt()
+        with self.assertRaisesRegex(self.mod.ValidationError,"bound input digest"):
+            self.validate()
+        receipt["native_result"]["inputBinding"]["inputsDigest"]=correct_digest
         write_receipt()
         plan = self.validate()
         self.assertEqual(next(row for row in plan["manifest"]["provenance"] if row["source_id"] == "color"), proof)

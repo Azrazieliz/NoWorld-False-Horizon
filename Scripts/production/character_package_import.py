@@ -178,6 +178,36 @@ def _permits_export(tokens):
     return isinstance(tokens,list) and all(isinstance(item,str) for item in tokens) and "export" in tokens
 
 
+def reproducible_bound_input_digest(request, roles):
+    """Independently verify the lossless JSON subset of native canonical encoding.
+
+    Rust serde's float formatting and NFC data version are not approximated by
+    Python. Those inputs still use the native SHA receipt and exact role checks.
+    """
+    fills = {role: request.get(role) for role in ("namespace", "revision", "seed", "task", "selection")}
+    supplied = request["inputs"]
+    bound = {role: (fills.get(role) if supplied.get(role) is None else supplied[role]) for role in roles}
+
+    def lossless(value):
+        if type(value) is int:
+            return -(1 << 63) <= value < (1 << 64)
+        if isinstance(value, str):
+            return value.isascii()
+        if isinstance(value, list):
+            return all(lossless(item) for item in value)
+        if isinstance(value, dict):
+            return all(isinstance(key, str) and key.isascii() and lossless(item)
+                       for key, item in value.items())
+        return value is None or type(value) is bool
+
+    if not lossless(bound):
+        return None
+    data = _canonical(bound)
+    domain = b"derivative-bound-native-input"
+    return hashlib.sha256(b"ASTERION/request/v1\0" + len(domain).to_bytes(8, "little") + domain +
+                          len(data).to_bytes(8, "little") + data).hexdigest()
+
+
 def _validate_asterion_export(binding, provenance, source, verified):
     """Check direct byte lineage, not trust or independent semantic acceptance.
 
@@ -242,6 +272,9 @@ def _validate_asterion_export(binding, provenance, source, verified):
                  isinstance(input_binding.get("contract"), str) and input_binding["contract"].strip() and
                  isinstance(native_digest, str) and re.fullmatch("[0-9a-f]{64}", native_digest),
                  "Asterion invocation input binding does not cover the exact request")
+        independent_digest = reproducible_bound_input_digest(request, roles)
+        _require(independent_digest is None or native_digest == independent_digest,
+                 "Asterion bound input digest differs from the exact request")
         work = [native_result]
         found_invocation_artifact = False
         while work:

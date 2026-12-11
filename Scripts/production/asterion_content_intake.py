@@ -13,6 +13,8 @@ from pathlib import Path
 import re
 import shutil
 
+from character_package_import import reproducible_bound_input_digest
+
 SCHEMA = "noworld.asterion.intake/1"
 RECEIPT = "noworld.asterion.intake-receipt/1"
 
@@ -37,36 +39,6 @@ def digest(path):
 def encode(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True,
                       separators=(",", ":"), allow_nan=False).encode("utf-8")
-
-
-def reproducible_bound_input_digest(request, roles):
-    """Independently verify the lossless JSON subset of native canonical encoding.
-
-    Rust serde's float formatting and NFC data version are not approximated by
-    Python. Those inputs still use the native SHA receipt and exact role checks.
-    """
-    fills = {role: request.get(role) for role in ("namespace", "revision", "seed", "task", "selection")}
-    supplied = request["inputs"]
-    bound = {role: (fills.get(role) if supplied.get(role) is None else supplied[role]) for role in roles}
-
-    def lossless(value):
-        if type(value) is int:
-            return -(1 << 63) <= value < (1 << 64)
-        if isinstance(value, str):
-            return value.isascii()
-        if isinstance(value, list):
-            return all(lossless(item) for item in value)
-        if isinstance(value, dict):
-            return all(isinstance(key, str) and key.isascii() and lossless(item)
-                       for key, item in value.items())
-        return value is None or type(value) is bool
-
-    if not lossless(bound):
-        return None
-    data = encode(bound)
-    domain = b"derivative-bound-native-input"
-    return hashlib.sha256(b"ASTERION/request/v1\0" + len(domain).to_bytes(8, "little") + domain +
-                          len(data).to_bytes(8, "little") + data).hexdigest()
 
 
 def read_json(path):

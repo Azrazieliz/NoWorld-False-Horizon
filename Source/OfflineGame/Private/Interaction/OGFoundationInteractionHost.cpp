@@ -36,6 +36,52 @@
 namespace
 {
     const FName InteractionClip(TEXT("FoundationInteraction.Optional"));
+    bool ValidateUniqueAuthoredBodies(const FOGInteractionEntry& Entry,FString& Error)
+    {
+        TSet<FOGEntityId> Selected;
+        for (const auto& Binding:Entry.Participants)
+            if (Binding.Role!=TEXT("player")) Selected.Add(Binding.Character.EntityId);
+        if (Selected.IsEmpty()) return true;
+
+        TMap<FOGEntityId,AActor*> Claims;
+        TSet<FOGEntityId> Ambiguous;
+        for (TActorIterator<AActor> It(Entry.World.Get()); It; ++It)
+        {
+            AActor* Actor=*It;
+            if (!IsValid(Actor) || Actor->IsActorBeingDestroyed()) continue;
+            const auto Observe=[&](const FOGEntityId& Id)
+            {
+                if (!Selected.Contains(Id)) return;
+                if (const auto* Previous=Claims.Find(Id); Previous && *Previous!=Actor) Ambiguous.Add(Id);
+                else Claims.Add(Id,Actor);
+            };
+            TArray<UOGInteractionParticipantComponent*> Bindings;
+            Actor->GetComponents(Bindings);
+            for (const auto* Binding:Bindings) Observe(Binding->GetBoundCanonicalEntityId());
+            TArray<UOGCanonicalCharacterPresentation*> Canonicals;
+            Actor->GetComponents(Canonicals);
+            for (const auto* Canonical:Canonicals)
+                if (Canonical->HasProjection()) Observe(Canonical->GetProjection().Context.EntityId);
+        }
+        for (const auto& Binding:Entry.Participants)
+        {
+            if (Binding.Role==TEXT("player")) continue;
+            auto* Actor=Binding.Actor.Get();
+            const auto Id=Binding.Character.EntityId;
+            if (!IsValid(Actor) || Ambiguous.Contains(Id) || Claims.FindRef(Id)!=Actor)
+            { Error=TEXT("Authored interaction requires an unambiguous current body for each selected participant."); return false; }
+            const auto* Component=Actor->FindComponentByClass<UOGInteractionParticipantComponent>();
+            FOGInteractionParticipant Current;
+            if (!Component || !Component->BuildParticipant(Binding.Role,Current,Error) ||
+                Current.Character.EntityId!=Id || Current.Actor!=Binding.Actor ||
+                Current.Character.OwnerEntityId!=Binding.Character.OwnerEntityId ||
+                Current.Character.ManifestationId!=Binding.Character.ManifestationId ||
+                Current.RigFamilyId!=Binding.RigFamilyId)
+            { if (Error.IsEmpty()) Error=TEXT("An authored participant's current native binding changed."); return false; }
+        }
+        return true;
+    }
+
     // Match the World's explicit -FoundationFixtures switch. Shipping builds
     // never expose authored-content substitutes, even if diagnostic combat
     // happens to be active during an actual encounter.
@@ -195,6 +241,7 @@ void UOGFoundationInteractionHost::RefreshProductionSelection()
 {
     AvailableParticipants.Reset(); AvailableDefinitions.Reset();
     if (!BoundStore || !GetWorld()) return;
+    TSet<FOGEntityId> ObservedBodies,AmbiguousBodies;
     for (TActorIterator<AActor> It(GetWorld()); It; ++It)
     {
         AActor* Actor = *It;
@@ -229,8 +276,15 @@ void UOGFoundationInteractionHost::RefreshProductionSelection()
                 !Component->BuildParticipant(TEXT("participant"), Participant, Error))
             { if (bCreated) Component->DestroyComponent(); continue; }
         }
-        if (Participant.Character.EntityId != BoundRulerId) AvailableParticipants.Add(MoveTemp(Participant));
+        if (Participant.Character.EntityId != BoundRulerId)
+        {
+            if (ObservedBodies.Contains(Participant.Character.EntityId)) AmbiguousBodies.Add(Participant.Character.EntityId);
+            else ObservedBodies.Add(Participant.Character.EntityId);
+            AvailableParticipants.Add(MoveTemp(Participant));
+        }
     }
+    AvailableParticipants.RemoveAll([&](const auto& Participant)
+        { return AmbiguousBodies.Contains(Participant.Character.EntityId); });
     AvailableParticipants.Sort([](const auto& A, const auto& B)
         { return A.Character.EntityId.ToString() < B.Character.EntityId.ToString(); });
     SelectedParticipants.RemoveAll([this](const auto& P)
@@ -380,6 +434,9 @@ bool UOGFoundationInteractionHost::EnterAuthored(const FOGInteractionEntry& Entr
         for (const auto& Binding : Entry.Participants)
             if (Binding.Role == TEXT("player") && Binding.Actor != RealRuler.Actor)
             { Status = TEXT("Player-side participant must be the actual canonical Ruler body."); return false; }
+        const bool bNeutralFixture=HasExplicitFoundationFixtures() && !SelectedDefinition.IsValid() &&
+            Graph.GraphId==FOGContentId(TEXT("foundation:interaction.diagnostic"));
+        if (!bNeutralFixture && !ValidateUniqueAuthoredBodies(Entry,Error)) { Status=Error; return false; }
     }
     if (auto* Controller = Entry.ReturnController.Get())
         if (auto* Hud = Cast<AOGWorldPresentationHud>(Controller->GetHUD()))
