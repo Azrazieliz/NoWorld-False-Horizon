@@ -283,6 +283,13 @@ bool UOGWorldAbilityExecutionComponent::BeginNativeAction(const FOGResolvedComba
     }
     return true;
 }
+bool UOGWorldAbilityExecutionComponent::OwnsAcceptedImpact(const FOGEntityId& Battle,
+    const FOGResolvedCombatAction& Accepted,int32 Step) const
+{
+    return BattleId==Battle && ActiveCast==Accepted.ActionId &&
+        Root.SourceUnitId==Accepted.SourceUnitId && Root.SkillId==Accepted.SkillId &&
+        Specification.Steps.IsValidIndex(Step) && !Completed.Contains(Step) && IsAcceptedBodyCurrent();
+}
 bool UOGWorldAbilityExecutionComponent::IsAcceptedBodyCurrent() const
 {
     const auto* Binding=GetOwner()?GetOwner()->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>():nullptr;
@@ -555,7 +562,7 @@ void UOGWorldAbilityExecutionComponent::QueryContacts(const FOGWorldAbilityStep&
 bool UOGWorldAbilityExecutionComponent::CommitContacts(int32 Step,const TArray<FOGEntityId>& Contacts,FString& Error)
 {
     if (!Core.IsValid() || !ActiveCast.IsValid() || Completed.Contains(Step)) return false;
-    if (!Core->ApplyOwnedWorldAbilityStep(ActiveCast,Step,Contacts,Error)) return false;
+    if (!Core->ApplyOwnedWorldAbilityStep(*this,ActiveCast,Step,Contacts,Error)) return false;
     Completed.Add(Step); return true;
 }
 bool UOGWorldAbilityExecutionComponent::CommitProjectileContact(const FOGEntityId& Cast,int32 Step,AActor* Contact,FString& Error)

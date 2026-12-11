@@ -103,14 +103,22 @@ bool UOGGameCoreSubsystem::BeginOwnedWorldAbility(const FOGResolvedCombatAction&
     { NativeWorldCastRequests.Remove(Root.ActionId); return false; }
     return true;
 }
-bool UOGGameCoreSubsystem::ApplyOwnedWorldAbilityStep(const FOGEntityId& CastId,int32 Step,
-    const TArray<FOGEntityId>& Contacts,FString& Error)
+bool UOGGameCoreSubsystem::ApplyOwnedWorldAbilityStep(const UOGWorldAbilityExecutionComponent& Runner,
+    const FOGEntityId& CastId,int32 Step,const TArray<FOGEntityId>& Contacts,FString& Error)
 {
     if (bNativeRecoveryAwaitingWorld) { Error=TEXT("Recovered World encounter is reconnecting its native bodies."); return false; }
     Error.Reset(); if (!AdvanceOwnedWorldCombatTime(Error)) return false;
     const auto* Request=NativeWorldCastRequests.Find(CastId);
     if (!IsInGameThread() || bSubmittingNativeAction || !bCoreReady || bReleasingCanonicalRuntime || !OwnedLuminousTurnBattle || !Request)
     { Error=TEXT("Native World impact has no accepted live cast."); return false; }
+    // Clock advancement may publish reactions and replace a streamed body.
+    // Reconfirm the exact physical requester against the accepted cast now,
+    // before deducing contact targets or starting a durable World mutation.
+    const auto Battle=OwnedLuminousTurnBattle->GetState().BattleId;
+    const auto* SourceBody=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),Battle,Request->SourceUnitId);
+    if (!SourceBody || Runner.GetOwner()!=SourceBody || Runner.GetWorld()!=GetWorld() ||
+        !Runner.OwnsAcceptedImpact(Battle,*Request,Step))
+    { Error=TEXT("Native World impact lost its accepted physical source and cast step."); return false; }
     TGuardValue<bool> Guard(bSubmittingNativeAction,true); auto Cause=*Request;
     TArray<FOGEntityId> Physical,Eligible;
     for (const auto& Id:Contacts)

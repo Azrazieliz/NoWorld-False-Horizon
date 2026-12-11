@@ -20,11 +20,15 @@ struct FOGNativeCombatExecutionTestAccess
     {
         R.ActiveCast=FOGEntityId::NewId(); R.BattleId=FOGEntityId::NewId();
         R.Root.SourceUnitId=FOGEntityId::NewId(); R.Specification.Steps.AddDefaulted();
+        R.Root.ActionId=R.ActiveCast; R.Root.SkillId=FOGContentId(TEXT("test:physical_impact_owner"));
         B.BoundBattleId=R.BattleId; B.BoundUnitId=R.Root.SourceUnitId;
     }
     static void LoseMotion(UOGWorldAbilityExecutionComponent& R)
     { R.bTracksSourceMotion=true; R.bSourceMotionFinished=false; R.SourceMotion.Reset(); }
     static bool BodyCurrent(const UOGWorldAbilityExecutionComponent& R) { return R.IsAcceptedBodyCurrent(); }
+    static FOGResolvedCombatAction Accepted(const UOGWorldAbilityExecutionComponent& R) { return R.Root; }
+    static bool OwnsImpact(const UOGWorldAbilityExecutionComponent& R,const FOGResolvedCombatAction& Root,int32 Step)
+    { return R.OwnsAcceptedImpact(R.BattleId,Root,Step); }
     static bool FinishWithRig(UOGWorldAbilityExecutionComponent& R,UOGSharedMotionControllerComponent& Motion,FString& Error)
     {
         R.ClearSourceMotionTracking();
@@ -109,8 +113,21 @@ bool FOGNativeCastStaleSourceMotionTest::RunTest(const FString&)
     auto* Body=F.Add<UOGCanonicalCombatActorBindingComponent>(Actor);
     FOGNativeCombatExecutionTestAccess::Seed(*Runner,*Body);
     TestTrue(TEXT("Matching motionless staging retains ownership"),FOGNativeCombatExecutionTestAccess::BodyCurrent(*Runner));
+    const auto Accepted=FOGNativeCombatExecutionTestAccess::Accepted(*Runner);
+    TestTrue(TEXT("Exact physical runner authorizes the accepted pending step"),
+        FOGNativeCombatExecutionTestAccess::OwnsImpact(*Runner,Accepted,0));
+    auto Wrong=Accepted; Wrong.ActionId=FOGEntityId::NewId();
+    TestFalse(TEXT("A different cast receipt cannot borrow the runner"),
+        FOGNativeCombatExecutionTestAccess::OwnsImpact(*Runner,Wrong,0));
+    Wrong=Accepted; Wrong.SourceUnitId=FOGEntityId::NewId();
+    TestFalse(TEXT("A different source cannot borrow the same cast"),
+        FOGNativeCombatExecutionTestAccess::OwnsImpact(*Runner,Wrong,0));
+    TestFalse(TEXT("A non-authored step cannot use the exact receipt"),
+        FOGNativeCombatExecutionTestAccess::OwnsImpact(*Runner,Accepted,1));
     FOGNativeCombatExecutionTestAccess::LoseMotion(*Runner);
     TestFalse(TEXT("Lost original motion invalidates ownership"),FOGNativeCombatExecutionTestAccess::BodyCurrent(*Runner));
+    TestFalse(TEXT("Contact admission rechecks source motion after clock advancement"),
+        FOGNativeCombatExecutionTestAccess::OwnsImpact(*Runner,Accepted,0));
     FOGWorldActionState Action; Action.ActionId=TEXT("test:local_cast"); Actions->BeginAuthoredAction(Action);
     FString Error; const auto Cast=Runner->GetActiveCastId();
     TestFalse(TEXT("Physical callback cannot apply a lost source contact"),Runner->CommitProjectileContact(Cast,0,nullptr,Error));

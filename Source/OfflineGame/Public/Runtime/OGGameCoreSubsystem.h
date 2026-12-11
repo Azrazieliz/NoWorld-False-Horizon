@@ -198,7 +198,6 @@ public:
     bool SetOwnedCombatExecutionMode(EOGCombatExecutionMode Mode,FString& Error);
     bool CanSetOwnedCombatExecutionMode(EOGCombatExecutionMode Mode,FString& Error) const;
     bool BeginOwnedWorldAbility(const FOGResolvedCombatAction& Root,FString& Error);
-    bool ApplyOwnedWorldAbilityStep(const FOGEntityId& CastId,int32 Step,const TArray<FOGEntityId>& Contacts,FString& Error);
     bool CancelOwnedWorldAbility(const FOGEntityId& CastId,FString& Error);
     bool AdvanceOwnedWorldCombatTime(FString& Error);
     const FOGNativeBattleOutcome& GetLastNativeBattleOutcome() const { return LastNativeBattleOutcome; }
@@ -270,6 +269,9 @@ public:
     }
 
 private:
+    friend class UOGWorldAbilityExecutionComponent;
+    bool ApplyOwnedWorldAbilityStep(const UOGWorldAbilityExecutionComponent& Runner,const FOGEntityId& CastId,
+        int32 Step,const TArray<FOGEntityId>& Contacts,FString& Error);
     friend class UOGTurnContactActionComponent;
     bool CommitRulerTurnCommand(const FOGEntityId& Participant, const FOGEntityId& Focus, const FOGContentId& Id,
         const UOGTurnContactActionComponent* Contact, const FOGResolvedCombatAction* Proof, FString& Error);

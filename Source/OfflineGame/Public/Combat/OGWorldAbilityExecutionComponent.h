@@ -126,6 +126,8 @@ private:
     };
     TArray<FAcceptedNativePart> SourceParts;
     friend struct FOGNativeCombatExecutionTestAccess;
+    friend class UOGGameCoreSubsystem;
+    bool OwnsAcceptedImpact(const FOGEntityId& Battle,const FOGResolvedCombatAction& Accepted,int32 Step) const;
     bool IsAcceptedBodyCurrent() const;
     bool TrackAcceptedMotion(FString& Error);
     bool CaptureSourceRig(UOGSharedMotionControllerComponent& Motion,FString& Error);
