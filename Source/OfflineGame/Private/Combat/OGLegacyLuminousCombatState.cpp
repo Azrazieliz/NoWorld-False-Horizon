@@ -154,6 +154,7 @@ bool FOGLegacyLuminousCombatState::Validate(const FOGTurnBattle& Battle,FString&
     {
         const auto& V=Pair.Value;
         if (!OwnsState(Pair.Key) || V.OwnerActions<0 || V.LastPursuitOwnerAction<-1 ||
+            V.MartyrMomentum<0 || V.MartyrMomentum>3 ||
             !V.MomentumExpiresOwnerAction.IsValid() || !V.MartyrStanceExpires.IsValid() ||
             !V.DeathPriceExpiresOwnerAction.IsValid() || !V.EucharistNextAvailableAction.IsValid() ||
             !V.CommunionNextAvailableAction.IsValid() || !ValidDeadlines(V.SealExpiryOwnerAction) ||

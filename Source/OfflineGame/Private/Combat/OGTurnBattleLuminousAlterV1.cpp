@@ -308,31 +308,29 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
         if(DawnAtk>0)
             Attacker.Attack=FOGLargeNumber::ScaleByBasisPoints(
                 Attacker.Attack,10000+DawnAtk);
-        if(DawnSpd>0)
-            Attacker.Speed=Attacker.Speed*(10000+DawnSpd)/10000;
-        Attacker.CritDamageBonusBps+=Own.MartyrMomentum*800;
+        OGCombatRateArithmetic::FBonuses StrikeRates;
+        StrikeRates.CritDamageBonusBps=Own.MartyrMomentum*800;
         if(Current<=Own.MartyrStanceExpires)
         {
             // Source A3 Martyr Crown: +26% ATK is a stat effect, not an
-            // unrelated +26% generic damage multiplier. Crit +18%, SPD
-            // +12%, and Bleed-specific penetration remain independent.
+            // unrelated +26% generic damage multiplier. Crit +18%
+            // and Bleed-specific penetration remain independent of damage multipliers.
             Attacker.Attack=FOGLargeNumber::ScaleByBasisPoints(
                 Attacker.Attack,12600);
-            Attacker.CritRateBps+=1800;
-            Attacker.Speed=Attacker.Speed*11200/10000;
+            StrikeRates.CritRateBps+=1800;
             if(Own.SeveringWounds.FindRef(Id)>0 &&
                Own.WoundExpiryOwnerAction.FindRef(Id)>=Current)
-                Attacker.DefensePenetrationBps+=1200;
+                StrikeRates.DefensePenetrationBps+=1200;
         }
         if(Current<=Own.DeathPriceExpiresOwnerAction)
-            Attacker.CritDamageBonusBps+=2000;
+            StrikeRates.CritDamageBonusBps+=2000;
         FOGDamageRequest Req;
         Req.BaseDamage=FOGLargeNumber::ScaleByBasisPoints(
             Attacker.Attack,AtkBps);
         Req.DefenseReference=GetNativeEffectiveStats(Source.UnitEntityId).Attack;
         Req.bAllowHitOverflowReplication=false;
         // Martyr Crown is already included in Attacker's actual ATK,
-        // CritRate, Speed and conditional Bleed penetration; don't apply
+        // CritRate and conditional Bleed penetration; don't apply
         // a second duplicate +26% damage multiplier.
         if (bUlt && Own.SeveringWounds.FindRef(Id) >= 2 &&
             Own.WoundExpiryOwnerAction.FindRef(Id) >= Current)
@@ -344,7 +342,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
            Own.SeveringWounds.FindRef(Id)>0)
             Req.AdditionalMultiplierBps.Add(11200);
         const FOGDamageResolution D=FOGCombatMath::ResolveDamage(
-            Req,Attacker,GetNativeEffectiveStats(T->UnitEntityId),Rng);
+            Req,Attacker,GetNativeEffectiveStats(T->UnitEntityId),Rng,StrikeRates);
         if(D.TotalDamage.IsZero())return true;
         const FOGLargeNumber Before=T->CurrentHp;
         if(!ApplyDamageMutating(Source.UnitEntityId,Id,D.TotalDamage,

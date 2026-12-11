@@ -391,4 +391,29 @@ bool FOGExactPersistentIntegerProductTest::RunTest(const FString&)
         FOGLargeNumber::TrySubtract(Product,Expected,Delta) && Delta==FOGLargeNumber::FromInt64(7));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCombatTransientRateTest,
+    "OfflineGame.Combat.Math.SpecializedRateBonusesAreAppliedBeforeNarrowing",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGCombatTransientRateTest::RunTest(const FString&)
+{
+    FOGCombatStats A,D;
+    A.CritRateBps=D.CritRateResistanceBps=MAX_int32;
+    A.CritDamageBonusBps=D.CritDamageResistanceBps=MAX_int32;
+    A.DefensePenetrationBps=MAX_int32;
+    D.Defense=FOGLargeNumber::FromInt64(1);
+    FOGDamageRequest Request; Request.BaseDamage=FOGLargeNumber::FromInt64(1000);
+    Request.DefenseReference=FOGLargeNumber::FromInt64(1000000); Request.bCanBeBlocked=false;
+    OGCombatRateArithmetic::FBonuses Bonus;
+    Bonus.CritRateBps=1800; Bonus.CritDamageBonusBps=2400; Bonus.DefensePenetrationBps=1500;
+    FOGDeterministicRng Rng(1234), PlainRng(1234);
+    const auto Result=FOGCombatMath::ResolveDamage(Request,A,D,Rng,Bonus);
+    const auto Plain=FOGCombatMath::ResolveDamage(Request,A,D,PlainRng);
+    TestEqual(TEXT("Authored rate is applied exactly before equal resistance"),Result.Crit.EffectiveCritRateBps,int64(1800));
+    TestEqual(TEXT("Authored critical damage remains after equal resistance"),Result.Crit.EffectiveCritDamageBonusBps,int64(2400));
+    TestTrue(TEXT("Penetration beyond the stored stat endpoint continues to deepen negative DEF"),
+        FOGLargeNumber::Compare(Result.DefenseMultiplier,Plain.DefenseMultiplier)>0);
+    TestEqual(TEXT("Authoritative attacker stat retains its original persisted width and exact value"),A.DefensePenetrationBps,MAX_int32);
+    return true;
+}
+
 #endif

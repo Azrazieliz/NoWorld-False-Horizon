@@ -3,6 +3,7 @@
 // Requires a compiler supporting __int128 for the independent clock oracle.
 #include "OGCheckedCombatClock.h"
 #include "OGDisplayDecimalPower.h"
+#include "OGCombatRateArithmetic.h"
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -21,6 +22,13 @@ static_assert(DisplayPowerRemainder.Order==2147483654LL && DisplayPowerRemainder
 constexpr auto SmallestDisplayPower=OGDisplayDecimalPower::Resolve(9,std::numeric_limits<std::int32_t>::min());
 static_assert(SmallestDisplayPower.Group==0 && SmallestDisplayPower.ScaledExponent==std::numeric_limits<std::int32_t>::min());
 static_assert(OGDisplayDecimalPower::Resolve(9,1).Group==3 && OGDisplayDecimalPower::Resolve(9,1).ScaledExponent==-8);
+
+constexpr auto RateMax=std::numeric_limits<std::int32_t>::max();
+constexpr auto RateMin=std::numeric_limits<std::int32_t>::min();
+static_assert(OGCombatRateArithmetic::Compose(RateMax,1800,RateMax)==1800);
+static_assert(OGCombatRateArithmetic::Compose(RateMax,RateMax,RateMin)==6442450942LL);
+static_assert(OGCombatRateArithmetic::Compose(RateMin,RateMin,RateMax)==-6442450943LL);
+static_assert(OGCombatRateArithmetic::Compose(3000,1200,400)==3800);
 
 static void VerifyClocks() {
     using I=std::int64_t;

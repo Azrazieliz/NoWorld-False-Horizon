@@ -387,11 +387,9 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
         if(DawnAtk>0)
             EffectiveAttacker.Attack=FOGLargeNumber::ScaleByBasisPoints(
                 EffectiveAttacker.Attack,10000+DawnAtk);
-        if(DawnSpd>0)
-            EffectiveAttacker.Speed=EffectiveAttacker.Speed*
-                (10000+DawnSpd)/10000;
+        OGCombatRateArithmetic::FBonuses StrikeRates;
         if(StateOfOwner.HemalMarks.FindRef(TargetId)>=2)
-            EffectiveAttacker.CritDamageBonusBps+=1800; // Scarlet Rhythm P2
+            StrikeRates.CritDamageBonusBps+=1800; // Scarlet Rhythm P2
         if(CurrentOwnerAction<=StateOfOwner.RevivalAfterglowExpiresOwnerAction)
             EffectiveAttacker.Attack=FOGLargeNumber::ScaleByBasisPoints(
                 EffectiveAttacker.Attack,11200); // Reconstitution P4
@@ -401,9 +399,8 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
         if(StateOfOwner.bAttunementActive &&
            !StateOfOwner.bDayAttunement)
         {
-            EffectiveAttacker.Speed=EffectiveAttacker.Speed*10800/10000;
             if(StateOfOwner.HemorrhageStacks.FindRef(TargetId)>0)
-                EffectiveAttacker.DefensePenetrationBps+=1500;
+                StrikeRates.DefensePenetrationBps+=1500;
         }
         FOGDamageRequest Request;
         Request.BaseDamage=FOGLargeNumber::ScaleByBasisPoints(
@@ -417,9 +414,9 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
         // Night Ultimate's +20% penetration is confined to its own four
         // independently rolled strokes. No global passive is fabricated.
         if(bUlt && UltimateBranch==TEXT("night"))
-            EffectiveAttacker.DefensePenetrationBps+=2000;
+            StrikeRates.DefensePenetrationBps+=2000;
         const FOGDamageResolution Damage=FOGCombatMath::ResolveDamage(
-            Request,EffectiveAttacker,GetNativeEffectiveStats(Target->UnitEntityId),Rng);
+            Request,EffectiveAttacker,GetNativeEffectiveStats(Target->UnitEntityId),Rng,StrikeRates);
         if(Damage.TotalDamage.IsZero())return true;
         const FOGLargeNumber Before=Target->CurrentHp;
         if(!ApplyDamageMutating(Source.UnitEntityId,TargetId,

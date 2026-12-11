@@ -151,7 +151,8 @@ bool FOGCombatMath::RollBasisPoints(
 FOGCritResolution FOGCombatMath::ResolveCrit(
     const FOGCombatStats& Attacker,
     const FOGCombatStats& Defender,
-    FOGDeterministicRng& Rng)
+    FOGDeterministicRng& Rng,
+    const OGCombatRateArithmetic::FBonuses& Bonuses)
 {
     FOGCritResolution Result;
 
@@ -159,7 +160,7 @@ FOGCritResolution FOGCombatMath::ResolveCrit(
     // Persisted inputs are int32; the difference and authored conversion
     // are not. Only the probability projection is limited to 100 percent.
     Result.EffectiveCritRateBps =
-        FMath::Max<int64>(0, static_cast<int64>(Attacker.CritRateBps)-Defender.CritRateResistanceBps);
+        FMath::Max<int64>(0, OGCombatRateArithmetic::Compose(Attacker.CritRateBps,Bonuses.CritRateBps,Defender.CritRateResistanceBps));
 
     Result.CritChanceBps =
         static_cast<int32>(FMath::Min<int64>(Result.EffectiveCritRateBps, 10000));
@@ -172,8 +173,7 @@ FOGCritResolution FOGCombatMath::ResolveCrit(
         Result.OverflowCritRateBps * 2LL;
 
     const int64 CritDamageAfterResistance =
-        static_cast<int64>(Attacker.CritDamageBonusBps) -
-        static_cast<int64>(Defender.CritDamageResistanceBps) +
+        OGCombatRateArithmetic::Compose(Attacker.CritDamageBonusBps,Bonuses.CritDamageBonusBps,Defender.CritDamageResistanceBps) +
         static_cast<int64>(Result.OverflowCritDamageBonusBps);
 
     // Crit Damage Resistance can erase the bonus, but ordinary baseline
@@ -268,11 +268,11 @@ FOGBlockResolution FOGCombatMath::ResolveBlock(
 
 FOGLargeNumber FOGCombatMath::ResolveDefenseMultiplier(
     const FOGLargeNumber& DefenseReference,const FOGLargeNumber& DefenderDefense,int32 DefensePenetrationBps,
-    const FOGLargeNumber& NegativeDefenseBase)
+    const FOGLargeNumber& NegativeDefenseBase,int32 AdditionalDefensePenetrationBps)
 {
     // The caller must supply the skill's positive authored reference; no universal fallback.
     if (DefenseReference.GetSign()<=0) return FOGLargeNumber();
-    const int64 Remaining=10000LL-static_cast<int64>(DefensePenetrationBps);
+    const int64 Remaining=10000LL-OGCombatRateArithmetic::Compose(DefensePenetrationBps,AdditionalDefensePenetrationBps);
     auto Defense=DefenderDefense; Defense.Normalize();
     if (Defense.IsZero() || Remaining==0) return FOGLargeNumber::FromInt64(1);
 
@@ -328,7 +328,8 @@ FOGDamageResolution FOGCombatMath::ResolveDamage(
     const FOGDamageRequest& Request,
     const FOGCombatStats& Attacker,
     const FOGCombatStats& Defender,
-    FOGDeterministicRng& Rng)
+    FOGDeterministicRng& Rng,
+    const OGCombatRateArithmetic::FBonuses& Bonuses)
 {
     FOGDamageResolution Result;
 
@@ -347,7 +348,7 @@ FOGDamageResolution FOGCombatMath::ResolveDamage(
 
     Result.Crit =
         Request.bCanCrit
-            ? ResolveCrit(Attacker, Defender, Rng)
+            ? ResolveCrit(Attacker, Defender, Rng, Bonuses)
             : FOGCritResolution();
 
     Result.Block =
@@ -363,7 +364,8 @@ FOGDamageResolution FOGCombatMath::ResolveDamage(
     if (Request.DamageType == EOGBaseDamageType::Physical)
     {
         Result.DefenseMultiplier=ResolveDefenseMultiplier(
-            Request.DefenseReference,Defender.Defense,Attacker.DefensePenetrationBps,Request.NegativeDefenseBase);
+            Request.DefenseReference,Defender.Defense,Attacker.DefensePenetrationBps,Request.NegativeDefenseBase,
+            Bonuses.DefensePenetrationBps);
         Result.DefenseMultiplierBps=ProjectDefenseMultiplierBps(Result.DefenseMultiplier);
 
         Damage=FOGLargeNumber::Multiply(Damage,Result.DefenseMultiplier);

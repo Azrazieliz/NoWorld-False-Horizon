@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Combat/OGCombatTypes.h"
 #include "Random/OGDeterministicRng.h"
+#include "Math/OGCombatRateArithmetic.h"
 #include "OGCombatMath.generated.h"
 
 UENUM(BlueprintType)
@@ -164,7 +165,8 @@ public:
     static FOGCritResolution ResolveCrit(
         const FOGCombatStats& Attacker,
         const FOGCombatStats& Defender,
-        FOGDeterministicRng& Rng);
+        FOGDeterministicRng& Rng,
+        const OGCombatRateArithmetic::FBonuses& Bonuses={});
 
     static FOGHitResolution ResolveHit(
         const FOGCombatStats& Attacker,
@@ -193,13 +195,15 @@ public:
         const FOGLargeNumber& DefenseReference,
         const FOGLargeNumber& DefenderDefense,
         int32 DefensePenetrationBps,
-        const FOGLargeNumber& NegativeDefenseBase = FOGLargeNumber::FromInt64(2));
+        const FOGLargeNumber& NegativeDefenseBase = FOGLargeNumber::FromInt64(2),
+        int32 AdditionalDefensePenetrationBps=0);
 
     static FOGDamageResolution ResolveDamage(
         const FOGDamageRequest& Request,
         const FOGCombatStats& Attacker,
         const FOGCombatStats& Defender,
-        FOGDeterministicRng& Rng);
+        FOGDeterministicRng& Rng,
+        const OGCombatRateArithmetic::FBonuses& Bonuses={});
 
     /** Shared explicit probability primitive used by native effects as well as damage. */
     static bool RollBasisPoints(
