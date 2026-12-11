@@ -12,7 +12,7 @@ class MerchantSaleableStockTests(unittest.TestCase):
         self.assertIn("Store.TryReadEquipmentBindingByItem(Item.ItemId,Equipped,Binding,Error)", on_hand)
         self.assertLess(on_hand.index("if (Equipped) continue;"), on_hand.index("OnHand+="))
         exchange = (OBJECTS / "OGObjectActionService.cpp").read_text(encoding="utf-8")
-        self.assertIn("Input.Disposition==EOGObjectInputDisposition::Retain || !Equipped.Contains(Item.ItemId)", exchange)
+        self.assertRegex(exchange, r"Input\.Disposition!=EOGObjectInputDisposition::Retain && Equipped\.Contains\(Item\.ItemId\)\)\)\s+continue;")
 
 
 if __name__ == "__main__":

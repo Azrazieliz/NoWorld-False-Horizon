@@ -1,4 +1,5 @@
 #include "Runtime/OGCanonicalCharacterPresentation.h"
+#include "Content/OGSystemBindingComponent.h"
 #include "Runtime/OGCharacterVisualResolverProvider.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGOptionalPackageHost.h"
@@ -53,7 +54,7 @@ struct FCanonicalVisualFixture
         IFileManager::Get().MakeDirectory(*Directory, true);
         if (!Store.Open(FPaths::Combine(Directory, TEXT("visual.db")), Error) ||
             !Store.UpsertEntity(Owner, FName(TEXT("ruler")), 0, TEXT("{}"), Error) ||
-            !Store.UpsertEntity(Context.EntityId, FName(TEXT("character")), 0,
+            !Store.UpsertEntity(Context.EntityId, bManifestation ? TEXT("character_manifestation") : TEXT("character"), 0,
                 TEXT("{\"history\":\"preserved\",\"anatomy\":\"authored_shape\"}"), Error)) return false;
         if (bManifestation)
         {
@@ -429,6 +430,28 @@ bool FOGCanonicalVisualSnapshotFenceTest::RunTest(const FString&)
     TestTrue(TEXT("Next exact committed snapshot remains refreshable"), F.Refresh());
     TestTrue(TEXT("Only fresh canonical state publishes"),
         F.Presenter->GetProjection().EntityStateJson.Contains(TEXT("changed_during_resolver")));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCanonicalVisualSystemBodyOwnershipTest,
+    "OfflineGame.Foundation.Presentation.NativeCompositionCannotBorrowAnotherBody",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGCanonicalVisualSystemBodyOwnershipTest::RunTest(const FString&)
+{
+    FCanonicalVisualFixture F;
+    if (!F.Open() || !F.Configure()) return false;
+    auto* Actor = F.Presenter->GetOwner();
+    auto* Systems = NewObject<UOGSystemBindingComponent>(Actor);
+    Actor->AddInstanceComponent(Systems);
+    Systems->RegisterComponent();
+    const auto Other = FOGEntityId::NewId();
+    if (!F.Store.UpsertEntity(Other, TEXT("ruler"), 0, TEXT("{}"), F.Error)) return false;
+    TestFalse(TEXT("Distinct valid canonical actors cannot exchange native subsystem authority"),
+        Systems->BindCanonicalEntity(Other, F.Error));
+    TestTrue(TEXT("Ownership gate rejects before unrelated store or package prerequisites"),
+        F.Error.Contains(TEXT("another presented character")));
+    TestTrue(TEXT("Original exact actor projection stays installed"), F.Presenter->HasProjection() &&
+        F.Presenter->GetProjection().Context.EntityId == F.Context.EntityId);
     return true;
 }
 

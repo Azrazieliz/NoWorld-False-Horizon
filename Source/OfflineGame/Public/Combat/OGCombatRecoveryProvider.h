@@ -11,6 +11,8 @@ struct OFFLINEGAME_API FOGCombatRecoveryProvider
     FName Id;
     int32 Version=1;
     int32 MinimumReadableVersion=1;
-    TFunction<bool(const FOGTurnBattle&,IOGWorldStore&,const FOGEntityId&,FString&,FString&)> Capture;
-    TFunction<bool(IOGWorldStore&,const FOGEntityId&,int32,const FString&,FOGCombatRecoveryBindings&,FString&)> Restore;
+    // Codecs read the retained World while constructing payloads/bindings.
+    // Canonical mutation happens only in the rebound action executors.
+    TFunction<bool(const FOGTurnBattle&,const IOGWorldStore&,const FOGEntityId&,FString&,FString&)> Capture;
+    TFunction<bool(const IOGWorldStore&,const FOGEntityId&,int32,const FString&,FOGCombatRecoveryBindings&,FString&)> Restore;
 };

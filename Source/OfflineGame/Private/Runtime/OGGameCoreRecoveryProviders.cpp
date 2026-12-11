@@ -45,7 +45,13 @@ bool UOGGameCoreSubsystem::CaptureCombatRecoveryProvider(FName Provider,const FO
     if (!Registered || !WorldStore || !WorldStore->IsOpen())
     { Error=TEXT("The encounter's installed native recovery provider is unavailable."); return false; }
     const auto Factory=*Registered; Version=Factory.Version;
-    if (!Factory.Capture(Battle,*WorldStore,Ruler,Payload,Error)) return false;
+    const IOGWorldStore* SourceStore=WorldStore.Get();
+    FOGCanonicalReadStamp Before,After;
+    if (!SourceStore->TryGetActiveTransactionReadStamp(Before))
+    { Error=TEXT("Native recovery capture requires the canonical action transaction."); return false; }
+    if (!Factory.Capture(Battle,*SourceStore,Ruler,Payload,Error)) return false;
+    if (WorldStore.Get()!=SourceStore || !SourceStore->TryGetActiveTransactionReadStamp(After) || After!=Before)
+    { Error=TEXT("Recovery codec changed its canonical transaction while capturing a checkpoint."); return false; }
     if (Payload.Len()>1024*1024) { Error=TEXT("Native recovery provider payload exceeds its data budget."); return false; }
     return true;
 }

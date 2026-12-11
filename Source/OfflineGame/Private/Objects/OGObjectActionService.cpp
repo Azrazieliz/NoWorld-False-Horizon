@@ -315,10 +315,24 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
         const bool PracticeTool=D.Practice.Gain>0 && Input.From==EOGObjectActionParty::Ruler &&
             Input.Disposition==EOGObjectInputDisposition::Retain && Input.ObjectId==D.Practice.ToolObjectId;
         for (const auto& Item:Items)
-            if (!Used.Contains(Item.ItemId) && Item.DefinitionId==Input.ObjectId && Item.CurrentRankId==Input.RankId && Item.QualityId==Input.QualityId &&
-                (!PracticeTool || ((Item.OwnerEntityId==C.RulerId || Item.OwnerEntityId==C.PracticingManifestationId) &&
-                    (!Equipped.Contains(Item.ItemId) || PractitionerEquipment.Contains(Item.ItemId)))) &&
-                (Input.Disposition==EOGObjectInputDisposition::Retain || !Equipped.Contains(Item.ItemId))) Matches.Add(&Item);
+        {
+            if (Used.Contains(Item.ItemId) || Item.DefinitionId!=Input.ObjectId ||
+                Item.CurrentRankId!=Input.RankId || Item.QualityId!=Input.QualityId ||
+                (Input.Disposition!=EOGObjectInputDisposition::Retain && Equipped.Contains(Item.ItemId)))
+                continue;
+            if (PracticeTool)
+            {
+                if ((Item.OwnerEntityId!=C.RulerId && Item.OwnerEntityId!=C.PracticingManifestationId) ||
+                    (Equipped.Contains(Item.ItemId) && !PractitionerEquipment.Contains(Item.ItemId)))
+                    continue;
+                // Practice is actual use of equipment, not possession of an
+                // object definition. Skip broken stock before selecting units.
+                FOGItemDurabilityState Durability;
+                if (!FOGItemDurabilityState::Read(Item.DurabilityStateJson,Durability,Error)) return false;
+                if (!Durability.IsUsable()) continue;
+            }
+            Matches.Add(&Item);
+        }
         Matches.Sort([&](const FOGItemInstanceRecord& A,const FOGItemInstanceRecord& B)
         { if ((A.ItemId==C.SelectedItemId)!=(B.ItemId==C.SelectedItemId)) return A.ItemId==C.SelectedItemId; return A.ItemId.ToString()<B.ItemId.ToString(); });
         int32 Needed=Input.InstanceCount;
@@ -369,7 +383,8 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
         bool Found=false; FOGCharacterManifestationRecord Copy;
         if (C.PracticingManifestationId.IsValid() &&
             !Store.TryReadCharacterManifestation(C.PracticingManifestationId,Found,Copy,Error)) return false;
-        if (!Found || Copy.OwningRulerId!=C.RulerId || !Copy.IsLiveLifecycle())
+        if (!Found || Copy.ManifestationId!=C.PracticingManifestationId || Copy.OwningRulerId!=C.RulerId ||
+            !Copy.IsLiveLifecycle() || Copy.AcquiredWorldTick>Tick)
             Out.MissingRequirements.Add(TEXT("Choose the active owned character performing this practice."));
         else if (!Tool)
             Out.MissingRequirements.Add(TEXT("The practicing character needs the actual required tool."));

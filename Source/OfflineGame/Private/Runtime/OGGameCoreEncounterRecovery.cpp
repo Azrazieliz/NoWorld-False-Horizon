@@ -395,6 +395,18 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
         return true;
     }
     TGuardValue<bool> Guard(bSubmittingNativeAction,true);
+    const IOGWorldStore* AdmissionStore=WorldStore.Get();
+    FOGCanonicalReadStamp AdmissionStamp;
+    const int64 AdmissionWorldTick=GetCanonicalWorldTick();
+    if (AdmissionWorldTick<0 || !AdmissionStore->TryGetCanonicalReadStamp(AdmissionStamp))
+    { Error=TEXT("Native recovery requires a settled committed World snapshot."); return false; }
+    const auto SameAdmission=[&]()
+    {
+        FOGCanonicalReadStamp Current;
+        return bCoreReady && !bReleasingCanonicalRuntime && WorldStore.Get()==AdmissionStore &&
+            AdmissionStore->TryGetCanonicalReadStamp(Current) && Current==AdmissionStamp &&
+            GetCanonicalWorldTick()==AdmissionWorldTick;
+    };
     PendingNativeRecoveryRuler=Ruler;
     bool Found=false; FName Kind; FString Json; int64 Revision=0;
     if (!WorldStore->TryReadEntity(Ruler,Found,Kind,Json,Revision,Error)) return false;
@@ -410,7 +422,7 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
         !ReadEncounterRecoveryId(*Record,TEXT("receipt_id"),Receipt) || !ReadEncounterRecoveryId(*Record,TEXT("controlled_entity_id"),Controlled) ||
         !Record->TryGetStringField(TEXT("state"),State) ||
         !Record->TryGetStringField(TEXT("world_tick_exact"),Tick) || !LexTryParseString(CheckpointTick,*Tick) ||
-        Tick!=LexToString(CheckpointTick) || CheckpointTick<0 || CheckpointTick>GetCanonicalWorldTick())
+        Tick!=LexToString(CheckpointTick) || CheckpointTick<0 || CheckpointTick>AdmissionWorldTick)
     { Error=TEXT("Native encounter recovery record is inconsistent; original bytes preserved."); return false; }
     // Lifecycle saves may occur later than the last combat command. SQLite entity
     // revisions count writes and have no relationship to either world timestamp.
@@ -457,6 +469,8 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
     }
     const FName Provider(*ProviderName); FOGCombatRecoveryBindings Bindings;
     if (!RestoreCombatRecoveryProvider(Provider,ProviderVersion,ProviderPayload,Ruler,Bindings,Error)) return false;
+    if (!SameAdmission())
+    { Error=TEXT("Canonical World changed while decoding native recovery callbacks."); return false; }
     Bindings.SourceCapabilities=MakeCanonicalCombatCapabilityResolver();
     Bindings.CanonicalOperations=MakeCanonicalCombatOperationExecutor();
     if (!Rank.IsEmpty()) Bindings.Rank=MoveTemp(RankResolver); // Keep the original typed profile when one was admitted.
@@ -465,10 +479,12 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
         Candidate->GetState().BattleId!=BattleId || Candidate->GetState().Status!=EOGTurnBattleStatus::Running ||
         (HasOpeningLink && OpeningDefinition.IsValid() && Candidate->GetState().EncounterDefinitionId!=OpeningDefinition))
     { if (Error.IsEmpty()) Error=TEXT("Encounter recovery identity differs."); return false; }
+    if (!SameAdmission())
+    { Error=TEXT("Canonical World changed while rebinding native recovery callbacks."); return false; }
     bool HealthChanged=false;
     if (!ValidateCanonicalEncounterParticipants(Candidate->GetState(),Ruler,Committed.WorldTick,Error) ||
-        !Candidate->ReconcileCommittedHealth(*WorldStore,Ruler,Committed.WorldTick,GetCanonicalWorldTick(),HealthChanged,Error) ||
-        !Candidate->ReconcileCommittedRank(*WorldStore,GetCanonicalWorldTick(),Error))
+        !Candidate->ReconcileCommittedHealth(*WorldStore,Ruler,Committed.WorldTick,AdmissionWorldTick,HealthChanged,Error) ||
+        !Candidate->ReconcileCommittedRank(*WorldStore,AdmissionWorldTick,Error))
         return false;
     int32 Ranked=0;
     for (const auto& Unit:Candidate->GetState().Units)
@@ -562,6 +578,11 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
             !EncodeEncounterDefinitionSources(RecoveredConsumers,Actual,Error) || Required!=Actual)
         { if (Error.IsEmpty()) Error=TEXT("Recovered encounter's exact registered or embedded definition source changed; checkpoint preserved."); return false; }
     }
+    FOGCanonicalReadStamp PublicationStamp;
+    if (!bCoreReady || bReleasingCanonicalRuntime || WorldStore.Get()!=AdmissionStore ||
+        !AdmissionStore->TryGetCanonicalReadStamp(PublicationStamp) || PublicationStamp!=AdmissionStamp ||
+        GetCanonicalWorldTick()!=AdmissionWorldTick)
+    { Error=TEXT("Canonical World changed before native recovery publication; checkpoint preserved."); return false; }
     NativeWorldCastRequests=MoveTemp(RestoredRequests);
     OwnedLuminousTurnBattle=MoveTemp(Candidate);
     ActiveEncounterDefinitionConsumers=MoveTemp(RecoveredConsumers); ActiveCombatRulerId=Ruler;

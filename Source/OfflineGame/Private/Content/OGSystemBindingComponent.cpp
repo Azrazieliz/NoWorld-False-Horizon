@@ -4,6 +4,8 @@
 #include "World/OGTraversalFramework.h"
 #include "World/OGWorldSimulationReceiver.h"
 #include "Runtime/OGAdaptiveScoreComponent.h"
+#include "Runtime/OGCanonicalCharacterPresentation.h"
+#include "Interaction/OGInteractionParticipantComponent.h"
 #include "Components/SceneComponent.h"
 #include "Engine/GameInstance.h"
 #include "Engine/StaticMesh.h"
@@ -19,6 +21,24 @@
 namespace
 {
 bool FailBinding(FString& Error,const TCHAR* Message) { Error=Message; return false; }
+bool MatchesRepresentedSubject(const AActor* Actor,const FOGEntityId& Entity,FString& Error)
+{
+    if (!IsValid(Actor) || Actor->IsActorBeingDestroyed()) return FailBinding(Error,TEXT("System composition requires a live actor."));
+    TArray<UOGInteractionParticipantComponent*> Participants;
+    Actor->GetComponents(Participants);
+    for (const auto* Participant : Participants)
+    {
+        const auto Bound = Participant->GetBoundCanonicalEntityId();
+        if (Bound.IsValid() && Bound != Entity)
+            return FailBinding(Error,TEXT("System composition cannot borrow another native participant's canonical body."));
+    }
+    TArray<UOGCanonicalCharacterPresentation*> Presenters;
+    Actor->GetComponents(Presenters);
+    for (const auto* Presenter : Presenters)
+        if (Presenter->HasProjection() && Presenter->GetProjection().Context.EntityId != Entity)
+            return FailBinding(Error,TEXT("System composition cannot borrow another presented character's canonical body."));
+    return true;
+}
 void DestroyReceiver(UOGDefinitionReceiverComponent* Receiver)
 {
     if (!IsValid(Receiver)) return;
@@ -233,6 +253,7 @@ bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FS
     Error.Reset();
     if (!IsInGameThread() || bBinding || !GetOwner() || !GetOwner()->GetRootComponent() || !Entity.IsValid())
         return FailBinding(Error,TEXT("Bind an existing canonical entity on a rooted actor without reentry."));
+    if (!MatchesRepresentedSubject(GetOwner(), Entity, Error)) return false;
     TGuardValue<bool> Binding(bBinding,true);
     bAutoRefreshEnabled=true; const uint64 Attempt=++BindingGeneration;
     auto* Game=GetWorld()?GetWorld()->GetGameInstance():nullptr;
@@ -323,7 +344,8 @@ bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FS
     if (!Store->TryReadEntity(Entity,CurrentFound,CurrentKind,CurrentState,CurrentRevision,Error) ||
         !CurrentFound || CurrentKind!=Context.EntityKind || CurrentState!=State || CurrentRevision!=Context.EntityRevision ||
         !ResolveCanonicalProfile(*Store,Entity,CurrentState,CurrentProfile,Error) || CurrentProfile!=ProfileId ||
-        Library->GetRevision()!=Context.DefinitionLibraryRevision)
+        Library->GetRevision()!=Context.DefinitionLibraryRevision ||
+        !MatchesRepresentedSubject(GetOwner(), Entity, Error))
     {
         for (auto& Pending:Staged) { Pending->ReleaseDefinition(); Pending->NativeAssetAuthority=nullptr; Pending->BoundDefinition=nullptr; } QueueRefresh();
         if (Error.IsEmpty()) Error=TEXT("Canonical entity changed during preparation; review the current profile.");
@@ -351,7 +373,8 @@ bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FS
     {
         auto* Component=Staged[I].Get(); ActiveReceivers.Add(Component);
         GetOwner()->AddInstanceComponent(Component); Component->RegisterComponent(); Component->ActivateDefinition();
-        if (Attempt!=BindingGeneration || !bAutoRefreshEnabled || Core->GetWorldStore()!=Store || !Core->IsCoreReady())
+        if (Attempt!=BindingGeneration || !bAutoRefreshEnabled || Core->GetWorldStore()!=Store || !Core->IsCoreReady() ||
+            !MatchesRepresentedSubject(GetOwner(), Entity, Error))
         {
             RetainWorldBodyFlags(); ReleaseActiveReceivers();
             for (int32 Pending=I+1;Pending<Staged.Num();++Pending)
