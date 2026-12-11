@@ -1,6 +1,7 @@
 #include "World/OGPackagedWorldSubsystem.h"
 #include "World/OGWorldRegionManifest.h"
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Runtime/OGOptionalPackageHost.h"
 #include "Persistence/OGWorldStore.h"
 #include "Engine/LevelStreamingDynamic.h"
@@ -44,21 +45,39 @@ bool UOGPackagedWorldSubsystem::OwnsReadyActor(const AActor* Actor, const FOGEnt
         return false;
     auto* Store=Core.IsValid()?Core->GetWorldStore():nullptr;
     if (!Store || !Store->IsOpen() || Store->IsWriteTransactionActive()) return false;
-    TSet<FOGEntityId> Seen;
-    FOGEntityId Cursor=ExpectedLocation;
-    while (Cursor.IsValid() && !Seen.Contains(Cursor))
+    // The streamed actor remains resident independently of its canonical
+    // consumer. An interaction cannot rely on stale level ownership if the
+    // Ruler has moved, been replaced, or has not yet committed presence.
+    const auto* GI=Actor->GetWorld()->GetGameInstance();
+    const auto* Session=GI?GI->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    if (!Session || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=OwnerId) return false;
+    const int64 WorldTick=Core->GetCanonicalWorldTick();
+    bool bPresenceFound=false;
+    FOGWorldPresenceRecord Presence;
+    FString Error;
+    if (!OwnerId.IsValid() || WorldTick<0 ||
+        !Store->TryReadWorldPresence(OwnerId,bPresenceFound,Presence,Error) ||
+        !bPresenceFound || Presence.EntityId!=OwnerId ||
+        Presence.UpdatedWorldTick<0 || Presence.UpdatedWorldTick>WorldTick)
+        return false;
+    const auto IsWithinRegion=[&](FOGEntityId Cursor)
     {
-        Seen.Add(Cursor);
-        FOGLocationRecord Location;
-        bool Found=false;
-        FString Error;
-        if (!Store->TryReadLocation(Cursor,Found,Location,Error) || !Found ||
-            ((Cursor==ExpectedLocation || Cursor==LocationId) && !Location.bPhysicallyAccessible))
-            return false;
-        if (Cursor==LocationId) return true;
-        Cursor=Location.ParentLocationId;
-    }
-    return false;
+        const FOGEntityId StartingLocation=Cursor;
+        TSet<FOGEntityId> Seen;
+        while (Cursor.IsValid() && !Seen.Contains(Cursor))
+        {
+            Seen.Add(Cursor);
+            FOGLocationRecord Location;
+            bool Found=false;
+            if (!Store->TryReadLocation(Cursor,Found,Location,Error) || !Found ||
+                ((Cursor==StartingLocation || Cursor==LocationId) && !Location.bPhysicallyAccessible))
+                return false;
+            if (Cursor==LocationId) return true;
+            Cursor=Location.ParentLocationId;
+        }
+        return false;
+    };
+    return IsWithinRegion(Presence.LocationId) && IsWithinRegion(ExpectedLocation);
 }
 
 bool UOGPackagedWorldSubsystem::ReleaseRegion(FString& Error)

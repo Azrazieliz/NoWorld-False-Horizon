@@ -361,6 +361,10 @@ struct OFFLINEGAME_API FOGLogisticsRouteRecord
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FName Status = FName(TEXT("open"));
 
+    /** Read-only causal floor: exact last write, or the creation tick for legacy routes. */
+    UPROPERTY(BlueprintReadOnly)
+    int64 LatestKnownWorldTick = 0;
+
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FString StateJson = TEXT("{}");
 };

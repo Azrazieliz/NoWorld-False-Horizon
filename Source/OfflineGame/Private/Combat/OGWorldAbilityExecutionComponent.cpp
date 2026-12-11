@@ -452,6 +452,22 @@ bool UOGWorldAbilityExecutionComponent::CanRecoverAcceptedCast(const FOGWorldCas
     if (!Battle->ReadWorldCastRecovery(Saved.CastId,Request,Spec,Steps,Start) ||
         BodyId(GetOwner(),Battle->GetState().BattleId)!=Request.SourceUnitId)
     { Error=TEXT("Recovered cast does not belong to this actual native body."); return false; }
+    const int64 Now=Battle->GetState().WorldElapsedMilliseconds;
+    if (Now<Start || Saved.PreviousStarts.Num()!=Saved.PreviousEnds.Num())
+    { Error=TEXT("Recovered World cast has mismatched sweep history or a future start."); return false; }
+    const int64 ElapsedMilliseconds=Now-Start;
+    // The writer records both physical socket endpoints for a sampled melee
+    // step together. Hydrating any other history can create a synthetic sweep
+    // into the first live frame after recovery.
+    for (const auto& Sample:Saved.PreviousStarts)
+    {
+        const auto* End=Saved.PreviousEnds.Find(Sample.Key);
+        if (!End || End->ContainsNaN() || Sample.Value.ContainsNaN() ||
+            !Spec.Steps.IsValidIndex(Sample.Key) ||
+            Spec.Steps[Sample.Key].Delivery!=EOGWorldAbilityDelivery::MeleeSweep ||
+            Spec.Steps[Sample.Key].OpensAtMilliseconds>ElapsedMilliseconds)
+        { Error=TEXT("Recovered sweep history is not a finite pair from an opened authored melee step."); return false; }
+    }
     for (const auto& Step:Spec.Steps)
     {
         if (Step.Delivery==EOGWorldAbilityDelivery::MeleeSweep)

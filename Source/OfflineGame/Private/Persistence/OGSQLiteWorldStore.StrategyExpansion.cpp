@@ -1,6 +1,10 @@
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "Persistence/OGSQLiteExactInteger.h"
 
+#include "Dom/JsonObject.h"
+#include "Misc/LexFromString.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "sqlite/sqlite3.h"
 
 namespace
@@ -2552,7 +2556,7 @@ bool FOGSQLiteWorldStore::UpsertLogisticsRoute(
 {
     OutError.Reset();
 
-    if (!Route.RouteId.IsValid() ||
+    if (CreatedWorldTick < 0 || !Route.RouteId.IsValid() ||
         !Route.OwnerEntityId.IsValid() ||
         (!Route.OriginLocationId.IsValid() &&
          !Route.OriginRealityId.IsValid()) ||
@@ -2586,12 +2590,30 @@ bool FOGSQLiteWorldStore::UpsertLogisticsRoute(
         return false;
     };
 
-    FString Error;
+    FString Error, State;
+    FName EntityKind;
+    bool bEntityFound = false, bPriorRoute = false;
+    int64 EntityRevision = 0;
+    FOGLogisticsRouteRecord ExistingRoute;
+    if (!TryReadEntity(Route.RouteId, bEntityFound, EntityKind, State, EntityRevision, Error) ||
+        !TryReadLogisticsRoute(Route.RouteId, bPriorRoute, ExistingRoute, Error))
+        return Fail(Error);
+    if (bEntityFound && EntityKind != TEXT("logistics_route"))
+        return Fail(TEXT("A Logistics route cannot replace an unrelated canonical entity."));
+    if (bPriorRoute && CreatedWorldTick < ExistingRoute.LatestKnownWorldTick)
+        return Fail(TEXT("A Logistics route write cannot predate its last canonical observation."));
+    TSharedPtr<FJsonObject> EntityPayload = MakeShared<FJsonObject>();
+    if (bEntityFound &&
+        (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(State), EntityPayload) || !EntityPayload))
+        return Fail(TEXT("Cannot safely update the saved Logistics route entity."));
+    EntityPayload->SetStringField(TEXT("route_written_world_tick_exact"), LexToString(CreatedWorldTick));
+    if (!FJsonSerializer::Serialize(EntityPayload.ToSharedRef(), TJsonWriterFactory<>::Create(&State)))
+        return Fail(TEXT("Cannot persist the exact Logistics route write tick."));
     if (!UpsertEntity(
             Route.RouteId,
             FName(TEXT("logistics_route")),
             CreatedWorldTick,
-            TEXT("{}"),
+            State,
             Error))
     {
         return Fail(Error);
@@ -2719,8 +2741,9 @@ bool FOGSQLiteWorldStore::TryReadLogisticsRoute(
     const char* Sql =
         "SELECT owner_entity_id, origin_location_entity_id, origin_reality_entity_id, "
         "destination_location_entity_id, destination_reality_entity_id, "
-        "transport_capability_content_id, capacity_sig, capacity_exp, risk_bps, status, state_json "
-        "FROM logistics_routes WHERE route_entity_id = ?;";
+        "transport_capability_content_id, capacity_sig, capacity_exp, risk_bps, status, l.state_json, "
+        "e.created_world_tick, e.state_json "
+        "FROM logistics_routes l JOIN entities e ON e.id=l.route_entity_id WHERE route_entity_id = ?;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -2802,6 +2825,31 @@ bool FOGSQLiteWorldStore::TryReadLogisticsRoute(
             ExpansionColumnText(
                 Statement,
                 10);
+
+        OutRoute.LatestKnownWorldTick = sqlite3_column_int64(Statement, 11);
+        const FString State = ExpansionColumnText(Statement, 12);
+        TSharedPtr<FJsonObject> EntityPayload;
+        if (sqlite3_column_type(Statement, 11) != SQLITE_INTEGER || OutRoute.LatestKnownWorldTick < 0 ||
+            !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(State), EntityPayload) || !EntityPayload)
+        {
+            OutError = TEXT("Stored Logistics route creation/timing evidence is invalid.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+        if (EntityPayload->HasField(TEXT("route_written_world_tick_exact")))
+        {
+            FString Exact;
+            int64 Written = 0;
+            if (!EntityPayload->TryGetStringField(TEXT("route_written_world_tick_exact"), Exact) ||
+                !LexTryParseString(Written, *Exact) || Exact != LexToString(Written) ||
+                Written < OutRoute.LatestKnownWorldTick)
+            {
+                OutError = TEXT("Stored Logistics route write tick is not causal and exact.");
+                sqlite3_finalize(Statement);
+                return false;
+            }
+            OutRoute.LatestKnownWorldTick = Written;
+        }
 
         if (!OutRoute.OwnerEntityId.IsValid() ||
             !OutRoute.TransportCapabilityId.IsValid() ||

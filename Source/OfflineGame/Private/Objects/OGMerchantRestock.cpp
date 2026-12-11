@@ -151,7 +151,7 @@ bool FOGObjectActionService::RestockOffers(const UOGObjectOfferDefinition& Profi
         if (!Eligible) continue;
         FOGLogisticsRouteRecord Route;
         if (!Store.TryReadLogisticsRoute(Rule.RouteId,Found,Route,Error)) return Rollback();
-        if (!Found || Route.Status!=TEXT("open") || Route.Capacity.GetSign()<=0) continue;
+        if (!Found || Route.LatestKnownWorldTick > Tick || Route.Status!=TEXT("open") || Route.Capacity.GetSign()<=0) continue;
         bool AtOrigin=false,AtDestination=false;
         if (!ReadAnchoredAt(Store,Rule.SupplierId,Route.OriginLocationId,Tick,AtOrigin,Error) ||
             !ReadAnchoredAt(Store,Merchant,Route.DestinationLocationId,Tick,AtDestination,Error)) return Rollback();
