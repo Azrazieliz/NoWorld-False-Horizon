@@ -762,6 +762,9 @@ bool UOGGate12RulerSessionSubsystem::ResolveSelectedOwnedWorldPawn(
                 Core->GetOptionalPackageHost(),OutError);
             if (!Lease || !Lease->ValidateAsset(ClassPath,OutError)) return false;
         }
+    // A legacy catalog entry cannot borrow a mounted class from an unrelated package.
+    if (!Lease && !FOGDefinitionConsumerLease::ForBase(Core->GetOptionalPackageHost(),ClassPath,OutError))
+        return false;
     UClass* PawnClass = Assets->ApprovedWorldPlayableClass.LoadSynchronous();
     if (!PawnClass || FSoftObjectPath(PawnClass)!=ClassPath ||
         !PawnClass->IsChildOf(AOGWorldPrototypeCharacter::StaticClass()) ||

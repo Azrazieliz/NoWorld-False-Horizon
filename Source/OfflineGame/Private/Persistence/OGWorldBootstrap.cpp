@@ -424,6 +424,17 @@ bool FOGWorldBootstrap::PrepareWorld(
 
     if (!OutResult.bExistingDatabase)
     {
+        // A missing main image with a surviving SQLite sidecar is not a
+        // pristine install. Preserve the recovery evidence and refuse creation.
+        for (const TCHAR* Suffix : {TEXT("-wal"), TEXT("-shm"), TEXT("-journal")})
+        {
+            const FString Sidecar = AbsoluteDatabasePath + Suffix;
+            if (Files.FileExists(*Sidecar) || Files.DirectoryExists(*Sidecar))
+            {
+                OutError = FString::Printf(TEXT("Canonical World database is missing but SQLite sidecar remains: %s"), *Sidecar);
+                return false;
+            }
+        }
         return true;
     }
 

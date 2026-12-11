@@ -1258,29 +1258,36 @@ bool FOGRecoveryCatalogService::ClearWorld(
         return false;
     }
 
-    bool bOk = true;
-    if (Files.FileExists(
-            *WorldDatabasePath))
+    for (const TCHAR* Suffix : ImportDatabaseSuffixes)
     {
-        bOk &=
-            Files.Delete(
-                *WorldDatabasePath,
-                false,
-                true,
-                true);
+        const FString Path = WorldDatabasePath + Suffix;
+        if (Files.DirectoryExists(*Path))
+        {
+            OutError = FString::Printf(TEXT("An unexpected directory occupies the World clear path: %s"), *Path);
+            return false;
+        }
     }
 
-    Files.Delete(
-        *(WorldDatabasePath + TEXT("-wal")),
-        false,
-        true,
-        true);
-    Files.Delete(
-        *(WorldDatabasePath + TEXT("-shm")),
-        false,
-        true,
-        true);
+    // If the original database could not be retired, its SQLite sidecars may
+    // still carry committed history. Never remove them or the recovery backups.
+    if (Files.FileExists(*WorldDatabasePath) && !Files.Delete(*WorldDatabasePath, true, true, true))
+    {
+        OutError = TEXT("The prior World database could not be cleared; its sidecars and backups were preserved.");
+        return false;
+    }
 
+    for (int32 Index = 1; Index < UE_ARRAY_COUNT(ImportDatabaseSuffixes); ++Index)
+    {
+        const FString Path = WorldDatabasePath + ImportDatabaseSuffixes[Index];
+        if (Files.FileExists(*Path) &&
+            !Files.Delete(*Path, true, true, true))
+        {
+            OutError = FString::Printf(TEXT("The prior World sidecar could not be cleared: %s"), *Path);
+            return false;
+        }
+    }
+
+    bool bOk = true;
     if (bDeleteBackups)
     {
         if (!BackupDirectory.IsEmpty() &&

@@ -5895,6 +5895,8 @@ bool ValidateInstalledPlayableGachaPool(
                 ClassLease=Library->AcquireConsumer(TEXT("character_visual"),Pool.VersionId,Published,Host,OutError);
                 if (!ClassLease || !ClassLease->ValidateAsset(ClassPath,OutError)) return false;
             }
+        if (!ClassLease && !FOGDefinitionConsumerLease::ForBase(Host,ClassPath,OutError))
+            return false;
         const UClass* Class=Installed->ApprovedWorldPlayableClass.LoadSynchronous();
         if (!Class || FSoftObjectPath(Class)!=ClassPath || !Class->IsChildOf(AOGWorldPrototypeCharacter::StaticClass()) ||
             !Class->ImplementsInterface(

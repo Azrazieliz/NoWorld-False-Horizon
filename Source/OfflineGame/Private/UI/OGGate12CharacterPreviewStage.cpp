@@ -73,6 +73,10 @@ bool AOGGate12CharacterPreviewStage::InitializeApprovedPreview(
             if (!Lease || !Lease->ValidateAsset(ClassPath,Error)) return false;
         }
 
+    FString BaseError;
+    if (!Lease && !FOGDefinitionConsumerLease::ForBase(Core?Core->GetOptionalPackageHost():nullptr,
+        ClassPath,BaseError)) return false;
+
     // Never load a package class without exact residency proof or spawn a
     // second gameplay Pawn in a presentation-only preview.
     UClass* PreviewClass=PreviewSource.LoadSynchronous();
