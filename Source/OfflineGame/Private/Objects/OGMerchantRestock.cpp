@@ -114,6 +114,10 @@ bool FOGObjectActionService::RestockOffers(const UOGObjectOfferDefinition& Profi
         for (const auto& Item:Stock)
         {
             if (Item.OwnerEntityId!=Merchant || !Matches(Item,Rule)) continue;
+            // Equipped property is not saleable stock, as in the actual exchange.
+            bool Equipped=false; FOGEquipmentBindingRecord Binding;
+            if (!Store.TryReadEquipmentBindingByItem(Item.ItemId,Equipped,Binding,Error)) return Rollback();
+            if (Equipped) continue;
             FOGContainerContentRecord Placement;
             if (!FOGPhysicalItemStack::Read(Store,Item,Placement,Error)) return Rollback();
             // The authored stock target is an int32 unit count, while a saved stack can be much larger.

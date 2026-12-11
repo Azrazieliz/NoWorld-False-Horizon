@@ -5,6 +5,7 @@
 #include "World/OGWorldSimulationReceiver.h"
 #include "World/OGWorldDirectorService.h"
 #include "World/OGSharedWorldStateService.h"
+#include "Runtime/OGGate12LocalRulerBootstrap.h"
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
@@ -112,6 +113,114 @@ bool FOGWorldBodyArrivalReplayTest::RunTest(const FString&)
     if (!F.Store.ListWorldEvents(F.Entity, FOGFoundationWorldSimulationRuntime::ArrivalEventType(),
         false, 32, Events, F.Error)) return false;
     TestEqual(TEXT("Exactly one arrival consequence after reopen"), Events.Num(), 1);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGWorldControlledReturnAnchoringTest,
+    "OfflineGame.Foundation.WorldBody.PhysicalReturnAnchorsOnlyAtUniqueProvenLocation",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOGWorldControlledReturnAnchoringTest::RunTest(const FString&)
+{
+    FWorldBodyFixture F;
+    if (!F.Open()) { AddError(F.Error); return false; }
+    FOGEntityId Ruler;
+    if (!FOGGate12LocalRulerBootstrap::Create(F.Store, 0, Ruler, F.Error))
+    { AddError(F.Error); return false; }
+
+    auto* Definition = F.Definition.Get();
+    Definition->bControlledPresence = true;
+    Definition->EntityKind = TEXT("ruler");
+    Definition->RequiredStateValues.Reset();
+    Definition->RequiredStateValues.Add(TEXT("origin"), TEXT("explicit_local_creation"));
+    Definition->ScheduleIdField = NAME_None;
+    Definition->ArrivalStateField = NAME_None;
+    Definition->ArrivalStateValue.Reset();
+    Definition->AcceptanceRadiusCm = 0.f;
+
+    FOGWorldPresenceRecord Presence;
+    Presence.EntityId = Ruler;
+    Presence.LocationId = F.Location;
+    Presence.MovementContext = Definition->MovementContext;
+    if (!F.Store.UpsertWorldPresence(Presence, F.Error)) { AddError(F.Error); return false; }
+
+    const FOGEntityId SecondLocation = FOGEntityId::NewId(), TerritoryA = FOGEntityId::NewId(),
+        TerritoryB = FOGEntityId::NewId(), CopyId = FOGEntityId::NewId(),
+        ExistingId = FOGEntityId::NewId(), RetiredId = FOGEntityId::NewId(), FutureId = FOGEntityId::NewId();
+    auto SeedCopy = [&](const FOGEntityId& Id, int64 Tick, FName Status)
+    {
+        FOGCharacterManifestationRecord Copy;
+        Copy.ManifestationId = Id; Copy.OwningRulerId = Ruler;
+        Copy.IdentityId = FOGContentId(TEXT("test:identity.return"));
+        Copy.ActiveVersionId = FOGContentId(TEXT("test:version.return"));
+        Copy.CurrentRarity = TEXT("MR"); Copy.AcquisitionWorldTick = Tick; Copy.LifecycleState = Status;
+        return F.Store.UpsertCharacterManifestation(Copy, Tick, F.Error);
+    };
+    if (!SeedCopy(CopyId, 0, TEXT("active")) || !SeedCopy(ExistingId, 0, TEXT("active")) ||
+        !SeedCopy(RetiredId, 0, TEXT("converged")) || !SeedCopy(FutureId, 8, TEXT("active")))
+    { AddError(F.Error); return false; }
+
+    FOGFoundationWorldSimulationRuntime Runtime(F.Store);
+    auto Checkpoint = [&](int64 Tick)
+    {
+        FOGFoundationWorldBodyState Proof;
+        bool Changed = false;
+        return Runtime.Read(*Definition, Ruler, Tick, Proof, F.Error) &&
+            Runtime.CheckpointControlled(*Definition, Proof, FVector(Tick * 10,0,0), Tick, Changed, F.Error) && Changed;
+    };
+    auto CheckAnchor = [&](const TCHAR* Label, const FOGEntityId& Id, const FOGEntityId& Territory, int64 Tick)
+    {
+        FOGCharacterManifestationRecord Copy;
+        bool Found = false;
+        return TestTrue(Label, F.Store.TryReadCharacterManifestation(Id, Found, Copy, F.Error) && Found &&
+            Copy.WorldModeAnchorTerritoryId == Territory && Copy.WorldModeAnchorTick == Tick);
+    };
+    if (!TestTrue(TEXT("Movement with no canonical claim still commits"), Checkpoint(1))) return false;
+    CheckAnchor(TEXT("No location claim does not anchor"), CopyId, FOGEntityId(), 0);
+
+    FOGLocationRecord OtherLocation;
+    OtherLocation.LocationId = SecondLocation; OtherLocation.Kind = TEXT("test_location");
+    if (!F.Store.UpsertLocation(OtherLocation, 0, F.Error)) return false;
+    auto SeedTerritory = [&](const FOGEntityId& Id)
+    {
+        FOGTerritoryRecord Territory; Territory.TerritoryId = Id;
+        Territory.RulerId = Ruler; Territory.RootLocationId = F.Location;
+        FOGLocationTerritoryRecord Membership;
+        Membership.LocationId = F.Location; Membership.TerritoryId = Id;
+        FOGTerritoryClaimRecord Claim; Claim.ClaimId = FOGEntityId::NewId();
+        Claim.TerritoryId = Id; Claim.RulerId = Ruler; Claim.ControlState = TEXT("effective");
+        Claim.ClaimStartWorldTick = Claim.UpdatedWorldTick = 3;
+        return F.Store.UpsertTerritory(Territory, 0, F.Error) &&
+            F.Store.UpsertLocationTerritory(Membership, F.Error) &&
+            F.Store.UpsertTerritoryClaim(Claim, 3, F.Error);
+    };
+    if (!SeedTerritory(TerritoryA) || !SeedTerritory(TerritoryB))
+    { AddError(F.Error); return false; }
+    if (!TestTrue(TEXT("Future and ambiguous evidence still permits movement"), Checkpoint(2) && Checkpoint(3)))
+    { AddError(F.Error); return false; }
+    CheckAnchor(TEXT("No winner is guessed among overlapping controlled territories"), CopyId, FOGEntityId(), 0);
+
+    FOGLocationTerritoryRecord Exclusive;
+    Exclusive.LocationId = SecondLocation; Exclusive.TerritoryId = TerritoryA;
+    Presence.LocationId = SecondLocation; Presence.UpdatedWorldTick = 4;
+    if (!F.Store.UpsertLocationTerritory(Exclusive, F.Error) ||
+        !F.Store.UpsertWorldPresence(Presence, F.Error) ||
+        !F.Store.SetManifestationAnchor(ExistingId, TerritoryB, 4, F.Error) ||
+        !TestTrue(TEXT("Measured movement at the uniquely proven location commits"), Checkpoint(5)))
+    { AddError(F.Error); return false; }
+    CheckAnchor(TEXT("First return anchors the owned acquired copy"), CopyId, TerritoryA, 5);
+    CheckAnchor(TEXT("Existing first anchor stays untouched"), ExistingId, TerritoryB, 4);
+    CheckAnchor(TEXT("Non-live ownership is not anchored"), RetiredId, FOGEntityId(), 0);
+    CheckAnchor(TEXT("Future ownership is not anchored"), FutureId, FOGEntityId(), 0);
+    TArray<FOGWorldEvent> Receipts;
+    TestTrue(TEXT("Movement and first anchor share one retained receipt"),
+        F.Store.ListWorldEvents(Ruler, FOGFoundationWorldSimulationRuntime::ControlledCheckpointEventType(),
+            true, 10, Receipts, F.Error) && Receipts.Num() == 1 &&
+        Receipts[0].WorldTick == 5 && Receipts[0].RelatedEntities.Contains(CopyId));
+    FOGWorldPresenceRecord Saved;
+    bool Found = false;
+    TestTrue(TEXT("Same canonical checkpoint retains chosen exact Location and real movement"),
+        F.Store.TryReadWorldPresence(Ruler, Found, Saved, F.Error) && Found && Saved.LocationId == SecondLocation &&
+        Saved.LocalPosition == FVector(50,0,0) && Saved.UpdatedWorldTick == 5);
     return true;
 }
 

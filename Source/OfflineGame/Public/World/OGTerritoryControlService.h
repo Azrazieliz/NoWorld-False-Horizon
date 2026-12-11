@@ -48,6 +48,12 @@ public:
         TArray<FOGTerritoryClaimRecord>& OutClaims,
         FString& OutError) const;
 
+    /** Resolve explicit current Location membership only. Missing, foreign
+     * or ambiguous effective control is not an error and grants no proof. */
+    bool FindUniqueEffectiveTerritoryAtLocation(
+        const FOGEntityId& LocationId, const FOGEntityId& RulerId,
+        int64 WorldTick, FOGEntityId& OutTerritoryId, FString& OutError) const;
+
     /**
      * Deterministically chooses one currently effective Territory for World Mode
      * anchoring. Main Territory wins, then oldest claim, then stable ID.

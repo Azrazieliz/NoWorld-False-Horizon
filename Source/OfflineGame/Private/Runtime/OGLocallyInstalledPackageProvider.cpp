@@ -1,6 +1,8 @@
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
 #include "UObject/UObjectGlobals.h"
 #include "Content/OGDefinitionLibrary.h"
+#include "Characters/OGCharacterAppearanceDefinition.h"
+#include "UI/OGGate12CharacterVisualCatalog.h"
 #include "World/OGWorldRegionManifest.h"
 #include "Runtime/OGPackageManagerService.h"
 #include "Persistence/OGWorldStore.h"
@@ -744,7 +746,7 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
         { Error=TEXT("External source declaration has no verified mounted file: ")+Full; return false; }
         return true;
     };
-    Result.AdmitContent=[this,Validate=Result.ValidateAssetAccess,ValidateFile=Result.ValidateContentFileAccess](const FOGContentPackageRecord& Record,const FOGOptionalPackageContainer& Container,
+    Result.AdmitContent=[this,&Store,Validate=Result.ValidateAssetAccess,ValidateFile=Result.ValidateContentFileAccess](const FOGContentPackageRecord& Record,const FOGOptionalPackageContainer& Container,
         const TArray<FOGContentId>& Allowed,FString& Error)
     {
         TArray<FSoftObjectPath> Paths;
@@ -822,7 +824,24 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
             Closure.AddUnique(Record.PackageId);
             // Validate direct definition asset ownership before the library loads them.
             for (const auto& Definition:Bundle->Assets)
-                if (!Validate(Closure,Definition.Asset.ToSoftObjectPath(),Error)) return false;
+            {
+                const FSoftObjectPath DefinitionPath=Definition.Asset.ToSoftObjectPath();
+                if (!Validate(Closure,DefinitionPath,Error)) return false;
+                if (Definition.System!=TEXT("appearance") && Definition.System!=TEXT("character_visual")) continue;
+                UDataAsset* Native=Definition.Asset.LoadSynchronous();
+                if (!Native || FSoftObjectPath(Native)!=DefinitionPath)
+                { Error=TEXT("Owned Version validation requires the exact native definition asset."); return false; }
+                FOGContentId Identity;
+                if (Definition.System==TEXT("appearance"))
+                {
+                    if (const auto* Appearance=Cast<UOGCharacterAppearanceDefinition>(Native))
+                        Identity=Appearance->IdentityId;
+                }
+                else if (const auto* Visual=Cast<UOGGate12CharacterVisualCatalog>(Native);
+                         Visual && Visual->Entries.Num()==1)
+                    Identity=Visual->Entries[0].IdentityId;
+                if (!Store.ValidateOwnedVersionIdentity(Definition.Id,Identity,Error)) return false;
+            }
             // Raw original-motion packets are not UObjects. Validate every newly
             // declared packet against the exact authenticated file index as well.
             for (const auto& Fragment:Bundle->Catalogs)

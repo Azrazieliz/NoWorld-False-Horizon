@@ -2,6 +2,7 @@
 #include "Combat/OGNativeCombatAbility.h"
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGNativeBattleCommands.h"
+#include "Combat/OGNativeTurnAgentComponent.h"
 #include "Combat/OGTurnBattle.h"
 #include "Math/OGCheckedCombatClock.h"
 #include "Misc/AutomationTest.h"
@@ -447,6 +448,41 @@ bool FOGNativeCallbackRecoveryTest::RunTest(const FString&)
     TestTrue(TEXT("Restoration keeps actual already-resolved damage"),
         Restored.GetState().Units[1].CurrentHp==FOGLargeNumber::FromInt64(800));
     TestEqual(TEXT("Restoration does not replay the action log"),Restored.GetLog().GetNextSequence(),Battle.GetLog().GetNextSequence());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeOpponentExactHealthWindow,
+    "OfflineGame.Combat.NativeOpponent.ExactAuthoredHealthWindow",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGNativeOpponentExactHealthWindow::RunTest(const FString&)
+{
+    auto Source=NativeTestUnit(0,TEXT("test:health_window.opponent"));
+    Source.SkillSet.ActiveSkills={FOGContentId(TEXT("test:health_window.ability"))};
+    auto State=NativeInitial(Source,{NativeTestUnit(1,TEXT("test:health_window.enemy"))});
+    State.Status=EOGTurnBattleStatus::Running;
+    auto* Policy=NewObject<UOGNativeTurnPolicy>();
+    Policy->CanonicalIdentityField=TEXT("identity");
+    Policy->CanonicalVersionField=TEXT("version");
+    Policy->CanonicalLifeField=TEXT("life");
+    Policy->RequiredLifeValue=TEXT("alive");
+    FOGNativeTurnRule Rule; Rule.SkillId=Source.SkillSet.ActiveSkills[0];
+    Rule.RuleId=TEXT("conditional"); Rule.Targets=EOGNativeTurnTarget::Self;
+    Rule.bUseOwnHealthWindow=true; Rule.MaximumOwnHealthBps=3300;
+    Policy->Rules={Rule};
+    FOGResolvedCombatAction Action; FName Decision; FString Error;
+    auto Decide=[&](int64 Hp,int64 Maximum)
+    {
+        return FOGLargeNumber::TryFromInt64Exact(Hp,State.Units[0].CurrentHp) &&
+            FOGLargeNumber::TryFromInt64Exact(Maximum,State.Units[0].Stats.MaxHp) &&
+            Policy->BuildDecision(State,Source.UnitEntityId,NAME_None,Action,Decision,Error);
+    };
+    TestFalse(TEXT("Rounded upper threshold cannot admit health above 33 percent"),Decide(407407404,1234567890));
+    TestTrue(TEXT("Maximum includes exact equality"),Decide(132,400));
+    TestTrue(TEXT("Maximum admits health below 33 percent"),Decide(407407403,1234567890));
+    Policy->Rules[0].MinimumOwnHealthBps=3300;
+    Policy->Rules[0].MaximumOwnHealthBps=10000;
+    TestFalse(TEXT("Rounded lower threshold cannot admit health below 33 percent"),Decide(407407400,1234567880));
+    TestTrue(TEXT("Minimum includes exact equality"),Decide(132,400));
     return true;
 }
 

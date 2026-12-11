@@ -91,7 +91,19 @@ bool FOGTurnBattle::EvaluateNativePassiveCondition(const FOGCombatTriggerBinding
 {
     if (!NativePassiveRules.Contains(NativePassiveKey(B.OwnerUnitId,B.Trigger.TriggerId)))
         return NativeFallbackConditions && NativeFallbackConditions(B,C,E);
-    const auto* Owner=FindUnit(B.OwnerUnitId); if (!Owner) return false;
+    const auto* Owner=FindUnit(B.OwnerUnitId);
+    const bool AtMost=C.Predicate==TEXT("owner_hp_at_most_bps");
+    if (AtMost || C.Predicate==TEXT("owner_hp_at_least_bps"))
+    {
+        int32 Order=0;
+        // The trigger runtime negates the raw result for inverted conditions.
+        // Missing comparison authority must therefore fail even after inversion.
+        if (!Owner || Owner->Stats.MaxHp.GetSign()<=0 ||
+            !FOGLargeNumber::TryCompareIntegerScaled(Owner->CurrentHp,10000,
+                Owner->Stats.MaxHp,C.IntegerOperand,Order)) return C.bInvert;
+        return AtMost ? Order<=0 : Order>=0;
+    }
+    if (!Owner) return false;
     const auto* Source=FindUnit(E.SourceUnitId); const auto* Target=FindUnit(E.TargetUnitId);
     if (C.Predicate==TEXT("owner_is_source")) return E.SourceUnitId==B.OwnerUnitId;
     if (C.Predicate==TEXT("owner_is_target")) return E.TargetUnitId==B.OwnerUnitId;
@@ -111,9 +123,6 @@ bool FOGTurnBattle::EvaluateNativePassiveCondition(const FOGCombatTriggerBinding
     if (C.Predicate==TEXT("owner_has_effect_family")) return HasNativeEffect(B.OwnerUnitId,C.ContentOperand,true);
     if (C.Predicate==TEXT("source_has_effect")) return HasNativeEffect(E.SourceUnitId,C.ContentOperand);
     if (C.Predicate==TEXT("target_has_effect")) return HasNativeEffect(E.TargetUnitId,C.ContentOperand);
-    const auto Threshold=FOGLargeNumber::ScaleByBasisPoints(Owner->Stats.MaxHp,static_cast<int32>(C.IntegerOperand));
-    if (C.Predicate==TEXT("owner_hp_at_most_bps")) return FOGLargeNumber::Compare(Owner->CurrentHp,Threshold)<=0;
-    if (C.Predicate==TEXT("owner_hp_at_least_bps")) return FOGLargeNumber::Compare(Owner->CurrentHp,Threshold)>=0;
     return false;
 }
 bool FOGTurnBattle::HasAdmittedReactionExecutor(const FOGCombatUnitState& Owner,const FOGNativePassiveTrigger& Rule,

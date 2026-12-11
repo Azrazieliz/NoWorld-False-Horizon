@@ -98,9 +98,15 @@ bool UOGNativeTurnPolicy::BuildDecision(const FOGTurnBattleState& State, const F
         if (ExcludedRules && ExcludedRules->Contains(Rule.RuleId)) continue;
         if ((!Rule.RequiredPhase.IsNone() && Rule.RequiredPhase != Phase) ||
             (!Source->SkillSet.ActiveSkills.Contains(Rule.SkillId) && !Source->SkillSet.IsUltimate(Rule.SkillId))) continue;
-        if (Rule.bUseOwnHealthWindow &&
-            (FOGLargeNumber::Compare(Source->CurrentHp, FOGLargeNumber::ScaleByBasisPoints(Source->Stats.MaxHp, Rule.MinimumOwnHealthBps)) < 0 ||
-             FOGLargeNumber::Compare(Source->CurrentHp, FOGLargeNumber::ScaleByBasisPoints(Source->Stats.MaxHp, Rule.MaximumOwnHealthBps)) > 0)) continue;
+        if (Rule.bUseOwnHealthWindow)
+        {
+            int32 MinimumOrder=0, MaximumOrder=0;
+            if (!FOGLargeNumber::TryCompareIntegerScaled(Source->CurrentHp,10000,
+                    Source->Stats.MaxHp,Rule.MinimumOwnHealthBps,MinimumOrder) ||
+                !FOGLargeNumber::TryCompareIntegerScaled(Source->CurrentHp,10000,
+                    Source->Stats.MaxHp,Rule.MaximumOwnHealthBps,MaximumOrder) ||
+                MinimumOrder<0 || MaximumOrder>0) continue;
+        }
         TArray<FOGEntityId> Targets;
         if (!PickTargets(Rule, *Source, State, Targets)) continue;
         if (!Best || Rule.Priority > Best->Priority ||

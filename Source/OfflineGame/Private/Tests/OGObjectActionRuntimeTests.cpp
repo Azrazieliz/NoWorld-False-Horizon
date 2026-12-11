@@ -221,6 +221,23 @@ bool FOGMerchantRestockPhysicalUnitsTest::RunTest(const FString&)
     if (!Service.RestockOffers(*Profile,F.Merchant,3,F.Error) ||
         !F.Store.ListItemInstancesByOwner(F.Merchant,Stock,F.Error)) return false;
     TestEqual(TEXT("Retry does not move more stock"),Stock.Num(),2);
+
+    FOGEntityId EquippedStock;
+    if (!FOGInventoryEquipmentService(F.Store).CreateItem(F.Merchant,F.Product->DefinitionId,
+        FOGContentId(),FOGContentId(),4,EquippedStock,F.Error)) return false;
+    FOGEquipmentBindingRecord Binding;
+    Binding.ItemId=EquippedStock;
+    Binding.WearerEntityId=F.Merchant;
+    Binding.SlotId=ObjectTestId(TEXT("equipped_property"));
+    if (!F.Store.UpsertEquipmentBinding(Binding,F.Error) ||
+        !Service.RestockOffers(*Profile,F.Merchant,5,F.Error) ||
+        !F.Store.ListItemInstancesByOwner(F.Merchant,Stock,F.Error) ||
+        !F.Store.ListContainerPlacementsForItem(Supply,Remaining,F.Error) || Remaining.Num()!=1) return false;
+    TestEqual(TEXT("Equipped property cannot suppress replenishment of the actual offer"),Stock.Num(),4);
+    TestEqual(TEXT("A real additional unit moved from the supplier"),Remaining[0].Amount,int64(3));
+    bool bBindingRetained=false;
+    TestTrue(TEXT("Restock leaves the merchant's equipped property equipped"),
+        F.Store.TryReadEquipmentBindingByItem(EquippedStock,bBindingRetained,Binding,F.Error) && bBindingRetained);
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGObjectActionExchangeDefinitionTest,

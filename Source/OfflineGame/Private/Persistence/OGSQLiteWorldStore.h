@@ -38,6 +38,7 @@ public:
 
     virtual bool UpsertCharacterManifestation(const FOGCharacterManifestationRecord&, int64, FString&) override;
     virtual bool TryReadCharacterManifestation(const FOGEntityId&, bool&, FOGCharacterManifestationRecord&, FString&) const override;
+    virtual bool ValidateOwnedVersionIdentity(const FOGContentId& Version,const FOGContentId& Identity,FString& Error) const override;
     virtual bool ListCharacterManifestationsByOwnerAndIdentity(
         const FOGEntityId&, const FOGContentId&, TArray<FOGCharacterManifestationRecord>&, FString&) const override;
     virtual bool ListCharacterManifestationsByOwner(

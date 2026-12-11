@@ -410,6 +410,32 @@ bool FOGTerritoryControlService::ListActiveClaimsForLocation(
         OutError);
 }
 
+bool FOGTerritoryControlService::FindUniqueEffectiveTerritoryAtLocation(
+    const FOGEntityId& LocationId, const FOGEntityId& RulerId,
+    int64 WorldTick, FOGEntityId& OutTerritoryId, FString& OutError) const
+{
+    OutTerritoryId = FOGEntityId();
+    OutError.Reset();
+    if (!LocationId.IsValid() || !RulerId.IsValid() || WorldTick < 0)
+    {
+        OutError = TEXT("Location control requires canonical Location/Ruler IDs and a nonnegative tick.");
+        return false;
+    }
+    TArray<FOGTerritoryClaimRecord> Claims;
+    if (!ListActiveClaimsForLocation(LocationId, Claims, OutError)) return false;
+    const FOGTerritoryClaimRecord* Effective = nullptr;
+    for (const auto& Claim : Claims)
+    {
+        if (!IsEffectiveState(Claim.ControlState) || !CurrentClaimCanProveAt(Claim, WorldTick))
+            continue;
+        if (Effective) return true; // Multiple live claims do not prove a unique return.
+        Effective = &Claim;
+    }
+    if (Effective && Effective->RulerId == RulerId)
+        OutTerritoryId = Effective->TerritoryId;
+    return true;
+}
+
 bool FOGTerritoryControlService::FindPreferredEffectiveTerritoryForRuler(
     const FOGEntityId& RulerId,
     int64 WorldTick,

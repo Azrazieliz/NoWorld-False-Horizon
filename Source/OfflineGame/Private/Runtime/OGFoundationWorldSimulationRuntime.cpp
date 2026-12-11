@@ -4,6 +4,7 @@
 #include "Runtime/OGGate12LocalRulerBootstrap.h"
 #include "World/OGSharedWorldStateService.h"
 #include "World/OGWorldDirectorService.h"
+#include "World/OGTerritoryControlService.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -298,15 +299,46 @@ bool FOGFoundationWorldSimulationRuntime::CheckpointControlled(const UOGWorldSim
     if (Actual == Current.Presence.LocalPosition) return Transaction.Commit(Error);
     auto Presence = Current.Presence; Presence.LocalPosition = Actual; Presence.UpdatedWorldTick = Tick;
     if (!FOGSharedWorldStateService(Store).UpdatePhysicalPresence(Presence, Error)) return false;
+
+    FOGEntityId AnchorTerritory;
+    TArray<FOGEntityId> AnchoredCopies;
+    // A Manifestation's own movement is not the protagonist's first return.
+    // This typed checkpoint already compared the local Ruler/body/Location
+    // fence; all first anchors reuse that canonical transaction and position.
+    if (Current.EntityId == Current.LocalRulerId)
+    {
+        if (!FOGTerritoryControlService(Store).FindUniqueEffectiveTerritoryAtLocation(
+                Presence.LocationId, Current.LocalRulerId, Tick, AnchorTerritory, Error)) return false;
+        if (AnchorTerritory.IsValid())
+        {
+            TArray<FOGCharacterManifestationRecord> Copies;
+            if (!Store.ListCharacterManifestationsByOwner(Current.LocalRulerId, Copies, Error))
+                return false;
+            for (const auto& Copy : Copies)
+            {
+                if (Copy.OwningRulerId != Current.LocalRulerId || !Copy.IsLiveLifecycle() ||
+                    Copy.AcquisitionWorldTick < 0 || Copy.AcquisitionWorldTick > Tick ||
+                    Copy.WorldModeAnchorTerritoryId.IsValid()) continue;
+                if (!Store.SetManifestationAnchor(Copy.ManifestationId, AnchorTerritory, Tick, Error))
+                    return false;
+                AnchoredCopies.Add(Copy.ManifestationId);
+            }
+        }
+    }
+
     auto Payload = MakeShared<FJsonObject>();
     Payload->SetStringField(TEXT("definition_id"), D.DefinitionId.ToString());
     Payload->SetStringField(TEXT("location_id"), Presence.LocationId.ToString());
     Payload->SetNumberField(TEXT("local_x"), Actual.X); Payload->SetNumberField(TEXT("local_y"), Actual.Y);
     Payload->SetNumberField(TEXT("local_z"), Actual.Z);
-    FString Text; FJsonSerializer::Serialize(Payload, TJsonWriterFactory<>::Create(&Text));
+    if (!AnchoredCopies.IsEmpty())
+        Payload->SetStringField(TEXT("first_anchor_territory_id"), AnchorTerritory.ToString());
     FOGWorldEvent Event; Event.EventId = FOGEntityId::NewId(); Event.WorldTick = Tick;
     Event.EventType = ControlledCheckpointEventType(); Event.PrimaryEntity = Current.EntityId;
-    Event.PayloadJson = Text; Event.bChronicleEligible = false;
+    Event.bChronicleEligible = !AnchoredCopies.IsEmpty();
+    Event.RelatedEntities = MoveTemp(AnchoredCopies);
+    if (!FJsonSerializer::Serialize(Payload, TJsonWriterFactory<>::Create(&Event.PayloadJson)))
+        return FailFoundationWorldSimulation(Error, TEXT("Controlled checkpoint receipt could not be serialized."));
     if (!Store.AppendWorldEvent(Event, Error) || !Transaction.Commit(Error)) return false;
     bChanged = true; return true;
 }

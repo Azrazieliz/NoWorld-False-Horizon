@@ -28,6 +28,32 @@ bool ReadEncounterRecoveryId(const FJsonObject& O,const TCHAR* Key,FOGEntityId& 
     if (!O.TryGetStringField(Key,S) || !FGuid::Parse(S,Id) || !Id.IsValid()) return false;
     Out=FOGEntityId(Id); return true;
 }
+
+bool ReadCanonicalEncounterOpening(IOGWorldStore& Store,const FOGEntityId& Ruler,
+    const FOGEntityId& Battle,const FOGEntityId& OpeningId,int64 LatestTick,
+    FOGContentId& Definition,FString& Error)
+{
+    Definition=FOGContentId();
+    bool Found=false; FOGWorldEvent Opening; FOGEntityId OpeningBattle;
+    TSharedPtr<FJsonObject> Payload;
+    if (OpeningId!=FOGCombatActionJournal::EncounterOpeningReceiptId(Battle))
+    { Error=TEXT("Encounter recovery points to another battle's opening."); return false; }
+    if (!Store.TryReadWorldEvent(OpeningId,Found,Opening,Error)) return false;
+    if (!Found || Opening.EventType!=TEXT("combat.encounter_started") ||
+        Opening.PrimaryEntity!=Ruler || !Opening.RelatedEntities.Contains(Battle) ||
+        Opening.WorldTick<0 || Opening.WorldTick>LatestTick ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Opening.PayloadJson),Payload) ||
+        !Payload || !ReadEncounterRecoveryId(*Payload,TEXT("battle_id"),OpeningBattle) || OpeningBattle!=Battle)
+    { Error=TEXT("Encounter recovery has no matching earlier canonical opening."); return false; }
+    if (Payload->HasField(TEXT("encounter_definition_id")))
+    {
+        FString Id;
+        if (!Payload->TryGetStringField(TEXT("encounter_definition_id"),Id) || !FOGContentId(Id).IsValid())
+        { Error=TEXT("Canonical opening contains an invalid encounter definition."); return false; }
+        Definition=FOGContentId(Id);
+    }
+    return true;
+}
 }
 bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate,const FOGEntityId& Ruler,
     const FOGWorldEvent& Receipt,const FOGResolvedCombatAction* Root,bool Opening,FString& Error,
@@ -52,8 +78,16 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
             { Error=TEXT("A saved encounter must be recovered before opening another battle."); return false; }
         }
     }
+    const auto& BattleState=Candidate.GetState();
+    const auto OpeningReceiptId=FOGCombatActionJournal::EncounterOpeningReceiptId(BattleState.BattleId);
+    FOGContentId OpeningDefinition;
+    if (!ReadCanonicalEncounterOpening(*WorldStore,Ruler,BattleState.BattleId,OpeningReceiptId,
+        Receipt.WorldTick,OpeningDefinition,Error)) return false;
+    if (OpeningDefinition.IsValid() && OpeningDefinition!=BattleState.EncounterDefinitionId)
+    { Error=TEXT("Encounter recovery definition differs from its canonical opening."); return false; }
     auto Record=MakeShared<FJsonObject>();
     Record->SetStringField(TEXT("schema"),TEXT("noworld.native_encounter_recovery.v1"));
+    Record->SetStringField(TEXT("opening_receipt_id"),OpeningReceiptId.ToString());
     Record->SetStringField(TEXT("ruler_id"),Ruler.ToString());
     Record->SetStringField(TEXT("battle_id"),Candidate.GetState().BattleId.ToString());
     Record->SetStringField(TEXT("receipt_id"),Receipt.EventId.ToString());
@@ -188,6 +222,16 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
         !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Committed.PayloadJson),ActionPayload) ||
         !ActionPayload || !ReadEncounterRecoveryId(*ActionPayload,TEXT("battle_id"),ReceiptBattle) || ReceiptBattle!=BattleId)
     { Error=TEXT("Encounter checkpoint no longer matches its committed combat event."); return false; }
+    FOGContentId OpeningDefinition;
+    const bool HasOpeningLink=Record->HasField(TEXT("opening_receipt_id"));
+    if (HasOpeningLink)
+    {
+        FOGEntityId OpeningId;
+        if (!ReadEncounterRecoveryId(*Record,TEXT("opening_receipt_id"),OpeningId))
+        { Error=TEXT("Encounter opening reference is invalid; original bytes preserved."); return false; }
+        if (!ReadCanonicalEncounterOpening(*WorldStore,Ruler,BattleId,OpeningId,
+            Committed.WorldTick,OpeningDefinition,Error)) return false;
+    }
     double CommittedStatus=0;
     const auto ExpectedStatus=State==TEXT("completed")?EOGTurnBattleStatus::Completed:EOGTurnBattleStatus::Running;
     if (!ActionPayload->TryGetNumberField(TEXT("battle_status_after"),CommittedStatus) ||
@@ -227,7 +271,8 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
     if (!Rank.IsEmpty()) Bindings.Rank=MoveTemp(RankResolver); // Keep the original typed profile when one was admitted.
     auto Candidate=MakeUnique<FOGTurnBattle>();
     if (!Candidate->RestoreNativeCheckpointWithBindings(Bytes,MoveTemp(Bindings),Error) ||
-        Candidate->GetState().BattleId!=BattleId || Candidate->GetState().Status!=EOGTurnBattleStatus::Running)
+        Candidate->GetState().BattleId!=BattleId || Candidate->GetState().Status!=EOGTurnBattleStatus::Running ||
+        (HasOpeningLink && OpeningDefinition.IsValid() && Candidate->GetState().EncounterDefinitionId!=OpeningDefinition))
     { if (Error.IsEmpty()) Error=TEXT("Encounter recovery identity differs."); return false; }
     bool HealthChanged=false;
     if (!ValidateCanonicalEncounterParticipants(Candidate->GetState(),Ruler,Error) ||

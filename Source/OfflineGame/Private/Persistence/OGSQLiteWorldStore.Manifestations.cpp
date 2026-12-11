@@ -282,6 +282,32 @@ bool FOGSQLiteWorldStore::ListCharacterManifestationsByOwnerAndIdentity(
     return true;
 }
 
+bool FOGSQLiteWorldStore::ValidateOwnedVersionIdentity(const FOGContentId& Version,
+    const FOGContentId& Identity,FString& Error) const
+{
+    Error.Reset();
+    if (!Database || !Version.IsValid() || !Identity.IsValid())
+    { Error=TEXT("Owned Version validation requires exact canonical content IDs."); return false; }
+    // Only current playable ownership is evidence. Missing or retired Versions
+    // establish no release or migration policy for authored optional variants.
+    sqlite3_stmt* Statement=nullptr;
+    const char* Sql =
+        "SELECT 1 FROM character_manifestations "
+        "WHERE active_version_content_id=?1 AND identity_content_id<>?2 "
+        "AND lower(lifecycle_state) IN ('active','grand') LIMIT 1;";
+    if (sqlite3_prepare_v2(Database,Sql,-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare canonical owned Version identity validation")); return false; }
+    const bool bBound=BindManifestationText(Statement,1,Version.ToString()) &&
+        BindManifestationText(Statement,2,Identity.ToString());
+    const int32 Result=bBound?sqlite3_step(Statement):SQLITE_ERROR;
+    if (Result==SQLITE_ROW)
+        Error=TEXT("Native definition would rebind a currently owned Version to a different Identity.");
+    else if (Result!=SQLITE_DONE)
+        Error=LastError(TEXT("Validate canonical owned Version identity"));
+    sqlite3_finalize(Statement);
+    return Result==SQLITE_DONE;
+}
+
 bool FOGSQLiteWorldStore::ListCharacterManifestationsByOwner(
     const FOGEntityId& RulerId,
     TArray<FOGCharacterManifestationRecord>& OutManifestations,
