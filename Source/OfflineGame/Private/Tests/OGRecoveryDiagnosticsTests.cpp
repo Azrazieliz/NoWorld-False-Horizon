@@ -165,6 +165,36 @@ bool FOGRecoverySnapshotRotationTest::RunTest(const FString& Parameters)
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FOGRecoverySnapshotPublicationFailureTest,
+    "OfflineGame.Persistence.Recovery.SnapshotRotationPreservesFallbackOnCatalogFailure",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FOGRecoverySnapshotPublicationFailureTest::RunTest(const FString&)
+{
+    const FString Directory=MakeRecoveryTestDirectory();
+    const FString SnapshotDirectory=Directory/TEXT("snapshots");
+    const FString CatalogPath=Directory/TEXT("RecoveryCatalog.json");
+    IFileManager::Get().MakeDirectory(*Directory,true);
+    FOGSQLiteWorldStore Store;
+    FString Error,First,Second;
+    if (!Store.Open(Directory/TEXT("world.db"),Error)) return false;
+    if (!FOGSnapshotService::CreateRotatingSnapshot(Store,SnapshotDirectory,1,CatalogPath,TEXT("fixture:world"),
+        TEXT("fixture-build"),First,Error) || !FFileHelper::SaveStringToFile(TEXT("{corrupt"),*CatalogPath)) return false;
+
+    TestFalse(TEXT("Invalid catalog refuses replacement publication"),
+        FOGSnapshotService::CreateRotatingSnapshot(Store,SnapshotDirectory,1,CatalogPath,TEXT("fixture:world"),
+            TEXT("fixture-build"),Second,Error));
+    TestTrue(TEXT("Prior fallback remains on disk"),IFileManager::Get().FileExists(*First));
+    FOGSQLiteWorldStore Previous;
+    TestTrue(TEXT("Prior fallback remains a readable recovery database"),Previous.Open(First,Error));
+    FString Validation;
+    TestTrue(TEXT("Prior fallback still validates"),Previous.RunApplicationValidation(Validation,Error));
+    Previous.Close(); Store.Close();
+    IFileManager::Get().DeleteDirectory(*Directory,false,true);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FOGDiagnosticsBundleTest,
     "OfflineGame.Diagnostics.BundleExcludesAbsoluteSavePath",
     EAutomationTestFlags_ApplicationContextMask |

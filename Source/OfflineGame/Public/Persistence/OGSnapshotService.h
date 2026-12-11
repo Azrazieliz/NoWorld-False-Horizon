@@ -7,7 +7,8 @@
  * Small rotating SQLite snapshot policy for long-lived offline saves.
  *
  * Snapshots are full SQLite backups, not SaveGame blobs. The newest KeepCount
- * snapshots are retained; older snapshots are deleted after a successful backup.
+ * snapshots are retained; older files are deleted only after a validated
+ * replacement and, when requested, its recovery catalog entry are published.
  */
 class OFFLINEGAME_API FOGSnapshotService
 {

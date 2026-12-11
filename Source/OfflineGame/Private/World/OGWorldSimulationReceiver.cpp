@@ -223,9 +223,10 @@ void UOGWorldSimulationReceiver::ActivateDefinition_Implementation()
     SetComponentTickInterval(Prepared->RefreshIntervalSeconds); SetComponentTickEnabled(true);
     // Staged activation has no canonical writes or movement. First tick re-reads authority.
 }
-bool UOGWorldSimulationReceiver::FindLocationFrame(const FOGEntityId& Location, FString& Error)
+bool UOGWorldSimulationReceiver::ResolveUniqueLocationFrame(const FOGEntityId& Location,
+    UOGWorldSimulationLocationComponent*& Found, FString& Error) const
 {
-    UOGWorldSimulationLocationComponent* Found = nullptr;
+    Found = nullptr;
     for (TActorIterator<AActor> It(GetWorld()); It; ++It)
     {
         if (*It == GetOwner()) continue;
@@ -239,8 +240,19 @@ bool UOGWorldSimulationReceiver::FindLocationFrame(const FOGEntityId& Location, 
     }
     if (!Found || !Found->GetComponentTransform().IsValid() ||
         !Found->GetComponentScale().Equals(FVector::OneVector))
-    { LocationFrame.Reset(); return FailBody(Error, TEXT("Existing Location needs one streamed, unscaled canonical coordinate frame.")); }
-    LocationFrame = Found; return true;
+        return FailBody(Error, TEXT("Existing Location needs one streamed, unscaled canonical coordinate frame."));
+    return true;
+}
+bool UOGWorldSimulationReceiver::FindLocationFrame(const FOGEntityId& Location, FString& Error)
+{
+    UOGWorldSimulationLocationComponent* Found = nullptr;
+    if (!ResolveUniqueLocationFrame(Location, Found, Error))
+    {
+        LocationFrame.Reset();
+        return false;
+    }
+    LocationFrame = Found;
+    return true;
 }
 void UOGWorldSimulationReceiver::SetBodySuppressed(bool Suppressed)
 {
@@ -372,6 +384,11 @@ bool UOGWorldSimulationReceiver::TryReadResidentNpcPresence(FOGWorldPresenceReco
     if (Current.bAbsent || Frame->LocationId != Current.Presence.LocationId ||
         !SamePosition(Accepted.Presence, Current.Presence))
         return FailBody(Error, TEXT("The NPC is absent or its body has not restored current canonical presence."));
+
+    UOGWorldSimulationLocationComponent* LiveFrame = nullptr;
+    if (!ResolveUniqueLocationFrame(Current.Presence.LocationId, LiveFrame, Error)) return false;
+    if (LiveFrame != Frame)
+        return FailBody(Error, TEXT("The NPC no longer owns the unique streamed Location frame."));
 
     Out = Current.Presence;
     return true;

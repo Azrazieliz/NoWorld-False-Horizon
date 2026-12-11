@@ -30,6 +30,48 @@ FString Write(const TSharedRef<FJsonObject>& J)
 { FString S; FJsonSerializer::Serialize(J,TJsonWriterFactory<>::Create(&S)); return S; }
 bool Integer(const TSharedPtr<FJsonObject>& J,const TCHAR* Name,int64& Out)
 { FString S; return J && J->TryGetStringField(Name,S) && LexTryParseString(Out,*S) && LexToString(Out)==S; }
+bool CheckPhysicalChangeReceipt(const FOGWorldEvent& Event, const TSharedPtr<FJsonObject>& Receipt, FString& Error)
+{
+    // Previously shipped receipts may name split units only in the payload.
+    if (!Receipt->HasField(TEXT("physical_change_receipt"))) return true;
+    const auto Fail=[&]() { Error=TEXT("Stored object receipt has inconsistent physical delivery."); return false; };
+    FString Schema;
+    const TArray<TSharedPtr<FJsonValue>>* Items=nullptr;
+    if (!Receipt->TryGetStringField(TEXT("physical_change_receipt"),Schema) || Schema!=TEXT("v1") ||
+        !Receipt->TryGetArrayField(TEXT("item_changes"),Items) || !Items) return Fail();
+    const auto Link=[&](const FString& Text, FOGEntityId& Id)
+    {
+        FGuid Parsed;
+        if (!FGuid::Parse(Text,Parsed) || !Parsed.IsValid()) return false;
+        Id=FOGEntityId(Parsed);
+        if (!Event.RelatedEntities.Contains(Id)) return false;
+        return true;
+    };
+    TSet<FOGEntityId> Delivered;
+    for (const auto& Change : *Items)
+    {
+        const TSharedPtr<FJsonObject>* Row=nullptr;
+        FString Source, Disposition;
+        FOGEntityId SourceId;
+        int64 Units=0;
+        const TArray<TSharedPtr<FJsonValue>>* Received=nullptr;
+        if (!Change || !Change->TryGetObject(Row) || !Row || !Row->IsValid() ||
+            !(*Row)->TryGetStringField(TEXT("item_id"),Source) || !Link(Source,SourceId) ||
+            !(*Row)->TryGetStringField(TEXT("disposition"),Disposition) ||
+            (Disposition!=TEXT("transferred") && Disposition!=TEXT("consumed")) ||
+            !Integer(*Row,TEXT("units_exact"),Units) || Units<=0 || Units>MAX_int32 ||
+            !(*Row)->TryGetArrayField(TEXT("received_item_ids"),Received) || !Received ||
+            Received->Num() != (Disposition==TEXT("transferred") ? Units : 0))
+            return Fail();
+        for (const auto& Unit : *Received)
+        {
+            FString Text; FOGEntityId Id;
+            if (!Unit || !Unit->TryGetString(Text) || !Link(Text,Id) || Delivered.Contains(Id)) return Fail();
+            Delivered.Add(Id);
+        }
+    }
+    return true;
+}
 bool FindOfferPublication(IOGWorldStore& Store,const FOGEntityId& OfferId,const TSharedPtr<FJsonObject>& Offer,
     const FString& Action,const FString& Counterparty,const FString& Allowed,int64 Opens,int64 Closes,
     int64 Remaining,int64 Tick,bool& Proven,FString& Error)
@@ -502,6 +544,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
               Practitioner!=Reviewed.Context.PracticingManifestationId.ToString())) ||
             (!Receipt->HasField(TEXT("practicing_manifestation_id")) && Reviewed.Context.PracticingManifestationId.IsValid()))
         { Error=TEXT("Request ID belongs to a different practicing character."); return Fail(); }
+        if (!CheckPhysicalChangeReceipt(Previous,Receipt,Error)) return Fail();
         const TArray<TSharedPtr<FJsonValue>>* Ids=nullptr;
         if (!Receipt->TryGetArrayField(TEXT("created_item_ids"),Ids)) { Error=TEXT("Stored object receipt is incomplete."); return Fail(); }
         int32 Ordinal=0;
@@ -540,6 +583,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
     for (const auto& Wallet:Fresh.Wallets)
         if (!Store.SetResourceBalance(Wallet.OwnerId,Wallet.ResourceId,Wallet.After,Error, Tick)) return Fail();
     TArray<TSharedPtr<FJsonValue>> Changes;
+    TArray<FOGEntityId> TransferredItems;
     for (const auto& Input:Fresh.Inputs)
     {
         if (Input.Disposition==EOGObjectInputDisposition::Retain) continue;
@@ -552,7 +596,11 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
         Row->SetStringField(TEXT("units_exact"),LexToString(Input.UnitCount));
         if (Input.SourceContainerId.IsValid()) Row->SetStringField(TEXT("source_container_id"),Input.SourceContainerId.ToString());
         TArray<TSharedPtr<FJsonValue>> ReceivedIds;
-        for (const auto& Id:Received) ReceivedIds.Add(MakeShared<FJsonValueString>(Id.ToString()));
+        for (const auto& Id:Received)
+        {
+            ReceivedIds.Add(MakeShared<FJsonValueString>(Id.ToString()));
+            TransferredItems.AddUnique(Id);
+        }
         Row->SetArrayField(TEXT("received_item_ids"),MoveTemp(ReceivedIds));
         Row->SetStringField(TEXT("disposition"),Input.Disposition==EOGObjectInputDisposition::Consume?TEXT("consumed"):TEXT("transferred"));
         Changes.Add(MakeShared<FJsonValueObject>(Row));
@@ -623,6 +671,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
     Receipt->SetStringField(TEXT("ruler_id"),Fresh.Context.RulerId.ToString());
     Receipt->SetStringField(TEXT("counterparty_id"),Fresh.Context.CounterpartyId.IsValid()?Fresh.Context.CounterpartyId.ToString():TEXT(""));
     Receipt->SetStringField(TEXT("selected_item_id"),Fresh.Context.SelectedItemId.IsValid()?Fresh.Context.SelectedItemId.ToString():TEXT(""));
+    Receipt->SetStringField(TEXT("physical_change_receipt"),TEXT("v1"));
     Receipt->SetArrayField(TEXT("item_changes"),MoveTemp(Changes));
     TArray<TSharedPtr<FJsonValue>> Outputs,Wallets;
     for (const auto& Id:CreatedItems) Outputs.Add(MakeShared<FJsonValueString>(Id.ToString()));
@@ -668,6 +717,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
     Event.PrimaryEntity=Fresh.Context.RulerId; Event.bChronicleEligible=true; Event.PayloadJson=Write(Receipt);
     if (Fresh.Context.CounterpartyId.IsValid()) Event.RelatedEntities.Add(Fresh.Context.CounterpartyId);
     for (const auto& I:Fresh.Inputs) Event.RelatedEntities.AddUnique(I.Item.ItemId);
+    for (const auto& Id:TransferredItems) Event.RelatedEntities.AddUnique(Id);
     for (const auto& Id:CreatedItems) Event.RelatedEntities.AddUnique(Id);
     if (Fresh.bRepairsSubject || Fresh.bEnhancesSubject) Event.RelatedEntities.AddUnique(Fresh.SubjectBefore.ItemId);
     if (Fresh.bRestoresHealth) Event.RelatedEntities.AddUnique(Fresh.Context.HealthRecipientId);

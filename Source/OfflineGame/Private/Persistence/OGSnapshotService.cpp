@@ -61,7 +61,7 @@ bool FOGSnapshotService::CreateRotatingSnapshot(
     const FString Timestamp =
         FDateTime::UtcNow().ToString(TEXT("%Y%m%dT%H%M%S"));
     const FString Suffix =
-        FGuid::NewGuid().ToString(EGuidFormats::Digits).Left(8);
+        FGuid::NewGuid().ToString(EGuidFormats::Digits);
 
     OutSnapshotPath = FPaths::Combine(
         SnapshotDirectory,
@@ -70,6 +70,12 @@ bool FOGSnapshotService::CreateRotatingSnapshot(
             *Timestamp,
             *Suffix));
 
+    if (Files.FileExists(*OutSnapshotPath) || Files.DirectoryExists(*OutSnapshotPath))
+    {
+        OutSnapshotPath.Reset();
+        OutError=TEXT("A recovery snapshot already owns the generated destination; existing files were preserved.");
+        return false;
+    }
     if (!Store.BackupTo(OutSnapshotPath, OutError))
     {
         OutSnapshotPath.Reset();
@@ -79,6 +85,7 @@ bool FOGSnapshotService::CreateRotatingSnapshot(
     // A recovery artifact is not called validated merely because SQLite backup
     // completed. Reopen the produced file, confirm schema/application
     // invariants and run integrity_check before it enters rotation/catalog.
+    int32 SchemaVersion=INDEX_NONE;
     {
         FOGSQLiteWorldStore ValidationStore;
         FString ValidationError;
@@ -100,11 +107,12 @@ bool FOGSnapshotService::CreateRotatingSnapshot(
                 IntegrityReport,
                 ValidationError);
 
+        if (bIntegrityValid)
+            SchemaVersion=ValidationStore.GetSchemaVersion(ValidationError);
+        const bool bCheckpointed=bIntegrityValid && SchemaVersion>0 && ValidationStore.Checkpoint(ValidationError);
         ValidationStore.Close();
 
-        if (!bOpened ||
-            !bApplicationValid ||
-            !bIntegrityValid)
+        if (!bCheckpointed)
         {
             IFileManager::Get().Delete(
                 *OutSnapshotPath,
@@ -119,86 +127,10 @@ bool FOGSnapshotService::CreateRotatingSnapshot(
         }
     }
 
-    TArray<FString> SnapshotFiles;
-    Files.FindFiles(
-        SnapshotFiles,
-        *FPaths::Combine(SnapshotDirectory, TEXT("world_*.db")),
-        true,
-        false);
-
-    const FString CurrentSnapshotFile =
-        FPaths::GetCleanFilename(
-            OutSnapshotPath);
-
-    SnapshotFiles.Sort(
-        [&CurrentSnapshotFile](
-            const FString& A,
-            const FString& B)
-        {
-            // Preserve the snapshot produced by this call even when multiple
-            // snapshots share the same second and random suffix ordering differs.
-            if (A == CurrentSnapshotFile)
-            {
-                return true;
-            }
-            if (B == CurrentSnapshotFile)
-            {
-                return false;
-            }
-            return A > B;
-        });
-
-    TSet<FString> RemovedBackupIds;
-    for (int32 Index = KeepCount;
-         Index < SnapshotFiles.Num();
-         ++Index)
-    {
-        const FString ObsoletePath =
-            FPaths::Combine(
-                SnapshotDirectory,
-                SnapshotFiles[Index]);
-
-        if (!Files.Delete(
-                *ObsoletePath,
-                false,
-                true,
-                true))
-        {
-            OutError =
-                FString::Printf(
-                    TEXT("Failed to rotate obsolete snapshot: %s"),
-                    *ObsoletePath);
-            return false;
-        }
-
-        RemovedBackupIds.Add(
-            FPaths::GetBaseFilename(
-                SnapshotFiles[Index]));
-    }
-
-    if (!RecoveryCatalogPath.IsEmpty() &&
-        !RemovedBackupIds.IsEmpty() &&
-        !FOGRecoveryCatalogService::RemoveEntriesByBackupIds(
-            RecoveryCatalogPath,
-            RemovedBackupIds,
-            OutError))
-    {
-        return false;
-    }
-
+    // Publish the validated fallback before making any more space. A failed
+    // catalog admission must never destroy the previous recoverable snapshot.
     if (!RecoveryCatalogPath.IsEmpty())
     {
-        FString SchemaError;
-        const int32 SchemaVersion =
-            Store.GetSchemaVersion(SchemaError);
-        if (SchemaVersion < 0)
-        {
-            OutError = FString::Printf(
-                TEXT("Snapshot created but schema version could not be cataloged: %s"),
-                *SchemaError);
-            return false;
-        }
-
         FOGBackupCatalogEntry Entry;
         Entry.BackupId =
             FPaths::GetBaseFilename(
@@ -223,8 +155,12 @@ bool FOGSnapshotService::CreateRotatingSnapshot(
         Entry.ValidationState =
             FName(TEXT("validated"));
 
-        if (Entry.ContentHash.IsEmpty() ||
-            !FOGRecoveryCatalogService::AddOrUpdateEntry(
+        if (Entry.ContentHash.IsEmpty())
+        {
+            OutError=TEXT("The replacement snapshot could not be hashed; prior snapshots were preserved.");
+            return false;
+        }
+        if (!FOGRecoveryCatalogService::AddOrUpdateEntry(
                 RecoveryCatalogPath,
                 Entry,
                 OutError))
@@ -233,5 +169,77 @@ bool FOGSnapshotService::CreateRotatingSnapshot(
         }
     }
 
+    TArray<FString> SnapshotFiles;
+    Files.FindFiles(
+        SnapshotFiles,
+        *FPaths::Combine(SnapshotDirectory, TEXT("world_*.db")),
+        true,
+        false);
+
+    const FString CurrentSnapshotFile =
+        FPaths::GetCleanFilename(
+            OutSnapshotPath);
+
+    SnapshotFiles.Sort(
+        [&CurrentSnapshotFile](
+            const FString& A,
+            const FString& B)
+        {
+            // Preserve the snapshot produced by this call even when multiple
+            // snapshots share the same second and random suffix ordering differs.
+            if (A == B) return false;
+            if (A == CurrentSnapshotFile)
+            {
+                return true;
+            }
+            if (B == CurrentSnapshotFile)
+            {
+                return false;
+            }
+            return A > B;
+        });
+
+    TSet<FString> RemovedBackupIds;
+    FString RotationError;
+    for (int32 Index = KeepCount;
+         Index < SnapshotFiles.Num();
+         ++Index)
+    {
+        const FString ObsoletePath =
+            FPaths::Combine(
+                SnapshotDirectory,
+                SnapshotFiles[Index]);
+
+        if (!Files.Delete(
+                *ObsoletePath,
+                false,
+                true,
+                true))
+        {
+            if (RotationError.IsEmpty())
+                RotationError=FString::Printf(TEXT("Failed to rotate obsolete snapshot: %s"),*ObsoletePath);
+            continue;
+        }
+
+        RemovedBackupIds.Add(
+            FPaths::GetBaseFilename(
+                SnapshotFiles[Index]));
+    }
+
+    if (!RecoveryCatalogPath.IsEmpty() &&
+        !RemovedBackupIds.IsEmpty() &&
+        !FOGRecoveryCatalogService::RemoveEntriesByBackupIds(
+            RecoveryCatalogPath,
+            RemovedBackupIds,
+            OutError))
+    {
+        return false;
+    }
+
+    if (!RotationError.IsEmpty())
+    {
+        OutError=MoveTemp(RotationError);
+        return false;
+    }
     return true;
 }

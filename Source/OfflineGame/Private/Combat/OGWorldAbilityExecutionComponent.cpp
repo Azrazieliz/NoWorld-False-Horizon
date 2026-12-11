@@ -554,13 +554,15 @@ bool UOGWorldAbilityExecutionComponent::CanRecoverAcceptedCast(const FOGWorldCas
             FVector::DistSquared(Projectile.LaunchOrigin,Projectile.Transform.GetLocation())>
                 FMath::Square(Spec.Steps[Projectile.StepIndex].RangeCentimeters) ||
             !FMath::IsFinite(Spec.Steps[Projectile.StepIndex].ProjectileSpeed) ||
-            Spec.Steps[Projectile.StepIndex].ProjectileSpeed<=0.f)
+            Spec.Steps[Projectile.StepIndex].ProjectileSpeed<=0.f ||
+            Projectile.Velocity.SizeSquared()>FMath::Square(Spec.Steps[Projectile.StepIndex].ProjectileSpeed*1.01f))
         { Error=TEXT("Recovered projectile has an inconsistent original cast/step, launch range or physical state."); return false; }
         PhysicalSteps.Add(Projectile.StepIndex);
     }
     for (int32 Index:Saved.SpawnedSteps)
-        if (!Spec.Steps.IsValidIndex(Index) || Spec.Steps[Index].Delivery!=EOGWorldAbilityDelivery::Projectile)
-        { Error=TEXT("Recovered projectile step differs from the accepted original ability."); return false; }
+        if (!Spec.Steps.IsValidIndex(Index) || Spec.Steps[Index].Delivery!=EOGWorldAbilityDelivery::Projectile ||
+            Spec.Steps[Index].OpensAtMilliseconds>ElapsedMilliseconds)
+        { Error=TEXT("Recovered projectile step had not opened for its accepted original ability."); return false; }
     const auto* Unit=Battle->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Request.SourceUnitId;});
     const FName Motion=Unit?Battle->ResolveNativeAbilityMotion(*Unit,Request.SkillId):NAME_None;
     auto* Controller=WorldMotion(GetOwner());

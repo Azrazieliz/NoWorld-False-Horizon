@@ -29,6 +29,16 @@ class NpcWorldCheckpointFrameTests(unittest.TestCase):
         self.assertLess(refresh.index("Pawn->SetActorLocation("), refresh.index("AcceptedNpcFrame = LocationFrame;"))
         self.assertLess(refresh.index("AcceptedNpcFrame = LocationFrame;"), refresh.index("AI->MoveTo(Request)"))
 
+    def test_interaction_does_not_read_through_new_streamed_frame_ambiguity(self):
+        src = SOURCE.read_text(encoding="utf-8")
+        unique = src.split("::ResolveUniqueLocationFrame(", 1)[1].split("::FindLocationFrame(", 1)[0]
+        self.assertIn("if (Found) return FailBody", unique)
+        projection = src.split("::TryReadResidentNpcPresence(", 1)[1].split("::Refresh(", 1)[0]
+        self.assertLess(projection.index("ResolveUniqueLocationFrame(Current.Presence.LocationId"),
+                        projection.index("Out = Current.Presence"))
+        self.assertIn("if (LiveFrame != Frame)", projection)
+
+
 
 if __name__ == "__main__":
     unittest.main()
