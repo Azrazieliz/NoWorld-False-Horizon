@@ -252,6 +252,39 @@ bool ProjectPhaseFinishedBy(const FOGProjectPhaseRecord& Work, const FOGEntityId
     return FOGProjectPhasePlan::ReadFrom(Work.PayloadJson, WorkPlan, PlanError) && WorkPlan.bOptional;
 }
 
+bool AppendProjectPhaseReceipt(IOGWorldStore& Store, const FOGProjectRecord& Project,
+    const FOGProjectPhaseRecord& Phase, const FString& Unmet, const FOGContentId& TrainingSkillId,
+    const TArray<FOGEntityId>& Learners, FOGEntityId& OutReceiptId, FString& Error)
+{
+    auto Receipt = MakeShared<FJsonObject>();
+    Receipt->SetStringField(TEXT("phase_id"), Phase.PhaseId.ToString());
+    Receipt->SetStringField(TEXT("status"), Phase.Status.ToString());
+    Receipt->SetStringField(TEXT("reason"), Unmet);
+    if (TrainingSkillId.IsValid())
+    {
+        Receipt->SetStringField(TEXT("training_skill_id"), TrainingSkillId.ToString());
+        TArray<TSharedPtr<FJsonValue>> Rows;
+        for (const auto& Learner : Learners) Rows.Add(MakeShared<FJsonValueString>(Learner.ToString()));
+        Receipt->SetArrayField(TEXT("training_learners"), MoveTemp(Rows));
+    }
+    FOGWorldEvent Event;
+    Event.EventId = FOGEntityId::NewId();
+    Event.EventType = TEXT("project.phase_resolved");
+    Event.WorldTick = Phase.ResolveWorldTick;
+    Event.PrimaryEntity = Project.OwnerEntityId;
+    Event.RelatedEntities.Add(Project.ProjectId);
+    if (TrainingSkillId.IsValid())
+        for (const auto& Learner : Learners) Event.RelatedEntities.AddUnique(Learner);
+    if (!FJsonSerializer::Serialize(Receipt, TJsonWriterFactory<>::Create(&Event.PayloadJson)))
+    {
+        Error = TEXT("Could not save the Project phase receipt.");
+        return false;
+    }
+    if (!Store.AppendWorldEvent(Event, Error)) return false;
+    OutReceiptId = Event.EventId;
+    return true;
+}
+
 bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Project,
     FOGProjectPhaseRecord& Phase, const FOGProjectPhasePlan& Plan,
     const TArray<FOGProjectPhaseRecord>& Phases, const TMap<FOGContentId, int32>& PhaseIndices,
@@ -450,33 +483,8 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
         return false;
     }
 
-    auto Receipt = MakeShared<FJsonObject>();
-    Receipt->SetStringField(TEXT("phase_id"), Phase.PhaseId.ToString());
-    Receipt->SetStringField(TEXT("status"), Phase.Status.ToString());
-    Receipt->SetStringField(TEXT("reason"), Unmet);
-    if (Unmet.IsEmpty() && Plan.Training.IsConfigured())
-    {
-        Receipt->SetStringField(TEXT("training_skill_id"), Plan.Training.SkillId.ToString());
-        TArray<TSharedPtr<FJsonValue>> Rows;
-        for (const auto& Learner : Learners) Rows.Add(MakeShared<FJsonValueString>(Learner.ToString()));
-        Receipt->SetArrayField(TEXT("training_learners"), MoveTemp(Rows));
-    }
-    FOGWorldEvent Event;
-    Event.EventId = FOGEntityId::NewId();
-    Event.EventType = TEXT("project.phase_resolved");
-    Event.WorldTick = Phase.ResolveWorldTick;
-    Event.PrimaryEntity = Project.OwnerEntityId;
-    Event.RelatedEntities.Add(Project.ProjectId);
-    if (Unmet.IsEmpty() && Plan.Training.IsConfigured())
-        for (const auto& Learner : Learners) Event.RelatedEntities.AddUnique(Learner);
-    if (!FJsonSerializer::Serialize(Receipt, TJsonWriterFactory<>::Create(&Event.PayloadJson)))
-    {
-        Error = TEXT("Could not save the Project phase receipt.");
-        return false;
-    }
-    if (!Store.AppendWorldEvent(Event, Error)) return false;
-    OutReceiptId = Event.EventId;
-    return true;
+    const FOGContentId TrainingSkillId = Unmet.IsEmpty() ? Plan.Training.SkillId : FOGContentId();
+    return AppendProjectPhaseReceipt(Store, Project, Phase, Unmet, TrainingSkillId, Learners, OutReceiptId, Error);
 }
 }
 
@@ -1050,19 +1058,21 @@ bool FOGProjectService::RefreshProjectPhases(
             {
                 FOGProjectPhasePlan Plan;
                 if (!FOGProjectPhasePlan::ReadFrom(Phase.PayloadJson, Plan, OutError)) return Rollback();
+                FOGEntityId ReceiptId;
                 if (Plan.IsConfigured())
                 {
-                    FOGEntityId ReceiptId;
                     if (!SettleConditionalPhase(Store, Project, Phase, Plan, OutPhases, PhaseIndices,
                             ReceiptId, OutError)) return Rollback();
-                    StagedPhaseReceipts.Add(ReceiptId);
                     bStopped = Phase.Status == TEXT("failed");
                 }
                 else
                 {
                     Phase.Status = TEXT("completed");
                     Phase.ProgressBps = 10000;
+                    if (!AppendProjectPhaseReceipt(Store, Project, Phase, FString(), FOGContentId(), {},
+                            ReceiptId, OutError)) return Rollback();
                 }
+                StagedPhaseReceipts.Add(ReceiptId);
             }
             else
             {

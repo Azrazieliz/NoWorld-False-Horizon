@@ -189,7 +189,7 @@ namespace
 bool BuildNativeTurnEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,const FOGResolvedCombatAction& Action,
     const TArray<FOGNativeReactionRecord>& Reactions,const FOGEntityId& OwningRulerId,int64 WorldTick,
     FOGWorldEvent& OutEvent,FString& OutError, bool bRulerCommand,EOGTurnCommandProvenance Provenance=EOGTurnCommandProvenance::Unknown,
-    const FOGEntityId& PreviousReceipt=FOGEntityId(),bool bOpeningSetupReferencesMatch=false)
+    const FOGEntityId& PreviousReceipt=FOGEntityId(),bool bOpeningSetupReferencesMatch=false,bool bLiveSetupContinuity=false)
 {
     OutEvent = FOGWorldEvent();
     OutError.Reset();
@@ -249,7 +249,10 @@ bool BuildNativeTurnEvent(const FOGTurnBattleState& Before,const FOGTurnBattleSt
         Payload->SetStringField(TEXT("ordinary_turns_before_exact"), LexToString(Before.ResolvedOrdinaryTurns));
         Payload->SetStringField(TEXT("ordinary_turns_after_exact"), LexToString(After.ResolvedOrdinaryTurns));
         if (bOpeningSetupReferencesMatch)
+        {
             Payload->SetBoolField(TEXT("opening_setup_references_match"),true);
+            if (bLiveSetupContinuity) Payload->SetBoolField(TEXT("live_turn_setup_continuity_witness"),true);
+        }
     }
     if (!bRulerCommand)
     {
@@ -355,10 +358,10 @@ FString FOGCombatActionJournal::TerminalRewardRosterProof(const FOGTurnBattleSta
 bool FOGCombatActionJournal::BuildResolvedActionEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,
     const FOGResolvedCombatAction& Action, const TArray<FOGNativeReactionRecord>& Reactions,
     const FOGEntityId& Ruler, int64 Tick, FOGWorldEvent& Out, FString& Error,EOGTurnCommandProvenance Provenance,
-    const FOGEntityId& PreviousReceipt,bool bOpeningSetupReferencesMatch)
+    const FOGEntityId& PreviousReceipt,bool bOpeningSetupReferencesMatch,bool bLiveSetupContinuity)
 {
     return BuildNativeTurnEvent(Before, After, Action, Reactions, Ruler, Tick, Out, Error, false,Provenance,
-        PreviousReceipt,bOpeningSetupReferencesMatch);
+        PreviousReceipt,bOpeningSetupReferencesMatch,bLiveSetupContinuity);
 }
 
 bool FOGCombatActionJournal::BuildRulerCommandEvent(const FOGTurnBattleState& Before, const FOGTurnBattleState& After,
@@ -579,7 +582,8 @@ const FJsonObject* MatchingSetupFormation(const FJsonObject& Opening,const FJson
 }
 
 bool FOGCombatActionJournal::PreviousManualTurnOpeningSetupMatches(IOGWorldStore& Store,
-    const FOGWorldEvent& CurrentOpening,const FOGWorldEvent& PreviousVictory,const FOGEntityId& PreviousOpeningId)
+    const FOGWorldEvent& CurrentOpening,const FOGWorldEvent& PreviousVictory,const FOGEntityId& PreviousOpeningId,
+    bool bRequireLiveContinuity)
 {
     if (!Store.IsWriteTransactionActive() || CurrentOpening.EventType!=TEXT("combat.encounter_started") ||
         PreviousVictory.EventType!=TEXT("combat.victory_resolved") || !PreviousOpeningId.IsValid() ||
@@ -627,6 +631,11 @@ bool FOGCombatActionJournal::PreviousManualTurnOpeningSetupMatches(IOGWorldStore
         !Terminal->TryGetBoolField(TEXT("manual_turn_participation_verified"),bManual) || !bManual ||
         !Terminal->TryGetBoolField(TEXT("opening_setup_references_match_at_all_recorded_turn_commands"),bAllCommandsMatch) ||
         !bAllCommandsMatch) return false;
+    bool bContinuous=false;
+    if (bRequireLiveContinuity &&
+        (!Terminal->HasTypedField<EJson::Boolean>(TEXT("manual_turn_live_setup_continuity_verified")) ||
+         !Terminal->TryGetBoolField(TEXT("manual_turn_live_setup_continuity_verified"),bContinuous) || !bContinuous))
+        return false;
 
     const TSharedPtr<FJsonObject>* PriorSetup=nullptr;
     const TSharedPtr<FJsonObject>* CurrentSetup=nullptr;
@@ -818,7 +827,7 @@ void FOGCombatActionJournal::AnnotateManualTurnParticipation(IOGWorldStore& Stor
     TSharedPtr<FJsonObject> Payload=TerminalPayload;
     TSet<FOGEntityId> Seen;
     bool bHasManualOrdinaryAction=false;
-    bool bAllRecordedSetupReferencesMatch=true;
+    bool bAllRecordedSetupReferencesMatch=true,bContinuousSetup=true;
     for (;;)
     {
         FOGEntityId ReceiptBattle;
@@ -856,6 +865,9 @@ void FOGCombatActionJournal::AnnotateManualTurnParticipation(IOGWorldStore& Stor
         bool bMatches=false;
         bAllRecordedSetupReferencesMatch &=
             Payload->TryGetBoolField(TEXT("opening_setup_references_match"),bMatches) && bMatches;
+        bool bContinuous=false;
+        bContinuousSetup &= Payload->HasTypedField<EJson::Boolean>(TEXT("live_turn_setup_continuity_witness")) &&
+            Payload->TryGetBoolField(TEXT("live_turn_setup_continuity_witness"),bContinuous) && bContinuous;
         ExpectedAfter=BeforeOrdinal;
 
         FString ReadError; bool bFound=false; FOGWorldEvent Previous;
@@ -870,6 +882,8 @@ void FOGCombatActionJournal::AnnotateManualTurnParticipation(IOGWorldStore& Stor
     TerminalPayload->SetBoolField(TEXT("manual_turn_participation_verified"),true);
     if (bAllRecordedSetupReferencesMatch)
         TerminalPayload->SetBoolField(TEXT("opening_setup_references_match_at_all_recorded_turn_commands"),true);
+    if (bAllRecordedSetupReferencesMatch && bContinuousSetup)
+        TerminalPayload->SetBoolField(TEXT("manual_turn_live_setup_continuity_verified"),true);
     TerminalPayload->SetStringField(TEXT("manual_turn_opening_receipt_id"),OpeningId.ToString());
     FString VerifiedJson;
     if (FJsonSerializer::Serialize(TerminalPayload.ToSharedRef(),TJsonWriterFactory<>::Create(&VerifiedJson)))

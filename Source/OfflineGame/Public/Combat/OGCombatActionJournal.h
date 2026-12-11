@@ -32,7 +32,7 @@ public:
         const FOGEntityId& Ruler,int64 WorldTick,const TSharedPtr<class FJsonObject>& Current);
     /** Exact matching setup-reference evidence distinct from trusted replay. */
     static bool PreviousManualTurnOpeningSetupMatches(class IOGWorldStore& Store,const FOGWorldEvent& CurrentOpening,
-        const FOGWorldEvent& PreviousVictory,const FOGEntityId& PreviousOpeningId);
+        const FOGWorldEvent& PreviousVictory,const FOGEntityId& PreviousOpeningId,bool bRequireLiveContinuity=false);
     static bool BuildEncounterStartedEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,
         const TArray<FOGNativeReactionRecord>& Reactions,const FOGEntityId& RulerId,int64 WorldTick,
         FOGWorldEvent& Out,FString& Error,const TSharedPtr<class FJsonObject>& SetupReferences=TSharedPtr<FJsonObject>());
@@ -43,7 +43,8 @@ public:
         const FOGResolvedCombatAction& Action,const TArray<FOGNativeReactionRecord>& Reactions,
         const FOGEntityId& RulerId,int64 WorldTick,FOGWorldEvent& Out,FString& Error,
         EOGTurnCommandProvenance Provenance=EOGTurnCommandProvenance::Unknown,
-        const FOGEntityId& PreviousReceipt=FOGEntityId(),bool bOpeningSetupReferencesMatch=false);
+        const FOGEntityId& PreviousReceipt=FOGEntityId(),bool bOpeningSetupReferencesMatch=false,
+        bool bLiveSetupContinuity=false);
     /** Evidence for the complete ordinary Turn input chain, not auto-clear authorization. */
     static void AnnotateManualTurnParticipation(class IOGWorldStore& Store,FOGWorldEvent& Terminal);
     static bool BuildResolvedActionEvent(

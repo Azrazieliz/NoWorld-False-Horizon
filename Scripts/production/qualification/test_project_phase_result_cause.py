@@ -16,6 +16,21 @@ class ProjectPhaseResultCauseTests(unittest.TestCase):
         self.assertLess(refresh.index("if (!Store.CommitTransaction("),
                         refresh.index("*OutPhaseReceipts = MoveTemp(PhaseReceipts)"))
 
+    def test_timing_only_phase_has_canonical_receipt_before_projection(self):
+        src = (ROOT / "World/OGProjectService.cpp").read_text()
+        helper = src.split("bool AppendProjectPhaseReceipt(", 1)[1].split("bool SettleConditionalPhase(", 1)[0]
+        self.assertIn("Event.WorldTick = Phase.ResolveWorldTick", helper)
+        self.assertIn("Event.PrimaryEntity = Project.OwnerEntityId", helper)
+        self.assertIn("Event.RelatedEntities.Add(Project.ProjectId)", helper)
+        phases = src.split("bool FOGProjectService::RefreshProjectPhases(", 1)[1]
+        completion = phases.split("Phase.Status = TEXT(\"completed\")", 1)[1]
+        self.assertLess(completion.index("AppendProjectPhaseReceipt("),
+                        completion.index("StagedPhaseReceipts.Add(ReceiptId)"))
+        self.assertLess(completion.index("StagedPhaseReceipts.Add(ReceiptId)"),
+                        completion.index("Store.UpsertProjectPhase(Phase"))
+        self.assertLess(completion.index("Store.UpsertProjectPhase(Phase"),
+                        completion.index("Store.CommitTransaction("))
+
     def test_phase_only_settlement_is_not_crud_replay(self):
         runtime = (ROOT / "Runtime/OGFoundationStrategicRuntime.cpp").read_text()
         refresh = runtime.split("case EOGFoundationStrategicAction::RefreshProject:", 1)[1].split("case ", 1)[0]

@@ -1204,6 +1204,47 @@ bool FOGUiViewModelService::BuildChronicle(
     return true;
 }
 
+namespace
+{
+bool MatchesTypedDispatchFact(const FOGKnowledgeFactRecord& Fact, const FOGWorldEvent& Receipt)
+{
+    if (Receipt.EventType != TEXT("dispatch.authored_resolved")) return true;
+    if (Receipt.EventId != Fact.SourceEventId || Receipt.PrimaryEntity != Fact.OwnerEntityId ||
+        Receipt.WorldTick != Fact.UpdatedWorldTick || !Fact.bHasEvidenceWorldTick ||
+        Fact.EvidenceWorldTick != Receipt.WorldTick) return false;
+
+    TSharedPtr<FJsonObject> Report;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Receipt.PayloadJson), Report) || !Report)
+        return false;
+    if (!Report->HasField(TEXT("recorded_fact")))
+    {
+        // Older general Dispatch outcomes did not retain the exact full
+        // fingerprint, but still identify their actual granted fact key.
+        FString LegacyKey;
+        return Report->TryGetStringField(TEXT("recorded_fact_key"), LegacyKey) &&
+            LegacyKey == Fact.FactKey.ToString();
+    }
+
+    const TSharedPtr<FJsonObject>* Evidence = nullptr;
+    if (!Receipt.RelatedEntities.Contains(Fact.SubjectEntityId) ||
+        !Report->TryGetObjectField(TEXT("recorded_fact"), Evidence) || !Evidence || !Evidence->IsValid())
+        return false;
+    const auto Matches = [&](const TCHAR* Key, const FString& Expected)
+    {
+        FString Value;
+        return (*Evidence)->TryGetStringField(Key, Value) && Value == Expected;
+    };
+    double Confidence = 0;
+    return Matches(TEXT("key"), Fact.FactKey.ToString()) &&
+        Matches(TEXT("subject_id"), Fact.SubjectEntityId.ToString()) &&
+        Matches(TEXT("source_id"), Fact.SourceEntityId.ToString()) &&
+        Matches(TEXT("belief_state"), Fact.BeliefState.ToString()) &&
+        Matches(TEXT("value_json"), Fact.ValueJson) &&
+        (*Evidence)->HasTypedField<EJson::Number>(TEXT("confidence_bps")) &&
+        (*Evidence)->TryGetNumberField(TEXT("confidence_bps"), Confidence) && Confidence == Fact.ConfidenceBps;
+}
+}
+
 bool FOGUiViewModelService::BuildIntelligence(
     const FOGEntityId& RulerId,
     TArray<FOGIntelligenceEntryViewModel>& OutEntries,
@@ -1231,6 +1272,17 @@ bool FOGUiViewModelService::BuildIntelligence(
     for (const FOGKnowledgeFactRecord& Fact :
          Facts)
     {
+        if (Fact.OwnerEntityId != RulerId) continue;
+        if (Fact.SourceEventId.IsValid() && Fact.FactKey != FOGSharedWorldStateService::LocationKnowledgeFactKey())
+        {
+            bool Found = false;
+            FOGWorldEvent Receipt;
+            if (!Store.TryReadWorldEvent(Fact.SourceEventId, Found, Receipt, OutError))
+            { OutEntries.Reset(); return false; }
+            // Keep other knowledge producers' rules as-is. The exact
+            // authored Dispatch receipt below can only attest its own fact.
+            if (Found && !MatchesTypedDispatchFact(Fact, Receipt)) continue;
+        }
         FOGIntelligenceEntryViewModel View;
         View.FactKey =
             Fact.FactKey;

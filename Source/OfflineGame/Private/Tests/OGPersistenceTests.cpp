@@ -374,6 +374,13 @@ bool FOGPersistenceExactIntegerStorageTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Gacha counter endpoint survives restart"),
         Store.TryReadGachaState(Ruler, Pity.PityCategory, bKnown, LoadedPity, Error) && bKnown &&
         LoadedPity.TotalPulls == MAX_int64 && LoadedPity.UpdatedWorldTick == MAX_int64);
+    FOGGachaStateRecord Alias;
+    if (!TestTrue(TEXT("A compatible case variant reads the same saved pity"),
+        Store.TryReadGachaState(Ruler,FName(TEXT("TEST_PITY")),bKnown,Alias,Error) && bKnown &&
+        Alias.TotalPulls==Pity.TotalPulls && Alias.PullsSinceTopRarity==Pity.PullsSinceTopRarity)) return Finish(false);
+    Alias.TotalPulls--;
+    TestFalse(TEXT("Raw pity update cannot rewind the shared category"),Store.UpsertGachaState(Alias,Error));
+
     FOGTimeDomainRecord LoadedDomain;
     TestTrue(TEXT("Signed epoch endpoints survive restart"),
         Store.TryReadTimeDomain(Domain.TimeDomainId, bKnown, LoadedDomain, Error) && bKnown &&
@@ -391,7 +398,9 @@ bool FOGPersistenceExactIntegerStorageTest::RunTest(const FString& Parameters)
     {
         bInjected = sqlite3_exec(Raw,
             "BEGIN; UPDATE resource_balances SET amount=1.5;"
-            "UPDATE gacha_states SET pulls_since_top_rarity=4294967296;"
+            "INSERT INTO gacha_states SELECT ruler_entity_id,'LegacySplit',1,0,1,1 FROM gacha_states;"
+            "INSERT INTO gacha_states SELECT ruler_entity_id,'legacysplit',2,1,2,2 FROM gacha_states WHERE pity_category='LegacySplit';"
+            "UPDATE gacha_states SET pulls_since_top_rarity=4294967296 WHERE lower(pity_category)='test_pity';"
             "UPDATE time_domains SET rate_numerator=1.5; COMMIT;",
             nullptr, nullptr, nullptr) == SQLITE_OK;
     }
@@ -405,6 +414,9 @@ bool FOGPersistenceExactIntegerStorageTest::RunTest(const FString& Parameters)
     bKnown = true;
     TestFalse(TEXT("Wide invalid pity cannot wrap to zero"), Store.TryReadGachaState(Ruler, Pity.PityCategory, bKnown, LoadedPity, Error));
     TestFalse(TEXT("Rejected pity is not marked found"), bKnown);
+    TestFalse(TEXT("Already split aliases cannot silently choose or merge a history"),
+        Store.TryReadGachaState(Ruler,FName(TEXT("LegacySplit")),bKnown,Alias,Error));
+    TestFalse(TEXT("Ambiguous category has no projected pity"),bKnown);
     bKnown = true;
     TestFalse(TEXT("Fractional rational rate cannot be silently truncated"), Store.TryReadTimeDomain(Domain.TimeDomainId, bKnown, LoadedDomain, Error));
     TestFalse(TEXT("Rejected rate is not marked found"), bKnown);

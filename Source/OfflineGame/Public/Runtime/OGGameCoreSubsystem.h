@@ -368,6 +368,16 @@ private:
     FOGNativeCombatEventProvenance LastNativeCombatEvent;
     FOGEntityId LastNativeBattleReceipt;
     FOGEntityId LastNativeOpeningReceipt;
+    struct FLiveTurnSetupWitness
+    {
+        FOGEntityId Battle;
+        FOGCanonicalReadStamp Stamp;
+        int64 DefinitionRevision=-1;
+    };
+    TOptional<FLiveTurnSetupWitness> LiveTurnSetupWitness;
+    FGuid PlayerTurnSetupGeneration;
+    void CaptureLiveTurnSetupWitness(const FOGEntityId& Battle,const FOGCanonicalReadStamp& Transaction,
+        int64 DefinitionRevision,const FGuid& Generation,bool bAdmitted);
     FOGNativeBattleOutcome LastNativeBattleOutcome;
     bool ExecuteWorldCombatMutation(FName Operation,const FOGResolvedCombatAction* Cause,
         int32 StepIndex,bool PublishRootMotion,TFunctionRef<bool(FOGTurnBattle&,FString&)> Execute,FString& Error);

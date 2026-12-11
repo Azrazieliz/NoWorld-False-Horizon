@@ -476,6 +476,7 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
     ReleaseWorldEventFeed();
     // Clear causal entry context before consumers observe a world release.
     LastNativeBattleReceipt=LastNativeOpeningReceipt=FOGEntityId();
+    LiveTurnSetupWitness.Reset();
     LastNativeBattleOutcome=FOGNativeBattleOutcome();
     bActiveNativeRecovery=false; bNativeRecoveryAwaitingWorld=false; bNativeRecoveryBodiesRestored=false; bNativeEncounterRestored=false;
     ActiveNativeRecoveryProvider=NAME_None; PendingNativeRecoveryRetry={};
@@ -1271,8 +1272,24 @@ bool UOGGameCoreSubsystem::IsPlayerTurnAutoEnabled() const
         PlayerTurnAutoBattleId==OwnedLuminousTurnBattle->GetState().BattleId;
 }
 
+void UOGGameCoreSubsystem::CaptureLiveTurnSetupWitness(const FOGEntityId& Battle,const FOGCanonicalReadStamp& Transaction,
+    int64 DefinitionRevision,const FGuid& Generation,bool bAdmitted)
+{
+    LiveTurnSetupWitness.Reset();
+    FOGCanonicalReadStamp Published;
+    const auto* Library=UOGDefinitionLibrary::Get();
+    // Commit may synchronously notify observers. The transaction's final
+    // mutation token must still be the published one when the chain resumes.
+    if (bAdmitted && WorldStore && Library && Library->GetRevision()==DefinitionRevision &&
+        PlayerTurnSetupGeneration==Generation && WorldStore->TryGetCanonicalReadStamp(Published) &&
+        Published.DatabaseEpoch==Transaction.DatabaseEpoch && Published.LocalChanges==Transaction.LocalChanges)
+        LiveTurnSetupWitness.Emplace(FLiveTurnSetupWitness{Battle,Published,DefinitionRevision});
+}
+
 void UOGGameCoreSubsystem::RefreshPlayerTurnRules(const FOGPlayerProfileSettings& Settings)
 {
+    PlayerTurnSetupGeneration=FGuid::NewGuid();
+    LiveTurnSetupWitness.Reset();
     FOGPlayerTurnTactics Parsed;
     if (FOGPlayerTurnTactics::Read(Settings.AutoCombatPresetJson,Parsed)) PlayerTurnTactics=MoveTemp(Parsed);
     else PlayerTurnTactics=FOGPlayerTurnTactics();
@@ -1515,6 +1532,8 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
         OpeningStamp.DatabaseEpoch!=AdmissionStamp.DatabaseEpoch || OpeningStamp.LocalChanges!=AdmissionStamp.LocalChanges)
     { OutError=TEXT("The opening transaction does not match the admitted state."); return RollbackOpening(); }
     TSharedPtr<FJsonObject> SetupReferences;
+    const FGuid OpeningSetupGeneration=PlayerTurnSetupGeneration;
+    const int64 OpeningDefinitionRevision=Definitions?Definitions->GetRevision():-1;
     if (RequestedMode==EOGCombatExecutionMode::Turn && DevelopedState.EncounterDefinitionId.IsValid())
     {
         FString PackageClosure,SourceClosure,SetupError;
@@ -1547,6 +1566,9 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
                 if (FOGCombatActionJournal::PreviousManualTurnOpeningSetupMatches(*WorldStore,OpeningEvent,
                     PreviousVictory,PreviousOpening))
                     OpeningPayload->SetBoolField(TEXT("previous_manual_turn_same_opening_setup_evidence"),true);
+                if (FOGCombatActionJournal::PreviousManualTurnOpeningSetupMatches(*WorldStore,OpeningEvent,
+                    PreviousVictory,PreviousOpening,true))
+                    OpeningPayload->SetBoolField(TEXT("previous_manual_turn_continuous_setup_evidence"),true);
                 FString WithContext;
                 if (FJsonSerializer::Serialize(OpeningPayload.ToSharedRef(),TJsonWriterFactory<>::Create(&WithContext)))
                     OpeningEvent.PayloadJson=MoveTemp(WithContext);
@@ -1561,8 +1583,12 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
         !FOGCombatVitalityService(*WorldStore).Commit(DevelopedState,Candidate->GetState(),RulerId,OpeningEvent,OutError) ||
         (Candidate->GetState().Status==EOGTurnBattleStatus::Completed &&
          !FOGCombatRewardService(*WorldStore).ApplyCommittedVictory(Candidate->GetState(),RulerId,OpeningEvent,OpeningOutcome,OutError)) ||
-        !PersistNativeEncounter(*Candidate,RulerId,OpeningEvent,nullptr,true,OutError,&CandidateConsumers) ||
-        !WorldStore->CommitTransaction(OutError)) return RollbackOpening();
+        !PersistNativeEncounter(*Candidate,RulerId,OpeningEvent,nullptr,true,OutError,&CandidateConsumers)) return RollbackOpening();
+    FOGCanonicalReadStamp OpeningFinal;
+    const bool bCaptureOpeningSetup=SetupReferences.IsValid() && WorldStore->TryGetActiveTransactionReadStamp(OpeningFinal);
+    if (!WorldStore->CommitTransaction(OutError)) return RollbackOpening();
+    CaptureLiveTurnSetupWitness(DevelopedState.BattleId,OpeningFinal,OpeningDefinitionRevision,
+        OpeningSetupGeneration,bCaptureOpeningSetup);
     LastNativeBattleOutcome=MoveTemp(OpeningOutcome);
     OwnedLuminousTurnBattle=MoveTemp(Candidate);
     ActiveEncounterDefinitionConsumers=MoveTemp(CandidateConsumers);
@@ -1688,6 +1714,13 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
             !Contact->OwnsResolvedPhysicalSettlement(Encounter,Action))
         { OutError=TEXT("Embodied Turn action requires its exact source motion contact."); return false; }
     }
+    const auto* CommandLibrary=UOGDefinitionLibrary::Get();
+    const int64 CommandDefinitionRevision=CommandLibrary?CommandLibrary->GetRevision():-1;
+    const FGuid CommandSetupGeneration=PlayerTurnSetupGeneration;
+    FOGCanonicalReadStamp CommandStart;
+    bool bLiveSetupContinuity=LiveTurnSetupWitness.IsSet() && !bNativeEncounterRestored &&
+        LiveTurnSetupWitness->Battle==Encounter && LiveTurnSetupWitness->DefinitionRevision==CommandDefinitionRevision &&
+        WorldStore->TryGetCanonicalReadStamp(CommandStart) && CommandStart==LiveTurnSetupWitness->Stamp;
     FOGTurnBattle Candidate = *OwnedLuminousTurnBattle;
     if (!WorldStore->BeginTransaction(OutError)) return false;
     auto RollbackAction=[&](){FString Ignored; WorldStore->RollbackTransaction(Ignored); return false;};
@@ -1739,10 +1772,12 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
         bOpeningSetupReferencesMatch=FOGCombatActionJournal::MatchesSavedTurnOpeningSetupReferences(*WorldStore,
             Before.BattleId,ActiveCombatRulerId,WorldTick,SetupAfter);
     }
+    bLiveSetupContinuity &= bOpeningSetupReferencesMatch && PlayerTurnSetupGeneration==CommandSetupGeneration &&
+        CommandLibrary && CommandLibrary->GetRevision()==CommandDefinitionRevision;
     FOGWorldEvent ActionEvent;
     if(!FOGCombatActionJournal::BuildResolvedActionEvent(
          Before, Candidate.GetState(), CompleteAction, Candidate.GetLastNativeReactions(), ActiveCombatRulerId,
-         WorldTick, ActionEvent, OutError,CommandProvenance,LastNativeBattleReceipt,bOpeningSetupReferencesMatch))
+         WorldTick, ActionEvent, OutError,CommandProvenance,LastNativeBattleReceipt,bOpeningSetupReferencesMatch,bLiveSetupContinuity))
         return RollbackAction();
     if (Candidate.GetState().Status==EOGTurnBattleStatus::Completed)
         FOGCombatActionJournal::AnnotateManualTurnParticipation(*WorldStore,ActionEvent);
@@ -1753,9 +1788,11 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
         !OGCombatIntentKnowledge::RecordObservedAction(*WorldStore, Before, ActiveCombatRulerId, CompleteAction, ActionEvent, OutError) ||
         (Candidate.GetState().Status==EOGTurnBattleStatus::Completed &&
          !FOGCombatRewardService(*WorldStore).ApplyCommittedVictory(Candidate.GetState(),ActiveCombatRulerId,ActionEvent,Outcome,OutError)) ||
-        !PersistNativeEncounter(Candidate,ActiveCombatRulerId,ActionEvent,&CompleteAction,false,OutError) ||
-        !WorldStore->CommitTransaction(OutError)) return RollbackAction();
-
+        !PersistNativeEncounter(Candidate,ActiveCombatRulerId,ActionEvent,&CompleteAction,false,OutError)) return RollbackAction();
+    FOGCanonicalReadStamp ActionFinal;
+    const bool bCaptureActionSetup=bLiveSetupContinuity && WorldStore->TryGetActiveTransactionReadStamp(ActionFinal);
+    if (!WorldStore->CommitTransaction(OutError)) return RollbackAction();
+    CaptureLiveTurnSetupWitness(Encounter,ActionFinal,CommandDefinitionRevision,CommandSetupGeneration,bCaptureActionSetup);
     *OwnedLuminousTurnBattle=MoveTemp(Candidate);
     LastNativeBattleOutcome=MoveTemp(Outcome);
     // Copy notifications before invoking external presentation listeners.
