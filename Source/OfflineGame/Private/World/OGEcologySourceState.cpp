@@ -2,6 +2,7 @@
 
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
+#include "Misc/LexFromString.h"
 #include "Persistence/OGWorldStore.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -11,6 +12,7 @@ namespace
 const FName LegacyEcologyKind(TEXT("gate02_r1_ecology_v1"));
 const FName QualifiedEcologyKind(TEXT("noworld_ecology_source_v1"));
 const FName SurveyFact(TEXT("ecology.source_surveyed"));
+const TCHAR* PopulationTickField = TEXT("population_changed_world_tick_exact");
 
 bool Decode(const FString& Text, TSharedPtr<FJsonObject>& Object)
 {
@@ -47,16 +49,31 @@ bool FOGEcologySourceState::Read(IOGWorldStore& Store, const FString& OriginalId
         Error = TEXT("An original ecology source identity is required.");
         return false;
     }
-    bool bFound = false;
     FName Kind;
     FString Text;
-    if (!Store.TryReadEntity(Id, bFound, Kind, Text, CreatedAt, Error)) return false;
-    if (!bFound) return true;
+    if (!Store.TryReadEntity(Id, bReadFound, Kind, Text, ReadRevision, Error)) return false;
+    if (!bReadFound) return true;
 
     if (Kind != RecordKind || !Decode(Text, Payload) || !Payload->TryGetBoolField(TEXT("removed"), bRemoved))
     {
         Error = TEXT("The saved record does not belong to this ecology source.");
         return false;
+    }
+    if (Payload->HasField(PopulationTickField))
+    {
+        FString Exact;
+        int64 Tick = 0;
+        if (!Payload->TryGetStringField(PopulationTickField, Exact) || !LexTryParseString(Tick, *Exact) || Tick < 0)
+        {
+            Error = TEXT("The saved ecology population change tick is invalid.");
+            return false;
+        }
+        LastPopulationMutationTick = Tick;
+        if (LexToString(LastPopulationMutationTick.GetValue()) != Exact)
+        {
+            Error = TEXT("The saved ecology population change tick is noncanonical.");
+            return false;
+        }
     }
     if (RecordKind == LegacyEcologyKind && !Payload->HasField(TEXT("survey_location_id")) &&
         !Payload->HasField(TEXT("harvest_rule_id"))) return true;
@@ -74,7 +91,17 @@ bool FOGEcologySourceState::Read(IOGWorldStore& Store, const FString& OriginalId
     return true;
 }
 
-bool FOGEcologySourceState::Write(IOGWorldStore& Store, bool bRemove, FString& Error)
+bool FOGEcologySourceState::RequirePopulationStateAt(int64 Tick, FString& Error) const
+{
+    if (Tick < 0 || (LastPopulationMutationTick.IsSet() && LastPopulationMutationTick.GetValue() > Tick))
+    {
+        Error = TEXT("Current ecology population state cannot prove an earlier World outcome.");
+        return false;
+    }
+    return true;
+}
+
+bool FOGEcologySourceState::Write(IOGWorldStore& Store, bool bRemove, int64 Tick, FString& Error)
 {
     if (!Store.IsWriteTransactionActive() || !Id.IsValid() || !Payload ||
         (RecordKind != LegacyEcologyKind && RecordKind != QualifiedEcologyKind) ||
@@ -83,14 +110,38 @@ bool FOGEcologySourceState::Write(IOGWorldStore& Store, bool bRemove, FString& E
         Error = TEXT("Ecology changes require the exact source and its current World transaction.");
         return false;
     }
-    Payload->SetBoolField(TEXT("removed"), bRemove);
+    if (!RequirePopulationStateAt(Tick, Error)) return false;
+    bool bCurrentFound = false;
+    FName CurrentKind;
+    FString CurrentText;
+    int64 CurrentRevision = 0;
+    if (!Store.TryReadEntity(Id, bCurrentFound, CurrentKind, CurrentText, CurrentRevision, Error)) return false;
+    if (bCurrentFound != bReadFound ||
+        (bCurrentFound && (CurrentKind != RecordKind || CurrentRevision != ReadRevision || CurrentRevision == MAX_int64)))
+    {
+        Error = TEXT("The ecology source changed after it was read; retain the newer population state.");
+        return false;
+    }
+
+    auto Updated = MakeShared<FJsonObject>();
+    Updated->Values = Payload->Values;
+    Updated->SetBoolField(TEXT("removed"), bRemove);
+    if (bRemoved != bRemove)
+        Updated->SetStringField(PopulationTickField, LexToString(Tick));
+
     FString Json;
-    if (!Encode(Payload.ToSharedRef(), Json))
+    if (!Encode(Updated, Json))
     {
         Error = TEXT("Could not save the current ecology source.");
         return false;
     }
-    return Store.UpsertEntity(Id, RecordKind, CreatedAt, Json, Error);
+    if (!Store.UpsertEntity(Id, RecordKind, Tick, Json, Error)) return false;
+    ReadRevision = bCurrentFound ? CurrentRevision + 1 : 0;
+    bReadFound = true;
+    Payload = MoveTemp(Updated);
+    if (bRemoved != bRemove) LastPopulationMutationTick = Tick;
+    bRemoved = bRemove;
+    return true;
 }
 
 bool FOGEcologySourceState::IsKnownTo(IOGWorldStore& Store, const FOGEntityId& Ruler, int64 AsOfWorldTick, bool& bKnown, FString& Error) const
@@ -142,7 +193,8 @@ bool FOGEcologySourceState::Survey(IOGWorldStore& Store, const FString& Original
     bool bFound = false;
     FOGLocationRecord Place;
     FOGEcologySourceState Source;
-    if (!Store.TryReadLocation(Location, bFound, Place, Error) || !Source.Read(Store, OriginalId, Error))
+    if (!Store.TryReadLocation(Location, bFound, Place, Error) || !Source.Read(Store, OriginalId, Error) ||
+        !Source.RequirePopulationStateAt(Tick, Error))
         return Rollback();
     if (!bFound || Source.bRemoved || (Source.Location.IsValid() && (Source.Location != Location || Source.HarvestRule != Rule)))
     {
@@ -166,17 +218,13 @@ bool FOGEcologySourceState::Survey(IOGWorldStore& Store, const FString& Original
         return Rollback();
     }
 
-    if (!Source.Payload)
-    {
-        Source.Payload = MakeShared<FJsonObject>();
-        Source.CreatedAt = Tick;
-    }
+    if (!Source.Payload) Source.Payload = MakeShared<FJsonObject>();
     Source.Location=Location;
     Source.HarvestRule=Rule;
     Source.Payload->SetStringField(TEXT("original_source_id"), OriginalId);
     Source.Payload->SetStringField(TEXT("survey_location_id"), Location.ToString());
     Source.Payload->SetStringField(TEXT("harvest_rule_id"), Rule.ToString());
-    if (!Source.Write(Store, false, Error)) return Rollback();
+    if (!Source.Write(Store, false, Tick, Error)) return Rollback();
 
     auto Value = MakeShared<FJsonObject>();
     Value->SetStringField(TEXT("location_id"), Location.ToString());

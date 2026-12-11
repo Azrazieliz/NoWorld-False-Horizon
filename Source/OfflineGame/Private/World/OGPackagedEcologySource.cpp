@@ -145,6 +145,7 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
         RefreshCanonicalPresence();
         return true;
     }
+    if (!State.RequirePopulationStateAt(Tick,Error)) return Rollback();
     const auto Location=Rule.SurveySites.FindRef(Source);
     bool LocationFound=false,Known=false; FOGLocationRecord Place;
     if (!Store.TryReadLocation(Location,LocationFound,Place,Error) ||
@@ -169,7 +170,7 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
         { Error=TEXT("The canonical resource quantity would overflow."); return Rollback(); }
         if (!Store.SetResourceBalance(Ruler,Rule.RewardResource,Balance+Rule.RewardAmount,Error)) return Rollback();
     }
-    if (!State.Write(Store,true,Error)) return Rollback();
+    if (!State.Write(Store,true,Tick,Error)) return Rollback();
     auto Payload=MakeShared<FJsonObject>();
     Payload->SetStringField(TEXT("source_id"),Source);
     Payload->SetStringField(TEXT("source_entity_id"),State.Id.ToString());

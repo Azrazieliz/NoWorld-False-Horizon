@@ -19,6 +19,25 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
+namespace
+{
+bool RankBandPairOverlaps(const FOGEncounterRankBand& A,const FOGEncounterRankBand& B,
+                          const TArray<FOGContentId>& OrderedRanks)
+{
+    if ((!A.SourceRankId.IsEmpty() && !B.SourceRankId.IsEmpty() && A.SourceRankId!=B.SourceRankId) ||
+        (!A.TargetRankId.IsEmpty() && !B.TargetRankId.IsEmpty() && A.TargetRankId!=B.TargetRankId))
+        return false;
+    const auto& SourceId=A.SourceRankId.IsEmpty()?B.SourceRankId:A.SourceRankId;
+    const auto& TargetId=A.TargetRankId.IsEmpty()?B.TargetRankId:A.TargetRankId;
+    const int32 Source=OrderedRanks.IndexOfByKey(SourceId),Target=OrderedRanks.IndexOfByKey(TargetId);
+    const int32 Last=OrderedRanks.Num()-1;
+    const int32 MinimumGap=(Target==INDEX_NONE?0:Target)-(Source==INDEX_NONE?Last:Source);
+    const int32 MaximumGap=(Target==INDEX_NONE?Last:Target)-(Source==INDEX_NONE?0:Source);
+    return FMath::Max(MinimumGap,FMath::Max(A.MinimumRankGap,B.MinimumRankGap))<=
+           FMath::Min(MaximumGap,FMath::Min(A.MaximumRankGap,B.MaximumRankGap));
+}
+}
+
 bool FOGEncounterRankRules::Validate(FString& Error) const
 {
     Error.Reset(); TSet<FOGContentId> Seen;
@@ -26,7 +45,10 @@ bool FOGEncounterRankRules::Validate(FString& Error) const
     for (const auto& Rank:OrderedRanks)
     { if (!Rank.IsValid() || Seen.Contains(Rank)) { Error=TEXT("Rank ordering contains invalid or duplicate source IDs."); return false; } Seen.Add(Rank); }
     for (const auto& B:Bands)
-        if (B.Channel.IsNone() || B.MinimumRankGap>B.MaximumRankGap || B.MultiplierBps<0 || B.MultiplierBps>10000 ||
+        if (B.Channel.IsNone() ||
+            (!B.SourceRankId.IsEmpty() && !Seen.Contains(B.SourceRankId)) ||
+            (!B.TargetRankId.IsEmpty() && !Seen.Contains(B.TargetRankId)) ||
+            B.MinimumRankGap>B.MaximumRankGap || B.MultiplierBps<0 || B.MultiplierBps>10000 ||
             B.MinimumSourceLevel<1 || B.MaximumSourceLevel<B.MinimumSourceLevel ||
             B.MinimumTargetLevel<1 || B.MaximumTargetLevel<B.MinimumTargetLevel)
         { Error=TEXT("Rank channel bands require bounded source intervals and explicit multipliers."); return false; }
@@ -34,7 +56,7 @@ bool FOGEncounterRankRules::Validate(FString& Error) const
     {
         const auto& A=Bands[I]; const auto& B=Bands[J];
         if (A.Channel==B.Channel && A.MultiplierBps!=B.MultiplierBps &&
-            A.MinimumRankGap<=B.MaximumRankGap && B.MinimumRankGap<=A.MaximumRankGap &&
+            RankBandPairOverlaps(A,B,OrderedRanks) &&
             A.MinimumSourceLevel<=B.MaximumSourceLevel && B.MinimumSourceLevel<=A.MaximumSourceLevel &&
             A.MinimumTargetLevel<=B.MaximumTargetLevel && B.MinimumTargetLevel<=A.MaximumTargetLevel)
         { Error=TEXT("Original rank intervals overlap with conflicting channel multipliers."); return false; }
@@ -48,7 +70,9 @@ bool FOGEncounterRankRules::Resolve(const FOGRankSuppressionQuery& Q,int32& Out,
     { Error=TEXT("Rank query does not match installed source ordering."); return false; }
     const int32 Gap=Target-Source; bool Found=false;
     for (const auto& B:Bands)
-        if (B.Channel==Q.ChannelId && Gap>=B.MinimumRankGap && Gap<=B.MaximumRankGap &&
+        if (B.Channel==Q.ChannelId &&
+            (B.SourceRankId.IsEmpty() || B.SourceRankId==Q.SourceRankId) &&
+            (B.TargetRankId.IsEmpty() || B.TargetRankId==Q.TargetRankId) && Gap>=B.MinimumRankGap && Gap<=B.MaximumRankGap &&
             Q.SourceLevel>=B.MinimumSourceLevel && Q.SourceLevel<=B.MaximumSourceLevel &&
             Q.TargetLevel>=B.MinimumTargetLevel && Q.TargetLevel<=B.MaximumTargetLevel)
         {

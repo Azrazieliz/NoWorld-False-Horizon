@@ -74,6 +74,23 @@ bool FOGEncounterRankSourceTest::RunTest(const FString&)
     TestFalse(TEXT("An absent channel does not invent a multiplier"),R.Resolve(Q,Multiplier,Error));
     auto Conflict=B; Conflict.MultiplierBps=6000; R.Bands.Add(Conflict);
     TestFalse(TEXT("Contradictory original bands fail before publication"),R.Validate(Error));
+    R.OrderedRanks.Add(FOGContentId(TEXT("test:highest")));
+    B.SourceRankId=R.OrderedRanks[0];
+    Conflict.SourceRankId=R.OrderedRanks[1];
+    R.Bands={B,Conflict};
+    TestTrue(TEXT("Distinct ordinal positions can author the same gap independently"),R.Validate(Error));
+    Q.ChannelId=B.Channel;
+    TestTrue(TEXT("Lower pair resolves"),R.Resolve(Q,Multiplier,Error));
+    TestEqual(TEXT("Lower-pair coefficient"),Multiplier,5000);
+    Q.SourceRankId=R.OrderedRanks[1]; Q.TargetRankId=R.OrderedRanks[2];
+    TestTrue(TEXT("Upper pair resolves"),R.Resolve(Q,Multiplier,Error));
+    TestEqual(TEXT("Upper-pair coefficient"),Multiplier,6000);
+    auto CrossScope=B; CrossScope.SourceRankId={}; CrossScope.TargetRankId=R.OrderedRanks[2];
+    R.Bands={B,CrossScope,Conflict};
+    TestFalse(TEXT("Partially specified pair overlaps when the real gap permits"),R.Validate(Error));
+    R.Bands={B,CrossScope}; CrossScope.TargetRankId=FOGContentId(TEXT("test:unknown"));
+    R.Bands.Add(CrossScope);
+    TestFalse(TEXT("Selectors must refer to the installed Rank ordering"),R.Validate(Error));
     return true;
 }
 #endif

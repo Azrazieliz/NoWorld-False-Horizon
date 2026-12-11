@@ -154,6 +154,7 @@ bool SettleEcologyExtraction(IOGWorldStore& Store, const FOGDispatchRecord& Orde
     if (!HasHoldingAccess(Store, Order.OwnerEntityId, Plan.Territory, Plan.Origin, Tick, bAccess, Error) ||
         !IsActiveOwned(Store, Order.OwnerEntityId, Participant, bOwned, Error) ||
         !Source.Read(Store, Plan.Ecology.OriginalId, Error) ||
+        !Source.RequirePopulationStateAt(Tick, Error) ||
         !Source.IsKnownTo(Store, Order.OwnerEntityId, Order.ResolveWorldTick, bKnown, Error))
         return false;
 
@@ -231,7 +232,7 @@ bool SettleEcologyExtraction(IOGWorldStore& Store, const FOGDispatchRecord& Orde
     Event.WorldTick = Tick;
     Event.PayloadJson = Result.ResultJson;
     Event.bChronicleEligible = true;
-    return Source.Write(Store, true, Error) && Store.AppendWorldEvent(Event, Error);
+    return Source.Write(Store, true, Tick, Error) && Store.AppendWorldEvent(Event, Error);
 }
 
 bool RegisterOrder(IOGWorldStore& Store,FOGCanonicalClockRuntime& Clock,const FOGDispatchRecord& Order,FString& Error)

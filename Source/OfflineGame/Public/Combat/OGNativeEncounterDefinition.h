@@ -9,6 +9,9 @@ struct OFFLINEGAME_API FOGEncounterRankBand
 {
     GENERATED_BODY()
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Channel;
+    /** Optional exact Rank selectors; empty preserves legacy gap-only behavior. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId SourceRankId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId TargetRankId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumRankGap=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumRankGap=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumSourceLevel=1;

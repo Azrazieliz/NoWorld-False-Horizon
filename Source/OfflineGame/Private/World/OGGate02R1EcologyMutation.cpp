@@ -1,5 +1,6 @@
 #include "World/OGStartingRegionPresentation.h"
 #include "World/OGEcologyHarvest.h"
+#include "World/OGEcologySourceState.h"
 #include "World/OGInventoryStorageService.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
@@ -219,65 +220,18 @@ bool AOGStartingRegionGenerator::PersistGate02ScatterMutation(
     // fast preflight; another action may consume the resource before our
     // transaction begins. Never overwrite its removal or grant duplicate
     // harvest success after such a race.
-    bool bCurrentFound=false;
-    FName CurrentKind;
-    FString CurrentJson;
-    int64 CurrentCreatedTick=0;
-    if(!Store->TryReadEntity(StableEntityId,bCurrentFound,CurrentKind,
-                             CurrentJson,CurrentCreatedTick,OutError))
+    FOGEcologySourceState Population;
+    if (!Population.Read(*Store,Gate02StableScatterId,OutError) || Population.Id!=StableEntityId ||
+        Population.RecordKind!=ExpectedKind || Population.bRemoved)
     {
+        if (OutError.IsEmpty()) OutError=TEXT("Ecology source changed or was consumed before mutation.");
         FString Ignored;
         Store->RollbackTransaction(Ignored);
+        RefreshR1StreamedTiles(true);
         return false;
     }
-    if(bCurrentFound)
-    {
-        TSharedPtr<FJsonObject> CurrentState;
-        bool bCurrentRemoved=false;
-        if(CurrentKind!=ExpectedKind ||
-           !FJsonSerializer::Deserialize(
-               TJsonReaderFactory<>::Create(CurrentJson),CurrentState) ||
-           !CurrentState.IsValid() ||
-           !CurrentState->TryGetBoolField(TEXT("removed"),bCurrentRemoved) ||
-           bCurrentRemoved)
-        {
-            OutError=TEXT("Ecology source changed or was consumed before mutation.");
-            FString Ignored;
-            Store->RollbackTransaction(Ignored);
-            RefreshR1StreamedTiles(true);
-            return false;
-        }
-    }
-    // Preserve all previously authored/persisted ecology fields. Replacing the
-    // record with a one-field tombstone would silently discard future resource
-    // depletion, regeneration and provenance state when removing a source.
-    TSharedPtr<FJsonObject> RemovedState=MakeShared<FJsonObject>();
-    if(bCurrentFound)
-    {
-        if(!FJsonSerializer::Deserialize(
-               TJsonReaderFactory<>::Create(CurrentJson),RemovedState) ||
-           !RemovedState.IsValid())
-        {
-            OutError=TEXT("Ecology state could not be preserved during removal.");
-            FString Ignored;
-            Store->RollbackTransaction(Ignored);
-            return false;
-        }
-    }
-    RemovedState->SetBoolField(TEXT("removed"),true);
-    FString RemovedJson;
-    const TSharedRef<TJsonWriter<>> Writer=TJsonWriterFactory<>::Create(&RemovedJson);
-    if(!FJsonSerializer::Serialize(RemovedState.ToSharedRef(),Writer))
-    {
-        OutError=TEXT("Ecology removal state could not be serialized.");
-        FString Ignored;
-        Store->RollbackTransaction(Ignored);
-        return false;
-    }
-    const int64 OriginalCreatedTick=bCurrentFound?CurrentCreatedTick:CanonicalTick;
-    const bool bWritten=Store->UpsertEntity(
-        StableEntityId,ExpectedKind,OriginalCreatedTick,RemovedJson,OutError);
-    if(!bWritten)
+    if (!Population.Payload) Population.Payload=MakeShared<FJsonObject>();
+    if (!Population.Write(*Store,true,CanonicalTick,OutError))
     {
         FString Ignored;
         Store->RollbackTransaction(Ignored);

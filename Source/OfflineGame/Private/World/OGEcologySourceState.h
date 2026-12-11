@@ -12,14 +12,17 @@ struct FOGEcologySourceState
     FOGEntityId Id, Location;
     FOGContentId HarvestRule;
     TSharedPtr<FJsonObject> Payload;
-    int64 CreatedAt = 0;
+    int64 ReadRevision = 0;
+    bool bReadFound = false;
+    TOptional<int64> LastPopulationMutationTick;
     bool bRemoved = false;
     FName RecordKind;
 
     static bool IsQualifiedSource(const FString& OriginalId);
     static FOGEntityId SourceId(const FString& OriginalId);
     bool Read(IOGWorldStore& Store, const FString& OriginalId, FString& Error);
-    bool Write(IOGWorldStore& Store, bool bRemove, FString& Error);
+    bool RequirePopulationStateAt(int64 Tick, FString& Error) const;
+    bool Write(IOGWorldStore& Store, bool bRemove, int64 Tick, FString& Error);
     bool IsKnownTo(IOGWorldStore& Store, const FOGEntityId& Ruler, int64 AsOfWorldTick, bool& bKnown, FString& Error) const;
     static bool Survey(IOGWorldStore& Store, const FString& OriginalId, const FOGEntityId& Location,
         const FOGContentId& Rule, const FOGEntityId& Ruler, const FOGEntityId& Observer,

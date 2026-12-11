@@ -44,6 +44,7 @@ bool ReadRestorationOutcome(IOGWorldStore& Store, const FOGProjectRecord& Projec
     const auto& Restoration = Plan.EcologyRestoration;
     bool bKnown = false;
     if (!Destination.Read(Store, Restoration.DestinationSourceId, Error) ||
+        !Destination.RequirePopulationStateAt(Phase.ResolveWorldTick, Error) ||
         !Destination.IsKnownTo(Store, Project.OwnerEntityId, Phase.ResolveWorldTick, bKnown, Error)) return false;
     if (!bKnown || Destination.Location != Project.LocationId)
     {
@@ -90,6 +91,7 @@ bool ReadRestorationOutcome(IOGWorldStore& Store, const FOGProjectRecord& Projec
         return true;
     }
     if (!Donor.Read(Store, Restoration.DonorSourceId, Error) ||
+        !Donor.RequirePopulationStateAt(Phase.ResolveWorldTick, Error) ||
         !Donor.IsKnownTo(Store, Project.OwnerEntityId, Phase.ResolveWorldTick, bKnown, Error)) return false;
     if (!bKnown || Donor.bRemoved || Donor.HarvestRule != Destination.HarvestRule || Donor.Id == Destination.Id ||
         Rule->SurveySites.FindRef(Restoration.DonorSourceId) != Donor.Location)
@@ -129,8 +131,8 @@ bool ApplyRestoration(IOGWorldStore& Store, const FOGProjectRecord& Project, con
         Error = TEXT("Could not save the ecology restoration event.");
         return false;
     }
-    if (Restoration.Cause == EOGEcologyRestorationCause::Migration && !Donor.Write(Store, true, Error)) return false;
-    return Destination.Write(Store, false, Error) && Store.AppendWorldEvent(Event, Error);
+    if (Restoration.Cause == EOGEcologyRestorationCause::Migration && !Donor.Write(Store, true, Phase.ResolveWorldTick, Error)) return false;
+    return Destination.Write(Store, false, Phase.ResolveWorldTick, Error) && Store.AppendWorldEvent(Event, Error);
 }
 
 // The last actual change is persisted as an exact decimal tick. Legacy rows

@@ -86,15 +86,19 @@ bool FOGEcologySourceTransactionTest::RunTest(const FString&)
     TestTrue(TEXT("Restoring exact witnessed survey brings authorization back"),
         Store.UpsertKnowledgeFact(Survey, Error) && State.IsKnownTo(Store, Ruler, 1, Known, Error) && Known);
 
-    TestFalse(TEXT("Cannot deplete outside a transaction"),State.Write(Store,true,Error));
+    TestFalse(TEXT("Cannot deplete outside a transaction"),State.Write(Store,true,2,Error));
     if (!TestTrue(TEXT("Begin depletion"),Store.BeginTransaction(Error))) return false;
-    if (!TestTrue(TEXT("Stage depletion"),State.Write(Store,true,Error))) return false;
+    if (!TestTrue(TEXT("Stage depletion"),State.Write(Store,true,2,Error))) return false;
     if (!TestTrue(TEXT("Roll back depletion"),Store.RollbackTransaction(Error))) return false;
     TestTrue(TEXT("Rollback retains source"),State.Read(Store,Source,Error) && !State.bRemoved);
-    if (!TestTrue(TEXT("Commit depletion"),Store.BeginTransaction(Error) && State.Write(Store,true,Error) && Store.CommitTransaction(Error))) return false;
+    if (!TestTrue(TEXT("Commit depletion"),Store.BeginTransaction(Error) && State.Write(Store,true,2,Error) && Store.CommitTransaction(Error))) return false;
     TestTrue(TEXT("Depletion persists"),State.Read(Store,Source,Error) && State.bRemoved);
+    TestFalse(TEXT("Newer population state does not prove an old snapshot"),State.RequirePopulationStateAt(1,Error));
+    if (!Store.BeginTransaction(Error)) return false;
+    TestFalse(TEXT("An older restoration cannot overwrite newer depletion"),State.Write(Store,false,1,Error));
+    if (!Store.RollbackTransaction(Error)) return false;
     TestFalse(TEXT("Depleted source cannot be surveyed as living"),FOGEcologySourceState::Survey(Store,Source,Location,Rule,Ruler,Ruler,2,Error));
-    if (!TestTrue(TEXT("Commit restoration"),Store.BeginTransaction(Error) && State.Write(Store,false,Error) && Store.CommitTransaction(Error))) return false;
+    if (!TestTrue(TEXT("Commit restoration"),Store.BeginTransaction(Error) && State.Write(Store,false,3,Error) && Store.CommitTransaction(Error))) return false;
     TestTrue(TEXT("Restoration keeps stable source and survey identity"),State.Read(Store,Source,Error) && !State.bRemoved && State.Location==Location && State.HarvestRule==Rule);
     TestFalse(TEXT("Existing source cannot change its authored rule"),FOGEcologySourceState::Survey(Store,Source,Location,FOGContentId(TEXT("test:other_harvest")),Ruler,Ruler,3,Error));
     return true;
