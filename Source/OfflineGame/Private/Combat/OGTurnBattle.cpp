@@ -68,6 +68,7 @@ bool FOGTurnBattle::Initialize(
     FOGCombatConditionEvaluator ConditionEvaluator,FOGIdentityExclusivityContext InIdentityContext,
     FOGRankSuppressionResolver InRankResolver,TArray<FOGNativePassiveBinding> Passives,FString& OutError)
 {
+    if (!CanBeginRootCombatMutation(OutError)) return false;
     State = InitialState;
     NativeOwnerActionEpochs.Reset(); NativeOwnerActivationCounts.Reset();
     NativePassiveRules.Reset(); NativePassiveActionOwners.Reset(); NativeReactionProof.Reset(); LastNativeReactions.Reset();
@@ -564,29 +565,49 @@ bool FOGTurnBattle::ValidateCombatSequenceAdmission(FString& Error) const
         TEXT("Combat trigger sequence exhausted; no battle mutation was committed.");
     return false;
 }
+bool FOGTurnBattle::CanBeginRootCombatMutation(FString& Error) const
+{
+    if (!bCombatMutationCandidate && !bExternalCombatStateBorrowed) return true;
+    Error=TEXT("A nested combat root cannot replace borrowed encounter state.");
+    return false;
+}
 bool FOGTurnBattle::CommitCombatCandidate(FOGTurnBattle&& Candidate,FString& Error)
 {
-    if (!Candidate.ValidateCombatSequenceAdmission(Error)) return false;
+    if (!CanBeginRootCombatMutation(Error) || !Candidate.ValidateCombatSequenceAdmission(Error)) return false;
+    // The local scope may still be unwinding; never publish its transient flag.
+    Candidate.bCombatMutationCandidate=false;
     *this=MoveTemp(Candidate);
     return true;
 }
 bool FOGTurnBattle::ApplyDamage(const FOGEntityId& SourceUnitId,const FOGEntityId& TargetUnitId,
     const FOGLargeNumber& Amount,const FOGContentId& SkillId,FString& OutError,bool bPeriodicContribution)
 {
+    if (bCombatMutationCandidate)
+        return ApplyDamageMutating(SourceUnitId,TargetUnitId,Amount,SkillId,OutError,bPeriodicContribution) && ValidateCombatSequenceAdmission(OutError);
+    if (!CanBeginRootCombatMutation(OutError)) return false;
     FOGTurnBattle Candidate=*this;
+    TGuardValue<bool> CandidateScope(Candidate.bCombatMutationCandidate,true);
     if (!Candidate.ApplyDamageMutating(SourceUnitId,TargetUnitId,Amount,SkillId,OutError,bPeriodicContribution)) return false;
     return CommitCombatCandidate(MoveTemp(Candidate),OutError);
 }
 bool FOGTurnBattle::ApplyHealing(const FOGEntityId& SourceUnitId,const FOGEntityId& TargetUnitId,
     const FOGLargeNumber& Amount,const FOGContentId& SkillId,FString& OutError)
 {
+    if (bCombatMutationCandidate)
+        return ApplyHealingMutating(SourceUnitId,TargetUnitId,Amount,SkillId,OutError) && ValidateCombatSequenceAdmission(OutError);
+    if (!CanBeginRootCombatMutation(OutError)) return false;
     FOGTurnBattle Candidate=*this;
+    TGuardValue<bool> CandidateScope(Candidate.bCombatMutationCandidate,true);
     if (!Candidate.ApplyHealingMutating(SourceUnitId,TargetUnitId,Amount,SkillId,OutError)) return false;
     return CommitCombatCandidate(MoveTemp(Candidate),OutError);
 }
 bool FOGTurnBattle::ChangePresence(const FOGEntityId& UnitId,EOGCombatPresence NewPresence,FString& OutError)
 {
+    if (bCombatMutationCandidate)
+        return ChangePresenceMutating(UnitId,NewPresence,OutError) && ValidateCombatSequenceAdmission(OutError);
+    if (!CanBeginRootCombatMutation(OutError)) return false;
     FOGTurnBattle Candidate=*this;
+    TGuardValue<bool> CandidateScope(Candidate.bCombatMutationCandidate,true);
     if (!Candidate.ChangePresenceMutating(UnitId,NewPresence,OutError)) return false;
     return CommitCombatCandidate(MoveTemp(Candidate),OutError);
 }
@@ -600,10 +621,12 @@ bool FOGTurnBattle::ApplyResolvedAction(
     // then move only successful results into the real combat state.
     // Critical for multi-strike costs, Dawn barriers, OnDefeat reactions,
     // field contests, event queues and action-value timeline consistency.
+    if (!CanBeginRootCombatMutation(OutError)) return false;
     FOGResolvedCombatAction CompleteAction;
     if(!ValidateResolvedAction(Action,CompleteAction,OutError))
         return false;
     FOGTurnBattle Candidate=*this;
+    TGuardValue<bool> CandidateScope(Candidate.bCombatMutationCandidate,true);
     Candidate.LastNativeReactions.Reset();
     FString CandidateError;
     if(!Candidate.ApplyResolvedActionMutating(CompleteAction,CandidateError) || !Candidate.ResolveNativeReactions(CandidateError))
@@ -1027,7 +1050,9 @@ bool FOGTurnBattle::ChangePresenceMutating(
 
 bool FOGTurnBattle::ResolvePendingReplacements(FString& OutError)
 {
+    if (!CanBeginRootCombatMutation(OutError)) return false;
     FOGTurnBattle Candidate=*this;
+    TGuardValue<bool> CandidateScope(Candidate.bCombatMutationCandidate,true);
     if (!Candidate.ResolvePendingReplacementsMutating(OutError)) return false;
     return CommitCombatCandidate(MoveTemp(Candidate),OutError);
 }
@@ -1185,7 +1210,9 @@ bool FOGTurnBattle::ResolveRankSuppressionMultiplier(
 
 bool FOGTurnBattle::CompleteTriggeredAction(int64 QueueSequence,FString& OutError)
 {
+    if (!CanBeginRootCombatMutation(OutError)) return false;
     FOGTurnBattle Candidate=*this;
+    TGuardValue<bool> CandidateScope(Candidate.bCombatMutationCandidate,true);
     if (!Candidate.CompleteTriggeredActionMutating(QueueSequence,OutError)) return false;
     return CommitCombatCandidate(MoveTemp(Candidate),OutError);
 }

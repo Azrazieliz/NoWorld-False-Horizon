@@ -84,6 +84,10 @@ bool FOGTurnBattle::ApplyRulerCommand(const FOGEntityId& Ruler,
     const UOGRulerTurnCommand& Definition, const TArray<FOGEntityId>& Targets,
     const FOGCombatUnitState* PowerSource, FString& Error)
 {
+    if (!CanBeginRootCombatMutation(Error)) return false;
+    // GameCore already supplied a detached candidate inside its WorldStore
+    // transaction; installed callbacks only borrow and mutate that candidate.
+    TGuardValue<bool> CandidateScope(bCombatMutationCandidate,true);
     if (State.Status != EOGTurnBattleStatus::Running || State.ExecutionMode != EOGCombatExecutionMode::Turn ||
         !Ruler.IsValid() || !State.RulerCommandSlots.Contains(Definition.DefinitionId) || Targets.IsEmpty() ||
         !PendingTriggeredActions.IsEmpty() || !OutstandingTriggeredActionSequences.IsEmpty())

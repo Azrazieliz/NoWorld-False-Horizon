@@ -530,7 +530,22 @@ bool FOGIndependentMechanismsTest::RunTest(const FString&)
             if (!State || Action.TargetUnitIds.Num()!=1) return false;
             ++State->Actions;
             if (Reject) { Error=TEXT("Intentional fixture rollback"); return false; }
-            return Battle.ApplyDamage(Source.UnitEntityId,Action.TargetUnitIds[0],FOGLargeNumber::FromInt64(123),Action.SkillId,Error);
+            const auto SourceId=Source.UnitEntityId;
+            const auto SourceAddress=reinterpret_cast<UPTRINT>(&Source);
+            const auto StateAddress=reinterpret_cast<UPTRINT>(State);
+            if (!Battle.ApplyDamage(SourceId,Action.TargetUnitIds[0],FOGLargeNumber::FromInt64(123),Action.SkillId,Error)) return false;
+            const auto* Current=Battle.GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==SourceId;});
+            if (reinterpret_cast<UPTRINT>(Current)!=SourceAddress ||
+                reinterpret_cast<UPTRINT>(Battle.FindMechanismState(Family))!=StateAddress)
+            { Error=TEXT("Trusted vitality call moved borrowed source or mechanism state."); return false; }
+            FString NestedError;
+            if (Battle.ApplyResolvedAction(Action,NestedError) ||
+                !NestedError.Contains(TEXT("nested combat root")))
+            { Error=TEXT("Callback did not reject a nested root replacement."); return false; }
+            TArray<uint8> Partial;
+            if (Battle.ExportNativeCheckpoint(Partial,NestedError) || !Partial.IsEmpty())
+            { Error=TEXT("Callback exported an unfinished candidate."); return false; }
+            return true;
         };
         return FOGNativeCombatMechanisms::Register(MoveTemp(M));
     };

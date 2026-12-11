@@ -361,6 +361,11 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
     friend struct FOGCombatSequenceBoundaryFixture;
 #endif
+    // Transient only. Installed callbacks may update the existing detached
+    // candidate in place, never publish another candidate over borrowed units.
+    bool bCombatMutationCandidate=false;
+    bool bExternalCombatStateBorrowed=false;
+    bool CanBeginRootCombatMutation(FString& Error) const;
     bool ValidateCombatSequenceAdmission(FString& Error) const;
     bool CommitCombatCandidate(FOGTurnBattle&& Candidate,FString& Error);
     bool ApplyDamageMutating(const FOGEntityId& SourceUnitId,const FOGEntityId& TargetUnitId,

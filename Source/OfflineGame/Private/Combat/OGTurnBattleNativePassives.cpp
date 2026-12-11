@@ -184,6 +184,7 @@ bool FOGTurnBattle::SelectNativeReactionTarget(const FOGQueuedTriggeredAction& Q
 }
 bool FOGTurnBattle::ResolveNativeOpeningReactions(FString& Error)
 {
+    if (!CanBeginRootCombatMutation(Error)) return false;
     for (const auto& Pair:NativePassiveRules)
     {
         const auto* Owner=FindUnit(Pair.Value.OwnerUnitId);
@@ -192,6 +193,7 @@ bool FOGTurnBattle::ResolveNativeOpeningReactions(FString& Error)
             { Error=TEXT("Missing source-bound native passive executor: ")+Action.ToString(); return false; }
     }
     FOGTurnBattle Candidate=*this; Candidate.LastNativeReactions.Reset();
+    TGuardValue<bool> CandidateScope(Candidate.bCombatMutationCandidate,true);
     if (!Candidate.ResolveNativeReactions(Error)) return false;
     return CommitCombatCandidate(MoveTemp(Candidate),Error);
 }

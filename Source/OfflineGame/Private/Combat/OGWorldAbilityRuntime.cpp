@@ -80,7 +80,9 @@ bool FOGTurnBattle::FilterWorldContacts(const FOGResolvedCombatAction& Root,cons
 
 bool FOGTurnBattle::SetExecutionMode(EOGCombatExecutionMode Mode,FString& Error)
 {
+    if (!CanBeginRootCombatMutation(Error)) return false;
     FOGTurnBattle Candidate=*this;
+    TGuardValue<bool> CandidateScope(Candidate.bCombatMutationCandidate,true);
     if (!Candidate.SetExecutionModeMutating(Mode,Error)) return false;
     return CommitCombatCandidate(MoveTemp(Candidate),Error);
 }
@@ -146,11 +148,13 @@ bool FOGTurnBattle::CanBeginWorldAbility(const FOGResolvedCombatAction& Root,FSt
 }
 bool FOGTurnBattle::BeginWorldAbility(const FOGResolvedCombatAction& Root,FString& Error)
 {
+    if (!CanBeginRootCombatMutation(Error)) return false;
     if (!CanBeginWorldAbility(Root,Error)) return false;
     if (!Log.CanAppend())
     { Error=TEXT("Combat journal sequence exhausted before the World cast."); return false; }
     const auto* Spec=FindWorldAbility(*FindUnit(Root.SourceUnitId),Root.SkillId);
     FOGTurnBattle Candidate=*this; Candidate.LastNativeReactions.Reset();
+    TGuardValue<bool> CandidateScope(Candidate.bCombatMutationCandidate,true);
     if (!Candidate.BeginNativeOwnerAction(Root.SourceUnitId,Error)) return false;
     FWorldCast Cast; Cast.Root=Root; Cast.Specification=*Spec; Cast.StartedAt=State.WorldElapsedMilliseconds;
     Cast.Seed=WorldSeed(State.BattleId,Root.SourceUnitId,Root.SkillId,Log.GetNextSequence());
@@ -172,6 +176,7 @@ bool FOGTurnBattle::BeginWorldAbility(const FOGResolvedCombatAction& Root,FStrin
 }
 bool FOGTurnBattle::ApplyWorldAbilityStep(const FOGEntityId& Id,int32 StepIndex,const TArray<FOGEntityId>& Contacts,FString& Error)
 {
+    if (!CanBeginRootCombatMutation(Error)) return false;
     const auto* Current=WorldCasts.Find(Id);
     if (State.Status!=EOGTurnBattleStatus::Running || State.ExecutionMode!=EOGCombatExecutionMode::World || !Current || !Current->Specification.Steps.IsValidIndex(StepIndex) || Current->CompletedSteps.Contains(StepIndex))
     { Error=TEXT("World impact step is absent or was already committed."); return false; }
@@ -181,6 +186,7 @@ bool FOGTurnBattle::ApplyWorldAbilityStep(const FOGEntityId& Id,int32 StepIndex,
          (Step.ClosesAtMilliseconds>Step.OpensAtMilliseconds && State.WorldElapsedMilliseconds>Current->StartedAt+Step.ClosesAtMilliseconds))))
     { Error=TEXT("World impact is outside its accepted cast lifetime."); return false; }
     FOGTurnBattle Candidate=*this; Candidate.LastNativeReactions.Reset();
+    TGuardValue<bool> CandidateScope(Candidate.bCombatMutationCandidate,true);
     auto& Cast=Candidate.WorldCasts.FindChecked(Id); auto* Source=Candidate.FindMutableUnit(Cast.Root.SourceUnitId);
     if (!Source || !Source->CanAct()) { Error=TEXT("World impact source is no longer active."); return false; }
     FOGResolvedCombatAction Action=Cast.Root; Action.TargetUnitIds=Contacts;
@@ -295,15 +301,19 @@ bool FOGTurnBattle::CancelWorldAbilityMutating(const FOGEntityId& Id,FString& Er
 }
 bool FOGTurnBattle::CancelWorldAbility(const FOGEntityId& Id,FString& Error)
 {
+    if (!CanBeginRootCombatMutation(Error)) return false;
     FOGTurnBattle Candidate=*this; Candidate.LastNativeReactions.Reset();
+    TGuardValue<bool> CandidateScope(Candidate.bCombatMutationCandidate,true);
     if (!Candidate.CancelWorldAbilityMutating(Id,Error)) return false;
     return CommitCombatCandidate(MoveTemp(Candidate),Error);
 }
 bool FOGTurnBattle::AdvanceWorldCombatClock(int64 Target,FString& Error)
 {
+    if (!CanBeginRootCombatMutation(Error)) return false;
     if (State.ExecutionMode!=EOGCombatExecutionMode::World || State.Status!=EOGTurnBattleStatus::Running ||
         Target<State.WorldElapsedMilliseconds) { Error=TEXT("World combat clock must advance monotonically in a live World encounter."); return false; }
     FOGTurnBattle Candidate=*this; Candidate.LastNativeReactions.Reset();
+    TGuardValue<bool> CandidateScope(Candidate.bCombatMutationCandidate,true);
     // Bounded catch-up preserves the unconsumed elapsed time in GameCore; no periodic packets are dropped.
     constexpr int32 MaximumEventsPerAdvance=2048;
     for (int32 EventIndex=0;EventIndex<MaximumEventsPerAdvance && Candidate.State.Status==EOGTurnBattleStatus::Running;++EventIndex)

@@ -386,6 +386,7 @@ public:
 bool FOGTurnBattle::ExportNativeCheckpoint(TArray<uint8>& Out,FString& Error) const
 {
     Out.Reset(); Error.Reset();
+    if (!CanBeginRootCombatMutation(Error)) return false;
     if (!FOGNativeCombatCheckpointCodec::Supported(*this,Error) ||
         !FOGNativeCombatCheckpointCodec::Validate(*this,CheckpointVersion,Error)) return false;
     FOGTurnBattle Snapshot=*this;
@@ -410,6 +411,7 @@ bool FOGTurnBattle::RestoreNativeCheckpoint(const TArray<uint8>& Bytes,FOGRankSu
 bool FOGTurnBattle::RestoreNativeCheckpointWithBindings(const TArray<uint8>& Bytes,FOGCombatRecoveryBindings Bindings,FString& Error)
 {
     Error.Reset();
+    if (!CanBeginRootCombatMutation(Error)) return false;
     if (Bytes.Num()<9 || Bytes.Num()>MaximumCheckpointBytes+8)
     { Error=TEXT("Native encounter checkpoint size is invalid."); return false; }
     FMemoryReader Envelope(Bytes,true); int32 Version=0; uint32 Crc=0;

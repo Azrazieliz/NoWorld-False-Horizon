@@ -133,6 +133,10 @@ bool FOGTurnBattle::TryResolveLuminousRegisteredFieldContest(
 {
     bOutWonSpecificContest=false;
     OutError.Reset();
+    if (!CanBeginRootCombatMutation(OutError)) return false;
+    // This compatibility API borrows live field state across an external
+    // registered effect callback, not a detached battle transaction.
+    TGuardValue<bool> BorrowScope(bExternalCombatStateBorrowed,true);
     if (!FindMechanismState(FOGLuminousCanonicalAuthorityBinding::AuthorityId()))
     { OutError=TEXT("No admitted native field mechanism is present."); return false; }
     const FOGCombatUnitState* Owner=FindUnit(Contest.OwnerManifestationId);
