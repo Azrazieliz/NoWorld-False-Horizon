@@ -646,16 +646,22 @@ bool FOGClassCrownGrandSeatTest::RunTest(
         Service.AppointGrandSeat(SwordClass, FirstBearer, 35, TEXT("{\"mandate\":\"revised\"}"), Error));
     FOGGrandClassSeatRecord Attested; bool bAttested=false;
     if (!Store.TryReadGrandClassSeat(SwordClass,bAttested,Attested,Error) || !bAttested) return false;
-    FOGGrandClassSeatRecord Altered=Attested;
-    Altered.MandateStateJson=TEXT("{\"mandate\":\"unreceipted\"}");
-    if (!Store.UpsertGrandClassSeat(Altered,Error)) return false;
+    // Corruption injection is confined to this isolated test database. Do not
+    // grant the fixture access to the private canonical office writer.
+    const FString Inject=FString::Printf(
+        TEXT("UPDATE grand_class_seats SET mandate_state_json='{\"mandate\":\"unreceipted\"}' WHERE class_content_id='%s';"),
+        *SwordClass.ToString());
+    if (!Store.ExecuteSql(Inject,Error)) return false;
     bool bGrant=false;
     TestFalse(TEXT("Unreceipted mandate alteration cannot grant the office"),
         FOGClassRecognitionService::ReadActiveMandateAt(Store,SwordClass,FirstBearer,35,bGrant,Error));
     TestFalse(TEXT("Unreceipted mandate alteration produces no capability"),bGrant);
     TestFalse(TEXT("A later update cannot launder unreceipted office state"),
         Service.AppointGrandSeat(SwordClass,FirstBearer,35,TEXT("{}"),Error));
-    if (!Store.UpsertGrandClassSeat(Attested,Error)) return false;
+    const FString Recover=FString::Printf(
+        TEXT("UPDATE grand_class_seats SET mandate_state_json='%s' WHERE class_content_id='%s';"),
+        *Attested.MandateStateJson,*SwordClass.ToString());
+    if (!Store.ExecuteSql(Recover,Error)) return false;
     TestTrue(TEXT("Restored attested office retains its capability"),ReadCapability(FirstBearer,35,true));
     TestTrue(TEXT("Same-tick mandate revision uses exact causal order, not GUID order"),
         Service.AppointGrandSeat(SwordClass,FirstBearer,35,TEXT("{\"mandate\":\"revised_final\"}"),Error));
