@@ -614,6 +614,10 @@ static const TCHAR* Migration0018Sql =
     TEXT("PRIMARY KEY (time_domain_entity_id,effective_world_tick) ")
     TEXT("); ");
 
+static const TCHAR* Migration0019Sql =
+    TEXT("ALTER TABLE resource_balances ADD COLUMN updated_world_tick INTEGER ")
+    TEXT("CHECK(updated_world_tick IS NULL OR (typeof(updated_world_tick) = 'integer' AND updated_world_tick >= 0));");
+
 static const FOGMigrationDefinition Migrations[] =
 {
     {1, TEXT("bootstrap"), Migration0001Sql, {}, {}},
@@ -769,6 +773,8 @@ static const FOGMigrationDefinition Migrations[] =
             return Store.ValidateTimeDomainMappingMigration0018(Error);
         }
     },
+    {19, TEXT("exact_resource_wallet_timeline"), Migration0019Sql, {},
+        [](FOGSQLiteWorldStore& Store, FString& Error) { return Store.ValidateResourceWalletTimeline0019(Error); }},
 };
 
 FString RelatedEntitiesToJson(const TArray<FOGEntityId>& EntityIds)
@@ -1201,7 +1207,8 @@ bool FOGSQLiteWorldStore::RunApplicationValidation(
         !ValidateDomainCoreDurability0015(OutError) ||
         !ValidateCanonicalAuthorityMigration0016(OutError) ||
         !ValidateDomainCoreHistoryMigration0017(OutError) ||
-        !ValidateTimeDomainMappingMigration0018(OutError))
+        !ValidateTimeDomainMappingMigration0018(OutError) ||
+        !ValidateResourceWalletTimeline0019(OutError))
     {
         return false;
     }
@@ -1215,7 +1222,7 @@ bool FOGSQLiteWorldStore::RunApplicationValidation(
     }
 
     OutReport = FString::Printf(
-        TEXT("schema=%d; migrations=%d; foreign_keys=ok; semantic_validators=0007-0018:ok; integrity=%s"),
+        TEXT("schema=%d; migrations=%d; foreign_keys=ok; semantic_validators=0007-0019:ok; integrity=%s"),
         SchemaVersion,
         MigrationCount,
         *IntegrityReport);

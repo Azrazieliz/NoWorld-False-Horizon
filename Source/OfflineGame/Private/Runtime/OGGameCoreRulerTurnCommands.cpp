@@ -74,7 +74,7 @@ bool ReadCommand(IOGWorldStore& Store, const FOGTurnBattleState& State, const FO
     {
         bool bFound = false;
         int64 Balance = 0;
-        if (!Store.TryReadResourceBalance(Ruler, Definition.CostsResource, bFound, Balance, Error)) return false;
+        if (!Store.TryReadResourceBalance(Ruler, Definition.CostsResource, bFound, Balance, Error, Tick)) return false;
         if (!bFound || Balance < Definition.ResourceAmount)
         {
             Out.Reason = TEXT("The command's resource cost is unavailable.");
@@ -352,13 +352,14 @@ bool UOGGameCoreSubsystem::CommitRulerTurnCommand(const FOGEntityId& Participant
         if (!Candidate.ApplyRulerCommand(ActiveCombatRulerId, *Command, Offer->Targets, bField ? &Source : nullptr, Error))
             return Rollback();
     }
+    const int64 ActionWorldTick = GetCanonicalWorldTick();
     if (Command->ResourceAmount > 0)
     {
         bool bFound = false;
         int64 Balance = 0;
-        if (!WorldStore->TryReadResourceBalance(ActiveCombatRulerId, Command->CostsResource, bFound, Balance, Error) ||
+        if (!WorldStore->TryReadResourceBalance(ActiveCombatRulerId, Command->CostsResource, bFound, Balance, Error, ActionWorldTick) ||
             !bFound || Balance < Command->ResourceAmount ||
-            !WorldStore->SetResourceBalance(ActiveCombatRulerId, Command->CostsResource, Balance - Command->ResourceAmount, Error))
+            !WorldStore->SetResourceBalance(ActiveCombatRulerId, Command->CostsResource, Balance - Command->ResourceAmount, Error, ActionWorldTick))
             return Rollback();
     }
 
@@ -375,7 +376,7 @@ bool UOGGameCoreSubsystem::CommitRulerTurnCommand(const FOGEntityId& Participant
     const auto& After = Candidate.GetState();
     if (!FJsonSerializer::Serialize(Payload, TJsonWriterFactory<>::Create(&Action.ResolutionJson)) ||
         !FOGCombatActionJournal::BuildRulerCommandEvent(Before, After, Action, Candidate.GetLastNativeReactions(),
-            ActiveCombatRulerId, GetCanonicalWorldTick(), Event, Error) ||
+            ActiveCombatRulerId, ActionWorldTick, Event, Error) ||
         !AttachCanonicalCombatEvidence(Candidate,Battle->GetLog().GetNextSequence(),Event,Error) ||
         !WorldStore->AppendWorldEvent(Event, Error) ||
         !FOGCombatVitalityService(*WorldStore).Commit(Before, After, ActiveCombatRulerId, Event, Error) ||

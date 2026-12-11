@@ -376,8 +376,8 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
         if (Order.Type!=EOGDispatchType::Support || Origin==Target || !ResourceId.IsValid() ||
             !LexTryParseString(Amount,*AmountText) || AmountText!=LexToString(Amount) || Amount<=0)
             return DispatchError(Error,TEXT("Invalid saved support transfer."));
-        if (!Store.TryReadResourceBalance(Origin,ResourceId,bSourceFound,Stock,Error) ||
-            !Store.TryReadResourceBalance(Target,ResourceId,bDestinationFound,Destination,Error)) return false;
+        if (!Store.TryReadResourceBalance(Origin,ResourceId,bSourceFound,Stock,Error, Tick) ||
+            !Store.TryReadResourceBalance(Target,ResourceId,bDestinationFound,Destination,Error, Tick)) return false;
         if (!bDestinationFound) Destination=0;
         if (!bSourceFound || Stock<Amount || Destination<0 || Destination>MAX_int64-Amount)
         {
@@ -386,8 +386,8 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
         }
         else
         {
-            if (!Store.SetResourceBalance(Origin,ResourceId,Stock-Amount,Error) ||
-                !Store.SetResourceBalance(Target,ResourceId,Destination+Amount,Error)) return false;
+            if (!Store.SetResourceBalance(Origin,ResourceId,Stock-Amount,Error, Tick) ||
+                !Store.SetResourceBalance(Target,ResourceId,Destination+Amount,Error, Tick)) return false;
             Delivered=Amount;
             Summary+=TEXT(" ")+FText::AsNumber(Delivered).ToString()+TEXT(" ")+ResourceName+TEXT(" delivered.");
             Outcome->SetStringField(TEXT("resource_id"),Resource);

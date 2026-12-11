@@ -130,8 +130,8 @@ public:
         const FOGDomainCoreLineageRecord&, FString&) = 0;
     virtual bool ListDomainCoreLineage(
         const FOGEntityId&, TArray<FOGDomainCoreLineageRecord>&, FString&) const = 0;
-    virtual bool SetResourceBalance(const FOGEntityId&, const FOGContentId&, int64, FString&) = 0;
-    virtual bool TryReadResourceBalance(const FOGEntityId&, const FOGContentId&, bool&, int64&, FString&) const = 0;
+    virtual bool SetResourceBalance(const FOGEntityId&, const FOGContentId&, int64, FString&, TOptional<int64> AppliedWorldTick = {}) = 0;
+    virtual bool TryReadResourceBalance(const FOGEntityId&, const FOGContentId&, bool&, int64&, FString&, TOptional<int64> AsOfWorldTick = {}) const = 0;
     virtual bool UpsertProject(const FOGProjectRecord&, int64, FString&) = 0;
     virtual bool TryReadProject(const FOGEntityId&, bool&, FOGProjectRecord&, FString&) const = 0;
 

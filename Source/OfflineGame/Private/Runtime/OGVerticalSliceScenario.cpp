@@ -837,12 +837,12 @@ bool FOGVerticalSliceScenarioHarness::RunFresh(
             RulerId,
             PullCurrencyId(),
             500,
-            OutError) ||
+            OutError, 10) ||
         !Store.SetResourceBalance(
             RulerId,
             ProjectResourceId(),
             100,
-            OutError))
+            OutError, 10))
     {
         return false;
     }

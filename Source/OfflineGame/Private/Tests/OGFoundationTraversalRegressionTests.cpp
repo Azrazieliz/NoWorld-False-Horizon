@@ -179,6 +179,31 @@ bool FOGClimbLedgeAndBlockedTop::RunTest(const FString& Parameters)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGLatchedModeRequiresLiveCommandCapability,
+    "OfflineGame.Foundation.Traversal.LatchedModeRequiresLiveCommandCapability",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FOGLatchedModeRequiresLiveCommandCapability::RunTest(const FString& Parameters)
+{
+    FFoundationTestWorld TestWorld;
+    auto* Character = TestWorld.Character();
+    if (!TestNotNull(TEXT("Character spawned"), Character)) return false;
+    auto* Capabilities = Character->GetTraversalCapabilities();
+    Capabilities->SetTraversalMode(EOGTraversalMode::Diving);
+    TestTrue(TEXT("A body with Swim and Dive can issue diving commands"), Capabilities->CanCommandCurrentMode());
+    Capabilities->RevokeCapability(FOGTraversalCapabilityIds::Swim);
+    TestFalse(TEXT("Dive alone cannot borrow a revoked Swim capability"), Capabilities->CanCommandCurrentMode());
+
+    Capabilities->SetTraversalMode(EOGTraversalMode::Climbing);
+    TestTrue(TEXT("A capable body can command an admitted climb"), Capabilities->CanCommandCurrentMode());
+    Capabilities->RequireCanonicalConstitution();
+    TestFalse(TEXT("A latched climb cannot authorize another movement command after withdrawal"),
+        Capabilities->CanCommandCurrentMode());
+    Character->HandleWorldHudControl(TEXT("OG.World.Jump"), true);
+    TestEqual(TEXT("An unavailable climb can still detach safely"), Capabilities->GetTraversalMode(), EOGTraversalMode::Ground);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGSprintUsesLiveBodyCapability,
     "OfflineGame.Foundation.Traversal.SprintUsesLiveBodyCapability",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

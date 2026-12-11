@@ -699,7 +699,7 @@ bool FOGFoundationStrategicRuntime::EnsureDiagnosticContext(const FOGEntityId& S
     FOGDomainCoreRecord Core; Core.CoreId = C.CoreId; Core.TerritoryId = C.TerritoryId; Core.ControllerRulerId = C.OwnerId;
     Core.Lifecycle = EOGDomainCoreLifecycle::Awakened; Core.MaxDurability = FOGLargeNumber::FromInt64(10); Core.CurrentDurability = Core.MaxDurability;
     if (!Store.UpsertDomainCore(Core, Tick, Error) || !FOGDomainCoreService(Store).ActivateAwakenedCoreAsHeart(C.CoreId, Tick, Error)) return false;
-    for (const auto& ResourceId : C.ResourceIds) if (!Store.SetResourceBalance(C.OwnerId, ResourceId, 20, Error)) return false;
+    for (const auto& ResourceId : C.ResourceIds) if (!Store.SetResourceBalance(C.OwnerId, ResourceId, 20, Error, Tick)) return false;
     FOGFactionRecord Faction; Faction.FactionId = C.FactionId; Faction.LeaderRulerId = C.OwnerId; Faction.Kind = FName(TEXT("foundation_diagnostic"));
     if (!Store.UpsertFaction(Faction, Tick, Error)) return false;
     Faction.FactionId = C.OtherFactionId; Faction.LeaderRulerId = FOGEntityId();

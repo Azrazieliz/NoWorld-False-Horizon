@@ -653,9 +653,9 @@ bool FOGFoundationCharacterRuntime::CraftKnown(const FOGFoundationCharacterConte
     {
         bool Found = false;
         int64 Balance = 0;
-        if (!Store.TryReadResourceBalance(R.OwnerEntityId, Cost.Key, Found, Balance, Error)) { Success = false; break; }
+        if (!Store.TryReadResourceBalance(R.OwnerEntityId, Cost.Key, Found, Balance, Error, Tick)) { Success = false; break; }
         if (!Found || Balance < Cost.Value) { Error = TEXT("Insufficient resources for known crafting."); Success = false; break; }
-        if (!Store.SetResourceBalance(R.OwnerEntityId, Cost.Key, Balance - Cost.Value, Error)) { Success = false; break; }
+        if (!Store.SetResourceBalance(R.OwnerEntityId, Cost.Key, Balance - Cost.Value, Error, Tick)) { Success = false; break; }
     }
     FOGEntityId Created;
     if (Success) Success = FOGInventoryEquipmentService(Store).CreateItem(R.OwnerEntityId,

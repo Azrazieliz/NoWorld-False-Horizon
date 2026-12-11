@@ -4353,6 +4353,8 @@ void AOGWorldPrototypeCharacter::Tick(float DeltaSeconds)
     if (bSprinting && (!TraversalCapabilities ||
         !TraversalCapabilities->HasCapability(FOGTraversalCapabilityIds::Sprint)))
         SetSprinting(false);
+    if (TraversalCapabilities && !TraversalCapabilities->CanCommandCurrentMode())
+        ConsumeMovementInputVector();
     Super::Tick(DeltaSeconds);
 
     RefreshFoundationInputState();
@@ -4407,6 +4409,7 @@ void AOGWorldPrototypeCharacter::Tick(float DeltaSeconds)
         else if ((Mode == EOGTraversalMode::Flying ||
                   Mode == EOGTraversalMode::Swimming ||
                   Mode == EOGTraversalMode::Diving) &&
+                 TraversalCapabilities->CanCommandCurrentMode() &&
                  !FMath::IsNearlyZero(VerticalInput))
         {
             AddMovementInput(
@@ -4860,6 +4863,11 @@ bool AOGWorldPrototypeCharacter::TryTeleportWithinCurrentMap(FVector Destination
 void AOGWorldPrototypeCharacter::JumpPressed()
 {
     if (!IsFoundationWorldInputAllowed()) return;
+    if (TraversalCapabilities && !TraversalCapabilities->CanCommandCurrentMode())
+    {
+        if (TraversalCapabilities->GetTraversalMode() == EOGTraversalMode::Climbing) EndClimb();
+        return;
+    }
     if (!PrepareActionCancel(
             EOGActionCancelDestination::Jump))
     {
@@ -5469,6 +5477,7 @@ void AOGWorldPrototypeCharacter::MoveForward(float Value)
         return;
     }
 
+    if (TraversalCapabilities && !TraversalCapabilities->CanCommandCurrentMode()) return;
     const EOGTraversalMode Mode = TraversalCapabilities
         ? TraversalCapabilities->GetTraversalMode()
         : EOGTraversalMode::Ground;
@@ -5522,6 +5531,7 @@ void AOGWorldPrototypeCharacter::MoveRight(float Value)
         return;
     }
 
+    if (TraversalCapabilities && !TraversalCapabilities->CanCommandCurrentMode()) return;
     const EOGTraversalMode Mode = TraversalCapabilities
         ? TraversalCapabilities->GetTraversalMode()
         : EOGTraversalMode::Ground;

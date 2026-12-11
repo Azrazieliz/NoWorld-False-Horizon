@@ -189,11 +189,11 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
     else
     {
         bool BalanceFound=false; int64 Balance=0;
-        if (!Store.TryReadResourceBalance(Ruler,Rule.RewardResource,BalanceFound,Balance,Error)) return Rollback();
+        if (!Store.TryReadResourceBalance(Ruler,Rule.RewardResource,BalanceFound,Balance,Error, Tick)) return Rollback();
         if (!BalanceFound) Balance=0;
         if (Balance<0 || Balance>MAX_int64-Rule.RewardAmount)
         { Error=TEXT("The canonical resource quantity would overflow."); return Rollback(); }
-        if (!Store.SetResourceBalance(Ruler,Rule.RewardResource,Balance+Rule.RewardAmount,Error)) return Rollback();
+        if (!Store.SetResourceBalance(Ruler,Rule.RewardResource,Balance+Rule.RewardAmount,Error, Tick)) return Rollback();
     }
     if (!State.Write(Store,true,Tick,Error)) return Rollback();
     auto Payload=MakeShared<FJsonObject>();

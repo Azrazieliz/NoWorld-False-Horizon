@@ -1054,7 +1054,7 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
     // Validate all quoted arithmetic before writing any balance; a late error
     // (including event receipt collision) rolls back every project and resource.
     for (const auto& R : Quote.Resources)
-        if (!Store.SetResourceBalance(C.RulerId,R.ResourceId,R.BalanceAfter,Error)) return false;
+        if (!Store.SetResourceBalance(C.RulerId,R.ResourceId,R.BalanceAfter,Error, Tick)) return false;
     if (Q)
     {
         const auto& State = Quote.Quest; auto Root = Base(Q->QuestId,State.SubjectId,DefinitionHash(*Q),State.bCompleted);

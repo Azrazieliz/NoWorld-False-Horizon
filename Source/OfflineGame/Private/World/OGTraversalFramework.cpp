@@ -54,6 +54,13 @@ bool UOGTraversalCapabilityComponent::HasCapability(FName CapabilityId) const
     return Source && Source->HasProjectedCapability(CapabilityId);
 }
 
+bool UOGTraversalCapabilityComponent::CanCommandCurrentMode() const
+{
+    const FName Required = RequiredCapabilityForMode(CurrentMode);
+    return (Required.IsNone() || HasCapability(Required)) &&
+        (CurrentMode != EOGTraversalMode::Diving || HasCapability(FOGTraversalCapabilityIds::Swim));
+}
+
 TArray<FName> UOGTraversalCapabilityComponent::GetEffectiveCapabilities() const
 {
     if (!bCanonicalConstitutionRequired) return Capabilities;

@@ -372,7 +372,7 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
         if (Balances.Contains(Id)) return true;
         bool bFound = false;
         int64 Balance = 0;
-        if (!Store.TryReadResourceBalance(Project.OwnerEntityId, Id, bFound, Balance, Error)) return false;
+        if (!Store.TryReadResourceBalance(Project.OwnerEntityId, Id, bFound, Balance, Error, Phase.ResolveWorldTick)) return false;
         if (Balance < 0)
         {
             Error = TEXT("Project phase found an invalid saved resource balance.");
@@ -423,7 +423,7 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
         }
 
         for (const FOGContentId& Resource : ChangedResources)
-            if (!Store.SetResourceBalance(Project.OwnerEntityId, Resource, Balances.FindChecked(Resource), Error))
+            if (!Store.SetResourceBalance(Project.OwnerEntityId, Resource, Balances.FindChecked(Resource), Error, Phase.ResolveWorldTick))
                 return false;
         if (Plan.EcologyRestoration.IsConfigured() &&
             !ApplyRestoration(Store, Project, Phase, Plan.EcologyRestoration, Destination, Donor, Error)) return false;
@@ -540,7 +540,7 @@ bool FOGProjectService::StartProject(
                 Cost.ResourceId,
                 bKnown,
                 Balance,
-                OutError))
+                OutError, StartWorldTick))
         {
             FString RollbackError;
             Store.RollbackTransaction(
@@ -564,7 +564,7 @@ bool FOGProjectService::StartProject(
                 OwnerEntityId,
                 Cost.ResourceId,
                 Balance - Cost.Amount,
-                OutError))
+                OutError, StartWorldTick))
         {
             FString RollbackError;
             Store.RollbackTransaction(

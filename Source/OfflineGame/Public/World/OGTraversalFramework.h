@@ -79,6 +79,9 @@ public:
     UFUNCTION(BlueprintPure, Category="OfflineGame|Traversal")
     bool HasCapability(FName CapabilityId) const;
 
+    /** A latched mode is not permission to issue another movement command. */
+    bool CanCommandCurrentMode() const;
+
     /** Effective gameplay capabilities, never inferred from visible wardrobe. */
     UFUNCTION(BlueprintPure,Category="OfflineGame|Traversal")
     TArray<FName> GetEffectiveCapabilities() const;

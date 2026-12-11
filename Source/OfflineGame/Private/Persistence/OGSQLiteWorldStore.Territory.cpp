@@ -1069,13 +1069,14 @@ bool FOGSQLiteWorldStore::SetResourceBalance(
     const FOGEntityId& OwnerEntityId,
     const FOGContentId& ResourceId,
     int64 Amount,
-    FString& OutError)
+    FString& OutError,
+    TOptional<int64> AppliedWorldTick)
 {
     OutError.Reset();
 
     if (!OwnerEntityId.IsValid() ||
         !ResourceId.IsValid() ||
-        Amount < 0)
+        Amount < 0 || (AppliedWorldTick.IsSet() && AppliedWorldTick.GetValue() < 0))
     {
         OutError =
             TEXT("Resource balance requires valid IDs and a non-negative amount.");
@@ -1085,10 +1086,15 @@ bool FOGSQLiteWorldStore::SetResourceBalance(
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
         "INSERT INTO resource_balances("
-        "owner_entity_id, resource_content_id, amount"
-        ") VALUES(?, ?, ?) "
-        "ON CONFLICT(owner_entity_id, resource_content_id) "
-        "DO UPDATE SET amount = excluded.amount;";
+        "owner_entity_id, resource_content_id, amount, updated_world_tick"
+        ") VALUES(?, ?, ?, ?) "
+        "ON CONFLICT(owner_entity_id, resource_content_id) DO UPDATE SET "
+        "amount = excluded.amount, "
+        "updated_world_tick = COALESCE(excluded.updated_world_tick, resource_balances.updated_world_tick) "
+        "WHERE resource_balances.updated_world_tick IS NULL "
+        "OR (excluded.updated_world_tick IS NULL AND excluded.amount = resource_balances.amount) "
+        "OR (typeof(resource_balances.updated_world_tick) = 'integer' "
+        "AND excluded.updated_world_tick >= resource_balances.updated_world_tick);";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -1115,8 +1121,9 @@ bool FOGSQLiteWorldStore::SetResourceBalance(
         sqlite3_bind_int64(
             Statement,
             3,
-            Amount) ==
-            SQLITE_OK;
+            Amount) == SQLITE_OK &&
+        (AppliedWorldTick.IsSet() ? sqlite3_bind_int64(Statement, 4, AppliedWorldTick.GetValue()) :
+            sqlite3_bind_null(Statement, 4)) == SQLITE_OK;
 
     const bool bSucceeded =
         bBound &&
@@ -1130,8 +1137,11 @@ bool FOGSQLiteWorldStore::SetResourceBalance(
                 TEXT("Set resource balance"));
     }
 
+    const bool bApplied = bSucceeded && sqlite3_changes(Database) == 1;
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    if (bSucceeded && !bApplied)
+        OutError = TEXT("Resource update cannot use an earlier or unproven tick to replace a known current balance.");
+    return bApplied;
 }
 
 bool FOGSQLiteWorldStore::TryReadResourceBalance(
@@ -1139,14 +1149,15 @@ bool FOGSQLiteWorldStore::TryReadResourceBalance(
     const FOGContentId& ResourceId,
     bool& bOutKnown,
     int64& OutAmount,
-    FString& OutError) const
+    FString& OutError,
+    TOptional<int64> AsOfWorldTick) const
 {
     bOutKnown = false;
     OutAmount = 0;
     OutError.Reset();
 
     if (!OwnerEntityId.IsValid() ||
-        !ResourceId.IsValid())
+        !ResourceId.IsValid() || (AsOfWorldTick.IsSet() && AsOfWorldTick.GetValue() < 0))
     {
         OutError =
             TEXT("Resource balance lookup requires valid IDs.");
@@ -1155,7 +1166,7 @@ bool FOGSQLiteWorldStore::TryReadResourceBalance(
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
-        "SELECT amount FROM resource_balances "
+        "SELECT amount, updated_world_tick FROM resource_balances "
         "WHERE owner_entity_id = ? AND resource_content_id = ?;";
 
     if (sqlite3_prepare_v2(
@@ -1202,6 +1213,23 @@ bool FOGSQLiteWorldStore::TryReadResourceBalance(
             return false;
         }
 
+        if (sqlite3_column_type(Statement, 1) != SQLITE_NULL)
+        {
+            if (!OGSQLiteExactInteger::InRange(Statement, 1, 0, MAX_int64))
+            {
+                OutError = TEXT("Stored resource balance timing is invalid.");
+                sqlite3_finalize(Statement);
+                return false;
+            }
+            const int64 LatestWorldTick = sqlite3_column_int64(Statement, 1);
+            if (AsOfWorldTick.IsSet() && LatestWorldTick > AsOfWorldTick.GetValue())
+            {
+                // Latest-value rows are not historical balance snapshots.
+                OutError = TEXT("The available resource balance is newer than this causal World action.");
+                sqlite3_finalize(Statement);
+                return false;
+            }
+        }
         bOutKnown = true;
         OutAmount =
             sqlite3_column_int64(
@@ -1219,6 +1247,23 @@ bool FOGSQLiteWorldStore::TryReadResourceBalance(
 
     sqlite3_finalize(Statement);
     return true;
+}
+
+bool FOGSQLiteWorldStore::ValidateResourceWalletTimeline0019(FString& OutError) const
+{
+    sqlite3_stmt* Statement = nullptr;
+    const char* Sql = "SELECT 1 FROM resource_balances WHERE updated_world_tick IS NOT NULL "
+        "AND (typeof(updated_world_tick) <> 'integer' OR updated_world_tick < 0) LIMIT 1;";
+    if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
+    {
+        OutError = LastError(TEXT("Validate resource wallet timeline"));
+        return false;
+    }
+    const int32 Result = sqlite3_step(Statement);
+    sqlite3_finalize(Statement);
+    if (Result == SQLITE_DONE) return true;
+    OutError = TEXT("Resource wallet timeline contains invalid canonical ticks.");
+    return false;
 }
 
 bool FOGSQLiteWorldStore::UpsertProject(

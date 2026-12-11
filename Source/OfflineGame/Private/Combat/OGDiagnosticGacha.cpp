@@ -106,8 +106,8 @@ bool OGDiagnosticGacha::EnsureScopedFixture(IOGWorldStore& Store, int64 Canonica
             if (!Store.UpsertCharacterManifestation(Copy, CanonicalWorldTick, Error) || !EnsureReinforcement(Copy.ManifestationId)) return Fail();
         }
         const FOGGachaBannerDefinition Banner = MakeBanner();
-        if (!Store.SetResourceBalance(Ruler, Banner.CurrencyId, 1800, Error) ||
-            !Store.SetResourceBalance(Ruler, Banner.CompatibleTicketIds[0], 2, Error)) return Fail();
+        if (!Store.SetResourceBalance(Ruler, Banner.CurrencyId, 1800, Error, CanonicalWorldTick) ||
+            !Store.SetResourceBalance(Ruler, Banner.CompatibleTicketIds[0], 2, Error, CanonicalWorldTick)) return Fail();
         if (!Store.CommitTransaction(Error)) return Fail();
     }
     // Initialize only missing progression rows on older scoped recruits.

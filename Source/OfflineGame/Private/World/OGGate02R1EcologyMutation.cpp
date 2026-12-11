@@ -272,7 +272,7 @@ bool AOGStartingRegionGenerator::PersistGate02ScatterMutation(
             bool bBalanceFound=false;
             int64 Balance=0;
             if(!Store->TryReadResourceBalance(
-                    RulerId,ResourceId,bBalanceFound,Balance,OutError))
+                    RulerId,ResourceId,bBalanceFound,Balance,OutError, CanonicalTick))
             {
                 FString Ignored; Store->RollbackTransaction(Ignored);
                 return false;
@@ -284,7 +284,7 @@ bool AOGStartingRegionGenerator::PersistGate02ScatterMutation(
                 FString Ignored; Store->RollbackTransaction(Ignored);
                 return false;
             }
-            if(!Store->SetResourceBalance(RulerId,ResourceId,Balance+Amount,OutError))
+            if(!Store->SetResourceBalance(RulerId,ResourceId,Balance+Amount,OutError, CanonicalTick))
             {
                 FString Ignored; Store->RollbackTransaction(Ignored);
                 return false;

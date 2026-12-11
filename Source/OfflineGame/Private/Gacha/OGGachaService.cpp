@@ -350,10 +350,10 @@ bool FOGGachaService::PullBatchInternal(const FOGGachaBannerDefinition& Banner,
             Draw.CompatibleMultiPullTickets.Reset();
             Draw.CompatibleGuaranteedTickets.Reset();
         }
-        if (!Store.TryReadResourceBalance(RulerId,BatchTicketId,Found,Balance,OutError)) return Fail();
+        if (!Store.TryReadResourceBalance(RulerId,BatchTicketId,Found,Balance,OutError, WorldTick)) return Fail();
         if (!Found || Balance<1)
         { OutError=TEXT("The selected ticket is unavailable."); return Fail(); }
-        if (!Store.SetResourceBalance(RulerId,BatchTicketId,Balance-1,OutError)) return Fail();
+        if (!Store.SetResourceBalance(RulerId,BatchTicketId,Balance-1,OutError, WorldTick)) return Fail();
         PaymentBatchId=FOGEntityId::NewId();
     }
     const auto& Draw=GuaranteedPool.IsSet()?GuaranteedPool.GetValue():Banner;
@@ -686,7 +686,7 @@ bool FOGGachaService::PullInternal(
                 RulerId,
                 PaymentResourceId,
                 PaymentBalance - 1,
-                Error))
+                Error, WorldTick))
         {
             return Fail(Error);
         }
@@ -697,7 +697,7 @@ bool FOGGachaService::PullInternal(
                  Banner.CurrencyId,
                  PaymentBalance -
                      Banner.PullCost,
-                 Error))
+                 Error, WorldTick))
     {
         return Fail(Error);
     }

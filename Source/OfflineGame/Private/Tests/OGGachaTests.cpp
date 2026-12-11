@@ -604,7 +604,7 @@ bool FOGGachaAuthoredTenPullFloorTest::RunTest(const FString&)
     auto NaturallyEligible=Banner;
     NaturallyEligible.HardPity=1;
     NaturallyEligible.PityCategory=TEXT("test.natural_floor");
-    if (!TestTrue(TEXT("Fund another exact batch"),F.Store.SetResourceBalance(F.Ruler,Banner.CurrencyId,1000,F.Error))) return false;
+    if (!TestTrue(TEXT("Fund another exact batch"),F.Store.SetResourceBalance(F.Ruler,Banner.CurrencyId,1000,F.Error,11))) return false;
     if (!TestTrue(TEXT("A naturally qualifying hard-pity batch succeeds"),
         Service.PullBatch(NaturallyEligible,F.Ruler,11,42,10,Results,F.Error))) return false;
     for (const auto& Result:Results)

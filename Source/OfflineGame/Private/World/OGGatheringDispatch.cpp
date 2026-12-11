@@ -128,10 +128,10 @@ bool HasHoldingAccess(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEnt
     return FOGTerritoryControlService(Store).HasSecuredControlAtLocation(
         Location, Ruler, Territory, Tick, Allowed, Error);
 }
-bool ReadStock(IOGWorldStore& Store,const FOGEntityId& Owner,const FOGContentId& Resource,int64& Out,FString& Error)
+bool ReadStock(IOGWorldStore& Store,const FOGEntityId& Owner,const FOGContentId& Resource,int64& Out,FString& Error,int64 Tick)
 {
     bool Found=false; Out=0;
-    if (!Store.TryReadResourceBalance(Owner,Resource,Found,Out,Error)) return false;
+    if (!Store.TryReadResourceBalance(Owner,Resource,Found,Out,Error, Tick)) return false;
     if (!Found) Out=0;
     if (Out>=0) return true;
     Error=TEXT("The saved resource balance is invalid."); return false;
@@ -199,10 +199,10 @@ bool SettleEcologyExtraction(IOGWorldStore& Store, const FOGDispatchRecord& Orde
     else if (Unmet.IsEmpty())
     {
         int64 Wallet = 0;
-        if (!ReadStock(Store, Order.OwnerEntityId, Plan.Resource, Wallet, Error)) return false;
+        if (!ReadStock(Store, Order.OwnerEntityId, Plan.Resource, Wallet, Error, Tick)) return false;
         if (Wallet > MAX_int64 - Plan.Amount)
             Unmet = TEXT("The receiving resource balance is full.");
-        else if (!Store.SetResourceBalance(Order.OwnerEntityId, Plan.Resource, Wallet + Plan.Amount, Error)) return false;
+        else if (!Store.SetResourceBalance(Order.OwnerEntityId, Plan.Resource, Wallet + Plan.Amount, Error, Tick)) return false;
     }
 
     const bool bSuccess = Unmet.IsEmpty();
@@ -376,7 +376,7 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
     TSet<FOGEntityId> Assigned;
     if (!HasHoldingAccess(Store,Ruler,Territory,Definition.LocationId,Tick,Access,Error) ||
         !ReadAssignedParticipants(Store,Assigned,Error) ||
-        (!bPhysicalSource && Out.Amount>0 && !ReadStock(Store,Definition.LocationId,Definition.ResourceId,Out.Available,Error))) return false;
+        (!bPhysicalSource && Out.Amount>0 && !ReadStock(Store,Definition.LocationId,Definition.ResourceId,Out.Available,Error, Tick))) return false;
     if (!Access) Out.Reason=TEXT("This holding no longer controls the issuing location.");
     for (const auto& Participant:Participants)
     {
@@ -665,13 +665,13 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
         int64 Source=0,Wallet=0;
         if (!HasHoldingAccess(Store,Order.OwnerEntityId,Plan.Territory,Order.TargetEntityId,Tick,Access,Failure) ||
             !IsActiveOwned(Store,Order.OwnerEntityId,Order.ParticipantEntityIds[0],Tick,Owned,Failure) ||
-            !ReadStock(Store,Order.TargetEntityId,Plan.Resource,Source,Failure) ||
-            !ReadStock(Store,Order.OwnerEntityId,Plan.Resource,Wallet,Failure)) return false;
+            !ReadStock(Store,Order.TargetEntityId,Plan.Resource,Source,Failure, Tick) ||
+            !ReadStock(Store,Order.OwnerEntityId,Plan.Resource,Wallet,Failure, Tick)) return false;
         Result.bMandatoryObjectivesEvaluated=true; Result.bHardConstraintsEvaluated=true;
         Result.bSurvivalAbortPolicyEvaluated=true;
         const bool Success=Access && Owned && Source>=Plan.Amount && Wallet<=MAX_int64-Plan.Amount;
-        if (Success && (!Store.SetResourceBalance(Order.TargetEntityId,Plan.Resource,Source-Plan.Amount,Failure) ||
-            !Store.SetResourceBalance(Order.OwnerEntityId,Plan.Resource,Wallet+Plan.Amount,Failure))) return false;
+        if (Success && (!Store.SetResourceBalance(Order.TargetEntityId,Plan.Resource,Source-Plan.Amount,Failure, Tick) ||
+            !Store.SetResourceBalance(Order.OwnerEntityId,Plan.Resource,Wallet+Plan.Amount,Failure, Tick))) return false;
         Result.bSucceeded=Success;
         Result.OutcomeState=Success?TEXT("resources_delivered"):TEXT("returned_without_stock");
         auto Json=MakeShared<FJsonObject>();

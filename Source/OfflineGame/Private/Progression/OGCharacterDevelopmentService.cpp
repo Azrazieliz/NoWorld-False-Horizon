@@ -698,7 +698,7 @@ bool FOGCharacterDevelopmentService::Apply(const FOGEntityId& RulerId,
     if (!FOGCombatVitalityService(Store).CaptureOwnedStatTransition(ManifestationId,nullptr,Vitality,Error))
         return Fail();
     for (const auto& Cost : Quote.Costs)
-        if (!Store.SetResourceBalance(RulerId, Cost.Cost.ResourceId, Cost.Balance - Cost.Cost.Amount, Error)) return Fail();
+        if (!Store.SetResourceBalance(RulerId, Cost.Cost.ResourceId, Cost.Balance - Cost.Cost.Amount, Error, Tick)) return Fail();
     TArray<TSharedPtr<FJsonValue>> ConsumedItems;
     for (const auto& Cost : Quote.ItemCosts)
         for (const auto& Selected : Cost.SelectedInstances)

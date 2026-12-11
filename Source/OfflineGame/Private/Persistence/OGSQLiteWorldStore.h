@@ -104,8 +104,9 @@ public:
     bool MigrateDomainHeartAndConcepts0009(FString& OutError);
     bool ValidateDomainHeartMigration0009(FString& OutError) const;
 
-    virtual bool SetResourceBalance(const FOGEntityId&, const FOGContentId&, int64, FString&) override;
-    virtual bool TryReadResourceBalance(const FOGEntityId&, const FOGContentId&, bool&, int64&, FString&) const override;
+    virtual bool SetResourceBalance(const FOGEntityId&, const FOGContentId&, int64, FString&, TOptional<int64> AppliedWorldTick = {}) override;
+    virtual bool TryReadResourceBalance(const FOGEntityId&, const FOGContentId&, bool&, int64&, FString&, TOptional<int64> AsOfWorldTick = {}) const override;
+    bool ValidateResourceWalletTimeline0019(FString& OutError) const;
     virtual bool UpsertProject(const FOGProjectRecord&, int64, FString&) override;
     virtual bool TryReadProject(const FOGEntityId&, bool&, FOGProjectRecord&, FString&) const override;
 

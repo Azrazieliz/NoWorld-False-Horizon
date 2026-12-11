@@ -435,7 +435,7 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
     for (const auto& Change:D.Resources)
     {
         FOGObjectActionWalletPreview Wallet; Wallet.OwnerId=Party(C,Change.Account); Wallet.ResourceId=Change.ResourceId; Wallet.DisplayName=Change.DisplayName;
-        bool Found=false; if (!Store.TryReadResourceBalance(Wallet.OwnerId,Change.ResourceId,Found,Wallet.Before,Error)) return false;
+        bool Found=false; if (!Store.TryReadResourceBalance(Wallet.OwnerId,Change.ResourceId,Found,Wallet.Before,Error, Tick)) return false;
         if (!Found) Wallet.Before=0;
         if (Wallet.Before<0) { Error=TEXT("Stored resource balance is invalid."); return false; }
         if (Change.Amount<0 && Wallet.Before < -Change.Amount)
@@ -538,7 +538,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
         !Vitality.CaptureEquipmentStatTransition(Fresh.SubjectBefore.ItemId,nullptr,EquipmentTransition,Error))
         return Fail();
     for (const auto& Wallet:Fresh.Wallets)
-        if (!Store.SetResourceBalance(Wallet.OwnerId,Wallet.ResourceId,Wallet.After,Error)) return Fail();
+        if (!Store.SetResourceBalance(Wallet.OwnerId,Wallet.ResourceId,Wallet.After,Error, Tick)) return Fail();
     TArray<TSharedPtr<FJsonValue>> Changes;
     for (const auto& Input:Fresh.Inputs)
     {
