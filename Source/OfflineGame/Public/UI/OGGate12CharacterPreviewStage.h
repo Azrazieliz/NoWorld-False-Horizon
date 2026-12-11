@@ -24,7 +24,7 @@ class OFFLINEGAME_API AOGGate12CharacterPreviewStage : public AActor
 public:
     AOGGate12CharacterPreviewStage();
 
-    bool InitializeApprovedPreview(TSubclassOf<AActor> PreviewClass,
+    bool InitializeApprovedPreview(const TSoftClassPtr<AActor>& PreviewSource,
         const FOGEntityId& RulerId,
         const FOGContentId& IdentityId,
         const FOGContentId& VersionId,

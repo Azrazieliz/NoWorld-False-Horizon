@@ -64,6 +64,10 @@ struct OFFLINEGAME_API FOGTimeDomainRecord
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FString StateJson = TEXT("{}");
+
+    /** Exact canonical Time Domain entity birth, populated on store read. */
+    UPROPERTY(BlueprintReadOnly)
+    int64 CreatedWorldTick = 0;
 };
 
 USTRUCT(BlueprintType)

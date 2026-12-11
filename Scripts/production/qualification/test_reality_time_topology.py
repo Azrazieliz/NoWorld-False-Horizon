@@ -51,7 +51,32 @@ class RealityTimeTopologyTests(unittest.TestCase):
 
     def test_time_domain(self):
         self.exercise("time_domains", "time_domain_entity_id", "time_domain", "UpsertTimeDomain",
-                      (1, 1, 0, 0, None, "{}"))
+                      (1, 1, 0, 0, None, "{}", 1))
+
+    def test_time_domain_cannot_attach_before_own_or_ancestor_birth(self):
+        with sqlite3.connect(":memory:") as db:
+            for path in sorted((ROOT / "Database" / "Migrations").glob("*.sql")):
+                db.executescript(path.read_text(encoding="utf-8"))
+            sql = statement(writer("OGSQLiteWorldStore.RealityTime.cpp", "UpsertTimeDomain"))
+            birth = 9007199254740993
+            db.executemany("INSERT INTO entities(id, kind, created_world_tick) VALUES(?, 'time_domain', ?)",
+                           [("root", birth), ("child", 0), ("grandchild", 0)])
+            def save(entity, parent, tick):
+                db.execute(sql, (entity, parent, 1, 1, 0, -20, None, "{}", tick))
+                return db.execute("SELECT changes()").fetchone()[0]
+            self.assertEqual(save("root", None, birth - 1), 0)
+            self.assertEqual(save("root", None, birth), 1)
+            self.assertEqual(save("child", "root", birth - 1), 0)
+            self.assertEqual(save("child", "root", birth), 1)
+            self.assertEqual(save("grandchild", "child", birth - 1), 0)
+            self.assertEqual(save("grandchild", "child", birth), 1)
+
+    def test_projection_checks_each_canonical_birth_before_applying_ratios(self):
+        src = (ROOT / "Source/OfflineGame/Private/World/OGWorldTimeService.cpp").read_text()
+        body = src.split("bool FOGWorldTimeService::ProjectCanonicalTick(", 1)[1]
+        self.assertIn("Domain.CreatedWorldTick > CanonicalWorldTick", body)
+        self.assertLess(body.index("Domain.CreatedWorldTick > CanonicalWorldTick"),
+                        body.index("if (!ProjectOneDomain("))
 
     def test_reality(self):
         self.exercise("reality_nodes", "reality_entity_id", "reality_node", "UpsertRealityNode",

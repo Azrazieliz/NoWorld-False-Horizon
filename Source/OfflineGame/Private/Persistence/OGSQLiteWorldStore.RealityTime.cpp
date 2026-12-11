@@ -101,7 +101,7 @@ bool FOGSQLiteWorldStore::UpsertTimeDomain(
 {
     OutError.Reset();
 
-    if (!Domain.TimeDomainId.IsValid() ||
+    if (CreatedWorldTick < 0 || !Domain.TimeDomainId.IsValid() ||
         Domain.RateNumerator <= 0 ||
         Domain.RateDenominator <= 0 ||
         (Domain.ParentTimeDomainId.IsValid() &&
@@ -151,9 +151,13 @@ bool FOGSQLiteWorldStore::UpsertTimeDomain(
         "time_domain_entity_id, parent_time_domain_entity_id, "
         "rate_numerator, rate_denominator, parent_epoch_tick, "
         "local_epoch_tick, calendar_content_id, state_json"
-        ") SELECT ?1,?2,?3,?4,?5,?6,?7,?8 WHERE ?2 IS NULL OR ("
+        ") SELECT ?1,?2,?3,?4,?5,?6,?7,?8 "
+        "WHERE EXISTS (SELECT 1 FROM entities WHERE id=?1 AND typeof(created_world_tick)='integer' "
+        "AND created_world_tick BETWEEN 0 AND ?9) AND (?2 IS NULL OR ("
         "EXISTS (SELECT 1 FROM parent_chain WHERE parent_id IS NULL) "
-        "AND NOT EXISTS (SELECT 1 FROM parent_chain WHERE id=?1)) "
+        "AND NOT EXISTS (SELECT 1 FROM parent_chain WHERE id=?1) "
+        "AND NOT EXISTS (SELECT 1 FROM parent_chain a LEFT JOIN entities e ON e.id=a.id "
+        "WHERE typeof(e.created_world_tick)<>'integer' OR e.created_world_tick NOT BETWEEN 0 AND ?9))) "
         "ON CONFLICT(time_domain_entity_id) DO UPDATE SET "
         "parent_time_domain_entity_id = excluded.parent_time_domain_entity_id, "
         "rate_numerator = excluded.rate_numerator, "
@@ -209,6 +213,7 @@ bool FOGSQLiteWorldStore::UpsertTimeDomain(
             Domain.StateJson.IsEmpty()
                 ? TEXT("{}")
                 : Domain.StateJson) &&
+        sqlite3_bind_int64(Statement, 9, CreatedWorldTick) == SQLITE_OK &&
         sqlite3_step(Statement) ==
             SQLITE_DONE;
 
@@ -226,7 +231,7 @@ bool FOGSQLiteWorldStore::UpsertTimeDomain(
 
     if (!bApplied)
     {
-        return Fail(TEXT("Time Domain parent is missing or does not lead to an acyclic root."));
+        return Fail(TEXT("Time Domain and its acyclic parent hierarchy must exist at the write tick."));
     }
 
     if (!CommitTransaction(OutError))
@@ -258,8 +263,8 @@ bool FOGSQLiteWorldStore::TryReadTimeDomain(
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
         "SELECT parent_time_domain_entity_id, rate_numerator, rate_denominator, "
-        "parent_epoch_tick, local_epoch_tick, calendar_content_id, state_json "
-        "FROM time_domains WHERE time_domain_entity_id = ?;";
+        "parent_epoch_tick, local_epoch_tick, calendar_content_id, d.state_json, e.created_world_tick "
+        "FROM time_domains d JOIN entities e ON e.id=d.time_domain_entity_id WHERE d.time_domain_entity_id = ?;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -291,14 +296,16 @@ bool FOGSQLiteWorldStore::TryReadTimeDomain(
         if (!OGSQLiteExactInteger::InRange(Statement, 1, 1, MAX_int64) ||
             !OGSQLiteExactInteger::InRange(Statement, 2, 1, MAX_int64) ||
             !OGSQLiteExactInteger::IsExact(Statement, 3) ||
-            !OGSQLiteExactInteger::IsExact(Statement, 4))
+            !OGSQLiteExactInteger::IsExact(Statement, 4) ||
+            !OGSQLiteExactInteger::InRange(Statement, 7, 0, MAX_int64))
         {
-            OutError = TEXT("Stored Time Domain contains an invalid rational rate or epoch.");
+            OutError = TEXT("Stored Time Domain contains an invalid rational rate, epoch or creation tick.");
             sqlite3_finalize(Statement);
             return false;
         }
 
         bOutFound = true;
+        OutDomain.CreatedWorldTick = sqlite3_column_int64(Statement, 7);
         OutDomain.TimeDomainId =
             TimeDomainId;
         OutDomain.ParentTimeDomainId =

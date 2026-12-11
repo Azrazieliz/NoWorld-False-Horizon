@@ -194,6 +194,11 @@ bool FOGWorldTimeService::ProjectCanonicalTick(
     for (const FOGTimeDomainRecord& Domain :
          Chain)
     {
+        if (Domain.CreatedWorldTick < 0 || Domain.CreatedWorldTick > CanonicalWorldTick)
+        {
+            OutError = TEXT("Local time cannot be projected before this canonical Time Domain hierarchy existed.");
+            return false;
+        }
         int64 NextTick = 0;
         if (!ProjectOneDomain(
                 Domain,

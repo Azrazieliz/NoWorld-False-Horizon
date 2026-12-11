@@ -45,7 +45,7 @@ AOGGate12CharacterPreviewStage::AOGGate12CharacterPreviewStage()
 }
 
 bool AOGGate12CharacterPreviewStage::InitializeApprovedPreview(
-    TSubclassOf<AActor> PreviewClass,
+    const TSoftClassPtr<AActor>& PreviewSource,
     const FOGEntityId& RulerId,
     const FOGContentId& IdentityId,
     const FOGContentId& VersionId,
@@ -54,32 +54,38 @@ bool AOGGate12CharacterPreviewStage::InitializeApprovedPreview(
 {
     ReleasePreview();
     UWorld* World = GetWorld();
-    // Never spawn a second playable Pawn, controller, or production gameplay actor.
-    if (!World || !PreviewClass || PreviewClass->IsChildOf(APawn::StaticClass()) ||
-        !RulerId.IsValid() || !IdentityId.IsValid() ||
-        !VersionId.IsValid() || !ManifestationId.IsValid() ||
-        !PreviewClass->ImplementsInterface(
-            UOGGate12CharacterPreviewConfiguration::StaticClass()))
-        return false;
-
+    if (!World || PreviewSource.IsNull() || !RulerId.IsValid() || !IdentityId.IsValid() ||
+        !VersionId.IsValid() || !ManifestationId.IsValid()) return false;
+    const FSoftObjectPath ClassPath=PreviewSource.ToSoftObjectPath();
+    auto* GI=World->GetGameInstance();
+    auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    TUniquePtr<FOGDefinitionConsumerLease> Lease;
     if (auto* Library=UOGDefinitionLibrary::Get())
         if (auto* Published=Cast<UOGGate12CharacterVisualCatalog>(Library->Resolve(TEXT("character_visual"),VersionId)))
         {
-            auto* GI=World->GetGameInstance();
-            auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
-            const FSoftObjectPath ClassPath(PreviewClass.Get());
             if (!Core || Published->Entries.Num()!=1 || Published->Entries[0].IdentityId!=IdentityId ||
                 Published->Entries[0].VersionId!=VersionId ||
                 Published->Entries[0].GenuineCharacterPreviewClass.ToSoftObjectPath()!=ClassPath)
                 return false;
             FString Error;
-            auto Lease=Library->AcquireConsumer(TEXT("character_visual"),VersionId,Published,
+            Lease=Library->AcquireConsumer(TEXT("character_visual"),VersionId,Published,
                 Core->GetOptionalPackageHost(),Error);
             if (!Lease || !Lease->ValidateAsset(ClassPath,Error)) return false;
-            PreviewDefinitionLease=MoveTemp(Lease);
-            Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
-            Core->OnCanonicalRuntimeReleasing.AddUObject(this,&ThisClass::ReleasePreview);
         }
+
+    // Never load a package class without exact residency proof or spawn a
+    // second gameplay Pawn in a presentation-only preview.
+    UClass* PreviewClass=PreviewSource.LoadSynchronous();
+    if (!PreviewClass || FSoftObjectPath(PreviewClass)!=ClassPath ||
+        PreviewClass->IsChildOf(APawn::StaticClass()) ||
+        !PreviewClass->ImplementsInterface(UOGGate12CharacterPreviewConfiguration::StaticClass()))
+        return false;
+    if (Lease)
+    {
+        PreviewDefinitionLease=MoveTemp(Lease);
+        Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
+        Core->OnCanonicalRuntimeReleasing.AddUObject(this,&ThisClass::ReleasePreview);
+    }
 
     RenderTarget = NewObject<UTextureRenderTarget2D>(this, NAME_None, RF_Transient);
     if (!RenderTarget) { ReleasePreview(); return false; }

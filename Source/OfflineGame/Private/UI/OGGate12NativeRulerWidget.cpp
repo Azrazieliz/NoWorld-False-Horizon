@@ -1289,32 +1289,27 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
         if (bCard3D && Entry && !Entry->GenuineCharacterPreviewClass.IsNull()
             && RosterPreviewStages.Num() < 6 && GetWorld())
         {
-            TSubclassOf<AActor> PreviewClass =
-                Entry->GenuineCharacterPreviewClass.LoadSynchronous();
-            if (PreviewClass)
+            FActorSpawnParameters Spawn;
+            Spawn.SpawnCollisionHandlingOverride =
+                ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+            AOGGate12CharacterPreviewStage* Stage =
+                GetWorld()->SpawnActor<AOGGate12CharacterPreviewStage>(
+                    AOGGate12CharacterPreviewStage::StaticClass(),
+                    FVector(static_cast<float>(Position * 400),
+                            0.0f, -200000.0f),
+                    FRotator::ZeroRotator, Spawn);
+            if (IsValid(Stage) &&
+                Stage->InitializeApprovedPreview(Entry->GenuineCharacterPreviewClass,
+                    Session->BoundRulerId, Identity.IdentityId,
+                    Selected->ActiveVersionId, Selected->ManifestationId,
+                    bCardSfwPresentation))
             {
-                FActorSpawnParameters Spawn;
-                Spawn.SpawnCollisionHandlingOverride =
-                    ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-                AOGGate12CharacterPreviewStage* Stage =
-                    GetWorld()->SpawnActor<AOGGate12CharacterPreviewStage>(
-                        AOGGate12CharacterPreviewStage::StaticClass(),
-                        FVector(static_cast<float>(Position * 400),
-                                0.0f, -200000.0f),
-                        FRotator::ZeroRotator, Spawn);
-                if (IsValid(Stage) &&
-                    Stage->InitializeApprovedPreview(PreviewClass,
-                        Session->BoundRulerId, Identity.IdentityId,
-                        Selected->ActiveVersionId, Selected->ManifestationId,
-                        bCardSfwPresentation))
-                {
-                    Stage->SetLiveCapture(false);
-                    RosterPreviewStages.Add(Stage);
-                    CardTexture = Stage->GetLiveRenderTarget();
-                }
-                else if (IsValid(Stage))
-                    Stage->Destroy();
+                Stage->SetLiveCapture(false);
+                RosterPreviewStages.Add(Stage);
+                CardTexture = Stage->GetLiveRenderTarget();
             }
+            else if (IsValid(Stage))
+                Stage->Destroy();
         }
         else if (!bCard3D && Entry)
         {
@@ -1909,19 +1904,13 @@ void UOGGate12NativeRulerWidget::AddCharacterVisual(
             AddMessage(Parent, TEXT("Genuine 3D character preview not yet installed."), 15, TextMuted);
             return;
         }
-        TSubclassOf<AActor> PreviewClass = Entry->GenuineCharacterPreviewClass.LoadSynchronous();
-        if (!PreviewClass)
-        {
-            AddMessage(Parent, TEXT("Approved character 3D preview failed to load."), 15, TextMuted);
-            return;
-        }
         FActorSpawnParameters Spawn;
         Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
         PreviewStage = GetWorld()->SpawnActor<AOGGate12CharacterPreviewStage>(
             AOGGate12CharacterPreviewStage::StaticClass(),
             FVector(0.0f, 0.0f, -200000.0f), FRotator::ZeroRotator, Spawn);
         if (!IsValid(PreviewStage) || !PreviewStage->InitializeApprovedPreview(
-                PreviewClass, Session->BoundRulerId, Identity.IdentityId,
+                Entry->GenuineCharacterPreviewClass, Session->BoundRulerId, Identity.IdentityId,
                 Selected->ActiveVersionId, Selected->ManifestationId,
                 bDetailSfwPresentation))
         {
