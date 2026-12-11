@@ -179,6 +179,31 @@ bool FOGClimbLedgeAndBlockedTop::RunTest(const FString& Parameters)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGSprintUsesLiveBodyCapability,
+    "OfflineGame.Foundation.Traversal.SprintUsesLiveBodyCapability",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FOGSprintUsesLiveBodyCapability::RunTest(const FString& Parameters)
+{
+    FFoundationTestWorld TestWorld;
+    auto* Character = TestWorld.Character();
+    if (!TestNotNull(TEXT("Character spawned"), Character)) return false;
+    const FName SprintControl(TEXT("OG.World.Sprint"));
+    const float WalkSpeed = Character->GetCharacterMovement()->MaxWalkSpeed;
+    Character->HandleWorldHudControl(SprintControl, true);
+    TestTrue(TEXT("A capable legacy body can sprint without a new cost"), Character->IsSprinting());
+    TestTrue(TEXT("Sprint applies its existing speed"), Character->GetCharacterMovement()->MaxWalkSpeed > WalkSpeed);
+
+    Character->GetTraversalCapabilities()->RequireCanonicalConstitution();
+    Character->Tick(0.01f);
+    TestFalse(TEXT("Loss of live body capability cancels ongoing sprint"), Character->IsSprinting());
+    TestEqual(TEXT("Lost sprint restores ordinary walk speed"),
+        Character->GetCharacterMovement()->MaxWalkSpeed, WalkSpeed);
+    Character->HandleWorldHudControl(SprintControl, true);
+    TestFalse(TEXT("Sprint input cannot borrow legacy defaults for a required constitution"), Character->IsSprinting());
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGContextInteractionObstruction,
     "OfflineGame.Foundation.Traversal.ContextInteractionObstruction",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

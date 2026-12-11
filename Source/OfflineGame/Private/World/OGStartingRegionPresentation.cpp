@@ -3353,31 +3353,20 @@ AActor* AOGWorldPrototypeCharacter::FindBestInteractable(
 void AOGWorldPrototypeCharacter::SprintPressed()
 {
     if (!IsFoundationWorldInputAllowed()) return;
-    bSprinting = bSprintTogglePreference
-        ? !bSprinting
-        : true;
-
-    if (UCharacterMovementComponent* Movement =
-            GetCharacterMovement())
-    {
-        Movement->MaxWalkSpeed =
-            bSprinting ? 980.0f : 650.0f;
-    }
+    SetSprinting(!bSprintTogglePreference || !bSprinting);
 }
 
 void AOGWorldPrototypeCharacter::SprintReleased()
 {
-    if (bSprintTogglePreference)
-    {
-        return;
-    }
+    if (!bSprintTogglePreference) SetSprinting(false);
+}
 
-    bSprinting = false;
-    if (UCharacterMovementComponent* Movement =
-            GetCharacterMovement())
-    {
-        Movement->MaxWalkSpeed = 650.0f;
-    }
+void AOGWorldPrototypeCharacter::SetSprinting(bool bEnabled)
+{
+    bSprinting = bEnabled && TraversalCapabilities &&
+        TraversalCapabilities->HasCapability(FOGTraversalCapabilityIds::Sprint);
+    if (auto* Movement = GetCharacterMovement())
+        Movement->MaxWalkSpeed = bSprinting ? 980.0f : 650.0f;
 }
 
 void AOGWorldPrototypeCharacter::DodgePressed()
@@ -4336,6 +4325,10 @@ void AOGWorldPrototypeCharacter::UpdateHardLock(
 
 void AOGWorldPrototypeCharacter::Tick(float DeltaSeconds)
 {
+    // Continuing a latched sprint requires the same live capability as starting one.
+    if (bSprinting && (!TraversalCapabilities ||
+        !TraversalCapabilities->HasCapability(FOGTraversalCapabilityIds::Sprint)))
+        SetSprinting(false);
     Super::Tick(DeltaSeconds);
 
     RefreshFoundationInputState();

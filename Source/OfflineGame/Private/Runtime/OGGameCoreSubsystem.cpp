@@ -223,7 +223,6 @@ int64 CanonicalUtcMilliseconds()
 
 bool UOGGameCoreSubsystem::InitializeCanonicalClock(FString& OutError)
 {
-    bCoreReady = false;
     if (!ReleaseCanonicalRuntime(&OutError)) return false;
     if (!WorldStore || !WorldStore->IsOpen())
     {
@@ -449,6 +448,11 @@ bool UOGGameCoreSubsystem::MoveInstalledPackageStorage(const FOGContentId& Id,co
 
 bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
 {
+    if (bSubmittingNativeAction)
+    {
+        if (OutError) *OutError=TEXT("Canonical runtime release waits for the current native action or recovery.");
+        return false;
+    }
     if (bCanonicalReleaseCallInProgress)
     {
         if (OutError) *OutError=TEXT("Canonical runtime release cannot reenter an active teardown.");
@@ -548,6 +552,8 @@ bool UOGGameCoreSubsystem::PumpCanonicalClock(FString& OutError)
 
 bool UOGGameCoreSubsystem::FlushCanonicalClockBoundary(FString& OutError)
 {
+    if (bSubmittingNativeAction)
+    { OutError=TEXT("Canonical clock boundary waits for the current native action or recovery."); return false; }
     if (!PumpCanonicalClock(OutError)) return false;
     bCoreReady = CanonicalClock->RecordBoundary(CanonicalUtcMilliseconds(), OutError);
     return bCoreReady;

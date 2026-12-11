@@ -211,6 +211,35 @@ bool FOGFoundationWorldSimulationRuntime::ReadCanonical(const UOGWorldSimulation
         FOGWorldEvent Completion;
         if (!FOGWorldDirectorService(Store).ReadCanonicalCompletion(State.Schedule, Tick, Completion, Error))
             return false;
+
+        // A generic terminal action is not physical arrival. The owning
+        // checkpoint commits both witnesses together at the measured tick.
+        TArray<FOGWorldEvent> Arrivals;
+        if (!Store.ListWorldEvents(State.Schedule.ScheduleId, ArrivalEventType(), false, 2, Arrivals, Error))
+            return false;
+        TSharedPtr<FJsonObject> CompletionPayload, ArrivalPayload;
+        const TSharedPtr<FJsonObject>* Outcome = nullptr;
+        FVector ArrivalPosition, CompletionPosition;
+        const auto ReadPhysicalOutcome = [&](const FJsonObject& Payload, FVector& Position)
+        {
+            FOGEntityId ScheduleId, LocationId;
+            FString DefinitionId;
+            return ReadId(Payload, TEXT("schedule_id"), ScheduleId) && ScheduleId == State.Schedule.ScheduleId &&
+                ReadId(Payload, TEXT("location_id"), LocationId) && LocationId == State.Destination.LocationId &&
+                Payload.TryGetStringField(TEXT("definition_id"), DefinitionId) && DefinitionId == D.DefinitionId.ToString() &&
+                Payload.TryGetNumberField(TEXT("local_x"), Position.X) &&
+                Payload.TryGetNumberField(TEXT("local_y"), Position.Y) &&
+                Payload.TryGetNumberField(TEXT("local_z"), Position.Z) && !Position.ContainsNaN();
+        };
+        if (Arrivals.Num() != 1 || Arrivals[0].PrimaryEntity != Entity ||
+            Arrivals[0].WorldTick != Completion.WorldTick ||
+            !Arrivals[0].RelatedEntities.Contains(State.Schedule.ScheduleId) ||
+            !ParseFoundationWorldSimulation(Completion.PayloadJson, CompletionPayload, Error) ||
+            !CompletionPayload->TryGetObjectField(TEXT("outcome"), Outcome) || !Outcome || !Outcome->IsValid() ||
+            !ParseFoundationWorldSimulation(Arrivals[0].PayloadJson, ArrivalPayload, Error) ||
+            !ReadPhysicalOutcome(*ArrivalPayload, ArrivalPosition) ||
+            !ReadPhysicalOutcome(*Outcome->Get(), CompletionPosition) || ArrivalPosition != CompletionPosition)
+            return FailFoundationWorldSimulation(Error, TEXT("Completed navigation requires the exact canonical body arrival."));
     }
     Out = MoveTemp(State); return true;
 }

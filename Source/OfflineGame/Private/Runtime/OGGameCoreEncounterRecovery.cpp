@@ -608,13 +608,17 @@ bool UOGGameCoreSubsystem::CompleteNativeWorldRecovery(FString& Error)
     { Error=TEXT("World recovery waits for the settled native game thread."); return false; }
     if (!bNativeRecoveryAwaitingWorld) return true;
     if (!OwnedLuminousTurnBattle || !GetWorld()) { Error=TEXT("Recovered World is not available."); return false; }
+    // Body spawn, placement and motion setup can call back into game code.
+    // Do not admit a nested action, checkpoint or World replacement before the group handoff.
+    TGuardValue<bool> Activating(bSubmittingNativeAction,true);
+    const auto* RecoveryBattle=OwnedLuminousTurnBattle.Get();
     const auto State=OwnedLuminousTurnBattle->GetState();
     const auto Presentation=NativeWorldRecoveryPresentation;
     const TWeakObjectPtr<UWorld> RecoveryWorld(GetWorld());
     const auto IsCurrentRecovery=[&]()
     {
         return bCoreReady && !bReleasingCanonicalRuntime && bNativeRecoveryAwaitingWorld &&
-            RecoveryWorld.IsValid() && RecoveryWorld.Get()==GetWorld() && OwnedLuminousTurnBattle &&
+            RecoveryWorld.IsValid() && RecoveryWorld.Get()==GetWorld() && OwnedLuminousTurnBattle.Get()==RecoveryBattle &&
             OwnedLuminousTurnBattle->GetState().BattleId==State.BattleId;
     };
     const auto FindRunner=[&](const FOGEntityId& Cast)
@@ -734,15 +738,32 @@ bool UOGGameCoreSubsystem::CompleteNativeWorldRecovery(FString& Error)
         { Error=TEXT("A saved native body changed before recovery activation."); return false; }
     }
     // Keep gameplay fenced throughout native activation. If any runner
-    // refuses, restore the pause on every prepared playback and retry later.
+    // refuses or loses custody, pause the original preparations and retry.
+    const auto PausePrepared=[&]()
+    {
+        for (const auto& Pending:PreparedCasts)
+            if (auto* Runner=Pending.Runner.Get(); Runner && Runner->GetActiveCastId()==Pending.CastId)
+                Runner->PausePreparedRecoveredCast();
+    };
     for (const auto& Prepared:PreparedCasts)
-        if (!Prepared.Runner.IsValid() || !Prepared.Runner->ResumePreparedRecoveredCast(Prepared.CastId,Error))
+    {
+        auto* Runner=Prepared.Runner.Get();
+        if (!Runner || FindRunner(Prepared.CastId)!=Runner ||
+            !Runner->ResumePreparedRecoveredCast(Prepared.CastId,Error) ||
+            FindRunner(Prepared.CastId)!=Runner)
         {
-            for (const auto& Pending:PreparedCasts)
-                if (auto* Runner=Pending.Runner.Get()) Runner->PausePreparedRecoveredCast();
-            if (Error.IsEmpty()) Error=TEXT("Recovered cast activation did not complete.");
+            PausePrepared();
+            if (Error.IsEmpty()) Error=TEXT("Recovered cast activation did not retain its original native runner.");
             return false;
         }
+    }
+    if (!IsCurrentRecovery() || PreparedCasts.ContainsByPredicate([&](const auto& Prepared)
+        { return !Prepared.Runner.IsValid() || FindRunner(Prepared.CastId)!=Prepared.Runner.Get(); }))
+    {
+        PausePrepared();
+        Error=TEXT("Original World recovery changed during native activation.");
+        return false;
+    }
     bNativeRecoveryBodiesRestored=true;
     bNativeRecoveryAwaitingWorld=false; LastWorldCombatSeconds=-1; WorldCombatFractionalMilliseconds=0;
     NativeEncounterRecoveryStatus=TEXT("World encounter recovered; native bodies and cast runners reconnected.");

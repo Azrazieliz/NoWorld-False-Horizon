@@ -940,6 +940,7 @@ private:
     void TraversalDownReleased();
     void SprintPressed();
     void SprintReleased();
+    void SetSprinting(bool bEnabled);
     void DodgePressed();
     void InteractPressed();
     void ToggleLockOn();
