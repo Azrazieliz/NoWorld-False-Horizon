@@ -168,7 +168,7 @@ bool SettleEcologyExtraction(IOGWorldStore& Store, const FOGDispatchRecord& Orde
     else if (!Rule || !MatchesEcologySite(*Rule, Plan.Ecology.OriginalId, Plan.Origin, Plan.Resource, Plan.Amount) ||
         Rule->RewardItem != Plan.Ecology.RewardItem || Rule->RewardContainerType != Plan.Ecology.CompartmentType)
         Unmet = TEXT("The source's harvesting requirements have changed.");
-    else if (!Rule->ReadQualification(Store, Order.OwnerEntityId, Participant, Unmet, Error)) return false;
+    else if (!Rule->ReadQualification(Store, Order.OwnerEntityId, Participant, Order.ResolveWorldTick, Unmet, Error)) return false;
 
     FOGEntityId Item, Compartment;
     if (Unmet.IsEmpty() && Plan.Ecology.RewardItem.IsValid())
@@ -387,7 +387,7 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
         Out.Reason = bPhysicalSource ? TEXT("The surveyed source is depleted.") : TEXT("The issuing location does not have enough stock.");
     if (Out.Reason.IsEmpty() && EcologyRule)
     {
-        if (!EcologyRule->ReadQualification(Store, Ruler, Participants[0], Out.Reason, Error)) return false;
+        if (!EcologyRule->ReadQualification(Store, Ruler, Participants[0], Tick, Out.Reason, Error)) return false;
         if (Out.Reason.IsEmpty() && Out.Ecology.CompartmentType.IsValid())
         {
             TArray<FOGInventoryContainerRecord> Compartments;

@@ -1,4 +1,5 @@
 #include "World/OGEcologyHarvest.h"
+#include "World/OGItemDurabilityState.h"
 
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
@@ -180,14 +181,14 @@ bool UOGEcologyHarvestComponent::CanHarvest(const UOGEcologyHarvestDefinition& D
     auto* Core = ResolveWorldAuthority(Ruler, ControlledUnit, Error);
     if (!Core) return false;
     FString Unmet;
-    if (!Definition.ReadQualification(*Core->GetWorldStore(), Ruler, ControlledUnit, Unmet, Error)) return false;
+    if (!Definition.ReadQualification(*Core->GetWorldStore(), Ruler, ControlledUnit, Core->GetCanonicalWorldTick(), Unmet, Error)) return false;
     if (Unmet.IsEmpty()) return true;
     Error = MoveTemp(Unmet);
     return false;
 }
 
 bool UOGEcologyHarvestDefinition::ReadQualification(IOGWorldStore& Store,
-    const FOGEntityId& Ruler, const FOGEntityId& Unit, FString& Unmet, FString& Error) const
+    const FOGEntityId& Ruler, const FOGEntityId& Unit, int64 AsOfWorldTick, FString& Unmet, FString& Error) const
 {
     Unmet.Reset();
     if (RequiredTool.IsValid())
@@ -200,8 +201,15 @@ bool UOGEcologyHarvestDefinition::ReadQualification(IOGWorldStore& Store,
             FOGItemInstanceRecord Tool;
             bool bFound = false;
             if (!Store.TryReadItemInstance(Binding.ItemId, bFound, Tool, Error)) return false;
-            if (bFound && (Tool.OwnerEntityId == Ruler || Tool.OwnerEntityId == Unit) &&
-                Tool.DefinitionId == RequiredTool) { bEquipped = true; break; }
+            if (!bFound || (Tool.OwnerEntityId!=Ruler && Tool.OwnerEntityId!=Unit) ||
+                Tool.DefinitionId!=RequiredTool) continue;
+            bool bExact=false; FOGEquipmentBindingRecord Exact;
+            if (!Store.TryReadEquipmentBindingByItem(Tool.ItemId,bExact,Exact,Error)) return false;
+            if (!bExact || Exact.WearerEntityId!=Unit || Exact.SlotId!=Binding.SlotId || Exact.StateJson!=Binding.StateJson)
+                continue;
+            FOGItemDurabilityState Condition;
+            if (!FOGItemDurabilityState::Read(Tool.DurabilityStateJson,Condition,Error)) return false;
+            if (Condition.IsUsable()) { bEquipped=true; break; }
         }
         if (!bEquipped)
         {
@@ -214,7 +222,8 @@ bool UOGEcologyHarvestDefinition::ReadQualification(IOGWorldStore& Store,
         TArray<FOGEntitySkillRecord> Skills;
         if (!Store.ListEntitySkills(Unit, Skills, Error)) return false;
         if (!Skills.ContainsByPredicate([&](const auto& Skill)
-            { return Skill.SkillId == RequiredSkill && Skill.CurrentState == RequiredSkillState; }))
+            { return Skill.OwnerEntityId==Unit && Skill.SkillId==RequiredSkill && Skill.CurrentState==RequiredSkillState &&
+                Skill.LearnedWorldTick>=0 && Skill.LearnedWorldTick<=AsOfWorldTick; }))
         {
             Unmet = TEXT("The character needs the matching harvesting skill.");
             return true;

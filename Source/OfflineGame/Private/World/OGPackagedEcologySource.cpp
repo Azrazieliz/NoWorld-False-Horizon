@@ -153,7 +153,7 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
     if (!LocationFound || !Place.bPhysicallyAccessible || !Known || State.bRemoved || State.Location!=Location || State.HarvestRule!=Rule.DefinitionId)
     { Error=TEXT("The surveyed source is depleted or its exact binding changed."); return Rollback(); }
     FString Unmet;
-    if (!Rule.ReadQualification(Store,Ruler,Unit,Unmet,Error)) return Rollback();
+    if (!Rule.ReadQualification(Store,Ruler,Unit,Tick,Unmet,Error)) return Rollback();
     if (!Unmet.IsEmpty()) { Error=MoveTemp(Unmet); return Rollback(); }
     FOGEntityId Item,Compartment;
     if (Rule.RewardItem.IsValid())

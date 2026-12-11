@@ -30,6 +30,66 @@ bool RewardGuid(const FJsonObject& Object,const TCHAR* Field,FOGEntityId& Id)
     Id=FOGEntityId(Guid);
     return true;
 }
+bool WriteAuthoredVictoryReceipt(IOGWorldStore& Store,const FOGTurnBattleState& State,
+    const FOGEntityId& Ruler,const FOGWorldEvent& Completion,const FJsonObject& CompletionPayload,
+    int32 PlayerTeam,FOGEntityId& Out,FString& Error)
+{
+    Out=FOGEntityId();
+    if (!State.EncounterDefinitionId.IsValid()) return true;
+    const FString Encounter=State.EncounterDefinitionId.ToString();
+    FString CompletionEncounter;
+    if (!Completion.RelatedEntities.Contains(State.BattleId) ||
+        !CompletionPayload.TryGetStringField(TEXT("encounter_definition_id"),CompletionEncounter) ||
+        !CompletionEncounter.Equals(Encounter,ESearchCase::CaseSensitive)) return true;
+
+    const auto OpeningId=FOGCombatActionJournal::EncounterOpeningReceiptId(State.BattleId);
+    bool bFound=false;
+    FOGWorldEvent Opening;
+    if (!Store.TryReadWorldEvent(OpeningId,bFound,Opening,Error)) return false;
+    TSharedPtr<FJsonObject> OpeningPayload;
+    FOGEntityId OpeningBattle;
+    FString OpeningEncounter;
+    if (!bFound || Opening.EventId!=OpeningId || Opening.EventType!=TEXT("combat.encounter_started") ||
+        Opening.PrimaryEntity!=Ruler || Opening.WorldTick<0 || Opening.WorldTick>Completion.WorldTick ||
+        !Opening.RelatedEntities.Contains(State.BattleId) || !Json(Opening.PayloadJson,OpeningPayload) ||
+        !RewardGuid(*OpeningPayload,TEXT("battle_id"),OpeningBattle) || OpeningBattle!=State.BattleId ||
+        !OpeningPayload->TryGetStringField(TEXT("encounter_definition_id"),OpeningEncounter) ||
+        !OpeningEncounter.Equals(Encounter,ESearchCase::CaseSensitive)) return true;
+
+    // One stable positive outcome per actual owned battle. No grant, no
+    // mutable replay flag, and no dependence on that battle's reward table.
+    FOGWorldEvent Receipt;
+    Receipt.EventId=RewardId(TEXT("noworld.combat.victory.v1|")+Ruler.ToString()+TEXT("|")+State.BattleId.ToString());
+    Receipt.EventType=TEXT("combat.victory_resolved");
+    Receipt.PrimaryEntity=Ruler;
+    Receipt.RelatedEntities={State.BattleId,OpeningId,Completion.EventId};
+    Receipt.WorldTick=Completion.WorldTick;
+    Receipt.bChronicleEligible=false;
+    auto Payload=MakeShared<FJsonObject>();
+    Payload->SetStringField(TEXT("schema"),TEXT("noworld.combat.victory.v1"));
+    Payload->SetStringField(TEXT("battle_id"),State.BattleId.ToString());
+    Payload->SetStringField(TEXT("encounter_definition_id"),Encounter);
+    Payload->SetStringField(TEXT("opening_event_id"),OpeningId.ToString());
+    Payload->SetStringField(TEXT("completion_event_id"),Completion.EventId.ToString());
+    Payload->SetNumberField(TEXT("winning_team_index"),PlayerTeam);
+    if (!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Receipt.PayloadJson)))
+    { Error=TEXT("Failed to serialize canonical victory evidence."); return false; }
+
+    FOGWorldEvent Prior;
+    if (!Store.TryReadWorldEvent(Receipt.EventId,bFound,Prior,Error)) return false;
+    if (bFound)
+    {
+        if (Prior.EventId!=Receipt.EventId || Prior.EventType!=Receipt.EventType ||
+            Prior.PrimaryEntity!=Ruler || Prior.WorldTick!=Receipt.WorldTick ||
+            Prior.RelatedEntities!=Receipt.RelatedEntities ||
+            !Prior.PayloadJson.Equals(Receipt.PayloadJson,ESearchCase::CaseSensitive))
+        { Error=TEXT("Existing victory evidence contradicts the canonical finishing event."); return false; }
+    }
+    else if (!Store.AppendWorldEvent(Receipt,Error)) return false;
+    Out=Receipt.EventId;
+    return true;
+}
+
 bool CheckPriorReward(IOGWorldStore& Store,const FOGWorldEvent& Award,const FOGEntityId& Claim,
     const FOGEntityId& Ruler,const FOGEntityId& Enemy,const FOGEntityId& Life,const FOGEntityId& Inventory,FString& Error)
 {
@@ -247,5 +307,6 @@ bool FOGCombatRewardService::ApplyCommittedVictory(const FOGTurnBattleState& Sta
             Out.RewardLines.Add((Spec?Spec->DisplayName.ToString():FString(TEXT("Item")))+FString::Printf(TEXT(" x%d"),Object.InstanceCount));
         }
     }
-    return true;
+    return WriteAuthoredVictoryReceipt(Store,State,Ruler,Stored,*Proof,Out.PlayerTeamIndex,
+        Out.VictoryEvidenceEventId,Error);
 }

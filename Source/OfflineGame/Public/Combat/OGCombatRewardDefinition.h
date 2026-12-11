@@ -37,6 +37,8 @@ struct OFFLINEGAME_API FOGNativeBattleOutcome
     GENERATED_BODY()
     UPROPERTY(BlueprintReadOnly) FOGEntityId BattleId;
     UPROPERTY(BlueprintReadOnly) FOGEntityId CompletionEventId;
+    /** Positive canonical win evidence, independent of loot; never replay eligibility. */
+    UPROPERTY(BlueprintReadOnly) FOGEntityId VictoryEvidenceEventId;
     UPROPERTY(BlueprintReadOnly) bool bHasPlayerTeam=false;
     UPROPERTY(BlueprintReadOnly) bool bVictory=false;
     UPROPERTY(BlueprintReadOnly) int32 PlayerTeamIndex=INDEX_NONE;

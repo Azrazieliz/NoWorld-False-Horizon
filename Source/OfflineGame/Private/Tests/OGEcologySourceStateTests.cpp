@@ -1,4 +1,5 @@
 #include "World/OGEcologySourceState.h"
+#include "World/OGEcologyHarvest.h"
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "Events/OGWorldEvent.h"
 
@@ -103,4 +104,46 @@ bool FOGEcologySourceTransactionTest::RunTest(const FString&)
     TestFalse(TEXT("Existing source cannot change its authored rule"),FOGEcologySourceState::Survey(Store,Source,Location,FOGContentId(TEXT("test:other_harvest")),Ruler,Ruler,3,Error));
     return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGEcologyActiveToolProofTest,
+    "OfflineGame.WorldState.Ecology.ActualToolAndEffectiveSkill",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGEcologyActiveToolProofTest::RunTest(const FString&)
+{
+    const FString Directory=FPaths::Combine(FPaths::ProjectSavedDir(),TEXT("Automation"),FGuid::NewGuid().ToString());
+    IFileManager::Get().MakeDirectory(*Directory,true);
+    FOGSQLiteWorldStore Store;
+    ON_SCOPE_EXIT { Store.Close(); IFileManager::Get().DeleteDirectory(*Directory,false,true); };
+    FString Error,Unmet;
+    const auto Ruler=FOGEntityId::NewId();
+    if (!Store.Open(FPaths::Combine(Directory,TEXT("harvest-tool.db")),Error) ||
+        !Store.UpsertEntity(Ruler,TEXT("ruler"),0,TEXT("{}"),Error)) return false;
+    auto* Rule=NewObject<UOGEcologyHarvestDefinition>();
+    Rule->RequiredTool=FOGContentId(TEXT("test:object.harvest_tool"));
+    Rule->RequiredSkill=FOGContentId(TEXT("test:skill.harvest"));
+    Rule->RequiredSkillState=TEXT("learned");
+    FOGItemInstanceRecord Tool;
+    Tool.ItemId=FOGEntityId::NewId();
+    Tool.OwnerEntityId=Ruler;
+    Tool.DefinitionId=Rule->RequiredTool;
+    Tool.DurabilityStateJson=TEXT("{"condition_bps":0,"broken":true}");
+    FOGEquipmentBindingRecord Binding;
+    Binding.ItemId=Tool.ItemId; Binding.WearerEntityId=Ruler;
+    Binding.SlotId=FOGContentId(TEXT("test:slot.tools"));
+    FOGEntitySkillRecord Skill;
+    Skill.SkillId=Rule->RequiredSkill; Skill.OwnerEntityId=Ruler;
+    Skill.LearnedWorldTick=15; Skill.CurrentState=TEXT("learned");
+    if (!Store.UpsertItemInstance(Tool,1,Error) || !Store.UpsertEquipmentBinding(Binding,Error) ||
+        !Store.UpsertEntitySkill(Skill,Error)) return false;
+    TestTrue(TEXT("A broken equipped tool cannot satisfy harvesting"),
+        Rule->ReadQualification(Store,Ruler,Ruler,16,Unmet,Error) && !Unmet.IsEmpty());
+    Tool.DurabilityStateJson=TEXT("{}");
+    if (!Store.UpsertItemInstance(Tool,16,Error)) return false;
+    TestTrue(TEXT("A later technique cannot qualify an earlier harvest"),
+        Rule->ReadQualification(Store,Ruler,Ruler,14,Unmet,Error) && !Unmet.IsEmpty());
+    TestTrue(TEXT("Actual usable tool and learned technique qualify"),
+        Rule->ReadQualification(Store,Ruler,Ruler,16,Unmet,Error) && Unmet.IsEmpty());
+    return true;
+}
+
 #endif

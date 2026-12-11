@@ -54,7 +54,7 @@ public:
 
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
     bool ReadQualification(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGEntityId& Unit,
-        FString& Unmet, FString& Error) const;
+        int64 AsOfWorldTick, FString& Unmet, FString& Error) const;
 };
 
 /** Local physical input adapter. Settlement stays in the original WorldStore harvest transaction. */
