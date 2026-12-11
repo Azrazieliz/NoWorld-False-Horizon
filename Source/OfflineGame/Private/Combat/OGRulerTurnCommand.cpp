@@ -80,6 +80,26 @@ bool UOGRulerTurnCommand::IsKnownTo(const IOGWorldStore& Store, const FOGEntityI
     return true;
 }
 
+bool UOGRulerTurnCommand::TryReadClockAdmission(const FOGTurnBattleState& State, int32& NextUses,
+    int64& NextReadyAt, FString& Reason) const
+{
+    NextUses=0; NextReadyAt=0; Reason.Reset();
+    const int32 Used=State.RulerCommandUses.FindRef(DefinitionId);
+    const int64 Ready=State.RulerCommandReadyAt.FindRef(DefinitionId);
+    if (Used == MAX_int32 || (MaxUses > 0 && Used >= MaxUses))
+    { Reason=TEXT("This command's encounter uses are spent."); return false; }
+    if (Ready > State.ResolvedOrdinaryTurns)
+    {
+        Reason=FString::Printf(TEXT("Ready after %lld more turns."),
+            static_cast<long long>(Ready-State.ResolvedOrdinaryTurns));
+        return false;
+    }
+    if (!OGCheckedCombatClock::TryAdd<int32>(Used,1,NextUses) ||
+        !OGCheckedCombatClock::TryAdd(State.ResolvedOrdinaryTurns,static_cast<int64>(RechargeTurns),NextReadyAt))
+    { Reason=TEXT("Ruler Command usage or recharge exceeds the current clock representation."); return false; }
+    return true;
+}
+
 bool FOGTurnBattle::ApplyRulerCommand(const FOGEntityId& Ruler,
     const UOGRulerTurnCommand& Definition, const TArray<FOGEntityId>& Targets,
     const FOGCombatUnitState* PowerSource, FString& Error)
@@ -96,12 +116,7 @@ bool FOGTurnBattle::ApplyRulerCommand(const FOGEntityId& Ruler,
         return false;
     }
     int32 NextUses=0; int64 NextReadyAt=0;
-    if (!OGCheckedCombatClock::TryAdd<int32>(State.RulerCommandUses.FindRef(Definition.DefinitionId),1,NextUses) ||
-        !OGCheckedCombatClock::TryAdd(State.ResolvedOrdinaryTurns,static_cast<int64>(Definition.RechargeTurns),NextReadyAt))
-    {
-        Error=TEXT("Ruler Command usage or recharge exceeds the current clock representation.");
-        return false;
-    }
+    if (!Definition.TryReadClockAdmission(State,NextUses,NextReadyAt,Error)) return false;
     LastNativeReactions.Reset();
     FOGCombatLogEvent Event;
     Event.Type = EOGCombatLogEventType::ActionResolved;

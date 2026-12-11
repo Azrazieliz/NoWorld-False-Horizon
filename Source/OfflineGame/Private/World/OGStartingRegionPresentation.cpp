@@ -4728,19 +4728,15 @@ bool AOGWorldPrototypeCharacter::SetDiving(bool bDiving)
     }
 
     if (bDiving &&
-        (!TraversalCapabilities->HasCapability(
-             FOGTraversalCapabilityIds::Dive) ||
-         !CanContinueActionInTraversalMode(
-             EOGTraversalMode::Diving)))
+        (!TraversalCapabilities->CanCommandMode(EOGTraversalMode::Diving) ||
+         !CanContinueActionInTraversalMode(EOGTraversalMode::Diving)))
     {
         return false;
     }
 
-    TraversalCapabilities->SetTraversalMode(
-        bDiving
-            ? EOGTraversalMode::Diving
-            : EOGTraversalMode::Swimming);
-    return true;
+    const EOGTraversalMode Desired = bDiving ? EOGTraversalMode::Diving : EOGTraversalMode::Swimming;
+    TraversalCapabilities->SetTraversalMode(Desired);
+    return TraversalCapabilities->GetTraversalMode() == Desired;
 }
 
 bool AOGWorldPrototypeCharacter::TryBoardCarrier(

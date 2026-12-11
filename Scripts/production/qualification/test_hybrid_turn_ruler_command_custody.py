@@ -24,7 +24,8 @@ class HybridTurnRulerCommandCustody(unittest.TestCase):
         self.assertLess(reader.index(mode_gate), reader.index("FindCommand(Id)"))
         self.assertIn("if (!Offer || !Offer->bAvailable || !Command)", projection)
         execution = (SOURCE / "Combat/OGRulerTurnCommand.cpp").read_text()
-        self.assertLess(execution.index(mode_gate), execution.index("State.RulerCommandUses.FindRef"))
+        mutation = execution.split("bool FOGTurnBattle::ApplyRulerCommand", 1)[1]
+        self.assertLess(mutation.index(mode_gate), mutation.index("Definition.TryReadClockAdmission"))
 
 
 if __name__ == "__main__":

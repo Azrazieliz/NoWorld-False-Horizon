@@ -72,11 +72,48 @@ bool CheckPhysicalChangeReceipt(const FOGWorldEvent& Event, const TSharedPtr<FJs
     }
     return true;
 }
+bool CheckOfferAvailabilityReceipt(IOGWorldStore& Store, const FOGEntityId& OfferId,
+    const TSharedPtr<FJsonObject>& Offer, const FString& Action, const FString& Counterparty,
+    const FString& Allowed, int64 Remaining, int64 AvailabilityTick, FString& Error)
+{
+    if (!Offer->HasField(TEXT("availability_event_id"))) return true;
+    const auto Fail=[&]() { Error=TEXT("Offer availability is missing its exact committed transaction."); return false; };
+    FString EventText; FGuid Guid;
+    if (!Offer->HasField(TEXT("availability_tick_exact")) ||
+        !Offer->TryGetStringField(TEXT("availability_event_id"),EventText) ||
+        !FGuid::Parse(EventText,Guid) || !Guid.IsValid()) return Fail();
+    const FOGEntityId EventId(Guid);
+    FOGWorldEvent Event; bool Found=false;
+    if (!Store.TryReadWorldEvent(EventId,Found,Event,Error)) return false;
+    TSharedPtr<FJsonObject> Source;
+    if (!Found || Event.EventId!=EventId || Event.EventType!=ActionEvent || !Event.PrimaryEntity.IsValid() ||
+        (!Allowed.IsEmpty() && Event.PrimaryEntity.ToString()!=Allowed) || Event.WorldTick!=AvailabilityTick ||
+        !Event.RelatedEntities.Contains(OfferId) || !Object(Event.PayloadJson,Source)) return Fail();
+    const auto Matches=[&](const TCHAR* Key,const FString& Expected)
+    { FString Text; return Source->TryGetStringField(Key,Text) && Text==Expected; };
+    FString Publication;
+    if (Offer->HasField(TEXT("publication_event_id")) &&
+        !Offer->TryGetStringField(TEXT("publication_event_id"),Publication)) return Fail();
+    int64 Before=0,After=0;
+    if (Matches(TEXT("offer_id"),OfferId.ToString()) &&
+        Matches(TEXT("offer_publication_event_id"),Publication) &&
+        Matches(TEXT("action_id"),Action) && Matches(TEXT("counterparty_id"),Counterparty) &&
+        Matches(TEXT("ruler_id"),Event.PrimaryEntity.ToString()) &&
+        Integer(Source,TEXT("offer_uses_before_exact"),Before) && (Before== -1 || Before>0) &&
+        Integer(Source,TEXT("offer_uses_after_exact"),After) &&
+        After==Remaining && After==(Before== -1 ? -1 : Before-1)) return true;
+    return Fail();
+}
 bool FindOfferPublication(IOGWorldStore& Store,const FOGEntityId& OfferId,const TSharedPtr<FJsonObject>& Offer,
     const FString& Action,const FString& Counterparty,const FString& Allowed,int64 Opens,int64 Closes,
     int64 Remaining,int64 Tick,bool& Proven,FString& Error)
 {
     Proven=false;
+    FString AvailabilityProof;
+    if (Offer->HasField(TEXT("availability_receipt_version")) &&
+        (!Offer->TryGetStringField(TEXT("availability_receipt_version"),AvailabilityProof) || AvailabilityProof!=TEXT("v1")))
+    { Error=TEXT("Merchant offer availability proof is invalid."); return false; }
+    const bool bMustBeInitial=AvailabilityProof == TEXT("v1") && !Offer->HasField(TEXT("availability_event_id"));
     const auto Matches=[&](const FOGWorldEvent& Event)
     {
         if (!Event.EventId.IsValid() || Event.EventType!=OfferEvent || Event.PrimaryEntity!=OfferId ||
@@ -91,7 +128,8 @@ bool FindOfferPublication(IOGWorldStore& Store,const FOGEntityId& OfferId,const 
             Integer(Source,TEXT("opens_tick_exact"),SourceOpens) && SourceOpens==Opens &&
             Integer(Source,TEXT("closes_tick_exact"),SourceCloses) && SourceCloses==Closes &&
             Integer(Source,TEXT("remaining_uses_exact"),Initial) &&
-            (Initial==-1 ? Remaining==-1 : Remaining>=0 && Remaining<=Initial);
+            (Initial==-1 ? Remaining==-1 : Remaining>=0 && Remaining<=Initial) &&
+            (!bMustBeInitial || Remaining==Initial);
     };
     if (Offer->HasField(TEXT("publication_event_id")))
     {
@@ -228,6 +266,8 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
                 Out.MissingRequirements.Add(TEXT("This offer does not have a matching canonical publication at this time."));
             else
             {
+                if (!CheckOfferAvailabilityReceipt(Store,Out.OfferId,Offer,Action,Counterparty,Allowed,
+                        Remaining,AvailabilityTick,Error)) return false;
                 if ((!Allowed.IsEmpty() && Allowed!=C.RulerId.ToString()) || Remaining==0 || Tick<Opens || (Closes>=0 && Tick>=Closes))
                     Out.MissingRequirements.Add(TEXT("This stored offer is unavailable, exhausted or outside its availability window."));
                 Out.OfferStateJson=OfferState; Out.OfferRemaining=Remaining;
@@ -650,16 +690,27 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
             CreatedItems.Add(Item.ItemId);
         }
     }
+    FString OfferPublication;
     if (Fresh.OfferId.IsValid())
     {
         TSharedPtr<FJsonObject> Offer;
         if (!Object(Fresh.OfferStateJson,Offer)) { Error=TEXT("Canonical offer snapshot is invalid."); return Fail(); }
         if (Fresh.OfferRemaining>0) Offer->SetStringField(TEXT("remaining_uses_exact"),LexToString(Fresh.OfferRemaining-1));
+        Offer->TryGetStringField(TEXT("publication_event_id"),OfferPublication);
         Offer->SetStringField(TEXT("availability_tick_exact"),LexToString(Tick));
+        Offer->SetStringField(TEXT("availability_receipt_version"),TEXT("v1"));
+        Offer->SetStringField(TEXT("availability_event_id"),RequestId.ToString());
         if (!Store.UpsertEntity(Fresh.OfferId,TEXT("object_action_offer"),Tick,Write(Offer.ToSharedRef()),Error)) return Fail();
     }
     if (Fresh.bGrantsPractice && !Store.UpsertEquipmentProficiency(Fresh.PracticeAfter,Error)) return Fail();
     auto Receipt=MakeShared<FJsonObject>();
+    if (Fresh.OfferId.IsValid())
+    {
+        Receipt->SetStringField(TEXT("offer_id"),Fresh.OfferId.ToString());
+        Receipt->SetStringField(TEXT("offer_publication_event_id"),OfferPublication);
+        Receipt->SetStringField(TEXT("offer_uses_before_exact"),LexToString(Fresh.OfferRemaining));
+        Receipt->SetStringField(TEXT("offer_uses_after_exact"),LexToString(Fresh.OfferRemaining== -1 ? -1 : Fresh.OfferRemaining-1));
+    }
     if (Fresh.bGrantsPractice)
     {
         Receipt->SetStringField(TEXT("practicing_manifestation_id"),Fresh.Context.PracticingManifestationId.ToString());
@@ -721,6 +772,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
     FOGWorldEvent Event; Event.EventId=RequestId; Event.EventType=ActionEvent; Event.WorldTick=Tick;
     Event.PrimaryEntity=Fresh.Context.RulerId; Event.bChronicleEligible=true; Event.PayloadJson=Write(Receipt);
     if (Fresh.Context.CounterpartyId.IsValid()) Event.RelatedEntities.Add(Fresh.Context.CounterpartyId);
+    if (Fresh.OfferId.IsValid()) Event.RelatedEntities.AddUnique(Fresh.OfferId);
     for (const auto& I:Fresh.Inputs) Event.RelatedEntities.AddUnique(I.Item.ItemId);
     for (const auto& Id:TransferredItems) Event.RelatedEntities.AddUnique(Id);
     for (const auto& Id:CreatedItems) Event.RelatedEntities.AddUnique(Id);
@@ -833,6 +885,7 @@ bool FOGObjectActionService::PublishOfferInTransaction(const UOGObjectActionDefi
         }
     }
     Offer->SetStringField(TEXT("publication_event_id"),RequestId.ToString());
+    Offer->SetStringField(TEXT("availability_receipt_version"),TEXT("v1"));
     Offer->SetStringField(TEXT("availability_tick_exact"),LexToString(Tick));
     if (!Store.UpsertEntity(Id,TEXT("object_action_offer"),Tick,Write(Offer),Error)) return false;
     FOGWorldEvent Event; Event.EventId=RequestId; Event.EventType=OfferEvent; Event.PrimaryEntity=Id;

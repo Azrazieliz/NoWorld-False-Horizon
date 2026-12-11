@@ -11,6 +11,7 @@
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
+#include "World/OGStartingRegionPresentation.h"
 #include "Content/OGSystemBindingComponent.h"
 #include "Runtime/OGCanonicalCharacterPresentation.h"
 #include "Runtime/OGGameCoreSubsystem.h"
@@ -501,8 +502,12 @@ void UOGReactiveUiSubsystem::Tick(float Delta)
     if (Keys.bWorldMode)
         if (const auto* Character=Cast<ACharacter>(Pawn))
             if (const auto* Movement=Character->GetCharacterMovement())
-            { if (Movement->IsSwimming()) Context.NativeMovementContext=TEXT("Underwater");
-              else if (Movement->MovementMode==MOVE_Flying) Context.NativeMovementContext=TEXT("Sky"); }
+            {
+                if (Movement->IsSwimming()) Context.NativeMovementContext=TEXT("Underwater");
+                else if (const auto* WorldBody=Cast<AOGWorldPrototypeCharacter>(Character);
+                    WorldBody && WorldBody->HasAuthoredFlightPresentation())
+                    Context.NativeMovementContext=TEXT("Sky");
+            }
     bStyleDirty|=BeforeMovement!=Context.NativeMovementContext;
     if (bThemeDirty)
     {

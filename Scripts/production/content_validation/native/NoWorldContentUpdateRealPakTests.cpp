@@ -9,6 +9,8 @@
 #include "UI/OGGate12CharacterVisualCatalog.h"
 #include "Characters/OGCharacterAppearanceDefinition.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
+#include "World/OGWorldDirectorService.h"
+#include "World/OGWorldRegionManifest.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Misc/CommandLine.h"
@@ -161,6 +163,43 @@ bool FNoWorldKitRealPakIndependentRevisions::RunTest(const FString&)
             Visual->Entries[0].VersionId==Version && Appearance && Appearance->IdentityId==Identity &&
             Appearance->VersionId==Version && Appearance->ValidateContract(Error) && Kit;
     };
+    auto CheckAuthoredMapGrant=[&](const FKitPak& Pak,const FString& Path,bool bAllowFixtureActivation)
+    {
+        TArray<FOGPackagedWorldRegion> Regions;
+        FOGContentId ReleaseId;
+        if (!FOGWorldRegionManifest::Parse(Pak.Expected.ManifestJson,Regions,Error,&ReleaseId) ||
+            Regions.Num()!=1 || !Regions[0].Level.ToString().Equals(Path,ESearchCase::CaseSensitive))
+        { if (Error.IsEmpty()) Error=TEXT("Fixture map is not the exact authenticated manifest declaration."); return false; }
+        if (!ReleaseId.IsValid()) return true; // Older unbound real scenarios still qualify as before.
+        FOGContentPackageRecord Record;
+        bool bFound=false;
+        if (!R->Store.TryReadContentPackageRecord(Pak.Expected.PackageId,bFound,Record,Error) ||
+            !bFound || !R->Host->AuthenticateExternalDeclaration(Record,Error)) return false;
+        constexpr int64 ReleaseTick=10;
+        if (!FOGWorldRegionManifest::IsPlayerVisible(Record,*R->Host,ReleaseTick))
+        {
+            if (!bAllowFixtureActivation || Record.bActivated || R->Host->IsMounted(Pak.Expected.PackageId) ||
+                FOGWorldRegionManifest::IsPlayerVisible(Record,*R->Host,ReleaseTick-1))
+            { Error=TEXT("Opted-in native map is not an opaque installed revision, or its previous grant was lost."); return false; }
+            // Grant only in the disposable fixture, via the actual opted-in
+            // Director content ID, never by editing a release row directly.
+            FOGWorldDirectorService Director(R->Store);
+            FOGWorldDirectorScheduleRequest Request;
+            Request.ContentId=ReleaseId; Request.EligibleSinceWorldTick=1;
+            Request.EarliestStartWorldTick=ReleaseTick; Request.LatestStartWorldTick=ReleaseTick;
+            Request.DecisionProvenanceJson=FString::Printf(
+                TEXT("{\"audit_reason\":\"isolated real Pak scenario\",\"world_state_inputs\":{},\"package_versions\":{\"%s\":%d}}"),
+                *Pak.Expected.PackageId.ToString(),Pak.Expected.Version);
+            FOGWorldDirectorScheduleRecord Schedule;
+            if (!Director.ScheduleEligibleContent(Request,Schedule,Error) ||
+                !Director.ActivateDueContent(Schedule.ScheduleId,ReleaseTick,Error)) return false;
+        }
+        const bool bAllowed=FOGWorldRegionManifest::IsPlayerVisible(Record,*R->Host,ReleaseTick) &&
+            !FOGWorldRegionManifest::IsPlayerVisible(Record,*R->Host,ReleaseTick-1) &&
+            !R->Host->IsMounted(Pak.Expected.PackageId);
+        if (!bAllowed) Error=TEXT("Committed first release must reveal only the exact revision without mounting it.");
+        return bAllowed;
+    };
     auto CheckMap=[&](const FString& Path)
     {
         // Exact asset access and UWorld load only; NOT actual gameplay level streaming.
@@ -178,6 +217,7 @@ bool FNoWorldKitRealPakIndependentRevisions::RunTest(const FString&)
             !Step(TEXT("Exact native character v1"),ExactCharacter()) ||
             !Step(TEXT("World not required by character"),!H.IsMounted(W1.Expected.PackageId))) return false;
         if (!Step(TEXT("Install independent territory"),R->Install(W1,Error)) ||
+            !Step(TEXT("Qualify authored territory v1 grant"),CheckAuthoredMapGrant(W1,Map1,true)) ||
             !Step(TEXT("Acquire territory v1"),H.Acquire(W1.Expected.PackageId,WorldLease,Error)) ||
             !Step(TEXT("Exact cooked map v1"),CheckMap(Map1))) return false;
         if (!Step(TEXT("Reject leased replacement"),!R->Install(C2,Error)) ||
@@ -191,6 +231,7 @@ bool FNoWorldKitRealPakIndependentRevisions::RunTest(const FString&)
         if (!Step(TEXT("Release territory v1"),H.Release(WorldLease,Error))) return false;WorldLease.Invalidate();
         if (!Step(TEXT("Deactivate territory v1"),R->Deactivate(W1,Error)) ||
             !Step(TEXT("Install territory v2"),R->Install(W2,Error)) ||
+            !Step(TEXT("Qualify authored territory v2 grant"),CheckAuthoredMapGrant(W2,Map2,true)) ||
             !Step(TEXT("Acquire territory v2"),H.Acquire(W2.Expected.PackageId,WorldLease,Error)) ||
             !Step(TEXT("Exact cooked map v2"),CheckMap(Map2)) ||
             !Step(TEXT("Character v2 unchanged"),R->IsExactActive(C2,Error))) return false;
@@ -205,6 +246,7 @@ bool FNoWorldKitRealPakIndependentRevisions::RunTest(const FString&)
         if (!Step(TEXT("Release territory v2"),H.Release(WorldLease,Error))) return false;WorldLease.Invalidate();
         if (!Step(TEXT("Deactivate territory v2"),R->Deactivate(W2,Error)) ||
             !Step(TEXT("Restore retained trusted territory v1"),R->Restore(W1,Error)) ||
+            !Step(TEXT("Retained authored release remains causal"),CheckAuthoredMapGrant(W1,Map1,false)) ||
             !Step(TEXT("Acquire restored territory v1"),H.Acquire(W1.Expected.PackageId,WorldLease,Error)) ||
             !Step(TEXT("Exact territory rollback"),CheckMap(Map1) && R->IsExactActive(W1,Error))) return false;
         return true;

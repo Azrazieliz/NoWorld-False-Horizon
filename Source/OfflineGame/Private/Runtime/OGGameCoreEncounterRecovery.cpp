@@ -583,6 +583,36 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
                 return InvalidPhase();
         }
     }
+    if (Committed.EventType==TEXT("combat.ruler_command"))
+    {
+        TSharedPtr<FJsonObject> Payload;
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Committed.PayloadJson),Payload) || !Payload)
+        { Error=TEXT("Recovered Ruler Command receipt is malformed."); return false; }
+        // Earlier receipts do not assert these clock values.
+        if (Payload->HasField(TEXT("ruler_command_clock")))
+        {
+            const TSharedPtr<FJsonObject>* Clock=nullptr;
+            FString SkillText;
+            int64 Turn=-1, Uses=-1, Deadline=-1;
+            const auto InvalidClock=[&](){Error=TEXT("Recovered Ruler Command contradicts its committed Turn clock."); return false;};
+            if (!Payload->TryGetObjectField(TEXT("ruler_command_clock"),Clock) || !Clock || !Clock->IsValid() ||
+                !Payload->TryGetStringField(TEXT("skill_id"),SkillText)) return InvalidClock();
+            const auto ReadExact=[&](const TCHAR* Field,int64& Value)
+            {
+                FString Text;
+                return (*Clock)->TryGetStringField(Field,Text) && LexTryParseString(Value,*Text) && Text==LexToString(Value);
+            };
+            const FOGContentId CommandId(SkillText);
+            const auto& State=Candidate->GetState();
+            if (!ReadExact(TEXT("ordinary_turn_exact"),Turn) || !ReadExact(TEXT("uses_exact"),Uses) ||
+                !ReadExact(TEXT("ready_at_exact"),Deadline) || Turn<0 || Uses<=0 || Deadline<0 ||
+                !CommandId.IsValid() || !State.RulerCommandSlots.Contains(CommandId) ||
+                State.RulerCommandUses.FindRef(CommandId)!=Uses ||
+                State.RulerCommandReadyAt.FindRef(CommandId)!=Deadline ||
+                State.ResolvedOrdinaryTurns!=Turn || State.ExecutionMode!=EOGCombatExecutionMode::Turn)
+                return InvalidClock();
+        }
+    }
     bool HealthChanged=false;
     if (!ValidateCanonicalEncounterParticipants(Candidate->GetState(),Ruler,Committed.WorldTick,Error) ||
         !Candidate->ReconcileCommittedHealth(*WorldStore,Ruler,Committed.WorldTick,AdmissionWorldTick,HealthChanged,Error) ||

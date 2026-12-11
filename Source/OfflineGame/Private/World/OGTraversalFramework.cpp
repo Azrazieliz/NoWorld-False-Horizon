@@ -41,8 +41,7 @@ UOGTraversalCapabilityComponent::UOGTraversalCapabilityComponent()
 
 void UOGTraversalCapabilityComponent::SetTraversalMode(EOGTraversalMode NewMode)
 {
-    const FName Required=RequiredCapabilityForMode(NewMode);
-    if (bCanonicalConstitutionRequired && !Required.IsNone() && !HasCapability(Required)) return;
+    if (bCanonicalConstitutionRequired && !CanCommandMode(NewMode)) return;
     CurrentMode = NewMode;
 }
 
@@ -54,11 +53,11 @@ bool UOGTraversalCapabilityComponent::HasCapability(FName CapabilityId) const
     return Source && Source->HasProjectedCapability(CapabilityId);
 }
 
-bool UOGTraversalCapabilityComponent::CanCommandCurrentMode() const
+bool UOGTraversalCapabilityComponent::CanCommandMode(EOGTraversalMode Mode) const
 {
-    const FName Required = RequiredCapabilityForMode(CurrentMode);
+    const FName Required = RequiredCapabilityForMode(Mode);
     return (Required.IsNone() || HasCapability(Required)) &&
-        (CurrentMode != EOGTraversalMode::Diving || HasCapability(FOGTraversalCapabilityIds::Swim));
+        (Mode != EOGTraversalMode::Diving || HasCapability(FOGTraversalCapabilityIds::Swim));
 }
 
 TArray<FName> UOGTraversalCapabilityComponent::GetEffectiveCapabilities() const

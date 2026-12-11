@@ -177,21 +177,42 @@ final class OGExternalBackupStore {
         } catch (Exception ignored) {
             previous = new JSONArray(); // Unknown entries are never deleted.
         }
-        JSONArray kept = new JSONArray();
-        kept.put(new JSONObject().put("uri", published.toString()).put("utc", now));
-        Set<Long> olderWeeks = new HashSet<>();
+        JSONArray admitted = new JSONArray();
+        admitted.put(new JSONObject().put("uri", published.toString()).put("utc", now));
+        Set<String> seenUris = new HashSet<>();
+        seenUris.add(published.toString());
         for (int index = 0; index < previous.length(); ++index) {
             JSONObject entry = previous.optJSONObject(index);
-            if (entry == null || entry.optString("uri").isEmpty() || entry.optLong("utc") <= 0) {
+            if (entry == null || entry.optLong("utc") <= 0) {
                 continue;
             }
+            String uri = entry.optString("uri");
+            if (uri.isEmpty() || !seenUris.add(uri)) {
+                continue;
+            }
+            admitted.put(entry);
+        }
+
+        // Do not remove any known fallback until this replacement and the
+        // previous owned documents are durably registered together.
+        if (!preferences.edit().putString(key, admitted.toString()).commit()) {
+            throw new IllegalStateException("Could not record completed backup ownership.");
+        }
+
+        JSONArray kept = new JSONArray();
+        kept.put(admitted.getJSONObject(0));
+        Set<Long> olderWeeks = new HashSet<>();
+        for (int index = 1; index < admitted.length(); ++index) {
+            JSONObject entry = admitted.getJSONObject(index);
             long week = entry.optLong("utc") / (7 * DAY_MS);
-            boolean keep = index < DAILY_SNAPSHOTS - 1
+            boolean keep = index < DAILY_SNAPSHOTS
                     || (!olderWeeks.contains(week) && olderWeeks.size() < WEEKLY_SNAPSHOTS && olderWeeks.add(week));
             if (keep || !deleteOwnedDocument(resolver, Uri.parse(entry.optString("uri")))) {
                 kept.put(entry);
             }
         }
+        // A failed cleanup receipt cannot undo the prior durable admission.
+        // Retaining stale entries is safer than losing ownership of a live backup.
         preferences.edit().putString(key, kept.toString()).putLong("last_day:" + directory, now / DAY_MS).commit();
     }
 

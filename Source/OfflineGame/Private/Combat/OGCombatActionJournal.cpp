@@ -208,6 +208,9 @@ bool BuildNativeTurnEvent(const FOGTurnBattleState& Before,const FOGTurnBattleSt
     }
 
     if (bRulerCommand && (Action.SourceUnitId != OwningRulerId ||
+        Before.ExecutionMode!=EOGCombatExecutionMode::Turn || After.ExecutionMode!=EOGCombatExecutionMode::Turn ||
+        Before.ResolvedOrdinaryTurns!=After.ResolvedOrdinaryTurns ||
+        Before.RulerCommandSlots!=After.RulerCommandSlots ||
         !Before.RulerCommandSlots.Contains(Action.SkillId) ||
         Before.RulerCommandUses.FindRef(Action.SkillId) >= MAX_int32 ||
         After.RulerCommandUses.FindRef(Action.SkillId) != Before.RulerCommandUses.FindRef(Action.SkillId) + 1))
@@ -264,6 +267,14 @@ bool BuildNativeTurnEvent(const FOGTurnBattleState& Before,const FOGTurnBattleSt
         }
     }
     Payload->SetStringField(TEXT("skill_id"), Action.SkillId.ToString());
+    if (bRulerCommand)
+    {
+        auto Clock=MakeShared<FJsonObject>();
+        Clock->SetStringField(TEXT("ordinary_turn_exact"),LexToString(After.ResolvedOrdinaryTurns));
+        Clock->SetStringField(TEXT("uses_exact"),LexToString(After.RulerCommandUses.FindRef(Action.SkillId)));
+        Clock->SetStringField(TEXT("ready_at_exact"),LexToString(After.RulerCommandReadyAt.FindRef(Action.SkillId)));
+        Payload->SetObjectField(TEXT("ruler_command_clock"),Clock);
+    }
     Payload->SetStringField(TEXT("action_delay"), LexToString(Action.ActionDelay));
     Payload->SetNumberField(TEXT("interrupt_priority"),
         static_cast<double>(Action.InterruptPriority));

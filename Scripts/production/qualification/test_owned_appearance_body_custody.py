@@ -62,5 +62,22 @@ class FlightPresentationAuthorityTests(unittest.TestCase):
         self.assertIn("Climbing/recovery cannot trigger the exact takeoff.", traversal)
 
 
+class CrossSystemMovementAuthorityTests(unittest.TestCase):
+    def test_sky_palette_uses_same_actual_flight_as_character_motion(self):
+        ui = (ROOT / "Source/OfflineGame/Private/UI/OGReactiveUiSubsystem.cpp").read_text()
+        context = ui.split("const FName BeforeMovement", 1)[1].split("bStyleDirty|=BeforeMovement", 1)[0]
+        self.assertIn("WorldBody->HasAuthoredFlightPresentation()", context)
+        self.assertNotIn("MOVE_Flying", context)
+
+    def test_prospective_dive_requires_same_swim_custody_as_continued_dive(self):
+        startup = (ROOT / "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp").read_text()
+        dive = startup.split("::SetDiving(", 1)[1].split("::TryBoardCarrier(", 1)[0]
+        self.assertIn("CanCommandMode(EOGTraversalMode::Diving)", dive)
+        self.assertIn("GetTraversalMode() == Desired", dive)
+        runtime = (ROOT / "Source/OfflineGame/Private/World/OGTraversalFramework.cpp").read_text()
+        self.assertIn("Mode != EOGTraversalMode::Diving || HasCapability(FOGTraversalCapabilityIds::Swim)", runtime)
+        self.assertIn("bCanonicalConstitutionRequired && !CanCommandMode(NewMode)", runtime)
+
+
 if __name__ == "__main__":
     unittest.main()

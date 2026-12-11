@@ -36,19 +36,8 @@ bool ReadCommand(IOGWorldStore& Store, const FOGTurnBattleState& State, const FO
 {
     Out.Id = Definition.DefinitionId;
     Out.Name = Definition.DisplayName.ToString();
-    const int32 Used = State.RulerCommandUses.FindRef(Out.Id);
-    const int64 Ready = State.RulerCommandReadyAt.FindRef(Out.Id);
-    if (Used == MAX_int32 || (Definition.MaxUses > 0 && Used >= Definition.MaxUses))
-    {
-        Out.Reason = TEXT("This command's encounter uses are spent.");
-        return true;
-    }
-    if (Ready > State.ResolvedOrdinaryTurns)
-    {
-        Out.Reason = FString::Printf(TEXT("Ready after %lld more turns."),
-            static_cast<long long>(Ready - State.ResolvedOrdinaryTurns));
-        return true;
-    }
+    int32 NextUses=0; int64 NextReadyAt=0;
+    if (!Definition.TryReadClockAdmission(State,NextUses,NextReadyAt,Out.Reason)) return true;
 
     bool bKnown = false;
     if (!Definition.IsKnownTo(Store, Ruler, bKnown, Error)) return false;

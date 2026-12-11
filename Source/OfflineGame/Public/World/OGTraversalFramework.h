@@ -80,7 +80,8 @@ public:
     bool HasCapability(FName CapabilityId) const;
 
     /** A latched mode is not permission to issue another movement command. */
-    bool CanCommandCurrentMode() const;
+    bool CanCommandMode(EOGTraversalMode Mode) const;
+    bool CanCommandCurrentMode() const { return CanCommandMode(CurrentMode); }
 
     /** Effective gameplay capabilities, never inferred from visible wardrobe. */
     UFUNCTION(BlueprintPure,Category="OfflineGame|Traversal")

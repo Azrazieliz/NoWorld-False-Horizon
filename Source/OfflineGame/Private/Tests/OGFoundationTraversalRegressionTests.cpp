@@ -211,10 +211,13 @@ bool FOGLatchedModeRequiresLiveCommandCapability::RunTest(const FString& Paramet
     auto* Character = TestWorld.Character();
     if (!TestNotNull(TEXT("Character spawned"), Character)) return false;
     auto* Capabilities = Character->GetTraversalCapabilities();
-    Capabilities->SetTraversalMode(EOGTraversalMode::Diving);
+    Character->GetCharacterMovement()->SetMovementMode(MOVE_Swimming);
+    if (!TestTrue(TEXT("A body with Swim and Dive may enter diving"), Character->SetDiving(true))) return false;
     TestTrue(TEXT("A body with Swim and Dive can issue diving commands"), Capabilities->CanCommandCurrentMode());
     Capabilities->RevokeCapability(FOGTraversalCapabilityIds::Swim);
     TestFalse(TEXT("Dive alone cannot borrow a revoked Swim capability"), Capabilities->CanCommandCurrentMode());
+    TestFalse(TEXT("A new dive cannot start on temporarily retained swimming physics after Swim is withdrawn"),
+        Character->SetDiving(true));
 
     Capabilities->SetTraversalMode(EOGTraversalMode::Climbing);
     TestTrue(TEXT("A capable body can command an admitted climb"), Capabilities->CanCommandCurrentMode());
