@@ -41,7 +41,7 @@ def main():
             key={'engine_build_id_file':'engine_build_id_sha256'}.get(field,field+'_sha256');rel[key]=digest(safe_file(src.parent,rel[field]))
         for item in r['packages']:
             require(item.get('fixture') is False,'synthetic package cannot be sealed as real');item['sha256']=digest(safe_file(src.parent,item['artifact']))
-            for field in ('manifest','inventory','definitions','asset_graph','provenance','cooked_input_receipt'):item[field+'_sha256']=digest(safe_file(src.parent,item[field]))
+            for field in ('manifest','inventory','definitions','asset_graph','provenance','cooked_input_receipt','pak_verification'):item[field+'_sha256']=digest(safe_file(src.parent,item[field]))
             item['release_apk_sha256']=rel['apk_sha256'];item['release_registry_sha256']=rel['release_registry_sha256']
             item['engine_build_id_sha256']=rel['engine_build_id_sha256']
         print(json.dumps(publish_validated_plan(r,dst),indent=2));return 0

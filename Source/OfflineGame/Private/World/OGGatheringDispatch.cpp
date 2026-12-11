@@ -156,7 +156,7 @@ bool IsActiveOwned(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntity
 }
 
 bool SettleEcologyExtraction(IOGWorldStore& Store, const FOGDispatchRecord& Order, const FGatheringPlan& Plan,
-    int64 Tick, bool bOffline, FOGDispatchResolutionResult& Result, FString& Error)
+    int64 Tick, const FOGEntityId& ReceiptId, bool bOffline, FOGDispatchResolutionResult& Result, FString& Error)
 {
     const auto& Participant = Order.ParticipantEntityIds[0];
     FOGEcologySourceState Source;
@@ -186,7 +186,7 @@ bool SettleEcologyExtraction(IOGWorldStore& Store, const FOGDispatchRecord& Orde
         bool bCompartmentBlocked = false;
         FString AcquisitionError;
         if (!FOGInventoryStorageService(Store).AcquireStowedItem(Order.OwnerEntityId, Participant, Plan.Ecology.RewardItem,
-            Plan.Ecology.CompartmentType, static_cast<int32>(Plan.Amount), Tick, Item, Compartment, AcquisitionError, &bCompartmentBlocked))
+            Plan.Ecology.CompartmentType, static_cast<int32>(Plan.Amount), Tick, ReceiptId, Item, Compartment, AcquisitionError, &bCompartmentBlocked))
         {
             if (!bCompartmentBlocked)
             {
@@ -652,7 +652,7 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
         { Failure=TEXT("The dispatch objective no longer matches its authored gathering plan."); return false; }
 
         if (!Plan.Ecology.OriginalId.IsEmpty())
-            return SettleEcologyExtraction(Store, Order, Plan, Tick, bOffline, Result, Failure);
+            return SettleEcologyExtraction(Store, Order, Plan, Tick, Current.ScheduleId, bOffline, Result, Failure);
 
         bool Access=false,Owned=false;
         int64 Source=0,Wallet=0;

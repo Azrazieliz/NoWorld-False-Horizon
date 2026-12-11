@@ -4,6 +4,9 @@
 #include "Runtime/OGGate12LocalRulerBootstrap.h"
 #include "Events/OGWorldEvent.h"
 #include "Misc/ScopeExit.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 namespace
 {
@@ -79,6 +82,44 @@ bool IsCanonicalProtagonist(IOGWorldStore& Store,const FOGEntityId& Entity,FStri
     return false;
 }
 
+// Both ordinary higher-order acquisitions require Current Rarity MR. An
+// authored development receipt can prove that the *current* MR was not true
+// at the caller's earlier tick. Do not invent a promotion for older saves
+// or directly obtained MR copies without a retained transition receipt.
+bool CheckAuthoredMRChronology(IOGWorldStore& Store, const FOGCharacterManifestationRecord& Copy,
+    int64 Tick, FString& Error)
+{
+    const FName AppliedDevelopment(TEXT("character.development_applied"));
+    FOGWorldEventCursor Before;
+    for (;;)
+    {
+        TArray<FOGWorldEvent> Events;
+        FOGWorldEventCursor Next;
+        if (!Store.ListWorldEventsPage(Copy.ManifestationId, AppliedDevelopment, false, 128,
+                Before, Events, Next, Error)) return false;
+        for (const FOGWorldEvent& Event : Events)
+        {
+            if (Event.WorldTick <= Tick) return true;
+            if (Event.PrimaryEntity != Copy.ManifestationId) continue;
+            TSharedPtr<FJsonObject> Payload;
+            FString Owner, Previous, Result;
+            if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Payload) && Payload &&
+                Payload->TryGetStringField(TEXT("ruler_id"),Owner) && Owner == Copy.OwningRulerId.ToString() &&
+                Payload->TryGetStringField(TEXT("previous_rarity"),Previous) && !Previous.IsEmpty() &&
+                FName(*Previous) != TEXT("MR") &&
+                Payload->TryGetStringField(TEXT("result_rarity"),Result) && FName(*Result) == TEXT("MR"))
+            {
+                Error = TEXT("Higher-order acquisition cannot precede the committed promotion to Current Rarity MR.");
+                return false;
+            }
+        }
+        if (!Next.EventId.IsValid()) return true;
+        if (Next.EventId == Before.EventId)
+        { Error = TEXT("Current Rarity evidence pagination failed to advance."); return false; }
+        Before = Next;
+    }
+}
+
 // This is the persistence boundary for an already qualified breakthrough.
 // Qualification/grade selection is still supplied by the actual history and
 // content authority, not inferred from a caller's level or a universal ladder.
@@ -131,6 +172,7 @@ bool FOGHigherOrderProgressionService::CommitValidatedTranscendence(
     if (!Store.TryReadEntityTranscendenceState(State.EntityId,Existing,Prior,OutError)) return false;
     if (Existing)
     { OutError=TEXT("Transcendence is an irreversible one-time ordinary progression commitment."); return false; }
+    if (HasCopy && !CheckAuthoredMRChronology(Store,Copy,State.BreakthroughWorldTick,OutError)) return false;
     if (!Store.UpsertEntityTranscendenceState(State,OutError)) return false;
     FOGWorldEvent Event;
     Event.EventId=FOGEntityId::NewId();
@@ -167,6 +209,7 @@ bool FOGHigherOrderProgressionService::UnlockOrEvolveWorldFantasm(
     if (!Store.TryReadManifestationWorldFantasmState(State.ManifestationId,Existing,Prior,OutError)) return false;
     if (!Existing && Copy.CurrentRarity!=TEXT("MR"))
     { OutError=TEXT("World Fantasm first unlock requires Current Rarity MR."); return false; }
+    if (!Existing && !CheckAuthoredMRChronology(Store,Copy,State.UnlockedWorldTick,OutError)) return false;
     // The retained published Identity determines the direct base grade;
     // the canonical store also prohibits subsequent grade replacement.
     if (!Store.UpsertManifestationWorldFantasmState(State,OutError) || !Store.CommitTransaction(OutError)) return false;

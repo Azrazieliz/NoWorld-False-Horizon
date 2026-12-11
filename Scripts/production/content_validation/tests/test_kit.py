@@ -198,6 +198,34 @@ class FixtureTest(unittest.TestCase):
             with self.assertRaisesRegex(Rejected,'manifest byte hash mismatch'):
                 validate_plan(self.path)
 
+    def test_sealed_artifact_plan_pins_exact_pak_report_bytes(self):
+        # Skeletal portable evidence only; exercise the real report consumer
+        # and stop before cooked/engine qualification.
+        release=self.plan['release']
+        release.update(fixture=False,source_tree='a'*40,native_reference_contract='cooked_registry_v1')
+        for field in ('apk','engine_build_id_file','release_registry'):
+            target=self.root/(field+'.fixture')
+            target.write_bytes(field.encode('ascii'))
+            release[field]=target.name
+            release[('engine_build_id' if field=='engine_build_id_file' else field)+'_sha256']=digest(target)
+        row=self.plan['packages'][0]
+        pak=(self.root/row['artifact']).with_suffix('.pak')
+        pak.write_bytes((self.root/row['artifact']).read_bytes())
+        row.update(fixture=False,artifact=pak.relative_to(self.root).as_posix())
+        row['release_apk_sha256']=release['apk_sha256']
+        row['release_registry_sha256']=release['release_registry_sha256']
+        row['engine_build_id_sha256']=release['engine_build_id_sha256']
+        report=self.root/'reviewed_pak_report.json'
+        proof={'status':'UNREALPAK_LIST_AND_TEST_PASSED','files':read_json(self.root/row['inventory']),
+               'sha256':row['sha256']}
+        self.write(report,proof)
+        row.update(pak_verification=report.name,pak_verification_sha256=digest(report))
+        self.save()
+        proof['different_report_metadata']='not reviewed'
+        self.write(report,proof)
+        with self.assertRaisesRegex(Rejected,'Pak verification report digest mismatch'):
+            validate_plan(self.path,'artifact')
+
     def test_bad_location_guid(self):self.change_file(2,'manifest',lambda m:m['world_regions'][0].update(location_id='invalid'));self.reject('invalid canonical location')
     def test_world_path_outside_namespace(self):self.change_file(2,'manifest',lambda m:m['world_regions'][0].update(level='/Game/Maps/StartingWorld.StartingWorld'));self.reject('outside optional')
     def test_map_wrong_object(self):self.change_file(2,'manifest',lambda m:m['world_regions'][0].update(level='/Game/NoWorld/Packages/Validation/Territory/Terrace.Other'));self.reject('object name mismatch')

@@ -2661,14 +2661,15 @@ bool FOGSQLiteWorldStore::UpsertLogisticsRoute(
         "WHERE NOT EXISTS (SELECT 1 FROM entities anchor "
         "WHERE anchor.id IN (?2, ?3, ?4, ?5, ?6) AND anchor.created_world_tick > ?13) "
         "ON CONFLICT(route_entity_id) DO UPDATE SET "
-        "owner_entity_id = excluded.owner_entity_id, "
+
         "origin_location_entity_id = excluded.origin_location_entity_id, "
         "origin_reality_entity_id = excluded.origin_reality_entity_id, "
         "destination_location_entity_id = excluded.destination_location_entity_id, "
         "destination_reality_entity_id = excluded.destination_reality_entity_id, "
         "transport_capability_content_id = excluded.transport_capability_content_id, "
         "capacity_sig = excluded.capacity_sig, capacity_exp = excluded.capacity_exp, "
-        "risk_bps = excluded.risk_bps, status = excluded.status, state_json = excluded.state_json;";
+        "risk_bps = excluded.risk_bps, status = excluded.status, state_json = excluded.state_json "
+        "WHERE logistics_routes.owner_entity_id = excluded.owner_entity_id;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -2748,7 +2749,7 @@ bool FOGSQLiteWorldStore::UpsertLogisticsRoute(
     }
 
     if (!bApplied)
-        return Fail(TEXT("A Logistics route cannot predate its owning entity or an endpoint."));
+        return Fail(TEXT("A Logistics route cannot change owners or predate its owning entity or an endpoint."));
     if (!CommitTransaction(OutError))
     {
         return Fail(FString(OutError));

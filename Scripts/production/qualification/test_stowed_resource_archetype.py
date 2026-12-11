@@ -18,4 +18,5 @@ class StowedResourceArchetype(unittest.TestCase):
             self.assertIn("Archetype->" + marker, acquire)
         self.assertLess(acquire.index("Store.BeginTransaction(Error)"), acquire.index("Store.UpsertItemInstance(Item,WorldTick,Error)"))
         self.assertLess(acquire.index("Store.UpsertItemInstance(Item,WorldTick,Error)"), acquire.index("Store.UpsertContainerContent"))
-        self.assertIn("else if (!FOGInventoryEquipmentService(Store).CreateItem(", acquire)
+        self.assertIn("if (ObjectAsset)", acquire)
+        self.assertEqual(acquire.count("Store.UpsertItemInstance(Item,WorldTick,Error)"), 1)

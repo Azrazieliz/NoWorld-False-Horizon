@@ -114,6 +114,11 @@ class HigherOrderChronologyTests(unittest.TestCase):
             for token in tokens:
                 self.assertIn("OGSQLiteExactInteger::"+token, body(name))
         self.assertIn("RequireOutsideCommittedEncounter(Entity,Error)",SERVICE)
+        self.assertIn('AppliedDevelopment(TEXT("character.development_applied"))', SERVICE)
+        self.assertIn("Event.PrimaryEntity != Copy.ManifestationId", SERVICE)
+        self.assertIn("if (Event.WorldTick <= Tick) return true;", SERVICE)
+        self.assertIn("HasCopy && !CheckAuthoredMRChronology(Store,Copy,State.BreakthroughWorldTick", SERVICE)
+        self.assertIn("!Existing && !CheckAuthoredMRChronology(Store,Copy,State.UnlockedWorldTick", SERVICE)
         self.assertIn('Library->Resolve(TEXT("character_identity"),Copy.IdentityId)',SERVICE)
         self.assertIn('Library->AcquireConsumer(TEXT("character_identity"),Copy.IdentityId,Source,Host,Error)',SERVICE)
         self.assertIn("Band.Rarity==Source->Identity.OriginRarity",SERVICE)

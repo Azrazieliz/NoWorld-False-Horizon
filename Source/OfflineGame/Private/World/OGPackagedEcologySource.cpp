@@ -184,7 +184,7 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
     if (Rule.RewardItem.IsValid())
     {
         if (!FOGInventoryStorageService(Store).AcquireStowedItem(Ruler,Unit,Rule.RewardItem,
-            Rule.RewardContainerType,static_cast<int32>(Rule.RewardAmount),Tick,Item,Compartment,Error)) return Rollback();
+            Rule.RewardContainerType,static_cast<int32>(Rule.RewardAmount),Tick,Request,Item,Compartment,Error)) return Rollback();
     }
     else
     {

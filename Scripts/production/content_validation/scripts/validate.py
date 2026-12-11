@@ -286,7 +286,9 @@ def validate_plan(path, mode='fixture', *, return_plan=False):
         if mode=='artifact':
             require(p.get('fixture') is False and artifact.suffix.lower()=='.pak','real standalone Pak required')
             require(not any(artifact.with_suffix(e).exists() for e in ('.utoc','.ucas')),'IoStore companion unsupported')
-            report=read_json(safe_file(root,p['pak_verification']));require(report.get('status')=='UNREALPAK_LIST_AND_TEST_PASSED' and report.get('sha256')==p['sha256'] and report.get('files')==file_list,'actual Pak verification report missing or mismatched')
+            report=read_pinned_json(safe_file(root,p['pak_verification']),p.get('pak_verification_sha256'),
+                'Pak verification report digest mismatch')
+            require(report.get('status')=='UNREALPAK_LIST_AND_TEST_PASSED' and report.get('sha256')==p['sha256'] and report.get('files')==file_list,'actual Pak verification report missing or mismatched')
             # Check the real registry source and complete packing input receipt
             # against the same manifest the native runtime authenticates.
             registry_file=safe_file(root,p['cooked_registry_file'])

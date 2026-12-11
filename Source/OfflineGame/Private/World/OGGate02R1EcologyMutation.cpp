@@ -257,7 +257,7 @@ bool AOGStartingRegionGenerator::PersistGate02ScatterMutation(
         if (ItemYield)
         {
             if (!FOGInventoryStorageService(*Store).AcquireStowedItem(RulerId, ItemYield->Owner, ItemYield->Definition,
-                ItemYield->ContainerType, static_cast<int32>(Amount), CanonicalTick, AcquiredItem, Compartment, OutError))
+                ItemYield->ContainerType, static_cast<int32>(Amount), CanonicalTick, RequestId, AcquiredItem, Compartment, OutError))
             {
                 FString Ignored;
                 Store->RollbackTransaction(Ignored);

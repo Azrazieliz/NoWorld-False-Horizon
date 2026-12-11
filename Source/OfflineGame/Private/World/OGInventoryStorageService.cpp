@@ -4,7 +4,6 @@
 #include "Misc/SecureHash.h"
 #include "Objects/OGObjectActionDefinition.h"
 #include "Persistence/OGWorldStore.h"
-#include "World/OGInventoryEquipmentService.h"
 #include "World/OGPhysicalItemStack.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -205,13 +204,13 @@ bool FOGInventoryStorageService::ReviewPlacement(const FOGEntityId& Ruler, const
 
 bool FOGInventoryStorageService::AcquireStowedItem(const FOGEntityId& Ruler, const FOGEntityId& Owner,
     const FOGContentId& ItemDefinition, const FOGContentId& ContainerType, int32 Units,
-    int64 WorldTick, FOGEntityId& OutItem, FOGEntityId& OutCompartment, FString& Error, bool* bCompartmentBlocked)
+    int64 WorldTick, const FOGEntityId& OriginReceiptId, FOGEntityId& OutItem, FOGEntityId& OutCompartment, FString& Error, bool* bCompartmentBlocked)
 {
     if (bCompartmentBlocked) *bCompartmentBlocked = false;
     OutItem = FOGEntityId();
     OutCompartment = FOGEntityId();
     if (!Store.IsWriteTransactionActive() || !Ruler.IsValid() || !Owner.IsValid() || !ItemDefinition.IsValid() ||
-        !ContainerType.IsValid() || Units <= 0 || WorldTick < 0)
+        !ContainerType.IsValid() || !OriginReceiptId.IsValid() || Units <= 0 || WorldTick < 0)
     {
         Error = TEXT("Physical acquisition requires its current transaction, exact compartment, item and quantity.");
         return false;
@@ -252,7 +251,10 @@ bool FOGInventoryStorageService::AcquireStowedItem(const FOGEntityId& Ruler, con
         return false;
     };
 
-    FOGEntityId ItemId;
+    FOGItemInstanceRecord Item;
+    Item.ItemId=FOGEntityId::NewId();
+    Item.DefinitionId=ItemDefinition; Item.OwnerEntityId=Owner;
+    const FOGEntityId ItemId=Item.ItemId;
     const auto* Library=UOGDefinitionLibrary::Get();
     const auto* ObjectAsset=Library?Library->Resolve(TEXT("object"),ItemDefinition):nullptr;
     if (ObjectAsset)
@@ -263,19 +265,19 @@ bool FOGInventoryStorageService::AcquireStowedItem(const FOGEntityId& Ruler, con
             if (Error.IsEmpty()) Error=TEXT("The acquired item's installed object definition is invalid.");
             return Rollback();
         }
-        FOGItemInstanceRecord Item;
-        Item.ItemId=FOGEntityId::NewId(); ItemId=Item.ItemId;
-        Item.DefinitionId=ItemDefinition; Item.OwnerEntityId=Owner;
         Item.CurrentRankId=Archetype->InitialRankId; Item.QualityId=Archetype->InitialQualityId;
         Item.DurabilityStateJson=Archetype->InitialDurabilityJson;
         Item.EvolutionStateJson=Archetype->InitialEvolutionJson;
-        Item.HistoryStateJson=TEXT("{\"origin\":\"created\"}");
-        if (!Store.UpsertItemInstance(Item,WorldTick,Error)) return Rollback();
     }
-    // Existing authored material IDs may deliberately be footprint-only.
-    // Preserve their original ungraded initialization when no object asset exists.
-    else if (!FOGInventoryEquipmentService(Store).CreateItem(Owner, ItemDefinition, {}, {}, WorldTick, ItemId, Error))
-        return Rollback();
+    // Footprint-only materials retain the record's ungraded defaults.
+    // The true direct harvest or Dispatch settlement is written by the
+    // caller in the outer transaction together with these acquired units.
+    Item.HistoryStateJson.Reset();
+    auto History=MakeShared<FJsonObject>();
+    History->SetStringField(TEXT("origin"),TEXT("created"));
+    History->SetStringField(TEXT("origin_harvest_event_id"),OriginReceiptId.ToString());
+    if (!FJsonSerializer::Serialize(History,TJsonWriterFactory<>::Create(&Item.HistoryStateJson)) ||
+        !Store.UpsertItemInstance(Item,WorldTick,Error)) return Rollback();
     for (const auto& Container : Containers)
     {
         FOGInventoryStorageMove Review;

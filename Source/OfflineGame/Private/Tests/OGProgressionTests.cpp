@@ -818,6 +818,19 @@ bool FOGCharacterRoutesAndHigherOrderProgressionTest::RunTest(
     auto WrongFantasm=Fantasm; WrongFantasm.GradeId=FOGContentId(TEXT("core:world_fantasm.world_negation"));
     TestFalse(TEXT("Current MR does not grant Origin-MR World Negation to an Origin-SSR Identity"),
         HigherOrder.UnlockOrEvolveWorldFantasm(WrongFantasm,Error));
+    FOGWorldEvent MRPromotion;
+    MRPromotion.EventId=FOGEntityId::NewId();
+    MRPromotion.EventType=TEXT("character.development_applied");
+    MRPromotion.PrimaryEntity=ManifestationId;
+    MRPromotion.WorldTick=50;
+    MRPromotion.PayloadJson=FString::Printf(
+        TEXT("{\"ruler_id\":\"%s\",\"previous_rarity\":\"LR\",\"result_rarity\":\"MR\"}"),
+        *RulerId.ToString());
+    if (!TestTrue(TEXT("Record actual authored MR promotion witness"),Store.AppendWorldEvent(MRPromotion,Error))) return false;
+    auto BeforeMR=Fantasm; BeforeMR.UnlockedWorldTick=49;
+    TestFalse(TEXT("Current MR cannot qualify World Fantasm before the recorded promotion"),
+        HigherOrder.UnlockOrEvolveWorldFantasm(BeforeMR,Error));
+    TestTrue(TEXT("Verify this is the MR evidence rejection"),Error.Contains(TEXT("committed promotion")));
     TestTrue(
         TEXT("Current-Rarity MR Manifestation may unlock validated World Fantasm"),
         HigherOrder.UnlockOrEvolveWorldFantasm(
@@ -851,6 +864,10 @@ bool FOGCharacterRoutesAndHigherOrderProgressionTest::RunTest(
     Transcendence.ProofProvenanceJson =
         TEXT("{\"proofs\":[\"test:proof.alpha\"]}");
 
+    auto BeforeMRBreakthrough=Transcendence; BeforeMRBreakthrough.BreakthroughWorldTick=49;
+    TestFalse(TEXT("Transcendence cannot reuse a later canonical MR promotion"),
+        HigherOrder.CommitValidatedTranscendence(BeforeMRBreakthrough,Error));
+    TestTrue(TEXT("Verify Transcendence is fenced by the same MR evidence"),Error.Contains(TEXT("committed promotion")));
     auto WrongBreakthrough=Transcendence; WrongBreakthrough.GradeId=FOGContentId(TEXT("core:transcendence.absolute"));
     TestFalse(TEXT("Collectible Transcendence grade cannot override Origin Rarity"),HigherOrder.CommitValidatedTranscendence(WrongBreakthrough,Error));
     TestTrue(

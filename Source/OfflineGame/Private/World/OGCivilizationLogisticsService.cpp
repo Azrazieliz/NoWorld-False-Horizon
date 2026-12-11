@@ -52,6 +52,16 @@ bool FOGCivilizationLogisticsService::SaveLogisticsRoute(
         return false;
     }
 
+    // Capability checks and publication share the canonical write frame.
+    if (!Store.BeginTransaction(OutError)) return false;
+    const auto Rollback = [&]()
+    {
+        FString RollbackError;
+        if (!Store.RollbackTransaction(RollbackError))
+            OutError += TEXT(" | Rollback error: ") + RollbackError;
+        return false;
+    };
+
     if (!CapabilityValidator(
             Route.OwnerEntityId,
             Route.TransportCapabilityId,
@@ -66,11 +76,10 @@ bool FOGCivilizationLogisticsService::SaveLogisticsRoute(
             OutError =
                 TEXT("Transport capability cannot establish this Logistics route.");
         }
-        return false;
+        return Rollback();
     }
 
-    return Store.UpsertLogisticsRoute(
-        Route,
-        WorldTick,
-        OutError);
+    if (!Store.UpsertLogisticsRoute(Route, WorldTick, OutError) ||
+        !Store.CommitTransaction(OutError)) return Rollback();
+    return true;
 }
