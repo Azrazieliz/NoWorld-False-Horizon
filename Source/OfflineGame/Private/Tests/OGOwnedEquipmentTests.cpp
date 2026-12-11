@@ -212,6 +212,27 @@ bool FOGOwnedEquipmentDuplicateProjectionTest::RunTest(const FString&)
     TArray<FOGEquipmentBindingRecord> Historical;
     TestTrue(TEXT("Legacy rows remain available for custody recovery"),
         F.Store.ListEquipmentBindings(F.Ruler, Historical, F.Error) && Historical.Num() == 1);
+    const FString RemoveDuplicate=FString::Printf(
+        TEXT("DELETE FROM equipment_bindings WHERE wearer_entity_id='%s' AND slot_content_id='test:legacy_slot';"),
+        *F.Ruler.ToString());
+    FOGInventoryContainerRecord Container;
+    Container.ContainerId=FOGEntityId::NewId(); Container.OwnerEntityId=F.Ruler;
+    Container.ContainerTypeId=FOGContentId(TEXT("test:legacy_container"));
+    if (!F.Store.ExecuteSql(RemoveDuplicate,F.Error) ||
+        !F.Store.UpsertInventoryContainer(Container,2,F.Error)) return false;
+    const FString LegacyStowed=FString::Printf(
+        TEXT("INSERT INTO container_contents(container_entity_id,item_entity_id,amount) VALUES('%s','%s',1);"),
+        *Container.ContainerId.ToString(),*F.Item.ToString());
+    if (!F.Store.ExecuteSql(LegacyStowed,F.Error)) return false;
+    TestFalse(TEXT("Simultaneously stowed item cannot provide physical capabilities or stats"),
+        Characters.ProjectPhysicalState(Context,Body,F.Error));
+    TestTrue(TEXT("Projection identifies conflicting stowed claim"),F.Error.Contains(TEXT("stored physical location")));
+    TArray<FOGContainerContentRecord> StorageHistory;
+    TestTrue(TEXT("Conflicting storage evidence remains available for recovery"),
+        F.Store.ListContainerPlacementsForItem(F.Item,StorageHistory,F.Error) && StorageHistory.Num()==1);
+    if (!F.Store.DeleteContainerContentsForItem(F.Item,F.Error)) return false;
+    TestTrue(TEXT("A reconciled retained binding supplies its physical projection again"),
+        Characters.ProjectPhysicalState(Context,Body,F.Error));
     return true;
 }
 

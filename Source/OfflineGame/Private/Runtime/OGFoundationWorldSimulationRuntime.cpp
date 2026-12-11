@@ -252,7 +252,8 @@ bool FOGFoundationWorldSimulationRuntime::ActivateDue(const UOGWorldSimulationDe
         Tick < Current.Schedule.ScheduledStartWorldTick)
         return FailFoundationWorldSimulation(Error, TEXT("Canonical state changed, is unavailable, or the NPC schedule is not due."));
     if (Current.Schedule.Status == TEXT("scheduled") &&
-        !FOGWorldDirectorService(Store).ActivateDueContent(Current.Schedule.ScheduleId, Tick, Error)) return false;
+        !FOGWorldDirectorService(Store).ActivateDueContentWithAuthority(
+            Current.Schedule.ScheduleId, Tick, Error, false, ResolverKey(), true)) return false;
     return Transaction.Commit(Error);
 }
 

@@ -12,6 +12,25 @@ def copy_pinned_input(source,target,expected):
     require(digest(target)==expected,'staged bytes differ from the reviewed input: '+str(source))
 
 
+def require_character_target(root, row, identity_id, version_id):
+    descriptor=read_pinned_json(safe_file(root,row['definitions']),row['definitions_sha256'],
+        'definition descriptor hash mismatch')
+    found=set()
+    for bundle in descriptor['bundles']:
+        for entry in bundle['assets']:
+            if entry['id']!=version_id:
+                continue
+            fields=entry.get('fields',{})
+            if entry['system']=='character_visual':
+                fields=fields['entries'][0]
+            elif entry['system']!='appearance':
+                continue
+            if (fields.get('identity_id'),fields.get('version_id'))==(identity_id,version_id):
+                found.add(entry['system'])
+    require(found=={'character_visual','appearance'},
+            'reviewed package does not publish the exact character target')
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--v1',required=True);p.add_argument('--character-v2',required=True);p.add_argument('--territory-v2',required=True);p.add_argument('--character-package',required=True);p.add_argument('--territory-package',required=True);p.add_argument('--identity-id',required=True);p.add_argument('--version-id',required=True);p.add_argument('--output',required=True,help='New portable staging directory; no device access');a=p.parse_args()
     try:
@@ -32,6 +51,8 @@ def main():
             return {k:r[k] for k in ('package_id','version','sha256','mount_order','dependencies','manifest_sha256')}|{'pak':pak,'manifest_file':mf}
         r1=rows(baseline);rc=rows(character_update);rt=rows(territory_update);shared=[r for k,r in r1.items() if k not in (a.character_package,a.territory_package)];require(len(shared)==1,'native test scenario requires one shared optional dependency; use separate runs for larger closure')
         require(len(r1[a.character_package]['dependencies'])==1 and r1[a.character_package]['dependencies'][0]['package_id']==shared[0]['package_id'],'fixture character must depend on the exact shared package');require(not r1[a.territory_package]['dependencies'] and not shared[0]['dependencies'],'scenario requires an independent territory and shared root')
+        require_character_target(v1.parent,r1[a.character_package],a.identity_id,a.version_id)
+        require_character_target(c2.parent,rc[a.character_package],a.identity_id,a.version_id)
         result={'scenario_version':2,'identity_id':a.identity_id,'version_id':a.version_id,'shared':wire(v1,shared[0]),'character_v1':wire(v1,r1[a.character_package]),'character_v2':wire(c2,rc[a.character_package]),'territory_v1':wire(v1,r1[a.territory_package]),'territory_v2':wire(t2,rt[a.territory_package])}
         dest.mkdir(parents=True,exist_ok=False)
         for source,relative,expected in staged:

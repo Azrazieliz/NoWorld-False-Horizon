@@ -9,7 +9,7 @@ class WorldMovementTransactionAuthorityTests(unittest.TestCase):
     def test_activation_and_checkpoint_revalidate_constitution_under_the_root_write(self):
         src = SOURCE.read_text()
         for signature, end, mutation in (
-            ("::ActivateDue(", "::Checkpoint(", "ActivateDueContent("),
+            ("::ActivateDue(", "::Checkpoint(", "ActivateDueContentWithAuthority("),
             ("::Checkpoint(", "::CheckpointControlled(", "UpdatePhysicalPresence("),
         ):
             with self.subTest(signature=signature):

@@ -101,6 +101,8 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGObjectPractice Practice;
     /** Optional exact Codex discovery required for this authored known recipe. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId RequiredRecipeDiscoveryId;
+    /** Optional exact physical site for a recipe that uses its existing canonical counterparty as a station. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGEntityId RequiredCraftFacilityLocationId;
     /** Any counterparty access requires a real, explicitly published canonical offer. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName CounterpartyEntityKind;
     bool UsesCounterparty() const;
@@ -177,6 +179,9 @@ struct OFFLINEGAME_API FOGObjectActionPreview
     /** Internal canonical offer snapshot, included in the confirmation fingerprint. */
     FOGEntityId HealthBattleId;
     FOGEntityId RecipeKnowledgeSourceEventId;
+    /** Initial physical state per output row, prior to assigning instance identity. */
+    TArray<FOGItemInstanceRecord> OutputArchetypes;
+    FOGEntityId CraftFacilityLocationId;
     FOGEntityId OfferId;
     FString OfferStateJson;
     int64 OfferRemaining=0;

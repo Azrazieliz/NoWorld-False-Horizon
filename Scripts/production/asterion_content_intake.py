@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import stat
 import tempfile
 
 from character_package_import import (native_export_consumption_is_bound, native_output_view_matches,
@@ -310,6 +311,15 @@ def _stage_verified_sources(plan,library,trust,output,pins,originals,selected,
         if verify_runtime is not None:
             verify_runtime()
             receipt["runtime_identity"] = runtime_identity
+        # Resource chunks authenticated bytes delivered by native, not whatever
+        # now occupies the exported path after later exports/runtime checks.
+        # Check the durable files the NoWorld importer can actually consume.
+        for artifact in artifacts:
+            exported_path=output / artifact["file"]
+            proof=exported_path.lstat()
+            require(stat.S_ISREG(proof.st_mode) and proof.st_size==artifact["size"] and
+                    digest(exported_path)==artifact["sha256"],
+                    "Native candidate artifact changed before receipt publication")
         # A complete receipt is the only commit marker. No receipt is an installer grant.
         temporary = output / "receipt.finalizing"
         with temporary.open("xb") as stream:

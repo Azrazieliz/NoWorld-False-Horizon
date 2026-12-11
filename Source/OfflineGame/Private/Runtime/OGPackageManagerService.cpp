@@ -14,6 +14,18 @@ bool IsExternalInstallation(const FOGContentPackageRecord& Record)
         !Record.InstallUri.StartsWith(TEXT("embedded:"),ESearchCase::CaseSensitive);
 }
 
+bool MatchesStorageSource(const FOGContentPackageRecord& A,const FOGContentPackageRecord& B)
+{
+    return A.PackageId==B.PackageId && A.Version==B.Version &&
+        A.ContentHash.Equals(B.ContentHash,ESearchCase::CaseSensitive) &&
+        A.ManifestJson.Equals(B.ManifestJson,ESearchCase::CaseSensitive) &&
+        A.InstallUri.Equals(B.InstallUri,ESearchCase::CaseSensitive) &&
+        A.CompatibilityJson.Equals(B.CompatibilityJson,ESearchCase::CaseSensitive) &&
+        A.Category==B.Category && A.StorageClass==B.StorageClass && A.SealedState==B.SealedState &&
+        A.DownloadState==B.DownloadState && A.bInstalled==B.bInstalled &&
+        A.bValidated==B.bValidated && A.bActivated==B.bActivated;
+}
+
 bool MayInvalidateActivation(const FOGContentPackageRecord& Record,bool bNativeWithdrawal,FString& Error)
 {
     if (!Record.bActivated || !IsExternalInstallation(Record) || bNativeWithdrawal) return true;
@@ -173,7 +185,8 @@ bool FOGPackageManagerService::MovePackageStorage(
     const FString& DestinationRoot,
     FName DestinationStorageClass,
     FString& OutNewInstallUri,
-    FString& OutError)
+    FString& OutError,
+    const FOGContentPackageRecord* ExpectedSource)
 {
     OutNewInstallUri.Reset();
     OutError.Reset();
@@ -204,6 +217,11 @@ bool FOGPackageManagerService::MovePackageStorage(
     if (!bFound)
     {
         OutError = TEXT("Package move target is unknown.");
+        return false;
+    }
+    if (ExpectedSource && !MatchesStorageSource(*ExpectedSource,Package))
+    {
+        OutError=TEXT("The verified package source changed before storage relocation.");
         return false;
     }
     if (!Package.bInstalled || !Package.bValidated)
@@ -364,22 +382,44 @@ bool FOGPackageManagerService::MovePackageStorage(
     // this existing storage operation; legacy/unreceipted packages gain no installation trust.
     FOGOptionalPackageStorageReceiptMove ReceiptMove;
     if (!FOGLocallyInstalledPackageProvider::PrepareStorageMove(
-            Package, DestinationPath, FPaths::ConvertRelativePathToFull(DestinationRoot), ReceiptMove, OutError) ||
-        !FOGLocallyInstalledPackageProvider::PublishStorageMove(ReceiptMove, OutError))
+            Package, DestinationPath, FPaths::ConvertRelativePathToFull(DestinationRoot), ReceiptMove, OutError))
     {
         RemoveOwnedCopy();
         return false;
     }
-    Package.InstallUri = DestinationPath;
-    Package.StorageClass = DestinationStorageClass;
-    if (!Store.UpsertContentPackageRecord(Package, OutError))
+    if (!Store.BeginTransaction(OutError))
+    {
+        RemoveOwnedCopy();
+        return false;
+    }
+    bool bReceiptPublished=false;
+    const auto RollbackMove=[&]()
     {
         FString ReceiptError;
-        if (!FOGLocallyInstalledPackageProvider::RollbackStorageMove(ReceiptMove, ReceiptError))
-            OutError += TEXT(" Native receipt rollback failed (original bytes retained): ") + ReceiptError;
+        if (!Store.RollbackTransaction(ReceiptError) || Store.IsWriteTransactionActive())
+        {
+            OutError+=TEXT(" Canonical rollback unconfirmed; both verified storage candidates retained: ")+ReceiptError;
+            return false;
+        }
+        if (bReceiptPublished && !FOGLocallyInstalledPackageProvider::RollbackStorageMove(ReceiptMove,ReceiptError))
+        {
+            OutError+=TEXT(" Native receipt rollback unconfirmed; both verified storage candidates retained: ")+ReceiptError;
+            return false;
+        }
         RemoveOwnedCopy();
         return false;
-    }
+    };
+    FOGContentPackageRecord Current;
+    bool bStillFound=false;
+    if (!Store.TryReadContentPackageRecord(PackageId,bStillFound,Current,OutError)) return RollbackMove();
+    if (!bStillFound || !MatchesStorageSource(Package,Current))
+    { OutError=TEXT("The canonical package source changed while its storage was copied."); return RollbackMove(); }
+    if (!FOGLocallyInstalledPackageProvider::PublishStorageMove(ReceiptMove,OutError)) return RollbackMove();
+    bReceiptPublished=true;
+    Package.InstallUri=DestinationPath;
+    Package.StorageClass=DestinationStorageClass;
+    if (!Store.UpsertContentPackageRecord(Package,OutError) || !Store.CommitTransaction(OutError))
+        return RollbackMove();
 
     OutNewInstallUri = DestinationPath;
     // The transitional receipt already authorizes either exact verified copy.

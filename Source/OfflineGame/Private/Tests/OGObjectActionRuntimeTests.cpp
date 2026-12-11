@@ -180,6 +180,62 @@ bool FOGObjectActionCraftToolConditionTest::RunTest(const FString&)
     return TestTrue(TEXT("Rejected craft neither creates output nor pays"),
         Created.IsEmpty() && F.Balance(F.Ruler)==20);
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGObjectActionOutputArchetypeQuoteTest,
+    "OfflineGame.Objects.Crafting.ReviewBindsInstalledOutputArchetype",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGObjectActionOutputArchetypeQuoteTest::RunTest(const FString&)
+{
+    FObjectActionFixture F; if (!F.Open()) return false;
+    FOGObjectActionService Service(F.Store);
+    FOGObjectActionContext Context; Context.RulerId=F.Ruler;
+    FOGObjectActionPreview Review;
+    if (!Service.Preview(*F.Craft,Context,1,Review,F.Error) || !Review.bCanApply) return false;
+    F.Product->InitialRankId=ObjectTestId(TEXT("revised_product_rank"));
+    F.Product->InitialQualityId=ObjectTestId(TEXT("revised_product_quality"));
+    const auto Request=FOGEntityId::NewId();
+    bool Already=false; TArray<FOGEntityId> Created;
+    TestFalse(TEXT("Unchanged recipe ID cannot sell a different installed output under the earlier quote"),
+        Service.Apply(*F.Craft,Review,Request,2,Already,Created,F.Error));
+    TestTrue(TEXT("Stale quoted output never spends inputs or wallet"),Created.IsEmpty() && F.Balance(F.Ruler)==20);
+    if (!Service.Preview(*F.Craft,Context,2,Review,F.Error) || !Review.bCanApply ||
+        !Service.Apply(*F.Craft,Review,Request,2,Already,Created,F.Error) || Created.Num()!=1) return false;
+    bool Found=false; FOGItemInstanceRecord Item;
+    return TestTrue(TEXT("Fresh quote materializes the exact approved output"),
+        F.Store.TryReadItemInstance(Created[0],Found,Item,F.Error) && Found &&
+        Item.CurrentRankId==F.Product->InitialRankId && Item.QualityId==F.Product->InitialQualityId &&
+        Item.OwnerEntityId==F.Ruler);
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGObjectActionExactFacilityTest,
+    "OfflineGame.Objects.Crafting.CanonicalFacilityPresenceQualifiesAuthoredRecipe",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGObjectActionExactFacilityTest::RunTest(const FString&)
+{
+    FObjectActionFixture F; if (!F.Open()) return false;
+    FOGLocationRecord Site;
+    Site.LocationId=FOGEntityId::NewId(); Site.Kind=TEXT("region");
+    if (!F.Store.UpsertLocation(Site,0,F.Error)) return false;
+    F.Craft->CounterpartyEntityKind=TEXT("npc");
+    F.Craft->RequiredCraftFacilityLocationId=Site.LocationId;
+    FOGObjectActionService Service(F.Store);
+    if (!Service.PublishOffer(*F.Craft,F.Merchant,F.Ruler,1,0,-1,FOGEntityId::NewId(),1,F.Error)) return false;
+    FOGObjectActionContext Context; Context.RulerId=F.Ruler; Context.CounterpartyId=F.Merchant;
+    FOGObjectActionPreview Review;
+    if (!TestTrue(TEXT("A canonical offer alone does not stand in for the physical facility"),
+        Service.Preview(*F.Craft,Context,1,Review,F.Error) && !Review.bCanApply)) return false;
+    FOGWorldPresenceRecord Presence;
+    Presence.EntityId=F.Merchant; Presence.LocationId=Site.LocationId;
+    Presence.MovementContext=TEXT("ground"); Presence.UpdatedWorldTick=2;
+    if (!F.Store.UpsertWorldPresence(Presence,F.Error)) return false;
+    if (!TestTrue(TEXT("Site and valid offer now qualify"),
+        Service.Preview(*F.Craft,Context,2,Review,F.Error) &&
+        Review.bCanApply && Review.CraftFacilityLocationId==Site.LocationId)) return false;
+    Site.bPhysicallyAccessible=false;
+    if (!F.Store.UpsertLocation(Site,3,F.Error)) return false;
+    bool Already=false; TArray<FOGEntityId> Created;
+    TestFalse(TEXT("New closure prevents payment under an old station quote"),
+        Service.Apply(*F.Craft,Review,FOGEntityId::NewId(),3,Already,Created,F.Error));
+    return TestTrue(TEXT("Closing the site leaves materials and wallet untouched"),
+        Created.IsEmpty() && F.Balance(F.Ruler)==20);
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGObjectActionExchangeTest,
     "OfflineGame.Objects.Exchange.RealStockCurrencyConservationAndOfferRetry",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)

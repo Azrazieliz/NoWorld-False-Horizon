@@ -278,6 +278,24 @@ class FixtureTest(unittest.TestCase):
         with self.assertRaisesRegex(Rejected,'duplicate JSON key'):validate_plan(self.path)
 
 class NativeScenarioCustodyTest(unittest.TestCase):
+    def test_native_scenario_target_is_bound_to_both_reviewed_character_revisions(self):
+        import make_native_scenario
+        fixtures=ROOT/'fixtures'
+        for name in ('both_v1.json','character_v2.json'):
+            selected=next(row for row in read_json(fixtures/name)['packages'] if row['package_id']==CHAR)
+            from generate_fixtures import CID,VID
+            make_native_scenario.require_character_target(fixtures,selected,CID,VID)
+            with self.assertRaisesRegex(Rejected,'exact character target'):
+                make_native_scenario.require_character_target(fixtures,selected,'kit:identity.wrong',VID)
+
+    def test_native_harness_uses_current_release_and_registry_owner_authorities(self):
+        native=(ROOT/'native/NoWorldContentUpdateRealPakTests.cpp').read_text(encoding='utf-8')
+        self.assertIn('IsPlayerVisible(Record,R->Store,R->Host.Get(),ReleaseTick)',native)
+        self.assertIn('!R->Host->Acquire(Pak.Expected.PackageId,Unreleased,Failure,MapReleaseTick-1)',native)
+        self.assertEqual(native.count('WorldLease,Error,MapReleaseTick)'),3)
+        self.assertIn('Closure.Last().PackageId==Pak.Expected.PackageId',native)
+        self.assertEqual(native.count('Owns(TEXT("'),3)
+
     def test_self_consistent_staging_copy_cannot_replace_the_reviewed_input(self):
         import make_native_scenario
         with tempfile.TemporaryDirectory() as t:

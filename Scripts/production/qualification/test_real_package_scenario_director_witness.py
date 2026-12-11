@@ -13,7 +13,7 @@ class RealPackageScenarioDirectorWitnessTests(unittest.TestCase):
         self.assertIn("FOGWorldRegionManifest::Parse(Pak.Expected.ManifestJson",proof)
         self.assertIn("AuthenticateExternalDeclaration(Record,Error)",proof)
         self.assertIn("if (!ReleaseId.IsValid()) return true",proof)
-        self.assertLess(proof.index("IsPlayerVisible(Record,*R->Host,ReleaseTick-1)"),
+        self.assertLess(proof.index("IsPlayerVisible(Record,R->Store,R->Host.Get(),ReleaseTick-1)"),
                         proof.index("Director.ActivateDueContent"))
         self.assertIn("Director.ScheduleEligibleContent(Request,Schedule,Error)",proof)
         self.assertIn("!R->Host->IsMounted(Pak.Expected.PackageId)",proof)

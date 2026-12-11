@@ -41,7 +41,8 @@ public:
         const FString& DestinationRoot,
         FName DestinationStorageClass,
         FString& OutNewInstallUri,
-        FString& OutError);
+        FString& OutError,
+        const FOGContentPackageRecord* ExpectedSource=nullptr);
 
     bool ValidateDependencyGraph(
         FString& OutError) const;

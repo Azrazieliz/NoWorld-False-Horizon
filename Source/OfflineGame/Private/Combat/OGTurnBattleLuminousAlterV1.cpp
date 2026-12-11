@@ -405,86 +405,77 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
     }
     else if (bA2)
     {
-        for (const FOGEntityId& Id : Action.TargetUnitIds)
+        // Preserve the encounter's all-active area policy and its existing
+        // primary-first expansion, but use the approved A2 packets.
+        const auto Primary=Action.TargetUnitIds[0];
+        const bool bPrimarySealedOnActivation=Own.RuptureSeals.FindRef(Primary)==3;
+        constexpr int32 NeedleBps[]={9800,11200};
+        constexpr int32 SiphonBps=1800; // Approved P1 direct sword/blood damage.
+        for (const FOGEntityId& Id:Action.TargetUnitIds)
         {
-            const bool bThreeSeals = Own.RuptureSeals.FindRef(Id) == 3;
-            bool bDamaged = false;
-            for (int32 Hit = 0; Hit < 2; ++Hit)
+            bool bDamaged=false;
+            for (const int32 Power:NeedleBps)
             {
                 FOGLargeNumber ThisHit;
-                if (!Strike(Id, 15000, 2500, false, false,&ThisHit)) return false;
-                bDamaged |= ThisHit.GetSign()>0;
+                if (!Strike(Id,Power,SiphonBps,false,false,&ThisHit)) return false;
+                bDamaged|=ThisHit.GetSign()>0;
             }
-            if (bDamaged && Eligible.Contains(Id))
+            bool bAppliedWound=false;
+            const auto ApplyConfirmedWound=[&]()
             {
-                Own.SeveringWounds.Add(Id, 2);
-                Own.WoundExpiryOwnerAction.Add(Id, FOGOwnerActionDeadline::After(Current,2));
-            }
-            const auto* Target = FindUnit(Id);
-            if (bThreeSeals && Target && Target->IsLivingFieldTarget())
+                if (!bAppliedWound && bDamaged && Eligible.Contains(Id))
+                {
+                    Own.SeveringWounds.FindOrAdd(Id)=FMath::Min(2,Own.SeveringWounds.FindRef(Id)+1);
+                    Own.WoundExpiryOwnerAction.Add(Id,FOGOwnerActionDeadline::After(Current,2));
+                    bAppliedWound=true;
+                }
+            };
+            ApplyConfirmedWound();
+            const auto* Target=FindUnit(Id);
+            if (Id==Primary && bPrimarySealedOnActivation && Target && Target->IsLivingFieldTarget())
             {
                 Own.RuptureSeals.Remove(Id);
                 Own.SealExpiryOwnerAction.Remove(Id);
-                if (!Strike(Id, 25000, 2500, false, false)) return false;
+                FOGLargeNumber ExtraHit;
+                if (!Strike(Id,10000,SiphonBps,false,false,&ExtraHit)) return false;
+                bDamaged|=ExtraHit.GetSign()>0;
+                ApplyConfirmedWound();
             }
         }
     }
     else if (bUlt && Branch == TEXT("ruin"))
     {
-        auto WasBleeding = [&](const FOGEntityId& Id)
+        const auto Primary=Action.TargetUnitIds[0];
+        constexpr int32 RuinBps[]={14500,14500,8000};
+        bool bPrimaryDefeatedByCast=false;
+        for (const FOGEntityId& Id:Action.TargetUnitIds)
         {
-            if (LegacyLuminousState().AcceptedBleedFamilyId.IsValid() && HasNativeEffect(Id, LegacyLuminousState().AcceptedBleedFamilyId, true))
-                return true;
-            for (const auto& Entry : LegacyLuminousState().LuminousBaseStates)
-                if (Entry.Value.HemorrhageStacks.FindRef(Id) > 0 &&
-                    Entry.Value.HemorrhageEndOwnerAction.FindRef(Id) >= Entry.Value.OwnerActions)
-                    return true;
-            for (const auto& Entry : LegacyLuminousState().LuminousAlterStates)
-                if (Entry.Value.SeveringWounds.FindRef(Id) > 0 &&
-                    Entry.Value.WoundExpiryOwnerAction.FindRef(Id) >= Entry.Value.OwnerActions)
-                    return true;
-            return false;
-        };
-
-        bool bKilledByCast = false;
-        for (const FOGEntityId& Id : Action.TargetUnitIds)
-        {
-            const auto* Target = FindUnit(Id);
+            const auto* Target=FindUnit(Id);
             if (!Target || !Target->IsLivingFieldTarget()) continue;
-            const bool bAlreadyBleeding = WasBleeding(Id);
-            bool bDamaged = false;
-            for (int32 Hit = 0; Hit < 5; ++Hit)
+            bool bDamaged=false;
+            for (const int32 Power:RuinBps)
             {
-                const int32 Power = Hit >= 3 && bAlreadyBleeding ? 19500 : 13000;
                 FOGLargeNumber ThisHit;
-                if (!Strike(Id, Power, 1800, false, false,&ThisHit)) return false;
+                if (!Strike(Id,Power,1800,false,false,&ThisHit)) return false;
                 if (ThisHit.GetSign()<=0) continue;
-                bDamaged = true;
+                bDamaged=true;
                 Target=FindUnit(Id);
                 if (!Target || !Target->IsAlive())
                 {
-                    bKilledByCast = true;
+                    bPrimaryDefeatedByCast|=Id==Primary;
                     break;
                 }
             }
             Target=FindUnit(Id);
             if (bDamaged && Target && Target->IsLivingFieldTarget() && Eligible.Contains(Id))
             {
-                Own.SeveringWounds.Add(Id, 2);
-                Own.WoundExpiryOwnerAction.Add(Id, FOGOwnerActionDeadline::After(Current,2));
+                Own.SeveringWounds.FindOrAdd(Id)=FMath::Min(2,Own.SeveringWounds.FindRef(Id)+1);
+                Own.WoundExpiryOwnerAction.Add(Id,FOGOwnerActionDeadline::After(Current,2));
             }
         }
-        if (bKilledByCast)
-        {
-            // Apply one wave to the enemies still on the field. A wave kill
-            // cannot recursively generate a second wave.
-            TArray<FOGEntityId> Survivors;
-            for (const FOGCombatUnitState& Unit : State.Units)
-                if (Unit.TeamIndex != Source.TeamIndex && Unit.IsLivingFieldTarget())
-                    Survivors.Add(Unit.UnitEntityId);
-            for (const FOGEntityId& Id : Survivors)
-                if (!Strike(Id, 30000, 1800, false, false)) return false;
-        }
+        // Only this cast's genuine primary defeat earns the source's one
+        // Tithe grant. Other defeats neither grant it nor create a new wave.
+        if (bPrimaryDefeatedByCast) Own.RedTithe=FMath::Min(100,Own.RedTithe+10);
     }
     else if(bUlt)
     {

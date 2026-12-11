@@ -126,7 +126,8 @@ bool FOGSQLiteWorldStore::UpsertWorldDirectorSchedule(
     const FOGWorldDirectorScheduleRecord& Schedule,
     int64 CreatedWorldTick,
     FString& OutError,
-    const FOGEntityId& DelayReceiptId)
+    const FOGEntityId& DelayReceiptId,
+    const FOGDirectorLifecycleWriteAuthority* LifecycleAuthority)
 {
     OutError.Reset();
 
@@ -154,6 +155,7 @@ bool FOGSQLiteWorldStore::UpsertWorldDirectorSchedule(
         return false;
     }
 
+    const bool bCanPublishLifecycle = LifecycleAuthority && IsWriteTransactionActive();
     if (!BeginTransaction(OutError))
     {
         return false;
@@ -220,7 +222,8 @@ bool FOGSQLiteWorldStore::UpsertWorldDirectorSchedule(
         "schedule_entity_id, content_id, template_content_id, status, "
         "eligible_since_world_tick, scheduled_start_world_tick, latest_start_world_tick, "
         "resolution_seed, decision_provenance_json"
-        ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 "
+        "WHERE ?4 = 'scheduled' OR EXISTS (SELECT 1 FROM world_director_schedule WHERE schedule_entity_id = ?1) "
         "ON CONFLICT(schedule_entity_id) DO UPDATE SET "
         "status = excluded.status, "
         "scheduled_start_world_tick = excluded.scheduled_start_world_tick "
@@ -235,8 +238,8 @@ bool FOGSQLiteWorldStore::UpsertWorldDirectorSchedule(
         "OR (?10 = 1 AND excluded.scheduled_start_world_tick > world_director_schedule.scheduled_start_world_tick))) "
         "OR (excluded.scheduled_start_world_tick IS world_director_schedule.scheduled_start_world_tick "
         "AND (excluded.status = world_director_schedule.status "
-        "OR (world_director_schedule.status = 'scheduled' AND excluded.status = 'active') "
-        "OR (world_director_schedule.status = 'active' AND excluded.status = 'completed'))));";
+        "OR (?11 = 1 AND ((world_director_schedule.status = 'scheduled' AND excluded.status = 'active') "
+        "OR (world_director_schedule.status = 'active' AND excluded.status = 'completed'))))))"";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -292,6 +295,7 @@ bool FOGSQLiteWorldStore::UpsertWorldDirectorSchedule(
                 ? TEXT("{}")
                 : Schedule.DecisionProvenanceJson) &&
         sqlite3_bind_int(Statement, 10, bHasRetimingProof ? 1 : 0) == SQLITE_OK &&
+        sqlite3_bind_int(Statement, 11, bCanPublishLifecycle ? 1 : 0) == SQLITE_OK &&
         sqlite3_step(Statement) ==
             SQLITE_DONE;
 

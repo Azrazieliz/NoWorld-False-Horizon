@@ -17,6 +17,17 @@
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOGWorldStoreCommittedEvents,const TArray<FOGWorldEvent>&);
 
+/** Stack-only authority to publish an activation or terminal lifecycle change.
+ * Schedule admission and exact replays do not need transition authority. */
+class FOGDirectorLifecycleWriteAuthority final
+{
+private:
+    friend class FOGWorldDirectorService;
+    FOGDirectorLifecycleWriteAuthority() {}
+    FOGDirectorLifecycleWriteAuthority(const FOGDirectorLifecycleWriteAuthority&) = delete;
+    FOGDirectorLifecycleWriteAuthority& operator=(const FOGDirectorLifecycleWriteAuthority&) = delete;
+};
+
 /** Non-persisted cache invalidation token, never a gameplay counter. */
 struct FOGCanonicalReadStamp
 {
@@ -208,7 +219,8 @@ public:
         const FOGEntityId&, TArray<FOGJunctionRecord>&, FString&) const = 0;
     virtual bool UpsertWorldDirectorSchedule(
         const FOGWorldDirectorScheduleRecord&, int64, FString&,
-        const FOGEntityId& DelayReceiptId = FOGEntityId()) = 0;
+        const FOGEntityId& DelayReceiptId = FOGEntityId(),
+        const FOGDirectorLifecycleWriteAuthority* LifecycleAuthority = nullptr) = 0;
     virtual bool TryReadWorldDirectorSchedule(
         const FOGEntityId&, bool&, FOGWorldDirectorScheduleRecord&, FString&) const = 0;
     virtual bool ListWorldDirectorSchedulesByContent(

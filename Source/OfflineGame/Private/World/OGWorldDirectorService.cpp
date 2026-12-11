@@ -521,7 +521,17 @@ bool FOGWorldDirectorService::ActivateDueContent(
     FString& OutError,
     bool bActivateAtObservation)
 {
+    return ActivateDueContentWithAuthority(ScheduleId, ObservedWorldTick, OutError,
+        bActivateAtObservation, NAME_None, false);
+}
+
+bool FOGWorldDirectorService::ActivateDueContentWithAuthority(const FOGEntityId& ScheduleId,
+    int64 ObservedWorldTick, FString& OutError, bool bActivateAtObservation,
+    FName AuthorityResolver, bool bPhysicalOwner)
+{
     OutError.Reset();
+    if (!AuthorityResolver.IsNone() && !Store.IsWriteTransactionActive())
+    { OutError = TEXT("Authored activation requires the owning World execution transaction."); return false; }
 
     if (!ScheduleId.IsValid() ||
         ObservedWorldTick < 0)
@@ -570,6 +580,13 @@ bool FOGWorldDirectorService::ActivateDueContent(
             TEXT("Director content is not due yet.");
         return false;
     }
+
+    TSharedPtr<FJsonObject> InitialPolicy;
+    FName Resolver;
+    if (!ReadAuthoredResolver(Schedule.DecisionProvenanceJson, InitialPolicy, Resolver, OutError)) return false;
+    if ((!Resolver.IsNone() && Resolver != AuthorityResolver) ||
+        bPhysicalOwner != (Resolver == NativeNavigationResolverKey()))
+    { OutError = TEXT("Only the owning World executor can activate this authored Director action."); return false; }
 
     FString ActivationProvenance = Schedule.DecisionProvenanceJson;
     if (Schedule.TemplateId.IsValid())
@@ -626,10 +643,11 @@ bool FOGWorldDirectorService::ActivateDueContent(
         Unlock.ReleasedWorldTick = EffectiveStartTick;
     }
 
+    const FOGDirectorLifecycleWriteAuthority LifecycleAuthority;
     if (!Store.UpsertWorldDirectorSchedule(
             Schedule,
             EffectiveStartTick,
-            OutError) ||
+            OutError, FOGEntityId(), &LifecycleAuthority) ||
         !Store.UpsertContentUnlockState(
             Unlock,
             OutError))
@@ -939,10 +957,11 @@ bool FOGWorldDirectorService::CompleteScheduleWithAuthority(const FOGEntityId& S
     Schedule.Status =
         FName(TEXT("completed"));
 
+    const FOGDirectorLifecycleWriteAuthority LifecycleAuthority;
     if (!Store.UpsertWorldDirectorSchedule(
             Schedule,
             WorldTick,
-            OutError))
+            OutError, FOGEntityId(), &LifecycleAuthority))
     {
         return false;
     }

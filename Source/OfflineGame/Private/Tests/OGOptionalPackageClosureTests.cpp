@@ -679,11 +679,17 @@ bool FOGOptionalNativeStorageMoveTest::RunTest(const FString&)
         ReopenedProvider.ResolveVerifiedInstalledFile(F.Store,InterruptedCommitted,RecoveredPath,F.Error));
     const FString DestinationRoot = FPaths::Combine(F.Root, TEXT("moved-storage"));
     FString NewUri;
+    FOGContentPackageRecord Stale=Original;
+    Stale.Version=Original.Version+1;
+    TestFalse(TEXT("Same path does not authorize stale reviewed native version"),FOGPackageManagerService(F.Store).MovePackageStorage(
+        Original.PackageId,DestinationRoot,FName(TEXT("managed_external")),NewUri,F.Error,&Stale));
+    TestFalse(TEXT("Stale reviewed source does not create or copy to destination"),
+        IFileManager::Get().DirectoryExists(*DestinationRoot));
     TestTrue(TEXT("Install canonical storage persistence failure trigger"), F.Trigger(
         "CREATE TRIGGER reject_native_move BEFORE UPDATE OF install_uri ON content_packages "
         "WHEN NEW.install_uri <> OLD.install_uri BEGIN SELECT RAISE(ABORT, 'native move rejection'); END;"));
     TestFalse(TEXT("Native storage move reports canonical rejection"), FOGPackageManagerService(F.Store).MovePackageStorage(
-        Original.PackageId, DestinationRoot, FName(TEXT("managed_external")), NewUri, F.Error));
+        Original.PackageId, DestinationRoot, FName(TEXT("managed_external")), NewUri, F.Error,&Original));
     TestTrue(TEXT("Failed canonical move preserves original bytes"), IFileManager::Get().FileExists(*OriginalUri));
     TestTrue(TEXT("Failed move restores independent original receipt"), Callbacks.ResolveContainer(Original, Container, F.Error));
     TestTrue(TEXT("Restored receipt verifies original bytes"), Callbacks.VerifyArtifact(Original, Container, F.Error));
@@ -691,7 +697,7 @@ bool FOGOptionalNativeStorageMoveTest::RunTest(const FString&)
         *FPaths::Combine(DestinationRoot, FPaths::GetCleanFilename(OriginalUri))));
     TestTrue(TEXT("Remove canonical storage failure trigger"), F.Trigger("DROP TRIGGER reject_native_move;"));
     TestTrue(TEXT("Existing native storage operation migrates receipt"), FOGPackageManagerService(F.Store).MovePackageStorage(
-        Original.PackageId, DestinationRoot, FName(TEXT("managed_external")), NewUri, F.Error));
+        Original.PackageId, DestinationRoot, FName(TEXT("managed_external")), NewUri, F.Error,&Original));
     FOGContentPackageRecord Moved;
     TestTrue(TEXT("Read moved canonical installation"), F.Read(Original.PackageId, Moved));
     TestEqual(TEXT("Canonical URI is the copied destination"), Moved.InstallUri, NewUri);

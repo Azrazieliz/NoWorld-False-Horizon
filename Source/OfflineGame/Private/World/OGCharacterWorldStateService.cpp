@@ -62,9 +62,9 @@ bool FOGCharacterWorldStateService::PromoteNpc(
         return false;
     }
 
-    if (!bFound)
+    if (!bFound || ExistingKind != TEXT("npc"))
     {
-        OutError = TEXT("NPC promotion requires an existing world entity.");
+        OutError = TEXT("NPC promotion requires an existing canonical NPC entity.");
         return false;
     }
 

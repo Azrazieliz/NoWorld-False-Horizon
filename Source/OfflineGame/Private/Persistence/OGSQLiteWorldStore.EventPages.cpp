@@ -24,7 +24,7 @@ bool FOGSQLiteWorldStore::ListWorldEventsPage(const FOGEntityId& Entity, FName T
     // Preserve traversal of exact signed ticks in legacy rows without rewriting history.
     if (!Database || Limit <= 0 || Limit > 1000)
     { Error = TEXT("Paged event history requires an open store and a limit of 1..1000."); return false; }
-    FString Sql = TEXT("SELECT event_id FROM world_events WHERE 1=1 ");
+    FString Sql = TEXT("SELECT event_id, event_type, world_tick, primary_entity_id, related_entities_json, payload_json, chronicle_eligible FROM world_events WHERE 1=1 ");
     if (Entity.IsValid()) Sql += TEXT("AND (primary_entity_id = ? OR related_entities_json LIKE ?) ");
     if (!Type.IsNone()) Sql += TEXT("AND event_type = ? ");
     if (bChronicleOnly) Sql += TEXT("AND chronicle_eligible = 1 ");
@@ -47,7 +47,8 @@ bool FOGSQLiteWorldStore::ListWorldEventsPage(const FOGEntityId& Entity, FName T
             !EventPageBindText(Statement, Index++, Before.EventId.ToString())) return Fail();
     }
     if (sqlite3_bind_int(Statement, Index, Limit) != SQLITE_OK) return Fail();
-    TArray<FOGEntityId> Ids;
+    // Decode receipts before releasing this SQLite statement's read snapshot.
+    // The filter/sort keys and returned payload must come from the same view.
     for (;;)
     {
         const int32 Step = sqlite3_step(Statement);
@@ -55,17 +56,13 @@ bool FOGSQLiteWorldStore::ListWorldEventsPage(const FOGEntityId& Entity, FName T
         if (Step != SQLITE_ROW) return Fail();
         FGuid Guid;
         if (!FGuid::Parse(EventPageColumnText(Statement, 0), Guid) || !Guid.IsValid())
-        { sqlite3_finalize(Statement); Error = TEXT("Invalid event UUID in paged history."); return false; }
-        Ids.Emplace(Guid);
-    }
-    sqlite3_finalize(Statement);
-    for (const FOGEntityId& Id : Ids)
-    {
-        FOGWorldEvent Event; bool bFound = false;
-        if (!TryReadWorldEvent(Id, bFound, Event, Error) || !bFound)
-        { if (Error.IsEmpty()) Error = TEXT("A paged event disappeared from the append-only ledger."); Out.Reset(); return false; }
+        { sqlite3_finalize(Statement); Out.Reset(); Error = TEXT("Invalid event UUID in paged history."); return false; }
+        FOGWorldEvent Event;
+        if (!DecodeWorldEventRow(Statement, FOGEntityId(Guid), 1, Event, Error))
+        { sqlite3_finalize(Statement); Out.Reset(); return false; }
         Out.Add(MoveTemp(Event));
     }
+    sqlite3_finalize(Statement);
     if (Out.Num() == Limit) { Next.WorldTick = Out.Last().WorldTick; Next.EventId = Out.Last().EventId; }
     return true;
 }

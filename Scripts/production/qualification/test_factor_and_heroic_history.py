@@ -240,7 +240,7 @@ class ProgressionHistoryTests(unittest.TestCase):
 
     def test_npc_promotion_requires_timely_origin_reason_and_retained_history(self):
         write = sql("OGSQLiteWorldStore.CharacterKnowledge.cpp", "UpsertNpcPromotionState")
-        self.db.execute("UPDATE entities SET created_world_tick=10 WHERE id='owner'")
+        self.db.execute("UPDATE entities SET created_world_tick=10,kind='npc' WHERE id='owner'")
         self.db.execute("INSERT INTO world_events(event_id,event_type,world_tick,primary_entity_id) "
                         "VALUES('named-reason','npc.named',20,'owner')")
         self.assertEqual(self.changes(write, ("owner","promoted",9,None,"{}")), 0)

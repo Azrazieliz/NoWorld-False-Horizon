@@ -1,6 +1,7 @@
 #include "Characters/OGCharacterConstitution.h"
 #include "World/OGTraversalFramework.h"
 #include "World/OGPhysicalItemStack.h"
+#include "Events/OGWorldEvent.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Rules/OGRuleResolver.h"
 #include "Progression/OGCharacterProgressionService.h"
@@ -78,6 +79,29 @@ bool ValidCondition(const FOGConstitutionCondition& C,FString& Error)
     if (!Stateful && !C.State.IsNone()) return Fail(Error,TEXT("Unexpected constitution source state."));
     if ((C.Kind==EOGConstitutionConditionKind::Form || C.Kind==EOGConstitutionConditionKind::RouteNode) && C.State.IsNone())
         return Fail(Error,TEXT("A form or route claim must name its actual required state."));
+    return true;
+}
+bool RequireObservableOwnedBody(IOGWorldStore& Store,const FOGCharacterManifestationRecord& Copy,
+    int64 Tick,FString& Error)
+{
+    if (!Copy.IsLiveLifecycle() || Copy.AcquisitionWorldTick<0 || Copy.AcquisitionWorldTick>Tick)
+        return Fail(Error,TEXT("Constitution requires a live owned body acquired by this action."));
+    // The projected Version is the current one. Never apply a later
+    // expression to an older action, or fabricate an earlier body profile.
+    TArray<FOGWorldEvent> LatestVersion;
+    if (!Store.ListWorldEvents(Copy.ManifestationId,TEXT("character.version_transition"),false,1,LatestVersion,Error))
+        return false;
+    if (!LatestVersion.IsEmpty() && LatestVersion[0].WorldTick>Tick)
+        return Fail(Error,TEXT("Current constitution Version is from after this action."));
+    if (Copy.LifecycleState==TEXT("grand"))
+    {
+        TArray<FOGCharacterConvergenceRecord> Convergences;
+        if (!Store.ListCharacterConvergencesByIdentity(Copy.IdentityId,Convergences,Error))
+            return false;
+        if (Convergences.ContainsByPredicate([&](const auto& Row)
+            { return Row.ResultManifestationId==Copy.ManifestationId && Row.WorldTick>Tick; }))
+            return Fail(Error,TEXT("Current Grand constitution is from after this action."));
+    }
     return true;
 }
 FOGConstitutionSkillObserver ObserveSkillAt(IOGWorldStore& Store,int64 Tick)
@@ -334,6 +358,8 @@ bool FOGCharacterConstitutionQuery::ResolveScoped(IOGWorldStore& Store,
     FOGFoundationCharacterPhysicalProjection Physical;
     FOGCommittedCharacterConstitution Candidate;
     if (!FOGFoundationCharacterRuntime(Store).ProjectPhysicalState(Context,Physical,Error)) return false;
+    if (AsOfWorldTick.IsSet() && Physical.bHasManifestation &&
+        !RequireObservableOwnedBody(Store,Physical.Manifestation,AsOfWorldTick.GetValue(),Error)) return false;
     Candidate.EntityKind=Physical.EntityKind;
     bool SourceAvailable=false;
     if (!UOGSystemBindingComponent::ResolveCanonicalProfile(Store,Physical.Context.EntityId,

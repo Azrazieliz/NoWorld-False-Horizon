@@ -45,6 +45,9 @@ bool UOGObjectActionDefinition::ValidateDefinition_Implementation(FString& Error
     if (!RequiredRecipeDiscoveryId.IsEmpty() &&
         (Kind!=EOGObjectActionKind::Craft || !OGNarrative::IsNarrativeDiscoveryId(RequiredRecipeDiscoveryId)))
     { Error=TEXT("Crafting knowledge requires an exact authored Codex discovery ID."); return false; }
+    if (RequiredCraftFacilityLocationId.IsValid() &&
+        (Kind!=EOGObjectActionKind::Craft || CounterpartyEntityKind.IsNone()))
+    { Error=TEXT("A physical crafting site must be attached to a canonical station offer."); return false; }
     bool Cost=false; int64 OutputCount=0;
     for (const auto& I:Inputs)
     {
@@ -159,6 +162,11 @@ FString UOGObjectActionDefinition::Fingerprint() const
     {
         AppendObjectDefinitionPart(S,TEXT("required_recipe_discovery"));
         AppendObjectDefinitionPart(S,RequiredRecipeDiscoveryId.ToString());
+    }
+    if (RequiredCraftFacilityLocationId.IsValid())
+    {
+        AppendObjectDefinitionPart(S,TEXT("required_craft_facility_location"));
+        AppendObjectDefinitionPart(S,RequiredCraftFacilityLocationId.ToString());
     }
     return FMD5::HashAnsiString(*S);
 }

@@ -976,16 +976,35 @@ bool FOGWorldDirectorDeterminismAndBoundsTest::RunTest(
             ValidDirectorProvenance(TEXT("timing_only")),Error) &&
         Store.TryReadWorldDirectorSchedule(Born.ScheduleId,bDelayed,Delayed,Error) && bDelayed);
     TestEqual(TEXT("Original execution basis survives independently"), Delayed.DecisionProvenanceJson, Born.DecisionProvenanceJson);
-    if (!TestTrue(TEXT("Activate keyed authored action"), Director.ActivateDueContent(
-            Born.ScheduleId, AuthoredAction.LatestStartWorldTick, Error))) return false;
-    TestFalse(TEXT("Outcome-only callers cannot undo authored headless ownership"),
-        Director.CompleteSchedule(Born.ScheduleId, AuthoredAction.LatestStartWorldTick, TEXT("{}"), Error));
-    FOGWorldDirectorScheduleRecord StillActive;
-    bool bStillFound = false;
-    TestTrue(TEXT("Rejected outcome leaves the authored action active"),
-        Store.TryReadWorldDirectorSchedule(Born.ScheduleId, bStillFound, StillActive, Error) &&
-        bStillFound && StillActive.Status == TEXT("active"));
-
+    TestFalse(TEXT("Outcome-only callers cannot release keyed authored actions"),
+        Director.ActivateDueContent(Born.ScheduleId, AuthoredAction.LatestStartWorldTick, Error));
+    const auto AuthoredScope = FOGEntityId::NewId();
+    if (!PersistDirectorScope(Store, AuthoredScope, Error)) return false;
+    FOGCanonicalClockPolicy AuthoredPolicy;
+    AuthoredPolicy.PolicyId = TEXT("test.director_authored_owner"); AuthoredPolicy.Version = 1;
+    AuthoredPolicy.RateDenominator = 1; AuthoredPolicy.WorldRateNumerator = 2;
+    AuthoredPolicy.RulerRateNumerator = 1; AuthoredPolicy.OfflineRateNumerator = 1;
+    AuthoredPolicy.TurnLocalRateDivisor = 2; AuthoredPolicy.MaxDueActionsPerPump = 4;
+    AuthoredPolicy.CalendarId = FOGContentId(TEXT("test:calendar.director_owner"));
+    AuthoredPolicy.LocalTicksPerDay = 1; AuthoredPolicy.DaysPerMonth = 1;
+    FOGCanonicalClockRuntime AuthoredClock(Store);
+    const FName AuthoredKey = TEXT("test.born_resolver");
+    bool bResolved = false;
+    AuthoredClock.RegisterResolver(AuthoredKey, [&](IOGWorldStore&, const FOGWorldDirectorScheduleRecord& Active,
+        int64 Tick, bool, FString& Outcome, FString&)
+    {
+        FString GenericError;
+        TestTrue(TEXT("Registered handler observes canonical activation"), Active.Status == TEXT("active"));
+        TestFalse(TEXT("Even an active keyed schedule rejects generic completion"),
+            Director.CompleteSchedule(Active.ScheduleId, Tick, TEXT("{}"), GenericError));
+        bResolved = true;
+        Outcome = TEXT("{}");
+        return true;
+    });
+    if (!TestTrue(TEXT("Only registered clock execution activates and settles keyed content"),
+            AuthoredClock.LoadOrCreate(AuthoredPolicy, 0, Error) &&
+            AuthoredClock.RegisterDueAction(Born.ScheduleId, AuthoredKey, AuthoredScope, 0, 0, false, false, Error) &&
+            AuthoredClock.CatchupOffline(AuthoredAction.LatestStartWorldTick, Error) && bResolved)) return false;
 
     int64 ReplayedBeforeDelay = 0;
     TestTrue(TEXT("Later delay does not rewrite the initial decision receipt"),

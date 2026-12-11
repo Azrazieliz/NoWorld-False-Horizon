@@ -166,6 +166,33 @@ class IntakeTests(unittest.TestCase):
             self.run_stage("unbound-retained-effect")
         self.assertFalse(self.out.exists())
 
+    def test_candidate_receipt_rejects_late_disk_artifact_replacement(self):
+        def replace_artifact():
+            produced, = self.out.glob("*.png")
+            original = produced.read_bytes()
+            # Same extent and same exact filename, but different reviewed bytes.
+            produced.write_bytes(bytes(x ^ 1 for x in original))
+
+        with self.assertRaisesRegex(ValueError,"candidate artifact"):
+            self.run_stage(runtime_identity={"fixture": True}, verify_runtime=replace_artifact)
+        self.assertFalse(self.out.exists())
+
+    def test_candidate_receipt_cannot_bind_a_redirected_artifact(self):
+        def redirect_artifact():
+            produced, = self.out.glob("*.png")
+            foreign = self.root / "different-path.png"
+            foreign.write_bytes(produced.read_bytes())
+            produced.unlink()
+            try:
+                produced.symlink_to(foreign)
+            except OSError:
+                self.skipTest("symlink permission unavailable")
+
+        with self.assertRaisesRegex(ValueError,"candidate artifact"):
+            self.run_stage(runtime_identity={"fixture": True}, verify_runtime=redirect_artifact)
+        self.assertFalse(self.out.exists())
+        self.assertTrue((self.root / "different-path.png").exists())
+
     def test_exact_native_operations_and_hash_preservation(self):
         receipt, library = self.run_stage(runtime_identity={"fixture": True}, verify_runtime=lambda: None)
         self.assertEqual(receipt, read_json(self.out / "receipt.json"))

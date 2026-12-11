@@ -115,6 +115,8 @@ public:
 private:
     friend class FOGFoundationWorldSimulationRuntime;
     friend class FOGCanonicalClockRuntime;
+    bool ActivateDueContentWithAuthority(const FOGEntityId& ScheduleId, int64 ObservedWorldTick,
+        FString& OutError, bool bActivateAtObservation, FName AuthorityResolver, bool bPhysicalOwner);
     static FName NativeNavigationResolverKey();
     static FName NativeNavigationArrivalType();
     bool CompleteScheduleWithAuthority(const FOGEntityId& ScheduleId,int64 WorldTick,

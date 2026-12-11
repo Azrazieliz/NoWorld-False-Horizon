@@ -22,8 +22,8 @@ class DirectorScheduleHistoryTests(unittest.TestCase):
         self.start = ("schedule","event","template","scheduled",100,120,180,42,"{}")
         self.assertEqual(self.write(self.start), 1)
 
-    def write(self, row, retiming_proof=False):
-        self.db.execute(self.sql, (*row, int(retiming_proof)))
+    def write(self, row, retiming_proof=False, lifecycle_authority=False):
+        self.db.execute(self.sql, (*row, int(retiming_proof), int(lifecycle_authority)))
         return self.db.execute("SELECT changes()").fetchone()[0]
 
     def modified(self, row, **fields):
@@ -52,14 +52,26 @@ class DirectorScheduleHistoryTests(unittest.TestCase):
     def test_committed_lifecycle_and_receipt_inputs_are_immutable(self):
         self.assertEqual(self.write(self.modified(self.start,status="completed")),0)
         active = self.modified(self.start,status="active")
-        self.assertEqual(self.write(active),1)
+        self.assertEqual(self.write(active, lifecycle_authority=True),1)
         for changed in (dict(status="scheduled"),dict(due=140),dict(provenance='{"rewritten":true}')):
             self.assertEqual(self.write(self.modified(active, **changed)),0)
         complete = self.modified(active,status="completed")
-        self.assertEqual(self.write(complete),1)
+        self.assertEqual(self.write(complete),0)
+        self.assertEqual(self.write(complete, lifecycle_authority=True),1)
         self.assertEqual(self.write(active),0)
         self.assertEqual(self.db.execute("SELECT * FROM world_director_schedule").fetchone(), complete)
 
+
+    def test_raw_writer_cannot_activate_complete_or_create_lifecycle(self):
+        for state in ("active", "completed"):
+            self.assertEqual(self.write(self.modified(self.start, status=state)), 0)
+            self.db.execute("INSERT OR IGNORE INTO entities(id,kind,created_world_tick) VALUES "
+                            "('orphan','world_director_schedule',100)")
+            self.assertEqual(self.write(self.modified(self.start, id="orphan", status=state)), 0)
+            self.assertEqual(self.write(self.modified(self.start, id="orphan", status=state),
+                                        lifecycle_authority=True), 0)
+        self.assertEqual(self.db.execute("SELECT status FROM world_director_schedule").fetchall(),
+                         [("scheduled",)])
 
     def unlock_writer(self):
         body = STORE.read_text(encoding="utf-8").split("bool FOGSQLiteWorldStore::UpsertContentUnlockState(", 1)[1]

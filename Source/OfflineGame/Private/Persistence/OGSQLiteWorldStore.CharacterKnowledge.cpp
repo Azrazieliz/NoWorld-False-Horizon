@@ -449,6 +449,7 @@ bool FOGSQLiteWorldStore::UpsertNpcPromotionState(
         "entity_id, simulation_tier_content_id, promoted_world_tick, reason_event_id, presentation_package_state_json"
         ") SELECT ?1, ?2, ?3, ?4, ?5 "
         "WHERE EXISTS (SELECT 1 FROM entities n WHERE n.id = ?1 "
+        "AND n.kind = 'npc' COLLATE NOCASE "
         "AND typeof(n.created_world_tick) = 'integer' "
         "AND n.created_world_tick >= 0 AND n.created_world_tick <= ?3) "
         "AND (?4 IS NULL OR EXISTS (SELECT 1 FROM world_events e WHERE e.event_id = ?4 "
@@ -484,7 +485,7 @@ bool FOGSQLiteWorldStore::UpsertNpcPromotionState(
     if (!bSucceeded)
     {
         OutError = bStepped
-            ? TEXT("NPC promotion cannot predate the entity, its reason, or retained promotion history.")
+            ? TEXT("NPC promotion requires its canonical NPC and cannot predate the entity, reason, or retained history.")
             : LastError(TEXT("Upsert NPC promotion"));
     }
     sqlite3_finalize(Statement);
@@ -509,8 +510,9 @@ bool FOGSQLiteWorldStore::TryReadNpcPromotionState(
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
-        "SELECT simulation_tier_content_id, promoted_world_tick, reason_event_id, presentation_package_state_json "
-        "FROM npc_promotion_state WHERE entity_id = ?;";
+        "SELECT p.simulation_tier_content_id, p.promoted_world_tick, p.reason_event_id, p.presentation_package_state_json, "
+        "n.kind, n.created_world_tick "
+        "FROM npc_promotion_state AS p JOIN entities AS n ON n.id = p.entity_id WHERE p.entity_id = ?;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -528,7 +530,16 @@ bool FOGSQLiteWorldStore::TryReadNpcPromotionState(
     const int32 Step = sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
-        bOutFound = true;
+        if (FName(*CharacterColumnText(Statement, 4)) != TEXT("npc") ||
+            sqlite3_column_type(Statement, 1) != SQLITE_INTEGER ||
+            sqlite3_column_type(Statement, 5) != SQLITE_INTEGER ||
+            sqlite3_column_int64(Statement, 5) < 0 ||
+            sqlite3_column_int64(Statement, 1) < sqlite3_column_int64(Statement, 5))
+        {
+            OutError = TEXT("Stored NPC promotion does not match canonical NPC identity or chronology.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
         OutState.EntityId = EntityId;
         OutState.SimulationTierId = FOGContentId(CharacterColumnText(Statement, 0));
         OutState.PromotedWorldTick = sqlite3_column_int64(Statement, 1);
@@ -541,6 +552,7 @@ bool FOGSQLiteWorldStore::TryReadNpcPromotionState(
             sqlite3_finalize(Statement);
             return false;
         }
+        bOutFound = true;
     }
     else if (Step != SQLITE_DONE)
     {

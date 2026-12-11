@@ -1,4 +1,5 @@
 #include "Runtime/OGFoundationStrategicRuntime.h"
+#include "Runtime/OGCanonicalClockRuntime.h"
 #include "Combat/OGDiagnosticGacha.h"
 #include "Persistence/OGSQLiteWorldStore.h"
 
@@ -161,18 +162,23 @@ bool FOGFoundationStrategicDueReplayTest::RunTest(const FString&)
     TestTrue(TEXT("The rejected activation preserves the canonical due schedule"),
         Fixture.Store.TryReadWorldDirectorSchedule(Schedule.ScheduleId, bStillScheduled, Pending, Error) &&
         bStillScheduled && Pending.Status == FName(TEXT("scheduled")));
-    TestTrue(TEXT("Director activates due content"), FOGWorldDirectorService(Fixture.Store).ActivateDueContent(Schedule.ScheduleId, 30, Error));
+    TestFalse(TEXT("Public Director activation cannot bypass the clock"),
+        FOGWorldDirectorService(Fixture.Store).ActivateDueContent(Schedule.ScheduleId, 30, Error));
+    FOGCanonicalClockPolicy Policy;
+    Policy.PolicyId = TEXT("test.strategy_clock"); Policy.Version = 1; Policy.RateDenominator = 1;
+    Policy.WorldRateNumerator = 2; Policy.RulerRateNumerator = 1; Policy.OfflineRateNumerator = 1;
+    Policy.TurnLocalRateDivisor = 2; Policy.MaxDueActionsPerPump = 4;
+    Policy.CalendarId = FOGContentId(TEXT("test:calendar.strategy")); Policy.LocalTicksPerDay = 1; Policy.DaysPerMonth = 1;
+    FOGCanonicalClockRuntime Clock(Fixture.Store);
+    Runtime.RegisterClockResolvers(Clock);
+    if (!TestTrue(TEXT("Clock activates and resolves the issued Project"),
+            Clock.LoadOrCreate(Policy, 0, Error) &&
+            Clock.RegisterDueAction(Schedule.ScheduleId, Runtime.DueResolverKey(), Owner, 0, 0, false, false, Error) &&
+            Clock.CatchupOffline(30, Error))) return false;
     bool bFound = false;
-    const FOGEntityId PersistedScheduleId = Schedule.ScheduleId;
-    if (!TestTrue(TEXT("Read activated canonical schedule"), Fixture.Store.TryReadWorldDirectorSchedule(PersistedScheduleId, bFound, Schedule, Error))) return false;
-    if (!TestTrue(TEXT("Activated schedule exists"), bFound)) return false;
-    FString Outcome;
-    const bool bFirstResolved = FOGFoundationStrategicRuntime::ResolveDueAction(Fixture.Store, Schedule, 30, true, Outcome, Error);
-    TestTrue(TEXT("First due callback completes canonical Project"), bFirstResolved);
-    if (!bFirstResolved) AddError(Error);
     TArray<FOGReportRecord> Before, After;
     Fixture.Store.ListReportsByOwner(Owner, Before, Error);
-    TestTrue(TEXT("Crash retry is accepted idempotently"), FOGFoundationStrategicRuntime::ResolveDueAction(Fixture.Store, Schedule, 31, true, Outcome, Error));
+    TestTrue(TEXT("Repeated catch-up is accepted idempotently"), Clock.CatchupOffline(31, Error));
     Fixture.Store.ListReportsByOwner(Owner, After, Error);
     TestEqual(TEXT("Retry emits no duplicate completion Report"), After.Num(), Before.Num());
     FOGProjectRecord Project;

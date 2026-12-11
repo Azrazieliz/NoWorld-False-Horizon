@@ -289,6 +289,25 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
     }
     else if (C.CounterpartyId.IsValid())
     { Error=TEXT("This definition has no counterparty operation."); return false; }
+    if (D.RequiredCraftFacilityLocationId.IsValid())
+    {
+        bool AtSite=false, SiteFound=false;
+        FOGWorldPresenceRecord Presence;
+        FOGLocationRecord Site;
+        if (!Store.TryReadWorldPresence(C.CounterpartyId,AtSite,Presence,Error) ||
+            !Store.TryReadLocation(D.RequiredCraftFacilityLocationId,SiteFound,Site,Error)) return false;
+        if (!AtSite || Presence.EntityId!=C.CounterpartyId || Presence.LocationId!=D.RequiredCraftFacilityLocationId ||
+            Presence.UpdatedWorldTick<0 || Presence.UpdatedWorldTick>Tick || !Presence.LocalPosition.IsFinite() ||
+            !SiteFound || Site.LocationId!=D.RequiredCraftFacilityLocationId ||
+            Site.LatestGeometryWorldTick<0 || Site.LatestGeometryWorldTick>Tick || !Site.bPhysicallyAccessible)
+            Out.MissingRequirements.Add(TEXT("The required physical crafting station is not available at its authored site."));
+        else
+        {
+            Out.CraftFacilityLocationId=Site.LocationId;
+            AppendObjectServicePart(Quote,Site.LocationId.ToString());
+            AppendObjectServicePart(Quote,LexToString(Site.LatestGeometryWorldTick));
+        }
+    }
     if (D.RestoreHealthBps>0)
     {
         if (!C.HealthRecipientId.IsValid())
@@ -565,9 +584,20 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
     }
     for (const auto& Output:D.Outputs)
     {
-        const auto* ObjectDefinition=ResolveObject(Output.ObjectId,Error); if (!ObjectDefinition) return false;
-        for (const auto& Value:{Output.ObjectId.ToString(),ObjectDefinition->InitialRankId.ToString(),ObjectDefinition->InitialQualityId.ToString(),
-            ObjectDefinition->InitialDurabilityJson,ObjectDefinition->InitialEvolutionJson}) AppendObjectServicePart(Quote,Value);
+        const auto* Spec=ResolveObject(Output.ObjectId,Error);
+        if (!Spec) return false;
+        if (Spec->DefinitionId!=Output.ObjectId)
+        { Error=TEXT("Craft output resolved to a different authored object."); return false; }
+        FOGItemInstanceRecord Archetype;
+        Archetype.DefinitionId=Spec->DefinitionId;
+        Archetype.OwnerEntityId=Party(C,Output.To);
+        Archetype.CurrentRankId=Spec->InitialRankId;
+        Archetype.QualityId=Spec->InitialQualityId;
+        Archetype.DurabilityStateJson=Spec->InitialDurabilityJson;
+        Archetype.EvolutionStateJson=Spec->InitialEvolutionJson;
+        for (const auto& Value:{Archetype.DefinitionId.ToString(),Archetype.CurrentRankId.ToString(),Archetype.QualityId.ToString(),
+            Archetype.DurabilityStateJson,Archetype.EvolutionStateJson}) AppendObjectServicePart(Quote,Value);
+        Out.OutputArchetypes.Add(MoveTemp(Archetype));
     }
     Out.bCanApply=Out.MissingRequirements.IsEmpty(); Out.ConfirmationToken=ObjectActionStableDigest(Quote); return true;
 }
@@ -706,18 +736,16 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
         if (!Store.UpsertItemInstance(Subject,Tick,Error)) return Fail();
     }
     int32 Ordinal=0;
-    for (const auto& Output:D.Outputs)
+    for (int32 OutputIndex=0;OutputIndex<Fresh.Outputs.Num();++OutputIndex)
     {
-        const auto* Spec=ResolveObject(Output.ObjectId,Error); if (!Spec) return Fail();
+        const auto& Output=Fresh.Outputs[OutputIndex];
         for (int32 I=0;I<Output.InstanceCount;++I)
         {
-            FOGItemInstanceRecord Item; Item.ItemId=ObjectOutputId(RequestId,Ordinal++);
+            FOGItemInstanceRecord Item=Fresh.OutputArchetypes[OutputIndex];
+            Item.ItemId=ObjectOutputId(RequestId,Ordinal++);
             bool Exists=false; FName Kind; FString State; int64 Revision=0;
             if (!Store.TryReadEntity(Item.ItemId,Exists,Kind,State,Revision,Error)) return Fail();
             if (Exists) { Error=TEXT("Output identity already exists without this action's receipt."); return Fail(); }
-            Item.DefinitionId=Output.ObjectId; Item.OwnerEntityId=Party(Fresh.Context,Output.To);
-            Item.CurrentRankId=Spec->InitialRankId; Item.QualityId=Spec->InitialQualityId;
-            Item.DurabilityStateJson=Spec->InitialDurabilityJson; Item.EvolutionStateJson=Spec->InitialEvolutionJson;
             auto History=MakeShared<FJsonObject>(); History->SetStringField(TEXT("origin_object_action"),D.DefinitionId.ToString());
             History->SetStringField(TEXT("origin_event_id"),RequestId.ToString()); Item.HistoryStateJson=Write(History);
             if (!Store.UpsertItemInstance(Item,Tick,Error)) return Fail();
@@ -738,6 +766,8 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
     }
     if (Fresh.bGrantsPractice && !Store.UpsertEquipmentProficiency(Fresh.PracticeAfter,Error)) return Fail();
     auto Receipt=MakeShared<FJsonObject>();
+    if (Fresh.CraftFacilityLocationId.IsValid())
+        Receipt->SetStringField(TEXT("craft_facility_location_id"),Fresh.CraftFacilityLocationId.ToString());
     if (Fresh.RecipeKnowledgeSourceEventId.IsValid())
     {
         Receipt->SetStringField(TEXT("recipe_discovery_id"),D.RequiredRecipeDiscoveryId.ToString());
@@ -812,6 +842,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
     Event.PrimaryEntity=Fresh.Context.RulerId; Event.bChronicleEligible=true; Event.PayloadJson=Write(Receipt);
     if (Fresh.Context.CounterpartyId.IsValid()) Event.RelatedEntities.Add(Fresh.Context.CounterpartyId);
     if (Fresh.OfferId.IsValid()) Event.RelatedEntities.AddUnique(Fresh.OfferId);
+    if (Fresh.CraftFacilityLocationId.IsValid()) Event.RelatedEntities.AddUnique(Fresh.CraftFacilityLocationId);
     for (const auto& I:Fresh.Inputs) Event.RelatedEntities.AddUnique(I.Item.ItemId);
     for (const auto& Id:TransferredItems) Event.RelatedEntities.AddUnique(Id);
     for (const auto& Id:CreatedItems) Event.RelatedEntities.AddUnique(Id);

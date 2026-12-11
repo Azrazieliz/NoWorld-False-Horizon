@@ -185,7 +185,8 @@ public:
         const FOGEntityId&, TArray<FOGJunctionRecord>&, FString&) const override;
     virtual bool UpsertWorldDirectorSchedule(
         const FOGWorldDirectorScheduleRecord&, int64, FString&,
-        const FOGEntityId& DelayReceiptId = FOGEntityId()) override;
+        const FOGEntityId& DelayReceiptId = FOGEntityId(),
+        const FOGDirectorLifecycleWriteAuthority* LifecycleAuthority = nullptr) override;
     virtual bool TryReadWorldDirectorSchedule(
         const FOGEntityId&, bool&, FOGWorldDirectorScheduleRecord&, FString&) const override;
     virtual bool ListWorldDirectorSchedulesByContent(
@@ -418,6 +419,8 @@ public:
     virtual const FString& GetDatabasePath() const override { return DatabasePath; }
 
 private:
+    bool DecodeWorldEventRow(sqlite3_stmt* Statement, const FOGEntityId& EventId, int32 FirstColumn,
+        FOGWorldEvent& OutEvent, FString& OutError) const;
     bool TryReadDataVersion(int64& OutVersion) const;
     bool OwnsOpenedWorldFile(FString& OutError) const;
     bool OpenInternal(const FString& AbsoluteDatabasePath, bool bAllowCreate, FString& OutError);

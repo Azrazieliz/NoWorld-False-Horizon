@@ -86,10 +86,9 @@ bool FOGWorldBodyArrivalReplayTest::RunTest(const FString&)
     TestFalse(TEXT("A future schedule cannot activate"), Runtime.ActivateDue(*F.Definition, Before, 9, F.Error));
     auto RawActive = F.Schedule;
     RawActive.Status = TEXT("active");
-    if (!F.Store.BeginTransaction(F.Error) || !F.Store.UpsertWorldDirectorSchedule(RawActive, 10, F.Error))
-        return false;
-    TestFalse(TEXT("A raw active row cannot authorize native movement"),
-        Runtime.Read(*F.Definition, F.Entity, 10, Active, F.Error));
+    if (!F.Store.BeginTransaction(F.Error)) return false;
+    TestFalse(TEXT("The raw store cannot publish Director activation, even inside a transaction"),
+        F.Store.UpsertWorldDirectorSchedule(RawActive, 10, F.Error));
     auto ForgedCheckpoint = Before;
     ForgedCheckpoint.Schedule = RawActive;
     bool ForgedChange = false;

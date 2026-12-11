@@ -1726,6 +1726,42 @@ bool FOGSQLiteWorldStore::AppendWorldEvent(const FOGWorldEvent& Event, FString& 
     return bSucceeded;
 }
 
+bool FOGSQLiteWorldStore::DecodeWorldEventRow(
+    sqlite3_stmt* Statement, const FOGEntityId& EventId, int32 FirstColumn,
+    FOGWorldEvent& OutEvent, FString& OutError) const
+{
+    if (!OGSQLiteExactInteger::IsExact(Statement, FirstColumn + 1) ||
+        !OGSQLiteExactInteger::InRange(Statement, FirstColumn + 5, 0, 1))
+    {
+        OutError = TEXT("Stored world event contains a noncanonical clock or Chronicle flag.");
+        return false;
+    }
+
+    FOGWorldEvent Event;
+    Event.EventId = EventId;
+    Event.EventType = FName(*ColumnText(Statement, FirstColumn));
+    Event.WorldTick = sqlite3_column_int64(Statement, FirstColumn + 1);
+    const FString PrimaryText = ColumnText(Statement, FirstColumn + 2);
+    if (!PrimaryText.IsEmpty())
+    {
+        FGuid Guid;
+        if (!FGuid::Parse(PrimaryText, Guid))
+        {
+            OutError = TEXT("Stored world event has an invalid primary entity ID.");
+            return false;
+        }
+        Event.PrimaryEntity = FOGEntityId(Guid);
+    }
+
+    if (!ParseRelatedEntitiesJson(ColumnText(Statement, FirstColumn + 3), Event.RelatedEntities, OutError))
+        return false;
+
+    Event.PayloadJson = ColumnText(Statement, FirstColumn + 4);
+    Event.bChronicleEligible = sqlite3_column_int(Statement, FirstColumn + 5) != 0;
+    OutEvent = MoveTemp(Event);
+    return true;
+}
+
 bool FOGSQLiteWorldStore::TryReadWorldEvent(
     const FOGEntityId& EventId,
     bool& bOutFound,
@@ -1780,70 +1816,9 @@ bool FOGSQLiteWorldStore::TryReadWorldEvent(
             Statement);
     if (Step == SQLITE_ROW)
     {
-        if (!OGSQLiteExactInteger::IsExact(Statement, 1) ||
-            !OGSQLiteExactInteger::InRange(Statement, 5, 0, 1))
-        {
-            OutError = TEXT("Stored world event contains a noncanonical clock or Chronicle flag.");
-            sqlite3_finalize(Statement);
-            return false;
-        }
-
-        OutEvent.EventId =
-            EventId;
-        OutEvent.EventType =
-            FName(
-                *ColumnText(
-                    Statement,
-                    0));
-        OutEvent.WorldTick =
-            sqlite3_column_int64(
-                Statement,
-                1);
-
-        const FString PrimaryText =
-            ColumnText(
-                Statement,
-                2);
-        if (!PrimaryText.IsEmpty())
-        {
-            FGuid Guid;
-            if (!FGuid::Parse(
-                    PrimaryText,
-                    Guid))
-            {
-                OutError =
-                    TEXT("Stored world event has an invalid primary entity ID.");
-                sqlite3_finalize(
-                    Statement);
-                return false;
-            }
-            OutEvent.PrimaryEntity =
-                FOGEntityId(
-                    Guid);
-        }
-
-        if (!ParseRelatedEntitiesJson(
-                ColumnText(
-                    Statement,
-                    3),
-                OutEvent.RelatedEntities,
-                OutError))
-        {
-            sqlite3_finalize(
-                Statement);
-            return false;
-        }
-
-        OutEvent.PayloadJson =
-            ColumnText(
-                Statement,
-                4);
-        OutEvent.bChronicleEligible =
-            sqlite3_column_int(
-                Statement,
-                5) != 0;
-        bOutFound =
-            true;
+        bOutFound = DecodeWorldEventRow(Statement, EventId, 0, OutEvent, OutError);
+        sqlite3_finalize(Statement);
+        return bOutFound;
     }
     else if (Step != SQLITE_DONE)
     {
@@ -1871,170 +1846,9 @@ bool FOGSQLiteWorldStore::ListWorldEvents(
     OutEvents.Reset();
     OutError.Reset();
 
-    if (Limit <= 0 ||
-        Limit > 1000)
-    {
-        OutError =
-            TEXT("World-event list limit must be between 1 and 1000.");
-        return false;
-    }
-
-    FString Sql =
-        TEXT("SELECT event_id FROM world_events WHERE 1=1 ");
-    if (EntityFilter.IsValid())
-    {
-        Sql +=
-            TEXT("AND (primary_entity_id = ? OR related_entities_json LIKE ?) ");
-    }
-    if (!EventTypeFilter.IsNone())
-    {
-        Sql +=
-            TEXT("AND event_type = ? ");
-    }
-    if (bChronicleOnly)
-    {
-        Sql +=
-            TEXT("AND chronicle_eligible = 1 ");
-    }
-    Sql +=
-        TEXT("ORDER BY world_tick DESC, event_id DESC LIMIT ?;");
-
-    sqlite3_stmt* Statement = nullptr;
-    FTCHARToUTF8 SqlUtf8(
-        *Sql);
-    if (sqlite3_prepare_v2(
-            Database,
-            SqlUtf8.Get(),
-            -1,
-            &Statement,
-            nullptr) != SQLITE_OK)
-    {
-        OutError =
-            LastError(
-                TEXT("Prepare world-event list"));
-        return false;
-    }
-
-    int32 BindIndex = 1;
-    if (EntityFilter.IsValid())
-    {
-        if (!BindText(
-                Statement,
-                BindIndex++,
-                EntityFilter.ToString()) ||
-            !BindText(
-                Statement,
-                BindIndex++,
-                FString::Printf(
-                    TEXT("%%\"%s\"%%"),
-                    *EntityFilter.ToString())))
-        {
-            OutError =
-                LastError(
-                    TEXT("Bind world-event entity filter"));
-            sqlite3_finalize(
-                Statement);
-            return false;
-        }
-    }
-
-    if (!EventTypeFilter.IsNone())
-    {
-        if (!BindText(
-                Statement,
-                BindIndex++,
-                EventTypeFilter.ToString()))
-        {
-            OutError =
-                LastError(
-                    TEXT("Bind world-event type filter"));
-            sqlite3_finalize(
-                Statement);
-            return false;
-        }
-    }
-
-    if (sqlite3_bind_int(
-            Statement,
-            BindIndex,
-            Limit) != SQLITE_OK)
-    {
-        OutError =
-            LastError(
-                TEXT("Bind world-event list limit"));
-        sqlite3_finalize(
-            Statement);
-        return false;
-    }
-
-    TArray<FOGEntityId> EventIds;
-    while (true)
-    {
-        const int32 Step =
-            sqlite3_step(
-                Statement);
-        if (Step == SQLITE_DONE)
-        {
-            break;
-        }
-        if (Step != SQLITE_ROW)
-        {
-            OutError =
-                LastError(
-                    TEXT("Read world-event list"));
-            sqlite3_finalize(
-                Statement);
-            return false;
-        }
-
-        const FString EventText =
-            ColumnText(
-                Statement,
-                0);
-        FGuid Guid;
-        if (!FGuid::Parse(
-                EventText,
-                Guid))
-        {
-            OutError =
-                TEXT("World-event list contains an invalid event ID.");
-            sqlite3_finalize(
-                Statement);
-            return false;
-        }
-        EventIds.Add(
-            FOGEntityId(
-                Guid));
-    }
-    sqlite3_finalize(
-        Statement);
-
-    for (const FOGEntityId& EventId :
-         EventIds)
-    {
-        bool bFound = false;
-        FOGWorldEvent Event;
-        if (!TryReadWorldEvent(
-                EventId,
-                bFound,
-                Event,
-                OutError) ||
-            !bFound)
-        {
-            if (OutError.IsEmpty())
-            {
-                OutError =
-                    TEXT("World event disappeared during list read.");
-            }
-            OutEvents.Reset();
-            return false;
-        }
-        OutEvents.Add(
-            MoveTemp(
-                Event));
-    }
-
-    return true;
+    FOGWorldEventCursor Next;
+    return ListWorldEventsPage(EntityFilter, EventTypeFilter, bChronicleOnly, Limit,
+        FOGWorldEventCursor(), OutEvents, Next, OutError);
 }
 
 bool FOGSQLiteWorldStore::BackupTo(const FString& AbsoluteBackupPath, FString& OutError)

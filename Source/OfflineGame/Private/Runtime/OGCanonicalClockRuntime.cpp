@@ -629,8 +629,8 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
         }
         if (Entry.Schedule.Status == FName(TEXT("scheduled")))
         {
-            if (!Director.ActivateDueContent(Entry.Action.ScheduleId, State.CurrentWorldTick, OutError,
-                Entry.Action.bDeferredUntilActive)) return Rollback();
+            if (!Director.ActivateDueContentWithAuthority(Entry.Action.ScheduleId, State.CurrentWorldTick, OutError,
+                Entry.Action.bDeferredUntilActive, Entry.Action.ResolverKey, false)) return Rollback();
             Entry.Schedule.Status = FName(TEXT("active"));
         }
         FOGWorldEvent Activation;
