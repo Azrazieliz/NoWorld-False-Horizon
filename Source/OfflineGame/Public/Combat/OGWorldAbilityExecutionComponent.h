@@ -72,13 +72,14 @@ class OFFLINEGAME_API AOGNativeWorldProjectile : public AActor
     GENERATED_BODY()
 public:
     AOGNativeWorldProjectile();
-    bool InitializeAcceptedStep(UOGWorldAbilityExecutionComponent* Source,const FOGEntityId& Cast,int32 Step,
-        const FOGWorldAbilityStep& Specification,const FVector& Direction,FString& Error);
     virtual void Tick(float DeltaSeconds) override;
     bool CaptureCheckpoint(FOGNativeProjectileCheckpoint& Out) const;
     bool RestoreCheckpoint(const FOGNativeProjectileCheckpoint& State,FString& Error);
     void SetAcceptedRemainingLife(float Seconds);
 private:
+    friend class UOGWorldAbilityExecutionComponent;
+    bool InitializeAcceptedStep(UOGWorldAbilityExecutionComponent* Source,const FOGEntityId& Cast,int32 Step,
+        const FOGWorldAbilityStep& Specification,const FVector& Direction,FString& Error);
     UPROPERTY() TObjectPtr<USphereComponent> Collision;
     UPROPERTY() TObjectPtr<UStaticMeshComponent> Visual;
     UPROPERTY() TObjectPtr<UProjectileMovementComponent> Movement;
@@ -101,7 +102,6 @@ public:
     UOGWorldAbilityExecutionComponent();
     UPROPERTY(VisibleInstanceOnly,BlueprintReadOnly) FString Status;
     bool BeginNativeAction(const FOGResolvedCombatAction& Root,bool FromCanonicalAI,FString& Error);
-    bool CommitProjectileContact(const FOGEntityId& Cast,int32 Step,AActor* Contact,FString& Error);
     bool HasActiveCast() const { return ActiveCast.IsValid(); }
     FOGEntityId GetActiveCastId() const { return ActiveCast; }
     void CancelActiveCast();
@@ -138,6 +138,9 @@ private:
     TArray<FAcceptedNativePart> SourceParts;
     friend struct FOGNativeCombatExecutionTestAccess;
     friend class UOGGameCoreSubsystem;
+    friend class AOGNativeWorldProjectile;
+    bool CommitProjectileContact(const AOGNativeWorldProjectile* Projectile,const FOGEntityId& Cast,int32 Step,
+        AActor* Contact,FString& Error);
     bool ResumePreparedRecoveredCast(const FOGEntityId& Cast,FString& Error);
     void PausePreparedRecoveredCast();
     struct FPendingWorldStart

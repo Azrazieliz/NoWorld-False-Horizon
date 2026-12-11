@@ -158,7 +158,7 @@ void AOGNativeWorldProjectile::OnPhysicalHit(UPrimitiveComponent*,AActor* Other,
     if (Source.IsValid())
     {
         FString Error;
-        Source->CommitProjectileContact(CastId,StepIndex,Other,Error);
+        Source->CommitProjectileContact(this,CastId,StepIndex,Other,Error);
     }
     Destroy();
 }
@@ -696,11 +696,19 @@ bool UOGWorldAbilityExecutionComponent::CommitContacts(int32 Step,const TArray<F
     if (ActiveCast==ExpectedCast && BattleId==ExpectedBattle) Completed.Add(Step);
     return true;
 }
-bool UOGWorldAbilityExecutionComponent::CommitProjectileContact(const FOGEntityId& Cast,int32 Step,AActor* Contact,FString& Error)
+bool UOGWorldAbilityExecutionComponent::CommitProjectileContact(const AOGNativeWorldProjectile* Projectile,
+    const FOGEntityId& Cast,int32 Step,AActor* Contact,FString& Error)
 {
     if (Cast!=ActiveCast || Completed.Contains(Step) || !Specification.Steps.IsValidIndex(Step)) return false;
     if (!IsAcceptedBodyCurrent())
     { CancelActiveCast(); return false; }
+    // Only the exact native projectile issued (or rehydrated) by this runner
+    // can deliver its assigned accepted cast/step through this private edge.
+    if (!IsValid(Projectile) || Projectile->Source.Get()!=this || Projectile->CastId!=Cast ||
+        Projectile->StepIndex!=Step || Specification.Steps[Step].Delivery!=EOGWorldAbilityDelivery::Projectile ||
+        !SpawnedProjectiles.Contains(Step) ||
+        !Projectiles.ContainsByPredicate([Projectile](const auto& P){return P.Get()==Projectile;}))
+    { Error=TEXT("Projectile contact does not own its issued physical cast step."); return false; }
     // A physical projectile collision does not bypass the same canonical
     // recipient/skill rules used by direct, sphere and melee World contacts.
     // A wall, friendly actor or invalid target consumes the actual impact,

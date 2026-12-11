@@ -293,6 +293,9 @@ private:
     void HandleGachaEvents(const TArray<FOGWorldEvent>& Events);
     void BuildRoster();
     void ResetTurnFormationEditor();
+    void ReleaseTurnFormationArtwork();
+    TArray<TWeakObjectPtr<UImage>> LeasedTurnFormationArtwork;
+    TArray<TUniquePtr<FOGDefinitionConsumerLease>> TurnFormationArtworkLeases;
     void BuildTurnFormationEditor(const UOGGate12RulerSessionSubsystem& Session);
     void BuildRulerCommandLoadout(const UOGGate12RulerSessionSubsystem& Session);
     void HandleTurnFormationAction(const FString& Action, UOGGate12RulerSessionSubsystem& Session);

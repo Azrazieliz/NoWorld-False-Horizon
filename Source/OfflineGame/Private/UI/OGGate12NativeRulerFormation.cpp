@@ -2,6 +2,7 @@
 
 #include "Blueprint/WidgetTree.h"
 #include "Combat/OGTurnBattle.h"
+#include "Content/OGDefinitionLibrary.h"
 #include "Combat/OGRulerTurnCommand.h"
 #include "Components/EditableTextBox.h"
 #include "Components/Image.h"
@@ -56,8 +57,17 @@ FOGTurnFormationPreset NewFormation(const FOGTurnFormationPresets& Library)
 }
 }
 
+void UOGGate12NativeRulerWidget::ReleaseTurnFormationArtwork()
+{
+    for (const auto& Image:LeasedTurnFormationArtwork)
+        if (auto* Widget=Image.Get()) Widget->SetBrush(FSlateBrush());
+    LeasedTurnFormationArtwork.Reset();
+    TurnFormationArtworkLeases.Reset();
+}
+
 void UOGGate12NativeRulerWidget::ResetTurnFormationEditor()
 {
+    ReleaseTurnFormationArtwork();
     bTurnFormationOpen = false;
     FormationRuler = FOGEntityId();
     FormationLibrary = FOGTurnFormationPresets();
@@ -108,6 +118,28 @@ void UOGGate12NativeRulerWidget::BuildTurnFormationEditor(const UOGGate12RulerSe
     const bool bSafeArt = !FOGPlayerProfileSettingsService::Load(FOGPlayerProfileSettingsService::DefaultProfilePath(),
         Profile, ProfileError) || Profile.bSfwPresentation;
 
+    const auto LoadArtwork=[this,bSafeArt](const FOGGate12CharacterVisualEntry& Entry,
+        const FFormationCandidate& Owner,TUniquePtr<FOGDefinitionConsumerLease>& Lease)->UTexture2D*
+    {
+        const auto& Artwork=bSafeArt?Entry.ApprovedSfwArtwork2D:Entry.OriginalArtwork2D;
+        if (Artwork.IsNull()) return nullptr;
+        const FSoftObjectPath TexturePath=Artwork.ToSoftObjectPath();
+        if (auto* Library=UOGDefinitionLibrary::Get())
+            if (auto* Published=Cast<UOGGate12CharacterVisualCatalog>(
+                    Library->Resolve(TEXT("character_visual"),Owner.Version)))
+            {
+                const auto* GI=GetGameInstance();
+                const auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+                if (!Core || Published->Entries.Num()!=1 || &Published->Entries[0]!=&Entry ||
+                    Entry.IdentityId!=Owner.Identity || Entry.VersionId!=Owner.Version) return nullptr;
+                FString Error;
+                Lease=Library->AcquireConsumer(TEXT("character_visual"),Owner.Version,Published,
+                    Core->GetOptionalPackageHost(),Error);
+                if (!Lease || !Lease->ValidateAsset(TexturePath,Error)) return nullptr;
+            }
+        auto* Texture=Artwork.LoadSynchronous();
+        return Texture && FSoftObjectPath(Texture)==TexturePath?Texture:nullptr;
+    };
     auto* Grid = WidgetTree->ConstructWidget<UUniformGridPanel>();
     Grid->SetSlotPadding(FMargin(2.f));
     Grid->SetMinDesiredSlotWidth(68.f);
@@ -143,11 +175,16 @@ void UOGGate12NativeRulerWidget::BuildTurnFormationEditor(const UOGGate12RulerSe
         if (Owner && VisualCatalog)
             if (const auto* Entry = VisualCatalog->FindExact(Owner->Identity, Owner->Version))
             {
-                const auto& Artwork = bSafeArt ? Entry->ApprovedSfwArtwork2D : Entry->OriginalArtwork2D;
-                if (auto* Texture = Artwork.LoadSynchronous())
+                TUniquePtr<FOGDefinitionConsumerLease> Lease;
+                if (auto* Texture = LoadArtwork(*Entry,*Owner,Lease))
                 {
                     auto* Portrait = WidgetTree->ConstructWidget<UImage>();
                     Portrait->SetBrushFromTexture(Texture, false);
+                    if (Lease)
+                    {
+                        LeasedTurnFormationArtwork.Add(Portrait);
+                        TurnFormationArtworkLeases.Add(MoveTemp(Lease));
+                    }
                     auto* Crop = WidgetTree->ConstructWidget<USizeBox>();
                     Crop->SetWidthOverride(54.f);
                     Crop->SetHeightOverride(65.f);

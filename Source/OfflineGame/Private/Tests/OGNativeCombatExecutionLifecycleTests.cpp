@@ -25,6 +25,8 @@ struct FOGNativeCombatExecutionTestAccess
     }
     static void LoseMotion(UOGWorldAbilityExecutionComponent& R)
     { R.bTracksSourceMotion=true; R.bSourceMotionFinished=false; R.SourceMotion.Reset(); }
+    static bool AttemptUnissuedProjectileContact(UOGWorldAbilityExecutionComponent& R,const FOGEntityId& Cast,FString& Error)
+    { return R.CommitProjectileContact(nullptr,Cast,0,nullptr,Error); }
     static bool BodyCurrent(const UOGWorldAbilityExecutionComponent& R) { return R.IsAcceptedBodyCurrent(); }
     static FOGResolvedCombatAction Accepted(const UOGWorldAbilityExecutionComponent& R) { return R.Root; }
     static bool OwnsImpact(const UOGWorldAbilityExecutionComponent& R,const FOGResolvedCombatAction& Root,int32 Step)
@@ -130,7 +132,7 @@ bool FOGNativeCastStaleSourceMotionTest::RunTest(const FString&)
         FOGNativeCombatExecutionTestAccess::OwnsImpact(*Runner,Accepted,0));
     FOGWorldActionState Action; Action.ActionId=TEXT("test:local_cast"); Actions->BeginAuthoredAction(Action);
     FString Error; const auto Cast=Runner->GetActiveCastId();
-    TestFalse(TEXT("Physical callback cannot apply a lost source contact"),Runner->CommitProjectileContact(Cast,0,nullptr,Error));
+    TestFalse(TEXT("Physical callback cannot apply a lost source contact"),FOGNativeCombatExecutionTestAccess::AttemptUnissuedProjectileContact(*Runner,Cast,Error));
     TestFalse(TEXT("Interrupted local receipt is released"),Runner->HasActiveCast());
     TestFalse(TEXT("Interrupted traversal state is released"),Actions->HasActiveAction());
     return true;
@@ -208,7 +210,7 @@ bool FOGNativeCastFinishedRigReplacementTest::RunTest(const FString&)
         TestFalse(Case+TEXT(": replacement invalidates finished cast ownership"),
             FOGNativeCombatExecutionTestAccess::BodyCurrent(*Runner));
         TestFalse(Case+TEXT(": old physical callback cannot commit"),
-            Runner->CommitProjectileContact(Cast,0,nullptr,Error));
+            FOGNativeCombatExecutionTestAccess::AttemptUnissuedProjectileContact(*Runner,Cast,Error));
         TestFalse(Case+TEXT(": old cast receipt is released"),Runner->HasActiveCast());
         TestFalse(Case+TEXT(": old recovery traversal ends"),Actions->HasActiveAction());
         TestTrue(Case+TEXT(": old projectile is destroyed"),Projectile->IsActorBeingDestroyed());

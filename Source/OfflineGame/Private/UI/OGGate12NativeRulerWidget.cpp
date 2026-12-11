@@ -692,6 +692,7 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
 {
     ON_SCOPE_EXIT { if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this); };
 
+    ReleaseTurnFormationArtwork();
     if (!Content) return;
     RosterGrid = nullptr;
     TerritoryMapWidget = nullptr;
