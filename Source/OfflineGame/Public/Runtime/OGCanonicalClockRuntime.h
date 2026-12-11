@@ -4,6 +4,7 @@
 #include "Persistence/OGWorldStore.h"
 #include "Runtime/OGCanonicalClockState.h"
 #include "World/OGWorldDirectorService.h"
+#include "World/OGWorldTimeService.h"
 
 enum class EOGCanonicalClockMode : uint8 { World, Ruler };
 
@@ -24,6 +25,8 @@ struct OFFLINEGAME_API FOGCanonicalClockPolicy
 
     static bool LoadJsonFile(const FString& Path, FOGCanonicalClockPolicy& OutPolicy, FString& OutError);
     bool Validate(FString& OutError) const;
+    /** Resolve only this policy's exact authored calendar identity. */
+    FOGCalendarElapsedResolver MakeCalendarElapsedResolver() const;
 };
 
 /** Content resolver owns idempotent domain consequences and persisted Reports.

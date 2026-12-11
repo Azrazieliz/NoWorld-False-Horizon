@@ -218,18 +218,9 @@ FOGGachaBannerDefinition OGDiagnosticGacha::MakeBanner()
 
 FOGCalendarElapsedResolver OGDiagnosticGacha::MakeCalendarResolver()
 {
-    return [](const FOGCalendarElapsedQuery& Query, bool& bElapsed, FString& Error)
-    {
-        bElapsed = false;
-        if (Query.CalendarId != FOGContentId(TEXT("diagnostic:calendar.thirty_day")) ||
-            Query.DurationKind != FName(TEXT("month")) || Query.DurationCount != 1 ||
-            Query.EndLocalTick < Query.StartLocalTick)
-        { Error = TEXT("Diagnostic calendar cannot resolve this duration."); return false; }
-        const int64 Elapsed = Query.EndLocalTick - Query.StartLocalTick;
-        bElapsed = Query.bStrictlyMoreThan ? Elapsed > MonthTicks : Elapsed >= MonthTicks;
-        Error.Reset();
-        return true;
-    };
+    // Existing fixture only: one local tick per day, same thirty-day month.
+    return FOGWorldTimeService::MakeFixedDayCalendarResolver(
+        FOGContentId(TEXT("diagnostic:calendar.thirty_day")), 1, MonthTicks);
 }
 
 bool OGDiagnosticGacha::Project(IOGWorldStore& Store, const FOGEntityId& RulerId,

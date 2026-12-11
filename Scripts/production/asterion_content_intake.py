@@ -142,9 +142,17 @@ def stage(plan, library, trust, output, *, chunk_bytes=65536, runtime_identity=N
                        "inputs": plan["inputs"], "seed": plan["seed"], "budget": plan["budget"]}
             reply = session.request(request)
             binding = reply.get("inputBinding", {})
+            roles, native_digest = binding.get("roles"), binding.get("inputsDigest")
+            # Native binding projects only roles declared in its signed
+            # operation contract. Do not silently accept dropped host inputs;
+            # optional contract roles may still be injected by native binding.
             require(key(reply) == key(root) and reply.get("published") is False
                     and key(binding) == key(root) and binding.get("seed") == plan["seed"]
-                    and binding.get("inputsDigest") and isinstance(reply.get("invocation"), dict),
+                    and isinstance(binding.get("contract"),str) and binding["contract"].strip()
+                    and isinstance(roles,list) and all(isinstance(role,str) and role.strip() for role in roles)
+                    and len(roles)==len(set(roles)) and set(plan["inputs"])<=set(roles)
+                    and isinstance(native_digest,str) and re.fullmatch("[0-9a-f]{64}",native_digest)
+                    and isinstance(reply.get("invocation"), dict),
                     "Native invocation did not return exact retained candidate provenance")
 
             def route(handle):

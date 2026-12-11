@@ -45,6 +45,17 @@ public:
         FOGLocalTimeProjection& OutProjection,
         FString& OutError) const;
 
+    /** Binds one exact authored identity and fixed-day descriptor. Other
+     * calendar grammars may supply their own existing resolver callback. */
+    static FOGCalendarElapsedResolver MakeFixedDayCalendarResolver(
+        const FOGContentId& CalendarId, int64 LocalTicksPerDay, int64 DaysPerMonth);
+
+    /** Uses the current saved domain mapping; it does not reconstruct past rate/calendar revisions. */
+    bool HasCalendarDuration(
+        const FOGEntityId& TimeDomainId, int64 StartCanonicalWorldTick, int64 EndCanonicalWorldTick,
+        FName DurationKind, int32 DurationCount, bool bStrictlyMoreThan,
+        const FOGCalendarElapsedResolver& Resolver, bool& bOutElapsed, FString& OutError) const;
+
     bool HasStrictlyMoreThanCalendarDuration(
         const FOGEntityId& TimeDomainId,
         int64 StartCanonicalWorldTick,

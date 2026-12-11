@@ -134,6 +134,11 @@ bool FOGCanonicalClockPolicy::Validate(FString& OutError) const
     return true;
 }
 
+FOGCalendarElapsedResolver FOGCanonicalClockPolicy::MakeCalendarElapsedResolver() const
+{
+    return FOGWorldTimeService::MakeFixedDayCalendarResolver(CalendarId, LocalTicksPerDay, DaysPerMonth);
+}
+
 FOGEntityId FOGCanonicalClockRuntime::ClockEntityId()
 { return FOGEntityId(FGuid(0xC10C0400, 0xF0014000, 0x8A100000, 0x00000001)); }
 

@@ -233,6 +233,15 @@ bool FOGWorldTimeService::HasStrictlyMoreThanCalendarDuration(
     bool& bOutElapsed,
     FString& OutError) const
 {
+    return HasCalendarDuration(TimeDomainId, StartCanonicalWorldTick, EndCanonicalWorldTick,
+        DurationKind, DurationCount, true, Resolver, bOutElapsed, OutError);
+}
+
+bool FOGWorldTimeService::HasCalendarDuration(
+    const FOGEntityId& TimeDomainId, int64 StartCanonicalWorldTick, int64 EndCanonicalWorldTick,
+    FName DurationKind, int32 DurationCount, bool bStrictlyMoreThan,
+    const FOGCalendarElapsedResolver& Resolver, bool& bOutElapsed, FString& OutError) const
+{
     bOutElapsed = false;
     OutError.Reset();
 
@@ -285,11 +294,43 @@ bool FOGWorldTimeService::HasStrictlyMoreThanCalendarDuration(
         DurationKind;
     Query.DurationCount =
         DurationCount;
-    Query.bStrictlyMoreThan =
-        true;
+    Query.bStrictlyMoreThan = bStrictlyMoreThan;
 
     return Resolver(
         Query,
         bOutElapsed,
         OutError);
+}
+
+
+FOGCalendarElapsedResolver FOGWorldTimeService::MakeFixedDayCalendarResolver(
+    const FOGContentId& CalendarId, int64 LocalTicksPerDay, int64 DaysPerMonth)
+{
+    return [CalendarId, LocalTicksPerDay, DaysPerMonth](const FOGCalendarElapsedQuery& Query,
+        bool& bElapsed, FString& Error)
+    {
+        bElapsed = false;
+        Error.Reset();
+        if (!CalendarId.IsValid() || Query.CalendarId != CalendarId ||
+            LocalTicksPerDay <= 0 || DaysPerMonth <= 0 || Query.DurationCount <= 0 ||
+            Query.EndLocalTick < Query.StartLocalTick ||
+            (Query.DurationKind != TEXT("day") && Query.DurationKind != TEXT("month")))
+        {
+            Error = TEXT("The bound fixed-day calendar cannot resolve this duration.");
+            return false;
+        }
+
+        // Two signed local epochs can span the whole unsigned range. A
+        // duration larger than that range cannot have elapsed.
+        const uint64 Elapsed = static_cast<uint64>(Query.EndLocalTick) - static_cast<uint64>(Query.StartLocalTick);
+        const uint64 TicksPerDay = static_cast<uint64>(LocalTicksPerDay);
+        const uint64 DaysPerUnit = Query.DurationKind == TEXT("month") ? static_cast<uint64>(DaysPerMonth) : 1;
+        const uint64 Count = static_cast<uint64>(Query.DurationCount);
+        if (DaysPerUnit > MAX_uint64 / TicksPerDay) return true;
+        const uint64 TicksPerUnit = DaysPerUnit * TicksPerDay;
+        if (Count > MAX_uint64 / TicksPerUnit) return true;
+        const uint64 Threshold = Count * TicksPerUnit;
+        bElapsed = Query.bStrictlyMoreThan ? Elapsed > Threshold : Elapsed >= Threshold;
+        return true;
+    };
 }

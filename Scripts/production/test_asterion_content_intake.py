@@ -38,6 +38,9 @@ class FakeLibrary:
             return dict(complete=self.flaw != "incomplete", closure={"complete": True},
                         report=dict(pin, authority="authorized-for-observation"))
         if method == "derivativeInvoke":
+            bound_roles=[] if self.flaw=="input-not-bound" else list(q["inputs"])
+            binding=dict(self.pin,seed=q["seed"],contract="fixture:contract",roles=bound_roles,
+                         inputsDigest="0"*64)
             handle = dict(pin, id="root:out", resource="root:out", mime="image/png", size=len(self.raw),
                           sha256=self.sha, filename="native.png", outputView=False)
             if self.flaw == "filename-absent":
@@ -50,7 +53,7 @@ class FakeLibrary:
                 objects[0]["type"] = "native:incorrect"
             if self.flaw == "alias-resource":
                 # A second export for the same ID falsely changes its descriptor.
-                return dict(pin, published=False, inputBinding=dict(self.pin, seed=q["seed"], inputsDigest="actual-binding"),
+                return dict(pin, published=False, inputBinding=binding,
                             invocation={"fuel": 12}, artifacts=[handle, dict(handle, sha256="0"*64)], objects=objects)
             if self.flaw == "unbound-output":
                 outputs[0]["namespace"] = "unknown"
@@ -60,7 +63,7 @@ class FakeLibrary:
                 outputs.append({"index": 1, "production": dict(self.pin, published=False, artifacts=[],
                     objects=[dict(self.pin, id="root:nested", object="root:nested", type="native:concept", outputView=False)],
                     outputs=[dict(self.pin, object="root:semantic", outputView=False)])})
-            return dict(pin, published=False, inputBinding=dict(self.pin, seed=q["seed"], inputsDigest="actual-binding"),
+            return dict(pin, published=False, inputBinding=binding,
                         invocation={"fuel": 12}, artifacts=[handle], objects=objects, outputs=outputs, state="unaccepted-candidate")
         if method == "nativeExport":
             if self.flaw == "denied":
@@ -135,6 +138,11 @@ class IntakeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     stage(self.plan, FakeLibrary(flaw=flaw), {"fixture": "key"}, output)
                 self.assertFalse(output.exists())
+
+    def test_rejects_provided_input_dropped_by_native_binding(self):
+        with self.assertRaisesRegex(ValueError,"exact retained candidate provenance"):
+            self.run_stage("input-not-bound")
+        self.assertFalse(self.out.exists())
 
     def test_retained_aliases_and_nested_outputs(self):
         receipt, library = self.run_stage("nested")
