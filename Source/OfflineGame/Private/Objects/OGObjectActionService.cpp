@@ -800,6 +800,13 @@ bool FOGObjectActionService::PublishOffer(const UOGObjectActionDefinition& Defin
     return false;
 }
 
+FOGEntityId FOGObjectActionService::AuthoredPublicationId(const FOGEntityId& Counterparty,
+    const FOGContentId& PublicationId, const FOGContentId& ActionId)
+{
+    return StableId(TEXT("object_offer_allocation|") + Counterparty.ToString() +
+        TEXT("|") + PublicationId.ToString() + TEXT("|") + ActionId.ToString());
+}
+
 bool FOGObjectActionService::PublishOffers(const UOGObjectOfferDefinition& Profile,
     const FOGEntityId& Counterparty, int64 Tick, FString& Error)
 {
@@ -817,8 +824,7 @@ bool FOGObjectActionService::PublishOffers(const UOGObjectOfferDefinition& Profi
     {
         const auto* Action = Cast<UOGObjectActionDefinition>(Library->Resolve(TEXT("object_action"), Offer.ActionId));
         // Keep the original publication identity so saved receipts still prevent stock refills.
-        const FOGEntityId RequestId = StableId(TEXT("object_offer_allocation|") + Counterparty.ToString() +
-            TEXT("|") + Offer.PublicationId.ToString() + TEXT("|") + Offer.ActionId.ToString());
+        const FOGEntityId RequestId = AuthoredPublicationId(Counterparty,Offer.PublicationId,Offer.ActionId);
         if (!Action || !PublishOfferInTransaction(*Action, Counterparty, Offer.AllowedRuler,
                 Offer.RemainingUses, Offer.OpensTick, Offer.ClosesTick, RequestId, Tick, Error))
         {

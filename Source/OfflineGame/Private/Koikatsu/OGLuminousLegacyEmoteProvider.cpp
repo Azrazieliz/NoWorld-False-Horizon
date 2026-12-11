@@ -3,7 +3,7 @@
 void AOGLuminousV3PlayableCharacter::ListWorldEmotes(TArray<FText>& Out) const
 {
     Out.Reset();
-    if (!bLuminousReady || !bNativeOwnedCharacterBound) return;
+    if (!IsBoundToOwnedLuminousCombatUnit(BoundOwnedRuler,BoundOwnedManifestation,BoundOwnedVersion)) return;
     for (const TCHAR* Label : {TEXT("Thoughtful"),TEXT("Greeting"),TEXT("Expressive"),TEXT("Bow"),TEXT("Dance")})
         Out.Add(FText::FromString(Label));
 }

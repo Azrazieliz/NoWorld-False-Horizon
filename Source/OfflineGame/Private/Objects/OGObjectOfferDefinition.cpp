@@ -10,6 +10,9 @@
 #include "World/OGWorldModeInterfaces.h"
 #include "World/OGWorldSimulationReceiver.h"
 #include "UObject/StrongObjectPtr.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 bool UOGObjectOfferDefinition::ValidateDefinition_Implementation(FString& Error) const
 {
@@ -200,6 +203,22 @@ bool UOGObjectOfferDefinitionReceiver::HasActiveWorldOfferAction(const FOGEntity
     FGuid CurrentLease;
     return ActionId.IsValid() && ReadActiveWorldOfferLease(Counterparty, CurrentLease) && CurrentLease == ExpectedLease &&
         Prepared->Offers.ContainsByPredicate([&](const auto& Offer) { return Offer.ActionId == ActionId; });
+}
+
+bool UOGObjectOfferDefinitionReceiver::MatchesActiveWorldOfferQuote(const FOGEntityId& Counterparty,
+    const FGuid& ExpectedLease, const FOGContentId& ActionId, const FString& OfferStateJson) const
+{
+    if (!HasActiveWorldOfferAction(Counterparty,ExpectedLease,ActionId)) return false;
+    TSharedPtr<FJsonObject> Quote;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(OfferStateJson),Quote) || !Quote) return false;
+    // The existing canonical inspector already verifies historical untyped
+    // allocations against exact publication terms in retained history.
+    if (!Quote->HasField(TEXT("publication_event_id"))) return true;
+    const auto* Spec=Prepared->Offers.FindByPredicate([&](const auto& Offer) { return Offer.ActionId==ActionId; });
+    if (!Spec) return false;
+    const FOGEntityId ExpectedId=FOGObjectActionService::AuthoredPublicationId(Counterparty,Spec->PublicationId,ActionId);
+    FString ClaimedId;
+    return Quote->TryGetStringField(TEXT("publication_event_id"),ClaimedId) && ClaimedId==ExpectedId.ToString();
 }
 
 bool UOGObjectOfferDefinitionReceiver::OpenFromWorldInteraction(

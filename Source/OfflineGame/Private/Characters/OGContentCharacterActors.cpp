@@ -246,8 +246,7 @@ void AOGContentPlayableCharacter::ListWorldEmotes(TArray<FText>& Out) const
     Out.Reset();
     if (!Appearance || !Appearance->MatchesOwnedManifestation(BoundRuler,BoundManifestation) ||
         WorldEmoteActions.Num()!=WorldEmoteLabels.Num()) return;
-    const auto* Motion=FindComponentByClass<UOGSharedMotionControllerComponent>();
-    if (!Motion) return;
+    if (!Appearance->GetMotionController()) return;
     // Keep source indices stable: publication is all-or-none for a declared list.
     for (int32 I=0;I<WorldEmoteActions.Num();++I)
         if (WorldEmoteActions[I].IsNone() || WorldEmoteLabels[I].IsEmpty()) return;
@@ -256,9 +255,7 @@ void AOGContentPlayableCharacter::ListWorldEmotes(TArray<FText>& Out) const
 bool AOGContentPlayableCharacter::PlayWorldEmote(int32 Index,FString& Error)
 {
     TArray<FText> Available; ListWorldEmotes(Available);
-    auto* Motion=FindComponentByClass<UOGSharedMotionControllerComponent>();
-    if (!Available.IsValidIndex(Index) || !Motion ||
-        !Motion->PlayAction(WorldEmoteActions[Index],TEXT("world")))
+    if (!Available.IsValidIndex(Index) || !Appearance)
     { Error=TEXT("No compatible authored motion for this pose."); return false; }
-    Error.Reset(); return true;
+    return Appearance->PlaySemanticAction(WorldEmoteActions[Index],TEXT("world"),false,1,NAME_None,Error);
 }

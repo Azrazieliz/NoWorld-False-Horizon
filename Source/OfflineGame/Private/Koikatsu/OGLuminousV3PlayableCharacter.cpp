@@ -909,6 +909,16 @@ bool AOGLuminousV3PlayableCharacter::PreviewNativeQAMotionById(FName MotionId)
 bool AOGLuminousV3PlayableCharacter::PlayGate09AuthoredEmote(
     EOGLuminousV3AuthoredEmote Emote)
 {
+    const auto OwnsPlayback = [this]()
+    {
+        return IsIsolatedWardrobeQAContext() ||
+            IsBoundToOwnedLuminousCombatUnit(BoundOwnedRuler,BoundOwnedManifestation,BoundOwnedVersion);
+    };
+    if (!OwnsPlayback())
+    {
+        LastLuminousError=TEXT("Authored emote requires the live owned Version or isolated motion QA.");
+        return false;
+    }
     // The user explicitly rejected the dance's current artistic motion
     // quality. Keep its native source in the isolated existing Gate09 QA map
     // instead of marketing unaccepted choreography as a gameplay animation.
@@ -950,10 +960,15 @@ bool AOGLuminousV3PlayableCharacter::PlayGate09AuthoredEmote(
         if (UAnimSequence* Shared = ResolveSharedMotion(
             SharedEmotes[Index], FName(TEXT("Interaction")), false, 1, &Entry))
         {
+            if (!OwnsPlayback())
+            {
+                LastLuminousError=TEXT("Owned Version changed during authored emote resolution.");
+                return false;
+            }
             const bool bControllerPlayed = SharedMotionController &&
                 SharedMotionController->PlayAction(SharedEmotes[Index],
                     TEXT("Interaction"), false, 1);
-            if (bControllerPlayed || SetLuminousNativeMotionClip(Shared, Entry && Entry->bLoop))
+            if (bControllerPlayed || (OwnsPlayback() && SetLuminousNativeMotionClip(Shared, Entry && Entry->bLoop)))
             {
                 if (bControllerPlayed)
                 {
@@ -974,6 +989,11 @@ bool AOGLuminousV3PlayableCharacter::PlayGate09AuthoredEmote(
         return false;
     }
     UAnimSequence* Clip = LoadObject<UAnimSequence>(nullptr, Paths[Index]);
+    if (!OwnsPlayback())
+    {
+        LastLuminousError=TEXT("Owned Version changed during authored emote loading.");
+        return false;
+    }
     if (!Clip || !SetLuminousNativeMotionClip(Clip, false))
         return false; // Existing strict reference-skeleton / pose checks.
     bGate09EmotePlaying = true;

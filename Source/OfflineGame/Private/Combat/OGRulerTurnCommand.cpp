@@ -47,7 +47,17 @@ bool UOGRulerTurnCommand::ValidateDefinition_Implementation(FString& Error) cons
             Targets == EOGRulerTurnCommandTargets::ActiveOpponents;
         if (!bHostile || ActionValueDelta != 0 || RestorationBps != 0 || bMayReplaceActive ||
             SourceMotion.IsNone() || DamagePackets.IsEmpty() ||
-            DamagePackets.ContainsByPredicate([](const auto& Packet) { return Packet.Effect != EOGNativeAbilityEffect::Damage; }))
+            DamagePackets.ContainsByPredicate([](const auto& Packet)
+            {
+                // A field command has an authenticated Ruler power snapshot,
+                // not an ordinary skill owner's installed effect runtime.
+                return Packet.Effect!=EOGNativeAbilityEffect::Damage || !Packet.DamageConversionSourceEffectId.IsEmpty() ||
+                    Packet.Scaling.ContainsByPredicate([](const auto& Scale)
+                    {
+                        return Scale.Stat!=EOGNativeScaleStat::Attack && Scale.Stat!=EOGNativeScaleStat::Defense &&
+                               Scale.Stat!=EOGNativeScaleStat::MaxHp;
+                    });
+            }))
             break;
         FOGNativeAbilityDefinition Exact;
         Exact.SkillId = DefinitionId;
@@ -237,8 +247,7 @@ bool FOGTurnBattle::ApplyRulerFieldAttack(const UOGRulerTurnCommand& Definition,
         FOGLargeNumber Amount = Packet.FlatAmount;
         for (const auto& Scale : Packet.Scaling)
             Amount = FOGLargeNumber::Add(Amount, FOGLargeNumber::ScaleByBasisPoints(Stat(Scale.Stat), Scale.MultiplierBps));
-        const auto Reference = Packet.DefenseReference == EOGNativeDefenseReference::Defense ? Attacker.Defense :
-            Packet.DefenseReference == EOGNativeDefenseReference::MaxHp ? Attacker.MaxHp : Attacker.Attack;
+        const auto Reference = Packet.ResolveDefenseReference(Attacker);
         if (Amount.GetSign() < 0 || (Packet.DamageType == EOGBaseDamageType::Physical && Reference.GetSign() <= 0))
         {
             Error = TEXT("The Ruler's resolved power does not satisfy this damage packet.");
@@ -254,10 +263,12 @@ bool FOGTurnBattle::ApplyRulerFieldAttack(const UOGRulerTurnCommand& Definition,
             Request.BaseDamage = Amount;
             Request.DamageType = Packet.DamageType;
             Request.DefenseReference = Reference;
+            Request.NegativeDefenseBase = Packet.NegativeDefenseBase;
             Request.bCanCrit = Packet.bCanCrit;
             Request.bCanBeBlocked = Packet.bCanBeBlocked;
             Request.bAllowHitOverflowReplication = Packet.bAllowHitOverflow;
-            if (!FOGCombatRankHooks::ResolveChannelMultiplier(PowerSource, *Target, OGRankSuppressionChannels::Damage(),
+            if (Packet.RankDamageBypassSourceReference.IsEmpty() &&
+                !FOGCombatRankHooks::ResolveChannelMultiplier(PowerSource, *Target, OGRankSuppressionChannels::Damage(),
                 RankSuppressionResolver, Request.RankSuppressionMultiplierBps, Error)) return false;
             const auto Hit = FOGCombatMath::ResolveDamage(Request, Attacker, GetNativeEffectiveStats(Id), Rng);
             if (!Hit.TotalDamage.IsZero() && !ApplyDamageMutating(PowerSource.UnitEntityId, Id, Hit.TotalDamage,

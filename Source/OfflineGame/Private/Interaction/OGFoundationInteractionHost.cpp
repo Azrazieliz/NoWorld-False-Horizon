@@ -525,7 +525,7 @@ TArray<FOGFoundationInteractionRow> UOGFoundationInteractionHost::GetRows() cons
                 if (Receiver && Receiver->ReadActiveWorldOfferLease(P.Character.EntityId, Lease) &&
                     Session && Session->ReadOwnedObjectActions(FOGEntityId(),P.Character.EntityId,Offers,Error) &&
                     Offers.ContainsByPredicate([&](const auto& Offer)
-                    { return Receiver->HasActiveWorldOfferAction(P.Character.EntityId, Lease, Offer.ActionId); }))
+                    { return Receiver->MatchesActiveWorldOfferQuote(P.Character.EntityId, Lease, Offer.ActionId, Offer.OfferStateJson); }))
                     Rows.Add({FName(*(TEXT("object_offers.")+P.Character.EntityId.ToString())),TEXT("Trade / ")+Name,true});
             }
         }

@@ -70,6 +70,8 @@ public:
     bool ReadActiveWorldOfferLease(const FOGEntityId& Counterparty, FGuid& OutLease) const;
     bool HasActiveWorldOfferAction(const FOGEntityId& Counterparty, const FGuid& ExpectedLease,
         const FOGContentId& ActionId) const;
+    bool MatchesActiveWorldOfferQuote(const FOGEntityId& Counterparty, const FGuid& ExpectedLease,
+        const FOGContentId& ActionId, const FString& OfferStateJson) const;
     bool OpenFromWorldInteraction(AOGWorldPrototypeCharacter& Interactor, FString& Error);
 protected:
     virtual void TickComponent(float,ELevelTick,FActorComponentTickFunction*) override;

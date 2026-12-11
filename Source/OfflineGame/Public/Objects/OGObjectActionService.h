@@ -26,6 +26,8 @@ public:
     /** Publish a bound NPC or station's authored profile as one transaction. */
     bool RestockOffers(const UOGObjectOfferDefinition& Profile,const FOGEntityId& Merchant,
         int64 Tick,FString& Error);
+    static FOGEntityId AuthoredPublicationId(const FOGEntityId& Counterparty,
+        const FOGContentId& PublicationId, const FOGContentId& ActionId);
     bool PublishOffers(const UOGObjectOfferDefinition& Profile, const FOGEntityId& Counterparty,
         int64 WorldTick, FString& Error);
 private:

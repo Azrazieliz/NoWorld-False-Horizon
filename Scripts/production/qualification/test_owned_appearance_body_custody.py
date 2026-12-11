@@ -79,5 +79,23 @@ class CrossSystemMovementAuthorityTests(unittest.TestCase):
         self.assertIn("bCanonicalConstitutionRequired && !CanCommandMode(NewMode)", runtime)
 
 
+class OwnedWorldEmoteAuthorityTests(unittest.TestCase):
+    def test_world_emote_uses_exact_appearance_controller_and_live_exceptional_binding(self):
+        ordinary = (ROOT / "Source/OfflineGame/Private/Characters/OGContentCharacterActors.cpp").read_text()
+        emote = ordinary.split("::ListWorldEmotes(", 1)[1]
+        self.assertIn("Appearance->GetMotionController()", emote)
+        self.assertIn("Appearance->PlaySemanticAction", emote)
+        self.assertNotIn("FindComponentByClass<UOGSharedMotionControllerComponent>", emote)
+        legacy = (ROOT / "Source/OfflineGame/Private/Koikatsu/OGLuminousLegacyEmoteProvider.cpp").read_text()
+        self.assertIn("IsBoundToOwnedLuminousCombatUnit", legacy)
+        original = (ROOT / "Source/OfflineGame/Private/Koikatsu/OGLuminousV3PlayableCharacter.cpp").read_text()
+        producer = original.split("::PlayGate09AuthoredEmote(", 1)[1]
+        self.assertIn("IsIsolatedWardrobeQAContext() ||", producer)
+        self.assertLess(producer.index("if (!OwnsPlayback())"), producer.index("ResolveSharedMotion("))
+        self.assertIn("Owned Version changed during authored emote resolution.", producer)
+        self.assertLess(producer.index("LoadObject<UAnimSequence>(nullptr, Paths[Index])"),
+                        producer.index("Owned Version changed during authored emote loading."))
+
+
 if __name__ == "__main__":
     unittest.main()

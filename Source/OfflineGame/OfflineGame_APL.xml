@@ -101,23 +101,48 @@ private boolean OGCopyFileToUri(String sourcePath, Uri destination)
 {
     try
     {
-        InputStream input = new FileInputStream(new File(sourcePath));
-        OutputStream output = getContentResolver().openOutputStream(destination, "w");
-        if (output == null)
+        java.security.MessageDigest expected = java.security.MessageDigest.getInstance("SHA-256");
+        byte[] buffer = new byte[1024 * 1024];
+        try (InputStream input = new FileInputStream(new File(sourcePath));
+             OutputStream output = getContentResolver().openOutputStream(destination, "w"))
         {
-            input.close();
-            return false;
+            if (output == null)
+            {
+                OGBackupTransferDetail = "The destination backup document could not be opened.";
+                return false;
+            }
+            int read;
+            while ((read = input.read(buffer)) != -1)
+            {
+                if (read > 0)
+                {
+                    output.write(buffer, 0, read);
+                    expected.update(buffer, 0, read);
+                }
+            }
+            output.flush();
         }
 
-        byte[] buffer = new byte[1024 * 1024];
-        int read;
-        while ((read = input.read(buffer)) > 0)
+        // A provider can accept writes without preserving the bytes. Report
+        // success only when this freshly exported document reads back exactly.
+        java.security.MessageDigest written = java.security.MessageDigest.getInstance("SHA-256");
+        try (InputStream input = getContentResolver().openInputStream(destination))
         {
-            output.write(buffer, 0, read);
+            if (input == null)
+            {
+                OGBackupTransferDetail = "The exported backup document could not be verified.";
+                return false;
+            }
+            for (int read; (read = input.read(buffer)) != -1; )
+            {
+                if (read > 0) written.update(buffer, 0, read);
+            }
         }
-        output.flush();
-        output.close();
-        input.close();
+        if (!java.security.MessageDigest.isEqual(expected.digest(), written.digest()))
+        {
+            OGBackupTransferDetail = "The exported backup bytes did not match the source.";
+            return false;
+        }
         return true;
     }
     catch (Exception e)

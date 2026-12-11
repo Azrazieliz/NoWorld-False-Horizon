@@ -389,7 +389,8 @@ void UOGGate12NativeRulerWidget::HandleInventoryAction(
         const auto Review=PendingObjectReview; const auto Request=PendingObjectRequestId; ClearInventoryReview();
         if (Review.ConfirmationToken.IsEmpty() || !Request.IsValid())
             Error=TEXT("Review an action before confirming.");
-        else if (Review.Context.CounterpartyId!=ObjectActionCounterpartyId || !HasCurrentWorldObjectOffer(Review.ActionId))
+        else if (Review.Context.CounterpartyId!=ObjectActionCounterpartyId ||
+            !HasCurrentWorldObjectOffer(Review.ActionId) || !HasCurrentWorldOfferQuote(Review))
             Error=TEXT("This World offer is no longer available. Return to the counterparty.");
         else if (Session.ConfirmOwnedObjectAction(Review,Request,Error))
         {
@@ -405,7 +406,8 @@ void UOGGate12NativeRulerWidget::HandleInventoryAction(
             Error=TEXT("This World offer is no longer available. Return to the counterparty.");
         else if (Session.ReviewOwnedObjectAction(Id,InventorySelectedItemId,ObjectActionCounterpartyId,Review,Error))
         {
-            if (!HasCurrentWorldObjectOffer(Review.ActionId)) Error=TEXT("This World offer was withdrawn during review.");
+            if (!HasCurrentWorldObjectOffer(Review.ActionId) || !HasCurrentWorldOfferQuote(Review))
+                Error=TEXT("This World offer was withdrawn during review.");
             else if (!Review.bCanApply) Error=FString::Join(Review.MissingRequirements,TEXT(" "));
             else { PendingObjectReview=MoveTemp(Review); PendingObjectRequestId=FOGEntityId::NewId(); }
         }
@@ -479,6 +481,14 @@ bool UOGGate12NativeRulerWidget::HasCurrentWorldObjectOffer(const FOGContentId& 
         (!ActionId.IsValid() || Receiver->HasActiveWorldOfferAction(ObjectActionCounterpartyId,WorldObjectOfferLease,ActionId));
 }
 
+bool UOGGate12NativeRulerWidget::HasCurrentWorldOfferQuote(const FOGObjectActionPreview& Review) const
+{
+    if (!ObjectActionCounterpartyId.IsValid()) return !Review.Context.CounterpartyId.IsValid();
+    const auto* Receiver=WorldObjectOfferReceiver.Get();
+    return Receiver && Receiver->GetWorld()==GetWorld() && Review.Context.CounterpartyId==ObjectActionCounterpartyId &&
+        Receiver->MatchesActiveWorldOfferQuote(ObjectActionCounterpartyId,WorldObjectOfferLease,Review.ActionId,Review.OfferStateJson);
+}
+
 bool UOGGate12NativeRulerWidget::OpenWorldObjectActions(const FOGEntityId& Counterparty,
     UOGObjectOfferDefinitionReceiver* Receiver,FString& Error)
 {
@@ -494,7 +504,8 @@ bool UOGGate12NativeRulerWidget::OpenWorldObjectActions(const FOGEntityId& Count
     if (!Session->ReadOwnedObjectActions(FOGEntityId(),Counterparty,Actions,Error)) return false;
     if (!Actions.ContainsByPredicate([&](const auto& Action)
         { return PhysicalReceiver.IsValid() &&
-            PhysicalReceiver->HasActiveWorldOfferAction(Counterparty,SourceLease,Action.ActionId); }))
+            PhysicalReceiver->HasActiveWorldOfferAction(Counterparty,SourceLease,Action.ActionId) &&
+            PhysicalReceiver->MatchesActiveWorldOfferQuote(Counterparty,SourceLease,Action.ActionId,Action.OfferStateJson); }))
     { Error=TEXT("No offers are available from this World source."); return false; }
     if (!Session->ReturnToRuler(Error) || !Session->Navigate(EOGRulerPrimaryDestination::Home,Error)) return false;
     ResetInventoryUi(); bInventoryOpen=true; SynchronizeInventoryContext(Session);
@@ -569,7 +580,7 @@ void UOGGate12NativeRulerWidget::BuildObjectActions(UVerticalBox* Parent,UOGGate
         FOGObjectActionPreview Fresh;
         if (!HasCurrentWorldObjectOffer(PendingObjectReview.ActionId) ||
             !Session.ReviewOwnedObjectAction(PendingObjectReview.ActionId,InventorySelectedItemId,ObjectActionCounterpartyId,Fresh,Error) ||
-            !HasCurrentWorldObjectOffer(Fresh.ActionId) || !Fresh.bCanApply ||
+            !HasCurrentWorldObjectOffer(Fresh.ActionId) || !HasCurrentWorldOfferQuote(Fresh) || !Fresh.bCanApply ||
             Fresh.ConfirmationToken!=PendingObjectReview.ConfirmationToken)
         { ClearInventoryReview(); AddMessage(Parent,TEXT("The action changed. Review it again."),17,InventoryWarning); }
         else
@@ -634,7 +645,8 @@ void UOGGate12NativeRulerWidget::BuildObjectActions(UVerticalBox* Parent,UOGGate
     TArray<FOGObjectActionPreview> Actions;
     if (!Session.ReadOwnedObjectActions(InventorySelectedItemId,ObjectActionCounterpartyId,Actions,Error))
     { AddMessage(Parent,Error,16,InventoryWarning); return; }
-    Actions.RemoveAll([&](const auto& Action) { return !HasCurrentWorldObjectOffer(Action.ActionId); });
+    Actions.RemoveAll([&](const auto& Action)
+        { return !HasCurrentWorldObjectOffer(Action.ActionId) || !HasCurrentWorldOfferQuote(Action); });
     if (Actions.IsEmpty()) AddMessage(Parent,TEXT("No actions are available for the current selection."),16,InventoryMuted);
     for (const auto& Action:Actions)
     {
