@@ -1174,7 +1174,7 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -1234,6 +1234,45 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact-source CI 48636606446 passed at c5dba407c554c138fe591487cf9f328c934b2422; corrections retained in descendant 48644381481. Native fixtures not executed.",
               "remaining": "Read every remaining authority clause; verify complete context, participant-state compatibility, presentation, persistent consequence and all interaction/content paths. Native execution outstanding."
+            },
+            {
+              "source_range": [
+                256,
+                319
+              ],
+              "responsibility": "WORLD / STRAT / UI / COMBAT / STORE",
+              "implementation": "PresentationModeSubsystem enforces portrait Ruler and landscape World orientation; shared WorldStore/clock remain authoritative. Packaged World subsystem authenticates/streams region and releases residency. World actor switching/battle projections and distinct owned strategic Dispatch/Projects/war/diplomacy seams exist rather than requiring identical interactions in both modes.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGPresentationModeSubsystem.cpp",
+                "Source/OfflineGame/Private/World/OGPackagedWorldSubsystem.cpp",
+                "Source/OfflineGame/Private/Combat/OGWorldActionRuntime.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationStrategicRuntime.cpp",
+                "Source/OfflineGame/Private/World/OGRulerDiplomacyService.cpp",
+                "Source/OfflineGame/Public/Persistence/OGWorldStore.h"
+              ],
+              "remaining": "Structural: exact persisted expedition configuration locked and resumed across legitimate territorial reconfiguration points versus active party/Dispatch, complete independent Ruler-mode operations, robust region teardown/actor residency and handoff. Individual actions, authored browsing/relations/economy, technical Android portrait/landscape, heating and memory qualification remain separate.",
+              "evidence_commit": "4b5bfac63ff2607c8950edd0e6ce9c849cb65d68",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source traced at the pinned commit. No native or physical execution in this review."
+            },
+            {
+              "source_range": [
+                256,
+                319
+              ],
+              "responsibility": "UI/STORE",
+              "implementation": "Ruler and World use one game core/store; distinct portrait/landscape modes, canonical session admission, registered actor/component suspension and available strategy/roster/banner/records projections separate physical presence from strategic control. World inputs expose movement, contextual interaction and combat while only admitted native content loads. Tactical/civil authority is not derived from mode. Source evidence does not establish hard unloading all 3D while keeping jobs/audio alive, or travel-bound expedition lock at every roster mutation.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp",
+                "Source/OfflineGame/Private/Runtime/OGPresentationModeSubsystem.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGate12RulerSessionSubsystem.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreSubsystem.cpp",
+                "Source/OfflineGame/Private/Runtime/OGOptionalPackageHost.cpp"
+              ],
+              "remaining": "Audit residency and allowed party reconfiguration through World departure, re-entry and restores. Unimplemented traversal/embodied breadth, complete strategy warfare/factions/relationships and roster UX remain functional/artistic; native/Android performance unrun.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Actual original authority and current source inspected; no native, physical or owner result."
             }
           ]
         },
@@ -1608,7 +1647,7 @@
             "artistic",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -1635,6 +1674,27 @@
               520,
               524
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                491,
+                526
+              ],
+              "responsibility": "STRAT / WORLD / KNOW",
+              "implementation": "Canonical civilization state stores authored genre profile and identified development dimensions/grades, not a closed modern-Earth ladder. Capability-validated logistics and concrete faction/leader policies act on persisted state; war/claim outcomes record legitimate changes without any universal equalization evidenced by these paths.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.StrategyExpansion.cpp",
+                "Source/OfflineGame/Private/World/OGCivilizationLogisticsService.cpp",
+                "Source/OfflineGame/Private/World/OGFactionDiplomacyPolicy.cpp",
+                "Source/OfflineGame/Private/World/OGFactionWarService.cpp",
+                "Source/OfflineGame/Private/World/OGTerritoryControlService.cpp"
+              ],
+              "remaining": "Structural: actually connect genre-specific progression and causes, multi-vector development consequences, autonomous NPC leadership/alliances/failure/successor/territorial changes through shared causal operations. Individual civilizations and distinctive vectors are functional/artistic; avoid inventing a universal technology/urbanism scale or secret stat correction.",
+              "evidence_commit": "4b5bfac63ff2607c8950edd0e6ce9c849cb65d68",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source traced at the pinned commit. No native or physical execution in this review."
+            }
           ]
         },
         {
@@ -1654,7 +1714,7 @@
             "native",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -1669,6 +1729,27 @@
               540,
               543
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                527,
+                545
+              ],
+              "responsibility": "STRAT / KNOW / CHAR",
+              "implementation": "The section explicitly defers details to AE.4 (part_05 L881–892): aggregate number-first population and only meaningfully authored coarse composition, not mandatory age cohorts or ordinary genealogy. Canonical factions/Territories allow nonnegative population down to zero; separately persistent promotion metadata retains existing important entity identity instead of needing every citizen.",
+              "source_paths": [
+                "docs/production/authority/v040_source_text/part_05.md",
+                "Database/Migrations/0004_territory_resources_projects.sql",
+                "Database/Migrations/0005_dispatch_faction_war.sql",
+                "Source/OfflineGame/Private/World/OGCharacterWorldStateService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Territory.cpp"
+              ],
+              "remaining": "Structural: causal aggregate reproduction/loss/composition and exceptional named-history authority in world simulation, without restoring superseded ordinary genealogy/cohort depth. Individual species/lineage or population effects are functional/decisional; no evidence of engineering qualification of centuries of history.",
+              "evidence_commit": "4b5bfac63ff2607c8950edd0e6ce9c849cb65d68",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source traced at the pinned commit. No native or physical execution in this review."
+            }
           ]
         },
         {
@@ -1691,7 +1772,7 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -1722,6 +1803,27 @@
               583,
               586
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                546,
+                588
+              ],
+              "responsibility": "WORLD / CHAR / KNOW / STRAT",
+              "implementation": "Named NPC promotion attaches independent tier, event reason and presentation metadata to the same entity ID; canonical World path binds subject/definition/Location and drives/checkpoints actual local bodies, keeping entity identity and physical representation separate. Heroic-record source writes require a death-linked canonical receipt; combat defeat is not automatically canonical death.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGCharacterWorldStateService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.CharacterKnowledge.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationWorldSimulationRuntime.cpp",
+                "Source/OfflineGame/Private/World/OGWorldSimulationReceiver.cpp",
+                "Source/OfflineGame/Private/Combat/OGLuminousCanonicalAuthorityBinding.cpp"
+              ],
+              "remaining": "Structural: complete durable multi-fidelity transitions/demotion and broad authored behavior scheduling by species/faction/role, continuity of memories/history across promotions, and full canonical death/revival ownership outside battle-specific seams. Individual behavior packages/characters and optional selective intelligence remain functional/artistic; do not make high-cost actors or generative AI mandatory.",
+              "evidence_commit": "4b5bfac63ff2607c8950edd0e6ce9c849cb65d68",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source traced at the pinned commit. No native or physical execution in this review."
+            }
           ]
         },
         {
@@ -2109,7 +2211,7 @@
             "artistic",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -2132,6 +2234,27 @@
               771,
               774
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                753,
+                776
+              ],
+              "responsibility": "STRAT / WORLD / COMBAT",
+              "implementation": "StrategicResolutionService passes actual persistent Armies and normalized capability rows to a resolver; canonical faction orders/fronts and Chronicle outcomes retain state. Physical encounters validate real current identity/Version and persist canonical receipts. Affordances exist at both scales without implementing a secret anti-player multiplier in the audited resolution interfaces.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGStrategicResolutionService.cpp",
+                "Source/OfflineGame/Private/World/OGFactionWarService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreNativeEncounters.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreWorldCombat.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.StrategyExpansion.cpp"
+              ],
+              "remaining": "Structural: shared strategic/physical battle handoff with the wider front continuing, commander/doctrine/logistics/terrain/morale consequence authority and persistent absence aftermath; audit actual authored modifiers against no-hidden-scaling rule. Specific campaign outcomes and known explicit difficulty options are functional/decisional.",
+              "evidence_commit": "4b5bfac63ff2607c8950edd0e6ce9c849cb65d68",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source traced at the pinned commit. No native or physical execution in this review."
+            }
           ]
         },
         {
@@ -2622,7 +2745,7 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -2649,6 +2772,27 @@
               934,
               937
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                914,
+                937
+              ],
+              "responsibility": "UI/STORE",
+              "implementation": "PresentationModeSubsystem preserves/restores hidden, actor and component tick states and suppresses input; tagged persistent adapters opt out. Orientation itself is forced by mode (L207–216). Portrait shell is bespoke, not just rotated World HUD. Typed strategic dispatcher can operate without physical scene input; this is not proof every physical front shares the same lifecycle or that suspension frees package/render memory.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp",
+                "Source/OfflineGame/Private/Runtime/OGPresentationModeSubsystem.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationStrategicRuntime.cpp",
+                "Source/OfflineGame/Private/Runtime/OGOptionalPackageHost.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGate12RulerSessionSubsystem.cpp"
+              ],
+              "remaining": "Directed native package/actor residency and controller/audio lease audit across suspension; full portrait war commands with physical-front integration and performance qualification remain. Do not equate tick suppression with unloading or measured thermal improvement.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Actual original authority and current source inspected; no native, physical or owner result."
+            }
           ]
         }
       ]
@@ -2676,13 +2820,28 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               1,
               2
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                1,
+                4
+              ],
+              "responsibility": "UI",
+              "implementation": "This range is extraction header and authority reminder only: no additional clauses or new UI/orientation rule. The substantive preceding section is part_01:L914 and later explicit owner authority controls contradictions.",
+              "source_paths": [],
+              "remaining": "No standalone source blocker; conclusions for adjacent substantive clauses and actual rendering/suspension remain separately tracked.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Actual original authority and current source inspected; no native, physical or owner result."
+            }
           ]
         },
         {
@@ -3672,7 +3831,7 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -3691,6 +3850,27 @@
               496,
               496
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                460,
+                497
+              ],
+              "responsibility": "GOV / STORE / PKG",
+              "implementation": "Provisional data-domain examples, not thirteen independent databases: SQLite WorldStore and migrations provide separate canonical concerns, native package/provider owns physical bytes, and source tooling stays external.",
+              "source_paths": [
+                "Database/Migrations/0011_reality_time_director.sql",
+                "Database/Migrations/0013_items_knowledge_characters.sql",
+                "Database/Migrations/0014_packages_reports_management.sql",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.cpp",
+                "Source/OfflineGame/Private/Runtime/OGLocallyInstalledPackageProvider.cpp"
+              ],
+              "remaining": "Keep concrete knowledge/social, territory/production, war/Director and content runtime obligations in their owning domains, not new authorities inferred from examples.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -3716,7 +3896,7 @@
             "gameplay",
             "external"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [
             "Historical/candidate/governance text: determine actual current binding status; do not convert into a feature by title alone."
           ],
@@ -3749,6 +3929,26 @@
               565,
               570
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                498,
+                571
+              ],
+              "responsibility": "GOV / PROD",
+              "implementation": "Historical decision lineage preserves Unreal-only game, twin modes on one state, packages, bounded AI/tiered simulation and single-device profiling. Latest authority supersedes Windows release and Gate organization; A–G checkpoint defines strategic gacha RPG, not independent life/legal simulators.",
+              "source_paths": [
+                "README.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "Config/DefaultEngine.ini",
+                "Scripts/run_prebuild_validation.py"
+              ],
+              "remaining": "No independent implementation deliverable in decision log; current source evidence and obligations remain elsewhere.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -4299,6 +4499,26 @@
               "evidence_commit": "ac766303c055a3cff88c1ddb29421d1dfb40c637",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Full original range read and exact canonical source inspected; no native or physical execution."
+            },
+            {
+              "source_range": [
+                807,
+                825
+              ],
+              "responsibility": "COMBAT",
+              "implementation": "Trusted native callbacks inside a detached combat candidate can apply admitted vitality/presence writes without replacing borrowed state arrays. Nested roots, checkpoint export/restore and other candidate replacement are refused while borrowed; direct external calls still use independent rollback. Sticky sequence overflow still blocks outer publication.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGTurnBattle.cpp",
+                "Source/OfflineGame/Private/Combat/OGRulerTurnCommand.cpp",
+                "Source/OfflineGame/Private/Combat/OGWorldAbilityRuntime.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatCheckpoint.cpp",
+                "Source/OfflineGame/Private/Tests/OGNativeCombatAbilityTests.cpp",
+                "Scripts/production/qualification/test_combat_candidate_borrows.py"
+              ],
+              "remaining": "Authoritative all-callback runtime and end-to-end checkpoint behaviour still require native qualification; cross-source merged effect contribution ownership remains separate.",
+              "evidence_commit": "f7d707cff6a4a76e58400ae058cd128f1fd10123",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Two exact source checks failed before guard and passed after. Independent registered native mechanism fixture checks borrowed addresses and reentry/export refusal but was not run."
             }
           ]
         },
@@ -4929,6 +5149,24 @@
               "evidence_commit": "ac766303c055a3cff88c1ddb29421d1dfb40c637",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Full original range read and exact canonical source inspected; no native or physical execution."
+            },
+            {
+              "source_range": [
+                10,
+                19
+              ],
+              "responsibility": "NUM",
+              "implementation": "Actual native Auto compares exact positive HP products for the existing percentage gate; no rounding at the policy threshold. Existing inclusive equality, 100% behavior and fallback remain; persistent state and actual detailed rules unchanged.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGNativeBattleCommands.cpp",
+                "Source/OfflineGame/Private/Math/OGLargeNumber.cpp",
+                "Source/OfflineGame/Private/Tests/OGNativeCombatAbilityTests.cpp",
+                "Source/OfflineGame/Public/Math/OGLargeNumber.h"
+              ],
+              "remaining": "Confirm active native action ranking on a qualified host; merged debuff/provenance and owner tuning remain outside this exact comparison.",
+              "evidence_commit": "5885eea7a5c0b43344533a56fe756fbcfe6c1f49",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Independent portable Decimal reproduced misclassification of HP 407407404 against exact 33% of maximum 1234567890, then corrected comparison. Native ranking fixture unexecuted."
             }
           ]
         },
@@ -5309,7 +5547,7 @@
             "gameplay",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -5404,6 +5642,26 @@
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Independent engine-free C++ ran 28 reserve boundaries under existing qualification, with scoped native fixture authored but not executed.",
               "remaining": "No arbitrary gameplay cap or saved-format widening added. Runtime mutation/rollback coverage still needs native execution; same scope does not resolve family/Authority/temporal numerical obligations."
+            },
+            {
+              "source_range": [
+                168,
+                209
+              ],
+              "responsibility": "COMBAT / NUM / CHAR / UI",
+              "implementation": "Native typed effect family/level/owner/clock, exact periodic contribution and checkpoint survive calls; explicit priority governs eligible cleansing, and published World Fantasm grade is determined by immutable Origin at current MR. Runtime supports typed active/periodic/barrier states and World interval ticks, no forced global element chart.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Effects/OGNativeCombatEffect.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativeEffects.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleWorldEffects.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatCheckpoint.cpp",
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Rules/OGRulePriority.cpp"
+              ],
+              "remaining": "Structural: actual lineage upgrade/reaction rules, source-contributor retention on cross-source merges, finite/nonremovable effect escape by higher Authority (current bDispellable false is unconditional), layered authority mutation, environmental conversions and grouped UI remain. Authoring resolves merged source clock/potency/credit rules; do not infer them from contributor storage alone.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact canonical source inspected; no native or physical execution."
             }
           ]
         },
@@ -5472,7 +5730,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -5491,6 +5749,44 @@
               255,
               258
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                229,
+                259
+              ],
+              "responsibility": "CHAR / COMBAT / UI",
+              "implementation": "O: exact owned development/catalog updates independent attained Rank and Current Rarity, typed reinforcement/route/form records and distinct per-copy development. Installed Version transition resolves authoritative rule, target kit and actual base stats; canonical combat stays on selected resolved kit. Existing learned skill records persist sources and carry no universal conventional skill levels. Grand can synthesize explicit route-derived effects.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationCharacterRuntime.cpp"
+              ],
+              "remaining": "Structural: integrate actual rank/rarity thresholds, passives, learned evidence, evolution/fusion and replacement/combined Version behavior into stable historical and live resolution. Permit distinct authored temporary/persistent corruption without reviving normal respec or automatically syncing all copies. Individual older roster modernization and exact variants are gameplay. Native/physical proof.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and current exact source inspected; no native or physical execution."
+            },
+            {
+              "source_range": [
+                229,
+                259
+              ],
+              "responsibility": "CHAR / COMBAT / NUM",
+              "implementation": "Canonical progression has separate Rank and Rarity checks, distinct durable learned-skill identity/source chronology and non-exclusive authored route-node records. Form activation resolves exact installed target kit/stats before committing a source-owned Version and proof. Installed kit rejects duplicate SkillIds and permits independent native/composed Versions.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/Characters/OGCharacterGameplayDefinition.cpp"
+              ],
+              "remaining": "Structural: generic mapping from approved Rank/Rarity/Awakening/Corruption and earned skill state into full live combat projection and advanced ownership/replacement across forms remains incomplete. Phase-specific Corruption, bespoke fusion/modernization and richer kit assets are distinct functional/creative work; no generic respec introduced or inferred.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact canonical source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -5719,7 +6015,7 @@
             "artistic",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -5812,6 +6108,45 @@
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Independent engine-free C++ ran 28 reserve boundaries under existing qualification, with scoped native fixture authored but not executed.",
               "remaining": "No arbitrary gameplay cap or saved-format widening added. Runtime mutation/rollback coverage still needs native execution; same scope does not resolve family/Authority/temporal numerical obligations."
+            },
+            {
+              "source_range": [
+                375,
+                390
+              ],
+              "responsibility": "COMBAT / CHAR / UI",
+              "implementation": "Native automatic event passives require stable owner/trigger/action proof and prevent arbitrary manual command casting; actual held-owned trigger units can be off-field, arrival or pending-defeat where authored. Rule predicates use source/target/owner state and family, rather than a universal Counter/Follow-Up stat. v9 checkpoint links passive rule to the exact queue binding and derived action owner index.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativePassives.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatTriggerRuntime.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatCheckpoint.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeBattleCommands.cpp",
+                "Source/OfflineGame/Public/Combat/OGNativeCombatPassive.h"
+              ],
+              "remaining": "Structural: complete static/continuously evaluated and spatial aura rules not demonstrated by instant or event-owned hooks, and general per-kit passive breadth remains open. Individual authored follow-ups and/native fixture execution separate.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact canonical source inspected; no native or physical execution."
+            },
+            {
+              "source_range": [
+                375,
+                390
+              ],
+              "responsibility": "COMBAT",
+              "implementation": "Trusted native callbacks inside a detached combat candidate can apply admitted vitality/presence writes without replacing borrowed state arrays. Nested roots, checkpoint export/restore and other candidate replacement are refused while borrowed; direct external calls still use independent rollback. Sticky sequence overflow still blocks outer publication.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGTurnBattle.cpp",
+                "Source/OfflineGame/Private/Combat/OGRulerTurnCommand.cpp",
+                "Source/OfflineGame/Private/Combat/OGWorldAbilityRuntime.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatCheckpoint.cpp",
+                "Source/OfflineGame/Private/Tests/OGNativeCombatAbilityTests.cpp",
+                "Scripts/production/qualification/test_combat_candidate_borrows.py"
+              ],
+              "remaining": "Authoritative all-callback runtime and end-to-end checkpoint behaviour still require native qualification; cross-source merged effect contribution ownership remains separate.",
+              "evidence_commit": "f7d707cff6a4a76e58400ae058cd128f1fd10123",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Two exact source checks failed before guard and passed after. Independent registered native mechanism fixture checks borrowed addresses and reentry/export refusal but was not run."
             }
           ]
         },
@@ -6276,6 +6611,26 @@
               "evidence_commit": "ac766303c055a3cff88c1ddb29421d1dfb40c637",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Full original range read and exact canonical source inspected; no native or physical execution."
+            },
+            {
+              "source_range": [
+                514,
+                549
+              ],
+              "responsibility": "COMBAT",
+              "implementation": "Trusted native callbacks inside a detached combat candidate can apply admitted vitality/presence writes without replacing borrowed state arrays. Nested roots, checkpoint export/restore and other candidate replacement are refused while borrowed; direct external calls still use independent rollback. Sticky sequence overflow still blocks outer publication.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGTurnBattle.cpp",
+                "Source/OfflineGame/Private/Combat/OGRulerTurnCommand.cpp",
+                "Source/OfflineGame/Private/Combat/OGWorldAbilityRuntime.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatCheckpoint.cpp",
+                "Source/OfflineGame/Private/Tests/OGNativeCombatAbilityTests.cpp",
+                "Scripts/production/qualification/test_combat_candidate_borrows.py"
+              ],
+              "remaining": "Authoritative all-callback runtime and end-to-end checkpoint behaviour still require native qualification; cross-source merged effect contribution ownership remains separate.",
+              "evidence_commit": "f7d707cff6a4a76e58400ae058cd128f1fd10123",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Two exact source checks failed before guard and passed after. Independent registered native mechanism fixture checks borrowed addresses and reentry/export refusal but was not run."
             }
           ]
         },
@@ -6298,13 +6653,52 @@
             "gameplay",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               550,
               566
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                550,
+                567
+              ],
+              "responsibility": "CHAR / COMBAT / NUM",
+              "implementation": "Q.10: immutable Origin Rarity is from retained published Identity; current MR admits direct authored grade, not step-by-step Fantasm grades. OGHigherOrderProgressionService requires live already acquired copy/grade on mutation and exact Origin Rarity, and stops repeat Transcendence; typed State distinct from conventional Current Rarity and Rank. Registered native Authority mechanisms are separate execution, not proof of generalized rarity eligibility.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatMechanism.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "remaining": "Structural: fully bind real eligibility/history to post-MR qualification, grade-preserving Fantasm transformation and rarity-aware Authority admission; now no complete pathway proven for all Origins. Gameplay: authored development and effects for lower/base-MR rosters; preserve exact six ordinary rarities and approved direct grade. Native/physical.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and current exact source inspected; no native or physical execution."
+            },
+            {
+              "source_range": [
+                550,
+                567
+              ],
+              "responsibility": "CHAR / NUM / COMBAT",
+              "implementation": "Canonical Rank and current/Origin Rarity are independently read; development supports authored conventional Rarity progression. Higher-order service pins published immutable Identity grade, first requires current MR for collectible World Fantasm and ordinary Transcendence, records durable breakthrough event, and preserves direct grade during evolution.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGHigherOrderProgressionService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp"
+              ],
+              "remaining": "Structural: generalized lower-Rarity Authority capability/admission and execution, roster-complete routes to MR, higher-order post-MR functionality and grade-evolution mechanics remaining. Numerical and creative qualification of each authored growth route is separate; no new conventional rarity added.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact canonical source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -6324,13 +6718,35 @@
             "native",
             "artistic"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               568,
               589
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                568,
+                590
+              ],
+              "responsibility": "COMBAT / CHAR / NUM / UI",
+              "implementation": "Shared native costs/gains are individual source-owned resources, and installed specialized Luminous branch charge paths read owner-specific percentage, check selected cost, and debit only that cost. Native HUD exposes Luminous actual charge percent/cap and generic resources as actual quantities; exclusive native action order and exact actor ownership remain separate from resource counters.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativeAbilities.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleLuminousChargeBridge.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleLuminousBaseV6.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleLuminousAlterV1.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeBattleCommands.cpp",
+                "Source/OfflineGame/Private/UI/OGNativeBattleWidget.cpp"
+              ],
+              "remaining": "Structural: non-Luminous normalized base threshold/overgauge projection, generic alternate tiers, source-authorized queued/out-of-turn combos, fused/sealed/interrupted charge retention and resource-capability coupling not established for all kits. Do not invent a universal energy unit or price.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact canonical source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -6350,7 +6766,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -6373,6 +6789,46 @@
               602,
               619
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                591,
+                620
+              ],
+              "responsibility": "CHAR / COMBAT / UI",
+              "implementation": "Q.12: earned exact numeric results and explicit route/form/stat/node state flow through typed per-copy progression; Version switching preserves same Identity, requires installed dependencies, and admits the actual replacement kit instead of selecting old kit by label. Grand set synthesis already consumes separately authored skill/forms records; learned techniques remain persistent but not ordinary skill levels or generic respec.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentCatalog.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatMechanism.cpp"
+              ],
+              "remaining": "Structural: complete conditional passive and merged/unlocked kit resolution across all ongoing variant/recovery transitions and explicit lore-dependent corruption forks/combinations. Author actual evolving kits and older character mechanical modernization as gameplay; do not constrain branch count or invent universal respec/skill levels. Native qualification.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and current exact source inspected; no native or physical execution."
+            },
+            {
+              "source_range": [
+                591,
+                620
+              ],
+              "responsibility": "CHAR / COMBAT / NUM",
+              "implementation": "Read separately from O. Canonical learnt skill state records exact Manifestation/source chronology; ordinary level/Rank/Rarity and authored routes remain separate. Form transitions resolve published same-owner equipment and kit identity/stats and emit committed state transition proof, while active skill admission rejects unavailable forms/duplicate IDs.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/Characters/OGCharacterGameplayDefinition.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativeAbilities.cpp"
+              ],
+              "remaining": "Structural: route-specific causal grants of new mechanics, superior-Authority progress and full persistent multi-version/branch skill evolution into live execution not complete. Existing per-character refonte and form data cannot stand for every old or low rarity kit; asset/content migration and archetype design separate.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact canonical source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -9128,7 +9584,7 @@
             "artistic",
             "owner-decision"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -9166,6 +9622,26 @@
               "source_maturity": "PARTIAL_SEMANTIC_REVIEW; SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source-only run 48569993989, job 149235083459, at 16b8e82fb4efb854d869d286f0ea2646dfab2013. New offline regression fixtures passed; native test registrations and selections verified, not executed.",
               "remaining": "Native migration, repeated-damage, heart state and restart tests are registered but not executed. Other attack/seal/corruption/isolation/destabilization mechanics still require complete semantic review."
+            },
+            {
+              "source_range": [
+                283,
+                324
+              ],
+              "responsibility": "STRAT / CHAR / NUM / WORLD",
+              "implementation": "Canonical claim/Core histories and exact durability preserve costly failure; packaged Realm ranks and typed Junction routes retain actual traversal authority. Strategic supply/Army data and independent due crises permit concurrent constraints; Core fusion retains source/risk metadata. Canonical Ruler-turn command entries and World action context are typed, not generic victory declarations.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGDomainCoreService.cpp",
+                "Source/OfflineGame/Private/World/OGRealityGraphService.cpp",
+                "Source/OfflineGame/Private/World/OGCivilizationLogisticsService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreRulerTurnCommands.cpp",
+                "Source/OfflineGame/Private/World/OGFactionDiplomacyPolicy.cpp"
+              ],
+              "remaining": "Structural: actual delegated authority/bandwidth/infrastructure/counter-Authority constraints and authored cross-Reality cost, systemic hostile responses and multi-targeted strategic recovery, evaluated fusion incompatibilities and alternatives (evacuate, delay, retreat, negotiate, lose). Individual tactical effects and balances are functional/decisional. No hidden scaling, universal victory condition or guarantee that all holdings can be saved.",
+              "evidence_commit": "4b5bfac63ff2607c8950edd0e6ce9c849cb65d68",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source traced at the pinned commit. No native or physical execution in this review."
             }
           ]
         },
@@ -10492,13 +10968,32 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               686,
               691
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                686,
+                692
+              ],
+              "responsibility": "ECON / WORLD / STRAT",
+              "implementation": "World ecology and Projects retain actual source/member state and support causal migration or reproduction from viable, surveyed stock. Army and war sources retain separate faction ownership and strategic actor records. Those typed states do not in themselves implement creature capture, domestication or recruitment.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGEcologyHarvest.cpp",
+                "Source/OfflineGame/Private/World/OGProjectPhasePlan.cpp",
+                "Source/OfflineGame/Private/World/OGFactionWarService.cpp"
+              ],
+              "remaining": "Structural: cross-domain identity/custody and consequence path for live captured or contracted creatures becoming persistently owned military/territorial actors is not established; specific species or workflows are gameplay/content and native scope. Existing absence of a universal morality meter is not a missing feature.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -10522,13 +11017,33 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               693,
               702
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                693,
+                703
+              ],
+              "responsibility": "ECON / WORLD / COMBAT",
+              "implementation": "Packaged ecology yields exact physical or aggregate resources and authored Dispatch/Projects can use actual target, holding, stock and capability. Native combat Auto uses legal policy search instead of an external platform or skip-ticket system. This is infrastructure for repeatable work, not automatic evidence of a previously solved encounter.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGPackagedEcologySource.cpp",
+                "Source/OfflineGame/Private/World/OGDispatchAuthored.cpp",
+                "Source/OfflineGame/Private/World/OGProjectService.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeTurnPolicy.cpp"
+              ],
+              "remaining": "Structural: prior-cleared exact configuration, retained difficulty/state and remapped reward/result under delegated execution are not established across all repeatable content. Individual logical repeatable sites, combat configurations and assignments remain gameplay/authoring; no generic skip system.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -10552,7 +11067,7 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [
             "Apply latest owner supersession: no Gate method, Android-only release, original First World discard allowed; preserve surviving gameplay mechanics and evidence."
           ],
@@ -10561,6 +11076,27 @@
               704,
               709
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                704,
+                710
+              ],
+              "responsibility": "ECON / NUM / WORLD",
+              "implementation": "Gacha spends configured acquisition currency/tickets, not an overarching play stamina, while Project phase due times, Dispatch resolve times, ecology site rules and shared World time are code paths using canonical chronology. Time Domain calculations are distinct from an artificial play-session cap.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/World/OGProjectService.cpp",
+                "Source/OfflineGame/Private/World/OGDispatchAuthored.cpp",
+                "Source/OfflineGame/Private/World/OGWorldTimeService.cpp",
+                "Source/OfflineGame/Private/World/OGPackagedEcologySource.cpp"
+              ],
+              "remaining": "Structural: full consumer composition of legitimate time-ratio, recovery, infrastructure, regeneration and exceptional time effects not established. No authority for a new mobile energy gate; actual timing, named authored rules and native qualification remain separate.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -10584,7 +11120,7 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -10603,6 +11139,26 @@
               729,
               729
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                711,
+                730
+              ],
+              "responsibility": "ECON / WORLD / COMBAT",
+              "implementation": "Packaged ecology rewards are attached to a real authored source and exact item/resource parameters, and battle receipts grant authored rewards for actual defeated enemy life instead of deriving an item from the player level. Existing item definitions and current item state retain distinct identity/quality.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGPackagedEcologySource.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatRewardDefinition.cpp",
+                "Source/OfflineGame/Private/Objects/OGObjectActionDefinition.cpp",
+                "Source/OfflineGame/Private/World/OGWorldSimulationReceiver.cpp"
+              ],
+              "remaining": "Structural: all World entry scopes and resource provenance under danger/optional access have not been compared for accidental low-level gates, and shared source-driven rare-variant mutation/drop proof is not broadly wired. Actual regions, dangerous encounters, lore and meaningful variants are gameplay/authoring and native qualification, not evidence from fixtures.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -10626,13 +11182,33 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               731,
               737
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                731,
+                738
+              ],
+              "responsibility": "ECON / STRAT / KNOW",
+              "implementation": "World Director persists scoped schedules/outcome lifecycle; Gacha access has durable canonical permanent unlock; narrative records actual missed/failed opportunities instead of treating all events as entitlement. These are separate primitives for eventual recirculation.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGRulerGachaAccessService.cpp",
+                "Source/OfflineGame/Private/Narrative/OGNarrativeQuestLifecycle.cpp",
+                "Source/OfflineGame/Private/Narrative/OGNarrativeChronicle.cpp"
+              ],
+              "remaining": "Structural: persistent authored eligibility/availability, explicit recurrence/recovery routes for important missed outcomes and a general meaningful achievement/title provenance consumer remain open. No mandatory chores or blanket event lock added; concrete recurrence and reward content remain functional/authoring.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -10656,13 +11232,33 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               739,
               743
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                739,
+                744
+              ],
+              "responsibility": "ECON / STRAT / WORLD",
+              "implementation": "Effective territory control gates real gacha access, Project ownership/resource use and authored Dispatch/war paths; independent Domain Core mechanics retain canonical state and durability. These effects do not require a separate universal territory reward-track mechanic.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGTerritoryControlService.cpp",
+                "Source/OfflineGame/Private/World/OGDomainCoreService.cpp",
+                "Source/OfflineGame/Private/World/OGProjectService.cpp",
+                "Source/OfflineGame/Private/World/OGDispatchAuthored.cpp"
+              ],
+              "remaining": "Structural: tying expansion to broad coherent infrastructure/logistics, actual leader/faction status and knowledge-limited rankings with no online dependency remains open. Actual faction/territory opportunities and content/UI qualification remain functional; no online ladder needed.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -14457,6 +15053,23 @@
               "evidence_commit": "bc431c118af7912d4c454f508f3c81ff23b0f9e2",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Reproduced admission of a coordinated Identity rebind; all 58 kit tests passed."
+            },
+            {
+              "source_range": [
+                759,
+                773
+              ],
+              "responsibility": "PKG",
+              "implementation": "Native candidate publication rejects visual and appearance projections that bind the same Version to conflicting exact Identities. Either supported projection can exist on its own; no blanket gap in content admission.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Content/OGDefinitionLibrary.cpp",
+                "Source/OfflineGame/Private/Runtime/OGOptionalPackageHost.cpp",
+                "Scripts/production/content_validation/scripts/compare_revisions.py"
+              ],
+              "remaining": "A coordinated rebind against an old retired revision still requires an authoritative prior Identity comparison and authorized migration; current native patch is intra-candidate proof.",
+              "evidence_commit": "02207a81e89cc840394e61974e194cd7a783671a",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Native source inspected and portable package checks passed. No native package admission test."
             }
           ]
         },
@@ -18290,13 +18903,31 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
               941,
               943
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                941,
+                943
+              ],
+              "responsibility": "GOV / STRAT",
+              "implementation": "The opening AM.1 item starts the Ruler/Overlord authority item: only those two universal titles; do not infer missing upper ladder. Continuation elsewhere sets the actual sovereign and existential thresholds.",
+              "source_paths": [
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "Source/OfflineGame/Private/World/OGTerritoryControlService.cpp"
+              ],
+              "remaining": "Presentation/tuning and actual qualification left to substantive clauses, not this opening fragment.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            }
           ]
         }
       ]
@@ -20800,6 +21431,23 @@
               "evidence_commit": "ac766303c055a3cff88c1ddb29421d1dfb40c637",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Full original range read and exact repository source traced at the pinned commit. No native or physical execution in this review."
+            },
+            {
+              "source_range": [
+                750,
+                758
+              ],
+              "responsibility": "STRAT",
+              "implementation": "Current effective claims and preferred territory projection require source claim tick, when-known effective start and current update to be no later than asked tick. This rejects granting earlier control from a later current record without pretending to reconstruct missing historical facts.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGTerritoryControlService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Sovereignty.cpp",
+                "Scripts/production/qualification/test_effective_claim_as_of.py"
+              ],
+              "remaining": "Actual regain/adjudication producer, authored civic authority, historical reads and local deadline proof remain open.",
+              "evidence_commit": "02207a81e89cc840394e61974e194cd7a783671a",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Targeted portable source wiring reproduced missing as-of use then passed."
             }
           ]
         },
@@ -22002,7 +22650,7 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -22021,6 +22669,26 @@
               55,
               55
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                40,
+                56
+              ],
+              "responsibility": "WORLD / CHAR / NUM",
+              "implementation": "AS.3: FOGRealityNodeRecord.WorldRankId belongs to the typed reality graph separate from entity Rank records/services. Canonical SetWorldRank persists a distinct World rank and Chronicle event. Existing exact combat dimension/rank channel is not evidence that World Rank has host-capacity mechanics; no inspected consumer applies WorldRankId to the numerical combat formula directly.",
+              "source_paths": [
+                "Source/OfflineGame/Public/World/OGRealityTimeRecords.h",
+                "Source/OfflineGame/Private/World/OGRealityGraphService.cpp",
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatMath.cpp"
+              ],
+              "remaining": "Structural: define real authored stable capacity/laws/energy-anchor consequences and behavior when a high-order actor crosses/strains a World through exact reality/content authority, without treating World Rank as personal combat rating. Gameplay world rank profiles plus tuning decisions and native qualification remain.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and current exact source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -22042,13 +22710,33 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               57,
               65
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                57,
+                66
+              ],
+              "responsibility": "WORLD / STRAT / CHAR",
+              "implementation": "AS.4: SetWorldRank performs an atomic reality-node change and canonical receipt with previous/current rank, but accepts syntactically valid caller provenance JSON. Junctions and World sovereignty/Core machinery are actual adjacent services, not proof that they produce/determine evolution. Only verified diagnostic strategic rank initialization found outside core reality write.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGRealityGraphService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationStrategicRuntime.cpp",
+                "Source/OfflineGame/Private/World/OGSovereigntyService.cpp",
+                "Source/OfflineGame/Public/World/OGRealityTimeRecords.h"
+              ],
+              "remaining": "Structural: installed World-evolution rule must resolve authoritative scope/timing and actual accumulated/fused/history conditions, then atomically route Rank/Junction/law/effective suppression/ecology consequences without strong-resident shortcut. Authored route/resource/generation changes and qualification remain; no guessed thresholds.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and current exact source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -22262,13 +22950,34 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               137,
               144
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                137,
+                145
+              ],
+              "responsibility": "WORLD / PKG / CHAR",
+              "implementation": "AS.10: reality Kind is content-extensible, a single canonical store underlies progressive Worlds, and exact package versions, verified source closure and dependency leases already exist. These primitives allow additional structures but do not by themselves prove content that adds higher layers never rewrites established lower-layer rules/history.",
+              "source_paths": [
+                "Source/OfflineGame/Public/World/OGRealityTimeRecords.h",
+                "Source/OfflineGame/Private/World/OGRealityGraphService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGOptionalPackageHost.cpp",
+                "Source/OfflineGame/Private/Runtime/OGPackageManagerService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreSubsystem.cpp"
+              ],
+              "remaining": "Structural: future layer/connection compatibility and lawful causal evolution, migration/recovery across coexisting stable versions without retroactive trivialization; no declared final cosmological limit. Particular discoveries are functional/artistic with spoiler policy; native and physical compatibility remain.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and current exact source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -23925,13 +24634,34 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               524,
               536
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                524,
+                537
+              ],
+              "responsibility": "UI",
+              "implementation": "FOGUiViewModelService and Canvas provide five primary destinations and separate Records tabs. Typed territory quick sections/hierarchy/overlays, grouped Identity roster and low-information lobby exist. Native package rows and Report delivery are projections; canonical event is not mutated by acknowledgement. No audited persisted strategic map focus/overlay history, one-tap main holding from all routes, or reliable unpredictable background OS notification dispatch.",
+              "source_paths": [
+                "Source/OfflineGame/Private/UI/OGUiViewModelService.cpp",
+                "Source/OfflineGame/Private/UI/OGUiViewModelService.Advanced.cpp",
+                "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp",
+                "Source/OfflineGame/Private/Runtime/OGReportService.cpp",
+                "Source/OfflineGame/Private/UI/OGNativeRulerContentPackages.cpp"
+              ],
+              "remaining": "Bind actual map details/one-tap main and persistent view preferences; complete conditional background notification platform scheduler while retaining Report provenance. Live lobby and native Android/external device acceptance unrun.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Actual original authority and current source inspected; no native, physical or owner result."
+            }
           ]
         },
         {
@@ -24758,6 +25488,24 @@
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable actual embedded SQLite replay checks nine successful roundtrip cases with clean FK state and a deliberate tenth negative validator case.",
               "remaining": "This was a false fixture and expected-version correction, not native execution or complete recovery qualification."
+            },
+            {
+              "source_range": [
+                818,
+                834
+              ],
+              "responsibility": "STORE",
+              "implementation": "Canvas Recovery both clicks use exact catalog identity encoded safely through FName and frozen ID/path/digest instead of mutable row index. Importer checks the explicitly confirmed source digest before copy, retaining earlier staged-original and late checks. Hash-verified salvage export is separate from admitting a validated World.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreSubsystem.cpp",
+                "Source/OfflineGame/Private/Persistence/OGRecoveryCatalogService.cpp",
+                "Scripts/production/qualification/test_recovery_catalog_selection.py"
+              ],
+              "remaining": "Actual protected file, platform picker/storage, Android lifecycle and native restore testing remain separate. No real user save opened/restored in this assignment.",
+              "evidence_commit": "5885eea7a5c0b43344533a56fe756fbcfe6c1f49",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Three portable case/click/hash wiring checks passed; no native builder or app runtime used."
             }
           ]
         },
@@ -25210,7 +25958,7 @@
             "artistic",
             "external"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -25233,6 +25981,26 @@
               18,
               18
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                1,
+                19
+              ],
+              "responsibility": "GOV / STORE / COMBAT",
+              "implementation": "Historical stale Version gate absent today. Current sovereignty/Gacha access and guarded world bootstrap are no longer the original unaudited path; present shared mechanics and qualification must be checked instead of repeating historical contradictions.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGWorldBootstrap.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatAbility.cpp",
+                "Database/Migrations/0008_territory_sovereignty_gacha_access.sql"
+              ],
+              "remaining": "Action/turn exact shared Identity exclusivity, World first anchoring and crash/real native qualification must still be proved in complete ingress/egress paths.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -26185,13 +26953,34 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               378,
               395
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                378,
+                396
+              ],
+              "responsibility": "UI",
+              "implementation": "Equipment rows take authored slot binding/item and independent affinity/proficiency/history records; typed persistence supports separate ownership affinity and authored proficiency identity. Equipment comparison model takes externally resolved deltas, gained/lost skills, warnings and implications. BuildCraftingShell names Known/Experiment fields but does not demonstrate a playable invention executor or native live equipment surround.",
+              "source_paths": [
+                "Source/OfflineGame/Private/UI/OGUiViewModelService.Advanced.cpp",
+                "Source/OfflineGame/Private/World/OGOwnedEquipmentService.cpp",
+                "Source/OfflineGame/Private/World/OGInventoryStorageService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Items.cpp",
+                "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp"
+              ],
+              "remaining": "Structural: bind actual body/form-compatible comparison/projection and equipped appearance to native view, validate item-specific affinity effects and real known/experimental recipe authority. Complete historically significant item chronology and functional/artistic authoring, no native/physical quality claim.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Actual original authority and current source inspected; no native, physical or owner result."
+            }
           ]
         },
         {
@@ -26239,7 +27028,7 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -26258,6 +27047,27 @@
               428,
               428
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                409,
+                429
+              ],
+              "responsibility": "UI",
+              "implementation": "BuildTerritory keeps Domain/Core state separate from effective physical claims, supplies quick sections and reality/world/territory hierarchy; SetActiveTerritoryOverlay validates and stores one active layer. Main Canvas map at 7304–7329 still draws a fixed grid of canonical known holding icons with simple selected detail rather than actual geographic hierarchy and per-layer visual projection.",
+              "source_paths": [
+                "Source/OfflineGame/Private/UI/OGUiViewModelService.cpp",
+                "Source/OfflineGame/Private/UI/OGUiViewModelService.Advanced.cpp",
+                "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp",
+                "Source/OfflineGame/Private/World/OGTerritoryControlService.cpp",
+                "Source/OfflineGame/Private/World/OGDomainCoreService.cpp"
+              ],
+              "remaining": "Connect typed Territory/Domain read projections and controls to real known geography, quick detail/Domain list, hierarchy and overlays. Richer art/content and native/device usability distinct.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Actual original authority and current source inspected; no native, physical or owner result."
+            }
           ]
         },
         {
@@ -26304,6 +27114,24 @@
               "evidence_commit": "ac766303c055a3cff88c1ddb29421d1dfb40c637",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            },
+            {
+              "source_range": [
+                430,
+                440
+              ],
+              "responsibility": "UI",
+              "implementation": "Intelligence now renders already-projected typed belief labels separately, sharing Report presentation mapping without disclosing raw values or source IDs. Unknown remains distinct while legacy Report suppression semantics are preserved.",
+              "source_paths": [
+                "Source/OfflineGame/Private/UI/OGGate12NativeRulerWidget.cpp",
+                "Source/OfflineGame/Private/UI/OGReportPresentation.cpp",
+                "Source/OfflineGame/Private/Tests/OGUiViewModelTests.cpp",
+                "Scripts/production/qualification/test_records_intelligence_labels.py"
+              ],
+              "remaining": "Evidence display authorization and Chronicle filters, projection correctness and native usability remain.",
+              "evidence_commit": "02207a81e89cc840394e61974e194cd7a783671a",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Two wiring checks reproduced collapsing labels then passed; native fixture authored only."
             }
           ]
         },
@@ -26506,6 +27334,24 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Read original authority and current source. No native, physical or owner result.",
               "remaining": "Exhaustive archive navigation and metadata, replaceable title presentation and remote updates remain functional/integration. Device behavior unqualified."
+            },
+            {
+              "source_range": [
+                482,
+                495
+              ],
+              "responsibility": "STORE",
+              "implementation": "Canvas Recovery both clicks use exact catalog identity encoded safely through FName and frozen ID/path/digest instead of mutable row index. Importer checks the explicitly confirmed source digest before copy, retaining earlier staged-original and late checks. Hash-verified salvage export is separate from admitting a validated World.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreSubsystem.cpp",
+                "Source/OfflineGame/Private/Persistence/OGRecoveryCatalogService.cpp",
+                "Scripts/production/qualification/test_recovery_catalog_selection.py"
+              ],
+              "remaining": "Actual protected file, platform picker/storage, Android lifecycle and native restore testing remain separate. No real user save opened/restored in this assignment.",
+              "evidence_commit": "5885eea7a5c0b43344533a56fe756fbcfe6c1f49",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Three portable case/click/hash wiring checks passed; no native builder or app runtime used."
             }
           ]
         },
@@ -27155,7 +28001,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -27174,6 +28020,25 @@
               661,
               661
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                646,
+                662
+              ],
+              "responsibility": "MOTION / UI / PROD",
+              "implementation": "Semantic event profiles and adaptive score offer a coherent dynamic mix, separate from approved authored score/art quality.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGSemanticAudioRuntime.cpp",
+                "Source/OfflineGame/Private/Runtime/OGAdaptiveScoreComponent.cpp",
+                "docs/AUDIO_PRODUCTION_DIRECTION.md"
+              ],
+              "remaining": "World/motif variety, premium production and sustained meaningful mix readability are authoring/device obligations; no universal genre.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -27192,13 +28057,31 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               663,
               670
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                663,
+                671
+              ],
+              "responsibility": "MOTION / UI / PROD",
+              "implementation": "Adaptive score selects authored rules; per-World palette and motif identity are data decisions, not a single runtime genre.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGAdaptiveScoreComponent.cpp",
+                "docs/AUDIO_PRODUCTION_DIRECTION.md"
+              ],
+              "remaining": "Runtime World/civilization selection and inheritance of palettes need actual authored enforcements/inputs. First World historical musical style does not re-impose mandatory content.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -27217,13 +28100,31 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               672,
               683
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                672,
+                684
+              ],
+              "responsibility": "MOTION / UI / PROD",
+              "implementation": "AdaptiveScore refreshes committed battle-driven score, transitions owned score and cleans up; semantic events can fade/change gain without forcing all cues to restart.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGAdaptiveScoreComponent.cpp",
+                "Source/OfflineGame/Private/Runtime/OGSemanticAudioRuntime.cpp"
+              ],
+              "remaining": "Cross-World/faction motif identity and full claimed states, simultaneous field layering, timing under native async loading are open. Actual motif arrangements are art.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -27242,13 +28143,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               685,
               691
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                685,
+                692
+              ],
+              "responsibility": "MOTION / UI / PROD",
+              "implementation": "Semantic audio exposes environment state and score transitions; neither alone demonstrates typed field dominance, boundaries, fracture or negation driving mix.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGSemanticAudioRuntime.cpp",
+                "Source/OfflineGame/Private/Runtime/OGAdaptiveScoreComponent.cpp",
+                "docs/AUDIO_PRODUCTION_DIRECTION.md"
+              ],
+              "remaining": "Native causal projection from authoritative overlapping fields into environmental/score behavior remains structural; authored per-field sonic signatures and physical proof separate.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -27267,7 +28187,7 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -27286,6 +28206,25 @@
               713,
               713
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                693,
+                714
+              ],
+              "responsibility": "MOTION / UI / PROD",
+              "implementation": "Semantic event and captions expose non-voice information; profile has route controls. Authored voice coverage/families/Japanese choices remain production, not runtime generation.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGSemanticAudioRuntime.cpp",
+                "Source/OfflineGame/Private/Runtime/OGPlayerProfileSettings.cpp",
+                "docs/AUDIO_PRODUCTION_DIRECTION.md"
+              ],
+              "remaining": "NPC promotion to richer variants and authored repetition/throttle coverage need real caller wiring and tests; protected critical information must remain non-voice.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -27304,13 +28243,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               715,
               725
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                715,
+                726
+              ],
+              "responsibility": "MOTION / UI / PROD",
+              "implementation": "Semantic events resolve exact authored sound/caption definitions and play at caller-provided locations. This is a material/causal vocabulary seam, not proof all actions route exact material and law effects.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGSemanticAudioRuntime.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatAbility.cpp",
+                "docs/AUDIO_PRODUCTION_DIRECTION.md"
+              ],
+              "remaining": "Per-event priority/mandatory telegraph projection and material/field mappings plus authored signatures and readable dense mixes remain.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -27329,13 +28287,31 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               727,
               736
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                727,
+                737
+              ],
+              "responsibility": "MOTION / UI / PROD",
+              "implementation": "World presentation toggle retires owned instances; runtime configures spatial attenuation/environment and handles presentation mode changes; score maintains separate transition state.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGSemanticAudioRuntime.cpp",
+                "Source/OfflineGame/Private/Runtime/OGAdaptiveScoreComponent.cpp"
+              ],
+              "remaining": "Actual mode-crossing motif and unloading, interior/weather/terrain/law acoustic projections, and distinct urgent Reports audio remain functional/qualification gaps.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -27354,13 +28330,32 @@
             "artistic",
             "native"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               738,
               746
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                738,
+                747
+              ],
+              "responsibility": "MOTION / UI / PROD",
+              "implementation": "Profile projection owns gains and dynamic-range mix; semantic events own captions and supported haptic components. Muted play viability relies on consumer-side visual confirmation.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGSemanticAudioRuntime.cpp",
+                "Source/OfflineGame/Private/Runtime/OGPlayerProfileSettings.cpp",
+                "docs/AUDIO_PRODUCTION_DIRECTION.md"
+              ],
+              "remaining": "Exhaustive UI event routing, authored haptic/caption coverage, muted mechanical redundancy, Android accessibility proof remain; no haptic-only mechanics assumed.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -36084,6 +37079,24 @@
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Two portable checks covering actual SQLite staged bytes and late source mutation passed.",
               "remaining": "Actual native filesystem/Android qualification remains."
+            },
+            {
+              "source_range": [
+                864,
+                880
+              ],
+              "responsibility": "STORE",
+              "implementation": "Canvas Recovery both clicks use exact catalog identity encoded safely through FName and frozen ID/path/digest instead of mutable row index. Importer checks the explicitly confirmed source digest before copy, retaining earlier staged-original and late checks. Hash-verified salvage export is separate from admitting a validated World.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreSubsystem.cpp",
+                "Source/OfflineGame/Private/Persistence/OGRecoveryCatalogService.cpp",
+                "Scripts/production/qualification/test_recovery_catalog_selection.py"
+              ],
+              "remaining": "Actual protected file, platform picker/storage, Android lifecycle and native restore testing remain separate. No real user save opened/restored in this assignment.",
+              "evidence_commit": "5885eea7a5c0b43344533a56fe756fbcfe6c1f49",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Three portable case/click/hash wiring checks passed; no native builder or app runtime used."
             }
           ]
         },
@@ -36107,13 +37120,31 @@
             "native",
             "physical"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
               881,
               881
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                881,
+                882
+              ],
+              "responsibility": "GOV / PROD",
+              "implementation": "This section is the two-line normalization heading. Actual Character definitions and validator contracts live in immediately following sections and not duplicated here.",
+              "source_paths": [
+                "docs/RECONCILIATION_MIGRATION_MATRIX.md",
+                "docs/production/REQUIREMENT_SOURCE_REGISTER_20261210.md"
+              ],
+              "remaining": "Context only; use actual subsections for source evidence.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            }
           ]
         },
         {
@@ -39042,7 +40073,7 @@
             "owner-decision",
             "external"
           ],
-          "source_review": "CURRENT_CLAUSE_SEMANTIC_REVIEW_REQUIRED",
+          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
           "notes": [],
           "blocks": [
             [
@@ -39057,6 +40088,27 @@
               37,
               40
             ]
+          ],
+          "semantic_dispositions": [
+            {
+              "source_range": [
+                24,
+                41
+              ],
+              "responsibility": "GOV / STORE / PROD",
+              "implementation": "Audit coverage includes persistent Transcendence/Fantasm/personal realm, combined technique lineage, item affinity/proficiency, presentation/management, and distinction from device settings. Migrations 0010/0013/0014 supply named storage; old deferred rules/double UI no longer authority.",
+              "source_paths": [
+                "Database/Migrations/0010_progression.sql",
+                "Database/Migrations/0013_items_knowledge_characters.sql",
+                "Database/Migrations/0014_packages_reports_management.sql",
+                "Source/OfflineGame/Private/Runtime/OGPlayerProfileSettings.cpp",
+                "Source/OfflineGame/Private/World/OGPackagedWorldSubsystem.cpp"
+              ],
+              "remaining": "DDL is not causal execution proof; exact lineage/retained state in their own clauses. Packaged location boolean is actual mismatch with prohibition on blanket traversal flag; do not conflate package readiness with physical access.",
+              "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
+              "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+              "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            }
           ]
         },
         {
