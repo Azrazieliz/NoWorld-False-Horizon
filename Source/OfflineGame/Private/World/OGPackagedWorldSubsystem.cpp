@@ -120,9 +120,21 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
     UWorld* World=GetWorld();
     if (!World || !Store || !Store->IsOpen() || Store->IsWriteTransactionActive() || !Host)
     { Error=TEXT("World entry requires a committed canonical store and package host."); return false; }
+    const auto RetireRejectedRegion = [&]()
+    {
+        if (Lease.IsValid() || IsValid(StreamingLevel))
+        {
+            // The previous stream is not proof of current admission, even
+            // when the same owner stayed at the same canonical site.
+            FString ReleaseError;
+            if (!ReleaseRegion(ReleaseError)) Error += TEXT(" Release pending: ") + ReleaseError;
+        }
+        return false;
+    };
+
     bool Found=false;
     FOGWorldPresenceRecord Presence;
-    if (!Store->TryReadWorldPresence(Ruler,Found,Presence,Error)) return false;
+    if (!Store->TryReadWorldPresence(Ruler,Found,Presence,Error)) return RetireRejectedRegion();
     if (!Found)
     {
         if (Lease.IsValid() && !ReleaseRegion(Error)) return false;
@@ -132,7 +144,7 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
     const int64 WorldTick=Core->GetCanonicalWorldTick();
     if (WorldTick<0 || Presence.EntityId!=Ruler || !Presence.LocationId.IsValid() ||
         Presence.UpdatedWorldTick<0 || Presence.UpdatedWorldTick>WorldTick || Presence.LocalPosition.ContainsNaN())
-    { Error=TEXT("The saved Ruler presence is not a causal World-entry checkpoint."); return false; }
+    { Error=TEXT("The saved Ruler presence is not a causal World-entry checkpoint."); return RetireRejectedRegion(); }
 
     // A previous lease is not admission for another canonical owner/location.
     // Retire it even when the new location is still sealed or fails verification;
@@ -141,7 +153,7 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
         !ReleaseRegion(Error)) return false;
 
     TArray<FOGContentPackageRecord> Packages;
-    if (!Store->ListContentPackageRecords(Packages,Error)) return false;
+    if (!Store->ListContentPackageRecords(Packages,Error)) return RetireRejectedRegion();
     FOGContentPackageRecord Selected; FOGPackagedWorldRegion Region;
     FOGContentId SelectedFirstRelease;
     FString UntrustedClaim;
@@ -164,7 +176,7 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
                 if (!Host->AuthenticateExternalDeclaration(P,ProvenanceError))
                 { UntrustedClaim=MoveTemp(ProvenanceError); continue; }
                 if (Selected.PackageId.IsValid())
-                { Error=TEXT("Multiple authenticated packages claim the same canonical World location."); return false; }
+                { Error=TEXT("Multiple authenticated packages claim the same canonical World location."); return RetireRejectedRegion(); }
                 Selected=P; Region=Candidate; SelectedFirstRelease=FirstRelease;
             }
     }
@@ -177,18 +189,18 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
     if (!Selected.PackageId.IsValid())
     {
         Error=TEXT("No authenticated package declaration for the canonical World location. ")+UntrustedClaim;
-        return false;
+        return RetireRejectedRegion();
     }
 
     // First release is historical evidence; traversal and exact package
     // residency remain independently required below.
     if (!FOGWorldRegionManifest::HasCommittedFirstRelease(*Store,SelectedFirstRelease,WorldTick,Error))
-        return false;
+        return RetireRejectedRegion();
 
     FOGLocationRecord Location;
-    if (!Store->TryReadLocation(Presence.LocationId,Found,Location,Error)) return false;
+    if (!Store->TryReadLocation(Presence.LocationId,Found,Location,Error)) return RetireRejectedRegion();
     if (!Found || Location.LatestGeometryWorldTick>WorldTick || !Location.bPhysicallyAccessible)
-    { Error=TEXT("The actual canonical World location is unavailable or inaccessible."); return false; }
+    { Error=TEXT("The actual canonical World location is unavailable or inaccessible."); return RetireRejectedRegion(); }
 
     const bool Same=HasAdmittedRegion(World) && OwnerId==Ruler && LocationId==Presence.LocationId &&
         PackageId==Selected.PackageId && PackageVersion==Selected.Version && LevelPath==Region.Level &&

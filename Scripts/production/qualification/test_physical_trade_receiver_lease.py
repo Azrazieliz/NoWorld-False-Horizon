@@ -21,9 +21,9 @@ class PhysicalTradeReceiverLeaseTests(unittest.TestCase):
         self.assertIn("CurrentLease == WorldObjectOfferLease", ui)
         self.assertIn("Receiver->GetWorld() == GetWorld()", ui)
         confirm = ui.split("else if (ObjectConfirm)", 1)[1]
-        self.assertLess(confirm.index("!HasCurrentWorldObjectOffer()"), confirm.index("Session.ConfirmOwnedObjectAction("))
+        self.assertLess(confirm.index("!HasCurrentWorldObjectOffer(Review.ActionId)"), confirm.index("Session.ConfirmOwnedObjectAction("))
         review = confirm.split('else if (Action.StartsWith(TEXT("inventory/object/review/")))', 1)[1]
-        self.assertLess(review.index("!HasCurrentWorldObjectOffer()"), review.index("Session.ReviewOwnedObjectAction("))
+        self.assertLess(review.index("!HasCurrentWorldObjectOffer(Id)"), review.index("Session.ReviewOwnedObjectAction("))
         self.assertNotIn("return OpenWorldObjectActions(Counterparty, nullptr, Error);", ui)
 
 

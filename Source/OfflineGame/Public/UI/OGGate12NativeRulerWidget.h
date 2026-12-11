@@ -254,7 +254,7 @@ private:
     FOGEntityId ObjectActionCounterpartyId;
     TWeakObjectPtr<UOGObjectOfferDefinitionReceiver> WorldObjectOfferReceiver;
     FGuid WorldObjectOfferLease;
-    bool HasCurrentWorldObjectOffer() const;
+    bool HasCurrentWorldObjectOffer(const FOGContentId& ActionId = FOGContentId()) const;
     void ClearObjectActionCounterparty();
     FOGOwnedEquipmentPreview PendingEquipmentReview;
     FOGEntityId PendingEquipmentRequestId;

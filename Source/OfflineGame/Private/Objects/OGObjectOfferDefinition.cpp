@@ -182,6 +182,14 @@ bool UOGObjectOfferDefinitionReceiver::ReadActiveWorldOfferLease(
     return true;
 }
 
+bool UOGObjectOfferDefinitionReceiver::HasActiveWorldOfferAction(const FOGEntityId& Counterparty,
+    const FGuid& ExpectedLease, const FOGContentId& ActionId) const
+{
+    FGuid CurrentLease;
+    return ActionId.IsValid() && ReadActiveWorldOfferLease(Counterparty, CurrentLease) && CurrentLease == ExpectedLease &&
+        Prepared->Offers.ContainsByPredicate([&](const auto& Offer) { return Offer.ActionId == ActionId; });
+}
+
 bool UOGObjectOfferDefinitionReceiver::OpenFromWorldInteraction(
     AOGWorldPrototypeCharacter& Interactor, FString& Error)
 {

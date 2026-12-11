@@ -68,6 +68,8 @@ public:
     FText GetWorldInteractionPrompt() const;
     FText GetWorldInteractionFeedback() const;
     bool ReadActiveWorldOfferLease(const FOGEntityId& Counterparty, FGuid& OutLease) const;
+    bool HasActiveWorldOfferAction(const FOGEntityId& Counterparty, const FGuid& ExpectedLease,
+        const FOGContentId& ActionId) const;
     bool OpenFromWorldInteraction(AOGWorldPrototypeCharacter& Interactor, FString& Error);
 protected:
     virtual void TickComponent(float,ELevelTick,FActorComponentTickFunction*) override;
