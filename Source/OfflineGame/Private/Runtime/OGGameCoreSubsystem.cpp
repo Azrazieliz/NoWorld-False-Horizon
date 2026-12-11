@@ -1662,6 +1662,20 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
         StagedProvenance!=EOGTurnCommandProvenance::Unknown ? StagedProvenance :
         EOGTurnCommandProvenance::OwnedWithoutInputProof;
     const FOGTurnBattleState Before=Candidate.GetState();
+    const int64 WorldTick = CanonicalClock ? CanonicalClock->GetCanonicalWorldTick() : -1;
+    bool bOpeningSetupReferencesMatch=false;
+    if (Before.EncounterDefinitionId.IsValid())
+    {
+        FString PackageClosure,SourceClosure,SetupError;
+        if (EncodeEncounterDefinitionClosure(ActiveEncounterDefinitionConsumers,PackageClosure,SetupError) &&
+            EncodeEncounterDefinitionSources(ActiveEncounterDefinitionConsumers,SourceClosure,SetupError))
+        {
+            const auto Setup=FOGCombatActionJournal::CaptureTurnOpeningSetupReferences(*WorldStore,Before,ActiveCombatRulerId,
+                GetPlayerTurnTactics(),PackageClosure,SourceClosure);
+            bOpeningSetupReferencesMatch=FOGCombatActionJournal::MatchesSavedTurnOpeningSetupReferences(*WorldStore,
+                Before.BattleId,ActiveCombatRulerId,WorldTick,Setup);
+        }
+    }
     FOGResolvedCombatAction CompleteAction;
     {
         TGuardValue<bool> Evaluation(bEvaluatingCanonicalCombatTransaction,true);
@@ -1673,13 +1687,11 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
         }
         if (!Candidate.ApplyResolvedAction(CompleteAction,OutError,Contact!=nullptr)) return RollbackAction();
     }
-    const int64 WorldTick = CanonicalClock
-        ? CanonicalClock->GetCanonicalWorldTick()
-        : -1;
     FOGWorldEvent ActionEvent;
     if(!FOGCombatActionJournal::BuildResolvedActionEvent(
          Before, Candidate.GetState(), CompleteAction, Candidate.GetLastNativeReactions(), ActiveCombatRulerId,
-         WorldTick, ActionEvent, OutError,CommandProvenance,LastNativeBattleReceipt)) return RollbackAction();
+         WorldTick, ActionEvent, OutError,CommandProvenance,LastNativeBattleReceipt,bOpeningSetupReferencesMatch))
+        return RollbackAction();
     if (Candidate.GetState().Status==EOGTurnBattleStatus::Completed)
         FOGCombatActionJournal::AnnotateManualTurnParticipation(*WorldStore,ActionEvent);
     FOGNativeBattleOutcome Outcome;

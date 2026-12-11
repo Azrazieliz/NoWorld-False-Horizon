@@ -189,7 +189,7 @@ namespace
 bool BuildNativeTurnEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,const FOGResolvedCombatAction& Action,
     const TArray<FOGNativeReactionRecord>& Reactions,const FOGEntityId& OwningRulerId,int64 WorldTick,
     FOGWorldEvent& OutEvent,FString& OutError, bool bRulerCommand,EOGTurnCommandProvenance Provenance=EOGTurnCommandProvenance::Unknown,
-    const FOGEntityId& PreviousReceipt=FOGEntityId())
+    const FOGEntityId& PreviousReceipt=FOGEntityId(),bool bOpeningSetupReferencesMatch=false)
 {
     OutEvent = FOGWorldEvent();
     OutError.Reset();
@@ -248,6 +248,8 @@ bool BuildNativeTurnEvent(const FOGTurnBattleState& Before,const FOGTurnBattleSt
         Payload->SetStringField(TEXT("previous_turn_receipt_id"), PreviousReceipt.ToString());
         Payload->SetStringField(TEXT("ordinary_turns_before_exact"), LexToString(Before.ResolvedOrdinaryTurns));
         Payload->SetStringField(TEXT("ordinary_turns_after_exact"), LexToString(After.ResolvedOrdinaryTurns));
+        if (bOpeningSetupReferencesMatch)
+            Payload->SetBoolField(TEXT("opening_setup_references_match"),true);
     }
     if (!bRulerCommand)
     {
@@ -353,9 +355,10 @@ FString FOGCombatActionJournal::TerminalRewardRosterProof(const FOGTurnBattleSta
 bool FOGCombatActionJournal::BuildResolvedActionEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,
     const FOGResolvedCombatAction& Action, const TArray<FOGNativeReactionRecord>& Reactions,
     const FOGEntityId& Ruler, int64 Tick, FOGWorldEvent& Out, FString& Error,EOGTurnCommandProvenance Provenance,
-    const FOGEntityId& PreviousReceipt)
+    const FOGEntityId& PreviousReceipt,bool bOpeningSetupReferencesMatch)
 {
-    return BuildNativeTurnEvent(Before, After, Action, Reactions, Ruler, Tick, Out, Error, false,Provenance,PreviousReceipt);
+    return BuildNativeTurnEvent(Before, After, Action, Reactions, Ruler, Tick, Out, Error, false,Provenance,
+        PreviousReceipt,bOpeningSetupReferencesMatch);
 }
 
 bool FOGCombatActionJournal::BuildRulerCommandEvent(const FOGTurnBattleState& Before, const FOGTurnBattleState& After,
@@ -447,6 +450,72 @@ TSharedPtr<FJsonObject> FOGCombatActionJournal::CaptureTurnOpeningSetupReference
     Proof->SetStringField(TEXT("definition_package_closure"),DefinitionPackageClosure);
     Proof->SetStringField(TEXT("definition_source_closure"),DefinitionSourceClosure);
     return Proof;
+}
+
+namespace
+{
+bool SameSetupObjects(const FJsonObject& A,const FJsonObject& B);
+
+bool SameSetupValues(const TSharedPtr<FJsonValue>& A,const TSharedPtr<FJsonValue>& B)
+{
+    if (!A.IsValid() || !B.IsValid() || A->Type!=B->Type) return false;
+    switch (A->Type)
+    {
+        case EJson::String: return A->AsString().Equals(B->AsString(),ESearchCase::CaseSensitive);
+        case EJson::Number: return A->AsNumber()==B->AsNumber();
+        case EJson::Boolean: return A->AsBool()==B->AsBool();
+        case EJson::Null: return true;
+        case EJson::Object:
+        {
+            const auto& Left=A->AsObject(); const auto& Right=B->AsObject();
+            return Left.IsValid() && Right.IsValid() && SameSetupObjects(*Left,*Right);
+        }
+        case EJson::Array:
+        {
+            const auto& Left=A->AsArray(); const auto& Right=B->AsArray();
+            if (Left.Num()!=Right.Num()) return false;
+            for (int32 Index=0;Index<Left.Num();++Index)
+                if (!SameSetupValues(Left[Index],Right[Index])) return false;
+            return true;
+        }
+        default: return false;
+    }
+}
+
+bool SameSetupObjects(const FJsonObject& A,const FJsonObject& B)
+{
+    if (A.Values.Num()!=B.Values.Num()) return false;
+    for (const auto& Pair:A.Values)
+    {
+        const TSharedPtr<FJsonValue>* Other=nullptr;
+        for (const auto& Entry:B.Values)
+            if (Pair.Key.Equals(Entry.Key,ESearchCase::CaseSensitive))
+            { Other=&Entry.Value; break; }
+        if (!Other || !SameSetupValues(Pair.Value,*Other)) return false;
+    }
+    return true;
+}
+}
+
+bool FOGCombatActionJournal::MatchesSavedTurnOpeningSetupReferences(IOGWorldStore& Store,
+    const FOGEntityId& Battle,const FOGEntityId& Ruler,int64 WorldTick,const TSharedPtr<FJsonObject>& Current)
+{
+    if (!Store.IsWriteTransactionActive() || !Battle.IsValid() || !Ruler.IsValid() || WorldTick<0 || !Current.IsValid())
+        return false;
+    const auto OpeningId=EncounterOpeningReceiptId(Battle);
+    FOGWorldEvent Opening; bool bFound=false; FString Error;
+    TSharedPtr<FJsonObject> Payload;
+    FString ReceiptBattle;
+    const TSharedPtr<FJsonObject>* Saved=nullptr;
+    if (!Store.TryReadWorldEvent(OpeningId,bFound,Opening,Error) || !bFound ||
+        Opening.EventId!=OpeningId || Opening.EventType!=TEXT("combat.encounter_started") ||
+        Opening.PrimaryEntity!=Ruler || Opening.WorldTick<0 || Opening.WorldTick>WorldTick ||
+        !Opening.RelatedEntities.Contains(Battle) ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Opening.PayloadJson),Payload) || !Payload.IsValid() ||
+        !Payload->TryGetStringField(TEXT("battle_id"),ReceiptBattle) || ReceiptBattle!=Battle.ToString() ||
+        !Payload->TryGetObjectField(TEXT("opening_setup_references"),Saved) || !Saved || !Saved->IsValid())
+        return false;
+    return SameSetupObjects(**Saved,*Current);
 }
 
 bool FOGCombatActionJournal::BuildEncounterStartedEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,
@@ -625,6 +694,7 @@ void FOGCombatActionJournal::AnnotateManualTurnParticipation(IOGWorldStore& Stor
     TSharedPtr<FJsonObject> Payload=TerminalPayload;
     TSet<FOGEntityId> Seen;
     bool bHasManualOrdinaryAction=false;
+    bool bAllRecordedSetupReferencesMatch=true;
     for (;;)
     {
         FOGEntityId ReceiptBattle;
@@ -659,6 +729,9 @@ void FOGCombatActionJournal::AnnotateManualTurnParticipation(IOGWorldStore& Stor
             TurnOrdinal != ExpectedAfter || BeforeOrdinal > TurnOrdinal || TurnOrdinal - BeforeOrdinal > 1)
             return;
         bHasManualOrdinaryAction |= Provenance == TEXT("local_player_turn_contact") && TurnOrdinal > BeforeOrdinal;
+        bool bMatches=false;
+        bAllRecordedSetupReferencesMatch &=
+            Payload->TryGetBoolField(TEXT("opening_setup_references_match"),bMatches) && bMatches;
         ExpectedAfter=BeforeOrdinal;
 
         FString ReadError; bool bFound=false; FOGWorldEvent Previous;
@@ -671,6 +744,8 @@ void FOGCombatActionJournal::AnnotateManualTurnParticipation(IOGWorldStore& Stor
     }
 
     TerminalPayload->SetBoolField(TEXT("manual_turn_participation_verified"),true);
+    if (bAllRecordedSetupReferencesMatch)
+        TerminalPayload->SetBoolField(TEXT("opening_setup_references_match_at_all_recorded_turn_commands"),true);
     TerminalPayload->SetStringField(TEXT("manual_turn_opening_receipt_id"),OpeningId.ToString());
     FString VerifiedJson;
     if (FJsonSerializer::Serialize(TerminalPayload.ToSharedRef(),TJsonWriterFactory<>::Create(&VerifiedJson)))

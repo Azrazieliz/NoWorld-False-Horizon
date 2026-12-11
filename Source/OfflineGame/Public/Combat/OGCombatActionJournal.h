@@ -28,6 +28,8 @@ public:
     static TSharedPtr<class FJsonObject> CaptureTurnOpeningSetupReferences(class IOGWorldStore& Store,
         const FOGTurnBattleState& State,const FOGEntityId& Ruler,const struct FOGPlayerTurnTactics& Tactics,
         const FString& DefinitionPackageClosure,const FString& DefinitionSourceClosure);
+    static bool MatchesSavedTurnOpeningSetupReferences(class IOGWorldStore& Store,const FOGEntityId& Battle,
+        const FOGEntityId& Ruler,int64 WorldTick,const TSharedPtr<class FJsonObject>& Current);
     static bool BuildEncounterStartedEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,
         const TArray<FOGNativeReactionRecord>& Reactions,const FOGEntityId& RulerId,int64 WorldTick,
         FOGWorldEvent& Out,FString& Error,const TSharedPtr<class FJsonObject>& SetupReferences=TSharedPtr<FJsonObject>());
@@ -38,7 +40,7 @@ public:
         const FOGResolvedCombatAction& Action,const TArray<FOGNativeReactionRecord>& Reactions,
         const FOGEntityId& RulerId,int64 WorldTick,FOGWorldEvent& Out,FString& Error,
         EOGTurnCommandProvenance Provenance=EOGTurnCommandProvenance::Unknown,
-        const FOGEntityId& PreviousReceipt=FOGEntityId());
+        const FOGEntityId& PreviousReceipt=FOGEntityId(),bool bOpeningSetupReferencesMatch=false);
     /** Evidence for the complete ordinary Turn input chain, not auto-clear authorization. */
     static void AnnotateManualTurnParticipation(class IOGWorldStore& Store,FOGWorldEvent& Terminal);
     static bool BuildResolvedActionEvent(
