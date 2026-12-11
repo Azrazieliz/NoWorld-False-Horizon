@@ -47,6 +47,25 @@ class WorldLocationTopologyTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT parent_location_entity_id FROM locations "
                                          "WHERE location_entity_id='branch'").fetchone(), ("other",))
 
+    def test_location_geometry_does_not_replace_an_existing_actor_or_domain_identity(self):
+        src = STORE.read_text()
+        writer = src.split("bool FOGSQLiteWorldStore::UpsertLocation(",1)[1]
+        proof = writer.index('bEntityFound && EntityKind != TEXT("location")')
+        self.assertLess(writer.index("BeginTransaction("), proof)
+        self.assertLess(proof, writer.index("if (!UpsertEntity("))
+        self.assertIn("return Fail", writer[proof:writer.index("if (!UpsertEntity(")])
+
+    def test_physical_collection_cannot_debit_and_credit_same_wallet(self):
+        gather = (STORE.parent.parent / "World/OGGatheringDispatch.cpp").read_text()
+        offer = gather.split("::PreviewParty(",1)[1].split("::Start(",1)[0]
+        self.assertIn("bGathering && !bPhysicalSource && Out.LocationId == Ruler", offer)
+        settle = gather.split("::Resolve(",1)[1].split("::ReadOrders(",1)[0]
+        self.assertLess(settle.index("Order.TargetEntityId == Order.OwnerEntityId"),
+                        settle.index("Store.SetResourceBalance(Order.TargetEntityId"))
+        self.assertLess(settle.index("Order.TargetEntityId == Order.OwnerEntityId"),
+                        settle.index("Store.SetResourceBalance(Order.OwnerEntityId"))
+
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -111,6 +111,8 @@ bool FOGSQLiteWorldStore::UpsertLocation(
     FOGLocationRecord Prior;
     if (!TryReadEntity(Location.LocationId, bEntityFound, EntityKind, EntityState, EntityRevision, EntityError) ||
         !TryReadLocation(Location.LocationId, bPriorFound, Prior, EntityError)) return Fail(EntityError);
+    if (bEntityFound && EntityKind != TEXT("location"))
+        return Fail(TEXT("Location geometry cannot replace another canonical entity kind."));
     if (bPriorFound && CreatedWorldTick < Prior.LatestGeometryWorldTick)
         return Fail(TEXT("Location geometry cannot overwrite a later canonical revision."));
     TSharedPtr<FJsonObject> Geometry = MakeShared<FJsonObject>();

@@ -31,7 +31,7 @@ struct FControlledPresenceFixture
         Definition->RefreshIntervalSeconds = 1.f;
         Definition->CheckpointIntervalWorldTicks = 5;
         if (!Store.Open(Path, Error) || !FOGGate12LocalRulerBootstrap::Create(Store, 0, Ruler, Error) ||
-            !Store.UpsertEntity(Location, TEXT("test_location"), 0, TEXT("{}"), Error)) return false;
+            !Store.UpsertEntity(Location, TEXT("location"), 0, TEXT("{}"), Error)) return false;
         FOGLocationRecord L; L.LocationId = Location; L.Kind = TEXT("test_location");
         if (!Store.UpsertLocation(L, 0, Error)) return false;
         return AddPresence(Ruler);
@@ -51,6 +51,15 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGControlledPresenceReopenTest,
 bool FOGControlledPresenceReopenTest::RunTest(const FString&)
 {
     FControlledPresenceFixture F; if (!TestTrue(TEXT("Open real local-owner fixture"), F.Open())) return false;
+    FOGLocationRecord Aliased; Aliased.LocationId=F.Ruler; Aliased.Kind=TEXT("region");
+    TestFalse(TEXT("Geometry cannot turn the actual local Ruler into a Location"),
+        F.Store.UpsertLocation(Aliased,1,F.Error));
+    bool bAlias=false;
+    FName Kind;
+    FString State;
+    int64 Revision=0;
+    TestTrue(TEXT("Failed geometry alias does not change the Ruler's authority"),
+        F.Store.TryReadEntity(F.Ruler,bAlias,Kind,State,Revision,F.Error) && bAlias && Kind==TEXT("ruler"));
     FOGFoundationWorldSimulationRuntime Runtime(F.Store); FOGFoundationWorldBodyState Before, After;
     if (!TestTrue(TEXT("Read controlled body without an AI schedule"), Runtime.Read(*F.Definition, F.Ruler, 0, Before, F.Error))) return false;
     TestFalse(TEXT("No synthetic schedule"), Before.bHasSchedule);

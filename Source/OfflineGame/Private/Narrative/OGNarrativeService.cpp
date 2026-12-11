@@ -135,6 +135,25 @@ bool VerifySavedQuestClosure(IOGWorldStore& Store,const FOGEntityId& Ruler,const
     CauseTick=Cause.WorldTick;
     return true;
 }
+FString AcceptanceBaselineFingerprint(const FOGNarrativeQuestState& State)
+{
+    FString Stamp;
+    Part(Stamp,TEXT("noworld.quest_acceptance_baseline.v1"));
+    TArray<FOGContentId> Keys;
+    State.AcceptanceBaseline.GetKeys(Keys);
+    Keys.Sort([](const auto& A,const auto& B){return A.Value<B.Value;});
+    Part(Stamp,LexToString(Keys.Num()));
+    for (const auto& Key:Keys)
+    {
+        Part(Stamp,Key.ToString());
+        TArray<FString> Events;
+        for (const auto& Event:State.AcceptanceBaseline.FindChecked(Key)) Events.Add(Event.ToString());
+        Events.Sort();
+        Part(Stamp,LexToString(Events.Num()));
+        for (const auto& Event:Events) Part(Stamp,Event);
+    }
+    return Digest(Stamp);
+}
 bool LoadQuest(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGContentId& Id,
     FOGNarrativeQuestState& Out, FOGProjectRecord& P, FString& Definition, FString& Error)
 {
@@ -144,6 +163,7 @@ bool LoadQuest(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGContentI
     if (!Fields(Root,{TEXT("schema"),TEXT("content_id"),TEXT("definition_hash"),TEXT("subject_id"),TEXT("completed"),TEXT("objectives"),TEXT("acceptance_baseline"),TEXT("acceptance_event_id"),TEXT("completion_event_id"),TEXT("closure_event_id")},TEXT("quest state"),Error) ||
         !SavedIdentity(Root,Id,Out.SubjectId,Definition,Error) || !Root->HasField(TEXT("completed")) ||
         !Boolean(Root,TEXT("completed"),Out.bCompleted,TEXT("quest state"),Error)) return Fail(Error,TEXT("quest state"),TEXT("invalid saved quest fields"));
+    FString AcceptedBaselineHash;
     if (Root->HasField(TEXT("acceptance_event_id")))
     {
         FString IdText; FGuid Guid;
@@ -167,6 +187,9 @@ bool LoadQuest(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGContentI
             !Evidence->TryGetStringField(TEXT("command_hash"),Hash) || Hash.IsEmpty() ||
             !Evidence->TryGetStringField(TEXT("confirmation_token"),Token) || Token.IsEmpty())
             return Fail(Error,TEXT("quest acceptance"),TEXT("saved quest has no matching accepted command receipt"));
+        if (Evidence->HasField(TEXT("acceptance_baseline_hash")) &&
+            (!Evidence->TryGetStringField(TEXT("acceptance_baseline_hash"),AcceptedBaselineHash) || AcceptedBaselineHash.IsEmpty()))
+            return Fail(Error,TEXT("quest acceptance"),TEXT("invalid committed baseline fingerprint"));
     }
     for (int32 MapIndex = 0; MapIndex < 2; ++MapIndex)
     {
@@ -190,6 +213,8 @@ bool LoadQuest(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGContentI
         }
       }
     }
+    if (!AcceptedBaselineHash.IsEmpty() && AcceptedBaselineHash!=AcceptanceBaselineFingerprint(Out))
+        return Fail(Error,TEXT("quest acceptance"),TEXT("same-tick exclusions differ from the committed acceptance baseline"));
     Out.bFailed = P.Status == EOGProjectStatus::Failed;
     if (Out.bFailed)
     {
@@ -1327,6 +1352,8 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
         Receipt->SetStringField(TEXT("dialogue_result_node_id"),Quote.Dialogue.NodeId.ToString());
         Receipt->SetBoolField(TEXT("dialogue_result_terminal"),Quote.Dialogue.bCompleted);
     }
+    if (Command.Kind==EOGNarrativeCommand::AcceptQuest)
+        Receipt->SetStringField(TEXT("acceptance_baseline_hash"),AcceptanceBaselineFingerprint(Quote.Quest));
     FArray Changes;
     for (const auto& R : Quote.Resources)
     {

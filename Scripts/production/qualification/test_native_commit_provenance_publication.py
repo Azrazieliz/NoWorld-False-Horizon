@@ -28,6 +28,14 @@ class NativeCommitProvenancePublication(unittest.TestCase):
         self.assertIn("TryReadWorldEvent(Event.EventId", host)
         self.assertIn('TryGetNumberField(TEXT("battle_status_after"),Status)', host)
 
+    def test_terminal_opening_projects_its_owned_receipt_before_listeners(self):
+        source = (SOURCE / "Runtime/OGGameCoreSubsystem.cpp").read_text()
+        opening = source.split("LastNativeOpeningReceipt=LastNativeBattleReceipt=OpeningEvent.EventId;", 1)[1]
+        notify = opening.index("OnNativeBattleStateCommitted.Broadcast(OpeningState")
+        branch = opening[:notify]
+        self.assertIn("if (OpeningState.Status==EOGTurnBattleStatus::Completed)", branch)
+        self.assertIn("SetCommittedNativeCombatProvenance(OpeningEvent,OpeningState,nullptr)", branch)
+
 
 if __name__ == "__main__":
     unittest.main()

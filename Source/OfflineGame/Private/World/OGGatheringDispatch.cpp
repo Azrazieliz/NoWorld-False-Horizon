@@ -542,6 +542,12 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
     }
     if (!Out.Reason.IsEmpty()) return true;
 
+    if (bGathering && !bPhysicalSource && Out.LocationId == Ruler)
+    {
+        Out.Reason = TEXT("Collection requires distinct site stock and receiving Ruler wallets.");
+        return true;
+    }
+
     bool Access=false;
     TSet<FOGEntityId> Assigned;
     if (!HasHoldingAccess(Store,Ruler,Territory,Definition.LocationId,Tick,Access,Error) ||
@@ -865,6 +871,11 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
         if (!Plan.Ecology.OriginalId.IsEmpty())
             return SettleEcologyExtraction(Store, Order, Plan, Tick, Current.ScheduleId, bOffline, Result, ExtractionEvidence, Failure);
 
+        if (Order.TargetEntityId == Order.OwnerEntityId)
+        {
+            Failure=TEXT("Saved gathering source and receiving owner identify the same resource wallet.");
+            return false;
+        }
         bool Access=false,Owned=false;
         int64 Source=0,Wallet=0;
         if (!HasHoldingAccess(Store,Order.OwnerEntityId,Plan.Territory,Order.TargetEntityId,Tick,Access,Failure) ||

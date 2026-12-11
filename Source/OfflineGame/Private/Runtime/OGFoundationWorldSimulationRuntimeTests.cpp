@@ -47,7 +47,7 @@ struct FWorldBodyFixture
         Definition->AcceptanceRadiusCm = 2.f; Definition->RefreshIntervalSeconds = 1.f;
         Definition->CheckpointIntervalWorldTicks = 5;
         if (!Store.Open(Path, Error) ||
-            !Store.UpsertEntity(Location, TEXT("test_location"), 0, TEXT("{}"), Error) ||
+            !Store.UpsertEntity(Location, TEXT("location"), 0, TEXT("{}"), Error) ||
             !Store.UpsertEntity(Entity, Definition->EntityKind, 0, TEXT("{}"), Error)) return false;
         FOGLocationRecord L; L.LocationId = Location; L.Kind = TEXT("test_location");
         if (!Store.UpsertLocation(L, 0, Error)) return false;

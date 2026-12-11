@@ -1640,6 +1640,10 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     const auto OpeningReactions=OwnedLuminousTurnBattle->GetLastNativeReactions();
     const auto OpeningState=OwnedLuminousTurnBattle->GetState();
     LastNativeOpeningReceipt=LastNativeBattleReceipt=OpeningEvent.EventId;
+    // An authored BattleStart reaction can already settle the encounter.
+    // Expose its actual receipt, not a fictional ordinary action.
+    if (OpeningState.Status==EOGTurnBattleStatus::Completed)
+        SetCommittedNativeCombatProvenance(OpeningEvent,OpeningState,nullptr);
     if (!LastNativeBattleOutcome.RewardEventIds.IsEmpty())
         if (auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
             Session && Session->BoundRulerId==ActiveCombatRulerId)
