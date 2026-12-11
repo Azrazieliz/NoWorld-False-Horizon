@@ -262,12 +262,25 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
         TSet<FOGContentId> FilledRoles;
         for (const auto& Assignment : Assignments)
         {
-            if (!FOGProjectService::IsActiveAssignment(Assignment) ||
-                !Plan.RequiredAssignmentRoles.Contains(Assignment.RoleId) || FilledRoles.Contains(Assignment.RoleId)) continue;
+            if (!Plan.RequiredAssignmentRoles.Contains(Assignment.RoleId) || FilledRoles.Contains(Assignment.RoleId))
+                continue;
+            TSharedPtr<FJsonObject> State;
+            bool bAssigned = true, bHasAssignmentTick = false;
+            int64 AssignmentTick = 0;
+            if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Assignment.StateJson), State) || !State ||
+                (State->HasField(TEXT("assigned")) && !State->TryGetBoolField(TEXT("assigned"), bAssigned)) ||
+                !bAssigned || !ReadAssignmentChangeTick(*State, bHasAssignmentTick, AssignmentTick))
+                continue;
+            // Keep legitimate legacy undated roles, but a new dated row cannot
+            // claim an assignment earlier than its own persisted evidence.
+            if (bHasAssignmentTick &&
+                (AssignmentTick < Project.StartWorldTick || AssignmentTick >= Phase.ResolveWorldTick))
+                continue;
             FOGCharacterManifestationRecord Assigned;
             bool bFound = false;
             if (!Store.TryReadCharacterManifestation(Assignment.AssigneeEntityId, bFound, Assigned, Error)) return false;
-            if (bFound && Assigned.OwningRulerId == Project.OwnerEntityId && Assigned.IsLiveLifecycle())
+            if (bFound && Assigned.OwningRulerId == Project.OwnerEntityId && Assigned.IsLiveLifecycle() &&
+                (!bHasAssignmentTick || Assigned.AcquisitionWorldTick <= AssignmentTick))
                 FilledRoles.Add(Assignment.RoleId);
         }
 

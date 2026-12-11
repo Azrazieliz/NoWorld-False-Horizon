@@ -406,6 +406,7 @@ bool FOGSQLiteWorldStore::UpsertReport(
         !Report.OwnerEntityId.IsValid() ||
         Report.Category.IsNone() ||
         Report.CreatedWorldTick < 0 ||
+        CreatedEntityWorldTick != Report.CreatedWorldTick ||
         (Report.bAcknowledged &&
          Report.AcknowledgedWorldTick < Report.CreatedWorldTick))
     {
@@ -413,19 +414,20 @@ bool FOGSQLiteWorldStore::UpsertReport(
         return false;
     }
 
-    const bool bOwnTransaction = !bTransactionActive;
-    if (bOwnTransaction && !BeginTransaction(OutError))
+    // The entity and its projection remain atomic even when a caller owns
+    // an outer transaction. A refused projection must not bump its revision.
+    if (!BeginTransaction(OutError))
     {
         return false;
     }
 
-    auto Fail = [this, bOwnTransaction, &OutError](const FString& Error)
+    auto Fail = [this, &OutError](const FString& Error)
     {
         OutError = Error;
-        if (bOwnTransaction)
+        FString RollbackError;
+        if (!RollbackTransaction(RollbackError) && !RollbackError.IsEmpty())
         {
-            FString RollbackError;
-            RollbackTransaction(RollbackError);
+            OutError += FString::Printf(TEXT(" | Report rollback failed: %s"), *RollbackError);
         }
         return false;
     };
@@ -445,12 +447,18 @@ bool FOGSQLiteWorldStore::UpsertReport(
     const char* Sql =
         "INSERT INTO reports(report_entity_id, owner_entity_id, source_world_event_id, category, "
         "priority, created_world_tick, acknowledged_world_tick, payload_json) "
-        "VALUES(?, ?, ?, ?, ?, ?, ?, ?) "
+        "SELECT ?, ?, ?, ?, ?, ?, ?, ? "
+        "WHERE (?3 IS NULL OR EXISTS (SELECT 1 FROM world_events e WHERE e.event_id = ?3 "
+        "AND typeof(e.world_tick) = 'integer' AND e.world_tick >= 0 AND e.world_tick <= ?6)) "
         "ON CONFLICT(report_entity_id) DO UPDATE SET "
-        "owner_entity_id = excluded.owner_entity_id, "
-        "source_world_event_id = excluded.source_world_event_id, category = excluded.category, "
-        "priority = excluded.priority, created_world_tick = excluded.created_world_tick, "
-        "acknowledged_world_tick = excluded.acknowledged_world_tick, payload_json = excluded.payload_json;";
+        "owner_entity_id = excluded.owner_entity_id, category = excluded.category, "
+        "priority = excluded.priority, acknowledged_world_tick = excluded.acknowledged_world_tick, "
+        "payload_json = excluded.payload_json "
+        "WHERE reports.source_world_event_id IS excluded.source_world_event_id "
+        "AND reports.created_world_tick = excluded.created_world_tick "
+        "AND (reports.acknowledged_world_tick IS NULL OR "
+        "(excluded.acknowledged_world_tick IS NOT NULL AND "
+        "excluded.acknowledged_world_tick >= reports.acknowledged_world_tick));";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -468,19 +476,19 @@ bool FOGSQLiteWorldStore::UpsertReport(
         BindP14Text(Statement, 8, Report.PayloadJson.IsEmpty() ? TEXT("{}") : Report.PayloadJson) &&
         sqlite3_step(Statement) == SQLITE_DONE;
 
-    const FString SqlError = bSucceeded ? FString() : LastError(TEXT("Upsert report"));
+    const bool bAccepted = bSucceeded && sqlite3_changes(Database) == 1;
+    const FString SqlError = !bSucceeded ? LastError(TEXT("Upsert report")) :
+        (!bAccepted ? TEXT("Report source and creation chronology are immutable; acknowledgement cannot regress.") : TEXT(""));
     sqlite3_finalize(Statement);
 
-    if (!bSucceeded)
+    if (!bAccepted)
     {
         return Fail(SqlError);
     }
 
-    if (bOwnTransaction && !CommitTransaction(OutError))
+    if (!CommitTransaction(OutError))
     {
-        FString RollbackError;
-        RollbackTransaction(RollbackError);
-        return false;
+        return Fail(OutError);
     }
     return true;
 }

@@ -82,38 +82,23 @@ bool FOGSQLiteWorldStore::UpsertLocation(
         return false;
     }
 
-    const bool bOwnTransaction =
-        !bTransactionActive;
-
-    if (bOwnTransaction &&
-        !BeginTransaction(OutError))
+    // Entity and geometry must agree even if an enclosing World operation
+    // handles a rejected location edit and goes on to commit.
+    if (!BeginTransaction(OutError))
     {
         return false;
     }
 
-    auto Fail =
-        [this, bOwnTransaction, &OutError](
-            const FString& Error)
+    auto Fail = [this, &OutError](const FString& Error)
+    {
+        OutError = Error;
+        FString RollbackError;
+        if (!RollbackTransaction(RollbackError))
         {
-            OutError = Error;
-
-            if (bOwnTransaction)
-            {
-                FString RollbackError;
-                RollbackTransaction(
-                    RollbackError);
-
-                if (!RollbackError.IsEmpty())
-                {
-                    OutError +=
-                        FString::Printf(
-                            TEXT(" | Rollback error: %s"),
-                            *RollbackError);
-                }
-            }
-
-            return false;
-        };
+            OutError += TEXT(" | Rollback error: ") + RollbackError;
+        }
+        return false;
+    };
 
     FString EntityError;
     if (!UpsertEntity(
@@ -127,11 +112,19 @@ bool FOGSQLiteWorldStore::UpsertLocation(
     }
 
     sqlite3_stmt* Statement = nullptr;
+    // ParentLocationId is containment, not a travel edge. UNION (not
+    // UNION ALL) also terminates if a legacy ancestry already cycles.
     const char* Sql =
-        "INSERT INTO locations("
+        "WITH RECURSIVE parent_chain(id,parent_id) AS ("
+        "SELECT location_entity_id,parent_location_entity_id FROM locations WHERE location_entity_id=?2 "
+        "UNION SELECT p.location_entity_id,p.parent_location_entity_id FROM locations p "
+        "JOIN parent_chain a ON p.location_entity_id=a.parent_id"
+        ") INSERT INTO locations("
         "location_entity_id, parent_location_entity_id, kind, "
         "territory_entity_id, physically_accessible"
-        ") VALUES(?, ?, ?, ?, ?) "
+        ") SELECT ?1,?2,?3,?4,?5 WHERE ?2 IS NULL OR ("
+        "EXISTS (SELECT 1 FROM parent_chain WHERE parent_id IS NULL) "
+        "AND NOT EXISTS (SELECT 1 FROM parent_chain WHERE id=?1)) "
         "ON CONFLICT(location_entity_id) DO UPDATE SET "
         "parent_location_entity_id = excluded.parent_location_entity_id, "
         "kind = excluded.kind, "
@@ -174,16 +167,13 @@ bool FOGSQLiteWorldStore::UpsertLocation(
                 ? 1
                 : 0) == SQLITE_OK;
 
-    const bool bSucceeded =
-        bBound &&
-        sqlite3_step(Statement) ==
-            SQLITE_DONE;
-
-    const FString SqlError =
-        bSucceeded
-            ? FString()
-            : LastError(
-                TEXT("Upsert location"));
+    const bool bExecuted = bBound && sqlite3_step(Statement) == SQLITE_DONE;
+    const bool bSucceeded = bExecuted && sqlite3_changes(Database) == 1;
+    const FString SqlError = bSucceeded
+        ? FString()
+        : bExecuted
+            ? TEXT("Location containment requires an existing rooted parent and cannot create a cycle.")
+            : LastError(TEXT("Upsert location"));
 
     sqlite3_finalize(Statement);
 
@@ -192,13 +182,9 @@ bool FOGSQLiteWorldStore::UpsertLocation(
         return Fail(SqlError);
     }
 
-    if (bOwnTransaction &&
-        !CommitTransaction(OutError))
+    if (!CommitTransaction(OutError))
     {
-        FString RollbackError;
-        RollbackTransaction(
-            RollbackError);
-        return false;
+        return Fail(FString(OutError));
     }
 
     return true;

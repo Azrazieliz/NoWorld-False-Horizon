@@ -19,6 +19,66 @@ FString MakeWorldStateTestDirectory()
 }
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FOGCanonicalLocationContainmentTest,
+    "OfflineGame.WorldState.LocationContainmentRejectsCyclesWithoutLeakingRevision",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FOGCanonicalLocationContainmentTest::RunTest(const FString&)
+{
+    const FString Directory = MakeWorldStateTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory, true);
+    FOGSQLiteWorldStore Store;
+    FString Error;
+    if (!TestTrue(TEXT("Open canonical store"), Store.Open(FPaths::Combine(Directory, TEXT("topology.db")), Error)))
+        return false;
+    FOGLocationRecord Root;
+    Root.LocationId = FOGEntityId::NewId();
+    Root.Kind = TEXT("region");
+    auto Branch = Root;
+    Branch.LocationId = FOGEntityId::NewId();
+    Branch.ParentLocationId = Root.LocationId;
+    auto Leaf = Branch;
+    Leaf.LocationId = FOGEntityId::NewId();
+    Leaf.ParentLocationId = Branch.LocationId;
+    if (!TestTrue(TEXT("Persist valid rooted geography"), Store.UpsertLocation(Root, 0, Error) &&
+        Store.UpsertLocation(Branch, 0, Error) && Store.UpsertLocation(Leaf, 0, Error))) return false;
+
+    bool bFound = false;
+    FName Kind;
+    FString State;
+    int64 RevisionBefore = 0;
+    if (!TestTrue(TEXT("Record original canonical revision"),
+        Store.TryReadEntity(Root.LocationId, bFound, Kind, State, RevisionBefore, Error) && bFound)) return false;
+    const auto Sibling = FOGEntityId::NewId();
+    if (!TestTrue(TEXT("Stage unrelated World change"), Store.BeginTransaction(Error) &&
+        Store.UpsertEntity(Sibling, TEXT("ruler"), 1, TEXT("{}"), Error))) return false;
+    auto InvalidRoot = Root;
+    InvalidRoot.ParentLocationId = Leaf.LocationId;
+    TestFalse(TEXT("Reject making a descendant the parent"), Store.UpsertLocation(InvalidRoot, 1, Error));
+    auto Self = Root;
+    Self.LocationId = FOGEntityId::NewId();
+    Self.ParentLocationId = Self.LocationId;
+    TestFalse(TEXT("Reject a self-contained location"), Store.UpsertLocation(Self, 1, Error));
+    if (!TestTrue(TEXT("Parent operation stays usable"), Store.CommitTransaction(Error))) return false;
+
+    int64 RevisionAfter = 0;
+    FOGLocationRecord Persisted;
+    TestTrue(TEXT("Original World root and its revision are preserved"),
+        Store.TryReadEntity(Root.LocationId, bFound, Kind, State, RevisionAfter, Error) &&
+        bFound && RevisionAfter == RevisionBefore &&
+        Store.TryReadLocation(Root.LocationId, bFound, Persisted, Error) &&
+        bFound && !Persisted.ParentLocationId.IsValid());
+    TestTrue(TEXT("Rejected self-parent created no orphan entity"),
+        Store.TryReadEntity(Self.LocationId, bFound, Kind, State, RevisionAfter, Error) && !bFound);
+    TestTrue(TEXT("Sibling mutation survives rejection"),
+        Store.TryReadEntity(Sibling, bFound, Kind, State, RevisionAfter, Error) && bFound);
+    Store.Close();
+    IFileManager::Get().DeleteDirectory(*Directory, false, true);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FOGSharedWorldStateCrossModeTest,
     "OfflineGame.WorldState.WorldModeDiscoveryVisibleInRulerModeAfterRestart",

@@ -438,6 +438,46 @@ bool FOGReportProjectionTest::RunTest(
             Error));
     TestTrue(TEXT("Acknowledge Report"), Reports.AcknowledgeReport(ReportId, 102, Error));
 
+    FOGWorldEvent FutureSource = SourceEvent;
+    FutureSource.EventId = FOGEntityId::NewId();
+    FutureSource.WorldTick = 103;
+    TestTrue(TEXT("Persist another source event"), Store.AppendWorldEvent(FutureSource, Error));
+    FOGEntityId RetroactiveReport;
+    TestFalse(TEXT("Report cannot precede its real source"),
+        Reports.CreateReport(OwnerId, FutureSource.EventId, TEXT("threat"), 90, 101, TEXT("{}"),
+            RetroactiveReport, Error));
+
+    bool bReportFound = false;
+    FOGReportRecord ExistingReport;
+    TestTrue(TEXT("Read acknowledgement record"), Store.TryReadReport(ReportId, bReportFound, ExistingReport, Error));
+    if (!TestTrue(TEXT("Report exists"), bReportFound)) return false;
+
+    bool bEntityFound = false;
+    int64 RevisionBefore = INDEX_NONE;
+    FName EntityKind;
+    FString EntityJson;
+    TestTrue(TEXT("Read Report entity before rejected child operation"),
+        Store.TryReadEntity(ReportId, bEntityFound, EntityKind, EntityJson, RevisionBefore, Error));
+    if (!TestTrue(TEXT("Begin outer transaction"), Store.BeginTransaction(Error))) return false;
+    FOGReportRecord Forged = ExistingReport;
+    Forged.SourceWorldEventId = FOGEntityId();
+    TestFalse(TEXT("Raw writer cannot clear the original source"), Store.UpsertReport(Forged, 101, Error));
+    Forged = ExistingReport;
+    Forged.bAcknowledged = false;
+    TestFalse(TEXT("Raw writer cannot clear a recorded acknowledgement"), Store.UpsertReport(Forged, 101, Error));
+    TestFalse(TEXT("Raw writer cannot rewind acknowledgement"), Reports.AcknowledgeReport(ReportId, 101, Error));
+    TestTrue(TEXT("Outer transaction is still valid"), Store.CommitTransaction(Error));
+
+    int64 RevisionAfter = INDEX_NONE;
+    TestTrue(TEXT("Read Report entity after rejected child operations"),
+        Store.TryReadEntity(ReportId, bEntityFound, EntityKind, EntityJson, RevisionAfter, Error));
+    TestEqual(TEXT("Rejected Reports leave the generic entity revision unchanged"), RevisionAfter, RevisionBefore);
+    TestTrue(TEXT("Read Report after rejected child operations"),
+        Store.TryReadReport(ReportId, bReportFound, ExistingReport, Error));
+    TestEqual(TEXT("Stored source remains the original event"), ExistingReport.SourceWorldEventId, SourceEvent.EventId);
+    TestTrue(TEXT("Acknowledgement remains persisted at its causal tick"),
+        ExistingReport.bAcknowledged && ExistingReport.AcknowledgedWorldTick == 102);
+
     FOGTestAndroidNotificationBridge Bridge;
     TestTrue(
         TEXT("Project Report to Android notification bridge"),

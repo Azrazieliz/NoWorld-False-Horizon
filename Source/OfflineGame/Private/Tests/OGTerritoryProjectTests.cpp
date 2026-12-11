@@ -728,4 +728,64 @@ bool FOGProjectTrainingCausalityTest::RunTest(const FString& Parameters)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGProjectPhaseRoleDeadlineTest,
+    "OfflineGame.WorldState.Project.DatedRoleMustExistBeforePhaseDeadline",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGProjectPhaseRoleDeadlineTest::RunTest(const FString&)
+{
+    const FString Directory = MakeTerritoryTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory, true);
+    FOGSQLiteWorldStore Store;
+    FString Error;
+    const auto Ruler = FOGEntityId::NewId(), Location = FOGEntityId::NewId();
+    if (!Store.Open(FPaths::Combine(Directory, TEXT("role-deadline.db")), Error) ||
+        !PrepareRulerAndLocation(Store, Ruler, Location, Error)) return false;
+    FOGCharacterManifestationRecord Specialist;
+    Specialist.ManifestationId = FOGEntityId::NewId();
+    Specialist.OwningRulerId = Ruler;
+    Specialist.IdentityId = FOGContentId(TEXT("test:character.crafter"));
+    Specialist.ActiveVersionId = FOGContentId(TEXT("test:character.crafter.base"));
+    Specialist.CurrentRarity = TEXT("R");
+    Specialist.AcquisitionWorldTick = 12;
+    if (!Store.UpsertCharacterManifestation(Specialist, 12, Error)) return false;
+    FOGProjectService Service(Store);
+    const FOGContentId Role(TEXT("test:role.crafter"));
+
+    auto Check = [&](const TCHAR* State, bool bShouldComplete)
+    {
+        FOGEntityId ProjectId;
+        if (!Service.StartProject(Ruler, Location, FOGContentId(TEXT("test:project.role_deadline")),
+            {}, 10, 30, TEXT("{}"), ProjectId, Error)) return false;
+        FOGProjectPhasePlan Plan;
+        Plan.RequiredAssignmentRoles.Add(Role);
+        auto Root = MakeShared<FJsonObject>();
+        Plan.WriteTo(*Root);
+        FOGProjectPhaseRecord Phase;
+        Phase.ProjectId = ProjectId;
+        Phase.PhaseId = FOGContentId(TEXT("test:phase.work"));
+        Phase.StartWorldTick = 10;
+        Phase.ResolveWorldTick = 30;
+        if (!FJsonSerializer::Serialize(Root, TJsonWriterFactory<>::Create(&Phase.PayloadJson)) ||
+            !Service.SetProjectPhase(Phase, Error)) return false;
+        FOGProjectAssignmentRecord Assignment;
+        Assignment.ProjectId = ProjectId;
+        Assignment.AssigneeEntityId = Specialist.ManifestationId;
+        Assignment.RoleId = Role;
+        Assignment.StateJson = State;
+        FOGProjectRecord Project;
+        if (!Service.AssignProjectRole(Assignment, Error) ||
+            !Service.RefreshProject(ProjectId, 50, Project, Error)) return false;
+        return TestEqual(TEXT("Only a fitting role can satisfy the exact due phase"), Project.Status,
+            bShouldComplete ? EOGProjectStatus::Completed : EOGProjectStatus::Failed);
+    };
+    const bool bFuture = Check(TEXT(R"JSON({"assigned":true,"assignment_changed_world_tick_exact":"35"})JSON"), false);
+    const bool bDeadline = Check(TEXT(R"JSON({"assigned":true,"assignment_changed_world_tick_exact":"30"})JSON"), false);
+    const bool bBeforeAcquisition = Check(TEXT(R"JSON({"assigned":true,"assignment_changed_world_tick_exact":"11"})JSON"), false);
+    const bool bValid = Check(TEXT(R"JSON({"assigned":true,"assignment_changed_world_tick_exact":"29"})JSON"), true);
+    const bool bLegacy = Check(TEXT("{}"), true);
+    Store.Close();
+    IFileManager::Get().DeleteDirectory(*Directory, false, true);
+    return bFuture && bDeadline && bBeforeAcquisition && bValid && bLegacy;
+}
+
 #endif
