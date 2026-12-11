@@ -101,7 +101,14 @@ private:
     static bool ValidateDecisionProvenance(
         const FString& Json,
         bool bComposedTemplate,
-        FString& OutError);
+        FString& OutError,
+        TArray<FOGContentId>* OutParticipants = nullptr);
+
+    bool ReadInitialComposition(
+        const FOGWorldDirectorScheduleRecord& Schedule,
+        FString& OutProvenance,
+        TArray<FOGContentId>& OutParticipants,
+        FString& OutError) const;
 
     static bool ValidateJsonObject(
         const FString& Json,

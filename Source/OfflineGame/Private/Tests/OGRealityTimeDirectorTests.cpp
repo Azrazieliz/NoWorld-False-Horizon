@@ -888,6 +888,12 @@ bool FOGWorldDirectorDeterminismAndBoundsTest::RunTest(
                 TEXT("illegal_delay")),
             Error));
 
+    FString ChangedParticipants = ValidDirectorProvenance(TEXT("illegal_substitution"));
+    ChangedParticipants.ReplaceInline(TEXT("test:character.alpha"), TEXT("test:character.beta"));
+    TestFalse(TEXT("A valid timing delay cannot substitute composed participants"),
+        Director.DelayScheduleWithinAuthoredBound(First.ScheduleId, Request.LatestStartWorldTick, 111,
+            ChangedParticipants, Error));
+
     TestTrue(
         TEXT("Director may delay within authored bound"),
         Director.DelayScheduleWithinAuthoredBound(
@@ -916,6 +922,17 @@ bool FOGWorldDirectorDeterminismAndBoundsTest::RunTest(
             First.ScheduleId,
             250,
             Error));
+
+    TArray<FOGWorldEvent> CompositionAudit;
+    TestTrue(TEXT("Delay reason remains a separate decision and retains the exact due tick"),
+        Store.ListWorldEvents(First.ScheduleId, TEXT("world_director.delayed"), false, 10, CompositionAudit, Error) &&
+        CompositionAudit.Num() == 1 && CompositionAudit[0].PayloadJson.Contains(TEXT("bounded_surprise_delay")) &&
+        CompositionAudit[0].PayloadJson.Contains(TEXT("\"new_start_i64\":\"180\"")));
+    TestTrue(TEXT("Activation uses the original composition evidence"),
+        Store.ListWorldEvents(First.ScheduleId, TEXT("world_director.activated"), false, 10, CompositionAudit, Error) &&
+        CompositionAudit.Num() == 1 && CompositionAudit[0].PayloadJson.Contains(TEXT("test:character.alpha")) &&
+        CompositionAudit[0].PayloadJson.Contains(TEXT("eligible_window")) &&
+        !CompositionAudit[0].PayloadJson.Contains(TEXT("bounded_surprise_delay")));
 
     bool bUnlockFound = false;
     FOGContentUnlockStateRecord Unlock;

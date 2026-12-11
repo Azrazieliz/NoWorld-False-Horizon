@@ -52,8 +52,10 @@ bool FOGWorldDirectorService::ValidateJsonObject(
 bool FOGWorldDirectorService::ValidateDecisionProvenance(
     const FString& Json,
     bool bComposedTemplate,
-    FString& OutError)
+    FString& OutError,
+    TArray<FOGContentId>* OutParticipants)
 {
+    if (OutParticipants) OutParticipants->Reset();
     TSharedPtr<FJsonObject> Object;
     const TSharedRef<TJsonReader<>> Reader =
         TJsonReaderFactory<>::Create(Json);
@@ -94,11 +96,12 @@ bool FOGWorldDirectorService::ValidateDecisionProvenance(
         for (const auto& Participant : *Participants)
         {
             FString Id;
-            if (!Participant.IsValid() || !Participant->TryGetString(Id) || !FOGContentId(MoveTemp(Id)).IsValid())
+            if (!Participant.IsValid() || !Participant->TryGetString(Id) || !FOGContentId(Id).IsValid())
             {
                 OutError = TEXT("A composed World Director participant has an invalid content ID.");
                 return false;
             }
+            if (OutParticipants) OutParticipants->Emplace(MoveTemp(Id));
         }
     }
 
@@ -331,6 +334,36 @@ bool FOGWorldDirectorService::ReplayInitialScheduleStart(
     return true;
 }
 
+bool FOGWorldDirectorService::ReadInitialComposition(
+    const FOGWorldDirectorScheduleRecord& Schedule,
+    FString& OutProvenance,
+    TArray<FOGContentId>& OutParticipants,
+    FString& OutError) const
+{
+    TArray<FOGWorldEvent> Receipts;
+    if (!Store.ListWorldEvents(Schedule.ScheduleId, TEXT("world_director.scheduled"), false, 2, Receipts, OutError))
+        return false;
+    TSharedPtr<FJsonObject> Receipt;
+    FString Rules, Content, Template;
+    int64 Seed = 0, Epoch = 0;
+    const TSharedPtr<FJsonObject>* Basis = nullptr;
+    if (Receipts.Num() != 1 || Receipts[0].PrimaryEntity != Schedule.ScheduleId ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Receipts[0].PayloadJson), Receipt) || !Receipt ||
+        !Receipt->TryGetStringField(TEXT("rules_version"), Rules) || Rules != DirectorPlacementRules ||
+        !Receipt->TryGetStringField(TEXT("content"), Content) || Content != Schedule.ContentId.ToString() ||
+        !Receipt->TryGetStringField(TEXT("template"), Template) || Template != Schedule.TemplateId.ToString() ||
+        !ReadDirectorReceiptInteger(*Receipt, TEXT("seed_i64"), Seed) || Seed != Schedule.ResolutionSeed ||
+        !Schedule.bHasEligibleSinceWorldTick || !ReadDirectorReceiptInteger(*Receipt, TEXT("decision_epoch_i64"), Epoch) ||
+        Epoch != Receipts[0].WorldTick || Epoch != Schedule.EligibleSinceWorldTick ||
+        !Receipt->TryGetObjectField(TEXT("provenance"), Basis) || !Basis || !Basis->IsValid() ||
+        !FJsonSerializer::Serialize(Basis->ToSharedRef(), TJsonWriterFactory<>::Create(&OutProvenance)))
+    {
+        OutError = TEXT("Composed Director content needs its unique original composition receipt.");
+        return false;
+    }
+    return ValidateDecisionProvenance(OutProvenance, true, OutError, &OutParticipants);
+}
+
 bool FOGWorldDirectorService::DelayScheduleWithinAuthoredBound(
     const FOGEntityId& ScheduleId,
     int64 NewStartWorldTick,
@@ -382,12 +415,19 @@ bool FOGWorldDirectorService::DelayScheduleWithinAuthoredBound(
         return false;
     }
 
-    if (!ValidateDecisionProvenance(
-            DecisionProvenanceJson,
-            Schedule.TemplateId.IsValid(),
-            OutError))
+    FString InitialProvenance;
+    TArray<FOGContentId> ProposedParticipants;
+    if (!ValidateDecisionProvenance(DecisionProvenanceJson, Schedule.TemplateId.IsValid(),
+            OutError, &ProposedParticipants)) return false;
+    if (Schedule.TemplateId.IsValid())
     {
-        return false;
+        TArray<FOGContentId> InitialParticipants;
+        if (!ReadInitialComposition(Schedule, InitialProvenance, InitialParticipants, OutError)) return false;
+        if (ProposedParticipants != InitialParticipants)
+        {
+            OutError = TEXT("A timing decision cannot replace the original composed participants.");
+            return false;
+        }
     }
 
     if ((Schedule.bHasEligibleSinceWorldTick && DecisionWorldTick < Schedule.EligibleSinceWorldTick) ||
@@ -414,8 +454,10 @@ bool FOGWorldDirectorService::DelayScheduleWithinAuthoredBound(
         Schedule.ScheduledStartWorldTick;
     Schedule.ScheduledStartWorldTick =
         NewStartWorldTick;
-    Schedule.DecisionProvenanceJson =
-        DecisionProvenanceJson;
+    if (Schedule.TemplateId.IsValid())
+        Schedule.DecisionProvenanceJson = MoveTemp(InitialProvenance);
+    else
+        Schedule.DecisionProvenanceJson = DecisionProvenanceJson;
 
     if (!Store.UpsertWorldDirectorSchedule(
             Schedule,
@@ -437,13 +479,17 @@ bool FOGWorldDirectorService::DelayScheduleWithinAuthoredBound(
     Event.bChronicleEligible =
         false;
     Event.PayloadJson = FString::Printf(
-        TEXT("{\"previous_start\":%lld,\"new_start\":%lld,\"latest_start\":%lld,\"provenance\":%s}"),
+        TEXT("{\"previous_start\":%lld,\"new_start\":%lld,\"latest_start\":%lld,\"decision_tick_i64\":\"%lld\",\"previous_start_i64\":\"%lld\",\"new_start_i64\":\"%lld\",\"latest_start_i64\":\"%lld\",\"provenance\":%s}"),
         static_cast<long long>(
             PreviousStart),
         static_cast<long long>(
             NewStartWorldTick),
         static_cast<long long>(
             Schedule.LatestStartWorldTick),
+        static_cast<long long>(DecisionWorldTick),
+        static_cast<long long>(PreviousStart),
+        static_cast<long long>(NewStartWorldTick),
+        static_cast<long long>(Schedule.LatestStartWorldTick),
         *DecisionProvenanceJson);
 
     if (!Store.AppendWorldEvent(
@@ -519,6 +565,15 @@ bool FOGWorldDirectorService::ActivateDueContent(
         return false;
     }
 
+    FString ActivationProvenance = Schedule.DecisionProvenanceJson;
+    if (Schedule.TemplateId.IsValid())
+    {
+        TArray<FOGContentId> InitialParticipants;
+        // A legacy timing write may have overwritten the row's provenance.
+        // The committed initial receipt is still the evidence for activation.
+        if (!ReadInitialComposition(Schedule, ActivationProvenance, InitialParticipants, OutError)) return false;
+    }
+
     const int64 EffectiveStartTick =
         bActivateAtObservation ? ObservedWorldTick : Schedule.ScheduledStartWorldTick;
     Schedule.Status =
@@ -584,7 +639,7 @@ bool FOGWorldDirectorService::ActivateDueContent(
             ObservedWorldTick),
         static_cast<long long>(
             Schedule.ResolutionSeed),
-        *Schedule.DecisionProvenanceJson);
+        *ActivationProvenance);
 
     if (!Store.AppendWorldEvent(
             Event,
