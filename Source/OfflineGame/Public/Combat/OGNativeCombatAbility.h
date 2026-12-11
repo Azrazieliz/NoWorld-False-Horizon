@@ -10,7 +10,7 @@ enum class EOGNativeAbilityTargets : uint8 { SingleEnemy, SingleAlly, Self, AllE
 UENUM(BlueprintType)
 enum class EOGNativeAbilityEffect : uint8 { Damage, Healing };
 UENUM(BlueprintType)
-enum class EOGNativeScaleStat : uint8 { Attack, MaxHp, Defense };
+enum class EOGNativeScaleStat : uint8 { Attack, MaxHp, Defense, TargetMissingNominalHp, TargetCurrentNominalHp };
 UENUM(BlueprintType)
 enum class EOGNativeDefenseReference : uint8 { Unspecified, Attack, MaxHp, Defense, Fixed };
 
@@ -75,9 +75,11 @@ struct OFFLINEGAME_API FOGNativeAbilityDefinition
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName MotionSemantic;
     /** Optional exact capabilities from the source's committed constitution; no body template is inferred. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> RequiredSourceCapabilities;
-    /** Explicit no-cost contract, or exact typed costs on this source unit's battle resources. */
+    /** Explicit no-cost contract, or exact authored costs paid by this source unit. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bNoResourceCost=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeAbilityResourceAmount> ResourceCosts;
+    /** Optional exact nominal HP sacrifice. Positive payment must leave the source alive; it is not incoming damage. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber SourceNonlethalHpCost;
     /** Applied once after successful resolution, clamped to the source's admitted resource capacity. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeAbilityResourceAmount> ResourceChanges;
     /** Number of intervening own actions; no arbitrary timer or global team cooldown. */

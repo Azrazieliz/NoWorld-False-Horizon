@@ -11,6 +11,7 @@
 #include "Characters/OGContentCharacterActors.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "Combat/OGNativeTurnAgentComponent.h"
+#include "Content/OGDefinitionLibrary.h"
 #include "Dom/JsonObject.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
@@ -327,7 +328,6 @@ bool UOGNativeEncounterReceiver::BuildWorldParticipants(const AActor& Interactor
     const FOGEntityId ControlledId=Session->SelectedManifestationId.IsValid()
         ? Session->SelectedManifestationId : Session->BoundRulerId;
     int32 ControlledSlots=0;
-    auto* Library=UOGDefinitionLibrary::Get();
     for (const auto& Member:Roster->Members)
     {
         const AActor* Actor=Member.bUseControlledCharacter ? &Interactor
@@ -398,10 +398,10 @@ bool UOGNativeEncounterReceiver::BuildWorldParticipants(const AActor& Interactor
             if (Pawn && Cast<APlayerController>(Pawn->GetController()))
             { Error=TEXT("A placed encounter role cannot take control of another player body."); return false; }
             const auto* Agent=Actor->FindComponentByClass<UOGNativeTurnAgentComponent>();
-            const auto* Policy=Agent && !Agent->Policy.IsNull()
-                ? Agent->Policy.LoadSynchronous()
-                : Library && Kit->TurnPolicy.Id.IsValid()
-                    ? Cast<UOGNativeTurnPolicy>(Library->Resolve(Kit->TurnPolicy.System,Kit->TurnPolicy.Id)) : nullptr;
+            TUniquePtr<FOGDefinitionConsumerLease> PolicyLease;
+            const auto* Policy=UOGNativeTurnPolicy::ResolveOwnedSource(
+                Agent?Agent->Policy:TSoftObjectPtr<UOGNativeTurnPolicy>(),Kit,
+                Core->GetOptionalPackageHost(),PolicyLease,Error);
             FName Phase;
             if (!Policy || !Policy->MatchesSource(Unit.IdentityId,Version) || !Policy->Validate(Error) ||
                 !Policy->ReadCanonicalActorState(*Store,Unit,Session->BoundRulerId,

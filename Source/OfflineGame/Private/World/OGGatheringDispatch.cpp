@@ -138,10 +138,20 @@ bool ReadStock(IOGWorldStore& Store,const FOGEntityId& Owner,const FOGContentId&
 }
 bool IsActiveOwned(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& Participant,int64 Tick,bool& Owned,FString& Error)
 {
+    Owned=false;
     FOGCharacterManifestationRecord Copy; bool Found=false;
     if (!Store.TryReadCharacterManifestation(Participant,Found,Copy,Error)) return false;
-    Owned=Found && Copy.ManifestationId==Participant && Copy.OwningRulerId==Ruler &&
-        Copy.IsLiveLifecycle() && Copy.AcquisitionWorldTick>=0 && Copy.AcquisitionWorldTick<=Tick;
+    if (!(Found && Copy.ManifestationId==Participant && Copy.OwningRulerId==Ruler &&
+        Copy.IsLiveLifecycle() && Copy.AcquisitionWorldTick>=0 && Copy.AcquisitionWorldTick<=Tick))
+        return true;
+    FName Kind;
+    FString State;
+    int64 Revision=0;
+    if (!Store.TryReadEntity(Participant,Found,Kind,State,Revision,Error)) return false;
+    // A surviving ownership row is not a deployable body if its canonical
+    // entity no longer represents that Manifestation. Keep it unavailable
+    // rather than blocking authored disposition of the complete Dispatch.
+    Owned=Found && Kind==TEXT("character_manifestation");
     return true;
 }
 

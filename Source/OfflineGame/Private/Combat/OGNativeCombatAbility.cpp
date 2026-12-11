@@ -25,7 +25,8 @@ bool FOGNativeAbilityDefinition::operator==(const FOGNativeAbilityDefinition& V)
     return IdentityId==V.IdentityId && VersionId==V.VersionId && SkillId==V.SkillId &&
         OriginalSourceReference==V.OriginalSourceReference && MotionSemantic==V.MotionSemantic &&
         RequiredSourceCapabilities==V.RequiredSourceCapabilities &&
-        bNoResourceCost==V.bNoResourceCost && ResourceCosts==V.ResourceCosts && ResourceChanges==V.ResourceChanges && CooldownOwnerActions==V.CooldownOwnerActions && Targets==V.Targets &&
+        bNoResourceCost==V.bNoResourceCost && ResourceCosts==V.ResourceCosts &&
+        SourceNonlethalHpCost==V.SourceNonlethalHpCost && ResourceChanges==V.ResourceChanges && CooldownOwnerActions==V.CooldownOwnerActions && Targets==V.Targets &&
         bIncludeSelf==V.bIncludeSelf && Packets==V.Packets && Effects==V.Effects && TurnActionValueDelta==V.TurnActionValueDelta;
 }
 bool FOGNativeAbilityDefinition::MatchesSource(const FOGContentId& Identity,const FOGContentId& Version) const
@@ -42,8 +43,9 @@ bool FOGNativeAbilityDefinition::Validate(FString& Error) const
     { Error=TEXT("Native ability needs valid optional source restrictions, skill, provenance and packets."); return false; }
     if (!IdentityId.IsEmpty() && !VersionId.IsEmpty() && FOGNativeCombatMechanisms::FindForSkill(IdentityId,VersionId,SkillId))
     { Error=TEXT("This exact skill has an installed specialized executor; ordinary packets cannot replace it."); return false; }
-    if (bNoResourceCost!=ResourceCosts.IsEmpty() || CooldownOwnerActions<0)
-    { Error=TEXT("Declare either no resource cost or exact typed costs, with a valid own-action cooldown."); return false; }
+    if (!SourceNonlethalHpCost.HasValidExactEncoding() || SourceNonlethalHpCost.GetSign()<0 ||
+        bNoResourceCost!=(ResourceCosts.IsEmpty() && SourceNonlethalHpCost.IsZero()) || CooldownOwnerActions<0)
+    { Error=TEXT("Declare either no cost or exact typed costs and a valid own-action cooldown."); return false; }
     TSet<FName> Capabilities;
     for (const FName Capability:RequiredSourceCapabilities)
     {
@@ -69,12 +71,13 @@ bool FOGNativeAbilityDefinition::Validate(FString& Error) const
             static_cast<uint8>(Packet.DamageType)>static_cast<uint8>(EOGBaseDamageType::TrueDamage) ||
             static_cast<uint8>(Packet.DefenseReference)>static_cast<uint8>(EOGNativeDefenseReference::Fixed) ||
             Packet.Repeats<1 || Packet.Repeats>10000 || Packet.FlatAmount.GetSign()<0 ||
-            (Packet.Scaling.IsEmpty() && Packet.FlatAmount.GetSign()<=0) || Packet.Scaling.Num()>3)
+            (Packet.Scaling.IsEmpty() && Packet.FlatAmount.GetSign()<=0))
         { Error=TEXT("Native packet kind, repeat count or scaling is invalid."); return false; }
         TSet<EOGNativeScaleStat> Stats;
         for (const auto& Scale:Packet.Scaling)
         {
-            if (static_cast<uint8>(Scale.Stat)>static_cast<uint8>(EOGNativeScaleStat::Defense) ||
+            if (static_cast<uint8>(Scale.Stat)>static_cast<uint8>(EOGNativeScaleStat::TargetCurrentNominalHp) ||
+                (Scale.Stat==EOGNativeScaleStat::TargetCurrentNominalHp && Packet.Effect!=EOGNativeAbilityEffect::Healing) ||
                 Scale.MultiplierBps<=0 || Stats.Contains(Scale.Stat))
             { Error=TEXT("Native packet needs distinct explicitly weighted source stats."); return false; }
             Stats.Add(Scale.Stat);

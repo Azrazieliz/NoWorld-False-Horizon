@@ -19,6 +19,37 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
+UOGNativeTurnPolicy* UOGNativeTurnPolicy::ResolveOwnedSource(
+    const TSoftObjectPtr<UOGNativeTurnPolicy>& Explicit,const UOGCharacterGameplayDefinition* Kit,
+    FOGOptionalPackageHost* Host,TUniquePtr<FOGDefinitionConsumerLease>& OutLease,FString& Error)
+{
+    OutLease.Reset();
+    auto* Library=UOGDefinitionLibrary::Get();
+    TUniquePtr<FOGDefinitionConsumerLease> Lease;
+    UOGNativeTurnPolicy* Candidate=nullptr;
+    if (!Explicit.IsNull())
+    {
+        const FSoftObjectPath Path=Explicit.ToSoftObjectPath();
+        auto* Loaded=Explicit.Get();
+        if (Library && Loaded) Lease=Library->AcquireAssetConsumer(Loaded,Host,Error,true);
+        else Lease=FOGDefinitionConsumerLease::ForBase(Host,Path,Error);
+        if (!Lease || !Lease->ValidateAsset(Path,Error)) return nullptr;
+        Candidate=Explicit.LoadSynchronous();
+        if (!Candidate || FSoftObjectPath(Candidate)!=Path)
+        { Error=TEXT("Authored opponent policy could not be loaded from its exact source."); return nullptr; }
+    }
+    else if (Library && Kit && Kit->TurnPolicy.Id.IsValid())
+    {
+        Candidate=Cast<UOGNativeTurnPolicy>(Library->Resolve(Kit->TurnPolicy.System,Kit->TurnPolicy.Id));
+        if (Candidate)
+            Lease=Library->AcquireConsumer(Kit->TurnPolicy.System,Kit->TurnPolicy.Id,Candidate,Host,Error);
+        if (!Lease || !Lease->ValidateAsset(FSoftObjectPath(Candidate),Error)) return nullptr;
+    }
+    if (!Candidate || !Lease) return nullptr;
+    OutLease=MoveTemp(Lease);
+    return Candidate;
+}
+
 bool UOGNativeTurnPolicy::ReadCanonicalActorState(IOGWorldStore& Store,const FOGCombatUnitState& Unit,
     const FOGEntityId& LocalRuler,bool bAllowOwnedCompanion,FName& Phase,FString& Error) const
 {
@@ -75,16 +106,20 @@ bool UOGNativeTurnAgentComponent::ConfigureBattleUnit(const FOGEntityId& BattleI
     UOGGameCoreSubsystem* Runtime = GetWorld() && GetWorld()->GetGameInstance()
         ? GetWorld()->GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
     const FOGTurnBattle* Battle = Runtime ? Runtime->GetOwnedLuminousTurnBattle() : nullptr;
-    UOGNativeTurnPolicy* CandidatePolicy=Policy.LoadSynchronous();
+    if (!IsInGameThread() || bSubmitting || !Runtime || !Runtime->IsCoreReady())
+    { Error=TEXT("Opponent policy requires a ready game-thread authority."); return false; }
+    const UOGCharacterGameplayDefinition* Kit=nullptr;
     if (Policy.IsNull() && Battle)
     {
         const auto* Unit=Battle->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==UnitId;});
         auto* Library=UOGDefinitionLibrary::Get();
-        const auto* Kit=Library && Unit?Cast<UOGCharacterGameplayDefinition>(
+        const auto* CandidateKit=Library && Unit?Cast<UOGCharacterGameplayDefinition>(
             Library->Resolve(TEXT("character"),Unit->SkillSet.CurrentForm)):nullptr;
-        if (Kit && Kit->IdentityId==Unit->IdentityId && Kit->TurnPolicy.Id.IsValid())
-            CandidatePolicy=Cast<UOGNativeTurnPolicy>(Library->Resolve(Kit->TurnPolicy.System,Kit->TurnPolicy.Id));
+        if (CandidateKit && CandidateKit->IdentityId==Unit->IdentityId) Kit=CandidateKit;
     }
+    TUniquePtr<FOGDefinitionConsumerLease> CandidatePolicyLease;
+    auto* CandidatePolicy=UOGNativeTurnPolicy::ResolveOwnedSource(Policy,Kit,
+        Runtime->GetOptionalPackageHost(),CandidatePolicyLease,Error);
     TArray<UOGCanonicalCombatActorBindingComponent*> SourceBindings;
     if (GetOwner()) GetOwner()->GetComponents<UOGCanonicalCombatActorBindingComponent>(SourceBindings);
     UOGCanonicalCombatActorBindingComponent* CandidateBody = SourceBindings.Num() == 1 ? SourceBindings[0] : nullptr;
@@ -129,6 +164,7 @@ bool UOGNativeTurnAgentComponent::ConfigureBattleUnit(const FOGEntityId& BattleI
 
     if (Core.IsValid()) Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
     Core = Runtime; Body = CandidateBody; ActivePolicy = CandidatePolicy;
+    ActivePolicyLease=MoveTemp(CandidatePolicyLease);
     BoundBattleId = BattleId; BoundUnitId = UnitId;
     Core->OnCanonicalRuntimeReleasing.AddUObject(this, &ThisClass::HandleRuntimeReleasing);
     RetryDecision();
@@ -149,7 +185,7 @@ void UOGNativeTurnAgentComponent::RetryDecision()
 void UOGNativeTurnAgentComponent::ReleaseBattleUnit()
 {
     BoundBattleId = BoundUnitId = FOGEntityId();
-    ActivePolicy = nullptr; Body.Reset(); RetryDecision();
+    ActivePolicy = nullptr; ActivePolicyLease.Reset(); Body.Reset(); RetryDecision();
     bAutoBindingEnabled = false;
 }
 

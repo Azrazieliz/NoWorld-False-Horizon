@@ -10,8 +10,34 @@ namespace
 {
 FString AbilityKey(const FOGContentId& Identity,const FOGContentId& Version,const FOGContentId& Skill)
 { return Identity.ToString()+TEXT("|")+Version.ToString()+TEXT("|")+Skill.ToString(); }
-FOGLargeNumber StatValue(const FOGCombatStats& S,EOGNativeScaleStat Stat)
-{ return Stat==EOGNativeScaleStat::Attack?S.Attack:Stat==EOGNativeScaleStat::MaxHp?S.MaxHp:S.Defense; }
+bool ResolveNonlethalHpPayment(const FOGCombatUnitState& Source,const FOGLargeNumber& Cost,
+    FOGLargeNumber& Remaining,FString& Error)
+{
+    if (Cost.IsZero()) return true;
+    if (!FOGLargeNumber::TrySubtract(Source.CurrentHp,Cost,Remaining) || Remaining.GetSign()<=0)
+    { Error=TEXT("The exact authored HP sacrifice is unaffordable or would defeat its source."); return false; }
+    return true;
+}
+bool ResolvePacketScaleStat(const FOGCombatStats& Source,const FOGCombatUnitState& Target,
+    EOGNativeScaleStat Stat,FOGLargeNumber& Out,FString& Error)
+{
+    switch (Stat)
+    {
+    case EOGNativeScaleStat::Attack: Out=Source.Attack; return true;
+    case EOGNativeScaleStat::MaxHp: Out=Source.MaxHp; return true;
+    case EOGNativeScaleStat::Defense: Out=Source.Defense; return true;
+    case EOGNativeScaleStat::TargetCurrentNominalHp:
+        if (Target.CurrentHp.HasValidExactEncoding() && Target.CurrentHp.GetSign()>=0)
+        { Out=Target.CurrentHp; return true; }
+        break;
+    case EOGNativeScaleStat::TargetMissingNominalHp:
+        if (FOGLargeNumber::TrySubtract(Target.Stats.MaxHp,Target.CurrentHp,Out) && Out.GetSign()>=0)
+            return true;
+        break;
+    }
+    Error=TEXT("Authored packet target vitality cannot be resolved exactly.");
+    return false;
+}
 uint64 AbilitySeed(const FOGTurnBattleState& State,const FOGResolvedCombatAction& Action,int64 Sequence)
 {
     const FString Text=State.BattleId.ToString()+Action.SourceUnitId.ToString()+Action.SkillId.ToString()+FString::Printf(TEXT(":%lld"),static_cast<long long>(Sequence));
@@ -242,6 +268,8 @@ bool FOGTurnBattle::ValidateNativeAbility(const FOGResolvedCombatAction& Action,
             (Rows==&Definition->ResourceCosts && !AlreadyPaid && Resource->Value<Row.Amount))
         { Error=TEXT("An authored battle resource is unavailable or its exact cost is unaffordable."); return false; }
     }
+    FOGLargeNumber RemainingHp;
+    if (!AlreadyPaid && !ResolveNonlethalHpPayment(Source,Definition->SourceNonlethalHpCost,RemainingHp,Error)) return false;
     TSharedPtr<FJsonObject> Context;
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Action.ResolutionJson),Context) ||
         !Context || !Context->Values.IsEmpty())
@@ -277,6 +305,8 @@ bool FOGTurnBattle::SpendNativeAbilityCosts(const FOGResolvedCombatAction& Actio
 {
     const auto* Definition=FindNativeAbility(Source,Action.SkillId);
     if (!Definition) { Error=TEXT("Shared packet executor is absent."); return false; }
+    FOGLargeNumber Remaining;
+    if (!ResolveNonlethalHpPayment(Source,Definition->SourceNonlethalHpCost,Remaining,Error)) return false;
     for (const auto& Cost:Definition->ResourceCosts)
     {
         auto* Resource=Source.BattleResources.FindByPredicate([&](const auto& R){return R.ResourceId==Cost.ResourceId;});
@@ -284,6 +314,9 @@ bool FOGTurnBattle::SpendNativeAbilityCosts(const FOGResolvedCombatAction& Actio
         { Error=TEXT("Battle resource cost changed before execution."); return false; }
         Resource->Value-=Cost.Amount;
     }
+    // Nominal HP payment neither routes through barriers nor emits incoming
+    // hit/defeat triggers. The detached root commits this exact state delta.
+    if (!Definition->SourceNonlethalHpCost.IsZero()) Source.CurrentHp=MoveTemp(Remaining);
     return true;
 }
 bool FOGTurnBattle::GrantNativeAbilityResources(const FOGResolvedCombatAction& Action,FOGCombatUnitState& Source,FString& Error)
@@ -328,7 +361,11 @@ bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Act
             if (Family->ProjectOffensiveStats) Family->ProjectOffensiveStats(*this,Source.UnitEntityId,Attacker);
         FOGLargeNumber Amount=Packet.FlatAmount;
         for (const auto& Term:Packet.Scaling)
-            Amount=FOGLargeNumber::Add(Amount,FOGLargeNumber::ScaleByBasisPoints(StatValue(Attacker,Term.Stat),Term.MultiplierBps));
+        {
+            FOGLargeNumber Stat;
+            if (!ResolvePacketScaleStat(Attacker,*Target,Term.Stat,Stat,Error)) return false;
+            Amount=FOGLargeNumber::Add(Amount,FOGLargeNumber::ScaleByBasisPoints(Stat,Term.MultiplierBps));
+        }
         if (Amount.GetSign()<0) { Error=TEXT("Authored scaling resolved to negative magnitude."); return false; }
         if (Packet.Effect==EOGNativeAbilityEffect::Healing)
         {

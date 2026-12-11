@@ -216,6 +216,22 @@ bool FOGInventoryStorageService::AcquireStowedItem(const FOGEntityId& Ruler, con
         return false;
     }
 
+    // Current capacity alone is not collection authority: the exact
+    // receiving body must already belong to this Ruler at the acquisition.
+    if (Owner!=Ruler)
+    {
+        bool Found=false;
+        FOGCharacterManifestationRecord Recipient;
+        if (!Store.TryReadCharacterManifestation(Owner,Found,Recipient,Error)) return false;
+        if (!Found || Recipient.ManifestationId!=Owner || Recipient.OwningRulerId!=Ruler ||
+            !Recipient.IsLiveLifecycle() || Recipient.AcquisitionWorldTick<0 ||
+            Recipient.AcquisitionWorldTick>WorldTick)
+        {
+            Error=TEXT("Physical acquisition requires the exact active recipient already acquired at this tick.");
+            return false;
+        }
+    }
+
     TArray<FOGInventoryContainerRecord> Containers;
     if (!Store.ListInventoryContainersByOwner(Owner, Containers, Error)) return false;
     Containers.RemoveAll([&](const auto& Container) { return Container.ContainerTypeId != ContainerType; });

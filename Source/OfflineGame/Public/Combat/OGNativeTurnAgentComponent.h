@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Combat/OGTurnBattle.h"
+#include "Content/OGDefinitionLibrary.h"
 #include "Components/ActorComponent.h"
 #include "Engine/DataAsset.h"
 #include "OGNativeTurnAgentComponent.generated.h"
@@ -10,6 +11,8 @@ class IOGWorldStore;
 class UOGGameCoreSubsystem;
 class UOGCanonicalCombatActorBindingComponent;
 class UOGNativeCombatAbility;
+class UOGCharacterGameplayDefinition;
+class FOGOptionalPackageHost;
 class AController;
 class AAIController;
 
@@ -57,6 +60,10 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0")) float DecisionDelaySeconds = 0.f;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGNativeTurnRule> Rules;
 
+    /** Returns the exact policy and source ownership; keep the lease while using it. */
+    static UOGNativeTurnPolicy* ResolveOwnedSource(const TSoftObjectPtr<UOGNativeTurnPolicy>& Explicit,
+        const UOGCharacterGameplayDefinition* Kit,FOGOptionalPackageHost* Host,
+        TUniquePtr<FOGDefinitionConsumerLease>& OutLease,FString& Error);
     bool Validate(FString& Error) const;
     bool MatchesSource(const FOGContentId& Identity,const FOGContentId& Version) const;
     bool ReadCanonicalActorState(IOGWorldStore& Store,const FOGCombatUnitState& Unit,
@@ -89,6 +96,7 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 private:
     UPROPERTY(Transient) TObjectPtr<UOGNativeTurnPolicy> ActivePolicy;
+    TUniquePtr<FOGDefinitionConsumerLease> ActivePolicyLease;
     TWeakObjectPtr<UOGGameCoreSubsystem> Core;
     TWeakObjectPtr<UOGCanonicalCombatActorBindingComponent> Body;
     FOGEntityId BoundBattleId;

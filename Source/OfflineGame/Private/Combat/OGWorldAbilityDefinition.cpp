@@ -52,6 +52,8 @@ bool FOGWorldAbilitySpecification::ValidatePackets(const FOGNativeAbilityDefinit
 {
     if (!Validate(Error) || !Ability.Validate(Error) || SkillId!=Ability.SkillId)
     { if (Error.IsEmpty()) Error=TEXT("World timing does not match the actual shared ability."); return false; }
+    if (bRefundCostsOnCancel && !Ability.SourceNonlethalHpCost.IsZero())
+    { Error=TEXT("This World staging requests refunds without an authored nominal HP refund contract."); return false; }
     for (const auto& Step:Steps)
         if (Ability.Targets!=EOGNativeAbilityTargets::Self && Step.Delivery==EOGWorldAbilityDelivery::Direct && Step.RangeCentimeters<=0)
         { Error=TEXT("Non-self direct delivery requires an explicit sourced range."); return false; }

@@ -566,19 +566,54 @@ void AOGStartingRegionGenerator::PersistCanonicalLocations(int32 Seed)
     AddChild(7, TEXT("faction_site"));
 
     FString Error;
+    if (!Store->BeginTransaction(Error))
+    {
+        UE_LOG(LogOfflineGame, Warning, TEXT("Cannot begin starting-region geography seed: %s"), *Error);
+        return;
+    }
+    const auto AbortSeed = [&]()
+    {
+        FString RollbackError;
+        if (!Store->RollbackTransaction(RollbackError)) Error += TEXT(" | Rollback: ") + RollbackError;
+        UE_LOG(LogOfflineGame, Warning, TEXT("Cannot seed starting-region geography: %s"), *Error);
+    };
+
+    // The generator may seed missing baseline locations, never rewrite a
+    // canonical location's evolved parent, access or Territory on reload.
     for (const FOGLocationRecord& Location : Locations)
     {
+        bool bLocationFound = false;
+        FOGLocationRecord Canonical;
+        if (!Store->TryReadLocation(Location.LocationId, bLocationFound, Canonical, Error))
+        {
+            AbortSeed();
+            return;
+        }
+        if (bLocationFound) continue;
+
+        bool bIdentityFound = false;
+        FName Kind;
+        FString State;
+        int64 Revision = 0;
+        if (!Store->TryReadEntity(Location.LocationId, bIdentityFound, Kind, State, Revision, Error))
+        {
+            AbortSeed();
+            return;
+        }
+        if (bIdentityFound)
+        {
+            Error = TEXT("Generated Location ID collides with retained canonical identity: ") + Location.LocationId.ToString();
+            AbortSeed();
+            return;
+        }
+
         if (!Store->UpsertLocation(Location, 0, Error))
         {
-            UE_LOG(
-                LogOfflineGame,
-                Warning,
-                TEXT("Failed to persist generated starting-world location %s: %s"),
-                *Location.LocationId.ToString(),
-                *Error);
+            AbortSeed();
             return;
         }
     }
+    if (!Store->CommitTransaction(Error)) AbortSeed();
 }
 
 void AOGStartingRegionGenerator::GenerateRegion(int32 Seed)

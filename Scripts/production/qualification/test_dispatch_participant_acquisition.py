@@ -14,6 +14,15 @@ class DispatchAcquisitionTests(unittest.TestCase):
         self.assertIn("Copy.IsLiveLifecycle()", eligibility)
         self.assertIn("Copy.AcquisitionWorldTick>=0 && Copy.AcquisitionWorldTick<=Tick", eligibility)
 
+    def test_retained_ownership_cannot_replace_the_actual_typed_participant(self):
+        eligibility = SRC.split("bool IsActiveOwned(", 1)[1].split("bool SettleEcologyExtraction", 1)[0]
+        self.assertIn("Owned=false;", eligibility)
+        self.assertIn("Store.TryReadEntity(Participant,Found,Kind,State,Revision,Error)", eligibility)
+        self.assertIn('Owned=Found && Kind==TEXT("character_manifestation");', eligibility)
+        self.assertLess(eligibility.index("Copy.AcquisitionWorldTick<=Tick"),
+                        eligibility.index("Store.TryReadEntity("))
+        self.assertNotIn("LocalRuler", eligibility)
+
     def test_all_live_participant_checks_use_their_operation_tick(self):
         callers = [line.strip() for line in SRC.splitlines() if "!IsActiveOwned(" in line]
         self.assertEqual(callers, [

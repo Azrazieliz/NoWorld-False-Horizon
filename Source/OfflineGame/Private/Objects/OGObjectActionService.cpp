@@ -384,7 +384,7 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
         if (C.PracticingManifestationId.IsValid() &&
             !Store.TryReadCharacterManifestation(C.PracticingManifestationId,Found,Copy,Error)) return false;
         if (!Found || Copy.ManifestationId!=C.PracticingManifestationId || Copy.OwningRulerId!=C.RulerId ||
-            !Copy.IsLiveLifecycle() || Copy.AcquiredWorldTick>Tick)
+            !Copy.IsLiveLifecycle() || Copy.AcquisitionWorldTick<0 || Copy.AcquisitionWorldTick>Tick)
             Out.MissingRequirements.Add(TEXT("Choose the active owned character performing this practice."));
         else if (!Tool)
             Out.MissingRequirements.Add(TEXT("The practicing character needs the actual required tool."));
