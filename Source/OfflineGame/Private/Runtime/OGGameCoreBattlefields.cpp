@@ -78,7 +78,7 @@ bool UOGGameCoreSubsystem::SettleNativeCombatFieldObservations(FOGTurnBattle& Ca
     for (;;)
     {
         const int64 Sequence=Candidate.GetLog().GetNextSequence();
-        if (!Candidate.RefreshNativeFields(Error) || !Candidate.ResolveNativeReactions(Error) ||
+        if (!Candidate.ReconcileWorldProjectiles(Error) || !Candidate.RefreshNativeFields(Error) || !Candidate.ResolveNativeReactions(Error) ||
             !Candidate.ResolvePendingReplacementsMutating(Error) || !Candidate.ResolveNativeReactions(Error)) return false;
         if (Candidate.GetLog().GetNextSequence()==Sequence) return Candidate.ValidateCombatSequenceAdmission(Error);
     }

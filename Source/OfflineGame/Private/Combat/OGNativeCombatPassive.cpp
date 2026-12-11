@@ -6,6 +6,7 @@
 #include "Effects/OGNativeCombatEffect.h"
 #include "Combat/OGNativeCombatField.h"
 #include "Combat/OGNativeFieldEventEvidence.h"
+#include "Combat/OGCombatResourceDefinition.h"
 
 bool OGNativePassivePredicates::IsSupported(FName Name)
 {
@@ -116,13 +117,26 @@ bool UOGNativeCombatPassive::ValidateDefinition_Implementation(FString& Error) c
 void UOGNativeCombatPassive::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
 {
     Super::CollectRequiredDefinitions(Out);
-    for (const auto& Rule:Specification.Triggers) for (const auto& Condition:Rule.Trigger.Conditions)
-        if (Condition.Predicate==TEXT("event_field_is"))
+    Specification.CollectRequiredDefinitions(Out);
+}
+void FOGNativePassiveSpecification::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
+{
+    for (const auto& Rule:Triggers) for (const auto& Condition:Rule.Trigger.Conditions)
+    {
+        FName System;
+        if (Condition.Predicate==TEXT("event_field_is")) System=UOGNativeCombatFieldDefinition::SystemId();
+        else if (Condition.Predicate==TEXT("owner_has_effect") || Condition.Predicate==TEXT("source_has_effect") ||
+            Condition.Predicate==TEXT("target_has_effect") || Condition.Predicate==TEXT("rule_effect_is")) System=TEXT("effect");
+        else if (Condition.Predicate==TEXT("owner_resource_at_least") || Condition.Predicate==TEXT("owner_resource_at_most")) System=TEXT("combat_resource");
+        if (!System.IsNone())
         {
-            FOGDefinitionReference Ref; Ref.System=UOGNativeCombatFieldDefinition::SystemId(); Ref.Id=Condition.ContentOperand;
+            FOGDefinitionReference Ref; Ref.System=System; Ref.Id=Condition.ContentOperand;
             if (!Out.ContainsByPredicate([&](const auto& Existing){return Existing.System==Ref.System && Existing.Id==Ref.Id;})) Out.Add(Ref);
         }
-    for (const auto& Rule:Specification.Triggers) for (const auto& Action:Rule.Trigger.ActionIds)
+        // Family IDs, skill-history IDs, team Identity selectors and budget
+        // keys are observations, not fabricated executable asset references.
+    }
+    for (const auto& Rule:Triggers) for (const auto& Action:Rule.Trigger.ActionIds)
     {
         // A character depends on its passive. A specialized compiled adapter
         // is not a reverse data-asset dependency on that same character.
@@ -134,30 +148,56 @@ void UOGNativeCombatPassive::CollectRequiredDefinitions(TArray<FOGDefinitionRefe
 }
 bool UOGNativeCombatPassive::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
 {
-    for (const auto& Rule:Specification.Triggers) for (const auto& Condition:Rule.Trigger.Conditions)
-        if (Condition.Predicate==TEXT("event_field_is"))
+    return Specification.ValidateResolvedReferences(Resolve,Error);
+}
+bool FOGNativePassiveSpecification::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error,
+    const FOGNativePassiveAbilityResolver& ResolveAbility) const
+{
+    TArray<FOGDefinitionReference> Required; CollectRequiredDefinitions(Required);
+    for (const auto& Ref:Required)
+    {
+        if (Ref.System==UOGNativeCombatFieldDefinition::SystemId())
         {
-            const auto* Field=Cast<UOGNativeCombatFieldDefinition>(Resolve(UOGNativeCombatFieldDefinition::SystemId(),Condition.ContentOperand));
-            if (!Field || !Field->ValidateDefinition(Error) || Field->Specification.FieldId!=Condition.ContentOperand)
+            const auto* Field=Cast<UOGNativeCombatFieldDefinition>(Resolve(Ref.System,Ref.Id));
+            if (!Field || !Field->ValidateDefinition(Error) || Field->Specification.FieldId!=Ref.Id)
             { if (Error.IsEmpty()) Error=TEXT("A field-event predicate requires its exact installed field definition."); return false; }
         }
-    for (const auto& Rule:Specification.Triggers) for (const auto& Id:Rule.Trigger.ActionIds)
+        else if (Ref.System==TEXT("effect"))
+        {
+            const auto* Effect=Cast<UOGNativeCombatEffect>(Resolve(Ref.System,Ref.Id));
+            if (!Effect || !Effect->ValidateDefinition(Error) || Effect->Specification.Effect.EffectId!=Ref.Id)
+            { if (Error.IsEmpty()) Error=TEXT("A passive effect predicate requires its exact installed mechanical definition."); return false; }
+        }
+        else if (Ref.System==TEXT("combat_resource"))
+        {
+            const auto* Resource=Cast<UOGCombatResourceDefinition>(Resolve(Ref.System,Ref.Id));
+            if (!Resource || !Resource->ValidateDefinition(Error) || Resource->Specification.ResourceId!=Ref.Id)
+            { if (Error.IsEmpty()) Error=TEXT("A passive resource predicate requires its exact installed meter definition."); return false; }
+        }
+    }
+    for (const auto& Rule:Triggers) for (const auto& Id:Rule.Trigger.ActionIds)
     {
         if (Rule.SpecializedActionIds.Contains(Id))
         {
-            const auto* M=FOGNativeCombatMechanisms::FindForSkill(Specification.IdentityId,Specification.VersionId,Id);
-            if (!M || !M->AdmitsReaction(Id) || M->Claims(Specification.PassiveSkillId))
+            const auto* M=FOGNativeCombatMechanisms::FindForSkill(IdentityId,VersionId,Id);
+            if (!M || !M->AdmitsReaction(Id) || M->Claims(PassiveSkillId))
             { Error=TEXT("A specialized reaction requires its exact installed character kit and admitted native adapter."); return false; }
         }
         else
         {
-            const auto* Ability=Cast<UOGNativeCombatAbility>(Resolve(TEXT("ability"),Id));
+            const auto* Ability=ResolveAbility?ResolveAbility(Id):nullptr;
             if (!Ability)
-            { Error=TEXT("Every shared passive action must resolve to an installed native ability definition."); return false; }
-            for (const auto& Packet:Ability->Definition.Packets) for (const auto& Scale:Packet.Scaling)
+            {
+                const auto* Asset=Cast<UOGNativeCombatAbility>(Resolve(TEXT("ability"),Id));
+                if (!Asset || !Asset->ValidateInstalled(Error))
+                { if (Error.IsEmpty()) Error=TEXT("Every shared passive action requires an installed or canonically derived native ability."); return false; }
+                Ability=&Asset->Definition;
+            }
+            if (Ability->SkillId!=Id || !Ability->Validate(Error)) return false;
+            for (const auto& Packet:Ability->Packets) for (const auto& Scale:Packet.Scaling)
                 if (Scale.IsReactionScale() && !OGNativeReactionEvidence::Supports(Scale.ReactionMagnitude,Rule.Trigger.EventType))
                 { Error=TEXT("A shared reaction packet requires a quantity absent from its authored trigger event."); return false; }
-            for (const auto& Operation:Ability->Definition.Effects)
+            for (const auto& Operation:Ability->Effects)
             {
                 if (!Operation.IsEffectApplication() || (Operation.IsComposedApplication() &&
                     Operation.MagnitudeInheritance==EOGNativeEffectMagnitudeInheritance::SourceSnapshot)) continue;

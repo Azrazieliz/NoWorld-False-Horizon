@@ -80,6 +80,7 @@ bool FOGTurnBattle::Initialize(
     for (auto& Unit:State.Units) { Unit.BattleResources.Reset(); Unit.NativeEffects.Reset(); }
     NativeCompletedSkills.Reset(); NativeCompletionVersions.Reset(); NativePhaseStartSequence=0;
     NativeEffectDefinitions.Reset(); WorldAbilities.Reset(); WorldCasts.Reset(); WorldAbilityReadyAt.Reset(); WorldExecutionProof.Reset();
+    WorldDeliveryRoots.Reset(); WorldProjectiles.Reset(); NativeProjectileProof.Reset(); bSettlingIndependentDelivery=false;
     NativeFieldDefinitions.Reset(); NativeFields.Reset(); NativeFieldWitnesses={};
     FieldStatProjections.Reset(); FieldRuleProjections.Reset(); bRefreshingNativeFields=false;
     NativeRootActivationBudget=nullptr;
@@ -607,13 +608,31 @@ bool FOGTurnBattle::CanBeginRootCombatMutation(FString& Error) const
 bool FOGTurnBattle::CommitCombatCandidate(FOGTurnBattle&& Candidate,FString& Error)
 {
     if (!CanBeginRootCombatMutation(Error)) return false;
-    const int64 BeforeFields=Candidate.Log.GetNextSequence();
-    if (!Candidate.RefreshNativeFields(Error)) return false;
-    if (Candidate.Log.GetNextSequence()!=BeforeFields)
+    const int64 BeforeSettlement=Candidate.Log.GetNextSequence();
+    const bool NewRoot=BeforeSettlement!=Log.GetNextSequence();
+    if (!NewRoot) Candidate.LastNativeReactions.Reset();
     {
-        if (BeforeFields==Log.GetNextSequence()) Candidate.LastNativeReactions.Reset();
-        if (!Candidate.ResolveNativeReactions(Error)) return false;
+        // Existing finite authored reaction budgets span every consequence of
+        // this one boundary. Retirement never creates a fresh root allowance.
+        TMap<FString,int32> LocalActivations;
+        TGuardValue<TMap<FString,int32>*> Budget(Candidate.NativeRootActivationBudget,
+            Candidate.NativeRootActivationBudget?Candidate.NativeRootActivationBudget:&LocalActivations);
+        while (true)
+        {
+            const int64 Before=Candidate.Log.GetNextSequence();
+            const bool HadDeliveries=!Candidate.WorldProjectiles.IsEmpty() || !Candidate.WorldDeliveryRoots.IsEmpty();
+            if (!Candidate.ReconcileWorldProjectilesMutating(Error) || !Candidate.RefreshNativeFields(Error)) return false;
+            if (Candidate.Log.GetNextSequence()==Before) break;
+            if (Candidate.Log.GetNextSequence()<Before)
+            { Error=TEXT("Native delivery settlement cannot rewind its canonical event frontier."); return false; }
+            if (!Candidate.ResolveNativeReactions(Error)) return false;
+            // External trigger consumers retain their existing pending queue.
+            // Only a fully settled native delivery may advance succession here.
+            if (HadDeliveries && Candidate.OutstandingTriggeredActionSequences.IsEmpty() &&
+                !Candidate.ResolvePendingReplacementsMutating(Error)) return false;
+        }
     }
+    if (!NewRoot && Candidate.Log.GetNextSequence()==BeforeSettlement) Candidate.LastNativeReactions=LastNativeReactions;
     if (!Candidate.ValidateCombatSequenceAdmission(Error)) return false;
     // The local scope may still be unwinding; never publish its transient flag.
     Candidate.bCombatMutationCandidate=false;
@@ -1686,7 +1705,7 @@ void FOGTurnBattle::EvaluateBattleCompletion()
         return;
     }
 
-    if (!OutstandingTriggeredActionSequences.IsEmpty() || !WorldCasts.IsEmpty())
+    if (bSettlingIndependentDelivery || !OutstandingTriggeredActionSequences.IsEmpty() || !WorldCasts.IsEmpty())
     {
         return;
     }

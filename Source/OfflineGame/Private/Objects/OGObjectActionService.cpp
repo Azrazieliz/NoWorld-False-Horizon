@@ -575,8 +575,20 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
         {
             if (!ResolveObject(Item->DefinitionId,Error)) return false;
             Out.bEnhancesSubject=true; Out.SubjectBefore=*Item;
+            Out.EnhancedObjectId=Item->DefinitionId;
+            if (D.ItemDevelopment.Id.IsValid())
+            {
+                auto* Library=UOGDefinitionLibrary::Get();
+                const auto* Development=Library?Cast<UOGEquipmentDevelopmentDefinition>(Library->Resolve(D.ItemDevelopment.System,D.ItemDevelopment.Id)):nullptr;
+                if (!Development || Development->ObjectId!=Item->DefinitionId || !Development->ValidateDefinition(Error) ||
+                    !Development->ValidateResolvedReferences([&](FName System,const FOGContentId& Id){return Library->Resolve(System,Id);},Error))
+                { if (Error.IsEmpty()) Error=TEXT("The selected item transformation has no exact installed source model contract."); return false; }
+                Out.EnhancedObjectId=Development->ResultModel();
+                if (!ResolveObject(Out.EnhancedObjectId,Error)) return false;
+            }
             Out.EnhancedRankId=D.EnhanceToRankId; Out.EnhancedQualityId=D.EnhanceToQualityId;
             ItemQuote(Quote,*Item); Used.Add(Item->ItemId);
+            if (Out.EnhancedObjectId!=Item->DefinitionId) AppendObjectServicePart(Quote,Out.EnhancedObjectId.ToString());
             if (!QuoteSinglePhysicalSubject(Store,*Item,Quote,Out.MissingRequirements,Error)) return false;
             TArray<FOGItemModifierRecord> Modifiers;
             if (!Store.ListItemModifiers(Item->ItemId,Modifiers,Error)) return false;
@@ -595,6 +607,7 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
                 else
                 {
                     auto Enhanced=*Item;
+                    Enhanced.DefinitionId=Out.EnhancedObjectId;
                     Enhanced.CurrentRankId=D.EnhanceToRankId; Enhanced.QualityId=D.EnhanceToQualityId;
                     // Equipped was established including the global reverse index.
                     // Prove the actual wearer instead of accepting an empty local
@@ -611,7 +624,7 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
                         (Item->OwnerEntityId==C.RulerId || Item->OwnerEntityId==Wearer.ManifestationId) &&
                         Equipment.FindRule(Wearer,Binding.SlotId,Enhanced);
                     if (!Compatible)
-                        Out.MissingRequirements.Add(TEXT("The resulting item grade has no authored rule for its current equipped slot."));
+                        Out.MissingRequirements.Add(TEXT("The resulting item model and grade have no authored rule for its current body and equipped slot."));
                     AppendObjectServicePart(Quote,Equipment.Fingerprint());
                 }
             }
@@ -1002,6 +1015,8 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
         Subject.HistoryStateJson=Write(History.ToSharedRef());
         if (D.ItemDevelopment.Id.IsValid() && !FOGEquipmentDevelopmentService::Apply(Store,D,Fresh,RequestId,Tick,
             Changes,Subject,ItemDevelopment,Error)) return Fail();
+        if (Subject.DefinitionId!=Fresh.EnhancedObjectId)
+        { Error=TEXT("The installed item development did not produce its exact reviewed model."); return Fail(); }
         if (!Store.UpsertItemInstance(Subject,Tick,Error)) return Fail();
     }
     int32 Ordinal=0;
@@ -1101,6 +1116,11 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
         Receipt->SetStringField(TEXT("rank_after"),Fresh.EnhancedRankId.ToString());
         Receipt->SetStringField(TEXT("quality_before"),Fresh.SubjectBefore.QualityId.ToString());
         Receipt->SetStringField(TEXT("quality_after"),Fresh.EnhancedQualityId.ToString());
+        if (Fresh.EnhancedObjectId!=Fresh.SubjectBefore.DefinitionId)
+        {
+            Receipt->SetStringField(TEXT("object_before"),Fresh.SubjectBefore.DefinitionId.ToString());
+            Receipt->SetStringField(TEXT("object_after"),Fresh.EnhancedObjectId.ToString());
+        }
         if (ItemDevelopment) Receipt->SetObjectField(TEXT("item_development"),ItemDevelopment);
     }
     if (Fresh.bRestoresHealth)

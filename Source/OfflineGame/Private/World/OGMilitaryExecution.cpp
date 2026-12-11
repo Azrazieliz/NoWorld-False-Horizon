@@ -1037,6 +1037,8 @@ bool FOGFactionWarService::ObservePhysicalCombatReceipt(const FOGEntityId& Recei
     if (!Found || Receipt.WorldTick!=WorldTick ||
         (Receipt.EventType!=TEXT("combat.turn_action_resolved") && Receipt.EventType!=TEXT("combat.ruler_command") &&
          Receipt.EventType!=TEXT("combat.world_impact_resolved") && Receipt.EventType!=TEXT("combat.world_clock_advanced") &&
+         Receipt.EventType!=TEXT("combat.world_projectile_launched") && Receipt.EventType!=TEXT("combat.world_projectile_contact") &&
+         Receipt.EventType!=TEXT("combat.world_projectile_retired") &&
          Receipt.EventType!=TEXT("combat.native_fields_observed") && Receipt.EventType!=TEXT("combat.earned_kits_admitted")))
     { Error=TEXT("Military intervention requires an actual committed native combat receipt at its canonical boundary."); return false; }
     TSharedPtr<FJsonObject> Evidence;

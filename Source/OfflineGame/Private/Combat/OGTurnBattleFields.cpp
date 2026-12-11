@@ -27,7 +27,7 @@ bool FOGTurnBattle::RegisterNativeField(const FOGNativeCombatFieldSpecification&
     if (State.Status!=EOGTurnBattleStatus::Running || !Definition.Validate(Error)) return false;
     if (!NativeFieldWitnesses)
     { Error=TEXT("A field needs its actual native actor and geometry authority before admission."); return false; }
-    TArray<FOGContentId> Referenced; Definition.RecipientCondition.CollectEffectReferences(Referenced);
+    TArray<FOGContentId> Referenced; Definition.CollectConditionEffectReferences(Referenced);
     for (const auto* Refs:{&Definition.StatEffects,&Definition.RuleEffects})
         for (const auto& Ref:*Refs) Referenced.AddUnique(Ref.Id);
     for (const auto& Id:Referenced) if (!NativeEffectDefinitions.Contains(Id))
@@ -117,7 +117,7 @@ bool FOGTurnBattle::RefreshNativeFields(FString& Error,bool bRecovery)
             if (!RemoveNativeField(Id,TEXT("source_or_encounter_ended"),Error)) return false;
             continue;
         }
-        const auto RetainedMembers=Field->Members; const auto RetainedTransform=Field->AnchorTransform;
+        const auto Retained=*Field;
         PreviousMembers.Add(Id,Field->EffectiveMembers);
         if (!NativeFieldWitnesses(State,*Definition,*Field,Error) || !Field->bHasAnchorTransform || Field->AnchorTransform.ContainsNaN())
         { if (Error.IsEmpty()) Error=TEXT("A field has no actual authored actor, anchor and native membership geometry."); return false; }
@@ -128,8 +128,10 @@ bool FOGTurnBattle::RefreshNativeFields(FString& Error,bool bRecovery)
             if (!Unit || Unique.Contains(Member)) { Error=TEXT("A native field witness contains a foreign or repeated participant."); return false; }
             Unique.Add(Member);
         }
-        if (bRecovery && (RetainedMembers!=Field->Members || !RetainedTransform.Equals(Field->AnchorTransform)))
-        { Error=TEXT("Recovered field geometry differs from its retained physical membership or native anchor transform."); return false; }
+        if (!Field->ValidateGeometryWitnesses(*Definition,Error)) return false;
+        if (bRecovery && (Retained.Members!=Field->Members || !Retained.AnchorTransform.Equals(Field->AnchorTransform) ||
+            (!Retained.GeometryWitnesses.IsEmpty() && !Retained.MatchesGeometryWitnesses(*Field))))
+        { Error=TEXT("Recovered field geometry differs from its retained native volumes, collision response, membership or anchor."); return false; }
         Field->EffectiveMembers.Reset();
         for (const auto& Member:Field->Members)
         {
@@ -237,13 +239,16 @@ bool FOGTurnBattle::ExecuteNativeFieldOperation(const FOGResolvedCombatAction& A
         AcceptedAbility->Effects[Index].Operation!=EOGNativeEffectOperation::BeginField ||
         AcceptedAbility->Effects[Index].Id!=Operation.Id)
     { Error=TEXT("A field activation must retain its exact admitted ability operation."); return false; }
-    Field.SourceVersionId=Owner->SkillSet.CurrentForm; Field.SourceAbilityKey=NativeAbilityStorageKey(*AcceptedAbility);
+    const bool ProjectileSource=NativeProjectileProof.IsSet() && NativeProjectileProof.GetValue().CastId==Action.ActionId &&
+        HasNativeProjectileProof(*Owner,Action.SkillId);
+    Field.SourceVersionId=ProjectileSource?NativeProjectileProof.GetValue().AcceptedVersion:Owner->SkillSet.CurrentForm;
+    Field.SourceAbilityKey=NativeAbilityStorageKey(*AcceptedAbility);
     Field.InstanceId=FieldIdentity(TEXT("combat-field|")+State.BattleId.ToString()+TEXT("|")+Action.ActionId.ToString()+
         TEXT("|")+LexToString(Index)+TEXT("|")+TargetId.ToString());
     if (NativeFields.Contains(Field.InstanceId))
     { Error=TEXT("One accepted field operation cannot create its same instance twice."); return false; }
     Field.AppliedAtOwnerAction=NativeOwnerActions.FindRef(Action.SourceUnitId);
-    if (Action.InterruptPriority==0)
+    if (Action.InterruptPriority==0 && !(ProjectileSource && WorldDeliveryRoots.Contains(Action.ActionId)))
     {
         if (Field.AppliedAtOwnerAction==MAX_int64) { Error=TEXT("Field owner-action clock exhausted."); return false; }
         ++Field.AppliedAtOwnerAction;

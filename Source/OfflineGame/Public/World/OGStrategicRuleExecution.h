@@ -8,6 +8,7 @@ class FJsonObject;
 class IOGWorldStore;
 class FOGOptionalPackageHost;
 class UOGReusableDefinition;
+class FOGDefinitionConsumerLease;
 
 /** Synchronous canonical execution context; no optional package is fabricated. */
 class OFFLINEGAME_API FOGStrategicDefinitionScope
@@ -46,6 +47,10 @@ public:
     static FOGEntityId ResolveEntity(const FString& Binding,const FOGStrategicRuleContext& Context);
     /** Exact installed calendar identity, with an explicit existing-clock fallback. */
     static FOGCalendarElapsedResolver CalendarResolver(const FOGCalendarElapsedResolver& Fallback={});
+    /** An owning runtime can retain the exact already-acquired source lease
+     * with its accepted state. Acquisition authority and source checks are
+     * identical to ordinary provenance capture. */
     static bool CaptureDefinitionProvenance(IOGWorldStore& Store,UOGReusableDefinition& Definition,
-        FOGOptionalPackageHost* Host,TSharedPtr<FJsonObject>& Out,FString& Error);
+        FOGOptionalPackageHost* Host,TSharedPtr<FJsonObject>& Out,FString& Error,
+        TUniquePtr<FOGDefinitionConsumerLease>* RetainedConsumer=nullptr);
 };

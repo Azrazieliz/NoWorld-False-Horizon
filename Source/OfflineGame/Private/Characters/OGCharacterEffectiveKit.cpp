@@ -62,11 +62,21 @@ bool Grant(FOGCharacterEffectiveKitProjection& Out,const FOGContentId& Identity,
     { Error=TEXT("An earned integration cannot replace or borrow exclusive native mechanism authority."); return false; }
     if (Synthesized)
     {
-        if (Role==TEXT("passive") || Synthesized->Role!=Role || Ref.System!=TEXT("ability") ||
-            Ref.Id!=Synthesized->Ability.SkillId || !Synthesized->Ability.Validate(Error) ||
-            !Synthesized->Ability.MatchesSource(Identity,Out.Skills.CurrentForm) ||
-            (Library && Library->Resolve(TEXT("ability"),Ref.Id)))
+        if (Synthesized->Role!=Role || Ref.System!=(Synthesized->IsPassive()?TEXT("passive"):TEXT("ability")) ||
+            Ref.Id!=Synthesized->GetSkillId() || (Library && Library->Resolve(Ref.System,Ref.Id)))
         { if (Error.IsEmpty()) Error=TEXT("An invented technique lacks its exact derived authority or collides with an installed skill."); return false; }
+        if (Synthesized->IsPassive())
+        {
+            FOGCombatUnitState Source; Source.IdentityId=Identity; Source.SkillSet=Out.Skills;
+            Source.SkillSet.PassiveSkills.AddUnique(Ref.Id);
+            if (!Synthesized->Passive.Validate(Error) || !Synthesized->Passive.MatchesSource(Source))
+            { if (Error.IsEmpty()) Error=TEXT("The invented passive does not match this individual's actual native scope."); return false; }
+            for (const auto& Ability:Synthesized->ReactionAbilities)
+                if (!Ability.Validate(Error) || !Ability.MatchesSource(Identity,Out.Skills.CurrentForm))
+                { if (Error.IsEmpty()) Error=TEXT("An invented passive reaction cannot borrow another Identity or Version's executor."); return false; }
+        }
+        else if (!Synthesized->Ability.Validate(Error) || !Synthesized->Ability.MatchesSource(Identity,Out.Skills.CurrentForm))
+        { if (Error.IsEmpty()) Error=TEXT("An invented action does not match this individual's actual native scope."); return false; }
     }
     else if (Role==TEXT("passive"))
     {
@@ -144,7 +154,7 @@ FPending Equipped(const FOGEquipmentFunctionGrant& Function)
 }
 FPending Invented(FOGSynthesizedSkillProjection Projection,FOGCharacterEffectiveKitProjection& Out)
 {
-    FPending P; P.Role=Projection.Role; P.Skill.System=TEXT("ability"); P.Skill.Id=Projection.Ability.SkillId;
+    FPending P; P.Role=Projection.Role; P.Skill.System=Projection.IsPassive()?TEXT("passive"):TEXT("ability"); P.Skill.Id=Projection.GetSkillId();
     P.Replace=Projection.ReplacesSkillId;
     P.Source=Projection.Grammar.Id; P.SourceSystem=Projection.Grammar.System; P.Resources=Projection.Resources;
     Out.Sources.Append(Projection.Sources); Out.Sources.Add(Projection.Grammar);
@@ -152,13 +162,16 @@ FPending Invented(FOGSynthesizedSkillProjection Projection,FOGCharacterEffective
 }
 TSharedPtr<FJsonObject> SynthesisProof(const FOGSynthesizedSkillProjection& Projection)
 {
-    auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("skill_id"),Projection.Ability.SkillId.ToString());
+    auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("skill_id"),Projection.GetSkillId().ToString());
     Row->SetStringField(TEXT("receipt_id"),Projection.ReceiptId.ToString());
     auto Command=MakeShared<FJsonObject>(); Command->SetStringField(TEXT("role"),Projection.Role.ToString());
     Command->SetStringField(TEXT("label"),Projection.DisplayName.ToString());
     Command->SetStringField(TEXT("hint"),Projection.Description.ToString());
-    Command->SetStringField(TEXT("motion"),Projection.Ability.MotionSemantic.ToString());
-    Command->SetNumberField(TEXT("targets"),static_cast<int32>(Projection.Ability.Targets));
+    if (!Projection.IsPassive())
+    {
+        Command->SetStringField(TEXT("motion"),Projection.Ability.MotionSemantic.ToString());
+        Command->SetNumberField(TEXT("targets"),static_cast<int32>(Projection.Ability.Targets));
+    }
     Row->SetObjectField(TEXT("command"),Command); return Row;
 }
 }
@@ -220,6 +233,12 @@ bool FOGCharacterEffectiveKit::Resolve(IOGWorldStore& Store,const FOGEntityId& E
         Out.Sources.Append(Function.DevelopmentSources);
         auto Record=MakeShared<FJsonObject>(); Record->SetStringField(TEXT("item_id"),Function.ItemId.ToString());
         Record->SetStringField(TEXT("behavior_id"),Function.BehaviorId.ToString());
+        bool Found=false; FOGItemInstanceRecord Item; FOGEquipmentDevelopmentProjection Development;
+        if (!Store.TryReadItemInstance(Function.ItemId,Found,Item,Error) || !Found ||
+            !FOGEquipmentDevelopmentService::Read(Store,Item,Tick,Development,Error,Host)) return false;
+        Record->SetStringField(TEXT("object_id"),Development.ObjectId.ToString());
+        Record->SetStringField(TEXT("model_development_receipt_id"),Development.ReceiptId.IsValid()?Development.ReceiptId.ToString():TEXT(""));
+        Out.Sources.Append(Development.Sources);
         if (Function.DevelopmentReceiptId.IsValid())
             Record->SetStringField(TEXT("development_receipt_id"),Function.DevelopmentReceiptId.ToString());
         if (!WriteSnapshot(Record,TEXT("function_base64"),FOGEquipmentFunction::StaticStruct(),&Function.Function,Error)) return false;
@@ -276,10 +295,21 @@ bool FOGCharacterEffectiveKit::ReadRetained(IOGWorldStore& Store,const FOGCombat
             const TSharedPtr<FJsonObject>* ExpectedCommand=nullptr;
             if (!Row->TryGetObjectField(TEXT("command"),Command) || !Expected->TryGetObjectField(TEXT("command"),ExpectedCommand)) return false;
             for (const TCHAR* Field:{TEXT("role"),TEXT("motion")})
+            {
+                if (Projection.IsPassive() && FCString::Strcmp(Field,TEXT("motion"))==0) continue;
                 if (!(*Command)->TryGetStringField(Field,A) || !(*ExpectedCommand)->TryGetStringField(Field,B) || A!=B)
                 { Error=TEXT("Retained invention command metadata differs from its original grammar."); return false; }
-            double Targets=-1;
-            if (!(*Command)->TryGetNumberField(TEXT("targets"),Targets) || Targets!=static_cast<int32>(Projection.Ability.Targets)) return false;
+            }
+            if (Projection.IsPassive())
+            {
+                if ((*Command)->HasField(TEXT("motion")) || (*Command)->HasField(TEXT("targets")))
+                { Error=TEXT("A retained invented passive cannot claim a directly selected action command."); return false; }
+            }
+            else
+            {
+                double Targets=-1;
+                if (!(*Command)->TryGetNumberField(TEXT("targets"),Targets) || Targets!=static_cast<int32>(Projection.Ability.Targets)) return false;
+            }
             Seen.Add(FOGContentId(Id)); Pending.Add(Invented(MoveTemp(Projection),Out));
         }
     }
@@ -319,10 +349,27 @@ bool FOGCharacterEffectiveKit::ReadRetained(IOGWorldStore& Store,const FOGCombat
         const auto* Definition=Library?Cast<UOGEquipmentBehaviorDefinition>(Library->Resolve(TEXT("equipment_behavior"),Function.BehaviorId)):nullptr;
         bool Found=false; FOGItemInstanceRecord Item;
         if (!Definition || !Definition->ValidateDefinition(Error) || !Store.TryReadItemInstance(Function.ItemId,Found,Item,Error) ||
-            !Found || Item.CreatedWorldTick>Observed || Item.DefinitionId!=Definition->ObjectId ||
+            !Found || Item.CreatedWorldTick>Observed ||
             !Definition->Functions.ContainsByPredicate([&](const auto& F)
                 {return FOGEquipmentFunction::StaticStruct()->CompareScriptStruct(&F,&Function.Function,0);}))
         { if (Error.IsEmpty()) Error=TEXT("Retained equipment grant differs from its original item or executable definition."); return false; }
+        const bool HasModelWitness=Row->HasField(TEXT("object_id")) || Row->HasField(TEXT("model_development_receipt_id"));
+        FOGEntityId ModelReceipt; FString SavedModel,ModelReceiptText;
+        if (HasModelWitness)
+        {
+            FGuid Guid;
+            if (!Row->TryGetStringField(TEXT("object_id"),SavedModel) || !FOGContentId(SavedModel).IsValid() ||
+                !Row->TryGetStringField(TEXT("model_development_receipt_id"),ModelReceiptText) ||
+                (!ModelReceiptText.IsEmpty() && (!FGuid::Parse(ModelReceiptText,Guid) || !Guid.IsValid())))
+            { Error=TEXT("The retained equipment model has a malformed exact development witness."); return false; }
+            ModelReceipt=FOGEntityId(Guid);
+        }
+        FOGContentId AdmittedModel; TArray<FOGDefinitionReference> ModelSources;
+        if (!FOGEquipmentDevelopmentService::ReadModelAtAdmission(Store,Item,Observed,Tick,HasModelWitness?&ModelReceipt:nullptr,
+            AdmittedModel,ModelSources,Error,Host)) return false;
+        if (AdmittedModel!=Definition->ObjectId || (HasModelWitness && FOGContentId(SavedModel)!=AdmittedModel))
+        { Error=TEXT("The retained equipment function does not belong to the exact item model admitted at that time."); return false; }
+        Out.Sources.Append(ModelSources);
         Function.DevelopmentReceiptId=EntityField(Row,TEXT("development_receipt_id"));
         if (Function.DevelopmentReceiptId.IsValid())
         {

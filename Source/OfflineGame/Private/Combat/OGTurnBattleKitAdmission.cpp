@@ -156,8 +156,8 @@ bool FOGTurnBattle::ApplyEarnedKitAdmission(const FOGNativeEarnedKitAdmission& A
     }
     for (const auto& Definition:Admission.Fields)
     {
-        if ((Definition.RecipientCondition.RequiresCapabilities() && !Candidate.SourceCapabilities) ||
-            (Definition.RecipientCondition.RequiresSpatialWitnesses() && !Candidate.SpatialConditions))
+        if ((Definition.RequiresCapabilities() && !Candidate.SourceCapabilities) ||
+            (Definition.RequiresSpatialWitnesses() && !Candidate.SpatialConditions))
         { Error=TEXT("An earned field requires its actual canonical capability/spatial authority."); return false; }
         TArray<FOGContentId> Fields; Definition.CollectFieldReferences(Fields);
         for (const auto& Id:Fields) if (!Candidate.NativeFieldDefinitions.Contains(Id))

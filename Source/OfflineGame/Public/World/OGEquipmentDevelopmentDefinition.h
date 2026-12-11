@@ -40,6 +40,9 @@ public:
     static FName SystemId() { return TEXT("equipment_evolution"); }
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString OriginalSourceReference;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId ObjectId;
+    /** Empty preserves the current model. An explicit different installed
+     * model transforms this same ItemId; it never creates or resets an item. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId ResultObjectId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGEquipmentDevelopmentKind Kind=EOGEquipmentDevelopmentKind::Evolution;
     /** Empty means no prior earned stage. An initial object JSON cannot assert one. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId RequiredStageId;
@@ -59,6 +62,7 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContentId> RemoveBehaviors;
     /** Authored recognition preserves this individual object's physical identity. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FText BestowedName;
+    FOGContentId ResultModel() const { return ResultObjectId.IsEmpty()?ObjectId:ResultObjectId; }
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
     virtual void CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const override;
     virtual bool ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const override;

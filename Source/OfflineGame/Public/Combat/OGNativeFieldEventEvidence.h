@@ -10,6 +10,9 @@ struct OFFLINEGAME_API FOGNativeFieldEventEvidence
     FName EventType;
     FOGContentId FieldId;
     FOGEntityId InstanceId,SourceActionId,OwnerUnitId,AnchorUnitId,ParticipantId;
+    /** Present only for a physically authenticated projectile interception;
+     * ParticipantId is that projectile's original canonical source. */
+    FOGEntityId ProjectileId,ProjectileActionId;
 };
 
 namespace OGNativeFieldEventEvidence

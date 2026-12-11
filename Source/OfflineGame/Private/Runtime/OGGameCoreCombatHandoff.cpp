@@ -3,6 +3,9 @@
 #include "Combat/OGCombatActionJournal.h"
 #include "Combat/OGNativeBattlefieldSubsystem.h"
 #include "Combat/OGWorldAbilityExecutionComponent.h"
+#include "Combat/OGNativeWorldProjectileSubsystem.h"
+#include "World/OGStartingRegionPresentation.h"
+#include "Engine/World.h"
 #include "Interaction/OGSystemicInteractionRuntime.h"
 #include "Dom/JsonObject.h"
 #include "Misc/LexFromString.h"
@@ -12,15 +15,26 @@
 
 bool UOGGameCoreSubsystem::RequireNativeCombatHandoffReady(FString& Error) const
 {
-    if (!IsNativeCombatHandoffPending()) return true;
-    Error=NativeCombatHandoffStatus.IsEmpty()
-        ? TEXT("Committed combat waits for its existing interaction to release the actual participants.")
-        : NativeCombatHandoffStatus;
-    return false;
+    if (IsNativeCombatHandoffPending())
+    {
+        Error=NativeCombatHandoffStatus.IsEmpty()
+            ? TEXT("Committed combat waits for its existing interaction to release the actual participants.")
+            : NativeCombatHandoffStatus;
+        return false;
+    }
+    if (!bSettlingNativeProjectile)
+        if (const auto* Projectiles=GetWorld()?GetWorld()->GetSubsystem<UOGNativeWorldProjectileSubsystem>():nullptr;
+            Projectiles && Projectiles->HasPendingPhysicalSettlement())
+        {
+            Error=TEXT("Native combat waits for its already observed projectile contact or range boundary to settle before later actions and clock advancement.");
+            return false;
+        }
+    return true;
 }
 
 void UOGGameCoreSubsystem::QueueNativeCombatPublication(const FOGWorldEvent& Event,
-    TArray<FOGResolvedCombatAction> Actions,FOGNativeBattlefieldTransaction* Fields,bool ReleaseDefinitions)
+    TArray<FOGResolvedCombatAction> Actions,FOGNativeBattlefieldTransaction* Fields,bool ReleaseDefinitions,
+    const TMap<FOGEntityId,TWeakObjectPtr<AOGWorldPrototypeCharacter>>* PerfectDodgeBodies)
 {
     // Gameplay has already committed. Failure here retains its exact receipt;
     // it never reports an uncommitted action or reruns costs and consequences.
@@ -34,6 +48,7 @@ void UOGGameCoreSubsystem::QueueNativeCombatPublication(const FOGWorldEvent& Eve
     Pending.Store=WorldStore.Get(); Pending.FrontierReceipt=LastNativeBattleReceipt;
     Pending.Ruler=ActiveCombatRulerId; Pending.State=OwnedLuminousTurnBattle->GetState();
     Pending.Event=Event; Pending.Actions=MoveTemp(Actions); Pending.bReleaseCompletedDefinitions=ReleaseDefinitions;
+    if (PerfectDodgeBodies) Pending.PerfectDodgeBodies=*PerfectDodgeBodies;
     if (Fields) Pending.Fields=MakeShared<FOGNativeBattlefieldTransaction>(MoveTemp(*Fields));
     PendingNativeCombatPublication=MoveTemp(Pending);
     FString Error;
@@ -90,6 +105,10 @@ bool UOGGameCoreSubsystem::CompletePendingNativeCombatHandoff(FString& Error)
         OnNativeBattleStateCommitted.Broadcast(Publication.State,Publication.Event.EventId);
         for (const auto& Action:Publication.Actions)
             PublishNativeAction(Action,Publication.Event,Publication.State);
+        for (const auto& Witness:Publication.PerfectDodgeBodies)
+            if (auto* Body=Witness.Value.Get(); Body &&
+                UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),Publication.State.BattleId,Witness.Key)==Body)
+                Body->NotifyPerfectDodge();
         if (Publication.bReleaseCompletedDefinitions) ReleaseCompletedEncounterDefinitions();
     }
     // A deferred start is already accepted. Only attach its original physical

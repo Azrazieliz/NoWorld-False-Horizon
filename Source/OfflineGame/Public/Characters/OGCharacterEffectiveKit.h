@@ -21,6 +21,22 @@ struct OFFLINEGAME_API FOGCharacterEffectiveKitProjection
      * grammar/input sources. These are never installed as global library assets. */
     TArray<FOGSynthesizedSkillProjection> Synthesized;
     FString AuthorityJson;
+    const FOGNativeAbilityDefinition* FindSynthesizedAbility(const FOGContentId& Skill) const
+    {
+        for (const auto& Derived:Synthesized)
+        {
+            if (Derived.IsPassive()?!Skills.PassiveSkills.Contains(Derived.GetSkillId()):
+                (!Skills.ActiveSkills.Contains(Derived.GetSkillId()) && !Skills.IsUltimate(Derived.GetSkillId()))) continue;
+            if (const auto* Ability=Derived.FindAbility(Skill)) return Ability;
+        }
+        return nullptr;
+    }
+    const FOGNativePassiveSpecification* FindSynthesizedPassive(const FOGContentId& Skill) const
+    {
+        for (const auto& Derived:Synthesized)
+            if (Derived.IsPassive() && Derived.GetSkillId()==Skill) return &Derived.Passive;
+        return nullptr;
+    }
 };
 
 /** One effective kit, derived from the exact installed Version, selected earned

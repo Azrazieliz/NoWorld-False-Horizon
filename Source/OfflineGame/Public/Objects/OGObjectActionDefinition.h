@@ -231,6 +231,7 @@ struct OFFLINEGAME_API FOGObjectActionPreview
     UPROPERTY(BlueprintReadOnly) FOGLargeNumber HealthAfter;
     UPROPERTY(BlueprintReadOnly) FOGLargeNumber HealthMaximum;
     UPROPERTY(BlueprintReadOnly) bool bEnhancesSubject=false;
+    UPROPERTY(BlueprintReadOnly) FOGContentId EnhancedObjectId;
     UPROPERTY(BlueprintReadOnly) FOGContentId EnhancedRankId;
     UPROPERTY(BlueprintReadOnly) FOGContentId EnhancedQualityId;
     UPROPERTY(BlueprintReadOnly) bool bRepairsSubject=false;

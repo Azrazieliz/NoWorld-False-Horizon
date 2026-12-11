@@ -3,6 +3,7 @@
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Combat/OGNativeBattleCommands.h"
 #include "Combat/OGNativeCombatSpatialQuery.h"
+#include "Combat/OGNativeWorldProjectileSubsystem.h"
 #include "Combat/OGTurnBattle.h"
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
@@ -15,6 +16,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "Engine/EngineTypes.h"
+#include "Engine/CollisionProfile.h"
 #include "Engine/OverlapResult.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/Pawn.h"
@@ -142,6 +144,12 @@ bool AOGNativeWorldProjectile::RestoreCheckpoint(const FOGNativeProjectileCheckp
 }
 void AOGNativeWorldProjectile::OnPhysicalHit(UPrimitiveComponent*,AActor* Other,UPrimitiveComponent*,FVector,const FHitResult& Hit)
 {
+    if (bIndependent)
+    {
+        if (bIndependentPublished && !bIndependentPaused && IndependentRuntime.IsValid() && (!Other || Other!=GetOwner()))
+            IndependentRuntime->HandlePhysicalHit(*this,Hit);
+        return;
+    }
     if (Other==GetOwner() || (Source.IsValid() && Source->IsRecoveryPaused())) return;
     // A projectile must never outlive its original authoritative cast.
     if (!Source.IsValid() || Source->GetActiveCastId()!=CastId)
@@ -169,6 +177,20 @@ void AOGNativeWorldProjectile::OnPhysicalHit(UPrimitiveComponent*,AActor* Other,
 void AOGNativeWorldProjectile::Tick(float Delta)
 {
     Super::Tick(Delta);
+    if (bIndependent)
+    {
+        if (!IndependentRuntime.IsValid()) { SetIndependentProjection(bIndependentPublished,true); return; }
+        const auto Flight=IndependentRuntime->Flights.FindRef(IndependentProjectileId);
+        if (!Flight || Flight->Actor.Get()!=this) { SetIndependentProjection(bIndependentPublished,true); return; }
+        SetIndependentProjection(Flight->bPublished,!IndependentRuntime->CanSimulate(*Flight));
+        FOGIndependentProjectileCheckpoint Physical; FString Error;
+        if (!CaptureIndependent(Physical,Error))
+        { SetIndependentProjection(Flight->bPublished,true); IndependentRuntime->Status=Error; return; }
+        if (!bIndependentPaused &&
+            FVector::DistSquared(LaunchOrigin,GetActorLocation())>FMath::Square(MaximumTravelCentimeters))
+            IndependentRuntime->HandleRangeExhausted(*this);
+        return;
+    }
     if (!Source.IsValid() || Source->GetActiveCastId()!=CastId)
     { Destroy(); return; }
     const bool bShouldPause=Source->IsRecoveryPaused();
@@ -187,6 +209,109 @@ void AOGNativeWorldProjectile::Tick(float Delta)
         GetActorLocation().ContainsNaN() || Movement->Velocity.ContainsNaN() ||
         FVector::DistSquared(LaunchOrigin,GetActorLocation())>FMath::Square(MaximumTravelCentimeters))
         Destroy();
+}
+void AOGNativeWorldProjectile::EndPlay(const EEndPlayReason::Type Reason)
+{
+    if (bIndependent && IndependentRuntime.IsValid()) IndependentRuntime->HandleProjectionEnd(*this);
+    Super::EndPlay(Reason);
+}
+
+bool AOGNativeWorldProjectile::InitializeIndependent(UOGNativeWorldProjectileSubsystem& Runtime,
+    const FOGWorldProjectileView& Projectile,const FOGWorldAbilityStep& Spec,UStaticMesh* Mesh,
+    AActor* OriginalSource,FString& Error)
+{
+    if (!Projectile.ProjectileId.IsValid() || !Projectile.CastId.IsValid() || Projectile.StepIndex<0 || !Mesh ||
+        Spec.Delivery!=EOGWorldAbilityDelivery::Projectile ||
+        Spec.ProjectileLifecycle.Lifetime!=EOGWorldProjectileLifetime::Independent ||
+        !Spec.ProjectileLifecycle.Validate(Error) || Projectile.LaunchOrigin.ContainsNaN() ||
+        Projectile.LaunchDirection.ContainsNaN() || !Projectile.LaunchDirection.IsNormalized() ||
+        !FMath::IsFinite(Spec.ProjectileSpeed) || Spec.ProjectileSpeed<=0.f ||
+        !FMath::IsFinite(Spec.RadiusCentimeters) || Spec.RadiusCentimeters<=0.f ||
+        !FMath::IsFinite(Spec.RangeCentimeters) || Spec.RangeCentimeters<=0.f ||
+        !FMath::IsFinite(Spec.ProjectileGravityScale))
+    { if (Error.IsEmpty()) Error=TEXT("Independent native projectile requires its exact authored physical source and accepted trajectory."); return false; }
+    FCollisionResponseTemplate Profile;
+    if (!UCollisionProfile::Get() || !UCollisionProfile::Get()->GetProfileTemplate(Spec.ProjectileCollisionProfile,Profile) ||
+        (Profile.CollisionEnabled!=ECollisionEnabled::QueryOnly && Profile.CollisionEnabled!=ECollisionEnabled::QueryAndPhysics))
+    { Error=TEXT("Independent native projectile requires its installed authored query-collision profile."); return false; }
+    IndependentRuntime=&Runtime; IndependentProjectileId=Projectile.ProjectileId; bIndependent=true;
+    CastId=Projectile.CastId; StepIndex=Projectile.StepIndex; LaunchOrigin=Projectile.LaunchOrigin;
+    MaximumTravelCentimeters=Spec.RangeCentimeters; Source.Reset();
+    SetLifeSpan(0); SetActorHiddenInGame(true); SetActorEnableCollision(false);
+    Collision->SetSphereRadius(Spec.RadiusCentimeters); Collision->SetCollisionProfileName(Spec.ProjectileCollisionProfile);
+    Collision->SetNotifyRigidBodyCollision(true);
+    IndependentCollisionProfile=Collision->GetCollisionProfileName();
+    IndependentCollisionRadius=Spec.RadiusCentimeters;
+    IndependentCollisionEnabled=static_cast<uint8>(Profile.CollisionEnabled);
+    IndependentCollisionObjectType=Collision->GetCollisionObjectType(); IndependentCollisionResponses.Reset();
+    for (int32 Channel=0;Channel<static_cast<int32>(ECC_OverlapAll_Deprecated);++Channel)
+        IndependentCollisionResponses.Add(Collision->GetCollisionResponseToChannel(static_cast<ECollisionChannel>(Channel)));
+    if (OriginalSource) Collision->IgnoreActorWhenMoving(OriginalSource,true);
+    Visual->SetStaticMesh(Mesh); Visual->SetRelativeTransform(Spec.ProjectileMeshTransform);
+    IndependentMesh=Mesh; IndependentVisualTransform=Spec.ProjectileMeshTransform;
+    IndependentSpeed=Spec.ProjectileSpeed; IndependentGravityScale=Spec.ProjectileGravityScale;
+    Movement->InitialSpeed=Spec.ProjectileSpeed; Movement->MaxSpeed=Spec.ProjectileSpeed;
+    Movement->ProjectileGravityScale=Spec.ProjectileGravityScale;
+    IndependentVelocity=Projectile.LaunchDirection*Spec.ProjectileSpeed;
+    Movement->Velocity=IndependentVelocity; Movement->SetComponentTickEnabled(false);
+    Movement->AddTickPrerequisiteActor(this);
+    bIndependentPublished=false; bIndependentPaused=true;
+    return true;
+}
+void AOGNativeWorldProjectile::SetIndependentProjection(bool Published,bool Paused)
+{
+    if (!bIndependent || !Movement) return;
+    Paused|=!Published;
+    if (Paused && !bIndependentPaused) IndependentVelocity=Movement->Velocity;
+    if (!Paused && bIndependentPaused)
+    {
+        Movement->SetUpdatedComponent(Collision);
+        Movement->Velocity=IndependentVelocity;
+    }
+    bIndependentPublished=Published; bIndependentPaused=Paused;
+    SetActorHiddenInGame(!Published); SetActorEnableCollision(Published && !Paused);
+    Movement->SetComponentTickEnabled(Published && !Paused);
+    SetLifeSpan(0); // Only the canonical World clock owns independent expiry.
+}
+bool AOGNativeWorldProjectile::CaptureIndependent(FOGIndependentProjectileCheckpoint& Out,FString& Error) const
+{
+    if (!bIndependent || !Movement || !IndependentProjectileId.IsValid())
+    { Error=TEXT("The independent projectile has no issued native physical state."); return false; }
+    Out.Transform=GetActorTransform(); Out.Velocity=bIndependentPaused?IndependentVelocity:Movement->Velocity;
+    if (Out.Transform.ContainsNaN() || !Out.Transform.GetRotation().IsNormalized() ||
+        Out.Velocity.ContainsNaN() || !FMath::IsFinite(Movement->MaxSpeed) || Movement->MaxSpeed<=0 ||
+        Out.Velocity.SizeSquared()>FMath::Square(Movement->MaxSpeed*1.01f))
+    { Error=TEXT("The independent projectile has nonfinite or unauthored physical motion."); return false; }
+    if (!Collision || GetRootComponent()!=Collision || !Out.Transform.GetScale3D().Equals(FVector::OneVector) ||
+        Collision->GetUnscaledSphereRadius()!=IndependentCollisionRadius || Movement->MaxSpeed!=IndependentSpeed ||
+        Movement->ProjectileGravityScale!=IndependentGravityScale || !Visual || !IndependentMesh.IsValid() ||
+        Visual->GetStaticMesh()!=IndependentMesh.Get() || !Visual->GetRelativeTransform().Equals(IndependentVisualTransform) ||
+        Collision->GetCollisionProfileName()!=IndependentCollisionProfile ||
+        Collision->GetCollisionObjectType()!=IndependentCollisionObjectType ||
+        IndependentCollisionResponses.Num()!=static_cast<int32>(ECC_OverlapAll_Deprecated))
+    { Error=TEXT("The independent flight's original native collision representation changed."); return false; }
+    for (int32 Channel=0;Channel<static_cast<int32>(ECC_OverlapAll_Deprecated);++Channel)
+        if (Collision->GetCollisionResponseToChannel(static_cast<ECollisionChannel>(Channel))!=IndependentCollisionResponses[Channel])
+        { Error=TEXT("The independent flight's authored native collision responses changed."); return false; }
+    Out.bHasCollisionWitness=true; Out.CollisionProfile=IndependentCollisionProfile;
+    Out.CollisionRadius=Collision->GetUnscaledSphereRadius(); Out.CollisionEnabled=IndependentCollisionEnabled;
+    Out.CollisionObjectType=IndependentCollisionObjectType; Out.CollisionResponses=IndependentCollisionResponses;
+    return true;
+}
+bool AOGNativeWorldProjectile::RestoreIndependent(const FOGIndependentProjectileCheckpoint& Saved,FString& Error)
+{
+    if (!bIndependent || IndependentProjectileId!=Saved.Projectile.ProjectileId || CastId!=Saved.Projectile.CastId ||
+        StepIndex!=Saved.Projectile.StepIndex || !Movement || Saved.Transform.ContainsNaN() ||
+        !Saved.Transform.GetRotation().IsNormalized() || Saved.Velocity.ContainsNaN() ||
+        Saved.Velocity.SizeSquared()>FMath::Square(Movement->MaxSpeed*1.01f) || !Saved.bHasCollisionWitness ||
+        Saved.CollisionProfile!=IndependentCollisionProfile || Saved.CollisionEnabled!=IndependentCollisionEnabled ||
+        Saved.CollisionObjectType!=IndependentCollisionObjectType || Saved.CollisionResponses!=IndependentCollisionResponses ||
+        !Collision || Saved.CollisionRadius!=Collision->GetUnscaledSphereRadius())
+    { Error=TEXT("Independent projectile recovery does not match its exact issued physical state."); return false; }
+    SetIndependentProjection(false,true);
+    SetActorTransform(Saved.Transform,false,nullptr,ETeleportType::TeleportPhysics);
+    LaunchOrigin=Saved.Projectile.LaunchOrigin; IndependentVelocity=Saved.Velocity; Movement->Velocity=Saved.Velocity;
+    return true;
 }
 UOGWorldAbilityExecutionComponent::UOGWorldAbilityExecutionComponent()
 {
@@ -885,6 +1010,9 @@ void UOGWorldAbilityExecutionComponent::TickComponent(float Delta,ELevelTick Tic
     {
         if (Completed.Contains(Index)) continue;
         const auto Step=Specification.Steps[Index]; if (Elapsed<Step.OpensAtMilliseconds) continue;
+        if (Step.Delivery==EOGWorldAbilityDelivery::Projectile &&
+            Step.ProjectileLifecycle.Lifetime==EOGWorldProjectileLifetime::Independent && SpawnedProjectiles.Contains(Index))
+        { Completed.Add(Index); continue; }
         if ((Step.ClosesAtMilliseconds>Step.OpensAtMilliseconds && Elapsed>Step.ClosesAtMilliseconds) ||
             Elapsed>Specification.DurationMilliseconds)
         { if (!CommitContacts(Index,{},Error) && OwnsTick()) Status=Error; continue; }
@@ -898,13 +1026,25 @@ void UOGWorldAbilityExecutionComponent::TickComponent(float Delta,ELevelTick Tic
             if (!ResolveProjectileLaunchOrigin(Step,LaunchPosition,SocketError))
             {
                 Status=SocketError;
-                CommitContacts(Index,{},Error);
+                if (Step.ProjectileLifecycle.Lifetime!=EOGWorldProjectileLifetime::Independent)
+                    CommitContacts(Index,{},Error);
                 continue;
             }
             FVector Direction=GetOwner()->GetActorForwardVector();
             if (!Root.TargetUnitIds.IsEmpty())
                 if (auto* Target=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),BattleId,Root.TargetUnitIds[0]))
                     Direction=(Target->GetActorLocation()-LaunchPosition).GetSafeNormal();
+            if (Step.ProjectileLifecycle.Lifetime==EOGWorldProjectileLifetime::Independent)
+            {
+                auto* Deliveries=GetWorld()->GetSubsystem<UOGNativeWorldProjectileSubsystem>();
+                const bool Launched=Deliveries && Deliveries->Launch(*this,TickCast,Index,LaunchPosition,Direction,Error);
+                if (ActiveCast==TickCast && BattleId==TickBattle)
+                {
+                    if (Launched) { SpawnedProjectiles.Add(Index); Completed.Add(Index); }
+                    else if (OwnsTick()) Status=Error.IsEmpty()?TEXT("The independent native delivery is awaiting its actual source."):Error;
+                }
+                continue;
+            }
             FActorSpawnParameters Params; Params.Owner=GetOwner(); Params.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
             auto* Projectile=GetWorld()->SpawnActor<AOGNativeWorldProjectile>(AOGNativeWorldProjectile::StaticClass(),
                 LaunchPosition,Direction.Rotation(),Params);

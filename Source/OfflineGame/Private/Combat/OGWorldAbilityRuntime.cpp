@@ -234,12 +234,15 @@ bool FOGTurnBattle::SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString
         FlushTriggerRuntimeQueueToBattleQueue();
         if (!ResolveNativeReactions(Error) || !ResolvePendingReplacementsMutating(Error) || !ResolveNativeReactions(Error)) return false;
     }
+    if (!ReconcileWorldProjectilesMutating(Error)) return false;
     NativePhaseStartSequence=Log.GetNextSequence();
     return true;
 }
 bool FOGTurnBattle::CanBeginWorldAbility(const FOGResolvedCombatAction& Root,FString& Error) const
 {
     Error.Reset(); const auto* Source=FindUnit(Root.SourceUnitId);
+    if (WorldDeliveryRoots.Contains(Root.ActionId))
+    { Error=TEXT("This source action still owns its original independently flying delivery history."); return false; }
     const auto* Spec=Source?FindWorldAbility(*Source,Root.SkillId):nullptr;
     if (Source && Source->Presence==EOGCombatPresence::Reserve && Spec && Spec->bPartyAssist)
         return CanBeginWorldPartyAssist(Root,Error);
@@ -290,6 +293,7 @@ bool FOGTurnBattle::BeginWorldAbility(const FOGResolvedCombatAction& Root,FStrin
     Receipt->SetBoolField(TEXT("world_cast"),true);
     Receipt->SetStringField(TEXT("action_id"),Root.ActionId.ToString());
     Receipt->SetStringField(TEXT("seed_sequence_exact"),LexToString(SeedSequence));
+    Receipt->SetStringField(TEXT("started_at_ms_exact"),LexToString(Cast.StartedAt));
     Receipt->SetStringField(TEXT("accepted_native_ability_key"),Cast.AcceptedAbilityKey);
     if (!FJsonSerializer::Serialize(Receipt,TJsonWriterFactory<>::Create(&Event.PayloadJson)))
     { Error=TEXT("Cannot write the accepted World cast seed witness."); return false; }
@@ -304,7 +308,7 @@ bool FOGTurnBattle::ApplyWorldAbilityStep(const FOGEntityId& Id,int32 StepIndex,
 {
     if (!CanBeginRootCombatMutation(Error)) return false;
     const auto* Current=WorldCasts.Find(Id);
-    if (State.Status!=EOGTurnBattleStatus::Running || State.ExecutionMode!=EOGCombatExecutionMode::World || !Current || !Current->Specification.Steps.IsValidIndex(StepIndex) || Current->CompletedSteps.Contains(StepIndex))
+    if (State.Status!=EOGTurnBattleStatus::Running || State.ExecutionMode!=EOGCombatExecutionMode::World || !Current || !Current->Specification.Steps.IsValidIndex(StepIndex) || Current->CompletedSteps.Contains(StepIndex) || Current->DispatchedProjectileSteps.Contains(StepIndex))
     { Error=TEXT("World impact step is absent or was already committed."); return false; }
     const auto& Step=Current->Specification.Steps[StepIndex];
     if (State.WorldElapsedMilliseconds<Current->StartedAt+Step.OpensAtMilliseconds ||
@@ -361,7 +365,7 @@ bool FOGTurnBattle::ApplyWorldAbilityStep(const FOGEntityId& Id,int32 StepIndex,
     Candidate.FlushTriggerRuntimeQueueToBattleQueue();
     if (!Candidate.ResolveNativeReactions(Error,&Cast.Activations)) return false;
     const auto* SettledCast=Candidate.WorldCasts.Find(Id);
-    if (SettledCast && SettledCast->CompletedSteps.Num()==SettledCast->Specification.Steps.Num() &&
+    if (SettledCast && Candidate.WorldCastDispatchComplete(*SettledCast) &&
         Candidate.State.WorldElapsedMilliseconds>=SettledCast->StartedAt+SettledCast->Specification.DurationMilliseconds)
     {
         const auto* ActingSource=Candidate.FindUnit(SettledCast->Root.SourceUnitId);
@@ -399,9 +403,10 @@ bool FOGTurnBattle::FinishWorldAbility(const FOGEntityId& Id,FString& Error)
 {
     const auto* Found=WorldCasts.Find(Id); if (!Found) return true;
     if (State.WorldElapsedMilliseconds<Found->StartedAt+Found->Specification.DurationMilliseconds ||
-        Found->CompletedSteps.Num()!=Found->Specification.Steps.Num())
+        !WorldCastDispatchComplete(*Found))
     { Error=TEXT("World cast still has uncompleted impact/recovery intervals."); return false; }
     const auto* CurrentSource=FindUnit(Found->Root.SourceUnitId);
+    if (!CurrentSource || !CurrentSource->CanAct()) return CancelWorldAbilityMutating(Id,Error);
     if (CurrentSource && CurrentSource->CanAct())
     {
         const auto* Accepted=FindAcceptedWorldCastAbility(*Found,*CurrentSource);
@@ -414,23 +419,32 @@ bool FOGTurnBattle::FinishWorldAbility(const FOGEntityId& Id,FString& Error)
         if (!HasCurrentWorldCastAbility(*Found,*CurrentSource,Error)) return false;
     }
     const auto Cast=*Found; WorldCasts.Remove(Id);
+    {
+    TGuardValue<bool> DeliverySettlement(bSettlingIndependentDelivery,
+        bSettlingIndependentDelivery || !Cast.DispatchedProjectileSteps.IsEmpty());
+    if (!RetainWorldDeliveryRoot(Cast,true,Error)) return false;
     auto* Source=FindMutableUnit(Cast.Root.SourceUnitId);
-    if (!Source || !Source->CanAct()) return RetireWorldPartyAssist(Id,Error) && ResolvePendingReplacementsMutating(Error);
+    if (!Source) { Error=TEXT("Completed World action lost its canonical original owner."); return false; }
     auto Root=Cast.Root; Root.TargetUnitIds=Cast.ContactTargets;
-    if (Cast.bCostsPaid)
+    if (Cast.bCostsPaid && (Cast.DispatchedProjectileSteps.IsEmpty() ||
+        Cast.Specification.IndependentDeliverySettlement==EOGWorldDeliverySettlement::SourceActionEnd))
     {
         FOGDeterministicRng Rng(Cast.Seed^0xd1b54a32d192ed03ull);
         if (!ExecuteNativeEffects(Root,false,Rng,Error) || !HasCurrentWorldCastAbility(Cast,*Source,Error) ||
             !GrantNativeAbilityResources(Root,*Source,Error)) return false;
     }
     auto Activations=Cast.Activations;
-    return CompleteWorldOwnerAction(Root,Error,true,&Activations,Cast.AcceptedVersion) &&
-        RetireWorldPartyAssist(Id,Error) && ResolvePendingReplacementsMutating(Error);
+    if (!CompleteWorldOwnerAction(Root,Error,true,&Activations,Cast.AcceptedVersion)) return false;
+    if (auto* Retained=WorldDeliveryRoots.Find(Id)) Retained->Cast.Activations=MoveTemp(Activations);
+    if (!SettleWorldDeliveryRoot(Id,Error) || !RetireWorldPartyAssist(Id,Error) || !ResolvePendingReplacementsMutating(Error)) return false;
+    }
+    return ResolvePendingReplacementsMutating(Error);
 }
 bool FOGTurnBattle::CancelWorldAbilityMutating(const FOGEntityId& Id,FString& Error)
 {
     const auto* Found=WorldCasts.Find(Id); if (!Found) return true;
     const auto Cast=*Found; WorldCasts.Remove(Id); auto* Owner=FindMutableUnit(Cast.Root.SourceUnitId);
+    if (!RetainWorldDeliveryRoot(Cast,false,Error)) return false;
     FOGCombatLogEvent Cancelled; Cancelled.Type=EOGCombatLogEventType::ActionResolved;
     Cancelled.SourceUnitId=Cast.Root.SourceUnitId; Cancelled.SkillId=Cast.Root.SkillId;
     if (!SetWorldTerminalPayload(Cast.Root.ActionId,false,Cancelled.PayloadJson))
@@ -451,8 +465,12 @@ bool FOGTurnBattle::CancelWorldAbilityMutating(const FOGEntityId& Id,FString& Er
     }
     if (!RetireWorldPartyAssist(Id,Error)) return false;
     if (Cast.Specification.bCancelledCastCountsAsOwnerAction && Owner && Owner->CanAct())
-    { auto Activations=Cast.Activations; return CompleteWorldOwnerAction(Cast.Root,Error,false,&Activations); }
-    return ResolvePendingReplacementsMutating(Error);
+    {
+        auto Activations=Cast.Activations;
+        if (!CompleteWorldOwnerAction(Cast.Root,Error,false,&Activations)) return false;
+        if (auto* Retained=WorldDeliveryRoots.Find(Id)) Retained->Cast.Activations=MoveTemp(Activations);
+    }
+    return SettleWorldDeliveryRoot(Id,Error) && ResolvePendingReplacementsMutating(Error);
 }
 bool FOGTurnBattle::CancelWorldAbility(const FOGEntityId& Id,FString& Error)
 {
@@ -473,6 +491,7 @@ bool FOGTurnBattle::AdvanceWorldCombatClock(int64 Target,FString& Error)
     constexpr int32 MaximumEventsPerAdvance=2048;
     for (int32 EventIndex=0;EventIndex<MaximumEventsPerAdvance && Candidate.State.Status==EOGTurnBattleStatus::Running;++EventIndex)
     {
+        if (!Candidate.ReconcileWorldProjectilesMutating(Error)) return false;
         TArray<FOGEntityId> CastIds; Candidate.WorldCasts.GetKeys(CastIds);
         CastIds.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
         FOGEntityId ReadyCast; int64 NextCast=0;
@@ -489,24 +508,29 @@ bool FOGTurnBattle::AdvanceWorldCombatClock(int64 Target,FString& Error)
             // A proven loss interrupts an in-flight cast even when not all contacts arrived.
             // Unknown authority aborts this candidate instead of inventing completion or cancellation.
             const bool bInterrupted=!Owner || !Owner->CanAct() || !Allowed;
-            if (!bInterrupted && Cast.CompletedSteps.Num()!=Cast.Specification.Steps.Num()) continue;
+            if (!bInterrupted && !Candidate.WorldCastDispatchComplete(Cast)) continue;
             const int64 Due=bInterrupted?Candidate.State.WorldElapsedMilliseconds:
                 Cast.StartedAt+Cast.Specification.DurationMilliseconds;
             if (!ReadyCast.IsValid() || Due<NextCast) { ReadyCast=Id; NextCast=Due; }
         }
         const int64 NextEffect=Candidate.GetNextNativeWorldEffectTime();
+        const int64 NextProjectile=Candidate.GetNextWorldProjectileTime();
         const bool bHasEffect=NextEffect>=0;
         const bool bHasCast=ReadyCast.IsValid();
         // MAX_int64 is a valid authored deadline, not a missing-event marker.
-        if (!bHasEffect && !bHasCast)
+        if (!bHasEffect && !bHasCast && NextProjectile<0)
         { Candidate.State.WorldElapsedMilliseconds=Target; break; }
-        const bool bEffectFirst=bHasEffect && (!bHasCast || NextEffect<=NextCast);
-        const int64 Next=bEffectFirst?NextEffect:NextCast;
+        const bool bEffectFirst=bHasEffect && (!bHasCast || NextEffect<=NextCast) &&
+            (NextProjectile<0 || NextEffect<=NextProjectile);
+        const bool bProjectileFirst=NextProjectile>=0 && !bEffectFirst && (!bHasCast || NextProjectile<=NextCast);
+        const int64 Next=bEffectFirst?NextEffect:bProjectileFirst?NextProjectile:NextCast;
         if (Next>Target)
         { Candidate.State.WorldElapsedMilliseconds=Target; break; }
         Candidate.State.WorldElapsedMilliseconds=FMath::Max(Candidate.State.WorldElapsedMilliseconds,Next);
         if (bEffectFirst)
         { if (!Candidate.ProcessNativeWorldEffectClock(Next,Error)) return false; }
+        else if (bProjectileFirst)
+        { if (!Candidate.ReconcileWorldProjectilesMutating(Error)) return false; }
         else
         {
             const auto* Cast=Candidate.WorldCasts.Find(ReadyCast);
@@ -516,6 +540,7 @@ bool FOGTurnBattle::AdvanceWorldCombatClock(int64 Target,FString& Error)
             else if (!Candidate.FinishWorldAbility(ReadyCast,Error)) return false;
         }
     }
+    if (!Candidate.ReconcileWorldProjectilesMutating(Error)) return false;
     if (Candidate.Log.GetNextSequence()==Log.GetNextSequence()) Candidate.LastNativeReactions=LastNativeReactions;
     return CommitCombatCandidate(MoveTemp(Candidate),Error);
 }

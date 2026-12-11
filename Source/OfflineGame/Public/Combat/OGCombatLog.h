@@ -29,7 +29,11 @@ enum class EOGCombatLogEventType : uint8
     FieldEntered,
     FieldExited,
     FieldEnded,
-    FieldPulsed
+    FieldPulsed,
+    ProjectileLaunched,
+    ProjectileContact,
+    ProjectileRetired,
+    FieldProjectileIntercepted
 };
 
 USTRUCT(BlueprintType)

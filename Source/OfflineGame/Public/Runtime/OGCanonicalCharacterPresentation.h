@@ -13,6 +13,7 @@ class UMaterialInstanceDynamic;
 class UMeshComponent;
 class USkeletalMesh;
 class USkeletalMeshComponent;
+struct FOGWorldEvent;
 
 /** Authored visual references. Empty/unavailable references do not replace a body. */
 struct OFFLINEGAME_API FOGCharacterVisualPart
@@ -115,6 +116,7 @@ private:
     void ApplyMaterialState();
     void ApplyBinding(const FOGCharacterVisualBinding&, IOGWorldStore& Store, FOGOptionalPackageHost* Host);
     void HandleCanonicalRuntimeReleasing();
+    void HandleCanonicalEquipmentChanges(const TArray<FOGWorldEvent>& Events);
 
     UPROPERTY(Transient)
     TObjectPtr<USkeletalMeshComponent> BoundMesh;
@@ -141,6 +143,7 @@ private:
     TUniquePtr<FOGOptionalAssetRuntime> OptionalAssets;
     IOGWorldStore* OptionalAssetStore = nullptr;
     FOGOptionalPackageHost* OptionalAssetHost = nullptr;
+    IOGWorldStore* ProjectionStore = nullptr;
     struct FCachedVisualAsset
     {
         FOGOptionalAssetReference Reference;
@@ -152,8 +155,10 @@ private:
     TMap<FString, FString> ActiveVisualRoles;
     TWeakObjectPtr<UOGGameCoreSubsystem> BoundCore;
     FDelegateHandle ReleaseHandle;
+    FDelegateHandle EquipmentChangeHandle;
     FString AssetStatus;
     bool bPrivacyPresentation = false;
     bool bHasProjection = false;
     bool bRefreshingCanonicalProjection = false;
+    bool bRequireCompleteEquipmentAssets = false;
 };

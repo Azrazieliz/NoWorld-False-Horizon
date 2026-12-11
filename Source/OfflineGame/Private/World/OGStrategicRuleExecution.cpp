@@ -441,8 +441,10 @@ FOGCalendarElapsedResolver FOGStrategicRuleExecution::CalendarResolver(const FOG
 }
 
 bool FOGStrategicRuleExecution::CaptureDefinitionProvenance(IOGWorldStore& Store,UOGReusableDefinition& Definition,
-    FOGOptionalPackageHost* Host,TSharedPtr<FJsonObject>& Out,FString& Error)
+    FOGOptionalPackageHost* Host,TSharedPtr<FJsonObject>& Out,FString& Error,
+    TUniquePtr<FOGDefinitionConsumerLease>* RetainedConsumer)
 {
+    if (RetainedConsumer) RetainedConsumer->Reset();
     Out.Reset(); auto* Library=UOGDefinitionLibrary::Get();
     if (!Library) { Error=TEXT("Strategic execution requires its published definition library."); return false; }
     if (!Host && ScopedStrategicStore==&Store) Host=ScopedStrategicHost;
@@ -462,5 +464,6 @@ bool FOGStrategicRuleExecution::CaptureDefinitionProvenance(IOGWorldStore& Store
     Out->SetArrayField(TEXT("definition_sources"),Sources);
     Out->SetStringField(TEXT("definition_id"),Definition.DefinitionId.ToString());
     Out->SetStringField(TEXT("definition_system"),Definition.System.ToString());
+    if (RetainedConsumer) *RetainedConsumer=MoveTemp(Lease);
     return true;
 }

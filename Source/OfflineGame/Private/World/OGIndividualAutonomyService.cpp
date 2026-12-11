@@ -803,6 +803,7 @@ bool AvailabilityEvent(FName Type)
     return Type==TEXT("individual.state_changed") || Type==TEXT("individual.died") || Type==TEXT("individual.revived") ||
         Type==TEXT("individual.recruited") || Type==TEXT("individual.released") || Type==TEXT("individual.promoted") ||
         Type==TEXT("combat.encounter_started") || Type==TEXT("combat.turn_action_resolved") ||
+        Type==TEXT("combat.world_projectile_launched") || Type==TEXT("combat.world_projectile_contact") || Type==TEXT("combat.world_projectile_retired") ||
         Type==TEXT("combat.ruler_command") || Type==TEXT("combat.world_impact_resolved") || Type==TEXT("combat.world_clock_advanced");
 }
 bool WantsReceipt(const TSharedPtr<FJsonObject>& State,FName Type)

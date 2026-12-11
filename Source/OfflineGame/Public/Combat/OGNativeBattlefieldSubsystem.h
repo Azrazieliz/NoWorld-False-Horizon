@@ -11,6 +11,8 @@ class UOGGameCoreSubsystem;
 class IOGWorldStore;
 class FOGTurnBattle;
 class UShapeComponent;
+class AOGNativeWorldProjectile;
+struct FHitResult;
 struct FOGTurnBattleState;
 
 /** Installed field actors declare their genuine renderer components here.
@@ -51,6 +53,10 @@ public:
      * loading, presentation callback or active transform mutation. */
     bool BeginReadOnlyPreviewAction(UOGGameCoreSubsystem& Core,const FOGTurnBattle& Battle,FString& Error);
     bool HasPendingObservations(const FOGTurnBattle& Battle,bool& Changed,FString& Error);
+    /** Authenticate a real blocking collision against one committed field
+     * inclusion component. A successful no-match returns an empty identity. */
+    bool TryResolveProjectileInterception(const AOGNativeWorldProjectile& Projectile,const FHitResult& Hit,
+        FOGEntityId& FieldInstanceId,FString& Error) const;
     bool PrepareCommit(const FOGTurnBattle& Battle,FString& Error);
     void Commit(const FOGTurnBattle& Battle);
     void Rollback();
@@ -68,7 +74,7 @@ private:
     {
         TWeakObjectPtr<AActor> Actor;
         TWeakObjectPtr<UOGNativeBattlefieldPresentationComponent> Presentation;
-        TWeakObjectPtr<UShapeComponent> Geometry;
+        TArray<TWeakObjectPtr<UShapeComponent>> Geometry;
         TSharedPtr<FSource> Source;
         FOGNativeFieldInstance Field;
         bool bActorTick=false,bCollision=false;

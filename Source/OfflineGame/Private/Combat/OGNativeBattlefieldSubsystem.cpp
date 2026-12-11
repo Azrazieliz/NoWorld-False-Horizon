@@ -1,6 +1,7 @@
 #include "Combat/OGNativeBattlefieldSubsystem.h"
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
+#include "Combat/OGWorldAbilityExecutionComponent.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Components/BoxComponent.h"
 #include "Components/SphereComponent.h"
@@ -31,7 +32,7 @@ UShapeComponent* FindVolume(AActor& Actor,FName Name,FString& Error)
         {
             if (Found || !Component->IsRegistered() ||
                 (!Cast<UBoxComponent>(Component) && !Cast<USphereComponent>(Component) && !Cast<UCapsuleComponent>(Component)))
-            { Error=TEXT("The field requires one exact authored native sphere, box or capsule volume; complex geometry needs its own real adapter."); return nullptr; }
+            { Error=TEXT("Each field volume requires one exact authored native sphere, box or capsule component."); return nullptr; }
             Found=Cast<UShapeComponent>(Component);
         }
     if (!Found) Error=TEXT("The authored field actor has no matching actual native membership volume.");
@@ -100,6 +101,24 @@ bool ReadPendingShape(const AActor& Actor,const UShapeComponent& Geometry,const 
     if (!Query.IsValid()) return FailField(Error,TEXT("The actual source geometry has no native pending-query adapter."));
     Query->SetWorldTransform(PendingGeometry);
     return ReadShapeDimensions(*Query.Get(),Shape,Error);
+}
+bool ReadVolumeQuery(const UShapeComponent& Geometry,const FCollisionShape& Shape,
+    const FTransform& Transform,FOGNativeFieldVolumeWitness& Witness,FString& Error)
+{
+    Witness={}; Witness.ComponentName=Geometry.GetFName(); Witness.Transform=Transform;
+    Witness.ObjectChannel=static_cast<uint8>(Geometry.GetCollisionObjectType());
+    if (Cast<USphereComponent>(&Geometry))
+    { Witness.Shape=EOGNativeFieldShape::Sphere; Witness.Dimensions=FVector(Shape.GetSphereRadius(),0,0); }
+    else if (Cast<UBoxComponent>(&Geometry))
+    { Witness.Shape=EOGNativeFieldShape::Box; Witness.Dimensions=Shape.GetBox(); }
+    else if (Cast<UCapsuleComponent>(&Geometry))
+    { Witness.Shape=EOGNativeFieldShape::Capsule; Witness.Dimensions=FVector(Shape.GetCapsuleRadius(),Shape.GetCapsuleHalfHeight(),0); }
+    else return FailField(Error,TEXT("The retained field query requires an installed native volume adapter."));
+    // This engine sentinel separates serialized response channels from
+    // transient flags, including across changes to native channel capacity.
+    for (int32 Channel=0;Channel<ECC_OverlapAll_Deprecated;++Channel)
+        Witness.CollisionResponses.Add(static_cast<uint8>(Geometry.GetCollisionResponseToChannel(static_cast<ECollisionChannel>(Channel))));
+    return Witness.Validate(Error);
 }
 }
 
@@ -317,11 +336,18 @@ bool UOGNativeBattlefieldSubsystem::StageProjection(const FOGNativeCombatFieldSp
     for (auto* Component:Components) if (Component)
     { Out->ComponentTicks.Emplace(Component,Component->IsComponentTickEnabled()); Component->SetComponentTickEnabled(false); }
     Out->Presentation=Actor->FindComponentByClass<UOGNativeBattlefieldPresentationComponent>();
-    Out->Geometry=FindVolume(*Actor,Spec.GeometryComponentName,Error);
+    TArray<FOGNativeFieldVolumeSpecification> Volumes; Spec.GetGeometryVolumes(Volumes);
+    for (const auto& Volume:Volumes)
+    {
+        auto* Geometry=FindVolume(*Actor,Volume.ComponentName,Error);
+        if (!Geometry) { DestroyProjection(Out); return false; }
+        FCollisionShape Shape;
+        if (!ReadShape(*Geometry,Shape,Error)) { DestroyProjection(Out); return false; }
+        Out->Geometry.Add(Geometry);
+    }
     const auto* Root=Actor->GetRootComponent();
-    FCollisionShape Shape;
-    if (!Root || !Root->IsRegistered() || !Out->Presentation.IsValid() || !Out->Geometry.IsValid() ||
-        !Out->Presentation->ValidateActualPresentation(*Source->Lease,Error) || !ReadShape(*Out->Geometry.Get(),Shape,Error))
+    if (!Root || !Root->IsRegistered() || !Out->Presentation.IsValid() || Out->Geometry.IsEmpty() ||
+        !Out->Presentation->ValidateActualPresentation(*Source->Lease,Error))
     { if (Error.IsEmpty()) Error=TEXT("The installed actor lacks its reusable actual field presentation component."); DestroyProjection(Out); return false; }
     Staged.Add(Field.InstanceId,Out); return true;
 }
@@ -337,24 +363,108 @@ bool UOGNativeBattlefieldSubsystem::CaptureWitness(const FOGTurnBattleState& Sta
     if (!ResolveTransform(State,Spec,Field,Transform,Error)) return false;
     TSharedPtr<FProjection> Projection;
     if (!StageProjection(Spec,Field,Transform,Projection,Error)) return false;
-    if (!Projection->Presentation.IsValid() || !Projection->Geometry.IsValid() ||
+    if (!Projection->Presentation.IsValid() || Projection->Geometry.IsEmpty() ||
         !Projection->Presentation->ValidateActualPresentation(*Projection->Source->Lease,Error)) return false;
-    FCollisionShape Shape; FTransform PendingGeometry;
-    if (!ReadPendingShape(*Projection->Actor.Get(),*Projection->Geometry.Get(),Transform,PendingGeometry,Shape,Error)) return false;
-    TArray<FOverlapResult> Overlaps; const auto* Geometry=Projection->Geometry.Get();
-    FCollisionQueryParams Query(SCENE_QUERY_STAT(NoWorldNativeBattlefield),false,Projection->Actor.Get());
-    GetWorld()->OverlapMultiByChannel(Overlaps,PendingGeometry.GetLocation(),PendingGeometry.GetRotation(),
-        Geometry->GetCollisionObjectType(),Shape,Query,FCollisionResponseParams(Geometry->GetCollisionResponseToChannels()));
-    Field.Members.Reset();
+    TArray<FOGNativeFieldVolumeSpecification> Volumes; Spec.GetGeometryVolumes(Volumes);
+    if (Projection->Geometry.Num()!=Volumes.Num())
+        return FailField(Error,TEXT("The retained field lost one of its installed native volume components."));
+    TMap<AActor*,FOGEntityId> ActualBodies;
     for (const auto& Unit:State.Units)
     {
         if (!Unit.IsAlive() || Unit.Presence==EOGCombatPresence::Removed ||
             (!Spec.bIncludeReserves && !Unit.IsLivingFieldTarget())) continue;
         AActor* Body=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),State.BattleId,Unit.UnitEntityId);
         if (!Body) return FailField(Error,TEXT("Field membership waits for every relevant participant's actual native body."));
-        if (Overlaps.ContainsByPredicate([&](const auto& Contact){return Contact.GetActor()==Body;})) Field.Members.Add(Unit.UnitEntityId);
+        if (ActualBodies.Contains(Body))
+            return FailField(Error,TEXT("One physical body cannot provide field membership for two canonical participants."));
+        ActualBodies.Add(Body,Unit.UnitEntityId);
     }
-    Field.Members.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();}); return true;
+    TArray<FOGNativeFieldVolumeWitness> Witnesses; TSet<FOGEntityId> Included,Excluded; bool First=true;
+    for (int32 I=0;I<Volumes.Num();++I)
+    {
+        const auto* Geometry=Projection->Geometry[I].Get();
+        if (!Geometry || Geometry->GetOwner()!=Projection->Actor.Get() ||
+            FindVolume(*Projection->Actor.Get(),Volumes[I].ComponentName,Error)!=Geometry)
+            return FailField(Error,TEXT("A retained field volume no longer matches its actual installed component identity."));
+        FCollisionShape Shape; FTransform PendingGeometry;
+        if (!ReadPendingShape(*Projection->Actor.Get(),*Geometry,Transform,PendingGeometry,Shape,Error)) return false;
+        FOGNativeFieldVolumeWitness Witness;
+        if (!ReadVolumeQuery(*Geometry,Shape,PendingGeometry,Witness,Error)) return false;
+        TArray<FOverlapResult> Overlaps;
+        FCollisionQueryParams Query(SCENE_QUERY_STAT(NoWorldNativeBattlefield),false,Projection->Actor.Get());
+        GetWorld()->OverlapMultiByChannel(Overlaps,PendingGeometry.GetLocation(),PendingGeometry.GetRotation(),
+            Geometry->GetCollisionObjectType(),Shape,Query,FCollisionResponseParams(Geometry->GetCollisionResponseToChannels()));
+        for (const auto& Contact:Overlaps)
+            if (const auto* Member=ActualBodies.Find(Contact.GetActor())) Witness.Members.AddUnique(*Member);
+        Witness.Members.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+        if (!Witness.Validate(Error)) return false;
+        if (Volumes[I].bExclude)
+        { for (const auto& Member:Witness.Members) Excluded.Add(Member); }
+        else
+        {
+            if (First || Spec.GeometryComposition==EOGNativeFieldVolumeComposition::Any)
+            { for (const auto& Member:Witness.Members) Included.Add(Member); }
+            else
+            {
+                for (auto It=Included.CreateIterator();It;++It)
+                    if (!Witness.Members.Contains(*It)) It.RemoveCurrent();
+            }
+            First=false;
+        }
+        Witnesses.Add(MoveTemp(Witness));
+    }
+    if (First) return FailField(Error,TEXT("Actual field membership requires its authored physical inclusion geometry."));
+    Field.GeometryWitnesses=MoveTemp(Witnesses); Field.Members.Reset();
+    for (const auto& Member:Included) if (!Excluded.Contains(Member)) Field.Members.Add(Member);
+    Field.Members.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    return Field.ValidateGeometryWitnesses(Spec,Error);
+}
+bool UOGNativeBattlefieldSubsystem::TryResolveProjectileInterception(const AOGNativeWorldProjectile& Projectile,
+    const FHitResult& Hit,FOGEntityId& FieldInstanceId,FString& Error) const
+{
+    FieldInstanceId={};
+    if (!IsInGameThread() || bProjecting || bReadOnlyPreview || !Core.IsValid() || !Core->IsCoreReady() ||
+        Core->IsNativeCombatHandoffPending() || Projectile.GetWorld()!=GetWorld() || Projectile.IsActorBeingDestroyed() ||
+        !BoundStore || Core->GetWorldStore()!=BoundStore || !BoundStore->IsOpen() ||
+        !Hit.bBlockingHit || Hit.ImpactPoint.ContainsNaN() || Hit.Location.ContainsNaN() || Hit.ImpactNormal.ContainsNaN())
+        return FailField(Error,TEXT("Field interception requires the real projectile blocking contact in its settled canonical World."));
+    if (!Hit.GetActor()) return true; // An actual world-model component is an obstruction, not a field actor.
+    for (const auto& Pair:Active)
+    {
+        const auto& Projection=Pair.Value;
+        if (!Projection || Projection->Actor.Get()!=Hit.GetActor()) continue;
+        if (!Projection->Source || !Projection->Source->Specification.bInterceptProjectiles) return true;
+        const auto& Spec=Projection->Source->Specification;
+        if (!Projection->Actor.IsValid() || !Projection->Presentation.IsValid() || !Pair.Key.IsValid() ||
+            Pair.Key!=Projection->Field.InstanceId || Projection->Field.DefinitionId!=Spec.FieldId ||
+            !Projection->Field.bHasAnchorTransform ||
+            !Projection->Actor->GetActorTransform().Equals(Projection->Field.AnchorTransform) ||
+            !Projection->Source->Lease || !Projection->Source->Lease->ValidateResidency(Error))
+            return FailField(Error,TEXT("The contacted field lost its exact committed source or native placement."));
+        TArray<FOGNativeFieldVolumeSpecification> Volumes; Spec.GetGeometryVolumes(Volumes);
+        if (Projection->Geometry.Num()!=Volumes.Num())
+            return FailField(Error,TEXT("The contacted field lost an original native volume."));
+        for (int32 I=0;I<Volumes.Num();++I)
+        {
+            const auto* Geometry=Projection->Geometry[I].Get();
+            if (!Geometry || Geometry!=Hit.GetComponent() || Volumes[I].bExclude) continue;
+            if (FindVolume(*Projection->Actor.Get(),Volumes[I].ComponentName,Error)!=Geometry)
+                return FailField(Error,TEXT("Projectile contact does not identify the original included field component."));
+            // Identity is already witnessed even if this shape still needs
+            // its independent observation. Preserve it for a durable pending
+            // collision; a new actor path must never be guessed on recovery.
+            FieldInstanceId=Pair.Key;
+            FCollisionShape Shape; FOGNativeFieldVolumeWitness Actual;
+            if (!ReadShape(*Geometry,Shape,Error) || !ReadVolumeQuery(*Geometry,Shape,Geometry->GetComponentTransform(),Actual,Error)) return false;
+            const auto* Retained=Projection->Field.GeometryWitnesses.FindByPredicate([&](const auto& Witness)
+            { return Witness.ComponentName==Volumes[I].ComponentName; });
+            if (!Retained || !Retained->MatchesQueryShape(Actual))
+                return FailField(Error,TEXT("Projectile contact waits for independent observation of the field's changed physical geometry."));
+            return true;
+        }
+        return true;
+    }
+    return true;
 }
 bool UOGNativeBattlefieldSubsystem::PrepareCommit(const FOGTurnBattle& Battle,FString& Error)
 {
@@ -366,7 +476,7 @@ bool UOGNativeBattlefieldSubsystem::PrepareCommit(const FOGTurnBattle& Battle,FS
         if (!Spec) return FailField(Error,TEXT("A live field lost its retained original specification."));
         auto Witness=Field;
         if (!CaptureWitness(Battle.GetState(),*Spec,Witness,Error) || Witness.Members!=Field.Members ||
-            !Witness.AnchorTransform.Equals(Field.AnchorTransform))
+            !Witness.AnchorTransform.Equals(Field.AnchorTransform) || !Witness.MatchesGeometryWitnesses(Field))
         { if (Error.IsEmpty()) Error=TEXT("Actual field geometry changed before the canonical field commit."); return false; }
         const auto Projection=Staged.Contains(Field.InstanceId)?Staged.FindChecked(Field.InstanceId):Active.FindRef(Field.InstanceId);
         if (!Projection || !Projection->Presentation.IsValid() ||

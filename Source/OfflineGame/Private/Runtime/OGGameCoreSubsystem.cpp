@@ -19,6 +19,7 @@
 #include "World/OGSovereigntyService.h"
 
 #include "Combat/OGNativeCombatPassive.h"
+#include "Combat/OGNativeCombatField.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "Combat/OGCombatResourceDefinition.h"
 #include "Content/OGDefinitionLibrary.h"
@@ -1738,10 +1739,17 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
         for (const auto& Skill:Unit.SkillSet.PassiveSkills)
         {
             if (FOGNativeCombatMechanisms::FindForSkill(Unit,Skill)) continue;
-            const auto* Passive=Definitions?Cast<UOGNativeCombatPassive>(Definitions->Resolve(TEXT("passive"),Skill)):nullptr;
-            if (!Passive || !Passive->ValidateDefinition(OutError) || !Passive->Specification.MatchesSource(Unit))
-            { if (OutError.IsEmpty()) OutError=TEXT("Missing compatible native passive: ")+Skill.ToString(); return false; }
-            FOGNativePassiveBinding Binding; Binding.OwnerUnitId=Unit.UnitEntityId; Binding.Specification=Passive->Specification;
+            const auto* Specification=EffectiveKits.FindChecked(Unit.UnitEntityId).FindSynthesizedPassive(Skill);
+            if (!Specification)
+            {
+                const auto* Passive=Definitions?Cast<UOGNativeCombatPassive>(Definitions->Resolve(TEXT("passive"),Skill)):nullptr;
+                if (!Passive || !Passive->ValidateDefinition(OutError))
+                { if (OutError.IsEmpty()) OutError=TEXT("Missing compatible native passive: ")+Skill.ToString(); return false; }
+                Specification=&Passive->Specification;
+            }
+            if (!Specification->Validate(OutError) || !Specification->MatchesSource(Unit))
+            { if (OutError.IsEmpty()) OutError=TEXT("The native passive differs from its actual earned or installed grant."); return false; }
+            FOGNativePassiveBinding Binding; Binding.OwnerUnitId=Unit.UnitEntityId; Binding.Specification=*Specification;
             NativePassives.Add(MoveTemp(Binding));
         }
     }
@@ -1782,6 +1790,15 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
                 const auto* Resource=Cast<UOGCombatResourceDefinition>(Definitions->Resolve(Ref.System,Ref.Id));
                 if (!Resource || !Candidate->ConfigureNativeResource(Pair.Key,Resource->Specification,OutError)) return false;
             }
+    for (const auto& Binding:NativePassives)
+    {
+        TArray<FOGDefinitionReference> Required; Binding.Specification.CollectRequiredDefinitions(Required);
+        TArray<FOGContentId> Effects,Fields;
+        for (const auto& Ref:Required)
+            if (Ref.System==TEXT("effect")) Effects.AddUnique(Ref.Id);
+            else if (Ref.System==UOGNativeCombatFieldDefinition::SystemId()) Fields.AddUnique(Ref.Id);
+        if (!AdmitSharedNativeReferences(*Candidate,MoveTemp(Effects),MoveTemp(Fields),OutError)) return false;
+    }
     for (const auto& Id:Candidate->GetState().RulerCommandSlots)
     {
         if (Id.IsEmpty()) continue;
@@ -1823,6 +1840,13 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
                     { OutError=TEXT("Missing source-compatible specialized reaction adapter: ")+Skill.ToString(); return false; }
                     continue;
                 }
+                const auto* Effective=EffectiveKits.Find(Binding.OwnerUnitId);
+                if (const auto* Derived=Effective?Effective->FindSynthesizedAbility(Skill):nullptr)
+                {
+                    if (!Owner || !Derived->Validate(OutError) || !Derived->MatchesSource(Owner->IdentityId,Owner->SkillSet.CurrentForm))
+                    { if (OutError.IsEmpty()) OutError=TEXT("An invented passive has no source-compatible retained reaction."); return false; }
+                    continue; // Its exact receipt-backed definition is registered below.
+                }
                 auto* Ability=Cast<UOGNativeCombatAbility>(Definitions->Resolve(TEXT("ability"),Skill));
                 if (!Ability || !Owner || !Ability->ValidateInstalled(OutError) ||
                     !Ability->Definition.MatchesSource(Owner->IdentityId,Owner->SkillSet.CurrentForm))
@@ -1856,9 +1880,12 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     for (const auto& Pair:EffectiveKits)
         for (const auto& Derived:Pair.Value.Synthesized)
         {
-            if (!AdmitSharedNativeEffects(*Candidate,Derived.Ability,OutError) ||
+            if (Derived.IsPassive() && !Pair.Value.Skills.PassiveSkills.Contains(Derived.GetSkillId())) continue;
+            if (!Derived.IsPassive() && (!AdmitSharedNativeEffects(*Candidate,Derived.Ability,OutError) ||
                 !Candidate->RegisterNativeAbility(Derived.Ability,OutError) ||
-                (Derived.bHasWorldAbility && !Candidate->RegisterWorldAbility(Derived.WorldAbility,OutError,Derived.Ability.SkillId))) return false;
+                (Derived.bHasWorldAbility && !Candidate->RegisterWorldAbility(Derived.WorldAbility,OutError,Derived.GetSkillId())))) return false;
+            for (const auto& Reaction:Derived.ReactionAbilities)
+                if (!AdmitSharedNativeEffects(*Candidate,Reaction,OutError) || !Candidate->RegisterNativeAbility(Reaction,OutError)) return false;
         }
     if (RequestedMode!=EOGCombatExecutionMode::Turn && !Candidate->SetExecutionMode(RequestedMode,OutError)) return false;
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> CandidateConsumers;

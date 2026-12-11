@@ -11,7 +11,8 @@ bool FOGPlayerTurnGroupCondition::Validate(FString& Error) const
 }
 bool FOGPlayerTurnRule::ValidateConditions(FString& Error) const
 {
-    if ((!CommittedSkill.IsEmpty() && !CommittedSkill.IsValid()) || MinimumOtherAllyCommitments<0 ||
+    if (static_cast<uint8>(CommitmentScope)>static_cast<uint8>(EOGPlayerTurnCommitmentScope::CastsAndIndependentDeliveries) ||
+        (!CommittedSkill.IsEmpty() && !CommittedSkill.IsValid()) || MinimumOtherAllyCommitments<0 ||
         MaximumOtherAllyCommitments< -1 || (MaximumOtherAllyCommitments>=0 && MinimumOtherAllyCommitments>MaximumOtherAllyCommitments))
     { Error=TEXT("Tactical coordination requires exact optional skill identity and valid commitment counts."); return false; }
     if (!Condition.Validate(Error)) return false;
@@ -55,7 +56,8 @@ bool FOGTurnBattle::EvaluateNativeTacticalRuleConditions(const FOGPlayerTurnRule
     }
     if (Rule.MinimumOtherAllyCommitments>0 || Rule.MaximumOtherAllyCommitments>=0)
     {
-        int32 Committed=0;
+        TSet<FOGEntityId> Commitments;
+        if (Rule.CommitmentScope!=EOGPlayerTurnCommitmentScope::IndependentDeliveries)
         for (const auto& Pair:WorldCasts)
         {
             const auto& Cast=Pair.Value;
@@ -63,8 +65,23 @@ bool FOGTurnBattle::EvaluateNativeTacticalRuleConditions(const FOGPlayerTurnRule
             if (!Ally || Ally->UnitEntityId==Source.UnitEntityId || Ally->TeamIndex!=Source.TeamIndex || !Ally->IsAlive() ||
                 !Cast.Root.TargetUnitIds.Contains(Focus.UnitEntityId) ||
                 (Rule.CommittedSkill.IsValid() && Cast.Root.SkillId!=Rule.CommittedSkill)) continue;
-            ++Committed;
+            Commitments.Add(Cast.Root.ActionId);
         }
+        if (Rule.CommitmentScope!=EOGPlayerTurnCommitmentScope::ActiveCasts)
+        for (const auto& Pair:WorldProjectiles)
+        {
+            const auto& Projectile=Pair.Value;
+            const auto* Cast=FindWorldDeliveryCast(Projectile.CastId);
+            const auto* Ally=FindUnit(Projectile.SourceUnitId);
+            if (!Cast || !Ally || Ally->UnitEntityId==Source.UnitEntityId || Ally->TeamIndex!=Source.TeamIndex ||
+                !Cast->Root.TargetUnitIds.Contains(Focus.UnitEntityId) ||
+                (Rule.CommittedSkill.IsValid() && Cast->Root.SkillId!=Rule.CommittedSkill)) continue;
+            // An authored accepted-launch delivery can survive its source.
+            // The canonical flight lifecycle owns that authority; current
+            // source animation, form or death cannot erase its commitment.
+            Commitments.Add(Projectile.CastId);
+        }
+        const int32 Committed=Commitments.Num();
         Match=Committed>=Rule.MinimumOtherAllyCommitments &&
             (Rule.MaximumOtherAllyCommitments<0 || Committed<=Rule.MaximumOtherAllyCommitments);
     }

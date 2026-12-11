@@ -91,7 +91,7 @@ bool CheckObservedMoveReceipt(const IOGWorldStore& Store,const FOGEntityId& Rule
     bool Found=false;
     FOGWorldEvent Receipt;
     if (!Store.TryReadWorldEvent(Fact.SourceEventId,Found,Receipt,Error)) return false;
-    const bool bWorldContact=Receipt.EventType==TEXT("combat.world_impact_resolved");
+    const bool bWorldContact=Receipt.EventType==TEXT("combat.world_impact_resolved") || Receipt.EventType==TEXT("combat.world_projectile_contact");
     if (!Found || (!bWorldContact && Receipt.EventType!=TEXT("combat.turn_action_resolved")) || Receipt.PrimaryEntity!=Ruler ||
         Receipt.WorldTick!=Fact.UpdatedWorldTick || !Receipt.RelatedEntities.Contains(Fact.SourceEntityId)) return true;
 
@@ -128,7 +128,26 @@ bool OGCombatIntentKnowledge::RecordObservedAction(IOGWorldStore& Store, const F
     const FOGEntityId& Ruler, const FOGResolvedCombatAction& Action, const FOGWorldEvent& Event, FString& Error)
 {
     const auto* Source = Before.Units.FindByPredicate([&](const auto& Unit) { return Unit.UnitEntityId == Action.SourceUnitId; });
-    if (!Source || !Source->IsLivingFieldTarget()) return true;
+    const bool ProjectileContact=Event.EventType==TEXT("combat.world_projectile_contact");
+    if (!Source || (!ProjectileContact && !Source->IsLivingFieldTarget())) return true;
+    FOGCombatUnitState AcceptedSource;
+    if (ProjectileContact)
+    {
+        // The visible packet may outlive its original owner or source Version.
+        // Observe only the exact accepted scope carried by the real contact,
+        // never reinterpret that action using the owner's current form.
+        TSharedPtr<FJsonObject> Payload; FString Unit,Identity,Version,Skill,Cast,Resolution;
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Payload) || !Payload ||
+            !Payload->HasTypedField<EJson::Object>(TEXT("native_projectile")) ||
+            !Payload->TryGetStringField(TEXT("source_unit_id"),Unit) || Unit!=Source->UnitEntityId.ToString() ||
+            !Payload->TryGetStringField(TEXT("source_identity_id"),Identity) || Identity!=Source->IdentityId.ToString() ||
+            !Payload->TryGetStringField(TEXT("source_version_id"),Version) || !FOGContentId(Version).IsValid() ||
+            !Payload->TryGetStringField(TEXT("skill_id"),Skill) || Skill!=Action.SkillId.ToString() ||
+            !Payload->TryGetStringField(TEXT("action_id"),Cast) || Cast!=Action.ActionId.ToString() ||
+            !Payload->TryGetStringField(TEXT("resolution_json"),Resolution) || Resolution!=Action.ResolutionJson)
+        { Error=TEXT("Observed projectile contact lacks its original accepted source scope."); return false; }
+        AcceptedSource=*Source; AcceptedSource.SkillSet.CurrentForm=FOGContentId(Version); Source=&AcceptedSource;
+    }
     const FObservedMove Move = ReadMove(*Source, Action);
     if (Move.Key.IsNone()) return true;
 
@@ -162,7 +181,7 @@ bool OGCombatIntentKnowledge::RecordObservedAction(IOGWorldStore& Store, const F
     Value->SetStringField(TEXT("ability_id"), Action.SkillId.ToString());
     Value->SetStringField(TEXT("branch"), Move.Branch.IsNone() ? FString() : Move.Branch.ToString());
     Value->SetStringField(TEXT("mode"), Move.Mode.IsNone() ? FString() : Move.Mode.ToString());
-    if (Event.EventType==TEXT("combat.world_impact_resolved"))
+    if (Event.EventType==TEXT("combat.world_impact_resolved") || ProjectileContact)
         Value->SetStringField(TEXT("observed_target_id"),ObservedTarget.ToString());
     if (!FJsonSerializer::Serialize(Value, TJsonWriterFactory<>::Create(&Fact.ValueJson)))
     {

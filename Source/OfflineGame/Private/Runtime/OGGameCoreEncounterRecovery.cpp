@@ -1,9 +1,11 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Combat/OGNativeBattlefieldSubsystem.h"
+#include "Combat/OGNativeWorldProjectileSubsystem.h"
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGCombatActionJournal.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Engine/GameInstance.h"
+#include "Engine/World.h"
 #include "Combat/OGNativeEncounterDefinition.h"
 #include "Combat/OGCanonicalCombatOperations.h"
 #include "Combat/OGNativeTurnAgentComponent.h"
@@ -46,6 +48,7 @@ bool IsEncounterCombatReceipt(FName EventType)
 {
     return ReceiptDeclaresCombatRoot(EventType) || EventType==TEXT("combat.encounter_started") || EventType==TEXT("combat.native_fields_observed") ||
         EventType==TEXT("combat.earned_kits_admitted") ||
+        EventType==TEXT("combat.world_projectile_launched") || EventType==TEXT("combat.world_projectile_contact") || EventType==TEXT("combat.world_projectile_retired") ||
         EventType==TEXT("combat.world_mode_changed") || EventType==TEXT("combat.world_impact_resolved") ||
         EventType==TEXT("combat.world_cast_cancelled") || (EventType==TEXT("combat.world_clock_advanced") || EventType==TEXT("combat.world_party_configured") || EventType==TEXT("combat.world_party_switched") || EventType==TEXT("combat.world_withdrawal_changed"));
 }
@@ -71,11 +74,51 @@ bool ReadVerifiedEncounterCheckpointReceipt(IOGWorldStore& Store,const FOGEntity
 
 bool VerifyCommittedWorldCastProjection(const FOGTurnBattle& Battle,const FOGWorldEvent& Committed,FString& Error)
 {
-    if (!Committed.EventType.ToString().StartsWith(TEXT("combat.world_")) && Committed.EventType!=TEXT("combat.native_fields_observed") &&
-        Committed.EventType!=TEXT("combat.earned_kits_admitted")) return true;
     const auto Invalid=[&](){Error=TEXT("Recovered World casts differ from the committed encounter receipt."); return false;};
     TSharedPtr<FJsonObject> Payload;
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Committed.PayloadJson),Payload) || !Payload) return Invalid();
+    // Independent deliveries can remain paused during Turn actions. Their
+    // current projection belongs to every latest combat receipt, not only a
+    // receipt that advances or changes the World cast runtime.
+    TArray<FOGWorldProjectileView> Projectiles; Battle.GetWorldProjectiles(Projectiles);
+    const auto InvalidProjectile=[&](){Error=TEXT("Recovered independent projectiles differ from the exact committed encounter projection."); return false;};
+    if (!Payload->HasField(TEXT("active_world_projectiles")))
+    { if (!Projectiles.IsEmpty()) return InvalidProjectile(); }
+    else
+    {
+        const TArray<TSharedPtr<FJsonValue>>* Flights=nullptr; TSet<FOGEntityId> SeenFlights;
+        if (!Payload->TryGetArrayField(TEXT("active_world_projectiles"),Flights) || !Flights || Flights->Num()!=Projectiles.Num()) return InvalidProjectile();
+        const auto VectorMatches=[](const FJsonObject& Row,const TCHAR* Key,const FVector& Vector)
+        {
+            const TArray<TSharedPtr<FJsonValue>>* Values=nullptr;
+            if (!Row.TryGetArrayField(Key,Values) || !Values || Values->Num()!=3) return false;
+            double Axis[3];
+            for (int32 I=0;I<3;++I)
+                if (!(*Values)[I] || !(*Values)[I]->TryGetNumber(Axis[I]) || !FMath::IsFinite(Axis[I])) return false;
+            return FVector(Axis[0],Axis[1],Axis[2])==Vector;
+        };
+        for (const auto& Value:*Flights)
+        {
+            const auto Row=Value && Value->Type==EJson::Object?Value->AsObject():TSharedPtr<FJsonObject>();
+            FOGEntityId Id,Cast,Source; FOGWorldProjectileView P;
+            FString Skill,Version,Key,Launched,Expires,Sequence; double Step=-1;
+            if (!Row || !ReadEncounterRecoveryId(*Row,TEXT("projectile_id"),Id) || SeenFlights.Contains(Id) ||
+                !Battle.ReadWorldProjectile(Id,P) || !ReadEncounterRecoveryId(*Row,TEXT("cast_id"),Cast) || Cast!=P.CastId ||
+                !ReadEncounterRecoveryId(*Row,TEXT("source_unit_id"),Source) || Source!=P.SourceUnitId ||
+                !Row->TryGetStringField(TEXT("skill_id"),Skill) || Skill!=P.SkillId.ToString() ||
+                !Row->TryGetStringField(TEXT("accepted_version_id"),Version) || Version!=P.AcceptedVersion.ToString() ||
+                !Row->TryGetStringField(TEXT("accepted_native_ability_key"),Key) || Key!=P.AcceptedAbilityKey ||
+                !Row->TryGetNumberField(TEXT("step_index"),Step) || Step!=P.StepIndex ||
+                !Row->TryGetStringField(TEXT("launched_at_ms_exact"),Launched) || Launched!=LexToString(P.LaunchedAtMilliseconds) ||
+                !Row->TryGetStringField(TEXT("expires_at_ms_exact"),Expires) || Expires!=LexToString(P.ExpiresAtMilliseconds) ||
+                !Row->TryGetStringField(TEXT("launch_sequence_exact"),Sequence) || Sequence!=LexToString(P.LaunchSequence) ||
+                !VectorMatches(*Row,TEXT("launch_origin"),P.LaunchOrigin) || !VectorMatches(*Row,TEXT("launch_direction"),P.LaunchDirection))
+                return InvalidProjectile();
+            SeenFlights.Add(Id);
+        }
+    }
+    if (!Committed.EventType.ToString().StartsWith(TEXT("combat.world_")) && Committed.EventType!=TEXT("combat.native_fields_observed") &&
+        Committed.EventType!=TEXT("combat.earned_kits_admitted")) return true;
     if (!Payload->HasField(TEXT("active_world_casts"))) return true;
     TArray<FOGWorldAbilityCastView> Active;
     Battle.GetWorldCasts(Active);
@@ -299,6 +342,22 @@ bool VerifyPhysicalRecoveryCheckpoint(const FOGTurnBattle& Candidate,
     }
     if (PhysicalCasts.Num()!=CastIds.Num())
     { Error=TEXT("Accepted cast physical checkpoint is missing."); return false; }
+    TArray<FOGWorldProjectileView> Projectiles; Candidate.GetWorldProjectiles(Projectiles);
+    if (Projectiles.Num()!=Physical.IndependentProjectiles.Num())
+    { Error=TEXT("Every accepted independent projectile requires its exact retained physical checkpoint."); return false; }
+    TSet<FOGEntityId> ProjectileIds; TSet<int64> ObservationOrders;
+    for (const auto& Saved:Physical.IndependentProjectiles)
+    {
+        if (ProjectileIds.Contains(Saved.Projectile.ProjectileId) ||
+            !UOGNativeWorldProjectileSubsystem::ValidateCheckpoint(Candidate,Saved,Error) ||
+            (Saved.ObservationOrdinal>=0 && ObservationOrders.Contains(Saved.ObservationOrdinal)))
+        { if (Error.IsEmpty()) Error=TEXT("Independent projectile recovery repeats or contradicts its actual flight/contact evidence."); return false; }
+        ProjectileIds.Add(Saved.Projectile.ProjectileId);
+        if (Saved.ObservationOrdinal>=0) ObservationOrders.Add(Saved.ObservationOrdinal);
+        const auto* Cast=Physical.Casts.FindByPredicate([&](const auto& Row){return Row.CastId==Saved.Projectile.CastId;});
+        if (Cast && Cast->Projectiles.ContainsByPredicate([&](const auto& Row){return Row.StepIndex==Saved.Projectile.StepIndex;}))
+        { Error=TEXT("An independent flight cannot also recover as a cast-bound projectile."); return false; }
+    }
     return true;
 }
 
@@ -647,6 +706,11 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
                 FOGWorldAbilityCastView Live;
                 return !Candidate.ReadWorldCast(Saved.CastId,Live);
             });
+            Physical.IndependentProjectiles.RemoveAll([&](const auto& Saved)
+            {
+                FOGWorldProjectileView Live;
+                return !Candidate.ReadWorldProjectile(Saved.Projectile.ProjectileId,Live);
+            });
         }
         else
         {
@@ -675,6 +739,12 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
                 if (Runner && Runner->GetActiveCastId()==Cast.CastId) Runner->CapturePresentationCheckpoint(Saved);
                 Physical.Casts.Add(MoveTemp(Saved));
             }
+            if (const auto* Projectiles=GetWorld()?GetWorld()->GetSubsystem<UOGNativeWorldProjectileSubsystem>():nullptr)
+            {
+                if (!Projectiles->CaptureCheckpoint(Candidate,Physical.IndependentProjectiles,Error)) return false;
+            }
+            else if (Candidate.HasIndependentWorldProjectiles())
+            { Error=TEXT("Accepted independent flights have no actual native custody for their physical checkpoint."); return false; }
         }
         // Contact commits before its live collision callback returns, so a
         // live runner snapshot can still include the projectile being consumed.
@@ -751,6 +821,12 @@ bool UOGGameCoreSubsystem::SettleRetainedNativeCombatHandoff(bool& RequiresCheck
 bool UOGGameCoreSubsystem::CheckpointOwnedNativeEncounter(FString& Error)
 {
     Error.Reset();
+    // A same-receipt checkpoint can preserve an already issued native hit.
+    // It does not advance the World clock or bypass a pending committed
+    // interaction handoff. All physical/source validation below still runs.
+    const auto* Projectiles=GetWorld()?GetWorld()->GetSubsystem<UOGNativeWorldProjectileSubsystem>():nullptr;
+    TGuardValue<bool> PendingCapture(bSettlingNativeProjectile,bSettlingNativeProjectile ||
+        (Projectiles && Projectiles->HasPendingPhysicalSettlement() && !IsNativeCombatHandoffPending()));
     if (!RequireNativeCombatHandoffReady(Error)) return false;
     if (!OwnedLuminousTurnBattle) return true;
     if (bSubmittingNativeAction) { Error=TEXT("Encounter checkpoint waits for the current action transaction."); return false; }
@@ -1264,10 +1340,11 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
     bActiveNativeRecovery=true; bNativeEncounterRestored=true; ActiveNativeRecoveryProvider=Provider; ActiveNativeRankRecovery=Rank;
     NativeWorldRecoveryPresentation=MoveTemp(Physical); bNativeRecoveryBodiesRestored=false;
     TArray<FOGNativeFieldInstance> RetainedFields; OwnedLuminousTurnBattle->GetNativeFields(RetainedFields);
-    bNativeRecoveryAwaitingWorld=OwnedLuminousTurnBattle->GetState().ExecutionMode==EOGCombatExecutionMode::World || !RetainedFields.IsEmpty();
+    bNativeRecoveryAwaitingWorld=OwnedLuminousTurnBattle->GetState().ExecutionMode==EOGCombatExecutionMode::World ||
+        !RetainedFields.IsEmpty() || OwnedLuminousTurnBattle->HasIndependentWorldProjectiles();
     LastWorldCombatSeconds=-1; WorldCombatFractionalMilliseconds=0; WorldCombatClockWorld.Reset();
     NativeEncounterRecoveryStatus=bNativeRecoveryAwaitingWorld
-        ? TEXT("Encounter recovered; waiting for its real World bodies and cast runners.")
+        ? TEXT("Encounter recovered; waiting for its real World bodies, casts and independent flights.")
         : TEXT("Turn encounter recovered at its last committed action.");
     PendingNativeRecoveryRetry={}; Restored=true;
     // Restore is a presentation refresh, not a new combat action or World event.
@@ -1454,8 +1531,28 @@ bool UOGGameCoreSubsystem::CompleteNativeWorldRecovery(FString& Error)
     if (auto* Fields=RecoveryWorld->GetSubsystem<UOGNativeBattlefieldSubsystem>();
         !Fields || !Fields->Recover(*this,*OwnedLuminousTurnBattle,Error))
     { PausePrepared(); return false; }
+    if (!IsCurrentRecovery())
+    { PausePrepared(); Error=TEXT("Original World recovery changed while its native fields were restored."); return false; }
+    UOGNativeWorldProjectileSubsystem* Projectiles=nullptr;
+    if (!Presentation.IndependentProjectiles.IsEmpty() || OwnedLuminousTurnBattle->HasIndependentWorldProjectiles())
+    {
+        Projectiles=RecoveryWorld->GetSubsystem<UOGNativeWorldProjectileSubsystem>();
+        if (!Projectiles || !Projectiles->PrepareRecovery(*this,*OwnedLuminousTurnBattle,Presentation.IndependentProjectiles,Error))
+        { PausePrepared(); if (Error.IsEmpty()) Error=TEXT("Independent flight recovery waits for its exact saved native projection."); return false; }
+    }
+    if (!IsCurrentRecovery() || IsNativeCombatHandoffPending() || PreparedCasts.ContainsByPredicate([&](const auto& Prepared)
+        {return !Prepared.Runner.IsValid() || FindRunner(Prepared.CastId)!=Prepared.Runner.Get();}))
+    { PausePrepared(); Error=TEXT("Original World recovery changed before the complete native flight handoff."); return false; }
     bNativeRecoveryBodiesRestored=true;
-    bNativeRecoveryAwaitingWorld=false; LastWorldCombatSeconds=-1; WorldCombatFractionalMilliseconds=0;
-    NativeEncounterRecoveryStatus=TEXT("World encounter recovered; native bodies and cast runners reconnected.");
+    bNativeRecoveryAwaitingWorld=false;
+    if (Projectiles && !Projectiles->CommitRecovery(Error))
+    {
+        if (RecoveryWorld.IsValid() && RecoveryWorld.Get()==GetWorld() && OwnedLuminousTurnBattle.Get()==RecoveryBattle &&
+            OwnedLuminousTurnBattle->GetState().BattleId==State.BattleId)
+        { bNativeRecoveryAwaitingWorld=true; bNativeRecoveryBodiesRestored=false; }
+        PausePrepared(); return false;
+    }
+    LastWorldCombatSeconds=-1; WorldCombatFractionalMilliseconds=0;
+    NativeEncounterRecoveryStatus=TEXT("World encounter recovered; native bodies, casts and independent flights reconnected.");
     return true;
 }

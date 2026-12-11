@@ -18,7 +18,8 @@ bool EntityCondition(FName Predicate)
 bool OGNativeFieldEventEvidence::IsEvent(FName Type)
 {
     return Type==TEXT("OnFieldStarted") || Type==TEXT("OnFieldEntered") ||
-        Type==TEXT("OnFieldExited") || Type==TEXT("OnFieldEnded") || Type==TEXT("OnFieldPulsed");
+        Type==TEXT("OnFieldExited") || Type==TEXT("OnFieldEnded") || Type==TEXT("OnFieldPulsed") ||
+        Type==TEXT("OnFieldProjectileIntercepted");
 }
 bool OGNativeFieldEventEvidence::IsPredicate(FName Predicate)
 {
@@ -43,7 +44,8 @@ bool OGNativeFieldEventEvidence::Read(const FOGCombatLogEvent& Event,FName Event
     const auto Expected=EventType==TEXT("OnFieldStarted")?EOGCombatLogEventType::FieldStarted:
         EventType==TEXT("OnFieldEntered")?EOGCombatLogEventType::FieldEntered:
         EventType==TEXT("OnFieldExited")?EOGCombatLogEventType::FieldExited:
-        EventType==TEXT("OnFieldPulsed")?EOGCombatLogEventType::FieldPulsed:EOGCombatLogEventType::FieldEnded;
+        EventType==TEXT("OnFieldPulsed")?EOGCombatLogEventType::FieldPulsed:
+        EventType==TEXT("OnFieldProjectileIntercepted")?EOGCombatLogEventType::FieldProjectileIntercepted:EOGCombatLogEventType::FieldEnded;
     if (!IsEvent(EventType) || Event.Type!=Expected || !Event.SourceUnitId.IsValid() ||
         !Event.TargetUnitId.IsValid() || !Event.SkillId.IsValid())
     { Error=TEXT("The queued field event does not match an actual retained lifecycle receipt."); return false; }
@@ -59,6 +61,14 @@ bool OGNativeFieldEventEvidence::Read(const FOGCombatLogEvent& Event,FName Event
     if (!Out.FieldId.IsValid() || Out.OwnerUnitId!=Event.SourceUnitId ||
         ((EventType==TEXT("OnFieldStarted") || EventType==TEXT("OnFieldEnded")) && Out.ParticipantId!=Out.AnchorUnitId))
     { Error=TEXT("The field lifecycle source or anchor contradicts its retained event participants."); return false; }
+    if (EventType==TEXT("OnFieldProjectileIntercepted"))
+    {
+        FString Projectile,Cast;
+        if (!Data->TryGetStringField(TEXT("projectile_id"),Projectile) ||
+            !Data->TryGetStringField(TEXT("projectile_cast_id"),Cast) ||
+            !ExactEntity(Projectile,Out.ProjectileId) || !ExactEntity(Cast,Out.ProjectileActionId))
+        { Error=TEXT("Field interception lost the exact projectile and its original accepted action."); return false; }
+    }
     return true;
 }
 bool OGNativeFieldEventEvidence::Evaluate(const FOGConditionDefinition& Condition,const FOGNativeFieldEventEvidence& Event,

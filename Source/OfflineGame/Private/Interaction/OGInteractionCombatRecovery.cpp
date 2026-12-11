@@ -19,6 +19,7 @@ bool IsEncounterCombatReceipt(FName EventType)
     return EventType==TEXT("combat.encounter_started") || EventType==TEXT("combat.turn_action_resolved") ||
         EventType==TEXT("combat.ruler_command") || EventType==TEXT("combat.native_fields_observed") ||
         EventType==TEXT("combat.earned_kits_admitted") || EventType==TEXT("combat.world_mode_changed") ||
+        EventType==TEXT("combat.world_projectile_launched") || EventType==TEXT("combat.world_projectile_contact") || EventType==TEXT("combat.world_projectile_retired") ||
         EventType==TEXT("combat.world_cast_started") || EventType==TEXT("combat.world_impact_resolved") ||
         EventType==TEXT("combat.world_cast_cancelled") || EventType==TEXT("combat.world_clock_advanced") ||
         EventType==TEXT("combat.world_party_configured") || EventType==TEXT("combat.world_party_switched") ||

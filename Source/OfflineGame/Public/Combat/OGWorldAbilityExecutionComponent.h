@@ -13,12 +13,14 @@ class UOGWorldAbilityExecutionComponent;
 class UOGNativeTurnAgentComponent;
 class USphereComponent;
 class UStaticMeshComponent;
+class UStaticMesh;
 class UProjectileMovementComponent;
 class UPrimitiveComponent;
 class USceneComponent;
 class UOGSharedMotionControllerComponent;
 class USkeletalMeshComponent;
 class USkeletalMesh;
+class UOGNativeWorldProjectileSubsystem;
 
 // A transient collision witness, never reconstructed from a Unit ID alone.
 struct FOGWorldPhysicalContact
@@ -36,6 +38,65 @@ struct OFFLINEGAME_API FOGNativeProjectileCheckpoint
     UPROPERTY() FVector Velocity=FVector::ZeroVector;
     UPROPERTY() FVector LaunchOrigin=FVector::ZeroVector;
     UPROPERTY() float RemainingLifeSeconds=0;
+};
+/** Durable evidence of one real blocking native collision. The paths identify
+ * the observed body/component; they are never an instruction to create one. */
+USTRUCT()
+struct OFFLINEGAME_API FOGNativeProjectileHitWitness
+{
+    GENERATED_BODY()
+    UPROPERTY() bool bHasActor=false;
+    UPROPERTY() FString ActorPath;
+    UPROPERTY() FString ActorClassPath;
+    UPROPERTY() FName ComponentName;
+    UPROPERTY() FString ComponentPath;
+    UPROPERTY() FString ComponentClassPath;
+    UPROPERTY() FOGEntityId UnitId;
+    UPROPERTY() FOGEntityId FieldInstanceId;
+    UPROPERTY() int64 ObservedWorldMilliseconds=-1;
+    UPROPERTY() int64 ObservationOrdinal=-1;
+    UPROPERTY() bool bLineOfSightEvaluated=false;
+    UPROPERTY() bool bLineOfSightClear=false;
+    UPROPERTY() bool bTargetDodgeInvulnerable=false;
+    UPROPERTY() bool bFieldIdentityResolved=false;
+    UPROPERTY() bool bBlockingHit=false;
+    UPROPERTY() bool bStartPenetrating=false;
+    UPROPERTY() FVector Location=FVector::ZeroVector;
+    UPROPERTY() FVector ImpactPoint=FVector::ZeroVector;
+    UPROPERTY() FVector Normal=FVector::ZeroVector;
+    UPROPERTY() FVector ImpactNormal=FVector::ZeroVector;
+    UPROPERTY() FVector TraceStart=FVector::ZeroVector;
+    UPROPERTY() FVector TraceEnd=FVector::ZeroVector;
+    UPROPERTY() FTransform BodyTransform;
+    UPROPERTY() FTransform ComponentTransform;
+    UPROPERTY() float Time=0;
+    UPROPERTY() float Distance=0;
+    UPROPERTY() float PenetrationDepth=0;
+    UPROPERTY() int32 FaceIndex=INDEX_NONE;
+    UPROPERTY() int32 Item=INDEX_NONE;
+    UPROPERTY() FName BoneName;
+    UPROPERTY() FName MyBoneName;
+};
+/** Independent flight geometry belongs to the accepted delivery, not to the
+ * owner's current cast. Deadlines remain in the one canonical World clock. */
+USTRUCT()
+struct OFFLINEGAME_API FOGIndependentProjectileCheckpoint
+{
+    GENERATED_BODY()
+    UPROPERTY() FOGWorldProjectileView Projectile;
+    UPROPERTY() FTransform Transform;
+    UPROPERTY() FVector Velocity=FVector::ZeroVector;
+    UPROPERTY() bool bHasPendingHit=false;
+    UPROPERTY() bool bHasCollisionWitness=false;
+    UPROPERTY() FName CollisionProfile;
+    UPROPERTY() float CollisionRadius=0;
+    UPROPERTY() uint8 CollisionEnabled=0;
+    UPROPERTY() TEnumAsByte<ECollisionChannel> CollisionObjectType=ECC_WorldDynamic;
+    UPROPERTY() TArray<TEnumAsByte<ECollisionResponse>> CollisionResponses;
+    UPROPERTY() FOGNativeProjectileHitWitness PendingHit;
+    UPROPERTY() FName PendingRetirement;
+    UPROPERTY() int64 ObservedWorldMilliseconds=-1;
+    UPROPERTY() int64 ObservationOrdinal=-1;
 };
 USTRUCT()
 struct OFFLINEGAME_API FOGWorldCastPresentationCheckpoint
@@ -69,6 +130,7 @@ struct OFFLINEGAME_API FOGWorldEncounterPresentationCheckpoint
     GENERATED_BODY()
     UPROPERTY() TArray<FOGCombatBodyCheckpoint> Bodies;
     UPROPERTY() TArray<FOGWorldCastPresentationCheckpoint> Casts;
+    UPROPERTY() TArray<FOGIndependentProjectileCheckpoint> IndependentProjectiles;
 };
 
 /** Physical projectile for an already accepted source cast. No damage numbers or ownership live here. */
@@ -79,11 +141,13 @@ class OFFLINEGAME_API AOGNativeWorldProjectile : public AActor
 public:
     AOGNativeWorldProjectile();
     virtual void Tick(float DeltaSeconds) override;
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
     bool CaptureCheckpoint(FOGNativeProjectileCheckpoint& Out) const;
     bool RestoreCheckpoint(const FOGNativeProjectileCheckpoint& State,FString& Error);
     void SetAcceptedRemainingLife(float Seconds);
 private:
     friend class UOGWorldAbilityExecutionComponent;
+    friend class UOGNativeWorldProjectileSubsystem;
     bool InitializeAcceptedStep(UOGWorldAbilityExecutionComponent* Source,const FOGEntityId& Cast,int32 Step,
         const FOGWorldAbilityStep& Specification,const FVector& Direction,FString& Error);
     UPROPERTY() TObjectPtr<USphereComponent> Collision;
@@ -96,6 +160,26 @@ private:
     float MaximumTravelCentimeters=0;
     float RecoveryRemainingLife=0;
     bool bRecoveryPaused=false;
+    TWeakObjectPtr<UOGNativeWorldProjectileSubsystem> IndependentRuntime;
+    FOGEntityId IndependentProjectileId;
+    bool bIndependent=false;
+    bool bIndependentPublished=false;
+    bool bIndependentPaused=true;
+    FVector IndependentVelocity=FVector::ZeroVector;
+    FName IndependentCollisionProfile;
+    float IndependentCollisionRadius=0;
+    float IndependentSpeed=0;
+    float IndependentGravityScale=0;
+    TWeakObjectPtr<UStaticMesh> IndependentMesh;
+    FTransform IndependentVisualTransform;
+    uint8 IndependentCollisionEnabled=0;
+    TEnumAsByte<ECollisionChannel> IndependentCollisionObjectType=ECC_WorldDynamic;
+    TArray<TEnumAsByte<ECollisionResponse>> IndependentCollisionResponses;
+    bool InitializeIndependent(UOGNativeWorldProjectileSubsystem& Runtime,const FOGWorldProjectileView& Projectile,
+        const FOGWorldAbilityStep& Specification,UStaticMesh* Mesh,AActor* OriginalSource,FString& Error);
+    bool CaptureIndependent(FOGIndependentProjectileCheckpoint& Out,FString& Error) const;
+    bool RestoreIndependent(const FOGIndependentProjectileCheckpoint& State,FString& Error);
+    void SetIndependentProjection(bool Published,bool Paused);
     UFUNCTION() void OnPhysicalHit(UPrimitiveComponent* HitComponent,AActor* Other,UPrimitiveComponent* OtherComponent,FVector NormalImpulse,const FHitResult& Hit);
 };
 
@@ -146,6 +230,7 @@ private:
     TArray<FAcceptedNativePart> SourceParts;
     friend struct FOGNativeCombatExecutionTestAccess;
     friend class UOGGameCoreSubsystem;
+    friend class UOGNativeWorldProjectileSubsystem;
     bool AdoptCommittedNativeStart(const FOGEntityId& Battle,const FOGEntityId& Cast,FString& Error);
     friend class AOGNativeWorldProjectile;
     friend class UOGNativeTurnAgentComponent;

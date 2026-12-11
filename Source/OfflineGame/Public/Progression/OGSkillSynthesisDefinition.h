@@ -7,6 +7,9 @@
 UENUM(BlueprintType)
 enum class EOGSkillSynthesisInput : uint8 { LearnedTechnique, InstalledPrimitive };
 
+UENUM(BlueprintType)
+enum class EOGSkillSynthesisNativeKind : uint8 { Ability, Passive };
+
 /** One authored place in a finite synthesis grammar. The request names only an
  * earned technique or one of these admitted primitives, never executable data. */
 USTRUCT(BlueprintType)
@@ -15,6 +18,7 @@ struct OFFLINEGAME_API FOGSkillSynthesisSlot
     GENERATED_BODY()
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName SlotId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGSkillSynthesisInput Source=EOGSkillSynthesisInput::LearnedTechnique;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGSkillSynthesisNativeKind NativeKind=EOGSkillSynthesisNativeKind::Ability;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContentId> AllowedLearnedSkills;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName RequiredLearnedState;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> PrimitiveChoices;
@@ -27,6 +31,20 @@ struct OFFLINEGAME_API FOGSkillSynthesisSlot
     /** Copy the complete effect programs, retaining all original branching and
      * operation ownership. The compiler rebases their typed local indices. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bIncludeEffects=false;
+    /** Passive composition retains each selected trigger's complete conditions,
+     * action order, targeting, phase eligibility and activation limits. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<int32> TriggerIndices;
+};
+
+/** Replace one exact action position in the composed passive with an actual
+ * ability input. No request supplies a trigger, predicate, cost or coefficient. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGSkillSynthesisReactionBinding
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 TriggerIndex=INDEX_NONE;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 ActionIndex=INDEX_NONE;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName AbilityInputSlot;
 };
 
 /** The envelope explicitly supplies the new action's costs, targeting, readiness,
@@ -44,8 +62,10 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FText Description;
     /** Exactly one installed envelope or actual resolved input slot is used. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGDefinitionReference EnvelopeAbility;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGDefinitionReference EnvelopePassive;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName EnvelopeInputSlot;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSkillSynthesisSlot> Slots;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSkillSynthesisReactionBinding> ReactionBindings;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName NativeRole=TEXT("active");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId ReplacesSkillId;
     /** Scope is explicitly authored for the derived ability. Empty permits a

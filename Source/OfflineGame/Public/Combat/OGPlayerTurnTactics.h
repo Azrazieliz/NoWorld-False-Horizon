@@ -30,6 +30,13 @@ enum class EOGPlayerTurnParticipantSet : uint8
     AllPresent
 };
 
+enum class EOGPlayerTurnCommitmentScope : uint8
+{
+    ActiveCasts,
+    IndependentDeliveries,
+    CastsAndIndependentDeliveries
+};
+
 /** Count actual participants satisfying a shared mechanical condition. The
  * condition's Source is the deciding unit and Target is each counted unit. */
 struct OFFLINEGAME_API FOGPlayerTurnGroupCondition
@@ -55,8 +62,10 @@ struct OFFLINEGAME_API FOGPlayerTurnRule
     int32 MaximumFocusHpPercent = 100;
     FOGNativeMechanicalCondition Condition;
     TArray<FOGPlayerTurnGroupCondition> GroupConditions;
-    /** Existing allied World casts directed at this focus. These are actual
-     * commitments, never predicted contacts, damage or guaranteed healing. */
+    /** Authored scope of accepted allied World actions directed at this
+     * focus. One original action is counted once even when several of its
+     * deliveries remain. These are commitments, never promised contacts. */
+    EOGPlayerTurnCommitmentScope CommitmentScope=EOGPlayerTurnCommitmentScope::ActiveCasts;
     FOGContentId CommittedSkill;
     int32 MinimumOtherAllyCommitments=0;
     int32 MaximumOtherAllyCommitments=-1;
@@ -68,7 +77,7 @@ struct OFFLINEGAME_API FOGPlayerTurnRule
         return Skill == Other.Skill && Command == Other.Command && Label == Other.Label &&
             MaximumOwnHpPercent == Other.MaximumOwnHpPercent && Focus == Other.Focus &&
             MaximumFocusHpPercent == Other.MaximumFocusHpPercent && Condition==Other.Condition && GroupConditions==Other.GroupConditions &&
-            CommittedSkill==Other.CommittedSkill && MinimumOtherAllyCommitments==Other.MinimumOtherAllyCommitments &&
+            CommitmentScope==Other.CommitmentScope && CommittedSkill==Other.CommittedSkill && MinimumOtherAllyCommitments==Other.MinimumOtherAllyCommitments &&
             MaximumOtherAllyCommitments==Other.MaximumOtherAllyCommitments;
     }
 };

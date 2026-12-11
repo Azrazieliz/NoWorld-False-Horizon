@@ -2,10 +2,15 @@
 
 #include "Progression/OGCharacterAdvancementService.h"
 #include "Progression/OGSkillSynthesisDefinition.h"
+#include "Combat/OGNativeCombatPassive.h"
 
 struct OFFLINEGAME_API FOGSynthesizedSkillProjection
 {
     FOGNativeAbilityDefinition Ability;
+    FOGNativePassiveSpecification Passive;
+    /** Exact reaction definitions reconstructed from the invention's earned
+     * inputs. They are executors of this passive, not extra selected commands. */
+    TArray<FOGNativeAbilityDefinition> ReactionAbilities;
     bool bHasWorldAbility=false;
     FOGWorldAbilitySpecification WorldAbility;
     TArray<FOGDefinitionReference> Sources,Resources;
@@ -16,6 +21,13 @@ struct OFFLINEGAME_API FOGSynthesizedSkillProjection
     FOGContentId ReplacesSkillId;
     bool bSelected=false;
     bool bOwnerSelectable=false;
+    bool IsPassive() const { return Role==TEXT("passive"); }
+    const FOGContentId& GetSkillId() const { return IsPassive()?Passive.PassiveSkillId:Ability.SkillId; }
+    const FOGNativeAbilityDefinition* FindAbility(const FOGContentId& Skill) const
+    {
+        if (!IsPassive() && Ability.SkillId==Skill) return &Ability;
+        return ReactionAbilities.FindByPredicate([&](const auto& Value){return Value.SkillId==Skill;});
+    }
 };
 
 /** The compiler materializes only the installed grammar's typed native

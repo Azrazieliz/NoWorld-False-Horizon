@@ -50,6 +50,7 @@ uint64 AbilitySeed(const FOGTurnBattleState& State,const FOGResolvedCombatAction
 }
 const FOGNativeAbilityDefinition* FOGTurnBattle::FindNativeAbility(const FOGCombatUnitState& Source,const FOGContentId& Skill) const
 {
+    if (const auto* Delivery=FindNativeProjectileAbility(Source,Skill)) return Delivery;
     if (FOGNativeCombatMechanisms::FindForSkill(Source,Skill)) return nullptr;
     const FOGContentId Any;
     for (const FString& Key:{AbilityKey(Source.IdentityId,Source.SkillSet.CurrentForm,Skill),
@@ -319,6 +320,10 @@ bool FOGTurnBattle::ResolveNativePacketDamageType(const FOGCombatUnitState& Sour
 }
 bool FOGTurnBattle::ValidateNativePacketCapabilities(const FOGCombatUnitState& Source,const FOGContentId& Skill,FString& Error) const
 {
+    // An independently accepted launch has already proved its original skill.
+    // Its explicit maintenance policy is evaluated by the delivery executor;
+    // switching the source's current action/form cannot reinterpret that proof.
+    if (HasNativeProjectileProof(Source,Skill)) return true;
     if (SkillAuthority && !HasNativeReactionProof(Source,Skill))
     {
         bool Owned=false;

@@ -76,7 +76,7 @@ bool FOGCharacterSkillSelectionService::ListChoices(const FOGEntityId& Actor,con
         if (Choice.bSynthesized)
         {
             if (!FOGCharacterSkillSynthesisService::ReadRecord(Store,Skill,Tick,Host,Choice.Synthesized,Error)) return false;
-            if (!Choice.Synthesized.Ability.SkillId.IsValid()) continue;
+            if (!Choice.Synthesized.GetSkillId().IsValid()) continue;
         }
         else
         {
@@ -132,7 +132,7 @@ bool FOGCharacterSkillSelectionService::Execute(const FOGCharacterSkillSelection
         {
             FOGSynthesizedSkillProjection Synthesis;
             if (!FOGCharacterSkillSynthesisService::ReadRecord(Store,*Existing,Tick,Host,Synthesis,Error)) return false;
-            if (!Synthesis.Ability.SkillId.IsValid() || !Synthesis.bOwnerSelectable)
+            if (!Synthesis.GetSkillId().IsValid() || !Synthesis.bOwnerSelectable)
             { Error=TEXT("The original technique is unavailable or its authored expression is not owner-selectable."); return false; }
             LearningReceipt=Synthesis.ReceiptId; PreviouslySelected=Synthesis.bSelected;
             auto* Library=UOGDefinitionLibrary::Get();

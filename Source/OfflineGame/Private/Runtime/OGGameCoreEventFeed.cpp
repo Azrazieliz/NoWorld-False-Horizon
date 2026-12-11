@@ -59,6 +59,8 @@ void UOGGameCoreSubsystem::FlushCommittedWorldEvents()
         if (WorldStrategicRuntime && (Event.EventType==TEXT("combat.turn_action_resolved") ||
             Event.EventType==TEXT("combat.ruler_command") || Event.EventType==TEXT("combat.world_impact_resolved") ||
             Event.EventType==TEXT("combat.native_fields_observed") || Event.EventType==TEXT("combat.earned_kits_admitted") ||
+            Event.EventType==TEXT("combat.world_projectile_launched") || Event.EventType==TEXT("combat.world_projectile_contact") ||
+            Event.EventType==TEXT("combat.world_projectile_retired") ||
             (Event.EventType==TEXT("combat.world_clock_advanced") || Event.EventType==TEXT("combat.world_party_configured") || Event.EventType==TEXT("combat.world_party_switched") || Event.EventType==TEXT("combat.world_withdrawal_changed"))))
         {
             FString Error;

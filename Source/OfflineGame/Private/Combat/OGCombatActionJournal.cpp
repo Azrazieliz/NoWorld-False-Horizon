@@ -799,12 +799,20 @@ bool FOGCombatActionJournal::BuildWorldRuntimeEvent(const FOGTurnBattleState& Be
          Operation!=TEXT("combat.world_impact_resolved") && Operation!=TEXT("combat.world_cast_cancelled") &&
          Operation!=TEXT("combat.world_clock_advanced") && Operation!=TEXT("combat.world_party_configured") &&
          Operation!=TEXT("combat.world_party_switched") && Operation!=TEXT("combat.world_withdrawal_changed") &&
+         Operation!=TEXT("combat.world_projectile_launched") && Operation!=TEXT("combat.world_projectile_contact") &&
+         Operation!=TEXT("combat.world_projectile_retired") &&
          Operation!=TEXT("combat.native_fields_observed") && Operation!=TEXT("combat.earned_kits_admitted")))
     { Error=TEXT("World combat receipt requires exact encounter, owner, clock and operation."); return false; }
     if ((Operation==TEXT("combat.native_fields_observed") || Operation==TEXT("combat.earned_kits_admitted")) &&
         (Cause || StepIndex!=INDEX_NONE || Before.ExecutionMode!=After.ExecutionMode ||
          Before.WorldElapsedMilliseconds!=After.WorldElapsedMilliseconds))
     { Error=TEXT("A field observation or earned-kit admission cannot invent an action, contact, mode change or elapsed combat time."); return false; }
+    const bool Projectile=Operation==TEXT("combat.world_projectile_launched") || Operation==TEXT("combat.world_projectile_contact") ||
+        Operation==TEXT("combat.world_projectile_retired");
+    if (Projectile && (!Cause || StepIndex<0 || Before.ExecutionMode!=After.ExecutionMode ||
+        Before.WorldElapsedMilliseconds!=After.WorldElapsedMilliseconds ||
+        (Operation!=TEXT("combat.world_projectile_retired") && Before.ExecutionMode!=EOGCombatExecutionMode::World)))
+    { Error=TEXT("A projectile receipt needs its original accepted action and step without inventing a phase or elapsed time."); return false; }
     auto Payload=MakeShared<FJsonObject>(); Payload->SetStringField(TEXT("battle_id"),After.BattleId.ToString());
     Payload->SetNumberField(TEXT("mode_before"),static_cast<uint8>(Before.ExecutionMode));
     Payload->SetNumberField(TEXT("mode_after"),static_cast<uint8>(After.ExecutionMode));

@@ -53,8 +53,9 @@ bool UOGEquipmentBehaviorDefinition::ValidateDefinition_Implementation(FString& 
         { Error=TEXT("Equipment practice needs an authored completed-action trigger and nonnegative exact progression."); return false; }
         RuleIds.Add(Rule.RuleId);
         for (FName Type:Rule.SourceEventTypes)
-            if (Type!=TEXT("combat.turn_action_resolved") && Type!=TEXT("combat.world_impact_resolved"))
-            { Error=TEXT("Combat equipment practice requires an actual resolved Turn action or World contact."); return false; }
+            if (Type!=TEXT("combat.turn_action_resolved") && Type!=TEXT("combat.world_impact_resolved") &&
+                Type!=TEXT("combat.world_projectile_contact"))
+            { Error=TEXT("Combat equipment practice requires an actual resolved Turn action, World impact or explicitly authored independent-projectile contact."); return false; }
         if (!GradesValid(Rule.AffinityMilestones,Error) || !GradesValid(Rule.ProficiencyGrades,Error) ||
             !FOGStrategicRuleExecution::ValidatePredicate(Rule.RequirementsJson,Error)) return false;
     }

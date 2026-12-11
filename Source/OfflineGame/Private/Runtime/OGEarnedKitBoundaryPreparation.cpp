@@ -134,17 +134,24 @@ bool Materialize(const FOGCombatUnitState& Before,const FOGCharacterEffectiveKit
     for (const auto& Skill:PassiveSkills)
     {
         if (FOGNativeCombatMechanisms::FindForSkill(Unit,Skill)) continue;
-        const auto* Asset=Sources.Library?Cast<UOGNativeCombatPassive>(Sources.Library->Resolve(TEXT("passive"),Skill)):nullptr;
-        if (!Asset || !Asset->ValidateDefinition(Error) || !Asset->Specification.MatchesSource(Unit) ||
-            !Sources.Pin(TEXT("passive"),Skill,const_cast<UOGNativeCombatPassive*>(Asset),Error))
-        { if (Error.IsEmpty()) Error=TEXT("An earned passive has no compatible installed native source."); return false; }
-        FOGNativePassiveBinding Binding; Binding.OwnerUnitId=Unit.UnitEntityId; Binding.Specification=Asset->Specification;
+        const auto* Specification=Effective.FindSynthesizedPassive(Skill);
+        if (!Specification)
+        {
+            const auto* Asset=Sources.Library?Cast<UOGNativeCombatPassive>(Sources.Library->Resolve(TEXT("passive"),Skill)):nullptr;
+            if (!Asset || !Asset->ValidateDefinition(Error) ||
+                !Sources.Pin(TEXT("passive"),Skill,const_cast<UOGNativeCombatPassive*>(Asset),Error))
+            { if (Error.IsEmpty()) Error=TEXT("An earned passive has no compatible installed native source."); return false; }
+            Specification=&Asset->Specification;
+        }
+        if (!Specification->Validate(Error) || !Specification->MatchesSource(Unit))
+        { if (Error.IsEmpty()) Error=TEXT("An earned passive differs from its actual source-compatible grant."); return false; }
+        FOGNativePassiveBinding Binding; Binding.OwnerUnitId=Unit.UnitEntityId; Binding.Specification=*Specification;
         Out.Passives.Add(MoveTemp(Binding));
-        TArray<FOGDefinitionReference> PassiveReferences; Asset->CollectRequiredDefinitions(PassiveReferences);
+        TArray<FOGDefinitionReference> PassiveReferences; Specification->CollectRequiredDefinitions(PassiveReferences);
         for (const auto& Ref:PassiveReferences)
             if (Ref.System==TEXT("effect")) Effects.AddUnique(Ref.Id);
             else if (Ref.System==UOGNativeCombatFieldDefinition::SystemId()) Fields.AddUnique(Ref.Id);
-        for (const auto& Trigger:Asset->Specification.Triggers)
+        for (const auto& Trigger:Specification->Triggers)
         {
             for (const auto& Action:Trigger.Trigger.ActionIds)
             {
@@ -164,13 +171,13 @@ bool Materialize(const FOGCombatUnitState& Before,const FOGCharacterEffectiveKit
     {
         if (SeenSkills.Contains(Skill) || FOGNativeCombatMechanisms::FindForSkill(Unit,Skill)) continue;
         SeenSkills.Add(Skill);
-        const auto* Invented=Effective.Synthesized.FindByPredicate([&](const auto& Value){return Value.Ability.SkillId==Skill;});
-        if (Invented)
+        if (const auto* Invented=Effective.FindSynthesizedAbility(Skill))
         {
-            if (!Invented->Ability.Validate(Error) || !Invented->Ability.MatchesSource(Unit.IdentityId,Unit.SkillSet.CurrentForm)) return false;
-            Out.Abilities.Add(Invented->Ability);
-            Invented->Ability.CollectMechanicalEffectReferences(Effects); Invented->Ability.CollectFieldReferences(Fields);
-            if (Invented->bHasWorldAbility) Out.WorldAbilities.Add(Skill,Invented->WorldAbility);
+            if (!Invented->Validate(Error) || !Invented->MatchesSource(Unit.IdentityId,Unit.SkillSet.CurrentForm)) return false;
+            Out.Abilities.Add(*Invented);
+            Invented->CollectMechanicalEffectReferences(Effects); Invented->CollectFieldReferences(Fields);
+            const auto* Output=Effective.Synthesized.FindByPredicate([&](const auto& Value){return !Value.IsPassive() && Value.GetSkillId()==Skill;});
+            if (Output && Output->bHasWorldAbility) Out.WorldAbilities.Add(Skill,Output->WorldAbility);
             continue;
         }
         const auto* Asset=Sources.Library?Cast<UOGNativeCombatAbility>(Sources.Library->Resolve(TEXT("ability"),Skill)):nullptr;
@@ -192,7 +199,7 @@ bool Materialize(const FOGCombatUnitState& Before,const FOGCharacterEffectiveKit
         const auto* Asset=CastChecked<UOGWorldAbilityDefinition>(Value);
         if (!SeenSkills.Contains(Asset->Specification.SkillId) || !Asset->Specification.Matches(Unit) ||
             FOGNativeCombatMechanisms::FindForSkill(Unit,Asset->Specification.SkillId)) continue;
-        if (Effective.Synthesized.ContainsByPredicate([&](const auto& Derived){return Derived.Ability.SkillId==Asset->Specification.SkillId;}))
+        if (Effective.Synthesized.ContainsByPredicate([&](const auto& Derived){return Derived.GetSkillId()==Asset->Specification.SkillId;}))
         { Error=TEXT("A synthesized skill cannot borrow a globally installed World output definition."); return false; }
         if (!Asset->ValidateDefinition(Error) || !Sources.Pin(TEXT("world_ability"),Asset->DefinitionId,
             const_cast<UOGWorldAbilityDefinition*>(Asset),Error)) return false;

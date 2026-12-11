@@ -1,6 +1,29 @@
 #include "Combat/OGWorldAbilityDefinition.h"
 #include "Engine/StaticMesh.h"
 
+bool FOGWorldProjectileLifecycle::Validate(FString& Error) const
+{
+    if (Lifetime==EOGWorldProjectileLifetime::CastBound)
+    {
+        if (LifetimeMilliseconds==0 && OnCastCompleted==EOGWorldProjectileContinuation::Unspecified &&
+            OnCastCancelled==EOGWorldProjectileContinuation::Unspecified &&
+            SourceRequirement==EOGWorldProjectileSourceRequirement::Unspecified &&
+            OnModeExit==EOGWorldProjectileModeExit::Unspecified && !bRetireAtEncounterEnd) return true;
+        Error=TEXT("Cast-bound projectile data cannot silently retain independent lifecycle terms."); return false;
+    }
+    if (Lifetime!=EOGWorldProjectileLifetime::Independent || LifetimeMilliseconds<=0 ||
+        OnCastCompleted==EOGWorldProjectileContinuation::Unspecified ||
+        OnCastCancelled==EOGWorldProjectileContinuation::Unspecified ||
+        static_cast<uint8>(OnCastCompleted)>static_cast<uint8>(EOGWorldProjectileContinuation::Continue) ||
+        static_cast<uint8>(OnCastCancelled)>static_cast<uint8>(EOGWorldProjectileContinuation::Continue) ||
+        SourceRequirement==EOGWorldProjectileSourceRequirement::Unspecified ||
+        static_cast<uint8>(SourceRequirement)>static_cast<uint8>(EOGWorldProjectileSourceRequirement::CurrentGrantAndCapabilities) ||
+        OnModeExit==EOGWorldProjectileModeExit::Unspecified ||
+        static_cast<uint8>(OnModeExit)>static_cast<uint8>(EOGWorldProjectileModeExit::PauseUntilWorld) || !bRetireAtEncounterEnd)
+    { Error=TEXT("Independent projectile lifetime, source maintenance, cast completion/cancellation, mode exit and encounter retirement must be explicit."); return false; }
+    return true;
+}
+
 bool FOGWorldAbilitySpecification::Matches(const FOGCombatUnitState& Unit) const
 { return (IdentityId.IsEmpty() || IdentityId==Unit.IdentityId) && (VersionId.IsEmpty() || VersionId==Unit.SkillSet.CurrentForm); }
 bool FOGWorldAbilitySpecification::AcceptsDefinitionId(const FOGContentId& Id) const
@@ -37,8 +60,16 @@ bool FOGWorldAbilitySpecification::Validate(FString& Error) const
             Window.OpensAtSeconds<0 || Window.ClosesAtSeconds<Window.OpensAtSeconds ||
             Window.ClosesAtSeconds>DurationMilliseconds/1000.0)
         { Error=TEXT("World cancel windows must fall inside the authored action duration."); return false; }
+    bool Independent=false;
     for (const auto& Step:Steps)
     {
+        if (!Step.ProjectileLifecycle.Validate(Error)) return false;
+        if (Step.ProjectileLifecycle.Lifetime==EOGWorldProjectileLifetime::Independent)
+        {
+            if (Step.Delivery!=EOGWorldAbilityDelivery::Projectile)
+            { Error=TEXT("Independent projectile lifecycle belongs to an actual projectile delivery step."); return false; }
+            Independent=true;
+        }
         if (Step.OpensAtMilliseconds<0 || Step.ClosesAtMilliseconds<Step.OpensAtMilliseconds ||
             Step.ClosesAtMilliseconds>DurationMilliseconds ||
             static_cast<uint8>(Step.Delivery)>static_cast<uint8>(EOGWorldAbilityDelivery::Projectile) ||
@@ -55,6 +86,10 @@ bool FOGWorldAbilitySpecification::Validate(FString& Error) const
                 Slice.FirstRepeat>MAX_int32-Slice.RepeatCount)
             { Error=TEXT("World packet slices require bounded positive repeat intervals."); return false; }
     }
+    if ((Independent && (IndependentDeliverySettlement==EOGWorldDeliverySettlement::Unspecified ||
+            static_cast<uint8>(IndependentDeliverySettlement)>static_cast<uint8>(EOGWorldDeliverySettlement::AfterLastDelivery))) ||
+        (!Independent && IndependentDeliverySettlement!=EOGWorldDeliverySettlement::Unspecified))
+    { Error=TEXT("An independent delivery needs the source-authored boundary for its original after-effects and resource grants."); return false; }
     return true;
 }
 bool FOGWorldAbilitySpecification::ValidatePackets(const FOGNativeAbilityDefinition& Ability,FString& Error) const

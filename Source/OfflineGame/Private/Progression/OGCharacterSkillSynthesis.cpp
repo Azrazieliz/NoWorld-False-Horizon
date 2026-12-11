@@ -5,6 +5,8 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "Misc/Base64.h"
+#include "Combat/OGCombatResourceDefinition.h"
+#include "Combat/OGNativeCombatMechanism.h"
 
 using namespace OGAdvancement;
 
@@ -13,8 +15,11 @@ namespace
 struct FCompiledInput
 {
     FName Slot;
+    EOGSkillSynthesisNativeKind Kind=EOGSkillSynthesisNativeKind::Ability;
     FOGContentId SelectedId;
     FOGNativeAbilityDefinition Ability;
+    FOGNativePassiveSpecification Passive;
+    TArray<FOGNativeAbilityDefinition> ReactionAbilities;
     TArray<FOGDefinitionReference> Sources,Resources;
     TSharedPtr<FJsonObject> Proof;
 };
@@ -70,6 +75,60 @@ bool ResolveNative(const FOGDefinitionReference& Reference,FOGNativeAbilityDefin
     if (Reference.System!=TEXT("ability") || !Native || !Native->ValidateInstalled(Error) || Native->Definition.SkillId!=Reference.Id)
     { if (Error.IsEmpty()) Error=TEXT("A synthesis input is not an admitted shared native ability primitive."); return false; }
     Out=Native->Definition; return true;
+}
+bool ResolvePassive(const FOGDefinitionReference& Ref,FOGNativePassiveSpecification& Out,FString& Error)
+{
+    auto* Library=UOGDefinitionLibrary::Get();
+    const auto* Native=Library?Cast<UOGNativeCombatPassive>(Library->Resolve(Ref.System,Ref.Id)):nullptr;
+    const FOGDefinitionResolver Resolve=[&](FName System,const FOGContentId& Id)->UDataAsset*
+    {return Library?Library->Resolve(System,Id):nullptr;};
+    if (Ref.System!=TEXT("passive") || !Native || !Native->ValidateDefinition(Error) ||
+        Native->Specification.PassiveSkillId!=Ref.Id || !Native->ValidateResolvedReferences(Resolve,Error))
+    { if (Error.IsEmpty()) Error=TEXT("A synthesis input has no exact installed native passive rules."); return false; }
+    Out=Native->Specification; return true;
+}
+bool AddReactionSource(TMap<FOGContentId,FOGNativeAbilityDefinition>& Sources,
+    const FOGNativeAbilityDefinition& Ability,FString& Error)
+{
+    if (const auto* Existing=Sources.Find(Ability.SkillId))
+    {
+        if (!(*Existing==Ability))
+        { Error=TEXT("Passive synthesis has competing immutable mechanics for one actual reaction identity."); return false; }
+    }
+    else Sources.Add(Ability.SkillId,Ability);
+    return true;
+}
+void AbilityReferences(const FOGNativeAbilityDefinition& Ability,TArray<FOGDefinitionReference>& Sources,
+    TArray<FOGDefinitionReference>& Resources)
+{
+    TArray<FOGContentId> Effects,Fields;
+    Ability.CollectMechanicalEffectReferences(Effects); Ability.CollectFieldReferences(Fields);
+    for (const auto& Id:Effects) AddReference(Sources,Reference(TEXT("effect"),Id));
+    for (const auto& Id:Fields) AddReference(Sources,Reference(TEXT("combat_field"),Id));
+    for (const auto* Rows:{&Ability.ResourceCosts,&Ability.ResourceChanges})
+        for (const auto& Row:*Rows) AddReference(Resources,Reference(TEXT("combat_resource"),Row.ResourceId));
+    const auto Resource=[&](const FOGContentId& Id,bool Owned)
+    {
+        const auto Ref=Reference(TEXT("combat_resource"),Id); AddReference(Sources,Ref);
+        if (Owned) AddReference(Resources,Ref);
+    };
+    const auto Conditions=[&](const FOGNativeMechanicalCondition& Condition)
+    {
+        for (const auto& Node:Condition.Nodes)
+            if (Node.Kind==EOGNativeConditionKind::Resource)
+                Resource(Node.ContentId,Node.Subject==EOGNativeConditionSubject::Source);
+    };
+    for (const auto& Packet:Ability.Packets) Conditions(Packet.Condition);
+    for (const auto& Operation:Ability.Effects)
+    {
+        Conditions(Operation.Condition);
+        if (Operation.Operation==EOGNativeEffectOperation::ResourceChange || Operation.Operation==EOGNativeEffectOperation::ResourceConversion)
+            Resource(Operation.Id,Operation.bToSource);
+        if (Operation.Operation==EOGNativeEffectOperation::ResourceConversion)
+            Resource(Operation.DestinationResourceId,Operation.bResourceDestinationIsSource);
+    }
+    for (const auto* Program:{&Ability.BeforeEffectProgram,&Ability.AfterEffectProgram})
+        for (const auto& Node:*Program) Conditions(Node.Condition);
 }
 int32 AppendProgram(TArray<FOGNativeCompositionNode>& Out,const TArray<FOGNativeCompositionNode>& Source,
     const TArray<FOGNativeAbilityEffectOperation>& Effects,int32 EffectOffset,bool Before)
@@ -143,7 +202,7 @@ bool Compile(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGCharacte
     TArray<FCompiledInput> Inputs; TArray<TSharedPtr<FJsonValue>> InputProofs,RecipeInputs;
     for (const auto& Slot:Rule.Slots)
     {
-        FCompiledInput Input; Input.Slot=Slot.SlotId;
+        FCompiledInput Input; Input.Slot=Slot.SlotId; Input.Kind=Slot.NativeKind;
         TSharedPtr<FJsonObject> Historical;
         if (RetainedInputs)
             for (const auto& Value:*RetainedInputs)
@@ -178,7 +237,9 @@ bool Compile(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGCharacte
         {
             const auto* Choice=Slot.PrimitiveChoices.FindByPredicate([&](const auto& Ref){return Ref.Id==Input.SelectedId;});
             if (!Choice) return Missing(TEXT("The chosen primitive is not admitted by this actual synthesis grammar."));
-            if (!ResolveNative(*Choice,Input.Ability,Error)) return false;
+            if (Input.Kind==EOGSkillSynthesisNativeKind::Passive)
+            { if (!ResolvePassive(*Choice,Input.Passive,Error)) return false; }
+            else if (!ResolveNative(*Choice,Input.Ability,Error)) return false;
             AddReference(Input.Sources,*Choice); Input.Proof->SetStringField(TEXT("source_kind"),TEXT("installed_primitive"));
         }
         else
@@ -205,17 +266,23 @@ bool Compile(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGCharacte
             {
                 FOGSynthesizedSkillProjection Previous;
                 if (!ReadRecordInternal(Store,Skill,Tick,Host,Previous,Stack,Error)) return false;
-                if (!Previous.Ability.SkillId.IsValid()) return Missing(TEXT("The original learned synthesis input is currently unavailable."));
-                Input.Ability=Previous.Ability; Input.Sources=Previous.Sources; Input.Resources=Previous.Resources;
+                if (!Previous.GetSkillId().IsValid()) return Missing(TEXT("The original learned synthesis input is currently unavailable."));
+                if (Previous.IsPassive()!=(Input.Kind==EOGSkillSynthesisNativeKind::Passive))
+                    return Missing(TEXT("The learned invention does not have the native kind required by this synthesis input."));
+                Input.Ability=Previous.Ability; Input.Passive=Previous.Passive; Input.ReactionAbilities=Previous.ReactionAbilities;
+                Input.Sources=Previous.Sources; Input.Resources=Previous.Resources;
                 AddReference(Input.Sources,Previous.Grammar);
             }
             else
             {
                 FOGNativeLearnedSkillIntegration Integration;
                 if (!FOGCharacterAdvancementService::ReadNativeSkillIntegration(Store,Skill,Tick,Integration,Error)) return false;
-                if (!Integration.Definition.Id.IsValid() || Integration.Definition.System!=TEXT("ability"))
-                    return Missing(TEXT("The learned input has no available ordinary native action grammar to synthesize."));
-                if (!ResolveNative(Integration.Definition,Input.Ability,Error)) return false;
+                const FName Expected=Input.Kind==EOGSkillSynthesisNativeKind::Passive?TEXT("passive"):TEXT("ability");
+                if (!Integration.Definition.Id.IsValid() || Integration.Definition.System!=Expected)
+                    return Missing(TEXT("The learned input has no available native definition of the authored synthesis kind."));
+                if (Input.Kind==EOGSkillSynthesisNativeKind::Passive)
+                { if (!ResolvePassive(Integration.Definition,Input.Passive,Error)) return false; }
+                else if (!ResolveNative(Integration.Definition,Input.Ability,Error)) return false;
                 auto* SourceRule=Definition(Integration.SourceDefinitionId,Error); TSharedPtr<FJsonObject> Provenance;
                 if (!SourceRule || !FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*SourceRule,Host,Provenance,Error)) return false;
                 Input.Proof->SetObjectField(TEXT("source_provenance"),Provenance);
@@ -229,12 +296,20 @@ bool Compile(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGCharacte
             if (!DevelopmentObject(Skill.DevelopmentStateJson,Development,Error)) return false;
             InputFacts->SetObjectField(TEXT("development"),Development);
         }
-        auto Native=StructJson(FOGNativeAbilityDefinition::StaticStruct(),&Input.Ability,Error); if (!Native) return false;
+        const bool PassiveInput=Input.Kind==EOGSkillSynthesisNativeKind::Passive;
+        auto Native=PassiveInput?StructJson(FOGNativePassiveSpecification::StaticStruct(),&Input.Passive,Error):
+            StructJson(FOGNativeAbilityDefinition::StaticStruct(),&Input.Ability,Error);
+        if (!Native) return false;
         Input.Proof->SetObjectField(TEXT("native_source"),Native); InputFacts->SetObjectField(TEXT("native_source"),Native);
-        InputFacts->SetStringField(TEXT("native_skill_id"),Input.Ability.SkillId.ToString());
-        InputFacts->SetStringField(TEXT("identity_scope"),Input.Ability.IdentityId.ToString());
-        InputFacts->SetStringField(TEXT("version_scope"),Input.Ability.VersionId.ToString());
-        InputFacts->SetNumberField(TEXT("packet_count"),Input.Ability.Packets.Num()); InputFacts->SetNumberField(TEXT("effect_count"),Input.Ability.Effects.Num());
+        InputFacts->SetStringField(TEXT("native_skill_id"),(PassiveInput?Input.Passive.PassiveSkillId:Input.Ability.SkillId).ToString());
+        InputFacts->SetStringField(TEXT("identity_scope"),(PassiveInput?Input.Passive.IdentityId:Input.Ability.IdentityId).ToString());
+        InputFacts->SetStringField(TEXT("version_scope"),(PassiveInput?Input.Passive.VersionId:Input.Ability.VersionId).ToString());
+        if (PassiveInput) InputFacts->SetNumberField(TEXT("trigger_count"),Input.Passive.Triggers.Num());
+        else
+        {
+            InputFacts->SetNumberField(TEXT("packet_count"),Input.Ability.Packets.Num());
+            InputFacts->SetNumberField(TEXT("effect_count"),Input.Ability.Effects.Num());
+        }
         if (Historical)
         {
             const TSharedPtr<FJsonObject>* Expected=nullptr;
@@ -262,22 +337,60 @@ bool Compile(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGCharacte
     Out.Grammar=Reference(UOGSkillSynthesisDefinition::SystemId(),Rule.DefinitionId); Out.Role=Rule.NativeRole;
     Out.DisplayName=Rule.DisplayName; Out.Description=Rule.Description; Out.ReplacesSkillId=Rule.ReplacesSkillId;
     AddReference(Out.Sources,Out.Grammar); Out.Resources=Rule.Resources;
+    const bool PassiveOutput=Out.IsPassive();
+    TMap<FOGContentId,FOGNativeAbilityDefinition> ReactionSources;
+    const auto CompatibleSpecializedScope=[&](const FOGNativePassiveSpecification& Source)
+    {
+        return !Source.Triggers.ContainsByPredicate([](const auto& Trigger){return !Trigger.SpecializedActionIds.IsEmpty();}) ||
+            (Source.IdentityId==Rule.OutputIdentityId && Source.VersionId==Rule.OutputVersionId);
+    };
     if (Rule.EnvelopeInputSlot.IsNone())
     {
-        if (!ResolveNative(Rule.EnvelopeAbility,Out.Ability,Error)) return false;
-        AddReference(Out.Sources,Rule.EnvelopeAbility);
+        if (PassiveOutput)
+        {
+            if (!ResolvePassive(Rule.EnvelopePassive,Out.Passive,Error)) return false;
+            if (!CompatibleSpecializedScope(Out.Passive))
+                return Missing(TEXT("A compiled reaction must retain its original exact Identity and Version authority."));
+            AddReference(Out.Sources,Rule.EnvelopePassive);
+        }
+        else
+        {
+            if (!ResolveNative(Rule.EnvelopeAbility,Out.Ability,Error)) return false;
+            AddReference(Out.Sources,Rule.EnvelopeAbility);
+        }
     }
     else
     {
         const auto* Envelope=Inputs.FindByPredicate([&](const auto& Input){return Input.Slot==Rule.EnvelopeInputSlot;});
         if (!Envelope) { Error=TEXT("The actual synthesis envelope input is unavailable."); return false; }
-        Out.Ability=Envelope->Ability;
+        if (PassiveOutput)
+        {
+            Out.Passive=Envelope->Passive;
+            if (!CompatibleSpecializedScope(Out.Passive))
+                return Missing(TEXT("The learned passive envelope cannot move compiled reaction authority into another scope."));
+        }
+        else Out.Ability=Envelope->Ability;
     }
     for (int32 Index=0;Index<Rule.Slots.Num();++Index)
     {
         const auto& Slot=Rule.Slots[Index]; const auto& Input=Inputs[Index];
         for (const auto& SourceRef:Input.Sources) AddReference(Out.Sources,SourceRef);
         for (const auto& Resource:Input.Resources) AddReference(Out.Resources,Resource);
+        if (PassiveOutput)
+        {
+            if (Input.Kind==EOGSkillSynthesisNativeKind::Ability && !AddReactionSource(ReactionSources,Input.Ability,Error)) return false;
+            for (const auto& Reaction:Input.ReactionAbilities)
+                if (!AddReactionSource(ReactionSources,Reaction,Error)) return false;
+            for (int32 Trigger:Slot.TriggerIndices)
+            {
+                if (!Input.Passive.Triggers.IsValidIndex(Trigger))
+                    return Missing(TEXT("The actual passive does not contain the exact trigger required by this synthesis."));
+                if (!Input.Passive.Triggers[Trigger].SpecializedActionIds.IsEmpty() && !CompatibleSpecializedScope(Input.Passive))
+                    return Missing(TEXT("A copied compiled reaction must retain its original native source scope."));
+                Out.Passive.Triggers.Add(Input.Passive.Triggers[Trigger]);
+            }
+            continue;
+        }
         for (int32 Packet:Slot.PacketIndices)
         {
             if (!Input.Ability.Packets.IsValidIndex(Packet)) return Missing(TEXT("The actual technique does not contain the authored primitive packet required by this synthesis."));
@@ -285,28 +398,127 @@ bool Compile(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGCharacte
         }
         if (Slot.bIncludeEffects) GraftEffects(Out.Ability,Input.Ability);
     }
+    TArray<TSharedPtr<FJsonValue>> ReactionProofs,BindingProofs;
+    if (PassiveOutput)
+    {
+        for (const auto& Binding:Rule.ReactionBindings)
+        {
+            const auto* Input=Inputs.FindByPredicate([&](const auto& Value){return Value.Slot==Binding.AbilityInputSlot;});
+            if (!Input || Input->Kind!=EOGSkillSynthesisNativeKind::Ability || !Out.Passive.Triggers.IsValidIndex(Binding.TriggerIndex) ||
+                !Out.Passive.Triggers[Binding.TriggerIndex].Trigger.ActionIds.IsValidIndex(Binding.ActionIndex))
+                return Missing(TEXT("The actual composed passive has no authored reaction position for this ability input."));
+            auto& Trigger=Out.Passive.Triggers[Binding.TriggerIndex];
+            if (Trigger.SpecializedActionIds.Contains(Trigger.Trigger.ActionIds[Binding.ActionIndex]))
+                return Missing(TEXT("Shared synthesis cannot replace an exact compiled mechanism's reaction action."));
+            Trigger.Trigger.ActionIds[Binding.ActionIndex]=Input->Ability.SkillId;
+            auto Bound=MakeShared<FJsonObject>(); Bound->SetNumberField(TEXT("trigger_index"),Binding.TriggerIndex);
+            Bound->SetNumberField(TEXT("action_index"),Binding.ActionIndex); Bound->SetStringField(TEXT("input_slot"),Binding.AbilityInputSlot.ToString());
+            BindingProofs.Add(MakeShared<FJsonValueObject>(Bound));
+        }
+        TArray<FOGContentId> ActionIds;
+        for (const auto& Trigger:Out.Passive.Triggers) for (const auto& Action:Trigger.Trigger.ActionIds)
+            if (!Trigger.SpecializedActionIds.Contains(Action)) ActionIds.AddUnique(Action);
+        ActionIds.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+        for (const auto& Id:ActionIds)
+        {
+            FOGNativeAbilityDefinition Ability;
+            if (const auto* Earned=ReactionSources.Find(Id)) Ability=*Earned;
+            else
+            {
+                const auto Ref=Reference(TEXT("ability"),Id);
+                if (!ResolveNative(Ref,Ability,Error)) return false;
+                AddReference(Out.Sources,Ref);
+            }
+            if (!Ability.Validate(Error)) return false;
+            AbilityReferences(Ability,Out.Sources,Out.Resources);
+            auto Saved=StructJson(FOGNativeAbilityDefinition::StaticStruct(),&Ability,Error); if (!Saved) return false;
+            ReactionProofs.Add(MakeShared<FJsonValueObject>(Saved)); Out.ReactionAbilities.Add(MoveTemp(Ability));
+        }
+        TArray<FOGDefinitionReference> Required; Out.Passive.CollectRequiredDefinitions(Required);
+        for (const auto& Ref:Required)
+            if (Ref.System==TEXT("combat_resource")) AddReference(Out.Resources,Ref);
+            else if (Ref.System!=TEXT("ability")) AddReference(Out.Sources,Ref);
+        auto* Library=UOGDefinitionLibrary::Get();
+        for (const auto& Ref:Out.Resources)
+        {
+            const auto* Resource=Library?Cast<UOGCombatResourceDefinition>(Library->Resolve(Ref.System,Ref.Id)):nullptr;
+            if (Ref.System!=TEXT("combat_resource") || !Resource || !Resource->ValidateDefinition(Error))
+            { if (Error.IsEmpty()) Error=TEXT("A composed passive requires its exact installed reaction/condition resource definition."); return false; }
+        }
+    }
     auto Recipe=MakeShared<FJsonObject>(); Recipe->SetStringField(TEXT("owner_id"),Request.SubjectId.ToString());
     Recipe->SetStringField(TEXT("grammar_id"),Rule.DefinitionId.ToString()); Recipe->SetObjectField(TEXT("grammar_provenance"),GrammarProvenance);
     Recipe->SetArrayField(TEXT("inputs"),RecipeInputs);
-    auto MechanicalRecipe=StructJson(FOGNativeAbilityDefinition::StaticStruct(),&Out.Ability,Error); if (!MechanicalRecipe) return false;
+    auto MechanicalRecipe=PassiveOutput?StructJson(FOGNativePassiveSpecification::StaticStruct(),&Out.Passive,Error):
+        StructJson(FOGNativeAbilityDefinition::StaticStruct(),&Out.Ability,Error);
+    if (!MechanicalRecipe) return false;
     Recipe->SetObjectField(TEXT("composed_primitives"),MechanicalRecipe);
     Recipe->SetStringField(TEXT("output_identity_scope"),Rule.OutputIdentityId.ToString()); Recipe->SetStringField(TEXT("output_version_scope"),Rule.OutputVersionId.ToString());
     Recipe->SetStringField(TEXT("role"),Rule.NativeRole.ToString()); Recipe->SetStringField(TEXT("replacement"),Rule.ReplacesSkillId.ToString());
+    if (PassiveOutput)
+    {
+        Recipe->SetArrayField(TEXT("reaction_abilities"),ReactionProofs);
+        Recipe->SetArrayField(TEXT("reaction_bindings"),BindingProofs);
+        // Retain actual package revisions for dynamically earned constituents
+        // as well as the grammar's statically declared primitive choices.
+        TArray<FOGDefinitionReference> Closure=Out.Sources;
+        for (const auto& Ref:Out.Resources) AddReference(Closure,Ref);
+        Closure.Sort([](const auto& A,const auto& B)
+        {return A.System==B.System?A.Id.ToString()<B.Id.ToString():A.System.ToString()<B.System.ToString();});
+        TArray<TSharedPtr<FJsonValue>> ProvenanceRows; auto* Library=UOGDefinitionLibrary::Get();
+        for (const auto& Ref:Closure)
+        {
+            auto* Asset=Library?Library->Resolve(Ref.System,Ref.Id):nullptr;
+            auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("system"),Ref.System.ToString());
+            Row->SetStringField(TEXT("id"),Ref.Id.ToString()); Row->SetNumberField(TEXT("minimum_version"),Ref.MinimumVersion);
+            if (auto* Reusable=Cast<UOGReusableDefinition>(Asset))
+            {
+                TSharedPtr<FJsonObject> Provenance;
+                if (!Reusable->ValidateDefinition(Error) ||
+                    !FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Reusable,Host,Provenance,Error)) return false;
+                Row->SetObjectField(TEXT("provenance"),Provenance);
+            }
+            else if (const auto* Ability=Cast<UOGNativeCombatAbility>(Asset))
+            {
+                if (Ref.System!=TEXT("ability") || Ability->Definition.SkillId!=Ref.Id || !Ability->ValidateInstalled(Error)) return false;
+                auto Snapshot=StructJson(FOGNativeAbilityDefinition::StaticStruct(),&Ability->Definition,Error); if (!Snapshot) return false;
+                Row->SetObjectField(TEXT("native_source"),Snapshot);
+            }
+            else { Error=TEXT("The composed passive has a missing actual installed source dependency."); return false; }
+            ProvenanceRows.Add(MakeShared<FJsonValueObject>(Row));
+        }
+        Recipe->SetArrayField(TEXT("dependency_provenance"),ProvenanceRows);
+    }
     if (Rule.bHasWorldAbility)
     {
         auto WorldRecipe=StructJson(FOGWorldAbilitySpecification::StaticStruct(),&Rule.WorldAbility,Error); if (!WorldRecipe) return false;
         Recipe->SetObjectField(TEXT("world_delivery"),WorldRecipe);
     }
-    const FString Hash=FMD5::HashAnsiString(*Write(Recipe)).ToLower(); Out.Ability.SkillId=FOGContentId(TEXT("synthesis:")+Hash);
-    Out.Ability.IdentityId=Rule.OutputIdentityId; Out.Ability.VersionId=Rule.OutputVersionId;
-    Out.Ability.OriginalSourceReference=Rule.OriginalSourceReference;
-    if (!Out.Ability.Validate(Error)) return false;
-    TArray<FOGContentId> Effects;
-    Out.Ability.CollectMechanicalEffectReferences(Effects);
-    for (const auto& Effect:Effects) AddReference(Out.Sources,Reference(TEXT("effect"),Effect));
-    TArray<FOGContentId> Fields;
-    Out.Ability.CollectFieldReferences(Fields);
-    for (const auto& Field:Fields) AddReference(Out.Sources,Reference(TEXT("combat_field"),Field));
+    const FString Hash=FMD5::HashAnsiString(*Write(Recipe)).ToLower();
+    if (PassiveOutput)
+    {
+        Out.Passive.PassiveSkillId=FOGContentId(TEXT("synthesis:")+Hash);
+        Out.Passive.IdentityId=Rule.OutputIdentityId; Out.Passive.VersionId=Rule.OutputVersionId;
+        Out.Passive.OriginalSourceReference=Rule.OriginalSourceReference;
+        for (int32 Index=0;Index<Out.Passive.Triggers.Num();++Index)
+            Out.Passive.Triggers[Index].Trigger.TriggerId=FOGContentId(TEXT("synthesis_trigger:")+Hash+TEXT(":")+LexToString(Index));
+        auto* Library=UOGDefinitionLibrary::Get();
+        const FOGDefinitionResolver Resolve=[&](FName System,const FOGContentId& Id)->UDataAsset*
+        {return Library?Library->Resolve(System,Id):nullptr;};
+        const FOGNativePassiveAbilityResolver Reactions=[&](const FOGContentId& Id){return Out.FindAbility(Id);};
+        if (!Out.Passive.Validate(Error) || !Out.Passive.ValidateResolvedReferences(Resolve,Error,Reactions)) return false;
+    }
+    else
+    {
+        Out.Ability.SkillId=FOGContentId(TEXT("synthesis:")+Hash);
+        Out.Ability.IdentityId=Rule.OutputIdentityId; Out.Ability.VersionId=Rule.OutputVersionId;
+        Out.Ability.OriginalSourceReference=Rule.OriginalSourceReference;
+        if (!Out.Ability.Validate(Error)) return false;
+        TArray<FOGContentId> Effects,Fields;
+        Out.Ability.CollectMechanicalEffectReferences(Effects); Out.Ability.CollectFieldReferences(Fields);
+        for (const auto& Effect:Effects) AddReference(Out.Sources,Reference(TEXT("effect"),Effect));
+        for (const auto& Field:Fields) AddReference(Out.Sources,Reference(TEXT("combat_field"),Field));
+    }
     if (Rule.bHasWorldAbility)
     {
         Out.bHasWorldAbility=true; Out.WorldAbility=Rule.WorldAbility;
@@ -316,8 +528,11 @@ bool Compile(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGCharacte
     }
     Proof->SetObjectField(TEXT("grammar_provenance"),GrammarProvenance); Proof->SetObjectField(TEXT("recipe"),Recipe);
     Proof->SetArrayField(TEXT("inputs"),InputProofs);
-    auto Ability=StructJson(FOGNativeAbilityDefinition::StaticStruct(),&Out.Ability,Error); if (!Ability) return false;
-    Proof->SetObjectField(TEXT("ability"),Ability);
+    auto Native=PassiveOutput?StructJson(FOGNativePassiveSpecification::StaticStruct(),&Out.Passive,Error):
+        StructJson(FOGNativeAbilityDefinition::StaticStruct(),&Out.Ability,Error);
+    if (!Native) return false;
+    Proof->SetObjectField(PassiveOutput?TEXT("passive"):TEXT("ability"),Native);
+    if (PassiveOutput) Proof->SetArrayField(TEXT("reaction_abilities"),ReactionProofs);
     if (Out.bHasWorldAbility)
     {
         auto World=StructJson(FOGWorldAbilitySpecification::StaticStruct(),&Out.WorldAbility,Error); if (!World) return false;
@@ -393,13 +608,36 @@ bool ReadRetainedInternal(IOGWorldStore& Store,const FOGEntityId& Subject,const 
     TSharedPtr<FJsonObject> Compiled; bool Qualified=false; FString Reason;
     if (!Compile(Store,Host,Request,*Rule,Observed,Proof,Out,Compiled,Qualified,Reason,Stack,Error)) return false;
     if (!Qualified) { Error=Reason; return false; }
-    const TSharedPtr<FJsonObject> *ExpectedAbility=nullptr,*ExpectedRecipe=nullptr;
-    FOGNativeAbilityDefinition Expected;
-    if (!Proof->TryGetObjectField(TEXT("ability"),ExpectedAbility) ||
-        !ReadStruct(*ExpectedAbility,FOGNativeAbilityDefinition::StaticStruct(),&Expected,Error) ||
-        !(Expected==Out.Ability) || Out.Ability.SkillId!=SkillId || !Proof->TryGetObjectField(TEXT("recipe"),ExpectedRecipe) ||
+    const TSharedPtr<FJsonObject>* ExpectedRecipe=nullptr;
+    if (Out.GetSkillId()!=SkillId || !Proof->TryGetObjectField(TEXT("recipe"),ExpectedRecipe) ||
         Write(*ExpectedRecipe)!=Write(Compiled->GetObjectField(TEXT("recipe"))))
     { Error=TEXT("The invented technique's immutable mechanics differ from its actual bounded synthesis."); return false; }
+    const TSharedPtr<FJsonObject>* ExpectedNative=nullptr;
+    if (Out.IsPassive())
+    {
+        FOGNativePassiveSpecification Expected; const TArray<TSharedPtr<FJsonValue>> *Reactions=nullptr,*CompiledReactions=nullptr;
+        if (Proof->HasField(TEXT("ability")) || !Proof->TryGetObjectField(TEXT("passive"),ExpectedNative) ||
+            !ReadStruct(*ExpectedNative,FOGNativePassiveSpecification::StaticStruct(),&Expected,Error) ||
+            !FOGNativePassiveSpecification::StaticStruct()->CompareScriptStruct(&Expected,&Out.Passive,0) ||
+            !Proof->TryGetArrayField(TEXT("reaction_abilities"),Reactions) ||
+            !Compiled->TryGetArrayField(TEXT("reaction_abilities"),CompiledReactions) || Reactions->Num()!=CompiledReactions->Num())
+        { if (Error.IsEmpty()) Error=TEXT("The invented passive has lost its exact trigger or reaction source proof."); return false; }
+        for (int32 Index=0;Index<Reactions->Num();++Index)
+        {
+            const auto& Saved=(*Reactions)[Index]; const auto& Actual=(*CompiledReactions)[Index];
+            if (!Saved || Saved->Type!=EJson::Object || !Actual || Actual->Type!=EJson::Object ||
+                Write(Saved->AsObject())!=Write(Actual->AsObject()))
+            { Error=TEXT("A retained passive reaction differs from its actual earned/installed synthesis input."); return false; }
+        }
+    }
+    else
+    {
+        FOGNativeAbilityDefinition Expected;
+        if (Proof->HasField(TEXT("passive")) || Proof->HasField(TEXT("reaction_abilities")) ||
+            !Proof->TryGetObjectField(TEXT("ability"),ExpectedNative) ||
+            !ReadStruct(*ExpectedNative,FOGNativeAbilityDefinition::StaticStruct(),&Expected,Error) || !(Expected==Out.Ability))
+        { if (Error.IsEmpty()) Error=TEXT("The invented action differs from its exact native synthesis proof."); return false; }
+    }
     if (Proof->HasField(TEXT("world_ability"))!=Out.bHasWorldAbility)
     { Error=TEXT("An invented technique cannot acquire or lose physical delivery outside its authored evolution."); return false; }
     if (Out.bHasWorldAbility)
@@ -499,7 +737,7 @@ bool FOGCharacterSkillSynthesisService::Qualify(IOGWorldStore& Store,FOGOptional
     if (!Compile(Store,Host,Request,*Rule,Tick,nullptr,Projection,Compilation,Qualified,Reason,Stack,Error)) return false;
     if (!Qualified) return true;
     Evidence->SetStringField(TEXT("operation_id"),Operation.Id.ToString()); Evidence->SetStringField(TEXT("grammar_id"),Rule->DefinitionId.ToString());
-    Evidence->SetStringField(TEXT("output_skill_id"),Projection.Ability.SkillId.ToString()); Evidence->SetObjectField(TEXT("compilation"),Compilation);
+    Evidence->SetStringField(TEXT("output_skill_id"),Projection.GetSkillId().ToString()); Evidence->SetObjectField(TEXT("compilation"),Compilation);
     return true;
 }
 
@@ -525,12 +763,12 @@ bool FOGCharacterSkillSynthesisService::Apply(IOGWorldStore& Store,FOGOptionalPa
         auto Row=Value && Value->Type==EJson::Object?Value->AsObject():nullptr; FString Id,Skill;
         const TSharedPtr<FJsonObject>* Compilation=nullptr;
         return Row && Row->TryGetStringField(TEXT("operation_id"),Id) && FOGContentId(Id)==Operation.Id &&
-            Row->TryGetStringField(TEXT("output_skill_id"),Skill) && FOGContentId(Skill)==Result.Ability.SkillId &&
+            Row->TryGetStringField(TEXT("output_skill_id"),Skill) && FOGContentId(Skill)==Result.GetSkillId() &&
             Row->TryGetObjectField(TEXT("compilation"),Compilation) && Write(*Compilation)==Write(Proof);
     });
     if (!Matches) { Error=TEXT("The actual synthesis inputs changed after their qualified observation."); return false; }
     Proof->SetStringField(TEXT("schema"),TEXT("noworld.skill_invention.v1")); Proof->SetStringField(TEXT("owner_id"),Request.SubjectId.ToString());
-    Proof->SetStringField(TEXT("skill_id"),Result.Ability.SkillId.ToString()); Proof->SetStringField(TEXT("receipt_id"),Receipt.ToString());
+    Proof->SetStringField(TEXT("skill_id"),Result.GetSkillId().ToString()); Proof->SetStringField(TEXT("receipt_id"),Receipt.ToString());
     Proof->SetStringField(TEXT("qualification_receipt_id"),Qualification.ToString()); Proof->SetStringField(TEXT("source_event_id"),Request.SourceEventId.ToString());
     Proof->SetStringField(TEXT("grammar_id"),Rule->DefinitionId.ToString()); Proof->SetStringField(TEXT("advancement_definition_id"),Request.DefinitionId.ToString());
     Proof->SetStringField(TEXT("operation_id"),Operation.Id.ToString()); Proof->SetStringField(TEXT("required_skill_state"),Operation.ResultState.ToString());
@@ -538,11 +776,11 @@ bool FOGCharacterSkillSynthesisService::Apply(IOGWorldStore& Store,FOGOptionalPa
     PutInteger(Proof,TEXT("world_tick"),Tick);
     TArray<FOGEntitySkillRecord> Existing;
     if (!Store.ListEntitySkills(Request.SubjectId,Existing,Error)) return false;
-    const auto* Previous=Existing.FindByPredicate([&](const auto& Skill){return Skill.SkillId==Result.Ability.SkillId;});
+    const auto* Previous=Existing.FindByPredicate([&](const auto& Skill){return Skill.SkillId==Result.GetSkillId();});
     if (Previous && !IsSynthesisRecord(*Previous))
     { Error=TEXT("The generated original technique identity already belongs to a different learned source."); return false; }
     FOGEntitySkillRecord Skill=Previous?*Previous:FOGEntitySkillRecord(); Skill.OwnerEntityId=Request.SubjectId;
-    Skill.SkillId=Result.Ability.SkillId; Skill.CurrentState=Operation.ResultState; if (!Previous) Skill.LearnedWorldTick=Tick;
+    Skill.SkillId=Result.GetSkillId(); Skill.CurrentState=Operation.ResultState; if (!Previous) Skill.LearnedWorldTick=Tick;
     TSharedPtr<FJsonObject> State;
     if (!MergeState(Skill.DevelopmentStateJson,Operation.StatePatchJson,State,Error)) return false;
     State->SetObjectField(TEXT("skill_invention"),Proof); State->RemoveField(TEXT("native_integration")); State->RemoveField(TEXT("native_selection"));

@@ -343,6 +343,23 @@ public:
     bool ValidateWorldWithdrawalState(FString& Error) const;
 
     bool ReadWorldCast(const FOGEntityId& CastId,FOGWorldAbilityCastView& Out) const;
+    static FOGEntityId WorldProjectileId(const FOGEntityId& Cast,int32 Step);
+    bool ReadWorldProjectile(const FOGEntityId&,FOGWorldProjectileView&) const;
+    void GetWorldProjectiles(TArray<FOGWorldProjectileView>& Out) const;
+    void GetNativeKitAdmissionSnapshots(const FOGEntityId& Unit,TArray<FOGNativeKitAdmissionSnapshot>& Out) const
+    { const auto* History=NativeKitAdmissionHistory.Find(Unit); Out=History?*History:TArray<FOGNativeKitAdmissionSnapshot>(); }
+    bool ReadWorldProjectileRecovery(const FOGEntityId&,FOGResolvedCombatAction&,
+        FOGWorldAbilitySpecification&,FString& Error) const;
+    FOGContentId FindWorldAbilityDefinitionId(const FOGWorldAbilitySpecification&) const;
+    bool LaunchWorldProjectile(const FOGEntityId& Cast,int32 Step,const FVector& Origin,const FVector& Direction,FString&);
+    bool ApplyWorldProjectileContact(const FOGEntityId&,const TArray<FOGEntityId>& Contacts,FString&);
+    bool RetireWorldProjectile(const FOGEntityId&,FName Reason,FString&);
+    bool FilterWorldProjectileContacts(const FOGEntityId&,const TArray<FOGEntityId>&,
+        TArray<FOGEntityId>& Out,FString&) const;
+    bool ReconcileWorldProjectiles(FString&);
+    bool HasIndependentWorldProjectiles() const { return !WorldProjectiles.IsEmpty(); }
+    bool IsWorldProjectileDamagingStep(const FOGEntityId& Projectile) const;
+    bool TryInterceptWorldProjectile(const FOGEntityId& Projectile,const FOGEntityId& Field,bool& Intercepted,FString&);
     FOGEntityId GetUnitWorldCast(const FOGEntityId& UnitId) const;
     int64 GetWorldAbilityReadyAt(const FOGEntityId& UnitId,const FOGContentId& Skill) const;
     void GetWorldCasts(TArray<FOGWorldAbilityCastView>& Out) const
@@ -509,6 +526,7 @@ private:
         int64 StartedAt=0;
         uint64 Seed=0;
         TSet<int32> CompletedSteps;
+        TSet<int32> DispatchedProjectileSteps;
         TMap<FString,int32> Activations;
         bool bCostsPaid=false;
         bool bHadContact=false;
@@ -521,6 +539,28 @@ private:
     bool QueryNativeCapabilities(const FOGCombatUnitState& Source,const TArray<FName>& Required,bool& Allowed,FString& Error) const;
     TMap<FOGContentId,FOGWorldAbilitySpecification> WorldAbilities;
     TMap<FOGEntityId,FWorldCast> WorldCasts;
+    struct FWorldDeliveryRoot
+    {
+        FWorldCast Cast;
+        bool bCompletedNormally=false;
+        bool bAfterEffectsSettled=false;
+    };
+    TMap<FOGEntityId,FWorldDeliveryRoot> WorldDeliveryRoots;
+    TMap<FOGEntityId,FOGWorldProjectileView> WorldProjectiles;
+    TOptional<FOGWorldProjectileView> NativeProjectileProof;
+    bool bSettlingIndependentDelivery=false;
+    const FWorldCast* FindWorldDeliveryCast(const FOGEntityId&) const;
+    FWorldCast* FindMutableWorldDeliveryCast(const FOGEntityId&);
+    bool WorldCastDispatchComplete(const FWorldCast&) const;
+    bool HasNativeProjectileProof(const FOGCombatUnitState&,const FOGContentId&) const;
+    const FOGNativeAbilityDefinition* FindNativeProjectileAbility(const FOGCombatUnitState&,const FOGContentId&) const;
+    bool QueryWorldProjectileSource(const FOGWorldProjectileView&,bool& Allowed,FString&) const;
+    bool RetireWorldProjectileMutating(const FOGEntityId&,FName Reason,FString&);
+    bool ReconcileWorldProjectilesMutating(FString&);
+    bool SettleWorldDeliveryRoot(const FOGEntityId&,FString&);
+    bool RetainWorldDeliveryRoot(const FWorldCast&,bool CompletedNormally,FString&);
+    bool RecordWorldProjectile(EOGCombatLogEventType,const FOGWorldProjectileView&,FName Reason,FString&);
+    int64 GetNextWorldProjectileTime() const;
     TMap<FString,int64> WorldAbilityReadyAt;
     TOptional<FOGResolvedCombatAction> WorldExecutionProof;
     bool ValidateNativeResource(const FOGCombatUnitState& Unit,const FOGCombatResourceValue& Value,FString& Error) const;

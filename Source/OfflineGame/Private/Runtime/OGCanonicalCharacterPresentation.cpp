@@ -16,6 +16,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInstance.h"
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "World/OGEquipmentDevelopmentService.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
@@ -109,10 +110,16 @@ bool UOGCanonicalCharacterPresentation::ConfigureFromCanonicalStore(const FOGFou
     if (!BindRig(InContext, Mesh, RigFamily, Error)) return false;
     if (LifecycleCore && BoundCore.Get() != LifecycleCore)
     {
-        if (BoundCore.IsValid()) BoundCore->OnCanonicalRuntimeReleasing.Remove(ReleaseHandle);
+        if (BoundCore.IsValid())
+        {
+            BoundCore->OnCanonicalRuntimeReleasing.Remove(ReleaseHandle);
+            BoundCore->OnCanonicalWorldEventsCommitted.Remove(EquipmentChangeHandle);
+        }
         BoundCore = LifecycleCore;
         ReleaseHandle = LifecycleCore->OnCanonicalRuntimeReleasing.AddUObject(
             this, &UOGCanonicalCharacterPresentation::HandleCanonicalRuntimeReleasing);
+        EquipmentChangeHandle = LifecycleCore->OnCanonicalWorldEventsCommitted.AddUObject(
+            this, &UOGCanonicalCharacterPresentation::HandleCanonicalEquipmentChanges);
     }
     return RefreshFromCanonicalStore(InContext, Store, Host, Error);
 }
@@ -135,10 +142,16 @@ bool UOGCanonicalCharacterPresentation::Refresh(const FOGFoundationCharacterCont
     }
     if (BoundCore.Get() != Core)
     {
-        if (BoundCore.IsValid()) BoundCore->OnCanonicalRuntimeReleasing.Remove(ReleaseHandle);
+        if (BoundCore.IsValid())
+        {
+            BoundCore->OnCanonicalRuntimeReleasing.Remove(ReleaseHandle);
+            BoundCore->OnCanonicalWorldEventsCommitted.Remove(EquipmentChangeHandle);
+        }
         BoundCore = Core;
         ReleaseHandle = Core->OnCanonicalRuntimeReleasing.AddUObject(
             this, &UOGCanonicalCharacterPresentation::HandleCanonicalRuntimeReleasing);
+        EquipmentChangeHandle = Core->OnCanonicalWorldEventsCommitted.AddUObject(
+            this, &UOGCanonicalCharacterPresentation::HandleCanonicalEquipmentChanges);
     }
     return RefreshFromCanonicalStore(InContext, *Store, Core->GetOptionalPackageHost(), Error);
 }
@@ -169,6 +182,7 @@ bool UOGCanonicalCharacterPresentation::RefreshFromCanonicalStore(const FOGFound
     { Error = TEXT("The canonical character, native rig or Privacy state changed during preparation."); return false; }
 
     Context = NewProjection.Context;
+    ProjectionStore = &Store;
     Projection = MoveTemp(NewProjection);
     bHasProjection = true;
     DeriveVisualState();
@@ -186,6 +200,53 @@ bool UOGCanonicalCharacterPresentation::RefreshFromCanonicalStore(const FOGFound
 bool UOGCanonicalCharacterPresentation::Refresh(FString& Error)
 {
     return Refresh(Context, Error);
+}
+
+void UOGCanonicalCharacterPresentation::HandleCanonicalEquipmentChanges(const TArray<FOGWorldEvent>& Events)
+{
+    auto* Core=BoundCore.Get(); auto* Store=Core && Core->IsCoreReady()?Core->GetWorldStore():nullptr;
+    if (!Store || Store!=ProjectionStore || !Store->IsOpen() || Store->IsWriteTransactionActive() ||
+        Core->IsNativeCombatHandoffPending() || !bHasProjection || !IsValid(BoundMesh)) return;
+    bool NeedsRefresh=false; FString Error;
+    for (const auto& Notice:Events)
+    {
+        if (Notice.EventType!=TEXT("object_action_applied")) continue;
+        // Consume the immutable committed root, never a caller-supplied model
+        // or a subreceipt observed before its recipe transaction completed.
+        bool Found=false; FOGWorldEvent Event;
+        if (!Store->TryReadWorldEvent(Notice.EventId,Found,Event,Error)) break;
+        if (!Found || Event.EventType!=TEXT("object_action_applied")) continue;
+        const auto Payload=ObjectFromJson(Event.PayloadJson);
+        FString From,To,ItemText; FGuid ItemGuid;
+        if (!Payload || !Payload->TryGetStringField(TEXT("object_before"),From) ||
+            !Payload->TryGetStringField(TEXT("object_after"),To) || From==To ||
+            !FOGContentId(From).IsValid() || !FOGContentId(To).IsValid() ||
+            !Payload->HasField(TEXT("item_development")) ||
+            !Payload->TryGetStringField(TEXT("enhanced_item_id"),ItemText) || !FGuid::Parse(ItemText,ItemGuid) || !ItemGuid.IsValid()) continue;
+        const FOGEntityId ItemId(ItemGuid);
+        const auto* Previous=Projection.Equipment.FindByPredicate([&](const auto& Value){return Value.Item.ItemId==ItemId;});
+        bool Bound=false; FOGEquipmentBindingRecord Binding;
+        if (!Store->TryReadEquipmentBindingByItem(ItemId,Bound,Binding,Error)) break;
+        if (!Previous && (!Bound || Binding.WearerEntityId!=Context.EntityId)) continue;
+        if (!FOGEquipmentDevelopmentService::VerifyActionReceipt(*Store,Event,Error)) break;
+        FOGItemInstanceRecord Current;
+        if (!Store->TryReadItemInstance(ItemId,Found,Current,Error)) break;
+        if (!Found) { Error=TEXT("The equipped transformation lost its retained physical item."); break; }
+        if (Previous && Bound && Binding.WearerEntityId==Context.EntityId &&
+            Previous->Binding.SlotId==Binding.SlotId && Previous->Item.DefinitionId==Current.DefinitionId &&
+            Previous->Item.CurrentRankId==Current.CurrentRankId && Previous->Item.QualityId==Current.QualityId &&
+            Previous->Item.EvolutionStateJson==Current.EvolutionStateJson &&
+            Previous->Item.DurabilityStateJson==Current.DurabilityStateJson) continue;
+        NeedsRefresh=true;
+    }
+    if (!Error.IsEmpty())
+    { AssetStatus=Error; UE_LOG(LogTemp,Warning,TEXT("Equipped model presentation remains pending: %s"),*Error); return; }
+    if (!NeedsRefresh) return;
+    // The established resolver reads the actual current DefinitionId. Its
+    // optional asset runtime owns target source authentication and residency.
+    TGuardValue<bool> CompleteAssets(bRequireCompleteEquipmentAssets,true);
+    if (!Refresh(Error)) AssetStatus=Error;
+    if (!AssetStatus.IsEmpty()) UE_LOG(LogTemp,Warning,TEXT("Equipped model presentation: %s"),*AssetStatus);
 }
 
 void UOGCanonicalCharacterPresentation::SetVisualResolver(FOGCharacterVisualResolver Resolver)
@@ -320,6 +381,38 @@ void UOGCanonicalCharacterPresentation::ApplyBinding(const FOGCharacterVisualBin
     const bool SubstituteBody = bPrivacyPresentation && Binding.bSubstituteBodyForPrivacy;
     const auto& BodyRef = SubstituteBody ? Binding.PrivacyBody : Binding.Body;
     USkeletalMesh* Body = Cast<USkeletalMesh>(Load(BodyRef, BodyKey));
+    if (bRequireCompleteEquipmentAssets)
+    {
+        // A committed model change must not drop the previous actual parts or
+        // their source holds while the authored replacement is unavailable.
+        bool Complete=(!Binding.AnimationClass.AssetPath.IsValid() || AnimationClass) &&
+            (!BodyRef.AssetPath.IsValid() || Body);
+        TSet<int32> Slots;
+        for (const auto& Entry:Binding.Materials) Slots.Add(Entry.Key);
+        for (const auto& Entry:Binding.PrivacyMaterials) Slots.Add(Entry.Key);
+        for (const int32 Slot:Slots)
+        {
+            const auto* Privacy=bPrivacyPresentation?Binding.PrivacyMaterials.Find(Slot):nullptr;
+            const auto* Ref=Privacy?Privacy:Binding.Materials.Find(Slot); FString Key;
+            if (Ref && Ref->AssetPath.IsValid() && !Cast<UMaterialInterface>(Load(*Ref,Key))) Complete=false;
+        }
+        TSet<FName> PartIds;
+        const auto* TargetBody=Body?Body:BoundMesh->GetSkeletalMeshAsset();
+        const FName TargetFamily=Binding.RigFamily.IsNone()?CurrentRigFamily:Binding.RigFamily;
+        for (const auto& Part:Binding.Parts)
+        {
+            const auto& Ref=bPrivacyPresentation && Part.bSubstituteForPrivacy?Part.PrivacyAsset:Part.Asset;
+            FString Key; UObject* Asset=Load(Ref,Key);
+            if (Part.PartId.IsNone() || PartIds.Contains(Part.PartId) ||
+                (!Cast<USkeletalMesh>(Asset) && !Cast<UStaticMesh>(Asset))) Complete=false;
+            if (!Part.RigFamily.IsNone() && Part.RigFamily!=TargetFamily) Complete=false;
+            if (const auto* Mesh=Cast<USkeletalMesh>(Asset); Mesh && Part.bUseLeaderPose &&
+                (!TargetBody || !Mesh->GetSkeleton() || Mesh->GetSkeleton()!=TargetBody->GetSkeleton())) Complete=false;
+            PartIds.Add(Part.PartId);
+        }
+        if (!Complete)
+        { AssetStatus+=TEXT(" Authored target equipment assets unavailable or incompatible; previous physical presentation and source holds retained."); return; }
+    }
     if (SubstituteBody && !Body)
     {
         AssetStatus += TEXT(" Privacy body unavailable; current exact body retained with material masking.");
@@ -581,10 +674,16 @@ void UOGCanonicalCharacterPresentation::ClearBinding()
     OptionalAssets.Reset();
     OptionalAssetStore = nullptr;
     OptionalAssetHost = nullptr;
+    ProjectionStore = nullptr;
     DefaultResolverStore = nullptr;
     DefaultResolverHost = nullptr;
-    if (BoundCore.IsValid()) BoundCore->OnCanonicalRuntimeReleasing.Remove(ReleaseHandle);
+    if (BoundCore.IsValid())
+    {
+        BoundCore->OnCanonicalRuntimeReleasing.Remove(ReleaseHandle);
+        BoundCore->OnCanonicalWorldEventsCommitted.Remove(EquipmentChangeHandle);
+    }
     ReleaseHandle.Reset();
+    EquipmentChangeHandle.Reset();
     BoundCore.Reset();
     Projection = FOGFoundationCharacterProjection();
     Context = FOGFoundationCharacterContext();

@@ -96,7 +96,7 @@ TSet<FString> ObservedFieldReferences(const FOGDefinitionAssetEntry& Entry,UData
     // do not recursively construct the observed field or its rule sources.
     TArray<FOGContentId> Ids;
     if (const auto* Field=Cast<UOGNativeCombatFieldDefinition>(Asset))
-        Field->Specification.RecipientCondition.CollectFieldReferences(Ids);
+        Field->Specification.CollectFieldReferences(Ids);
     if (const auto* Effect=Cast<UOGNativeCombatEffect>(Asset))
         for (const auto& Rule:Effect->Specification.Rules)
         { Rule.Condition.CollectFieldReferences(Ids); Rule.RedirectRecipientCondition.CollectFieldReferences(Ids); }

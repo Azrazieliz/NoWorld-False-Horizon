@@ -7,13 +7,14 @@ bool UOGEquipmentDevelopmentDefinition::ValidateDefinition_Implementation(FStrin
 {
     if (!Super::ValidateDefinition_Implementation(Error)) return false;
     if (System!=SystemId() || OriginalSourceReference.TrimStartAndEnd().IsEmpty() || !ObjectId.IsValid() ||
+        (!ResultObjectId.IsEmpty() && (!ResultObjectId.IsValid() || ResultObjectId==ObjectId)) ||
         (!RequiredStageId.IsEmpty() && !RequiredStageId.IsValid()) || !ResultStageId.IsValid() ||
         static_cast<uint8>(Kind)>static_cast<uint8>(EOGEquipmentDevelopmentKind::Recognition) ||
         static_cast<uint8>(SourceWitness)>static_cast<uint8>(EOGEquipmentDevelopmentWitness::Owner) ||
         static_cast<uint8>(AffinityWith)>static_cast<uint8>(EOGEquipmentDevelopmentWitness::Owner) ||
         MinimumAffinity<0 || (!RequiredAffinityMilestoneId.IsEmpty() && !RequiredAffinityMilestoneId.IsValid()) ||
         ((MinimumAffinity>0 || !RequiredAffinityMilestoneId.IsEmpty()) && AffinityWith==EOGEquipmentDevelopmentWitness::Item) ||
-        (RequiredStageId==ResultStageId && AddBehaviors.IsEmpty() && RemoveBehaviors.IsEmpty() && BestowedName.IsEmpty()))
+        (ResultObjectId.IsEmpty() && RequiredStageId==ResultStageId && AddBehaviors.IsEmpty() && RemoveBehaviors.IsEmpty() && BestowedName.IsEmpty()))
     { Error=TEXT("Equipment evolution needs a sourced physical identity and an actual authored stage, function or recognition change."); return false; }
     if (!FOGStrategicRuleExecution::ValidatePredicate(RequirementsJson,Error)) return false;
     TSet<int32> Inputs;
@@ -60,22 +61,27 @@ void UOGEquipmentDevelopmentDefinition::CollectRequiredDefinitions(TArray<FOGDef
 {
     Super::CollectRequiredDefinitions(Out);
     FOGDefinitionReference Object; Object.System=TEXT("object"); Object.Id=ObjectId; Out.Add(Object);
+    if (ResultObjectId.IsValid()) { Object.Id=ResultObjectId; Out.Add(Object); }
     Out.Append(AddBehaviors);
     for (const auto& Id:RemoveBehaviors)
     { FOGDefinitionReference Ref; Ref.System=TEXT("equipment_behavior"); Ref.Id=Id; Out.Add(Ref); }
 }
 bool UOGEquipmentDevelopmentDefinition::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
 {
-    if (!Cast<UOGObjectDefinition>(Resolve(TEXT("object"),ObjectId)))
-    { Error=TEXT("Item evolution requires its installed physical object definition."); return false; }
-    TArray<FOGContentId> Ids;
-    for (const auto& Ref:AddBehaviors) Ids.Add(Ref.Id);
-    Ids.Append(RemoveBehaviors);
-    for (const auto& Id:Ids)
+    if (!Cast<UOGObjectDefinition>(Resolve(TEXT("object"),ObjectId)) ||
+        !Cast<UOGObjectDefinition>(Resolve(TEXT("object"),ResultModel())))
+    { Error=TEXT("Item evolution requires both actual installed physical object models."); return false; }
+    for (const auto& Ref:AddBehaviors)
+    {
+        const auto* Behavior=Cast<UOGEquipmentBehaviorDefinition>(Resolve(TEXT("equipment_behavior"),Ref.Id));
+        if (!Behavior || Behavior->ObjectId!=ResultModel() || !Behavior->bRequiresDevelopmentGrant)
+        { Error=TEXT("An earned function must be an individually activated behavior for the exact resulting object model."); return false; }
+    }
+    for (const auto& Id:RemoveBehaviors)
     {
         const auto* Behavior=Cast<UOGEquipmentBehaviorDefinition>(Resolve(TEXT("equipment_behavior"),Id));
         if (!Behavior || Behavior->ObjectId!=ObjectId || !Behavior->bRequiresDevelopmentGrant)
-        { Error=TEXT("An earned function must be an individually activated behavior for this exact object model."); return false; }
+        { Error=TEXT("A removed function must belong to the actual prior object model and require its earned activation."); return false; }
     }
     return true;
 }

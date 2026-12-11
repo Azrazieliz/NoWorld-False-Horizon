@@ -10,9 +10,43 @@ class AActor;
 UENUM(BlueprintType)
 enum class EOGNativeFieldRecipients : uint8 { All, Allies, Enemies, Owner };
 
+UENUM(BlueprintType)
+enum class EOGNativeFieldVolumeComposition : uint8 { Any, All };
+
+/** Composition applies to actual body-overlap predicates. An exclusion removes
+ * a body that overlaps that volume; this is not an invented mesh CSG result. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGNativeFieldVolumeSpecification
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ComponentName;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bExclude=false;
+};
+
+UENUM(BlueprintType)
+enum class EOGNativeFieldShape : uint8 { Sphere, Box, Capsule };
+
+/** Exact physical query retained with the canonical field. Dimensions are the
+ * scaled native query radius, box extents, or capsule radius/half-height. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGNativeFieldVolumeWitness
+{
+    GENERATED_BODY()
+    UPROPERTY(BlueprintReadOnly) FName ComponentName;
+    UPROPERTY(BlueprintReadOnly) EOGNativeFieldShape Shape=EOGNativeFieldShape::Sphere;
+    UPROPERTY(BlueprintReadOnly) FTransform Transform;
+    UPROPERTY(BlueprintReadOnly) FVector Dimensions=FVector::ZeroVector;
+    UPROPERTY(BlueprintReadOnly) uint8 ObjectChannel=0;
+    UPROPERTY(BlueprintReadOnly) TArray<uint8> CollisionResponses;
+    UPROPERTY(BlueprintReadOnly) TArray<FOGEntityId> Members;
+    bool Validate(FString& Error) const;
+    bool MatchesQueryShape(const FOGNativeFieldVolumeWitness& Other) const;
+    bool MatchesPhysicalQuery(const FOGNativeFieldVolumeWitness& Other) const;
+};
+
 /** A sourced field combines an actual native volume/presentation with the same
  * stat and Authority grammar used by other combat powers. Geometry is provided
- * by the authored actor's named primitive; no universal radius is inferred. */
+ * by the authored actor's named primitives; no universal radius is inferred. */
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGNativeCombatFieldSpecification
 {
@@ -20,7 +54,11 @@ struct OFFLINEGAME_API FOGNativeCombatFieldSpecification
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId FieldId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString OriginalSourceReference;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TSoftClassPtr<AActor> PresentationClass;
+    /** Existing single-volume sources retain their exact interpretation. Set
+     * this OR GeometryVolumes, never both. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName GeometryComponentName;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeFieldVolumeSpecification> GeometryVolumes;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeFieldVolumeComposition GeometryComposition=EOGNativeFieldVolumeComposition::Any;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName AnchorSocket;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FTransform RelativeTransform;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bFollowAnchor=true;
@@ -38,6 +76,14 @@ struct OFFLINEGAME_API FOGNativeCombatFieldSpecification
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bIncludeReserves=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeFieldRecipients Recipients=EOGNativeFieldRecipients::All;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGNativeMechanicalCondition RecipientCondition;
+    /** Opt-in mechanical interception also requires a real blocking contact
+     * with one of this actor's included native volumes. Condition source is
+     * the field owner; condition target is the projectile's original owner.
+     * A nonmatching collision retains its authored physical disposition; this
+     * mechanical predicate does not silently make solid geometry permeable. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bInterceptProjectiles=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeFieldRecipients ProjectileSources=EOGNativeFieldRecipients::All;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGNativeMechanicalCondition ProjectileCondition;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> StatEffects;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> RuleEffects;
     /** Explicitly permits a field whose mechanics are its authored native
@@ -49,7 +95,11 @@ struct OFFLINEGAME_API FOGNativeCombatFieldSpecification
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName OverlapPolicy=TEXT("exclusive");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGRulePriority Priority;
     bool Validate(FString& Error) const;
+    void GetGeometryVolumes(TArray<FOGNativeFieldVolumeSpecification>& Out) const;
+    void CollectConditionEffectReferences(TArray<FOGContentId>& Out) const;
     void CollectFieldReferences(TArray<FOGContentId>& Out) const;
+    bool RequiresCapabilities() const;
+    bool RequiresSpatialWitnesses() const;
     bool operator==(const FOGNativeCombatFieldSpecification& Other) const;
 };
 
@@ -92,4 +142,9 @@ struct OFFLINEGAME_API FOGNativeFieldInstance
     UPROPERTY(BlueprintReadOnly) int64 NextWorldPulseMilliseconds=-1;
     UPROPERTY(BlueprintReadOnly) TArray<FOGEntityId> Members;
     UPROPERTY(BlueprintReadOnly) TArray<FOGEntityId> EffectiveMembers;
+    /** Older single-volume checkpoints have no rows. Their actual volume is
+     * rebound during recovery; compound definitions always require all rows. */
+    UPROPERTY(BlueprintReadOnly) TArray<FOGNativeFieldVolumeWitness> GeometryWitnesses;
+    bool ValidateGeometryWitnesses(const FOGNativeCombatFieldSpecification& Specification,FString& Error) const;
+    bool MatchesGeometryWitnesses(const FOGNativeFieldInstance& Other) const;
 };

@@ -15,6 +15,7 @@
 #include "Effects/OGNativeCombatEffect.h"
 #include "World/OGDomainPowerExecution.h"
 #include "World/OGStrategicRuleExecution.h"
+#include "World/OGEquipmentGameplayService.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -173,6 +174,8 @@ bool UOGGameCoreSubsystem::ReconcileOwnedActionBaseline(FOGTurnBattle& Candidate
     TSharedPtr<FJsonObject> Payload; FString Battle;
     const bool Accepted=Previous.EventType==TEXT("combat.encounter_started") ||
         Previous.EventType==TEXT("combat.native_fields_observed") || Previous.EventType==TEXT("combat.earned_kits_admitted") ||
+        Previous.EventType==TEXT("combat.world_projectile_launched") || Previous.EventType==TEXT("combat.world_projectile_contact") ||
+        Previous.EventType==TEXT("combat.world_projectile_retired") ||
         Previous.EventType==TEXT("combat.turn_action_resolved") || Previous.EventType==TEXT("combat.ruler_command") ||
         Previous.EventType==TEXT("combat.world_mode_changed") || Previous.EventType==TEXT("combat.world_cast_started") ||
         Previous.EventType==TEXT("combat.world_impact_resolved") || Previous.EventType==TEXT("combat.world_cast_cancelled") ||
@@ -242,6 +245,9 @@ bool UOGGameCoreSubsystem::PinEncounterDefinitions(const FOGTurnBattle& Battle,
     const auto& State=Battle.GetState();
     TMap<FOGContentId,FOGSynthesizedSkillProjection> Synthesized;
     TMap<FOGContentId,FOGEntityId> SynthesisOwners;
+    TMap<FOGContentId,FOGNativeAbilityDefinition> SynthesizedAbilities;
+    TMap<FOGContentId,FOGEntityId> DerivedAbilityOwners;
+    TSet<FOGContentId> AdmittedSynthesizedPassives;
     if (!PinDeclared(TEXT("encounter"),State.EncounterDefinitionId)) return false;
     const auto* Plan=State.EncounterDefinitionId.IsValid()?
         Cast<UOGNativeEncounterDefinition>(Resolve(TEXT("encounter"),State.EncounterDefinitionId)):nullptr;
@@ -280,16 +286,39 @@ bool UOGGameCoreSubsystem::PinEncounterDefinitions(const FOGTurnBattle& Battle,
                 for (const auto& Ref:Effective.Resources) if (!PinDeclared(Ref.System,Ref.Id)) return false;
                 for (const auto& Derived:Effective.Synthesized)
                 {
-                    if (const auto* Existing=Synthesized.Find(Derived.Ability.SkillId))
+                    const auto& Skill=Derived.GetSkillId();
+                    if (const auto* Existing=Synthesized.Find(Skill))
                     {
-                        if (SynthesisOwners.FindRef(Derived.Ability.SkillId)!=Unit.UnitEntityId ||
-                            !(Existing->Ability==Derived.Ability) || Existing->bHasWorldAbility!=Derived.bHasWorldAbility ||
+                        if (SynthesisOwners.FindRef(Skill)!=Unit.UnitEntityId || Existing->Role!=Derived.Role ||
+                            !(Existing->Ability==Derived.Ability) ||
+                            !FOGNativePassiveSpecification::StaticStruct()->CompareScriptStruct(&Existing->Passive,&Derived.Passive,0) ||
+                            Existing->ReactionAbilities!=Derived.ReactionAbilities || Existing->bHasWorldAbility!=Derived.bHasWorldAbility ||
                             (Derived.bHasWorldAbility && !FOGWorldAbilitySpecification::StaticStruct()->CompareScriptStruct(
                                 &Existing->WorldAbility,&Derived.WorldAbility,0)))
                         { Error=TEXT("Retained invented skill identity has conflicting owner or immutable mechanics."); return false; }
                     }
                     else
-                    { Synthesized.Add(Derived.Ability.SkillId,Derived); SynthesisOwners.Add(Derived.Ability.SkillId,Unit.UnitEntityId); }
+                    { Synthesized.Add(Skill,Derived); SynthesisOwners.Add(Skill,Unit.UnitEntityId); }
+                    if (Derived.IsPassive() && Snapshot.SkillSet.PassiveSkills.Contains(Skill)) AdmittedSynthesizedPassives.Add(Skill);
+                    const auto RetainAbility=[&](const FOGNativeAbilityDefinition& Ability)
+                    {
+                        if (const auto* Previous=SynthesizedAbilities.Find(Ability.SkillId); Previous && !(*Previous==Ability))
+                        { Error=TEXT("Retained inventions disagree about one exact reaction executor."); return false; }
+                        if (auto* Asset=Cast<UOGNativeCombatAbility>(Resolve(TEXT("ability"),Ability.SkillId)))
+                        {
+                            if (!Asset->ValidateInstalled(Error) || !(Asset->Definition==Ability))
+                            { if (Error.IsEmpty()) Error=TEXT("An invented passive's retained installed reaction changed."); return false; }
+                        }
+                        else
+                        {
+                            if (const auto* Owner=DerivedAbilityOwners.Find(Ability.SkillId); Owner && *Owner!=Unit.UnitEntityId)
+                            { Error=TEXT("A derived reaction executor cannot borrow another individual's invention proof."); return false; }
+                            DerivedAbilityOwners.Add(Ability.SkillId,Unit.UnitEntityId);
+                        }
+                        SynthesizedAbilities.Add(Ability.SkillId,Ability); return true;
+                    };
+                    if (!Derived.IsPassive() && !RetainAbility(Derived.Ability)) return false;
+                    for (const auto& Reaction:Derived.ReactionAbilities) if (!RetainAbility(Reaction)) return false;
                 }
                 return true;
             };
@@ -328,18 +357,43 @@ bool UOGGameCoreSubsystem::PinEncounterDefinitions(const FOGTurnBattle& Battle,
     {
         const auto& Accepted=Pair.Value;
         auto* Asset=Cast<UOGNativeCombatPassive>(Resolve(TEXT("passive"),Accepted.PassiveSkillId));
+        const auto* Derived=Synthesized.Find(Accepted.PassiveSkillId);
+        const auto* Specification=Derived && Derived->IsPassive()?&Derived->Passive:Asset?&Asset->Specification:nullptr;
         const auto* Unit=State.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Accepted.OwnerUnitId;});
-        bool ProvenOwner=Asset && Unit && Asset->Specification.MatchesSource(*Unit);
-        if (!ProvenOwner && Asset && Unit)
+        if (Derived && (!Derived->IsPassive() || Asset || SynthesisOwners.FindRef(Accepted.PassiveSkillId)!=Accepted.OwnerUnitId))
+        { Error=TEXT("An admitted invented passive has conflicting installed or individual ownership authority."); return false; }
+        bool ProvenOwner=Specification && Unit && Specification->MatchesSource(*Unit);
+        if (!ProvenOwner && Specification && Unit)
             if (const auto* History=Battle.NativeKitAdmissionHistory.Find(Unit->UnitEntityId))
                 for (const auto& Admission:*History)
                 { auto Historical=*Unit; Historical.SkillSet=Admission.Skills;
-                  if (Asset->Specification.MatchesSource(Historical)) { ProvenOwner=true; break; } }
-        if (!Asset || !Unit || !ProvenOwner ||
-            !Asset->Specification.Triggers.ContainsByPredicate([&](const auto& Rule)
+                  if (Specification->MatchesSource(Historical)) { ProvenOwner=true; break; } }
+        if (!Specification || !Unit || !ProvenOwner ||
+            !Specification->Triggers.ContainsByPredicate([&](const auto& Rule)
                 { return FOGNativePassiveTrigger::StaticStruct()->CompareScriptStruct(&Rule,&Accepted.Rule,0); }))
-        { Error=TEXT("Accepted native passive no longer matches its installed authored rule."); return false; }
-        if (!PinAsset(TEXT("passive"),Accepted.PassiveSkillId,Asset)) return false;
+        { Error=TEXT("Accepted native passive no longer matches its exact installed or earned rule."); return false; }
+        if (Asset && !PinAsset(TEXT("passive"),Accepted.PassiveSkillId,Asset)) return false;
+    }
+    for (const auto& Skill:AdmittedSynthesizedPassives)
+    {
+        const auto& Derived=Synthesized.FindChecked(Skill); const auto OwnerId=SynthesisOwners.FindChecked(Skill);
+        const auto* Owner=State.Units.FindByPredicate([&](const auto& Unit){return Unit.UnitEntityId==OwnerId;});
+        for (const auto& Rule:Derived.Passive.Triggers)
+        {
+            const auto* Accepted=Battle.NativePassiveRules.Find(FOGTurnBattle::NativePassiveKey(OwnerId,Rule.Trigger.TriggerId));
+            if (!Owner || !Accepted || Accepted->OwnerUnitId!=OwnerId || Accepted->PassiveSkillId!=Skill ||
+                !FOGNativePassiveTrigger::StaticStruct()->CompareScriptStruct(&Accepted->Rule,&Rule,0))
+            { Error=TEXT("An earned passive checkpoint is missing one of its exact original trigger bindings."); return false; }
+            for (const auto& Action:Rule.Trigger.ActionIds)
+                if (!Battle.HasAdmittedReactionExecutor(*Owner,Rule,Action))
+                { Error=TEXT("An earned passive checkpoint lost its exact retained reaction executor."); return false; }
+        }
+        TArray<FOGDefinitionReference> Required; Derived.Passive.CollectRequiredDefinitions(Required);
+        for (const auto& Ref:Required)
+            if ((Ref.System==TEXT("effect") && !Battle.NativeEffectDefinitions.Contains(Ref.Id)) ||
+                (Ref.System==UOGNativeCombatFieldDefinition::SystemId() && !Battle.NativeFieldDefinitions.Contains(Ref.Id)) ||
+                (Ref.System==TEXT("combat_resource") && !Battle.NativeResourceSpecifications.Contains(FOGTurnBattle::NativePassiveKey(OwnerId,Ref.Id))))
+            { Error=TEXT("An earned passive checkpoint lost its exact condition definition or resource."); return false; }
     }
     for (const auto& Pair:Battle.NativeResourceSpecifications)
     {
@@ -370,11 +424,13 @@ bool UOGGameCoreSubsystem::PinEncounterDefinitions(const FOGTurnBattle& Battle,
     }
     for (const auto& Pair:Battle.NativeAbilities)
     {
-        if (const auto* Derived=Synthesized.Find(Pair.Value.SkillId))
+        if (const auto* Derived=SynthesizedAbilities.Find(Pair.Value.SkillId))
         {
-            if (!(Derived->Ability==Pair.Value) || Battle.NativeAbilityAssetPaths.Contains(Pair.Key))
+            if (!(*Derived==Pair.Value) ||
+                (DerivedAbilityOwners.Contains(Pair.Value.SkillId) && Battle.NativeAbilityAssetPaths.Contains(Pair.Key)))
             { Error=TEXT("Accepted invented mechanics differ from their immutable grammar and earned-input proof."); return false; }
-            continue; // Its exact grammar, inputs, resources and effects are pinned above.
+            if (DerivedAbilityOwners.Contains(Pair.Value.SkillId))
+                continue; // Its exact grammar, earned inputs and dependencies are pinned above.
         }
         auto* Asset=Cast<UOGNativeCombatAbility>(Resolve(TEXT("ability"),Pair.Value.SkillId));
         const auto* Direct=Battle.NativeAbilityAssetPaths.Find(Pair.Key);
@@ -412,6 +468,17 @@ bool UOGGameCoreSubsystem::PinEncounterDefinitions(const FOGTurnBattle& Battle,
                 &Pair.Value,&Asset->Specification,0))
         { Error=TEXT("Accepted World ability no longer matches its exact installed timing and geometry."); return false; }
         if (!PinAsset(TEXT("world_ability"),Pair.Key,Asset)) return false;
+    }
+    if (WorldStore)
+    {
+        // Retired deliveries still retain original practice provenance in
+        // this encounter's launch history. Recompute the cumulative closure
+        // so later kit admission/recovery cannot drop those exact sources.
+        TArray<FOGDefinitionReference> ProjectileUseSources;
+        if (!FOGEquipmentGameplayService(*WorldStore,GetOptionalPackageHost()).ReadEncounterProjectileUseSources(
+            State.BattleId,GetCanonicalWorldTick(),ProjectileUseSources,Error)) return false;
+        for (const auto& Ref:ProjectileUseSources)
+            if (!PinDeclared(Ref.System,Ref.Id)) return false;
     }
     Out=MoveTemp(Candidate); return true;
 }

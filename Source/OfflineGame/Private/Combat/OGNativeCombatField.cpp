@@ -1,18 +1,70 @@
 #include "Combat/OGNativeCombatField.h"
 #include "Effects/OGNativeCombatEffect.h"
+#include "Engine/EngineTypes.h"
+
+bool FOGNativeFieldVolumeWitness::Validate(FString& Error) const
+{
+    if (ComponentName.IsNone() || !Transform.IsValid() || Dimensions.ContainsNaN() ||
+        static_cast<uint8>(Shape)>static_cast<uint8>(EOGNativeFieldShape::Capsule) ||
+        ObjectChannel>=ECC_OverlapAll_Deprecated || CollisionResponses.Num()!=ECC_OverlapAll_Deprecated ||
+        (Shape==EOGNativeFieldShape::Sphere && (Dimensions.X<=0 || Dimensions.Y!=0 || Dimensions.Z!=0)) ||
+        (Shape==EOGNativeFieldShape::Box && Dimensions.GetMin()<=0) ||
+        (Shape==EOGNativeFieldShape::Capsule && (Dimensions.X<=0 || Dimensions.Y<Dimensions.X || Dimensions.Z!=0)))
+    { Error=TEXT("A retained field volume requires its actual finite native query shape and collision channels."); return false; }
+    for (const auto Response:CollisionResponses) if (Response>ECR_Block)
+    { Error=TEXT("A retained field volume has an invalid native collision response."); return false; }
+    FString Previous;
+    for (const auto& Member:Members)
+    {
+        const FString Key=Member.ToString();
+        if (!Member.IsValid() || (!Previous.IsEmpty() && Key<=Previous))
+        { Error=TEXT("A field volume witness requires distinct sorted canonical participants."); return false; }
+        Previous=Key;
+    }
+    return true;
+}
+bool FOGNativeFieldVolumeWitness::MatchesQueryShape(const FOGNativeFieldVolumeWitness& Other) const
+{
+    return ComponentName==Other.ComponentName && Shape==Other.Shape &&
+        Transform.Equals(Other.Transform) && Dimensions.Equals(Other.Dimensions) &&
+        ObjectChannel==Other.ObjectChannel && CollisionResponses==Other.CollisionResponses;
+}
+bool FOGNativeFieldVolumeWitness::MatchesPhysicalQuery(const FOGNativeFieldVolumeWitness& Other) const
+{ return MatchesQueryShape(Other) && Members==Other.Members; }
+
+void FOGNativeCombatFieldSpecification::GetGeometryVolumes(TArray<FOGNativeFieldVolumeSpecification>& Out) const
+{
+    Out=GeometryVolumes;
+    if (Out.IsEmpty() && !GeometryComponentName.IsNone())
+    { FOGNativeFieldVolumeSpecification Volume; Volume.ComponentName=GeometryComponentName; Out.Add(Volume); }
+}
 
 bool FOGNativeCombatFieldSpecification::Validate(FString& Error) const
 {
     if (!FieldId.IsValid() || OriginalSourceReference.TrimStartAndEnd().IsEmpty() || PresentationClass.IsNull() ||
-        GeometryComponentName.IsNone() || RelativeTransform.ContainsNaN() ||
+        (GeometryComponentName.IsNone()==GeometryVolumes.IsEmpty()) || RelativeTransform.ContainsNaN() ||
+        static_cast<uint8>(GeometryComposition)>static_cast<uint8>(EOGNativeFieldVolumeComposition::All) ||
+        (GeometryVolumes.IsEmpty() && GeometryComposition!=EOGNativeFieldVolumeComposition::Any) ||
         (TurnOwnerActions!=-1 && TurnOwnerActions<=0) ||
         (WorldDurationMilliseconds!=-1 && WorldDurationMilliseconds<=0) ||
         TurnPulseIntervalOwnerActions<0 || WorldPulseIntervalMilliseconds<0 ||
         static_cast<uint8>(Recipients)>static_cast<uint8>(EOGNativeFieldRecipients::Owner) ||
+        static_cast<uint8>(ProjectileSources)>static_cast<uint8>(EOGNativeFieldRecipients::Owner) ||
+        (!bInterceptProjectiles && (ProjectileSources!=EOGNativeFieldRecipients::All || !ProjectileCondition.Nodes.IsEmpty())) ||
         ConflictGroup.IsNone() || (OverlapPolicy!=TEXT("exclusive") && OverlapPolicy!=TEXT("additive")) ||
         !Priority.SourceRuleId.IsValid() || (bLifecycleOnly?(!StatEffects.IsEmpty() || !RuleEffects.IsEmpty()):(StatEffects.IsEmpty() && RuleEffects.IsEmpty())))
     { Error=TEXT("A field requires its real authored actor/volume, explicit clocks, recipients, mechanics and overlap authority."); return false; }
-    if (!RecipientCondition.Validate(Error)) return false;
+    TArray<FOGNativeFieldVolumeSpecification> Volumes; GetGeometryVolumes(Volumes);
+    TSet<FName> VolumeNames; bool HasInclusion=false;
+    for (const auto& Volume:Volumes)
+    {
+        if (Volume.ComponentName.IsNone() || VolumeNames.Contains(Volume.ComponentName))
+        { Error=TEXT("Compound field geometry requires distinct exact native component names."); return false; }
+        VolumeNames.Add(Volume.ComponentName); HasInclusion|=!Volume.bExclude;
+    }
+    if (!HasInclusion)
+    { Error=TEXT("Field exclusions require an authored physical inclusion volume; no unbounded complement is inferred."); return false; }
+    if (!RecipientCondition.Validate(Error) || !ProjectileCondition.Validate(Error)) return false;
     if (RecipientCondition.ContainsEffectiveFieldMembership())
     { Error=TEXT("Field recipient eligibility cannot depend on effective field membership that the same projection is resolving."); return false; }
     TSet<FOGContentId> Seen;
@@ -24,8 +76,53 @@ bool FOGNativeCombatFieldSpecification::Validate(FString& Error) const
     }
     return true;
 }
+
+bool FOGNativeFieldInstance::ValidateGeometryWitnesses(const FOGNativeCombatFieldSpecification& Specification,FString& Error) const
+{
+    if (GeometryWitnesses.IsEmpty() && Specification.GeometryVolumes.IsEmpty()) return true;
+    TArray<FOGNativeFieldVolumeSpecification> Volumes; Specification.GetGeometryVolumes(Volumes);
+    if (GeometryWitnesses.Num()!=Volumes.Num())
+    { Error=TEXT("The field lost a retained native volume query from its installed composition."); return false; }
+    TSet<FOGEntityId> Included,Excluded; bool First=true;
+    for (int32 I=0;I<Volumes.Num();++I)
+    {
+        const auto& Witness=GeometryWitnesses[I]; const auto& Volume=Volumes[I];
+        if (Witness.ComponentName!=Volume.ComponentName || !Witness.Validate(Error))
+        { if (Error.IsEmpty()) Error=TEXT("A field query differs from its exact installed volume component."); return false; }
+        if (Volume.bExclude)
+        { for (const auto& Member:Witness.Members) Excluded.Add(Member); continue; }
+        if (First || Specification.GeometryComposition==EOGNativeFieldVolumeComposition::Any)
+        { for (const auto& Member:Witness.Members) Included.Add(Member); }
+        else
+        {
+            for (auto It=Included.CreateIterator();It;++It)
+                if (!Witness.Members.Contains(*It)) It.RemoveCurrent();
+        }
+        First=false;
+    }
+    TArray<FOGEntityId> Expected;
+    for (const auto& Member:Included) if (!Excluded.Contains(Member)) Expected.Add(Member);
+    Expected.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    if (First || Expected!=Members)
+    { Error=TEXT("Field membership differs from its exact authored composition of physical volume observations."); return false; }
+    return true;
+}
+
+bool FOGNativeFieldInstance::MatchesGeometryWitnesses(const FOGNativeFieldInstance& Other) const
+{
+    if (GeometryWitnesses.Num()!=Other.GeometryWitnesses.Num()) return false;
+    for (int32 I=0;I<GeometryWitnesses.Num();++I)
+        if (!GeometryWitnesses[I].MatchesPhysicalQuery(Other.GeometryWitnesses[I])) return false;
+    return true;
+}
 void FOGNativeCombatFieldSpecification::CollectFieldReferences(TArray<FOGContentId>& Out) const
-{ RecipientCondition.CollectFieldReferences(Out); }
+{ RecipientCondition.CollectFieldReferences(Out); ProjectileCondition.CollectFieldReferences(Out); }
+void FOGNativeCombatFieldSpecification::CollectConditionEffectReferences(TArray<FOGContentId>& Out) const
+{ RecipientCondition.CollectEffectReferences(Out); ProjectileCondition.CollectEffectReferences(Out); }
+bool FOGNativeCombatFieldSpecification::RequiresCapabilities() const
+{ return RecipientCondition.RequiresCapabilities() || ProjectileCondition.RequiresCapabilities(); }
+bool FOGNativeCombatFieldSpecification::RequiresSpatialWitnesses() const
+{ return RecipientCondition.RequiresSpatialWitnesses() || ProjectileCondition.RequiresSpatialWitnesses(); }
 bool FOGNativeCombatFieldSpecification::operator==(const FOGNativeCombatFieldSpecification& Other) const
 { return StaticStruct()->CompareScriptStruct(this,&Other,0); }
 bool UOGNativeCombatFieldDefinition::ValidateDefinition_Implementation(FString& Error) const
@@ -37,7 +134,7 @@ bool UOGNativeCombatFieldDefinition::ValidateDefinition_Implementation(FString& 
 void UOGNativeCombatFieldDefinition::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
 {
     Super::CollectRequiredDefinitions(Out); Out.Append(Specification.StatEffects); Out.Append(Specification.RuleEffects);
-    TArray<FOGContentId> Conditions; Specification.RecipientCondition.CollectEffectReferences(Conditions);
+    TArray<FOGContentId> Conditions; Specification.CollectConditionEffectReferences(Conditions);
     for (const auto& Id:Conditions) { FOGDefinitionReference Ref; Ref.System=TEXT("effect"); Ref.Id=Id; Out.Add(Ref); }
     TArray<FOGContentId> Fields; Specification.CollectFieldReferences(Fields);
     for (const auto& Id:Fields) { FOGDefinitionReference Ref; Ref.System=SystemId(); Ref.Id=Id; Out.Add(Ref); }

@@ -280,6 +280,7 @@ bool FOGInventoryEquipmentService::ReadVerifiedProficiency(const FOGEntityId& Ow
             LexToString(ExactValue)!=Value || ExactValue!=Out.ProficiencyValue ||
             !Payload->TryGetStringField(TEXT("proficiency_grade_id"),Stage) || FOGContentId(Stage)!=Out.GradeId)
         { Error=TEXT("Combat equipment proficiency differs from its actual committed use."); return false; }
+        if (!FOGEquipmentGameplayService(Store).VerifyProjectilePracticeReceipt(Event,Error)) return false;
         return true;
     }
     // Old proficiency and independent authorized grants lack a PracticeReceiptKey.

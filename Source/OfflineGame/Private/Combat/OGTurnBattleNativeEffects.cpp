@@ -265,7 +265,10 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
     I.EffectId=D.Effect.EffectId; I.SourceUnitId=Action.SourceUnitId; I.SourceSkillId=Action.SkillId;
     I.ClockUnitId=D.Clock==EOGNativeEffectClock::SourceActions?Action.SourceUnitId:TargetId;
     I.AppliedAtOwnerAction=NativeOwnerActions.FindRef(I.ClockUnitId);
-    if (Action.InterruptPriority==0 && I.ClockUnitId==Action.SourceUnitId)
+    const auto* DeliverySource=FindUnit(Action.SourceUnitId);
+    const bool FinishedDelivery=DeliverySource && HasNativeProjectileProof(*DeliverySource,Action.SkillId) &&
+        NativeProjectileProof.GetValue().CastId==Action.ActionId && WorldDeliveryRoots.Contains(Action.ActionId);
+    if (Action.InterruptPriority==0 && I.ClockUnitId==Action.SourceUnitId && !FinishedDelivery)
     {
         if (I.AppliedAtOwnerAction==MAX_int64) { Error=TEXT("Effect application clock exhausted."); return false; }
         ++I.AppliedAtOwnerAction; // The applying ordinary action never consumes its own new duration.

@@ -30,6 +30,11 @@ bool ObjectField(const TSharedPtr<FJsonObject>& Root,const TCHAR* Field,TSharedP
 { const TSharedPtr<FJsonObject>* Value=nullptr; if (!Root || !Root->TryGetObjectField(Field,Value) || !Value || !Value->IsValid()) return false; Out=*Value; return true; }
 FOGDefinitionReference Reference(FName System,const FOGContentId& Value)
 { FOGDefinitionReference Ref; Ref.System=System; Ref.Id=Value; return Ref; }
+void AddSource(TArray<FOGDefinitionReference>& Sources,const FOGDefinitionReference& Ref)
+{
+    if (!Sources.ContainsByPredicate([&](const auto& Value)
+        {return Value.System==Ref.System && Value.Id==Ref.Id && Value.MinimumVersion==Ref.MinimumVersion;})) Sources.Add(Ref);
+}
 TSharedPtr<FJsonObject> RefJson(const FOGDefinitionReference& Ref)
 {
     auto Value=MakeShared<FJsonObject>(); Value->SetStringField(TEXT("system"),Ref.System.ToString());
@@ -81,7 +86,10 @@ TSharedPtr<FJsonObject> Contract(const UOGEquipmentDevelopmentDefinition& Rule)
     for (const auto& Ref:Rule.AddBehaviors) Added.Add(MakeShared<FJsonValueObject>(RefJson(Ref)));
     for (const auto& Ref:Rule.RemoveBehaviors) Removed.Add(MakeShared<FJsonValueString>(Ref.ToString()));
     Value->SetArrayField(TEXT("source_types"),Types); Value->SetArrayField(TEXT("constituents"),Inputs); Value->SetArrayField(TEXT("skills"),Skills);
-    Value->SetArrayField(TEXT("add_behaviors"),Added); Value->SetArrayField(TEXT("remove_behaviors"),Removed); return Value;
+    Value->SetArrayField(TEXT("add_behaviors"),Added); Value->SetArrayField(TEXT("remove_behaviors"),Removed);
+    // Keep the exact historical same-model contract unchanged.
+    if (Rule.ResultObjectId.IsValid()) Value->SetStringField(TEXT("result_object_id"),Rule.ResultObjectId.ToString());
+    return Value;
 }
 UOGEquipmentDevelopmentDefinition* Definition(const UOGObjectActionDefinition& Action,FString& Error)
 {
@@ -94,6 +102,35 @@ UOGEquipmentDevelopmentDefinition* Definition(const UOGObjectActionDefinition& A
         !Rule->ValidateResolvedReferences([&](FName System,const FOGContentId& Ref){return Library->Resolve(System,Ref);},Error))
     { if (Error.IsEmpty()) Error=TEXT("Equipment evolution requires its exact installed item mechanic and executing recipe."); return nullptr; }
     return Rule;
+}
+bool RetainedBehaviorsMatch(const FOGEquipmentDevelopmentProjection& Prior,
+    const UOGEquipmentDevelopmentDefinition& Rule,FString& Reason)
+{
+    auto* Library=UOGDefinitionLibrary::Get();
+    for (const auto& Grant:Prior.Behaviors)
+    {
+        if (Rule.RemoveBehaviors.Contains(Grant.Behavior.Id)) continue;
+        const auto* Behavior=Library?Cast<UOGEquipmentBehaviorDefinition>(Library->Resolve(Grant.Behavior.System,Grant.Behavior.Id)):nullptr;
+        if (!Behavior || Behavior->ObjectId!=Rule.ResultModel() || !Behavior->bRequiresDevelopmentGrant)
+        { Reason=TEXT("The target model cannot retain this earned function; its installed transformation must explicitly remove it and author any replacement."); return false; }
+    }
+    return true;
+}
+bool ModelTransitionProof(IOGWorldStore& Store,const UOGEquipmentDevelopmentDefinition& Rule,
+    const FOGContentId& Original,FOGOptionalPackageHost* Host,TSharedPtr<FJsonObject>& Out,FString& Error)
+{
+    auto* Library=UOGDefinitionLibrary::Get();
+    auto* Before=Library?Cast<UOGObjectDefinition>(Library->Resolve(TEXT("object"),Rule.ObjectId)):nullptr;
+    auto* After=Library?Cast<UOGObjectDefinition>(Library->Resolve(TEXT("object"),Rule.ResultModel())):nullptr;
+    TSharedPtr<FJsonObject> BeforeSource,AfterSource;
+    if (!Before || !After || !Before->ValidateDefinition(Error) || !After->ValidateDefinition(Error) ||
+        !FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Before,Host,BeforeSource,Error) ||
+        !FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*After,Host,AfterSource,Error))
+    { if (Error.IsEmpty()) Error=TEXT("The transformation needs the exact installed source and destination models."); return false; }
+    Out=MakeShared<FJsonObject>(); Out->SetStringField(TEXT("original_object_id"),Original.ToString());
+    Out->SetStringField(TEXT("object_before"),Rule.ObjectId.ToString()); Out->SetStringField(TEXT("object_after"),Rule.ResultModel().ToString());
+    Out->SetObjectField(TEXT("before_provenance"),BeforeSource); Out->SetObjectField(TEXT("after_provenance"),AfterSource);
+    return true;
 }
 FOGEntityId Witness(EOGEquipmentDevelopmentWitness Which,const FOGItemInstanceRecord& Item,
     const FOGEntityId& Performer,const FOGEntityId& Wearer)
@@ -125,10 +162,36 @@ TSharedPtr<FJsonObject> Result(const FOGEquipmentDevelopmentProjection& Prior,co
         auto Row=RefJson(Grant.Behavior); Row->SetStringField(TEXT("receipt_id"),Grant.ReceiptId.ToString());
         Rows.Add(MakeShared<FJsonValueObject>(Row));
     }
-    Value->SetArrayField(TEXT("behaviors"),Rows); return Value;
+    Value->SetArrayField(TEXT("behaviors"),Rows);
+    if (Rule.ResultObjectId.IsValid()) Value->SetStringField(TEXT("object_id"),Rule.ResultObjectId.ToString());
+    return Value;
 }
 bool ReadInternal(IOGWorldStore&,const FOGItemInstanceRecord&,int64,FOGEquipmentDevelopmentProjection&,
     TSet<FOGEntityId>&,FString&,FOGOptionalPackageHost*);
+bool MatchHistory(const FOGItemInstanceRecord& Item,const FOGEquipmentDevelopmentProjection& Projection,FString& Error)
+{
+    TSharedPtr<FJsonObject> History;
+    if (!Parse(Item.HistoryStateJson,History,Error)) return false;
+    const auto Matches=[&](const TCHAR* Field,const TArray<FOGEntityId>& Receipts)
+    {
+        if (!History->HasField(Field)) return true;
+        const TArray<TSharedPtr<FJsonValue>>* Values=nullptr;
+        if (!History->TryGetArrayField(Field,Values) || Values->Num()!=Receipts.Num()) return false;
+        for (int32 Index=0;Index<Receipts.Num();++Index)
+            if (!(*Values)[Index] || (*Values)[Index]->Type!=EJson::String || (*Values)[Index]->AsString()!=Receipts[Index].ToString()) return false;
+        return true;
+    };
+    FString Original;
+    if (!Matches(TEXT("development_receipts"),Projection.DevelopmentReceipts) ||
+        !Matches(TEXT("model_transformation_receipts"),Projection.ModelTransformationReceipts) ||
+        (History->HasField(TEXT("last_development_receipt_id")) && Id(History,TEXT("last_development_receipt_id"))!=Projection.ReceiptId) ||
+        (History->HasField(TEXT("last_model_transformation_receipt_id")) &&
+            (Projection.ModelTransformationReceipts.IsEmpty() || Id(History,TEXT("last_model_transformation_receipt_id"))!=Projection.ModelTransformationReceipts.Last())) ||
+        (History->HasField(TEXT("original_object_id")) &&
+            (!History->TryGetStringField(TEXT("original_object_id"),Original) || FOGContentId(Original)!=Projection.OriginalObjectId)))
+    { Error=TEXT("The item's retained original model and development history differ from its actual immutable lineage."); return false; }
+    return true;
+}
 bool ReadReceipt(IOGWorldStore& Store,const FOGEntityId& ItemId,const FOGEntityId& ReceiptId,int64 Tick,
     FOGEquipmentDevelopmentProjection& Out,TSharedPtr<FJsonObject>& SavedResult,TSet<FOGEntityId>& Stack,
     FString& Error,FOGOptionalPackageHost* Host)
@@ -164,9 +227,15 @@ bool ReadReceipt(IOGWorldStore& Store,const FOGEntityId& ItemId,const FOGEntityI
     { Error=TEXT("Item development requires the exact source revisions that earned its retained functions."); return false; }
     FOGItemInstanceRecord Before,Actual;
     if (!ReadItem(BeforeJson,Before) || Before.ItemId!=ItemId || Before.DefinitionId!=Rule->ObjectId || Before.CreatedWorldTick>Event.WorldTick ||
-        !Store.TryReadItemInstance(ItemId,Found,Actual,Error) || !Found || Actual.DefinitionId!=Before.DefinitionId ||
+        !Store.TryReadItemInstance(ItemId,Found,Actual,Error) || !Found ||
         Actual.CreatedWorldTick!=Before.CreatedWorldTick)
     { if (Error.IsEmpty()) Error=TEXT("The item development receipt belongs to a different physical instance."); return false; }
+    FOGWorldEvent Parent; TSharedPtr<FJsonObject> ParentPayload,ParentChange;
+    if (!Store.TryReadWorldEvent(Id(Payload,TEXT("object_action_receipt_id")),Found,Parent,Error) || !Found ||
+        !Event.RelatedEntities.Contains(Parent.EventId) || !Parse(Parent.PayloadJson,ParentPayload,Error) ||
+        !ObjectField(ParentPayload,TEXT("item_development"),ParentChange) || Json(ParentChange)!=Json(Payload) ||
+        !FOGEquipmentDevelopmentService::VerifyActionReceipt(Store,Parent,Error))
+    { if (Error.IsEmpty()) Error=TEXT("The earned item development has no matching settled parent operation."); return false; }
     if (!Rule->AcceptedSourceEventTypes.IsEmpty())
     {
         FOGWorldEvent Source; TSharedPtr<FJsonObject> SourcePayload,RecordedSource; int64 SourceTick=0; FString SourceType;
@@ -182,9 +251,26 @@ bool ReadReceipt(IOGWorldStore& Store,const FOGEntityId& ItemId,const FOGEntityI
     }
     FOGEquipmentDevelopmentProjection Prior;
     if (!ReadInternal(Store,Before,Event.WorldTick,Prior,Stack,Error,Host)) return false;
-    if (Prior.StageId!=Rule->RequiredStageId || Json(Result(Prior,*Rule,ReceiptId))!=Json(SavedResult))
+    if (Prior.StageId!=Rule->RequiredStageId || Prior.ObjectId!=Before.DefinitionId ||
+        Json(Result(Prior,*Rule,ReceiptId))!=Json(SavedResult) || !RetainedBehaviorsMatch(Prior,*Rule,Error))
     { Error=TEXT("The actual item result does not follow its retained prior stage and authored operation."); return false; }
-    Out=Prior; Out.StageId=Rule->ResultStageId; Out.ReceiptId=ReceiptId;
+    if (Rule->ResultObjectId.IsValid())
+    {
+        TSharedPtr<FJsonObject> SavedTransition,Transition; FString From,To,Original;
+        if (!ObjectField(Proof,TEXT("model_transition"),SavedTransition) ||
+            !ModelTransitionProof(Store,*Rule,Prior.OriginalObjectId,Host,Transition,Error) || Json(SavedTransition)!=Json(Transition) ||
+            !Payload->TryGetStringField(TEXT("object_before"),From) || FOGContentId(From)!=Rule->ObjectId ||
+            !Payload->TryGetStringField(TEXT("object_after"),To) || FOGContentId(To)!=Rule->ResultObjectId ||
+            !Payload->TryGetStringField(TEXT("original_object_id"),Original) || FOGContentId(Original)!=Prior.OriginalObjectId)
+        { if (Error.IsEmpty()) Error=TEXT("The transformed item lacks its exact original and from/to model source witnesses."); return false; }
+    }
+    Out=Prior; Out.ObjectId=Rule->ResultModel(); Out.StageId=Rule->ResultStageId; Out.ReceiptId=ReceiptId;
+    Out.DevelopmentReceipts.Add(ReceiptId);
+    if (Rule->ResultObjectId.IsValid()) Out.ModelTransformationReceipts.Add(ReceiptId);
+    AddSource(Out.Sources,Reference(Rule->System,Rule->DefinitionId));
+    AddSource(Out.Sources,Reference(Action->System,Action->DefinitionId));
+    AddSource(Out.Sources,Reference(TEXT("object"),Before.DefinitionId));
+    AddSource(Out.Sources,Reference(TEXT("object"),Out.ObjectId));
     if (!Rule->BestowedName.IsEmpty()) Out.BestowedName=Rule->BestowedName;
     Out.Behaviors.RemoveAll([&](const auto& Grant){return Rule->RemoveBehaviors.Contains(Grant.Behavior.Id);});
     for (const auto& Ref:Rule->AddBehaviors)
@@ -199,16 +285,18 @@ bool ReadReceipt(IOGWorldStore& Store,const FOGEntityId& ItemId,const FOGEntityI
 bool ReadInternal(IOGWorldStore& Store,const FOGItemInstanceRecord& Item,int64 Tick,
     FOGEquipmentDevelopmentProjection& Out,TSet<FOGEntityId>& Stack,FString& Error,FOGOptionalPackageHost* Host)
 {
-    Out={}; TSharedPtr<FJsonObject> Evolution,Claim;
+    Out={}; Out.OriginalObjectId=Item.DefinitionId; Out.ObjectId=Item.DefinitionId;
+    AddSource(Out.Sources,Reference(TEXT("object"),Item.DefinitionId));
+    TSharedPtr<FJsonObject> Evolution,Claim;
     if (Tick<0 || !Parse(Item.EvolutionStateJson,Evolution,Error)) return false;
-    if (!Evolution->HasField(TEXT("earned_development"))) return true;
+    if (!Evolution->HasField(TEXT("earned_development"))) return MatchHistory(Item,Out,Error);
     if (!ObjectField(Evolution,TEXT("earned_development"),Claim))
     { Error=TEXT("The individual item development claim is malformed."); return false; }
     TSharedPtr<FJsonObject> Saved;
     if (!ReadReceipt(Store,Item.ItemId,Id(Claim,TEXT("receipt_id")),Tick,Out,Saved,Stack,Error,Host)) return false;
-    if (Json(Saved)!=Json(Claim))
+    if (Json(Saved)!=Json(Claim) || Out.ObjectId!=Item.DefinitionId)
     { Error=TEXT("The current item stage or functions do not match their actual producer receipt."); return false; }
-    return true;
+    return MatchHistory(Item,Out,Error);
 }
 }
 
@@ -259,6 +347,18 @@ bool FOGEquipmentDevelopmentService::VerifyActionReceipt(const IOGWorldStore& St
     { Error=TEXT("The item evolution is missing its actual physical settlement."); return false; }
     auto A=MakeShared<FJsonObject>(),B=MakeShared<FJsonObject>(); A->SetArrayField(TEXT("rows"),*Physical); B->SetArrayField(TEXT("rows"),*Settled);
     if (Json(A)!=Json(B)) { Error=TEXT("The item's retained constituents differ from the actual recipe settlement."); return false; }
+    if (Change->HasField(TEXT("object_after")))
+    {
+        FString From,To,ParentFrom,ParentTo; TSharedPtr<FJsonObject> Proof,Before,ResultJson;
+        FOGItemInstanceRecord Item;
+        if (!Change->TryGetStringField(TEXT("object_before"),From) || !Change->TryGetStringField(TEXT("object_after"),To) ||
+            !Root->TryGetStringField(TEXT("object_before"),ParentFrom) || !Root->TryGetStringField(TEXT("object_after"),ParentTo) ||
+            From!=ParentFrom || To!=ParentTo || From==To || !FOGContentId(To).IsValid() ||
+            !ObjectField(Change,TEXT("qualification"),Proof) || !ObjectField(Proof,TEXT("subject_before"),Before) ||
+            !ReadItem(Before,Item) || Item.ItemId!=Development.PrimaryEntity || Item.DefinitionId!=FOGContentId(From) ||
+            !ObjectField(Change,TEXT("result"),ResultJson) || !ResultJson->TryGetStringField(TEXT("object_id"),ParentTo) || ParentTo!=To)
+        { Error=TEXT("The recipe and item lineage disagree on the actual model transformation."); return false; }
+    }
     return true;
 }
 
@@ -273,6 +373,55 @@ bool FOGEquipmentDevelopmentService::ReadBehaviorAtReceipt(IOGWorldStore& Store,
     OutSources=Grant->Sources; return true;
 }
 
+bool FOGEquipmentDevelopmentService::ReadModelAtAdmission(IOGWorldStore& Store,const FOGItemInstanceRecord& Item,
+    int64 AdmissionTick,int64 CurrentTick,const FOGEntityId* AdmittedDevelopment,FOGContentId& OutModel,
+    TArray<FOGDefinitionReference>& OutSources,FString& Error,FOGOptionalPackageHost* Host)
+{
+    OutModel={}; OutSources.Reset();
+    if (AdmissionTick<Item.CreatedWorldTick || CurrentTick<AdmissionTick)
+    { Error=TEXT("An equipment model admission must fall within this actual item's history."); return false; }
+    FOGEquipmentDevelopmentProjection Current;
+    if (!Read(Store,Item,CurrentTick,Current,Error,Host)) return false;
+    // Read has proved this entire linked chain, including the immutable parent
+    // settlements and each installed revision. Walk its original item snapshots
+    // to select the admitted state without treating current DefinitionId as old authority.
+    auto Snapshot=Item; int64 NextTick=CurrentTick;
+    TSet<FOGEntityId> Seen;
+    for (;;)
+    {
+        TSharedPtr<FJsonObject> Evolution,Claim;
+        if (!Parse(Snapshot.EvolutionStateJson,Evolution,Error)) return false;
+        if (!Evolution->HasField(TEXT("earned_development")))
+        {
+            if ((AdmittedDevelopment && AdmittedDevelopment->IsValid()) || AdmissionTick>NextTick)
+            { Error=TEXT("The saved equipment model does not name an actual admission state in this item's lineage."); return false; }
+            OutModel=Snapshot.DefinitionId; OutSources=Current.Sources; return true;
+        }
+        if (!ObjectField(Evolution,TEXT("earned_development"),Claim)) return false;
+        const auto Receipt=Id(Claim,TEXT("receipt_id")); bool Found=false;
+        FOGWorldEvent Event; FOGItemInstanceRecord Before; TSharedPtr<FJsonObject> Payload,Proof,BeforeJson;
+        if (!Receipt.IsValid() || Seen.Contains(Receipt) || !Store.TryReadWorldEvent(Receipt,Found,Event,Error) || !Found ||
+            !Parse(Event.PayloadJson,Payload,Error) || !ObjectField(Payload,TEXT("qualification"),Proof) ||
+            !ObjectField(Proof,TEXT("subject_before"),BeforeJson) || !ReadItem(BeforeJson,Before))
+        { if (Error.IsEmpty()) Error=TEXT("The retained equipment admission lost its exact model lineage."); return false; }
+        Seen.Add(Receipt);
+        if (AdmittedDevelopment && Receipt==*AdmittedDevelopment)
+        {
+            if (Event.WorldTick>AdmissionTick || AdmissionTick>NextTick)
+            { Error=TEXT("The saved equipment model receipt was not current at its admission tick."); return false; }
+            OutModel=Snapshot.DefinitionId; OutSources=Current.Sources; return true;
+        }
+        if (!AdmittedDevelopment)
+        {
+            if (Event.WorldTick<AdmissionTick)
+            { OutModel=Snapshot.DefinitionId; OutSources=Current.Sources; return true; }
+            if (Event.WorldTick==AdmissionTick && Snapshot.DefinitionId!=Before.DefinitionId)
+            { Error=TEXT("This legacy equipment admission shares a tick with a model transformation and lacks an exact model receipt witness."); return false; }
+        }
+        NextTick=Event.WorldTick; Snapshot=MoveTemp(Before);
+    }
+}
+
 bool FOGEquipmentDevelopmentService::Qualify(IOGWorldStore& Store,const UOGObjectActionDefinition& Action,
     const FOGObjectActionPreview& Preview,int64 Tick,bool& Qualified,TSharedPtr<FJsonObject>& Proof,FString& Reason,FString& Error)
 {
@@ -284,7 +433,13 @@ bool FOGEquipmentDevelopmentService::Qualify(IOGWorldStore& Store,const UOGObjec
     const auto& Item=Preview.SubjectBefore; FOGEquipmentDevelopmentProjection Prior;
     if (!Read(Store,Item,Tick,Prior,Error)) return false;
     if (Prior.StageId!=Rule->RequiredStageId) return Missing(TEXT("The item has not earned this evolution's exact prior stage."));
+    if (Item.DefinitionId!=Rule->ObjectId || Preview.EnhancedObjectId!=Rule->ResultModel())
+    { Error=TEXT("The reviewed transformation does not select its exact authored source and destination models."); return false; }
     const auto& Context=Preview.Context;
+    bool Available=false; FString CustodyReason;
+    if (!FOGPhysicalItemStack::ReadCustodyAvailability(Store,Item,Available,CustodyReason,Error,Context.ExecutionProjectId)) return false;
+    if (!Available) return Missing(CustodyReason);
+    if (!RetainedBehaviorsMatch(Prior,*Rule,Reason)) return true;
     const auto Performer=Context.CraftingManifestationId.IsValid()?Context.CraftingManifestationId:
         Context.InteractorEntityId.IsValid()?Context.InteractorEntityId:Context.RulerId;
     bool Bound=false; FOGEquipmentBindingRecord Binding;
@@ -384,7 +539,7 @@ bool FOGEquipmentDevelopmentService::Qualify(IOGWorldStore& Store,const UOGObjec
     for (const auto& Removed:Rule->RemoveBehaviors)
         if (!Prior.Behaviors.ContainsByPredicate([&](const auto& Grant){return Grant.Behavior.Id==Removed;}))
             return Missing(TEXT("The item has not earned a function this evolution explicitly replaces."));
-    if (Prior.StageId==Rule->ResultStageId && Rule->RemoveBehaviors.IsEmpty() &&
+    if (Rule->ResultObjectId.IsEmpty() && Prior.StageId==Rule->ResultStageId && Rule->RemoveBehaviors.IsEmpty() &&
         (Rule->BestowedName.IsEmpty() || Rule->BestowedName.EqualTo(Prior.BestowedName)) &&
         !Rule->AddBehaviors.ContainsByPredicate([&](const auto& Ref){return !Prior.Behaviors.ContainsByPredicate([&](const auto& Grant){return Grant.Behavior.Id==Ref.Id;});}))
         return Missing(TEXT("This individual item already retains the authored result."));
@@ -393,6 +548,12 @@ bool FOGEquipmentDevelopmentService::Qualify(IOGWorldStore& Store,const UOGObjec
         !FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,const_cast<UOGObjectActionDefinition&>(Action),nullptr,ActionProvenance,Error)) return false;
     Proof->SetObjectField(TEXT("profile_contract"),Contract(*Rule)); Proof->SetObjectField(TEXT("definition_provenance"),Provenance);
     Proof->SetObjectField(TEXT("action_provenance"),ActionProvenance); Proof->SetStringField(TEXT("action_fingerprint"),Action.Fingerprint());
+    if (Rule->ResultObjectId.IsValid())
+    {
+        TSharedPtr<FJsonObject> Transition;
+        if (!ModelTransitionProof(Store,*Rule,Prior.OriginalObjectId,nullptr,Transition,Error)) return false;
+        Proof->SetObjectField(TEXT("model_transition"),Transition);
+    }
     Proof->SetArrayField(TEXT("constituents"),Constituents); Proof->SetArrayField(TEXT("imprinted_skills"),Skills);
     Proof->SetObjectField(TEXT("canonical_evidence"),Rules.Evidence); Qualified=true; return true;
 }
@@ -405,10 +566,13 @@ bool FOGEquipmentDevelopmentService::Apply(IOGWorldStore& Store,const UOGObjectA
     Change.Reset(); auto* Rule=Definition(Action,Error); TSharedPtr<FJsonObject> Before;
     if (!Store.IsWriteTransactionActive() || !Rule || !ParentReceipt.IsValid() || !Preview.ItemDevelopmentProof ||
         !ObjectField(Preview.ItemDevelopmentProof,TEXT("subject_before"),Before) || Json(Before)!=Json(ItemJson(Preview.SubjectBefore)) ||
-        Subject.ItemId!=Preview.SubjectBefore.ItemId || Subject.DefinitionId!=Preview.SubjectBefore.DefinitionId)
+        Subject.ItemId!=Preview.SubjectBefore.ItemId || Subject.DefinitionId!=Preview.SubjectBefore.DefinitionId ||
+        Subject.OwnerEntityId!=Preview.SubjectBefore.OwnerEntityId || Subject.CreatedWorldTick!=Preview.SubjectBefore.CreatedWorldTick ||
+        Subject.DurabilityStateJson!=Preview.SubjectBefore.DurabilityStateJson || Preview.EnhancedObjectId!=Rule->ResultModel())
     { if (Error.IsEmpty()) Error=TEXT("Item evolution must be committed by its qualified physical recipe transaction."); return false; }
     FOGEquipmentDevelopmentProjection Prior;
     if (!Read(Store,Preview.SubjectBefore,Tick,Prior,Error)) return false;
+    if (!RetainedBehaviorsMatch(Prior,*Rule,Error)) return false;
     const auto ReceiptId=Stable(TEXT("item_development:")+ParentReceipt.ToString()+TEXT(":")+Subject.ItemId.ToString());
     auto Final=Result(Prior,*Rule,ReceiptId);
     Change=MakeShared<FJsonObject>(); Change->SetStringField(TEXT("schema"),TEXT("noworld.item_development.v1"));
@@ -425,6 +589,12 @@ bool FOGEquipmentDevelopmentService::Apply(IOGWorldStore& Store,const UOGObjectA
     Change->SetArrayField(TEXT("wallet_settlements"),Wallets);
     Change->SetStringField(TEXT("rank_before"),Preview.SubjectBefore.CurrentRankId.ToString()); Change->SetStringField(TEXT("rank_after"),Subject.CurrentRankId.ToString());
     Change->SetStringField(TEXT("quality_before"),Preview.SubjectBefore.QualityId.ToString()); Change->SetStringField(TEXT("quality_after"),Subject.QualityId.ToString());
+    if (Rule->ResultObjectId.IsValid())
+    {
+        Change->SetStringField(TEXT("original_object_id"),Prior.OriginalObjectId.ToString());
+        Change->SetStringField(TEXT("object_before"),Subject.DefinitionId.ToString());
+        Change->SetStringField(TEXT("object_after"),Rule->ResultObjectId.ToString());
+    }
     FOGWorldEvent Event; Event.EventId=ReceiptId; Event.EventType=TEXT("item.development_applied"); Event.PrimaryEntity=Subject.ItemId;
     Event.WorldTick=Tick; Event.bChronicleEligible=true; Event.RelatedEntities={ParentReceipt,Subject.OwnerEntityId};
     if (Preview.Context.SourceEventId.IsValid()) Event.RelatedEntities.AddUnique(Preview.Context.SourceEventId);
@@ -438,5 +608,19 @@ bool FOGEquipmentDevelopmentService::Apply(IOGWorldStore& Store,const UOGObjectA
     TArray<TSharedPtr<FJsonValue>> Receipts; const TArray<TSharedPtr<FJsonValue>>* Previous=nullptr;
     if (History->TryGetArrayField(TEXT("development_receipts"),Previous)) Receipts=*Previous;
     Receipts.Add(MakeShared<FJsonValueString>(ReceiptId.ToString())); History->SetArrayField(TEXT("development_receipts"),Receipts);
-    History->SetStringField(TEXT("last_development_receipt_id"),ReceiptId.ToString()); Subject.HistoryStateJson=Json(History); return true;
+    History->SetStringField(TEXT("last_development_receipt_id"),ReceiptId.ToString());
+    if (Rule->ResultObjectId.IsValid())
+    {
+        FString Original;
+        if (History->HasField(TEXT("original_object_id")) &&
+            (!History->TryGetStringField(TEXT("original_object_id"),Original) || FOGContentId(Original)!=Prior.OriginalObjectId))
+        { Error=TEXT("The item retains a conflicting original model witness; transformation cannot rewrite it."); return false; }
+        History->SetStringField(TEXT("original_object_id"),Prior.OriginalObjectId.ToString());
+        TArray<TSharedPtr<FJsonValue>> Models; const TArray<TSharedPtr<FJsonValue>>* PreviousModels=nullptr;
+        if (History->TryGetArrayField(TEXT("model_transformation_receipts"),PreviousModels)) Models=*PreviousModels;
+        Models.Add(MakeShared<FJsonValueString>(ReceiptId.ToString())); History->SetArrayField(TEXT("model_transformation_receipts"),Models);
+        History->SetStringField(TEXT("last_model_transformation_receipt_id"),ReceiptId.ToString());
+        Subject.DefinitionId=Rule->ResultObjectId;
+    }
+    Subject.HistoryStateJson=Json(History); return true;
 }

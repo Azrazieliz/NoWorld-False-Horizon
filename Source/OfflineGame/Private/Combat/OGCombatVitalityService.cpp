@@ -19,6 +19,7 @@ bool IsCombatReceipt(FName Type)
 {
     return Type==TEXT("combat.encounter_started") || Type==TEXT("combat.turn_action_resolved") || Type==TEXT("combat.native_fields_observed") ||
         Type==TEXT("combat.earned_kits_admitted") ||
+        Type==TEXT("combat.world_projectile_launched") || Type==TEXT("combat.world_projectile_contact") || Type==TEXT("combat.world_projectile_retired") ||
         Type==TEXT("combat.world_mode_changed") || Type==TEXT("combat.world_cast_started") ||
         Type==TEXT("combat.world_impact_resolved") || Type==TEXT("combat.world_cast_cancelled") ||
         (Type==TEXT("combat.world_clock_advanced") || Type==TEXT("combat.world_party_configured") || Type==TEXT("combat.world_party_switched") || Type==TEXT("combat.world_withdrawal_changed")) || Type==TEXT("combat.ruler_command");
@@ -164,6 +165,7 @@ bool ValidateSavedReceipt(IOGWorldStore& Store,const FOGStoredCombatVitality& Sa
     const bool Opening=Event.EventType==TEXT("combat.encounter_started");
     const bool Allowed=Opening || Event.EventType==TEXT("combat.turn_action_resolved") || Event.EventType==TEXT("combat.native_fields_observed") ||
         Event.EventType==TEXT("combat.earned_kits_admitted") ||
+        Event.EventType==TEXT("combat.world_projectile_launched") || Event.EventType==TEXT("combat.world_projectile_contact") || Event.EventType==TEXT("combat.world_projectile_retired") ||
         Event.EventType==TEXT("combat.world_mode_changed") || Event.EventType==TEXT("combat.world_cast_started") ||
         Event.EventType==TEXT("combat.world_impact_resolved") || Event.EventType==TEXT("combat.world_cast_cancelled") ||
         (Event.EventType==TEXT("combat.world_clock_advanced") || Event.EventType==TEXT("combat.world_party_configured") || Event.EventType==TEXT("combat.world_party_switched") || Event.EventType==TEXT("combat.world_withdrawal_changed")) || Event.EventType==TEXT("combat.ruler_command");
@@ -675,6 +677,7 @@ bool FOGCombatVitalityService::Commit(const FOGTurnBattleState& Before,const FOG
     const bool Opening=Receipt.EventType==TEXT("combat.encounter_started");
     const bool Allowed=Opening || Receipt.EventType==TEXT("combat.turn_action_resolved") || Receipt.EventType==TEXT("combat.native_fields_observed") ||
         Receipt.EventType==TEXT("combat.earned_kits_admitted") ||
+        Receipt.EventType==TEXT("combat.world_projectile_launched") || Receipt.EventType==TEXT("combat.world_projectile_contact") || Receipt.EventType==TEXT("combat.world_projectile_retired") ||
         Receipt.EventType==TEXT("combat.world_mode_changed") || Receipt.EventType==TEXT("combat.world_cast_started") ||
         Receipt.EventType==TEXT("combat.world_impact_resolved") || Receipt.EventType==TEXT("combat.world_cast_cancelled") ||
         (Receipt.EventType==TEXT("combat.world_clock_advanced") || Receipt.EventType==TEXT("combat.world_party_configured") || Receipt.EventType==TEXT("combat.world_party_switched") || Receipt.EventType==TEXT("combat.world_withdrawal_changed")) || Receipt.EventType==TEXT("combat.ruler_command");

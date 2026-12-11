@@ -5,6 +5,9 @@
 #include "Effects/OGTriggerDefinition.h"
 #include "OGNativeCombatPassive.generated.h"
 
+struct FOGNativeAbilityDefinition;
+using FOGNativePassiveAbilityResolver=TFunction<const FOGNativeAbilityDefinition*(const FOGContentId&)>;
+
 UENUM(BlueprintType)
 enum class EOGNativeReactionTarget : uint8
 { Owner, EventSource, EventTarget, FirstEnemy, LowestHealthEnemy, LowestHealthAlly, RedirectRecipient, FieldOwner, FieldParticipant, FieldAnchor };
@@ -46,6 +49,11 @@ struct OFFLINEGAME_API FOGNativePassiveSpecification
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativePassiveTrigger> Triggers;
     bool Validate(FString& Error) const;
     bool MatchesSource(const FOGCombatUnitState& Unit) const;
+    void CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const;
+    /** Derived, receipt-backed actions use the same reference and trigger
+     * evidence checks as installed passive assets. */
+    bool ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error,
+        const FOGNativePassiveAbilityResolver& ResolveAbility={}) const;
 };
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGNativePassiveBinding

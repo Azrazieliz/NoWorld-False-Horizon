@@ -18,10 +18,15 @@ struct OFFLINEGAME_API FOGEquipmentDevelopmentGrant
 
 struct OFFLINEGAME_API FOGEquipmentDevelopmentProjection
 {
+    FOGContentId OriginalObjectId;
+    FOGContentId ObjectId;
     FOGContentId StageId;
     FOGEntityId ReceiptId;
     FText BestowedName;
     TArray<FOGEquipmentDevelopmentGrant> Behaviors;
+    TArray<FOGDefinitionReference> Sources;
+    TArray<FOGEntityId> DevelopmentReceipts;
+    TArray<FOGEntityId> ModelTransformationReceipts;
 };
 
 /** Item state and lineage stay in the existing instance and immutable object
@@ -43,6 +48,13 @@ public:
     static bool ReadBehaviorAtReceipt(IOGWorldStore& Store,const FOGEntityId& Item,
         const FOGContentId& Behavior,const FOGEntityId& Receipt,int64 Tick,
         TArray<FOGDefinitionReference>& OutSources,FString& Error,FOGOptionalPackageHost* Host=nullptr);
+    /** Exact saved development identifies a model even when multiple changes
+     * share a tick. An empty pointed-to ID means the original, undeveloped item;
+     * nullptr permits legacy tick-only recovery only when its model is certain. */
+    static bool ReadModelAtAdmission(IOGWorldStore& Store,const FOGItemInstanceRecord& Item,
+        int64 AdmissionTick,int64 CurrentTick,const FOGEntityId* AdmittedDevelopment,
+        FOGContentId& OutModel,TArray<FOGDefinitionReference>& OutSources,FString& Error,
+        FOGOptionalPackageHost* Host=nullptr);
 private:
     friend class FOGObjectActionService;
     static bool Apply(IOGWorldStore& Store,const UOGObjectActionDefinition& Action,

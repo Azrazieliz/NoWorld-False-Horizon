@@ -80,6 +80,13 @@ bool DecodeRules(const FJsonObject& Object, const TCHAR* Field, bool bLegacy, TA
             }
         }
         if ((*RuleObject)->HasField(TEXT("committed_skill")) && !(*RuleObject)->TryGetStringField(TEXT("committed_skill"),Rule.CommittedSkill.Value)) return false;
+        if ((*RuleObject)->HasField(TEXT("commitment_scope")))
+        {
+            int32 Scope=0;
+            if (!ReadInteger(**RuleObject,TEXT("commitment_scope"),0,
+                static_cast<int32>(EOGPlayerTurnCommitmentScope::CastsAndIndependentDeliveries),Scope)) return false;
+            Rule.CommitmentScope=static_cast<EOGPlayerTurnCommitmentScope>(Scope);
+        }
         if ((*RuleObject)->HasField(TEXT("minimum_other_ally_commitments")) &&
             !ReadInteger(**RuleObject,TEXT("minimum_other_ally_commitments"),0,MAX_int32,Rule.MinimumOtherAllyCommitments)) return false;
         if ((*RuleObject)->HasField(TEXT("maximum_other_ally_commitments")) &&
@@ -179,6 +186,8 @@ TArray<TSharedPtr<FJsonValue>> EncodeRules(const TArray<FOGPlayerTurnRule>& Rule
         }
         Object->SetArrayField(TEXT("group_conditions"),MoveTemp(Groups));
         Object->SetStringField(TEXT("committed_skill"),Rule.CommittedSkill.ToString());
+        if (Rule.CommitmentScope!=EOGPlayerTurnCommitmentScope::ActiveCasts)
+            Object->SetNumberField(TEXT("commitment_scope"),static_cast<uint8>(Rule.CommitmentScope));
         Object->SetNumberField(TEXT("minimum_other_ally_commitments"),Rule.MinimumOtherAllyCommitments);
         Object->SetNumberField(TEXT("maximum_other_ally_commitments"),Rule.MaximumOtherAllyCommitments);
         Items.Add(MakeShared<FJsonValueObject>(Object));

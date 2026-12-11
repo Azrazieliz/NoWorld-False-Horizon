@@ -98,6 +98,29 @@ bool UOGGameCoreSubsystem::AttachCanonicalCombatEvidence(const FOGTurnBattle& Ca
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Payload) || !Payload)
     { Error=TEXT("Cannot extend the actual action receipt."); return false; }
     Payload->SetNumberField(TEXT("combat_receipt_chain_version"),1);
+    TArray<FOGWorldProjectileView> ProjectileViews; Candidate.GetWorldProjectiles(ProjectileViews);
+    TArray<TSharedPtr<FJsonValue>> ProjectileRows;
+    const auto Coordinates=[](const FVector& Value)
+    { return TArray<TSharedPtr<FJsonValue>>{MakeShared<FJsonValueNumber>(Value.X),
+        MakeShared<FJsonValueNumber>(Value.Y),MakeShared<FJsonValueNumber>(Value.Z)}; };
+    for (const auto& Projectile:ProjectileViews)
+    {
+        auto Row=MakeShared<FJsonObject>();
+        Row->SetStringField(TEXT("projectile_id"),Projectile.ProjectileId.ToString());
+        Row->SetStringField(TEXT("cast_id"),Projectile.CastId.ToString());
+        Row->SetStringField(TEXT("source_unit_id"),Projectile.SourceUnitId.ToString());
+        Row->SetStringField(TEXT("skill_id"),Projectile.SkillId.ToString());
+        Row->SetStringField(TEXT("accepted_version_id"),Projectile.AcceptedVersion.ToString());
+        Row->SetStringField(TEXT("accepted_native_ability_key"),Projectile.AcceptedAbilityKey);
+        Row->SetNumberField(TEXT("step_index"),Projectile.StepIndex);
+        Row->SetStringField(TEXT("launched_at_ms_exact"),LexToString(Projectile.LaunchedAtMilliseconds));
+        Row->SetStringField(TEXT("expires_at_ms_exact"),LexToString(Projectile.ExpiresAtMilliseconds));
+        Row->SetStringField(TEXT("launch_sequence_exact"),LexToString(Projectile.LaunchSequence));
+        Row->SetArrayField(TEXT("launch_origin"),Coordinates(Projectile.LaunchOrigin));
+        Row->SetArrayField(TEXT("launch_direction"),Coordinates(Projectile.LaunchDirection));
+        ProjectileRows.Add(MakeShared<FJsonValueObject>(Row));
+    }
+    Payload->SetArrayField(TEXT("active_world_projectiles"),MoveTemp(ProjectileRows));
     if (Event.EventType==TEXT("combat.encounter_started"))
     {
         if (Event.EventId!=FOGCombatActionJournal::EncounterOpeningReceiptId(Candidate.GetState().BattleId))

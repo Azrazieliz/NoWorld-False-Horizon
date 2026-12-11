@@ -30,13 +30,16 @@ struct OFFLINEGAME_API FOGEquipmentFunction
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> Resources;
 };
 
-/** Only an actual completed source action earns this progression. Amounts and
+/** Only an actual completed source action or explicitly selected accepted
+ * independent-projectile contact earns this progression. Amounts and
  * milestones are authored per item/method; no universal wear or affinity curve. */
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGEquipmentPracticeRule
 {
     GENERATED_BODY()
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName RuleId;
+    /** Delayed contact uses combat.world_projectile_contact explicitly; it is
+     * never an alias for the original action, launch or ordinary World impact. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> SourceEventTypes;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContentId> SourceSkillIds;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAnyCompletedSkill=false;

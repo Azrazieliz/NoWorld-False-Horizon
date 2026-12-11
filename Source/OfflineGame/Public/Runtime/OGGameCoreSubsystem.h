@@ -32,6 +32,9 @@ struct FOGPlayerProfileSettings;
 struct FOGRulerTurnCommandView;
 struct FOGPreparedEarnedKitBoundary;
 class FOGNativeBattlefieldTransaction;
+class UOGNativeWorldProjectileSubsystem;
+class AOGWorldPrototypeCharacter;
+class FJsonObject;
 
 DECLARE_MULTICAST_DELEGATE(FOGCanonicalRuntimeReleasing);
 // Presentation-only signal AFTER an authentic, successful native turn action.
@@ -304,6 +307,12 @@ public:
     }
 
 private:
+    friend class UOGNativeWorldProjectileSubsystem;
+    bool LaunchNativeWorldProjectile(UOGNativeWorldProjectileSubsystem& Owner,AOGNativeWorldProjectile& Actor,FString& Error);
+    bool ResolveNativeWorldProjectileContact(UOGNativeWorldProjectileSubsystem& Owner,AOGNativeWorldProjectile& Actor,FString& Error);
+    bool RetireNativeWorldProjectile(UOGNativeWorldProjectileSubsystem& Owner,AOGNativeWorldProjectile& Actor,FName Reason,FString& Error);
+    void CheckpointPendingNativeProjectileAfterFailure(UOGNativeWorldProjectileSubsystem& Owner,const FOGEntityId& Projectile);
+    bool bSettlingNativeProjectile=false;
     friend class UOGWorldAbilityExecutionComponent;
     bool PreviewOwnedWorldAbilityReplacement(const UOGWorldAbilityExecutionComponent& Runner,
         const FOGResolvedCombatAction& Replacement,FString& Error);
@@ -363,6 +372,7 @@ private:
         FOGWorldEvent Event;
         TArray<FOGResolvedCombatAction> Actions;
         TSharedPtr<FOGNativeBattlefieldTransaction> Fields;
+        TMap<FOGEntityId,TWeakObjectPtr<AOGWorldPrototypeCharacter>> PerfectDodgeBodies;
         TWeakObjectPtr<UOGWorldAbilityExecutionComponent> DeferredRunner;
         FOGEntityId DeferredCast;
         bool bRecoveryRefreshRequired=false;
@@ -371,7 +381,8 @@ private:
     TOptional<FPendingNativeCombatPublication> PendingNativeCombatPublication;
     bool RequireNativeCombatHandoffReady(FString& Error) const;
     void QueueNativeCombatPublication(const FOGWorldEvent& Event,TArray<FOGResolvedCombatAction> Actions,
-        FOGNativeBattlefieldTransaction* Fields=nullptr,bool ReleaseCompletedDefinitions=true);
+        FOGNativeBattlefieldTransaction* Fields=nullptr,bool ReleaseCompletedDefinitions=true,
+        const TMap<FOGEntityId,TWeakObjectPtr<AOGWorldPrototypeCharacter>>* PerfectDodgeBodies=nullptr);
     bool CompletePendingNativeCombatHandoff(FString& Error);
     bool RefreshNativeCombatHandoffCheckpoint(FString& Error);
     bool SettleRetainedNativeCombatHandoff(bool& RequiresCheckpoint,FString& Error);
@@ -471,9 +482,18 @@ private:
     void CaptureLiveTurnSetupWitness(const FOGEntityId& Battle,const FOGCanonicalReadStamp& Transaction,
         int64 DefinitionRevision,const FGuid& Generation,bool bAdmitted);
     FOGNativeBattleOutcome LastNativeBattleOutcome;
+    struct FNativeProjectileCommitEvidence
+    {
+        FOGWorldProjectileView Projectile;
+        TSharedPtr<FJsonObject> PhysicalWitness;
+        TSharedPtr<FJsonObject> EquipmentUse;
+        TMap<FOGEntityId,TWeakObjectPtr<AOGWorldPrototypeCharacter>> PerfectDodgeBodies;
+        bool bAcceptedBodyContact=false;
+    };
     bool ExecuteWorldCombatMutation(FName Operation,const FOGResolvedCombatAction* Cause,
         int32 StepIndex,bool PublishRootMotion,TFunctionRef<bool(FOGTurnBattle&,FString&)> Execute,FString& Error,
-        const FOGCombatPhaseTransitionWitness* PhaseWitness=nullptr);
+        const FOGCombatPhaseTransitionWitness* PhaseWitness=nullptr,
+        const FNativeProjectileCommitEvidence* ProjectileEvidence=nullptr);
     bool ResolveOwnedCombatPhaseEdge(const FOGTurnBattle& Battle,const FOGContentId& PhaseEdgeId,
         EOGCombatExecutionMode& OutMode,FString& Error,FOGCombatPhaseTransitionWitness* OutWitness=nullptr) const;
     struct FAuthoredPhaseRequest
