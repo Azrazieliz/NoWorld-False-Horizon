@@ -549,6 +549,9 @@ bool FOGOptionalNativeStorageMoveTest::RunTest(const FString&)
     TestTrue(TEXT("Interrupted move after DB commit resolves new canonical location"),
         ReopenedProvider.ResolveVerifiedInstalledFile(F.Store,InterruptedCommitted,RecoveredPath,F.Error));
     TestTrue(TEXT("New canonical bytes remain available"),FPaths::IsSamePath(RecoveredPath,InterruptedCopy));
+    TestFalse(TEXT("Interrupted receipt authenticates old bytes but does not restore current management authority"),
+        ReopenedProvider.ResolveVerifiedInstalledFile(F.Store,Original,RecoveredPath,F.Error));
+    TestTrue(TEXT("Stale location grants no management path"),RecoveredPath.IsEmpty());
     FOGContentPackageRecord Untrusted=Original;
     Untrusted.InstallUri=Source;
     TestFalse(TEXT("Transition does not authorize an arbitrary third path"),

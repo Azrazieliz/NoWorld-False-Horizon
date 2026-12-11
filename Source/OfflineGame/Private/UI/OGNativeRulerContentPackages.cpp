@@ -13,11 +13,18 @@ bool IsExternalPackage(const FOGContentPackageRecord& Record)
     return !Record.InstallUri.IsEmpty() && !Record.InstallUri.StartsWith(TEXT("embedded:"),ESearchCase::CaseSensitive);
 }
 
+bool IsPlayerVisiblePackage(const FOGContentPackageRecord& Record)
+{
+    // Installed sealed content is not disclosed by ordinary management.
+    // Technical/Director admission remains distinct from this player surface.
+    return Record.SealedState!=FName(TEXT("sealed"));
+}
+
 bool MatchesDisplayedPackage(const FOGContentPackageRecord& A,const FOGContentPackageRecord& B)
 {
     return A.PackageId==B.PackageId && A.Version==B.Version && A.ContentHash==B.ContentHash &&
         A.ManifestJson==B.ManifestJson && A.InstallUri==B.InstallUri &&
-        A.StorageClass==B.StorageClass && A.DownloadState==B.DownloadState &&
+        A.StorageClass==B.StorageClass && A.DownloadState==B.DownloadState && A.SealedState==B.SealedState &&
         A.bInstalled==B.bInstalled && A.bValidated==B.bValidated && A.bActivated==B.bActivated;
 }
 }
@@ -41,10 +48,9 @@ void UOGGate12NativeRulerWidget::BuildContentPackages(UOGGate12RulerSessionSubsy
     if (!Store->ListContentPackageRecords(Records,Error))
     { AddMessage(Content,Error,16); return; }
     Records.Sort([](const auto& A,const auto& B){return A.PackageId.ToString()<B.PackageId.ToString();});
-    if (Records.IsEmpty()) { AddMessage(Content,TEXT("No content packages registered."),16); return; }
     for (const auto& Record:Records)
     {
-        if (!Record.PackageId.IsValid()) continue;
+        if (!Record.PackageId.IsValid() || !IsPlayerVisiblePackage(Record)) continue;
         VisibleContentPackages.Add(Record.PackageId,Record);
         const FString Id=Record.PackageId.ToString();
         const bool bExternal=IsExternalPackage(Record);
@@ -70,6 +76,7 @@ void UOGGate12NativeRulerWidget::BuildContentPackages(UOGGate12RulerSessionSubsy
 #endif
         }
     }
+    if (VisibleContentPackages.IsEmpty()) AddMessage(Content,TEXT("No content packages available."),16);
 }
 
 void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Action,UOGGate12RulerSessionSubsystem& Session)
@@ -90,7 +97,7 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
     FString Error;
     if (!Store || !Store->IsOpen() || !Displayed ||
         !Store->TryReadContentPackageRecord(Id,bFound,Current,Error) || !bFound ||
-        !MatchesDisplayedPackage(*Displayed,Current) || !IsExternalPackage(Current))
+        !MatchesDisplayedPackage(*Displayed,Current) || !IsPlayerVisiblePackage(Current) || !IsExternalPackage(Current))
     {
         ContentPackageFeedback=Error.IsEmpty()?TEXT("Package review changed. Review the refreshed record before acting."):Error;
         BuildCurrentPage(); return;

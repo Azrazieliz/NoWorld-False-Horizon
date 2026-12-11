@@ -17,7 +17,6 @@
 #include "World/OGStartingRegionPresentation.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Animation/AnimSequence.h"
-#include "Animation/OGSharedMotionLibrary.h"
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Animation/OGSharedMotionSceneComponent.h"
 #include "Animation/Skeleton.h"
@@ -731,19 +730,10 @@ void UOGFoundationInteractionHost::StopSharedScene()
 void UOGFoundationInteractionHost::ApplyAnimation(const FOGEntityId& Entity, UObject* Asset)
 {
     UAnimSequence* Sequence = Cast<UAnimSequence>(Asset);
-    // Existing authored optional source-clip bindings also run through the
-    // central multi-part rig controller when their exact native source is
-    // already gameplay accepted; preserve legacy animation as fallback.
-    if (Sequence)
-        if (const UOGSharedMotionLibrary* Library =
-                FOGSharedMotionResolver::GetInstalledLibrary())
-            for (const FOGSharedMotionEntry& Entry : Library->Motions)
-                if (Entry.bApprovedForGameplay &&
-                    Entry.NativeSequence.ToSoftObjectPath().ToString() ==
-                        Sequence->GetPathName() &&
-                    PlaySharedAction(Entity, Entry.GameplayAction,
-                        Entry.GameplayContext))
-                    return;
+    // This binding names an exact loaded native asset, not a semantic search.
+    // The shared-action resolver may select another reference or derivative
+    // under the same action/context. Explicit shared bindings use that resolver
+    // separately; raw optional sequences use the existing exact mesh bridge.
     FMeshRestore* Saved = MeshRestores.Find(Entity);
     if (!Saved || !Saved->Mesh.IsValid() || !Saved->Animation.IsValid() || !Sequence ||
         !Saved->Mesh->GetSkeletalMeshAsset() ||

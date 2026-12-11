@@ -781,18 +781,33 @@ bool FOGSQLiteWorldStore::UpsertFactorLineage(
     }
 
     sqlite3_stmt* Statement = nullptr;
-    // A lineage edge points from a derived Factor to an ancestor. Follow the
-    // prospective parent's ancestry in the same statement as the write.
-    // UNION (not UNION ALL) terminates even on malformed historical cycles.
+    // A lineage edge points from a derived Factor to an ancestor. Inspect
+    // both affected retained branches before accepting new or changed evidence.
+    // UNION deduplicates reachability pairs and terminates on retained cycles.
     const char* Sql =
-        "WITH RECURSIVE ancestors(id) AS ("
-        "SELECT ?2 UNION "
+        "WITH RECURSIVE affected(id) AS ("
+        "SELECT ?1 UNION SELECT ?2 UNION "
         "SELECT l.parent_factor_instance_id FROM factor_lineage l "
-        "JOIN ancestors a ON l.child_factor_instance_id = a.id"
+        "JOIN affected a ON l.child_factor_instance_id = a.id"
+        "), retained_edges(child_id, parent_id) AS ("
+        "SELECT l.child_factor_instance_id, l.parent_factor_instance_id "
+        "FROM factor_lineage l JOIN affected a ON l.child_factor_instance_id = a.id"
+        "), reach(start_id, end_id) AS ("
+        "SELECT child_id, parent_id FROM retained_edges UNION "
+        "SELECT r.start_id, e.parent_id FROM reach r "
+        "JOIN retained_edges e ON e.child_id = r.end_id"
         ") INSERT INTO factor_lineage("
         "child_factor_instance_id, parent_factor_instance_id, relation_kind, ordinal"
         ") SELECT ?1, ?2, ?3, ?4 "
-        "WHERE NOT EXISTS (SELECT 1 FROM ancestors WHERE id = ?1) "
+        "WHERE ?1 <> ?2 "
+        "AND NOT EXISTS (SELECT 1 FROM reach "
+        "WHERE start_id = end_id OR (start_id = ?2 AND end_id = ?1)) "
+        "AND NOT EXISTS (SELECT 1 FROM retained_edges e "
+        "LEFT JOIN factor_instances child ON child.factor_instance_id = e.child_id "
+        "LEFT JOIN factor_instances parent ON parent.factor_instance_id = e.parent_id "
+        "WHERE typeof(child.acquired_world_tick) <> 'integer' "
+        "OR child.acquired_world_tick < 0 OR typeof(parent.acquired_world_tick) <> 'integer' "
+        "OR parent.acquired_world_tick < 0 OR parent.acquired_world_tick > child.acquired_world_tick) "
         "AND EXISTS (SELECT 1 FROM factor_instances child "
         "JOIN factor_instances parent ON parent.factor_instance_id = ?2 "
         "WHERE child.factor_instance_id = ?1 "
@@ -839,7 +854,7 @@ bool FOGSQLiteWorldStore::UpsertFactorLineage(
     if (!bSucceeded)
     {
         OutError = bStepped
-            ? TEXT("Factor lineage requires existing, chronologically ordered Factors and cannot introduce or retain a causal cycle.")
+            ? TEXT("Factor lineage requires existing chronologically ordered Factors and acyclic retained ancestry.")
             : LastError(TEXT("Upsert Factor lineage"));
     }
 

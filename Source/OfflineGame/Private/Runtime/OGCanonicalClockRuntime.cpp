@@ -475,14 +475,14 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
         DueActions.RemoveAll([&Completed](const FDueAction& Action) { return Completed.Contains(Action.ScheduleId); });
         if (!Save(State, LastUtcMilliseconds, OutError)) { DueActions = MoveTemp(Previous); return false; }
     }
-    Ready.Sort([](const FReady& A, const FReady& B)
+    // Equal authored keys retain the persisted due registry's registration
+    // order, including across restart. Random schedule IDs are identity only.
+    Ready.StableSort([](const FReady& A, const FReady& B)
     {
         if (A.Schedule.ScheduledStartWorldTick != B.Schedule.ScheduledStartWorldTick)
             return A.Schedule.ScheduledStartWorldTick < B.Schedule.ScheduledStartWorldTick;
-        // Content/seed provide deterministic order; stable persisted schedule is final tie break.
         if (A.Schedule.ContentId != B.Schedule.ContentId) return A.Schedule.ContentId.ToString() < B.Schedule.ContentId.ToString();
-        if (A.Schedule.ResolutionSeed != B.Schedule.ResolutionSeed) return A.Schedule.ResolutionSeed < B.Schedule.ResolutionSeed;
-        return A.Schedule.ScheduleId.ToString() < B.Schedule.ScheduleId.ToString();
+        return A.Schedule.ResolutionSeed < B.Schedule.ResolutionSeed;
     });
     int32 Processed = 0;
     for (auto& Entry : Ready)

@@ -1,10 +1,13 @@
 """Protocol-seam tests only; no Asterion runtime, acquisition, or native content."""
 import copy
 import hashlib
+import os
+import stat
 from pathlib import Path
 import tempfile
 import unittest
 from contextlib import contextmanager
+from unittest.mock import patch
 
 from asterion_content_intake import stage, digest, read_json
 
@@ -157,6 +160,40 @@ class IntakeTests(unittest.TestCase):
         self.source.write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "Source bytes"):
             self.run_stage()
+
+    def test_artifact_sync_failure_cannot_publish_candidate_receipt(self):
+        real_fsync = os.fsync
+
+        def fail_artifact_sync(fd):
+            if stat.S_ISREG(os.fstat(fd).st_mode) and not (self.out / "receipt.finalizing").exists():
+                raise OSError("test artifact durability failure")
+            return real_fsync(fd)
+
+        with patch("asterion_content_intake.os.fsync", side_effect=fail_artifact_sync):
+            with self.assertRaisesRegex(OSError, "artifact durability"):
+                self.run_stage()
+        self.assertFalse(self.out.exists())
+
+    @unittest.skipUnless(os.name == "posix", "Directory fsync is POSIX-specific")
+    def test_receipt_publication_orders_artifact_and_directory_sync(self):
+        real_fsync = os.fsync
+        observed = []
+
+        def observe(fd):
+            st = os.fstat(fd)
+            if stat.S_ISDIR(st.st_mode):
+                kind = "output" if st.st_ino == self.out.stat().st_ino else "parent"
+            else:
+                kind = "receipt" if (self.out / "receipt.finalizing").exists() else "artifact"
+            observed.append((kind, (self.out / "receipt.json").exists(), st.st_size))
+            return real_fsync(fd)
+
+        with patch("asterion_content_intake.os.fsync", side_effect=observe):
+            self.run_stage()
+        self.assertEqual([(kind, visible) for kind, visible, _ in observed],
+                         [("artifact", False), ("receipt", False), ("parent", False),
+                          ("output", False), ("output", True)])
+        self.assertEqual(observed[0][2], len(FakeLibrary().raw))
 
     def test_runtime_identity_check_failure_leaves_no_receipt(self):
         def fail():

@@ -59,6 +59,16 @@ def pinned_path(path, sha256):
     return p
 
 
+def sync_directory(path):
+    # Python's portable Windows file API cannot open directories for fsync.
+    if os.name == "posix":
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
 def key(row):
     result = (row["namespace"], row["revision"])
     require(all(isinstance(x, str) and x.strip() for x in result), "Missing exact native identity")
@@ -213,7 +223,9 @@ def stage(plan, library, trust, output, *, chunk_bytes=65536, runtime_identity=N
                         data = bytes(octets)
                         stream.write(data)
                         hashed.update(data)
-                require(hashed.hexdigest() == expected, "Exported bytes differ from native digest")
+                    require(hashed.hexdigest() == expected, "Exported bytes differ from native digest")
+                    stream.flush()
+                    os.fsync(stream.fileno())
                 artifacts.append(dict(proof, file=name))
                 exported[identity] = proof
 
@@ -259,7 +271,11 @@ def stage(plan, library, trust, output, *, chunk_bytes=65536, runtime_identity=N
             stream.write(encode(receipt) + b"\n")
             stream.flush()
             os.fsync(stream.fileno())
+        # Do not publish a durable marker before its artifact bytes and names.
+        sync_directory(output.parent)
+        sync_directory(output)
         temporary.replace(output / "receipt.json")
+        sync_directory(output)
         return receipt
     except BaseException:
         shutil.rmtree(output)

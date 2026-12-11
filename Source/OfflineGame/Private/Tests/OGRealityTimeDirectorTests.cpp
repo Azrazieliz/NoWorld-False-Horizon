@@ -48,6 +48,76 @@ FString ValidDirectorProvenance(
 }
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FOGCanonicalDueTieReplayTest,
+    "OfflineGame.Core.Clock.DueTiePreservesCanonicalRegistrationOrderAfterReopen",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FOGCanonicalDueTieReplayTest::RunTest(const FString&)
+{
+    const FString Directory = MakeRealityTimeTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory, true);
+    const FString Database = FPaths::Combine(Directory, TEXT("due-tie.db"));
+    FOGSQLiteWorldStore Store;
+    FString Error;
+    const auto Scope = FOGEntityId::NewId();
+    if (!TestTrue(TEXT("Open isolated schedule store"),
+        Store.Open(Database, Error) && PersistDirectorScope(Store, Scope, Error))) return false;
+
+    FOGCanonicalClockPolicy Policy;
+    Policy.PolicyId = TEXT("test.clock"); Policy.Version = 1; Policy.RateDenominator = 1;
+    Policy.WorldRateNumerator = 2; Policy.RulerRateNumerator = 1; Policy.OfflineRateNumerator = 1;
+    Policy.TurnLocalRateDivisor = 2; Policy.MaxDueActionsPerPump = 1;
+    Policy.CalendarId = FOGContentId(TEXT("test:calendar.clock")); Policy.LocalTicksPerDay = 1; Policy.DaysPerMonth = 1;
+    const FName Key = TEXT("test.equal_due_actions");
+    FOGWorldDirectorScheduleRequest Request;
+    Request.ContentId = FOGContentId(TEXT("test:director.equal_due"));
+    Request.EarliestStartWorldTick = Request.LatestStartWorldTick = 1;
+    Request.ResolutionSeed = 17;
+    Request.DecisionProvenanceJson = ValidDirectorProvenance(TEXT("first equal candidate"));
+    FOGWorldDirectorScheduleRecord A, B;
+    FOGWorldDirectorService Director(Store);
+    if (!TestTrue(TEXT("Schedule first equal candidate"), Director.ScheduleEligibleContent(Request, A, Error))) return false;
+    Request.DecisionProvenanceJson = ValidDirectorProvenance(TEXT("second equal candidate"));
+    if (!TestTrue(TEXT("Schedule second equal candidate"), Director.ScheduleEligibleContent(Request, B, Error))) return false;
+
+    // Register the lexical larger ID first so the previous GUID tiebreak
+    // necessarily took the opposite decision while all authored keys tie.
+    const bool bAGuidFirst = A.ScheduleId.ToString() < B.ScheduleId.ToString();
+    const FOGEntityId RegisteredFirst = bAGuidFirst ? B.ScheduleId : A.ScheduleId;
+    const FOGEntityId RegisteredSecond = bAGuidFirst ? A.ScheduleId : B.ScheduleId;
+    {
+        FOGCanonicalClockRuntime Clock(Store);
+        if (!TestTrue(TEXT("Save ordered due registry"), Clock.LoadOrCreate(Policy, 0, Error) &&
+            Clock.RegisterDueAction(RegisteredFirst, Key, Scope, 0, 0, false, false, Error) &&
+            Clock.RegisterDueAction(RegisteredSecond, Key, Scope, 0, 0, false, false, Error))) return false;
+    }
+    Store.Close();
+    if (!TestTrue(TEXT("Reopen saved due registry"), Store.Open(Database, Error))) return false;
+
+    FOGCanonicalClockRuntime Reopened(Store);
+    if (!TestTrue(TEXT("Load ordered due registry"), Reopened.LoadOrCreate(Policy, 0, Error))) return false;
+    TArray<FOGEntityId> Resolved;
+    Reopened.RegisterResolver(Key, [&](IOGWorldStore&, const FOGWorldDirectorScheduleRecord& Schedule,
+        int64, bool, FString& Outcome, FString&)
+    {
+        Resolved.Add(Schedule.ScheduleId);
+        Outcome = TEXT("{}");
+        return true;
+    });
+    if (!TestTrue(TEXT("Resolve only one candidate per pump"),
+        Reopened.CatchupOffline(1, Error) && Resolved.Num() == 1)) return false;
+    TestTrue(TEXT("Earlier persisted registration resolves before lexical GUID"),
+        Resolved[0] == RegisteredFirst);
+    if (!TestTrue(TEXT("Resolve remaining equal candidate"),
+        Reopened.CatchupOffline(1, Error) && Resolved.Num() == 2)) return false;
+    TestTrue(TEXT("Later registration still resolves next"), Resolved[1] == RegisteredSecond);
+    Store.Close();
+    IFileManager::Get().DeleteDirectory(*Directory, false, true);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FOGCanonicalOfflineCatchupBudgetTest,
     "OfflineGame.Core.Clock.CatchupLossBudgetSurvivesRetryAndRestart",

@@ -101,5 +101,29 @@ class DirectorScheduleHistoryTests(unittest.TestCase):
         self.assertEqual(write("released", 100, 159), 0)
         self.assertEqual(self.db.execute("SELECT released_world_tick FROM content_unlock_state").fetchone(), (None,))
 
+
+    def test_equal_due_keys_are_stably_ordered_by_saved_registration(self):
+        clock = (ROOT / "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp").read_text(
+            encoding="utf-8"
+        )
+        drain = clock.split("bool FOGCanonicalClockRuntime::DrainDueActions(", 1)[1]
+        comparison = re.search(r"Ready\.(StableSort|Sort)\(.*?\n    \}\);", drain, re.S)
+        self.assertIsNotNone(comparison)
+        self.assertEqual(comparison.group(1), "StableSort",
+                         "equal due/content/seed keys must retain persisted registry order")
+        self.assertNotIn("ScheduleId", comparison.group(0))
+        self.assertLess(drain.index("for (const auto& Action : DueActions)"),
+                        drain.index("Ready.Add(Entry)"))
+        load = clock.split("bool FOGCanonicalClockRuntime::LoadOrCreate(", 1)[1].split(
+            "bool FOGCanonicalClockRuntime::PersistClockRecord(", 1
+        )[0]
+        self.assertLess(load.index("for (const auto& Value : *Actions)"), load.index("DueActions.Add(Action)"))
+        persist = clock.split("bool FOGCanonicalClockRuntime::PersistClockRecord(", 1)[1].split(
+            "bool FOGCanonicalClockRuntime::Save(", 1
+        )[0]
+        self.assertLess(persist.index("for (const FDueAction& Action : Actions)"),
+                        persist.index('Object->SetArrayField(TEXT("due_actions"), Entries)'))
+
+
 if __name__ == "__main__":
     unittest.main()

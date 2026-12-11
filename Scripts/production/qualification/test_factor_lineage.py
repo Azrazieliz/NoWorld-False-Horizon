@@ -51,6 +51,17 @@ class FactorLineageTests(unittest.TestCase):
         self.assertEqual(self.edge("d","c"),1)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM factor_lineage").fetchone(),(3,))
 
+    def test_legacy_corruption_stays_readable_but_cannot_authorize_new_lineage(self):
+        self.db.executemany("INSERT INTO factor_lineage VALUES(?,?,'legacy',0)", [("a","b"),("b","a"),("c","d")])
+        self.db.execute("UPDATE factor_instances SET acquired_world_tick = 2 WHERE factor_instance_id = 'd'")
+        before = self.db.execute("SELECT * FROM factor_lineage ORDER BY 1,2").fetchall()
+        self.assertEqual(self.edge("e", "a"), 0)  # parent leads into a retained cycle
+        self.assertEqual(self.edge("a", "e"), 0)  # child already has a retained cycle
+        self.assertEqual(self.edge("e", "c"), 0)  # parent's retained edge goes forward in time
+        self.assertEqual(self.edge("c", "e"), 0)  # child's retained edge goes forward in time
+        self.assertEqual(self.db.execute("SELECT * FROM factor_lineage ORDER BY 1,2").fetchall(), before)
+        self.assertEqual(self.edge("e", "f"), 1)  # unrelated healthy Factors still work
+
     def test_chronology_requires_both_factors_and_a_nonfuture_parent(self):
         self.db.execute("UPDATE factor_instances SET acquired_world_tick = 2 WHERE factor_instance_id = 'b'")
         self.assertEqual(self.edge("a", "b"), 0)

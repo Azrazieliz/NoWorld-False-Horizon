@@ -654,6 +654,14 @@ bool FOGLocallyInstalledPackageProvider::ResolveVerifiedInstalledFile(IOGWorldSt
     if (!IsInGameThread() || !Store.IsOpen() || !Package.bInstalled || !Package.bValidated ||
         Package.DownloadState!=FName(TEXT("installed")))
     { Error=TEXT("A ready, installed and validated native package is required."); return false; }
+    bool bFound=false;
+    FOGContentPackageRecord Current;
+    if (!Store.TryReadContentPackageRecord(Package.PackageId,bFound,Current,Error)) return false;
+    if (!bFound || !Current.bInstalled || !Current.bValidated ||
+        Current.DownloadState!=FName(TEXT("installed")) || Current.Version!=Package.Version ||
+        Current.ContentHash!=Package.ContentHash || Current.ManifestJson!=Package.ManifestJson ||
+        Current.InstallUri!=Package.InstallUri)
+    { Error=TEXT("Verified package file management requires the current canonical installation."); return false; }
     FOGOptionalPackageContainer Container;
     if (!VerifyTrustedDependencies(Store,Package,Error) ||
         !Resolve(Package,Container,Error) || !Verify(Package,Container,Error)) return false;
