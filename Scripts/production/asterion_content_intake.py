@@ -14,7 +14,7 @@ import re
 import shutil
 import tempfile
 
-from character_package_import import reproducible_bound_input_digest
+from character_package_import import native_export_consumption_is_bound, reproducible_bound_input_digest
 
 SCHEMA = "noworld.asterion.intake/1"
 RECEIPT = "noworld.asterion.intake-receipt/1"
@@ -216,8 +216,8 @@ def _stage_verified_sources(plan,library,trust,output,pins,originals,selected,
                 consumption = payload.get("consumption")
                 require(isinstance(consumption, list), "Missing observed native dependency lineage")
                 for consumed in consumption:
-                    require(key(consumed) in selected and permits_export(consumed.get("retention")),
-                            "Consumed dependency is unpinned or denies export")
+                    require(native_export_consumption_is_bound(consumed,selected),
+                            "Consumed dependency lineage lacks a pinned native lease/recipient or denies export")
                 seen[identity] = value
                 records.append({"namespace": scope["namespace"], "revision": scope["revision"], "record": value})
                 return value

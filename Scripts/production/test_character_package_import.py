@@ -193,6 +193,19 @@ class CharacterPackageTests(unittest.TestCase):
         with self.assertRaisesRegex(self.mod.ValidationError, "permit export"):
             self.validate()
 
+        complete=dict(pin,retention=["export"],caller=pin["namespace"],consumerRevision=pin["revision"],
+                      lease="test-native-lease",lease_epoch=1,generation=0,
+                      leaseOperation="invoke",consistency="historically_verified")
+        resource["consumption"]=[complete]
+        write_receipt()
+        self.validate()
+        for malformed in (dict(complete,consumerRevision="unobserved"),
+                          dict(complete,generation=1.5),dict(complete,lease="")):
+            resource["consumption"]=[malformed]
+            write_receipt()
+            with self.assertRaisesRegex(self.mod.ValidationError,"lineage"):
+                self.validate()
+
     def test_hashes_use_exact_bytes_and_detect_source_changes(self):
         (self.root / "cloth.fbx").write_bytes(b"modified")
         with self.assertRaisesRegex(self.mod.ValidationError, "SHA256"):

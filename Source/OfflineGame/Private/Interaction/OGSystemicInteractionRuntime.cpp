@@ -966,6 +966,27 @@ bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 
     auto Abort = [&]() { FString RollbackError; if (!Store.RollbackTransaction(RollbackError)) Error += TEXT("; rollback: ") + RollbackError; return false; };
     if (Consequences && !ValidatePatches(*Consequences, Entry.Participants, Error)) return Abort();
     const bool bEntering = Type == TEXT("interaction.entered");
+    if (Consequences)
+    {
+        // A live staging session is not authority after save restoration or
+        // removal of its entry. Prove the actual admission before effects.
+        bool Found = false;
+        FOGWorldEvent Admission;
+        TSharedPtr<FJsonObject> AdmissionPayload;
+        FString AdmittedSession, AdmittedGraph;
+        if (!Store.TryReadWorldEvent(SessionId, Found, Admission, Error)) return Abort();
+        if (!Found || Admission.EventId != SessionId || Admission.EventType != TEXT("interaction.entered") ||
+            Admission.PrimaryEntity != RulerId || Admission.WorldTick < 0 || Admission.WorldTick > Tick ||
+            !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Admission.PayloadJson), AdmissionPayload) ||
+            !AdmissionPayload || !AdmissionPayload->TryGetStringField(TEXT("session_id"), AdmittedSession) ||
+            AdmittedSession != SessionId.ToString() ||
+            !AdmissionPayload->TryGetStringField(TEXT("graph_id"), AdmittedGraph) ||
+            AdmittedGraph != Graph.GraphId.ToString())
+        {
+            Error = TEXT("An interaction consequence requires its own committed canonical entry.");
+            return Abort();
+        }
+    }
     if (bEntering && Entry.ContextEventId.IsValid())
     {
         bool bFound = false;
@@ -991,12 +1012,14 @@ bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 
         }
     }
     FOGWorldEvent Event;
-    Event.EventId = FOGEntityId::NewId(); Event.EventType = Type; Event.WorldTick = Tick; Event.PrimaryEntity = RulerId;
+    Event.EventId = bEntering ? SessionId : FOGEntityId::NewId();
+    Event.EventType = Type; Event.WorldTick = Tick; Event.PrimaryEntity = RulerId;
     for (const auto& Participant : Participants) Event.RelatedEntities.Add(Participant.Binding.Character.EntityId);
     if ((bEntering || Consequences) && Entry.LocationId.IsValid())
         Event.RelatedEntities.AddUnique(Entry.LocationId);
     auto Payload = MakeShared<FJsonObject>();
     Payload->SetStringField(TEXT("session_id"), SessionId.ToString());
+    if (Consequences) Payload->SetStringField(TEXT("entry_event_id"), SessionId.ToString());
     Payload->SetStringField(TEXT("graph_id"), Graph.GraphId.ToString());
     if (!Graph.SourceRevision.IsEmpty())
         Payload->SetStringField(TEXT("graph_source_revision"), Graph.SourceRevision);

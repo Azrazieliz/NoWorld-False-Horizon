@@ -89,6 +89,17 @@ class FakeLibrary:
                 rights["modes"] = "export-forbidden"
             if self.flaw == "string-retention":
                 consumption = [dict(pin,retention="export-forbidden")]
+            if self.flaw in ("valid-consumption", "invalid-caller", "invalid-epoch", "missing-lease"):
+                consumed=dict(pin,retention=["export"], caller="root",consumerRevision="r1",
+                              lease="test-native-lease",lease_epoch=1,generation=0,
+                              leaseOperation="query",consistency="historically_verified")
+                if self.flaw == "invalid-caller":
+                    consumed["consumerRevision"]="unobserved"
+                elif self.flaw == "invalid-epoch":
+                    consumed["lease_epoch"]=True
+                elif self.flaw == "missing-lease":
+                    del consumed["lease"]
+                consumption=[consumed]
             metadata = ({"mime": "image/png", "size": len(self.raw),
                          "sha256": "0"*64 if self.flaw == "record-descriptor" else self.sha,
                          "filename": "native.png"} if q["id"] == "root:out" else {})
@@ -172,6 +183,16 @@ class IntakeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     stage(self.plan, FakeLibrary(flaw=flaw), {"fixture": "key"}, output)
                 self.assertFalse(output.exists())
+
+    def test_consumed_source_requires_actual_native_recipient_and_lease_witness(self):
+        for flaw in ("invalid-caller", "invalid-epoch", "missing-lease"):
+            with self.subTest(flaw=flaw):
+                output=self.root/flaw
+                with self.assertRaisesRegex(ValueError,"dependency.*lineage"):
+                    stage(self.plan,FakeLibrary(flaw=flaw),{"fixture":"key"},output)
+                self.assertFalse(output.exists())
+        receipt,_=self.run_stage("valid-consumption")
+        self.assertEqual(receipt["semantic_records"][0]["record"]["payload"]["consumption"][0]["generation"],0)
 
     def test_rejects_provided_input_dropped_by_native_binding(self):
         with self.assertRaisesRegex(ValueError,"exact retained candidate provenance"):

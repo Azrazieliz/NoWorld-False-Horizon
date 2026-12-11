@@ -178,6 +178,21 @@ def _permits_export(tokens):
     return isinstance(tokens,list) and all(isinstance(item,str) for item in tokens) and "export" in tokens
 
 
+def native_export_consumption_is_bound(row, pins):
+    """Check retained native lease witness shape, not issue a lease grant."""
+    if not isinstance(row, dict):
+        return False
+    source = (row.get("namespace"), row.get("revision"))
+    recipient = (row.get("caller"), row.get("consumerRevision"))
+    return (all(isinstance(value, str) and value.strip() for value in (*source, *recipient)) and
+            source in pins and recipient in pins and _permits_export(row.get("retention")) and
+            isinstance(row.get("lease"),str) and bool(row["lease"].strip()) and
+            row.get("leaseOperation") in ("query","invoke") and
+            row.get("consistency") == "historically_verified" and
+            all(type(row.get(field)) is int and 0 <= row[field] < 1<<64
+                for field in ("lease_epoch","generation")))
+
+
 def reproducible_bound_input_digest(request, roles):
     """Independently verify the lossless JSON subset of native canonical encoding.
 
@@ -311,8 +326,8 @@ def _validate_asterion_export(binding, provenance, source, verified):
                  payload["outputRights"]["originRevision"] == wanted[1], "Asterion record does not permit export")
         _require(isinstance(payload["consumption"], list), "Missing native consumption lineage")
         for consumed in payload["consumption"]:
-            _require((consumed["namespace"], consumed["revision"]) in pins and _permits_export(consumed["retention"]),
-                     "Asterion source lineage is unpinned or does not permit export")
+            _require(native_export_consumption_is_bound(consumed,pins),
+                     "Asterion source lineage lacks a pinned native lease and recipient or does not permit export")
     except (OSError, UnicodeError, KeyError, TypeError, AttributeError, ValueError) as exc:
         raise ValidationError("Invalid Asterion direct export evidence: " + str(exc)) from exc
 
