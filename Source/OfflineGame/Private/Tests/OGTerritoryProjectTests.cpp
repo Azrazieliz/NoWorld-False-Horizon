@@ -664,6 +664,12 @@ bool FOGProjectTrainingCausalityTest::RunTest(const FString& Parameters)
             return Service.SetOwnedPhaseAssignment(Ruler, Project, Role, Learner, true, Assigned, Error);
         };
         if (!TestTrue(TEXT("Issue exact training phase"), Issue(10, 50, 20, SkillId, FirstProject, FirstPhase))) return false;
+        if (!TestTrue(TEXT("Set retained fixture to a mismatched canonical entity kind"),
+            Store.UpsertEntity(Learner, TEXT("character"), 1, TEXT("{}"), Error))) return false;
+        TestFalse(TEXT("Retained learner row cannot reaffirm assignment without the actual body kind"),
+            Service.SetOwnedPhaseAssignment(Ruler, FirstProject, Role, Learner, true, 35, Error));
+        if (!TestTrue(TEXT("Restore actual canonical Manifestation kind"),
+            Store.UpsertEntity(Learner, TEXT("character_manifestation"), 1, TEXT("{}"), Error))) return false;
         TestTrue(TEXT("Reaffirming the same assignment does not reset elapsed training"),
             Service.SetOwnedPhaseAssignment(Ruler, FirstProject, Role, Learner, true, 35, Error));
         TestFalse(TEXT("Reject a backdated assignment change"),

@@ -148,13 +148,31 @@ bool UOGNativeTurnAgentComponent::ConfigureBattleUnit(const FOGEntityId& BattleI
         Session ? Session->BoundRulerId : FOGEntityId(),
         Battle->GetState().ExecutionMode==EOGCombatExecutionMode::World,Phase, Error)) return false;
     TArray<UOGNativeCombatAbility*> Abilities; TArray<FOGContentId> Required;
+    // Keep independently published rule assets pinned until the canonical
+    // battle admission acquires its own consumer closure.
+    TArray<TUniquePtr<FOGDefinitionConsumerLease>> RuleAbilityLeases;
     for (const auto& Rule:CandidatePolicy->Rules)
     {
         Required.AddUnique(Rule.SkillId);
         if (!Rule.NativeAbility.IsNull())
         {
+            const FSoftObjectPath Path=Rule.NativeAbility.ToSoftObjectPath();
+            FString SourceError;
+            if (!CandidatePolicyLease->ValidateAsset(Path,SourceError))
+            {
+                auto* Host=Runtime->GetOptionalPackageHost();
+                auto* Library=UOGDefinitionLibrary::Get();
+                TUniquePtr<FOGDefinitionConsumerLease> SourceLease;
+                if (Library && Rule.NativeAbility.Get())
+                    SourceLease=Library->AcquireAssetConsumer(Rule.NativeAbility.Get(),Host,SourceError,true);
+                else SourceLease=FOGDefinitionConsumerLease::ForBase(Host,Path,SourceError);
+                if (!SourceLease || !SourceLease->ValidateAsset(Path,SourceError))
+                { Error=TEXT("Authored opponent ability has no exact installed source. ")+SourceError; return false; }
+                RuleAbilityLeases.Add(MoveTemp(SourceLease));
+            }
             auto* Ability=Rule.NativeAbility.LoadSynchronous();
-            if (!Ability) { Error=TEXT("Authored opponent ability asset is unavailable."); return false; }
+            if (!Ability || FSoftObjectPath(Ability)!=Path)
+            { Error=TEXT("Authored opponent ability asset is unavailable or redirected."); return false; }
             if (Ability->Definition.SkillId!=Rule.SkillId)
             { Error=TEXT("AI rule and actual ability asset have different skill identities."); return false; }
             Abilities.AddUnique(Ability);

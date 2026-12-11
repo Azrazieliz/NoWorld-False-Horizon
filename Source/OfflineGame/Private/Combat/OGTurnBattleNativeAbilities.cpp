@@ -18,7 +18,7 @@ bool ResolveNonlethalHpPayment(const FOGCombatUnitState& Source,const FOGLargeNu
     { Error=TEXT("The exact authored HP sacrifice is unaffordable or would defeat its source."); return false; }
     return true;
 }
-bool ResolvePacketScaleStat(const FOGCombatStats& Source,const FOGCombatUnitState& Target,
+bool ResolvePacketScaleStat(const FOGCombatStats& Source,const FOGCombatStats& EffectiveTarget,const FOGCombatUnitState& Target,
     EOGNativeScaleStat Stat,FOGLargeNumber& Out,FString& Error)
 {
     switch (Stat)
@@ -26,6 +26,8 @@ bool ResolvePacketScaleStat(const FOGCombatStats& Source,const FOGCombatUnitStat
     case EOGNativeScaleStat::Attack: Out=Source.Attack; return true;
     case EOGNativeScaleStat::MaxHp: Out=Source.MaxHp; return true;
     case EOGNativeScaleStat::Defense: Out=Source.Defense; return true;
+    case EOGNativeScaleStat::TargetAttack: Out=EffectiveTarget.Attack; return true;
+    case EOGNativeScaleStat::TargetDefense: Out=EffectiveTarget.Defense; return true;
     case EOGNativeScaleStat::TargetCurrentNominalHp:
         if (Target.CurrentHp.HasValidExactEncoding() && Target.CurrentHp.GetSign()>=0)
         { Out=Target.CurrentHp; return true; }
@@ -359,11 +361,24 @@ bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Act
         WideBonuses.DamageDealtProjectionDeltaBps=AttackerRates.DamageDealt-Attacker.DamageDealtMultiplierBps;
         for (const auto* Family:FOGNativeCombatMechanisms::ActiveAuthorities(State.Units))
             if (Family->ProjectOffensiveStats) Family->ProjectOffensiveStats(*this,Source.UnitEntityId,Attacker);
+        const bool HasTargetAttackTerm=Packet.Scaling.ContainsByPredicate([](const auto& Term)
+        { return Term.Stat==EOGNativeScaleStat::TargetAttack; });
+        FNativeWideRates DefenderRates;
+        FOGCombatStats Defender=GetNativeEffectiveStatsWithRates(Id,DefenderRates);
+        if (HasTargetAttackTerm)
+        {
+            // Use the target's actual outward ATK modifiers, without
+            // changing the defensive projection or damage resistance fields.
+            auto TargetOffense=Defender;
+            for (const auto* Family:FOGNativeCombatMechanisms::ActiveAuthorities(State.Units))
+                if (Family->ProjectOffensiveStats) Family->ProjectOffensiveStats(*this,Id,TargetOffense);
+            Defender.Attack=TargetOffense.Attack;
+        }
         FOGLargeNumber Amount=Packet.FlatAmount;
         for (const auto& Term:Packet.Scaling)
         {
             FOGLargeNumber Stat;
-            if (!ResolvePacketScaleStat(Attacker,*Target,Term.Stat,Stat,Error)) return false;
+            if (!ResolvePacketScaleStat(Attacker,Defender,*Target,Term.Stat,Stat,Error)) return false;
             Amount=FOGLargeNumber::Add(Amount,FOGLargeNumber::ScaleByBasisPoints(Stat,Term.MultiplierBps));
         }
         if (Amount.GetSign()<0) { Error=TEXT("Authored scaling resolved to negative magnitude."); return false; }
@@ -381,8 +396,6 @@ bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Act
         Request.bAllowHitOverflowReplication=Packet.bAllowHitOverflow;
         if (Packet.RankDamageBypassSourceReference.IsEmpty() &&
             !ResolveRankSuppressionMultiplier(Source.UnitEntityId,Id,OGRankSuppressionChannels::Damage(),Request.RankSuppressionMultiplierBps,Error)) return false;
-        FNativeWideRates DefenderRates;
-        const FOGCombatStats Defender=GetNativeEffectiveStatsWithRates(Id,DefenderRates);
         WideBonuses.DamageTakenProjectionDeltaBps=DefenderRates.DamageTaken-Defender.DamageTakenMultiplierBps;
         const auto Damage=FOGCombatMath::ResolveDamage(Request,Attacker,Defender,Rng,WideBonuses);
         if (!Damage.TotalDamage.IsZero() && !ApplyDamageMutating(Source.UnitEntityId,Id,Damage.TotalDamage,Action.SkillId,Error)) return false;

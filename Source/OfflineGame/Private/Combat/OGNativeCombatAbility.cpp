@@ -76,7 +76,7 @@ bool FOGNativeAbilityDefinition::Validate(FString& Error) const
         TSet<EOGNativeScaleStat> Stats;
         for (const auto& Scale:Packet.Scaling)
         {
-            if (static_cast<uint8>(Scale.Stat)>static_cast<uint8>(EOGNativeScaleStat::TargetCurrentNominalHp) ||
+            if (static_cast<uint8>(Scale.Stat)>static_cast<uint8>(EOGNativeScaleStat::TargetDefense) ||
                 (Scale.Stat==EOGNativeScaleStat::TargetCurrentNominalHp && Packet.Effect!=EOGNativeAbilityEffect::Healing) ||
                 Scale.MultiplierBps<=0 || Stats.Contains(Scale.Stat))
             { Error=TEXT("Native packet needs distinct explicitly weighted source stats."); return false; }

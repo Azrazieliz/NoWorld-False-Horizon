@@ -10,7 +10,7 @@ enum class EOGNativeAbilityTargets : uint8 { SingleEnemy, SingleAlly, Self, AllE
 UENUM(BlueprintType)
 enum class EOGNativeAbilityEffect : uint8 { Damage, Healing };
 UENUM(BlueprintType)
-enum class EOGNativeScaleStat : uint8 { Attack, MaxHp, Defense, TargetMissingNominalHp, TargetCurrentNominalHp };
+enum class EOGNativeScaleStat : uint8 { Attack, MaxHp, Defense, TargetMissingNominalHp, TargetCurrentNominalHp, TargetAttack, TargetDefense };
 UENUM(BlueprintType)
 enum class EOGNativeDefenseReference : uint8 { Unspecified, Attack, MaxHp, Defense, Fixed };
 
