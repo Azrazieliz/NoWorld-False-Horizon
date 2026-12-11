@@ -47,6 +47,28 @@ class ManifestationAnchorAuthorityTests(unittest.TestCase):
         return self.db.execute("SELECT world_mode_anchor_territory_id,world_mode_anchor_tick,level "
                                "FROM character_manifestations WHERE manifestation_entity_id = 'copy'").fetchone()
 
+    def test_shared_body_decoder_consumes_exact_acquisition_and_anchor_types(self):
+        read_sql = sql("OGSQLiteWorldStore.Content.cpp", "TryReadCharacterManifestation")
+        source = (STORE / "OGSQLiteWorldStore.Content.cpp").read_text(encoding="utf-8").split(
+            "bool FOGSQLiteWorldStore::TryReadCharacterManifestation(", 1)[1]
+        roster = (STORE / "OGSQLiteWorldStore.Manifestations.cpp").read_text(encoding="utf-8")
+        for column in (6, 7, 10):
+            guard = f"OGSQLiteExactInteger::InRange(Statement, {column}, 0, MAX_int64)"
+            self.assertLess(source.index(guard), source.index("bOutFound = true"))
+        self.assertIn("sqlite3_column_type(Statement, 10) != SQLITE_NULL", source)
+        for method in ("ListCharacterManifestationsByOwner(", "ListCharacterManifestationsByOwnerAndIdentity("):
+            self.assertIn("TryReadCharacterManifestation(", roster.split(
+                "bool FOGSQLiteWorldStore::" + method, 1)[1].split("\nbool FOGSQLiteWorldStore::", 1)[0])
+        exact = 2 ** 53 + 1
+        self.db.execute("UPDATE character_manifestations SET acquisition_world_tick=?, acquisition_ordinal=?",
+                        (exact, exact + 1))
+        actual = self.db.execute(read_sql, ("copy",)).fetchone()
+        self.assertEqual((actual[6], actual[7], actual[10]), (exact, exact + 1, None))
+        self.db.execute("UPDATE character_manifestations SET acquisition_world_tick='unknown', "
+                        "acquisition_ordinal=1.5, world_mode_anchor_tick=-1")
+        malformed = self.db.execute(read_sql, ("copy",)).fetchone()
+        self.assertEqual((malformed[6], malformed[7], malformed[10]), ("unknown", 1.5, -1))
+
     def test_convergence_terminal_lifecycle_cannot_be_reactivated_or_relabeled(self):
         lifecycle = sql("OGSQLiteWorldStore.Manifestations.cpp", "SetManifestationLifecycle")
         self.assertEqual(self.write(lifecycle, ("converged", "copy")), 1)

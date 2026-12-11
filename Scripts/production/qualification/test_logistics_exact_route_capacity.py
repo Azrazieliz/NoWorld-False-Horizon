@@ -49,7 +49,7 @@ class LogisticsExactRouteCapacityTests(unittest.TestCase):
                            [("origin",),("destination",)])
             exact = "bd1;0:1;15:1"
             db.execute(entity, ("route","logistics_route",0,json.dumps({"route_capacity_exact":exact})))
-            db.execute(write, ("route","owner","origin",None,"destination",None,"test:road",1,15,0,"open","{}"))
+            db.execute(write, ("route","owner","origin",None,"destination",None,"test:road",1,15,0,"open","{}",0))
             row = db.execute(read, ("route",)).fetchone()
             self.assertEqual(row[6:9], (1,15,0))
             self.assertEqual(json.loads(row[12])["route_capacity_exact"], exact)

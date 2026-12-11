@@ -220,6 +220,18 @@ bool FOGSharedWorldStateCrossModeTest::RunTest(
                 EOGLocationKnowledgeLevel::Observed,
                 103,
                 Error));
+        const FName Alias(TEXT("WORLD.LOCATION_KNOWLEDGE"));
+        if (!TestTrue(TEXT("A compatible native name reads the original evidence"),
+            Store.TryReadKnowledgeFact(RulerId,Alias,RuinLocationId,bFactFound,Fact,Error) &&
+            bFactFound && Fact.LearnedWorldTick==101 && Fact.UpdatedWorldTick==103)) return false;
+        Fact.FactKey=Alias;
+        if (!TestTrue(TEXT("Writing a compatible native name preserves one witness/subject fact"),
+            Store.UpsertKnowledgeFact(Fact,Error))) return false;
+        TArray<FOGKnowledgeFactRecord> OwnerFacts;
+        if (!Store.ListKnowledgeFactsByOwner(RulerId,OwnerFacts,Error)) return false;
+        TestEqual(TEXT("The owner list contains one logical fact, not two aliases"),
+            OwnerFacts.FilterByPredicate([&](const auto& Row)
+            { return Row.FactKey==Alias && Row.SubjectEntityId==RuinLocationId; }).Num(),1);
     }
 
     {

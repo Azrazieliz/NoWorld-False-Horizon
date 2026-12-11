@@ -63,6 +63,14 @@ bool IsSha256(const FString& Hash)
     for (TCHAR C : Hash) if (!FChar::IsHexDigit(C)) return false;
     return true;
 }
+bool IsRegistryPathToken(const FString& Token)
+{
+    if (Token.IsEmpty()) return false;
+    for (const TCHAR C:Token)
+        if (!((C>=TEXT('A') && C<=TEXT('Z')) || (C>=TEXT('a') && C<=TEXT('z')) ||
+              (C>=TEXT('0') && C<=TEXT('9')) || C==TEXT('_'))) return false;
+    return true;
+}
 bool ParseCookedRegistry(const FString& ManifestJson,FOGOptionalPackageContainer& Container,FString& Error)
 {
     Container.CookedRegistryFile.Reset(); Container.CookedRegistrySha256.Reset(); Container.BaseRegistrySha256.Reset();
@@ -80,8 +88,14 @@ bool ParseCookedRegistry(const FString& ManifestJson,FOGOptionalPackageContainer
         !Relative.EndsWith(TEXT(".assetregistry.bin"),ESearchCase::CaseSensitive))
     { Error=TEXT("Cooked registry evidence requires an exact Content-relative .assetregistry.bin, its SHA256 and the base application registry SHA256."); return false; }
     TArray<FString> Segments; Relative.ParseIntoArray(Segments,TEXT("/"),false);
-    if (Segments.Contains(TEXT("")) || Segments.Contains(TEXT(".")) || Segments.Contains(TEXT("..")))
-    { Error=TEXT("Invalid cooked registry evidence path."); return false; }
+    if (!Relative.StartsWith(TEXT("NoWorld/Packages/"),ESearchCase::CaseSensitive) || Segments.Num()<3)
+    { Error=TEXT("Cooked registry evidence must belong to the exact optional package namespace."); return false; }
+    for (int32 I=2; I<Segments.Num(); ++I)
+    {
+        const FString Stem=I==Segments.Num()-1?Segments[I].LeftChop(FCString::Strlen(TEXT(".assetregistry.bin"))):Segments[I];
+        if (!IsRegistryPathToken(Stem))
+        { Error=TEXT("Invalid exact cooked registry evidence path component."); return false; }
+    }
     const FString Root=Normalize(FPaths::ProjectContentDir());
     Container.CookedRegistryFile=Normalize(FPaths::Combine(Root,Relative));
     Container.CookedRegistrySha256=Hash.ToLower(); Container.BaseRegistrySha256=BaseHash.ToLower();
@@ -389,6 +403,7 @@ bool InspectCompletePakIndex(FPakFile& Pak,FOGOptionalPackageContainer& Containe
     TArray<FString> Files;
     TSet<FString> FileKeys;
     TSet<FName> PackageHeaders,SidecarPackages;
+    int32 CookedRegistryClaims=0;
     {
         FPakFile::FScopedPakDirectoryIndexAccess Access(Pak);
         for (FPakFile::FFilenameIterator It(Pak,true); It; ++It)
@@ -419,6 +434,13 @@ bool InspectCompletePakIndex(FPakFile& Pak,FOGOptionalPackageContainer& Containe
             if (FileKeys.Contains(FileKey))
             { Error=TEXT("Duplicate or case-aliased file in optional pak: ")+Full; return false; }
             FileKeys.Add(FileKey); Files.Add(Full);
+            if (!Container.CookedRegistryFile.IsEmpty() &&
+                ContentRelative.EndsWith(TEXT(".assetregistry.bin"),ESearchCase::IgnoreCase))
+            {
+                if (!Full.Equals(Container.CookedRegistryFile,ESearchCase::CaseSensitive))
+                { Error=TEXT("Optional pak indexes an unclaimed or case-aliased cooked registry."); return false; }
+                ++CookedRegistryClaims;
+            }
             const bool bHeader=Ext==TEXT("uasset") || Ext==TEXT("umap");
             const bool bSidecar=Ext==TEXT("uexp") || Ext==TEXT("ubulk") || Ext==TEXT("uptnl");
             if (!bHeader && !bSidecar) continue;
@@ -452,6 +474,8 @@ bool InspectCompletePakIndex(FPakFile& Pak,FOGOptionalPackageContainer& Containe
     if (!Container.CookedRegistryFile.IsEmpty() && !Container.ClaimedFiles.ContainsByPredicate([&](const FString& Path)
         { return Path.Equals(Container.CookedRegistryFile,ESearchCase::CaseSensitive); }))
     { Error=TEXT("The exact manifest cooked registry is absent from its own verified Pak index."); return false; }
+    if (!Container.CookedRegistryFile.IsEmpty() && CookedRegistryClaims!=1)
+    { Error=TEXT("The exact declared cooked registry must be the sole registry indexed by the optional pak."); return false; }
     return true;
 }
 bool HasIoStoreCompanion(const FString& Pak)

@@ -2,6 +2,7 @@
 
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
+#include "Objects/OGObjectActionDefinition.h"
 #include "Persistence/OGWorldStore.h"
 #include "World/OGInventoryEquipmentService.h"
 #include "World/OGPhysicalItemStack.h"
@@ -252,7 +253,28 @@ bool FOGInventoryStorageService::AcquireStowedItem(const FOGEntityId& Ruler, con
     };
 
     FOGEntityId ItemId;
-    if (!FOGInventoryEquipmentService(Store).CreateItem(Owner, ItemDefinition, {}, {}, WorldTick, ItemId, Error))
+    const auto* Library=UOGDefinitionLibrary::Get();
+    const auto* ObjectAsset=Library?Library->Resolve(TEXT("object"),ItemDefinition):nullptr;
+    if (ObjectAsset)
+    {
+        const auto* Archetype=Cast<UOGObjectDefinition>(ObjectAsset);
+        if (!Archetype || Archetype->DefinitionId!=ItemDefinition || !Archetype->ValidateDefinition(Error))
+        {
+            if (Error.IsEmpty()) Error=TEXT("The acquired item's installed object definition is invalid.");
+            return Rollback();
+        }
+        FOGItemInstanceRecord Item;
+        Item.ItemId=FOGEntityId::NewId(); ItemId=Item.ItemId;
+        Item.DefinitionId=ItemDefinition; Item.OwnerEntityId=Owner;
+        Item.CurrentRankId=Archetype->InitialRankId; Item.QualityId=Archetype->InitialQualityId;
+        Item.DurabilityStateJson=Archetype->InitialDurabilityJson;
+        Item.EvolutionStateJson=Archetype->InitialEvolutionJson;
+        Item.HistoryStateJson=TEXT("{\"origin\":\"created\"}");
+        if (!Store.UpsertItemInstance(Item,WorldTick,Error)) return Rollback();
+    }
+    // Existing authored material IDs may deliberately be footprint-only.
+    // Preserve their original ungraded initialization when no object asset exists.
+    else if (!FOGInventoryEquipmentService(Store).CreateItem(Owner, ItemDefinition, {}, {}, WorldTick, ItemId, Error))
         return Rollback();
     for (const auto& Container : Containers)
     {

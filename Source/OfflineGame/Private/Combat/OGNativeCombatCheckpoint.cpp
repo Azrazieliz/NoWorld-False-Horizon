@@ -406,7 +406,9 @@ public:
         }
         if (ResourceKeys.Num()!=B.NativeResourceSpecifications.Num()) return Bad();
         for (const auto& Pair:B.NativeOwnerActions)
-            if (!Units.Contains(Pair.Key) || Pair.Value<0) return Bad();
+            if (!Units.Contains(Pair.Key) || Pair.Value<0 ||
+                (Version>=NativeCombatPhaseBoundaryVersion && Pair.Value>B.NativeOwnerActionEpochs.FindRef(Pair.Key)))
+            { Error=TEXT("Encounter checkpoint has a completed action without an admitted owner epoch."); return false; }
         for (const auto& Pair:B.NativeOwnerActionEpochs)
             if (!Units.Contains(Pair.Key) || Pair.Value<0) return Bad();
         for (const auto& Pair:B.NativeAbilityReadyActions)
@@ -468,6 +470,16 @@ public:
                     PassiveActionOwners.Add(FOGTurnBattle::NativePassiveKey(P.OwnerUnitId,Action));
             }
         }
+        if (Version>=NativeCombatPhaseBoundaryVersion)
+            for (const auto& Used:B.NativeOwnerActivationCounts)
+            {
+                const auto* Rule=B.NativePassiveRules.Find(Used.Key);
+                // Old epochs can remain as history until the next real trigger.
+                // Per-owner limit zero is unlimited and never increments this counter.
+                if (!Rule || Used.Value.Epoch<0 || Used.Value.Epoch>B.NativeOwnerActionEpochs.FindRef(Rule->OwnerUnitId) ||
+                    Used.Value.Count<0 || Used.Value.Count>Rule->Rule.MaximumActivationsPerOwnerAction)
+                { Error=TEXT("Encounter checkpoint passive budget has no lawful owner epoch or authored limit."); return false; }
+            }
         if (bExactPassiveBindings)
         {
             if (PassiveActionOwners.Num()!=B.NativePassiveActionOwners.Num()) return Bad();
@@ -526,6 +538,13 @@ public:
                 if (Error.IsEmpty()) Error=TEXT("Encounter checkpoint cast differs from its admitted World staging and packet authority.");
                 return false;
             }
+            if (Version>=NativeCombatPhaseBoundaryVersion)
+                for (const auto& Used:C.Activations)
+                {
+                    const auto* Rule=B.NativePassiveRules.Find(Used.Key);
+                    if (!Rule || Used.Value<=0 || Used.Value>Rule->Rule.MaximumActivationsPerRoot)
+                    { Error=TEXT("Encounter checkpoint cast carries an invalid authored passive activation budget."); return false; }
+                }
             if (Version>=ExactWorldCastContactVersion)
             {
                 // Acceptance installs a cooldown for this exact source/skill,

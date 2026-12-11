@@ -2657,7 +2657,9 @@ bool FOGSQLiteWorldStore::UpsertLogisticsRoute(
         "route_entity_id, owner_entity_id, origin_location_entity_id, origin_reality_entity_id, "
         "destination_location_entity_id, destination_reality_entity_id, "
         "transport_capability_content_id, capacity_sig, capacity_exp, risk_bps, status, state_json"
-        ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12 "
+        "WHERE NOT EXISTS (SELECT 1 FROM entities anchor "
+        "WHERE anchor.id IN (?2, ?3, ?4, ?5, ?6) AND anchor.created_world_tick > ?13) "
         "ON CONFLICT(route_entity_id) DO UPDATE SET "
         "owner_entity_id = excluded.owner_entity_id, "
         "origin_location_entity_id = excluded.origin_location_entity_id, "
@@ -2730,12 +2732,14 @@ bool FOGSQLiteWorldStore::UpsertLogisticsRoute(
             Route.StateJson.IsEmpty()
                 ? TEXT("{}")
                 : Route.StateJson) &&
+        sqlite3_bind_int64(Statement, 13, CreatedWorldTick) == SQLITE_OK &&
         sqlite3_step(Statement) == SQLITE_DONE;
 
     const FString SqlError =
         bSucceeded
             ? FString()
             : LastError(TEXT("Upsert Logistics route"));
+    const bool bApplied = bSucceeded && sqlite3_changes(Database) == 1;
     sqlite3_finalize(Statement);
 
     if (!bSucceeded)
@@ -2743,6 +2747,8 @@ bool FOGSQLiteWorldStore::UpsertLogisticsRoute(
         return Fail(SqlError);
     }
 
+    if (!bApplied)
+        return Fail(TEXT("A Logistics route cannot predate its owning entity or an endpoint."));
     if (!CommitTransaction(OutError))
     {
         return Fail(FString(OutError));

@@ -530,6 +530,40 @@ bool FOGSQLiteWorldStore::TryReadWorldPresence(
     return true;
 }
 
+namespace
+{
+bool ResolveKnowledgeFactStorageKey(sqlite3* Database,const FOGEntityId& Owner,FName FactKey,
+    const FOGEntityId& Subject,FString& StorageKey,FString& Error)
+{
+    StorageKey=FactKey.ToString();
+    sqlite3_stmt* Statement=nullptr;
+    const char* Sql="SELECT fact_key FROM knowledge_facts WHERE owner_entity_id=? AND subject_entity_id=?;";
+    if (!Database || sqlite3_prepare_v2(Database,Sql,-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=TEXT("Cannot inspect the stored Knowledge fact identity."); return false; }
+    if (!BindWorldText(Statement,1,Owner.ToString()) ||
+        !BindWorldText(Statement,2,Subject.IsValid()?Subject.ToString():FString()))
+    { Error=TEXT("Cannot bind the Knowledge fact owner or subject."); sqlite3_finalize(Statement); return false; }
+    bool bMatched=false;
+    for (;;)
+    {
+        const int32 Step=sqlite3_step(Statement);
+        if (Step==SQLITE_DONE) break;
+        if (Step!=SQLITE_ROW)
+        { Error=TEXT("Cannot read the stored Knowledge fact identity."); sqlite3_finalize(Statement); return false; }
+        const FString Stored=WorldColumnText(Statement,0);
+        if (FName(*Stored)==FactKey)
+        {
+            if (bMatched)
+            { Error=TEXT("One witness and subject have ambiguous historical aliases for the same Knowledge fact."); sqlite3_finalize(Statement); return false; }
+            bMatched=true;
+            StorageKey=Stored;
+        }
+    }
+    sqlite3_finalize(Statement);
+    return true;
+}
+}
+
 bool FOGSQLiteWorldStore::UpsertKnowledgeFact(
     const FOGKnowledgeFactRecord& Fact,
     FString& OutError)
@@ -552,6 +586,19 @@ bool FOGSQLiteWorldStore::UpsertKnowledgeFact(
             TEXT("Knowledge fact requires valid owner/key/belief/confidence/provenance data.");
         return false;
     }
+
+    // Resolve the native key and write its exact retained spelling under one
+    // savepoint. Never manufacture a parallel fact from FName display case.
+    if (!BeginTransaction(OutError)) return false;
+    auto Fail=[&]()
+    {
+        FString RollbackError;
+        if (!RollbackTransaction(RollbackError)) OutError+=TEXT(" | Knowledge rollback: ")+RollbackError;
+        return false;
+    };
+    FString StorageKey;
+    if (!ResolveKnowledgeFactStorageKey(Database,Fact.OwnerEntityId,Fact.FactKey,Fact.SubjectEntityId,StorageKey,OutError))
+        return Fail();
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
@@ -586,7 +633,7 @@ bool FOGSQLiteWorldStore::UpsertKnowledgeFact(
         OutError =
             LastError(
                 TEXT("Prepare knowledge fact upsert"));
-        return false;
+        return Fail();
     }
 
     const FString SubjectId =
@@ -602,7 +649,7 @@ bool FOGSQLiteWorldStore::UpsertKnowledgeFact(
         BindWorldText(
             Statement,
             2,
-            Fact.FactKey.ToString()) &&
+            StorageKey) &&
         BindWorldText(
             Statement,
             3,
@@ -673,7 +720,8 @@ bool FOGSQLiteWorldStore::UpsertKnowledgeFact(
     if (bSucceeded && !bPersisted)
         OutError = TEXT("Knowledge fact cannot replace more recent or invalid canonical history.");
     sqlite3_finalize(Statement);
-    return bPersisted;
+    if (!bPersisted || !CommitTransaction(OutError)) return Fail();
+    return true;
 }
 
 bool FOGSQLiteWorldStore::TryReadKnowledgeFact(
@@ -697,6 +745,16 @@ bool FOGSQLiteWorldStore::TryReadKnowledgeFact(
         return false;
     }
 
+    FString StorageKey;
+    if (!ResolveKnowledgeFactStorageKey(Database,OwnerEntityId,FactKey,SubjectEntityId,StorageKey,OutError)) return false;
+    return ReadKnowledgeFactByStorageKey(OwnerEntityId,FactKey,SubjectEntityId,StorageKey,bOutFound,OutFact,OutError);
+}
+
+bool FOGSQLiteWorldStore::ReadKnowledgeFactByStorageKey(const FOGEntityId& OwnerEntityId,FName FactKey,
+    const FOGEntityId& SubjectEntityId,const FString& StorageKey,bool& bOutFound,FOGKnowledgeFactRecord& OutFact,
+    FString& OutError) const
+{
+    bOutFound=false; OutFact={}; OutError.Reset();
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
         "SELECT value_json, learned_world_tick, updated_world_tick, "
@@ -731,7 +789,7 @@ bool FOGSQLiteWorldStore::TryReadKnowledgeFact(
         BindWorldText(
             Statement,
             2,
-            FactKey.ToString()) &&
+            StorageKey) &&
         BindWorldText(
             Statement,
             3,
@@ -754,10 +812,11 @@ bool FOGSQLiteWorldStore::TryReadKnowledgeFact(
         const int64 UpdatedTick = sqlite3_column_int64(Statement, 2);
         if (!OGSQLiteExactInteger::InRange(Statement, 2, 0, MAX_int64) ||
             !OGSQLiteExactInteger::InRange(Statement, 1, 0, UpdatedTick) ||
+            !OGSQLiteExactInteger::InRange(Statement, 4, 0, 10000) ||
             (sqlite3_column_type(Statement, 7) != SQLITE_NULL &&
              !OGSQLiteExactInteger::InRange(Statement, 7, 0, UpdatedTick)))
         {
-            OutError = TEXT("Stored knowledge fact contains invalid canonical chronology.");
+            OutError = TEXT("Stored knowledge fact contains inexact confidence or chronology.");
             sqlite3_finalize(Statement);
             return false;
         }
@@ -876,7 +935,9 @@ bool FOGSQLiteWorldStore::ListKnowledgeFactsByOwner(
         return false;
     }
 
-    TArray<TPair<FName, FOGEntityId>> Keys;
+    struct FStoredKey { FString Spelling; FName Key; FOGEntityId Subject; };
+    TArray<FStoredKey> Keys;
+    TMap<FOGEntityId,TSet<FName>> Seen;
     while (true)
     {
         const int32 Step =
@@ -896,41 +957,29 @@ bool FOGSQLiteWorldStore::ListKnowledgeFactsByOwner(
             return false;
         }
 
-        const FName FactKey(
-            *WorldColumnText(
-                Statement,
-                0));
-        const FOGEntityId SubjectId =
-            ParseWorldEntityId(
-                WorldColumnText(
-                    Statement,
-                    1));
-
-        if (FactKey.IsNone())
+        FString Spelling=WorldColumnText(Statement,0);
+        const FName FactKey(*Spelling);
+        const FString SubjectText=WorldColumnText(Statement,1);
+        const FOGEntityId SubjectId=ParseWorldEntityId(SubjectText);
+        auto& SubjectKeys=Seen.FindOrAdd(SubjectId);
+        if (FactKey.IsNone() || (!SubjectText.IsEmpty() && !SubjectId.IsValid()) || SubjectKeys.Contains(FactKey))
         {
-            OutError =
-                TEXT("Stored knowledge fact owner list contains an empty fact key.");
-            sqlite3_finalize(
-                Statement);
+            OutError=TEXT("Stored Knowledge facts contain invalid or ambiguous witness/subject identity.");
+            sqlite3_finalize(Statement);
             return false;
         }
-
-        Keys.Emplace(
-            FactKey,
-            SubjectId);
+        SubjectKeys.Add(FactKey);
+        Keys.Add(FStoredKey{MoveTemp(Spelling),FactKey,SubjectId});
     }
     sqlite3_finalize(
         Statement);
 
-    for (const TPair<FName, FOGEntityId>& Key :
-         Keys)
+    for (const auto& Key:Keys)
     {
         bool bFound = false;
         FOGKnowledgeFactRecord Fact;
-        if (!TryReadKnowledgeFact(
-                OwnerEntityId,
-                Key.Key,
-                Key.Value,
+        if (!ReadKnowledgeFactByStorageKey(
+                OwnerEntityId,Key.Key,Key.Subject,Key.Spelling,
                 bFound,
                 Fact,
                 OutError) ||

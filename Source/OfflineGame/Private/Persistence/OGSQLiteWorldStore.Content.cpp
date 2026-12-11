@@ -264,6 +264,17 @@ bool FOGSQLiteWorldStore::TryReadCharacterManifestation(
     const int32 StepResult = sqlite3_step(Statement);
     if (StepResult == SQLITE_ROW)
     {
+        // Every roster and acquisition consumer reuses this canonical decoder.
+        // SQLite affinity alone must not round or synthesize a chronology.
+        if (!OGSQLiteExactInteger::InRange(Statement, 6, 0, MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement, 7, 0, MAX_int64) ||
+            (sqlite3_column_type(Statement, 10) != SQLITE_NULL &&
+                !OGSQLiteExactInteger::InRange(Statement, 10, 0, MAX_int64)))
+        {
+            OutError = TEXT("Stored Manifestation acquisition, order or first-anchor chronology is not exact.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
         bOutFound = true;
         OutManifestation.ManifestationId = ManifestationId;
 

@@ -418,6 +418,8 @@ public:
     virtual const FString& GetDatabasePath() const override { return DatabasePath; }
 
 private:
+    bool ReadKnowledgeFactByStorageKey(const FOGEntityId& Owner,FName Key,const FOGEntityId& Subject,
+        const FString& StorageKey,bool& Found,FOGKnowledgeFactRecord& Out,FString& Error) const;
     virtual bool UpsertManifestationWorldFantasmState(
         const FOGManifestationWorldFantasmStateRecord&, FString&) override;
     bool UpsertCharacterManifestationRow(
