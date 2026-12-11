@@ -3,6 +3,7 @@
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
+#include "Combat/OGNativeBattleCommands.h"
 #include "Combat/OGTurnBattle.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGPresentationModeSubsystem.h"
@@ -17,6 +18,13 @@
 
 namespace
 {
+FName ExactTurnMotion(const FOGTurnBattle& Battle,const FOGCombatUnitState& Source,
+    const FOGResolvedCombatAction& Action)
+{
+    return FOGNativeBattleCommands::MotionForResolvedAction(
+        Source,Action,Battle.ResolveNativeAbilityMotion(Source,Action.SkillId));
+}
+
 bool IsActualMeleeSemantic(FName Action)
 {
     const FString Semantic=Action.ToString();
@@ -178,7 +186,7 @@ bool UOGTurnContactActionComponent::IsSameLiveTurn(
     UOGSharedMotionControllerComponent* Motion = BoundMotion.Get();
     if (!Motion || Motion->GetOwner() != GetOwner() ||
         (bSourceFinished
-            ? Motion->GetFinishingCombatReceipt() != StagedAction.ActionId
+            ? !Motion->IsDispatchingNaturalCombatCompletion(StagedAction.ActionId,StagedMotionId)
             : (Motion->CurrentAction != SourceSemantic ||
                Motion->GetActiveCombatReceipt() != StagedAction.ActionId)))
     {
@@ -300,6 +308,12 @@ bool UOGTurnContactActionComponent::StageActualTurnAction(
     FOGResolvedCombatAction Expanded;
     if (!Battle->ValidateResolvedAction(Requested, Expanded, OutError))
         return false;
+    const FName ExpectedMotion=ExactTurnMotion(*Battle,Battle->GetState().Units[Acting],Expanded);
+    if (ExpectedMotion.IsNone() || ExpectedMotion!=ApprovedMotionSemantic)
+    {
+        OutError=TEXT("The staged motion does not match the actual owned skill and authored variant.");
+        return false;
+    }
     if (!Battle->HasNativeActionExecutor(
             Battle->GetState().Units[Acting], Expanded.SkillId, OutError))
         return false;
@@ -414,6 +428,9 @@ bool UOGTurnContactActionComponent::StageActualTurnAction(
 void UOGTurnContactActionComponent::HandleSourceContact(
     FName GameplayAction, FName MotionId)
 {
+    const auto* Motion=BoundMotion.Get();
+    if (!Motion || !Motion->IsDispatchingCombatAuthoredContact(StagedAction.ActionId,MotionId))
+        return;
     ResolveSourceMotionEvent(GameplayAction, MotionId, false);
 }
 
@@ -459,6 +476,15 @@ void UOGTurnContactActionComponent::ResolveSourceMotionEvent(
     {
         UE_LOG(LogTemp, Warning,
             TEXT("Original turn source action rejected at contact: %s"), *Error);
+        DropStagedAction(true);
+        return;
+    }
+
+    const auto* Source=Battle->GetState().Units.FindByPredicate([&](const auto& Unit)
+    { return Unit.UnitEntityId==Expanded.SourceUnitId; });
+    if (!Source || ExactTurnMotion(*Battle,*Source,Expanded)!=SourceSemantic)
+    {
+        UE_LOG(LogTemp,Warning,TEXT("Source contact lost its exact owned skill motion."));
         DropStagedAction(true);
         return;
     }

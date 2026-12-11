@@ -1020,7 +1020,10 @@ void UOGSharedMotionControllerComponent::TickComponent(
         if (ContactCycle > LastContactCycle)
         {
             LastContactCycle = ContactCycle;
-            OnAuthoredContact.Broadcast(CurrentAction, CurrentMotionId);
+            {
+                TGuardValue<TOptional<uint64>> MarkerWitness(AuthoredContactGeneration,TOptional<uint64>(Generation));
+                OnAuthoredContact.Broadcast(CurrentAction, CurrentMotionId);
+            }
             // A contact receiver may finish or replace this action synchronously.
             // Never stop the new action using the old action's elapsed time.
             if (Generation != PlaybackGeneration) return;
@@ -1031,14 +1034,21 @@ void UOGSharedMotionControllerComponent::TickComponent(
         const FName FinishedAction = CurrentAction;
         const FName FinishedMotion = CurrentMotionId;
         const FOGEntityId FinishedReceipt=ActiveCombatReceipt;
+        const bool bAuthoredNaturalContact=bNaturalCompletionContact;
         {
             TGuardValue<bool> Preserve(bPreserveCombatQueue,true);
             StopAction();
         }
         const uint64 FinishedGeneration=PlaybackGeneration;
-        { TGuardValue<FOGEntityId> FinishedScope(FinishingCombatReceipt,FinishedReceipt);
-          OnNativeMotionFinished.Broadcast(this,FinishedAction,FinishedMotion);
-          OnMotionFinished.Broadcast(FinishedAction, FinishedMotion); }
+        {
+            TGuardValue<FOGEntityId> FinishedScope(FinishingCombatReceipt,FinishedReceipt);
+            TGuardValue<TOptional<uint64>> NaturalWitness(NaturalCombatCompletionGeneration,
+                bAuthoredNaturalContact?TOptional<uint64>(FinishedGeneration):TOptional<uint64>());
+            TGuardValue<FName> NaturalMotion(NaturalCombatCompletionMotion,
+                bAuthoredNaturalContact?FinishedMotion:NAME_None);
+            OnNativeMotionFinished.Broadcast(this,FinishedAction,FinishedMotion);
+            OnMotionFinished.Broadcast(FinishedAction, FinishedMotion);
+        }
         if (!bPlaying && PlaybackGeneration==FinishedGeneration) StartNextCombatMotion();
     }
 }

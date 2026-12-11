@@ -211,6 +211,19 @@ public:
     bool IsSceneTimeLocked() const { return bSceneTimeLocked; }
     FOGEntityId GetActiveCombatReceipt() const { return ActiveCombatReceipt; }
     FOGEntityId GetFinishingCombatReceipt() const { return FinishingCombatReceipt; }
+    bool IsDispatchingCombatAuthoredContact(const FOGEntityId& Receipt,FName MotionId) const
+    {
+        return bPlaying && bHasContact && Receipt.IsValid() && Receipt==ActiveCombatReceipt &&
+            MotionId==CurrentMotionId && AuthoredContactGeneration.IsSet() &&
+            AuthoredContactGeneration.GetValue()==PlaybackGeneration;
+    }
+    bool IsDispatchingNaturalCombatCompletion(const FOGEntityId& Receipt,FName MotionId) const
+    {
+        return Receipt.IsValid() && Receipt==FinishingCombatReceipt &&
+            !MotionId.IsNone() && MotionId==NaturalCombatCompletionMotion &&
+            NaturalCombatCompletionGeneration.IsSet() &&
+            NaturalCombatCompletionGeneration.GetValue()==PlaybackGeneration;
+    }
     bool IsCombatMotionPending(const FOGEntityId& Receipt) const;
 
     UFUNCTION(BlueprintPure, Category="Motion|Shared")
@@ -276,6 +289,9 @@ private:
     float PlaybackRate = 1.f;
     int32 LastContactCycle = -1;
     uint64 PlaybackGeneration = 0;
+    TOptional<uint64> AuthoredContactGeneration;
+    TOptional<uint64> NaturalCombatCompletionGeneration;
+    FName NaturalCombatCompletionMotion;
     bool bApplyingRootMotion = false;
     bool bSceneTimeLocked = false;
     float SceneWorldStartTime = 0.f;
