@@ -185,7 +185,7 @@ namespace
 {
 bool BuildNativeTurnEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,const FOGResolvedCombatAction& Action,
     const TArray<FOGNativeReactionRecord>& Reactions,const FOGEntityId& OwningRulerId,int64 WorldTick,
-    FOGWorldEvent& OutEvent,FString& OutError, bool bRulerCommand,bool bLocalPlayerCommand=false)
+    FOGWorldEvent& OutEvent,FString& OutError, bool bRulerCommand,EOGTurnCommandProvenance Provenance=EOGTurnCommandProvenance::Unknown)
 {
     OutEvent = FOGWorldEvent();
     OutError.Reset();
@@ -223,8 +223,21 @@ bool BuildNativeTurnEvent(const FOGTurnBattleState& Before,const FOGTurnBattleSt
     AddOutcomeState(After,Payload);
     Payload->SetStringField(TEXT("action_id"), Action.ActionId.ToString());
     Payload->SetStringField(TEXT("source_unit_id"), Action.SourceUnitId.ToString());
-    if (!bRulerCommand && bLocalPlayerCommand)
-        Payload->SetStringField(TEXT("command_provenance"), TEXT("local_player_turn_contact"));
+    const TCHAR* CommandProvenance = nullptr;
+    switch (Provenance)
+    {
+        case EOGTurnCommandProvenance::LocalPlayerContact:
+            CommandProvenance = TEXT("local_player_turn_contact"); break;
+        case EOGTurnCommandProvenance::LocalPlayerAutoContact:
+            CommandProvenance = TEXT("local_player_auto_turn_contact"); break;
+        case EOGTurnCommandProvenance::OwnedWithoutInputProof:
+            CommandProvenance = TEXT("owned_turn_without_input_proof"); break;
+        case EOGTurnCommandProvenance::NonPlayer:
+            CommandProvenance = TEXT("non_player_turn"); break;
+        default: break;
+    }
+    if (!bRulerCommand && CommandProvenance)
+        Payload->SetStringField(TEXT("command_provenance"), CommandProvenance);
     if (!bRulerCommand)
     {
         const auto* Source=FindUnit(Before,Action.SourceUnitId);
@@ -328,9 +341,9 @@ FString FOGCombatActionJournal::TerminalRewardRosterProof(const FOGTurnBattleSta
 
 bool FOGCombatActionJournal::BuildResolvedActionEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,
     const FOGResolvedCombatAction& Action, const TArray<FOGNativeReactionRecord>& Reactions,
-    const FOGEntityId& Ruler, int64 Tick, FOGWorldEvent& Out, FString& Error,bool bLocalPlayerCommand)
+    const FOGEntityId& Ruler, int64 Tick, FOGWorldEvent& Out, FString& Error,EOGTurnCommandProvenance Provenance)
 {
-    return BuildNativeTurnEvent(Before, After, Action, Reactions, Ruler, Tick, Out, Error, false,bLocalPlayerCommand);
+    return BuildNativeTurnEvent(Before, After, Action, Reactions, Ruler, Tick, Out, Error, false,Provenance);
 }
 
 bool FOGCombatActionJournal::BuildRulerCommandEvent(const FOGTurnBattleState& Before, const FOGTurnBattleState& After,

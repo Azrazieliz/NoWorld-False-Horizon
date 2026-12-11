@@ -259,6 +259,13 @@ class ProgressionHistoryTests(unittest.TestCase):
         self.db.execute("INSERT INTO character_manifestations "
                         "(manifestation_entity_id,owning_ruler_entity_id,identity_content_id,active_version_content_id,acquisition_world_tick) "
                         "VALUES('factor','owner','identity','version',20)")
+        self.db.executemany("INSERT INTO entities(id,kind,created_world_tick) VALUES(?,?,0)",
+                            [("claim", "territory_claim"), ("location", "location"), ("territory", "territory")])
+        self.db.execute("INSERT INTO locations(location_entity_id,kind) VALUES('location','region')")
+        self.db.execute("INSERT INTO territories(territory_entity_id,root_location_entity_id) VALUES('territory','location')")
+        self.db.execute("INSERT INTO territory_claims(claim_entity_id,territory_entity_id,ruler_entity_id,"
+                        "claim_kind,control_state,claim_start_world_tick,updated_world_tick) "
+                        "VALUES('claim','territory','owner','control','effective',10,20)")
         self.assertEqual(self.changes(write, ("territory",19,"factor")), 0)
         self.db.execute("UPDATE character_manifestations SET lifecycle_state='converged'")
         self.assertEqual(self.changes(write, ("territory",20,"factor")), 0)

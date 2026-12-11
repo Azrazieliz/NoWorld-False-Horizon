@@ -957,4 +957,45 @@ bool FOGInteractionParticipantContinuityTest::RunTest(const FString&)
     return Runtime.Exit(TEXT("test_finished"),9,F.Error);
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGInteractionPrivacySourceRoleTest,
+    "OfflineGame.Foundation.Interaction.PrivacyPreservesSynchronizedRoleAdmission",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGInteractionPrivacySourceRoleTest::RunTest(const FString&)
+{
+    FInteractionFixture F;
+    if (!F.Open(2)) return false;
+    FInteractionPresentationProbe Probe;
+    FOGSystemicInteractionRuntime Runtime(F.Store,F.Ruler);
+    Runtime.SetPresentationBridge(&Probe);
+    auto Graph=F.GraphWithConsequences();
+    auto& Node=Graph.Nodes[0];
+    Node.SharedSceneAction=TEXT("test_action");
+    Node.SharedSceneContext=TEXT("test_context");
+    Node.RequiredRoles.Add(TEXT("participant"));
+    for (const auto& Participant:F.Entry.Participants)
+    {
+        auto& Placement=Node.RolePlacements.AddDefaulted_GetRef();
+        Placement.Role=Participant.Role;
+        auto& Binding=Node.AnimationBindings.AddDefaulted_GetRef();
+        Binding.Role=Participant.Role;
+        Binding.RigFamilyId=Participant.RigFamilyId;
+        Binding.SharedSceneRole=Participant.Role;
+    }
+    auto& Constraint=Node.Constraints.AddDefaulted_GetRef();
+    Constraint.ParticipantRole=TEXT("player"); Constraint.TargetRole=TEXT("participant");
+    auto Wrong=Graph;
+    Wrong.Nodes[0].AnimationBindings[1].RigFamilyId=FOGContentId(TEXT("test:rig.other"));
+    auto Entry=F.Entry;
+    TestFalse(TEXT("Visible mode rejects incompatible current rig selectors"),Runtime.Enter(Entry,Wrong,5,F.Error));
+    Entry.bPrivacyPresentation=true;
+    TestFalse(TEXT("Masking does not admit an incompatible source role"),Runtime.Enter(Entry,Wrong,5,F.Error));
+    if (!TestTrue(TEXT("Compatible logical source can use the private presentation substitute"),
+        Runtime.Enter(Entry,Graph,5,F.Error))) return false;
+    TestTrue(TEXT("Masked restaging keeps placement without invoking native constraints"),
+        Runtime.Restage(FVector::ZeroVector,F.Error));
+    TestEqual(TEXT("Masked presentation has no native constraint callbacks"),Probe.ConstraintCalls,0);
+    return Runtime.Exit(TEXT("test_finished"),6,F.Error);
+}
+
 #endif

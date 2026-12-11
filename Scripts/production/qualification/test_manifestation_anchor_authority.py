@@ -23,6 +23,13 @@ class ManifestationAnchorAuthorityTests(unittest.TestCase):
             self.db.executescript(path.read_text(encoding="utf-8"))
         self.db.executemany("INSERT INTO entities(id,kind,created_world_tick) VALUES(?,?,0)",
                             [("ruler", "ruler"), ("copy", "character_manifestation")])
+        self.db.executemany("INSERT INTO entities(id,kind,created_world_tick) VALUES(?,?,0)",
+                            [("claim", "territory_claim"), ("location", "location"), ("controlled", "territory")])
+        self.db.execute("INSERT INTO locations(location_entity_id,kind) VALUES('location','region')")
+        self.db.execute("INSERT INTO territories(territory_entity_id,root_location_entity_id) VALUES('controlled','location')")
+        self.db.execute("INSERT INTO territory_claims(claim_entity_id,territory_entity_id,ruler_entity_id,"
+                        "claim_kind,control_state,claim_start_world_tick,updated_world_tick) "
+                        "VALUES('claim','controlled','ruler','control','effective',10,20)")
         self.upsert = sql("OGSQLiteWorldStore.Content.cpp", "UpsertCharacterManifestationRow")
         self.anchor = sql("OGSQLiteWorldStore.Manifestations.cpp", "SetManifestationAnchor")
         self.assertEqual(self.write(self.upsert, self.row()), 1)
@@ -49,6 +56,16 @@ class ManifestationAnchorAuthorityTests(unittest.TestCase):
             self.assertEqual(self.write(self.upsert, self.row(lifecycle=target)), 0)
         self.assertEqual(self.db.execute("SELECT lifecycle_state FROM character_manifestations").fetchone(),
                          ("converged",))
+
+    def test_first_anchor_requires_exact_effective_owner_claim_as_of(self):
+        self.assertEqual(self.write(self.anchor, ("controlled", 19, "copy")), 0)
+        self.db.execute("UPDATE territory_claims SET control_state='disputed'")
+        self.assertEqual(self.write(self.anchor, ("controlled", 20, "copy")), 0)
+        self.db.execute("UPDATE territory_claims SET control_state='effective',ruler_entity_id='copy'")
+        self.assertEqual(self.write(self.anchor, ("controlled", 20, "copy")), 0)
+        self.db.execute("UPDATE territory_claims SET ruler_entity_id='ruler', effective_control_start_world_tick=21")
+        self.assertEqual(self.write(self.anchor, ("controlled", 20, "copy")), 0)
+        self.assertEqual(self.write(self.anchor, ("controlled", 21, "copy")), 1)
 
     def test_generic_writer_cannot_establish_first_anchor(self):
         self.assertEqual(self.write(self.upsert, self.row("controlled", 20, 2)), 0)

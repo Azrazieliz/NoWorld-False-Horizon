@@ -29,6 +29,19 @@ bool ReadEncounterRecoveryId(const FJsonObject& O,const TCHAR* Key,FOGEntityId& 
     Out=FOGEntityId(Id); return true;
 }
 
+bool ReceiptDeclaresCombatRoot(FName EventType)
+{
+    return EventType==TEXT("combat.turn_action_resolved") || EventType==TEXT("combat.ruler_command") ||
+        EventType==TEXT("combat.world_cast_started");
+}
+
+bool IsEncounterCombatReceipt(FName EventType)
+{
+    return ReceiptDeclaresCombatRoot(EventType) || EventType==TEXT("combat.encounter_started") ||
+        EventType==TEXT("combat.world_mode_changed") || EventType==TEXT("combat.world_impact_resolved") ||
+        EventType==TEXT("combat.world_cast_cancelled") || EventType==TEXT("combat.world_clock_advanced");
+}
+
 bool ReadVerifiedEncounterCheckpointReceipt(IOGWorldStore& Store,const FOGEntityId& Ruler,
     const FOGEntityId& BattleId,const FOGEntityId& Receipt,int64 CheckpointTick,
     EOGTurnBattleStatus ExpectedStatus,FOGWorldEvent& Committed,FString& Error)
@@ -36,12 +49,7 @@ bool ReadVerifiedEncounterCheckpointReceipt(IOGWorldStore& Store,const FOGEntity
     bool Found=false;
     if (!Store.TryReadWorldEvent(Receipt,Found,Committed,Error)) return false;
     TSharedPtr<FJsonObject> ActionPayload; FOGEntityId ReceiptBattle;
-    const FName EventType=Committed.EventType;
-    const bool CombatReceipt=EventType==TEXT("combat.encounter_started") || EventType==TEXT("combat.turn_action_resolved") ||
-        EventType==TEXT("combat.world_mode_changed") || EventType==TEXT("combat.world_cast_started") ||
-        EventType==TEXT("combat.world_impact_resolved") || EventType==TEXT("combat.world_cast_cancelled") ||
-        EventType==TEXT("combat.world_clock_advanced") || EventType==TEXT("combat.ruler_command");
-    if (!Found || !CombatReceipt || Committed.PrimaryEntity!=Ruler || !Committed.RelatedEntities.Contains(BattleId) ||
+    if (!Found || !IsEncounterCombatReceipt(Committed.EventType) || Committed.PrimaryEntity!=Ruler || !Committed.RelatedEntities.Contains(BattleId) ||
         Committed.WorldTick<0 || Committed.WorldTick>CheckpointTick ||
         !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Committed.PayloadJson),ActionPayload) ||
         !ActionPayload || !ReadEncounterRecoveryId(*ActionPayload,TEXT("battle_id"),ReceiptBattle) || ReceiptBattle!=BattleId)
@@ -50,6 +58,62 @@ bool ReadVerifiedEncounterCheckpointReceipt(IOGWorldStore& Store,const FOGEntity
     if (!ActionPayload->TryGetNumberField(TEXT("battle_status_after"),CommittedStatus) ||
         CommittedStatus!=static_cast<uint8>(ExpectedStatus))
     { Error=TEXT("Encounter recovery status contradicts the committed battle outcome."); return false; }
+    return true;
+}
+
+bool ValidateCommittedActionHistory(IOGWorldStore& Store,const FOGEntityId& Ruler,
+    const FOGEntityId& Battle,const FOGWorldEvent& Latest,const TSet<FOGEntityId>& Saved,FString& Error)
+{
+    const auto Opening=FOGCombatActionJournal::EncounterOpeningReceiptId(Battle);
+    auto Invalid=[&]()
+    { Error=TEXT("Encounter replay guard contradicts its committed battle action receipts."); return false; };
+    TSet<FOGEntityId> LedgerActions;
+    const auto AddAction=[&](const FJsonObject& Payload)
+    {
+        FOGEntityId Action;
+        if (!ReadEncounterRecoveryId(Payload,TEXT("action_id"),Action) || LedgerActions.Contains(Action))
+            return false;
+        LedgerActions.Add(Action);
+        return true;
+    };
+    bool HasOpening=false,HasLatest=false;
+    FOGWorldEventCursor Cursor;
+    do
+    {
+        TArray<FOGWorldEvent> Page; FOGWorldEventCursor Next;
+        if (!Store.ListWorldEventsPage(Battle,NAME_None,false,128,Cursor,Page,Next,Error)) return false;
+        for (const auto& Event:Page)
+        {
+            if (!IsEncounterCombatReceipt(Event.EventType) || Event.PrimaryEntity!=Ruler ||
+                !Event.RelatedEntities.Contains(Battle)) continue;
+            TSharedPtr<FJsonObject> Payload; FOGEntityId EventBattle;
+            if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Payload) ||
+                !Payload || !ReadEncounterRecoveryId(*Payload,TEXT("battle_id"),EventBattle)) return Invalid();
+            if (EventBattle!=Battle) continue;
+            if (Event.WorldTick<0 || Event.WorldTick>Latest.WorldTick) return Invalid();
+            HasOpening|=Event.EventId==Opening; HasLatest|=Event.EventId==Latest.EventId;
+            // Impacts and cancellations may echo an existing cast ID. Only
+            // the start receipt declares the root; executed reactions are
+            // independent accepted actions regardless of their parent type.
+            if (ReceiptDeclaresCombatRoot(Event.EventType) && !AddAction(*Payload)) return Invalid();
+            if (!Payload->HasField(TEXT("native_reactions"))) continue;
+            const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+            if (!Payload->TryGetArrayField(TEXT("native_reactions"),Rows) || !Rows) return Invalid();
+            for (const auto& Value:*Rows)
+            {
+                const auto Row=Value && Value->Type==EJson::Object?Value->AsObject():TSharedPtr<FJsonObject>();
+                bool Executed=false;
+                if (!Row || !Row->TryGetBoolField(TEXT("executed"),Executed) ||
+                    (Executed && !AddAction(*Row))) return Invalid();
+            }
+        }
+        if (Next.EventId.IsValid() && Cursor.EventId.IsValid() &&
+            (Next.WorldTick>Cursor.WorldTick ||
+             (Next.WorldTick==Cursor.WorldTick && !(Next.EventId.ToString()<Cursor.EventId.ToString())))) return Invalid();
+        Cursor=Next;
+    } while (Cursor.EventId.IsValid());
+    if (!HasOpening || !HasLatest || LedgerActions.Num()!=Saved.Num()) return Invalid();
+    for (const auto& Id:Saved) if (!LedgerActions.Contains(Id)) return Invalid();
     return true;
 }
 
@@ -353,6 +417,7 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
         { Error=TEXT("Encounter request receipt is invalid or repeated."); return false; }
         Seen.Add(FOGEntityId(Id));
     }
+    if (HasOpeningLink && !ValidateCommittedActionHistory(*WorldStore,Ruler,BattleId,Committed,Seen,Error)) return false;
     if (Candidate->GetState().ExecutionMode==EOGCombatExecutionMode::World &&
         !ValidateOwnedWorldParticipants(Candidate->GetState(),Ruler,Error)) return false;
     FString Presentation; TArray<uint8> Geometry; FOGWorldEncounterPresentationCheckpoint Physical;

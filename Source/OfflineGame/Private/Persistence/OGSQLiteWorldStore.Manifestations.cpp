@@ -501,7 +501,14 @@ bool FOGSQLiteWorldStore::SetManifestationAnchor(
         "AND world_mode_anchor_territory_id IS NULL "
         "AND lower(lifecycle_state) IN ('active', 'grand') "
         "AND typeof(acquisition_world_tick) = 'integer' "
-        "AND acquisition_world_tick >= 0 AND acquisition_world_tick <= ?2;";
+        "AND acquisition_world_tick >= 0 AND acquisition_world_tick <= ?2 "
+        "AND EXISTS (SELECT 1 FROM territory_claims c WHERE c.territory_entity_id = ?1 "
+        "AND c.ruler_entity_id = character_manifestations.owning_ruler_entity_id "
+        "AND lower(c.control_state) IN ('controlled', 'effective') "
+        "AND typeof(c.claim_start_world_tick) = 'integer' AND c.claim_start_world_tick BETWEEN 0 AND ?2 "
+        "AND typeof(c.updated_world_tick) = 'integer' AND c.updated_world_tick BETWEEN 0 AND ?2 "
+        "AND (c.effective_control_start_world_tick IS NULL OR "
+        "(typeof(c.effective_control_start_world_tick) = 'integer' AND c.effective_control_start_world_tick BETWEEN 0 AND ?2)));";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -550,7 +557,7 @@ bool FOGSQLiteWorldStore::SetManifestationAnchor(
     if (Changed != 1)
     {
         OutError =
-            TEXT("Manifestation anchor was not updated.");
+            TEXT("First World Mode anchor requires its owning Ruler's effective claim at that tick.");
         return false;
     }
 

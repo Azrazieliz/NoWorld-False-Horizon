@@ -176,6 +176,29 @@ namespace
         { if (Result) return nullptr; Result = &Binding; }
         return Result;
     }
+    bool ValidateSynchronizedSourceRoles(const FOGInteractionActionNode& Node,
+        const TArray<FOGInteractionParticipantState>& Participants,FString& Error)
+    {
+        if (Node.SharedSceneAction.IsNone()) return true;
+        TSet<FName> BoundRoles,SourceRoles;
+        for (const auto& Participant:Participants)
+        {
+            if (!Node.RequiredRoles.Contains(Participant.Binding.Role)) continue;
+            const FOGInteractionAnimationBinding* Binding=nullptr;
+            if (!Node.ResolveAnimationBinding(Participant,Binding,Error)) return false;
+            if (!Binding || Binding->SharedSceneRole.IsNone() ||
+                BoundRoles.Contains(Participant.Binding.Role) || SourceRoles.Contains(Binding->SharedSceneRole) ||
+                !Node.RolePlacements.ContainsByPredicate([&](const auto& Placement)
+                    { return Placement.Role==Participant.Binding.Role; }))
+                return FailSystemicInteraction(Error,TEXT("Synchronized action needs distinct compatible authored role tracks and placements."));
+            BoundRoles.Add(Participant.Binding.Role);
+            SourceRoles.Add(Binding->SharedSceneRole);
+        }
+        // Match the native synchronized-scene contract without requiring any
+        // optional media to load before its presentation is chosen.
+        return (BoundRoles.Num()>=2 && BoundRoles.Num()==Node.RequiredRoles.Num()) ||
+            FailSystemicInteraction(Error,TEXT("Synchronized action is missing its authored participant roles."));
+    }
     bool ValidatePatches(const FOGInteractionAuthoredConsequences& Consequences,
         const TArray<FOGInteractionParticipant>& Bindings, FString& Error)
     {
@@ -326,9 +349,11 @@ bool FOGSystemicInteractionRuntime::Enter(const FOGInteractionEntry& Request,
         Participants.Add(MoveTemp(State));
     }
     if (!RefreshCharacters(Error)) { Participants.Reset(); return false; }
-    if (!SolveStaging(Entry.PreferredLocation, FindNode(Graph.StartNode), Error))
+    const auto* Start=FindNode(Graph.StartNode);
+    if (!Start || !ValidateSynchronizedSourceRoles(*Start,Participants,Error) ||
+        !SolveStaging(Entry.PreferredLocation, Start, Error))
     { Participants.Reset(); return false; }
-    if (Presentation && !Presentation->PrepareActionPresentation(*FindNode(Graph.StartNode),Participants,
+    if (Presentation && !Presentation->PrepareActionPresentation(*Start,Participants,
         Entry.bPrivacyPresentation,Error))
     { Participants.Reset(); return false; }
     // Persist entry before touching ordinary movement/camera state.
@@ -494,7 +519,7 @@ bool FOGSystemicInteractionRuntime::Restage(const FVector& Location, FString& Er
     Entry.PreferredLocation = Location;
     for (const auto& Participant : Participants) if (auto* Actor = Participant.Binding.Actor.Get())
         Actor->SetActorTransform(Participant.StagingTransform, false, nullptr, ETeleportType::TeleportPhysics);
-    if (Node && Presentation) for (const auto& Constraint : Node->Constraints) Presentation->ApplyConstraint(Constraint, Participants);
+    if (Node && Presentation && !Entry.bPrivacyPresentation) for (const auto& Constraint : Node->Constraints) Presentation->ApplyConstraint(Constraint, Participants);
     return true;
 }
 
@@ -532,7 +557,7 @@ bool FOGSystemicInteractionRuntime::SelectAction(FName Id, FString& Error)
 bool FOGSystemicInteractionRuntime::StartNode(FName Id, FString& Error)
 {
     const auto* Node = FindNode(Id);
-    if (!Node || !RefreshCharacters(Error)) return false;
+    if (!Node || !RefreshCharacters(Error) || !ValidateSynchronizedSourceRoles(*Node,Participants,Error)) return false;
     const auto PreviousParticipants=Participants;
     if (!SolveStaging(Entry.PreferredLocation,Node,Error)) return false;
     if (Presentation && !Presentation->PrepareActionPresentation(*Node,Participants,Entry.bPrivacyPresentation,Error))
@@ -714,7 +739,7 @@ void FOGSystemicInteractionRuntime::UpdatePresentation(const FOGInteractionActio
         if (Presentation) Presentation->ApplyReaction(Participant.Binding.Character.EntityId, Expression, Reaction);
     }
     UpdateSignificance(Node);
-    if (Presentation) for (const auto& Constraint : Node.Constraints) Presentation->ApplyConstraint(Constraint, Participants);
+    if (Presentation && !Entry.bPrivacyPresentation) for (const auto& Constraint : Node.Constraints) Presentation->ApplyConstraint(Constraint, Participants);
     LastPresentationError.Reset();
     if (Presentation && !Presentation->AdvanceActionPresentation(Node,Participants,Elapsed,Entry.bPrivacyPresentation,LastPresentationError) &&
         LastPresentationError.IsEmpty())

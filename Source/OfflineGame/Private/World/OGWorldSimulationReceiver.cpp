@@ -295,13 +295,22 @@ bool UOGWorldSimulationReceiver::OwnsCheckpointRequest(uint32 Request,bool Arriv
     if (Request) return CurrentValid && Current==Request;
     return Arrival && Idle && (!CurrentValid || (Completed && Current==Completed));
 }
+bool UOGWorldSimulationReceiver::OwnsNpcFrame(const UOGWorldSimulationLocationComponent* Frame) const
+{
+    if (!Frame || AcceptedNpcFrame.Get() != Frame || !Frame->IsRegistered()) return false;
+    const auto& Transform = Frame->GetComponentTransform();
+    return Transform.IsValid() && Transform.GetLocation() == AcceptedNpcFrameTransform.GetLocation() &&
+        Transform.GetRotation() == AcceptedNpcFrameTransform.GetRotation() &&
+        Transform.GetScale3D() == AcceptedNpcFrameTransform.GetScale3D();
+}
+
 bool UOGWorldSimulationReceiver::SavePhysicalCheckpoint(bool Arrived, FString& Error)
 {
     auto* Core = BoundCore.Get(); auto* Store = Core ? Core->GetWorldStore() : nullptr;
     auto* Pawn = Cast<APawn>(GetOwner()); auto* Frame = LocationFrame.Get();
     auto* Registry = GetWorld() ? GetWorld()->GetSubsystem<UOGWorldSimulationBodyRegistry>() : nullptr;
     if (!bActive || !bHasAccepted || bRestoreRequired || !Prepared || Prepared->bControlledPresence || !Core || CurrentCore(this) != Core ||
-        Core->GetCanonicalWorldTick()<0 || !Store || !Store->IsOpen() || !Pawn || Pawn->IsPlayerControlled() ||
+        Core->GetCanonicalWorldTick()<0 || !Store || !Store->IsOpen() || Store->IsWriteTransactionActive() || !Pawn || Pawn->IsPlayerControlled() ||
         MoveController.Get() != Pawn->GetController() ||
         HasExistingBodyActivity(Pawn, Core, BoundContext.EntityId) ||
         !Frame || !Frame->IsRegistered() || !Frame->GetComponentTransform().IsValid() ||
@@ -309,6 +318,13 @@ bool UOGWorldSimulationReceiver::SavePhysicalCheckpoint(bool Arrived, FString& E
         Frame->LocationId != Accepted.Presence.LocationId ||
         !Registry || !Registry->Owns(BoundContext.EntityId, this))
         return FailBody(Error, TEXT("Current canonical lifetime, body claim or Location frame is unavailable."));
+    if (!FindLocationFrame(Accepted.Presence.LocationId, Error) ||
+        LocationFrame.Get() != Frame || !OwnsNpcFrame(Frame))
+    {
+        bRestoreRequired=true;
+        if (Error.IsEmpty()) Error=TEXT("NPC Location frame changed; the last canonical checkpoint was retained.");
+        return false;
+    }
     const auto* AI = MoveController.Get();
     const auto* Path = AI ? AI->GetPathFollowingComponent() : nullptr;
     if (!AI || !Path || !OwnsCheckpointRequest(MoveRequestId,bArrivalPending,CompletedMoveRequestId,
@@ -316,11 +332,20 @@ bool UOGWorldSimulationReceiver::SavePhysicalCheckpoint(bool Arrived, FString& E
         Path->GetStatus()==EPathFollowingStatus::Idle))
     { bRestoreRequired=true; return FailBody(Error, TEXT("A superseded native movement request cannot checkpoint this body.")); }
     const int64 Tick = Core->GetCanonicalWorldTick();
+    const FOGEntityId Entity = BoundContext.EntityId;
+    TStrongObjectPtr<UOGWorldSimulationDefinition> Definition(Prepared.Get());
+    TWeakObjectPtr<UOGWorldSimulationBodyRegistry> RegistryProof(Registry);
     bool Changed = false; FOGFoundationWorldSimulationRuntime Runtime(*Store, Core->GetOptionalPackageHost());
-    if (!Runtime.Checkpoint(*Prepared, Accepted,
-        Frame->GetComponentTransform().InverseTransformPosition(Pawn->GetActorLocation()),
+    if (!Runtime.Checkpoint(*Definition, Accepted,
+        AcceptedNpcFrameTransform.InverseTransformPosition(Pawn->GetActorLocation()),
         Tick, Arrived, Changed, Error)) return false;
-    if (!Runtime.Read(*Prepared, BoundContext.EntityId, Tick, Accepted, Error)) return false;
+    // Committed callbacks can release or replace placement before returning.
+    if (!bActive || Prepared.Get() != Definition.Get() || BoundCore.Get() != Core ||
+        BoundContext.EntityId != Entity || !RegistryProof.IsValid() || !RegistryProof->Owns(Entity,this) ||
+        !bHasAccepted || bRestoreRequired || LocationFrame.Get()!=Frame || !OwnsNpcFrame(Frame)) return true;
+    FOGFoundationWorldBodyState Current;
+    if (!Runtime.Read(*Definition, Entity, Tick, Current, Error)) return false;
+    Accepted = MoveTemp(Current);
     LastCheckpointTick = Tick; return true;
 }
 bool UOGWorldSimulationReceiver::TryReadResidentNpcPresence(FOGWorldPresenceRecord& Out, FString& Error) const
@@ -335,7 +360,7 @@ bool UOGWorldSimulationReceiver::TryReadResidentNpcPresence(FOGWorldPresenceReco
         Prepared->bControlledPresence || !Core || CurrentCore(this) != Core || !Core->IsCoreReady() ||
         !Store || !Store->IsOpen() || Store->IsWriteTransactionActive() ||
         !Pawn || Pawn->IsPlayerControlled() || Pawn->IsHidden() || Pawn->IsActorBeingDestroyed() ||
-        !Registry || !Registry->Owns(BoundContext.EntityId, this) || !Frame || !Frame->IsRegistered() ||
+        !Registry || !Registry->Owns(BoundContext.EntityId, this) || !OwnsNpcFrame(Frame) ||
         !Frame->GetComponentTransform().IsValid() || !Frame->GetComponentScale().Equals(FVector::OneVector) ||
         HasExistingBodyActivity(Pawn, Core, BoundContext.EntityId))
         return FailBody(Error, TEXT("The NPC's canonical World body is unavailable."));
@@ -368,7 +393,7 @@ void UOGWorldSimulationReceiver::Refresh()
         !FindLocationFrame(Current.Presence.LocationId, Error))
     { StopOwnedMove(); SetBodySuppressed(true); bHasAccepted = false; Status = Error; return; }
     WatchSchedule(Current.bHasSchedule ? Current.Schedule.ScheduleId : FOGEntityId());
-    const bool Restore = bRestoreRequired || !bHasAccepted || !SamePosition(Accepted.Presence, Current.Presence) ||
+    const bool Restore = bRestoreRequired || !bHasAccepted || !OwnsNpcFrame(LocationFrame.Get()) || !SamePosition(Accepted.Presence, Current.Presence) ||
         (!Accepted.bAvailable && Current.bAvailable);
     if (bHasAccepted && !FOGFoundationWorldSimulationRuntime::SameAuthority(Accepted, Current)) StopOwnedMove();
     if (MoveController.IsValid() && MoveController.Get() != AI) StopOwnedMove();
@@ -388,12 +413,20 @@ void UOGWorldSimulationReceiver::Refresh()
     {
         StopOwnedMove();
         // Rehydration only. Actual route execution below always uses native path following.
-        if (!Pawn->SetActorLocation(LocationFrame->GetComponentTransform().TransformPosition(Accepted.Presence.LocalPosition),
+        const auto RehydratedFrame = LocationFrame;
+        if (!RehydratedFrame.IsValid()) return;
+        const FTransform RehydratedTransform = RehydratedFrame->GetComponentTransform();
+        if (!Pawn->SetActorLocation(RehydratedTransform.TransformPosition(Accepted.Presence.LocalPosition),
             false, nullptr, ETeleportType::TeleportPhysics))
         {
             SetBodySuppressed(true); bHasAccepted = false;
             Status = TEXT("Actual body could not restore its canonical physical checkpoint."); return;
         }
+        if (!bActive || !bHasAccepted || !RehydratedFrame.IsValid() || LocationFrame.Get()!=RehydratedFrame.Get())
+            return;
+        AcceptedNpcFrame = LocationFrame;
+        AcceptedNpcFrameTransform = RehydratedTransform;
+        if (!OwnsNpcFrame(LocationFrame.Get())) return;
         bRestoreRequired=false; LastCheckpointTick = Accepted.Presence.UpdatedWorldTick;
     }
     SetBodySuppressed(Accepted.bAbsent);
@@ -475,7 +508,7 @@ void UOGWorldSimulationReceiver::ReleaseDefinition_Implementation()
         Registry->Release(BoundContext.EntityId, this);
     if (RestoreFlags) SetBodySuppressed(bSuppressOnRelease);
     bActive = false; bHasAccepted = false; bRestoreRequired=true;
-    LocationFrame.Reset(); Prepared = nullptr; Accepted = FOGFoundationWorldBodyState(); LastCheckpointTick = -1;
+    LocationFrame.Reset(); AcceptedNpcFrame.Reset(); Prepared = nullptr; Accepted = FOGFoundationWorldBodyState(); LastCheckpointTick = -1;
     bWaitingForNativePrerequisites = false;
 }
 void UOGWorldSimulationReceiver::HandleRuntimeReleasing() { bSuppressOnRelease=true; ReleaseDefinition(); }

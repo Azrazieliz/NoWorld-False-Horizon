@@ -70,8 +70,10 @@ private:
     friend class AOGWorldPrototypeCharacter;
     bool StageLocalPlayerTurnAction(const FOGResolvedCombatAction& Requested,
         FName ApprovedMotionSemantic, FString& OutError);
+    bool StageLocalPlayerAutoTurnAction(const FOGResolvedCombatAction& Requested,
+        FName ApprovedMotionSemantic, FString& OutError);
     bool StageTurnAction(const FOGResolvedCombatAction& Requested,
-        FName ApprovedMotionSemantic, bool bLocalPlayerCommand, FString& OutError);
+        FName ApprovedMotionSemantic, EOGTurnCommandProvenance Provenance, FString& OutError);
     bool OwnsResolvedPhysicalSettlement(const FOGEntityId& Encounter,const FOGResolvedCombatAction& Action) const
     {
         return bStaged && bResolving && !bStagedRulerCommand && BattleId==Encounter &&
@@ -106,7 +108,7 @@ private:
     FOGEntityId RulerCommandParticipant, RulerCommandFocus;
     bool bStaged = false;
     bool bStagedRulerCommand = false;
-    bool bStagedLocalPlayerCommand = false;
+    EOGTurnCommandProvenance StagedProvenance = EOGTurnCommandProvenance::Unknown;
     bool bPhysicalMeleeContact = false;
     bool bNaturalCompletionAuthorized = false;
     bool bResolving = false;

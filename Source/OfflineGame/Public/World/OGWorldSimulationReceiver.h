@@ -136,6 +136,8 @@ private:
     bool bControlledCheckpointing = false;
     friend class UOGWorldSimulationBodyRegistry;
     friend struct FOGControlledPresenceTestAccess;
+    TWeakObjectPtr<UOGWorldSimulationLocationComponent> AcceptedNpcFrame;
+    FTransform AcceptedNpcFrameTransform = FTransform::Identity;
     TWeakObjectPtr<UOGWorldSimulationLocationComponent> LocationFrame;
     TSharedPtr<FOGWorldStoreCommittedEvents> EntityFeed;
     TSharedPtr<FOGWorldStoreCommittedEvents> ScheduleFeed;
@@ -174,6 +176,7 @@ private:
     void HandleMoveCompleted(FAIRequestID, const FPathFollowingResult&);
     void StopOwnedMove();
     void SetBodySuppressed(bool);
+    bool OwnsNpcFrame(const UOGWorldSimulationLocationComponent* Frame) const;
     bool SavePhysicalCheckpoint(bool, FString&);
     void HandleRuntimeReleasing();
 };

@@ -4,6 +4,7 @@
 #include "Misc/ScopeExit.h"
 #include "World/OGWorldSimulationReceiver.h"
 #include "World/OGWorldDirectorService.h"
+#include "World/OGTerritoryControlService.h"
 #include "World/OGSharedWorldStateService.h"
 #include "Runtime/OGGate12LocalRulerBootstrap.h"
 #include "Persistence/OGSQLiteWorldStore.h"
@@ -234,6 +235,7 @@ bool FOGWorldControlledReturnAnchoringTest::RunTest(const FString&)
     {
         FOGTerritoryRecord Territory; Territory.TerritoryId = Id;
         Territory.RulerId = Ruler; Territory.RootLocationId = F.Location;
+        Territory.bMainTerritory = Id == TerritoryB;
         FOGLocationTerritoryRecord Membership;
         Membership.LocationId = F.Location; Membership.TerritoryId = Id;
         FOGTerritoryClaimRecord Claim; Claim.ClaimId = FOGEntityId::NewId();
@@ -252,9 +254,11 @@ bool FOGWorldControlledReturnAnchoringTest::RunTest(const FString&)
     FOGLocationTerritoryRecord Exclusive;
     Exclusive.LocationId = SecondLocation; Exclusive.TerritoryId = TerritoryA;
     Presence.LocationId = SecondLocation; Presence.UpdatedWorldTick = 4;
+    FOGEntityId HistoricalAnchor;
     if (!F.Store.UpsertLocationTerritory(Exclusive, F.Error) ||
         !F.Store.UpsertWorldPresence(Presence, F.Error) ||
-        !F.Store.SetManifestationAnchor(ExistingId, TerritoryB, 4, F.Error) ||
+        !FOGTerritoryControlService(F.Store).AnchorManifestationForWorldMode(Ruler, ExistingId, 4, HistoricalAnchor, F.Error) ||
+        HistoricalAnchor != TerritoryB ||
         !TestTrue(TEXT("Measured movement at the uniquely proven location commits"), Checkpoint(5)))
     { AddError(F.Error); return false; }
     CheckAnchor(TEXT("First return anchors the owned acquired copy"), CopyId, TerritoryA, 5);

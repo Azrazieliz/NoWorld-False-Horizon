@@ -250,19 +250,25 @@ bool UOGTurnContactActionComponent::StageActualTurnAction(
     const FOGResolvedCombatAction& Requested,
     FName ApprovedMotionSemantic, FString& OutError)
 {
-    return StageTurnAction(Requested,ApprovedMotionSemantic,false,OutError);
+    return StageTurnAction(Requested,ApprovedMotionSemantic,EOGTurnCommandProvenance::Unknown,OutError);
 }
 
 bool UOGTurnContactActionComponent::StageLocalPlayerTurnAction(
     const FOGResolvedCombatAction& Requested,
     FName ApprovedMotionSemantic, FString& OutError)
 {
-    return StageTurnAction(Requested,ApprovedMotionSemantic,true,OutError);
+    return StageTurnAction(Requested,ApprovedMotionSemantic,EOGTurnCommandProvenance::LocalPlayerContact,OutError);
+}
+
+bool UOGTurnContactActionComponent::StageLocalPlayerAutoTurnAction(
+    const FOGResolvedCombatAction& Requested,FName ApprovedMotionSemantic,FString& OutError)
+{
+    return StageTurnAction(Requested,ApprovedMotionSemantic,EOGTurnCommandProvenance::LocalPlayerAutoContact,OutError);
 }
 
 bool UOGTurnContactActionComponent::StageTurnAction(
     const FOGResolvedCombatAction& Requested,
-    FName ApprovedMotionSemantic, bool bLocalPlayerCommand, FString& OutError)
+    FName ApprovedMotionSemantic, EOGTurnCommandProvenance Provenance, FString& OutError)
 {
     OutError.Reset();
     if (bStaged || bResolving)
@@ -375,7 +381,7 @@ bool UOGTurnContactActionComponent::StageTurnAction(
     BoundMotion = Motion;
     OriginalPawnController = Cast<APawn>(GetOwner())
         ? Cast<APawn>(GetOwner())->GetController() : nullptr;
-    bStagedLocalPlayerCommand = bLocalPlayerCommand;
+    StagedProvenance = Provenance;
     bStaged = true;
     Motion->OnAuthoredContact.AddUniqueDynamic(
         this, &ThisClass::HandleSourceContact);
@@ -581,7 +587,7 @@ void UOGTurnContactActionComponent::DropStagedAction(bool bStopSourcePlayback)
     const FOGEntityId OldScope = BattleId;
     const FOGEntityId OldReceipt = StagedAction.ActionId;
     bStaged = false;
-    bStagedLocalPlayerCommand = false;
+    StagedProvenance = EOGTurnCommandProvenance::Unknown;
     bStagedRulerCommand = false;
     RulerCommandParticipant = RulerCommandFocus = FOGEntityId();
     bNaturalCompletionAuthorized = false;

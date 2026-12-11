@@ -43,8 +43,6 @@ public:
         const FOGEntityId&, const FOGContentId&, TArray<FOGCharacterManifestationRecord>&, FString&) const override;
     virtual bool ListCharacterManifestationsByOwner(
         const FOGEntityId&, TArray<FOGCharacterManifestationRecord>&, FString&) const override;
-    virtual bool SetManifestationAnchor(
-        const FOGEntityId&, const FOGEntityId&, int64, FString&) override;
     virtual bool SetManifestationLifecycle(
         const FOGEntityId&, FName, FString&) override;
 
@@ -425,6 +423,8 @@ private:
         const FOGEntityTranscendenceStateRecord&, FString&) override;
     virtual bool UpsertGrandClassSeat(const FOGGrandClassSeatRecord&, FString&) override;
     virtual bool DeleteGrandClassSeat(const FOGContentId&, FString&) override;
+    virtual bool SetManifestationAnchor(
+        const FOGEntityId&, const FOGEntityId&, int64, FString&) override;
     virtual bool UpsertCharacterConvergenceSource(
         const FOGCharacterConvergenceSourceRecord&, FString&) override;
     virtual bool UpsertProtagonistWorldManifestationState(

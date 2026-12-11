@@ -79,8 +79,6 @@ public:
         const FOGEntityId&, const FOGContentId&, TArray<FOGCharacterManifestationRecord>&, FString&) const = 0;
     virtual bool ListCharacterManifestationsByOwner(
         const FOGEntityId&, TArray<FOGCharacterManifestationRecord>&, FString&) const = 0;
-    virtual bool SetManifestationAnchor(
-        const FOGEntityId&, const FOGEntityId&, int64, FString&) = 0;
     virtual bool SetManifestationLifecycle(
         const FOGEntityId&, FName, FString&) = 0;
 
@@ -458,6 +456,13 @@ private:
     friend class FOGClassRecognitionService;
     virtual bool UpsertGrandClassSeat(const FOGGrandClassSeatRecord&, FString&) = 0;
     virtual bool DeleteGrandClassSeat(const FOGContentId&, FString&) = 0;
+
+    // First anchors are written only after the actual route establishes
+    // eligibility; the writer also admits the exact as-of claim atomically.
+    friend class FOGTerritoryControlService;
+    friend class FOGFoundationWorldSimulationRuntime;
+    virtual bool SetManifestationAnchor(
+        const FOGEntityId&, const FOGEntityId&, int64, FString&) = 0;
 
     // Source links are written by the Convergence transaction that retires them.
     friend class FOGGrandConvergenceService;

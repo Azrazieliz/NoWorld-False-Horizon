@@ -10,6 +10,16 @@
 #include "Effects/OGNativeEffectTypes.h"
 #include "OGCombatTypes.generated.h"
 
+/** Commit-side evidence; the action request cannot supply this value. */
+enum class EOGTurnCommandProvenance : uint8
+{
+    Unknown,
+    LocalPlayerContact,
+    LocalPlayerAutoContact,
+    OwnedWithoutInputProof,
+    NonPlayer
+};
+
 /** Percentages use basis points: 10,000 = 100%. */
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGCombatStats

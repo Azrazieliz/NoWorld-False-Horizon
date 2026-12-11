@@ -33,7 +33,7 @@ public:
     static bool BuildResolvedActionEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,
         const FOGResolvedCombatAction& Action,const TArray<FOGNativeReactionRecord>& Reactions,
         const FOGEntityId& RulerId,int64 WorldTick,FOGWorldEvent& Out,FString& Error,
-        bool bLocalPlayerCommand=false);
+        EOGTurnCommandProvenance Provenance=EOGTurnCommandProvenance::Unknown);
     static bool BuildResolvedActionEvent(
         const FOGTurnBattleState& Before,
         const FOGTurnBattleState& After,

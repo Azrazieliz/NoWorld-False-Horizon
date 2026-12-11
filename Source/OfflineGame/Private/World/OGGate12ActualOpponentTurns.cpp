@@ -158,7 +158,7 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
                         Acting,Action,Battle->ResolveNativeAbilityMotion(Acting,Action.SkillId));
                     if (Semantic.IsNone() || !Motion->CanResolveTurnContactAction(Semantic)) continue;
                     FString Error;
-                    if (Staging->StageActualTurnAction(Action,Semantic,Error)) return;
+                    if (Staging->StageLocalPlayerAutoTurnAction(Action,Semantic,Error)) return;
                 }
         }
         // No empty actions or arbitrary turn skipping to conceal missing
