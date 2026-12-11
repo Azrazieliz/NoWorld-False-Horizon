@@ -235,11 +235,10 @@ bool ReadCommittedEncounterReservation(IOGWorldStore& Store,const FOGStoredComba
         !Recovery->TryGetStringField(TEXT("world_tick_exact"),TickText) || !LexTryParseString(Tick,*TickText) ||
         TickText!=LexToString(Tick) || Tick<0)
     { Error=TEXT("The encounter's canonical recovery record is malformed."); return false; }
-    if (RecoveredBattle!=Saved.BattleId) return true; // owner already admitted another encounter
     FOGWorldEvent Last; TSharedPtr<FJsonObject> LastProof; FOGEntityId LastBattle;
     if (!Store.TryReadWorldEvent(Receipt,Found,Last,Error)) return false;
     if (!Found || !IsCombatReceipt(Last.EventType) || Last.PrimaryEntity!=Ruler ||
-        Last.WorldTick<Opening.WorldTick || Last.WorldTick>Tick ||
+        !Last.RelatedEntities.Contains(RecoveredBattle) || Last.WorldTick<Opening.WorldTick || Last.WorldTick>Tick ||
         !Parse(Last.PayloadJson,LastProof) || !GuidField(*LastProof,TEXT("battle_id"),LastBattle) ||
         LastBattle!=RecoveredBattle)
     { Error=TEXT("Encounter recovery authority has lost its matching combat receipt."); return false; }
@@ -248,6 +247,24 @@ bool ReadCommittedEncounterReservation(IOGWorldStore& Store,const FOGStoredComba
     if (!LastProof->TryGetNumberField(TEXT("battle_status_after"),CommittedStatus) ||
         CommittedStatus!=static_cast<uint8>(Expected))
     { Error=TEXT("The recovery marker contradicts the actual committed encounter outcome."); return false; }
+    if (Recovery->HasField(TEXT("opening_receipt_id")))
+    {
+        FOGEntityId RecoveredOpeningId,ProvenBattle;
+        FOGWorldEvent RecoveredOpening; TSharedPtr<FJsonObject> RecoveredOpeningProof;
+        if (!GuidField(*Recovery,TEXT("opening_receipt_id"),RecoveredOpeningId) ||
+            RecoveredOpeningId!=FOGCombatActionJournal::EncounterOpeningReceiptId(RecoveredBattle))
+        { Error=TEXT("Encounter recovery authority identifies another opening."); return false; }
+        if (!Store.TryReadWorldEvent(RecoveredOpeningId,Found,RecoveredOpening,Error)) return false;
+        if (!Found || RecoveredOpening.EventType!=TEXT("combat.encounter_started") ||
+            RecoveredOpening.PrimaryEntity!=Ruler || !RecoveredOpening.RelatedEntities.Contains(RecoveredBattle) ||
+            RecoveredOpening.WorldTick<0 || RecoveredOpening.WorldTick>Last.WorldTick ||
+            !Parse(RecoveredOpening.PayloadJson,RecoveredOpeningProof) ||
+            !GuidField(*RecoveredOpeningProof,TEXT("battle_id"),ProvenBattle) || ProvenBattle!=RecoveredBattle)
+        { Error=TEXT("Encounter recovery authority has no original opening for its combat receipt."); return false; }
+    }
+    // A different row only releases the old reservation after proving the
+    // same owner's replacement, never from an unverified battle ID alone.
+    if (RecoveredBattle!=Saved.BattleId) return true;
     if (State==TEXT("completed")) return true;
     Owner=Ruler; ProviderRequired=State==TEXT("provider_required"); return true;
 }

@@ -2,6 +2,7 @@
 #include "Combat/OGCombatVitalityService.h"
 #include "World/OGItemDurabilityState.h"
 #include "World/OGInventoryStorageService.h"
+#include "World/OGPhysicalItemStack.h"
 
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
@@ -357,6 +358,25 @@ bool FOGOwnedEquipmentService::Apply(const FOGOwnedEquipmentPreview& Reviewed,
         Error = TEXT("Equipment changes require the selected Manifestation to have been acquired at this tick.");
         return Fail();
     }
+    // Equipping (including displacement) changes physical custody just
+    // like stowing or trading. All touched stock must be causal.
+    TArray<FOGItemInstanceRecord> PhysicalChanges{Fresh.Item};
+    if (Fresh.bHasPreviousItem && Fresh.PreviousItem.ItemId!=Fresh.Item.ItemId)
+        PhysicalChanges.Add(Fresh.PreviousItem);
+    for (auto& Item : PhysicalChanges)
+    {
+        bool Available=false;
+        if (!FOGPhysicalItemStack::ReadAvailableAt(Item,Tick,Available,Error)) return Fail();
+        if (!Available) { Error=TEXT("Equipment change precedes the item's current physical history."); return Fail(); }
+        TSharedPtr<FJsonObject> History;
+        if (!EquipmentObject(Item.HistoryStateJson,History))
+        { Error=TEXT("The item's saved provenance is invalid."); return Fail(); }
+        History->SetStringField(FOGPhysicalItemStack::MutationTickField,LexToString(Tick));
+        History->SetStringField(TEXT("last_equipment_custody_event"),RequestId.ToString());
+        Item.HistoryStateJson.Reset();
+        if (!FJsonSerializer::Serialize(History.ToSharedRef(),TJsonWriterFactory<>::Create(&Item.HistoryStateJson)))
+        { Error=TEXT("Cannot write the physical equipment provenance."); return Fail(); }
+    }
     FOGOwnedVitalityTransition Vitality;
     if (!FOGCombatVitalityService(Store).CaptureOwnedStatTransition(Fresh.Target.ManifestationId,&Catalog,Vitality,Error))
         return Fail();
@@ -380,6 +400,8 @@ bool FOGOwnedEquipmentService::Apply(const FOGOwnedEquipmentPreview& Reviewed,
             (Fresh.StorageContainerId.IsValid() && !Store.DeleteContainerContentsForItem(Fresh.Item.ItemId,Error)))
             return Fail();
     }
+    for (const auto& Item : PhysicalChanges)
+        if (!Store.UpsertItemInstance(Item,Tick,Error)) return Fail();
     auto Receipt = MakeShared<FJsonObject>();
     Receipt->SetStringField(TEXT("ruler_id"), Fresh.RulerId.ToString());
     Receipt->SetStringField(TEXT("slot_id"), Fresh.SlotId.Value);

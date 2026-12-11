@@ -134,6 +134,7 @@ bool FOGCombatVitalityEncounterAuthorityTest::RunTest(const FString&)
     {
         FVitalityFixture Locked; if (!Locked.Open()) return false;
         const auto ReservedBattle=Locked.State.BattleId;
+        auto RecoveryBattle=ReservedBattle;
         auto CurrentReceipt=FOGCombatActionJournal::EncounterOpeningReceiptId(ReservedBattle);
         int64 ReceiptTick=1;
         const auto RecoveryId=FOGCombatActionJournal::EncounterRecoveryRecordId(Locked.Ruler);
@@ -142,7 +143,7 @@ bool FOGCombatVitalityEncounterAuthorityTest::RunTest(const FString&)
             auto O=MakeShared<FJsonObject>();
             O->SetStringField(TEXT("schema"),TEXT("noworld.native_encounter_recovery.v1"));
             O->SetStringField(TEXT("ruler_id"),Locked.Ruler.ToString());
-            O->SetStringField(TEXT("battle_id"),ReservedBattle.ToString());
+            O->SetStringField(TEXT("battle_id"),RecoveryBattle.ToString());
             O->SetStringField(TEXT("receipt_id"),CurrentReceipt.ToString());
             O->SetStringField(TEXT("world_tick_exact"),LexToString(ReceiptTick));
             O->SetStringField(TEXT("state"),Status);
@@ -153,6 +154,12 @@ bool FOGCombatVitalityEncounterAuthorityTest::RunTest(const FString&)
         if (!Recovery(TEXT("available"))) return false;
         TestFalse(TEXT("Permanent out-of-encounter mutation cannot invalidate a recoverable participant"),
             Locked.Service.RequireOutsideCommittedEncounter(Locked.Enemy,Locked.Error));
+        RecoveryBattle=FOGEntityId::NewId();
+        if (!Recovery(TEXT("available"))) return false;
+        TestFalse(TEXT("A different recovery battle without its own receipt cannot release a reserved participant"),
+            Locked.Service.RequireOutsideCommittedEncounter(Locked.Enemy,Locked.Error));
+        RecoveryBattle=ReservedBattle;
+        if (!Recovery(TEXT("available"))) return false;
         const auto Original=Locked.State;
         Locked.State.BattleId=FOGEntityId::NewId();
         TestFalse(TEXT("A new opening cannot replace a recoverable encounter even at equal HP"),Locked.CommitOpening());
