@@ -203,7 +203,11 @@ bool FOGObjectActionService::RestockOffers(const UOGObjectOfferDefinition& Profi
             int32 Units=0;
             while (Units<Available)
             {
-                const auto NextLoad=FOGLargeNumber::Add(Load,Rule.RouteLoadPerItem);
+                // A rounded projection can silently lose a smaller shipment
+                // after a larger one has filled the same exact route.
+                FOGLargeNumber NextLoad;
+                if (!FOGLargeNumber::TryAccumulate(Load,Rule.RouteLoadPerItem,NextLoad))
+                { Error=TEXT("Cannot accumulate exact merchant delivery load."); return Rollback(); }
                 if (FOGLargeNumber::Compare(NextLoad,Route.Capacity)>0) break;
                 Load=NextLoad;
                 ++Units;
