@@ -121,6 +121,7 @@ private:
     };
     bool BuildClosure(const FOGContentId&, TSet<FOGContentId>& Visiting,
         TSet<FOGContentId>& Complete, TArray<FOGContentPackageRecord>& Ordered, FString&);
+    bool ReadLiveLeaseClosure(const FGuid& Lease,TArray<FOGContentId>& Out,FString& Error) const;
     bool ResolveAndVerify(const FOGContentPackageRecord&, FOGOptionalPackageContainer&, int64 WorldTick, FString&);
     // Only the guarded public lifecycle operations and their rollback may change mounted residency.
     bool UnmountInternal(const FOGContentId&, FString&);

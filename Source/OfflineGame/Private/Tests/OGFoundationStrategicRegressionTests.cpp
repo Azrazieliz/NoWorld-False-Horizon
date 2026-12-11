@@ -135,9 +135,21 @@ bool FOGFoundationStrategicDueReplayTest::RunTest(const FString&)
         Fixture.Store.ListWorldDirectorSchedulesByContent(DirectSchedule.Schedule.ContentId, RejectedSchedules, Error) &&
         RejectedSchedules.IsEmpty());
 
+    auto OrphanRequest = DirectSchedule.Schedule;
+    OrphanRequest.ContentId = FOGContentId(TEXT("foundation_runtime:due/project/") + ProjectId.ToString());
+    FOGWorldDirectorScheduleRecord Orphan;
+    if (!TestTrue(TEXT("A generic Director record can share the content key without a strategic issuance"),
+            FOGWorldDirectorService(Fixture.Store).ScheduleEligibleContent(OrphanRequest, Orphan, Error))) return false;
+
     FOGWorldDirectorScheduleRecord Schedule;
     if (!TestTrue(TEXT("Real Project deadline scheduled through typed Director path"),
         Runtime.ScheduleDueAction(Context, ProjectId, TEXT("project"), 20, 24, Schedule, Error))) return false;
+    TestTrue(TEXT("Matching ContentId alone cannot provide the strategic timer"),
+        Schedule.ScheduleId != Orphan.ScheduleId);
+    FOGWorldDirectorScheduleRecord Retried;
+    if (!TestTrue(TEXT("Rerequest uses the exact owned issuance rather than either raw row"),
+            Runtime.ScheduleDueAction(Context, ProjectId, TEXT("project"), 21, 24, Retried, Error))) return false;
+    TestTrue(TEXT("The actual committed timer identity is retained"), Retried.ScheduleId == Schedule.ScheduleId);
     FOGFoundationStrategicCommand DirectActivation;
     DirectActivation.Action = EOGFoundationStrategicAction::ActivateContent;
     DirectActivation.SubjectId = Schedule.ScheduleId;

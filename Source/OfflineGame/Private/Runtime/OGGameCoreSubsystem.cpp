@@ -122,9 +122,6 @@ void UOGGameCoreSubsystem::Initialize(FSubsystemCollectionBase& Collection)
         bCoreReady = false;
         return;
     }
-    const bool bExistingDatabase =
-        IFileManager::Get().FileExists(*DatabasePath);
-
     FOGWorldBootstrapResult BootstrapResult;
     if (!FOGWorldBootstrap::PrepareWorld(
             DatabasePath,
@@ -140,8 +137,12 @@ void UOGGameCoreSubsystem::Initialize(FSubsystemCollectionBase& Collection)
         return;
     }
 
+    const bool bExistingDatabase = BootstrapResult.bExistingDatabase;
     WorldStore = MakeUnique<FOGSQLiteWorldStore>();
-    if (!WorldStore->Open(DatabasePath, Error))
+    const bool bOpened = bExistingDatabase
+        ? WorldStore->OpenExisting(DatabasePath, Error)
+        : WorldStore->Open(DatabasePath, Error);
+    if (!bOpened)
     {
         UE_LOG(
             LogOfflineGame,
@@ -1061,7 +1062,7 @@ bool UOGGameCoreSubsystem::ClearCanonicalWorld(
         FString ReopenError;
         bCoreReady =
             IFileManager::Get().FileExists(*DatabasePath) &&
-            WorldStore->Open(DatabasePath, ReopenError);
+            WorldStore->OpenExisting(DatabasePath, ReopenError);
         if (!bCoreReady)
         {
             WorldStore.Reset();

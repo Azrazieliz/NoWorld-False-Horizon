@@ -22,6 +22,30 @@ class ProjectTimerIssuanceCustodyTests(unittest.TestCase):
         self.assertIn("OnlyProject.IsValid() ? OnlyProject : Owner",project)
         self.assertIn("if (OnlyProject.IsValid() && Id != OnlyProject) continue;",project)
 
+    def test_schedule_lookup_and_effect_resolve_share_exact_timer_issuance_proof(self):
+        strategy = (PRIVATE / "Runtime/OGFoundationStrategicRuntime.cpp").read_text()
+        witness = strategy.split("bool IsStrategicTimerIssuance(",1)[1].split("bool FindStrategicTimerIssuance(",1)[0]
+        for exact in ("Event.PrimaryEntity != Owner", "Event.RelatedEntities[0] != Schedule.ScheduleId",
+                      "Event.WorldTick != Schedule.EligibleSinceWorldTick", "Subject != Schedule.ScheduleId.ToString()",
+                      'Payload->TryGetStringField(TEXT("scheduled_due_tick_exact"), Due)'):
+            self.assertIn(exact, witness)
+        unique = strategy.split("bool FindUniqueStrategicTimer(",1)[1].split("bool CheckProjectPhaseDeadline(",1)[0]
+        self.assertIn("if (!bIssued) continue;", unique)
+        self.assertIn("Out.ScheduleId.IsValid()", unique)
+        source = strategy.split("::ScheduleDueAction(",1)[1].split("::ResolveDueAction(",1)[0]
+        self.assertNotIn("Existing[0]", source)
+        self.assertIn("Issued.EligibleSinceWorldTick > Tick", source)
+        self.assertLess(source.index("FindStrategicTimerIssuance(Store, Issued"),
+                        source.rindex("Deadline.Commit(Error)"))
+        restore = strategy.split("::RestoreProjectDeadlines(",1)[1].split("::ScheduleDueAction(",1)[0]
+        self.assertIn("IsStrategicTimerIssuance(Event, Schedule, Event.PrimaryEntity)",restore)
+        self.assertIn("IssuedTimer.ScheduleId != Schedule.ScheduleId",restore)
+        resolver = strategy.split("::ResolveDueAction(",1)[1]
+        self.assertLess(resolver.index("FindUniqueStrategicTimer(Store, Canonical.ContentId"),
+                        resolver.index("ExecuteInternal(Context, C, Result, Error, true)"))
+        self.assertIn("IssuedTimer.ScheduleId != Canonical.ScheduleId",resolver)
+
+
 
 if __name__ == "__main__":
     unittest.main()

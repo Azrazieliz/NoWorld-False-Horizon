@@ -346,20 +346,40 @@ bool FOGOptionalPackageHost::AcquirePublishedConsumerInternal(const FOGContentId
     Leases.Add(OutLease,MoveTemp(Closure)); return true;
 }
 
+bool FOGOptionalPackageHost::ReadLiveLeaseClosure(const FGuid& Lease,TArray<FOGContentId>& Out,FString& Error) const
+{
+    Out.Reset();
+    if (!Lease.IsValid()) return true; // Embedded-only proof has no optional residency.
+    const auto* Closure=Leases.Find(Lease);
+    if (!Closure) { Error=TEXT("Unknown package consumer lease."); return false; }
+    // A witness is a callback; do not hold a pointer to a lease it could release.
+    Out=*Closure;
+    for (const auto& Id:Out)
+    {
+        const auto* Item=Mounted.Find(Id);
+        if (!Item || Item->LeaseCount<=0)
+        { Error=TEXT("Consumer package snapshot is unavailable."); return false; }
+        if (Item->Container.Format!=TEXT("embedded") && Callbacks.StillPhysicallyMounted)
+        {
+            const FString Filename=Item->Container.Filename;
+            if (!Callbacks.StillPhysicallyMounted(Id,Filename))
+            { Error=TEXT("Consumer package lease no longer has its exact engine mount."); return false; }
+        }
+        if (!Leases.Contains(Lease))
+        { Error=TEXT("Consumer package lease was released during validation."); return false; }
+    }
+    return true;
+}
+
 bool FOGOptionalPackageHost::DescribeLease(const FGuid& Lease,TArray<FOGContentPackageRecord>& Out,FString& Error) const
 {
     Out.Reset(); Error.Reset();
     if (!IsInGameThread() || bMutatingResidency)
     { Error=TEXT("Cannot describe a package lease during residency mutation."); return false; }
-    const auto* Closure=Leases.Find(Lease);
-    if (!Closure) { Error=TEXT("Unknown package consumer lease."); return false; }
-    for (const auto& Id:*Closure)
-    {
-        const auto* Item=Mounted.Find(Id);
-        if (!Item || Item->LeaseCount<=0)
-        { Out.Reset(); Error=TEXT("Consumer package snapshot is unavailable."); return false; }
-        Out.Add(Item->Record);
-    }
+    if (!Lease.IsValid()) { Error=TEXT("Unknown package consumer lease."); return false; }
+    TArray<FOGContentId> Closure;
+    if (!ReadLiveLeaseClosure(Lease,Closure,Error)) return false;
+    for (const auto& Id:Closure) Out.Add(Mounted.FindChecked(Id).Record);
     return true;
 }
 
@@ -388,11 +408,14 @@ bool FOGOptionalPackageHost::ValidateAssetAccess(const FGuid& Lease,const FSoftO
     Error.Reset();
     if (!IsInGameThread() || bMutatingResidency)
     { Error=TEXT("Asset access requires a stable game-thread package closure."); return false; }
-    TArray<FOGContentId> EmbeddedOnly;
-    const auto* Closure=Lease.IsValid()?Leases.Find(Lease):&EmbeddedOnly;
-    if (!Closure || !Callbacks.ValidateAssetAccess)
-    { Error=TEXT("No verified native asset ownership authority for this consumer."); return false; }
-    return Callbacks.ValidateAssetAccess(*Closure,Path,Error);
+    if (!Callbacks.ValidateAssetAccess)
+    { Error=TEXT("No verified native ownership authority for this consumer."); return false; }
+    TArray<FOGContentId> Closure;
+    if (!ReadLiveLeaseClosure(Lease,Closure,Error) ||
+        !Callbacks.ValidateAssetAccess(Closure,Path,Error)) return false;
+    if (Lease.IsValid() && !Leases.Contains(Lease))
+    { Error=TEXT("Consumer package lease was released during ownership validation."); return false; }
+    return true;
 }
 
 bool FOGOptionalPackageHost::ValidateContentFileAccess(const FGuid& Lease,const FString& Path,
@@ -401,11 +424,14 @@ bool FOGOptionalPackageHost::ValidateContentFileAccess(const FGuid& Lease,const 
     Error.Reset();
     if (!IsInGameThread() || bMutatingResidency)
     { Error=TEXT("Content file access requires a stable game-thread package closure."); return false; }
-    TArray<FOGContentId> EmbeddedOnly;
-    const auto* Closure=Lease.IsValid()?Leases.Find(Lease):&EmbeddedOnly;
-    if (!Closure || !Callbacks.ValidateContentFileAccess)
-    { Error=TEXT("No verified mounted-file ownership authority for this consumer."); return false; }
-    return Callbacks.ValidateContentFileAccess(*Closure,Path,bRequireOwned,Error);
+    if (!Callbacks.ValidateContentFileAccess)
+    { Error=TEXT("No verified native ownership authority for this consumer."); return false; }
+    TArray<FOGContentId> Closure;
+    if (!ReadLiveLeaseClosure(Lease,Closure,Error) ||
+        !Callbacks.ValidateContentFileAccess(Closure,Path,bRequireOwned,Error)) return false;
+    if (Lease.IsValid() && !Leases.Contains(Lease))
+    { Error=TEXT("Consumer package lease was released during ownership validation."); return false; }
+    return true;
 }
 bool FOGOptionalPackageHost::CollectAffectedPackages(const FOGContentId& Id,
     TSet<FOGContentId>& Affected,bool bRequireRegistered,FString& Error) const

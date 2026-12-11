@@ -873,6 +873,13 @@ bool FOGDefinitionConsumerLeaseTest::RunTest(const FString&)
     TestFalse(TEXT("Registry withdrawal itself cannot bypass an active definition consumer"),
         Library->RemovePackageBundles(Root.PackageId,F.Error));
     TArray<FOGContentPackageRecord> Pinned;
+    F.Mounted.Remove(Dep.InstallUri);
+    TestFalse(TEXT("Existing lease cannot access a native asset after loss of a required dependency mount"),
+        Lease->ValidateAsset(FSoftObjectPath(Definition.Get()),F.Error));
+    TestFalse(TEXT("Existing lease cannot attest the broken physical closure"),
+        Lease->DescribeClosure(Pinned,F.Error));
+    TestEqual(TEXT("No partial source evidence escapes a broken lease"),Pinned.Num(),0);
+    F.Mounted.Add(Dep.InstallUri);
     TestTrue(TEXT("Live consumer exposes its exact verified dependency snapshots"),Lease->DescribeClosure(Pinned,F.Error));
     TestEqual(TEXT("Both exact source revisions remain retained"),Pinned.Num(),2);
     TestTrue(TEXT("Root snapshot retains authenticated content identity"),Pinned.ContainsByPredicate([&](const auto& P)

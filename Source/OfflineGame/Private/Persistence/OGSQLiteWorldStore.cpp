@@ -956,6 +956,27 @@ bool FOGSQLiteWorldStore::OpenInternal(
     sqlite3_extended_result_codes(Database, 1);
     sqlite3_busy_timeout(Database, 5000);
 
+    if (!bAllowCreate)
+    {
+        // SQLITE_OPEN_READWRITE alone still admits zero-byte or unrelated
+        // SQLite files. Check the original World foundations on this same
+        // handle before any journal change or migration can initialize it.
+        sqlite3_stmt* Identity = nullptr;
+        const bool bWorldIdentity =
+            sqlite3_prepare_v2(Database,
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('entities','world_events');",
+                -1, &Identity, nullptr) == SQLITE_OK &&
+            sqlite3_step(Identity) == SQLITE_ROW && sqlite3_column_int(Identity, 0) == 2 &&
+            sqlite3_step(Identity) == SQLITE_DONE;
+        if (Identity) sqlite3_finalize(Identity);
+        if (!bWorldIdentity)
+        {
+            OutError = TEXT("Existing SQLite image does not contain the World foundation tables; it was not initialized.");
+            Close();
+            return false;
+        }
+    }
+
     if (!ExecuteSql(TEXT("PRAGMA foreign_keys = ON;"), OutError) ||
         !ExecuteSql(TEXT("PRAGMA journal_mode = WAL;"), OutError) ||
         !ExecuteSql(TEXT("PRAGMA synchronous = NORMAL;"), OutError) ||

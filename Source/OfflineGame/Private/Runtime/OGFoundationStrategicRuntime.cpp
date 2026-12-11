@@ -488,6 +488,11 @@ bool FOGFoundationStrategicRuntime::ExecuteInternal(FOGFoundationStrategicContex
             EventPayload->SetStringField(TEXT("project_type_id"), C.DefinitionId.ToString());
             EventPayload->SetStringField(TEXT("project_location_id"), Context.LocationId.ToString());
         }
+        if (Action == EOGFoundationStrategicAction::ScheduleContent)
+        {
+            EventPayload->SetStringField(TEXT("scheduled_content_id"), C.Schedule.ContentId.ToString());
+            EventPayload->SetStringField(TEXT("scheduled_due_tick_exact"), LexToString(C.Schedule.LatestStartWorldTick));
+        }
         if (!AddEventAndReport(Store, Context.OwnerId, ActionKey(Action), Result.EntityId,
             C.WorldTick, Serialize(EventPayload), Result, Error)) return false;
     }
@@ -917,6 +922,95 @@ FOGContentId StrategicDueContent(FName Kind, const FOGEntityId& Subject, int64 D
     return FOGContentId(MoveTemp(Value));
 }
 
+bool MatchesStrategicTimerContract(const FOGWorldDirectorScheduleRecord& Schedule, const FOGContentId& Content,
+    const FOGEntityId& Owner, const FOGEntityId& Subject, FName Kind, int64 DueTick)
+{
+    if (!Schedule.ScheduleId.IsValid() || Schedule.ContentId != Content || Schedule.TemplateId.IsValid() ||
+        !Schedule.bHasEligibleSinceWorldTick || Schedule.EligibleSinceWorldTick < 0 ||
+        Schedule.EligibleSinceWorldTick > DueTick || !Schedule.bHasScheduledStartWorldTick ||
+        Schedule.ScheduledStartWorldTick != DueTick || !Schedule.bHasLatestStartWorldTick ||
+        Schedule.LatestStartWorldTick != DueTick) return false;
+    TSharedPtr<FJsonObject> Provenance;
+    FString Error, RegisteredOwner, RegisteredSubject, RegisteredKind, Resolver;
+    return Parse(Schedule.DecisionProvenanceJson, Provenance, Error) &&
+        Provenance->TryGetStringField(TEXT("owner_id"), RegisteredOwner) && RegisteredOwner == Owner.ToString() &&
+        Provenance->TryGetStringField(TEXT("subject_id"), RegisteredSubject) && RegisteredSubject == Subject.ToString() &&
+        Provenance->TryGetStringField(TEXT("action_kind"), RegisteredKind) && FName(*RegisteredKind) == Kind &&
+        Provenance->TryGetStringField(TEXT("resolver_key"), Resolver) &&
+        Resolver == FOGFoundationStrategicRuntime::DueResolverKey().ToString();
+}
+
+bool IsStrategicTimerIssuance(const FOGWorldEvent& Event, const FOGWorldDirectorScheduleRecord& Schedule,
+    const FOGEntityId& Owner)
+{
+    const FName Action = ActionKey(EOGFoundationStrategicAction::ScheduleContent);
+    if (!Event.EventId.IsValid() || Event.EventType != Action || Event.PrimaryEntity != Owner ||
+        Event.RelatedEntities.Num() != 1 || Event.RelatedEntities[0] != Schedule.ScheduleId ||
+        !Schedule.bHasEligibleSinceWorldTick || Event.WorldTick < 0 ||
+        Event.WorldTick != Schedule.EligibleSinceWorldTick) return false;
+    TSharedPtr<FJsonObject> Payload;
+    const TSharedPtr<FJsonObject>* Outcome = nullptr;
+    FString Error, ActionText, Subject;
+    if (!Parse(Event.PayloadJson, Payload, Error) ||
+        !Payload->TryGetStringField(TEXT("action"), ActionText) || ActionText != Action.ToString() ||
+        !Payload->TryGetStringField(TEXT("subject_id"), Subject) || Subject != Schedule.ScheduleId.ToString() ||
+        !Payload->TryGetObjectField(TEXT("outcome"), Outcome) || !Outcome || !Outcome->IsValid())
+        return false;
+    // Older authored commands identify date, owner and exact Schedule, but
+    // have no duplicated fixed deadline fields. Never accept half a new witness.
+    if (!Payload->HasField(TEXT("scheduled_content_id")) && !Payload->HasField(TEXT("scheduled_due_tick_exact")))
+        return true;
+    FString Content, Due;
+    return Payload->TryGetStringField(TEXT("scheduled_content_id"), Content) &&
+        Content == Schedule.ContentId.ToString() && Payload->TryGetStringField(TEXT("scheduled_due_tick_exact"), Due) &&
+        Schedule.bHasScheduledStartWorldTick && Due == LexToString(Schedule.ScheduledStartWorldTick);
+}
+
+bool FindStrategicTimerIssuance(IOGWorldStore& Store, const FOGWorldDirectorScheduleRecord& Schedule,
+    const FOGEntityId& Owner, bool& bFound, FString& Error)
+{
+    bFound = false;
+    FOGWorldEventCursor Cursor;
+    do
+    {
+        TArray<FOGWorldEvent> Events;
+        FOGWorldEventCursor Next;
+        if (!Store.ListWorldEventsPage(Schedule.ScheduleId, ActionKey(EOGFoundationStrategicAction::ScheduleContent),
+                true, 64, Cursor, Events, Next, Error)) return false;
+        for (const FOGWorldEvent& Event : Events)
+            if (IsStrategicTimerIssuance(Event, Schedule, Owner))
+            {
+                if (bFound) return Fail(Error, TEXT("Strategic timer has more than one canonical issuance witness."));
+                bFound = true;
+            }
+        if (Cursor.EventId.IsValid() && Next.EventId.IsValid() &&
+            (Next.WorldTick > Cursor.WorldTick ||
+             (Next.WorldTick == Cursor.WorldTick && Next.EventId.ToString() >= Cursor.EventId.ToString())))
+            return Fail(Error, TEXT("Strategic timer issuance history did not advance."));
+        Cursor = Next;
+    } while (Cursor.EventId.IsValid());
+    return true;
+}
+
+bool FindUniqueStrategicTimer(IOGWorldStore& Store, const FOGContentId& Content, const FOGEntityId& Owner,
+    const FOGEntityId& Subject, FName Kind, int64 DueTick, FOGWorldDirectorScheduleRecord& Out, FString& Error)
+{
+    Out = FOGWorldDirectorScheduleRecord();
+    TArray<FOGWorldDirectorScheduleRecord> Existing;
+    if (!Store.ListWorldDirectorSchedulesByContent(Content, Existing, Error)) return false;
+    for (const auto& Candidate : Existing)
+    {
+        bool bIssued = false;
+        if (!FindStrategicTimerIssuance(Store, Candidate, Owner, bIssued, Error)) return false;
+        if (!bIssued) continue; // An orphan with the same ContentId never owns the command.
+        if (!MatchesStrategicTimerContract(Candidate, Content, Owner, Subject, Kind, DueTick) ||
+            Out.ScheduleId.IsValid())
+            return Fail(Error, TEXT("Existing strategic timer history disagrees with this exact command or is ambiguous."));
+        Out = Candidate;
+    }
+    return true;
+}
+
 bool CheckProjectPhaseDeadline(IOGWorldStore& Store, const FOGProjectRecord& Project, int64 DueTick, FString& Error)
 {
     if (DueTick <= Project.StartWorldTick || DueTick >= Project.ResolveWorldTick)
@@ -961,6 +1055,8 @@ bool FOGFoundationStrategicRuntime::RestoreProjectDeadlines(
                 (!Schedule.ContentId.ToString().StartsWith(TEXT("foundation_runtime:due/project/")) &&
                  !Schedule.ContentId.ToString().StartsWith(TEXT("foundation_runtime:due/project_phase/")))) continue;
 
+            if (!IsStrategicTimerIssuance(Event, Schedule, Event.PrimaryEntity)) continue;
+
             FString Resolver, Kind, SubjectText, OwnerText;
             TSharedPtr<FJsonObject> Provenance;
             FGuid SubjectGuid, OwnerGuid;
@@ -980,6 +1076,14 @@ bool FOGFoundationStrategicRuntime::RestoreProjectDeadlines(
                 !Schedule.bHasLatestStartWorldTick || Schedule.LatestStartWorldTick!=Due ||
                 Event.WorldTick>Due || Schedule.ContentId != StrategicDueContent(FName(*Kind), Subject, Due))
                 return Fail(Error, TEXT("Saved Project timer does not match its issued owner and deadline."));
+
+            FOGWorldDirectorScheduleRecord IssuedTimer;
+            if (!FindUniqueStrategicTimer(Store, Schedule.ContentId, Owner, Subject, FName(*Kind), Due, IssuedTimer, Error) ||
+                IssuedTimer.ScheduleId != Schedule.ScheduleId)
+            {
+                if (Error.IsEmpty()) Error = TEXT("Restored Project timer lacks a matching canonical issuance.");
+                return false;
+            }
 
             FOGProjectRecord Project;
             bool bIssued = false;
@@ -1022,6 +1126,8 @@ bool FOGFoundationStrategicRuntime::ScheduleDueAction(FOGFoundationStrategicCont
 {
     OutSchedule = FOGWorldDirectorScheduleRecord(); Error.Reset();
     if (Tick < 0 || DueTick < Tick || !Subject.IsValid()) return Fail(Error, TEXT("Due action requires a valid subject and bounded canonical deadline."));
+    FCommandTransaction Deadline(Store);
+    if (!Deadline.Begin(Error)) return false;
     if (Kind == FName(TEXT("project")))
     {
         FOGProjectRecord Project;
@@ -1044,11 +1150,16 @@ bool FOGFoundationStrategicRuntime::ScheduleDueAction(FOGFoundationStrategicCont
     }
     else return Fail(Error, TEXT("Unsupported due action kind; provide an authored Director resolver."));
     const auto Content = StrategicDueContent(Kind, Subject, DueTick);
-    TArray<FOGWorldDirectorScheduleRecord> Existing;
-    if (!Store.ListWorldDirectorSchedulesByContent(Content, Existing, Error)) return false;
-    if (!Existing.IsEmpty())
+    FOGWorldDirectorScheduleRecord Issued;
+    if (!FindUniqueStrategicTimer(Store, Content, Context.OwnerId, Subject, Kind, DueTick, Issued, Error)) return false;
+    if (Issued.ScheduleId.IsValid())
     {
-        OutSchedule = Existing[0]; Context.ScheduleIds.AddUnique(OutSchedule.ScheduleId); return true;
+        if (Issued.EligibleSinceWorldTick > Tick)
+            return Fail(Error, TEXT("Strategic timer retry precedes its canonical issuance."));
+        if (!Deadline.Commit(Error)) return false;
+        OutSchedule = MoveTemp(Issued);
+        Context.ScheduleIds.AddUnique(OutSchedule.ScheduleId);
+        return true;
     }
     auto Provenance = MakeShared<FJsonObject>();
     Provenance->SetStringField(TEXT("audit_reason"), TEXT("Resolve an existing canonical strategic record at its own authored deadline."));
@@ -1063,10 +1174,21 @@ bool FOGFoundationStrategicRuntime::ScheduleDueAction(FOGFoundationStrategicCont
     C.Schedule.EarliestStartWorldTick = DueTick; C.Schedule.LatestStartWorldTick = DueTick;
     C.Schedule.DecisionProvenanceJson = Serialize(Provenance);
     FOGFoundationStrategicCommandResult Result;
-    if (!ExecuteInternal(Context, C, Result, Error, true)) return false;
+    auto PendingContext = Context;
+    if (!ExecuteInternal(PendingContext, C, Result, Error, true)) return false;
     bool bFound = false;
-    if (!Store.TryReadWorldDirectorSchedule(Result.EntityId, bFound, OutSchedule, Error)) return false;
-    return bFound || Fail(Error, TEXT("The newly persisted Director schedule could not be read."));
+    if (!Store.TryReadWorldDirectorSchedule(Result.EntityId, bFound, Issued, Error)) return false;
+    bool bIssued = false;
+    if (!bFound || !MatchesStrategicTimerContract(Issued, Content, Context.OwnerId, Subject, Kind, DueTick) ||
+        !FindStrategicTimerIssuance(Store, Issued, Context.OwnerId, bIssued, Error) || !bIssued)
+    {
+        if (Error.IsEmpty()) Error = TEXT("The new strategic timer lacks its exact canonical issuance.");
+        return false;
+    }
+    if (!Deadline.Commit(Error)) return false;
+    Context.ScheduleIds.AddUnique(Issued.ScheduleId);
+    OutSchedule = MoveTemp(Issued);
+    return true;
 }
 
 bool FOGFoundationStrategicRuntime::ResolveDueAction(IOGWorldStore& Store,
@@ -1105,6 +1227,17 @@ bool FOGFoundationStrategicRuntime::ResolveDueAction(IOGWorldStore& Store,
     C.WorldTick = Schedule.ScheduledStartWorldTick;
     if (Schedule.ContentId != StrategicDueContent(FName(*Kind), C.SubjectId, C.WorldTick))
         return Fail(Error, TEXT("Schedule content ID does not match its canonical action provenance."));
+    if (!Context.bDiagnostic)
+    {
+        FOGWorldDirectorScheduleRecord IssuedTimer;
+        if (!FindUniqueStrategicTimer(Store, Canonical.ContentId, Context.OwnerId, C.SubjectId,
+                FName(*Kind), C.WorldTick, IssuedTimer, Error) ||
+            IssuedTimer.ScheduleId != Canonical.ScheduleId)
+        {
+            if (Error.IsEmpty()) Error = TEXT("Production strategic effect has no proven strategic timer issuance.");
+            return false;
+        }
+    }
     if (Kind == TEXT("project") || Kind == TEXT("project_phase"))
     {
         FOGProjectRecord Project;

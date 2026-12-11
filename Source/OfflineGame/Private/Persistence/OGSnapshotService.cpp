@@ -22,7 +22,7 @@ bool FOGSnapshotService::ValidateRecoveryImage(
     FString ApplicationReport;
     // The full application validator includes schema, foreign keys, semantic
     // validators and SQLite integrity_check for this exact copied image.
-    if (!ValidationStore.Open(SnapshotPath, OutError) ||
+    if (!ValidationStore.OpenExisting(SnapshotPath, OutError) ||
         !ValidationStore.RunApplicationValidation(ApplicationReport, OutError))
     {
         return false;

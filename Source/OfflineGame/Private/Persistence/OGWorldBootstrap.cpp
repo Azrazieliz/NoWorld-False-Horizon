@@ -553,7 +553,7 @@ bool FOGWorldBootstrap::PrepareWorld(
         FOGSQLiteWorldStore WorkingStore;
         FString MigrationError;
 
-        if (!WorkingStore.Open(
+        if (!WorkingStore.OpenExisting(
                 WorkingPath,
                 MigrationError))
         {
@@ -727,7 +727,7 @@ bool FOGWorldBootstrap::PrepareWorld(
         FString FinalValidationReport;
 
         const bool bOpened =
-            PromotedStore.Open(
+            PromotedStore.OpenExisting(
                 AbsoluteDatabasePath,
                 ValidationError);
         const bool bValidated =
