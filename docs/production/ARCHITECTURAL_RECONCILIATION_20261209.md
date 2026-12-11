@@ -699,3 +699,9 @@ The active branch was recovered at `d3787855cfe90166206115f99770993ddb5c4ee2`. N
 Read [the current source continuation and residuals](REQUIREMENT_SOURCE_REGISTER_20261210.md) and [authority register](REQUIREMENT_SOURCE_REGISTER_20261210.json). Latest inventory: 433 unreviewed, 202 reviewed/open, 64 authority/context, 5 supersession/owner overrides. Reconciliation remains open and no native/physical qualification was executed.
 
 Follow-on [atomic Territory, WAL and terminal World tick correction](https://github.com/Azrazieliz/NoWorld-False-Horizon/commit/2739620e2d04bd8e947dd62cb96e532875ef758c) is pinned in the same machine register. The Territory and WAL cases have engine-free SQLite regression coverage; native timing/recovery fixtures remain unexecuted.
+
+### 2026-12-11 — continued source boundaries (OPEN)
+
+Two new verified source trees: [0195be22](https://github.com/Azrazieliz/NoWorld-False-Horizon/commit/0195be22a36d72bc413ee78bf18b917f389ba30d), transactional migration promotion, exact native passive custody and character provenance, Core atomicity, discovery receipts, profile schema and mounted revision guard; and [cd8896b6](https://github.com/Azrazieliz/NoWorld-False-Horizon/commit/cd8896b6f43a53c046d354f120af6953c5edd6aa), guarded SQLite savepoints, canonical inventory placement, retired progression integrity, Territory Heart custody, persistent wardrobe compatibility and native authored dispel chance. Latest same-tree source receipt: `9423f4c20df55e6cbc1c79625732b6434fba3787`. No new architecture or release milestone was declared.
+
+See the [existing register and exact remaining work](REQUIREMENT_SOURCE_REGISTER_20261210.md): 418 unreviewed, 212 reviewed/open, 69 authority/context and five supersession/override dispositions. No native or physical qualification.
