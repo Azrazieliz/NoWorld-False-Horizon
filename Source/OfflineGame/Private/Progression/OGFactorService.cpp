@@ -1,5 +1,7 @@
 #include "Progression/OGFactorService.h"
 
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonSerializer.h"
 #include "Events/OGWorldEvent.h"
 #include "Misc/ScopeExit.h"
 
@@ -137,10 +139,35 @@ bool FOGFactorService::AcquireFactor(
         Factor.FactorInstanceId);
     Event.bChronicleEligible =
         true;
-    Event.PayloadJson = FString::Printf(
-        TEXT("{\"factor\":\"%s\",\"lineage_count\":%d}"),
-        *Factor.FactorId.ToString(),
-        ParentLineage.Num());
+    const TSharedRef<FJsonObject> Receipt = MakeShared<FJsonObject>();
+    Receipt->SetStringField(TEXT("factor"), Factor.FactorId.ToString());
+    Receipt->SetStringField(TEXT("factor_instance_id"), Factor.FactorInstanceId.ToString());
+    if (Factor.SourceEntityId.IsValid())
+        Receipt->SetStringField(TEXT("source_entity_id"), Factor.SourceEntityId.ToString());
+    const TSharedRef<FJsonObject> InitialQuality = MakeShared<FJsonObject>();
+    InitialQuality->SetNumberField(TEXT("purity_bps"), Factor.PurityBps);
+    InitialQuality->SetNumberField(TEXT("maturity_bps"), Factor.MaturityBps);
+    InitialQuality->SetNumberField(TEXT("completeness_bps"), Factor.CompletenessBps);
+    InitialQuality->SetNumberField(TEXT("expression_weight_bps"), Factor.ExpressionWeightBps);
+    Receipt->SetObjectField(TEXT("initial_quality"), InitialQuality);
+    TArray<TSharedPtr<FJsonValue>> ParentsAtAcquisition;
+    for (const FOGFactorLineageRecord& Edge : ParentLineage)
+    {
+        const TSharedRef<FJsonObject> Parent = MakeShared<FJsonObject>();
+        Parent->SetStringField(TEXT("parent_factor_instance_id"), Edge.ParentFactorInstanceId.ToString());
+        Parent->SetStringField(TEXT("relation_kind"), Edge.RelationKind.ToString());
+        Parent->SetNumberField(TEXT("ordinal"), Edge.Ordinal);
+        ParentsAtAcquisition.Add(MakeShared<FJsonValueObject>(Parent));
+    }
+    Receipt->SetNumberField(TEXT("lineage_count"), ParentsAtAcquisition.Num());
+    Receipt->SetArrayField(TEXT("parents"), ParentsAtAcquisition);
+    if (!FJsonSerializer::Serialize(Receipt, TJsonWriterFactory<>::Create(&Event.PayloadJson)))
+    {
+        OutError = TEXT("Cannot record the canonical Factor acquisition.");
+        FString RollbackError;
+        Store.RollbackTransaction(RollbackError);
+        return false;
+    }
 
     if (!Store.AppendWorldEvent(
             Event,

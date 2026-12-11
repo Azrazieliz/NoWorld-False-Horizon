@@ -681,6 +681,20 @@ bool FOGDomainHeartProtectionAndReconstitutionTest::RunTest(
             100,
             Error));
 
+    TestFalse(TEXT("Ordinary activation cannot supersede the exceptional recovery Project"),
+        CoreService.ActivateAwakenedCoreAsHeart(CoreId, 100, Error));
+    const auto SuccessorRuler = FOGEntityId::NewId();
+    if (!TestTrue(TEXT("Capture cannot shortcut heart reconstruction"),
+        PersistCoreTestRuler(Store, SuccessorRuler, Error) &&
+        CoreService.CaptureIntactCore(CoreId, SuccessorRuler, 100, Error))) return false;
+    bool bPreservedProject = false;
+    FOGTerritoryDomainStateRecord Pending;
+    TestTrue(TEXT("Captured Core still waits for the same exceptional Project"),
+        Store.TryReadTerritoryDomainState(TerritoryId, bPreservedProject, Pending, Error) &&
+        bPreservedProject && !Pending.ActiveCoreId.IsValid() &&
+        Pending.DomainState == FName(TEXT("reconstituting")) &&
+        Pending.ReconstitutionProjectId == RecoveryProjectId);
+
     TestTrue(
         TEXT("Complete heart reconstitution"),
         CoreService.CompleteHeartReconstitution(

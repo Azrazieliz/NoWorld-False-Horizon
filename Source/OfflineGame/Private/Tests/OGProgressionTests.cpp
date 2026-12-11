@@ -18,6 +18,8 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonSerializer.h"
 #include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
@@ -248,6 +250,7 @@ bool FOGRankAndFactorPersistenceTest::RunTest(
         FOGEntityId::NewId();
     Hybrid.OwnerEntityId =
         OwnerId;
+    Hybrid.SourceEntityId = OwnerId;
     Hybrid.FactorId =
         FOGContentId(
             TEXT("test:factor.draconic_spatial"));
@@ -277,6 +280,42 @@ bool FOGRankAndFactorPersistenceTest::RunTest(
             Hybrid,
             {ParentA, ParentB},
             Error));
+
+    TArray<FOGWorldEvent> AcquisitionReceipts;
+    TestTrue(TEXT("Read exact acquired Factor's canonical receipt"),
+        Store.ListWorldEvents(Hybrid.FactorInstanceId, FName(TEXT("factor.acquired")),
+            true, 10, AcquisitionReceipts, Error));
+    TestEqual(TEXT("Exactly one original acquisition receipt"), AcquisitionReceipts.Num(), 1);
+    if (!AcquisitionReceipts.IsEmpty())
+    {
+        TSharedPtr<FJsonObject> Receipt;
+        if (TestTrue(TEXT("Receipt is a structured object"), FJsonSerializer::Deserialize(
+            TJsonReaderFactory<>::Create(AcquisitionReceipts[0].PayloadJson), Receipt) && Receipt.IsValid()))
+        {
+            FString SourceId;
+            TestTrue(TEXT("Receipt retains the source entity"),
+                Receipt->TryGetStringField(TEXT("source_entity_id"), SourceId) &&
+                SourceId == Hybrid.SourceEntityId.ToString());
+            const TSharedPtr<FJsonObject>* Quality = nullptr;
+            double Purity = 0;
+            TestTrue(TEXT("Receipt retains exact initial potency"),
+                Receipt->TryGetObjectField(TEXT("initial_quality"), Quality) && Quality && Quality->IsValid() &&
+                (*Quality)->TryGetNumberField(TEXT("purity_bps"), Purity) &&
+                Purity == Hybrid.PurityBps);
+            const TArray<TSharedPtr<FJsonValue>>* Parents = nullptr;
+            const bool bHasParents = Receipt->TryGetArrayField(TEXT("parents"), Parents) && Parents && Parents->Num() == 2;
+            auto CapturesParent = [&](int32 Index, const FOGEntityId& Id)
+            {
+                if (!bHasParents || !(*Parents)[Index] || (*Parents)[Index]->Type != EJson::Object) return false;
+                const auto Parent = (*Parents)[Index]->AsObject();
+                FString Recorded;
+                return Parent.IsValid() && Parent->TryGetStringField(TEXT("parent_factor_instance_id"), Recorded) &&
+                    Recorded == Id.ToString();
+            };
+            TestTrue(TEXT("Receipt retains exact acquisition ancestry"),
+                CapturesParent(0, Dragon.FactorInstanceId) && CapturesParent(1, Spatial.FactorInstanceId));
+        }
+    }
 
     FOGFactorLineageRecord CyclicEdge;
     CyclicEdge.ChildFactorInstanceId = Dragon.FactorInstanceId;

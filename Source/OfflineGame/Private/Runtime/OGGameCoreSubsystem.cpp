@@ -112,11 +112,18 @@ void UOGGameCoreSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
     const FString DatabasePath =
         FPaths::Combine(DatabaseDirectory, TEXT("WorldState.db"));
+    FString Error;
+    if (!FOGRecoveryCatalogService::ResolveInterruptedWorldImport(DatabasePath,
+            FPaths::Combine(DatabaseDirectory, TEXT("ImportRecovery")), false, Error))
+    {
+        UE_LOG(LogOfflineGame, Error, TEXT("World import recovery refused continuation: %s"), *Error);
+        bCoreReady = false;
+        return;
+    }
     const bool bExistingDatabase =
         IFileManager::Get().FileExists(*DatabasePath);
 
     FOGWorldBootstrapResult BootstrapResult;
-    FString Error;
     if (!FOGWorldBootstrap::PrepareWorld(
             DatabasePath,
             BootstrapResult,
@@ -987,6 +994,14 @@ bool UOGGameCoreSubsystem::ClearCanonicalWorld(
     }
     if (bCanonicalReleaseCallInProgress)
     { OutError=TEXT("Cannot clear the world while canonical teardown callbacks are executing."); return false; }
+    const FString DatabaseDirectory =
+        FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("OfflineGame"));
+    const FString DatabasePath = FPaths::Combine(DatabaseDirectory, TEXT("WorldState.db"));
+    if (FOGRecoveryCatalogService::HasInterruptedWorldImport(DatabasePath))
+    {
+        OutError = TEXT("Resolve the interrupted World import before clearing the canonical World.");
+        return false;
+    }
     if (!bReleasingCanonicalRuntime && !FlushCanonicalClockBoundary(OutError)) return false;
 
     FString SafetySnapshot;
@@ -997,14 +1012,6 @@ bool UOGGameCoreSubsystem::ClearCanonicalWorld(
         return false;
     }
 
-    const FString DatabaseDirectory =
-        FPaths::Combine(
-            FPaths::ProjectSavedDir(),
-            TEXT("OfflineGame"));
-    const FString DatabasePath =
-        FPaths::Combine(
-            DatabaseDirectory,
-            TEXT("WorldState.db"));
     const FString CatalogPath =
         FPaths::Combine(
             DatabaseDirectory,
@@ -1035,6 +1042,7 @@ bool UOGGameCoreSubsystem::ClearCanonicalWorld(
             bDeleteBackups,
             OutError))
     {
+        if (FOGRecoveryCatalogService::HasInterruptedWorldImport(DatabasePath)) return false;
         WorldStore = MakeUnique<FOGSQLiteWorldStore>();
         FString ReopenError;
         bCoreReady =

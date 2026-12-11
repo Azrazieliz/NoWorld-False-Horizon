@@ -56,6 +56,13 @@ public:
         FString& OutBackupId,
         FString& OutError);
 
+    /** True when a durable import intent blocks other canonical lifecycle changes. */
+    static bool HasInterruptedWorldImport(const FString& WorldPath);
+
+    /** Reconcile an interrupted import before the canonical World is opened. */
+    static bool ResolveInterruptedWorldImport(const FString& WorldPath,
+        const FString& ArchiveDirectory, bool bExplicitImportRetry, FString& OutError);
+
     /**
      * Validate/migrate an imported backup on an isolated working copy, preserve
      * the current canonical world, then restore the validated import through

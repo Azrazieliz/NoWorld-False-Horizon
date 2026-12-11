@@ -1,6 +1,17 @@
 #include "World/OGDomainCoreService.h"
 
 #include "Events/OGWorldEvent.h"
+#include "Misc/ScopeExit.h"
+
+namespace
+{
+bool RequiresHeartReconstitution(const FOGTerritoryDomainStateRecord& State)
+{
+    return State.DomainState == FName(TEXT("heart_lost_ruining")) ||
+        State.DomainState == FName(TEXT("ruined")) ||
+        State.DomainState == FName(TEXT("reconstituting"));
+}
+}
 
 FName FOGDomainCoreService::HeartStateForIntactCore(
     const FOGDomainCoreRecord& Core)
@@ -93,6 +104,17 @@ bool FOGDomainCoreService::ActivateAwakenedCoreAsHeart(
         return false;
     }
 
+    if (!Store.BeginTransaction(OutError)) return false;
+    bool bCommitted = false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString RollbackError;
+            if (!Store.RollbackTransaction(RollbackError)) OutError += TEXT(" | Rollback: ") + RollbackError;
+        }
+    };
+
     bool bCoreFound = false;
     FOGDomainCoreRecord Core;
     if (!Store.TryReadDomainCore(
@@ -131,6 +153,12 @@ bool FOGDomainCoreService::ActivateAwakenedCoreAsHeart(
         return false;
     }
 
+    if (bStateFound && RequiresHeartReconstitution(State))
+    {
+        OutError = TEXT("A lost Domain heart must complete its exceptional reconstitution Project.");
+        return false;
+    }
+
     if (bStateFound &&
         State.ActiveCoreId.IsValid() &&
         State.ActiveCoreId !=
@@ -156,19 +184,10 @@ bool FOGDomainCoreService::ActivateAwakenedCoreAsHeart(
     State.ReconstitutionProjectId =
         FOGEntityId();
 
-    if (!Store.BeginTransaction(
-            OutError))
-    {
-        return false;
-    }
-
     if (!Store.UpsertTerritoryDomainState(
             State,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
@@ -190,21 +209,16 @@ bool FOGDomainCoreService::ActivateAwakenedCoreAsHeart(
             Event,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
     if (!Store.CommitTransaction(
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
+    bCommitted = true;
     return true;
 }
 
@@ -543,10 +557,8 @@ bool FOGDomainCoreService::CaptureIntactCore(
             return false;
         }
 
-        if (!bStateFound ||
-            !State.ActiveCoreId.IsValid() ||
-            State.ActiveCoreId ==
-                Core.CoreId)
+        if ((!bStateFound || !RequiresHeartReconstitution(State)) &&
+            (!State.ActiveCoreId.IsValid() || State.ActiveCoreId == Core.CoreId))
         {
             State.TerritoryId =
                 Core.TerritoryId;
@@ -932,10 +944,8 @@ bool FOGDomainCoreService::FuseCores(
             return false;
         }
 
-        if (!bStateFound ||
-            !State.ActiveCoreId.IsValid() ||
-            State.ActiveCoreId ==
-                Absorber.CoreId)
+        if ((!bStateFound || !RequiresHeartReconstitution(State)) &&
+            (!State.ActiveCoreId.IsValid() || State.ActiveCoreId == Absorber.CoreId))
         {
             State.TerritoryId =
                 Absorber.TerritoryId;

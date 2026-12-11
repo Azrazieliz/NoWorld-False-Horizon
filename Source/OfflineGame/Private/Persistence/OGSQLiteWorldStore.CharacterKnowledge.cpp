@@ -431,11 +431,19 @@ bool FOGSQLiteWorldStore::UpsertNpcPromotionState(
     const char* Sql =
         "INSERT INTO npc_promotion_state("
         "entity_id, simulation_tier_content_id, promoted_world_tick, reason_event_id, presentation_package_state_json"
-        ") VALUES(?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5 "
+        "WHERE EXISTS (SELECT 1 FROM entities n WHERE n.id = ?1 "
+        "AND typeof(n.created_world_tick) = 'integer' "
+        "AND n.created_world_tick >= 0 AND n.created_world_tick <= ?3) "
+        "AND (?4 IS NULL OR EXISTS (SELECT 1 FROM world_events e WHERE e.event_id = ?4 "
+        "AND typeof(e.world_tick) = 'integer' AND e.world_tick >= 0 AND e.world_tick <= ?3)) "
         "ON CONFLICT(entity_id) DO UPDATE SET "
         "simulation_tier_content_id = excluded.simulation_tier_content_id, "
         "promoted_world_tick = excluded.promoted_world_tick, reason_event_id = excluded.reason_event_id, "
-        "presentation_package_state_json = excluded.presentation_package_state_json;";
+        "presentation_package_state_json = excluded.presentation_package_state_json "
+        "WHERE typeof(npc_promotion_state.promoted_world_tick) = 'integer' "
+        "AND npc_promotion_state.promoted_world_tick >= 0 "
+        "AND excluded.promoted_world_tick >= npc_promotion_state.promoted_world_tick;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -443,7 +451,7 @@ bool FOGSQLiteWorldStore::UpsertNpcPromotionState(
         return false;
     }
 
-    const bool bSucceeded =
+    const bool bStepped =
         BindCharacterText(Statement, 1, State.EntityId.ToString()) &&
         BindCharacterText(Statement, 2, State.SimulationTierId.ToString()) &&
         sqlite3_bind_int64(Statement, 3, State.PromotedWorldTick) == SQLITE_OK &&
@@ -456,9 +464,12 @@ bool FOGSQLiteWorldStore::UpsertNpcPromotionState(
                 : State.PresentationPackageStateJson) &&
         sqlite3_step(Statement) == SQLITE_DONE;
 
+    const bool bSucceeded = bStepped && sqlite3_changes(Database) == 1;
     if (!bSucceeded)
     {
-        OutError = LastError(TEXT("Upsert NPC promotion"));
+        OutError = bStepped
+            ? TEXT("NPC promotion cannot predate the entity, its reason, or retained promotion history.")
+            : LastError(TEXT("Upsert NPC promotion"));
     }
     sqlite3_finalize(Statement);
     return bSucceeded;

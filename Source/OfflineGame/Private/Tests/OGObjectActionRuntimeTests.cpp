@@ -301,10 +301,18 @@ bool FOGNativeVictoryRewardsTest::RunTest(const FString&)
         FOGWorldEvent Completion;
         if (!FOGCombatActionJournal::BuildResolvedActionEvent(Before,After,Action,F.Ruler,2,Completion,F.Error) ||
             !F.Store.BeginTransaction(F.Error)) return false;
-        if (!F.Store.AppendWorldEvent(Completion,F.Error) ||
-            !FOGCombatRewardService(F.Store).ApplyCommittedVictory(After,F.Ruler,Completion,Outcome,F.Error) ||
-            !F.Store.CommitTransaction(F.Error))
-        { FString Ignored; F.Store.RollbackTransaction(Ignored); return false; }
+        auto Rollback=[&]() { FString Ignored; F.Store.RollbackTransaction(Ignored); return false; };
+        if (!F.Store.AppendWorldEvent(Completion,F.Error)) return Rollback();
+        FOGWorldEvent Retimestamped=Completion;
+        ++Retimestamped.WorldTick;
+        FOGNativeBattleOutcome DisallowedOutcome;
+        if (!TestFalse(TEXT("The real finishing receipt cannot authorize rewards at a different tick"),
+            FOGCombatRewardService(F.Store).ApplyCommittedVictory(After,F.Ruler,Retimestamped,DisallowedOutcome,F.Error)))
+            return Rollback();
+        TestTrue(TEXT("No retimestamped item or reward receipt was produced"),
+            DisallowedOutcome.CreatedItemIds.IsEmpty() && DisallowedOutcome.RewardEventIds.IsEmpty());
+        if (!FOGCombatRewardService(F.Store).ApplyCommittedVictory(After,F.Ruler,Completion,Outcome,F.Error) ||
+            !F.Store.CommitTransaction(F.Error)) return Rollback();
         return true;
     };
     FOGNativeBattleOutcome Outcome;

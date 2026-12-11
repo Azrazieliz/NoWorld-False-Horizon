@@ -251,7 +251,15 @@ bool FOGSQLiteWorldStore::UpsertTerritoryDomainState(
         "heart_lost_world_tick = excluded.heart_lost_world_tick, "
         "ruin_started_world_tick = excluded.ruin_started_world_tick, "
         "reconstitution_project_entity_id = excluded.reconstitution_project_entity_id, "
-        "state_json = excluded.state_json;";
+        "state_json = excluded.state_json "
+        "WHERE lower(territory_domain_state.domain_state) NOT IN ('heart_lost_ruining','ruined','reconstituting') "
+        "OR (excluded.active_core_entity_id IS NULL "
+        "AND lower(excluded.domain_state) IN ('heart_lost_ruining','ruined','reconstituting')) "
+        "OR (lower(territory_domain_state.domain_state) = 'reconstituting' "
+        "AND lower(excluded.domain_state) IN ('functional','damaged') "
+        "AND excluded.active_core_entity_id IS NOT NULL AND EXISTS ("
+        "SELECT 1 FROM projects WHERE project_entity_id = territory_domain_state.reconstitution_project_entity_id "
+        "AND status = 2));";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -304,7 +312,7 @@ bool FOGSQLiteWorldStore::UpsertTerritoryDomainState(
     if (!bSucceeded)
     {
         OutError = bExecuted
-            ? TEXT("An active Domain heart requires an awakened Core from the same Territory.")
+            ? TEXT("A Domain heart needs its own awakened Core and a completed reconstitution Project after loss.")
             : LastError(TEXT("Upsert Territory Domain-heart state"));
     }
 

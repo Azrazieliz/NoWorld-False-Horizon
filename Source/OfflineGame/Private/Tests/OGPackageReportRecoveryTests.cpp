@@ -842,6 +842,22 @@ bool FOGManualRecoveryExportImportTest::RunTest(
     TestFalse(TEXT("Failed first import must not remain openable"), bCanonicalSafeAfterUnpublishedImport);
     TestFalse(TEXT("Unpublished first import leaves no replacement database"),
         IFileManager::Get().FileExists(*MissingWorldPath));
+    TestFalse(TEXT("A subsequent startup cannot create a blank World after first import failure"),
+        FOGRecoveryCatalogService::ResolveInterruptedWorldImport(MissingWorldPath, ArchiveDirectory, false, Error));
+    TestTrue(TEXT("Restart admission leaves first-import intent durable"),
+        IFileManager::Get().FileExists(*(MissingWorldPath + TEXT(".import-pending"))));
+    TestFalse(TEXT("Explicit clear cannot bypass pending recovery"),
+        FOGRecoveryCatalogService::ClearWorld(MissingWorldPath, CatalogPath, ArchiveDirectory, false, Error));
+    TestTrue(TEXT("Clear refusal preserves the intent"),
+        FOGRecoveryCatalogService::HasInterruptedWorldImport(MissingWorldPath));
+    TestTrue(TEXT("Explicit valid retry can finish the interrupted first import"),
+        FOGRecoveryCatalogService::ImportWorldBackup(ExportPath, MissingWorldPath, ArchiveDirectory,
+            CatalogPath, TEXT("test:world.manual_recovery"), TEXT("test-build"),
+            RejectedImportArchive, Error, true, &bCanonicalSafeAfterUnpublishedImport));
+    TestTrue(TEXT("Committed retry is safe across subsequent startup"),
+        bCanonicalSafeAfterUnpublishedImport &&
+        !IFileManager::Get().FileExists(*(MissingWorldPath + TEXT(".import-pending"))) &&
+        FOGRecoveryCatalogService::ResolveInterruptedWorldImport(MissingWorldPath, ArchiveDirectory, false, Error));
 
     FString PreservedWorldPath;
     TestTrue(

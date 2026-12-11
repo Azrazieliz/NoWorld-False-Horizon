@@ -145,5 +145,19 @@ class ProgressionHistoryTests(unittest.TestCase):
                          (1,35))
         self.assertEqual(self.changes(write, ("factor","reopened",0,40,"{}")), 1)
 
+    def test_npc_promotion_requires_timely_origin_reason_and_retained_history(self):
+        write = sql("OGSQLiteWorldStore.CharacterKnowledge.cpp", "UpsertNpcPromotionState")
+        self.db.execute("UPDATE entities SET created_world_tick=10 WHERE id='owner'")
+        self.db.execute("INSERT INTO world_events(event_id,event_type,world_tick,primary_entity_id) "
+                        "VALUES('named-reason','npc.named',20,'owner')")
+        self.assertEqual(self.changes(write, ("owner","promoted",9,None,"{}")), 0)
+        self.assertEqual(self.changes(write, ("owner","promoted",19,"named-reason","{}")), 0)
+        self.assertEqual(self.changes(write, ("owner","promoted",20,"missing","{}")), 0)
+        self.assertEqual(self.changes(write, ("owner","promoted",20,"named-reason","{}")), 1)
+        self.assertEqual(self.changes(write, ("owner","stale",19,None,"{}")), 0)
+        self.assertEqual(self.db.execute("SELECT simulation_tier_content_id,promoted_world_tick,reason_event_id FROM npc_promotion_state").fetchone(),
+                         ("promoted",20,"named-reason"))
+        self.assertEqual(self.changes(write, ("owner","later",21,None,"{}")), 1)
+
 if __name__ == "__main__":
     unittest.main()

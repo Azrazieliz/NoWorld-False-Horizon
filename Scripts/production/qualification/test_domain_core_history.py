@@ -198,5 +198,31 @@ class DomainCoreHistoryMigrationTests(unittest.TestCase):
                                          "WHERE core_entity_id='active-core'").fetchone(), ("territory-b",))
 
 
+
+    def test_lost_heart_cannot_reactivate_before_its_reconstitution_project(self):
+        self.migrate()
+        heart_body = STORE.with_name("OGSQLiteWorldStore.DomainHeart.cpp").read_text(
+            encoding="utf-8"
+        ).split("bool FOGSQLiteWorldStore::UpsertTerritoryDomainState(", 1)[1]
+        code = re.search(r"const char\* Sql =\s*(.*?);\s*\n", heart_body, re.S).group(1)
+        heart = "".join(json.loads(x) for x in re.findall(r'"(?:[^"\\]|\\.)*"', code))
+        ordinary = ("territory-b", "active-core", "functional", None, None, None, "{}")
+        lost = ("territory-b", None, "heart_lost_ruining", 20, 20, None, "{}")
+        self.assertEqual(self.db.execute(heart, lost).rowcount, 1)
+        self.assertEqual(self.db.execute(heart, ordinary).rowcount, 0)
+        erase = ("territory-b", None, "none", None, None, None, "{}")
+        self.assertEqual(self.db.execute(heart, erase).rowcount, 0)
+        self.db.execute("INSERT INTO projects VALUES "
+                        "('recovery-project','ruler','location-b','core:reconstitution',1,21,30,0,'{}')")
+        reconstruction = ("territory-b", None, "reconstituting", 20, 20, "recovery-project", "{}")
+        self.assertEqual(self.db.execute(heart, reconstruction).rowcount, 1)
+        self.assertEqual(self.db.execute(heart, ordinary).rowcount, 0)
+        self.assertEqual(self.db.execute("SELECT domain_state,heart_lost_world_tick,reconstitution_project_entity_id "
+                                         "FROM territory_domain_state WHERE territory_entity_id='territory-b'").fetchone(),
+                         ("reconstituting", 20, "recovery-project"))
+        self.db.execute("UPDATE projects SET status=2 WHERE project_entity_id='recovery-project'")
+        self.assertEqual(self.db.execute(heart, ordinary).rowcount, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
