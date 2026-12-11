@@ -217,6 +217,13 @@ bool FOGRankAndFactorPersistenceTest::RunTest(
     Dragon.CompletenessBps = 10000;
     Dragon.ExpressionWeightBps = 9000;
 
+    FOGFactorInstanceRecord Collision = Dragon;
+    Collision.FactorInstanceId = OwnerId;
+    TestFalse(TEXT("Factor acquisition cannot replace its own canonical owner entity"),
+        FactorService.AcquireFactor(Collision,{},Error));
+    TestTrue(TEXT("A typed collision reports the unrelated entity"),
+        Error.Contains(TEXT("unrelated canonical entity")));
+
     TestTrue(
         TEXT("Acquire first Factor"),
         FactorService.AcquireFactor(

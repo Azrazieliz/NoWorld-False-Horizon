@@ -359,6 +359,7 @@ public:
 private:
     friend class FOGNativeCombatCheckpointCodec;
 #if WITH_DEV_AUTOMATION_TESTS
+    friend class FOGWorldCheckpointCastAuthorityTest;
     friend struct FOGCombatSequenceBoundaryFixture;
 #endif
     // Transient only. Installed callbacks may update the existing detached

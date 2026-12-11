@@ -424,12 +424,19 @@ bool FOGSQLiteWorldStore::UpsertFactorInstance(
             return false;
         };
 
-    FString Error;
+    FString Error, ExistingEntityState;
+    FName ExistingEntityKind;
+    bool bEntityFound = false;
+    int64 ExistingRevision = 0;
+    if (!TryReadEntity(Factor.FactorInstanceId,bEntityFound,ExistingEntityKind,
+            ExistingEntityState,ExistingRevision,Error)) return Fail(Error);
+    if (bEntityFound && ExistingEntityKind != TEXT("factor_instance"))
+        return Fail(TEXT("A Factor cannot replace an unrelated canonical entity."));
     if (!UpsertEntity(
             Factor.FactorInstanceId,
             TEXT("factor_instance"),
             CreatedWorldTick,
-            TEXT("{}"),
+            bEntityFound ? ExistingEntityState : TEXT("{}"),
             Error))
     {
         return Fail(Error);
@@ -441,7 +448,12 @@ bool FOGSQLiteWorldStore::UpsertFactorInstance(
         "factor_instance_id, owner_entity_id, factor_content_id, source_entity_id, "
         "acquired_world_tick, purity_bps, maturity_bps, completeness_bps, "
         "expression_weight_bps, state_json"
-        ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10 "
+        "WHERE EXISTS (SELECT 1 FROM factor_instances WHERE factor_instance_id = ?1) "
+        "OR (EXISTS (SELECT 1 FROM entities WHERE id = ?2 "
+        "AND typeof(created_world_tick) = 'integer' AND created_world_tick BETWEEN 0 AND ?5) "
+        "AND (?4 IS NULL OR EXISTS (SELECT 1 FROM entities WHERE id = ?4 "
+        "AND typeof(created_world_tick) = 'integer' AND created_world_tick BETWEEN 0 AND ?5))) "
         "ON CONFLICT(factor_instance_id) DO UPDATE SET "
         "owner_entity_id = excluded.owner_entity_id, "
         "factor_content_id = excluded.factor_content_id, "
@@ -513,7 +525,7 @@ bool FOGSQLiteWorldStore::UpsertFactorInstance(
         bBound && sqlite3_step(Statement) == SQLITE_DONE;
     const bool bSucceeded = bStepped && sqlite3_changes(Database) == 1;
     const FString SqlError = bSucceeded ? FString() :
-        (bStepped ? TEXT("Factor acquisition tick and original source are immutable.") :
+        (bStepped ? TEXT("Factor acquisition must preserve its original source or prove owner and source existed at acquisition.") :
             LastError(TEXT("Upsert Factor instance")));
     sqlite3_finalize(Statement);
 

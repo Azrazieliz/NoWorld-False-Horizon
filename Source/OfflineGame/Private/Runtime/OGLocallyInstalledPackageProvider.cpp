@@ -313,18 +313,20 @@ bool ParseBundlePaths(const FString& Json,TArray<FSoftObjectPath>& Out,FString& 
     const TArray<TSharedPtr<FJsonValue>>* Paths=nullptr;
     if (!Root->TryGetArrayField(TEXT("definition_bundles"),Paths) || !Paths)
     { Error=TEXT("definition_bundles must be an array of exact cooked object paths."); return false; }
-    TSet<FString> Seen;
+    TSet<FName> SeenPackages;
     for (const auto& Value:*Paths)
     {
         FString Name;
-        if (!Value || !Value->TryGetString(Name) || !UOGDefinitionLibrary::IsOptionalBundlePath(Name) ||
-            Seen.Contains(Name))
+        if (!Value || !Value->TryGetString(Name) || !UOGDefinitionLibrary::IsOptionalBundlePath(Name))
         { Error=TEXT("Duplicate or invalid optional definition bundle path."); return false; }
         FSoftObjectPath Path(Name);
         if (!Path.IsValid() || !Path.GetSubPathString().IsEmpty() ||
             !FPackageName::IsValidLongPackageName(Path.GetLongPackageName()))
         { Error=TEXT("Invalid cooked bundle object identity."); return false; }
-        Seen.Add(Name); Out.Add(MoveTemp(Path));
+        const FName PackageKey(*Path.GetLongPackageName());
+        if (SeenPackages.Contains(PackageKey))
+        { Error=TEXT("Duplicate native object package claim in trusted definition manifest."); return false; }
+        SeenPackages.Add(PackageKey); Out.Add(MoveTemp(Path));
     }
     return true;
 }
@@ -979,6 +981,8 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     if (!ParseCookedRegistry(Expected.ManifestJson,RegistryEvidence,Error)) return false;
     TArray<FOGPackageDependencyRecord> Dependencies;
     if (!ParseTrustedDependencies(Expected.ManifestJson,Expected.PackageId,Dependencies,Error)) return false;
+    TArray<FSoftObjectPath> BundlePaths;
+    if (!ParseBundlePaths(Expected.ManifestJson,BundlePaths,Error)) return false;
     if (HasIoStoreCompanion(SourcePak))
     { Error = TEXT("IoStore installation is unsupported; supply a standalone pak."); return false; }
     bool Found = false;
@@ -1084,9 +1088,6 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     TRefCountPtr<FPakFile> Pak = new FPakFile(&FPlatformFileManager::Get().GetPlatformFile(), *Destination, false);
     if (!Pak->IsValid())
     { Pak.SafeRelease(); Files.DeleteDirectory(*PayloadDirectory, false, true); Error = TEXT("Native optional installation requires a valid indexed pak."); return false; }
-    TArray<FSoftObjectPath> BundlePaths;
-    if (!ParseBundlePaths(Expected.ManifestJson,BundlePaths,Error))
-    { Pak.SafeRelease(); Files.DeleteDirectory(*PayloadDirectory,false,true); return false; }
     for (const auto& Path:BundlePaths)
         if (!PakOwnsAsset(*Pak,Path))
         { Pak.SafeRelease(); Files.DeleteDirectory(*PayloadDirectory,false,true);

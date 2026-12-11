@@ -119,6 +119,10 @@ class FixtureTest(unittest.TestCase):
     def test_wrong_platform(self):self.plan['release']['target_platform']='Windows';self.reject('wrong target')
     def test_wrong_engine_identity(self):self.plan['packages'][1]['engine_build_id_sha256']='a'*64;self.reject('baseline drift')
     def test_duplicate_location(self):self.change_file(2,'manifest',lambda m:m['world_regions'].append(m['world_regions'][0]));self.reject('ambiguous canonical location')
+    def test_manifest_rejects_case_aliased_bundle_package_claims(self):
+        base='/Game/NoWorld/Packages/Validation/Character/'
+        with self.assertRaisesRegex(Rejected,'bundle package claims'):
+            manifest({'definition_bundles':[base+'Bundle.Bundle',base+'bundle.bundle']})
     def test_bad_location_guid(self):self.change_file(2,'manifest',lambda m:m['world_regions'][0].update(location_id='invalid'));self.reject('invalid canonical location')
     def test_world_path_outside_namespace(self):self.change_file(2,'manifest',lambda m:m['world_regions'][0].update(level='/Game/Maps/StartingWorld.StartingWorld'));self.reject('outside optional')
     def test_map_wrong_object(self):self.change_file(2,'manifest',lambda m:m['world_regions'][0].update(level='/Game/NoWorld/Packages/Validation/Territory/Terrace.Other'));self.reject('object name mismatch')

@@ -22,6 +22,8 @@ FOGEntityId StableId(const FString& Text)
 { FGuid Guid; FGuid::ParseExact(ObjectActionStableDigest(Text),EGuidFormats::Digits,Guid); return FOGEntityId(Guid); }
 FOGEntityId OfferId(const FOGEntityId& Counterparty,const FOGContentId& Action)
 { return StableId(TEXT("object_offer|")+Counterparty.ToString()+TEXT("|")+Action.ToString()); }
+FOGEntityId ObjectOutputId(const FOGEntityId& Request,int32 Ordinal)
+{ return StableId(Request.ToString()+TEXT("|output|")+FString::FromInt(Ordinal)); }
 bool Object(const FString& S,TSharedPtr<FJsonObject>& J)
 { return FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(S),J) && J.IsValid(); }
 FString Write(const TSharedRef<FJsonObject>& J)
@@ -471,11 +473,27 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
         { Error=TEXT("Request ID belongs to a different practicing character."); return Fail(); }
         const TArray<TSharedPtr<FJsonValue>>* Ids=nullptr;
         if (!Receipt->TryGetArrayField(TEXT("created_item_ids"),Ids)) { Error=TEXT("Stored object receipt is incomplete."); return Fail(); }
+        int32 Ordinal=0;
         for (const auto& Value:*Ids)
         {
-            FGuid Id; FString Text;
-            if (!Value->TryGetString(Text) || !FGuid::Parse(Text,Id) || !Id.IsValid()) { Error=TEXT("Stored created-item ID is invalid."); return Fail(); }
-            CreatedItems.Add(FOGEntityId(Id));
+            FGuid Guid; FString Text;
+            if (!Value || !Value->TryGetString(Text) || !FGuid::Parse(Text,Guid) || !Guid.IsValid())
+            { Error=TEXT("Stored created-item ID is invalid."); return Fail(); }
+            const FOGEntityId Id(Guid);
+            if (Id!=ObjectOutputId(RequestId,Ordinal++) || !Previous.RelatedEntities.Contains(Id))
+            { Error=TEXT("Stored created item does not match this action's exact output identity."); return Fail(); }
+            bool Exists=false;
+            FOGItemInstanceRecord Output;
+            if (!Store.TryReadItemInstance(Id,Exists,Output,Error)) return Fail();
+            TSharedPtr<FJsonObject> History;
+            FString OriginAction,OriginEvent;
+            // Later lawful transfer or consumption changes custody but not the
+            // original action and event retained on this specific item.
+            if (!Exists || Output.ItemId!=Id || !Object(Output.HistoryStateJson,History) ||
+                !History->TryGetStringField(TEXT("origin_object_action"),OriginAction) || OriginAction!=Action ||
+                !History->TryGetStringField(TEXT("origin_event_id"),OriginEvent) || OriginEvent!=RequestId.ToString())
+            { Error=TEXT("Stored created item no longer has matching canonical creation provenance."); return Fail(); }
+            CreatedItems.Add(Id);
         }
         if (OwnTransaction && !Store.CommitTransaction(Error)) return Fail();
         AlreadyApplied=true; return true;
@@ -533,7 +551,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
         const auto* Spec=ResolveObject(Output.ObjectId,Error); if (!Spec) return Fail();
         for (int32 I=0;I<Output.InstanceCount;++I)
         {
-            FOGItemInstanceRecord Item; Item.ItemId=StableId(RequestId.ToString()+TEXT("|output|")+FString::FromInt(Ordinal++));
+            FOGItemInstanceRecord Item; Item.ItemId=ObjectOutputId(RequestId,Ordinal++);
             bool Exists=false; FName Kind; FString State; int64 Revision=0;
             if (!Store.TryReadEntity(Item.ItemId,Exists,Kind,State,Revision,Error)) return Fail();
             if (Exists) { Error=TEXT("Output identity already exists without this action's receipt."); return Fail(); }

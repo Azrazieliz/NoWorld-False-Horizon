@@ -83,13 +83,13 @@ def manifest(data):
     obj(data,'manifest')
     bundles=array(data.get('definition_bundles',[]),'definition_bundles')
     no_dupes(bundles,'bundle paths')
-    claims = no_dupes((object_package(x,True) for x in bundles),'bundle package claims')
+    claims = no_dupes((object_package(x,True).casefold() for x in bundles),'bundle package claims')
     regions={}
     for row in array(data.get('world_regions',[]),'world_regions'):
         obj(row,'region'); loc=row.get('location_id'); require(guid(loc),'invalid canonical location GUID')
         loc=str(uuid.UUID(loc)); require(loc not in regions,'ambiguous canonical location mapping')
         package=object_package(row.get('level'),True,True)
-        require(package not in claims,'map collides with bundle claim')
+        require(package.casefold() not in claims,'map collides with bundle claim')
         regions[loc]=row['level']
     return bundles,regions
 

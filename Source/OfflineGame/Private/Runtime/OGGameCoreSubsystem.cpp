@@ -266,7 +266,8 @@ bool UOGGameCoreSubsystem::InitializeCanonicalClock(FString& OutError)
         return false;
     }
     StrategicRuntime->RegisterClockResolvers(*CanonicalClock);
-    if (!FOGGatheringDispatch::AttachClock(*WorldStore,*CanonicalClock,OutError))
+    if (!StrategicRuntime->RestoreProjectDeadlines(*CanonicalClock,OutError) ||
+        !FOGGatheringDispatch::AttachClock(*WorldStore,*CanonicalClock,OutError))
     {
         ReleaseCanonicalRuntime();
         return false;

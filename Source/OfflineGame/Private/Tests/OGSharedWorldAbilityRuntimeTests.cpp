@@ -246,6 +246,35 @@ bool FOGWorldCheckpointCastAuthorityTest::RunTest(const FString&)
     TestFalse(TEXT("Reject a structurally valid cast copy that differs from admitted staging"),
         Restored.RestoreNativeCheckpoint(Bytes,{},F.Error));
     TestTrue(TEXT("Previously restored active cast remains published"),Restored.GetUnitWorldCast(F.A)==Root.ActionId);
+    auto& StartPaid=F.Battle.WorldCasts.FindChecked(Root.ActionId);
+    StartPaid.bCostsPaid=false;
+    TestFalse(TEXT("Accepted-start cast cannot recover as unpaid"),F.Battle.ExportNativeCheckpoint(Bytes,F.Error));
+    StartPaid.bCostsPaid=true;
+
+    FSharedWorldFixture Contact;
+    if (!Contact.Open(EOGWorldAbilityCostTiming::FirstContact)) return false;
+    const auto ContactRoot=Contact.Root();
+    if (!Contact.Battle.BeginWorldAbility(ContactRoot,Contact.Error)) return false;
+    auto& InitialCast=Contact.Battle.WorldCasts.FindChecked(ContactRoot.ActionId);
+    InitialCast.bCostsPaid=true;
+    TestFalse(TEXT("First-contact cost cannot be claimed before contact"),
+        Contact.Battle.ExportNativeCheckpoint(Bytes,Contact.Error));
+    InitialCast.bCostsPaid=false;
+    InitialCast.CompletedSteps.Add(0);
+    TestFalse(TEXT("A checkpoint cannot pre-complete a future step"),
+        Contact.Battle.ExportNativeCheckpoint(Bytes,Contact.Error));
+    InitialCast.CompletedSteps.Reset();
+    if (!Contact.Battle.AdvanceWorldCombatClock(100,Contact.Error) ||
+        !Contact.Battle.ApplyWorldAbilityStep(ContactRoot.ActionId,0,{},Contact.Error)) return false;
+    TestTrue(TEXT("A missed committed step remains valid and unpaid"),
+        Contact.Battle.ExportNativeCheckpoint(Bytes,Contact.Error));
+    if (!Contact.Battle.AdvanceWorldCombatClock(300,Contact.Error) ||
+        !Contact.Battle.ApplyWorldAbilityStep(ContactRoot.ActionId,1,{Contact.B},Contact.Error)) return false;
+    auto& Landed=Contact.Battle.WorldCasts.FindChecked(ContactRoot.ActionId);
+    if (!TestTrue(TEXT("Landed paid history exports"),Contact.Battle.ExportNativeCheckpoint(Bytes,Contact.Error))) return false;
+    Landed.BeforeEffectTargets.Remove(Contact.B);
+    TestFalse(TEXT("A landed target cannot lose its before-effect evidence"),
+        Contact.Battle.ExportNativeCheckpoint(Bytes,Contact.Error));
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGWorldAcceptedTargetLockTest,

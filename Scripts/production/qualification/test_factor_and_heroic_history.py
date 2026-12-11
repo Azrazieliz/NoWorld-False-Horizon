@@ -56,6 +56,18 @@ class ProgressionHistoryTests(unittest.TestCase):
         self.assertEqual(self.changes(write,updated),1)
         self.assertEqual(self.db.execute("SELECT acquired_world_tick,maturity_bps,expression_weight_bps FROM factor_instances").fetchone(),(10,8000,2000))
 
+    def test_first_factor_acquisition_proves_existing_owner_and_source(self):
+        write = sql("OGSQLiteWorldStore.Progression.cpp", "UpsertFactorInstance")
+        exact = 2 ** 53 + 1
+        self.db.execute("UPDATE entities SET created_world_tick=? WHERE id='other'", (exact,))
+        original = ("factor","owner","dragon","other",exact - 1,5000,0,5000,1000,"{}")
+        self.assertEqual(self.changes(write, original), 0)
+        self.assertEqual(self.changes(write, ("factor","other","dragon",None,exact - 1,5000,0,5000,1000,"{}")), 0)
+        accepted = ("factor","owner","dragon","other",exact,5000,0,5000,1000,"{}")
+        self.assertEqual(self.changes(write, accepted), 1)
+        self.assertEqual(self.db.execute("SELECT source_entity_id,acquired_world_tick FROM factor_instances").fetchone(),
+                         ("other", exact))
+
     def test_factor_cannot_replace_or_retroactively_invent_original_source(self):
         write = sql("OGSQLiteWorldStore.Progression.cpp", "UpsertFactorInstance")
         original = ("factor","owner","dragon","owner",10,5000,0,5000,1000,"{}")

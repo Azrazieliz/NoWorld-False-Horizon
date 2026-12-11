@@ -143,37 +143,35 @@ bool FOGSQLiteWorldStore::UpsertDispatch(
             Participant);
     }
 
-    const bool bOwnTransaction =
-        !bTransactionActive;
-
-    if (bOwnTransaction &&
-        !BeginTransaction(OutError))
+    // The entity, Dispatch header and ordered party form one canonical
+    // write even when a wider lifecycle transaction already exists.
+    if (!BeginTransaction(OutError))
     {
         return false;
     }
 
-    auto Fail =
-        [this, bOwnTransaction, &OutError](
-            const FString& Error)
-        {
-            OutError = Error;
+    auto Fail = [this, &OutError](const FString& Error)
+    {
+        OutError = Error;
+        FString RollbackError;
+        if (!RollbackTransaction(RollbackError))
+            OutError += TEXT(" | Rollback error: ") + RollbackError;
+        return false;
+    };
 
-            if (bOwnTransaction)
-            {
-                FString RollbackError;
-                RollbackTransaction(
-                    RollbackError);
-            }
-
-            return false;
-        };
-
-    FString EntityError;
+    FString EntityError, ExistingState;
+    bool bExisting = false;
+    FName ExistingKind;
+    int64 ExistingRevision = 0;
+    if (!TryReadEntity(Dispatch.DispatchId, bExisting, ExistingKind, ExistingState, ExistingRevision, EntityError))
+        return Fail(EntityError);
+    if (bExisting && ExistingKind != TEXT("dispatch"))
+        return Fail(TEXT("A Dispatch cannot replace an unrelated canonical entity."));
     if (!UpsertEntity(
             Dispatch.DispatchId,
             TEXT("dispatch"),
             CreatedWorldTick,
-            TEXT("{}"),
+            bExisting ? ExistingState : TEXT("{}"),
             EntityError))
     {
         return Fail(EntityError);
@@ -187,7 +185,6 @@ bool FOGSQLiteWorldStore::UpsertDispatch(
         "abort_policy_json, outcome_state, delay_until_world_tick, resolution_seed, result_json"
         ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(dispatch_entity_id) DO UPDATE SET "
-        "owner_entity_id = excluded.owner_entity_id, "
         "target_entity_id = excluded.target_entity_id, "
         "dispatch_type = excluded.dispatch_type, "
         "status = excluded.status, "
@@ -199,7 +196,8 @@ bool FOGSQLiteWorldStore::UpsertDispatch(
         "outcome_state = excluded.outcome_state, "
         "delay_until_world_tick = excluded.delay_until_world_tick, "
         "resolution_seed = excluded.resolution_seed, "
-        "result_json = excluded.result_json;";
+        "result_json = excluded.result_json "
+        "WHERE dispatches.owner_entity_id = excluded.owner_entity_id;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -301,12 +299,16 @@ bool FOGSQLiteWorldStore::UpsertDispatch(
             : LastError(
                 TEXT("Upsert dispatch"));
 
+    const bool bApplied = bSucceeded && sqlite3_changes(Database) == 1;
     sqlite3_finalize(Statement);
 
     if (!bSucceeded)
     {
         return Fail(SqlError);
     }
+
+    if (!bApplied)
+        return Fail(TEXT("A Dispatch cannot be reassigned to another owner."));
 
     sqlite3_stmt* Reset = nullptr;
     if (sqlite3_prepare_v2(
@@ -396,14 +398,8 @@ bool FOGSQLiteWorldStore::UpsertDispatch(
         }
     }
 
-    if (bOwnTransaction &&
-        !CommitTransaction(OutError))
-    {
-        FString RollbackError;
-        RollbackTransaction(
-            RollbackError);
-        return false;
-    }
+    if (!CommitTransaction(OutError))
+        return Fail(FString(OutError));
 
     return true;
 }

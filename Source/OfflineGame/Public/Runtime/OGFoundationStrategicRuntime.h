@@ -166,6 +166,8 @@ public:
     void RegisterClockResolvers(FOGCanonicalClockRuntime& Clock);
     bool BindScheduledActions(const FOGFoundationStrategicContext& Context,
         FOGCanonicalClockRuntime& Clock, FString& OutError);
+    /** Reattach already issued production Project/phase timers before catch-up. */
+    bool RestoreProjectDeadlines(FOGCanonicalClockRuntime& Clock, FString& OutError);
     /** Create a bounded Director schedule for a real Project/Dispatch; no second queue. */
     bool ScheduleDueAction(FOGFoundationStrategicContext& Context,
         const FOGEntityId& SubjectId, FName Kind, int64 WorldTick, int64 DueWorldTick,

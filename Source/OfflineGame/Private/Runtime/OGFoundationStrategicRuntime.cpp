@@ -900,6 +900,85 @@ bool CheckProjectPhaseDeadline(IOGWorldStore& Store, const FOGProjectRecord& Pro
 }
 }
 
+bool FOGFoundationStrategicRuntime::RestoreProjectDeadlines(
+    FOGCanonicalClockRuntime& Clock, FString& Error)
+{
+    Error.Reset();
+    TSet<FOGEntityId> Seen;
+    TMap<FOGEntityId,TArray<FOGEntityId>> ByOwner;
+    FOGWorldEventCursor Before;
+    do
+    {
+        TArray<FOGWorldEvent> Events;
+        FOGWorldEventCursor Next;
+        if (!Store.ListWorldEventsPage(FOGEntityId(), ActionKey(EOGFoundationStrategicAction::ScheduleContent),
+                true, 64, Before, Events, Next, Error)) return false;
+        for (const FOGWorldEvent& Event : Events)
+        {
+            if (!Event.PrimaryEntity.IsValid() || Event.PrimaryEntity==DiagnosticOwner() ||
+                Event.RelatedEntities.Num()!=1 || !Event.RelatedEntities[0].IsValid()) continue;
+            const auto& ScheduleId = Event.RelatedEntities[0];
+            if (Seen.Contains(ScheduleId)) continue;
+            FOGWorldDirectorScheduleRecord Schedule;
+            bool bFound = false;
+            if (!Store.TryReadWorldDirectorSchedule(ScheduleId, bFound, Schedule, Error)) return false;
+            if (!bFound || (Schedule.Status != TEXT("scheduled") && Schedule.Status != TEXT("active")) ||
+                (!Schedule.ContentId.ToString().StartsWith(TEXT("foundation_runtime:due/project/")) &&
+                 !Schedule.ContentId.ToString().StartsWith(TEXT("foundation_runtime:due/project_phase/")))) continue;
+
+            FString Resolver, Kind, SubjectText, OwnerText;
+            TSharedPtr<FJsonObject> Provenance;
+            FGuid SubjectGuid, OwnerGuid;
+            if (!Parse(Schedule.DecisionProvenanceJson, Provenance, Error) ||
+                !Provenance->TryGetStringField(TEXT("resolver_key"), Resolver) || Resolver!=DueResolverKey().ToString() ||
+                !Provenance->TryGetStringField(TEXT("action_kind"), Kind) ||
+                (Kind!=TEXT("project") && Kind!=TEXT("project_phase")) ||
+                !Provenance->TryGetStringField(TEXT("subject_id"), SubjectText) ||
+                !FGuid::Parse(SubjectText, SubjectGuid) || !SubjectGuid.IsValid() ||
+                !Provenance->TryGetStringField(TEXT("owner_id"), OwnerText) ||
+                !FGuid::Parse(OwnerText, OwnerGuid) || !OwnerGuid.IsValid())
+                return Fail(Error, TEXT("Saved Project timer has invalid owner or resolver provenance."));
+
+            const FOGEntityId Owner(OwnerGuid), Subject(SubjectGuid);
+            const int64 Due = Schedule.ScheduledStartWorldTick;
+            if (Owner!=Event.PrimaryEntity || !Schedule.bHasScheduledStartWorldTick ||
+                !Schedule.bHasLatestStartWorldTick || Schedule.LatestStartWorldTick!=Due ||
+                Event.WorldTick>Due || Schedule.ContentId != StrategicDueContent(FName(*Kind), Subject, Due))
+                return Fail(Error, TEXT("Saved Project timer does not match its issued owner and deadline."));
+
+            FOGProjectRecord Project;
+            if (!CheckOwnedProject(Store, Owner, Subject, Project, Error)) return false;
+            if (Project.Status!=EOGProjectStatus::Active &&
+                (Kind==TEXT("project") || Project.Status!=EOGProjectStatus::Completed)) continue;
+            if (Kind==TEXT("project_phase"))
+            {
+                if (!CheckProjectPhaseDeadline(Store, Project, Due, Error)) return false;
+            }
+            else if (Project.ResolveWorldTick != Due)
+                return Fail(Error, TEXT("Saved Project timer disagrees with the canonical order deadline."));
+
+            Seen.Add(ScheduleId);
+            ByOwner.FindOrAdd(Owner).Add(ScheduleId);
+        }
+        Before = Next;
+    } while (Before.EventId.IsValid());
+
+    TArray<FOGEntityId> Owners;
+    ByOwner.GetKeys(Owners);
+    Owners.Sort([](const auto& A,const auto& B) { return A.ToString()<B.ToString(); });
+    for (const auto& Owner : Owners)
+    {
+        if (!Store.BeginTransaction(Error)) return false;
+        if (!Clock.CommitTransactionWithDueActions(ByOwner.FindChecked(Owner), DueResolverKey(), Owner, Error))
+        {
+            FString RollbackError;
+            if (!Store.RollbackTransaction(RollbackError)) Error += TEXT(" | Rollback: ") + RollbackError;
+            return false;
+        }
+    }
+    return true;
+}
+
 bool FOGFoundationStrategicRuntime::ScheduleDueAction(FOGFoundationStrategicContext& Context,
     const FOGEntityId& Subject, FName Kind, int64 Tick, int64 DueTick,
     FOGWorldDirectorScheduleRecord& OutSchedule, FString& Error)

@@ -23,6 +23,7 @@ namespace
 constexpr int32 CheckpointVersion=9;
 constexpr int32 ExactEffectClockVersion=9;
 constexpr int32 ExactPassiveBindingVersion=9;
+constexpr int32 ExactWorldCastContactVersion=9;
 enum ECallbackRequirement : uint32 { IdentityCallback=1,ConditionCallback=2,RankCallback=4 };
 constexpr int32 MaximumCheckpointBytes=16*1024*1024;
 }
@@ -403,8 +404,31 @@ public:
                 if (Error.IsEmpty()) Error=TEXT("Encounter checkpoint cast differs from its admitted World staging and packet authority.");
                 return false;
             }
+            if (Version>=ExactWorldCastContactVersion)
+            {
+                // The live executor creates these claims together: start-timed
+                // costs settle at acceptance; first-contact costs, joined target
+                // evidence, and a completed step settle on the first real impact.
+                const bool ExpectedPaid=C.Specification.CostTiming==EOGWorldAbilityCostTiming::AcceptedStart || C.bHadContact;
+                if (C.Root.InterruptPriority!=0 || C.bCostsPaid!=ExpectedPaid ||
+                    C.bHadContact!=!C.ContactTargets.IsEmpty() ||
+                    (C.bHadContact && C.CompletedSteps.IsEmpty()) ||
+                    C.BeforeEffectTargets.Num()!=C.ContactTargets.Num())
+                { Error=TEXT("Encounter checkpoint cast contradicts its committed cost and contact history."); return false; }
+                TSet<FOGEntityId> Contacted;
+                for (const auto& Target:C.ContactTargets)
+                {
+                    if (!Units.Contains(Target) || Contacted.Contains(Target) || !C.BeforeEffectTargets.Contains(Target))
+                    { Error=TEXT("Encounter checkpoint cast has an inconsistent contacted participant."); return false; }
+                    Contacted.Add(Target);
+                }
+            }
             Casters.Add(Owner->UnitEntityId);
-            for (int32 Step:C.CompletedSteps) if (!C.Specification.Steps.IsValidIndex(Step)) return Bad();
+            for (int32 Step:C.CompletedSteps)
+                if (!C.Specification.Steps.IsValidIndex(Step) ||
+                    (Version>=ExactWorldCastContactVersion &&
+                     C.Specification.Steps[Step].OpensAtMilliseconds>S.WorldElapsedMilliseconds-C.StartedAt))
+                { Error=TEXT("Encounter checkpoint cast completed a step before its accepted opening."); return false; }
         }
         for (const auto& Entry:B.Log.Contributions)
             if (!Entry.Key.IsValid() || !Entry.Value.DirectDamage.HasValidExactEncoding() ||
