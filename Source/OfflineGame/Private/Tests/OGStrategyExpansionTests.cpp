@@ -183,6 +183,22 @@ bool FOGDispatchObjectiveFidelityTest::RunTest(
     NoAbandonment.StateJson =
         TEXT("{\"hard\":true}");
 
+    FOGDispatchRecord Fake;
+    Fake.DispatchId = FOGEntityId::NewId();
+    Fake.OwnerEntityId = OwnerId;
+    Fake.TargetEntityId = RescueTargetId;
+    Fake.ParticipantEntityIds = {ParticipantId};
+    Fake.Status = EOGDispatchStatus::Active;
+    Fake.StartWorldTick = 10;
+    Fake.ResolveWorldTick = 20;
+    Fake.AbortPolicyJson = FString::Printf(TEXT("{\"schema\":\"%s\"}"),
+        *FOGDispatchService::AuthoredResolverKey().ToString());
+    TestFalse(TEXT("Raw store cannot mint an authored mission envelope"), Store.UpsertDispatch(Fake, 10, Error));
+    bool bFakeFound = false;
+    FOGDispatchRecord Rejected;
+    TestTrue(TEXT("Rejected authorship does not publish an active dispatch row"),
+        Store.TryReadDispatch(Fake.DispatchId, bFakeFound, Rejected, Error) && !bFakeFound);
+
     FOGDispatchService Service(
         Store);
 

@@ -681,6 +681,8 @@ bool FOGGatheringDispatch::Start(const FOGGatheringDispatchQuote& Quote,const FO
     if (!IsInGameThread() || !Request.IsValid() || Quote.Token.IsEmpty())
     { Error=TEXT("Review a gathering dispatch before starting it."); return false; }
     const int64 Tick=Clock.GetCanonicalWorldTick();
+    if (!Clock.IsBoundToStore(Store) || Tick < 0 || !Store.IsOpen() || Store.IsWriteTransactionActive())
+    { Error = TEXT("Dispatch issuance requires its exact live World clock and an independent transaction boundary."); return false; }
     if (!Store.BeginTransaction(Error)) return false;
     auto Rollback=[&](){FString Ignored; Store.RollbackTransaction(Ignored); return false;};
 
@@ -774,6 +776,10 @@ bool FOGGatheringDispatch::Start(const FOGGatheringDispatchQuote& Quote,const FO
 
 bool FOGGatheringDispatch::AttachClock(IOGWorldStore& Store,FOGCanonicalClockRuntime& Clock,FString& Error)
 {
+    Error.Reset();
+    if (!Clock.IsBoundToStore(Store) || Clock.GetCanonicalWorldTick() < 0 ||
+        !Store.IsOpen() || Store.IsWriteTransactionActive())
+    { Error = TEXT("Dispatch recovery requires its own live canonical World clock."); return false; }
     Clock.RegisterResolver(ResolverKey,&FOGGatheringDispatch::Resolve);
     TArray<FOGEntityId> Ids;
     if (!Store.ListDispatchIds(FOGEntityId(),true,Ids,Error)) return false;

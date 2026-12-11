@@ -14,9 +14,7 @@ FOGContentId FOGDispatchService::AuthoredDueContentId(const FOGEntityId& Dispatc
     return FOGContentId(TEXT("gathering_dispatch:due/") + DispatchId.ToString());
 }
 
-namespace
-{
-bool IsOwnedAuthoredDispatchPolicy(const FString& Text)
+bool FOGDispatchService::IsOwnedAuthoredDispatchPolicy(const FString& Text)
 {
     TSharedPtr<FJsonObject> Policy;
     FString Schema;
@@ -24,6 +22,8 @@ bool IsOwnedAuthoredDispatchPolicy(const FString& Text)
         Policy->TryGetStringField(TEXT("schema"),Schema) && FName(*Schema)==FOGDispatchService::AuthoredResolverKey();
 }
 
+namespace
+{
 TSharedRef<FJsonObject> EncodeAdmittedDispatchPolicy(const FOGDispatchRecord& Dispatch,
     const TArray<FOGDispatchObjectiveRecord>& Objectives,const TArray<FOGDispatchConstraintRecord>& Constraints)
 {
@@ -270,10 +270,11 @@ bool FOGDispatchService::StartDispatchWithAuthority(const FOGEntityId& OwnerEnti
         return false;
     }
 
+    const FOGDispatchWriteAuthority Authority;
     if (!Store.UpsertDispatch(
             Dispatch,
             StartWorldTick,
-            OutError))
+            OutError, bAuthoredOwner ? &Authority : nullptr))
     {
         FString RollbackError;
         Store.RollbackTransaction(
@@ -549,7 +550,9 @@ bool FOGDispatchService::ResolveDispatchWithAuthority(const FOGEntityId& Dispatc
     const int64 PreviousDueWorldTick = OutDispatch.ResolveWorldTick;
     auto PersistResolution = [&](bool bDelayed)
     {
-        if (!Store.UpsertDispatch(OutDispatch, OutDispatch.StartWorldTick, OutError))
+        const FOGDispatchWriteAuthority Authority;
+        if (!Store.UpsertDispatch(OutDispatch, OutDispatch.StartWorldTick, OutError,
+                bAuthoredOwner ? &Authority : nullptr))
         {
             return false;
         }

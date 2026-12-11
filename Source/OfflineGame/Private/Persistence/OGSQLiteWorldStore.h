@@ -211,15 +211,12 @@ public:
     bool ValidateRealityTimeDirectorMigration0011(FString& OutError) const;
 
     virtual bool ListDispatchIds(const FOGEntityId&,bool,TArray<FOGEntityId>&,FString&) const override;
-    virtual bool UpsertDispatch(const FOGDispatchRecord&, int64, FString&) override;
+    virtual bool UpsertDispatch(const FOGDispatchRecord&, int64, FString&,
+        const FOGDispatchWriteAuthority* Authority = nullptr) override;
     virtual bool TryReadDispatch(const FOGEntityId&, bool&, FOGDispatchRecord&, FString&) const override;
 
-    virtual bool UpsertDispatchObjective(
-        const FOGDispatchObjectiveRecord&, FString&) override;
     virtual bool ListDispatchObjectives(
         const FOGEntityId&, TArray<FOGDispatchObjectiveRecord>&, FString&) const override;
-    virtual bool UpsertDispatchConstraint(
-        const FOGDispatchConstraintRecord&, FString&) override;
     virtual bool ListDispatchConstraints(
         const FOGEntityId&, TArray<FOGDispatchConstraintRecord>&, FString&) const override;
 
@@ -430,6 +427,10 @@ public:
     virtual const FString& GetDatabasePath() const override { return DatabasePath; }
 
 private:
+    virtual bool UpsertDispatchObjective(
+        const FOGDispatchObjectiveRecord&, FString&) override;
+    virtual bool UpsertDispatchConstraint(
+        const FOGDispatchConstraintRecord&, FString&) override;
     bool DecodeWorldEventRow(sqlite3_stmt* Statement, const FOGEntityId& EventId, int32 FirstColumn,
         FOGWorldEvent& OutEvent, FString& OutError) const;
     bool TryReadDataVersion(int64& OutVersion) const;

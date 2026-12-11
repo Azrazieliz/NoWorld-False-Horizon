@@ -31,7 +31,22 @@ bool ReadEvent(const FObject& O, FOGNarrativeEventRule& Out, const FString& At, 
     if (!Name(O,TEXT("event_type"),Out.EventType,At,Error) || !String(O,TEXT("subject"),Subject,At,Error)) return false;
     if (!Subject.Equals(TEXT("ruler"),ESearchCase::CaseSensitive) && !Subject.Equals(TEXT("subject"),ESearchCase::CaseSensitive))
         return Fail(Error,At,TEXT("subject must be ruler or subject"));
-    Out.bSubjectIsRuler = Subject.Equals(TEXT("ruler"),ESearchCase::CaseSensitive); return true;
+    Out.bSubjectIsRuler = Subject.Equals(TEXT("ruler"),ESearchCase::CaseSensitive);
+    if (O->HasField(TEXT("payload_string_equals")))
+    {
+        FObject Payload;
+        if (!Child(O,TEXT("payload_string_equals"),Payload,At,Error) ||
+            !StringMap(Payload,Out.PayloadStringEquals,At,Error)) return false;
+    }
+    return true;
+}
+bool ValidEventPayload(const FOGNarrativeEventRule& Rule)
+{
+    if (Rule.PayloadStringEquals.Num()>64 ||
+        (Rule.EventType.IsNone() && !Rule.PayloadStringEquals.IsEmpty())) return false;
+    for (const auto& Pair:Rule.PayloadStringEquals)
+        if (!Token(Pair.Key) || Pair.Value.IsEmpty()) return false;
+    return true;
 }
 bool ReadBranches(const FObject& O, const TCHAR* Key, TArray<FOGNarrativeBranch>& Out, const FString& At, FString& Error)
 {
@@ -98,7 +113,7 @@ bool ReadConditions(const FObject& O, FOGNarrativeConditions& Out, const FString
         for (const auto& V : *A)
         {
             FObject E; FOGNarrativeEventRule R;
-            if (!Object(V,E,At,Error) || !Fields(E,{TEXT("event_type"),TEXT("subject")},At,Error) || !ReadEvent(E,R,At,Error)) return false;
+            if (!Object(V,E,At,Error) || !Fields(E,{TEXT("event_type"),TEXT("subject"),TEXT("payload_string_equals")},At,Error) || !ReadEvent(E,R,At,Error)) return false;
             (Index == 0 ? Out.RequiredEvents : Out.ExcludedEvents).Add(MoveTemp(R));
         }
     }
@@ -221,8 +236,16 @@ bool ValidConditions(const FOGNarrativeConditions& C, bool HasSubject, const FSt
         TSet<FString> Seen;
         for (const auto& E : Index == 0 ? C.RequiredEvents : C.ExcludedEvents)
         {
-            const FString Key = FString(E.bSubjectIsRuler ? TEXT("ruler:") : TEXT("subject:")) + E.EventType.ToString().ToLower();
-            if (!Token(E.EventType.ToString()) || (!E.bSubjectIsRuler && !HasSubject) || Seen.Contains(Key) || (Index == 1 && Required.Contains(Key)))
+            FString Key = FString(E.bSubjectIsRuler ? TEXT("ruler:") : TEXT("subject:")) + E.EventType.ToString().ToLower();
+            TArray<FString> Fields;
+            E.PayloadStringEquals.GetKeys(Fields); Fields.Sort();
+            for (const FString& Field:Fields)
+            {
+                const FString& Value=E.PayloadStringEquals.FindChecked(Field);
+                Key+=TEXT("|")+LexToString(Field.Len())+TEXT(":")+Field+LexToString(Value.Len())+TEXT(":")+Value;
+            }
+            if (!Token(E.EventType.ToString()) || !ValidEventPayload(E) ||
+                (!E.bSubjectIsRuler && !HasSubject) || Seen.Contains(Key) || (Index == 1 && Required.Contains(Key)))
                 return Fail(Error,At,TEXT("invalid, duplicate, unbound or contradictory event condition"));
             Seen.Add(Key);
         }
@@ -303,7 +326,7 @@ bool FOGNarrativeCatalog::Parse(const FString& Json, FOGNarrativeCatalog& Out, F
             FObject Expiration;
             const FString ExpirationAt = At + TEXT(".expires_on");
             if (!Child(O,TEXT("expires_on"),Expiration,At,Error) ||
-                !Fields(Expiration,{TEXT("event_type"),TEXT("subject"),TEXT("outcome")},ExpirationAt,Error) ||
+                !Fields(Expiration,{TEXT("event_type"),TEXT("subject"),TEXT("outcome"),TEXT("payload_string_equals")},ExpirationAt,Error) ||
                 !ReadEvent(Expiration,Q.ExpirationEvent,ExpirationAt,Error)) return false;
             if (Expiration->HasField(TEXT("outcome")))
             {
@@ -318,7 +341,7 @@ bool FOGNarrativeCatalog::Parse(const FString& Json, FOGNarrativeCatalog& Out, F
         for (const auto& Item : *Objectives)
         {
             FObject R; FOGNarrativeObjective Objective;
-            if (!Object(Item,R,At,Error) || !Fields(R,{TEXT("objective_id"),TEXT("display_name"),TEXT("event_type"),TEXT("subject"),TEXT("required_count"),TEXT("allow_historical_events")},At,Error) ||
+            if (!Object(Item,R,At,Error) || !Fields(R,{TEXT("objective_id"),TEXT("display_name"),TEXT("event_type"),TEXT("subject"),TEXT("required_count"),TEXT("allow_historical_events"),TEXT("payload_string_equals")},At,Error) ||
                 !Id(R,TEXT("objective_id"),Objective.ObjectiveId,At,Error) || !String(R,TEXT("display_name"),Objective.DisplayName,At,Error) ||
                 !ReadEvent(R,Objective.Event,At,Error) || !Integer(R,TEXT("required_count"),Objective.RequiredCount,At,Error,1,1000) ||
                 !Boolean(R,TEXT("allow_historical_events"),Objective.bAllowHistoricalEvents,At,Error)) return false;
@@ -380,8 +403,9 @@ bool FOGNarrativeCatalog::Validate(const FOGNarrativeCatalog& Catalog, FString& 
             return Fail(Error,Q.QuestId.Value,TEXT("quest guidance requires a real Location and distinct clue/known-label authoring"));
         if (Q.bWorldResolvesOnExpiration && Q.ExpirationEvent.EventType.IsNone())
             return Fail(Error,Q.QuestId.Value,TEXT("a World resolution requires its actual canonical cause rule"));
-        if (!Q.ExpirationEvent.EventType.IsNone() &&
-            (!Token(Q.ExpirationEvent.EventType.ToString()) || (!Q.ExpirationEvent.bSubjectIsRuler && !HasSubject)))
+        if (!ValidEventPayload(Q.ExpirationEvent) ||
+            (!Q.ExpirationEvent.EventType.IsNone() &&
+             (!Token(Q.ExpirationEvent.EventType.ToString()) || (!Q.ExpirationEvent.bSubjectIsRuler && !HasSubject))))
             return Fail(Error,At,TEXT("expiration event needs an exact event type and bound subject"));
         for (const auto& A : Q.AcceptEffects.BranchLocks)
             for (const auto& B : Q.CompletionEffects.BranchLocks)
@@ -390,7 +414,7 @@ bool FOGNarrativeCatalog::Validate(const FOGNarrativeCatalog& Catalog, FString& 
         for (const auto& O : Q.Objectives)
         {
             if (!O.ObjectiveId.IsValid() || O.DisplayName.TrimStartAndEnd().IsEmpty() || !Token(O.Event.EventType.ToString()) ||
-                (!O.Event.bSubjectIsRuler && !HasSubject) || O.RequiredCount < 1 || O.RequiredCount > 1000 || Objectives.Contains(O.ObjectiveId))
+                !ValidEventPayload(O.Event) || (!O.Event.bSubjectIsRuler && !HasSubject) || O.RequiredCount < 1 || O.RequiredCount > 1000 || Objectives.Contains(O.ObjectiveId))
                 return Fail(Error,At,TEXT("invalid or duplicate objective; event subject must be bound"));
             Objectives.Add(O.ObjectiveId);
         }

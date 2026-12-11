@@ -179,6 +179,31 @@ bool FOGNarrativeWorldResolvedQuestTest::RunTest(const FString&)
         F.Store.TryReadResourceBalance(F.Context.RulerId,F.ResourceId,Found,Balance,Error) && Found && Balance==7);
     return TestTrue(TEXT("Typed terminal result recovers from its exact cause"),
         Narrative.ReadQuest(F.Context.RulerId,F.QuestId,State,Error) && State.bResolvedByWorld);
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNarrativeExactWorldOutcomeTest,
+    "OfflineGame.Narrative.Quest.SameEventTypeDifferentOutcomeCannotCreditObjective",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGNarrativeExactWorldOutcomeTest::RunTest(const FString&)
+{
+    FFixture F; FString Error;
+    if (!F.Open(Error)) return false;
+    auto& Objective=F.Catalog.Quests[0].Objectives[0];
+    Objective.Event.PayloadStringEquals.Add(TEXT("outcome"),TEXT("rescued"));
+    if (!F.Execute(F.Command(EOGNarrativeCommand::AcceptQuest),1,Error)) return false;
+    FOGWorldEvent Failure;
+    Failure.EventId=FOGEntityId::NewId(); Failure.EventType=Objective.Event.EventType;
+    Failure.PrimaryEntity=F.Context.RulerId; Failure.WorldTick=2;
+    Failure.PayloadJson=TEXT("{\"outcome\":\"abandoned\"}");
+    auto Success=Failure;
+    Success.EventId=FOGEntityId::NewId(); Success.PayloadJson=TEXT("{\"outcome\":\"rescued\"}");
+    if (!F.Store.AppendWorldEvent(Failure,Error) || !F.Store.AppendWorldEvent(Success,Error)) return false;
+    auto Advance=F.Command(EOGNarrativeCommand::AdvanceQuest);
+    Advance.EvidenceEventIds={Failure.EventId,Success.EventId};
+    if (!F.Execute(Advance,2,Error)) return false;
+    FOGNarrativeQuestState State;
+    if (!FOGNarrativeService(F.Store).ReadQuest(F.Context.RulerId,F.QuestId,State,Error)) return false;
+    const auto* Credits=State.CreditedEvents.Find(Objective.ObjectiveId);
+    return TestTrue(TEXT("Only actual qualifying World outcome was credited"),
+        Credits && Credits->Num()==1 && (*Credits)[0]==Success.EventId);
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNarrativeCatalogContractTest,
     "OfflineGame.Narrative.Catalog.StrictTypedContract",

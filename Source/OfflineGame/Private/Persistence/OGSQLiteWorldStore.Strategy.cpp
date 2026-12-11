@@ -1,5 +1,6 @@
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "Persistence/OGSQLiteExactInteger.h"
+#include "World/OGDispatchService.h"
 
 #include "sqlite/sqlite3.h"
 
@@ -106,7 +107,8 @@ bool FOGSQLiteWorldStore::ListDispatchIds(const FOGEntityId& Owner,bool ActiveOn
 bool FOGSQLiteWorldStore::UpsertDispatch(
     const FOGDispatchRecord& Dispatch,
     int64 CreatedWorldTick,
-    FString& OutError)
+    FString& OutError,
+    const FOGDispatchWriteAuthority* Authority)
 {
     OutError.Reset();
 
@@ -148,6 +150,8 @@ bool FOGSQLiteWorldStore::UpsertDispatch(
             Participant);
     }
 
+    if (Authority && !IsWriteTransactionActive())
+    { OutError = TEXT("Authored Dispatch publication requires its originating World transaction."); return false; }
     // The entity, Dispatch header and ordered party form one canonical
     // write even when a wider lifecycle transaction already exists.
     if (!BeginTransaction(OutError))
@@ -176,6 +180,25 @@ bool FOGSQLiteWorldStore::UpsertDispatch(
     bool bDispatchFound = false;
     if (!TryReadDispatch(Dispatch.DispatchId, bDispatchFound, ExistingDispatch, OutError))
         return Fail(OutError);
+    const bool bIncomingAuthored = FOGDispatchService::IsOwnedAuthoredDispatchPolicy(Dispatch.AbortPolicyJson);
+    const bool bExistingAuthored = bDispatchFound &&
+        FOGDispatchService::IsOwnedAuthoredDispatchPolicy(ExistingDispatch.AbortPolicyJson);
+    if ((bExistingAuthored || bIncomingAuthored) && !Authority)
+        return Fail(TEXT("An authored Dispatch requires its owning admission or consequence transaction."));
+    if (bDispatchFound && bIncomingAuthored != bExistingAuthored)
+        return Fail(TEXT("An existing Dispatch cannot change its authored policy owner."));
+    if (bExistingAuthored &&
+        (Dispatch.TargetEntityId != ExistingDispatch.TargetEntityId ||
+         Dispatch.Type != ExistingDispatch.Type ||
+         Dispatch.OwnerEntityId != ExistingDispatch.OwnerEntityId ||
+         Dispatch.ParticipantEntityIds != ExistingDispatch.ParticipantEntityIds ||
+         Dispatch.StartWorldTick != ExistingDispatch.StartWorldTick ||
+         Dispatch.ResolveWorldTick != ExistingDispatch.ResolveWorldTick ||
+         Dispatch.RiskBps != ExistingDispatch.RiskBps ||
+         Dispatch.RiskToleranceBps != ExistingDispatch.RiskToleranceBps ||
+         Dispatch.ResolutionSeed != ExistingDispatch.ResolutionSeed ||
+         Dispatch.AbortPolicyJson != ExistingDispatch.AbortPolicyJson))
+        return Fail(TEXT("Authored Dispatch settlement cannot replace its exact issued party, deadline or plan."));
     if (bDispatchFound && ExistingDispatch.Status != EOGDispatchStatus::Planned &&
         ExistingDispatch.Status != EOGDispatchStatus::Active &&
         ExistingDispatch.ParticipantEntityIds != Dispatch.ParticipantEntityIds)

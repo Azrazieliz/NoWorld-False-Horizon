@@ -99,6 +99,21 @@ bool VerifyQuestOpportunityEvidence(IOGWorldStore& Store,const FOGEntityId& Rule
         return true;
     return FailObservation();
 }
+bool EventPayloadMatches(const FOGWorldEvent& Event,const FOGNarrativeEventRule& Rule)
+{
+    if (Rule.PayloadStringEquals.IsEmpty()) return true;
+    FObject Payload;
+    FString Error;
+    if (!ReadObject(Event.PayloadJson,Payload,Error)) return false;
+    for (const auto& Need:Rule.PayloadStringEquals)
+    {
+        FString Actual;
+        const auto* Value=Payload->Values.Find(Need.Key);
+        if (!Value || !Value->IsValid() || (*Value)->Type!=EJson::String ||
+            !(*Value)->TryGetString(Actual) || !Actual.Equals(Need.Value,ESearchCase::CaseSensitive)) return false;
+    }
+    return true;
+}
 bool VerifySavedQuestClosure(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGContentId& Quest,
     const FOGEntityId& Subject,const FOGProjectRecord& Project,const FObject& State,
     const TCHAR* Kind,int64& CauseTick,FString& Error,const FOGNarrativeEventRule* Rule=nullptr)
@@ -116,7 +131,7 @@ bool VerifySavedQuestClosure(IOGWorldStore& Store,const FOGEntityId& Ruler,const
     if (!Found || Cause.EventId!=CauseId || Cause.WorldTick<Project.StartWorldTick ||
         Cause.WorldTick>Project.ResolveWorldTick || (!AppliesToClosure(Ruler) && !AppliesToClosure(Subject)))
         return Fail(Error,TEXT("quest closure"),TEXT("saved source does not match the quest timeline or subject"));
-    if (Rule && (Rule->EventType.IsNone() || Cause.EventType!=Rule->EventType ||
+    if (Rule && (Rule->EventType.IsNone() || Cause.EventType!=Rule->EventType || !EventPayloadMatches(Cause,*Rule) ||
         !AppliesToClosure(Rule->bSubjectIsRuler ? Ruler : Subject)))
         return Fail(Error,TEXT("quest closure"),TEXT("saved source does not match the authored closure event type and subject role"));
 
@@ -577,7 +592,7 @@ bool FindNarrativeEventAsOf(IOGWorldStore& Store, const FOGNarrativeEventRule& R
             if (!Event.EventId.IsValid() || Event.WorldTick < 0 ||
                 Event.EventType != Rule.EventType || !AppliesTo(Event,EventSubject))
                 return Fail(Error,TEXT("event condition"),TEXT("invalid canonical narrative event evidence"));
-            if (Event.WorldTick > Tick) continue;
+            if (Event.WorldTick > Tick || !EventPayloadMatches(Event,Rule)) continue;
             Out = Event;
             return true;
         }
@@ -599,16 +614,30 @@ bool AcceptanceBaseline(IOGWorldStore& Store, const FOGNarrativeQuestDefinition&
         if (O.bAllowHistoricalEvents) { Part(Stamp,TEXT("historical")); continue; }
         const auto Subject = O.Event.bSubjectIsRuler ? C.RulerId : C.SubjectId;
         if (!Subject.IsValid()) return Fail(Error,TEXT("acceptance"),TEXT("objective subject must be bound before accepting"));
-        TArray<FOGWorldEvent> Events;
-        if (!Store.ListWorldEvents(Subject,O.Event.EventType,false,1000,Events,Error)) return false;
-        if (Events.Num() == 1000 && Events.Last().WorldTick >= Tick)
-            return Fail(Error,TEXT("acceptance"),TEXT("same-tick objective baseline exceeds store query window; accept at a later canonical tick"));
-        for (const auto& E : Events)
+        FOGWorldEventCursor Cursor;
+        bool ReachedPast=false;
+        while (!ReachedPast)
         {
-            if (E.WorldTick > Tick) return Fail(Error,TEXT("acceptance"),TEXT("cannot accept before latest canonical objective history"));
-            if (E.WorldTick != Tick) break;
-            if (E.EventType != O.Event.EventType || !AppliesTo(E,Subject)) return Fail(Error,TEXT("acceptance"),TEXT("store returned an objective event outside its exact scope"));
-            Baseline.Add(E.EventId);
+            TArray<FOGWorldEvent> Events;
+            FOGWorldEventCursor Next;
+            if (!Store.ListWorldEventsPage(Subject,O.Event.EventType,false,128,Cursor,Events,Next,Error)) return false;
+            for (const auto& E:Events)
+            {
+                if (E.EventType!=O.Event.EventType || !AppliesTo(E,Subject))
+                    return Fail(Error,TEXT("acceptance"),TEXT("store returned an objective event outside its exact scope"));
+                if (E.WorldTick<Tick) { ReachedPast=true; break; }
+                if (!EventPayloadMatches(E,O.Event)) continue;
+                if (E.WorldTick>Tick)
+                    return Fail(Error,TEXT("acceptance"),TEXT("cannot accept before latest canonical objective history"));
+                if (Baseline.Num()==1000)
+                    return Fail(Error,TEXT("acceptance"),TEXT("same-tick matching baseline exceeds retained state contract"));
+                Baseline.Add(E.EventId);
+            }
+            if (!Next.EventId.IsValid()) break;
+            if (Cursor.EventId.IsValid() && (Next.WorldTick>Cursor.WorldTick ||
+                (Next.WorldTick==Cursor.WorldTick && Next.EventId.ToString()>=Cursor.EventId.ToString())))
+                return Fail(Error,TEXT("acceptance"),TEXT("canonical objective evidence did not advance"));
+            Cursor=Next;
         }
         TArray<FString> Ids; for (const auto& Id : Baseline) Ids.Add(Id.ToString()); Ids.Sort();
         Part(Stamp,LexToString(Ids.Num())); for (const auto& Id : Ids) Part(Stamp,Id);
@@ -998,7 +1027,7 @@ bool FindFirstQuestClosure(IOGWorldStore& Store, const FOGNarrativeEventRule& Ru
         {
             if (Event.WorldTick < Since) return true;
             if (Event.WorldTick <= Tick && Event.EventId.IsValid() && Event.EventType == Rule.EventType &&
-                AppliesTo(Event, EventSubject))
+                AppliesTo(Event, EventSubject) && EventPayloadMatches(Event,Rule))
                 Out = Event;
         }
         Before = Next;
@@ -1146,7 +1175,7 @@ bool FOGNarrativeService::MatchesQuestObjectiveEvidence(const FOGWorldEvent& Eve
     const FOGEntityId Subject=Objective.Event.bSubjectIsRuler ? Ruler : State.SubjectId;
     const auto* Baseline=State.AcceptanceBaseline.Find(Objective.ObjectiveId);
     return Event.EventId.IsValid() && Event.WorldTick>=0 && Event.WorldTick<=AsOf &&
-        Event.EventType==Objective.Event.EventType && Subject.IsValid() &&
+        Event.EventType==Objective.Event.EventType && EventPayloadMatches(Event,Objective.Event) && Subject.IsValid() &&
         (Event.PrimaryEntity==Subject || Event.RelatedEntities.Contains(Subject)) &&
         (Objective.bAllowHistoricalEvents || Event.WorldTick>State.StartedWorldTick ||
             (Event.WorldTick==State.StartedWorldTick && Baseline && !Baseline->Contains(Event.EventId)));

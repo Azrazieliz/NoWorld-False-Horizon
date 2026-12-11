@@ -903,6 +903,7 @@ FName FOGFoundationStrategicRuntime::DueResolverKey() { return FName(TEXT("found
 
 void FOGFoundationStrategicRuntime::RegisterClockResolvers(FOGCanonicalClockRuntime& Clock)
 {
+    if (!Clock.IsBoundToStore(Store)) return;
     Clock.RegisterResolver(DueResolverKey(), [](IOGWorldStore& Store,
         const FOGWorldDirectorScheduleRecord& Schedule, int64 Tick, bool bOffline,
         FString& Outcome, FString& Error)
@@ -912,6 +913,9 @@ void FOGFoundationStrategicRuntime::RegisterClockResolvers(FOGCanonicalClockRunt
 bool FOGFoundationStrategicRuntime::BindScheduledActions(const FOGFoundationStrategicContext& Context,
     FOGCanonicalClockRuntime& Clock, FString& Error)
 {
+    if (!Clock.IsBoundToStore(Store) || Clock.GetCanonicalWorldTick() < 0 ||
+        !Store.IsOpen() || Store.IsWriteTransactionActive())
+        return Fail(Error, TEXT("Strategic recovery requires its own live canonical World clock."));
     RegisterClockResolvers(Clock);
     FOGFoundationStrategicProjection Projection;
     // Loading an existing deadline must not depend on pricing a new
@@ -1054,6 +1058,9 @@ bool FOGFoundationStrategicRuntime::RestoreProjectDeadlines(
     FOGCanonicalClockRuntime& Clock, FString& Error)
 {
     Error.Reset();
+    if (!Clock.IsBoundToStore(Store) || Clock.GetCanonicalWorldTick() < 0 ||
+        !Store.IsOpen() || Store.IsWriteTransactionActive())
+        return Fail(Error, TEXT("Strategic recovery requires its own live canonical World clock."));
     TSet<FOGEntityId> Seen;
     TMap<FOGEntityId,TArray<FOGEntityId>> ByOwner;
     FOGWorldEventCursor Before;

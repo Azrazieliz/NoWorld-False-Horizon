@@ -1,5 +1,6 @@
 #include "Runtime/OGFoundationStrategicRuntime.h"
 #include "Runtime/OGCanonicalClockRuntime.h"
+#include "World/OGGatheringDispatch.h"
 #include "Combat/OGDiagnosticGacha.h"
 #include "Persistence/OGSQLiteWorldStore.h"
 
@@ -174,6 +175,16 @@ bool FOGFoundationStrategicDueReplayTest::RunTest(const FString&)
     Policy.TurnLocalRateDivisor = 2; Policy.MaxDueActionsPerPump = 4;
     Policy.CalendarId = FOGContentId(TEXT("test:calendar.strategy")); Policy.LocalTicksPerDay = 1; Policy.DaysPerMonth = 1;
     FOGCanonicalClockRuntime Clock(Fixture.Store);
+    FStrategicTestStore Other;
+    if (!Other.Open(Error)) return false;
+    FOGCanonicalClockRuntime OtherClock(Other.Store);
+    if (!OtherClock.LoadOrCreate(Policy, 0, Error)) return false;
+    TestFalse(TEXT("Project recovery cannot attach to a different canonical World"),
+        Runtime.RestoreProjectDeadlines(OtherClock, Error));
+    TestFalse(TEXT("Diagnostic registry cannot attach to a different canonical World"),
+        Runtime.BindScheduledActions(Context, OtherClock, Error));
+    TestFalse(TEXT("Dispatch recovery cannot attach to a different canonical World"),
+        FOGGatheringDispatch::AttachClock(Fixture.Store, OtherClock, Error));
     Runtime.RegisterClockResolvers(Clock);
     if (!TestTrue(TEXT("Clock activates and resolves the issued Project"),
             Clock.LoadOrCreate(Policy, 0, Error) &&

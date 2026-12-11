@@ -53,6 +53,8 @@ public:
     void ResetOnlineAnchor(double NowMonotonicSeconds);
     void SetMode(EOGCanonicalClockMode InMode) { Mode = InMode; }
     void SetPaused(bool bInPaused) { bPaused = bInPaused; }
+    /** True only for the exact canonical store this runtime can commit. */
+    bool IsBoundToStore(const IOGWorldStore& InStore) const { return &Store == &InStore; }
     int64 GetCanonicalWorldTick() const { return bLoaded ? State.CurrentWorldTick : -1; }
     const FOGCanonicalClockPolicy& GetPolicy() const { return Policy; }
     static FOGEntityId ClockEntityId();

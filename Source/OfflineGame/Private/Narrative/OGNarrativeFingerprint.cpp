@@ -34,6 +34,15 @@ void SubjectFacts(FString& S, const TCHAR* Label, const TArray<FOGNarrativeSubje
         Part(S,Fact.ValueId.Value);
     }
 }
+void EventPayload(FString& S,const FOGNarrativeEventRule& Event)
+{
+    if (Event.PayloadStringEquals.IsEmpty()) return;
+    Part(S,TEXT("event_payload_string_equals.v1"));
+    TArray<FString> Keys;
+    Event.PayloadStringEquals.GetKeys(Keys); Keys.Sort();
+    Part(S,LexToString(Keys.Num()));
+    for (const FString& Key:Keys) { Part(S,Key); Part(S,Event.PayloadStringEquals.FindChecked(Key)); }
+}
 void Conditions(FString& S, const FOGNarrativeConditions& C)
 {
     SubjectFacts(S,TEXT("required_subject_facts.v1"),C.RequiredSubjectFacts);
@@ -41,7 +50,12 @@ void Conditions(FString& S, const FOGNarrativeConditions& C)
     for (const auto* List : {&C.RequiredEvents,&C.ExcludedEvents})
     {
         AppendNarrativeFingerprintPart(S,LexToString(List->Num()));
-        for (const auto& E : *List) { AppendNarrativeFingerprintPart(S,E.EventType.ToString()); AppendNarrativeFingerprintPart(S,E.bSubjectIsRuler ? TEXT("ruler") : TEXT("subject")); }
+        for (const auto& E : *List)
+        {
+            AppendNarrativeFingerprintPart(S,E.EventType.ToString());
+            AppendNarrativeFingerprintPart(S,E.bSubjectIsRuler ? TEXT("ruler") : TEXT("subject"));
+            EventPayload(S,E);
+        }
     }
     Branches(S,C.RequiredBranches);
     if (!C.RequiredDiscoveries.IsEmpty())
@@ -100,6 +114,7 @@ FString DefinitionHash(const FOGNarrativeQuestDefinition& Q)
         Part(S,Q.ExpirationEvent.EventType.ToString());
         Part(S,LexToString(Q.ExpirationEvent.bSubjectIsRuler));
         if (Q.bWorldResolvesOnExpiration) Part(S,TEXT("resolved_by_world"));
+        EventPayload(S,Q.ExpirationEvent);
     }
     if (Q.Guidance.ExactLocationId.IsValid())
     {
@@ -110,8 +125,11 @@ FString DefinitionHash(const FOGNarrativeQuestDefinition& Q)
     }
     AppendNarrativeFingerprintPart(S,LexToString(Q.Objectives.Num()));
     for (const auto& O : Q.Objectives)
+    {
         for (const auto& V : {O.ObjectiveId.Value,O.DisplayName,O.Event.EventType.ToString(),
             LexToString(O.Event.bSubjectIsRuler),LexToString(O.RequiredCount),LexToString(O.bAllowHistoricalEvents)}) AppendNarrativeFingerprintPart(S,V);
+        EventPayload(S,O.Event);
+    }
     return Digest(S);
 }
 FString DefinitionHash(const FOGNarrativeDialogueDefinition& D)

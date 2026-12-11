@@ -26,6 +26,8 @@ struct OFFLINEGAME_API FOGNarrativeEventRule
 {
     FName EventType;
     bool bSubjectIsRuler = true;
+    /** Optional exact authored fields on the retained canonical event itself. */
+    TMap<FString,FString> PayloadStringEquals;
 };
 
 struct OFFLINEGAME_API FOGNarrativeBranch

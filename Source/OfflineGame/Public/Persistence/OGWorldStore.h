@@ -38,6 +38,16 @@ private:
     FOGProjectWriteAuthority& operator=(const FOGProjectWriteAuthority&) = delete;
 };
 
+/** Stack-only authority to persist an admitted authored Dispatch lifecycle. */
+class FOGDispatchWriteAuthority final
+{
+private:
+    friend class FOGDispatchService;
+    FOGDispatchWriteAuthority() {}
+    FOGDispatchWriteAuthority(const FOGDispatchWriteAuthority&) = delete;
+    FOGDispatchWriteAuthority& operator=(const FOGDispatchWriteAuthority&) = delete;
+};
+
 /** Non-persisted cache invalidation token, never a gameplay counter. */
 struct FOGCanonicalReadStamp
 {
@@ -259,7 +269,8 @@ public:
 
     virtual bool ListDispatchIds(const FOGEntityId&,bool,TArray<FOGEntityId>& Out,FString& Error) const
     { Out.Reset(); Error=TEXT("This World store cannot list dispatches."); return false; }
-    virtual bool UpsertDispatch(const FOGDispatchRecord&, int64, FString&) = 0;
+    virtual bool UpsertDispatch(const FOGDispatchRecord&, int64, FString&,
+        const FOGDispatchWriteAuthority* Authority = nullptr) = 0;
     virtual bool TryReadDispatch(const FOGEntityId&, bool&, FOGDispatchRecord&, FString&) const = 0;
 
     virtual bool ListDispatchObjectives(
