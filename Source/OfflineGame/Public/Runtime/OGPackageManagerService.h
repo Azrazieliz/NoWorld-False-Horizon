@@ -47,6 +47,10 @@ public:
     bool ValidateDependencyGraph(
         FString& OutError) const;
 
+    /** Explicit user withdrawal is independent of installation, release and activation. */
+    bool ReadUserActivationCutoff(const FOGContentId& PackageId,bool& bSuppressed,
+        int64& LastDecisionTick,FString& Error) const;
+
 private:
     friend class FOGOptionalPackageHost;
     friend class FOGLocallyInstalledPackageProvider;
@@ -59,6 +63,7 @@ private:
     /** Commit only the exact record verified by the native host, inside its outer transaction. */
     bool ActivateVerifiedPackage(const FOGContentPackageRecord& Verified,FString& OutError);
     bool DeactivateVerifiedClosure(const FOGContentId& PackageId,FString& OutError);
+    bool SetUserActivationCutoff(const FOGContentId& PackageId,bool bSuppressed,int64 WorldTick,FString& Error);
     bool RegisterPackageInternal(const FOGContentPackageRecord& Package,bool bVerifiedRevision,FString& OutError);
     bool ActivatePackageInternal(const FOGContentId& PackageId,
         const FOGContentPackageRecord* Verified,FString& OutError);

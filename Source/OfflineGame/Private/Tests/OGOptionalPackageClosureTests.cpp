@@ -1297,4 +1297,55 @@ bool FOGWorldRegionManifestTest::RunTest(const FString&)
     return true;
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGOptionalExplicitActivationCutoffTest,
+    "OfflineGame.Runtime.OptionalPackages.ExplicitActivationCutoffPersistsAndBlocksDependencies",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FOGOptionalExplicitActivationCutoffTest::RunTest(const FString&)
+{
+    FOptionalFixture F; FOGContentPackageRecord Root,Dep;
+    if (!F.Open() || !F.Add(TEXT("diagnostic:cutoff.root"),Root) ||
+        !F.Add(TEXT("diagnostic:cutoff.dependency"),Dep)) return false;
+    FOGPackageDependencyRecord Edge;
+    Edge.PackageId=Root.PackageId; Edge.DependencyPackageId=Dep.PackageId;
+    if (!F.Store.UpsertPackageDependency(Edge,F.Error)) return false;
+    {
+        FOGOptionalPackageHost Host(F.Store,F.Callbacks(),F.Engine());
+        FGuid Lease;
+        if (!Host.Acquire(Root.PackageId,Lease,F.Error) || !Host.Release(Lease,F.Error)) return false;
+        TestTrue(TEXT("Explicit dependency withdrawal commits cutoff and dependent deactivation"),
+            Host.DeactivateForUser(Dep.PackageId,F.Error,20));
+        TestFalse(TEXT("Ordinary reacquisition cannot override user withdrawal"),
+            Host.Acquire(Dep.PackageId,Lease,F.Error));
+        TestFalse(TEXT("Explicit parent selection cannot override its dependency's withdrawal"),
+            Host.AcquireForUser(Root.PackageId,Lease,F.Error,21));
+        if (!Host.UnmountAll(F.Error)) return false;
+    }
+    F.Store.Close();
+    if (!F.Store.Open(F.DatabasePath,F.Error)) return false;
+    FOGOptionalPackageHost Restored(F.Store,F.Callbacks(),F.Engine());
+    FGuid Lease;
+    bool Suppressed=false; int64 Tick=-1;
+    TestTrue(TEXT("User cutoff travels with the canonical World and keeps its exact chronology"),
+        FOGPackageManagerService(F.Store).ReadUserActivationCutoff(Dep.PackageId,Suppressed,Tick,F.Error) &&
+        Suppressed && Tick==20);
+    TestFalse(TEXT("Restart and automatic publication cannot reactivate the cutoff"),
+        Restored.Acquire(Root.PackageId,Lease,F.Error));
+    F.RejectMount=Dep.InstallUri;
+    TestFalse(TEXT("Failed explicit activation preserves the durable cutoff"),
+        Restored.AcquireForUser(Dep.PackageId,Lease,F.Error,22));
+    TestTrue(TEXT("Cutoff remains after the rejected activation"),
+        FOGPackageManagerService(F.Store).ReadUserActivationCutoff(Dep.PackageId,Suppressed,Tick,F.Error) && Suppressed);
+    F.RejectMount.Reset();
+    if (!TestTrue(TEXT("Explicitly selecting the withdrawn dependency lifts its own cutoff"),
+        Restored.AcquireForUser(Dep.PackageId,Lease,F.Error,23)) || !Restored.Release(Lease,F.Error)) return false;
+    TestTrue(TEXT("Successful activation atomically records the new intent"),
+        FOGPackageManagerService(F.Store).ReadUserActivationCutoff(Dep.PackageId,Suppressed,Tick,F.Error) &&
+        !Suppressed && Tick==23);
+    if (!Restored.Acquire(Root.PackageId,Lease,F.Error) || !Restored.Release(Lease,F.Error)) return false;
+    return Restored.UnmountAll(F.Error);
+}
+
+
 #endif

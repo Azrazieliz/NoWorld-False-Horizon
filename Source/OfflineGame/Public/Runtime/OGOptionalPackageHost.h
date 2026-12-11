@@ -83,6 +83,9 @@ public:
         FOGOptionalPackageEngineAdapter InTestEngine);
 #endif
     bool Acquire(const FOGContentId& PackageId, FGuid& OutLease, FString& OutError, int64 WorldTick=-1);
+    /** Explicit root selection may clear its persisted user cutoff, but not a dependency's. */
+    bool AcquireForUser(const FOGContentId& PackageId,FGuid& OutLease,FString& Error,int64 WorldTick);
+    bool DeactivateForUser(const FOGContentId& PackageId,FString& Error,int64 WorldTick);
     /** Borrow an already verified, published, canonically active native snapshot.
      * Never mount, activate, reverify files or republish definitions in a hot consumer path. */
     bool AcquirePublishedConsumer(const FOGContentId& PackageId,FGuid& OutLease,FString& OutError);
@@ -124,6 +127,8 @@ private:
         int32 LeaseCount = 0;
         bool bContentAdmitted = false;
     };
+    bool AcquireInternal(const FOGContentId&,FGuid&,FString&,int64,bool bExplicitUserRequest);
+    bool DeactivateInternal(const FOGContentId&,FString&,int64,bool bExplicitUserRequest);
     bool BuildClosure(const FOGContentId&, TSet<FOGContentId>& Visiting,
         TSet<FOGContentId>& Complete, TArray<FOGContentPackageRecord>& Ordered, FString&);
     bool ReadLiveLeaseClosure(const FGuid& Lease,TArray<FOGContentId>& Out,FString& Error) const;

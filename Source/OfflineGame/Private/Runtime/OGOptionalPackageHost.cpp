@@ -152,8 +152,19 @@ static bool HaveConflictingClaims(const FOGOptionalPackageContainer& A,
 
 bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FString& Error, int64 WorldTick)
 {
+    return AcquireInternal(Id,OutLease,Error,WorldTick,false);
+}
+bool FOGOptionalPackageHost::AcquireForUser(const FOGContentId& Id,FGuid& OutLease,FString& Error,int64 WorldTick)
+{
+    return AcquireInternal(Id,OutLease,Error,WorldTick,true);
+}
+bool FOGOptionalPackageHost::AcquireInternal(const FOGContentId& Id,FGuid& OutLease,FString& Error,
+    int64 WorldTick,bool bExplicitUserRequest)
+{
     OutLease.Invalidate();
     Error.Reset();
+    if (bExplicitUserRequest && WorldTick<0)
+    { Error=TEXT("Explicit activation requires the current canonical World tick."); return false; }
     if (!IsInGameThread()) { Error = TEXT("Optional container operations require the game thread."); return false; }
     if (bMutatingResidency) { Error = TEXT("Optional residency mutation cannot reenter an active lifecycle operation."); return false; }
     FOGCanonicalReadStamp VerifiedSource;
@@ -164,10 +175,20 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
     TArray<FOGContentPackageRecord> Ordered;
     if (!BuildClosure(Id, Visiting, Complete, Ordered, Error)) return false;
     TArray<FOGOptionalPackageContainer> Containers;
+    FOGPackageManagerService Intent(Store);
+    bool bClearRootCutoff=false;
     // Verify the entire closure before mounting any file or changing activation.
     for (const FOGContentPackageRecord& Record : Ordered)
     {
-        // A Director-bound map can also enter through a different package's
+        // All ordinary, dependency and automatic mounts honor explicit
+        // user withdrawal. Only an explicit selection of this exact root may
+        // lift its own cutoff, and only on a successful activation commit.
+        bool bSuppressed=false; int64 DecisionTick=-1;
+        if (!Intent.ReadUserActivationCutoff(Record.PackageId,bSuppressed,DecisionTick,Error)) return false;
+        if (bSuppressed && (!bExplicitUserRequest || Record.PackageId!=Id))
+        { Error=TEXT("Optional package explicitly deactivated by the user: ")+Record.PackageId.ToString(); return false; }
+        bClearRootCutoff |= bSuppressed && Record.PackageId==Id;
+        // A Director-bound package can also enter through another package's
         // dependency closure, including startup definition restoration.
         FOGOptionalPackageContainer Container;
         if (!ResolveAndVerify(Record, Container, WorldTick, Error)) return false;
@@ -287,7 +308,8 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
             return Rollback();
         }
     }
-    if (!Store.CommitTransaction(Error))
+    if ((bClearRootCutoff && !Manager.SetUserActivationCutoff(Id,false,WorldTick,Error)) ||
+        !Store.CommitTransaction(Error))
     {
         FString RollbackError;
         Store.RollbackTransaction(RollbackError);
@@ -550,7 +572,18 @@ bool FOGOptionalPackageHost::RestorePublication(const FOGContentId& Id,FString& 
 
 bool FOGOptionalPackageHost::Deactivate(const FOGContentId& Id,FString& Error)
 {
+    return DeactivateInternal(Id,Error,-1,false);
+}
+bool FOGOptionalPackageHost::DeactivateForUser(const FOGContentId& Id,FString& Error,int64 WorldTick)
+{
+    return DeactivateInternal(Id,Error,WorldTick,true);
+}
+bool FOGOptionalPackageHost::DeactivateInternal(const FOGContentId& Id,FString& Error,int64 WorldTick,
+    bool bExplicitUserRequest)
+{
     Error.Reset();
+    if (bExplicitUserRequest && WorldTick<0)
+    { Error=TEXT("Explicit deactivation requires the current canonical World tick."); return false; }
     if (!IsInGameThread() || bMutatingResidency || Store.IsWriteTransactionActive())
     { Error=TEXT("Package deactivation needs a stable game-thread lifecycle and its own transaction."); return false; }
     TGuardValue<bool> Mutating(bMutatingResidency,true);
@@ -583,6 +616,7 @@ bool FOGOptionalPackageHost::Deactivate(const FOGContentId& Id,FString& Error)
     // No outer caller may later roll it back beneath the registry.
     FOGPackageManagerService Manager(Store);
     if (!Manager.DeactivateVerifiedClosure(Id,Error)) return Rollback();
+    if (bExplicitUserRequest && !Manager.SetUserActivationCutoff(Id,true,WorldTick,Error)) return Rollback();
     // A mounted snapshot can still contain dependents whose logical edges
     // have since changed. Invalidate those records as well.
     for (const auto& Key:Affected)

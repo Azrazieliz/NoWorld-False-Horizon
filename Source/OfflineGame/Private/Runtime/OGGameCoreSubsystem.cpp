@@ -431,7 +431,7 @@ bool UOGGameCoreSubsystem::ActivateInstalledDefinitionPackage(const FOGContentId
     if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !OptionalPackageHost)
     { Error=TEXT("Definition activation requires the ready canonical content host."); return false; }
     FGuid Lease;
-    if (!OptionalPackageHost->Acquire(Id,Lease,Error,GetCanonicalWorldTick()) || !OptionalPackageHost->Release(Lease,Error))
+    if (!OptionalPackageHost->AcquireForUser(Id,Lease,Error,GetCanonicalWorldTick()) || !OptionalPackageHost->Release(Lease,Error))
     { DefinitionPackageRestoreFailures.Add(Id,Error); return false; }
     DefinitionPackageRestoreFailures.Remove(Id); return true;
 }
@@ -441,7 +441,7 @@ bool UOGGameCoreSubsystem::DeactivateInstalledDefinitionPackage(const FOGContent
     Error.Reset();
     if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !OptionalPackageHost)
     { Error=TEXT("Definition deactivation requires the ready canonical content host."); return false; }
-    if (!OptionalPackageHost->Deactivate(Id,Error)) return false;
+    if (!OptionalPackageHost->DeactivateForUser(Id,Error,GetCanonicalWorldTick())) return false;
     DefinitionPackageRestoreFailures.Remove(Id);
     return true;
 }

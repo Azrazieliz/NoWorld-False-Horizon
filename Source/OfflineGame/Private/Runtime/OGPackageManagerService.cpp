@@ -4,10 +4,26 @@
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
 #include "Misc/Paths.h"
+#include "Misc/SecureHash.h"
+#include "Misc/LexFromString.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
 #include "Serialization/Archive.h"
 
 namespace
 {
+FOGEntityId UserActivationIntentId(const FOGContentId& PackageId)
+{
+    const FString Key=TEXT("noworld.package_user_activation.v1|")+PackageId.ToString();
+    FTCHARToUTF8 Bytes(*Key); FMD5 Hash;
+    Hash.Update(reinterpret_cast<const uint8*>(Bytes.Get()),Bytes.Length());
+    uint8 Digest[16]; Hash.Final(Digest); FGuid Id;
+    FGuid::ParseExact(BytesToHex(Digest,16),EGuidFormats::Digits,Id);
+    return FOGEntityId(Id);
+}
+
 bool IsExternalInstallation(const FOGContentPackageRecord& Record)
 {
     return !Record.InstallUri.IsEmpty() &&
@@ -32,6 +48,64 @@ bool MayInvalidateActivation(const FOGContentPackageRecord& Record,bool bNativeW
     Error=TEXT("Withdraw the active external package through the verified native host: ")+Record.PackageId.ToString();
     return false;
 }
+}
+
+bool FOGPackageManagerService::ReadUserActivationCutoff(const FOGContentId& PackageId,
+    bool& bSuppressed,int64& LastDecisionTick,FString& Error) const
+{
+    bSuppressed=false; LastDecisionTick=-1; Error.Reset();
+    if (!PackageId.IsValid())
+    { Error=TEXT("User package intent requires an exact package ID."); return false; }
+    bool Found=false; FName Kind; FString State; int64 Revision=0;
+    if (!Store.TryReadEntity(UserActivationIntentId(PackageId),Found,Kind,State,Revision,Error)) return false;
+    if (!Found) return true;
+    TSharedPtr<FJsonObject> Json;
+    FString Schema,StoredId,Tick;
+    if (Kind!=TEXT("content_package_user_activation") ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(State),Json) || !Json ||
+        !Json->HasTypedField<EJson::String>(TEXT("schema")) ||
+        !Json->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.package_user_activation.v1") ||
+        !Json->HasTypedField<EJson::String>(TEXT("package_id")) ||
+        !Json->TryGetStringField(TEXT("package_id"),StoredId) ||
+        !StoredId.Equals(PackageId.ToString(),ESearchCase::CaseSensitive) ||
+        !Json->HasTypedField<EJson::String>(TEXT("world_tick_exact")) ||
+        !Json->TryGetStringField(TEXT("world_tick_exact"),Tick) ||
+        !LexTryParseString(LastDecisionTick,*Tick) || LastDecisionTick<0 || Tick!=LexToString(LastDecisionTick) ||
+        !Json->HasTypedField<EJson::Boolean>(TEXT("suppressed")) ||
+        !Json->TryGetBoolField(TEXT("suppressed"),bSuppressed))
+    {
+        bSuppressed=false; LastDecisionTick=-1;
+        Error=TEXT("Canonical user package intent is malformed; automatic activation is withheld.");
+        return false;
+    }
+    return true;
+}
+
+bool FOGPackageManagerService::SetUserActivationCutoff(const FOGContentId& PackageId,
+    bool bSuppressed,int64 WorldTick,FString& Error)
+{
+    if (!Store.IsWriteTransactionActive() || WorldTick<0)
+    { Error=TEXT("Explicit package intent requires its native lifecycle transaction and canonical tick."); return false; }
+    FOGContentPackageRecord Package; bool Found=false,Previous=false; int64 PriorTick=-1;
+    if (!Store.TryReadContentPackageRecord(PackageId,Found,Package,Error)) return false;
+    if (!Found || !IsExternalInstallation(Package) || Package.bActivated==bSuppressed)
+    { Error=TEXT("Explicit package intent must match its actual external activation transition."); return false; }
+    if (!ReadUserActivationCutoff(PackageId,Previous,PriorTick,Error)) return false;
+    if (PriorTick>WorldTick)
+    { Error=TEXT("Explicit package intent cannot precede the retained decision."); return false; }
+    if (Previous==bSuppressed) return true;
+    auto Json=MakeShared<FJsonObject>();
+    Json->SetStringField(TEXT("schema"),TEXT("noworld.package_user_activation.v1"));
+    Json->SetStringField(TEXT("package_id"),PackageId.ToString());
+    Json->SetStringField(TEXT("world_tick_exact"),LexToString(WorldTick));
+    Json->SetBoolField(TEXT("suppressed"),bSuppressed);
+    FString State;
+    if (!FJsonSerializer::Serialize(Json,TJsonWriterFactory<>::Create(&State)))
+    { Error=TEXT("Cannot encode canonical user package intent."); return false; }
+    // Same canonical World store and transaction as activation/withdrawal.
+    // Revision replacement and storage repair do not own this identity.
+    return Store.UpsertEntity(UserActivationIntentId(PackageId),TEXT("content_package_user_activation"),
+        WorldTick,State,Error);
 }
 
 bool FOGPackageManagerService::RegisterPackage(
