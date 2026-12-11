@@ -344,10 +344,12 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
         // Martyr Crown is already included in Attacker's actual ATK,
         // CritRate and conditional Bleed penetration; don't apply
         // a second duplicate +26% damage multiplier.
-        if (bUlt && Own.SeveringWounds.FindRef(Id) >= 2 &&
-            Own.WoundExpiryOwnerAction.FindRef(Id) >= Current)
-            Req.AdditionalMultiplierBps.Add(13000);
-        else if (!bUlt && Own.SeveringWounds.FindRef(Id) >= 2)
+        // Approved v1 Open Wound is +14% to the authored sword chains,
+        // not the later proposal's blanket ultimate bonus. Needle Rain
+        // and Ruin's thorn array do not borrow the sword-only condition.
+        const bool bAuthoredSwordBranch=bA1 || (bUlt && Branch==TEXT("harvest"));
+        if (bAuthoredSwordBranch && Own.SeveringWounds.FindRef(Id)>=2 &&
+            Own.WoundExpiryOwnerAction.FindRef(Id)>=Current)
             Req.AdditionalMultiplierBps.Add(11400);
         if(bHadActiveBleed)
         {

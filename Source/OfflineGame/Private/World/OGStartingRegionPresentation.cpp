@@ -8589,27 +8589,43 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
             if (OpeningPage == TEXT("recover") || OpeningPage == TEXT("import"))
                 RecoveryAction(TEXT("Back to opening"), TEXT("OG.Recovery.BackToOpening"), true);
 
+            const int32 BackupCount = BackupManager.Backups.Num();
+            const float BackupRowsTop = RecordY + 34.0f * Scale;
+            const int32 RowsPerPage = FMath::Clamp(
+                FMath::FloorToInt((ContentY + ContentH - BackupRowsTop) / (80.0f * Scale)), 0, 4);
+            RecoveryBackupLastPage = BackupCount > 0 && RowsPerPage > 0
+                ? (BackupCount - 1) / RowsPerPage : 0;
+            RecoveryBackupPage = FMath::Clamp(RecoveryBackupPage, 0, RecoveryBackupLastPage);
             DrawFoundationText(
-                FString::Printf(
-                    TEXT("Backups: %d"),
-                    BackupManager.Backups.Num()),
-                MainText,
-                ContentX + 24.0f * Scale,
-                RecordY + 6.0f * Scale,
-                nullptr,
-                0.52f * Scale,
-                false);
-            RecordY += 34.0f * Scale;
+                RecoveryBackupLastPage > 0
+                    ? FString::Printf(TEXT("Backups: %d   %d/%d"), BackupCount,
+                        RecoveryBackupPage + 1, RecoveryBackupLastPage + 1)
+                    : FString::Printf(TEXT("Backups: %d"), BackupCount),
+                MainText, ContentX + 24.0f * Scale, RecordY + 6.0f * Scale, nullptr, 0.52f * Scale, false);
 
-            const int32 VisibleBackups =
-                FMath::Min(BackupManager.Backups.Num(), 4);
-            for (int32 Index = 0;
-                 Index < VisibleBackups &&
-                     RecordY + 72.0f * Scale <= ContentY + ContentH - 8.0f * Scale;
-                 ++Index)
+            auto DrawHistoryButton = [&](const TCHAR* Label, const TCHAR* Action, float X)
             {
-                const FOGBackupEntryViewModel& Backup =
-                    BackupManager.Backups[Index];
+                const float Width = 90.0f * Scale;
+                const float Height = 30.0f * Scale;
+                DrawGamePanel(Button, X, RecordY, Width, Height);
+                DrawFoundationText(Label, MainText, X + 9.0f * Scale, RecordY + 6.0f * Scale,
+                    nullptr, 0.43f * Scale, false);
+                AddFoundationHitBox(FVector2D(X, RecordY), FVector2D(Width, Height), FName(Action), true, 124);
+            };
+            const float HistoryRight = ContentX + ContentW - 24.0f * Scale;
+            if (RecoveryBackupPage > 0)
+                DrawHistoryButton(TEXT("Newer"), TEXT("OG.Recovery.Newer"), HistoryRight - 190.0f * Scale);
+            if (RecoveryBackupPage < RecoveryBackupLastPage)
+                DrawHistoryButton(TEXT("Older"), TEXT("OG.Recovery.Older"), HistoryRight - 90.0f * Scale);
+
+            RecordY = BackupRowsTop;
+            const int32 FirstRank = RecoveryBackupPage * RowsPerPage;
+            const int32 VisibleRows = FMath::Min(RowsPerPage, BackupCount - FirstRank);
+            for (int32 Rank = FirstRank; Rank < FirstRank + VisibleRows; ++Rank)
+            {
+                // Publication order is durable catalog order. Show newest first
+                // without changing the catalog or weakening exact-ID actions.
+                const FOGBackupEntryViewModel& Backup = BackupManager.Backups[BackupCount - 1 - Rank];
                 const float RowH = 72.0f * Scale;
                 const float X = ContentX + 24.0f * Scale;
                 const float BackupRowWidth = ContentW - 48.0f * Scale;
@@ -10888,6 +10904,19 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         return;
     }
 
+    if (BoxName == TEXT("OG.Recovery.Newer") || BoxName == TEXT("OG.Recovery.Older"))
+    {
+        if (RulerDestination == TEXT("records") && RecordsDestination == TEXT("recovery"))
+        {
+            const int32 Delta = BoxName == TEXT("OG.Recovery.Older") ? 1 : -1;
+            RecoveryBackupPage = FMath::Clamp(RecoveryBackupPage + Delta, 0, RecoveryBackupLastPage);
+            PendingBackupRestoreId.Reset();
+            PendingBackupRestorePath.Reset();
+            PendingBackupRestoreHash.Reset();
+        }
+        return;
+    }
+
     if (BoxName == TEXT("OG.Recovery.BackToOpening"))
     {
         PendingPickedImportHash.Reset();
@@ -11257,6 +11286,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 
     if (BoxName == FName(TEXT("OG.Opening.Recover")))
     {
+        RecoveryBackupPage = 0;
         OpeningPage = FName(TEXT("recover"));
         RulerDestination = FName(TEXT("records"));
         RecordsDestination = FName(TEXT("recovery"));
@@ -11268,6 +11298,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 
     if (BoxName == FName(TEXT("OG.Opening.Import")))
     {
+        RecoveryBackupPage = 0;
         OpeningPage = FName(TEXT("import"));
         RulerDestination = FName(TEXT("records"));
         RecordsDestination = FName(TEXT("recovery"));

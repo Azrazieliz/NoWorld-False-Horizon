@@ -297,7 +297,7 @@ bool UOGEcologyHarvestComponent::TryHarvest(const FHitResult& Hit)
     FOGEntityId Ruler, Unit;
     FString Source;
     if (!Generator->ResolveEcologyHit(Hit, Source, Feedback)) return true;
-    if (const auto* Location = Definition->SurveySites.Find(Source))
+    if (Definition->SurveySites.Contains(Source))
     {
         auto* Core = ResolveWorldAuthority(Ruler, Unit, Feedback);
         if (!Core) return true;
@@ -307,7 +307,7 @@ bool UOGEcologyHarvestComponent::TryHarvest(const FHitResult& Hit)
         if (!State.Read(Store, Source, Feedback) || !State.IsKnownTo(Store, Ruler, Core->GetCanonicalWorldTick(), bKnown, Feedback)) return true;
         if (!bKnown)
         {
-            if (FOGEcologySourceState::Survey(Store, Source, *Location, Definition->DefinitionId,
+            if (FOGEcologySourceState::Survey(Store, Source, *Definition,
                 Ruler, Unit, Core->GetCanonicalWorldTick(), Feedback))
             {
                 Feedback = TEXT("Surveyed ") + Definition->DisplayName.ToString();

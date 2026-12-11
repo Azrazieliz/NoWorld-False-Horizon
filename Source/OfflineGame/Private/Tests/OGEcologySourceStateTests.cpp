@@ -49,7 +49,14 @@ bool FOGEcologySourceTransactionTest::RunTest(const FString&)
     const FString Source=TEXT("ecology:test_world/source");
     const FOGContentId Rule(TEXT("test:harvest"));
     FOGEcologySourceState State;
-    if (!TestTrue(TEXT("Survey exact source"),FOGEcologySourceState::Survey(Store,Source,Location,Rule,Ruler,Ruler,1,Error))) return false;
+    auto* Uninstalled = NewObject<UOGEcologyHarvestDefinition>();
+    Uninstalled->DefinitionId = Rule;
+    Uninstalled->SurveySites.Add(Source, Location);
+    TestFalse(TEXT("Source/Location IDs on an uninstalled rule cannot publish survey"),
+        FOGEcologySourceState::Survey(Store, Source, *Uninstalled, Ruler, Ruler, 1, Error));
+    TestTrue(TEXT("Uninstalled rule leaves canonical ecology untouched"),
+        State.Read(Store, Source, Error) && !State.bReadFound);
+    if (!TestTrue(TEXT("Survey exact source"),FOGEcologySourceState::WriteObservedSurvey(Store,Source,Location,Rule,Ruler,Ruler,1,Error))) return false;
     if (!TestTrue(TEXT("Read exact persisted source"),State.Read(Store,Source,Error))) return false;
     TestTrue(TEXT("Survey retains exact rule and location"),State.Location==Location && State.HarvestRule==Rule);
     TestTrue(TEXT("New source has independent record kind"),State.RecordKind==TEXT("noworld_ecology_source_v1"));
@@ -57,7 +64,7 @@ bool FOGEcologySourceTransactionTest::RunTest(const FString&)
     TestTrue(TEXT("Future survey cannot qualify at an earlier world moment"),
         State.IsKnownTo(Store,Ruler,0,Known,Error) && !Known);
     TestFalse(TEXT("Earlier survey cannot replace retained later witness"),
-        FOGEcologySourceState::Survey(Store,Source,Location,Rule,Ruler,Ruler,0,Error));
+        FOGEcologySourceState::WriteObservedSurvey(Store,Source,Location,Rule,Ruler,Ruler,0,Error));
     TestTrue(TEXT("Owner knows surveyed source"),State.IsKnownTo(Store,Ruler,1,Known,Error) && Known);
     TestTrue(TEXT("Uninvolved Ruler does not inherit knowledge"),State.IsKnownTo(Store,Other,1,Known,Error) && !Known);
     bool HasSurvey = false;
@@ -99,23 +106,23 @@ bool FOGEcologySourceTransactionTest::RunTest(const FString&)
     if (!Store.BeginTransaction(Error)) return false;
     TestFalse(TEXT("An older restoration cannot overwrite newer depletion"),State.Write(Store,false,1,Error));
     if (!Store.RollbackTransaction(Error)) return false;
-    TestFalse(TEXT("Depleted source cannot be surveyed as living"),FOGEcologySourceState::Survey(Store,Source,Location,Rule,Ruler,Ruler,2,Error));
+    TestFalse(TEXT("Depleted source cannot be surveyed as living"),FOGEcologySourceState::WriteObservedSurvey(Store,Source,Location,Rule,Ruler,Ruler,2,Error));
     if (!TestTrue(TEXT("Commit restoration"),Store.BeginTransaction(Error) && State.Write(Store,false,3,Error) && Store.CommitTransaction(Error))) return false;
     TestTrue(TEXT("Restoration keeps stable source and survey identity"),State.Read(Store,Source,Error) && !State.bRemoved && State.Location==Location && State.HarvestRule==Rule);
-    TestFalse(TEXT("Existing source cannot change its authored rule"),FOGEcologySourceState::Survey(Store,Source,Location,FOGContentId(TEXT("test:other_harvest")),Ruler,Ruler,3,Error));
+    TestFalse(TEXT("Existing source cannot change its authored rule"),FOGEcologySourceState::WriteObservedSurvey(Store,Source,Location,FOGContentId(TEXT("test:other_harvest")),Ruler,Ruler,3,Error));
     const FString ClosedSource=TEXT("ecology:test_world/closed_site");
     Place.bPhysicallyAccessible=false;
     if (!Store.UpsertLocation(Place,4,Error)) return false;
     TestFalse(TEXT("Unrelated observer cannot author this Ruler's knowledge"),
-        FOGEcologySourceState::Survey(Store,ClosedSource,Location,Rule,Ruler,Other,4,Error));
+        FOGEcologySourceState::WriteObservedSurvey(Store,ClosedSource,Location,Rule,Ruler,Other,4,Error));
     TestFalse(TEXT("Closed geometry cannot publish a physical survey"),
-        FOGEcologySourceState::Survey(Store,ClosedSource,Location,Rule,Ruler,Ruler,4,Error));
+        FOGEcologySourceState::WriteObservedSurvey(Store,ClosedSource,Location,Rule,Ruler,Ruler,4,Error));
     Place.bPhysicallyAccessible=true;
     if (!Store.UpsertLocation(Place,5,Error)) return false;
     TestFalse(TEXT("Later site opening cannot cause earlier survey"),
-        FOGEcologySourceState::Survey(Store,ClosedSource,Location,Rule,Ruler,Ruler,4,Error));
+        FOGEcologySourceState::WriteObservedSurvey(Store,ClosedSource,Location,Rule,Ruler,Ruler,4,Error));
     TestTrue(TEXT("Survey of actually accessible site is allowed at its established tick"),
-        FOGEcologySourceState::Survey(Store,ClosedSource,Location,Rule,Ruler,Ruler,5,Error));
+        FOGEcologySourceState::WriteObservedSurvey(Store,ClosedSource,Location,Rule,Ruler,Ruler,5,Error));
     return true;
 }
 

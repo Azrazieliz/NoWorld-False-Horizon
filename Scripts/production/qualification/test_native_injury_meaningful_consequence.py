@@ -32,6 +32,7 @@ class NativeInjuryMeaningfulConsequence(unittest.TestCase):
         self.assertIn('Found!=(Kind==TEXT("character_manifestation"))', body)
         self.assertIn("Copy.ManifestationId!=Unit.UnitEntityId", body)
         self.assertIn("Copy.AcquisitionWorldTick>Tick", body)
+        self.assertIn("!Found || FOGCharacterProgressionService::ValidateCurrentVersionAt(Store,Copy,Tick,Error)", body)
         self.assertIn("ReadParticipant(Store,Source,Tick,SourceState,Error)", cpp)
         self.assertIn("ReadParticipant(Store,Target,Tick,TargetState,Error)", cpp)
         self.assertIn("ReadParticipant(Store,Target,Tick,AfterState,Error)", cpp)

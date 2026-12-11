@@ -1,4 +1,5 @@
 #include "Runtime/OGGate12LocalRulerBootstrap.h"
+#include "Progression/OGCharacterProgressionService.h"
 
 #include "Dom/JsonObject.h"
 #include "Persistence/OGWorldStore.h"
@@ -121,6 +122,7 @@ bool FOGGate12LocalRulerBootstrap::ReadDeployableWorldManifestation(IOGWorldStor
         return false;
     if (!Found || EntityKind != TEXT("character_manifestation"))
     { OutError = TEXT("Selected body does not match its canonical Manifestation entity."); return false; }
+    if (!FOGCharacterProgressionService::ValidateCurrentVersionAt(Store,Copy,WorldTick,OutError)) return false;
     bool Assigned = false;
     if (!FOGGatheringDispatch::IsAssigned(Store, RulerId, ManifestationId, Assigned, OutError)) return false;
     if (Assigned)

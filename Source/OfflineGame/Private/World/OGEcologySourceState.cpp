@@ -1,4 +1,5 @@
 #include "World/OGEcologySourceState.h"
+#include "World/OGEcologyHarvest.h"
 #include "World/OGSharedWorldStateService.h"
 
 #include "Dom/JsonObject.h"
@@ -178,7 +179,25 @@ bool FOGEcologySourceState::IsKnownTo(IOGWorldStore& Store, const FOGEntityId& R
     return true;
 }
 
-bool FOGEcologySourceState::Survey(IOGWorldStore& Store, const FString& OriginalId, const FOGEntityId& Location,
+bool FOGEcologySourceState::Survey(IOGWorldStore& Store, const FString& OriginalId,
+    const UOGEcologyHarvestDefinition& Definition, const FOGEntityId& Ruler,
+    const FOGEntityId& Observer, int64 Tick, FString& Error)
+{
+    Error.Reset();
+    const auto* Library = UOGDefinitionLibrary::Get();
+    if (!Library || Library->Resolve(UOGEcologyHarvestDefinition::SystemId(), Definition.DefinitionId) != &Definition ||
+        !Definition.ValidateDefinition(Error))
+    {
+        if (Error.IsEmpty()) Error = TEXT("Survey requires the installed original ecology definition.");
+        return false;
+    }
+    const FOGEntityId Site = Definition.SurveySites.FindRef(OriginalId);
+    if (!Site.IsValid())
+    { Error = TEXT("The observed source is not an exact site of the installed ecology definition."); return false; }
+    return WriteObservedSurvey(Store, OriginalId, Site, Definition.DefinitionId, Ruler, Observer, Tick, Error);
+}
+
+bool FOGEcologySourceState::WriteObservedSurvey(IOGWorldStore& Store, const FString& OriginalId, const FOGEntityId& Location,
     const FOGContentId& Rule, const FOGEntityId& Ruler, const FOGEntityId& Observer,
     int64 Tick, FString& Error)
 {

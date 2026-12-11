@@ -4,6 +4,7 @@
 #include "World/OGItemDurabilityState.h"
 #include "World/OGPhysicalItemStack.h"
 #include "Progression/OGCharacterDevelopmentService.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "Math/OGCheckedCombatClock.h"
 #include "Runtime/OGFoundationCharacterRuntime.h"
 #include "Persistence/OGWorldStore.h"
@@ -44,7 +45,7 @@ bool ReadParticipant(IOGWorldStore& Store,const FOGCombatUnitState& Unit,int64 T
             Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm || !Copy.IsLiveLifecycle() ||
             Copy.AcquisitionWorldTick<0 || Copy.AcquisitionWorldTick>Tick)))
     { Error=TEXT("Canonical operation participant no longer matches its admitted Manifestation."); return false; }
-    return true;
+    return !Found || FOGCharacterProgressionService::ValidateCurrentVersionAt(Store,Copy,Tick,Error);
 }
 bool ReadInjury(const TSharedPtr<FJsonObject>& State,FString& Name,int32& Severity,FString& Error)
 {

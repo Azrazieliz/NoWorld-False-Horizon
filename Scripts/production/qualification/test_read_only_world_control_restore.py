@@ -26,6 +26,8 @@ class ReadOnlyWorldControlRestoreTests(unittest.TestCase):
             self.assertIn(exact, proof)
         boot = (RUNTIME / "OGGate12LocalRulerBootstrap.cpp").read_text()
         admission = boot.split("::ReadDeployableWorldManifestation(", 1)[1]
+        self.assertLess(admission.index("ValidateCurrentVersionAt(Store,Copy,WorldTick,OutError)"),
+                        admission.index("Out = MoveTemp(Copy)"))
         for exact in ("Copy.OwningRulerId != RulerId", "Copy.IsLiveLifecycle()",
                       "Copy.ActiveVersionId.IsValid()", "Copy.AcquisitionWorldTick", "FOGGatheringDispatch::IsAssigned("):
             self.assertIn(exact, admission)

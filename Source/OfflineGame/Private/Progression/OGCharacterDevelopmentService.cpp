@@ -1,5 +1,6 @@
 #include "Progression/OGCharacterDevelopmentService.h"
 #include "Progression/OGCharacterProgressionService.h"
+#include "Progression/OGRankService.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "World/OGItemDurabilityState.h"
 #include "World/OGPhysicalItemStack.h"
@@ -500,8 +501,13 @@ bool FOGCharacterDevelopmentService::Preview(const FOGEntityId& RulerId,
         M.ActiveVersionId != D.VersionId || !M.IsLiveLifecycle())
     { Error = TEXT("Development choice does not belong to this active owned Manifestation."); return false; }
     if (!RequireCanonicalDevelopmentBody(Store, ManifestationId, M, Error)) return false;
+    if (AsOfWorldTick.IsSet() && !FOGCharacterProgressionService::ValidateCurrentVersionAt(
+            Store,M,AsOfWorldTick.GetValue(),Error)) return false;
     FOGManifestationReinforcementRecord R;
     if (!Store.TryReadManifestationReinforcement(ManifestationId, Found, R, Error)) return false;
+    if (Found && AsOfWorldTick.IsSet() &&
+        (R.UpdatedWorldTick<0 || R.UpdatedWorldTick>AsOfWorldTick.GetValue()))
+    { Error=TEXT("The current reinforcement state cannot qualify an earlier development."); return false; }
     if (!Found) R.ManifestationId = ManifestationId;
     TSharedPtr<FJsonObject> State;
     TArray<FString> Completed;
@@ -510,6 +516,8 @@ bool FOGCharacterDevelopmentService::Preview(const FOGEntityId& RulerId,
     FOGEntityRankStateRecord Rank;
     bool HasRank = false;
     if (!Store.TryReadEntityRankState(ManifestationId,HasRank,Rank,Error)) return false;
+    if (HasRank && AsOfWorldTick.IsSet() &&
+        !FOGRankService::ValidateObservationTick(Rank,AsOfWorldTick.GetValue(),Error)) return false;
     const int32 AttainedLevel = HasRank ? Rank.AttainedLevel : M.Level;
 
     Out.DevelopmentId = D.DevelopmentId;
