@@ -89,6 +89,10 @@ bool FOGItemAffinityProficiencyPresentationTest::RunTest(
     ProficiencyA.GradeId = FOGContentId(TEXT("test:proficiency_grade.adept"));
     ProficiencyA.UpdatedWorldTick = 11;
     TestTrue(TEXT("Persist independent equipment proficiency"), Items.SetProficiency(ProficiencyA, Error));
+    FOGEquipmentProficiencyRecord Backdated = ProficiencyA;
+    Backdated.UpdatedWorldTick = 10;
+    Backdated.ProficiencyValue = 4700;
+    TestFalse(TEXT("Reject backdated equipment practice without losing the saved grade"), Items.SetProficiency(Backdated, Error));
 
     TestTrue(
         TEXT("Equip item before ownership transfer"),

@@ -536,13 +536,10 @@ bool FOGTerritoryControlService::AnchorManifestationForWorldMode(
         return false;
     }
 
-    if (Manifestation.LifecycleState ==
-            FName(TEXT("converged")) ||
-        Manifestation.LifecycleState ==
-            FName(TEXT("archived")))
+    if (!Manifestation.IsLiveLifecycle() || WorldTick < Manifestation.AcquisitionWorldTick)
     {
         OutError =
-            TEXT("Inactive Manifestation lifecycle cannot establish a first World Mode anchor.");
+            TEXT("Only an already-acquired live Manifestation may establish a World Mode anchor.");
         return false;
     }
 

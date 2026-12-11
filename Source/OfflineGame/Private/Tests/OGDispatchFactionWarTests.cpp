@@ -33,6 +33,49 @@ bool PersistEntity(
 }
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FOGFactionSubordinationDagTest,
+    "OfflineGame.WorldState.Faction.SubordinationRejectsCyclesWithoutBlockingSupport",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FOGFactionSubordinationDagTest::RunTest(const FString&)
+{
+    const FString Directory = MakeStrategyTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory, true);
+    FOGSQLiteWorldStore Store;
+    FString Error;
+    if (!TestTrue(TEXT("Open canonical faction store"),
+        Store.Open(FPaths::Combine(Directory, TEXT("faction_hierarchy.db")), Error))) return false;
+    const auto A = FOGEntityId::NewId(), B = FOGEntityId::NewId(), C = FOGEntityId::NewId();
+    for (const FOGEntityId& Id : {A, B, C})
+    {
+        FOGFactionRecord Faction;
+        Faction.FactionId = Id;
+        Faction.Kind = TEXT("guild");
+        if (!TestTrue(TEXT("Persist independent faction"), Store.UpsertFaction(Faction, 0, Error))) return false;
+    }
+    FOGFactionWarService Service(Store);
+    if (!TestTrue(TEXT("Persist hierarchical subordination"),
+        Service.SetSubordination(A, B, true, 10, Error) &&
+        Service.SetSubordination(B, C, true, 10, Error))) return false;
+    TestFalse(TEXT("Reject third edge forming a delegated command cycle"),
+        Service.SetSubordination(C, A, true, 11, Error));
+    bool bFound = false;
+    FOGFactionLinkRecord Rejected;
+    TestTrue(TEXT("Rejected cycle is not persisted"), Store.TryReadFactionLink(C, A,
+        EOGFactionLinkType::Subordination, bFound, Rejected, Error) && !bFound);
+    TestTrue(TEXT("Reciprocal support does not participate in this hierarchy"),
+        Service.SetSupport(C, A, true, 12, Error) &&
+        Service.SetSupport(A, C, true, 12, Error));
+    TestTrue(TEXT("An authority edge may be added after the old cycle path is cut"),
+        Service.SetSubordination(B, C, false, 13, Error) &&
+        Service.SetSubordination(C, A, true, 14, Error));
+    Store.Close();
+    IFileManager::Get().DeleteDirectory(*Directory, false, true);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FOGDispatchPersistenceTest,
     "OfflineGame.WorldState.Dispatch.ResultOrientedPersistence",

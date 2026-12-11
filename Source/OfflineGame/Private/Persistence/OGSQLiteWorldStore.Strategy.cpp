@@ -888,11 +888,19 @@ bool FOGSQLiteWorldStore::UpsertFactionLink(
         return false;
     }
 
+    // Only Subordination carries hierarchical command. Reciprocal or cyclic
+    // support/alliance relationships are not hierarchy and remain untouched.
+    static_assert(static_cast<int32>(EOGFactionLinkType::Subordination) == 2,
+        "Persisted SQLite faction link types cannot be renumbered.");
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
-        "INSERT INTO faction_links("
+        "WITH RECURSIVE superior(id) AS ("
+        "SELECT ?2 WHERE ?3=2 AND ?4=1 "
+        "UNION SELECT l.target_faction_entity_id FROM faction_links l "
+        "JOIN superior s ON l.source_faction_entity_id=s.id WHERE l.link_type=2 AND l.active=1"
+        ") INSERT INTO faction_links("
         "source_faction_entity_id, target_faction_entity_id, link_type, active, updated_world_tick"
-        ") VALUES(?, ?, ?, ?, ?) "
+        ") SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS (SELECT 1 FROM superior WHERE id=?1) "
         "ON CONFLICT(source_faction_entity_id, target_faction_entity_id, link_type) "
         "DO UPDATE SET active = excluded.active, updated_world_tick = excluded.updated_world_tick;";
 
@@ -909,7 +917,7 @@ bool FOGSQLiteWorldStore::UpsertFactionLink(
         return false;
     }
 
-    const bool bSucceeded =
+    const bool bBound =
         BindStrategyText(
             Statement,
             1,
@@ -932,16 +940,14 @@ bool FOGSQLiteWorldStore::UpsertFactionLink(
         sqlite3_bind_int64(
             Statement,
             5,
-            Link.UpdatedWorldTick) ==
-            SQLITE_OK &&
-        sqlite3_step(Statement) ==
-            SQLITE_DONE;
-
+            Link.UpdatedWorldTick) == SQLITE_OK;
+    const bool bExecuted = bBound && sqlite3_step(Statement) == SQLITE_DONE;
+    const bool bSucceeded = bExecuted && sqlite3_changes(Database) == 1;
     if (!bSucceeded)
     {
-        OutError =
-            LastError(
-                TEXT("Upsert faction link"));
+        OutError = bExecuted
+            ? TEXT("Active faction Subordination would create a cycle of delegated authority.")
+            : LastError(TEXT("Upsert faction link"));
     }
 
     sqlite3_finalize(Statement);

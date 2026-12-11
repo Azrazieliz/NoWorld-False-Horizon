@@ -1271,7 +1271,7 @@ bool FOGSQLiteWorldStore::UpsertEquipmentProficiency(
     if (!Proficiency.OwnerEntityId.IsValid() ||
         !Proficiency.ProficiencyId.IsValid() ||
         (!Proficiency.GradeId.IsEmpty() && !Proficiency.GradeId.IsValid()) ||
-        Proficiency.UpdatedWorldTick < 0)
+        Proficiency.ProficiencyValue < 0 || Proficiency.UpdatedWorldTick < 0)
     {
         OutError = TEXT("Equipment proficiency is invalid.");
         return false;
@@ -1284,7 +1284,12 @@ bool FOGSQLiteWorldStore::UpsertEquipmentProficiency(
         ") VALUES(?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(owner_entity_id, proficiency_content_id) DO UPDATE SET "
         "proficiency_value = excluded.proficiency_value, grade_content_id = excluded.grade_content_id, "
-        "updated_world_tick = excluded.updated_world_tick, state_json = excluded.state_json;";
+        "updated_world_tick = excluded.updated_world_tick, state_json = excluded.state_json "
+        "WHERE typeof(entity_equipment_proficiency.proficiency_value) = 'integer' "
+        "AND entity_equipment_proficiency.proficiency_value >= 0 "
+        "AND typeof(entity_equipment_proficiency.updated_world_tick) = 'integer' "
+        "AND entity_equipment_proficiency.updated_world_tick >= 0 "
+        "AND excluded.updated_world_tick >= entity_equipment_proficiency.updated_world_tick;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -1301,12 +1306,14 @@ bool FOGSQLiteWorldStore::UpsertEquipmentProficiency(
         BindItemText(Statement, 6, Proficiency.StateJson.IsEmpty() ? TEXT("{}") : Proficiency.StateJson) &&
         sqlite3_step(Statement) == SQLITE_DONE;
 
-    if (!bSucceeded)
+    const bool bPersisted = bSucceeded && sqlite3_changes(Database) == 1;
+    if (!bPersisted)
     {
-        OutError = LastError(TEXT("Upsert equipment proficiency"));
+        OutError = bSucceeded ? TEXT("Equipment proficiency cannot replace newer or malformed history.")
+            : LastError(TEXT("Upsert equipment proficiency"));
     }
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    return bPersisted;
 }
 
 bool FOGSQLiteWorldStore::TryReadEquipmentProficiency(
@@ -1349,6 +1356,14 @@ bool FOGSQLiteWorldStore::TryReadEquipmentProficiency(
     if (Step == SQLITE_ROW)
     {
         bOutFound = true;
+        if (!OGSQLiteExactInteger::InRange(Statement, 0, 0, MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement, 2, 0, MAX_int64))
+        {
+            bOutFound = false;
+            OutError = TEXT("Stored equipment proficiency value or chronology is not an exact nonnegative integer.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
         OutProficiency.OwnerEntityId = OwnerId;
         OutProficiency.ProficiencyId = ProficiencyId;
         OutProficiency.ProficiencyValue = sqlite3_column_int64(Statement, 0);

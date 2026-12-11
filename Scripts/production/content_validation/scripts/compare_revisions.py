@@ -25,6 +25,8 @@ def compare_plans(before,after,changed,mode='fixture'):
                 fields,replacement=fields['entries'][0],replacement['entries'][0]
             elif system!='appearance':
                 continue
+            require(fields.get('identity_id')==replacement.get('identity_id'),
+                    f'existing Version rebound to a different canonical identity for {ident}; explicit migration required')
             key=fields.get('wardrobe_state_json_field')
             require(not key or replacement.get('wardrobe_state_json_field')==key,
                     f'existing wardrobe state selector changed for {ident}; explicit state migration required')

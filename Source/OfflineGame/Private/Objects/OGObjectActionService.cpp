@@ -325,6 +325,8 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
                 [&](const auto& Grade){return Grade.GradeId==Out.PracticeBefore.GradeId;});
             if (Out.PracticeBefore.GradeId.IsValid() && ExistingGrade==INDEX_NONE)
                 Out.MissingRequirements.Add(TEXT("The installed practice rule does not include the saved proficiency grade."));
+            else if (Out.PracticeBefore.UpdatedWorldTick>Tick)
+                Out.MissingRequirements.Add(TEXT("This practice cannot precede the character's retained proficiency history."));
             else if (Out.PracticeBefore.ProficiencyValue>MAX_int64-D.Practice.Gain)
                 Out.MissingRequirements.Add(TEXT("This proficiency cannot retain more practice."));
             else
@@ -343,7 +345,8 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
                 Out.PracticeToolId=Tool->Item.ItemId;
                 for (const auto& Value:{Copy.ManifestationId.ToString(),Copy.ActiveVersionId.ToString(),
                     D.Practice.ProficiencyId.ToString(),Out.PracticeBefore.GradeId.ToString(),
-                    LexToString(Out.PracticeBefore.ProficiencyValue),Out.PracticeBefore.StateJson})
+                    LexToString(Out.PracticeBefore.ProficiencyValue),LexToString(Out.PracticeBefore.UpdatedWorldTick),
+                    Out.PracticeBefore.StateJson})
                     AppendObjectServicePart(Quote,Value);
             }
         }

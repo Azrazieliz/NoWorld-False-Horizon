@@ -427,6 +427,12 @@ bool FOGSQLiteWorldStore::SetManifestationAnchor(
         return false;
     }
 
+    if (!Existing.IsLiveLifecycle() || WorldTick < Existing.AcquisitionWorldTick)
+    {
+        OutError = TEXT("World Mode anchor requires an already-acquired live Manifestation.");
+        return false;
+    }
+
     bool bTerritoryFound = false;
     FOGTerritoryRecord Territory;
     if (!TryReadTerritory(
@@ -463,10 +469,13 @@ bool FOGSQLiteWorldStore::SetManifestationAnchor(
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
         "UPDATE character_manifestations "
-        "SET world_mode_anchor_territory_id = ?, "
-        "world_mode_anchor_tick = ? "
-        "WHERE manifestation_entity_id = ? "
-        "AND world_mode_anchor_territory_id IS NULL;";
+        "SET world_mode_anchor_territory_id = ?1, "
+        "world_mode_anchor_tick = ?2 "
+        "WHERE manifestation_entity_id = ?3 "
+        "AND world_mode_anchor_territory_id IS NULL "
+        "AND lower(lifecycle_state) IN ('active', 'grand') "
+        "AND typeof(acquisition_world_tick) = 'integer' "
+        "AND acquisition_world_tick >= 0 AND acquisition_world_tick <= ?2;";
 
     if (sqlite3_prepare_v2(
             Database,

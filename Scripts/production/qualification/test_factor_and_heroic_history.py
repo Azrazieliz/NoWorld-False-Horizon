@@ -194,5 +194,20 @@ class ProgressionHistoryTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT mandate_state_json FROM grand_class_seats WHERE class_content_id='shield'").fetchone(),
                          ('{"mandate":"retained"}',))
 
+    def test_world_anchor_is_live_and_cannot_predate_acquisition(self):
+        write = sql("OGSQLiteWorldStore.Manifestations.cpp", "SetManifestationAnchor")
+        self.db.execute("INSERT INTO character_manifestations "
+                        "(manifestation_entity_id,owning_ruler_entity_id,identity_content_id,active_version_content_id,acquisition_world_tick) "
+                        "VALUES('factor','owner','identity','version',20)")
+        self.assertEqual(self.changes(write, ("territory",19,"factor")), 0)
+        self.db.execute("UPDATE character_manifestations SET lifecycle_state='converged'")
+        self.assertEqual(self.changes(write, ("territory",20,"factor")), 0)
+        self.db.execute("UPDATE character_manifestations SET lifecycle_state='grand'")
+        self.assertEqual(self.changes(write, ("territory",20,"factor")), 1)
+        self.assertEqual(self.changes(write, ("other-territory",21,"factor")), 0)
+        self.assertEqual(self.db.execute("SELECT world_mode_anchor_territory_id,world_mode_anchor_tick FROM character_manifestations").fetchone(),
+                         ("territory",20))
+
+
 if __name__ == "__main__":
     unittest.main()

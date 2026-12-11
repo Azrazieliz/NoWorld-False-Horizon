@@ -8198,8 +8198,8 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                                 ContentW - 48.0f * Scale,
                                 RowH),
                             FName(*FString::Printf(
-                                TEXT("OG.Reports.Acknowledge.%d"),
-                                Index)),
+                                TEXT("OG.Reports.Acknowledge.%s"),
+                                *Report.ReportId.ToString())),
                             true,
                             124);
                     }
@@ -11299,45 +11299,23 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         }
         if (Click.StartsWith(ReportPrefix))
         {
-            const int32 ReportIndex =
-                FCString::Atoi(
-                    *Click.Mid(ReportPrefix.Len()));
-            if (UGameInstance* GameInstance = GetGameInstance())
+            FGuid ReportGuid;
+            if (!FGuid::Parse(Click.Mid(ReportPrefix.Len()), ReportGuid) || !ReportGuid.IsValid())
             {
-                if (UOGGameCoreSubsystem* Core =
-                        GameInstance->GetSubsystem<UOGGameCoreSubsystem>())
-                {
-                    if (IOGWorldStore* Store = Core->GetWorldStore())
-                    {
-                        TArray<FOGReportRecord> CurrentReports;
-                        FString Error;
-                        if (Store->ListReportsByOwner(
-                                GetFoundationRulerPresentationOwner(),
-                                CurrentReports,
-                                Error) &&
-                            CurrentReports.IsValidIndex(ReportIndex))
-                        {
-                            FOGReportService ReportsService(*Store);
-                            const FOGReportRecord& Report =
-                                CurrentReports[ReportIndex];
-                            if (ReportsService.AcknowledgeReport(
-                                    Report.ReportId,
-                                    Report.CreatedWorldTick,
-                                    Error))
-                            {
-                                FoundationStatusMessage =
-                                    TEXT("Report acknowledged.");
-                            }
-                            else
-                            {
-                                FoundationStatusMessage =
-                                    FString::Printf(
-                                        TEXT("Report acknowledgement failed: %s"),
-                                        *Error);
-                            }
-                        }
-                    }
-                }
+                return;
+            }
+
+            UGameInstance* Game = GetGameInstance();
+            auto* Session = Game ? Game->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
+            FString Error;
+            if (Session && Session->AcknowledgeOwnedReport(FOGEntityId(ReportGuid), Error))
+            {
+                FoundationStatusMessage = TEXT("Report acknowledged.");
+            }
+            else
+            {
+                FoundationStatusMessage = Error.IsEmpty() ? TEXT("Report acknowledgement is unavailable.") :
+                    FString::Printf(TEXT("Report acknowledgement failed: %s"), *Error);
             }
             return;
         }

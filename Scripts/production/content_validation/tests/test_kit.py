@@ -45,6 +45,24 @@ class FixtureTest(unittest.TestCase):
         self.assertEqual(validate_plan(target)['status'],'OFFLINE_FIXTURE_PREFLIGHT_PASS')
         with self.assertRaisesRegex(Rejected,'wardrobe state selector'):
             compare_plans(self.path,target,CHAR)
+    def test_update_cannot_rebind_existing_version_to_another_identity(self):
+        target=self.root/'character_v2.json'
+        update=read_json(target)
+        item=next(p for p in update['packages'] if p['package_id']==CHAR)
+        path=self.root/item['definitions']
+        document=read_json(path)
+        for bundle in document['bundles']:
+            for row in bundle['assets']:
+                if row['system']=='character_visual':
+                    row['fields']['entries'][0]['identity_id']='kit:character.rebound'
+                if row['system']=='appearance':
+                    row['fields']['identity_id']='kit:character.rebound'
+        self.write(path,document)
+        item['definitions_sha256']=digest(path)
+        self.write(target,update)
+        self.assertEqual(validate_plan(target)['status'],'OFFLINE_FIXTURE_PREFLIGHT_PASS')
+        with self.assertRaisesRegex(Rejected,'canonical identity'):
+            compare_plans(self.path,target,CHAR)
     def test_reject_two_changes(self):
         with self.assertRaisesRegex(Rejected,'unrelated'):compare_plans(self.path,self.root/'both_v2.json',CHAR)
     def test_fixture_cannot_pass_real_mode(self):
