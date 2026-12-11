@@ -32,6 +32,22 @@ bool IsAdmittedSourceActor(const AActor* Actor,const FOGEntityId& ExpectedLocati
     return Packages && Packages->OwnsReadyActor(Actor,ExpectedLocation);
 }
 
+template <typename FMatches>
+bool HasDuplicateAdmittedSource(const AOGPackagedEcologySource* Actor,
+    const FOGEntityId& ExpectedLocation,FMatches Matches)
+{
+    // Foreign or retiring level instances have no veto over an actual
+    // admitted source. Duplicate claims inside the admitted level still fail.
+    for (TActorIterator<AOGPackagedEcologySource> It(Actor->GetWorld());It;++It)
+    {
+        const auto* Candidate=*It;
+        if (Candidate!=Actor && IsValid(Candidate) && Matches(Candidate) &&
+            IsAdmittedSourceActor(Candidate,ExpectedLocation))
+            return true;
+    }
+    return false;
+}
+
 bool IsOwnedActive(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& Unit,FString& Error)
 {
     if (Unit==Ruler) return true;
@@ -98,9 +114,9 @@ bool AOGPackagedEcologySource::ResolveEcologyHit(const FHitResult& Hit,FString& 
     const auto* Rule=ReadBinding(Error);
     auto* Core=GetEcologyCore(World);
     if (!Rule || !Core || Core->GetWorldStore()->IsWriteTransactionActive()) return false;
-    for (TActorIterator<AOGPackagedEcologySource> It(World); It; ++It)
-        if (*It!=this && It->SourceIdentity==SourceIdentity)
-        { Error=TEXT("Two streamed actors claim the same exact ecology source."); return false; }
+    if (HasDuplicateAdmittedSource(this,Rule->SurveySites.FindRef(SourceIdentity.ToString()),
+        [&](const AOGPackagedEcologySource* Candidate){return Candidate->SourceIdentity==SourceIdentity;}))
+    { Error=TEXT("Two admitted actors claim the same exact ecology source."); return false; }
     FOGEcologySourceState State;
     const FString Id=SourceIdentity.ToString();
     const auto Location=Rule->SurveySites.FindRef(Id);
@@ -125,9 +141,9 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
         !Core || !Session || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=Ruler ||
         !Unit.IsValid() || !Request.IsValid() || Source!=SourceIdentity.ToString() || ReadBinding(Error)!=&Rule)
     { if (Error.IsEmpty()) Error=TEXT("The selected source or local World authority changed."); return false; }
-    for (TActorIterator<AOGPackagedEcologySource> It(World); It; ++It)
-        if (*It!=this && It->SourceIdentity==SourceIdentity)
-        { Error=TEXT("Two streamed actors claim the same exact ecology source."); return false; }
+    if (HasDuplicateAdmittedSource(this,Rule.SurveySites.FindRef(Source),
+        [&](const AOGPackagedEcologySource* Candidate){return Candidate->SourceIdentity==SourceIdentity;}))
+    { Error=TEXT("Two admitted actors claim the same exact ecology source."); return false; }
 
     auto& Store=*Core->GetWorldStore();
     const int64 Tick=Core->GetCanonicalWorldTick();
