@@ -562,7 +562,9 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
         auto Subject=Fresh.SubjectBefore; Subject.DurabilityStateJson=Fresh.SubjectDurabilityAfter;
         TSharedPtr<FJsonObject> History;
         if (!Object(Subject.HistoryStateJson,History)) { Error=TEXT("Stored repair provenance is invalid."); return Fail(); }
-        History->SetStringField(TEXT("last_repair_event"),RequestId.ToString()); Subject.HistoryStateJson=Write(History.ToSharedRef());
+        History->SetStringField(TEXT("last_repair_event"),RequestId.ToString());
+        History->SetStringField(FOGPhysicalItemStack::MutationTickField,LexToString(Tick));
+        Subject.HistoryStateJson=Write(History.ToSharedRef());
         if (!Store.UpsertItemInstance(Subject,Tick,Error)) return Fail();
     }
     if (Fresh.bEnhancesSubject)
@@ -573,6 +575,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
         TSharedPtr<FJsonObject> History;
         if (!Object(Subject.HistoryStateJson,History)) { Error=TEXT("Stored item provenance is invalid."); return Fail(); }
         History->SetStringField(TEXT("last_enhancement_event"),RequestId.ToString());
+        History->SetStringField(FOGPhysicalItemStack::MutationTickField,LexToString(Tick));
         Subject.HistoryStateJson=Write(History.ToSharedRef());
         if (!Store.UpsertItemInstance(Subject,Tick,Error)) return Fail();
     }

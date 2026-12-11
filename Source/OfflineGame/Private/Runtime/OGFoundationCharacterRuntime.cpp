@@ -1,5 +1,6 @@
 #include "Runtime/OGFoundationCharacterRuntime.h"
 #include "World/OGItemDurabilityState.h"
+#include "World/OGPhysicalItemStack.h"
 #include "Combat/OGCombatVitalityService.h"
 
 #include "Misc/ScopeExit.h"
@@ -485,6 +486,10 @@ bool FOGFoundationCharacterRuntime::ChangeDurability(const FOGFoundationCharacte
     if (!Store.TryReadItemInstance(ItemId, Found, Item, Error)) return false;
     if (!Found || (Item.OwnerEntityId != R.EntityId && Item.OwnerEntityId != R.OwnerEntityId))
     { Error = TEXT("Equipment durability change requires an owned item."); return false; }
+    bool bAvailable=false;
+    if (!FOGPhysicalItemStack::ReadAvailableAt(Item,Tick,bAvailable,Error)) return false;
+    if (!bAvailable)
+    { Error = TEXT("Equipment condition change cannot precede this item's physical history."); return false; }
     TSharedPtr<FJsonObject> Durability,History;
     FOGItemDurabilityState Condition;
     if (!FOGItemDurabilityState::Read(Item.DurabilityStateJson,Condition,Error,&Durability) ||
@@ -494,6 +499,7 @@ bool FOGFoundationCharacterRuntime::ChangeDurability(const FOGFoundationCharacte
     Durability->SetNumberField(TEXT("condition_bps"),Updated);
     Durability->SetBoolField(TEXT("broken"),bBrokenAfter);
     AddHistory(History, Restore ? TEXT("restored") : TEXT("damaged"), Event, Tick);
+    History->SetStringField(FOGPhysicalItemStack::MutationTickField,LexToString(Tick));
     Item.DurabilityStateJson = WriteObject(Durability);
     Item.HistoryStateJson = WriteObject(History);
     if (!Store.BeginTransaction(Error)) return false;

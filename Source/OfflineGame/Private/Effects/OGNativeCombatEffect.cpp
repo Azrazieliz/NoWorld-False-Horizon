@@ -39,6 +39,13 @@ bool FOGNativeEffectDefinition::Validate(FString& Error) const
         { Error=TEXT("Effect synergy families require distinct explicit IDs beyond its primary family."); return false; }
         SeenFamilies.Add(Family);
     }
+    TSet<FOGContentId> SeenFreezeTargets;
+    for (const auto& Id:FreezeOtherTurnEffectIds)
+    {
+        if (!Id.IsValid() || Id==Effect.EffectId || SeenFreezeTargets.Contains(Id))
+        { Error=TEXT("Turn clock freezing requires distinct exact IDs of other effects."); return false; }
+        SeenFreezeTargets.Add(Id);
+    }
     TSet<EOGNativeEffectStat> Seen;
     for (const auto& M:Modifiers)
     {
@@ -74,7 +81,7 @@ bool FOGNativeEffectDefinition::operator==(const FOGNativeEffectDefinition& V) c
         WorldDurationMilliseconds==V.WorldDurationMilliseconds && WorldTickIntervalMilliseconds==V.WorldTickIntervalMilliseconds &&
         bPerSource==V.bPerSource && bBeneficial==V.bBeneficial && bDispellable==V.bDispellable &&
         bRemoveOnDefeat==V.bRemoveOnDefeat && bAdvanceInTurnReserve==V.bAdvanceInTurnReserve && bRefillBarrierOnRefresh==V.bRefillBarrierOnRefresh &&
-        Modifiers==V.Modifiers && FlatMagnitude==V.FlatMagnitude && AttackScalingBps==V.AttackScalingBps &&
+        FreezeOtherTurnEffectIds==V.FreezeOtherTurnEffectIds && Modifiers==V.Modifiers && FlatMagnitude==V.FlatMagnitude && AttackScalingBps==V.AttackScalingBps &&
         DefenseScalingBps==V.DefenseScalingBps && MaxHpScalingBps==V.MaxHpScalingBps;
 }
 bool FOGNativeAbilityEffectOperation::Validate(FString& Error) const
@@ -136,4 +143,24 @@ bool UOGNativeCombatEffect::ValidateDefinition_Implementation(FString& Error) co
 {
     return Super::ValidateDefinition_Implementation(Error) && System==TEXT("effect") &&
         DefinitionId==Specification.Effect.EffectId && Specification.Validate(Error);
+}
+
+void UOGNativeCombatEffect::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
+{
+    Super::CollectRequiredDefinitions(Out);
+    for (const auto& Id:Specification.FreezeOtherTurnEffectIds)
+    {
+        FOGDefinitionReference Ref;
+        Ref.System=TEXT("effect"); Ref.Id=Id; Out.Add(Ref);
+    }
+}
+bool UOGNativeCombatEffect::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
+{
+    for (const auto& Id:Specification.FreezeOtherTurnEffectIds)
+    {
+        const auto* Target=Cast<UOGNativeCombatEffect>(Resolve(TEXT("effect"),Id));
+        if (!Target || Target->Specification.Effect.EffectId!=Id)
+        { Error=TEXT("Turn duration freezing references a missing or mismatched native effect."); return false; }
+    }
+    return true;
 }

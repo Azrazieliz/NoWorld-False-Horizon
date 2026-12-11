@@ -57,6 +57,8 @@ struct OFFLINEGAME_API FOGNativeEffectDefinition
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRemoveOnDefeat=true;
     /** Original effect may explicitly advance while its target occupies a Turn reserve. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAdvanceInTurnReserve=false;
+    /** Exact other effect types on this holder whose Turn clock is frozen while this status is present at a boundary. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContentId> FreezeOtherTurnEffectIds;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRefillBarrierOnRefresh=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeEffectModifier> Modifiers;
     /** Captured at application from effective source stats; periodic packets never reroll scaling. */

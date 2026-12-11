@@ -16,6 +16,7 @@
 #include "Misc/Paths.h"
 #include "Misc/FileHelper.h"
 #include "HAL/FileManager.h"
+#include "IPlatformCrypto.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -30,24 +31,43 @@ struct FKitPak
     FString Pak;
     FString ManifestFile;
 };
+static bool ComputeManifestSha256(const TArray<uint8>& Bytes,FString& Hash)
+{
+    auto Context=IPlatformCrypto::Get().CreateContext();
+    if (!Context || Bytes.IsEmpty()) return false;
+    auto Hasher=Context->CreateSHA256Hasher();
+    uint8 Digest[32];
+    if (Hasher.Init()!=EPlatformCryptoResult::Success ||
+        Hasher.Update(MakeArrayView<const uint8>(Bytes.GetData(),Bytes.Num()))!=EPlatformCryptoResult::Success ||
+        Hasher.Finalize(MakeArrayView(Digest))!=EPlatformCryptoResult::Success) return false;
+    Hash=BytesToHex(Digest,UE_ARRAY_COUNT(Digest)).ToLower();
+    return true;
+}
 static bool ReadKitPak(const TSharedPtr<FJsonObject>& Root, const FString& Directory, const TCHAR* Key, FKitPak& P)
 {
     const TSharedPtr<FJsonObject>* Row=nullptr;
-    FString Id;
+    FString Id,ExpectedManifestHash;
     if (!Root->TryGetObjectField(Key,Row) || !Row || !*Row ||
         !(*Row)->TryGetStringField(TEXT("package_id"),Id) ||
         !(*Row)->TryGetNumberField(TEXT("version"),P.Expected.Version) ||
         !(*Row)->TryGetStringField(TEXT("sha256"),P.Expected.Sha256) ||
         !(*Row)->TryGetNumberField(TEXT("mount_order"),P.Expected.MountOrder) ||
         !(*Row)->TryGetStringField(TEXT("pak"),P.Pak) ||
-        !(*Row)->TryGetStringField(TEXT("manifest_file"),P.ManifestFile)) return false;
+        !(*Row)->TryGetStringField(TEXT("manifest_file"),P.ManifestFile) ||
+        !(*Row)->TryGetStringField(TEXT("manifest_sha256"),ExpectedManifestHash)) return false;
     auto Resolve=[&](FString& File)
     {
         if (!FPaths::IsRelative(File) || File.Contains(TEXT("..")) || File.Contains(TEXT("\\")) || File.Contains(TEXT(":"))) return false;
         File=FPaths::ConvertRelativePathToFull(FPaths::Combine(Directory,File));
         FPaths::NormalizeFilename(File);return FPaths::IsUnderDirectory(File,Directory);
     };
-    if (!Resolve(P.Pak) || !Resolve(P.ManifestFile) || !FFileHelper::LoadFileToString(P.Expected.ManifestJson,*P.ManifestFile)) return false;
+    TArray<uint8> Manifest;
+    FString ManifestHash;
+    if (!Resolve(P.Pak) || !Resolve(P.ManifestFile) ||
+        !FFileHelper::LoadFileToArray(Manifest,*P.ManifestFile) ||
+        !ComputeManifestSha256(Manifest,ManifestHash) || ManifestHash!=ExpectedManifestHash) return false;
+    // The exact hashed byte buffer supplies the installer decision.
+    FFileHelper::BufferToString(P.Expected.ManifestJson,Manifest.GetData(),Manifest.Num());
     P.Expected.PackageId=FOGContentId(Id);
     return P.Expected.PackageId.IsValid();
 }
@@ -103,10 +123,12 @@ bool FNoWorldKitRealPakIndependentRevisions::RunTest(const FString&)
 {
     if (RetainedOnFailure) { AddError(TEXT("Previous failure retained native residency; restart isolated process.")); return false; }
     FString Scenario,Json,Error,IdentityText,VersionText,Map1,Map2;
+    int32 ScenarioVersion=0;
     TSharedPtr<FJsonObject> Root;
     if (!FParse::Value(FCommandLine::Get(),TEXT("NoWorldKitScenario="),Scenario) || FPaths::IsRelative(Scenario) ||
         !FFileHelper::LoadFileToString(Json,*Scenario) ||
         !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Root) || !Root ||
+        !Root->TryGetNumberField(TEXT("scenario_version"),ScenarioVersion) || ScenarioVersion!=2 ||
         !Root->TryGetStringField(TEXT("identity_id"),IdentityText) || !Root->TryGetStringField(TEXT("version_id"),VersionText) ||
         !Root->TryGetStringField(TEXT("map_v1"),Map1) || !Root->TryGetStringField(TEXT("map_v2"),Map2))
     { AddError(TEXT("No valid explicitly supplied real-artifact scenario."));return false; }

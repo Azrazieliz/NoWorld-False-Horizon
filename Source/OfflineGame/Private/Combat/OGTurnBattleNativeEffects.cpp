@@ -475,9 +475,18 @@ bool FOGTurnBattle::ProcessNativeEffectOwnerAction(const FOGEntityId& Owner,FStr
     if (State.ExecutionMode==EOGCombatExecutionMode::World) return true;
     struct FDue { FOGEntityId Target,Instance; };
     TArray<FDue> Due;
-    for (const auto& Target:State.Units) for (const auto& I:Target.NativeEffects)
-        if (I.ClockUnitId==Owner && NativeOwnerActions.FindRef(Owner)>I.AppliedAtOwnerAction)
-        { FDue Entry; Entry.Target=Target.UnitEntityId; Entry.Instance=I.InstanceId; Due.Add(Entry); }
+    for (const auto& Target:State.Units)
+    {
+        // Snapshot authored freeze scopes at this owner-action boundary.
+        // Expiry order among siblings cannot turn a frozen clock into a due tick.
+        TSet<FOGContentId> Frozen;
+        for (const auto& Active:Target.NativeEffects)
+            if (const auto* Freeze=NativeEffectDefinitions.Find(Active.EffectId))
+                for (const auto& Id:Freeze->FreezeOtherTurnEffectIds) Frozen.Add(Id);
+        for (const auto& I:Target.NativeEffects)
+            if (I.ClockUnitId==Owner && NativeOwnerActions.FindRef(Owner)>I.AppliedAtOwnerAction && !Frozen.Contains(I.EffectId))
+            { FDue Entry; Entry.Target=Target.UnitEntityId; Entry.Instance=I.InstanceId; Due.Add(Entry); }
+    }
     Due.Sort([](const FDue& A,const FDue& B)
     { return A.Target==B.Target?A.Instance.ToString()<B.Instance.ToString():A.Target.ToString()<B.Target.ToString(); });
     for (const auto& Entry:Due)

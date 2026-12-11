@@ -190,6 +190,26 @@ class FixtureTest(unittest.TestCase):
         self.path.write_text('{"kit_schema":1,"kit_schema":1}');
         with self.assertRaisesRegex(Rejected,'duplicate JSON key'):validate_plan(self.path)
 
+class NativeScenarioCustodyTest(unittest.TestCase):
+    def test_self_consistent_staging_copy_cannot_replace_the_reviewed_input(self):
+        import make_native_scenario
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t)
+            raw=root/'original.json'
+            raw.write_bytes(b'{"reviewed":true}')
+            expected=digest(raw)
+            raw.write_bytes(b'{"reviewed":false}')
+            with self.assertRaisesRegex(Rejected,'reviewed input'):
+                make_native_scenario.copy_pinned_input(raw,root/'wrong.json',expected)
+            raw.write_bytes(b'{"reviewed":true}')
+            make_native_scenario.copy_pinned_input(raw,root/'staged.json',expected)
+            self.assertEqual(digest(root/'staged.json'),expected)
+            native=(ROOT/'native/NoWorldContentUpdateRealPakTests.cpp').read_text(encoding='utf-8')
+            self.assertIn('TEXT("manifest_sha256")',native)
+            self.assertLess(native.index('ComputeManifestSha256'),native.index('BufferToString'))
+            self.assertNotIn('LoadFileToString(P.Expected.ManifestJson',native)
+
+
 class SealPublicationTest(unittest.TestCase):
     def test_only_validated_plan_reaches_public_filename_and_never_overwrites(self):
         import seal_artifact_plan

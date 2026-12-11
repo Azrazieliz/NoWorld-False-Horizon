@@ -1,5 +1,6 @@
 #include "World/OGEcologyHarvest.h"
 #include "World/OGItemDurabilityState.h"
+#include "World/OGPhysicalItemStack.h"
 
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
@@ -207,6 +208,9 @@ bool UOGEcologyHarvestDefinition::ReadQualification(IOGWorldStore& Store,
             if (!Store.TryReadEquipmentBindingByItem(Tool.ItemId,bExact,Exact,Error)) return false;
             if (!bExact || Exact.WearerEntityId!=Unit || Exact.SlotId!=Binding.SlotId || Exact.StateJson!=Binding.StateJson)
                 continue;
+            bool bAvailable=false;
+            if (!FOGPhysicalItemStack::ReadAvailableAt(Tool,AsOfWorldTick,bAvailable,Error)) return false;
+            if (!bAvailable) continue;
             FOGItemDurabilityState Condition;
             if (!FOGItemDurabilityState::Read(Tool.DurabilityStateJson,Condition,Error)) return false;
             if (Condition.IsUsable()) { bEquipped=true; break; }
