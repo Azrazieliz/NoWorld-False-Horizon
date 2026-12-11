@@ -43,6 +43,19 @@ bool FOGSovereigntyService::RefreshSovereigntyState(
     for (const FOGTerritoryClaimRecord& Claim :
          Claims)
     {
+        // A refresh persists current sovereignty and the historical peak. These
+        // mutable claim rows cannot reconstruct a snapshot before their events.
+        if (Claim.ClaimStartWorldTick > WorldTick ||
+            Claim.UpdatedWorldTick > WorldTick ||
+            (Claim.bHasEffectiveControlStart &&
+             Claim.EffectiveControlStartWorldTick > WorldTick) ||
+            (Claim.bHasDisplacedWorldTick &&
+             Claim.DisplacedWorldTick > WorldTick))
+        {
+            OutError = TEXT("Sovereignty cannot refresh before a current claim event.");
+            return false;
+        }
+
         const bool bEffective =
             IsEffectiveState(
                 Claim.ControlState);
