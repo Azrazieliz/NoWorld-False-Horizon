@@ -27,6 +27,7 @@
 #include "World/OGOwnedEquipmentService.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
 #include "Runtime/OGPackageManagerService.h"
+#include "World/OGWorldRegionManifest.h"
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGCombatActionJournal.h"
 
@@ -312,7 +313,9 @@ bool UOGGameCoreSubsystem::InitializeCanonicalClock(FString& OutError)
     CanonicalClock->ResetOnlineAnchor(FPlatformTime::Seconds());
     bCoreReady = true;
     BindWorldEventFeed();
-    return true;
+    bReleasedDefinitionPublicationPending=true;
+    PublishReleasedDefinitionPackages();
+    return bCoreReady;
 }
 
 bool UOGGameCoreSubsystem::ConfigureOptionalPackageHost(
@@ -362,6 +365,7 @@ bool UOGGameCoreSubsystem::InstallVerifiedOptionalPackage(
     if (!InstalledPackageProvider->InstallVerifiedPak(
         *WorldStore, Expected, SourcePak, OutInstallUri, OutError)) return false;
     DefinitionPackageRestoreFailures.Remove(Expected.PackageId);
+    bReleasedDefinitionPublicationPending=true;
     return true;
 }
 
@@ -375,6 +379,7 @@ bool UOGGameCoreSubsystem::RestoreVerifiedOptionalPackageRevision(const FOGTrust
     if (!OptionalPackageHost->RetireInactive(Expected.PackageId,Error)) return false;
     if (!InstalledPackageProvider->RestoreVerifiedRevision(*WorldStore,Expected,Uri,Error)) return false;
     DefinitionPackageRestoreFailures.Remove(Expected.PackageId);
+    bReleasedDefinitionPublicationPending=true;
     return true;
 }
 
@@ -425,6 +430,55 @@ bool UOGGameCoreSubsystem::RestoreActivatedDefinitionPackages(FString& Error, bo
     Error.Reset(); return true;
 }
 
+void UOGGameCoreSubsystem::PublishReleasedDefinitionPackages()
+{
+    if (!bReleasedDefinitionPublicationPending || bPublishingReleasedDefinitions || bSubmittingNativeAction ||
+        !bCoreReady || bReleasingCanonicalRuntime || !WorldStore || !WorldStore->IsOpen() ||
+        WorldStore->IsWriteTransactionActive() || !OptionalPackageHost || !CanonicalClock) return;
+    TGuardValue<bool> Publishing(bPublishingReleasedDefinitions,true);
+    const auto* OriginalStore=WorldStore.Get();
+    const auto* OriginalHost=OptionalPackageHost.Get();
+    const int64 Tick=CanonicalClock->GetCanonicalWorldTick();
+    if (Tick<0) return;
+    FString Error;
+    TArray<FOGContentPackageRecord> Packages;
+    if (!WorldStore->ListContentPackageRecords(Packages,Error)) return;
+    bReleasedDefinitionPublicationPending=false;
+    Packages.Sort([](const auto& A,const auto& B){return A.PackageId.ToString()<B.PackageId.ToString();});
+    for (const auto& Snapshot:Packages)
+    {
+        if (!bCoreReady || bReleasingCanonicalRuntime || WorldStore.Get()!=OriginalStore ||
+            OptionalPackageHost.Get()!=OriginalHost || !CanonicalClock ||
+            CanonicalClock->GetCanonicalWorldTick()!=Tick) return;
+        FOGContentPackageRecord Record; bool Found=false;
+        if (!WorldStore->TryReadContentPackageRecord(Snapshot.PackageId,Found,Record,Error) ||
+            !Found || Record.bActivated || !Record.bInstalled || !Record.bValidated ||
+            Record.DownloadState!=TEXT("installed") || Record.InstallUri.IsEmpty() ||
+            Record.InstallUri.StartsWith(TEXT("embedded:")) || Record.SealedState==TEXT("sealed")) continue;
+        TArray<FOGPackagedWorldRegion> Regions;
+        FOGContentId ReleaseId;
+        if (!FOGWorldRegionManifest::Parse(Record.ManifestJson,Regions,Error,&ReleaseId) || !ReleaseId.IsValid()) continue;
+        TSharedPtr<FJsonObject> Root;
+        const TArray<TSharedPtr<FJsonValue>>* Bundles=nullptr;
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Record.ManifestJson),Root) || !Root ||
+            !Root->TryGetArrayField(TEXT("definition_bundles"),Bundles) || !Bundles || Bundles->IsEmpty()) continue;
+        // Only a new exact authored release may publish automatically. Map-only
+        // packages still mount lazily at actual entry. No imported row can
+        // authorize a release, and this pass never clears a user cutoff.
+        if (!OptionalPackageHost->AuthenticateExternalDeclaration(Record,Error) ||
+            !FOGWorldRegionManifest::HasCommittedFirstRelease(*WorldStore,ReleaseId,Tick,Error)) continue;
+        bool Suppressed=false; int64 DecisionTick=-1;
+        if (!FOGPackageManagerService(*WorldStore).ReadUserActivationCutoff(Record.PackageId,Suppressed,DecisionTick,Error))
+        { DefinitionPackageRestoreFailures.Add(Record.PackageId,Error); continue; }
+        if (Suppressed) continue;
+        FGuid Lease;
+        if (!OptionalPackageHost->Acquire(Record.PackageId,Lease,Error,Tick) ||
+            !OptionalPackageHost->Release(Lease,Error))
+        { DefinitionPackageRestoreFailures.Add(Record.PackageId,Error); continue; }
+        DefinitionPackageRestoreFailures.Remove(Record.PackageId);
+    }
+}
+
 bool UOGGameCoreSubsystem::ActivateInstalledDefinitionPackage(const FOGContentId& Id,FString& Error)
 {
     Error.Reset();
@@ -433,7 +487,9 @@ bool UOGGameCoreSubsystem::ActivateInstalledDefinitionPackage(const FOGContentId
     FGuid Lease;
     if (!OptionalPackageHost->AcquireForUser(Id,Lease,Error,GetCanonicalWorldTick()) || !OptionalPackageHost->Release(Lease,Error))
     { DefinitionPackageRestoreFailures.Add(Id,Error); return false; }
-    DefinitionPackageRestoreFailures.Remove(Id); return true;
+    DefinitionPackageRestoreFailures.Remove(Id);
+    bReleasedDefinitionPublicationPending=true;
+    return true;
 }
 
 bool UOGGameCoreSubsystem::DeactivateInstalledDefinitionPackage(const FOGContentId& Id,FString& Error)
@@ -543,6 +599,7 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
         OptionalPackageHost.Reset();
     }
     DefinitionPackageRestoreFailures.Reset();
+    bReleasedDefinitionPublicationPending=false;
     if (InstalledPackageProvider)
     {
         // Callbacks borrow this provider. Clear them only after safe unmount and
@@ -585,7 +642,11 @@ bool UOGGameCoreSubsystem::PumpCanonicalClock(FString& OutError)
         CanonicalClock->ResetOnlineAnchor(FPlatformTime::Seconds());
     }
     bCoreReady = CanonicalClock->PumpOnline(FPlatformTime::Seconds(), CanonicalUtcMilliseconds(), OutError);
-    if (bCoreReady) BindWorldEventFeed();
+    if (bCoreReady)
+    {
+        BindWorldEventFeed();
+        PublishReleasedDefinitionPackages();
+    }
     return bCoreReady;
 }
 
@@ -780,7 +841,11 @@ void UOGGameCoreSubsystem::VerifyCoreAfterResume(
         return;
     }
 
-    if (bWasBackgrounded) bCanonicalClockNeedsCatchup = true;
+    if (bWasBackgrounded)
+    {
+        bCanonicalClockNeedsCatchup = true;
+        bReleasedDefinitionPublicationPending=true;
+    }
     // Returning after a legitimate install/restore should be able to repair
     // previously unavailable bytes even if an authored deadline held readiness.
     // Retry only already-activated failures and before the original due pass.

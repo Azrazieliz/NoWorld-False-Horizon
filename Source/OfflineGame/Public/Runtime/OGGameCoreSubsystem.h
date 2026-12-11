@@ -437,6 +437,9 @@ private:
     TUniquePtr<FOGOptionalPackageHost> OptionalPackageHost;
     TMap<FOGContentId,FString> DefinitionPackageRestoreFailures;
     bool RestoreActivatedDefinitionPackages(FString& Error, bool bRetryFailedOnly = false);
+    void PublishReleasedDefinitionPackages();
+    bool bReleasedDefinitionPublicationPending=false;
+    bool bPublishingReleasedDefinitions=false;
     FOGOptionalPackageHostCallbacks OptionalPackageCallbacks;
     bool bOptionalPackageHostConfigured = false;
     FOGPerformanceTelemetry PerformanceTelemetry;

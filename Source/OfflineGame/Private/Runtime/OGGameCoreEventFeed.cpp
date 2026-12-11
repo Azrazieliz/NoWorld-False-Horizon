@@ -27,7 +27,14 @@ void UOGGameCoreSubsystem::QueueCommittedWorldEvents(const TArray<FOGWorldEvent>
         return;
     }
     if (Generation==WorldEventFeedGeneration && bCoreReady && !bReleasingCanonicalRuntime)
+    {
         QueuedCommittedWorldEvents.Append(Events);
+        // Only committed release events request publication. The actual
+        // native host and exact release witness are checked outside this callback.
+        if (Events.ContainsByPredicate([](const FOGWorldEvent& Event)
+            { return Event.EventType==TEXT("world_director.activated"); }))
+            bReleasedDefinitionPublicationPending=true;
+    }
 }
 TSharedPtr<FOGWorldStoreCommittedEvents> UOGGameCoreSubsystem::GetEntityEventFeed(const FOGEntityId& Entity)
 {

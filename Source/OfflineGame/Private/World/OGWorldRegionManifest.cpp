@@ -31,20 +31,28 @@ bool FOGWorldRegionManifest::Parse(const FString& Json,TArray<FOGPackagedWorldRe
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Root) || !Root)
     { Error=TEXT("Invalid World package manifest."); return false; }
     FOGContentId DirectorFirstRelease;
+    bool bHasBundleRoots=false;
     if (Root->HasField(TEXT("director_first_release_content_id")))
     {
         FString Id;
         const TArray<TSharedPtr<FJsonValue>>* Bundles=nullptr;
         if (!Root->TryGetStringField(TEXT("director_first_release_content_id"),Id) || !IsDirectorBindingToken(Id) ||
             !(DirectorFirstRelease=FOGContentId(MoveTemp(Id))).IsValid() ||
-            !Root->HasField(TEXT("world_regions")) ||
             (Root->HasField(TEXT("definition_bundles")) &&
-                (!Root->TryGetArrayField(TEXT("definition_bundles"),Bundles) || !Bundles || !Bundles->IsEmpty())))
-        { Error=TEXT("Director first release requires one exact content ID and a map-only package."); return false; }
+                (!Root->TryGetArrayField(TEXT("definition_bundles"),Bundles) || !Bundles)))
+        { Error=TEXT("Director first release requires one exact content ID and valid content roots."); return false; }
+        bHasBundleRoots=Bundles && !Bundles->IsEmpty();
+        // Full authenticated bundle path/index validation remains with the
+        // existing provider. Here only admit well-shaped declared roots.
+        if (Bundles)
+            for (const auto& Value:*Bundles)
+                if (!Value.IsValid() || Value->Type!=EJson::String || Value->AsString().IsEmpty())
+                { Error=TEXT("Director first release contains an invalid definition root."); return false; }
     }
-    if (!Root->HasField(TEXT("world_regions"))) return true;
-    const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
-    if (!Root->TryGetArrayField(TEXT("world_regions"),Rows) || !Rows)
+    const TArray<TSharedPtr<FJsonValue>> EmptyRows;
+    const TArray<TSharedPtr<FJsonValue>>* Rows=&EmptyRows;
+    if (Root->HasField(TEXT("world_regions")) &&
+        (!Root->TryGetArrayField(TEXT("world_regions"),Rows) || !Rows))
     { Error=TEXT("world_regions must contain canonical Location IDs and cooked level paths."); return false; }
     TSet<FOGEntityId> Seen;
     for (const auto& Value:*Rows)
@@ -67,8 +75,8 @@ bool FOGWorldRegionManifest::Parse(const FString& Json,TArray<FOGPackagedWorldRe
         { Error=TEXT("Ambiguous location mapping or invalid cooked map identity."); return false; }
         Seen.Add(Region.LocationId); Out.Add(MoveTemp(Region));
     }
-    if (DirectorFirstRelease.IsValid() && Out.IsEmpty())
-    { Error=TEXT("Director first release requires at least one World region."); return false; }
+    if (DirectorFirstRelease.IsValid() && Out.IsEmpty() && !bHasBundleRoots)
+    { Error=TEXT("Director first release requires at least one World region or definition bundle."); return false; }
     if (OutDirectorFirstRelease) *OutDirectorFirstRelease=DirectorFirstRelease;
     return true;
 }

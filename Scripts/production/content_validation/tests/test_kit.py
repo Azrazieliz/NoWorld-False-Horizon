@@ -194,15 +194,19 @@ class FixtureTest(unittest.TestCase):
         base='/Game/NoWorld/Packages/Validation/Character/'
         with self.assertRaisesRegex(Rejected,'bundle package claims'):
             manifest({'definition_bundles':[base+'Bundle.Bundle',base+'bundle.bundle']})
-    def test_director_first_release_opt_in_is_exact_and_map_only(self):
+    def test_director_first_release_opt_in_is_exact_for_all_content_roots(self):
         valid={"world_regions":[{"location_id":LOC,"level":
             "/Game/NoWorld/Packages/Validation/Territory/Terrace.Terrace"}],
             "director_first_release_content_id":"kit:release.terrace"}
         self.assertIn(LOC,manifest(valid)[1])
+        bundle="/Game/NoWorld/Packages/Validation/Territory/Bundle.Bundle"
+        self.assertEqual(manifest(dict(valid,definition_bundles=[bundle]))[0],[bundle])
+        self.assertEqual(manifest(dict(valid,world_regions=[],definition_bundles=[bundle]))[0],[bundle])
+        self.assertEqual(manifest({"director_first_release_content_id":"kit:release.terrace",
+                                   "definition_bundles":[bundle]})[1],{})
         for invalid in [dict(valid,director_first_release_content_id="not-an-id"),
                         dict(valid,world_regions=[]),
-                        dict(valid,definition_bundles=[
-                            "/Game/NoWorld/Packages/Validation/Territory/Bundle.Bundle"])]:
+                        {"director_first_release_content_id":"kit:release.terrace"}]:
             with self.assertRaisesRegex(Rejected,"Director first release"):
                 manifest(invalid)
     def test_validator_authenticates_the_same_manifest_bytes_it_parses(self):

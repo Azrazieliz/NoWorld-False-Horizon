@@ -1288,7 +1288,14 @@ bool FOGWorldRegionManifestTest::RunTest(const FString&)
         FOGWorldRegionManifest::Parse(Link,Regions,Error,&Release));
     TestTrue(TEXT("First release is parsed as the canonical content identity, not a package alias"),
         Release==FOGContentId(TEXT("diagnostic:release.region")));
-    TestFalse(TEXT("First release association without a region gives no package admission"),
+    const FString Bundle=TEXT("/Game/NoWorld/Packages/Independent/Bundle.Bundle");
+    const FString Definitions=TEXT("{\"director_first_release_content_id\":\"diagnostic:release.region\",\"definition_bundles\":[\"")+Bundle+TEXT("\"]}");
+    TestTrue(TEXT("A definition-only package may have an exact Director first release"),
+        FOGWorldRegionManifest::Parse(Definitions,Regions,Error,&Release) && Regions.IsEmpty() && Release.IsValid());
+    const FString Mixed=Link.LeftChop(1)+TEXT(",\"definition_bundles\":[\"")+Bundle+TEXT("\"]}");
+    TestTrue(TEXT("Mixed definitions and maps share the authenticated release"),
+        FOGWorldRegionManifest::Parse(Mixed,Regions,Error,&Release) && Regions.Num()==1 && Release.IsValid());
+    TestFalse(TEXT("First release association without any content root gives no package admission"),
         FOGWorldRegionManifest::Parse(TEXT("{\"director_first_release_content_id\":\"diagnostic:release.region\"}"),
             Regions,Error,&Release));
     TestFalse(TEXT("Failed manifest clears the output association"),Release.IsValid());

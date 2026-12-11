@@ -18,6 +18,8 @@ struct OFFLINEGAME_API FOGPackagedWorldRegion
 };
 struct OFFLINEGAME_API FOGWorldRegionManifest
 {
+    /** One authenticated first-release association can gate maps, definition
+     * bundles, or both. It never grants player activation intent. */
     static bool Parse(const FString& Json,TArray<FOGPackagedWorldRegion>& Out,FString& Error,
         FOGContentId* OutDirectorFirstRelease=nullptr);
     static bool HasCommittedFirstRelease(IOGWorldStore& Store,const FOGContentId& Id,int64 WorldTick,FString& Error);

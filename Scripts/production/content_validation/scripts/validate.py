@@ -101,8 +101,8 @@ def manifest(data):
         require(package.casefold() not in claims,'map collides with bundle claim')
         regions[loc]=row['level']
     if 'director_first_release_content_id' in data:
-        require(cid(data['director_first_release_content_id']) and regions and not bundles,
-                'Director first release requires one exact content ID and a map-only package')
+        require(cid(data['director_first_release_content_id']) and (regions or bundles),
+                'Director first release requires one exact content ID and valid content roots')
     return bundles,regions
 
 def inventory(data, optional=True):
