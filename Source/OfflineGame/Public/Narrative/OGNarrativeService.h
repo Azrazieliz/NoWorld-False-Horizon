@@ -88,6 +88,13 @@ struct OFFLINEGAME_API FOGNarrativeObjective
     bool bAllowHistoricalEvents = false;
 };
 
+struct OFFLINEGAME_API FOGNarrativeQuestGuidance
+{
+    FOGEntityId ExactLocationId;
+    FString ExactLocationLabel;
+    FString Clue;
+};
+
 struct OFFLINEGAME_API FOGNarrativeQuestDefinition
 {
     FOGContentId QuestId;
@@ -101,6 +108,7 @@ struct OFFLINEGAME_API FOGNarrativeQuestDefinition
     TArray<FOGNarrativeObjective> Objectives;
     /** An already committed world event may close this opportunity without player action. */
     FOGNarrativeEventRule ExpirationEvent;
+    FOGNarrativeQuestGuidance Guidance;
 };
 
 struct OFFLINEGAME_API FOGNarrativeChoiceDefinition
@@ -236,6 +244,8 @@ public:
         bool& bAlreadyApplied, FString& Error);
     bool ReadQuest(const FOGEntityId& RulerId, const FOGContentId& QuestId,
         FOGNarrativeQuestState& Out, FString& Error) const;
+    bool ReadQuestGuidance(const FOGNarrativeQuestDefinition& Quest,const FOGEntityId& Ruler,
+        int64 Tick,FString& Text,FOGEntityId& ExactLocation,FString& Error) const;
     /** The tracked quest is a per-Ruler journal preference in this WorldStore. */
     bool ReadTrackedQuestId(const FOGEntityId& RulerId, FOGContentId& OutQuestId, FString& Error,
         int64 AsOfWorldTick = MAX_int64) const;

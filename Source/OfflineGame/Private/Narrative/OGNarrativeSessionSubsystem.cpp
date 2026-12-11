@@ -254,6 +254,8 @@ bool UOGNarrativeSessionSubsystem::ReadJournal(TArray<FOGNarrativeJournalEntry>&
     {
         FOGNarrativeJournalEntry Entry;
         Entry.Definition = Definition;
+        // Exact unseen content is not part of the player-facing journal.
+        Entry.Definition.Guidance=FOGNarrativeQuestGuidance();
         bool bMissed = false;
         if (!Service.ReconcileQuestLifecycle(Definition, Context.RulerId, Core->GetCanonicalWorldTick(),
                 Entry.State, bMissed, Error)) return false;
@@ -283,6 +285,13 @@ bool UOGNarrativeSessionSubsystem::ReadJournal(TArray<FOGNarrativeJournalEntry>&
             Entry.State.bExists && !Entry.State.bCompleted && !Entry.bExpired;
         Entry.bTrackedSubjectHere = Entry.bTracked && bLocalSubject &&
             Entry.State.SubjectId.IsValid() && Entry.State.SubjectId == LocalContext.SubjectId;
+        if (Entry.State.bExists && !Entry.State.bCompleted && !Entry.bExpired)
+        {
+            FString GuidanceError;
+            if (!Service.ReadQuestGuidance(Definition,Context.RulerId,Core->GetCanonicalWorldTick(),
+                    Entry.GuidanceText,Entry.KnownGuidanceLocationId,GuidanceError))
+                Entry.KnownGuidanceLocationId=FOGEntityId(); // Keep only the safe clue.
+        }
         Out.Add(MoveTemp(Entry));
     }
     return true;

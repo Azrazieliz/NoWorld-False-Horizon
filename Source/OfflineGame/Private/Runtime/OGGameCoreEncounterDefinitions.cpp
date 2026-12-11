@@ -2,6 +2,7 @@
 #include "Content/OGDefinitionLibrary.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Characters/OGCharacterConstitution.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "Combat/OGNativeEncounterDefinition.h"
 #include "Combat/OGNativeTurnAgentComponent.h"
 #include "Combat/OGCombatVitalityService.h"
@@ -79,6 +80,7 @@ bool UOGGameCoreSubsystem::ValidateCanonicalEncounterParticipants(const FOGTurnB
                 Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm || !Copy.IsLiveLifecycle() ||
                 Copy.AcquisitionWorldTick < 0 || Copy.AcquisitionWorldTick > WorldTick)
             { Error=TEXT("The encounter participant no longer matches a live canonical Manifestation acquired at its authority tick."); return false; }
+            if (!FOGCharacterProgressionService::ValidateCurrentVersionAt(*WorldStore,Copy,WorldTick,Error)) return false;
             continue;
         }
         if (Unit.UnitEntityId==Ruler)

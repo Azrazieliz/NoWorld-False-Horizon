@@ -278,12 +278,26 @@ bool FOGNarrativeCatalog::Parse(const FString& Json, FOGNarrativeCatalog& Out, F
     {
         FObject O; FOGNarrativeQuestDefinition Q;
         const FString At = TEXT("quest");
-        if (!Object(V,O,At,Error) || !Fields(O,{TEXT("quest_id"),TEXT("display_name"),TEXT("description"),TEXT("subject"),TEXT("allow_remote_completion"),TEXT("conditions"),TEXT("accept_effects"),TEXT("completion_effects"),TEXT("objectives"),TEXT("expires_on")},At,Error) ||
+        if (!Object(V,O,At,Error) || !Fields(O,{TEXT("quest_id"),TEXT("display_name"),TEXT("description"),TEXT("subject"),TEXT("allow_remote_completion"),TEXT("conditions"),TEXT("accept_effects"),TEXT("completion_effects"),TEXT("objectives"),TEXT("expires_on"),TEXT("guidance")},At,Error) ||
             !Id(O,TEXT("quest_id"),Q.QuestId,At,Error) || !String(O,TEXT("display_name"),Q.DisplayName,At,Error) ||
             !String(O,TEXT("description"),Q.Description,At,Error,false,true) ||
             !Boolean(O,TEXT("allow_remote_completion"),Q.bAllowRemoteCompletion,At,Error) ||
             !Optional(O,TEXT("subject"),Q.Subject,ReadSubject,At,Error) || !Optional(O,TEXT("conditions"),Q.Conditions,ReadConditions,At,Error) ||
             !Optional(O,TEXT("accept_effects"),Q.AcceptEffects,ReadEffects,At,Error) || !Optional(O,TEXT("completion_effects"),Q.CompletionEffects,ReadEffects,At,Error)) return false;
+        if (O->HasField(TEXT("guidance")))
+        {
+            FObject Guidance;
+            FString LocationText; FGuid Location;
+            const FString GuidanceAt=At+TEXT(".guidance");
+            if (!Child(O,TEXT("guidance"),Guidance,At,Error) ||
+                !Fields(Guidance,{TEXT("location_id"),TEXT("known_location_label"),TEXT("clue")},GuidanceAt,Error) ||
+                !String(Guidance,TEXT("location_id"),LocationText,GuidanceAt,Error) ||
+                !FGuid::ParseExact(LocationText,EGuidFormats::DigitsWithHyphens,Location) || !Location.IsValid() ||
+                !String(Guidance,TEXT("known_location_label"),Q.Guidance.ExactLocationLabel,GuidanceAt,Error) ||
+                !String(Guidance,TEXT("clue"),Q.Guidance.Clue,GuidanceAt,Error))
+                return Fail(Error,GuidanceAt,TEXT("valid exact Location and separate authored clue/known label required"));
+            Q.Guidance.ExactLocationId=FOGEntityId(Location);
+        }
         if (O->HasField(TEXT("expires_on")))
         {
             FObject Expiration;
@@ -352,6 +366,10 @@ bool FOGNarrativeCatalog::Validate(const FOGNarrativeCatalog& Catalog, FString& 
             !ValidSubjectFacts(Q.AcceptEffects.WitnessedFacts,HasSubject,At,Error) ||
             !ValidSubjectFacts(Q.CompletionEffects.WitnessedFacts,HasSubject && !Q.bAllowRemoteCompletion,At,Error) ||
             !ValidEffects(Q.AcceptEffects,Q.Conditions,At,Error) || !ValidEffects(Q.CompletionEffects,Q.Conditions,At,Error)) return false;
+        if (Q.Guidance.ExactLocationId.IsValid() ?
+                (Q.Guidance.ExactLocationLabel.TrimStartAndEnd().IsEmpty() || Q.Guidance.Clue.TrimStartAndEnd().IsEmpty()) :
+                (!Q.Guidance.ExactLocationLabel.IsEmpty() || !Q.Guidance.Clue.IsEmpty()))
+            return Fail(Error,Q.QuestId.Value,TEXT("quest guidance requires a real Location and distinct clue/known-label authoring"));
         if (!Q.ExpirationEvent.EventType.IsNone() &&
             (!Token(Q.ExpirationEvent.EventType.ToString()) || (!Q.ExpirationEvent.bSubjectIsRuler && !HasSubject)))
             return Fail(Error,At,TEXT("expiration event needs an exact event type and bound subject"));

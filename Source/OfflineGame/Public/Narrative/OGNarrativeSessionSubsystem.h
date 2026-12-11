@@ -17,6 +17,8 @@ struct OFFLINEGAME_API FOGNarrativeJournalEntry
     bool bExpired = false;
     bool bTracked = false;
     bool bTrackedSubjectHere = false;
+    FString GuidanceText;
+    FOGEntityId KnownGuidanceLocationId;
 };
 
 struct OFFLINEGAME_API FOGNarrativeMemoryEntry

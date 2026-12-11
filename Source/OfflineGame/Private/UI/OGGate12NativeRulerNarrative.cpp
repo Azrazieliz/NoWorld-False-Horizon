@@ -150,6 +150,9 @@ void UOGGate12NativeRulerWidget::BuildNarrativeJournal()
         const TCHAR* Status = Quest->State.bCompleted ? TEXT("COMPLETED") :
             Quest->bExpired ? TEXT("CLOSED") : Quest->State.bExists ? TEXT("IN PROGRESS") : TEXT("AVAILABLE");
         AddMessage(Body, Status, 17, JournalMuted);
+        if (!Quest->GuidanceText.IsEmpty())
+            AddMessage(Body,(Quest->KnownGuidanceLocationId.IsValid()?FString(TEXT("Known location: ")):FString(TEXT("Clue: "))) +
+                Quest->GuidanceText,18,JournalSilver);
         for (const FOGNarrativeObjective& Objective : Quest->Definition.Objectives)
         {
             const TArray<FOGEntityId>* Credited = Quest->State.CreditedEvents.Find(Objective.ObjectiveId);

@@ -1,4 +1,5 @@
 #include "Narrative/OGNarrativeService.h"
+#include "World/OGSharedWorldStateService.h"
 #include "Narrative/OGNarrativeChronicle.h"
 #include "Narrative/OGNarrativeFingerprint.h"
 #include "Narrative/OGNarrativeJson.h"
@@ -789,6 +790,36 @@ bool FOGNarrativeService::ReadQuest(const FOGEntityId& RulerId, const FOGContent
 {
     Error.Reset(); FOGProjectRecord P; FString Hash; return LoadQuest(Store,RulerId,QuestId,Out,P,Hash,Error);
 }
+bool FOGNarrativeService::ReadQuestGuidance(const FOGNarrativeQuestDefinition& Quest,const FOGEntityId& Ruler,
+    int64 Tick,FString& Text,FOGEntityId& ExactLocation,FString& Error) const
+{
+    Text.Reset(); ExactLocation=FOGEntityId();
+    if (!Ruler.IsValid() || Tick<0) return Fail(Error,TEXT("quest guidance"),TEXT("a current World and Ruler are required"));
+    if (!Quest.Guidance.ExactLocationId.IsValid()) return true;
+    FOGNarrativeQuestState State;
+    FOGProjectRecord Project;
+    FString AcceptedDefinition;
+    if (!LoadQuest(Store,Ruler,Quest.QuestId,State,Project,AcceptedDefinition,Error)) return false;
+    if (!State.bExists || State.bFailed || State.bCompleted || State.UpdatedWorldTick>Tick ||
+        AcceptedDefinition!=DefinitionHash(Quest))
+        return true;
+    Text=Quest.Guidance.Clue;
+    bool Known=false;
+    EOGLocationKnowledgeLevel Level=EOGLocationKnowledgeLevel::Unknown;
+    if (!FOGSharedWorldStateService(Store).TryReadLocationKnowledge(Ruler,Quest.Guidance.ExactLocationId,Known,Level,Error,Tick))
+        return false;
+    if (!Known || Level<EOGLocationKnowledgeLevel::Located) return true;
+    bool Found=false;
+    FOGLocationRecord Location;
+    if (!Store.TryReadLocation(Quest.Guidance.ExactLocationId,Found,Location,Error)) return false;
+    if (!Found || Location.LocationId!=Quest.Guidance.ExactLocationId ||
+        Location.CreatedWorldTick<0 || Location.CreatedWorldTick>Tick || Location.LatestGeometryWorldTick>Tick)
+        return true;
+    ExactLocation=Location.LocationId;
+    Text=Quest.Guidance.ExactLocationLabel;
+    return true;
+}
+
 bool FOGNarrativeService::ReadTrackedQuestId(const FOGEntityId& Ruler, FOGContentId& Out, FString& Error,
     int64 AsOfWorldTick) const
 {

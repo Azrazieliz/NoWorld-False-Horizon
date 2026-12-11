@@ -100,6 +100,13 @@ FString DefinitionHash(const FOGNarrativeQuestDefinition& Q)
         Part(S,Q.ExpirationEvent.EventType.ToString());
         Part(S,LexToString(Q.ExpirationEvent.bSubjectIsRuler));
     }
+    if (Q.Guidance.ExactLocationId.IsValid())
+    {
+        Part(S,TEXT("guidance.v1"));
+        Part(S,Q.Guidance.ExactLocationId.ToString());
+        Part(S,Q.Guidance.ExactLocationLabel);
+        Part(S,Q.Guidance.Clue);
+    }
     AppendNarrativeFingerprintPart(S,LexToString(Q.Objectives.Num()));
     for (const auto& O : Q.Objectives)
         for (const auto& V : {O.ObjectiveId.Value,O.DisplayName,O.Event.EventType.ToString(),

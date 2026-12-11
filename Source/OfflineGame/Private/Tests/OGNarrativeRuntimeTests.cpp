@@ -1,4 +1,5 @@
 #include "Narrative/OGNarrativeService.h"
+#include "World/OGSharedWorldStateService.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Persistence/OGSQLiteWorldStore.h"
@@ -122,6 +123,35 @@ bool FOGNarrativeDiscoveryPromotionTest::RunTest(const FString&)
     return TestTrue(TEXT("Later weaker report changes neither truth label nor proof"),
         OGNarrative::ReadDiscoveryFact(F.Store,F.Context.RulerId,Rumor.EntryId,Found,Result,Error) &&
         Found && Result.BeliefState==TEXT("confirmed") && Result.SourceEventId==Proof);
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNarrativeQuestGuidanceTest,
+    "OfflineGame.Narrative.Quest.GuidanceOnlyNamesLocatedSite",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGNarrativeQuestGuidanceTest::RunTest(const FString&)
+{
+    FFixture F; FString Error;
+    if (!F.Open(Error)) return false;
+    auto& Quest=F.Catalog.Quests[0];
+    Quest.Guidance.ExactLocationId=F.Context.LocationId;
+    Quest.Guidance.ExactLocationLabel=TEXT("Fixture exact place");
+    Quest.Guidance.Clue=TEXT("Fixture search clue");
+    if (!F.Execute(F.Command(EOGNarrativeCommand::AcceptQuest),1,Error)) return false;
+    FOGNarrativeService Narrative(F.Store);
+    FOGSharedWorldStateService Knowledge(F.Store);
+    FString Text; FOGEntityId Exact;
+    if (!Knowledge.RecordLocationDiscovery(F.Context.RulerId,F.Context.LocationId,
+            EOGLocationKnowledgeLevel::Rumored,1,Error)) return false;
+    if (!TestTrue(TEXT("Rumor provides clue but never the exact site"),
+        Narrative.ReadQuestGuidance(Quest,F.Context.RulerId,1,Text,Exact,Error) &&
+        Text==Quest.Guidance.Clue && !Exact.IsValid())) return false;
+    if (!Knowledge.RecordLocationDiscovery(F.Context.RulerId,F.Context.LocationId,
+            EOGLocationKnowledgeLevel::Located,2,Error)) return false;
+    TestTrue(TEXT("Later location evidence cannot disclose the earlier site"),
+        Narrative.ReadQuestGuidance(Quest,F.Context.RulerId,1,Text,Exact,Error) &&
+        Text==Quest.Guidance.Clue && !Exact.IsValid());
+    return TestTrue(TEXT("Exact current knowledge discloses authored label and canonical Location"),
+        Narrative.ReadQuestGuidance(Quest,F.Context.RulerId,2,Text,Exact,Error) &&
+        Text==Quest.Guidance.ExactLocationLabel && Exact==F.Context.LocationId);
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNarrativeCatalogContractTest,
     "OfflineGame.Narrative.Catalog.StrictTypedContract",
