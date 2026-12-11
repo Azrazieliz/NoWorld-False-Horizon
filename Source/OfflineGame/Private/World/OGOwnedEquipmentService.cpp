@@ -4,6 +4,7 @@
 #include "World/OGItemDurabilityState.h"
 #include "World/OGInventoryStorageService.h"
 #include "World/OGPhysicalItemStack.h"
+#include "World/OGEquipmentGameplayService.h"
 
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
@@ -292,6 +293,9 @@ bool FOGOwnedEquipmentService::Preview(const FOGEntityId& Ruler,
         }
     if (!bUnequip)
     {
+        bool BodyCompatible=false;
+        if (!FOGEquipmentGameplayService(Store).CanAttach(Manifestation,Out.Item,SlotId,AsOfWorldTick,BodyCompatible,Error)) return false;
+        if (!BodyCompatible) Out.MissingRequirements.Add(TEXT("The current body and circumstances do not support this attachment."));
         TArray<FOGContainerContentRecord> Locations;
         if (!Store.ListContainerPlacementsForItem(ItemId,Locations,Error)) return false;
         if (Locations.Num()>1 || (!Locations.IsEmpty() && Locations[0].Amount!=1))
@@ -459,7 +463,7 @@ bool FOGOwnedEquipmentService::Apply(const FOGOwnedEquipmentPreview& Reviewed,
         // out before binding; a failed binding rolls this removal back too.
         if ((Fresh.StorageContainerId.IsValid() && !Store.DeleteContainerContentsForItem(Fresh.Item.ItemId,Error)) ||
             !FOGInventoryEquipmentService(Store).EquipItem(Fresh.Target.ManifestationId,
-                Fresh.SlotId, Fresh.Item.ItemId, Strict, Error))
+                Fresh.SlotId, Fresh.Item.ItemId, Strict, Error,Tick))
             return Fail();
     }
     for (const auto& Item : PhysicalChanges)

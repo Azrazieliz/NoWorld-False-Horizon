@@ -23,6 +23,7 @@
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Characters/OGCharacterEffectiveKit.h"
 #include "World/OGEquipmentGameplayService.h"
+#include "Interaction/OGSystemicInteractionRuntime.h"
 #include "Combat/OGNativeCombatAbility.h"
 #include "Effects/OGNativeCombatEffect.h"
 #include "Combat/OGRulerTurnCommand.h"
@@ -773,6 +774,9 @@ bool UOGGameCoreSubsystem::CheckpointPlayerWorldState(FString& OutError)
     {
         return true;
     }
+
+    if (WorldStore && WorldStore->IsOpen() &&
+        !FOGSystemicInteractionRuntime::CheckpointActiveSessions(*WorldStore,GetCanonicalWorldTick(),OutError)) return false;
 
     // Only the locally possessed body owns the shared Ruler exploration
     // journal. Flush it before SQLite snapshots or the app goes to sleep.
@@ -2048,7 +2052,7 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
         EOGTurnCommandProvenance::OwnedWithoutInputProof;
     const FOGTurnBattleState Before=Candidate.GetState();
     TSharedPtr<FJsonObject> EquipmentUse;
-    if (!FOGEquipmentGameplayService(*WorldStore,GetOptionalPackageHost()).CaptureUse(Before,EquipmentUse,OutError)) return RollbackAction();
+    if (!FOGEquipmentGameplayService(*WorldStore,GetOptionalPackageHost()).CaptureUse(Before,GetCanonicalWorldTick(),EquipmentUse,OutError)) return RollbackAction();
     const int64 WorldTick = CanonicalClock ? CanonicalClock->GetCanonicalWorldTick() : -1;
     bool bOpeningSetupReferencesMatch=false;
     FString PackageClosure,SourceClosure;

@@ -6,11 +6,13 @@
 #include "Runtime/OGOptionalAssetRuntime.h"
 #include "World/OGWorldStateRecords.h"
 #include "World/OGItemKnowledgeCharacterRecords.h"
+#include "Interaction/OGInteractionExecutionRequirements.h"
 
 class AActor;
 class APlayerController;
 class UWorld;
 class IOGWorldStore;
+class FJsonObject;
 
 /** Context labels are extensible; they are provenance, not access gates. */
 struct OFFLINEGAME_API FOGInteractionParticipant
@@ -101,6 +103,8 @@ struct OFFLINEGAME_API FOGInteractionActionNode
     FName EnvironmentAnchorTag = NAME_None;
     FString DisplayName;
     TArray<FOGInteractionRolePlacement> RolePlacements;
+    FString ConditionJson=TEXT("{\"constant\":true}");
+    TArray<FOGInteractionRoleRequirement> PhysicalRequirements;
     /** One source selector shared by solo playback, synchronized playback and compatibility reporting. */
     bool ResolveAnimationBinding(const FOGInteractionParticipantState& Participant,
         const FOGInteractionAnimationBinding*& Out,FString& Error) const;
@@ -116,6 +120,8 @@ struct OFFLINEGAME_API FOGInteractionActionGraph
     // categories. Never a mutable permission or participant eligibility gate.
     bool bMaturePresentation = false;
     FString SourceRevision;
+    /** Fingerprint of the actual installed native definition, including source nodes. */
+    FString SourceContractHash;
 };
 struct OFFLINEGAME_API FOGInteractionEntry
 {
@@ -187,6 +193,15 @@ public:
         BoundPackageHost=Host; return true;
     }
     bool Enter(const FOGInteractionEntry&, const FOGInteractionActionGraph&, int64 WorldTick, FString&);
+    bool Resume(const FOGEntityId& SavedSession,const FOGInteractionEntry&,
+        const FOGInteractionActionGraph&,int64 WorldTick,FString&);
+    bool Checkpoint(int64 WorldTick,FString&);
+    bool Suspend(FName Reason,int64 WorldTick,FString&);
+    bool AbandonSavedSession(const FOGEntityId& SavedSession,int64 WorldTick,FString&);
+    static bool ListRecoverableSessions(IOGWorldStore&,const FOGEntityId& Ruler,TArray<FOGEntityId>&,FString&);
+    static bool CheckpointActiveSessions(IOGWorldStore&,int64 WorldTick,FString&);
+    const FOGEntityId& GetSessionId() const { return SessionId; }
+    int64 GetActionOccurrence() const { return ActionOccurrence; }
     bool SelectAction(FName NodeId, FString&);
     bool SetSequence(const TArray<FName>& NodeIds, FString&);
     bool SetPacing(double Rate, FString&);
@@ -219,8 +234,20 @@ private:
     };
     const FOGInteractionActionNode* FindNode(FName Id) const;
     bool RefreshCharacters(FString&);
+    bool ValidateActualParticipants(FString&) const;
+    bool EvaluateActionRequirements(const FOGInteractionActionNode&,int64,bool&,FString&,
+        TSharedPtr<FJsonObject>* Evidence=nullptr) const;
     bool SolveStaging(const FVector&, const FOGInteractionActionNode*, FString&, bool bPreferAuthoredAnchor = true);
-    bool StartNode(FName, FString&);
+    bool StartNode(FName, FString&,bool bRestoreOccurrence=false);
+    bool InterruptCurrentAction(FName Reason,int64 WorldTick,FString&);
+    bool ReadSavedSession(const FOGEntityId&,int64,TSharedPtr<FJsonObject>&,FString&) const;
+    bool RestoreSavedCursor(const TSharedPtr<FJsonObject>&,FString&);
+    bool ValidateSessionFrontier(bool bEntering,FString&) const;
+    bool WriteSessionSnapshot(const FOGWorldEvent&,FString&);
+    bool RetainParticipantClaims(bool bActive,const FOGEntityId& Receipt,int64,FString&);
+    bool ClaimLiveSession(FString&);
+    void ReleaseLiveSession();
+    static FOGEntityId SessionEventId(const FOGEntityId&,int64);
     bool CommitEvent(FName Type, FName Reason, int64 Tick,
         const FOGInteractionAuthoredConsequences* Consequences, FString&);
     bool ApplyStatePatches(const FOGInteractionAuthoredConsequences&, int64 Tick, FString&);
@@ -232,6 +259,10 @@ private:
     IOGWorldStore& Store;
     FOGEntityId RulerId;
     FOGEntityId SessionId;
+    FOGEntityId SessionFrontier;
+    int64 SessionJournalSequence=-1;
+    int64 ActionOccurrence=0;
+    TSharedPtr<FJsonObject> PendingRecovery;
     FOGFoundationCharacterRuntime Characters;
     FOGOptionalAssetRuntime OptionalAssets;
     FOGOptionalPackageHost* BoundPackageHost=nullptr;

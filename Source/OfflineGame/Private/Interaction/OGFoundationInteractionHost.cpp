@@ -188,11 +188,11 @@ FString UOGFoundationInteractionHost::GetStatus() const
 }
 
 void UOGFoundationInteractionHost::HandleApplicationDeactivated()
-{ Cancel(TEXT("application_deactivated")); }
+{ FString Error; if (!SuspendForRecovery(TEXT("application_deactivated"),Error)) Status=Error; }
 
 void UOGFoundationInteractionHost::HandleCanonicalRuntimeReleasing()
 {
-    Cancel(TEXT("canonical_world_releasing"));
+    FString Error; SuspendForRecovery(TEXT("canonical_world_releasing"),Error);
     Runtime.Reset(); BoundStore = nullptr; SelectedParticipants.Reset();
     Status = TEXT("Canonical world released; interaction restored ordinary gameplay.");
 }
@@ -458,7 +458,7 @@ bool UOGFoundationInteractionHost::EnterAuthored(const FOGInteractionEntry& Entr
     const FOGInteractionActionGraph& Graph)
 {
     if (!Initialize() || IsActive()) return false;
-    if (Entry.Context==TEXT("post_combat") &&
+    if (!PendingResumeSession.IsValid() && Entry.Context==TEXT("post_combat") &&
         (!Entry.ContextEventId.IsValid() || Entry.ContextEventId!=GetAcceptedContextEvent(true)))
     {
         Status=TEXT("Post-combat interaction requires the Ruler's canonical completed battle receipt.");
@@ -516,7 +516,9 @@ bool UOGFoundationInteractionHost::EnterAuthored(const FOGInteractionEntry& Entr
         if (Controller->GetPawn() != RulerPawn)
         { if (PreviousPawn.IsValid()) Controller->Possess(PreviousPawn.Get()); RestoreGameplay(); Status = TEXT("Ruler control could not be transferred; previous character retained."); return false; }
     }
-    if (!Runtime->Enter(Entry, Graph, LastTick, Error))
+    const bool Entered=PendingResumeSession.IsValid()?Runtime->Resume(PendingResumeSession,Entry,Graph,LastTick,Error):
+        Runtime->Enter(Entry,Graph,LastTick,Error);
+    if (!Entered)
     {
         if (bSwitch && PreviousPawn.IsValid()) Controller->Possess(PreviousPawn.Get());
         RestoreGameplay(); Status = Error; return false;
@@ -969,7 +971,7 @@ void UOGFoundationInteractionHost::RestoreGameplay()
 
 void UOGFoundationInteractionHost::EndPlay(const EEndPlayReason::Type Reason)
 {
-    Cancel(TEXT("host_end_play")); Runtime.Reset(); BoundStore = nullptr;
+    FString Error; SuspendForRecovery(TEXT("host_end_play"),Error); Runtime.Reset(); BoundStore = nullptr;
     if (Core.IsValid())
     { Core->OnCanonicalRuntimeReleasing.Remove(ReleaseHandle); Core->OnNativeBattleStateCommitted.RemoveAll(this); }
     ReleaseHandle.Reset(); Core.Reset();

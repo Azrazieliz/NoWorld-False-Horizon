@@ -1,4 +1,7 @@
 #include "Interaction/OGInteractionDefinition.h"
+#include "World/OGStrategicRuleExecution.h"
+#include "JsonObjectConverter.h"
+#include "Misc/SecureHash.h"
 
 namespace
 {
@@ -37,6 +40,15 @@ bool UOGInteractionDefinition::BuildGraph(FOGInteractionActionGraph& Out, FStrin
         Node.RequiredRoles = Source.RequiredRoles; Node.NextNodes = Source.NextNodes;
         Node.SharedSceneAction = Source.SceneAction; Node.SharedSceneContext = Source.SceneContext;
         Node.EnvironmentAnchorTag = Source.EnvironmentAnchorTag;
+        Node.ConditionJson=Source.ConditionJson; Node.PhysicalRequirements=Source.PhysicalRequirements;
+        if (!FOGStrategicRuleExecution::ValidatePredicate(Node.ConditionJson,Error)) return false;
+        TSet<FName> ConditionRoles;
+        for (const auto& Requirement:Node.PhysicalRequirements)
+        {
+            if (!Requirement.Validate(Error) || !RoleSet.Contains(Requirement.Role) || ConditionRoles.Contains(Requirement.Role))
+            { if (Error.IsEmpty()) Error=TEXT("Each physical requirement must resolve to one distinct source role."); return false; }
+            ConditionRoles.Add(Requirement.Role);
+        }
         if (Node.SharedSceneAction.IsNone() != Node.SharedSceneContext.IsNone())
             return InvalidInteraction(Error, TEXT("Source scene action and context must be supplied together."));
         TSet<FName> Required, Placements;
@@ -116,6 +128,10 @@ bool UOGInteractionDefinition::BuildGraph(FOGInteractionActionGraph& Out, FStrin
         Pending.Append(Node->NextNodes);
     }
     if (Reached.Num() != Candidate.Nodes.Num()) return InvalidInteraction(Error, TEXT("Interaction contains unreachable nodes."));
+    FString Original;
+    if (!FJsonObjectConverter::UStructToJsonObjectString(GetClass(),this,Original,0,0))
+        return InvalidInteraction(Error,TEXT("The installed source interaction definition cannot be retained exactly."));
+    Candidate.SourceContractHash=FMD5::HashAnsiString(*Original);
     Out = MoveTemp(Candidate); return true;
 }
 

@@ -11,6 +11,7 @@
 #include "World/OGSharedWorldStateService.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "World/OGDomainPowerExecution.h"
+#include "World/OGCharacterRuleFacts.h"
 
 namespace
 {
@@ -115,7 +116,7 @@ bool ValidateNode(const TSharedPtr<FJsonObject>& P,FString& Error)
     }
     FString Source,Op;
     if (!P->TryGetStringField(TEXT("source"),Source)) { Error=TEXT("Predicate source must be named."); return false; }
-    const TSet<FString> Sources={TEXT("fact"),TEXT("resource"),TEXT("control"),TEXT("entity"),TEXT("capability"),TEXT("rank"),TEXT("presence"),TEXT("tick"),TEXT("core"),TEXT("concept"),TEXT("project"),TEXT("knowledge"),TEXT("receipt"),TEXT("facility"),TEXT("individual"),TEXT("relationship"),TEXT("memory"),TEXT("language")};
+    const TSet<FString> Sources={TEXT("fact"),TEXT("resource"),TEXT("control"),TEXT("entity"),TEXT("capability"),TEXT("rank"),TEXT("presence"),TEXT("tick"),TEXT("core"),TEXT("concept"),TEXT("project"),TEXT("knowledge"),TEXT("receipt"),TEXT("facility"),TEXT("individual"),TEXT("relationship"),TEXT("memory"),TEXT("language"),TEXT("constitution"),TEXT("skill"),TEXT("class"),TEXT("factor"),TEXT("form"),TEXT("proficiency"),TEXT("equipment"),TEXT("vitality")};
     if (!Sources.Contains(Source)) { Error=TEXT("Strategic predicate uses an unsupported canonical source."); return false; }
     if (Source==TEXT("control") || Source==TEXT("presence") || Source==TEXT("facility")) return true;
     if (!P->TryGetStringField(TEXT("op"),Op) || (Op!=TEXT("eq") && Op!=TEXT("ne") && Op!=TEXT("gt") && Op!=TEXT("gte") && Op!=TEXT("lt") && Op!=TEXT("lte") && Op!=TEXT("exists") && Op!=TEXT("contains")))
@@ -273,6 +274,40 @@ bool FOGStrategicRuleExecution::Evaluate(IOGWorldStore& Store,const TSharedPtr<F
             Actual=Exact(Available?1:0);
         }
         if (!Actual) Actual=Exact(0);
+    }
+    else if (Source==TEXT("constitution"))
+    {
+        FOGFoundationCharacterContext Character; Character.EntityId=Entity;
+        FOGCommittedCharacterConstitution Constitution;
+        auto* Host=C.PackageHost?C.PackageHost:(ScopedStrategicStore==&Store?ScopedStrategicHost:nullptr);
+        const bool Ok=Store.IsWriteTransactionActive()
+            ?FOGCharacterConstitutionQuery::ResolveInActionTransaction(Store,Character,Host,Constitution,Error,C.WorldTick)
+            :FOGCharacterConstitutionQuery::ResolveCommitted(Store,Character,Host,Constitution,Error,C.WorldTick);
+        if (!Ok) return false;
+        if (Constitution.bHasConstitution)
+        {
+            if (Field==TEXT("body_plan")) Actual=MakeShared<FJsonValueString>(Constitution.Projection.BodyPlanId.ToString());
+            else if (Field==TEXT("part_present")) Actual=Exact(Constitution.Projection.PresentParts.Contains(FOGContentId(Id))?1:0);
+            else if (Field==TEXT("capability")) Actual=Exact(Constitution.Projection.Capabilities.Contains(FName(*Id))?1:0);
+            else if (Field==TEXT("parts") || Field==TEXT("capabilities"))
+            {
+                TArray<TSharedPtr<FJsonValue>> Values;
+                if (Field==TEXT("parts")) for (const auto& Part:Constitution.Projection.PresentParts) Values.Add(MakeShared<FJsonValueString>(Part.ToString()));
+                else for (FName Capability:Constitution.Projection.Capabilities) Values.Add(MakeShared<FJsonValueString>(Capability.ToString()));
+                Actual=MakeShared<FJsonValueArray>(Values);
+            }
+            else { Error=TEXT("Unknown actual constitution predicate field."); return false; }
+            if (C.Evidence) C.Evidence->SetStringField(TEXT("constitution_source:")+Entity.ToString(),Constitution.DefinitionId.ToString());
+        }
+    }
+    else if (Source==TEXT("skill") || Source==TEXT("class") || Source==TEXT("factor") || Source==TEXT("form") ||
+        Source==TEXT("proficiency") || Source==TEXT("equipment") || Source==TEXT("vitality"))
+    {
+        FString InstanceBinding; P->TryGetStringField(TEXT("instance"),InstanceBinding);
+        const FOGEntityId Instance=InstanceBinding.IsEmpty()?FOGEntityId():ResolveEntity(InstanceBinding,C);
+        if (!InstanceBinding.IsEmpty() && !Instance.IsValid())
+        { Error=TEXT("A character predicate has an unresolved exact instance binding."); return false; }
+        if (!FOGCharacterRuleFacts::Read(Store,Source,Entity,Id,Field,Path,Instance,C.WorldTick,Actual,Error)) return false;
     }
     else if (Source==TEXT("core"))
     {

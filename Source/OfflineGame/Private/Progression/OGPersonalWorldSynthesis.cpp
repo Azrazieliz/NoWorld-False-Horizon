@@ -1,5 +1,6 @@
 #include "Progression/OGPersonalWorldSynthesis.h"
 #include "Progression/OGHigherOrderProgressionService.h"
+#include "Progression/OGWorldFantasmExpressionDefinition.h"
 #include "OGCharacterAdvancementInternal.h"
 #include "World/OGSharedWorldStateService.h"
 
@@ -23,6 +24,28 @@ bool ReferenceFromJson(const TSharedPtr<FJsonObject>& Object,FOGDefinitionRefere
     Ref.System=FName(*System); Ref.Id=FOGContentId(Id); Ref.MinimumVersion=Minimum;
     if (!NativeRef(Ref)) { Error=TEXT("Personal World native source identity is invalid."); return false; }
     return true;
+}
+TSharedPtr<FJsonObject> NativeContribution(const FOGContentId& Id,FName Role,const FOGDefinitionReference& Native,
+    const TArray<FOGDefinitionReference>& Resources,const TArray<FName>& Capabilities)
+{
+    auto Value=MakeShared<FJsonObject>(); Value->SetStringField(TEXT("contribution_id"),Id.ToString());
+    Value->SetStringField(TEXT("role"),Role.ToString());
+    if (Native.Id.IsValid()) Value->SetObjectField(TEXT("native_definition"),ReferenceJson(Native));
+    TArray<TSharedPtr<FJsonValue>> ResourceValues,CapabilityValues;
+    for (const auto& Resource:Resources) ResourceValues.Add(MakeShared<FJsonValueObject>(ReferenceJson(Resource)));
+    for (FName Capability:Capabilities) CapabilityValues.Add(MakeShared<FJsonValueString>(Capability.ToString()));
+    Value->SetArrayField(TEXT("resources"),ResourceValues); Value->SetArrayField(TEXT("capabilities"),CapabilityValues);
+    return Value;
+}
+bool SameNativeContribution(const TSharedPtr<FJsonObject>& Actual,const TSharedPtr<FJsonObject>& Expected)
+{
+    auto Fields=MakeShared<FJsonObject>();
+    for (const TCHAR* Field:{TEXT("contribution_id"),TEXT("role"),TEXT("native_definition"),TEXT("resources"),TEXT("capabilities")})
+    {
+        const auto* Value=Actual->Values.Find(Field);
+        if (Value) Fields->SetField(Field,*Value);
+    }
+    return Write(Fields)==Write(Expected);
 }
 bool BuildPersonalFacts(IOGWorldStore& Store,const FOGEntityId& Subject,int64 Tick,
     const UOGPersonalWorldSynthesisDefinition& Rule,const TSharedPtr<FJsonObject>& Previous,
@@ -161,6 +184,64 @@ bool ReadCommittedComposition(const IOGWorldStore& Store,const FOGEntityId& Subj
     }
     Error=TEXT("The retained personal World differs from its actual committed synthesis."); return false;
 }
+bool CurrentCompositions(const IOGWorldStore& Store,const FOGEntityId& Subject,int64 Tick,
+    TArray<TSharedPtr<FJsonObject>>& Out,FString& Error)
+{
+    Out.Reset(); bool Found=false;
+    FOGProtagonistWorldManifestationStateRecord Personal;
+    if (!Store.TryReadProtagonistWorldManifestationState(Subject,Found,Personal,Error)) return false;
+    if (Found)
+    {
+        if (Personal.UnlockedWorldTick>Tick || Personal.UpdatedWorldTick>Tick)
+        { Error=TEXT("Personal World native expression cannot be borrowed from future state."); return false; }
+        TSharedPtr<FJsonObject> Composition;
+        if (!ReadCommittedComposition(Store,Subject,Personal.EvolutionStateJson,Tick,Composition,Error)) return false;
+        if (Composition->HasField(TEXT("native_contributions"))) Out.Add(Composition);
+    }
+    FOGManifestationWorldFantasmStateRecord Fantasm;
+    if (!Store.TryReadManifestationWorldFantasmState(Subject,Found,Fantasm,Error)) return false;
+    if (Found)
+    {
+        if (Fantasm.UnlockedWorldTick>Tick || Fantasm.UpdatedWorldTick>Tick)
+        { Error=TEXT("World Fantasm native expression cannot be borrowed from future state."); return false; }
+        TSharedPtr<FJsonObject> Composition;
+        if (!ReadCommittedComposition(Store,Subject,Fantasm.EvolutionStateJson,Tick,Composition,Error)) return false;
+        if (Composition->HasField(TEXT("native_contributions"))) Out.Add(Composition);
+    }
+    return true;
+}
+bool CompositionSource(const TSharedPtr<FJsonObject>& Composition,FOGDefinitionReference& Out,FString& Error)
+{
+    FString Profile;
+    if (Composition->TryGetStringField(TEXT("synthesis_definition_id"),Profile))
+        Out.System=UOGPersonalWorldSynthesisDefinition::SystemId();
+    else if (Composition->TryGetStringField(TEXT("expression_definition_id"),Profile))
+        Out.System=UOGWorldFantasmExpressionDefinition::SystemId();
+    else { Error=TEXT("A higher-order native expression requires its exact installed source profile."); return false; }
+    Out.Id=FOGContentId(Profile); Out.MinimumVersion=1;
+    if (!Out.Id.IsValid()) { Error=TEXT("Higher-order expression source identity is invalid."); return false; }
+    return true;
+}
+bool QualifiedComposition(const IOGWorldStore& Store,const FOGWorldEvent& Event,
+    const TSharedPtr<FJsonObject>& Composition,const FOGDefinitionReference& Profile,FString& Error)
+{
+    FOGEntityId Qualification; bool Found=false; FOGWorldEvent Proof;
+    if (!Id(Composition,TEXT("qualification_receipt_id"),Qualification) ||
+        !Event.RelatedEntities.Contains(Qualification) || !Store.TryReadWorldEvent(Qualification,Found,Proof,Error)) return false;
+    TSharedPtr<FJsonObject> Payload; FString Definition;
+    const TSharedPtr<FJsonObject>* Evidence=nullptr;
+    if (!Found || Proof.EventType!=TEXT("character.advancement_qualified") || Proof.PrimaryEntity!=Event.PrimaryEntity ||
+        Proof.WorldTick!=Event.WorldTick || !Read(Proof.PayloadJson,Payload,Error) ||
+        !Payload->TryGetStringField(TEXT("definition_id"),Definition) || !Payload->TryGetObjectField(TEXT("qualification"),Evidence))
+    { Error=TEXT("Higher-order expression has no exact resolved qualification of this individual."); return false; }
+    auto* Rule=OGAdvancement::Definition(FOGContentId(Definition),Error);
+    const auto Kind=Profile.System==UOGPersonalWorldSynthesisDefinition::SystemId()?
+        EOGCharacterAdvancementOperation::PersonalWorld:EOGCharacterAdvancementOperation::WorldFantasm;
+    if (!Rule || !Rule->Operations.ContainsByPredicate([&](const auto& Op)
+        { return Op.Kind==Kind && Op.NativeDefinition.System==Profile.System && Op.NativeDefinition.Id==Profile.Id; }))
+    { if (Error.IsEmpty()) Error=TEXT("The committed qualification did not authorize this native expression profile."); return false; }
+    return true;
+}
 }
 
 bool UOGPersonalWorldSynthesisDefinition::ValidateDefinition_Implementation(FString& Error) const
@@ -174,7 +255,8 @@ bool UOGPersonalWorldSynthesisDefinition::ValidateDefinition_Implementation(FStr
         if (!C.ContributionId.IsValid() || Ids.Contains(C.ContributionId) || C.Priority.SourceRuleId!=C.ContributionId ||
             !FOGStrategicRuleExecution::ValidatePredicate(C.QualificationJson,Error) ||
             (!C.NativeDefinition.Id.IsEmpty() && (!NativeRef(C.NativeDefinition) ||
-                (C.NativeRole!=TEXT("active") && C.NativeRole!=TEXT("passive") && C.NativeRole!=TEXT("ultimate")))) ||
+                (C.NativeRole==TEXT("passive")?C.NativeDefinition.System!=TEXT("passive"):
+                    ((C.NativeRole!=TEXT("active") && C.NativeRole!=TEXT("ultimate")) || C.NativeDefinition.System!=TEXT("ability"))))) ||
             (C.NativeDefinition.Id.IsEmpty() && C.Capabilities.IsEmpty()))
         { if (Error.IsEmpty()) Error=TEXT("Personal World contributions require unique causal rules and actual native capabilities."); return false; }
         Ids.Add(C.ContributionId);
@@ -269,13 +351,7 @@ bool FOGPersonalWorldSynthesisService::Apply(IOGWorldStore& Store,FOGOptionalPac
         }
         else
         {
-            Value=MakeShared<FJsonObject>(); Value->SetStringField(TEXT("contribution_id"),C.ContributionId.ToString());
-            Value->SetStringField(TEXT("role"),C.NativeRole.ToString());
-            if (C.NativeDefinition.Id.IsValid()) Value->SetObjectField(TEXT("native_definition"),ReferenceJson(C.NativeDefinition));
-            TArray<TSharedPtr<FJsonValue>> Resources,Capabilities;
-            for (const auto& R:C.Resources) Resources.Add(MakeShared<FJsonValueObject>(ReferenceJson(R)));
-            for (FName Capability:C.Capabilities) Capabilities.Add(MakeShared<FJsonValueString>(Capability.ToString()));
-            Value->SetArrayField(TEXT("resources"),Resources); Value->SetArrayField(TEXT("capabilities"),Capabilities);
+            Value=NativeContribution(C.ContributionId,C.NativeRole,C.NativeDefinition,C.Resources,C.Capabilities);
             Value->SetObjectField(TEXT("personal_proof"),Candidate.Evidence); Value->SetStringField(TEXT("source_event_id"),Request.SourceEventId.ToString());
         }
         Values.Add(MakeShared<FJsonValueObject>(Value));
@@ -292,21 +368,58 @@ bool FOGPersonalWorldSynthesisService::Apply(IOGWorldStore& Store,FOGOptionalPac
     Out=Composition; return true;
 }
 
+bool FOGPersonalWorldSynthesisService::ApplyFantasm(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
+    const FOGCharacterAdvancementRequest& Request,const FOGContentId& Grade,const FOGContentId& Profile,
+    const FString& StatePatch,const FOGEntityId& Qualification,const FOGEntityId& Receipt,int64 Tick,
+    TSharedPtr<FJsonObject>& Out,FString& Error)
+{
+    Out.Reset();
+    if (!Store.IsWriteTransactionActive()) { Error=TEXT("World Fantasm expression belongs to its actual qualified development transaction."); return false; }
+    auto* Library=UOGDefinitionLibrary::Get();
+    auto* Rule=Library?Cast<UOGWorldFantasmExpressionDefinition>(Library->Resolve(UOGWorldFantasmExpressionDefinition::SystemId(),Profile)):nullptr;
+    if (!Rule || !Rule->ValidateDefinition(Error))
+    { if (Error.IsEmpty()) Error=TEXT("The exact authored World Fantasm native expression is unavailable."); return false; }
+    TSharedPtr<FJsonObject> Provenance;
+    if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Rule,Host,Provenance,Error)) return false;
+    bool Found=false; FOGManifestationWorldFantasmStateRecord Next;
+    if (!Store.TryReadManifestationWorldFantasmState(Request.SubjectId,Found,Next,Error)) return false;
+    if (!Found || Next.GradeId!=Grade || Next.UnlockedWorldTick>Tick || Next.UpdatedWorldTick>Tick)
+    { Error=TEXT("World Fantasm expression evolves its actual acquired Origin grade at the current chronology."); return false; }
+    TSharedPtr<FJsonObject> Previous,Composition;
+    if (!ReadCommittedComposition(Store,Request.SubjectId,Next.EvolutionStateJson,Tick,Previous,Error) ||
+        !MergeState(Next.EvolutionStateJson,StatePatch,Composition,Error)) return false;
+    RecordProvenance(Composition,Request.DefinitionId,Request.SourceEventId,Receipt,Tick);
+    Composition->SetStringField(TEXT("composition_receipt_id"),Receipt.ToString());
+    Composition->SetStringField(TEXT("expression_definition_id"),Profile.ToString());
+    Composition->SetStringField(TEXT("qualification_receipt_id"),Qualification.ToString());
+    Composition->SetStringField(TEXT("grade_id"),Next.GradeId.ToString());
+    FString PriorReceipt; Previous->TryGetStringField(TEXT("composition_receipt_id"),PriorReceipt);
+    Composition->SetStringField(TEXT("previous_composition_receipt_id"),PriorReceipt);
+    PutInteger(Composition,TEXT("world_tick"),Tick); Composition->SetObjectField(TEXT("definition_provenance"),Provenance);
+    TArray<TSharedPtr<FJsonValue>> Contributions;
+    for (const auto& Expression:Rule->Expressions)
+        Contributions.Add(MakeShared<FJsonValueObject>(NativeContribution(Expression.ExpressionId,Expression.NativeRole,
+            Expression.NativeDefinition,Expression.Resources,Expression.Capabilities)));
+    Composition->SetArrayField(TEXT("native_contributions"),Contributions);
+    Next.ExpressionProfileId=Profile; Next.UpdatedWorldTick=Tick; Next.EvolutionStateJson=Write(Composition);
+    if (!FOGHigherOrderProgressionService(Store,Host).UnlockOrEvolveWorldFantasm(Next,Error)) return false;
+    Out=Composition; return true;
+}
+
 bool FOGPersonalWorldSynthesisService::ReadIntegrations(const IOGWorldStore& Store,const FOGEntityId& Subject,int64 Tick,
     TArray<FOGNativeLearnedSkillIntegration>& Out,TArray<FName>& Capabilities,FString& Error)
 {
-    Out.Reset(); Capabilities.Reset(); bool Found=false; FOGProtagonistWorldManifestationStateRecord Personal;
-    if (!Store.TryReadProtagonistWorldManifestationState(Subject,Found,Personal,Error)) return false;
-    if (!Found) return true;
-    if (Personal.UnlockedWorldTick>Tick || Personal.UpdatedWorldTick>Tick)
-    { Error=TEXT("Personal World native expression cannot be borrowed from future state."); return false; }
-    TSharedPtr<FJsonObject> Composition;
-    if (!ReadCommittedComposition(Store,Subject,Personal.EvolutionStateJson,Tick,Composition,Error)) return false;
-    const TArray<TSharedPtr<FJsonValue>>* Contributions=nullptr;
-    if (!Composition->TryGetArrayField(TEXT("native_contributions"),Contributions)) return true;
-    FOGEntityId Receipt;
-    if (!Id(Composition,TEXT("composition_receipt_id"),Receipt)) return false;
-    return ReadReceiptIntegrations(Store,Subject,Receipt,Tick,Out,Capabilities,Error);
+    Out.Reset(); Capabilities.Reset(); TArray<TSharedPtr<FJsonObject>> Compositions;
+    if (!CurrentCompositions(Store,Subject,Tick,Compositions,Error)) return false;
+    for (const auto& Composition:Compositions)
+    {
+        FOGEntityId Receipt; TArray<FOGNativeLearnedSkillIntegration> Integrations; TArray<FName> Grants;
+        if (!Id(Composition,TEXT("composition_receipt_id"),Receipt) ||
+            !ReadReceiptIntegrations(Store,Subject,Receipt,Tick,Integrations,Grants,Error)) return false;
+        Out.Append(Integrations);
+        for (FName Capability:Grants) Capabilities.AddUnique(Capability);
+    }
+    return true;
 }
 
 bool FOGPersonalWorldSynthesisService::ReadReceiptIntegrations(const IOGWorldStore& Store,const FOGEntityId& Subject,
@@ -328,16 +441,41 @@ bool FOGPersonalWorldSynthesisService::ReadReceiptIntegrations(const IOGWorldSto
         if (Composition) { Error=TEXT("A personal World receipt cannot declare competing independent compositions."); return false; }
         Composition=*Candidate;
     }
-    FOGEntityId RecordedReceipt; FString Profile;
+    FOGEntityId RecordedReceipt; FOGDefinitionReference Profile;
     const TArray<TSharedPtr<FJsonValue>>* Contributions=nullptr;
     if (!Composition || !Id(Composition,TEXT("composition_receipt_id"),RecordedReceipt) || RecordedReceipt!=Receipt ||
-        !Composition->TryGetStringField(TEXT("synthesis_definition_id"),Profile) || !FOGContentId(Profile).IsValid() ||
+        !CompositionSource(Composition,Profile,Error) ||
         !Composition->TryGetArrayField(TEXT("native_contributions"),Contributions))
     { Error=TEXT("The personal World receipt has no exact native composition and source grammar."); return false; }
+    if (!QualifiedComposition(Store,Event,Composition,Profile,Error)) return false;
+    auto* Library=UOGDefinitionLibrary::Get();
+    auto* Synthesis=Profile.System==UOGPersonalWorldSynthesisDefinition::SystemId() && Library?
+        Cast<UOGPersonalWorldSynthesisDefinition>(Library->Resolve(Profile.System,Profile.Id)):nullptr;
+    auto* Fantasm=Profile.System==UOGWorldFantasmExpressionDefinition::SystemId() && Library?
+        Cast<UOGWorldFantasmExpressionDefinition>(Library->Resolve(Profile.System,Profile.Id)):nullptr;
+    if ((!Synthesis && !Fantasm) || (Synthesis && !Synthesis->ValidateDefinition(Error)) || (Fantasm && !Fantasm->ValidateDefinition(Error)))
+    { if (Error.IsEmpty()) Error=TEXT("The retained higher-order expression requires its exact installed source definition."); return false; }
+    TSet<FOGContentId> Seen;
     for (const auto& Value:*Contributions)
     {
         auto C=Value && Value->Type==EJson::Object?Value->AsObject():nullptr;
         if (!C) { Error=TEXT("Personal World retained a malformed native contribution."); return false; }
+        FString Id;
+        if (!C->TryGetStringField(TEXT("contribution_id"),Id) || !FOGContentId(Id).IsValid() || Seen.Contains(FOGContentId(Id)))
+        { Error=TEXT("Higher-order expression retained an invalid or repeated native contribution."); return false; }
+        Seen.Add(FOGContentId(Id)); TSharedPtr<FJsonObject> Expected;
+        if (Synthesis)
+        {
+            const auto* Authored=Synthesis->Contributions.FindByPredicate([&](const auto& Entry){return Entry.ContributionId==FOGContentId(Id);});
+            if (Authored) Expected=NativeContribution(Authored->ContributionId,Authored->NativeRole,Authored->NativeDefinition,Authored->Resources,Authored->Capabilities);
+        }
+        else
+        {
+            const auto* Authored=Fantasm->Expressions.FindByPredicate([&](const auto& Entry){return Entry.ExpressionId==FOGContentId(Id);});
+            if (Authored) Expected=NativeContribution(Authored->ExpressionId,Authored->NativeRole,Authored->NativeDefinition,Authored->Resources,Authored->Capabilities);
+        }
+        if (!Expected || !SameNativeContribution(C,Expected))
+        { Error=TEXT("The retained higher-order native contribution differs from its authored executable source."); return false; }
         const TArray<TSharedPtr<FJsonValue>>* Caps=nullptr;
         if (C->TryGetArrayField(TEXT("capabilities"),Caps))
             for (const auto& Cap:*Caps)
@@ -355,8 +493,8 @@ bool FOGPersonalWorldSynthesisService::ReadReceiptIntegrations(const IOGWorldSto
         Entry.Role=FName(*Role);
         if (Entry.Role!=TEXT("active") && Entry.Role!=TEXT("passive") && Entry.Role!=TEXT("ultimate"))
         { Error=TEXT("Personal World native expression has an unsupported kit role."); return false; }
-        Entry.bSelected=true; Entry.SourceDefinitionId=FOGContentId(Profile); Entry.SourceReceiptId=Receipt;
-        Entry.SourceDefinitionSystem=UOGPersonalWorldSynthesisDefinition::SystemId();
+        Entry.bSelected=true; Entry.SourceDefinitionId=Profile.Id; Entry.SourceReceiptId=Receipt;
+        Entry.SourceDefinitionSystem=Profile.System;
         const TArray<TSharedPtr<FJsonValue>>* Resources=nullptr;
         if (C->TryGetArrayField(TEXT("resources"),Resources))
             for (const auto& R:*Resources)
@@ -366,6 +504,27 @@ bool FOGPersonalWorldSynthesisService::ReadReceiptIntegrations(const IOGWorldSto
                 Entry.Resources.Add(Ref);
             }
         Out.Add(MoveTemp(Entry));
+    }
+    return true;
+}
+
+bool FOGPersonalWorldSynthesisService::ReadCapabilitySources(const IOGWorldStore& Store,const FOGEntityId& Subject,int64 Tick,
+    TMap<FName,FOGDefinitionReference>& Out,FString& Error)
+{
+    Out.Reset(); TArray<TSharedPtr<FJsonObject>> Compositions;
+    if (!CurrentCompositions(Store,Subject,Tick,Compositions,Error)) return false;
+    for (const auto& Composition:Compositions)
+    {
+        FOGEntityId Receipt; FOGDefinitionReference Source;
+        TArray<FOGNativeLearnedSkillIntegration> Integrations; TArray<FName> Capabilities;
+        if (!Id(Composition,TEXT("composition_receipt_id"),Receipt) || !CompositionSource(Composition,Source,Error) ||
+            !ReadReceiptIntegrations(Store,Subject,Receipt,Tick,Integrations,Capabilities,Error)) return false;
+        for (FName Capability:Capabilities)
+        {
+            const auto* Previous=Out.Find(Capability);
+            if (!Previous || Source.System.ToString()+Source.Id.ToString()<Previous->System.ToString()+Previous->Id.ToString())
+                Out.Add(Capability,Source);
+        }
     }
     return true;
 }

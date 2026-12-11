@@ -254,8 +254,8 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
         if(!Tick.IsZero())
         {
             FOGLargeNumber Actual;
-            if(!ApplyDamageMutating(Source.UnitEntityId,T->UnitEntityId,
-                Tick,Action.SkillId,OutError,true,&Actual))return false;
+            if(!ApplyNativeDamageWithRules(Action,Source,T->UnitEntityId,
+                Tick,EOGBaseDamageType::Physical,{},OutError,true,&Actual))return false;
             if(Actual.IsZero())continue;
             RegisterPursuitOnDefeat(T->UnitEntityId,Actual,true);
             Own.RedTithe=FMath::Min(100,Own.RedTithe+5);
@@ -368,8 +368,8 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
         { OutError=TEXT("Exact damage settlement is not representable."); return false; }
         if(D.TotalDamage.IsZero())return true;
         FOGLargeNumber Actual;
-        if(!ApplyDamageMutating(Source.UnitEntityId,Id,D.TotalDamage,
-                        Action.SkillId,OutError,false,&Actual))return false;
+        if(!ApplyNativeDamageWithRules(Action,Source,Id,D.TotalDamage,
+                        Req.DamageType,{},OutError,false,&Actual))return false;
         if (HitLoss) *HitLoss=Actual;
         if(!Actual.IsZero())
             RegisterPursuitOnDefeat(Id,Actual,bHadOwnedBleed);

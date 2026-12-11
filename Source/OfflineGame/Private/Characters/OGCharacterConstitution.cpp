@@ -7,6 +7,7 @@
 #include "Progression/OGCharacterProgressionService.h"
 #include "Progression/OGRankService.h"
 #include "Progression/OGClassRecognitionService.h"
+#include "Progression/OGPersonalWorldSynthesis.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -398,6 +399,17 @@ bool UOGCharacterConstitutionDefinition::Evaluate(const FOGFoundationCharacterPh
     TSet<FOGContentId> Present;
     TSet<FName> Capabilities;
     for (FName Id:IntrinsicCapabilities) Capabilities.Add(Id);
+    // A personal World contributes actual earned capabilities to the same body
+    // projection. Explicit physical/functional claims below still resolve their
+    // authored priority and can disable a capability after injury or sealing.
+    if (AsOfStore)
+    {
+        const int64 Tick=AsOfWorldTick.IsSet()?AsOfWorldTick.GetValue():MAX_int64;
+        TMap<FName,FOGDefinitionReference> Earned;
+        if (!FOGPersonalWorldSynthesisService::ReadCapabilitySources(*AsOfStore,State.Context.EntityId,Tick,Earned,Error)) return false;
+        for (const auto& Entry:Earned)
+        { Capabilities.Add(Entry.Key); Candidate.CapabilityCauses.Add(Entry.Key,Entry.Value.Id); }
+    }
     TArray<int32> Order;
     if (!PartOrder(Parts,Order,Error)) return false;
     for (int32 I:Order)
@@ -506,6 +518,23 @@ bool FOGCharacterConstitutionQuery::ResolveScoped(IOGWorldStore& Store,
                     AsOfWorldTick.IsSet()?&Observer:nullptr,AsOfWorldTick,&Store)) return false;
             Candidate.Consumers.Add(MoveTemp(Lease));
             Candidate.DefinitionId=Entry.Definition.Id; Candidate.bHasConstitution=true;
+        }
+    }
+    if (Candidate.bHasConstitution)
+    {
+        const int64 Tick=AsOfWorldTick.IsSet()?AsOfWorldTick.GetValue():MAX_int64;
+        TMap<FName,FOGDefinitionReference> Earned; TSet<FString> Retained;
+        if (!FOGPersonalWorldSynthesisService::ReadCapabilitySources(Store,Physical.Context.EntityId,Tick,Earned,Error)) return false;
+        for (const auto& Entry:Earned)
+        {
+            const auto& Ref=Entry.Value; const FString Key=Ref.System.ToString()+TEXT(":")+Ref.Id.ToString();
+            if (Retained.Contains(Key)) continue;
+            TStrongObjectPtr<UOGReusableDefinition> Source(Library?Cast<UOGReusableDefinition>(Library->Resolve(Ref.System,Ref.Id)):nullptr);
+            if (!Source.IsValid() || !Source->ValidateDefinition(Error))
+                return Fail(Error,TEXT("Earned body capabilities require their exact installed higher-order source."));
+            auto Lease=Library->AcquireConsumerInternal(Ref.System,Ref.Id,Source.Get(),Host,Error,false,bActionTransaction);
+            if (!Lease) return false;
+            Candidate.Consumers.Add(MoveTemp(Lease)); Retained.Add(Key);
         }
     }
     FOGCanonicalReadStamp After;

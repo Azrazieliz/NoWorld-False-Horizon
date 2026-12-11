@@ -70,7 +70,12 @@ bool FOGTurnBattle::ProcessNativeWorldEffectClock(int64 At,FString& Error)
                 int32 Rank=10000;
                 if (!ResolveRankSuppressionMultiplier(Instance.SourceUnitId,TargetId,OGRankSuppressionChannels::Damage(),Rank,Error)) return false;
                 if (Rank!=10000) Amount=FOGLargeNumber::ScaleByBasisPoints(Amount,Rank);
-                if (!ApplyDamageMutating(Instance.SourceUnitId,TargetId,Amount,Instance.SourceSkillId,Error,true)) return false;
+                const auto* Source=FindUnit(Instance.SourceUnitId);
+                if (!Source) { Error=TEXT("World periodic consequence lost its real effect source."); return false; }
+                FOGResolvedCombatAction Due; Due.SourceUnitId=Source->UnitEntityId; Due.SkillId=Instance.SourceSkillId;
+                Due.TargetUnitIds.Add(TargetId);
+                if (!ApplyNativeDamageWithRules(Due,*Source,TargetId,Amount,EOGBaseDamageType::Physical,
+                    D->Effect.RulePriority,Error,true,nullptr,true,Instance.EffectId)) return false;
             }
             else if (D->Mechanic==EOGNativeEffectMechanic::PeriodicHealing)
             { if (!ApplyHealingMutating(Instance.SourceUnitId,TargetId,Amount,Instance.SourceSkillId,Error)) return false; }

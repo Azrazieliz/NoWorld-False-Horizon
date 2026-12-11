@@ -22,9 +22,11 @@ bool UOGEquipmentBehaviorDefinition::ValidateDefinition_Implementation(FString& 
 {
     if (!Super::ValidateDefinition_Implementation(Error)) return false;
     if (System!=TEXT("equipment_behavior") || !ObjectId.IsValid() || OriginalSourceReference.TrimStartAndEnd().IsEmpty() ||
-        (Functions.IsEmpty() && PracticeRules.IsEmpty()))
+        (Functions.IsEmpty() && PracticeRules.IsEmpty() && AttachmentRequirementsJson.IsEmpty() && ContinuingUseRequirementsJson.IsEmpty()))
     { Error=TEXT("Equipment behavior requires a sourced physical object and executable functions or practice."); return false; }
     TSet<FName> FunctionIds,RuleIds;
+    if ((!AttachmentRequirementsJson.IsEmpty() && !FOGStrategicRuleExecution::ValidatePredicate(AttachmentRequirementsJson,Error)) ||
+        (!ContinuingUseRequirementsJson.IsEmpty() && !FOGStrategicRuleExecution::ValidatePredicate(ContinuingUseRequirementsJson,Error))) return false;
     for (const auto& Function:Functions)
     {
         const FName Expected=Function.Role==EOGEquipmentSkillRole::Passive?FName(TEXT("passive")):FName(TEXT("ability"));

@@ -1,6 +1,7 @@
 #include "Progression/OGHigherOrderProgressionService.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "Progression/OGCharacterProgressionService.h"
+#include "Progression/OGCharacterAdvancementDefinition.h"
 #include "Characters/OGCharacterSourceDefinition.h"
 #include "Runtime/OGGate12LocalRulerBootstrap.h"
 #include "Events/OGWorldEvent.h"
@@ -57,7 +58,8 @@ const FOriginGradeBand OriginGradeBands[]={
 // Retain the actual published Identity (including its optional-package
 // closure) before beginning the World Store write transaction. Revalidate
 // the owned copy's identity inside that transaction before using its grade.
-bool PrepareGradeAuthority(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
+}
+bool FOGHigherOrderProgressionService::PrepareGradeAuthority(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
     const FOGEntityId& Entity,const FOGContentId& Grade,bool bFantasm,
     bool& HasCopy,FOGContentId& Identity,TUniquePtr<FOGDefinitionConsumerLease>& Lease,FString& Error)
 {
@@ -79,7 +81,7 @@ bool PrepareGradeAuthority(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
     if (!Source || Source->DefinitionId!=Copy.IdentityId || Source->Identity.IdentityId!=Copy.IdentityId)
     { Error=TEXT("Collectible higher-order grade requires its published immutable Character Identity."); return false; }
     if (!Source->ValidateDefinition(Error)) return false;
-    Lease=Library->AcquireConsumer(TEXT("character_identity"),Copy.IdentityId,Source,Host,Error);
+    Lease=Library->AcquireConsumerInternal(TEXT("character_identity"),Copy.IdentityId,Source,Host,Error,false,Store.IsWriteTransactionActive());
     if (!Lease) return false;
     for (const auto& Band:OriginGradeBands)
         if (Band.Rarity==Source->Identity.OriginRarity)
@@ -91,6 +93,45 @@ bool PrepareGradeAuthority(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
         }
     Error=TEXT("Published Origin Rarity has no established higher-order grade.");
     return false;
+}
+namespace
+{
+bool ResolvedQualification(IOGWorldStore& Store,const FOGEntityId& Entity,int64 Tick,
+    const FString& Provenance,EOGCharacterAdvancementOperation Kind,const FOGContentId& Result,
+    const FOGContentId& Expression,const FString* Snapshot,FString& Error)
+{
+    TSharedPtr<FJsonObject> Source;
+    FString Id;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Provenance),Source) || !Source ||
+        !Source->TryGetStringField(TEXT("qualification_receipt_id"),Id))
+    { Error=TEXT("Higher-order progression requires the actual resolved qualification receipt, not a caller's asserted proof."); return false; }
+    FOGEntityId Qualification; FOGWorldEvent Event; bool Found=false;
+    if (!FGuid::Parse(Id,Qualification.Value) || !Qualification.IsValid() ||
+        !Store.TryReadWorldEvent(Qualification,Found,Event,Error)) return false;
+    TSharedPtr<FJsonObject> Payload; FString Definition;
+    const TSharedPtr<FJsonObject>* Evidence=nullptr;
+    if (!Found || Event.EventType!=TEXT("character.advancement_qualified") || Event.PrimaryEntity!=Entity || Event.WorldTick!=Tick ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Payload) || !Payload ||
+        !Payload->TryGetStringField(TEXT("definition_id"),Definition) || !Payload->TryGetObjectField(TEXT("qualification"),Evidence))
+    { Error=TEXT("The retained qualification does not resolve this individual's higher-order commitment."); return false; }
+    if (Snapshot)
+    {
+        TSharedPtr<FJsonObject> Requested;
+        FString Actual,Expected;
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(*Snapshot),Requested) || !Requested ||
+            !FJsonSerializer::Serialize((*Evidence).ToSharedRef(),TJsonWriterFactory<>::Create(&Actual)) ||
+            !FJsonSerializer::Serialize(Requested.ToSharedRef(),TJsonWriterFactory<>::Create(&Expected)) || Actual!=Expected)
+        { Error=TEXT("Transcendence cannot replace the actual immutable qualification snapshot."); return false; }
+    }
+    auto* Library=UOGDefinitionLibrary::Get();
+    auto* Rule=Library?Cast<UOGCharacterAdvancementDefinition>(Library->Resolve(UOGCharacterAdvancementDefinition::SystemId(),FOGContentId(Definition))):nullptr;
+    if (!Rule || !Rule->ValidateDefinition(Error))
+    { if (Error.IsEmpty()) Error=TEXT("The qualified higher-order source rule is not installed."); return false; }
+    if (!Rule->Operations.ContainsByPredicate([&](const auto& Op)
+        { return Op.Kind==Kind && (Result.IsEmpty() || Op.Id==Result) &&
+            (Expression.IsEmpty() || Op.NativeDefinition.Id==Expression); }))
+    { Error=TEXT("The actual qualification did not authorize this higher-order result."); return false; }
+    return true;
 }
 bool ReconfirmGradeIdentity(bool PreparedCopy,const FOGContentId& Identity,
     bool HasCopy,const FOGCharacterManifestationRecord& Copy,FString& Error)
@@ -206,6 +247,8 @@ bool FOGHigherOrderProgressionService::CommitValidatedTranscendence(
     const FOGEntityTranscendenceStateRecord& State,FString& OutError)
 {
     OutError.Reset();
+    if (!ResolvedQualification(Store,State.EntityId,State.BreakthroughWorldTick,State.ProofProvenanceJson,
+        EOGCharacterAdvancementOperation::Transcendence,State.GradeId,{},&State.QualificationSnapshotJson,OutError)) return false;
     bool PreparedCopy=false; FOGContentId GradeIdentity; TUniquePtr<FOGDefinitionConsumerLease> GradeLease;
     if (!PrepareGradeAuthority(Store,PackageHost,State.EntityId,State.GradeId,false,PreparedCopy,GradeIdentity,GradeLease,OutError)) return false;
     if (!Store.BeginTransaction(OutError)) return false;
@@ -375,6 +418,8 @@ bool FOGHigherOrderProgressionService::UnlockOrEvolveWorldFantasm(
     const FOGManifestationWorldFantasmStateRecord& State,FString& OutError)
 {
     OutError.Reset();
+    if (!ResolvedQualification(Store,State.ManifestationId,State.UpdatedWorldTick,State.EvolutionStateJson,
+        EOGCharacterAdvancementOperation::WorldFantasm,State.GradeId,State.ExpressionProfileId,nullptr,OutError)) return false;
     bool PreparedCopy=false; FOGContentId GradeIdentity; TUniquePtr<FOGDefinitionConsumerLease> GradeLease;
     if (!PrepareGradeAuthority(Store,PackageHost,State.ManifestationId,State.GradeId,true,PreparedCopy,GradeIdentity,GradeLease,OutError)) return false;
     if (!Store.BeginTransaction(OutError)) return false;
@@ -413,6 +458,8 @@ bool FOGHigherOrderProgressionService::UnlockOrEvolveProtagonistWorldManifestati
     const FOGProtagonistWorldManifestationStateRecord& State,FString& OutError)
 {
     OutError.Reset();
+    if (!ResolvedQualification(Store,State.OwnerEntityId,State.UpdatedWorldTick,State.ProvenanceStateJson,
+        EOGCharacterAdvancementOperation::PersonalWorld,{},State.ExpressionProfileId,nullptr,OutError)) return false;
     if (!Store.BeginTransaction(OutError)) return false;
     bool Committed=false;
     ON_SCOPE_EXIT

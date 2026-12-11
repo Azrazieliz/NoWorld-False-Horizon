@@ -1,6 +1,7 @@
 #include "World/OGInventoryEquipmentService.h"
 #include "World/OGItemDurabilityState.h"
 #include "World/OGPhysicalItemStack.h"
+#include "World/OGEquipmentGameplayService.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "Dom/JsonObject.h"
@@ -122,7 +123,7 @@ bool FOGInventoryEquipmentService::EquipItem(
     const FOGContentId& SlotId,
     const FOGEntityId& ItemId,
     const FOGEquipmentSlotValidator& SlotValidator,
-    FString& OutError)
+    FString& OutError,TOptional<int64> WorldTick)
 {
     OutError.Reset();
 
@@ -188,6 +189,9 @@ bool FOGInventoryEquipmentService::EquipItem(
         OutError = TEXT("Equipment owner mismatch: item does not belong to wearer or owning Ruler.");
         return false;
     }
+    bool BodyCompatible=false;
+    if (!FOGEquipmentGameplayService(Store).CanAttach(WearerEntityId,Item,SlotId,WorldTick,BodyCompatible,OutError)) return false;
+    if (!BodyCompatible) { OutError=TEXT("The actual body and circumstances do not support this equipment attachment."); return false; }
     if (!SlotValidator(
             WearerEntityId,
             SlotId,

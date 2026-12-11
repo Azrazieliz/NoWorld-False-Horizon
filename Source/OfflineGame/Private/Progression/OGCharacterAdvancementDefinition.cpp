@@ -95,7 +95,9 @@ bool UOGCharacterAdvancementDefinition::ValidateDefinition_Implementation(FStrin
         Targets.Add(Key);
         // These are written by the resolver from actual receipts and cannot be
         // replaced by an authored JSON patch masquerading as persisted proof.
-        for (const TCHAR* Reserved:{TEXT("practice"),TEXT("native_integration"),TEXT("native_integration_suspended"),TEXT("development_provenance"),TEXT("qualification")})
+        for (const TCHAR* Reserved:{TEXT("practice"),TEXT("native_integration"),TEXT("native_integration_suspended"),TEXT("development_provenance"),TEXT("qualification"),
+            TEXT("qualification_receipt_id"),TEXT("native_contributions"),TEXT("composition_receipt_id"),TEXT("synthesis_definition_id"),
+            TEXT("expression_definition_id"),TEXT("expression_definition_system"),TEXT("definition_provenance"),TEXT("personal_world_id")})
             if (Patch->HasField(Reserved)) { Error=TEXT("Development state patches cannot overwrite canonical evidence or integration authority."); return false; }
         if (Op.Kind!=EOGCharacterAdvancementOperation::RestoreEffectiveRank &&
             Op.Kind!=EOGCharacterAdvancementOperation::Reinforcement && !Op.Id.IsValid())
@@ -152,7 +154,8 @@ bool UOGCharacterAdvancementDefinition::ValidateDefinition_Implementation(FStrin
         { Error=TEXT("The authored developmental transition must name its actual resulting state."); return false; }
         if (Op.Kind==EOGCharacterAdvancementOperation::Route && !Op.SecondaryId.IsValid())
         { Error=TEXT("A developmental route requires its exact route and node identities."); return false; }
-        if (Op.Kind==EOGCharacterAdvancementOperation::WorldFantasm && !Reference(Op.NativeDefinition))
+        if (Op.Kind==EOGCharacterAdvancementOperation::WorldFantasm &&
+            (!Reference(Op.NativeDefinition) || Op.NativeDefinition.System!=TEXT("world_fantasm_expression")))
         { Error=TEXT("World Fantasm expression requires a published native execution profile."); return false; }
         if (Op.Kind==EOGCharacterAdvancementOperation::PersonalWorld &&
             (!Reference(Op.NativeDefinition) || Op.NativeDefinition.System!=TEXT("personal_world_synthesis")))

@@ -31,7 +31,7 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     if (!ReconcileOwnedActionBaseline(Candidate,Error)) return Fail();
     const auto Before=Candidate.GetState();
     TSharedPtr<FJsonObject> EquipmentUse;
-    if (!FOGEquipmentGameplayService(*WorldStore,GetOptionalPackageHost()).CaptureUse(Before,EquipmentUse,Error)) return Fail();
+    if (!FOGEquipmentGameplayService(*WorldStore,GetOptionalPackageHost()).CaptureUse(Before,GetCanonicalWorldTick(),EquipmentUse,Error)) return Fail();
     FOGCanonicalReadStamp Start;
     if (!WorldStore->TryGetActiveTransactionReadStamp(Start))
     { Error=TEXT("Cannot establish World action transaction authority."); return Fail(); }

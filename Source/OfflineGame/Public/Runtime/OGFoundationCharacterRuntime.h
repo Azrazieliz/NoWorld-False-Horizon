@@ -161,7 +161,7 @@ public:
     bool AcquireItem(const FOGFoundationCharacterContext&, const FOGContentId&,
         const FOGContentId&, const FOGContentId&, int64, FOGEntityId&, FString&);
     bool Equip(const FOGFoundationCharacterContext&, const FOGContentId&, const FOGEntityId&,
-        const FOGEquipmentSlotValidator&, FString&);
+        const FOGEquipmentSlotValidator&, FString&,TOptional<int64> WorldTick={});
     bool Unequip(const FOGFoundationCharacterContext&, const FOGContentId&, FString&);
     bool SetAffinity(const FOGFoundationCharacterContext&, FOGItemOwnerAffinityRecord, int64, FString&);
     bool SetProficiency(const FOGFoundationCharacterContext&, FOGEquipmentProficiencyRecord, int64, FString&);

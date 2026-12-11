@@ -133,6 +133,7 @@ private:
     friend class FOGStrategicRuleExecution;
     friend class FOGCharacterAdvancementService;
     friend class FOGFoundationWorldSimulationRuntime;
+    friend class FOGSystemicInteractionRuntime;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FOGCommittedConstitutionWithoutActorTest;
 #endif

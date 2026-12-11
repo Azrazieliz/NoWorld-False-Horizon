@@ -50,10 +50,19 @@ public:
     static bool ReadReceiptIntegrations(const IOGWorldStore& Store,const FOGEntityId& Subject,
         const FOGEntityId& ReceiptId,int64 Tick,TArray<FOGNativeLearnedSkillIntegration>& Out,
         TArray<FName>& Capabilities,FString& Error);
+    /** Exact installed source of each currently earned capability. Explicit
+     * constitution claims may subsequently restrict its current expression. */
+    static bool ReadCapabilitySources(const IOGWorldStore& Store,const FOGEntityId& Subject,int64 Tick,
+        TMap<FName,FOGDefinitionReference>& Out,FString& Error);
 private:
     friend class FOGCharacterAdvancementService;
     static bool Apply(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
         const FOGCharacterAdvancementRequest& Request,const FOGContentId& Profile,
+        const FOGEntityId& Qualification,const FOGEntityId& Receipt,int64 Tick,
+        TSharedPtr<FJsonObject>& OutComposition,FString& Error);
+    static bool ApplyFantasm(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
+        const FOGCharacterAdvancementRequest& Request,const FOGContentId& Grade,
+        const FOGContentId& Profile,const FString& StatePatch,
         const FOGEntityId& Qualification,const FOGEntityId& Receipt,int64 Tick,
         TSharedPtr<FJsonObject>& OutComposition,FString& Error);
 };

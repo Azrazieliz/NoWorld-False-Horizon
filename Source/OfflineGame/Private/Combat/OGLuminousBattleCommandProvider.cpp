@@ -173,6 +173,8 @@ struct FOGLegacyLuminousCombatMechanism
         { B.ObserveLuminousAction(A,S,O); };
         M.ReadExactCommandResources=[](const FOGTurnBattle& B,const FOGEntityId& U,int32& R,int32& C,int64& A)
         { return B.ReadLuminousResourceProjection(U,R,C,A); };
+        M.AssessTactics=[](const FOGTurnBattle& B,const FOGResolvedCombatAction& A,FOGNativeTacticalAssessment& Out,FString& Error)
+        { return B.AssessLuminousTacticalAction(A,Out,Error); };
         return M;
     }
     static FOGNativeCombatAuthority MakeAuthority()

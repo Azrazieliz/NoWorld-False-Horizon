@@ -11,7 +11,7 @@ bool SamePriority(const FOGRulePriority& A,const FOGRulePriority& B)
 bool FOGNativeEffectRule::Validate(FString& Error) const
 {
     if (!Condition.Validate(Error) || static_cast<uint8>(Response)>static_cast<uint8>(EOGNativeRuleResponse::DamageBecomesHealing) ||
-        static_cast<uint8>(DamageScope)>static_cast<uint8>(EOGNativeRuleDamageScope::AllExplicit) ||
+        static_cast<uint8>(DamageScope)>static_cast<uint8>(EOGNativeRuleDamageScope::AuthoredHpLoss) ||
         !DamageMultiplier.HasValidExactEncoding() || DamageMultiplier.GetSign()<0)
     { Error=TEXT("Mechanical rule requires a supported response, typed scope and exact authored multiplier."); return false; }
     for (const auto* Ids:{&IncomingSkills,&IncomingEffects,&IncomingEffectFamilies})

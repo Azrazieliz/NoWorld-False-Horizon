@@ -47,6 +47,37 @@ bool Definitions(TArray<const UOGEquipmentBehaviorDefinition*>& Out,FString& Err
     Out.Sort([](const auto& A,const auto& B){return A.DefinitionId.ToString()<B.DefinitionId.ToString();});
     return true;
 }
+bool EquipmentRequirements(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FString& Requirements,
+    const FOGEntityId& Wearer,const FOGItemInstanceRecord& Item,const FOGContentId& Slot,
+    TOptional<int64> Tick,bool& Allowed,FString& Error)
+{
+    Allowed=true; if (Requirements.IsEmpty()) return true;
+    if (!Tick.IsSet() || Tick.GetValue()<0)
+    { Error=TEXT("Authored equipment compatibility requires the current canonical World tick."); return false; }
+    FOGStrategicRuleContext Context; Context.ActorId=Wearer; Context.SubjectId=Wearer; Context.TargetId=Item.ItemId;
+    Context.WorldTick=Tick.GetValue(); Context.PackageHost=Host; Context.Bindings.Add(TEXT("item"),Item.ItemId);
+    Context.Facts=MakeShared<FJsonObject>(); Context.Facts->SetStringField(TEXT("equipment_slot_id"),Slot.ToString());
+    Context.Facts->SetStringField(TEXT("equipment_definition_id"),Item.DefinitionId.ToString());
+    bool Found=false; FOGWorldPresenceRecord Presence;
+    if (!Store.TryReadWorldPresence(Wearer,Found,Presence,Error)) return false;
+    if (Found && Presence.UpdatedWorldTick<=Tick.GetValue()) Context.LocationId=Presence.LocationId;
+    return FOGStrategicRuleExecution::Evaluate(Store,Requirements,Context,Allowed,Error);
+}
+}
+
+bool FOGEquipmentGameplayService::CanAttach(const FOGEntityId& Wearer,const FOGItemInstanceRecord& Item,
+    const FOGContentId& Slot,TOptional<int64> Tick,bool& Allowed,FString& Error) const
+{
+    Allowed=true; TArray<const UOGEquipmentBehaviorDefinition*> Authored;
+    if (!Definitions(Authored,Error)) return false;
+    for (const auto* Definition:Authored)
+    {
+        if (Definition->ObjectId!=Item.DefinitionId) continue;
+        bool Fits=false;
+        if (!EquipmentRequirements(Store,Host,Definition->AttachmentRequirementsJson,Wearer,Item,Slot,Tick,Fits,Error)) return false;
+        if (!Fits) { Allowed=false; return true; }
+    }
+    return true;
 }
 
 bool FOGEquipmentGameplayService::ResolveFunctions(const FOGFoundationCharacterPhysicalProjection& Character,
@@ -61,9 +92,16 @@ bool FOGEquipmentGameplayService::ResolveFunctions(const FOGFoundationCharacterP
         if (!FOGPhysicalItemStack::ReadAvailableAt(Equipped.Item,Tick,Available,Error)) return false;
         if (!Available) { Error=TEXT("Equipment functions cannot precede their retained physical state."); return false; }
         if (!FOGPhysicalItemStack::RequireExclusiveEquipmentClaim(Store,Equipped.Binding,Error)) return false;
+        FString CustodyReason;
+        if (!FOGPhysicalItemStack::ReadCustodyAvailability(Store,Equipped.Item,Available,CustodyReason,Error)) return false;
+        if (!Available) continue;
         for (const auto* Definition:Authored)
         {
             if (Definition->ObjectId!=Equipped.Item.DefinitionId) continue;
+            bool Usable=false;
+            if (!EquipmentRequirements(Store,Host,Definition->ContinuingUseRequirementsJson,Character.Context.EntityId,
+                Equipped.Item,Equipped.Binding.SlotId,Tick,Usable,Error)) return false;
+            if (!Usable) continue;
             for (const auto& Function:Definition->Functions)
             {
                 if ((!Function.RequiredRankId.IsEmpty() && Function.RequiredRankId!=Equipped.Item.CurrentRankId) ||
@@ -99,11 +137,13 @@ bool FOGEquipmentGameplayService::ResolveFunctions(const FOGFoundationCharacterP
     return true;
 }
 
-bool FOGEquipmentGameplayService::CaptureUse(const FOGTurnBattleState& Before,
+bool FOGEquipmentGameplayService::CaptureUse(const FOGTurnBattleState& Before,int64 Tick,
     TSharedPtr<FJsonObject>& Out,FString& Error) const
 {
     Out=MakeShared<FJsonObject>(); TArray<TSharedPtr<FJsonValue>> Rows;
-    if (!Store.IsWriteTransactionActive()) { Error=TEXT("Equipment use is captured by the owning action transaction."); return false; }
+    if (!Store.IsWriteTransactionActive() || Tick<0) { Error=TEXT("Equipment use is captured by the owning action transaction and clock."); return false; }
+    TArray<const UOGEquipmentBehaviorDefinition*> Authored;
+    if (!Definitions(Authored,Error)) return false;
     for (const auto& Unit:Before.Units)
     {
         TArray<FOGEquipmentBindingRecord> Bindings;
@@ -115,10 +155,23 @@ bool FOGEquipmentGameplayService::CaptureUse(const FOGTurnBattleState& Before,
                 !FOGItemDurabilityState::Read(Item.DurabilityStateJson,Durability,Error) ||
                 !FOGPhysicalItemStack::RequireExclusiveEquipmentClaim(Store,Binding,Error)) return false;
             if (!Durability.IsUsable()) continue;
+            bool Available=false; FString CustodyReason;
+            if (!FOGPhysicalItemStack::ReadCustodyAvailability(Store,Item,Available,CustodyReason,Error)) return false;
+            if (!Available) continue;
             auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("wearer_id"),Unit.UnitEntityId.ToString());
             Row->SetStringField(TEXT("item_id"),Item.ItemId.ToString()); Row->SetStringField(TEXT("object_id"),Item.DefinitionId.ToString());
             Row->SetStringField(TEXT("slot_id"),Binding.SlotId.ToString()); Row->SetStringField(TEXT("rank_id"),Item.CurrentRankId.ToString());
             Row->SetStringField(TEXT("quality_id"),Item.QualityId.ToString());
+            TArray<TSharedPtr<FJsonValue>> UsableBehaviors;
+            for (const auto* Definition:Authored)
+            {
+                if (Definition->ObjectId!=Item.DefinitionId) continue;
+                bool Usable=false;
+                if (!EquipmentRequirements(Store,Host,Definition->ContinuingUseRequirementsJson,Unit.UnitEntityId,
+                    Item,Binding.SlotId,Tick,Usable,Error)) return false;
+                if (Usable) UsableBehaviors.Add(MakeShared<FJsonValueString>(Definition->DefinitionId.ToString()));
+            }
+            Row->SetArrayField(TEXT("usable_behaviors"),UsableBehaviors);
             Rows.Add(MakeShared<FJsonValueObject>(Row));
         }
     }
@@ -155,6 +208,10 @@ bool FOGEquipmentGameplayService::CommitUse(const TSharedPtr<FJsonObject>& Captu
         for (const auto* Definition:Authored)
         {
             if (Definition->ObjectId!=FOGContentId(Object)) continue;
+            const TArray<TSharedPtr<FJsonValue>>* UsableBehaviors=nullptr;
+            if (!Row->TryGetArrayField(TEXT("usable_behaviors"),UsableBehaviors)) return false;
+            if (!UsableBehaviors->ContainsByPredicate([&](const auto& Value)
+                {return Value && Value->Type==EJson::String && FOGContentId(Value->AsString())==Definition->DefinitionId;})) continue;
             for (const auto& Rule:Definition->PracticeRules)
             {
                 if (!Rule.SourceEventTypes.Contains(Receipt.EventType) ||

@@ -57,6 +57,8 @@ int32 FOGNativeTacticalAssessment::Compare(const FOGNativeTacticalAssessment& A,
         return C?C:FOGNativeTacticalFraction::Compare(A.UsefulProtection,B.UsefulProtection);
     };
     if (Preset==EOGPlayerTurnPreset::Recovery) { Order=Recovery(); if (Order) return Order; }
+    if (Preset==EOGPlayerTurnPreset::Pressure)
+    { Order=FOGNativeTacticalFraction::Compare(A.UsefulDamage,B.UsefulDamage); if (Order) return Order; }
     Order=CompareCount(A.UsefulRecipients,B.UsefulRecipients); if (Order) return Order;
     Order=CompareCount(A.UsefulStatusChanges,B.UsefulStatusChanges); if (Order) return Order;
     Order=FOGNativeTacticalFraction::Compare(A.UsefulDamage,B.UsefulDamage); if (Order) return Order;
@@ -82,6 +84,16 @@ bool FOGTurnBattle::AssessNativeTacticalAction(const FOGResolvedCombatAction& Ac
     }
     const auto* Definition=FindNativeAbility(*Source,Action.SkillId);
     if (!Definition) { Out.bHasUnresolvedMechanics=true; return true; }
+    return AssessNativeTacticalDefinition(Action,*Definition,Out,Error);
+}
+
+bool FOGTurnBattle::AssessNativeTacticalDefinition(const FOGResolvedCombatAction& Action,const FOGNativeAbilityDefinition& Projection,
+    FOGNativeTacticalAssessment& Out,FString& Error) const
+{
+    Out={};
+    const auto* Source=FindUnit(Action.SourceUnitId);
+    if (!Source) { Error=TEXT("Tactical definition lost its actual source."); return false; }
+    const auto* Definition=&Projection;
     Out.bHasMechanicalEvidence=true;
     Out.bHasUnresolvedMechanics=!Definition->BeforeEffectProgram.IsEmpty() || !Definition->AfterEffectProgram.IsEmpty() ||
         Definition->Effects.ContainsByPredicate([](const auto& Op){return Op.bBeforePackets;});

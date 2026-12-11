@@ -577,15 +577,7 @@ bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Act
         const auto Damage=FOGCombatMath::ResolveDamage(Request,Attacker,Defender,Rng,WideBonuses);
         if (!Damage.bExactArithmeticValid)
         { Error=TEXT("Exact damage settlement is not representable."); return false; }
-        FOGLargeNumber Consequence; bool Healing=false; FOGEntityId RuleInstance;
-        if (!ResolveNativeDamageRules(Source,*Target,Action.SkillId,Request.DamageType,Packet.RulePriority,
-            Damage.TotalDamage,Consequence,Healing,RuleInstance,Error)) return false;
-        if (RuleInstance.IsValid() && !RecordNativeRuleResolution(Action,Id,RuleInstance,{},Damage.TotalDamage,Consequence,Healing,Error)) return false;
-        if (!Consequence.IsZero())
-        {
-            if (Healing ? !ApplyHealingMutating(Source.UnitEntityId,Id,Consequence,Action.SkillId,Error) :
-                !ApplyDamageMutating(Source.UnitEntityId,Id,Consequence,Action.SkillId,Error)) return false;
-        }
+        if (!ApplyNativeDamageWithRules(Action,Source,Id,Damage.TotalDamage,Request.DamageType,Packet.RulePriority,Error)) return false;
     }
     }
     return true;

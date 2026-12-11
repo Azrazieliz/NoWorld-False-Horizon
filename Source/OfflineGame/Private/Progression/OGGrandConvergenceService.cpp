@@ -6,12 +6,89 @@
 #include "Progression/OGHigherOrderProgressionService.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
+#include "World/OGStrategicRuleExecution.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonReader.h"
 
 #include "Events/OGWorldEvent.h"
 #include "Misc/ScopeExit.h"
+
+namespace
+{
+bool ResolveReinforcementProof(const IOGWorldStore& Store,const FOGCharacterManifestationRecord& Copy,
+    const FOGManifestationReinforcementRecord& Reinforcement,int64 Tick,
+    TSharedPtr<FJsonObject>& Out,FString& Error)
+{
+    Out.Reset();
+    TSharedPtr<FJsonObject> State;
+    if (!Reinforcement.bMaxReinforced || Reinforcement.UpdatedWorldTick>Tick ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Reinforcement.StateJson),State) || !State)
+    { Error=TEXT("Grand Convergence requires an actual resolved maximum-reinforcement endpoint."); return false; }
+    const auto SaveProof=[&](const FOGWorldEvent& Event,const FString& Definition)
+    {
+        Out=MakeShared<FJsonObject>(); Out->SetStringField(TEXT("manifestation_id"),Copy.ManifestationId.ToString());
+        Out->SetStringField(TEXT("receipt_id"),Event.EventId.ToString()); Out->SetStringField(TEXT("definition_id"),Definition);
+        Out->SetStringField(TEXT("reinforcement_state"),Reinforcement.ReinforcementState.ToString());
+        Out->SetStringField(TEXT("completed_world_tick_exact"),LexToString(Event.WorldTick));
+    };
+    // New authored development keeps the exact issuing immutable receipt. A
+    // caller-set completion flag alone cannot become Convergence authority.
+    const TArray<TSharedPtr<FJsonValue>>* Provenance=nullptr;
+    if (State->TryGetArrayField(TEXT("development_provenance"),Provenance))
+        for (int32 Index=Provenance->Num()-1;Index>=0;--Index)
+        {
+            const auto Value=(*Provenance)[Index]; auto Entry=Value && Value->Type==EJson::Object?Value->AsObject():nullptr;
+            FString Id; FGuid Guid;
+            if (!Entry || !Entry->TryGetStringField(TEXT("receipt_id"),Id) || !FGuid::Parse(Id,Guid)) continue;
+            bool Found=false; FOGWorldEvent Event;
+            if (!Store.TryReadWorldEvent(FOGEntityId(Guid),Found,Event,Error)) return false;
+            TSharedPtr<FJsonObject> Payload; const TArray<TSharedPtr<FJsonValue>>* Operations=nullptr; FString Definition;
+            if (!Found || Event.EventType!=TEXT("character.advancement_applied") || Event.PrimaryEntity!=Copy.ManifestationId ||
+                Event.WorldTick>Reinforcement.UpdatedWorldTick || Event.WorldTick<Copy.AcquisitionWorldTick ||
+                !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Payload) || !Payload ||
+                !Payload->TryGetStringField(TEXT("definition_id"),Definition) || !Payload->TryGetArrayField(TEXT("operations"),Operations)) continue;
+            for (const auto& O:*Operations)
+            {
+                auto Operation=O && O->Type==EJson::Object?O->AsObject():nullptr;
+                FString Kind,Result; bool Complete=false;
+                if (Operation && Operation->TryGetStringField(TEXT("kind"),Kind) && Kind==TEXT("reinforcement") &&
+                    Operation->TryGetStringField(TEXT("state"),Result) && FName(*Result)==Reinforcement.ReinforcementState &&
+                    Operation->TryGetBoolField(TEXT("complete"),Complete) && Complete)
+                { SaveProof(Event,Definition); return true; }
+            }
+        }
+    // The existing authored DevelopmentCatalog service already resolves its
+    // character-specific routes, facts, materials and costs. Preserve that
+    // producer as equally valid evidence; do not require a replacement catalog.
+    TSet<FString> Completed;
+    const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+    if (State->TryGetArrayField(TEXT("completed_development"),Rows))
+        for (const auto& Row:*Rows) if (Row && Row->Type==EJson::String) Completed.Add(Row->AsString());
+    FOGWorldEventCursor Cursor;
+    for (;;)
+    {
+        TArray<FOGWorldEvent> Events; FOGWorldEventCursor Next;
+        if (!Store.ListWorldEventsPage(Copy.ManifestationId,TEXT("character.development_applied"),false,128,Cursor,Events,Next,Error)) return false;
+        for (const auto& Event:Events)
+        {
+            TSharedPtr<FJsonObject> Payload; FString Development,Owner; bool Complete=false;
+            if (Event.PrimaryEntity!=Copy.ManifestationId || Event.WorldTick>Reinforcement.UpdatedWorldTick ||
+                Event.WorldTick<Copy.AcquisitionWorldTick || !Event.RelatedEntities.Contains(Copy.OwningRulerId) ||
+                !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Payload) || !Payload ||
+                !Payload->TryGetStringField(TEXT("ruler_id"),Owner) || Owner!=Copy.OwningRulerId.ToString() ||
+                !Payload->TryGetStringField(TEXT("development_id"),Development) || !Completed.Contains(Development) ||
+                !Payload->TryGetBoolField(TEXT("completed_ceiling"),Complete) || !Complete) continue;
+            SaveProof(Event,Development); return true;
+        }
+        if (!Next.EventId.IsValid()) break;
+        if (Next.EventId==Cursor.EventId) { Error=TEXT("Maximum-reinforcement qualification history did not advance."); return false; }
+        Cursor=Next;
+    }
+    Error=TEXT("Maximum reinforcement is asserted but has no retained authored completion receipt; its original qualification must be recovered.");
+    return false;
+}
+}
 
 bool FOGGrandConvergenceService::PerformConvergence(
     FOGCharacterManifestationRecord ResultManifestation,
@@ -51,8 +128,8 @@ bool FOGGrandConvergenceService::PerformConvergence(
     auto* Rule=Library?Cast<UOGGrandConvergenceDefinition>(Library->Resolve(TEXT("convergence"),RuleId)):nullptr;
     if (!Rule || Rule->DefinitionId!=RuleId)
     { OutError=TEXT("Grand Convergence requires its published character-specific rule."); return false; }
-    auto Lease=Library->AcquireConsumer(TEXT("convergence"),RuleId,Rule,PackageHost,OutError);
-    if (!Lease) return false;
+    TSharedPtr<FJsonObject> SourceProvenance;
+    if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Rule,PackageHost,SourceProvenance,OutError)) return false;
     return PerformResolved(MoveTemp(ResultManifestation),SourceManifestationIds,SourceLineageIds,
         *Rule,WorldTick,StateJson,bExplicitlyConfirmProtectedSources,OutConvergenceId,OutError);
 }
@@ -136,6 +213,7 @@ bool FOGGrandConvergenceService::PerformResolved(
     TArray<FOGManifestationFormRecord> SourceForms;
     TArray<FOGManifestationRouteNodeRecord> SourceNodes;
     TArray<TSharedPtr<FJsonValue>> SourceEquipmentEvidence;
+    TArray<TSharedPtr<FJsonValue>> SourceReinforcementEvidence;
     TSet<FOGEntityId> UniqueSources;
     TArray<FOGCharacterManifestationRecord> Sources;
     Sources.Reserve(
@@ -236,6 +314,9 @@ bool FOGGrandConvergenceService::PerformResolved(
                 TEXT("Grand Convergence requires every selected source to be max reinforced.");
             return false;
         }
+        TSharedPtr<FJsonObject> ReinforcementProof;
+        if (!ResolveReinforcementProof(Store,Source,Reinforcement,WorldTick,ReinforcementProof,OutError)) return false;
+        SourceReinforcementEvidence.Add(MakeShared<FJsonValueObject>(ReinforcementProof));
 
         const auto& Label=SourceLineageIds[Sources.Num()];
         const auto* Need=Rule.Lineages.FindByPredicate([&](const auto& L){return L.LineageId==Label;});
@@ -465,6 +546,7 @@ bool FOGGrandConvergenceService::PerformResolved(
             StateJson.IsEmpty()?TEXT("{}"):StateJson),GrandHistory) || !GrandHistory)
     { OutError=TEXT("Convergence history requires a canonical JSON object."); return false; }
     GrandHistory->SetArrayField(TEXT("source_equipment_evidence"),SourceEquipmentEvidence);
+    GrandHistory->SetArrayField(TEXT("source_reinforcement_evidence"),SourceReinforcementEvidence);
     if (!FJsonSerializer::Serialize(GrandHistory,TJsonWriterFactory<>::Create(&Convergence.StateJson)))
     { OutError=TEXT("Cannot serialize retained source equipment provenance."); return false; }
 

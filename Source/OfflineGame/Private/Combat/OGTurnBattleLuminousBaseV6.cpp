@@ -329,8 +329,8 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
             GetNativeEffectiveStats(Source.UnitEntityId).Attack,1800*Entry.Value);
         if(Bleed.IsZero()) continue;
         FOGLargeNumber Actual;
-        if(!ApplyDamageMutating(Source.UnitEntityId,T->UnitEntityId,
-               Bleed,Action.SkillId,OutError,false,&Actual)) return false;
+        if(!ApplyNativeDamageWithRules(Action,Source,T->UnitEntityId,
+               Bleed,EOGBaseDamageType::Physical,{},OutError,false,&Actual)) return false;
         const FOGLargeNumber Siphon=FOGLargeNumber::ScaleByBasisPoints(Actual,1200);
         FOGLargeNumber Missing;
         if (!PositiveMissing(Source,Missing,OutError)) return false;
@@ -427,8 +427,8 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
         { OutError=TEXT("Exact damage settlement is not representable."); return false; }
         if(Damage.TotalDamage.IsZero())return true;
         FOGLargeNumber Actual;
-        if(!ApplyDamageMutating(Source.UnitEntityId,TargetId,
-                        Damage.TotalDamage,Action.SkillId,OutError,false,&Actual))
+        if(!ApplyNativeDamageWithRules(Action,Source,TargetId,
+                        Damage.TotalDamage,Request.DamageType,{},OutError,false,&Actual))
             return false;
         if (HitLoss) *HitLoss=Actual;
         if(Actual.IsZero())return true;

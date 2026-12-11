@@ -55,6 +55,14 @@ public:
     bool EnterAuthored(const FOGInteractionEntry&, const FOGInteractionActionGraph&);
     void SetSelectedParticipants(const TArray<FOGInteractionParticipant>& Participants);
     void Cancel(FName Reason = FName(TEXT("player_exit")));
+    UFUNCTION(BlueprintCallable,Category="Interaction|Recovery")
+    bool ListRecoverableSessions(TArray<FOGEntityId>& Sessions,FString& Error);
+    UFUNCTION(BlueprintCallable,Category="Interaction|Recovery")
+    bool ResumeSession(const FOGEntityId& Session,FString& Error);
+    UFUNCTION(BlueprintCallable,Category="Interaction|Recovery")
+    bool AbandonSession(const FOGEntityId& Session,FString& Error);
+    UFUNCTION(BlueprintCallable,Category="Interaction|Recovery")
+    bool SuspendForRecovery(FName Reason,FString& Error);
 
     // Ordinary character consumers receive the complete projection, never a
     // synthetic body/state replacement. Rig-specific IK/expression code extends
@@ -126,6 +134,7 @@ private:
     TArray<TWeakObjectPtr<UOGInteractionDefinition>> AvailableDefinitions;
     TWeakObjectPtr<UOGInteractionDefinition> SelectedDefinition;
     FOGContentId SelectedGraphId;
+    FOGEntityId PendingResumeSession;
     TUniquePtr<FOGDefinitionConsumerLease> ActiveDefinitionConsumer;
     TMap<FOGEntityId, TWeakObjectPtr<AActor>> BoundActors;
     TMap<FOGEntityId, FMeshRestore> MeshRestores;

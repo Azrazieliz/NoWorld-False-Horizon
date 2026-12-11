@@ -38,6 +38,9 @@ public:
         FString& OutError);
 
 private:
+    static bool PrepareGradeAuthority(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
+        const FOGEntityId& Entity,const FOGContentId& Grade,bool bFantasm,bool& HasCopy,
+        FOGContentId& Identity,TUniquePtr<FOGDefinitionConsumerLease>& Lease,FString& Error);
     friend class FOGCharacterDevelopmentService;
     // The issuing development transaction supplies its already written
     // canonical promotion receipt, never an arbitrary grant request.

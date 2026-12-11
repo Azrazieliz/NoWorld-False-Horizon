@@ -340,7 +340,7 @@ public:
     bool ResolveNativeDamageRules(const FOGCombatUnitState& Source,const FOGCombatUnitState& Target,
         const FOGContentId& Skill,EOGBaseDamageType Type,const FOGRulePriority& Incoming,
         const FOGLargeNumber& Amount,FOGLargeNumber& Resolved,bool& ConvertsToHealing,
-        FOGEntityId& RuleInstance,FString& Error) const;
+        FOGEntityId& RuleInstance,FString& Error,bool bAuthoredHpLoss=false) const;
     const FOGNativeAbilityDefinition* ReadNativeAbilityDefinition(const FOGCombatUnitState& Source,const FOGContentId& Skill) const
     { return FindNativeAbility(Source,Skill); }
     bool HasNativeEffect(const FOGEntityId& UnitId,const FOGContentId& Id,bool Family=false) const;
@@ -553,6 +553,12 @@ private:
         const FOGNativeAbilityEffectOperation& Operation,int32 Index,const FOGEntityId& Target,FString& Error);
     bool ResolveNativeEffectRules(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Target,
         const FOGNativeEffectDefinition& Incoming,bool& Prevented,FOGEntityId& RuleInstance,FString& Error) const;
+    bool AssessNativeTacticalDefinition(const FOGResolvedCombatAction& Action,const FOGNativeAbilityDefinition& Definition,
+        FOGNativeTacticalAssessment& Out,FString& Error) const;
+    bool ApplyNativeDamageWithRules(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,
+        const FOGEntityId& Target,const FOGLargeNumber& Amount,EOGBaseDamageType Type,const FOGRulePriority& Priority,
+        FString& Error,bool bPeriodic=false,FOGLargeNumber* ExactHpLoss=nullptr,bool bAuthoredHpLoss=false,
+        const FOGContentId& IncomingEffect=FOGContentId());
     bool RecordNativeRuleResolution(const FOGResolvedCombatAction& Action,const FOGEntityId& Target,
         const FOGEntityId& RuleInstance,const FOGContentId& IncomingEffect,const FOGLargeNumber& Before,
         const FOGLargeNumber& After,bool Healing,FString& Error);
@@ -588,6 +594,7 @@ private:
     bool ValidateMechanismStateClosure(FString& Error) const;
     FOGLegacyLuminousCombatState& LegacyLuminousState();
     const FOGLegacyLuminousCombatState& LegacyLuminousState() const;
+    bool AssessLuminousTacticalAction(const FOGResolvedCombatAction& Action,FOGNativeTacticalAssessment& Out,FString& Error) const;
     bool IsLuminousBloodStatusEligible(const FOGEntityId& AttackerId,const FOGEntityId& TargetId,
         const FOGContentId& StatusFamily) const;
     bool IsLuminousRevivalEligible(const FOGEntityId& RestoringId,const FOGEntityId& TargetId,bool bAlly) const;

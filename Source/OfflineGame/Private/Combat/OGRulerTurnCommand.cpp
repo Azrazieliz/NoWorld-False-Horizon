@@ -86,6 +86,13 @@ bool UOGRulerTurnCommand::ValidateDefinition_Implementation(FString& Error) cons
 
 void UOGRulerTurnCommand::CollectRecipientStackEffects(TArray<FOGDefinitionReference>& Out) const
 {
+    TArray<FOGContentId> Conditions;
+    for (const auto& Packet:DamagePackets) Packet.Condition.CollectEffectReferences(Conditions);
+    for (const auto& Id:Conditions)
+        if (!Out.ContainsByPredicate([&](const auto& Ref){return Ref.System==TEXT("effect") && Ref.Id==Id;}))
+        {
+            FOGDefinitionReference Ref; Ref.System=TEXT("effect"); Ref.Id=Id; Out.Add(Ref);
+        }
     for (const auto& Packet:DamagePackets) for (const auto& Scale:Packet.Scaling)
         if (Scale.Stat==EOGNativeScaleStat::TargetExactEffectStacks &&
             !Out.ContainsByPredicate([&](const auto& Ref){return Ref.System==TEXT("effect") && Ref.Id==Scale.EffectStackTypeId;}))
@@ -290,6 +297,9 @@ bool FOGTurnBattle::ApplyRulerFieldAttack(const UOGRulerTurnCommand& Definition,
         {
             const auto* Target = FindUnit(Id);
             if (!Target || !Target->IsLivingFieldTarget()) continue;
+            bool Eligible=false;
+            if (!EvaluateNativeMechanicalCondition(Packet.Condition,PowerSource,*Target,Eligible,Error)) return false;
+            if (!Eligible) continue;
             FNativeWideRates DefenderRates;
             FOGCombatStats Defender;
             FOGLargeNumber Amount;
@@ -311,8 +321,10 @@ bool FOGTurnBattle::ApplyRulerFieldAttack(const UOGRulerTurnCommand& Definition,
             const auto Hit = FOGCombatMath::ResolveDamage(Request, Attacker, Defender, Rng, WideBonuses);
             if (!Hit.bExactArithmeticValid)
             { Error=TEXT("Exact damage settlement is not representable."); return false; }
-            if (!Hit.TotalDamage.IsZero() && !ApplyDamageMutating(PowerSource.UnitEntityId, Id, Hit.TotalDamage,
-                Definition.DefinitionId, Error)) return false;
+            FOGResolvedCombatAction Command;
+            Command.SourceUnitId=PowerSource.UnitEntityId; Command.SkillId=Definition.DefinitionId; Command.TargetUnitIds.Add(Id);
+            if (!Hit.TotalDamage.IsZero() && !ApplyNativeDamageWithRules(Command,PowerSource,Id,Hit.TotalDamage,
+                Request.DamageType,Packet.RulePriority,Error)) return false;
         }
     }
     return true;

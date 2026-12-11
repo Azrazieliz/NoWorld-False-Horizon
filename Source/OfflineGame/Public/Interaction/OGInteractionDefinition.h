@@ -58,6 +58,8 @@ struct OFFLINEGAME_API FOGInteractionNativeNode
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGInteractionNativeTrack> Tracks;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGInteractionNativePlacement> Placements;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGInteractionNativeStateChange> StateChanges;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(MultiLine=true)) FString ConditionJson=TEXT("{\"constant\":true}");
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGInteractionRoleRequirement> PhysicalRequirements;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FName EnvironmentAnchorTag;
 };
 

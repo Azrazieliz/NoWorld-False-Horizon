@@ -25,7 +25,7 @@ enum class EOGNativeDispelSelection : uint8 { Any, Beneficial, Harmful };
 UENUM(BlueprintType)
 enum class EOGNativeRuleResponse : uint8 { PreventEffect, PreventDamage, MultiplyDamage, DamageBecomesHealing };
 UENUM(BlueprintType)
-enum class EOGNativeRuleDamageScope : uint8 { Physical, TrueDamage, AllExplicit };
+enum class EOGNativeRuleDamageScope : uint8 { Physical, TrueDamage, AllExplicit, AuthoredHpLoss };
 
 /** An authored conflict claim carried by a real active effect instance. Its
  * priority is the effect's existing Authority/specificity/Rank priority. */

@@ -56,6 +56,12 @@ public:
     UOGEquipmentBehaviorDefinition() { System=TEXT("equipment_behavior"); }
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId ObjectId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString OriginalSourceReference;
+    /** Optional body/role/environment compatibility beyond the exact installed
+     * slot rule. Empty adds no requirement; anatomy is never inferred by name. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString AttachmentRequirementsJson;
+    /** A physically retained item can temporarily lose its actual functions
+     * without being deleted, transferred or silently repaired. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString ContinuingUseRequirementsJson;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGEquipmentFunction> Functions;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGEquipmentPracticeRule> PracticeRules;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;

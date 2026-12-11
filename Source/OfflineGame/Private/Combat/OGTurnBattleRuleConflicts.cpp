@@ -18,7 +18,7 @@ bool Outranks(const FOGNativeEffectDefinition& Candidate,const FOGEntityId& Cand
 bool FOGTurnBattle::ResolveNativeDamageRules(const FOGCombatUnitState& Source,const FOGCombatUnitState& Target,
     const FOGContentId& Skill,EOGBaseDamageType Type,const FOGRulePriority& Incoming,
     const FOGLargeNumber& Amount,FOGLargeNumber& Resolved,bool& ConvertsToHealing,
-    FOGEntityId& RuleInstance,FString& Error) const
+    FOGEntityId& RuleInstance,FString& Error,bool bAuthoredHpLoss) const
 {
     Resolved=Amount; ConvertsToHealing=false; RuleInstance={};
     FOGRulePriority Attack=Incoming;
@@ -31,10 +31,13 @@ bool FOGTurnBattle::ResolveNativeDamageRules(const FOGCombatUnitState& Source,co
         for (int32 Index=0;Index<Definition.Rules.Num();++Index)
         {
             const auto& Rule=Definition.Rules[Index];
+            const bool MatchesDamage=Rule.DamageScope==EOGNativeRuleDamageScope::AllExplicit ||
+                (bAuthoredHpLoss?Rule.DamageScope==EOGNativeRuleDamageScope::AuthoredHpLoss:
+                    (Rule.DamageScope==EOGNativeRuleDamageScope::Physical && Type==EOGBaseDamageType::Physical) ||
+                    (Rule.DamageScope==EOGNativeRuleDamageScope::TrueDamage && Type==EOGBaseDamageType::TrueDamage));
             if (Rule.Response==EOGNativeRuleResponse::PreventEffect ||
                 (!Rule.IncomingSkills.IsEmpty() && !Rule.IncomingSkills.Contains(Skill)) ||
-                (Rule.DamageScope==EOGNativeRuleDamageScope::Physical && Type!=EOGBaseDamageType::Physical) ||
-                (Rule.DamageScope==EOGNativeRuleDamageScope::TrueDamage && Type!=EOGBaseDamageType::TrueDamage)) continue;
+                !MatchesDamage) continue;
             bool Eligible=false;
             if (!EvaluateNativeMechanicalCondition(Rule.Condition,Source,Target,Eligible,Error)) return false;
             if (Eligible && Outranks(Definition,InstanceId,Index,Selected,RuleInstance,SelectedRule))
@@ -61,6 +64,22 @@ bool FOGTurnBattle::ResolveNativeDamageRules(const FOGCombatUnitState& Source,co
     if (!Resolved.HasValidExactEncoding() || Resolved.GetSign()<0)
     { Error=TEXT("Authored Authority response cannot produce a representable magnitude."); return false; }
     return true;
+}
+
+bool FOGTurnBattle::ApplyNativeDamageWithRules(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,
+    const FOGEntityId& TargetId,const FOGLargeNumber& Amount,EOGBaseDamageType Type,const FOGRulePriority& Priority,
+    FString& Error,bool bPeriodic,FOGLargeNumber* ExactHpLoss,bool bAuthoredHpLoss,const FOGContentId& IncomingEffect)
+{
+    if (ExactHpLoss) *ExactHpLoss={};
+    const auto* Target=FindUnit(TargetId);
+    if (!Target || Source.UnitEntityId!=Action.SourceUnitId || !Amount.HasValidExactEncoding() || Amount.GetSign()<0)
+    { Error=TEXT("A native rule consequence requires its actual source, recipient and exact nonnegative packet."); return false; }
+    FOGLargeNumber Consequence; bool Healing=false; FOGEntityId RuleInstance;
+    if (!ResolveNativeDamageRules(Source,*Target,Action.SkillId,Type,Priority,Amount,Consequence,Healing,RuleInstance,Error,bAuthoredHpLoss)) return false;
+    if (RuleInstance.IsValid() && !RecordNativeRuleResolution(Action,TargetId,RuleInstance,IncomingEffect,Amount,Consequence,Healing,Error)) return false;
+    if (Consequence.IsZero()) return true;
+    return Healing?ApplyHealingMutating(Source.UnitEntityId,TargetId,Consequence,Action.SkillId,Error):
+        ApplyDamageMutating(Source.UnitEntityId,TargetId,Consequence,Action.SkillId,Error,bPeriodic,ExactHpLoss);
 }
 
 bool FOGTurnBattle::ResolveNativeEffectRules(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Target,
@@ -112,7 +131,7 @@ bool FOGTurnBattle::RecordNativeRuleResolution(const FOGResolvedCombatAction& Ac
     const auto* DomainRule=Contextual?Contextual->FindByPredicate([&](const auto& I){return I.InstanceId==RuleInstance;}):nullptr;
     if (!Instance && !DomainRule) { Error=TEXT("The winning rule instance is no longer present."); return false; }
     auto Data=MakeShared<FJsonObject>();
-    Data->SetStringField(TEXT("action_id"),Action.ActionId.ToString());
+    if (Action.ActionId.IsValid()) Data->SetStringField(TEXT("action_id"),Action.ActionId.ToString());
     Data->SetStringField(TEXT("rule_instance"),RuleInstance.ToString());
     Data->SetStringField(TEXT("rule_effect"),(Instance?Instance->EffectId:DomainRule->Definition.Effect.EffectId).ToString());
     if (DomainRule)

@@ -1,6 +1,7 @@
 #include "Runtime/OGFoundationCharacterRuntime.h"
 #include "World/OGItemDurabilityState.h"
 #include "World/OGPhysicalItemStack.h"
+#include "World/OGInventoryEquipmentService.h"
 #include "Combat/OGCombatVitalityService.h"
 
 #include "Misc/ScopeExit.h"
@@ -149,6 +150,15 @@ bool FOGFoundationCharacterRuntime::ProjectPhysicalState(const FOGFoundationChar
         !Store.ListEquipmentProficienciesByOwner(P.Context.EntityId, P.Proficiencies, Error) ||
         !Store.TryReadEntityTranscendenceState(P.Context.EntityId,P.bHasTranscendence,P.Transcendence,Error) ||
         !Store.TryReadProtagonistWorldManifestationState(P.Context.EntityId,P.bHasWorldManifestation,P.WorldManifestation,Error)) return false;
+    // Both object practice and actual combat use carry causal receipts. Every
+    // downstream body, action and equipment query consumes the verified row.
+    for (auto& Proficiency:P.Proficiencies)
+    {
+        FOGEquipmentProficiencyRecord Verified;
+        if (!FOGInventoryEquipmentService(Store).ReadVerifiedProficiency(P.Context.EntityId,
+            Proficiency.ProficiencyId,Found,Verified,Error) || !Found) return false;
+        Proficiency=MoveTemp(Verified);
+    }
     if (P.bHasManifestation &&
         (!Store.ListManifestationRouteNodes(P.Context.EntityId,P.Routes,Error) ||
          !Store.ListManifestationForms(P.Context.EntityId,P.Forms,Error) ||
@@ -446,7 +456,7 @@ bool FOGFoundationCharacterRuntime::AcquireItem(const FOGFoundationCharacterCont
 }
 bool FOGFoundationCharacterRuntime::Equip(const FOGFoundationCharacterContext& C,
     const FOGContentId& Slot, const FOGEntityId& ItemId,
-    const FOGEquipmentSlotValidator& Validator, FString& Error)
+    const FOGEquipmentSlotValidator& Validator, FString& Error,TOptional<int64> WorldTick)
 {
     FOGFoundationCharacterContext R;
     if (!Resolve(C, R, 0, Error)) return false;
@@ -469,7 +479,7 @@ bool FOGFoundationCharacterRuntime::Equip(const FOGFoundationCharacterContext& C
     if (!Guard(R.EntityId, Slot, Item, Error)) return false;
     if (!Store.BeginTransaction(Error)) return false;
     // A generic equip request must not silently detach another wearer's item.
-    return Finish(Store, FOGInventoryEquipmentService(Store).EquipItem(R.EntityId, Slot, ItemId, Guard, Error), Error);
+    return Finish(Store, FOGInventoryEquipmentService(Store).EquipItem(R.EntityId, Slot, ItemId, Guard, Error,WorldTick), Error);
 }
 bool FOGFoundationCharacterRuntime::Unequip(const FOGFoundationCharacterContext& C,
     const FOGContentId& Slot, FString& Error)

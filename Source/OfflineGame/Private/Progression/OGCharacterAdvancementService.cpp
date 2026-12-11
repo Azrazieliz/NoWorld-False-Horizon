@@ -352,26 +352,25 @@ bool FOGCharacterAdvancementService::Execute(const FOGCharacterAdvancementReques
             if (!FOGHigherOrderProgressionService(Store,Host).CommitValidatedTranscendence(Next,Error)) return false;
             Outcome->SetStringField(TEXT("kind"),TEXT("transcendence")); Outcome->SetStringField(TEXT("grade_id"),Op.Id.ToString());
         }
-        else if (Op.Kind==EOGCharacterAdvancementOperation::WorldFantasm)
-        {
-            bool Found=false; FOGManifestationWorldFantasmStateRecord Next;
-            if (!Store.TryReadManifestationWorldFantasmState(Request.SubjectId,Found,Next,Error)) return false;
-            if (!Found) { Error=TEXT("World Fantasm expression evolves the actual MR acquisition; it cannot substitute for that acquisition."); return false; }
-            TSharedPtr<FJsonObject> State;
-            if (!MergeState(Next.EvolutionStateJson,Op.StatePatchJson,State,Error)) return false;
-            RecordProvenance(State,Rule->DefinitionId,Request.SourceEventId,Request.RequestId,Tick);
-            Next.GradeId=Op.Id; Next.ExpressionProfileId=Op.NativeDefinition.Id; Next.UpdatedWorldTick=Tick; Next.EvolutionStateJson=Write(State);
-            if (!FOGHigherOrderProgressionService(Store,Host).UnlockOrEvolveWorldFantasm(Next,Error)) return false;
-            Outcome->SetStringField(TEXT("kind"),TEXT("world_fantasm")); Outcome->SetStringField(TEXT("expression_profile_id"),Next.ExpressionProfileId.ToString());
-        }
-        else if (Op.Kind==EOGCharacterAdvancementOperation::PersonalWorld)
+        else if (Op.Kind==EOGCharacterAdvancementOperation::PersonalWorld || Op.Kind==EOGCharacterAdvancementOperation::WorldFantasm)
         {
             TSharedPtr<FJsonObject> Composition;
-            if (!FOGPersonalWorldSynthesisService::Apply(Store,Host,Request,Op.NativeDefinition.Id,
-                QualificationId,OperationReceipt,Tick,Composition,Error)) return false;
-            Outcome->SetStringField(TEXT("kind"),TEXT("personal_world")); Outcome->SetObjectField(TEXT("composition"),Composition);
-            // Later operations may immediately query the evolved constitution.
-            // Retain this actual composition before those consumers read it.
+            if (Op.Kind==EOGCharacterAdvancementOperation::PersonalWorld)
+            {
+                if (!FOGPersonalWorldSynthesisService::Apply(Store,Host,Request,Op.NativeDefinition.Id,
+                    QualificationId,OperationReceipt,Tick,Composition,Error)) return false;
+                Outcome->SetStringField(TEXT("kind"),TEXT("personal_world"));
+            }
+            else
+            {
+                if (!FOGPersonalWorldSynthesisService::ApplyFantasm(Store,Host,Request,Op.Id,Op.NativeDefinition.Id,Op.StatePatchJson,
+                    QualificationId,OperationReceipt,Tick,Composition,Error)) return false;
+                Outcome->SetStringField(TEXT("kind"),TEXT("world_fantasm"));
+                Outcome->SetStringField(TEXT("expression_profile_id"),Op.NativeDefinition.Id.ToString());
+            }
+            Outcome->SetObjectField(TEXT("composition"),Composition);
+            // Both native battle opening and subsequent constitution operations
+            // consume the exact committed expression within this transaction.
             auto Receipt=SerializeRequest(Request); Receipt->SetStringField(TEXT("source_event_id"),QualificationId.ToString());
             Receipt->SetStringField(TEXT("root_cause_event_id"),Root.ToString());
             TArray<TSharedPtr<FJsonValue>> PersonalOperations; PersonalOperations.Add(MakeShared<FJsonValueObject>(Outcome));

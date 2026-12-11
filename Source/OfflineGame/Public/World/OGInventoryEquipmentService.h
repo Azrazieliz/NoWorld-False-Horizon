@@ -49,7 +49,7 @@ public:
         const FOGContentId& SlotId,
         const FOGEntityId& ItemId,
         const FOGEquipmentSlotValidator& SlotValidator,
-        FString& OutError);
+        FString& OutError,TOptional<int64> WorldTick={});
 
     /** Checks explicitly linked authored practice without re-evaluating old packages. */
     bool ReadVerifiedProficiency(const FOGEntityId& Owner, const FOGContentId& Id,

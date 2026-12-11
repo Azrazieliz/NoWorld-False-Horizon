@@ -3,6 +3,7 @@
 #include "Persistence/OGWorldStore.h"
 #include "World/OGWorldSimulationReceiver.h"
 #include "World/OGIndividualAutonomyService.h"
+#include "World/OGStrategicRuleExecution.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
@@ -256,7 +257,8 @@ FOGSystemicInteractionRuntime::FOGSystemicInteractionRuntime(IOGWorldStore& InSt
     : Store(InStore), RulerId(InRuler), Characters(InStore), OptionalAssets(InStore, OptionalPackageHost), BoundPackageHost(OptionalPackageHost) {}
 FOGSystemicInteractionRuntime::~FOGSystemicInteractionRuntime()
 {
-    if (bActive) { FString Ignored; Exit(FName(TEXT("runtime_teardown")), LastWorldTick, Ignored); }
+    if (bActive) { FString Ignored; Suspend(FName(TEXT("runtime_teardown")), LastWorldTick, Ignored); }
+    ReleaseLiveSession();
 }
 
 const FOGInteractionActionNode* FOGSystemicInteractionRuntime::FindNode(FName Id) const
@@ -269,9 +271,14 @@ TArray<FName> FOGSystemicInteractionRuntime::GetAvailableActions() const
     TArray<FName> Result;
     if (!bActive) return Result;
     const FName Previous = CurrentNode.IsNone() ? LastCompletedNode : CurrentNode;
-    if (Previous.IsNone()) { Result.Add(Graph.StartNode); return Result; }
-    if (const auto* Node = FindNode(Previous))
+    if (Previous.IsNone()) Result.Add(Graph.StartNode);
+    else if (const auto* Node = FindNode(Previous))
         for (const FName Next : Node->NextNodes) Result.AddUnique(Next);
+    Result.RemoveAll([&](FName Id)
+    {
+        const auto* Node=FindNode(Id); bool Available=false; FString Error;
+        return !Node || !EvaluateActionRequirements(*Node,LastWorldTick,Available,Error) || !Available;
+    });
     return Result;
 }
 
@@ -316,6 +323,14 @@ bool FOGSystemicInteractionRuntime::Enter(const FOGInteractionEntry& Request,
             return FailSystemicInteraction(Error, TEXT("Graph nodes require unique IDs, action IDs and finite positive durations."));
         NodeIds.Add(Node.NodeId);
         if (!ValidatePatches(Node.Consequences, Request.Participants, Error)) return false;
+        if (!FOGStrategicRuleExecution::ValidatePredicate(Node.ConditionJson,Error)) return false;
+        TSet<FName> RequirementRoles;
+        for (const auto& Requirement:Node.PhysicalRequirements)
+        {
+            if (!Requirement.Validate(Error) || !UniqueRole(Request.Participants,Requirement.Role) || RequirementRoles.Contains(Requirement.Role))
+            { if (Error.IsEmpty()) Error=TEXT("Physical requirements must bind distinct actual participant roles."); return false; }
+            RequirementRoles.Add(Requirement.Role);
+        }
         TSet<FName> PlacedRoles;
         for (const auto& Placement : Node.RolePlacements)
         {
@@ -344,6 +359,7 @@ bool FOGSystemicInteractionRuntime::Enter(const FOGInteractionEntry& Request,
         if (!NodeIds.Contains(Next)) return FailSystemicInteraction(Error, TEXT("Graph transition references a missing node."));
     LastWorldTick = Tick;
     Entry = Request; Graph = Definition; SessionId = FOGEntityId::NewId();
+    SessionFrontier={}; SessionJournalSequence=-1; ActionOccurrence=0;
     CurrentNode = NAME_None; LastCompletedNode = NAME_None;
     Elapsed = 0; Pacing = 1; bCompletionRefreshPending = false; LastPresentationError.Reset(); Sequence.Reset(); Participants.Reset(); Restore.Reset();
     for (const auto& Binding : Entry.Participants)
@@ -351,17 +367,20 @@ bool FOGSystemicInteractionRuntime::Enter(const FOGInteractionEntry& Request,
         FOGInteractionParticipantState State; State.Binding = Binding;
         Participants.Add(MoveTemp(State));
     }
-    if (!RefreshCharacters(Error)) { Participants.Reset(); return false; }
-    const auto* Start=FindNode(Graph.StartNode);
-    if (!Start || !ValidateSynchronizedSourceRoles(*Start,Participants,Error) ||
-        !SolveStaging(Entry.PreferredLocation, Start, Error))
+    if (!RefreshCharacters(Error) || !ValidateActualParticipants(Error)) { Participants.Reset(); return false; }
+    const bool Recovering=PendingRecovery.IsValid();
+    if (Recovering && !RestoreSavedCursor(PendingRecovery,Error)) { Participants.Reset(); return false; }
+    const auto* Start=FindNode(Recovering?CurrentNode:Graph.StartNode);
+    bool Available=false;
+    if ((!Recovering && !Start) || (Start && (!EvaluateActionRequirements(*Start,Tick,Available,Error) || !Available ||
+        !ValidateSynchronizedSourceRoles(*Start,Participants,Error))) || !SolveStaging(Entry.PreferredLocation,Start,Error))
+    { if (Error.IsEmpty()) Error=TEXT("This action's physical requirements are not currently satisfied."); Participants.Reset(); return false; }
+    if (Start && Presentation && !Presentation->PrepareActionPresentation(*Start,Participants,Entry.bPrivacyPresentation,Error))
     { Participants.Reset(); return false; }
-    if (Presentation && !Presentation->PrepareActionPresentation(*Start,Participants,
-        Entry.bPrivacyPresentation,Error))
-    { Participants.Reset(); return false; }
-    // Persist entry before touching ordinary movement/camera state.
-    if (!CommitEvent(FName(TEXT("interaction.entered")), Entry.Context, Tick, nullptr, Error))
-    { Participants.Reset(); return false; }
+    if (!ClaimLiveSession(Error)) { Participants.Reset(); return false; }
+    // Admission/resumption and role claims precede native control changes.
+    if (!CommitEvent(Recovering?FName(TEXT("interaction.resumed")):FName(TEXT("interaction.entered")),Entry.Context,Tick,nullptr,Error))
+    { ReleaseLiveSession(); Participants.Reset(); return false; }
     for (auto& Participant : Participants) if (auto* Actor = Participant.Binding.Actor.Get())
     {
         FActorRestore Saved;
@@ -389,7 +408,8 @@ bool FOGSystemicInteractionRuntime::Enter(const FOGInteractionEntry& Request,
     }
     bActive = true;
     SetPrivacyPresentation(Entry.bPrivacyPresentation);
-    if (!StartNode(Graph.StartNode, Error)) { FString Ignored; Exit(FName(TEXT("entry_failed")), Tick, Ignored); return false; }
+    if (Start && !StartNode(Start->NodeId,Error,Recovering))
+    { FString Ignored; if (Recovering) Suspend(TEXT("source_recovery_waits"),Tick,Ignored); else Exit(TEXT("entry_failed"),Tick,Ignored); return false; }
     return true;
 }
 
@@ -609,13 +629,16 @@ bool FOGSystemicInteractionRuntime::SetSequence(const TArray<FName>& Requested, 
             return FailSystemicInteraction(Error, TEXT("Requested contextual transition is absent from the graph."));
         Previous = Id;
     }
-    if (CurrentNode.IsNone() && !Requested.IsEmpty())
+    const auto Before=Sequence;
+    Sequence=Requested;
+    if (CurrentNode.IsNone() && !Sequence.IsEmpty())
     {
-        if (!StartNode(Requested[0], Error)) return false;
-        Sequence = Requested;
-        Sequence.RemoveAt(0);
+        const auto Next=Sequence[0]; Sequence.RemoveAt(0);
+        if (!StartNode(Next,Error)) { Sequence=Before; return false; }
+        return true;
     }
-    else Sequence = Requested;
+    if (!CommitEvent(TEXT("interaction.sequence_changed"),TEXT("player_sequence"),LastWorldTick,nullptr,Error))
+    { Sequence=Before; return false; }
     return true;
 }
 
@@ -625,7 +648,7 @@ bool FOGSystemicInteractionRuntime::SelectAction(FName Id, FString& Error)
     TArray<FName> Requested; Requested.Add(Id); return SetSequence(Requested, Error);
 }
 
-bool FOGSystemicInteractionRuntime::StartNode(FName Id, FString& Error)
+bool FOGSystemicInteractionRuntime::StartNode(FName Id,FString& Error,bool RestoreOccurrence)
 {
     const auto* Node = FindNode(Id);
     if (!Node) return false;
@@ -639,26 +662,38 @@ bool FOGSystemicInteractionRuntime::StartNode(FName Id, FString& Error)
         bool Found=false; FOGCharacterManifestationRecord Current;
         if (!ValidateParticipantContinuity(Store,Participant,LastWorldTick,Found,Current,Error)) return false;
     }
-    if (!RefreshCharacters(Error) || !ValidateSynchronizedSourceRoles(*Node,Participants,Error)) return false;
+    bool Available=false;
+    if (!ValidateActualParticipants(Error) || !RefreshCharacters(Error) ||
+        !EvaluateActionRequirements(*Node,LastWorldTick,Available,Error) || !Available ||
+        !ValidateSynchronizedSourceRoles(*Node,Participants,Error))
+    { if (Error.IsEmpty()) Error=TEXT("This action's physical requirements are not currently satisfied."); return false; }
     const auto PreviousParticipants=Participants;
     if (!SolveStaging(Entry.PreferredLocation,Node,Error)) return false;
     if (Presentation && !Presentation->PrepareActionPresentation(*Node,Participants,Entry.bPrivacyPresentation,Error))
     { Participants=PreviousParticipants; return false; }
+    if (!RestoreOccurrence && ActionOccurrence==MAX_int64)
+        return FailSystemicInteraction(Error,TEXT("Interaction action occurrence is exhausted."));
     const FName PreviousNode=CurrentNode; const double PreviousElapsed=Elapsed;
+    const int64 PreviousOccurrence=ActionOccurrence;
     TArray<FTransform> Before;
     for (const auto& Participant:Participants)
         Before.Add(Participant.Binding.Actor.IsValid()?Participant.Binding.Actor->GetActorTransform():FTransform::Identity);
-    bCompletionRefreshPending=false; CurrentNode=Id; Elapsed=0; LastPresentationError.Reset();
+    bCompletionRefreshPending=false; CurrentNode=Id;
+    if (!RestoreOccurrence) { Elapsed=0; ++ActionOccurrence; }
+    LastPresentationError.Reset();
     for (const auto& Participant:Participants) if (auto* Actor=Participant.Binding.Actor.Get())
         Actor->SetActorTransform(Participant.StagingTransform,false,nullptr,ETeleportType::TeleportPhysics);
     UpdatePresentation(*Node);
-    if (!LastPresentationError.IsEmpty())
+    const bool Ready=LastPresentationError.IsEmpty() && (!RestoreOccurrence || !Presentation ||
+        Presentation->AdvanceActionPresentation(*Node,Participants,Elapsed,Entry.bPrivacyPresentation,Error));
+    if (!Ready || (!RestoreOccurrence && !CommitEvent(TEXT("interaction.action_started"),Id,LastWorldTick,nullptr,Error)))
     {
-        Error=LastPresentationError; StopActionPresentation();
+        if (!LastPresentationError.IsEmpty()) Error=LastPresentationError;
+        StopActionPresentation();
         for (int32 I=0;I<Participants.Num();++I)
             if (auto* Actor=Participants[I].Binding.Actor.Get())
                 Actor->SetActorTransform(Before[I],false,nullptr,ETeleportType::TeleportPhysics);
-        Participants=PreviousParticipants; CurrentNode=PreviousNode; Elapsed=PreviousElapsed; return false;
+        Participants=PreviousParticipants; CurrentNode=PreviousNode; Elapsed=PreviousElapsed; ActionOccurrence=PreviousOccurrence; return false;
     }
     return true;
 }
@@ -666,7 +701,9 @@ bool FOGSystemicInteractionRuntime::StartNode(FName Id, FString& Error)
 bool FOGSystemicInteractionRuntime::SetPacing(double Rate, FString& Error)
 {
     if (!bActive || !FMath::IsFinite(Rate) || Rate < 0) return FailSystemicInteraction(Error, TEXT("Pacing must be finite and nonnegative for an active interaction."));
-    Pacing = Rate;
+    const double Previous=Pacing; Pacing=Rate;
+    if (!CommitEvent(TEXT("interaction.pacing_changed"),TEXT("player_pacing"),LastWorldTick,nullptr,Error))
+    { Pacing=Previous; return false; }
     for (const auto& Pair : PlayedMontages)
         if (auto* Character = Cast<ACharacter>(Pair.Key.Get()))
             if (auto* Montage = Cast<UAnimMontage>(Pair.Value.Get()))
@@ -684,6 +721,7 @@ bool FOGSystemicInteractionRuntime::Advance(double Delta, int64 Tick, FString& E
     if (!FMath::IsFinite(Delta) || Delta < 0 || Tick < 0 || Tick < LastWorldTick) return FailSystemicInteraction(Error, TEXT("Invalid frame duration or backward canonical tick."));
     LastWorldTick = Tick;
     if (!LastPresentationError.IsEmpty()) { Error=LastPresentationError; return false; }
+    if (!ValidateActualParticipants(Error)) return false;
     for (const auto& Saved : Restore)
         if (!Saved.Actor.IsValid()) return Exit(FName(TEXT("participant_unloaded")), Tick, Error);
     if (bCompletionRefreshPending)
@@ -693,8 +731,8 @@ bool FOGSystemicInteractionRuntime::Advance(double Delta, int64 Tick, FString& E
     }
     if (CurrentNode.IsNone() && !Sequence.IsEmpty())
     {
-        if (!StartNode(Sequence[0], Error)) return false;
-        Sequence.RemoveAt(0);
+        const auto Next=Sequence[0]; Sequence.RemoveAt(0);
+        if (!StartNode(Next,Error)) { Sequence.Insert(Next,0); return false; }
         // This call recovers a previously failed transition only; its frame
         // duration must not be charged to a newly started action.
         return true;
@@ -703,6 +741,14 @@ bool FOGSystemicInteractionRuntime::Advance(double Delta, int64 Tick, FString& E
     if (CurrentNode.IsNone()) return true;
     const auto* Node = FindNode(CurrentNode);
     if (!Node) return FailSystemicInteraction(Error, TEXT("Current action no longer exists."));
+    for (const auto& Participant:Participants)
+    {
+        bool Found=false; FOGCharacterManifestationRecord Current;
+        if (!ValidateParticipantContinuity(Store,Participant,Tick,Found,Current,Error)) return false;
+    }
+    bool Available=false;
+    if (!EvaluateActionRequirements(*Node,Tick,Available,Error) || !Available)
+    { if (Error.IsEmpty()) Error=TEXT("An action participant's authored physical/context requirements changed."); return false; }
     const double Progress = Delta * Pacing;
     if (!FMath::IsFinite(Progress)) return FailSystemicInteraction(Error, TEXT("Pacing duration overflow."));
     // At most one completion per call. Surplus duration is discarded; the host
@@ -720,9 +766,8 @@ bool FOGSystemicInteractionRuntime::Advance(double Delta, int64 Tick, FString& E
     bCompletionRefreshPending = false;
     if (!Sequence.IsEmpty())
     {
-        const FName Next = Sequence[0];
-        if (!StartNode(Next, Error)) return false;
-        Sequence.RemoveAt(0);
+        const FName Next = Sequence[0]; Sequence.RemoveAt(0);
+        if (!StartNode(Next,Error)) { Sequence.Insert(Next,0); return false; }
     }
     return true;
 }
@@ -984,13 +1029,21 @@ bool FOGSystemicInteractionRuntime::ApplyStatePatches(const FOGInteractionAuthor
 bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 Tick,
     const FOGInteractionAuthoredConsequences* Consequences, FString& Error)
 {
-    if (bCommittingEvent || Store.IsWriteTransactionActive())
-        return FailSystemicInteraction(Error, TEXT("An interaction event must own its canonical transaction."));
+    if (bCommittingEvent || Store.IsWriteTransactionActive() || Tick<0 || Tick<LastWorldTick)
+        return FailSystemicInteraction(Error, TEXT("An interaction event must own its canonical transaction and current World clock."));
     TGuardValue<bool> CommitGuard(bCommittingEvent, true);
     if (!Store.BeginTransaction(Error)) return false;
     auto Abort = [&]() { FString RollbackError; if (!Store.RollbackTransaction(RollbackError)) Error += TEXT("; rollback: ") + RollbackError; return false; };
     if (Consequences && !ValidatePatches(*Consequences, Entry.Participants, Error)) return Abort();
     const bool bEntering = Type == TEXT("interaction.entered");
+    if (!ValidateSessionFrontier(bEntering,Error)) return Abort();
+    TSharedPtr<FJsonObject> PhysicalEvidence;
+    if (Consequences)
+    {
+        const auto* Node=FindNode(CurrentNode); bool Available=false;
+        if (!Node || !EvaluateActionRequirements(*Node,Tick,Available,Error,&PhysicalEvidence) || !Available)
+        { if (Error.IsEmpty()) Error=TEXT("The actual completion no longer satisfies its authored physical requirements."); return Abort(); }
+    }
     if (Consequences)
     {
         // A live staging session is not authority after save restoration or
@@ -1037,15 +1090,20 @@ bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 
         }
     }
     FOGWorldEvent Event;
-    Event.EventId = bEntering ? SessionId : FOGEntityId::NewId();
+    Event.EventId = bEntering ? SessionId : SessionEventId(SessionId,SessionJournalSequence+1);
     Event.EventType = Type; Event.WorldTick = Tick; Event.PrimaryEntity = RulerId;
     for (const auto& Participant : Participants) Event.RelatedEntities.Add(Participant.Binding.Character.EntityId);
     if ((bEntering || Consequences) && Entry.LocationId.IsValid())
         Event.RelatedEntities.AddUnique(Entry.LocationId);
     auto Payload = MakeShared<FJsonObject>();
     Payload->SetStringField(TEXT("session_id"), SessionId.ToString());
+    Payload->SetStringField(TEXT("journal_sequence_exact"),LexToString(SessionJournalSequence+1));
+    Payload->SetStringField(TEXT("action_occurrence_exact"),LexToString(ActionOccurrence));
+    Payload->SetStringField(TEXT("current_node"),CurrentNode.ToString());
+    Payload->SetNumberField(TEXT("elapsed_seconds"),Elapsed);
     if (Consequences) Payload->SetStringField(TEXT("entry_event_id"), SessionId.ToString());
     Payload->SetStringField(TEXT("graph_id"), Graph.GraphId.ToString());
+    Payload->SetStringField(TEXT("source_contract_hash"),Graph.SourceContractHash);
     if (!Graph.SourceRevision.IsEmpty())
         Payload->SetStringField(TEXT("graph_source_revision"), Graph.SourceRevision);
     Payload->SetStringField(TEXT("context"), Entry.Context.ToString());
@@ -1069,6 +1127,7 @@ bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 
         Bindings.Add(MakeShared<FJsonValueObject>(Binding));
     }
     Payload->SetArrayField(TEXT("participants"), Bindings);
+    if (PhysicalEvidence) Payload->SetObjectField(TEXT("physical_evidence"),PhysicalEvidence);
     TArray<FOGKnowledgeFactRecord> PreparedKnowledge;
     TArray<TSharedPtr<FJsonValue>> KnowledgeProofs;
     if (Consequences)
@@ -1129,8 +1188,10 @@ bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 
             if (!Store.UpsertWorldPresence(Record, Error)) return Abort();
         }
     }
-    if (!FOGIndividualAutonomyService(Store).ObserveReceipt(Event.EventId,Tick,Error,BoundPackageHost)) return Abort();
+    if (!FOGIndividualAutonomyService(Store).ObserveReceipt(Event.EventId,Tick,Error,BoundPackageHost) ||
+        !WriteSessionSnapshot(Event,Error)) return Abort();
     if (!Store.CommitTransaction(Error)) return Abort();
+    SessionFrontier=Event.EventId; ++SessionJournalSequence; LastWorldTick=Tick;
     return true;
 }
 
@@ -1218,6 +1279,7 @@ void FOGSystemicInteractionRuntime::RestoreGameplay(int64 Tick, FString& Error)
     // Presentation clears its actual optional clip/material references before residency leases.
     SessionAssets.Reset();
     OptionalAssets.ReleaseAll();
+    ReleaseLiveSession();
     bActive = false; CurrentNode = NAME_None; bCompletionRefreshPending = false; Sequence.Reset();
 }
 
@@ -1226,7 +1288,15 @@ bool FOGSystemicInteractionRuntime::Exit(FName Reason, int64 Tick, FString& Erro
     if (bCommittingEvent)
         return FailSystemicInteraction(Error, TEXT("Finish the canonical interaction event before exiting."));
     if (!bActive) return true;
-    bool Persisted = Tick >= LastWorldTick && Tick >= 0 && CommitEvent(FName(TEXT("interaction.exited")), Reason, Tick, nullptr, Error);
+    bool Persisted=false;
+    if (Tick>=LastWorldTick && Tick>=0)
+    {
+        FString Interrupted;
+        InterruptCurrentAction(Reason,Tick,Interrupted);
+        // Closing releases claims even when a participant disappeared after
+        // admission. It never completes the interrupted action's consequences.
+        Persisted=CommitEvent(FName(TEXT("interaction.exited")),Reason,Tick,nullptr,Error);
+    }
     if (Tick < 0 || Tick < LastWorldTick) Error = TEXT("Exit restored gameplay but canonical clock was unavailable or stale.");
     // Refresh actual consequences before returning actors to ordinary presentation.
     FString RefreshError;

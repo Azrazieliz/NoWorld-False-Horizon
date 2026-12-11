@@ -578,7 +578,12 @@ bool FOGTurnBattle::ProcessNativeEffectOwnerAction(const FOGEntityId& Owner,FStr
                 int32 Rank=10000;
                 if (!ResolveRankSuppressionMultiplier(Instance.SourceUnitId,Entry.Target,OGRankSuppressionChannels::Damage(),Rank,Error)) return false;
                 if (Rank!=10000) Amount=FOGLargeNumber::ScaleByBasisPoints(Amount,Rank);
-                if (!ApplyDamageMutating(Instance.SourceUnitId,Entry.Target,Amount,Instance.SourceSkillId,Error,true)) return false;
+                const auto* Source=FindUnit(Instance.SourceUnitId);
+                if (!Source) { Error=TEXT("Periodic consequence lost its real effect source."); return false; }
+                FOGResolvedCombatAction Tick; Tick.SourceUnitId=Source->UnitEntityId; Tick.SkillId=Instance.SourceSkillId;
+                Tick.TargetUnitIds.Add(Entry.Target);
+                if (!ApplyNativeDamageWithRules(Tick,*Source,Entry.Target,Amount,EOGBaseDamageType::Physical,
+                    D->Effect.RulePriority,Error,true,nullptr,true,Instance.EffectId)) return false;
             }
             else if (!ApplyHealingMutating(Instance.SourceUnitId,Entry.Target,Amount,Instance.SourceSkillId,Error)) return false;
             RecordNativeEffect(EOGCombatLogEventType::EffectTicked,Instance.SourceUnitId,Entry.Target,Instance.SourceSkillId,Instance,TEXT("owner_action_end"));
