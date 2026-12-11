@@ -101,6 +101,7 @@ bool FOGNativeEffectInstance::operator==(const FOGNativeEffectInstance& V) const
 {
     return InstanceId==V.InstanceId && EffectId==V.EffectId && SourceUnitId==V.SourceUnitId &&
         SourceSkillId==V.SourceSkillId && ClockUnitId==V.ClockUnitId && Stacks==V.Stacks &&
+        StackContributions==V.StackContributions && LegacyUnattributedStacks==V.LegacyUnattributedStacks &&
         RemainingActions==V.RemainingActions && AppliedAtOwnerAction==V.AppliedAtOwnerAction &&
         ExpiresAtWorldMilliseconds==V.ExpiresAtWorldMilliseconds && NextWorldTickMilliseconds==V.NextWorldTickMilliseconds &&
         WorldTickIntervalMilliseconds==V.WorldTickIntervalMilliseconds &&

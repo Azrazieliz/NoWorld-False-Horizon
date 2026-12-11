@@ -22,8 +22,8 @@ class DirectorScheduleHistoryTests(unittest.TestCase):
         self.start = ("schedule","event","template","scheduled",100,120,180,42,"{}")
         self.assertEqual(self.write(self.start), 1)
 
-    def write(self, row):
-        self.db.execute(self.sql, row)
+    def write(self, row, retiming_proof=False):
+        self.db.execute(self.sql, (*row, int(retiming_proof)))
         return self.db.execute("SELECT changes()").fetchone()[0]
 
     def modified(self, row, **fields):
@@ -37,7 +37,17 @@ class DirectorScheduleHistoryTests(unittest.TestCase):
         for changed in (dict(content="another"),dict(template=None),dict(eligible=90),dict(latest=190),dict(seed=43),dict(due=119)):
             self.assertEqual(self.write(self.modified(self.start, **changed)),0)
         self.assertEqual(self.db.execute("SELECT * FROM world_director_schedule").fetchone(), self.start)
-        self.assertEqual(self.write(self.modified(self.start, due=150, provenance='{"audit_reason":"delay"}')),1)
+        self.assertEqual(self.write(self.modified(self.start, due=150), retiming_proof=True),1)
+
+    def test_pending_raw_update_cannot_strip_execution_or_retime_without_receipt(self):
+        changed = self.modified(self.start, due=150)
+        self.assertEqual(self.write(changed), 0)
+        self.assertEqual(self.write(self.modified(self.start, provenance='{"forged":true}')), 0)
+        source = STORE.read_text().split("bool FOGSQLiteWorldStore::UpsertWorldDirectorSchedule(", 1)[1]
+        self.assertIn("TryReadWorldEvent(DelayReceiptId", source)
+        self.assertIn("Receipt.PrimaryEntity != Schedule.ScheduleId", source)
+        self.assertEqual(self.write(self.modified(changed, provenance='{"forged":true}'), retiming_proof=True), 0)
+        self.assertEqual(self.write(changed, retiming_proof=True), 1)
 
     def test_committed_lifecycle_and_receipt_inputs_are_immutable(self):
         self.assertEqual(self.write(self.modified(self.start,status="completed")),0)

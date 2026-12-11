@@ -252,6 +252,18 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
         { Error=TEXT("Exceptional vitality capacity is invalid."); return false; }
         if (FOGLargeNumber::Compare(I.BarrierRemaining,Cap)>0) I.BarrierRemaining=Cap;
     }
+    if (D.HasMergedSourceStacks())
+    {
+        const int32 Added=I.Stacks-PriorStacks;
+        if (Added>0)
+        {
+            FOGNativeEffectStackContribution Contribution;
+            Contribution.SourceUnitId=Action.SourceUnitId; Contribution.SourceSkillId=Action.SkillId;
+            Contribution.ActionId=Action.ActionId; Contribution.OperationIndex=OperationIndex;
+            Contribution.Stacks=Added; Contribution.ApplicationSequence=Log.GetNextSequence();
+            I.StackContributions.Add(MoveTemp(Contribution));
+        }
+    }
     if (New)
     {
         if (Target->NativeEffects.Num()>=OGStackedEffectArithmetic::MaximumInstancesPerTarget) { Error=TEXT("Native effect instance capacity exceeded; action rolled back."); return false; }
@@ -323,11 +335,23 @@ bool FOGTurnBattle::ExecuteNativeEffects(const FOGResolvedCombatAction& Action,b
                 for (const auto& I:Target->NativeEffects)
                 {
                     const auto* D=NativeEffectDefinitions.Find(I.EffectId);
-                    if (!D || !D->bDispellable || (Op.bOnlyOwnSource && I.SourceUnitId!=Action.SourceUnitId) ||
+                    if (!D || !D->bDispellable ||
                         (Op.Operation==EOGNativeEffectOperation::DispelEffect?I.EffectId!=Op.Id:D->Effect.FamilyId!=Op.Id) ||
                         (Op.DispelSelection==EOGNativeDispelSelection::Beneficial && !D->bBeneficial) ||
                         (Op.DispelSelection==EOGNativeDispelSelection::Harmful && D->bBeneficial) ||
                         FOGRulePriority::Compare(Op.RemovalPriority,D->Effect.RulePriority)<0) continue;
+                    if (Op.bOnlyOwnSource)
+                    {
+                        if (D->HasMergedSourceStacks())
+                        {
+                            // Whole-instance dispel cannot delete someone else's
+                            // stacks or guess a policy for partial mixed removal.
+                            if (I.LegacyUnattributedStacks!=0 || I.StackContributions.IsEmpty() ||
+                                I.StackContributions.ContainsByPredicate([&](const auto& Contribution)
+                                { return Contribution.SourceUnitId!=Action.SourceUnitId; })) continue;
+                        }
+                        else if (I.SourceUnitId!=Action.SourceUnitId) continue;
+                    }
                     Eligible.Add(I.InstanceId);
                 }
                 // Chance applies to the authored operation on this target,

@@ -430,7 +430,6 @@ bool FOGWorldDirectorService::DelayScheduleWithinAuthoredBound(
     FName PreviousResolver,ProposedResolver;
     if (!ReadAuthoredResolver(Schedule.DecisionProvenanceJson,PreviousPolicy,PreviousResolver,OutError) ||
         !ReadAuthoredResolver(DecisionProvenanceJson,DelayDecision,ProposedResolver,OutError)) return false;
-    const bool bNativeNavigation=PreviousResolver==NativeNavigationResolverKey();
     if (!ProposedResolver.IsNone() && ProposedResolver != PreviousResolver)
     { OutError=TEXT("A timing decision cannot reassign the canonical execution resolver."); return false; }
 
@@ -473,20 +472,8 @@ bool FOGWorldDirectorService::DelayScheduleWithinAuthoredBound(
         Schedule.ScheduledStartWorldTick;
     Schedule.ScheduledStartWorldTick =
         NewStartWorldTick;
-    // Timing provenance belongs only to its own receipt. Keep the existing
-    // execution basis for every schedule; composed legacy rows additionally
-    // recover their immutable initial basis where already proven.
-    if (Schedule.TemplateId.IsValid() && !bNativeNavigation)
-        Schedule.DecisionProvenanceJson = MoveTemp(InitialProvenance);
-
-    if (!Store.UpsertWorldDirectorSchedule(
-            Schedule,
-            DecisionWorldTick,
-            OutError))
-    {
-        return false;
-    }
-
+    // Timing provenance belongs to its own receipt. Composed activation
+    // can still recover older born evidence without rewriting this row.
     FOGWorldEvent Event;
     Event.EventId =
         FOGEntityId::NewId();
@@ -512,9 +499,8 @@ bool FOGWorldDirectorService::DelayScheduleWithinAuthoredBound(
         static_cast<long long>(Schedule.LatestStartWorldTick),
         *DecisionProvenanceJson);
 
-    if (!Store.AppendWorldEvent(
-            Event,
-            OutError))
+    if (!Store.AppendWorldEvent(Event, OutError) ||
+        !Store.UpsertWorldDirectorSchedule(Schedule, DecisionWorldTick, OutError, Event.EventId))
     {
         return false;
     }

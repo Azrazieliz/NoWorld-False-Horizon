@@ -20,7 +20,8 @@ namespace
 // v7 admits distinct temporary HP/overheal layers without changing nominal vitality.
 // v8 records explicitly scoped specialized passive-action bindings.
 // v9 uses the same payload but requires live-authored effect clock invariants.
-constexpr int32 CheckpointVersion=9;
+constexpr int32 CheckpointVersion=10;
+constexpr int32 CrossSourceStackOwnershipVersion=10;
 constexpr int32 ExactEffectClockVersion=9;
 constexpr int32 ExactPassiveBindingVersion=9;
 constexpr int32 ExactWorldCastContactVersion=9;
@@ -201,6 +202,55 @@ public:
             Entry->TargetUnitId==Target.UnitEntityId;
     }
 
+    static void MigrateLegacyCrossSourceStackOwnership(FOGTurnBattle& B,int32 Version)
+    {
+        if (Version>=CrossSourceStackOwnershipVersion) return;
+        for (auto& Target:B.State.Units) for (auto& Effect:Target.NativeEffects)
+            if (const auto* Definition=B.NativeEffectDefinitions.Find(Effect.EffectId); Definition && Definition->HasMergedSourceStacks())
+            {
+                Effect.StackContributions.Reset();
+                Effect.LegacyUnattributedStacks=Effect.Stacks;
+            }
+    }
+    static bool HasConsistentStackOwnership(const FOGTurnBattle& B,const FOGCombatUnitState& Target,
+        const FOGNativeEffectInstance& E,const FOGNativeEffectDefinition& D,
+        const TMap<int64,const FOGCombatLogEvent*>& RetainedApplications,int64 FirstRetainedSequence)
+    {
+        if (!D.HasMergedSourceStacks())
+            return E.StackContributions.IsEmpty() && E.LegacyUnattributedStacks==0;
+        if (E.LegacyUnattributedStacks<0 || E.LegacyUnattributedStacks>E.Stacks) return false;
+        int32 Accounted=E.LegacyUnattributedStacks;
+        int64 LastSequence=-1;
+        for (const auto& Contribution:E.StackContributions)
+        {
+            const auto* Source=B.FindUnit(Contribution.SourceUnitId);
+            const auto* Ability=Source?B.FindNativeAbility(*Source,Contribution.SourceSkillId):nullptr;
+            if (!Ability || !Ability->Effects.IsValidIndex(Contribution.OperationIndex) ||
+                Ability->Effects[Contribution.OperationIndex].Operation!=EOGNativeEffectOperation::Apply ||
+                Ability->Effects[Contribution.OperationIndex].Id!=E.EffectId ||
+                Contribution.Stacks<=0 || Contribution.Stacks>E.Stacks-Accounted ||
+                Contribution.ApplicationSequence<=LastSequence || Contribution.ApplicationSequence>=B.Log.NextSequence)
+                return false;
+            if (Contribution.ApplicationSequence>=FirstRetainedSequence)
+            {
+                const auto* Entry=RetainedApplications.FindRef(Contribution.ApplicationSequence);
+                TSharedPtr<FJsonObject> Receipt;
+                FString InstanceText,ActionText;
+                double Index=0,Added=0;
+                if (!Entry || Entry->SourceUnitId!=Contribution.SourceUnitId || Entry->SkillId!=Contribution.SourceSkillId ||
+                    Entry->TargetUnitId!=Target.UnitEntityId ||
+                    !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Entry->PayloadJson),Receipt) || !Receipt ||
+                    !Receipt->TryGetStringField(TEXT("instance_id"),InstanceText) || InstanceText!=E.InstanceId.ToString() ||
+                    !Receipt->TryGetStringField(TEXT("application_action_id"),ActionText) || ActionText!=Contribution.ActionId.ToString() ||
+                    !Receipt->TryGetNumberField(TEXT("operation_index"),Index) || Index!=Contribution.OperationIndex ||
+                    !Receipt->TryGetNumberField(TEXT("net_stack_delta"),Added) || Added!=Contribution.Stacks)
+                    return false;
+            }
+            Accounted+=Contribution.Stacks;
+            LastSequence=Contribution.ApplicationSequence;
+        }
+        return Accounted==E.Stacks;
+    }
     static bool Validate(const FOGTurnBattle& B,int32 Version,FString& Error)
     {
         const auto& S=B.State;
@@ -225,6 +275,8 @@ public:
         for (const auto& Cooldown : S.RulerCommandReadyAt)
             if (!Commands.Contains(Cooldown.Key) || Cooldown.Value < 0) return Bad();
         TMap<FOGEntityId,FEffectApplicationWitness> LatestApplications;
+        TMap<int64,const FOGCombatLogEvent*> RetainedApplications;
+        const int64 FirstRetainedSequence=B.Log.Events.IsEmpty()?B.Log.NextSequence:B.Log.Events[0].Sequence;
         const bool bHistoryTrimmed=B.Log.Events.IsEmpty()?B.Log.NextSequence>0:B.Log.Events[0].Sequence>0;
         if (Version>=ExactEffectClockVersion &&
             S.Units.ContainsByPredicate([](const auto& U){return !U.NativeEffects.IsEmpty();}))
@@ -240,6 +292,7 @@ public:
                 FOGContentId EffectId(EffectText);
                 if (!EffectId.IsValid()) return Bad();
                 LatestApplications.Add(FOGEntityId(Instance),FEffectApplicationWitness{&Entry,MoveTemp(EffectId)});
+                if (Version>=CrossSourceStackOwnershipVersion) RetainedApplications.Add(Entry.Sequence,&Entry);
             }
         TSet<int32> Teams; TSet<FOGEntityId> Units; TSet<FString> Occupied; TSet<FString> ResourceKeys;
         for (const auto& T:S.Teams) { if (Teams.Contains(T.TeamIndex)) return Bad(); Teams.Add(T.TeamIndex); }
@@ -277,6 +330,11 @@ public:
                     !E.MagnitudePerStack.HasValidExactEncoding() || E.MagnitudePerStack.GetSign()<0 ||
                     E.Stacks<1 || E.Stacks>D->Effect.MaxStacks) return Bad();
                 EffectInstances.Add(E.InstanceId);
+                if (!HasConsistentStackOwnership(B,U,E,*D,RetainedApplications,FirstRetainedSequence))
+                {
+                    Error=TEXT("Encounter checkpoint effect has inconsistent ordered stack ownership.");
+                    return false;
+                }
                 if (Version>=ExactEffectClockVersion && !HasExactEffectClock(B,U,E,*D))
                 {
                     Error=TEXT("Encounter checkpoint effect has no consistent authored clock and lifetime.");
@@ -549,6 +607,7 @@ bool FOGTurnBattle::RestoreNativeCheckpointWithBindings(const TArray<uint8>& Byt
     if (!FOGNativeCombatCheckpointCodec::Serialize(Candidate,Archive,Version,Required,Error) ||
         Archive.IsError() || Memory.Tell()!=Memory.TotalSize() || (Required&~uint32(7))!=0)
     { if (Error.IsEmpty()) Error=TEXT("Native encounter checkpoint could not be decoded atomically."); return false; }
+    FOGNativeCombatCheckpointCodec::MigrateLegacyCrossSourceStackOwnership(Candidate,Version);
     const bool SpecializedState=!FOGNativeCombatMechanisms::ActiveAuthorities(Candidate.State.Units).IsEmpty();
     if (!Candidate.ValidateMechanismStateClosure(Error)) return false;
     if ((SpecializedState && !Bindings.RebindSpecialized) ||

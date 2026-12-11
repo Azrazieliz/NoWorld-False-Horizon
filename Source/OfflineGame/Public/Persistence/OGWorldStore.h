@@ -204,7 +204,8 @@ public:
     virtual bool ListJunctionsFromReality(
         const FOGEntityId&, TArray<FOGJunctionRecord>&, FString&) const = 0;
     virtual bool UpsertWorldDirectorSchedule(
-        const FOGWorldDirectorScheduleRecord&, int64, FString&) = 0;
+        const FOGWorldDirectorScheduleRecord&, int64, FString&,
+        const FOGEntityId& DelayReceiptId = FOGEntityId()) = 0;
     virtual bool TryReadWorldDirectorSchedule(
         const FOGEntityId&, bool&, FOGWorldDirectorScheduleRecord&, FString&) const = 0;
     virtual bool ListWorldDirectorSchedulesByContent(

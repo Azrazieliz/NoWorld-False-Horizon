@@ -12,8 +12,8 @@ class DirectorTimingExecutionCustodyTests(unittest.TestCase):
             "::ActivateDueContent(", 1)[0]
         self.assertIn("!ProposedResolver.IsNone() && ProposedResolver != PreviousResolver", delay)
         self.assertNotIn("Schedule.DecisionProvenanceJson = DecisionProvenanceJson", delay)
-        self.assertIn("Schedule.TemplateId.IsValid() && !bNativeNavigation", delay)
-        self.assertIn("Schedule.DecisionProvenanceJson = MoveTemp(InitialProvenance)", delay)
+        self.assertNotIn("Schedule.DecisionProvenanceJson =", delay)
+        self.assertIn("ReadInitialComposition(Schedule,", delay)
         self.assertIn("*DecisionProvenanceJson", delay)
         self.assertIn('TEXT("world_director.delayed")', delay)
 

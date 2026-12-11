@@ -1,6 +1,10 @@
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "Persistence/OGSQLiteExactInteger.h"
 
+#include "Dom/JsonObject.h"
+#include "Events/OGWorldEvent.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "sqlite/sqlite3.h"
 
 namespace
@@ -121,7 +125,8 @@ bool ReadDirectorCount(
 bool FOGSQLiteWorldStore::UpsertWorldDirectorSchedule(
     const FOGWorldDirectorScheduleRecord& Schedule,
     int64 CreatedWorldTick,
-    FString& OutError)
+    FString& OutError,
+    const FOGEntityId& DelayReceiptId)
 {
     OutError.Reset();
 
@@ -165,6 +170,40 @@ bool FOGSQLiteWorldStore::UpsertWorldDirectorSchedule(
         };
 
     FString Error;
+    bool bPriorFound = false, bHasRetimingProof = false;
+    FOGWorldDirectorScheduleRecord Prior;
+    if (!TryReadWorldDirectorSchedule(Schedule.ScheduleId, bPriorFound, Prior, Error)) return Fail(Error);
+    const bool bRetiming = bPriorFound &&
+        (Prior.bHasScheduledStartWorldTick != Schedule.bHasScheduledStartWorldTick ||
+         (Prior.bHasScheduledStartWorldTick && Prior.ScheduledStartWorldTick != Schedule.ScheduledStartWorldTick));
+    if (bRetiming)
+    {
+        bool bReceiptFound = false;
+        FOGWorldEvent Receipt;
+        TSharedPtr<FJsonObject> Audit;
+        if (!DelayReceiptId.IsValid())
+            return Fail(TEXT("Retiming requires its exact World Director delay receipt."));
+        if (!TryReadWorldEvent(DelayReceiptId, bReceiptFound, Receipt, Error)) return Fail(Error);
+        if (!bReceiptFound || Receipt.EventId != DelayReceiptId ||
+            Receipt.EventType != TEXT("world_director.delayed") ||
+            Receipt.PrimaryEntity != Schedule.ScheduleId || Receipt.WorldTick != CreatedWorldTick ||
+            !Prior.bHasScheduledStartWorldTick || !Prior.bHasLatestStartWorldTick ||
+            !Schedule.bHasScheduledStartWorldTick || CreatedWorldTick >= Prior.ScheduledStartWorldTick ||
+            (Prior.bHasEligibleSinceWorldTick && CreatedWorldTick < Prior.EligibleSinceWorldTick) ||
+            !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Receipt.PayloadJson), Audit) || !Audit)
+            return Fail(TEXT("Director retiming does not match the canonical timing decision."));
+        const auto Matches = [&Audit](const TCHAR* Field, int64 Tick)
+        {
+            FString Exact;
+            return Audit->TryGetStringField(Field, Exact) && Exact == LexToString(Tick);
+        };
+        bHasRetimingProof = Matches(TEXT("decision_tick_i64"), CreatedWorldTick) &&
+            Matches(TEXT("previous_start_i64"), Prior.ScheduledStartWorldTick) &&
+            Matches(TEXT("new_start_i64"), Schedule.ScheduledStartWorldTick) &&
+            Matches(TEXT("latest_start_i64"), Prior.LatestStartWorldTick);
+        if (!bHasRetimingProof) return Fail(TEXT("Director timing receipt has different exact authored bounds."));
+    }
+
     if (!UpsertEntity(
             Schedule.ScheduleId,
             TEXT("world_director_schedule"),
@@ -184,18 +223,17 @@ bool FOGSQLiteWorldStore::UpsertWorldDirectorSchedule(
         ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(schedule_entity_id) DO UPDATE SET "
         "status = excluded.status, "
-        "scheduled_start_world_tick = excluded.scheduled_start_world_tick, "
-        "decision_provenance_json = excluded.decision_provenance_json "
+        "scheduled_start_world_tick = excluded.scheduled_start_world_tick "
         "WHERE world_director_schedule.content_id = excluded.content_id "
         "AND world_director_schedule.template_content_id IS excluded.template_content_id "
         "AND world_director_schedule.eligible_since_world_tick IS excluded.eligible_since_world_tick "
         "AND world_director_schedule.latest_start_world_tick IS excluded.latest_start_world_tick "
         "AND world_director_schedule.resolution_seed = excluded.resolution_seed "
+        "AND excluded.decision_provenance_json = world_director_schedule.decision_provenance_json "
         "AND ((world_director_schedule.status = 'scheduled' AND excluded.status = 'scheduled' "
         "AND (excluded.scheduled_start_world_tick IS world_director_schedule.scheduled_start_world_tick "
-        "OR excluded.scheduled_start_world_tick >= world_director_schedule.scheduled_start_world_tick)) "
+        "OR (?10 = 1 AND excluded.scheduled_start_world_tick > world_director_schedule.scheduled_start_world_tick))) "
         "OR (excluded.scheduled_start_world_tick IS world_director_schedule.scheduled_start_world_tick "
-        "AND excluded.decision_provenance_json = world_director_schedule.decision_provenance_json "
         "AND (excluded.status = world_director_schedule.status "
         "OR (world_director_schedule.status = 'scheduled' AND excluded.status = 'active') "
         "OR (world_director_schedule.status = 'active' AND excluded.status = 'completed'))));";
@@ -253,6 +291,7 @@ bool FOGSQLiteWorldStore::UpsertWorldDirectorSchedule(
             Schedule.DecisionProvenanceJson.IsEmpty()
                 ? TEXT("{}")
                 : Schedule.DecisionProvenanceJson) &&
+        sqlite3_bind_int(Statement, 10, bHasRetimingProof ? 1 : 0) == SQLITE_OK &&
         sqlite3_step(Statement) ==
             SQLITE_DONE;
 

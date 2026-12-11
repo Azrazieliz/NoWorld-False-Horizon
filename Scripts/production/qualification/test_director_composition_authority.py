@@ -14,7 +14,9 @@ class DirectorCompositionAuthorityTests(unittest.TestCase):
         self.assertIn("ProposedParticipants != InitialParticipants", delay)
         self.assertLess(delay.index("ProposedParticipants != InitialParticipants"),
                         delay.index("Store.UpsertWorldDirectorSchedule("))
-        self.assertIn("Schedule.DecisionProvenanceJson = MoveTemp(InitialProvenance);", delay)
+        self.assertNotIn("Schedule.DecisionProvenanceJson =", delay)
+        self.assertLess(delay.index("Store.AppendWorldEvent(Event, OutError)"),
+                        delay.index("Store.UpsertWorldDirectorSchedule(Schedule, DecisionWorldTick, OutError, Event.EventId)"))
         self.assertIn("previous_start_i64", delay)
         self.assertIn("new_start_i64", delay)
 

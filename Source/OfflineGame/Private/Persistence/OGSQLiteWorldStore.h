@@ -181,7 +181,8 @@ public:
     virtual bool ListJunctionsFromReality(
         const FOGEntityId&, TArray<FOGJunctionRecord>&, FString&) const override;
     virtual bool UpsertWorldDirectorSchedule(
-        const FOGWorldDirectorScheduleRecord&, int64, FString&) override;
+        const FOGWorldDirectorScheduleRecord&, int64, FString&,
+        const FOGEntityId& DelayReceiptId = FOGEntityId()) override;
     virtual bool TryReadWorldDirectorSchedule(
         const FOGEntityId&, bool&, FOGWorldDirectorScheduleRecord&, FString&) const override;
     virtual bool ListWorldDirectorSchedulesByContent(

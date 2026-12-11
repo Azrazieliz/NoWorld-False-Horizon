@@ -65,6 +65,7 @@ struct OFFLINEGAME_API FOGNativeEffectDefinition
     /** Periodic damage is an explicitly authored HP-loss packet, rank-scaled, then barriers. */
     bool Validate(FString& Error) const;
     bool operator==(const FOGNativeEffectDefinition& V) const;
+    bool HasMergedSourceStacks() const { return !bPerSource && Stacking==EOGNativeEffectStacking::AddAndRefresh; }
 };
 
 USTRUCT(BlueprintType)
@@ -98,6 +99,24 @@ struct OFFLINEGAME_API FOGNativeAbilityEffectOperation
     bool operator==(const FOGNativeAbilityEffectOperation& V) const;
 };
 
+/** Net new stacks from one original application; aggregate effect policy remains authored separately. */
+USTRUCT()
+struct OFFLINEGAME_API FOGNativeEffectStackContribution
+{
+    GENERATED_BODY()
+    UPROPERTY() FOGEntityId SourceUnitId;
+    UPROPERTY() FOGContentId SourceSkillId;
+    UPROPERTY() FOGEntityId ActionId;
+    UPROPERTY() int32 OperationIndex=INDEX_NONE;
+    UPROPERTY() int32 Stacks=0;
+    UPROPERTY() int64 ApplicationSequence=-1;
+    bool operator==(const FOGNativeEffectStackContribution& Other) const
+    {
+        return SourceUnitId==Other.SourceUnitId && SourceSkillId==Other.SourceSkillId && ActionId==Other.ActionId &&
+            OperationIndex==Other.OperationIndex && Stacks==Other.Stacks && ApplicationSequence==Other.ApplicationSequence;
+    }
+};
+
 /** Concrete source-owned state; IDs and clocks survive atomic candidate copies and durable receipts. */
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGNativeEffectInstance
@@ -109,6 +128,10 @@ struct OFFLINEGAME_API FOGNativeEffectInstance
     UPROPERTY(BlueprintReadOnly) FOGContentId SourceSkillId;
     UPROPERTY(BlueprintReadOnly) FOGEntityId ClockUnitId;
     UPROPERTY(BlueprintReadOnly) int32 Stacks=1;
+    /** Ordered original ownership for exact merged source scopes. */
+    UPROPERTY() TArray<FOGNativeEffectStackContribution> StackContributions;
+    /** Pre-ownership checkpoint stacks cannot be attributed from their latest refresh. */
+    UPROPERTY() int32 LegacyUnattributedStacks=0;
     UPROPERTY(BlueprintReadOnly) int64 RemainingActions=-1;
     UPROPERTY(BlueprintReadOnly) int64 AppliedAtOwnerAction=0;
     UPROPERTY(BlueprintReadOnly) int64 ExpiresAtWorldMilliseconds=-1;

@@ -339,7 +339,17 @@ bool FOGWorldBodyProvenanceAndTransactionTest::RunTest(const FString&)
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Tampered.DecisionProvenanceJson), Json) || !Json) return false;
     Json->SetStringField(TEXT("subject_id"), FOGEntityId::NewId().ToString());
     FJsonSerializer::Serialize(Json.ToSharedRef(), TJsonWriterFactory<>::Create(&Tampered.DecisionProvenanceJson));
-    if (!F.Store.UpsertWorldDirectorSchedule(Tampered, 10, F.Error)) return false;
+    TestFalse(TEXT("The canonical writer rejects replacement of pending execution provenance"),
+        F.Store.UpsertWorldDirectorSchedule(Tampered, 10, F.Error));
+    FOGWorldDirectorScheduleRequest Foreign;
+    Foreign.ContentId = FOGContentId(TEXT("test:foreign_world_body_route"));
+    Foreign.EarliestStartWorldTick = Foreign.LatestStartWorldTick = 10;
+    Foreign.DecisionProvenanceJson = Tampered.DecisionProvenanceJson;
+    FOGWorldDirectorScheduleRecord ForeignSchedule;
+    if (!FOGWorldDirectorService(F.Store).ScheduleEligibleContent(Foreign, ForeignSchedule, F.Error) ||
+        !F.Store.UpsertEntity(F.Entity, F.Definition->EntityKind, 10,
+            FString::Printf(TEXT("{\"state\":\"ready\",\"active_schedule\":\"%s\"}"),
+                *ForeignSchedule.ScheduleId.ToString()), F.Error)) return false;
     TestFalse(TEXT("A schedule for another subject cannot drive this body"),
         Runtime.Read(*F.Definition, F.Entity, 10, State, F.Error));
     bool Found = false; FOGWorldDirectorScheduleRecord Persisted;

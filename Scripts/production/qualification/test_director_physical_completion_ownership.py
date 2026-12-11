@@ -31,8 +31,8 @@ class DirectorPhysicalCompletionOwnershipTests(unittest.TestCase):
     def test_timing_delay_cannot_reassign_physical_resolver_ownership(self):
         source = (SOURCE / "Private/World/OGWorldDirectorService.cpp").read_text()
         delay = source.split("::DelayScheduleWithinAuthoredBound(", 1)[1].split("::ActivateDueContent(", 1)[0]
-        self.assertIn("bNativeNavigation=PreviousResolver==NativeNavigationResolverKey()", delay)
         self.assertIn("!ProposedResolver.IsNone() && ProposedResolver != PreviousResolver", delay)
         self.assertNotIn("Schedule.DecisionProvenanceJson = DecisionProvenanceJson", delay)
-        self.assertLess(delay.index("Schedule.TemplateId.IsValid() && !bNativeNavigation"),
-                        delay.index("Schedule.DecisionProvenanceJson ="))
+        self.assertNotIn("Schedule.DecisionProvenanceJson =", delay)
+        self.assertLess(delay.index("Store.AppendWorldEvent(Event, OutError)"),
+                        delay.index("Store.UpsertWorldDirectorSchedule(Schedule, DecisionWorldTick, OutError, Event.EventId)"))
