@@ -13,6 +13,6 @@ class PickedRecoveryDocumentLifetime(unittest.TestCase):
         self.assertIn('FGuid::NewGuid().ToString(EGuidFormats::Digits) + TEXT(".db")', picker)
         self.assertNotIn("IFileManager::Get().Delete(", picker)
         self.assertIn("PickedImportPath = Destination;", picker)
-        self.assertIn("PickedImportPath.Reset();", picker)
+        self.assertNotIn("PickedImportPath.Reset();", picker)
         self.assertRegex(restore, r"#if PLATFORM_ANDROID\s+const FString Candidate = PickedImportPath;")
         self.assertIn("Candidate.IsEmpty() ||", restore)

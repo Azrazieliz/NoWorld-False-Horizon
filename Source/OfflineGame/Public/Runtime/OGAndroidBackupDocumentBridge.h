@@ -20,6 +20,9 @@ public:
         const FString& InternalDestinationPath,
         FString& OutError);
 
+    /** Exact internal file published by the accepted Android document pick. */
+    static bool HasCompletedImport(const FString& InternalDestinationPath);
+
     /** Choose a writable Android SAF tree for rotating external snapshots. */
     static bool ChooseAutomaticBackupFolder(FString& OutError);
     static bool ShouldQueueAutomaticBackup();

@@ -17,6 +17,14 @@ class OwnedEquipmentLoadoutClock(unittest.TestCase):
         self.assertIn("ReadAvailableAt(Item,AsOfWorldTick.GetValue()", review)
         self.assertIn("Catalog, Fresh, Error, TOptional<int64>(Tick))", src)
 
+    def test_quote_checks_exact_body_type_and_version_before_authored_slot(self):
+        src = (ROOT / "World/OGOwnedEquipmentService.cpp").read_text()
+        target, review = src.split("bool FOGOwnedEquipmentService::ReadTarget(", 1)[1].split(
+            "bool FOGOwnedEquipmentService::Preview(", 1)
+        self.assertIn("Store.TryReadEntity(Manifestation,bFound,Kind,EntityState,Revision,Error)", target)
+        self.assertIn('Kind!=TEXT("character_manifestation")', target)
+        self.assertLess(review.index("ValidateCurrentVersionAt("), review.index("Catalog.Slots.FindByPredicate("))
+
     def test_native_stats_projection_uses_same_world_tick(self):
         src = (ROOT / "Runtime/OGGate12RulerSessionInventory.cpp").read_text()
         self.assertIn("TOptional<int64>(Core->GetCanonicalWorldTick())))", src)

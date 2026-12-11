@@ -8577,12 +8577,17 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                 TEXT("Import backup from Files..."),
                 FName(TEXT("OG.Recovery.PickImport")),
                 true);
+#if PLATFORM_ANDROID
+            const bool bPickedTransferComplete = FOGAndroidBackupDocumentBridge::HasCompletedImport(ImportedBackupPath);
+#else
+            const bool bPickedTransferComplete = TransferState == FName(TEXT("imported"));
+#endif
             RecoveryAction(
                 !PendingPickedImportHash.IsEmpty()
                     ? TEXT("Confirm restore selected import")
                     : TEXT("Validate and restore selected import"),
                 FName(TEXT("OG.Recovery.RestorePickedImport")),
-                TransferState == FName(TEXT("imported")) && !ImportedBackupPath.IsEmpty() &&
+                bPickedTransferComplete && !ImportedBackupPath.IsEmpty() &&
                     IFileManager::Get().FileExists(
                         *ImportedBackupPath));
 
@@ -11014,8 +11019,6 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 
     if (BoxName == FName(TEXT("OG.Recovery.PickImport")))
     {
-        PickedImportPath.Reset();
-        PendingPickedImportHash.Reset();
         const FString Destination =
             FPaths::Combine(
                 FPaths::ProjectSavedDir(),
@@ -11040,6 +11043,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         }
         else
         {
+            PendingPickedImportHash.Reset();
             PickedImportPath = Destination;
             FoundationStatusMessage =
                 TEXT("Choose a world backup in Android Files.");
@@ -11051,9 +11055,8 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
     {
 #if PLATFORM_ANDROID
         const FString Candidate = PickedImportPath;
-        FString TransferDetail;
         if (Candidate.IsEmpty() ||
-            FOGAndroidBackupDocumentBridge::GetTransferState(TransferDetail) != TEXT("imported"))
+            !FOGAndroidBackupDocumentBridge::HasCompletedImport(Candidate))
         {
             PendingPickedImportHash.Reset();
             FoundationStatusMessage = TEXT("Choose and import a backup document before confirming restore.");

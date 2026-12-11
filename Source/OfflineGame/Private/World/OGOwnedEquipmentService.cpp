@@ -12,6 +12,7 @@
 #include "Serialization/JsonWriter.h"
 #include "World/OGInventoryEquipmentService.h"
 #include "Progression/OGCharacterDevelopmentService.h"
+#include "Progression/OGCharacterProgressionService.h"
 
 namespace
 {
@@ -98,6 +99,12 @@ bool FOGOwnedEquipmentService::ReadTarget(const FOGEntityId& Ruler,
         Out.OwningRulerId != Ruler || !Out.ActiveVersionId.IsValid() ||
         Out.ActiveVersionId.Value.StartsWith(TEXT("diagnostic:")) || !Out.IsLiveLifecycle())
     { Error = TEXT("Equipment target is not this Ruler's active exact Identity/Version."); return false; }
+    FName Kind;
+    FString EntityState;
+    int64 Revision=0;
+    if (!Store.TryReadEntity(Manifestation,bFound,Kind,EntityState,Revision,Error)) return false;
+    if (!bFound || Kind!=TEXT("character_manifestation") || EntityState.Contains(TEXT("\"diagnosticFixture\"")))
+    { Error=TEXT("Equipment requires an actual canonical Manifestation body."); return false; }
     return true;
 }
 
@@ -198,6 +205,8 @@ bool FOGOwnedEquipmentService::Preview(const FOGEntityId& Ruler,
     if (AsOfWorldTick.IsSet() && (Out.Target.AcquisitionWorldTick<0 ||
         Out.Target.AcquisitionWorldTick>AsOfWorldTick.GetValue()))
         MarkMissingHistory(TEXT("The selected Manifestation does not exist at this World tick."));
+    else if (AsOfWorldTick.IsSet() && !FOGCharacterProgressionService::ValidateCurrentVersionAt(
+            Store,Out.Target,AsOfWorldTick.GetValue(),Error)) return false;
     const auto CanUseItemAt=[&](const FOGItemInstanceRecord& Item)
     {
         if (!AsOfWorldTick.IsSet()) return true;

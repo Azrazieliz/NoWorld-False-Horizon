@@ -16,7 +16,7 @@ class PickedRecoveryDocumentConfirmation(unittest.TestCase):
         self.assertLess(action.index("PendingPickedImportHash.Reset();", action.index("MoveTemp(PendingPickedImportHash)")),
                         action.index("ImportCanonicalWorldBackup("))
         picker = canvas.split('if (BoxName == FName(TEXT("OG.Recovery.PickImport")))', 1)[1]
-        self.assertLess(picker.index("PendingPickedImportHash.Reset()"), picker.index("LaunchImport("))
+        self.assertLess(picker.index("LaunchImport("), picker.index("PendingPickedImportHash.Reset()"))
 
     def test_recovery_hash_rejects_an_invalid_native_digest(self):
         source = (SOURCE / "Persistence/OGRecoveryCatalogService.cpp").read_text()

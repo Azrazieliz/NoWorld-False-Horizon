@@ -64,8 +64,9 @@ public String AndroidThunkJava_OGGetAutomaticBackupState()
 }
 private String OGBackupExportSource = "";
 private String OGBackupExportExpectedHash = "";
-private String OGBackupImportDestination = "";
-private String OGBackupTransferState = "idle";
+private volatile String OGBackupImportDestination = "";
+private volatile String OGPublishedImportPath = "";
+private volatile String OGBackupTransferState = "idle";
 private String OGBackupTransferDetail = "";
 
 public void AndroidThunkJava_OGExportBackup(String sourcePath, String suggestedName, String expectedCatalogHash)
@@ -86,6 +87,7 @@ public void AndroidThunkJava_OGExportBackup(String sourcePath, String suggestedN
 public void AndroidThunkJava_OGImportBackup(String destinationPath)
 {
     if ("pending_export".equals(OGBackupTransferState) || "pending_import".equals(OGBackupTransferState)) return;
+    OGPublishedImportPath = "";
     OGBackupImportDestination = destinationPath != null ? destinationPath : "";
     OGBackupTransferState = "pending_import";
     OGBackupTransferDetail = "";
@@ -94,6 +96,11 @@ public void AndroidThunkJava_OGImportBackup(String destinationPath)
     intent.addCategory(Intent.CATEGORY_OPENABLE);
     intent.setType("*/*");
     startActivityForResult(intent, OG_BACKUP_IMPORT_REQUEST);
+}
+
+public boolean AndroidThunkJava_OGHasPublishedImport(String destinationPath)
+{
+    return destinationPath != null && !destinationPath.isEmpty() && OGPublishedImportPath.equals(destinationPath);
 }
 
 public String AndroidThunkJava_OGGetBackupTransferState()
@@ -333,6 +340,7 @@ if (requestCode == OG_BACKUP_IMPORT_REQUEST)
         Uri uri = data.getData();
         if (OGCopyUriToFile(uri, OGBackupImportDestination))
         {
+            OGPublishedImportPath = OGBackupImportDestination;
             OGBackupTransferState = "imported";
             OGBackupTransferDetail = uri.toString();
         }

@@ -144,6 +144,25 @@ bool FOGAndroidBackupDocumentBridge::LaunchImport(
 #endif
 }
 
+bool FOGAndroidBackupDocumentBridge::HasCompletedImport(const FString& InternalDestinationPath)
+{
+#if PLATFORM_ANDROID
+    JNIEnv* Env = FAndroidApplication::GetJavaEnv();
+    if (!Env || InternalDestinationPath.IsEmpty()) return false;
+    jmethodID Method = FJavaWrapper::FindMethod(Env, FJavaWrapper::GameActivityClassID,
+        "AndroidThunkJava_OGHasPublishedImport", "(Ljava/lang/String;)Z", false);
+    if (!Method) return false;
+    const FString AbsolutePath = IFileManager::Get().ConvertToAbsolutePathForExternalAppForWrite(*InternalDestinationPath);
+    jstring Argument = Env->NewStringUTF(TCHAR_TO_UTF8(*AbsolutePath));
+    if (!Argument) return false;
+    const bool bPublished = Env->CallBooleanMethod(FJavaWrapper::GameActivityThis, Method, Argument) == JNI_TRUE;
+    Env->DeleteLocalRef(Argument);
+    return bPublished;
+#else
+    return false;
+#endif
+}
+
 FName FOGAndroidBackupDocumentBridge::GetTransferState(
     FString& OutDetail)
 {
