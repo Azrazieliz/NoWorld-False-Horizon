@@ -478,7 +478,7 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
     LastNativeBattleReceipt=LastNativeOpeningReceipt=FOGEntityId();
     LastNativeBattleOutcome=FOGNativeBattleOutcome();
     bActiveNativeRecovery=false; bNativeRecoveryAwaitingWorld=false; bNativeRecoveryBodiesRestored=false; bNativeEncounterRestored=false;
-    ActiveNativeRecoveryProvider=NAME_None; PendingNativeRecoveryRuler=FOGEntityId();
+    ActiveNativeRecoveryProvider=NAME_None; PendingNativeRecoveryRetry={};
     NativeWorldRecoveryPresentation=FOGWorldEncounterPresentationCheckpoint(); ActiveNativeRankRecovery.Reset(); NativeEncounterRecoveryStatus.Reset();
     NativeWorldCastRequests.Reset(); LastWorldCombatSeconds=-1; WorldCombatFractionalMilliseconds=0; WorldCombatClockWorld.Reset();
     CommittedNativeActionIds.Reset();
@@ -1557,7 +1557,7 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     OwnedLuminousTurnBattle=MoveTemp(Candidate);
     ActiveEncounterDefinitionConsumers=MoveTemp(CandidateConsumers);
     PlayerTurnAutoBattleId=FOGEntityId();
-    ActiveCombatRulerId=RulerId; PendingNativeRecoveryRuler=FOGEntityId();
+    ActiveCombatRulerId=RulerId; PendingNativeRecoveryRetry={};
     bActiveNativeRecovery=bPendingNativeRecovery; ActiveNativeRecoveryProvider=PendingNativeRecoveryProvider;
     ActiveNativeRankRecovery=PendingNativeRankRecovery;
     bNativeRecoveryAwaitingWorld=false; bNativeEncounterRestored=false; NativeEncounterRecoveryStatus=bActiveNativeRecovery

@@ -288,7 +288,16 @@ private:
     TMap<FName,FOGCombatRecoveryProvider> CombatRecoveryProviders;
     FName PendingNativeRecoveryProvider;
     FName ActiveNativeRecoveryProvider;
-    FOGEntityId PendingNativeRecoveryRuler;
+    struct FPendingNativeRecoveryRetry
+    {
+        FOGEntityId Ruler;
+        FOGEntityId Receipt;
+        FName Provider;
+        int32 Version=0;
+    };
+    FPendingNativeRecoveryRetry PendingNativeRecoveryRetry;
+    bool RestoreOwnedNativeEncounterForReceipt(const FOGEntityId& Ruler,const FOGEntityId& ExpectedReceipt,
+        bool& Restored,FString& Error);
     bool CaptureCombatRecoveryProvider(FName Provider,const FOGTurnBattle& Battle,const FOGEntityId& Ruler,
         int32& Version,FString& Payload,FString& Error) const;
     bool RestoreCombatRecoveryProvider(FName Provider,int32 Version,const FString& Payload,const FOGEntityId& Ruler,

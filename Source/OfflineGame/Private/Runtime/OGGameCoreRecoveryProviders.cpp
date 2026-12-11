@@ -1,4 +1,6 @@
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "Runtime/OGGate12RulerSessionSubsystem.h"
+#include "Engine/GameInstance.h"
 
 namespace
 {
@@ -11,13 +13,21 @@ bool UOGGameCoreSubsystem::RegisterCombatRecoveryProvider(FOGCombatRecoveryProvi
         Provider.Version<1 || Provider.MinimumReadableVersion<1 || Provider.MinimumReadableVersion>Provider.Version ||
         !Provider.Capture || !Provider.Restore || CombatRecoveryProviders.Contains(Provider.Id))
     { Error=TEXT("Native recovery registration requires a unique installed factory and explicit version range."); return false; }
-    CombatRecoveryProviders.Add(Provider.Id,MoveTemp(Provider));
-    if (PendingNativeRecoveryRuler.IsValid() && bCoreReady && !OwnedLuminousTurnBattle)
+    const FName Id=Provider.Id;
+    const int32 Minimum=Provider.MinimumReadableVersion,Maximum=Provider.Version;
+    CombatRecoveryProviders.Add(Id,MoveTemp(Provider));
+    const auto Retry=PendingNativeRecoveryRetry;
+    if (Retry.Ruler.IsValid() && Retry.Receipt.IsValid() && Retry.Provider==Id &&
+        Retry.Version>=Minimum && Retry.Version<=Maximum && bCoreReady && !OwnedLuminousTurnBattle)
     {
-        bool Restored=false; FString RecoveryError;
-        const FOGEntityId Ruler=PendingNativeRecoveryRuler;
-        if (!RestoreOwnedNativeEncounter(Ruler,Restored,RecoveryError))
-            NativeEncounterRecoveryStatus=RecoveryError;
+        // Registration is an availability event, not user selection.
+        const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+        if (Session && Session->IsBoundToStoredRuler() && Session->BoundRulerId==Retry.Ruler)
+        {
+            bool Restored=false; FString RecoveryError;
+            if (!RestoreOwnedNativeEncounterForReceipt(Retry.Ruler,Retry.Receipt,Restored,RecoveryError))
+                NativeEncounterRecoveryStatus=RecoveryError;
+        }
     }
     return true;
 }

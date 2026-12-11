@@ -408,6 +408,11 @@ bool UOGGameCoreSubsystem::CheckpointOwnedNativeEncounter(FString& Error)
 }
 bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,bool& Restored,FString& Error)
 {
+    return RestoreOwnedNativeEncounterForReceipt(Ruler,{},Restored,Error);
+}
+bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntityId& Ruler,
+    const FOGEntityId& ExpectedReceipt,bool& Restored,FString& Error)
+{
     Restored=false; Error.Reset();
     if (!IsInGameThread() || bSubmittingNativeAction || !bCoreReady || bReleasingCanonicalRuntime ||
         !WorldStore || !WorldStore->IsOpen() || !Ruler.IsValid())
@@ -430,7 +435,7 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
             AdmissionStore->TryGetCanonicalReadStamp(Current) && Current==AdmissionStamp &&
             GetCanonicalWorldTick()==AdmissionWorldTick;
     };
-    PendingNativeRecoveryRuler=Ruler;
+    PendingNativeRecoveryRetry={};
     bool Found=false; FName Kind; FString Json; int64 Revision=0;
     if (!WorldStore->TryReadEntity(Ruler,Found,Kind,Json,Revision,Error)) return false;
     if (!Found || Kind!=TEXT("ruler")) { Error=TEXT("Recovery owner is not an existing canonical Ruler."); return false; }
@@ -447,6 +452,8 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
         !Record->TryGetStringField(TEXT("world_tick_exact"),Tick) || !LexTryParseString(CheckpointTick,*Tick) ||
         Tick!=LexToString(CheckpointTick) || CheckpointTick<0 || CheckpointTick>AdmissionWorldTick)
     { Error=TEXT("Native encounter recovery record is inconsistent; original bytes preserved."); return false; }
+    if (ExpectedReceipt.IsValid() && ExpectedReceipt!=Receipt)
+    { Error=TEXT("The original pending native checkpoint is no longer selected; original bytes preserved."); return false; }
     // Lifecycle saves may occur later than the last combat command. SQLite entity
     // revisions count writes and have no relationship to either world timestamp.
     const auto ExpectedStatus=State==TEXT("completed")?EOGTurnBattleStatus::Completed:EOGTurnBattleStatus::Running;
@@ -491,6 +498,12 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
         ProviderVersion=static_cast<int32>(VersionValue);
     }
     const FName Provider(*ProviderName); FOGCombatRecoveryBindings Bindings;
+    if (!FOGNativeCombatMechanisms::IsBuiltinRecoveryProvider(Provider) && !Provider.IsNone() && ProviderPayload.Len()<=1024*1024)
+    {
+        const auto* Registered=CombatRecoveryProviders.Find(Provider);
+        if (!Registered || ProviderVersion<Registered->MinimumReadableVersion || ProviderVersion>Registered->Version)
+            PendingNativeRecoveryRetry={Ruler,Receipt,Provider,ProviderVersion};
+    }
     if (!RestoreCombatRecoveryProvider(Provider,ProviderVersion,ProviderPayload,Ruler,Bindings,Error)) return false;
     if (!SameAdmission())
     { Error=TEXT("Canonical World changed while decoding native recovery callbacks."); return false; }
@@ -618,7 +631,7 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
     NativeEncounterRecoveryStatus=bNativeRecoveryAwaitingWorld
         ? TEXT("Encounter recovered; waiting for its real World bodies and cast runners.")
         : TEXT("Turn encounter recovered at its last committed action.");
-    PendingNativeRecoveryRuler=FOGEntityId(); Restored=true;
+    PendingNativeRecoveryRetry={}; Restored=true;
     // Restore is a presentation refresh, not a new combat action or World event.
     const auto RestoredState=OwnedLuminousTurnBattle->GetState();
     OnNativeBattleStateCommitted.Broadcast(RestoredState,Receipt);
