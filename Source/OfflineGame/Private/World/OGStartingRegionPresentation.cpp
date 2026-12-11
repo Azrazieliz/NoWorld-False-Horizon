@@ -7019,7 +7019,8 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                             GetFoundationRulerPresentationOwner(),
                             FOGEntityId(),
                             TerritoryView,
-                            TerritoryError))
+                            TerritoryError,
+                            Core->GetCanonicalWorldTick()))
                     {
                         TerritoryClaimCount =
                             TerritoryView.Territories.Num();

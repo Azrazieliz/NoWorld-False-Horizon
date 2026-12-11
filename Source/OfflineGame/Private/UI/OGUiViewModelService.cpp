@@ -927,16 +927,17 @@ bool FOGUiViewModelService::BuildTerritory(
     const FOGEntityId& RulerId,
     const FOGEntityId& SelectedTerritoryId,
     FOGTerritoryViewModel& OutViewModel,
-    FString& OutError) const
+    FString& OutError,
+    int64 ObservationWorldTick) const
 {
     OutViewModel =
         FOGTerritoryViewModel();
     OutError.Reset();
 
-    if (!RulerId.IsValid())
+    if (!RulerId.IsValid() || ObservationWorldTick < 0)
     {
         OutError =
-            TEXT("Territory projection requires a valid Ruler.");
+            TEXT("Territory projection requires a valid Ruler and canonical observation tick.");
         return false;
     }
 
@@ -981,6 +982,10 @@ bool FOGUiViewModelService::BuildTerritory(
     for (const FOGTerritoryClaimRecord& Claim :
          Claims)
     {
+        // The latest record cannot prove a historical control state before
+        // its own mutation; do not borrow future claims into this view.
+        if (Claim.ClaimStartWorldTick > ObservationWorldTick || Claim.UpdatedWorldTick > ObservationWorldTick)
+            continue;
         if (Seen.Contains(
                 Claim.TerritoryId))
         {
@@ -1017,7 +1022,7 @@ bool FOGUiViewModelService::BuildTerritory(
         FOGTerritoryEffectiveControlResult Effective;
         if (!TerritoryControl.EvaluateEffectiveControl(
                 Territory.TerritoryId,
-                Claim.UpdatedWorldTick,
+                ObservationWorldTick,
                 Effective,
                 OutError))
         {

@@ -14,7 +14,14 @@ class DirectorWorldBindingRevisionTests(unittest.TestCase):
         guard = text.split("FOGLocallyInstalledPackageProvider::CheckForwardReleaseBinding(", 1)[1].split(
             "FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(", 1)[0]
         self.assertIn("CandidateVersion<=Previous.Version", guard)
-        self.assertLess(guard.index("Resolve(Previous,Prior,PriorError)"), guard.index("Parse(Previous.ManifestJson"))
+        self.assertLess(guard.index("HasNativeReceipt(Root,Previous)"), guard.index("Parse(Previous.ManifestJson"))
+        self.assertNotIn("Resolve(Previous", guard)
+        receipt = text.split("bool HasNativeReceipt(", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("ReadReceipt(Root,Package,Receipt,Raw,Error)", receipt)
+        self.assertNotIn("ParseCookedRegistry", receipt)
+        same_version = install.split("if (Found && Previous.Version==Expected.Version", 1)[1]
+        self.assertLess(same_version.index("HasNativeReceipt(Root,Previous)"),
+                        same_version.index("ReadRetainedRevisionCandidates"))
         self.assertIn("PriorFirstRelease.IsValid() && PriorFirstRelease!=FirstRelease", guard)
         for path,manifest,boundary in (
             (rollback,"Package.ManifestJson","ReadRetainedRevisionCandidates"),

@@ -155,8 +155,30 @@ bool IsActiveOwned(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntity
     return true;
 }
 
+bool CheckExtractionReceiptJoin(IOGWorldStore& Store, const FOGWorldEvent& Receipt, FString& Error)
+{
+    TSharedPtr<FJsonObject> Details;
+    const auto Fail=[&]() { Error=TEXT("Gathering settlement lacks its exact depletion evidence."); return false; };
+    if (!Parse(Receipt.PayloadJson,Details)) return Fail();
+    if (!Details->HasField(TEXT("extraction_event_id")) && !Details->HasField(TEXT("settlement_event_id")))
+        return true; // legacy or non-extraction settlement
+    FOGEntityId ExtractionId, SettlementId;
+    if (!GuidField(*Details,TEXT("extraction_event_id"),ExtractionId) ||
+        !GuidField(*Details,TEXT("settlement_event_id"),SettlementId) || SettlementId!=Receipt.EventId ||
+        !Receipt.RelatedEntities.Contains(ExtractionId)) return Fail();
+    FOGWorldEvent Extraction; bool Found=false;
+    if (!Store.TryReadWorldEvent(ExtractionId,Found,Extraction,Error)) return false;
+    if (!Found || Extraction.EventId!=ExtractionId || Extraction.EventType!=TEXT("ecology.source_extracted") ||
+        Extraction.PrimaryEntity!=Receipt.PrimaryEntity || Extraction.WorldTick!=Receipt.WorldTick ||
+        Extraction.PayloadJson!=Receipt.PayloadJson) return Fail();
+    for (const auto& Linked : Extraction.RelatedEntities)
+        if (!Receipt.RelatedEntities.Contains(Linked)) return Fail();
+    return true;
+}
+
 bool SettleEcologyExtraction(IOGWorldStore& Store, const FOGDispatchRecord& Order, const FGatheringPlan& Plan,
-    int64 Tick, const FOGEntityId& ReceiptId, bool bOffline, FOGDispatchResolutionResult& Result, FString& Error)
+    int64 Tick, const FOGEntityId& ReceiptId, bool bOffline, FOGDispatchResolutionResult& Result,
+    FOGWorldEvent& OutExtraction, FString& Error)
 {
     const auto& Participant = Order.ParticipantEntityIds[0];
     FOGEcologySourceState Source;
@@ -221,6 +243,12 @@ bool SettleEcologyExtraction(IOGWorldStore& Store, const FOGDispatchRecord& Orde
         Details->SetStringField(TEXT("item_id"), Item.ToString());
         Details->SetStringField(TEXT("container_id"), Compartment.ToString());
     }
+    const FOGEntityId ExtractionId=bSuccess?FOGEntityId::NewId():FOGEntityId();
+    if (bSuccess)
+    {
+        Details->SetStringField(TEXT("extraction_event_id"),ExtractionId.ToString());
+        Details->SetStringField(TEXT("settlement_event_id"),ReceiptId.ToString());
+    }
     Result.bMandatoryObjectivesEvaluated = true;
     Result.bHardConstraintsEvaluated = true;
     Result.bSurvivalAbortPolicyEvaluated = true;
@@ -230,7 +258,7 @@ bool SettleEcologyExtraction(IOGWorldStore& Store, const FOGDispatchRecord& Orde
     if (!bSuccess) return true;
 
     FOGWorldEvent Event;
-    Event.EventId = FOGEntityId::NewId();
+    Event.EventId = ExtractionId;
     Event.EventType = TEXT("ecology.source_extracted");
     Event.PrimaryEntity = Order.OwnerEntityId;
     Event.RelatedEntities = {Source.Id, Source.Location, Order.DispatchId, Participant};
@@ -242,7 +270,9 @@ bool SettleEcologyExtraction(IOGWorldStore& Store, const FOGDispatchRecord& Orde
     Event.WorldTick = Tick;
     Event.PayloadJson = Result.ResultJson;
     Event.bChronicleEligible = true;
-    return Source.Write(Store, true, Tick, Error) && Store.AppendWorldEvent(Event, Error);
+    if (!Source.Write(Store, true, Tick, Error) || !Store.AppendWorldEvent(Event, Error)) return false;
+    OutExtraction=MoveTemp(Event);
+    return true;
 }
 
 bool RegisterOrder(IOGWorldStore& Store,FOGCanonicalClockRuntime& Clock,const FOGDispatchRecord& Order,FString& Error)
@@ -622,12 +652,15 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
         for (const auto& Participant:Order.ParticipantEntityIds)
             if (!Receipt.RelatedEntities.Contains(Participant))
             { Error=TEXT("The terminal Dispatch receipt belongs to a different party."); return Rollback(); }
+        if (Order.Type==EOGDispatchType::Gathering && !CheckExtractionReceiptJoin(Store,Receipt,Error))
+            return Rollback();
         Outcome=Order.ResultJson;
         if (!Store.CommitTransaction(Error)) return Rollback();
         return true;
     }
 
     FOGDispatchRecord Settled;
+    FOGWorldEvent ExtractionEvidence;
     TOptional<EOGLocationKnowledgeLevel> LocationDiscovery;
     TOptional<FOGKnowledgeFactRecord> KnowledgeFact;
     const bool bGathering=Order.Type==EOGDispatchType::Gathering;
@@ -652,7 +685,7 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
         { Failure=TEXT("The dispatch objective no longer matches its authored gathering plan."); return false; }
 
         if (!Plan.Ecology.OriginalId.IsEmpty())
-            return SettleEcologyExtraction(Store, Order, Plan, Tick, Current.ScheduleId, bOffline, Result, Failure);
+            return SettleEcologyExtraction(Store, Order, Plan, Tick, Current.ScheduleId, bOffline, Result, ExtractionEvidence, Failure);
 
         bool Access=false,Owned=false;
         int64 Source=0,Wallet=0;
@@ -682,6 +715,11 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
     Receipt.WorldTick=Tick; Receipt.PrimaryEntity=Order.OwnerEntityId; Receipt.RelatedEntities={Id};
     for (const auto& Participant:Order.ParticipantEntityIds) Receipt.RelatedEntities.AddUnique(Participant);
     if (bGathering || LocationDiscovery.IsSet() || KnowledgeFact.IsSet()) Receipt.RelatedEntities.AddUnique(Order.TargetEntityId);
+    if (ExtractionEvidence.EventId.IsValid())
+    {
+        Receipt.RelatedEntities.AddUnique(ExtractionEvidence.EventId);
+        for (const auto& Linked : ExtractionEvidence.RelatedEntities) Receipt.RelatedEntities.AddUnique(Linked);
+    }
     Receipt.PayloadJson=Settled.ResultJson; Receipt.bChronicleEligible=true;
     FOGEntityId Report;
     if (!Store.AppendWorldEvent(Receipt,Error) ||

@@ -293,7 +293,7 @@ bool UOGGate12RulerSessionSubsystem::RefreshCanonicalProjections(
 
     if (!Ui.BuildRulerShell(BoundRulerId, NewShell, OutError) ||
         !Ui.BuildRoster(BoundRulerId, NewRoster, OutError) ||
-        !Ui.BuildTerritory(BoundRulerId, FOGEntityId(), NewTerritory, OutError) ||
+        !Ui.BuildTerritory(BoundRulerId, FOGEntityId(), NewTerritory, OutError, Core->GetCanonicalWorldTick()) ||
         !Ui.BuildRecordsHub(BoundRulerId, NewRecords, OutError))
     {
         UserFacingAvailability = OutError.IsEmpty()

@@ -163,6 +163,12 @@ bool ReadReceipt(const FString& Root, const FOGContentPackageRecord& Package,
     }
     return true;
 }
+bool HasNativeReceipt(const FString& Root,const FOGContentPackageRecord& Package)
+{
+    TSharedPtr<FJsonObject> Receipt;
+    FString Raw,Error;
+    return ReadReceipt(Root,Package,Receipt,Raw,Error);
+}
 FString SerializeReceipt(const TSharedPtr<FJsonObject>& Object)
 {
     FString Json;
@@ -998,9 +1004,9 @@ bool FOGLocallyInstalledPackageProvider::CheckForwardReleaseBinding(const FOGCon
     if (CandidateVersion<=Previous.Version) return true;
     // A selected newer revision is a forward update even when its bytes are
     // retained locally. A genuine rollback is not a forward update.
-    FOGOptionalPackageContainer Prior;
-    FString PriorError;
-    if (!Resolve(Previous,Prior,PriorError)) return true;
+    // Historical authority is the native receipt, not whether today's
+    // stricter cooked-reference or platform checks would admit the old Pak.
+    if (!HasNativeReceipt(Root,Previous)) return true;
     TArray<FOGPackagedWorldRegion> PriorRegions;
     FOGContentId PriorFirstRelease;
     if (!FOGWorldRegionManifest::Parse(Previous.ManifestJson,PriorRegions,Error,&PriorFirstRelease))
@@ -1148,13 +1154,10 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     // A trusted currently selected release cannot be silently republished
     // under the same revision number with unrelated bytes. A prior imported
     // record with no matching native receipt grants no veto over installation.
-    if (Found && Previous.Version==Expected.Version && Previous.ContentHash!=TEXT("sha256:")+Hash)
-    {
-        FOGOptionalPackageContainer Prior;
-        FString PriorError;
-        if (Resolve(Previous,Prior,PriorError))
-        { Error=TEXT("A different artifact requires a new native package revision."); return false; }
-    }
+    if (Found && Previous.Version==Expected.Version &&
+        !Previous.ContentHash.Equals(TEXT("sha256:")+Hash,ESearchCase::CaseSensitive) &&
+        HasNativeReceipt(Root,Previous))
+    { Error=TEXT("A different artifact requires a new native package revision."); return false; }
     // Receipt identity and authored manifest are immutable. Prefer reusing a
     // verified retained copy. If every authenticated copy is missing or damaged,
     // the same trusted installer decision may supply the exact bytes again.

@@ -88,7 +88,8 @@ public:
         const FOGEntityId& RulerId,
         const FOGEntityId& SelectedTerritoryId,
         FOGTerritoryViewModel& OutViewModel,
-        FString& OutError) const;
+        FString& OutError,
+        int64 ObservationWorldTick = MAX_int64) const;
 
     bool BuildRecordsHub(
         const FOGEntityId& RulerId,

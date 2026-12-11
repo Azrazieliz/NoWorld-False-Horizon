@@ -908,6 +908,24 @@ bool FOGGachaTerritoryOpeningAndNumberProjectionTest::RunTest(
         TerritoryView.Territories.Num(),
         1);
 
+    const auto Rival = FOGEntityId::NewId();
+    auto RivalClaim = Claim;
+    RivalClaim.ClaimId = FOGEntityId::NewId();
+    RivalClaim.RulerId = Rival;
+    RivalClaim.ClaimStartWorldTick = 21;
+    RivalClaim.EffectiveControlStartWorldTick = 21;
+    RivalClaim.UpdatedWorldTick = 21;
+    if (!Store.UpsertEntity(Rival, TEXT("ruler"), 21, TEXT("{}"), Error) ||
+        !Store.UpsertTerritoryClaim(RivalClaim, 21, Error)) return false;
+    if (!Ui.BuildTerritory(RulerId, TerritoryId, TerritoryView, Error, 20) ||
+        TerritoryView.Territories.Num() != 1) return false;
+    TestFalse(TEXT("The later rival does not alter earlier observation"),
+        TerritoryView.Territories[0].bContested);
+    if (!Ui.BuildTerritory(RulerId, TerritoryId, TerritoryView, Error, 21) ||
+        TerritoryView.Territories.Num() != 1) return false;
+    TestTrue(TEXT("Current projection sees new rival without rewriting local claim"),
+        TerritoryView.Territories[0].bContested);
+
     const FOGOpeningViewModel Opening =
         FOGUiViewModelService::BuildOpening(
             true,
