@@ -1200,6 +1200,18 @@ bool FOGWorldRegionManifestTest::RunTest(const FString&)
     TestFalse(TEXT("Cannot claim a base-application map"),
         FOGWorldRegionManifest::Parse(TEXT("{\"world_regions\":[")+Outside+TEXT("]}"),Regions,Error));
     TestTrue(TEXT("Non-World package can omit map mappings"),FOGWorldRegionManifest::Parse(TEXT("{}"),Regions,Error));
+    FOGContentId Release;
+    const FString Link=TEXT("{\"director_first_release_content_id\":\"diagnostic:release.region\",\"world_regions\":[")+
+        Row+TEXT("]}");
+    TestTrue(TEXT("Map-only manifest retains the exact authored Director association"),
+        FOGWorldRegionManifest::Parse(Link,Regions,Error,&Release));
+    TestTrue(TEXT("First release is parsed as the canonical content identity, not a package alias"),
+        Release==FOGContentId(TEXT("diagnostic:release.region")));
+    TestFalse(TEXT("First release association without a region gives no package admission"),
+        FOGWorldRegionManifest::Parse(TEXT("{\"director_first_release_content_id\":\"diagnostic:release.region\"}"),
+            Regions,Error,&Release));
+    TestFalse(TEXT("Failed manifest clears the output association"),Release.IsValid());
+
     TestTrue(TEXT("No invented location"),Regions.IsEmpty());
     return true;
 }

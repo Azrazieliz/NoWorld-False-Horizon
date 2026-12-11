@@ -459,6 +459,11 @@ bool FOGFoundationStrategicRuntime::ExecuteInternal(FOGFoundationStrategicContex
         EventPayload->SetStringField(TEXT("subject_id"), Result.EntityId.ToString());
         EventPayload->SetBoolField(TEXT("diagnostic"), Context.bDiagnostic);
         EventPayload->SetObjectField(TEXT("outcome"), Outcome);
+        if (Action == EOGFoundationStrategicAction::StartProject)
+        {
+            EventPayload->SetStringField(TEXT("project_type_id"), C.DefinitionId.ToString());
+            EventPayload->SetStringField(TEXT("project_location_id"), Context.LocationId.ToString());
+        }
         if (!AddEventAndReport(Store, Context.OwnerId, ActionKey(Action), Result.EntityId,
             C.WorldTick, Serialize(EventPayload), Result, Error)) return false;
     }

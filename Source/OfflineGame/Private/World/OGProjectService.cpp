@@ -258,7 +258,8 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
             if (!LocalOrders.ContainsByPredicate([&](const FOGProjectRecord& Order)
                 {
                     return Order.ProjectId != Project.ProjectId && Order.ProjectTypeId == Facility &&
-                        Order.Status == EOGProjectStatus::Completed && Order.ResolveWorldTick <= Phase.ResolveWorldTick;
+                        Order.Status == EOGProjectStatus::Completed && Order.ProgressBps == 10000 &&
+                        Order.ResolveWorldTick <= Phase.ResolveWorldTick;
                 }))
             {
                 Unmet = TEXT("Requires a completed local facility order: ") + Facility.ToString();
@@ -707,6 +708,26 @@ bool FOGProjectService::ListOwnedProjects(const FOGEntityId& Owner, const FOGEnt
             if (!bFound || Project.ProjectId != Id || Project.OwnerEntityId != Owner ||
                 Event.WorldTick != Project.StartWorldTick ||
                 (Location.IsValid() && Project.LocationId != Location)) continue;
+            // Old receipts identify the origin but did not yet record both
+            // typed issuance inputs. New receipts must retain the exact pair.
+            const bool bHasIssuedType = Receipt->HasField(TEXT("project_type_id"));
+            const bool bHasIssuedLocation = Receipt->HasField(TEXT("project_location_id"));
+            if (bHasIssuedType || bHasIssuedLocation)
+            {
+                FString ReceiptType, ReceiptLocation;
+                if (!Receipt->TryGetStringField(TEXT("project_type_id"), ReceiptType) ||
+                    !Receipt->TryGetStringField(TEXT("project_location_id"), ReceiptLocation) ||
+                    !FOGContentId(ReceiptType).IsValid()) continue;
+                FGuid LocationGuid;
+                if (!FGuid::Parse(ReceiptLocation, LocationGuid) || !LocationGuid.IsValid()) continue;
+                if (ReceiptType != Project.ProjectTypeId.ToString() || ReceiptLocation != Project.LocationId.ToString())
+                {
+                    // A well-formed actual issuance takes precedence over any
+                    // untyped historical projection of this same order.
+                    Seen.Add(Id);
+                    continue;
+                }
+            }
             // Do not let a malformed newer record shadow a genuine start.
             Seen.Add(Id);
             Out.Add(MoveTemp(Project));
