@@ -1,4 +1,5 @@
 #include "Combat/OGCombatVitalityService.h"
+#include "Progression/OGRankService.h"
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGCombatActionJournal.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
@@ -638,6 +639,28 @@ bool FOGCombatVitalityService::Commit(const FOGTurnBattleState& Before,const FOG
         Writes.Add(MoveTemp(Write));
     }
     for (const auto& Write:Writes) if (!Store.UpsertEntity(Write.Entity,Write.Kind,Receipt.WorldTick,Write.Json,Error)) return false;
+    return true;
+}
+
+bool FOGTurnBattle::ReconcileCommittedRank(IOGWorldStore& Store, int64 WorldTick, FString& Error)
+{
+    Error.Reset();
+    // Legacy/native encounters with no admitted Rank policy do not acquire a
+    // newly guessed suppression formula through a late projection.
+    if (!RankSuppressionResolver) return true;
+    FOGRankService Rank(Store);
+    TArray<FOGResolvedRankProjection> Projected;
+    Projected.Reserve(State.Units.Num());
+    for (const auto& Unit : State.Units)
+    {
+        bool Found = false;
+        FOGResolvedRankProjection Current;
+        if (!Rank.ResolveEffectiveRankAt(Unit.UnitEntityId, WorldTick, Found, Current, Error)) return false;
+        // A trusted combat provider may supply a legacy Rank with no canonical row.
+        Projected.Add(Found ? Current : Unit.RankProjection);
+    }
+    for (int32 Index = 0; Index < State.Units.Num(); ++Index)
+        State.Units[Index].RankProjection = MoveTemp(Projected[Index]);
     return true;
 }
 

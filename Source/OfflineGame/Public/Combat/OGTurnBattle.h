@@ -207,6 +207,8 @@ public:
     /** Project already committed inventory healing into this encounter. Does not execute a second action. */
     bool ReconcileCommittedHealth(IOGWorldStore& Store,const FOGEntityId& Ruler,int64 LastActionTick,
         int64 WorldTick,bool& Changed,FString& Error,const FOGWorldEvent* InventoryEvent=nullptr);
+    /** Re-read canonical effective Rank through the already admitted suppression authority. */
+    bool ReconcileCommittedRank(IOGWorldStore& Store,int64 WorldTick,FString& Error);
     const TArray<FOGNativeReactionRecord>& GetLastNativeReactions() const { return LastNativeReactions; }
     bool CanAdmitNativeAbility(const FOGCombatUnitState& Source,const FOGContentId& Skill) const;
     /** Exact settled runtime image. Presentation and native callback closures are not persisted. */

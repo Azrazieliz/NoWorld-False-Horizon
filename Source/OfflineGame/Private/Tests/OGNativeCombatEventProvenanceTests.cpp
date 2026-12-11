@@ -103,6 +103,27 @@ bool FOGNativeCombatEventProvenanceTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Ordinary trusted legacy NPCs still require no synthetic roster data"),
         Core->ValidateCanonicalEncounterParticipants(State, Ruler, 8, Error));
 
+    FOGTurnBattle RankProbe;
+    if (!RankProbe.Initialize(State, {}, {}, {},
+        [](const FOGRankSuppressionQuery&, int32& Modifier, FString&) { Modifier = 10000; return true; }, Error)) return false;
+    FOGEntityRankStateRecord Rank;
+    Rank.EntityId = Source; Rank.AttainedRankId = FOGContentId(TEXT("test:rank.attained"));
+    Rank.PeakRankId = Rank.AttainedRankId; Rank.AttainedLevel = Rank.PeakLevel = 9;
+    Rank.EffectiveRankId = FOGContentId(TEXT("test:rank.suppressed"));
+    Rank.EffectiveLevel = 2; Rank.UpdatedWorldTick = 8;
+    if (!SQLite->UpsertEntityRankState(Rank, Error)) return false;
+    TestTrue(TEXT("A subsequent encounter decision reads current committed suppression"),
+        RankProbe.ReconcileCommittedRank(*SQLite, 8, Error) &&
+        RankProbe.GetState().Units[0].RankProjection.RankId == Rank.EffectiveRankId);
+    Rank.EffectiveRankId = {}; Rank.EffectiveLevel = 0; Rank.UpdatedWorldTick = 9;
+    if (!SQLite->UpsertEntityRankState(Rank, Error)) return false;
+    TestFalse(TEXT("Future restoration cannot leak into a prior action"),
+        RankProbe.ReconcileCommittedRank(*SQLite, 8, Error));
+    TestTrue(TEXT("Current restoration reuses the already attained Rank"),
+        RankProbe.ReconcileCommittedRank(*SQLite, 9, Error) &&
+        RankProbe.GetState().Units[0].RankProjection.RankId == Rank.AttainedRankId &&
+        !RankProbe.GetState().Units[0].RankProjection.bUsingEffectiveOverride);
+
     Core->OwnedLuminousTurnBattle = MakeUnique<FOGTurnBattle>();
     if (!TestTrue(TEXT("Use the existing native executor"), Core->OwnedLuminousTurnBattle->Initialize(State, Error))) return false;
     auto InstallFixtureExecutors=[&]()

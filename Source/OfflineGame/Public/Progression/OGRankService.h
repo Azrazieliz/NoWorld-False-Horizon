@@ -29,6 +29,11 @@ public:
         FOGResolvedRankProjection& OutProjection,
         FString& OutError) const;
 
+    bool ResolveEffectiveRankAt(const FOGEntityId& EntityId, int64 WorldTick, bool& bOutFound,
+        FOGResolvedRankProjection& OutProjection, FString& OutError) const;
+
 private:
+    bool ResolveEffectiveRankImpl(const FOGEntityId& EntityId, const int64* WorldTick, bool& bOutFound,
+        FOGResolvedRankProjection& OutProjection, FString& OutError) const;
     IOGWorldStore& Store;
 };

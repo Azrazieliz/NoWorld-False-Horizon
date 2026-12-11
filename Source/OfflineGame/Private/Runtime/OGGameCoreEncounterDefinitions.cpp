@@ -131,7 +131,8 @@ bool UOGGameCoreSubsystem::ReconcileOwnedActionBaseline(FOGTurnBattle& Candidate
     { Error=TEXT("The action baseline has lost its exact previous committed encounter receipt."); return false; }
     bool HealthChanged=false;
     return Candidate.ReconcileCommittedHealth(*WorldStore,ActiveCombatRulerId,Previous.WorldTick,
-        GetCanonicalWorldTick(),HealthChanged,Error);
+        GetCanonicalWorldTick(),HealthChanged,Error) &&
+        Candidate.ReconcileCommittedRank(*WorldStore,GetCanonicalWorldTick(),Error);
 }
 
 bool UOGGameCoreSubsystem::PinEncounterDefinitions(const FOGTurnBattle& Battle,
