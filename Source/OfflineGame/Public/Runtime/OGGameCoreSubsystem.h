@@ -17,6 +17,8 @@
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "OGGameCoreSubsystem.generated.h"
 
+struct FOGWorldPhysicalContact;
+
 class FOGLocallyInstalledPackageProvider;
 class UOGNativeEncounterDefinition;
 class UOGTurnContactActionComponent;
@@ -271,7 +273,7 @@ public:
 private:
     friend class UOGWorldAbilityExecutionComponent;
     bool ApplyOwnedWorldAbilityStep(const UOGWorldAbilityExecutionComponent& Runner,const FOGEntityId& CastId,
-        int32 Step,const TArray<FOGEntityId>& Contacts,FString& Error);
+        int32 Step,const TArray<FOGWorldPhysicalContact>& Contacts,FString& Error);
     friend class UOGTurnContactActionComponent;
     bool ApplyOwnedTurnActionTransaction(const FOGResolvedCombatAction& Action,
         const UOGTurnContactActionComponent* Contact,FString& OutError);

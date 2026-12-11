@@ -104,7 +104,7 @@ bool UOGGameCoreSubsystem::BeginOwnedWorldAbility(const FOGResolvedCombatAction&
     return true;
 }
 bool UOGGameCoreSubsystem::ApplyOwnedWorldAbilityStep(const UOGWorldAbilityExecutionComponent& Runner,
-    const FOGEntityId& CastId,int32 Step,const TArray<FOGEntityId>& Contacts,FString& Error)
+    const FOGEntityId& CastId,int32 Step,const TArray<FOGWorldPhysicalContact>& Contacts,FString& Error)
 {
     if (bNativeRecoveryAwaitingWorld) { Error=TEXT("Recovered World encounter is reconnecting its native bodies."); return false; }
     Error.Reset(); if (!AdvanceOwnedWorldCombatTime(Error)) return false;
@@ -121,9 +121,17 @@ bool UOGGameCoreSubsystem::ApplyOwnedWorldAbilityStep(const UOGWorldAbilityExecu
     { Error=TEXT("Native World impact lost its accepted physical source and cast step."); return false; }
     TGuardValue<bool> Guard(bSubmittingNativeAction,true); auto Cause=*Request;
     TArray<FOGEntityId> Physical,Eligible;
-    for (const auto& Id:Contacts)
-        if (UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),OwnedLuminousTurnBattle->GetState().BattleId,Id))
-            Physical.AddUnique(Id);
+    TMap<FOGEntityId,TWeakObjectPtr<AActor>> ImpactBodies;
+    for (const auto& Contact:Contacts)
+    {
+        auto* Actual=Contact.Body.Get();
+        if (Actual && Actual->GetWorld()==GetWorld() &&
+            UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),Battle,Contact.UnitId)==Actual)
+        {
+            Physical.AddUnique(Contact.UnitId);
+            ImpactBodies.Add(Contact.UnitId,Contact.Body);
+        }
+    }
     if (!OwnedLuminousTurnBattle->FilterWorldContacts(Cause,Physical,Eligible,Error)) return false;
     TArray<TWeakObjectPtr<AOGWorldPrototypeCharacter>> Dodged;
     const auto& State=OwnedLuminousTurnBattle->GetState();
@@ -132,7 +140,7 @@ bool UOGGameCoreSubsystem::ApplyOwnedWorldAbilityStep(const UOGWorldAbilityExecu
         Eligible.RemoveAll([&](const auto& Id)
         {
             const auto* Unit=State.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Id;});
-            auto* Body=Cast<AOGWorldPrototypeCharacter>(UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),State.BattleId,Id));
+            auto* Body=Cast<AOGWorldPrototypeCharacter>(ImpactBodies.FindRef(Id).Get());
             if (Unit && Unit->TeamIndex!=Source->TeamIndex && Body && Body->IsDodgeInvulnerable())
             { Dodged.Add(Body); return true; }
             return false;

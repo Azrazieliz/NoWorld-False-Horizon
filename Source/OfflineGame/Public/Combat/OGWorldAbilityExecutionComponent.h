@@ -17,6 +17,13 @@ class UOGSharedMotionControllerComponent;
 class USkeletalMeshComponent;
 class USkeletalMesh;
 
+// A transient collision witness, never reconstructed from a Unit ID alone.
+struct FOGWorldPhysicalContact
+{
+    FOGEntityId UnitId;
+    TWeakObjectPtr<AActor> Body;
+};
+
 USTRUCT()
 struct OFFLINEGAME_API FOGNativeProjectileCheckpoint
 {
@@ -135,7 +142,7 @@ private:
     UFUNCTION() void HandleSourceMotionFinished(FName Action,FName MotionId);
     bool ResolveRuntime(FString& Error);
     USceneComponent* TracePart(const FOGWorldAbilityStep& Step,FName& Start,FName& End,FString& Error) const;
-    void QueryContacts(const FOGWorldAbilityStep&,int32 StepIndex,TArray<FOGEntityId>& Out);
-    bool CommitContacts(int32 Step,const TArray<FOGEntityId>& Contacts,FString& Error);
+    void QueryContacts(const FOGWorldAbilityStep&,int32 StepIndex,TArray<FOGWorldPhysicalContact>& Out);
+    bool CommitContacts(int32 Step,const TArray<FOGWorldPhysicalContact>& Contacts,FString& Error);
     void EndLocalCast(bool CompletedNormally=false);
 };

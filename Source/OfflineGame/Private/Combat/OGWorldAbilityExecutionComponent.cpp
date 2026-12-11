@@ -35,6 +35,21 @@ FOGEntityId BodyId(AActor* Actor,const FOGEntityId& Battle)
     const auto* Binding=Actor?Actor->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>():nullptr;
     return Binding && Binding->GetBoundBattleId()==Battle?Binding->GetBoundUnitId():FOGEntityId();
 }
+void AddPhysicalContact(TArray<FOGWorldPhysicalContact>& Contacts,const FOGEntityId& Id,AActor* Actor)
+{
+    if (Id.IsValid() && IsValid(Actor) && !Contacts.ContainsByPredicate([&](const auto& Contact)
+        { return Contact.UnitId==Id && Contact.Body.Get()==Actor; }))
+        Contacts.Add(FOGWorldPhysicalContact{Id,TWeakObjectPtr<AActor>(Actor)});
+}
+bool KeepEligiblePhysicalContacts(const FOGTurnBattle& Battle,const FOGResolvedCombatAction& Root,
+    TArray<FOGWorldPhysicalContact>& Contacts,FString& Error)
+{
+    TArray<FOGEntityId> Ids,Eligible;
+    for (const auto& Contact:Contacts) Ids.AddUnique(Contact.UnitId);
+    if (!Battle.FilterWorldContacts(Root,Ids,Eligible,Error)) return false;
+    Contacts.RemoveAll([&](const auto& Contact){return !Eligible.Contains(Contact.UnitId);});
+    return true;
+}
 bool VisibleBetween(UWorld* World,AActor* Source,AActor* Target,const FVector& From,const FVector& To,ECollisionChannel Channel)
 {
     FHitResult Hit; FCollisionQueryParams Query(SCENE_QUERY_STAT(NativeWorldAbilityVisibility),false,Source);
@@ -472,7 +487,7 @@ bool UOGWorldAbilityExecutionComponent::RecoverAcceptedCast(const FOGWorldCastPr
     Status=TEXT("Accepted World cast recovered without repeating costs or committed contacts.");
     return true;
 }
-void UOGWorldAbilityExecutionComponent::QueryContacts(const FOGWorldAbilityStep& Step,int32 Index,TArray<FOGEntityId>& Out)
+void UOGWorldAbilityExecutionComponent::QueryContacts(const FOGWorldAbilityStep& Step,int32 Index,TArray<FOGWorldPhysicalContact>& Out)
 {
     Out.Reset(); if (!Core.IsValid() || !GetWorld() || !GetOwner()) return;
     const auto* Battle=Core->GetOwnedLuminousTurnBattle(); if (!Battle) return;
@@ -489,7 +504,7 @@ void UOGWorldAbilityExecutionComponent::QueryContacts(const FOGWorldAbilityStep&
                 !Unit.IsAlive()) continue;
             if (Actor!=GetOwner() && (Step.RangeCentimeters<=0 || FVector::DistSquared(Origin,Actor->GetActorLocation())>FMath::Square(Step.RangeCentimeters))) continue;
             if (Step.bRequireLineOfSight && Actor!=GetOwner() && !VisibleBetween(GetWorld(),GetOwner(),Actor,Origin,Actor->GetActorLocation(),Step.VisibilityChannel)) continue;
-            Out.Add(Unit.UnitEntityId);
+            AddPhysicalContact(Out,Unit.UnitEntityId,Actor);
         }
     }
     else
@@ -526,7 +541,7 @@ void UOGWorldAbilityExecutionComponent::QueryContacts(const FOGWorldAbilityStep&
                     !VisibleBetween(GetWorld(),GetOwner(),Actor,Origin,
                                     Actor->GetActorLocation(),Step.VisibilityChannel))
                     continue;
-                Out.AddUnique(Id);
+                AddPhysicalContact(Out,Id,Actor);
             }
         }
         else if (Step.Delivery==EOGWorldAbilityDelivery::MeleeSweep)
@@ -553,13 +568,13 @@ void UOGWorldAbilityExecutionComponent::QueryContacts(const FOGWorldAbilityStep&
         {
             auto* Actor=Hit.GetActor(); const auto Id=BodyId(Actor,BattleId); if (!Id.IsValid()) continue;
             if (Step.bRequireLineOfSight && !VisibleBetween(GetWorld(),GetOwner(),Actor,Origin,Hit.ImpactPoint,Step.VisibilityChannel)) continue;
-            Out.AddUnique(Id);
+            AddPhysicalContact(Out,Id,Actor);
         }
     }
-    TArray<FOGEntityId> Eligible; FString Error;
-    if (Battle->FilterWorldContacts(Root,Out,Eligible,Error)) Out=MoveTemp(Eligible); else { Out.Reset(); Status=Error; }
+    FString Error;
+    if (!KeepEligiblePhysicalContacts(*Battle,Root,Out,Error)) { Out.Reset(); Status=Error; }
 }
-bool UOGWorldAbilityExecutionComponent::CommitContacts(int32 Step,const TArray<FOGEntityId>& Contacts,FString& Error)
+bool UOGWorldAbilityExecutionComponent::CommitContacts(int32 Step,const TArray<FOGWorldPhysicalContact>& Contacts,FString& Error)
 {
     if (!Core.IsValid() || !ActiveCast.IsValid() || Completed.Contains(Step)) return false;
     if (!Core->ApplyOwnedWorldAbilityStep(*this,ActiveCast,Step,Contacts,Error)) return false;
@@ -574,20 +589,19 @@ bool UOGWorldAbilityExecutionComponent::CommitProjectileContact(const FOGEntityI
     // recipient/skill rules used by direct, sphere and melee World contacts.
     // A wall, friendly actor or invalid target consumes the actual impact,
     // but must never become an unauthorized damage recipient.
-    TArray<FOGEntityId> PhysicalContacts;
+    TArray<FOGWorldPhysicalContact> PhysicalContacts;
     const FOGEntityId Id=BodyId(Contact,BattleId);
-    if (Id.IsValid()) PhysicalContacts.Add(Id);
-    TArray<FOGEntityId> Eligible;
+    AddPhysicalContact(PhysicalContacts,Id,Contact);
     const FOGTurnBattle* Battle=Core.IsValid()?Core->GetOwnedLuminousTurnBattle():nullptr;
     if (!Battle || Battle->GetState().BattleId!=BattleId ||
-        !Battle->FilterWorldContacts(Root,PhysicalContacts,Eligible,Error))
+        !KeepEligiblePhysicalContacts(*Battle,Root,PhysicalContacts,Error))
     {
         if (Error.IsEmpty())
             Error=TEXT("The projectile's original encounter or canonical targets changed.");
         Status=Error;
         return false;
     }
-    const bool Accepted=CommitContacts(Step,Eligible,Error);
+    const bool Accepted=CommitContacts(Step,PhysicalContacts,Error);
     if (!Accepted) Status=Error;
     return Accepted;
 }
@@ -651,7 +665,7 @@ void UOGWorldAbilityExecutionComponent::TickComponent(float Delta,ELevelTick Tic
             }
             SpawnedProjectiles.Add(Index); continue;
         }
-        TArray<FOGEntityId> Targets; QueryContacts(Step,Index,Targets);
+        TArray<FOGWorldPhysicalContact> Targets; QueryContacts(Step,Index,Targets);
         if (!Targets.IsEmpty() || Step.Delivery==EOGWorldAbilityDelivery::Direct || Step.ClosesAtMilliseconds==Step.OpensAtMilliseconds)
             if (!CommitContacts(Index,Targets,Error)) Status=Error;
     }

@@ -56,19 +56,20 @@ bool IsDispatchKnowledgeEffect(FName Key,bool bHasSummary,FName Belief,int32 Con
 }
 
 bool HasDispatchSkill(IOGWorldStore& Store,const FOGEntityId& Participant,const FOGContentId& Skill,
-    FName State,bool& Qualified,FString& Error)
+    FName State,int64 AsOf,bool& Qualified,FString& Error)
 {
     Qualified=true;
     if (Skill.IsEmpty()) return true;
     TArray<FOGEntitySkillRecord> Skills;
     if (!Store.ListEntitySkills(Participant,Skills,Error)) return false;
     Qualified=Skills.ContainsByPredicate([&](const FOGEntitySkillRecord& Row)
-    { return Row.OwnerEntityId==Participant && Row.SkillId==Skill && Row.CurrentState==State; });
+    { return Row.OwnerEntityId==Participant && Row.SkillId==Skill && Row.CurrentState==State &&
+        Row.LearnedWorldTick>=0 && Row.LearnedWorldTick<=AsOf; });
     return true;
 }
 
 bool ReadQualifiedDispatchParty(IOGWorldStore& Store,const TArray<FOGEntityId>& Participants,
-    const TArray<FOGEntityId>& Unavailable,const FOGContentId& Skill,FName State,
+    const TArray<FOGEntityId>& Unavailable,const FOGContentId& Skill,FName State,int64 AsOf,
     TArray<FOGEntityId>& Qualified,FString& Error)
 {
     Qualified.Reset();
@@ -77,7 +78,7 @@ bool ReadQualifiedDispatchParty(IOGWorldStore& Store,const TArray<FOGEntityId>& 
     {
         if (Unavailable.Contains(Participant)) continue;
         bool bQualified=false;
-        if (!HasDispatchSkill(Store,Participant,Skill,State,bQualified,Error)) return false;
+        if (!HasDispatchSkill(Store,Participant,Skill,State,AsOf,bQualified,Error)) return false;
         if (bQualified) Qualified.Add(Participant);
     }
     return true;
@@ -269,11 +270,11 @@ bool OGDispatchAuthored::Prepare(IOGWorldStore& Store,const UOGGatheringDispatch
 }
 
 bool OGDispatchAuthored::CheckQualification(IOGWorldStore& Store,const UOGGatheringDispatchDefinition& D,
-    const TArray<FOGEntityId>& Participants,bool& Qualified,FString& Error)
+    const TArray<FOGEntityId>& Participants,int64 Tick,bool& Qualified,FString& Error)
 {
     TArray<FOGEntityId> Skilled;
     if (!ReadQualifiedDispatchParty(Store,Participants,{},D.RequiredParticipantSkillId,
-        D.RequiredParticipantSkillState,Skilled,Error)) return false;
+        D.RequiredParticipantSkillState,Tick,Skilled,Error)) return false;
     Qualified=D.RequiredParticipantSkillId.IsEmpty() || Skilled.Num()>=D.MinimumQualifiedParticipants;
     return true;
 }
@@ -317,7 +318,7 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
     TArray<FOGEntityId> Qualified;
     if (!Store.TryReadLocation(Target,bTarget,Location,Error) ||
         !ReadQualifiedDispatchParty(Store,Order.ParticipantEntityIds,UnavailableParticipants,
-            FOGContentId(Skill),FName(*SkillState),Qualified,Error)) return false;
+            FOGContentId(Skill),FName(*SkillState),Order.ResolveWorldTick,Qualified,Error)) return false;
     const bool bQualified=Skill.IsEmpty() || Qualified.Num()>=MinimumQualified;
     const bool bParticipantAvailable=UnavailableParticipants.IsEmpty();
     auto Outcome=MakeShared<FJsonObject>();

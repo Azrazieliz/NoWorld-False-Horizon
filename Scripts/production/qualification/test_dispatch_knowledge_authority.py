@@ -14,7 +14,7 @@ class DispatchKnowledgeAuthorityTests(unittest.TestCase):
     def test_authored_effect_origin_is_the_origin_used_for_holding_access(self):
         settlement = SOURCE.with_name("OGGatheringDispatch.cpp").read_text(encoding="utf-8")
         self.assertIn("HasHoldingAccess(Store,Order.OwnerEntityId,Plan.Territory,Plan.Origin,Tick,Access,Failure)", settlement)
-        self.assertIn("Evaluate(Store,Order,Context,Plan.Origin,Schedule.ScheduleId,", settlement)
+        self.assertIn("Evaluate(Store,Order,Context,Plan.Origin,Current.ScheduleId,", settlement)
         origin_check = 'ReadDispatchId(*Plan,TEXT("origin"),Origin) || Origin!=HoldingOrigin'
         self.assertLess(self.evaluate.index(origin_check), self.evaluate.index("Store.SetResourceBalance("))
 

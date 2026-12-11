@@ -400,7 +400,7 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
     if (!bGathering)
     {
         bool Qualified=false;
-        if (!OGDispatchAuthored::CheckQualification(Store,Definition,Participants,Qualified,Error)) return false;
+        if (!OGDispatchAuthored::CheckQualification(Store,Definition,Participants,Tick,Qualified,Error)) return false;
         if (!Qualified)
         {
             Out.Reason=FString::Printf(TEXT("This order requires %d participants with the authored capability."),
@@ -554,16 +554,40 @@ bool FOGGatheringDispatch::AttachClock(IOGWorldStore& Store,FOGCanonicalClockRun
 bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorScheduleRecord& Schedule,
     int64 Tick,bool bOffline,FString& Outcome,FString& Error)
 {
-    TSharedPtr<FJsonObject> Provenance; FOGEntityId Id;
-    if (!Parse(Schedule.DecisionProvenanceJson,Provenance) || !GuidField(*Provenance,TEXT("dispatch_id"),Id) ||
-        Schedule.ContentId!=DueContent(Id) || Schedule.Status!=TEXT("active") ||
-        !Schedule.bHasScheduledStartWorldTick || Tick<Schedule.ScheduledStartWorldTick)
-    { Error=TEXT("The gathering schedule does not prove its saved dispatch."); return false; }
+    Outcome.Reset(); Error.Reset();
+    if (!Schedule.ScheduleId.IsValid() || Tick<0)
+    { Error=TEXT("Dispatch settlement needs a canonical Director ID and world tick."); return false; }
     if (!Store.BeginTransaction(Error)) return false;
     auto Rollback=[&](){FString Ignored; Store.RollbackTransaction(Ignored); return false;};
+
+    // Clock and World consequences share the same transaction. The passed
+    // snapshot is a scheduling hint, not independent activation authority.
+    FOGWorldDirectorScheduleRecord Current;
+    bool ScheduleFound=false;
+    if (!Store.TryReadWorldDirectorSchedule(Schedule.ScheduleId,ScheduleFound,Current,Error)) return Rollback();
+    TSharedPtr<FJsonObject> Provenance; FOGEntityId Id;
+    if (!ScheduleFound || Current.ScheduleId!=Schedule.ScheduleId || Current.Status!=TEXT("active") ||
+        Current.ContentId!=Schedule.ContentId || Current.DecisionProvenanceJson!=Schedule.DecisionProvenanceJson ||
+        Current.ResolutionSeed!=Schedule.ResolutionSeed || !Current.bHasScheduledStartWorldTick ||
+        !Schedule.bHasScheduledStartWorldTick || Current.ScheduledStartWorldTick!=Schedule.ScheduledStartWorldTick ||
+        Tick<Current.ScheduledStartWorldTick || !Parse(Current.DecisionProvenanceJson,Provenance) ||
+        !GuidField(*Provenance,TEXT("dispatch_id"),Id) || Current.ContentId!=DueContent(Id))
+    { Error=TEXT("The gathering deadline does not match the canonical active dispatch."); return Rollback(); }
+
+    TArray<FOGWorldEvent> Activation;
+    if (!Store.ListWorldEvents(Current.ScheduleId,TEXT("world_director.activated"),false,2,Activation,Error))
+        return Rollback();
+    TSharedPtr<FJsonObject> ActivationProof; FString ActivatedContent;
+    if (Activation.Num()!=1 || Activation[0].PrimaryEntity!=Current.ScheduleId ||
+        Activation[0].WorldTick<Current.ScheduledStartWorldTick || Activation[0].WorldTick>Tick ||
+        !Parse(Activation[0].PayloadJson,ActivationProof) ||
+        !ActivationProof->TryGetStringField(TEXT("content"),ActivatedContent) ||
+        ActivatedContent!=Current.ContentId.ToString())
+    { Error=TEXT("Dispatch settlement needs one direct, causal Director activation receipt."); return Rollback(); }
+
     bool Found=false; FOGDispatchRecord Order; FGatheringPlan Plan;
     if (!Store.TryReadDispatch(Id,Found,Order,Error) || !Found || !DecodePlan(Order,Plan) ||
-        Order.ResolveWorldTick!=Schedule.ScheduledStartWorldTick || Order.ResolutionSeed!=Schedule.ResolutionSeed ||
+        Order.ResolveWorldTick!=Current.ScheduledStartWorldTick || Order.ResolutionSeed!=Current.ResolutionSeed ||
         Order.ParticipantEntityIds.IsEmpty() || !IsDistinctDispatchParty(Order.ParticipantEntityIds) ||
         (Order.Type==EOGDispatchType::Gathering && Order.ParticipantEntityIds.Num()!=1))
     { if (Error.IsEmpty()) Error=TEXT("The authored gathering dispatch is no longer readable."); return Rollback(); }
@@ -589,7 +613,7 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
                 if (!IsActiveOwned(Store,Order.OwnerEntityId,Participant,Owned,Failure)) return false;
                 if (!Owned) Unavailable.Add(Participant);
             }
-            return OGDispatchAuthored::Evaluate(Store,Order,Context,Plan.Origin,Schedule.ScheduleId,Tick,bOffline,Access,Unavailable,Result,Failure);
+            return OGDispatchAuthored::Evaluate(Store,Order,Context,Plan.Origin,Current.ScheduleId,Tick,bOffline,Access,Unavailable,Result,Failure);
         }
         if (Context.MandatoryObjectives.Num()!=1 || !Context.SecondaryObjectives.IsEmpty() || !Context.HardConstraints.IsEmpty() ||
             Context.MandatoryObjectives[0].ObjectiveId!=Plan.Definition ||
@@ -623,7 +647,7 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
         return true;
     };
     if (!FOGDispatchService(Store).ResolveDispatchWithPolicy(Id,Tick,Resolver,Settled,Error)) return Rollback();
-    FOGWorldEvent Receipt; Receipt.EventId=Schedule.ScheduleId; Receipt.EventType=bGathering?ResolvedEvent:AuthoredResolvedEvent;
+    FOGWorldEvent Receipt; Receipt.EventId=Current.ScheduleId; Receipt.EventType=bGathering?ResolvedEvent:AuthoredResolvedEvent;
     Receipt.WorldTick=Tick; Receipt.PrimaryEntity=Order.OwnerEntityId; Receipt.RelatedEntities={Id};
     for (const auto& Participant:Order.ParticipantEntityIds) Receipt.RelatedEntities.AddUnique(Participant);
     if (bGathering) Receipt.RelatedEntities.AddUnique(Order.TargetEntityId);

@@ -192,8 +192,20 @@ bool FOGCharacterProgressionService::TransitionResolved(const FOGEntityId& Owner
     bool Found=false; FOGCharacterManifestationRecord M;
     if (!Store.TryReadCharacterManifestation(Copy,Found,M,Error)) return false;
     if (!Found || !M.IsLiveLifecycle() || M.OwningRulerId!=Owner || M.IdentityId!=Rule.IdentityId ||
-        M.ActiveVersionId!=Rule.FromVersionId || M.AcquisitionWorldTick>WorldTick)
+        M.ActiveVersionId!=Rule.FromVersionId || M.AcquisitionWorldTick<0 || M.AcquisitionWorldTick>WorldTick)
     { Error=TEXT("Version transition does not match the live owned copy or its continuing state."); return false; }
+    TArray<FOGWorldEvent> PriorVersions;
+    if (!Store.ListWorldEvents(Copy,TEXT("character.version_transition"),false,1,PriorVersions,Error)) return false;
+    if (!PriorVersions.IsEmpty() && PriorVersions[0].WorldTick>WorldTick)
+    { Error=TEXT("Version transition cannot precede a prior committed Version transition."); return false; }
+    if (M.LifecycleState==TEXT("grand"))
+    {
+        TArray<FOGCharacterConvergenceRecord> Convergences;
+        if (!Store.ListCharacterConvergencesByIdentity(M.IdentityId,Convergences,Error)) return false;
+        if (Convergences.ContainsByPredicate([&](const auto& Row)
+            { return Row.ResultManifestationId==Copy && Row.WorldTick>WorldTick; }))
+        { Error=TEXT("Version transition cannot precede a prior committed Convergence of this copy."); return false; }
+    }
     TArray<FOGManifestationFormRecord> Forms;
     if (!Store.ListManifestationForms(Copy,Forms,Error)) return false;
     const auto* Acquired=Forms.FindByPredicate([&](const auto& F){return F.FormId==Rule.RequiredFormId &&

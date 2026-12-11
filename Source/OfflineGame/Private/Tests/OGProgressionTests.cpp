@@ -1265,6 +1265,9 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
     TestFalse(TEXT("A synthesized form cannot be reinterpreted as another installed Version"),
         Progression.TransitionResolved(RulerId,GrandResultId,*Switch.Get(),125,Error));
     Switch->ToVersionId=Alternate;
+    TestFalse(TEXT("Acquired form cannot backdate the continuing Version before actual Grand extension"),
+        Progression.TransitionResolved(RulerId,GrandResultId,*Switch.Get(),123,Error));
+    TestTrue(TEXT("The actual committed Convergence supplies the causal fence"), Error.Contains(TEXT("prior committed Convergence")));
     if (!TestTrue(TEXT("Grand can express its independently acquired form"),Progression.TransitionResolved(RulerId,GrandResultId,*Switch.Get(),125,Error))) return false;
     TestFalse(TEXT("Stale source Version transition cannot replay"),Progression.TransitionResolved(RulerId,GrandResultId,*Switch.Get(),126,Error));
     FOGCharacterManifestationRecord Independent;
@@ -1274,6 +1277,17 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
     TestTrue(TEXT("Other owned copy's Version remains unchanged"),
         Store.TryReadCharacterManifestation(Ordinary,bFound,Independent,Error)&&bFound&&Independent.ActiveVersionId==Result.ActiveVersionId);
 
+    FOGManifestationFormRecord ReturnForm; ReturnForm.ManifestationId=GrandResultId;
+    ReturnForm.FormId=FOGContentId(TEXT("test:form.next_version")); ReturnForm.State=TEXT("unlocked");
+    ReturnForm.UnlockedWorldTick=124;
+    if (!Store.UpsertManifestationForm(ReturnForm,Error)) return false;
+    Switch->FromVersionId=Alternate; Switch->ToVersionId=OtherVersion;
+    Switch->RequiredFormId=ReturnForm.FormId;
+    TestFalse(TEXT("Exact current Version cannot authorize a transition before its actual receipt"),
+        Progression.TransitionResolved(RulerId,GrandResultId,*Switch.Get(),124,Error));
+    TestTrue(TEXT("The ordinary committed transition supplies the causal fence"), Error.Contains(TEXT("prior committed Version")));
+    TestTrue(TEXT("A subsequent same-tick valid transition is still allowed"),
+        Progression.TransitionResolved(RulerId,GrandResultId,*Switch.Get(),125,Error));
 
     Store.Close();
 

@@ -30,6 +30,15 @@ def compare_plans(before,after,changed,mode='fixture'):
             key=fields.get('wardrobe_state_json_field')
             require(not key or replacement.get('wardrobe_state_json_field')==key,
                     f'existing wardrobe state selector changed for {ident}; explicit state migration required')
+            if key:
+                if system=='appearance':
+                    old_choices=[row['wardrobe_id'] for row in fields['wardrobes']]
+                    new_choices=[row['wardrobe_id'] for row in replacement['wardrobes']]
+                else:
+                    old_choices=fields.get('approved_wardrobe_choices',[])
+                    new_choices=replacement.get('approved_wardrobe_choices',[])
+                require({value.casefold() for value in old_choices}<={value.casefold() for value in new_choices},
+                        f'existing wardrobe choice removed for {ident}; explicit state migration required')
         require(x['dependencies']==y['dependencies'],'dependency edges changed; explicit native edge migration required')
     return {'status':'INDEPENDENT_UPDATE_PLAN_PASS','changed_package':changed,'operation':'update' if changed in p else 'addition','untouched_packages':sorted(set(q)-{changed}),'base_apk_sha256':b['release']['apk_sha256'],'native_verified':False}
 

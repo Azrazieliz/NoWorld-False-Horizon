@@ -1,4 +1,5 @@
 #include "Persistence/OGSQLiteWorldStore.h"
+#include "Persistence/OGSQLiteExactInteger.h"
 
 #include "sqlite/sqlite3.h"
 
@@ -754,8 +755,10 @@ bool FOGSQLiteWorldStore::UpsertOfflineSimulationState(
         "last_active_world_tick = excluded.last_active_world_tick, "
         "last_catchup_world_tick = excluded.last_catchup_world_tick, "
         "governor_state_json = excluded.governor_state_json "
-        "WHERE excluded.last_active_world_tick >= offline_simulation_state.last_active_world_tick "
-        "AND excluded.last_catchup_world_tick >= offline_simulation_state.last_catchup_world_tick;";
+        "WHERE typeof(offline_simulation_state.last_active_world_tick) = 'integer' "
+        "AND typeof(offline_simulation_state.last_catchup_world_tick) = 'integer' "
+        "AND offline_simulation_state.last_active_world_tick BETWEEN 0 AND excluded.last_active_world_tick "
+        "AND offline_simulation_state.last_catchup_world_tick BETWEEN 0 AND excluded.last_catchup_world_tick;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -795,7 +798,7 @@ bool FOGSQLiteWorldStore::UpsertOfflineSimulationState(
     if (!bUpdated)
     {
         OutError =
-            bSucceeded ? TEXT("Offline simulation history cannot move backward.") :
+            bSucceeded ? TEXT("Offline simulation history cannot move backward or overwrite a malformed boundary.") :
                 LastError(TEXT("Upsert offline simulation state"));
     }
 
@@ -853,6 +856,13 @@ bool FOGSQLiteWorldStore::TryReadOfflineSimulationState(
         sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
+        if (!OGSQLiteExactInteger::InRange(Statement, 0, 0, MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement, 1, 0, MAX_int64))
+        {
+            OutError = TEXT("Stored offline simulation scope contains an invalid canonical boundary.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
         bOutFound = true;
         OutState.ScopeEntityId =
             ScopeEntityId;

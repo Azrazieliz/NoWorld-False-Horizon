@@ -63,6 +63,27 @@ class FixtureTest(unittest.TestCase):
         self.assertEqual(validate_plan(target)['status'],'OFFLINE_FIXTURE_PREFLIGHT_PASS')
         with self.assertRaisesRegex(Rejected,'canonical identity'):
             compare_plans(self.path,target,CHAR)
+    def test_update_cannot_drop_saved_wardrobe_choice(self):
+        target=self.root/'character_v2.json'
+        update=read_json(target)
+        item=next(p for p in update['packages'] if p['package_id']==CHAR)
+        path=self.root/item['definitions']
+        document=read_json(path)
+        for bundle in document['bundles']:
+            for row in bundle['assets']:
+                fields=row['fields']
+                if row['system']=='character_visual':
+                    fields['entries'][0]['approved_wardrobe_choices']=['replacement']
+                if row['system']=='appearance':
+                    fields['safe_default_wardrobe']='replacement'
+                    fields['wardrobes'][0]['wardrobe_id']='replacement'
+                    fields['wardrobes'][0]['safe_privacy_fallback']='replacement'
+        self.write(path,document)
+        item['definitions_sha256']=digest(path)
+        self.write(target,update)
+        self.assertEqual(validate_plan(target)['status'],'OFFLINE_FIXTURE_PREFLIGHT_PASS')
+        with self.assertRaisesRegex(Rejected,'wardrobe choice removed'):
+            compare_plans(self.path,target,CHAR)
     def test_reject_two_changes(self):
         with self.assertRaisesRegex(Rejected,'unrelated'):compare_plans(self.path,self.root/'both_v2.json',CHAR)
     def test_fixture_cannot_pass_real_mode(self):
