@@ -666,11 +666,19 @@ bool FOGSQLiteWorldStore::UpsertHeroicRecord(
     };
 
     FString Error;
+    bool bEntityFound = false;
+    FName EntityKind;
+    FString EntityState;
+    int64 EntityRevision = 0;
+    if (!TryReadEntity(Record.RecordId, bEntityFound, EntityKind, EntityState, EntityRevision, Error))
+        return Fail(Error);
+    if (bEntityFound && EntityKind != TEXT("heroic_record"))
+        return Fail(TEXT("A Heroic Record cannot replace an unrelated canonical entity."));
     if (!UpsertEntity(
             Record.RecordId,
             FName(TEXT("heroic_record")),
             CreatedWorldTick,
-            TEXT("{}"),
+            bEntityFound ? EntityState : TEXT("{}"),
             Error))
     {
         return Fail(Error);

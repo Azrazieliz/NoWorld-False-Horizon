@@ -1,6 +1,8 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Combat/OGTurnBattle.h"
+#include "Misc/Crc.h"
+#include "Serialization/MemoryWriter.h"
 
 namespace
 {
@@ -213,6 +215,36 @@ bool FOGSharedWorldCheckpointIntegrityTest::RunTest(const FString&)
     TestFalse(TEXT("Corrupt payload is rejected before state publication"),F.Battle.RestoreNativeCheckpoint(Bytes,{},F.Error));
     TestTrue(TEXT("Current encounter survives failed restore"),F.Battle.GetState().BattleId==Before);
     TestEqual(TEXT("Failed restore does not publish log events"),F.Battle.GetLog().GetNextSequence(),Sequence);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGWorldCheckpointCastAuthorityTest,
+    "OfflineGame.Combat.Recovery.ActiveCastMustMatchAdmittedStaging",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGWorldCheckpointCastAuthorityTest::RunTest(const FString&)
+{
+    FSharedWorldFixture F; if (!F.Open()) return false;
+    const auto Root=F.Root();
+    if (!F.Battle.BeginWorldAbility(Root,F.Error)) return false;
+    TArray<uint8> Bytes;
+    if (!F.Battle.ExportNativeCheckpoint(Bytes,F.Error)) return false;
+    FOGTurnBattle Restored;
+    if (!TestTrue(TEXT("Unchanged cast and staging restore together"),Restored.RestoreNativeCheckpoint(Bytes,{},F.Error))) return false;
+
+    // The strictly ASCII source reference is serialized in the admitted
+    // specification and once in the later per-cast snapshot. Keep the
+    // binary structurally valid but change only the latter authority.
+    constexpr char Marker[]="native source timing fixture";
+    constexpr int32 MarkerLength=sizeof(Marker)-1, EnvelopeSize=sizeof(int32)+sizeof(uint32);
+    TArray<int32> Offsets;
+    for (int32 I=EnvelopeSize;I<=Bytes.Num()-MarkerLength;++I)
+        if (FMemory::Memcmp(Bytes.GetData()+I,Marker,MarkerLength)==0) Offsets.Add(I);
+    if (!TestEqual(TEXT("Locate the two serialized staging references"),Offsets.Num(),2)) return false;
+    Bytes[Offsets.Last()+MarkerLength-1]='z';
+    uint32 Crc=FCrc::MemCrc32(Bytes.GetData()+EnvelopeSize,Bytes.Num()-EnvelopeSize);
+    FMemoryWriter Header(Bytes,true); Header.Seek(sizeof(int32)); Header<<Crc;
+    TestFalse(TEXT("Reject a structurally valid cast copy that differs from admitted staging"),
+        Restored.RestoreNativeCheckpoint(Bytes,{},F.Error));
+    TestTrue(TEXT("Previously restored active cast remains published"),Restored.GetUnitWorldCast(F.A)==Root.ActionId);
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGWorldAcceptedTargetLockTest,

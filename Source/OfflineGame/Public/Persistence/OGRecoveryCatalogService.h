@@ -60,7 +60,8 @@ public:
      * Validate/migrate an imported backup on an isolated working copy, preserve
      * the current canonical world, then restore the validated import through
      * SQLite's backup API. Call from recovery/opening flow, not while gameplay
-     * is actively mutating the world database.
+     * is actively mutating the world database. On failure, a false
+     * OutCanonicalWorldSafeToOpen forbids reopening a possibly replaced World.
      */
     static bool ImportWorldBackup(
         const FString& SourceBackupPath,
@@ -71,7 +72,8 @@ public:
         const FString& SourceBuildVersion,
         FString& OutPreservedWorldPath,
         FString& OutError,
-        bool bPreserveUnreadableWorld = false);
+        bool bPreserveUnreadableWorld = false,
+        bool* OutCanonicalWorldSafeToOpen = nullptr);
 
     static FString HashFile(
         const FString& FilePath);

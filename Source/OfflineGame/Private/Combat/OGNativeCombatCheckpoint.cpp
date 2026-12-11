@@ -309,6 +309,15 @@ public:
                 !Owner || Casters.Contains(Owner->UnitEntityId) || !C.Specification.Matches(*Owner) ||
                 C.Root.SkillId!=C.Specification.SkillId || C.StartedAt<0 || C.StartedAt>S.WorldElapsedMilliseconds ||
                 C.Specification.DurationMilliseconds>MAX_int64-C.StartedAt || !C.Specification.Validate(Error)) return Bad();
+            const auto* Staging=B.FindWorldAbility(*Owner,C.Root.SkillId);
+            const auto* Ability=B.FindNativeAbility(*Owner,C.Root.SkillId);
+            if (!Staging || !Ability ||
+                !FOGWorldAbilitySpecification::StaticStruct()->CompareScriptStruct(Staging,&C.Specification,0) ||
+                !Staging->ValidatePackets(*Ability,Error))
+            {
+                if (Error.IsEmpty()) Error=TEXT("Encounter checkpoint cast differs from its admitted World staging and packet authority.");
+                return false;
+            }
             Casters.Add(Owner->UnitEntityId);
             for (int32 Step:C.CompletedSteps) if (!C.Specification.Steps.IsValidIndex(Step)) return Bad();
         }

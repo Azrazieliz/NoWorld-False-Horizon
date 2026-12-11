@@ -1372,3 +1372,31 @@ bool FOGSQLiteWorldStore::ValidateDomainHeartMigration0009(
 
     return true;
 }
+
+bool FOGSQLiteWorldStore::ValidateDomainCoreHistoryMigration0017(FString& OutError) const
+{
+    int32 InvalidRows = 0;
+    if (!ReadDomainCount(Database,
+            "SELECT count(*) FROM (SELECT territory_entity_id FROM domain_cores "
+            "WHERE lifecycle IN (0,1) GROUP BY territory_entity_id HAVING count(*) > 1);",
+            InvalidRows, OutError))
+        return false;
+    if (InvalidRows != 0)
+    {
+        OutError = TEXT("A Territory cannot hold more than one live Domain Core.");
+        return false;
+    }
+
+    if (!ReadDomainCount(Database,
+            "SELECT count(*) FROM territory_domain_state ds "
+            "JOIN domain_cores dc ON dc.core_entity_id = ds.active_core_entity_id "
+            "WHERE ds.territory_entity_id != dc.territory_entity_id;",
+            InvalidRows, OutError))
+        return false;
+    if (InvalidRows != 0)
+    {
+        OutError = TEXT("An active Domain heart belongs to a different Territory.");
+        return false;
+    }
+    return true;
+}

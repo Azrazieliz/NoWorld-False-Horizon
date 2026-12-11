@@ -523,6 +523,7 @@ bool FOGPackageManagerService::ValidateDependencyGraphInternal(
                     Required->Version < Dependency.MinimumVersion ||
                     !Required->bInstalled ||
                     !Required->bValidated ||
+                    Required->DownloadState != FName(TEXT("installed")) ||
                     !Required->bActivated)
                 {
                     OutError = FString::Printf(

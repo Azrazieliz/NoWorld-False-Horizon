@@ -396,4 +396,36 @@ bool FOGNarrativeKnowledgeReassignedCounterpartTest::RunTest(const FString&)
         Missing.IsEmpty() && Stamp.Contains(Receipt.EventId.ToString()));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNarrativeKnowledgeExactEffectTest,
+    "OfflineGame.Narrative.Knowledge.CommandReceiptBindsExactWitnessedEffect",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGNarrativeKnowledgeExactEffectTest::RunTest(const FString&)
+{
+    using namespace OGNarrative;
+    FString Error;
+    FFixture F;
+    if (!F.Open(Error)) return false;
+    FOGNarrativeSubjectFact Learned;
+    Learned.FactId=FOGContentId(TEXT("test:observation.fixture"));
+    Learned.ValueId=FOGContentId(TEXT("test:observation_value.fixture"));
+    F.Catalog.Dialogues[0].Nodes[0].Choices[0].Effects.WitnessedFacts.Add(Learned);
+    if (!F.Execute(F.Command(EOGNarrativeCommand::StartDialogue),1,Error)) return false;
+    auto Choice=F.Command(EOGNarrativeCommand::ChooseDialogue);
+    Choice.ChoiceId=FOGContentId(TEXT("test:choice.left"));
+    if (!F.Execute(Choice,2,Error)) return false;
+    const auto& Ruler=F.Context.RulerId;
+    const auto& Witness=F.Context.SubjectId;
+    bool Found=false;
+    FOGContentId Resolved;
+    FOGKnowledgeFactRecord Fact;
+    if (!TestTrue(TEXT("The actual choice writes a witnessed effect its receipt can substantiate"),
+        ReadWitnessedFact(F.Store,Witness,Ruler,Learned.FactId,2,Found,Resolved,Fact,Error))) return false;
+    if (!TestTrue(TEXT("The written effect resolves to the actual authored value"),Found && Resolved==Learned.ValueId)) return false;
+    Fact.ValueJson.ReplaceInline(TEXT("test:observation_value.fixture"),TEXT("test:observation_value.wrong"));
+    if (!F.Store.UpsertKnowledgeFact(Fact,Error)) return false;
+    FOGKnowledgeFactRecord Other;
+    TestFalse(TEXT("A real receipt for these same participants and tick cannot substantiate the wrong fact value"),
+        ReadWitnessedFact(F.Store,Witness,Ruler,Learned.FactId,2,Found,Resolved,Other,Error));
+    return true;
+}
 #endif

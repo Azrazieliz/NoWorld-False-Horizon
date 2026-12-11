@@ -467,10 +467,15 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
     const FString& SourceBuildVersion,
     FString& OutPreservedWorldPath,
     FString& OutError,
-    bool bPreserveUnreadableWorld)
+    bool bPreserveUnreadableWorld,
+    bool* OutCanonicalWorldSafeToOpen)
 {
     OutPreservedWorldPath.Reset();
     OutError.Reset();
+    if (OutCanonicalWorldSafeToOpen)
+    {
+        *OutCanonicalWorldSafeToOpen = !bPreserveUnreadableWorld;
+    }
 
     if (SourceBackupPath.IsEmpty() ||
         WorldDatabasePath.IsEmpty() ||
@@ -595,6 +600,17 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
             StagingDatabasePath,
             OutError))
     {
+        CleanupStaging();
+        return false;
+    }
+
+    // PrepareWorld is a migration guard and returns early for a current
+    // schema. Validate all staged imports before any canonical replacement.
+    FString StagedApplicationReport;
+    if (!StagedStore.RunApplicationValidation(StagedApplicationReport, OutError))
+    {
+        OutError = FString::Printf(TEXT("Staged World failed import validation: %s"), *OutError);
+        StagedStore.Close();
         CleanupStaging();
         return false;
     }
@@ -767,6 +783,57 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         }
     }
 
+    const bool bHadReadableWorld = !bRawWorldDisplaced &&
+        Files.FileExists(*WorldDatabasePath);
+    bool bReplacementMayHaveWritten = !bHadReadableWorld;
+    ON_SCOPE_EXIT
+    {
+        if (bImportCommitted || bRawWorldDisplaced || !bReplacementMayHaveWritten)
+        {
+            return;
+        }
+        if (!bHadReadableWorld)
+        {
+            bool bRemoved = true;
+            for (const TCHAR* Suffix : {TEXT(""), TEXT("-wal"), TEXT("-shm"), TEXT("-journal")})
+            {
+                const FString Path = WorldDatabasePath + Suffix;
+                if (Files.FileExists(*Path))
+                {
+                    bRemoved &= Files.Delete(*Path, false, true, true);
+                }
+            }
+            if (!bRemoved)
+            {
+                OutError += TEXT(" An incomplete World could not be removed; opening is disabled.");
+            }
+            return;
+        }
+
+        FString RollbackError;
+        FOGSQLiteWorldStore RollbackStore;
+        FString RollbackReport;
+        const bool bRolledBack = RollbackStore.Open(WorldDatabasePath, RollbackError) &&
+            RollbackStore.RestoreFrom(OutPreservedWorldPath, RollbackError) &&
+            RollbackStore.RunApplicationValidation(RollbackReport, RollbackError);
+        RollbackStore.Close();
+        if (OutCanonicalWorldSafeToOpen)
+        {
+            *OutCanonicalWorldSafeToOpen = bRolledBack;
+        }
+        if (!bRolledBack)
+        {
+            OutError += FString::Printf(
+                TEXT(" Prior World rollback could not be verified (%s); opening is disabled. Prior copy: %s"),
+                *RollbackError, *OutPreservedWorldPath);
+        }
+    };
+
+    if (!bHadReadableWorld && OutCanonicalWorldSafeToOpen)
+    {
+        *OutCanonicalWorldSafeToOpen = false;
+    }
+
     FOGSQLiteWorldStore TargetStore;
     if (!TargetStore.Open(
             WorldDatabasePath,
@@ -776,6 +843,13 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         return false;
     }
 
+    // RestoreFrom may finish replacing pages before a later checkpoint
+    // reports a failure. Arm rollback before crossing that boundary.
+    bReplacementMayHaveWritten = true;
+    if (OutCanonicalWorldSafeToOpen)
+    {
+        *OutCanonicalWorldSafeToOpen = false;
+    }
     if (!TargetStore.RestoreFrom(
             StagingDatabasePath,
             OutError))
@@ -805,38 +879,6 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
             FinalBootstrap,
             OutError))
     {
-        if (bRawWorldDisplaced)
-        {
-            CleanupStaging();
-            return false;
-        }
-        if (!OutPreservedWorldPath.IsEmpty() &&
-            Files.FileExists(
-                *OutPreservedWorldPath))
-        {
-            FString RollbackError;
-            FOGSQLiteWorldStore RollbackStore;
-            if (RollbackStore.Open(
-                    WorldDatabasePath,
-                    RollbackError))
-            {
-                RollbackStore.RestoreFrom(
-                    OutPreservedWorldPath,
-                    RollbackError);
-                RollbackStore.Checkpoint(
-                    RollbackError);
-                RollbackStore.Close();
-            }
-        }
-        else
-        {
-            Files.Delete(
-                *WorldDatabasePath,
-                false,
-                true,
-                true);
-        }
-
         CleanupStaging();
         return false;
     }
@@ -873,6 +915,10 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
     }
 
     bImportCommitted = true;
+    if (OutCanonicalWorldSafeToOpen)
+    {
+        *OutCanonicalWorldSafeToOpen = true;
+    }
     CleanupStaging();
     return true;
 }

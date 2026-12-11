@@ -465,6 +465,142 @@ static const TCHAR* Migration0016Sql =
     TEXT("SELECT RAISE(ABORT, 'War order front must belong to its War'); ")
     TEXT("END; ");
 
+static const TCHAR* Migration0017Sql =
+    TEXT("CREATE TABLE m0017_domain_core_lineage AS SELECT * FROM domain_core_lineage; ")
+    TEXT("CREATE TABLE m0017_domain_core_fusions AS SELECT * FROM domain_core_fusions; ")
+    TEXT("CREATE TABLE m0017_domain_core_concepts AS SELECT * FROM domain_core_concepts; ")
+    TEXT("CREATE TABLE m0017_territory_domain_state AS SELECT * FROM territory_domain_state; ")
+    TEXT("CREATE TABLE m0017_domain_core_aspects AS SELECT * FROM domain_core_aspects; ")
+    TEXT("DROP TABLE domain_core_lineage; ")
+    TEXT("DROP TABLE domain_core_fusions; ")
+    TEXT("DROP TABLE domain_core_concepts; ")
+    TEXT("DROP TABLE territory_domain_state; ")
+    TEXT("DROP TABLE domain_core_aspects; ")
+    TEXT("CREATE TABLE domain_cores_0017 ( ")
+    TEXT("core_entity_id              TEXT PRIMARY KEY, ")
+    TEXT("territory_entity_id         TEXT NOT NULL, ")
+    TEXT("controller_ruler_entity_id  TEXT, ")
+    TEXT("lifecycle                   INTEGER NOT NULL, ")
+    TEXT("durability_sig              INTEGER NOT NULL DEFAULT 0, ")
+    TEXT("durability_exp              INTEGER NOT NULL DEFAULT 0, ")
+    TEXT("max_durability_sig          INTEGER NOT NULL DEFAULT 0, ")
+    TEXT("max_durability_exp          INTEGER NOT NULL DEFAULT 0, ")
+    TEXT("durability_exact            TEXT NOT NULL DEFAULT '', ")
+    TEXT("max_durability_exact        TEXT NOT NULL DEFAULT '', ")
+    TEXT("FOREIGN KEY(core_entity_id) REFERENCES entities(id), ")
+    TEXT("FOREIGN KEY(territory_entity_id) REFERENCES territories(territory_entity_id), ")
+    TEXT("FOREIGN KEY(controller_ruler_entity_id) REFERENCES entities(id) ")
+    TEXT("); ")
+    TEXT("INSERT INTO domain_cores_0017 SELECT * FROM domain_cores; ")
+    TEXT("DROP TABLE domain_cores; ")
+    TEXT("ALTER TABLE domain_cores_0017 RENAME TO domain_cores; ")
+    TEXT("CREATE UNIQUE INDEX idx_one_live_domain_core_per_territory ")
+    TEXT("ON domain_cores(territory_entity_id) WHERE lifecycle IN (0,1); ")
+    TEXT("CREATE INDEX idx_domain_core_territory_history ON domain_cores(territory_entity_id); ")
+    TEXT("CREATE TABLE IF NOT EXISTS domain_core_aspects ( ")
+    TEXT("core_entity_id      TEXT NOT NULL, ")
+    TEXT("aspect_content_id   TEXT NOT NULL, ")
+    TEXT("grade               INTEGER NOT NULL DEFAULT 0, ")
+    TEXT("PRIMARY KEY(core_entity_id, aspect_content_id), ")
+    TEXT("FOREIGN KEY(core_entity_id) REFERENCES domain_cores(core_entity_id) ON DELETE CASCADE ")
+    TEXT("); ")
+    TEXT("CREATE TABLE IF NOT EXISTS territory_domain_state ( ")
+    TEXT("territory_entity_id TEXT PRIMARY KEY, ")
+    TEXT("active_core_entity_id TEXT, ")
+    TEXT("domain_state TEXT NOT NULL DEFAULT 'none', ")
+    TEXT("heart_lost_world_tick INTEGER, ")
+    TEXT("ruin_started_world_tick INTEGER, ")
+    TEXT("reconstitution_project_entity_id TEXT, ")
+    TEXT("state_json TEXT NOT NULL DEFAULT '{}', ")
+    TEXT("FOREIGN KEY(territory_entity_id) ")
+    TEXT("REFERENCES territories(territory_entity_id), ")
+    TEXT("FOREIGN KEY(active_core_entity_id) ")
+    TEXT("REFERENCES domain_cores(core_entity_id), ")
+    TEXT("FOREIGN KEY(reconstitution_project_entity_id) ")
+    TEXT("REFERENCES projects(project_entity_id) ")
+    TEXT("); ")
+    TEXT("CREATE INDEX IF NOT EXISTS idx_territory_domain_active_core ")
+    TEXT("ON territory_domain_state(active_core_entity_id); ")
+    TEXT("CREATE TABLE IF NOT EXISTS domain_core_concepts ( ")
+    TEXT("core_entity_id TEXT NOT NULL, ")
+    TEXT("concept_content_id TEXT NOT NULL, ")
+    TEXT("grade INTEGER NOT NULL DEFAULT 0, ")
+    TEXT("origin_source_core_entity_id TEXT, ")
+    TEXT("synthesis_rule_content_id TEXT, ")
+    TEXT("state_json TEXT NOT NULL DEFAULT '{}', ")
+    TEXT("PRIMARY KEY(core_entity_id, concept_content_id), ")
+    TEXT("FOREIGN KEY(core_entity_id) ")
+    TEXT("REFERENCES domain_cores(core_entity_id) ON DELETE CASCADE, ")
+    TEXT("FOREIGN KEY(origin_source_core_entity_id) ")
+    TEXT("REFERENCES domain_cores(core_entity_id) ")
+    TEXT("); ")
+    TEXT("CREATE INDEX IF NOT EXISTS idx_domain_core_concepts_origin ")
+    TEXT("ON domain_core_concepts(origin_source_core_entity_id); ")
+    TEXT("CREATE TABLE IF NOT EXISTS domain_core_fusions ( ")
+    TEXT("fusion_entity_id TEXT PRIMARY KEY, ")
+    TEXT("result_core_entity_id TEXT NOT NULL, ")
+    TEXT("absorber_core_entity_id TEXT NOT NULL, ")
+    TEXT("absorbed_core_entity_id TEXT NOT NULL, ")
+    TEXT("fusion_world_tick INTEGER NOT NULL, ")
+    TEXT("sequence_ordinal INTEGER NOT NULL CHECK (sequence_ordinal >= 0), ")
+    TEXT("synthesis_rule_content_id TEXT, ")
+    TEXT("outcome_kind TEXT NOT NULL, ")
+    TEXT("resolution_seed INTEGER NOT NULL DEFAULT 0, ")
+    TEXT("instability_state_json TEXT NOT NULL DEFAULT '{}', ")
+    TEXT("FOREIGN KEY(fusion_entity_id) REFERENCES entities(id), ")
+    TEXT("FOREIGN KEY(result_core_entity_id) REFERENCES domain_cores(core_entity_id), ")
+    TEXT("FOREIGN KEY(absorber_core_entity_id) REFERENCES domain_cores(core_entity_id), ")
+    TEXT("FOREIGN KEY(absorbed_core_entity_id) REFERENCES domain_cores(core_entity_id), ")
+    TEXT("UNIQUE(result_core_entity_id, sequence_ordinal) ")
+    TEXT("); ")
+    TEXT("CREATE INDEX IF NOT EXISTS idx_domain_core_fusions_absorber ")
+    TEXT("ON domain_core_fusions(absorber_core_entity_id, fusion_world_tick); ")
+    TEXT("CREATE INDEX IF NOT EXISTS idx_domain_core_fusions_absorbed ")
+    TEXT("ON domain_core_fusions(absorbed_core_entity_id, fusion_world_tick); ")
+    TEXT("CREATE TABLE IF NOT EXISTS domain_core_lineage ( ")
+    TEXT("result_core_entity_id TEXT NOT NULL, ")
+    TEXT("source_core_entity_id TEXT NOT NULL, ")
+    TEXT("fusion_entity_id TEXT NOT NULL, ")
+    TEXT("lineage_role TEXT NOT NULL, ")
+    TEXT("PRIMARY KEY( ")
+    TEXT("result_core_entity_id, ")
+    TEXT("source_core_entity_id, ")
+    TEXT("fusion_entity_id), ")
+    TEXT("FOREIGN KEY(result_core_entity_id) ")
+    TEXT("REFERENCES domain_cores(core_entity_id), ")
+    TEXT("FOREIGN KEY(source_core_entity_id) ")
+    TEXT("REFERENCES domain_cores(core_entity_id), ")
+    TEXT("FOREIGN KEY(fusion_entity_id) ")
+    TEXT("REFERENCES domain_core_fusions(fusion_entity_id) ")
+    TEXT("ON DELETE CASCADE ")
+    TEXT("); ")
+    TEXT("CREATE INDEX IF NOT EXISTS idx_domain_core_lineage_source ")
+    TEXT("ON domain_core_lineage(source_core_entity_id); ")
+    TEXT("INSERT INTO domain_core_aspects SELECT * FROM m0017_domain_core_aspects; ")
+    TEXT("INSERT INTO territory_domain_state SELECT * FROM m0017_territory_domain_state; ")
+    TEXT("INSERT INTO domain_core_concepts SELECT * FROM m0017_domain_core_concepts; ")
+    TEXT("INSERT INTO domain_core_fusions SELECT * FROM m0017_domain_core_fusions; ")
+    TEXT("INSERT INTO domain_core_lineage SELECT * FROM m0017_domain_core_lineage; ")
+    TEXT("DROP TABLE m0017_domain_core_lineage; ")
+    TEXT("DROP TABLE m0017_domain_core_fusions; ")
+    TEXT("DROP TABLE m0017_domain_core_concepts; ")
+    TEXT("DROP TABLE m0017_territory_domain_state; ")
+    TEXT("DROP TABLE m0017_domain_core_aspects; ")
+    TEXT("CREATE TRIGGER validate_terminal_domain_core_update ")
+    TEXT("BEFORE UPDATE OF territory_entity_id, lifecycle ON domain_cores ")
+    TEXT("WHEN OLD.lifecycle IN (2,3) AND ")
+    TEXT("(NEW.territory_entity_id IS NOT OLD.territory_entity_id OR NEW.lifecycle IS NOT OLD.lifecycle) ")
+    TEXT("AND NOT (OLD.lifecycle = 2 AND NEW.lifecycle = 1 ")
+    TEXT("AND NEW.territory_entity_id IS OLD.territory_entity_id ")
+    TEXT("AND EXISTS (SELECT 1 FROM territory_domain_state ds ")
+    TEXT("JOIN projects p ON p.project_entity_id = ds.reconstitution_project_entity_id ")
+    TEXT("WHERE ds.territory_entity_id = OLD.territory_entity_id ")
+    TEXT("AND lower(ds.domain_state) = 'reconstituting' AND p.status = 2)) ")
+    TEXT("BEGIN SELECT RAISE(ABORT, 'Retained terminal Domain Core history cannot be rewritten'); END; ")
+    TEXT("CREATE TRIGGER validate_terminal_domain_core_delete ")
+    TEXT("BEFORE DELETE ON domain_cores WHEN OLD.lifecycle IN (2,3) ")
+    TEXT("BEGIN SELECT RAISE(ABORT, 'Retained terminal Domain Core history cannot be deleted'); END; ");
+
 static const FOGMigrationDefinition Migrations[] =
 {
     {1, TEXT("bootstrap"), Migration0001Sql, {}, {}},
@@ -595,6 +731,16 @@ static const FOGMigrationDefinition Migrations[] =
         [](FOGSQLiteWorldStore& Store, FString& Error)
         {
             return Store.ValidateCanonicalAuthorityMigration0016(Error);
+        }
+    },
+    {
+        17,
+        TEXT("domain_core_history"),
+        Migration0017Sql,
+        {},
+        [](FOGSQLiteWorldStore& Store, FString& Error)
+        {
+            return Store.ValidateDomainCoreHistoryMigration0017(Error);
         }
     },
 };
@@ -1027,7 +1173,8 @@ bool FOGSQLiteWorldStore::RunApplicationValidation(
         !ValidatePackagesReportsManagementMigration0014(
             OutError) ||
         !ValidateDomainCoreDurability0015(OutError) ||
-        !ValidateCanonicalAuthorityMigration0016(OutError))
+        !ValidateCanonicalAuthorityMigration0016(OutError) ||
+        !ValidateDomainCoreHistoryMigration0017(OutError))
     {
         return false;
     }
@@ -1041,7 +1188,7 @@ bool FOGSQLiteWorldStore::RunApplicationValidation(
     }
 
     OutReport = FString::Printf(
-        TEXT("schema=%d; migrations=%d; foreign_keys=ok; semantic_validators=0007-0016:ok; integrity=%s"),
+        TEXT("schema=%d; migrations=%d; foreign_keys=ok; semantic_validators=0007-0017:ok; integrity=%s"),
         SchemaVersion,
         MigrationCount,
         *IntegrityReport);

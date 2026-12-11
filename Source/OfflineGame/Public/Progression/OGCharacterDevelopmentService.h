@@ -142,6 +142,8 @@ struct OFFLINEGAME_API FOGCharacterDevelopmentPreview
     /** Fingerprint of definition + relevant canonical state, rechecked under
      * the write transaction. UI confirmation cannot apply a stale quote. */
     FString ConfirmationToken;
+    /** Lower causal bound from the copy's acquisition and the exact quoted proofs. */
+    int64 EarliestWorldTick = 0;
 };
 
 class OFFLINEGAME_API FOGCharacterDevelopmentCatalog

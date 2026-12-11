@@ -24,7 +24,7 @@ struct FDevelopmentFixture
     FOGContentId Version{TEXT("fixture:character.development.version")};
     FOGContentId Resource{TEXT("fixture:resource.development")};
 
-    bool Initialize()
+    bool Initialize(int64 AcquisitionTick = 0)
     {
         IFileManager::Get().MakeDirectory(*Directory, true);
         if (!Store.Open(FPaths::Combine(Directory, TEXT("world.sqlite")), Error) ||
@@ -38,8 +38,8 @@ struct FDevelopmentFixture
             M.IdentityId = Identity;
             M.ActiveVersionId = Version;
             M.CurrentRarity = TEXT("SR");
-            if (!Store.UpsertEntity(Id, TEXT("manifestation"), 0, TEXT("{}"), Error) ||
-                !Store.UpsertCharacterManifestation(M, 0, Error)) return false;
+            M.AcquisitionWorldTick = AcquisitionTick;
+            if (!Store.UpsertCharacterManifestation(M, AcquisitionTick, Error)) return false;
         }
         return true;
     }
@@ -221,6 +221,54 @@ bool FOGCharacterDevelopmentStaleAndProofTest::RunTest(const FString& Parameters
     F.Store.UpsertEntityRankState(Rank, F.Error);
     TestFalse(TEXT("Changed rank state invalidates quote"), Service.Apply(F.Ruler, F.CopyA, D,
         Quote.ConfirmationToken, FOGEntityId::NewId(), 3, Already, F.Error));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGDevelopmentAcquisitionAndProofChronologyTest,
+    "OfflineGame.Progression.Development.AcquisitionAndProofChronology",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGDevelopmentAcquisitionAndProofChronologyTest::RunTest(const FString&)
+{
+    FDevelopmentFixture F;
+    if (!TestTrue(TEXT("Persist owned copies at their actual acquisition tick"), F.Initialize(10)))
+    { AddError(F.Error); return false; }
+    FOGCharacterDevelopmentService Service(F.Store);
+    auto Definition = F.Definition();
+    FOGCharacterDevelopmentPreview Quote;
+    if (!Service.Preview(F.Ruler, F.CopyA, Definition, Quote, F.Error) || !Quote.bCanApply)
+    { AddError(F.Error); return false; }
+
+    bool Already = false;
+    TestFalse(TEXT("Reject a first development predating the copy"),
+        Service.Apply(F.Ruler, F.CopyA, Definition, Quote.ConfirmationToken,
+            FOGEntityId::NewId(), 9, Already, F.Error));
+    FOGDevelopmentFactRequirement Required;
+    Required.FactKey = TEXT("fixture.development_chronology.proof");
+    Required.DisplayName = TEXT("Proof with independent chronology");
+    Definition.RequiredFacts.Add(Required);
+    FOGWorldEvent Proof;
+    Proof.EventId = FOGEntityId::NewId();
+    Proof.PrimaryEntity = F.CopyA;
+    Proof.EventType = Required.FactKey;
+    Proof.WorldTick = 15;
+    Proof.PayloadJson = TEXT("{}");
+    if (!F.Store.AppendWorldEvent(Proof, F.Error) ||
+        !Service.Preview(F.Ruler, F.CopyA, Definition, Quote, F.Error) || !Quote.bCanApply)
+    { AddError(F.Error); return false; }
+    const FOGEntityId Request = FOGEntityId::NewId();
+    TestFalse(TEXT("A real proof still cannot authorize an earlier action"),
+        Service.Apply(F.Ruler, F.CopyA, Definition, Quote.ConfirmationToken,
+            Request, 14, Already, F.Error));
+
+    bool Found = false;
+    int64 Balance = 0;
+    TestTrue(TEXT("Read retained balance after rejected actions"),
+        F.Store.TryReadResourceBalance(F.Ruler, F.Resource, Found, Balance, F.Error) && Found);
+    TestEqual(TEXT("Rejected chronology leaves resources untouched"), Balance, int64(500));
+    TestTrue(TEXT("Commit at the exact proof tick"),
+        Service.Apply(F.Ruler, F.CopyA, Definition, Quote.ConfirmationToken,
+            Request, 15, Already, F.Error));
+    TestFalse(TEXT("A rejected earlier tick did not create an action receipt"), Already);
     return true;
 }
 

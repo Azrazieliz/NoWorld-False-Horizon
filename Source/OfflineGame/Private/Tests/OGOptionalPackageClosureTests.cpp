@@ -945,6 +945,26 @@ bool FOGTrustedPackageDependenciesTest::RunTest(const FString&)
     FOGContentPackageRecord Dep,Independent;
     if (!F.Add(TEXT("diagnostic:optional.trusted_dep"),Dep,false,2) ||
         !F.Add(TEXT("diagnostic:optional.unrelated"),Independent,false)) return false;
+    FOGContentPackageRecord Pending,Dependent;
+    if (!F.Add(TEXT("diagnostic:optional.pending"),Pending,false) ||
+        !F.Add(TEXT("diagnostic:optional.pending_dependent"),Dependent,false)) return false;
+    Pending.DownloadState=FName(TEXT("pending"));
+    if (!F.Store.UpsertContentPackageRecord(Pending,F.Error)) return false;
+    TestFalse(TEXT("Direct canonical writer refuses a download still pending"),
+        F.Store.SetContentPackageActivated(Pending.PackageId,true,F.Error));
+    FOGPackageDependencyRecord PendingEdge;
+    PendingEdge.PackageId=Dependent.PackageId;
+    PendingEdge.DependencyPackageId=Pending.PackageId;
+    FOGPackageManagerService Manager(F.Store);
+    if (!Manager.SetDependency(PendingEdge,F.Error) ||
+        !F.Trigger("UPDATE content_packages SET activated=1 WHERE package_id='diagnostic:optional.pending';"))
+        return false;
+    TestFalse(TEXT("Stale active flag cannot satisfy dependency download readiness"),
+        Manager.ActivatePackage(Dependent.PackageId,F.Error));
+    Pending.DownloadState=FName(TEXT("installed"));
+    if (!F.Store.UpsertContentPackageRecord(Pending,F.Error)) return false;
+    TestTrue(TEXT("Fully installed dependency allows independent activation"),
+        Manager.ActivatePackage(Pending.PackageId,F.Error) && Manager.ActivatePackage(Dependent.PackageId,F.Error));
     const FString Source=FPaths::Combine(F.Root,TEXT("dependency-manifest.pak"));
     if (!WriteEmptyIndexedPak(Source)) return false;
     FOGLocallyInstalledPackageProvider Provider(FPaths::Combine(F.Root,TEXT("trusted-dependencies")));

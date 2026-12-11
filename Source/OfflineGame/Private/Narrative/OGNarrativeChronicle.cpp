@@ -67,7 +67,7 @@ bool UOGNarrativeSessionSubsystem::ReadMemoryPage(const FOGWorldEventCursor& Bef
         FObject Receipt;
         FString ParseError, Schema, Kind;
         if (!ReadObject(Event.PayloadJson, Receipt, ParseError) ||
-            !Receipt->TryGetStringField(TEXT("schema"), Schema) || Schema != NarrativeReceiptSchema ||
+            !Receipt->TryGetStringField(TEXT("schema"), Schema) || (Schema != NarrativeReceiptSchema && Schema != NarrativeCommandReceiptSchema) ||
             !Receipt->TryGetStringField(TEXT("kind"), Kind)) continue;
 
         const TCHAR* Action = GetMemoryAction(Kind);

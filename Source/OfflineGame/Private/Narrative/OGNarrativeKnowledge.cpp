@@ -27,7 +27,7 @@ FName DiscoveryKey(const FOGContentId& EntryId)
 
 bool HasNarrativeReceipt(IOGWorldStore& Store, const FOGKnowledgeFactRecord& Fact,
     const FOGEntityId& Ruler, const FOGEntityId& Witness, const FOGEntityId& Counterpart,
-    bool& bVerified, FString& Error)
+    bool& bVerified, FString& Error, const FOGContentId* FactId=nullptr, const FOGContentId* ValueId=nullptr)
 {
     using namespace OGNarrative;
     bVerified = false;
@@ -48,9 +48,33 @@ bool HasNarrativeReceipt(IOGWorldStore& Store, const FOGKnowledgeFactRecord& Fac
     FObject Receipt;
     FString ParseError, Schema, CommandHash, ConfirmationToken;
     bVerified = ReadObject(Event.PayloadJson,Receipt,ParseError) &&
-        Receipt->TryGetStringField(TEXT("schema"),Schema) && Schema == NarrativeReceiptSchema &&
+        Receipt->TryGetStringField(TEXT("schema"),Schema) &&
+        (Schema == NarrativeReceiptSchema || Schema == NarrativeCommandReceiptSchema) &&
         Receipt->TryGetStringField(TEXT("command_hash"),CommandHash) && !CommandHash.IsEmpty() &&
         Receipt->TryGetStringField(TEXT("confirmation_token"),ConfirmationToken) && !ConfirmationToken.IsEmpty();
+    if (!bVerified || !FactId || Schema == NarrativeReceiptSchema) return true;
+    // v1 predates the exact effect list. Keep its verified historical participant
+    // and outcome evidence, but never let a v2 receipt stand in for another effect.
+    bVerified = false;
+    const FArray* Effects = nullptr;
+    if (!ValueId || !Receipt->TryGetArrayField(TEXT("witnessed_facts"),Effects) || !Effects) return true;
+    for (const auto& Effect : *Effects)
+    {
+        FObject Witnessed;
+        FString Id, Value;
+        if (!Object(Effect,Witnessed,TEXT("witnessed fact"),ParseError) ||
+            !Witnessed->TryGetStringField(TEXT("fact_id"),Id) ||
+            !Witnessed->TryGetStringField(TEXT("value_id"),Value)) { bVerified = false; return true; }
+        if (Id.Equals(FactId->Value,ESearchCase::CaseSensitive))
+        {
+            if (bVerified || !Value.Equals(ValueId->Value,ESearchCase::CaseSensitive))
+            {
+                bVerified = false;
+                return true;
+            }
+            bVerified = true;
+        }
+    }
     return true;
 }
 
@@ -81,7 +105,7 @@ bool ReadWitnessedFact(IOGWorldStore& Store, const FOGEntityId& Witness, const F
         Schema != WitnessSchema || !Json->TryGetStringField(TEXT("value_id"),Value.Value) || !Value.IsValid())
         return Fail(Error,TEXT("resident knowledge"),TEXT("invalid saved observation or command tick"));
     bool bVerified = false;
-    if (!HasNarrativeReceipt(Store,Out,FOGEntityId(),Witness,Counterpart,bVerified,Error)) return false;
+    if (!HasNarrativeReceipt(Store,Out,FOGEntityId(),Witness,Counterpart,bVerified,Error,&Id,&Value)) return false;
     if (!bVerified)
         return Fail(Error,TEXT("resident knowledge"),TEXT("the claimed witness source is not its canonical narrative outcome"));
     return true;

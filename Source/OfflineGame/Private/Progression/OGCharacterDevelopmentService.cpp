@@ -452,6 +452,7 @@ bool FOGCharacterDevelopmentService::Preview(const FOGEntityId& RulerId,
     Out.DisplayName = D.DisplayName;
     Out.Description = D.Description;
     Out.Current = M;
+    Out.EarliestWorldTick = M.AcquisitionWorldTick;
     Out.Result = M;
     // The Manifestation level mirrors the attained rank record when present.
     Out.Current.Level = AttainedLevel;
@@ -511,6 +512,7 @@ bool FOGCharacterDevelopmentService::Preview(const FOGEntityId& RulerId,
             Out.MissingRequirements.Add(Required.DisplayName);
         else
         {
+            Out.EarliestWorldTick = FMath::Max(Out.EarliestWorldTick, Events[0].WorldTick);
             FingerprintPart(TokenInput,Events[0].EventId.ToString());
             FingerprintPart(TokenInput,LexToString(Events[0].WorldTick));
         }
@@ -633,6 +635,8 @@ bool FOGCharacterDevelopmentService::Apply(const FOGEntityId& RulerId,
     if (!Preview(RulerId, ManifestationId, D, Quote, Error)) return Fail();
     if (!Quote.bCanApply || Quote.ConfirmationToken != Token)
     { Error = Quote.bCanApply ? TEXT("Character, costs or content changed. Review the upgrade again.") : FString::Join(Quote.MissingRequirements, TEXT("\n")); return Fail(); }
+    if (Tick < Quote.EarliestWorldTick)
+    { Error = TEXT("Development cannot precede the Manifestation acquisition or its exact causal evidence."); return Fail(); }
     FOGOwnedVitalityTransition Vitality;
     if (!FOGCombatVitalityService(Store).CaptureOwnedStatTransition(ManifestationId,nullptr,Vitality,Error))
         return Fail();

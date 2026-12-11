@@ -955,7 +955,7 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
         }
         if (!Save(Store,LedgerContext,TEXT("branches"),BranchContent,FOGEntityId(),Root,Tick,false,0,Error)) return false;
     }
-    auto Receipt = MakeShared<FJsonObject>(); Receipt->SetStringField(TEXT("schema"),NarrativeReceiptSchema);
+    auto Receipt = MakeShared<FJsonObject>(); Receipt->SetStringField(TEXT("schema"),NarrativeCommandReceiptSchema);
     // Remember only the authored labels visible when this decision committed.
     Receipt->SetStringField(TEXT("display_name"),Quote.DisplayName);
     if (AppliedChoice) Receipt->SetStringField(TEXT("choice_text"),AppliedChoice->Text);
@@ -971,6 +971,15 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
         Changes.Add(MakeShared<FJsonValueObject>(Change));
     }
     Receipt->SetArrayField(TEXT("resources"),Changes);
+    FArray WitnessedFacts;
+    for (const auto& Fact : Effects->WitnessedFacts)
+    {
+        auto Witnessed = MakeShared<FJsonObject>();
+        Witnessed->SetStringField(TEXT("fact_id"),Fact.FactId.Value);
+        Witnessed->SetStringField(TEXT("value_id"),Fact.ValueId.Value);
+        WitnessedFacts.Add(MakeShared<FJsonValueObject>(Witnessed));
+    }
+    Receipt->SetArrayField(TEXT("witnessed_facts"),MoveTemp(WitnessedFacts));
     if (!BranchChanges.IsEmpty())
         Receipt->SetArrayField(TEXT("branch_changes"), MoveTemp(BranchChanges));
     FOGWorldEvent Event; Event.EventId = RequestId; Event.EventType = NarrativeReceiptType; Event.PrimaryEntity = C.RulerId;

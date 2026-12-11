@@ -13,7 +13,7 @@ MIGRATION = MIGRATIONS / "0016_canonical_authority_history.sql"
 def migration_sql():
     source = (STORE / "OGSQLiteWorldStore.cpp").read_text(encoding="utf-8")
     body = source.split("static const TCHAR* Migration0016Sql =", 1)[1].split(
-        "static const FOGMigrationDefinition Migrations[]", 1)[0]
+        "static const TCHAR* Migration0017Sql =", 1)[0]
     return "".join(re.findall(r'TEXT\("([^"]*)"\)', body))
 
 

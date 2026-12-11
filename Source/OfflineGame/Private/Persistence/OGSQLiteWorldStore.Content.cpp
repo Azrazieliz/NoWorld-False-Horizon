@@ -393,7 +393,7 @@ bool FOGSQLiteWorldStore::SetContentPackageActivated(
     sqlite3_stmt* Statement = nullptr;
     const char* Sql = bActivated
         ? "UPDATE content_packages SET activated = 1 "
-          "WHERE package_id = ? AND installed = 1 AND validated = 1;"
+          "WHERE package_id = ? AND installed = 1 AND validated = 1 AND download_state = 'installed' COLLATE NOCASE;"
         : "UPDATE content_packages SET activated = 0 WHERE package_id = ?;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
@@ -418,7 +418,7 @@ bool FOGSQLiteWorldStore::SetContentPackageActivated(
     if (ChangedRows == 0)
     {
         OutError = bActivated
-            ? TEXT("Package is unknown or has not been both installed and validated.")
+            ? TEXT("Package is unknown or has not been fully downloaded, installed and validated.")
             : TEXT("Package is unknown.");
         return false;
     }

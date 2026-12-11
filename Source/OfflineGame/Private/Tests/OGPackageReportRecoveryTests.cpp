@@ -786,10 +786,40 @@ bool FOGManualRecoveryExportImportTest::RunTest(
     TestEqual(TEXT("Previous export file was not overwritten"),
         FOGRecoveryCatalogService::HashFile(ExportPath), OriginalExportHash);
 
+    const FString InvalidImportPath = FPaths::Combine(Directory, TEXT("invalid_current_schema.db"));
+    TestTrue(TEXT("Open raw invalid World for import fixture"), Store.Open(DatabasePath, Error));
+    TestTrue(TEXT("Create current-schema image with orphan fact"), Store.BackupTo(InvalidImportPath, Error));
+    Store.Close();
+
     TestTrue(TEXT("Reopen World to remove fixture corruption"), Store.Open(DatabasePath, Error));
     TestTrue(TEXT("Remove raw orphan fact"), Store.ExecuteSql(
         TEXT("DELETE FROM knowledge_facts WHERE fact_key='export-failure-fixture';"), Error));
     Store.Close();
+
+    const FString PriorCanonicalHash = FOGRecoveryCatalogService::HashFile(DatabasePath);
+    FString RejectedImportArchive;
+    bool bCanonicalSafeAfterInvalidImport = false;
+    TestFalse(TEXT("Reject integrity-consistent current-schema import with orphan FK"),
+        FOGRecoveryCatalogService::ImportWorldBackup(InvalidImportPath, DatabasePath, ArchiveDirectory,
+            CatalogPath, TEXT("test:world.manual_recovery"), TEXT("test-build"), RejectedImportArchive,
+            Error, false, &bCanonicalSafeAfterInvalidImport));
+    TestTrue(TEXT("Reject invalid staged input before displacing preexisting World"),
+        Error.Contains(TEXT("Foreign-key validation failed")) && RejectedImportArchive.IsEmpty() &&
+        bCanonicalSafeAfterInvalidImport);
+    TestEqual(TEXT("Invalid staged input leaves canonical bytes unchanged"),
+        FOGRecoveryCatalogService::HashFile(DatabasePath), PriorCanonicalHash);
+
+    const FString MissingWorldPath = FPaths::Combine(Directory, TEXT("new_world.db"));
+    const FString UnwriteableCatalogPath = FPaths::Combine(Directory, TEXT("CatalogIsDirectory"));
+    IFileManager::Get().MakeDirectory(*UnwriteableCatalogPath, true);
+    bool bCanonicalSafeAfterUnpublishedImport = true;
+    TestFalse(TEXT("First import does not succeed when recovery catalog publication fails"),
+        FOGRecoveryCatalogService::ImportWorldBackup(ExportPath, MissingWorldPath, ArchiveDirectory,
+            UnwriteableCatalogPath, TEXT("test:world.manual_recovery"), TEXT("test-build"),
+            RejectedImportArchive, Error, true, &bCanonicalSafeAfterUnpublishedImport));
+    TestFalse(TEXT("Failed first import must not remain openable"), bCanonicalSafeAfterUnpublishedImport);
+    TestFalse(TEXT("Unpublished first import leaves no replacement database"),
+        IFileManager::Get().FileExists(*MissingWorldPath));
 
     FString PreservedWorldPath;
     TestTrue(

@@ -926,6 +926,7 @@ bool UOGGameCoreSubsystem::ImportCanonicalWorldBackup(
     WorldStore.Reset();
     bCoreReady = false;
 
+    bool bCanonicalWorldSafeToOpen = false;
     const bool bImported =
         FOGRecoveryCatalogService::ImportWorldBackup(
             SourceBackupPath,
@@ -940,8 +941,15 @@ bool UOGGameCoreSubsystem::ImportCanonicalWorldBackup(
             FApp::GetBuildVersion(),
             OutPreservedWorldPath,
             OutError,
-            !bReadableLiveWorld);
+            !bReadableLiveWorld,
+            &bCanonicalWorldSafeToOpen);
 
+    if (!bCanonicalWorldSafeToOpen)
+    {
+        // Do not open an unverified replacement or silently create a fresh
+        // World after a failed recovery.
+        return false;
+    }
     WorldStore = MakeUnique<FOGSQLiteWorldStore>();
     FString ReopenError;
     if (!WorldStore->Open(

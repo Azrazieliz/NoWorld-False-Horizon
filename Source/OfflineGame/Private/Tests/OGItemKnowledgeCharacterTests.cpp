@@ -384,6 +384,16 @@ bool FOGKnowledgePromotionAdultHeroicStateTest::RunTest(
     TestTrue(TEXT("Heroic Record persists"), bFound);
     TestTrue(TEXT("Heroic Record points to canonical source death"), Heroic.DeathEventId == DeathEvent.EventId);
     TestTrue(TEXT("Heroic creation preserves source entity identity"), Heroic.SourceWorldEntityId == NpcId);
+    FOGHeroicRecord Colliding = Heroic;
+    Colliding.RecordId = ObserverId;
+    TestFalse(TEXT("Valid death evidence cannot replace an unrelated canonical entity"),
+        Store.UpsertHeroicRecord(Colliding, Colliding.CreatedWorldTick, Error));
+    FName ObserverKind;
+    FString ObserverState;
+    int64 ObserverRevision = 0;
+    TestTrue(TEXT("Observer entity survives a colliding Heroic Record request"),
+        Store.TryReadEntity(ObserverId, bFound, ObserverKind, ObserverState, ObserverRevision, Error) && bFound);
+    TestEqual(TEXT("Observer keeps its original entity kind"), ObserverKind, FName(TEXT("character")));
     FOGHeroicRecord Retargeted = Heroic;
     Retargeted.IdentityId = FOGContentId(TEXT("test:identity.unrelated"));
     TestFalse(TEXT("Heroic origin cannot be rewritten"),
