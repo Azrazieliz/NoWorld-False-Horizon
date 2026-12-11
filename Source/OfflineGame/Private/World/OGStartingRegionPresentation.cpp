@@ -5907,12 +5907,13 @@ bool AOGWorldPresentationHud::ExecuteActiveGachaDraw(
     int32 Count, FString& OutError)
 {
     OutError.Reset();
-    if ((Count != 1 && Count != 10) || !bHasActiveGachaPresentation)
+    if (bReviewedGachaDrawInFlight || (Count != 1 && Count != 10) || !bHasActiveGachaPresentation)
     {
         OutError = TEXT("No eligible active authored banner or draw count.");
         FoundationStatusMessage = OutError;
         return false;
     }
+    TGuardValue<bool> Guard(bReviewedGachaDrawInFlight,true);
     UGameInstance* GI = GetGameInstance();
     UOGGameCoreSubsystem* Core =
         GI ? GI->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
@@ -5927,11 +5928,14 @@ bool AOGWorldPresentationHud::ExecuteActiveGachaDraw(
         FoundationStatusMessage = OutError;
         return false;
     }
+    const FOGEntityId DrawRuler=Session->BoundRulerId;
     const int64 Tick = Core->GetCanonicalWorldTick();
     const FOGContentId CurrentBannerId=ActiveGachaBanner.BannerId;
     if (!SelectInstalledGachaBanner(CurrentBannerId,OutError))
     { FoundationStatusMessage=OutError; return false; }
-    if (Tick < 0 ||
+    if (Tick < 0 || !Core->IsCoreReady() || Core->GetWorldStore()!=Store ||
+        !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=DrawRuler ||
+        ActiveGachaBanner.BannerId!=CurrentBannerId ||
         !FOGGachaService::ValidateBanner(ActiveGachaBanner, OutError) ||
         !ValidateInstalledPlayableGachaPool(ActiveGachaBanner, OutError))
     {
@@ -5939,16 +5943,21 @@ bool AOGWorldPresentationHud::ExecuteActiveGachaDraw(
         FoundationStatusMessage = OutError;
         return false;
     }
+    const FOGGachaBannerDefinition DrawBanner=ActiveGachaBanner;
+    const int64 DrawSeed=GachaCommandSeed;
     TUniquePtr<FOGDefinitionConsumerLease> AcquisitionLease;
-    if (!FOGInstalledGachaBannerLibrary::AcquireDrawSource(ActiveGachaBanner,Tick,
+    if (!FOGInstalledGachaBannerLibrary::AcquireDrawSource(DrawBanner,Tick,
         Core->GetOptionalPackageHost(),AcquisitionLease,OutError))
     { FoundationStatusMessage=OutError; return false; }
-    if (!Core->IsCoreReady() || Core->GetWorldStore()!=Store || !Session->IsBoundToStoredRuler())
+    if (!Core->IsCoreReady() || Core->GetWorldStore()!=Store || !Session->IsBoundToStoredRuler() ||
+        Session->BoundRulerId!=DrawRuler || Core->GetCanonicalWorldTick()!=Tick ||
+        !bHasActiveGachaPresentation || GachaSeedOwner!=DrawRuler || GachaCommandSeed!=DrawSeed ||
+        !FOGGachaBannerDefinition::StaticStruct()->CompareScriptStruct(&ActiveGachaBanner,&DrawBanner,0))
     { OutError=TEXT("Canonical acquisition lifetime changed during source validation."); FoundationStatusMessage=OutError; return false; }
     FOGGachaService Gacha(*Store);
     TArray<FOGGachaPullResult> Results;
-    if (!Gacha.PullBatch(ActiveGachaBanner, Session->BoundRulerId,
-            Tick, GachaCommandSeed, Count, Results, OutError))
+    if (!Gacha.PullBatch(DrawBanner,DrawRuler,
+            Tick,DrawSeed,Count, Results, OutError))
     {
         FoundationStatusMessage = OutError;
         return false;
@@ -5959,7 +5968,7 @@ bool AOGWorldPresentationHud::ExecuteActiveGachaDraw(
         GachaCommandSeed = static_cast<int64>(
             static_cast<uint64>(GachaCommandSeed) +
             static_cast<uint64>(FMath::Max<int64>(1, Result.RngDrawCount + 1)));
-    GachaSeedsByBanner.Add(ActiveGachaBanner.BannerId,GachaCommandSeed);
+    GachaSeedsByBanner.Add(DrawBanner.BannerId,GachaCommandSeed);
     GachaOverlay = TEXT("results");
     GachaDetailsPage = 0;
     FoundationStatusMessage = FString::Printf(

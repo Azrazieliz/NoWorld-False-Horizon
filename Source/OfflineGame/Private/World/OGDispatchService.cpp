@@ -6,6 +6,57 @@
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 
+namespace
+{
+TSharedRef<FJsonObject> EncodeAdmittedDispatchPolicy(const FOGDispatchRecord& Dispatch,
+    const TArray<FOGDispatchObjectiveRecord>& Objectives,const TArray<FOGDispatchConstraintRecord>& Constraints)
+{
+    auto Policy=MakeShared<FJsonObject>();
+    Policy->SetStringField(TEXT("schema"),TEXT("noworld.dispatch.admitted_policy.v1"));
+    Policy->SetStringField(TEXT("dispatch_id"),Dispatch.DispatchId.ToString());
+    Policy->SetStringField(TEXT("owner_id"),Dispatch.OwnerEntityId.ToString());
+    if (Dispatch.TargetEntityId.IsValid())
+        Policy->SetStringField(TEXT("target_id"),Dispatch.TargetEntityId.ToString());
+    Policy->SetNumberField(TEXT("type"),static_cast<uint8>(Dispatch.Type));
+    Policy->SetNumberField(TEXT("status"),static_cast<uint8>(Dispatch.Status));
+    Policy->SetStringField(TEXT("start_world_tick_exact"),LexToString(Dispatch.StartWorldTick));
+    Policy->SetStringField(TEXT("due_world_tick_exact"),LexToString(Dispatch.ResolveWorldTick));
+    Policy->SetStringField(TEXT("resolution_seed_exact"),LexToString(Dispatch.ResolutionSeed));
+    Policy->SetNumberField(TEXT("risk_bps"),Dispatch.RiskBps);
+    Policy->SetNumberField(TEXT("risk_tolerance_bps"),Dispatch.RiskToleranceBps);
+    Policy->SetStringField(TEXT("abort_policy_json"),Dispatch.AbortPolicyJson);
+    Policy->SetStringField(TEXT("prior_outcome"),Dispatch.OutcomeState.ToString());
+    Policy->SetStringField(TEXT("prior_result_json"),Dispatch.ResultJson);
+    if (Dispatch.bHasDelayUntilWorldTick)
+        Policy->SetStringField(TEXT("delay_until_world_tick_exact"),LexToString(Dispatch.DelayUntilWorldTick));
+    TArray<TSharedPtr<FJsonValue>> Members,ObjectiveRows,ConstraintRows;
+    for (const auto& Member:Dispatch.ParticipantEntityIds)
+        Members.Add(MakeShared<FJsonValueString>(Member.ToString()));
+    for (const auto& Objective:Objectives)
+    {
+        auto Row=MakeShared<FJsonObject>();
+        Row->SetStringField(TEXT("id"),Objective.ObjectiveId.ToString());
+        Row->SetNumberField(TEXT("priority"),Objective.Priority);
+        Row->SetBoolField(TEXT("mandatory"),Objective.bMandatory);
+        if (Objective.TargetEntityId.IsValid())
+            Row->SetStringField(TEXT("target_id"),Objective.TargetEntityId.ToString());
+        Row->SetStringField(TEXT("state_json"),Objective.StateJson);
+        ObjectiveRows.Add(MakeShared<FJsonValueObject>(Row));
+    }
+    for (const auto& Constraint:Constraints)
+    {
+        auto Row=MakeShared<FJsonObject>();
+        Row->SetStringField(TEXT("id"),Constraint.ConstraintId.ToString());
+        Row->SetStringField(TEXT("state_json"),Constraint.StateJson);
+        ConstraintRows.Add(MakeShared<FJsonValueObject>(Row));
+    }
+    Policy->SetArrayField(TEXT("participants"),MoveTemp(Members));
+    Policy->SetArrayField(TEXT("objectives"),MoveTemp(ObjectiveRows));
+    Policy->SetArrayField(TEXT("hard_constraints"),MoveTemp(ConstraintRows));
+    return Policy;
+}
+}
+
 bool FOGDispatchService::StartDispatch(
     const FOGEntityId& OwnerEntityId,
     const FOGEntityId& TargetEntityId,
@@ -218,53 +269,22 @@ bool FOGDispatchService::ResolveDispatch(
     FOGDispatchRecord& OutDispatch,
     FString& OutError)
 {
-    TArray<FOGDispatchObjectiveRecord> Objectives;
-    TArray<FOGDispatchConstraintRecord> Constraints;
-    FOGDispatchRecord Existing;
-    bool bFound = false;
-
-    if (!Store.TryReadDispatch(
-            DispatchId,
-            bFound,
-            Existing,
-            OutError) ||
-        !bFound ||
-        !Store.ListDispatchObjectives(
-            DispatchId,
-            Objectives,
-            OutError) ||
-        !Store.ListDispatchConstraints(
-            DispatchId,
-            Constraints,
-            OutError))
-    {
-        if (OutError.IsEmpty())
-        {
-            OutError =
-                TEXT("Dispatch does not exist.");
-        }
-        return false;
-    }
-
-    if (!Objectives.IsEmpty() ||
-        !Constraints.IsEmpty() ||
-        (!Existing.AbortPolicyJson.IsEmpty() &&
-         Existing.AbortPolicyJson != TEXT("{}")))
-    {
-        OutError =
-            TEXT("Policy-bearing Dispatch must use ResolveDispatchWithPolicy.");
-        return false;
-    }
-
     return ResolveDispatchWithPolicy(
         DispatchId,
         CurrentWorldTick,
         [bSucceeded, ResultJson](
-            const FOGDispatchResolutionContext&,
+            const FOGDispatchResolutionContext& Context,
             FOGDispatchResolutionResult& OutResult,
             FString& Error)
         {
             Error.Reset();
+            if (!Context.MandatoryObjectives.IsEmpty() || !Context.SecondaryObjectives.IsEmpty() ||
+                !Context.HardConstraints.IsEmpty() ||
+                (!Context.AbortPolicyJson.IsEmpty() && Context.AbortPolicyJson!=TEXT("{}")))
+            {
+                Error = TEXT("Policy-bearing Dispatch must use ResolveDispatchWithPolicy.");
+                return false;
+            }
             OutResult.bSucceeded =
                 bSucceeded;
             OutResult.bMandatoryObjectivesEvaluated =
@@ -396,6 +416,10 @@ bool FOGDispatchService::ResolveDispatchWithPolicy(
         }
     }
 
+    const auto AdmittedPolicy=EncodeAdmittedDispatchPolicy(OutDispatch,Objectives,Constraints);
+    FString AdmittedJson;
+    if (!FJsonSerializer::Serialize(AdmittedPolicy,TJsonWriterFactory<>::Create(&AdmittedJson)))
+    { OutError=TEXT("Could not encode the admitted Dispatch policy."); return false; }
     FOGDispatchResolutionResult Resolution;
     if (!Resolver(
             Context,
@@ -421,6 +445,20 @@ bool FOGDispatchService::ResolveDispatchWithPolicy(
         return false;
     }
 
+    // A resolver may mutate other canonical state, but it may not settle
+    // using a mission header, party or policy that changed inside its callback.
+    FOGDispatchRecord Current; bool bUnchanged=false;
+    TArray<FOGDispatchObjectiveRecord> CurrentObjectives;
+    TArray<FOGDispatchConstraintRecord> CurrentConstraints;
+    if (!Store.TryReadDispatch(DispatchId,bUnchanged,Current,OutError) || !bUnchanged ||
+        !Store.ListDispatchObjectives(DispatchId,CurrentObjectives,OutError) ||
+        !Store.ListDispatchConstraints(DispatchId,CurrentConstraints,OutError))
+    { if (OutError.IsEmpty()) OutError=TEXT("The admitted Dispatch disappeared during resolution."); return false; }
+    FString ReloadedJson;
+    if (!FJsonSerializer::Serialize(EncodeAdmittedDispatchPolicy(Current,CurrentObjectives,CurrentConstraints),
+            TJsonWriterFactory<>::Create(&ReloadedJson)) || !AdmittedJson.Equals(ReloadedJson,ESearchCase::CaseSensitive))
+    { OutError=TEXT("The admitted Dispatch or its policy changed during resolution."); return false; }
+
     const int64 PreviousDueWorldTick = OutDispatch.ResolveWorldTick;
     auto PersistResolution = [&](bool bDelayed)
     {
@@ -440,6 +478,7 @@ bool FOGDispatchService::ResolveDispatchWithPolicy(
         auto Payload = MakeShared<FJsonObject>();
         Payload->SetStringField(TEXT("outcome"), OutDispatch.OutcomeState.ToString());
         Payload->SetStringField(TEXT("due_world_tick_exact"), LexToString(PreviousDueWorldTick));
+        Payload->SetObjectField(TEXT("admitted_policy"),AdmittedPolicy);
         if (bDelayed)
         {
             Payload->SetStringField(TEXT("next_world_tick_exact"), LexToString(OutDispatch.ResolveWorldTick));
