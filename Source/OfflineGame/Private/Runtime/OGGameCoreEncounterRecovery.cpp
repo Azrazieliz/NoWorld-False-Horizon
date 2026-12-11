@@ -485,7 +485,24 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
         if (!ReadCanonicalEncounterOpening(*WorldStore,Ruler,BattleId,OpeningId,
             Committed.WorldTick,OpeningDefinition,Error)) return false;
     }
-    if (State==TEXT("completed")) { NativeEncounterRecoveryStatus=TEXT("Previous encounter completed; no opening or rewards replayed."); return true; }
+    if (State==TEXT("completed"))
+    {
+        // Restore only the context projection for this verified receipt.
+        // No live encounter, action, reward or new event is reconstructed.
+        if (HasOpeningLink)
+        {
+            if (!SameAdmission() || Committed.EventId!=Receipt)
+            { Error=TEXT("Canonical World changed before completed combat context could be restored."); return false; }
+            LastNativeCombatEvent=FOGNativeCombatEventProvenance();
+            LastNativeCombatEvent.EventId=Committed.EventId;
+            LastNativeCombatEvent.BattleId=BattleId;
+            LastNativeCombatEvent.OwningRulerId=Ruler;
+            LastNativeCombatEvent.WorldTick=Committed.WorldTick;
+            LastNativeCombatEvent.BattleStatus=EOGTurnBattleStatus::Completed;
+        }
+        NativeEncounterRecoveryStatus=TEXT("Previous encounter completed; no opening or rewards replayed.");
+        return true;
+    }
     if (State==TEXT("provider_required"))
     { NativeEncounterRecoveryStatus=TEXT("Previous encounter requires its specialized native recovery provider."); return true; }
     if (State!=TEXT("available") || !Record->TryGetStringField(TEXT("runtime_base64"),Runtime) ||

@@ -237,7 +237,8 @@ public:
     bool ReadQuest(const FOGEntityId& RulerId, const FOGContentId& QuestId,
         FOGNarrativeQuestState& Out, FString& Error) const;
     /** The tracked quest is a per-Ruler journal preference in this WorldStore. */
-    bool ReadTrackedQuestId(const FOGEntityId& RulerId, FOGContentId& OutQuestId, FString& Error) const;
+    bool ReadTrackedQuestId(const FOGEntityId& RulerId, FOGContentId& OutQuestId, FString& Error,
+        int64 AsOfWorldTick = MAX_int64) const;
     bool SetTrackedQuest(const FOGNarrativeCatalog& Catalog, const FOGEntityId& RulerId,
         const FOGContentId& QuestId, bool bTrack, int64 WorldTick, FString& Error);
     /** Remember an actually reviewed offer so later missed outcomes reveal only known quests. */

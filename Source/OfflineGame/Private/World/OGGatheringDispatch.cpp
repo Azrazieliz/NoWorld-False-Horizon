@@ -75,6 +75,14 @@ bool MatchesEcologySite(const UOGEcologyHarvestDefinition& Rule, const FString& 
         Rule.RewardResource == Resource && Rule.RewardAmount == Amount;
 }
 
+bool ClaimsAuthoredDispatchPolicy(const FOGDispatchRecord& Order)
+{
+    TSharedPtr<FJsonObject> Json;
+    FString Schema;
+    return Parse(Order.AbortPolicyJson, Json) && Json->TryGetStringField(TEXT("schema"), Schema) &&
+        FName(*Schema) == ResolverKey;
+}
+
 bool DecodePlan(const FOGDispatchRecord& Order,FGatheringPlan& Out)
 {
     TSharedPtr<FJsonObject> Json; FString Schema,Definition,Resource,Amount;
@@ -275,14 +283,136 @@ bool SettleEcologyExtraction(IOGWorldStore& Store, const FOGDispatchRecord& Orde
     return true;
 }
 
-bool RegisterOrder(IOGWorldStore& Store,FOGCanonicalClockRuntime& Clock,const FOGDispatchRecord& Order,FString& Error)
+bool MatchesDispatchTimer(const FOGDispatchRecord& Order, const FOGWorldDirectorScheduleRecord& Timer)
 {
-    TArray<FOGWorldDirectorScheduleRecord> Rows;
-    if (!Store.ListWorldDirectorSchedulesByContent(DueContent(Order.DispatchId),Rows,Error)) return false;
-    if (Rows.Num()!=1)
-    { Error=TEXT("A gathering party is missing its unique saved deadline."); return false; }
-    return Clock.RegisterDueAction(Rows[0].ScheduleId,ResolverKey,Order.OwnerEntityId,0,0,false,false,Error);
+    if (!Timer.ScheduleId.IsValid() || Timer.ContentId != DueContent(Order.DispatchId) || Timer.TemplateId.IsValid() ||
+        !Timer.bHasEligibleSinceWorldTick || Timer.EligibleSinceWorldTick != Order.StartWorldTick ||
+        !Timer.bHasScheduledStartWorldTick || Timer.ScheduledStartWorldTick != Order.ResolveWorldTick ||
+        !Timer.bHasLatestStartWorldTick || Timer.LatestStartWorldTick != Order.ResolveWorldTick ||
+        Timer.ResolutionSeed != Order.ResolutionSeed ||
+        (Timer.Status == TEXT("completed") && Order.Status == EOGDispatchStatus::Active)) return false;
+    TSharedPtr<FJsonObject> Provenance;
+    FOGEntityId Id, Owner;
+    FString Resolver;
+    if (!Parse(Timer.DecisionProvenanceJson, Provenance) ||
+        !GuidField(*Provenance, TEXT("dispatch_id"), Id) || Id != Order.DispatchId) return false;
+    return (!Provenance->HasField(TEXT("resolver_key")) ||
+            (Provenance->TryGetStringField(TEXT("resolver_key"), Resolver) && FName(*Resolver) == ResolverKey)) &&
+        (!Provenance->HasField(TEXT("owner_id")) ||
+            (GuidField(*Provenance, TEXT("owner_id"), Owner) && Owner == Order.OwnerEntityId));
 }
+
+bool FindIssuedDeadline(IOGWorldStore& Store, const FOGDispatchRecord& Order,
+    FOGWorldDirectorScheduleRecord& Out, FString& Error)
+{
+    Out = FOGWorldDirectorScheduleRecord();
+    FGatheringPlan Plan;
+    if (!DecodePlan(Order, Plan)) return true;
+    const FName Started = Order.Type == EOGDispatchType::Gathering ? StartedEvent : AuthoredStartedEvent;
+    FOGWorldEventCursor Cursor;
+    bool bHasStart = false;
+    FOGEntityId IssuedSchedule;
+    do
+    {
+        TArray<FOGWorldEvent> Events;
+        FOGWorldEventCursor Next;
+        if (!Store.ListWorldEventsPage(Order.DispatchId, Started, true, 64, Cursor, Events, Next, Error)) return false;
+        for (const auto& Event : Events)
+        {
+            if (!Event.EventId.IsValid() || Event.EventType != Started || Event.PrimaryEntity != Order.OwnerEntityId ||
+                Event.WorldTick != Order.StartWorldTick || !Event.RelatedEntities.Contains(Order.DispatchId) ||
+                !Event.RelatedEntities.Contains(Plan.Origin)) continue;
+            TSharedPtr<FJsonObject> Receipt;
+            FOGEntityId Id;
+            const TArray<TSharedPtr<FJsonValue>>* Party = nullptr;
+            FString Token;
+            if (!Parse(Event.PayloadJson, Receipt) || !GuidField(*Receipt, TEXT("dispatch_id"), Id) ||
+                Id != Order.DispatchId || !Receipt->TryGetStringField(TEXT("confirmation_token"), Token) || Token.IsEmpty() ||
+                !Receipt->TryGetArrayField(TEXT("participant_ids"), Party) || !Party ||
+                Party->Num() != Order.ParticipantEntityIds.Num()) continue;
+            bool bPartyMatches = true;
+            for (int32 Index = 0; Index < Party->Num(); ++Index)
+            {
+                FString Member;
+                const auto& Value = (*Party)[Index];
+                const FOGEntityId& Participant = Order.ParticipantEntityIds[Index];
+                if (!Value || !Value->TryGetString(Member) || Member != Participant.ToString() ||
+                    !Event.RelatedEntities.Contains(Participant)) { bPartyMatches = false; break; }
+            }
+            if (!bPartyMatches) continue;
+            if (bHasStart || (Receipt->HasField(TEXT("deadline_schedule_id")) &&
+                !GuidField(*Receipt, TEXT("deadline_schedule_id"), IssuedSchedule)))
+            {
+                Error = TEXT("Authored Dispatch has ambiguous or malformed issuance evidence.");
+                return false;
+            }
+            bHasStart = true;
+        }
+        if (Cursor.EventId.IsValid() && Next.EventId.IsValid() &&
+            (Next.WorldTick > Cursor.WorldTick ||
+             (Next.WorldTick == Cursor.WorldTick && Next.EventId.ToString() >= Cursor.EventId.ToString())))
+        {
+            Error = TEXT("Authored Dispatch issuance history did not advance.");
+            return false;
+        }
+        Cursor = Next;
+    } while (Cursor.EventId.IsValid());
+    if (!bHasStart) return true;
+
+    if (IssuedSchedule.IsValid())
+    {
+        bool bFound = false;
+        if (!Store.TryReadWorldDirectorSchedule(IssuedSchedule, bFound, Out, Error)) return false;
+        if (bFound && MatchesDispatchTimer(Order, Out)) return true;
+    }
+    else
+    {
+        // Genuine older start receipts did not carry the Schedule ID. Only
+        // their unique compatible immutable deadline can be resumed.
+        TArray<FOGWorldDirectorScheduleRecord> Rows;
+        if (!Store.ListWorldDirectorSchedulesByContent(DueContent(Order.DispatchId), Rows, Error)) return false;
+        for (const auto& Timer : Rows)
+        {
+            if (!MatchesDispatchTimer(Order, Timer)) continue;
+            if (Out.ScheduleId.IsValid())
+            {
+                Error = TEXT("Legacy authored Dispatch has more than one compatible deadline.");
+                return false;
+            }
+            Out = Timer;
+        }
+        if (Out.ScheduleId.IsValid()) return true;
+    }
+    Error = TEXT("Authored Dispatch issuance has no exact saved Director deadline.");
+    return false;
+}
+
+bool RegisterOrder(IOGWorldStore& Store, FOGCanonicalClockRuntime& Clock, const FOGDispatchRecord& Order,
+    FString& Error, bool bRequireIssued = true)
+{
+    FOGWorldDirectorScheduleRecord Issued;
+    if (!FindIssuedDeadline(Store, Order, Issued, Error)) return false;
+    if (!Issued.ScheduleId.IsValid())
+    {
+        if (!bRequireIssued) return true;
+        Error = TEXT("The selected authored Dispatch was not canonically issued.");
+        return false;
+    }
+    return Clock.RegisterDueAction(Issued.ScheduleId, ResolverKey, Order.OwnerEntityId, 0, 0, false, false, Error);
+}
+}
+
+bool FOGGatheringDispatch::VerifyIssuedDeadline(IOGWorldStore& Store, const FOGDispatchRecord& Order,
+    const FOGWorldDirectorScheduleRecord& Schedule, FString& Error)
+{
+    FOGWorldDirectorScheduleRecord Issued;
+    if (!FindIssuedDeadline(Store, Order, Issued, Error)) return false;
+    if (!Issued.ScheduleId.IsValid() || Issued.ScheduleId != Schedule.ScheduleId)
+    {
+        Error = TEXT("The deadline is not the one issued for this authored Dispatch.");
+        return false;
+    }
+    return true;
 }
 
 bool UOGGatheringDispatchDefinition::ValidateDefinition_Implementation(FString& Error) const
@@ -325,7 +455,15 @@ bool FOGGatheringDispatch::ReadAssignedParticipants(IOGWorldStore& Store,TSet<FO
         FOGDispatchRecord Order;
         if (!Store.TryReadDispatch(Id,Found,Order,Error)) return false;
         if (Found && Order.Status==EOGDispatchStatus::Active)
+        {
+            if (ClaimsAuthoredDispatchPolicy(Order))
+            {
+                FOGWorldDirectorScheduleRecord Issued;
+                if (!FindIssuedDeadline(Store, Order, Issued, Error)) return false;
+                if (!Issued.ScheduleId.IsValid()) continue; // An orphan did not reserve the party.
+            }
             for (const auto& Participant:Order.ParticipantEntityIds) Assigned.Add(Participant);
+        }
     }
     Out=MoveTemp(Assigned);
     return true;
@@ -507,7 +645,7 @@ bool FOGGatheringDispatch::Start(const FOGGatheringDispatchQuote& Quote,const FO
         TSharedPtr<FJsonObject> Saved; FString Token; FOGEntityId Id;
         FOGDispatchRecord Order;
         const FName Expected=Quote.Type==EOGDispatchType::Gathering?StartedEvent:AuthoredStartedEvent;
-        if (Previous.EventType!=Expected || Previous.PrimaryEntity!=Quote.RulerId ||
+        if (Previous.EventType!=Expected || Previous.PrimaryEntity!=Quote.RulerId || Previous.WorldTick>Tick ||
             !Parse(Previous.PayloadJson,Saved) || !Saved->TryGetStringField(TEXT("confirmation_token"),Token) ||
             Token!=Quote.Token || !GuidField(*Saved,TEXT("dispatch_id"),Id) ||
             !Store.TryReadDispatch(Id,Found,Order,Error) || !Found || Order.OwnerEntityId!=Quote.RulerId ||
@@ -564,6 +702,7 @@ bool FOGGatheringDispatch::Start(const FOGGatheringDispatchQuote& Quote,const FO
 
     auto Receipt=MakeShared<FJsonObject>();
     Receipt->SetStringField(TEXT("dispatch_id"),DispatchId.ToString());
+    Receipt->SetStringField(TEXT("deadline_schedule_id"),Deadline.ScheduleId.ToString());
     Receipt->SetStringField(TEXT("confirmation_token"),Fresh.Token);
     Receipt->SetArrayField(TEXT("participant_ids"),DispatchPartyJson(Fresh.ParticipantIds));
     FOGWorldEvent Event; Event.EventId=Request; Event.EventType=bGathering?StartedEvent:AuthoredStartedEvent; Event.WorldTick=Tick;
@@ -589,7 +728,7 @@ bool FOGGatheringDispatch::AttachClock(IOGWorldStore& Store,FOGCanonicalClockRun
     {
         bool Found=false; FOGDispatchRecord Order; FGatheringPlan Plan;
         if (!Store.TryReadDispatch(Id,Found,Order,Error)) return false;
-        if (Found && DecodePlan(Order,Plan) && !RegisterOrder(Store,Clock,Order,Error)) return false;
+        if (Found && DecodePlan(Order,Plan) && !RegisterOrder(Store,Clock,Order,Error,false)) return false;
     }
     return true;
 }
@@ -634,6 +773,8 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
         (Provenance->HasField(TEXT("owner_id")) &&
          (!GuidField(*Provenance,TEXT("owner_id"),RecordedOwner) || RecordedOwner!=Order.OwnerEntityId)))
     { Error=TEXT("The saved Dispatch deadline belongs to another resolver or owner."); return Rollback(); }
+
+    if (!VerifyIssuedDeadline(Store, Order, Current, Error)) return Rollback();
 
     if (Order.Status!=EOGDispatchStatus::Active)
     {
@@ -743,7 +884,10 @@ bool FOGGatheringDispatch::ReadOrders(const FOGEntityId& Ruler,TArray<FOGDispatc
     {
         bool Found=false; FOGDispatchRecord Order; FGatheringPlan Plan;
         if (!Store.TryReadDispatch(Id,Found,Order,Error)) return false;
-        if (Found && DecodePlan(Order,Plan)) Out.Add(MoveTemp(Order));
+        if (!Found || !DecodePlan(Order, Plan)) continue;
+        FOGWorldDirectorScheduleRecord Issued;
+        if (!FindIssuedDeadline(Store, Order, Issued, Error)) return false;
+        if (Issued.ScheduleId.IsValid()) Out.Add(MoveTemp(Order));
     }
     return true;
 }

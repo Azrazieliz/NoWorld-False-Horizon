@@ -644,7 +644,8 @@ bool FOGNarrativeService::ReadQuest(const FOGEntityId& RulerId, const FOGContent
 {
     Error.Reset(); FOGProjectRecord P; FString Hash; return LoadQuest(Store,RulerId,QuestId,Out,P,Hash,Error);
 }
-bool FOGNarrativeService::ReadTrackedQuestId(const FOGEntityId& Ruler, FOGContentId& Out, FString& Error) const
+bool FOGNarrativeService::ReadTrackedQuestId(const FOGEntityId& Ruler, FOGContentId& Out, FString& Error,
+    int64 AsOfWorldTick) const
 {
     Out = FOGContentId();
     Error.Reset();
@@ -666,6 +667,18 @@ bool FOGNarrativeService::ReadTrackedQuestId(const FOGEntityId& Ruler, FOGConten
         !String(Payload, TEXT("ruler_id"), Owner, TEXT("quest tracking"), Error) || Owner != Ruler.ToString() ||
         !String(Payload, TEXT("quest_id"), Quest, TEXT("quest tracking"), Error, true, true))
         return Fail(Error, TEXT("quest tracking"), TEXT("saved tracking record has an invalid kind, owner or payload"));
+
+    // Entity revision is a mutation count, not the World tick. Legacy
+    // preferences carry no as-of evidence and keep their original behavior.
+    if (Payload->HasField(TEXT("updated_world_tick")))
+    {
+        FString TickText;
+        int64 LastTick = -1;
+        if (!Payload->TryGetStringField(TEXT("updated_world_tick"), TickText) ||
+            !LexTryParseString(LastTick, *TickText) || LastTick < 0 ||
+            TickText != LexToString(LastTick) || LastTick > AsOfWorldTick)
+            return Fail(Error, TEXT("quest tracking"), TEXT("saved tracking preference is invalid or newer than this World tick"));
+    }
 
     if (!Quest.IsEmpty())
     {
@@ -694,7 +707,7 @@ bool FOGNarrativeService::SetTrackedQuest(const FOGNarrativeCatalog& Catalog, co
         return Fail(Error, TEXT("quest tracking"), Missing[0]);
 
     FOGContentId Current;
-    if (!ReadTrackedQuestId(Ruler, Current, Error)) return false;
+    if (!ReadTrackedQuestId(Ruler, Current, Error, Tick)) return false;
     if (bTrack)
     {
         const auto* Definition = Catalog.Quests.FindByPredicate(
@@ -709,6 +722,8 @@ bool FOGNarrativeService::SetTrackedQuest(const FOGNarrativeCatalog& Catalog, co
         if (!State.bExists || State.bCompleted || State.bFailed || Hash != DefinitionHash(*Definition))
             return Fail(Error, TEXT("quest tracking"), TEXT("only an active accepted quest with its installed definition can be tracked"));
 
+        if (Tick < State.UpdatedWorldTick)
+            return Fail(Error, TEXT("quest tracking"), TEXT("tracking cannot precede saved quest history"));
         bool bExpired = false;
         if (!ReadQuestExpiration(*Definition, Ruler, State.SubjectId, Tick, bExpired, Error)) return false;
         if (bExpired)
@@ -724,6 +739,7 @@ bool FOGNarrativeService::SetTrackedQuest(const FOGNarrativeCatalog& Catalog, co
     Payload->SetStringField(TEXT("schema"), QuestTrackingSchema);
     Payload->SetStringField(TEXT("ruler_id"), Ruler.ToString());
     Payload->SetStringField(TEXT("quest_id"), bTrack ? QuestId.ToString() : FString());
+    Payload->SetStringField(TEXT("updated_world_tick"), LexToString(Tick));
     return Store.UpsertEntity(QuestTrackingId(Ruler), QuestTrackingKind, Tick, Write(Payload), Error) &&
         Transaction.Commit();
 }

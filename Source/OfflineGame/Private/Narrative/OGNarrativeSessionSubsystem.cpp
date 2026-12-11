@@ -243,7 +243,7 @@ bool UOGNarrativeSessionSubsystem::ReadJournal(TArray<FOGNarrativeJournalEntry>&
     FOGContentId TrackedQuest;
     FString TrackingError;
     // A failed preference read should still leave the quest journal usable.
-    Service.ReadTrackedQuestId(Context.RulerId, TrackedQuest, TrackingError);
+    Service.ReadTrackedQuestId(Context.RulerId, TrackedQuest, TrackingError, Core->GetCanonicalWorldTick());
     FOGNarrativeContext AvailableContext = Context;
     FString SubjectError;
     FOGNarrativeContext LocalContext;

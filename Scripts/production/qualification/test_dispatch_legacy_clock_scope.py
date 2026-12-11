@@ -29,6 +29,33 @@ class DispatchLegacyClockScopeTests(unittest.TestCase):
         self.assertLess(drain.index("ValidateDueResolverBinding(Store,Current"),
                         drain.index("EvaluateOfflineCatchupGovernor("))
 
+    def test_exact_start_receipt_owns_runnable_deadline(self):
+        cpp = (ROOT / "World/OGGatheringDispatch.cpp").read_text()
+        timer = cpp.split("bool MatchesDispatchTimer(",1)[1].split("bool FindIssuedDeadline(",1)[0]
+        self.assertIn('Timer.Status == TEXT("completed") && Order.Status == EOGDispatchStatus::Active',timer)
+        finder = cpp.split("bool FindIssuedDeadline(",1)[1].split("bool RegisterOrder(",1)[0]
+        for marker in ("Event.PrimaryEntity != Order.OwnerEntityId", "Event.WorldTick != Order.StartWorldTick",
+                       "Event.RelatedEntities.Contains(Plan.Origin)", 'TryGetArrayField(TEXT("participant_ids"), Party)',
+                       "Member != Participant.ToString()", 'GuidField(*Receipt, TEXT("deadline_schedule_id"), IssuedSchedule)',
+                       "Store.TryReadWorldDirectorSchedule(IssuedSchedule", "Legacy authored Dispatch has more than one compatible deadline"):
+            self.assertIn(marker, finder)
+        start = cpp.split("::Start(",1)[1].split("::AttachClock(",1)[0]
+        self.assertLess(start.index('SetStringField(TEXT("deadline_schedule_id")'), start.index("Store.AppendWorldEvent(Event"))
+        self.assertIn("VerifyIssuedDeadline(Store, Order, Current, Error)", cpp.split("::Resolve(",1)[1])
+        service = (ROOT / "World/OGDispatchService.cpp").read_text()
+        self.assertIn("FOGGatheringDispatch::VerifyIssuedDeadline(Store, Dispatch, Schedule, Error)", service)
+
+
+    def test_unissued_authored_rows_neither_hold_party_nor_surface_as_orders(self):
+        cpp = (ROOT / "World/OGGatheringDispatch.cpp").read_text()
+        reservations = cpp.split("::ReadAssignedParticipants(",1)[1].split("::IsAssigned(",1)[0]
+        self.assertIn("if (ClaimsAuthoredDispatchPolicy(Order))",reservations)
+        self.assertLess(reservations.index("if (!Issued.ScheduleId.IsValid()) continue"),
+                        reservations.index("Assigned.Add(Participant)"))
+        orders = cpp.split("::ReadOrders(",1)[1].split("::ReadSummary(",1)[0]
+        self.assertIn("if (Issued.ScheduleId.IsValid()) Out.Add",orders)
+
+
 
 if __name__ == "__main__":
     unittest.main()

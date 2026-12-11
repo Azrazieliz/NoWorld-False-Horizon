@@ -1,4 +1,5 @@
 #include "World/OGDispatchService.h"
+#include "World/OGGatheringDispatch.h"
 
 #include "Dom/JsonObject.h"
 #include "Events/OGWorldEvent.h"
@@ -106,7 +107,7 @@ bool FOGDispatchService::VerifyAuthoredClockOwnership(
         Error = TEXT("Authored Dispatch clock scope, deadline or seed disagrees with the canonical owner order.");
         return false;
     }
-    return true;
+    return FOGGatheringDispatch::VerifyIssuedDeadline(Store, Dispatch, Schedule, Error);
 }
 
 bool FOGDispatchService::StartDispatch(

@@ -21,7 +21,7 @@ class DispatchOriginDeadlineTests(unittest.TestCase):
         start = src.split("::Start(", 1)[1].split("::AttachClock(", 1)[0]
         attach = src.split("::AttachClock(", 1)[1].split("::Resolve(", 1)[0]
         self.assertIn("return RegisterOrder(Store,Clock,Order,Error);", start)
-        self.assertIn("!RegisterOrder(Store,Clock,Order,Error)", attach)
+        self.assertIn("!RegisterOrder(Store,Clock,Order,Error,false)", attach)
 
 
 if __name__ == "__main__":

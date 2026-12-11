@@ -109,6 +109,8 @@ public:
     bool ReadOrders(const FOGEntityId& Ruler,TArray<FOGDispatchRecord>& Out,FString& Error) const;
     static bool ReadSummary(const FOGDispatchRecord& Order,FString& Name,FString& Outcome);
     static const UOGGatheringDispatchDefinition* FindDefinition(const FOGContentId& Id);
+    static bool VerifyIssuedDeadline(IOGWorldStore& Store, const FOGDispatchRecord& Order,
+        const FOGWorldDirectorScheduleRecord& Schedule, FString& Error);
     static bool AttachClock(IOGWorldStore& Store,FOGCanonicalClockRuntime& Clock,FString& Error);
     static bool ReadAssignedParticipants(IOGWorldStore& Store,TSet<FOGEntityId>& Out,FString& Error);
     static bool IsAssigned(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& Participant,
