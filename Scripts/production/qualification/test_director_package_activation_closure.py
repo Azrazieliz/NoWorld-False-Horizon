@@ -30,7 +30,10 @@ class DirectorPackageActivationClosureTests(unittest.TestCase):
         world = (SOURCE / "World/OGPackagedWorldSubsystem.cpp").read_text()
         self.assertIn("Acquire(Package.PackageId,Lease,Failure,RecoveryTick)", core)
         self.assertIn("const int64 RecoveryTick = CanonicalClock ? CanonicalClock->GetCanonicalWorldTick() : -1;", core)
-        self.assertIn("Acquire(Id,Lease,Error,GetCanonicalWorldTick())", core)
+        self.assertIn("AcquireForUser(Id,Lease,Error,GetCanonicalWorldTick())", core)
+        host = (SOURCE / "Runtime/OGOptionalPackageHost.cpp").read_text()
+        self.assertIn("return AcquireInternal(Id,OutLease,Error,WorldTick,true);", host)
+        self.assertIn("OptionalPackageHost->Acquire(Record.PackageId,Lease,Error,Tick)", core)
         self.assertIn("Acquire(Selected.PackageId,NewLease,Error,WorldTick)", world)
 
 

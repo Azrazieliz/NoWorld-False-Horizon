@@ -628,7 +628,8 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
                 continue;
             }
         }
-        if (Entry.Schedule.Status == FName(TEXT("scheduled")))
+        const bool bNewActivation = Entry.Schedule.Status == FName(TEXT("scheduled"));
+        if (bNewActivation)
         {
             if (!Director.ActivateDueContentWithAuthority(Entry.Action.ScheduleId, State.CurrentWorldTick, OutError,
                 Entry.Action.bDeferredUntilActive, Entry.Action.ResolverKey, false)) return Rollback();
@@ -659,6 +660,9 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
         if (!PersistClockRecord(State, LastUtcMilliseconds, DueActions, OutError) || !Store.CommitTransaction(OutError))
         { DueActions = MoveTemp(Previous); return Rollback(); }
         ++CommitRevision;
+        // The resolver and its activation now have a committed witness. A
+        // subsequent due action may consume definitions from this release.
+        if (bNewActivation && OnCommittedDirectorActivation) OnCommittedDirectorActivation();
     }
     return true;
 }

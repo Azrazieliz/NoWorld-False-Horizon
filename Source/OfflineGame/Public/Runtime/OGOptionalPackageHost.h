@@ -22,7 +22,7 @@ struct OFFLINEGAME_API FOGOptionalPackageContainer
     FString CookedRegistryFile;
     FString CookedRegistrySha256;
     FString BaseRegistrySha256;
-    /** Exact authenticated optional map release association, never a package activation request. */
+    /** Exact authenticated optional content release association, never a package activation request. */
     FOGContentId DirectorFirstReleaseContentId;
 };
 

@@ -291,6 +291,15 @@ bool UOGGameCoreSubsystem::InitializeCanonicalClock(FString& OutError)
         ReleaseCanonicalRuntime();
         return false;
     }
+    // Recover released-but-not-yet-published bundles before due simulation.
+    // Later due activations publish only after their entire root commit.
+    bReleasedDefinitionPublicationPending=true;
+    PublishReleasedDefinitionPackages();
+    CanonicalClock->OnCommittedDirectorActivation = [this]
+    {
+        bReleasedDefinitionPublicationPending=true;
+        PublishReleasedDefinitionPackages();
+    };
     StrategicRuntime->RegisterClockResolvers(*CanonicalClock);
     if (!StrategicRuntime->RestoreProjectDeadlines(*CanonicalClock,OutError) ||
         !FOGGatheringDispatch::AttachClock(*WorldStore,*CanonicalClock,OutError))
@@ -432,8 +441,8 @@ bool UOGGameCoreSubsystem::RestoreActivatedDefinitionPackages(FString& Error, bo
 
 void UOGGameCoreSubsystem::PublishReleasedDefinitionPackages()
 {
-    if (!bReleasedDefinitionPublicationPending || bPublishingReleasedDefinitions || bSubmittingNativeAction ||
-        !bCoreReady || bReleasingCanonicalRuntime || !WorldStore || !WorldStore->IsOpen() ||
+    if (!IsInGameThread() || !bReleasedDefinitionPublicationPending || bPublishingReleasedDefinitions ||
+        bSubmittingNativeAction || bReleasingCanonicalRuntime || !WorldStore || !WorldStore->IsOpen() ||
         WorldStore->IsWriteTransactionActive() || !OptionalPackageHost || !CanonicalClock) return;
     TGuardValue<bool> Publishing(bPublishingReleasedDefinitions,true);
     const auto* OriginalStore=WorldStore.Get();
@@ -447,7 +456,7 @@ void UOGGameCoreSubsystem::PublishReleasedDefinitionPackages()
     Packages.Sort([](const auto& A,const auto& B){return A.PackageId.ToString()<B.PackageId.ToString();});
     for (const auto& Snapshot:Packages)
     {
-        if (!bCoreReady || bReleasingCanonicalRuntime || WorldStore.Get()!=OriginalStore ||
+        if (bReleasingCanonicalRuntime || WorldStore.Get()!=OriginalStore ||
             OptionalPackageHost.Get()!=OriginalHost || !CanonicalClock ||
             CanonicalClock->GetCanonicalWorldTick()!=Tick) return;
         FOGContentPackageRecord Record; bool Found=false;
@@ -541,6 +550,11 @@ bool UOGGameCoreSubsystem::MoveInstalledPackageStorage(const FOGContentId& Id,co
 
 bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
 {
+    if (bPublishingReleasedDefinitions)
+    {
+        if (OutError) *OutError=TEXT("Canonical runtime release waits for committed definition publication.");
+        return false;
+    }
     if (bSubmittingNativeAction)
     {
         if (OutError) *OutError=TEXT("Canonical runtime release waits for the current native action or recovery.");
@@ -617,6 +631,11 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
 
 bool UOGGameCoreSubsystem::PumpCanonicalClock(FString& OutError)
 {
+    if (bPublishingReleasedDefinitions)
+    {
+        OutError=TEXT("Canonical clock cannot reenter committed definition publication.");
+        return false;
+    }
     if (bReleasingCanonicalRuntime)
     {
         bCoreReady = false;
@@ -629,6 +648,9 @@ bool UOGGameCoreSubsystem::PumpCanonicalClock(FString& OutError)
         bCoreReady = false;
         return false;
     }
+    // Retry pending publication before any new due simulation, even when
+    // gameplay readiness is withheld after a failed catch-up.
+    PublishReleasedDefinitionPackages();
     // Interaction action pacing and suspension of 3D presentation are not game pause.
     CanonicalClock->SetPaused(GetWorld() && GetWorld()->IsPaused());
     if (bCanonicalClockNeedsCatchup)
@@ -642,11 +664,9 @@ bool UOGGameCoreSubsystem::PumpCanonicalClock(FString& OutError)
         CanonicalClock->ResetOnlineAnchor(FPlatformTime::Seconds());
     }
     bCoreReady = CanonicalClock->PumpOnline(FPlatformTime::Seconds(), CanonicalUtcMilliseconds(), OutError);
-    if (bCoreReady)
-    {
-        BindWorldEventFeed();
-        PublishReleasedDefinitionPackages();
-    }
+    if (bCoreReady) BindWorldEventFeed();
+    // A prior due root may have committed even if a later one failed.
+    PublishReleasedDefinitionPackages();
     return bCoreReady;
 }
 

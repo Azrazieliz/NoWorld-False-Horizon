@@ -90,6 +90,9 @@ private:
     bool AdvanceSource(int64 Milliseconds, int64 Numerator, int64 UtcAnchor, bool bOffline, FString& OutError);
     bool DrainDueActions(bool bCanResolveDeferred, FString& OutError);
     friend class UOGTerritoryProjectDefinition;
+    friend class UOGGameCoreSubsystem;
+    // Core-owned publication at a completed root commit, not a due resolver.
+    TFunction<void()> OnCommittedDirectorActivation;
     IOGWorldStore& Store;
     FOGWorldDirectorService Director;
     FOGCanonicalClockPolicy Policy;
