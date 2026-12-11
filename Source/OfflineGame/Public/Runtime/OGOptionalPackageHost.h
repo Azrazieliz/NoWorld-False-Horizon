@@ -45,6 +45,8 @@ struct OFFLINEGAME_API FOGOptionalPackageHostCallbacks
     TFunction<void(const FOGContentId&)> DidUnmount;
     /** A production borrow must still refer to the engine mount present after admission. */
     TFunction<bool(const FOGContentId&,const FString&)> StillPhysicallyMounted;
+    /** Positive backend absence; unlike !StillPhysicallyMounted this must not mean unavailable evidence. */
+    TFunction<bool(const FOGContentId&,const FString&)> ConfirmsPhysicalMountAbsent;
     /** Publish only manifest-declared definitions after verified physical mounting. */
     TFunction<bool(const FOGContentPackageRecord&,const FOGOptionalPackageContainer&,
         const TArray<FOGContentId>&,FString&)> AdmitContent;

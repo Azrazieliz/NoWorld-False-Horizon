@@ -850,4 +850,26 @@ bool FOGExactCombatAccumulationTest::RunTest(const FString&)
         FOGLargeNumber::TryAccumulate(Gap,One,Gap) && Gap==Huge);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNominalHealingSparseHeadroomTest,
+    "OfflineGame.Combat.Numeric.CappedHealingUsesExactNominalHeadroom",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGNominalHealingSparseHeadroomTest::RunTest(const FString&)
+{
+    auto Source=NativeTestUnit(0,TEXT("test:headroom.source"));
+    auto Target=NativeTestUnit(1,TEXT("test:headroom.target"));
+    FOGLargeNumber Heal,Expected,Uncapped;
+    if (!FOGLargeNumber::TryParseExactString(TEXT("bd1;9223372036854775807:300000000"),Heal) ||
+        !FOGLargeNumber::TryParseExactString(TEXT("bd1;9223372036854775807:400000000"),Target.Stats.MaxHp) ||
+        !FOGLargeNumber::TryParseExactString(TEXT("bd1;9223372036854775807:100000000"),Expected)) return false;
+    Target.CurrentHp=Heal;
+    TestFalse(TEXT("The unclamped sum is outside exact sparse arithmetic"),FOGLargeNumber::TryAccumulate(Heal,Heal,Uncapped));
+    FOGTurnBattle Battle; FString Error;
+    if (!Battle.Initialize(NativeInitial(Source,{Target}),Error) ||
+        !Battle.ApplyHealing(Source.UnitEntityId,Target.UnitEntityId,Heal,FOGContentId(TEXT("test:headroom.heal")),Error))
+    { AddError(Error); return false; }
+    TestTrue(TEXT("Actual healing reaches exact MaxHP"),Battle.GetState().Units[1].CurrentHp==Target.Stats.MaxHp);
+    TestTrue(TEXT("Credit reflects only actual restoration"),Battle.GetLog().GetContribution(Source.UnitEntityId).Healing==Expected);
+    return true;
+}
+
 #endif

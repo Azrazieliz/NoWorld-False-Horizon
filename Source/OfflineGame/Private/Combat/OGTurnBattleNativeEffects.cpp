@@ -430,13 +430,15 @@ bool FOGTurnBattle::ConsumeNativeVitalityLayers(const FOGEntityId& TargetId,bool
     }
     return true;
 }
-bool FOGTurnBattle::AllocateNativeOverhealing(const FOGEntityId& TargetId,FOGLargeNumber Excess,
+bool FOGTurnBattle::AllocateNativeOverhealing(const FOGEntityId& TargetId,const FOGLargeNumber& Received,
+    const FOGLargeNumber& NormalRestored,
     FOGLargeNumber& OverflowHealing,FOGLargeNumber& BarrierGranted,FString& Error)
 {
     OverflowHealing=BarrierGranted=FOGLargeNumber();
-    if (Excess.IsZero()) return true;
+    if (Received==NormalRestored) return true;
     auto* Target=FindMutableUnit(TargetId);
-    if (!Target || !Excess.HasValidExactEncoding() || Excess.GetSign()<0)
+    if (!Target || !Received.HasValidExactEncoding() || !NormalRestored.HasValidExactEncoding() ||
+        FOGLargeNumber::Compare(Received,NormalRestored)<0)
     { Error=TEXT("Invalid exceptional healing input."); return false; }
     TArray<int32> Layers;
     for (int32 Index=0;Index<Target->NativeEffects.Num();++Index)
@@ -445,6 +447,10 @@ bool FOGTurnBattle::AllocateNativeOverhealing(const FOGEntityId& TargetId,FOGLar
         if (D && (D->Mechanic==EOGNativeEffectMechanic::OverflowHp || D->Mechanic==EOGNativeEffectMechanic::OverhealBarrier))
             Layers.Add(Index);
     }
+    if (Layers.IsEmpty()) return true;
+    FOGLargeNumber Excess;
+    if (!FOGLargeNumber::TrySubtract(Received,NormalRestored,Excess))
+    { Error=TEXT("Exact exceptional healing input cannot be represented."); return false; }
     Layers.Sort([&](int32 A,int32 B)
     {
         const auto& X=Target->NativeEffects[A]; const auto& Y=Target->NativeEffects[B];

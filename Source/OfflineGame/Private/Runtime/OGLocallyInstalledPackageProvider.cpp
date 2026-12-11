@@ -940,6 +940,17 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
         return Existing && (*Existing)->Pak && FPaths::IsSamePath((*Existing)->Filename,Filename) &&
             IsMountedNativePakPath(Filename);
     };
+    Result.ConfirmsPhysicalMountAbsent=[this](const FOGContentId& Id,const FString& Filename)
+    {
+        const auto* Existing=Residency.Find(Id);
+        auto* Backend=PakBackend();
+        if (!Existing || !(*Existing)->Pak || !Backend || !FPaths::IsSamePath((*Existing)->Filename,Filename))
+            return false;
+        TArray<FString> Mounted;
+        Backend->GetMountedPakFilenames(Mounted);
+        return !Mounted.ContainsByPredicate([&](const FString& Path)
+            { return FPaths::IsSamePath(Normalize(Path),Filename); });
+    };
     Result.ValidateAssetAccess=[this](const TArray<FOGContentId>& Allowed,const FSoftObjectPath& Path,FString& Error)
     {
         if (!Path.IsValid() || !FPackageName::IsValidLongPackageName(Path.GetLongPackageName()))

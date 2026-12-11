@@ -255,6 +255,51 @@ bool ProjectPhaseFinishedBy(const FOGProjectPhaseRecord& Work, const FOGEntityId
     return FOGProjectPhasePlan::ReadFrom(Work.PayloadJson, WorkPlan, PlanError) && WorkPlan.bOptional;
 }
 
+bool HasProjectCompletionReceipt(IOGWorldStore& Store, const FOGProjectRecord& Project, bool& bFound, FString& Error)
+{
+    bFound = false;
+    const FName Completed(TEXT("foundation.strategy.project_refreshed"));
+    FOGWorldEventCursor Cursor;
+    do
+    {
+        TArray<FOGWorldEvent> Events;
+        FOGWorldEventCursor Next;
+        if (!Store.ListWorldEventsPage(Project.ProjectId, Completed, true, 64, Cursor, Events, Next, Error))
+            return false;
+        for (const auto& Event : Events)
+        {
+            if (Event.WorldTick < Project.ResolveWorldTick) return true;
+            if (!Event.EventId.IsValid() || Event.EventType != Completed ||
+                Event.PrimaryEntity != Project.OwnerEntityId || Event.WorldTick != Project.ResolveWorldTick ||
+                Event.RelatedEntities.Num() != 1 || Event.RelatedEntities[0] != Project.ProjectId) continue;
+            TSharedPtr<FJsonObject> Receipt;
+            const TSharedPtr<FJsonObject>* Outcome = nullptr;
+            FString Action, Subject, Due;
+            double Progress = 0;
+            if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson), Receipt) && Receipt &&
+                Receipt->TryGetStringField(TEXT("action"), Action) && Action == Completed.ToString() &&
+                Receipt->TryGetStringField(TEXT("subject_id"), Subject) && Subject == Project.ProjectId.ToString() &&
+                Receipt->TryGetObjectField(TEXT("outcome"), Outcome) && Outcome && Outcome->IsValid() &&
+                (*Outcome)->TryGetNumberField(TEXT("progress_bps"), Progress) && Progress == 10000.0 &&
+                (*Outcome)->TryGetStringField(TEXT("project_completed_at_due_tick_exact"), Due) &&
+                Due == LexToString(Project.ResolveWorldTick))
+            {
+                bFound = true;
+                return true;
+            }
+        }
+        if (Cursor.EventId.IsValid() && Next.EventId.IsValid() &&
+            (Next.WorldTick > Cursor.WorldTick ||
+             (Next.WorldTick == Cursor.WorldTick && Next.EventId.ToString() >= Cursor.EventId.ToString())))
+        {
+            Error = TEXT("Project completion receipt history did not advance.");
+            return false;
+        }
+        Cursor = Next;
+    } while (Cursor.EventId.IsValid());
+    return true;
+}
+
 bool VerifyProjectPhaseReceipt(IOGWorldStore& Store, const FOGProjectRecord& Project,
     const FOGProjectPhaseRecord& Phase, FString& Error)
 {
@@ -370,13 +415,16 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
         if (!bSecured)
             Unmet = TEXT("The Project location no longer has secured control for local facility work.");
         TArray<FOGProjectRecord> LocalOrders;
+        TSet<FOGEntityId> RequiresCompletionEvidence;
         if (bSecured &&
-            !FOGProjectService(Store).ListOwnedProjects(Project.OwnerEntityId, Project.LocationId, LocalOrders, Error))
+            !FOGProjectService(Store).ListOwnedProjects(Project.OwnerEntityId, Project.LocationId, LocalOrders, Error,
+                FOGEntityId(), &RequiresCompletionEvidence))
             return false;
         for (const FOGContentId& Facility : Plan.RequiredFacilityOrders)
         {
             if (!Unmet.IsEmpty()) break;
             bool bProven = false;
+            bool bMissingCompletionEvidence = false;
             for (const FOGProjectRecord& Order : LocalOrders)
             {
                 if (Order.ProjectId == Project.ProjectId || Order.ProjectTypeId != Facility ||
@@ -398,7 +446,20 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
                     }
                     if (!VerifyProjectPhaseReceipt(Store, Order, Work, Error)) return false;
                 }
+                // Zero-duration work was completed by the genuine issued
+                // start, with any immediate phases still proved above.
+                if (bProven && RequiresCompletionEvidence.Contains(Order.ProjectId) &&
+                    Order.StartWorldTick != Order.ResolveWorldTick)
+                {
+                    if (!HasProjectCompletionReceipt(Store, Order, bProven, Error)) return false;
+                    bMissingCompletionEvidence |= !bProven;
+                }
                 if (bProven) break;
+            }
+            if (!bProven && bMissingCompletionEvidence)
+            {
+                Error = TEXT("A completed facility cannot support production without its actual completion receipt.");
+                return false;
             }
             if (!bProven)
             {
@@ -823,9 +884,10 @@ bool FOGProjectService::SetProjectPhase(
 }
 
 bool FOGProjectService::ListOwnedProjects(const FOGEntityId& Owner, const FOGEntityId& Location,
-    TArray<FOGProjectRecord>& Out, FString& Error, const FOGEntityId& OnlyProject) const
+    TArray<FOGProjectRecord>& Out, FString& Error, const FOGEntityId& OnlyProject, TSet<FOGEntityId>* OutRequiresCompletionEvidence) const
 {
     Out.Reset();
+    if (OutRequiresCompletionEvidence) OutRequiresCompletionEvidence->Reset();
     const FName ProjectStarted(TEXT("foundation.strategy.project_started"));
     FOGWorldEventCursor Before;
     TSet<FOGEntityId> Seen;
@@ -874,6 +936,19 @@ bool FOGProjectService::ListOwnedProjects(const FOGEntityId& Owner, const FOGEnt
                     Seen.Add(Id);
                     continue;
                 }
+            }
+            const bool bHasDueProof = Receipt->HasField(TEXT("project_due_tick_exact"));
+            if (bHasDueProof)
+            {
+                FString IssuedDue;
+                if (!bHasIssuedType || !bHasIssuedLocation ||
+                    !Receipt->TryGetStringField(TEXT("project_due_tick_exact"), IssuedDue)) continue;
+                if (IssuedDue != LexToString(Project.ResolveWorldTick))
+                {
+                    Seen.Add(Id);
+                    continue;
+                }
+                if (OutRequiresCompletionEvidence) OutRequiresCompletionEvidence->Add(Id);
             }
             // Do not let a malformed newer record shadow a genuine start.
             Seen.Add(Id);

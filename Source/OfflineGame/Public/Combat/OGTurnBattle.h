@@ -460,7 +460,7 @@ private:
     bool AbsorbNativeBarriers(const FOGEntityId& Target,FOGLargeNumber& Amount,FOGLargeNumber& Absorbed,FString& Error);
     bool ConsumeNativeVitalityLayers(const FOGEntityId& Target,bool bOverflow,FOGLargeNumber& Amount,
         FOGLargeNumber& Consumed,FString& Error);
-    bool AllocateNativeOverhealing(const FOGEntityId& Target,FOGLargeNumber Excess,
+    bool AllocateNativeOverhealing(const FOGEntityId& Target,const FOGLargeNumber& Received,const FOGLargeNumber& NormalRestored,
         FOGLargeNumber& OverflowHealing,FOGLargeNumber& BarrierGranted,FString& Error);
     struct FNativeWideRates { int64 Speed=0,DamageDealt=0,DamageTaken=0; };
     bool ResolveNativePacketMagnitude(const FOGNativeAbilityPacket& Packet,const FOGCombatStats& Attacker,

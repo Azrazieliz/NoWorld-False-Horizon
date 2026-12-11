@@ -418,6 +418,7 @@ public:
     virtual const FString& GetDatabasePath() const override { return DatabasePath; }
 
 private:
+    bool OwnsOpenedWorldFile(FString& OutError) const;
     bool OpenInternal(const FString& AbsoluteDatabasePath, bool bAllowCreate, FString& OutError);
     // 0: imported unknown origin, 1: automatically derived root, 2: independent authored association.
     bool ReadLocationTerritoryCoverageOrigin(const FOGLocationTerritoryRecord&, bool&, int32&, TOptional<int64>&, FString&) const;

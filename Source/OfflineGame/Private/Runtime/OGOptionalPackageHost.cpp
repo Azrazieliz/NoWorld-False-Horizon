@@ -648,7 +648,9 @@ bool FOGOptionalPackageHost::UnmountInternal(const FOGContentId& Id,FString& Err
     }
     if (!Callbacks.CanUnload || !Callbacks.CanUnload(Id, Error)) return false;
     if (Entry->Container.Format != FName(TEXT("embedded")) &&
-        !UnmountContainer(Entry->Container.Filename))
+        !UnmountContainer(Entry->Container.Filename) &&
+        (!Callbacks.ConfirmsPhysicalMountAbsent ||
+            !Callbacks.ConfirmsPhysicalMountAbsent(Id,Entry->Container.Filename)))
     { Error = TEXT("Engine rejected optional container unmount; residency remains tracked."); return false; }
     if (Entry->Container.Format != FName(TEXT("embedded")) && Callbacks.DidUnmount) Callbacks.DidUnmount(Id);
     Mounted.Remove(Id);

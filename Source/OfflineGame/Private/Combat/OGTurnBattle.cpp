@@ -962,21 +962,36 @@ bool FOGTurnBattle::ApplyHealingMutating(
     FOGLargeNumber Received=Amount;
     for (const auto* Family:FOGNativeCombatMechanisms::ActiveAuthorities(State.Units))
         if (Family->ModifyIncomingHealing) Family->ModifyIncomingHealing(*this,TargetUnitId,Received);
-    FOGLargeNumber NominalRestored;
-    if (Received.GetSign()<0 || !Target->Stats.MaxHp.HasValidExactEncoding() ||
-        !FOGLargeNumber::TryAccumulate(HpBefore,Received,NominalRestored))
-    { OutError=TEXT("Invalid exact healing or HP state."); return false; }
     const auto& MaxHp=Target->Stats.MaxHp;
-    const auto NewHp=FOGLargeNumber::Compare(HpBefore,MaxHp)>=0 ? HpBefore :
-        (FOGLargeNumber::Compare(NominalRestored,MaxHp)>0?MaxHp:NominalRestored);
-    FOGLargeNumber NormalRestored,Excess,OverflowRestored,BarrierGranted,ActuallyRestored;
-    if (!FOGLargeNumber::TrySubtract(NewHp,HpBefore,NormalRestored) ||
-        !FOGLargeNumber::TrySubtract(Received,NormalRestored,Excess))
-    { OutError=TEXT("Exact healing contribution cannot be represented."); return false; }
+    if (Received.GetSign()<0 || !Received.HasValidExactEncoding() || !HpBefore.HasValidExactEncoding() ||
+        !MaxHp.HasValidExactEncoding())
+    { OutError=TEXT("Invalid exact healing or HP state."); return false; }
+    FOGLargeNumber NewHp=HpBefore,NormalRestored,OverflowRestored,BarrierGranted,ActuallyRestored;
+    if (FOGLargeNumber::Compare(HpBefore,MaxHp)<0)
+    {
+        FOGLargeNumber Headroom;
+        if (FOGLargeNumber::TrySubtract(MaxHp,HpBefore,Headroom) &&
+            FOGLargeNumber::Compare(Received,Headroom)>=0)
+        {
+            // The unclamped sum need not be representable. MaxHP and the
+            // actual restored portion are the only nominal state we commit.
+            NormalRestored=Headroom; NewHp=MaxHp;
+        }
+        else
+        {
+            // Keep a representable small heal even if an unused headroom
+            // difference cannot itself be encoded.
+            if (!FOGLargeNumber::TryAccumulate(HpBefore,Received,NewHp) ||
+                FOGLargeNumber::Compare(NewHp,MaxHp)>0)
+            { OutError=TEXT("Exact nominal healing cannot be represented."); return false; }
+            NormalRestored=Received;
+        }
+    }
     // Ordinary heals never exceed nominal MaxHP unless a live authored
     // exceptional effect explicitly receives the excess; resurrection does
     // not implicitly open or fill a new additional bar.
-    if (!bAuthorizedRevivalHealInProgress && !AllocateNativeOverhealing(TargetUnitId,Excess,OverflowRestored,BarrierGranted,OutError))
+    if (!bAuthorizedRevivalHealInProgress &&
+        !AllocateNativeOverhealing(TargetUnitId,Received,NormalRestored,OverflowRestored,BarrierGranted,OutError))
         return false;
     if (!FOGLargeNumber::TryAccumulate(NormalRestored,OverflowRestored,ActuallyRestored) ||
         !Log.RecordHealing(SourceUnitId,ActuallyRestored))

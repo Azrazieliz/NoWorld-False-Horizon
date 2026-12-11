@@ -268,6 +268,9 @@ bool FOGFoundationStrategicRuntime::ExecuteInternal(FOGFoundationStrategicContex
                 ReceiptIds.Add(MakeShared<FJsonValueString>(ReceiptId.ToString()));
             Outcome->SetArrayField(TEXT("phase_consequence_event_ids"), MoveTemp(ReceiptIds));
             Outcome->SetNumberField(TEXT("progress_bps"), After.ProgressBps);
+            if (Before.Status == EOGProjectStatus::Active && After.Status == EOGProjectStatus::Completed &&
+                C.WorldTick == After.ResolveWorldTick)
+                Outcome->SetStringField(TEXT("project_completed_at_due_tick_exact"), LexToString(C.WorldTick));
             Result.OutcomeJson = Serialize(Outcome);
         }
         else if (bOk && (After.Status == EOGProjectStatus::Failed || After.Status == EOGProjectStatus::Cancelled))
@@ -496,6 +499,8 @@ bool FOGFoundationStrategicRuntime::ExecuteInternal(FOGFoundationStrategicContex
         {
             EventPayload->SetStringField(TEXT("project_type_id"), C.DefinitionId.ToString());
             EventPayload->SetStringField(TEXT("project_location_id"), Context.LocationId.ToString());
+            if (!Context.bDiagnostic)
+                EventPayload->SetStringField(TEXT("project_due_tick_exact"), LexToString(C.DueWorldTick));
         }
         if (Action == EOGFoundationStrategicAction::ScheduleContent)
         {

@@ -349,6 +349,8 @@ bool FOGOptionalAssetLeaseTest::RunTest(const FString&)
     FOGOptionalPackageHost* ReentrantReplacement=nullptr;
     bool bReplacementRejected=false;
     auto Callbacks=F.Callbacks();
+    Callbacks.ConfirmsPhysicalMountAbsent=[&](const FOGContentId& Id,const FString& Filename)
+    { return Id==Package.PackageId && !F.Mounted.Contains(Filename); };
     Callbacks.StillPhysicallyMounted=[&](const FOGContentId&,const FString& Filename)
     { return F.Mounted.Contains(Filename); };
     Callbacks.ValidateAssetAccess=[&](const TArray<FOGContentId>& Allowed,const FSoftObjectPath&,FString& Error)
@@ -395,7 +397,14 @@ bool FOGOptionalAssetLeaseTest::RunTest(const FString&)
     Loader.Release(Ref);
     TestFalse(TEXT("Release drops final physical lease"), Host.HasOutstandingLeases());
     TestTrue(TEXT("Host replacement succeeds after asset references release"), Loader.SetContainerHost(&Replacement, F.Error));
+    F.RejectUnmount=Package.InstallUri;
+    TestFalse(TEXT("Rejected engine unmount keeps still-mounted residency"),Host.UnmountAll(F.Error));
+    F.Mounted.Remove(Package.InstallUri);
+    F.bSafeUnload=false;
+    TestFalse(TEXT("A disappeared mount is not permission to discard live objects"),Host.UnmountAll(F.Error));
+    F.bSafeUnload=true;
     TestTrue(TEXT("Old host can now finish physical shutdown"), Host.UnmountAll(F.Error));
+    TestFalse(TEXT("Confirmed physical absence retires the stale host record"),Host.IsMounted(Package.PackageId));
     return true;
 }
 

@@ -1410,6 +1410,24 @@ bool FOGSQLiteWorldStore::ApplyMigrations(FString& OutError)
     return true;
 }
 
+bool FOGSQLiteWorldStore::OwnsOpenedWorldFile(FString& OutError) const
+{
+    // In WAL mode SQLite can keep operating on an open inode after the
+    // canonical pathname has been replaced. Never checkpoint, copy, or
+    // commit through a stale handle while the live filename names other bytes.
+    int Moved = 0;
+    const int Result = sqlite3_file_control(Database, "main", SQLITE_FCNTL_HAS_MOVED, &Moved);
+    if ((Result == SQLITE_OK && Moved == 0) ||
+        (Result == SQLITE_NOTFOUND && IFileManager::Get().FileExists(*DatabasePath)))
+    {
+        return true;
+    }
+    OutError = Result == SQLITE_OK || Result == SQLITE_NOTFOUND
+        ? TEXT("The open World database no longer owns its canonical file path.")
+        : LastError(TEXT("Verify the open World database file identity"));
+    return false;
+}
+
 bool FOGSQLiteWorldStore::BeginTransaction(FString& OutError)
 {
     if (!Database || bTransactionActive != (sqlite3_get_autocommit(Database) == 0))
@@ -1431,6 +1449,7 @@ bool FOGSQLiteWorldStore::BeginTransaction(FString& OutError)
         TransactionFrameIds.Add(TransactionReadEpoch);
         return true;
     }
+    if (!OwnsOpenedWorldFile(OutError)) return false;
     if (!ExecuteSql(TEXT("BEGIN IMMEDIATE;"), OutError)) return false;
     PendingCommittedEvents.Reset(); EventSavepoints.Reset(); EventSavepoints.Add(0);
     bTransactionActive = true;
@@ -1461,6 +1480,7 @@ bool FOGSQLiteWorldStore::CommitTransaction(FString& OutError)
         TransactionFrameIds.Pop();
         return true;
     }
+    if (!OwnsOpenedWorldFile(OutError)) return false;
     if (!ExecuteSql(TEXT("COMMIT;"), OutError)) return false;
     bTransactionActive = false;
     TransactionDepth = 0; EventSavepoints.Reset(); TransactionFrameIds.Reset();
@@ -2000,6 +2020,7 @@ bool FOGSQLiteWorldStore::BackupTo(const FString& AbsoluteBackupPath, FString& O
         return false;
     }
 
+    if (!OwnsOpenedWorldFile(OutError)) return false;
     if (AbsoluteBackupPath.IsEmpty())
     {
         OutError = TEXT("World backup path is empty.");
@@ -2185,6 +2206,7 @@ bool FOGSQLiteWorldStore::Checkpoint(FString& OutError)
         return false;
     }
 
+    if (!OwnsOpenedWorldFile(OutError)) return false;
     // The SQL pragma can return SQLITE_OK with a result row saying it was
     // blocked. Call the C API so a failed TRUNCATE cannot be reported as safe.
     const int32 Result = sqlite3_wal_checkpoint_v2(
