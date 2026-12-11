@@ -21,10 +21,7 @@ public:
         const FOGContentPackageRecord& Package,
         FString& OutError);
 
-    /** Replace the installed revision and its complete trusted dependency declaration atomically. */
-    bool RegisterPackageWithDependencies(const FOGContentPackageRecord& Package,
-        const TArray<FOGPackageDependencyRecord>& Dependencies,FString& OutError);
-
+    /** Embedded/legacy graph only. External dependencies come from their native manifest. */
     bool SetDependency(
         const FOGPackageDependencyRecord& Dependency,
         FString& OutError);
@@ -51,6 +48,12 @@ public:
 
 private:
     friend class FOGOptionalPackageHost;
+    friend class FOGLocallyInstalledPackageProvider;
+    /** Replace the installed revision and its complete trusted dependency declaration atomically. */
+    bool RegisterPackageWithDependencies(const FOGContentPackageRecord& Package,
+        const TArray<FOGPackageDependencyRecord>& Dependencies,FString& OutError);
+
+
     /** Commit only the exact record verified by the native host, inside its outer transaction. */
     bool ActivateVerifiedPackage(const FOGContentPackageRecord& Verified,FString& OutError);
     bool DeactivateVerifiedClosure(const FOGContentId& PackageId,FString& OutError);

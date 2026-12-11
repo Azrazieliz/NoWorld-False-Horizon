@@ -72,6 +72,8 @@ bool FOGPackageManagerService::RegisterPackageWithDependencies(const FOGContentP
     const TArray<FOGPackageDependencyRecord>& Dependencies,FString& Error)
 {
     Error.Reset();
+    if (!IsExternalInstallation(Package))
+    { Error=TEXT("Verified dependency replacement requires a native external installation."); return false; }
     TSet<FOGContentId> Seen;
     for (const auto& Edge:Dependencies)
     {
@@ -101,6 +103,18 @@ bool FOGPackageManagerService::SetDependency(
     if (!Store.BeginTransaction(
             OutError))
     {
+        return false;
+    }
+
+    bool bFound=false;
+    FOGContentPackageRecord Owner;
+    if (!Store.TryReadContentPackageRecord(Dependency.PackageId,bFound,Owner,OutError) ||
+        !bFound || IsExternalInstallation(Owner))
+    {
+        if (OutError.IsEmpty())
+            OutError=TEXT("External package dependencies may only be set by the trusted installation manifest.");
+        FString Failure;
+        if (!Store.RollbackTransaction(Failure)) OutError+=TEXT(" Dependency edit rollback failed: ")+Failure;
         return false;
     }
 

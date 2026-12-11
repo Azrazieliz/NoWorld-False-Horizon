@@ -277,7 +277,10 @@ bool FOGOptionalPackageRollbackTest::RunTest(const FString&)
     if (!F.Add(TEXT("diagnostic:optional.rollback_dep"), Dep) || !F.Add(TEXT("diagnostic:optional.rollback_parent"), Parent)) return false;
     FOGPackageDependencyRecord Edge;
     Edge.PackageId = Parent.PackageId; Edge.DependencyPackageId = Dep.PackageId;
-    if (!FOGPackageManagerService(F.Store).SetDependency(Edge, F.Error)) return false;
+    TestFalse(TEXT("Logical edge editor cannot change an external manifest-owned graph"),
+        FOGPackageManagerService(F.Store).SetDependency(Edge,F.Error));
+    // Inject the known host graph in this disposable callback fixture.
+    if (!F.Store.UpsertPackageDependency(Edge,F.Error)) return false;
     auto Callbacks=F.Callbacks();
     TSet<FOGContentId> Published;
     bool bRejectParentWithdrawal=false;
