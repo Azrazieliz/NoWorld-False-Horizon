@@ -927,10 +927,11 @@ bool CheckProjectPhaseDeadline(IOGWorldStore& Store, const FOGProjectRecord& Pro
     {
         if (Phase.ResolveWorldTick != DueTick) continue;
         FOGProjectPhasePlan Plan;
-        if (!FOGProjectPhasePlan::ReadFrom(Phase.PayloadJson, Plan, Error)) return false;
-        if (Plan.IsConfigured()) return true;
+        // Reuse the exact saved phase contract. A valid timing-only plan has
+        // the same clock ownership as a phase that applies resources/training.
+        return FOGProjectPhasePlan::ReadFrom(Phase.PayloadJson, Plan, Error);
     }
-    return Fail(Error, TEXT("No conditional phase is due at this Project deadline."));
+    return Fail(Error, TEXT("No issued phase is due at this Project deadline."));
 }
 }
 

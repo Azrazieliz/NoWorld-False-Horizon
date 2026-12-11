@@ -252,6 +252,7 @@ private:
     bool bInputSuppressed = false;
     bool bMoveSuppressed = false;
     bool bLookSuppressed = false;
+    TWeakObjectPtr<APawn> ReturnControllerPawn;
     TWeakObjectPtr<AActor> ReturnViewTarget;
     TWeakObjectPtr<AActor> CameraActor;
     FRotator ReturnControlRotation;

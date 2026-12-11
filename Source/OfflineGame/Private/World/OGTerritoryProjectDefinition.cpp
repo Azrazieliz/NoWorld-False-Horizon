@@ -150,8 +150,10 @@ bool UOGTerritoryProjectDefinition::Issue(IOGWorldStore& Store, FOGFoundationStr
             Error = TEXT("Could not save an authored Project phase.");
             return Rollback();
         }
-        if (Authored.Plan.IsConfigured() && Phase.ResolveWorldTick > WorldTick &&
-            Phase.ResolveWorldTick < Command.DueWorldTick)
+        // Even a timing-only phase is observable work at its own exact
+        // deadline. Start and final boundary phases already share those
+        // canonical settlements, so only register internal distinct ticks.
+        if (Phase.ResolveWorldTick > WorldTick && Phase.ResolveWorldTick < Command.DueWorldTick)
             PhaseDeadlines.AddUnique(Phase.ResolveWorldTick);
         if (!Projects.SetProjectPhase(Phase, Error))
             return Rollback();

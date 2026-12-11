@@ -379,6 +379,7 @@ bool FOGSystemicInteractionRuntime::Enter(const FOGInteractionEntry& Request,
     }
     if (auto* Controller = Entry.ReturnController.Get())
     {
+        ReturnControllerPawn = Controller->GetPawn();
         ReturnViewTarget = Controller->GetViewTarget(); ReturnControlRotation = Controller->GetControlRotation();
         // SetIgnore* uses a counter; only undo the suppression owned here.
         Controller->SetIgnoreMoveInput(true); Controller->SetIgnoreLookInput(true);
@@ -834,6 +835,10 @@ bool FOGSystemicInteractionRuntime::SetCamera(const FTransform& Transform, FStri
 {
     if (!bActive || !Entry.World.IsValid() || !Entry.ReturnController.IsValid() || Transform.ContainsNaN())
         return FailSystemicInteraction(Error, TEXT("Camera requires an active embodied interaction and finite transform."));
+    auto* Controller=Entry.ReturnController.Get();
+    const AActor* ExpectedView=CameraActor.IsValid()?CameraActor.Get():ReturnViewTarget.Get();
+    if (Controller->GetPawn()!=ReturnControllerPawn.Get() || Controller->GetViewTarget()!=ExpectedView)
+        return FailSystemicInteraction(Error, TEXT("Another current World view owns the interaction camera."));
     if (!CameraActor.IsValid())
     {
         auto* Camera = Entry.World->SpawnActor<ACameraActor>(Transform.GetLocation(), Transform.Rotator());
@@ -841,7 +846,7 @@ bool FOGSystemicInteractionRuntime::SetCamera(const FTransform& Transform, FStri
         CameraActor = Camera;
     }
     CameraActor->SetActorTransform(Transform);
-    Entry.ReturnController->SetViewTarget(CameraActor.Get());
+    Controller->SetViewTarget(CameraActor.Get());
     if (const auto* Node = FindNode(CurrentNode)) UpdateSignificance(*Node);
     return true;
 }
@@ -1158,11 +1163,17 @@ void FOGSystemicInteractionRuntime::RestoreGameplay(int64 Tick, FString& Error)
     {
         if (bMoveSuppressed) Controller->SetIgnoreMoveInput(false);
         if (bLookSuppressed) Controller->SetIgnoreLookInput(false);
-        if (ReturnViewTarget.IsValid()) Controller->SetViewTarget(ReturnViewTarget.Get());
-        Controller->SetControlRotation(ReturnControlRotation);
+        // The controller may have switched body or view while gameplay
+        // advanced. Restore the camera only if the scene still owns it.
+        if (CameraActor.IsValid() && Controller->GetPawn()==ReturnControllerPawn.Get() &&
+            Controller->GetViewTarget()==CameraActor.Get())
+        {
+            if (ReturnViewTarget.IsValid()) Controller->SetViewTarget(ReturnViewTarget.Get());
+            Controller->SetControlRotation(ReturnControlRotation);
+        }
     }
     if (CameraActor.IsValid()) CameraActor->Destroy();
-    CameraActor.Reset(); ReturnViewTarget.Reset(); Restore.Reset(); PlayedMontages.Reset();
+    CameraActor.Reset(); ReturnControllerPawn.Reset(); ReturnViewTarget.Reset(); Restore.Reset(); PlayedMontages.Reset();
     bMoveSuppressed = false; bLookSuppressed = false; bInputSuppressed = false;
     if (Presentation && bActive) Presentation->RestoreGameplay();
     // Presentation clears its actual optional clip/material references before residency leases.

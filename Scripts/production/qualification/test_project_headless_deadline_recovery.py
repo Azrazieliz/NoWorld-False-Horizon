@@ -29,6 +29,21 @@ class ProjectHeadlessDeadlineRecoveryTests(unittest.TestCase):
         self.assertNotIn(".ScheduleEligibleContent(", body)
         self.assertNotIn("ScheduleDueAction(", body)
 
+    def test_timing_only_work_also_gets_its_own_issued_canonical_deadline(self):
+        definition = (ROOT.parent / "World/OGTerritoryProjectDefinition.cpp").read_text()
+        issuance = definition.split("bool UOGTerritoryProjectDefinition::Issue(", 1)[1]
+        admission = issuance.index("if (Phase.ResolveWorldTick > WorldTick && Phase.ResolveWorldTick < Command.DueWorldTick)")
+        self.assertLess(admission, issuance.index("PhaseDeadlines.AddUnique(Phase.ResolveWorldTick)"))
+        self.assertNotIn("Authored.Plan.IsConfigured()", issuance)
+        self.assertLess(issuance.index('TEXT("project_phase")'), issuance.index("Clock->CommitTransactionWithDueActions"))
+        runtime = (ROOT / "OGFoundationStrategicRuntime.cpp").read_text()
+        verifier = runtime.split("bool CheckProjectPhaseDeadline(", 1)[1].split(
+            "::RestoreProjectDeadlines(", 1)[0]
+        self.assertIn("if (Phase.ResolveWorldTick != DueTick) continue;", verifier)
+        self.assertIn("return FOGProjectPhasePlan::ReadFrom(Phase.PayloadJson, Plan, Error)", verifier)
+        self.assertNotIn("Plan.IsConfigured()", verifier)
+
+
 
 if __name__ == "__main__":
     unittest.main()

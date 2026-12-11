@@ -86,5 +86,6 @@ bool FOGTurnBattle::ProcessNativeWorldEffectClock(int64 At,FString& Error)
             Instance.SourceSkillId,Instance,TEXT("world_expired"));
     }
     FlushTriggerRuntimeQueueToBattleQueue();
-    return ResolveNativeReactions(Error) && ResolvePendingReplacements(Error);
+    // Settle within the clock candidate; the public wrapper starts a new root.
+    return ResolveNativeReactions(Error) && ResolvePendingReplacementsMutating(Error);
 }

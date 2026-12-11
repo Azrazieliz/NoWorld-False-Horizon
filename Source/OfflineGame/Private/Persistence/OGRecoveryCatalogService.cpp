@@ -693,6 +693,16 @@ bool FOGRecoveryCatalogService::ResolveInterruptedWorldImport(
         }
     }
 
+    for (const TCHAR* Suffix : ImportDatabaseSuffixes)
+    {
+        const FString Target = WorldPath + Suffix;
+        if (Files.DirectoryExists(*Target))
+        {
+            OutError = FString::Printf(TEXT("An unexpected directory occupies a World recovery path: %s. The import remains pending."), *Target);
+            return false;
+        }
+    }
+
     if (bSqlite)
     {
         // The SQLite destination transaction can be attempted again after an
@@ -977,6 +987,20 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
     }
 
     const bool bHadWorld = Files.FileExists(*WorldDatabasePath);
+    for (const TCHAR* Suffix : ImportDatabaseSuffixes)
+    {
+        const FString Target = WorldDatabasePath + Suffix;
+        if (Files.DirectoryExists(*Target) || (!bHadWorld && Files.FileExists(*Target)))
+        {
+            if (OutCanonicalWorldSafeToOpen) *OutCanonicalWorldSafeToOpen = false;
+            CleanupStaging();
+            OutError = FString::Printf(
+                TEXT("A World database or sidecar artifact requires recovery before import: %s. No World was replaced."),
+                *Target);
+            return false;
+        }
+    }
+
     TArray<FString> ArchivedRawSuffixes;
     bool bPendingArmed = Files.FileExists(*ImportIntentPath(WorldDatabasePath));
     bool bImportCommitted = false;
