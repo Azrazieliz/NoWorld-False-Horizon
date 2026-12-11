@@ -17,7 +17,7 @@ class SecuredLocationClaimsTests(unittest.TestCase):
         self.assertIn("::HasSecuredControlAtLocation(", source)
         body = source.split("::HasSecuredControlAtLocation(", 1)[1].split(
             "\nbool FOGTerritoryControlService::", 1)[0]
-        self.assertIn("ListActiveClaimsForLocation(LocationId, Claims, OutError)", body)
+        self.assertIn("ListActiveClaimsForLocation(LocationId, Claims, OutError, WorldTick)", body)
         self.assertIn("!IsEffectiveState(Claim.ControlState) || !CurrentClaimCanProveAt(Claim, WorldTick)", body)
         self.assertLess(body.index("if (Claim.RulerId != RulerId) return true;"),
                         body.index("Claim.TerritoryId == RequiredTerritoryId"))

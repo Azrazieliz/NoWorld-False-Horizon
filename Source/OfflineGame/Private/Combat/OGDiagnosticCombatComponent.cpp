@@ -527,7 +527,7 @@ bool UOGDiagnosticCombatComponent::DeployManifestation(const FOGEntityId& Copy, 
     if (!Store->TryReadWorldPresence(GetRulerId(), bFound, Presence, Error) || !bFound || Presence.LocationId != OGDiagnosticGacha::ScopedId(3))
     { Error = TEXT("Physical Ruler presence does not match controlled training Territory."); return false; }
     TArray<FOGTerritoryClaimRecord> Claims;
-    if (!Store->ListActiveClaimsForLocation(Presence.LocationId, Claims, Error)) return false;
+    if (!Store->ListActiveClaimsForLocation(Presence.LocationId, Claims, Error, Presence.UpdatedWorldTick)) return false;
     const bool bEffective = Claims.ContainsByPredicate([this](const FOGTerritoryClaimRecord& Claim)
     { return Claim.RulerId == GetRulerId() && Claim.TerritoryId == OGDiagnosticGacha::ScopedId(2) && (Claim.ControlState == FName(TEXT("controlled")) || Claim.ControlState == FName(TEXT("effective"))); });
     if (!bEffective) { Error = TEXT("Training Territory is not effectively controlled."); return false; }

@@ -66,7 +66,7 @@ bool CanIssueProject(const FProjectOrdersRuntime& Runtime, const FOGEntityId& Ru
     if (Control.EffectiveRulerIds.Contains(RulerId))
     {
         TArray<FOGTerritoryClaimRecord> Claims;
-        if (!Runtime.Store->ListActiveClaimsForLocation(Holding.RootLocationId, Claims, Error))
+        if (!Runtime.Store->ListActiveClaimsForLocation(Holding.RootLocationId, Claims, Error, Runtime.Tick))
             return false;
         if (Claims.ContainsByPredicate([&](const FOGTerritoryClaimRecord& Claim)
             { return Claim.TerritoryId == Holding.TerritoryId && Claim.RulerId == RulerId; }))

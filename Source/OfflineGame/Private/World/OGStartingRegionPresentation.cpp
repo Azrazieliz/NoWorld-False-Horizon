@@ -5829,7 +5829,7 @@ void AOGWorldPresentationHud::SetFoundationRulerPresentationOwner(
 namespace
 {
 bool ValidateInstalledPlayableGachaPool(
-    const FOGGachaBannerDefinition& Banner,FString& OutError)
+    const FOGGachaBannerDefinition& Banner,FOGOptionalPackageHost* Host,FString& OutError)
 {
     // A syntactically valid weighted pool is not D04 eligibility.
     // Never charge the Ruler for a nonexistent/unauthorized Version or
@@ -5851,8 +5851,20 @@ bool ValidateInstalledPlayableGachaPool(
                 *Pool.IdentityId.ToString(),*Pool.VersionId.ToString());
             return false;
         }
+        const FSoftObjectPath ClassPath=Installed->ApprovedWorldPlayableClass.ToSoftObjectPath();
+        TUniquePtr<FOGDefinitionConsumerLease> ClassLease;
+        if (auto* Library=UOGDefinitionLibrary::Get())
+            if (auto* Published=Cast<UOGGate12CharacterVisualCatalog>(
+                    Library->Resolve(TEXT("character_visual"),Pool.VersionId)))
+            {
+                if (Published->Entries.Num()!=1 || &Published->Entries[0]!=Installed ||
+                    Installed->IdentityId!=Pool.IdentityId || Installed->VersionId!=Pool.VersionId)
+                { OutError=TEXT("Banner member's exact published visual source changed."); return false; }
+                ClassLease=Library->AcquireConsumer(TEXT("character_visual"),Pool.VersionId,Published,Host,OutError);
+                if (!ClassLease || !ClassLease->ValidateAsset(ClassPath,OutError)) return false;
+            }
         const UClass* Class=Installed->ApprovedWorldPlayableClass.LoadSynchronous();
-        if (!Class || !Class->IsChildOf(AOGWorldPrototypeCharacter::StaticClass()) ||
+        if (!Class || FSoftObjectPath(Class)!=ClassPath || !Class->IsChildOf(AOGWorldPrototypeCharacter::StaticClass()) ||
             !Class->ImplementsInterface(
                 UOGGate12OwnedWorldCharacterBinding::StaticClass()))
         {
@@ -5879,8 +5891,10 @@ void AOGWorldPresentationHud::SetActiveGachaPresentation(
     int64 DeterministicSeed)
 {
     FString Error;
+    auto* GI=GetGameInstance();
+    auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
     if (!FOGGachaService::ValidateBanner(Banner, Error) ||
-        !ValidateInstalledPlayableGachaPool(Banner, Error) ||
+        !ValidateInstalledPlayableGachaPool(Banner,Core?Core->GetOptionalPackageHost():nullptr,Error) ||
         CanonicalWorldTick < 0)
     {
         bHasActiveGachaPresentation = false;
@@ -5937,7 +5951,7 @@ bool AOGWorldPresentationHud::ExecuteActiveGachaDraw(
         !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=DrawRuler ||
         ActiveGachaBanner.BannerId!=CurrentBannerId ||
         !FOGGachaService::ValidateBanner(ActiveGachaBanner, OutError) ||
-        !ValidateInstalledPlayableGachaPool(ActiveGachaBanner, OutError))
+        !ValidateInstalledPlayableGachaPool(ActiveGachaBanner,Core->GetOptionalPackageHost(),OutError))
     {
         if (OutError.IsEmpty()) OutError = TEXT("No valid World time for acquisition.");
         FoundationStatusMessage = OutError;
@@ -6012,9 +6026,9 @@ bool AOGWorldPresentationHud::SelectInstalledGachaBanner(const FOGContentId& Id,
     if (!ListInstalledGachaBanners(Banners,Error)) return false;
     const auto* Selected=Banners.FindByPredicate([&](const auto& B){return B.BannerId==RequestedId;});
     if (!Selected) { Error=TEXT("Selected banner is absent, inactive or outside its World schedule."); return false; }
-    if (!ValidateInstalledPlayableGachaPool(*Selected,Error)) return false;
     const auto* GI=GetGameInstance();
     const auto* Core=GI->GetSubsystem<UOGGameCoreSubsystem>();
+    if (!ValidateInstalledPlayableGachaPool(*Selected,Core->GetOptionalPackageHost(),Error)) return false;
     const auto* Session=GI->GetSubsystem<UOGGate12RulerSessionSubsystem>();
     if (GachaSeedOwner!=Session->BoundRulerId)
     {

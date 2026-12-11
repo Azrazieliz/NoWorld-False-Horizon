@@ -46,7 +46,7 @@ public:
     bool ListActiveClaimsForLocation(
         const FOGEntityId& LocationId,
         TArray<FOGTerritoryClaimRecord>& OutClaims,
-        FString& OutError) const;
+        FString& OutError, int64 AsOfWorldTick = MAX_int64) const;
 
     /** Prove effective, uncontested Location control across every current
      * Territory membership. A valid RequiredTerritoryId binds the owned holding. */

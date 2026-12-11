@@ -231,7 +231,7 @@ bool FOGFoundationStrategicRuntime::ExecuteInternal(FOGFoundationStrategicContex
         if (!CheckControlledTerritory(Store, Context, C.WorldTick, Error)) return false;
         {
             TArray<FOGTerritoryClaimRecord> Claims;
-            if (!Store.ListActiveClaimsForLocation(Context.LocationId, Claims, Error)) return false;
+            if (!Store.ListActiveClaimsForLocation(Context.LocationId, Claims, Error, C.WorldTick)) return false;
             bool bOwnedLocation = false;
             for (const auto& Claim : Claims)
                 if (Claim.TerritoryId == Context.TerritoryId && Claim.RulerId == Context.OwnerId) bOwnedLocation = true;

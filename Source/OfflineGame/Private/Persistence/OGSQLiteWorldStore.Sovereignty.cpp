@@ -856,15 +856,15 @@ bool FOGSQLiteWorldStore::ListTerritoryClaimsByRuler(
 bool FOGSQLiteWorldStore::ListActiveClaimsForLocation(
     const FOGEntityId& LocationId,
     TArray<FOGTerritoryClaimRecord>& OutClaims,
-    FString& OutError) const
+    FString& OutError, int64 AsOfWorldTick) const
 {
     OutClaims.Reset();
     OutError.Reset();
 
-    if (!LocationId.IsValid())
+    if (!LocationId.IsValid() || AsOfWorldTick < 0)
     {
         OutError =
-            TEXT("Location claim list requires a valid Location ID.");
+            TEXT("Location claim list requires a valid Location ID and observation tick.");
         return false;
     }
 
@@ -875,11 +875,23 @@ bool FOGSQLiteWorldStore::ListActiveClaimsForLocation(
             "FROM location_territories lt "
             "JOIN territory_claims tc "
             "ON tc.territory_entity_id = lt.territory_entity_id "
+            "JOIN entities place ON place.id = lt.location_entity_id "
+            "JOIN entities territory ON territory.id = lt.territory_entity_id "
+            "JOIN entities claim ON claim.id = tc.claim_entity_id "
             // Retained zero-coverage links prove no physical claim here.
-            "WHERE lt.location_entity_id = ? AND lt.coverage_bps > 0 "
+            // These are exact existence floors, not historical geographic revision snapshots.
+            "WHERE lt.location_entity_id = ?1 AND lt.coverage_bps > 0 "
             "AND tc.control_state NOT IN ('lost','expired','withdrawn') "
+            "AND typeof(place.created_world_tick) = 'integer' "
+            "AND place.created_world_tick BETWEEN 0 AND CAST(?2 AS INTEGER) "
+            "AND typeof(territory.created_world_tick) = 'integer' "
+            "AND territory.created_world_tick BETWEEN 0 AND CAST(?2 AS INTEGER) "
+            "AND typeof(claim.created_world_tick) = 'integer' "
+            "AND claim.created_world_tick BETWEEN 0 AND CAST(?2 AS INTEGER) "
+            "AND typeof(tc.updated_world_tick) = 'integer' "
+            "AND tc.updated_world_tick BETWEEN 0 AND CAST(?2 AS INTEGER) "
             "ORDER BY tc.updated_world_tick DESC, tc.claim_entity_id ASC;",
-            {LocationId.ToString()},
+            {LocationId.ToString(), LexToString(AsOfWorldTick)},
             Ids,
             OutError))
     {

@@ -784,7 +784,7 @@ bool FOGProjectService::SetOwnedPhaseAssignment(const FOGEntityId& Owner, const 
         return Rollback();
     }
     TArray<FOGTerritoryClaimRecord> Claims;
-    if (!Store.ListActiveClaimsForLocation(Project.LocationId, Claims, Error)) return Rollback();
+    if (!Store.ListActiveClaimsForLocation(Project.LocationId, Claims, Error, Tick)) return Rollback();
     bool bControlled = false;
     for (const auto& Claim : Claims)
     {

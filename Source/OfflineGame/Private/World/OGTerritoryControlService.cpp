@@ -402,12 +402,12 @@ bool FOGTerritoryControlService::ExpireReclamationIfDue(
 bool FOGTerritoryControlService::ListActiveClaimsForLocation(
     const FOGEntityId& LocationId,
     TArray<FOGTerritoryClaimRecord>& OutClaims,
-    FString& OutError) const
+    FString& OutError, int64 AsOfWorldTick) const
 {
     return Store.ListActiveClaimsForLocation(
         LocationId,
         OutClaims,
-        OutError);
+        OutError, AsOfWorldTick);
 }
 
 bool FOGTerritoryControlService::HasSecuredControlAtLocation(
@@ -423,7 +423,7 @@ bool FOGTerritoryControlService::HasSecuredControlAtLocation(
     }
 
     TArray<FOGTerritoryClaimRecord> Claims;
-    if (!ListActiveClaimsForLocation(LocationId, Claims, OutError)) return false;
+    if (!ListActiveClaimsForLocation(LocationId, Claims, OutError, WorldTick)) return false;
     bool bHasOwnedClaim = false;
     for (const FOGTerritoryClaimRecord& Claim : Claims)
     {
@@ -451,7 +451,7 @@ bool FOGTerritoryControlService::FindUniqueEffectiveTerritoryAtLocation(
         return false;
     }
     TArray<FOGTerritoryClaimRecord> Claims;
-    if (!ListActiveClaimsForLocation(LocationId, Claims, OutError)) return false;
+    if (!ListActiveClaimsForLocation(LocationId, Claims, OutError, WorldTick)) return false;
     const FOGTerritoryClaimRecord* Effective = nullptr;
     for (const auto& Claim : Claims)
     {

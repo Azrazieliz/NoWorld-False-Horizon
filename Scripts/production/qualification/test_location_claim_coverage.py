@@ -12,7 +12,7 @@ SOURCE = ROOT / "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Sover
 class LocationClaimCoverageTests(unittest.TestCase):
     def test_explicit_zero_coverage_does_not_confer_or_contest_control(self):
         source = SOURCE.read_text(encoding="utf-8").split("::ListActiveClaimsForLocation(", 1)[1]
-        literals = source.split("ReadClaimIds(", 1)[1].split("{LocationId.ToString()}", 1)[0]
+        literals = source.split("ReadClaimIds(", 1)[1].split("{LocationId.ToString(),", 1)[0]
         sql = "".join(json.loads(t) for t in re.findall(r'"[^"\n]*"', literals))
         with sqlite3.connect(":memory:") as db:
             db.execute("PRAGMA foreign_keys=ON")
@@ -29,12 +29,22 @@ class LocationClaimCoverageTests(unittest.TestCase):
                            "claim_kind,control_state,claim_start_world_tick,updated_world_tick) VALUES (?,?,?,'control','controlled',1,1)", (claim,territory,ruler))
                 db.execute("INSERT INTO location_territories(location_entity_id,territory_entity_id,coverage_bps) "
                            "VALUES ('l',?,?)", (territory,coverage))
-            self.assertEqual(db.execute(sql, ("l",)).fetchall(), [("c1",)])
+            self.assertEqual(db.execute(sql, ("l", "99")).fetchall(), [("c1",)])
             # A genuinely positive partial overlap remains recognized.
             db.execute("UPDATE location_territories SET coverage_bps=1 WHERE territory_entity_id='t2'")
-            self.assertEqual(db.execute(sql, ("l",)).fetchall(), [("c1",), ("c2",)])
+            self.assertEqual(db.execute(sql, ("l", "99")).fetchall(), [("c1",), ("c2",)])
             db.execute("UPDATE location_territories SET coverage_bps=0 WHERE territory_entity_id='t1'")
-            self.assertEqual(db.execute(sql, ("l",)).fetchall(), [("c2",)])
+            self.assertEqual(db.execute(sql, ("l", "99")).fetchall(), [("c2",)])
+            # Current geography cannot prove a Location, Territory or claim before its birth.
+            db.execute("UPDATE entities SET created_world_tick=4 WHERE id='l'")
+            db.execute("UPDATE entities SET created_world_tick=8 WHERE id='t2'")
+            db.execute("UPDATE entities SET created_world_tick=10 WHERE id='c2'")
+            for tick in (3, 5, 9):
+                self.assertEqual(db.execute(sql, ("l", str(tick))).fetchall(), [])
+            self.assertEqual(db.execute(sql, ("l", "10")).fetchall(), [("c2",)])
+            db.execute("UPDATE territory_claims SET updated_world_tick=11 WHERE claim_entity_id='c2'")
+            self.assertEqual(db.execute(sql, ("l", "10")).fetchall(), [])
+            self.assertEqual(db.execute(sql, ("l", "11")).fetchall(), [("c2",)])
             self.assertEqual(db.execute("SELECT COUNT(*) FROM location_territories").fetchone()[0], 2)
 
 

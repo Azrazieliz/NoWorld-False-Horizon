@@ -71,7 +71,7 @@ public:
     virtual bool ListTerritoryClaimsByRuler(
         const FOGEntityId&, TArray<FOGTerritoryClaimRecord>&, FString&) const override;
     virtual bool ListActiveClaimsForLocation(
-        const FOGEntityId&, TArray<FOGTerritoryClaimRecord>&, FString&) const override;
+        const FOGEntityId&, TArray<FOGTerritoryClaimRecord>&, FString&, int64 AsOfWorldTick = MAX_int64) const override;
     virtual bool UpsertRulerSovereigntyState(const FOGRulerSovereigntyStateRecord&, FString&) override;
     virtual bool TryReadRulerSovereigntyState(
         const FOGEntityId&, bool&, FOGRulerSovereigntyStateRecord&, FString&) const override;
