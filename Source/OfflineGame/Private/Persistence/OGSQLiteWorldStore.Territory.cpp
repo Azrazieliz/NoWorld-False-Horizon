@@ -1142,7 +1142,10 @@ bool FOGSQLiteWorldStore::SetResourceBalance(
     const char* Sql =
         "INSERT INTO resource_balances("
         "owner_entity_id, resource_content_id, amount, updated_world_tick"
-        ") VALUES(?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4 WHERE EXISTS ("
+        "SELECT 1 FROM entities owner WHERE owner.id = ?1 "
+        "AND typeof(owner.created_world_tick) = 'integer' AND owner.created_world_tick >= 0 "
+        "AND (?4 IS NULL OR owner.created_world_tick <= ?4)) "
         "ON CONFLICT(owner_entity_id, resource_content_id) DO UPDATE SET "
         "amount = excluded.amount, "
         "updated_world_tick = COALESCE(excluded.updated_world_tick, resource_balances.updated_world_tick) "
@@ -1195,7 +1198,7 @@ bool FOGSQLiteWorldStore::SetResourceBalance(
     const bool bApplied = bSucceeded && sqlite3_changes(Database) == 1;
     sqlite3_finalize(Statement);
     if (bSucceeded && !bApplied)
-        OutError = TEXT("Resource update cannot use an earlier or unproven tick to replace a known current balance.");
+        OutError = TEXT("Resource update cannot predate its exact owner or replace a known balance from an earlier or unproven tick.");
     return bApplied;
 }
 
@@ -1221,8 +1224,9 @@ bool FOGSQLiteWorldStore::TryReadResourceBalance(
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
-        "SELECT amount, updated_world_tick FROM resource_balances "
-        "WHERE owner_entity_id = ? AND resource_content_id = ?;";
+        "SELECT b.amount, b.updated_world_tick, owner.created_world_tick FROM resource_balances b "
+        "LEFT JOIN entities owner ON owner.id = b.owner_entity_id "
+        "WHERE b.owner_entity_id = ? AND b.resource_content_id = ?;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -1268,6 +1272,20 @@ bool FOGSQLiteWorldStore::TryReadResourceBalance(
             return false;
         }
 
+        if (!OGSQLiteExactInteger::InRange(Statement, 2, 0, MAX_int64))
+        {
+            OutError = TEXT("Stored resource balance has no exact canonical owner birth.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+        const int64 OwnerBirthTick = sqlite3_column_int64(Statement, 2);
+        if (AsOfWorldTick.IsSet() && OwnerBirthTick > AsOfWorldTick.GetValue())
+        {
+            OutError = TEXT("Resource owner did not exist for this causal World action.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+
         if (sqlite3_column_type(Statement, 1) != SQLITE_NULL)
         {
             if (!OGSQLiteExactInteger::InRange(Statement, 1, 0, MAX_int64))
@@ -1277,6 +1295,12 @@ bool FOGSQLiteWorldStore::TryReadResourceBalance(
                 return false;
             }
             const int64 LatestWorldTick = sqlite3_column_int64(Statement, 1);
+            if (LatestWorldTick < OwnerBirthTick)
+            {
+                OutError = TEXT("Stored resource balance predates its canonical owner.");
+                sqlite3_finalize(Statement);
+                return false;
+            }
             if (AsOfWorldTick.IsSet() && LatestWorldTick > AsOfWorldTick.GetValue())
             {
                 // Latest-value rows are not historical balance snapshots.

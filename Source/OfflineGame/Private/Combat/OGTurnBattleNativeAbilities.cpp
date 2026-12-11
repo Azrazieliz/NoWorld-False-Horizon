@@ -439,13 +439,11 @@ bool FOGTurnBattle::ResolveNativePacketMagnitude(const FOGNativeAbilityPacket& P
             Stat=FOGLargeNumber::FromInt64(Count);
         }
         else if (!ResolvePacketScaleStat(Attacker,Defender,Target,Term.Stat,Stat,Error)) return false;
-        // A sole identity-weight nominal heal is the exact resolved
-        // quantity. Formula Scale and Add would both project that value.
-        const bool bExactNominalIdentity=Packet.Effect==EOGNativeAbilityEffect::Healing &&
-            Packet.Scaling.Num()==1 && Packet.FlatAmount.IsZero() && Term.MultiplierBps==10000 &&
-            (Term.Stat==EOGNativeScaleStat::MaxHp || Term.Stat==EOGNativeScaleStat::TargetCurrentNominalHp ||
-             Term.Stat==EOGNativeScaleStat::TargetMissingNominalHp);
-        if (bExactNominalIdentity) Amount=MoveTemp(Stat);
+        // A sole 100% term with no flat contribution is the resolved
+        // quantity itself, including authored offensive target-stat terms.
+        // Do not round it before the later damage or healing rules run.
+        const bool bIdentity=Packet.Scaling.Num()==1 && Packet.FlatAmount.IsZero() && Term.MultiplierBps==10000;
+        if (bIdentity) Amount=MoveTemp(Stat);
         else Amount=FOGLargeNumber::Add(Amount,FOGLargeNumber::ScaleByBasisPoints(Stat,Term.MultiplierBps));
     }
     if (Amount.GetSign()<0) { Error=TEXT("Authored scaling resolved to negative magnitude."); return false; }
@@ -499,6 +497,8 @@ bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Act
         WideBonuses.DamageTakenProjectionDeltaBps=DefenderRates.DamageTaken-Defender.DamageTakenMultiplierBps;
         WideBonuses.DodgeProjectionDeltaBps=DefenderRates.Dodge-Defender.DodgeBps;
         const auto Damage=FOGCombatMath::ResolveDamage(Request,Attacker,Defender,Rng,WideBonuses);
+        if (!Damage.bExactArithmeticValid)
+        { Error=TEXT("Exact damage settlement is not representable."); return false; }
         if (!Damage.TotalDamage.IsZero() && !ApplyDamageMutating(Source.UnitEntityId,Id,Damage.TotalDamage,Action.SkillId,Error)) return false;
     }
     }

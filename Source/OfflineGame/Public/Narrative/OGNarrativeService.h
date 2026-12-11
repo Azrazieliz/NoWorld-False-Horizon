@@ -80,6 +80,13 @@ struct OFFLINEGAME_API FOGNarrativeDiscovery
     int32 ConfidenceBps = 0;
 };
 
+struct OFFLINEGAME_API FOGNarrativeLanguageTeaching
+{
+    FOGContentId LanguageId;
+    int32 AuthoredSpokenBps = 0;
+    int32 AuthoredWrittenBps = 0;
+};
+
 struct OFFLINEGAME_API FOGNarrativeEffects
 {
     TArray<FOGNarrativeResource> Costs;
@@ -87,6 +94,7 @@ struct OFFLINEGAME_API FOGNarrativeEffects
     TArray<FOGNarrativeBranch> BranchLocks; // immutable, shared per ruler
     TArray<FOGNarrativeDiscovery> Discoveries;
     TArray<FOGNarrativeSubjectFact> WitnessedFacts;
+    TArray<FOGNarrativeLanguageTeaching> LanguageTeaching;
 };
 
 struct OFFLINEGAME_API FOGNarrativeObjective
@@ -220,6 +228,7 @@ struct OFFLINEGAME_API FOGNarrativePreview
     FOGNarrativeQuestState Quest; // proposed state
     FOGNarrativeDialogueState Dialogue; // proposed state
     TArray<FOGNarrativeResourcePreview> Resources;
+    TArray<FOGEntityLanguageRecord> LanguageTeaching;
 };
 
 struct OFFLINEGAME_API FOGNarrativeChoiceView

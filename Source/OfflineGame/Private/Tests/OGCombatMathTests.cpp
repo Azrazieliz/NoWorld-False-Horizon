@@ -463,4 +463,26 @@ bool FOGCombatWidePenetrationTermTest::RunTest(const FString&)
         Result==FOGLargeNumber::FromInt64(2));
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCombatExactNeutralDamageTest,
+    "OfflineGame.Combat.Math.NeutralDamagePreservesExactMagnitudeAndRejectsImpossibleTotal",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGCombatExactNeutralDamageTest::RunTest(const FString&)
+{
+    FOGCombatStats Source,Target;
+    FOGDamageRequest Request;
+    if (!FOGLargeNumber::TryParseExactString(TEXT("bd1;9223372036854775807:300000000"),Request.BaseDamage)) return false;
+    Request.DamageType=EOGBaseDamageType::TrueDamage;
+    Request.bCanBeBlocked=false; Request.bCanCrit=false;
+    FOGDeterministicRng Rng(1);
+    const auto Single=FOGCombatMath::ResolveDamage(Request,Source,Target,Rng);
+    TestTrue(TEXT("Neutral factors retain exact hit magnitude"),
+        Single.bExactArithmeticValid && Single.TotalDamage==Request.BaseDamage);
+    Source.HitBps=20000;
+    const uint64 BeforeRefusal=Rng.GetState();
+    const auto Overflow=FOGCombatMath::ResolveDamage(Request,Source,Target,Rng);
+    TestTrue(TEXT("A refused packet does not advance entropy"),Rng.GetState()==BeforeRefusal);
+    return TestTrue(TEXT("An unrepresentable result is not reported as a successful hit"),
+        !Overflow.bExactArithmeticValid && Overflow.Hit.ResolvedHitInstances==2);
+}
+
 #endif

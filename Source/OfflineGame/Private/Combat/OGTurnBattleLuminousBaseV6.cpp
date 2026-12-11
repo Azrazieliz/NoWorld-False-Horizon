@@ -424,6 +424,8 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
             StrikeRates.DefensePenetrationBps+=2000;
         const FOGDamageResolution Damage=FOGCombatMath::ResolveDamage(
             Request,EffectiveAttacker,Defender,Rng,StrikeRates);
+        if (!Damage.bExactArithmeticValid)
+        { OutError=TEXT("Exact damage settlement is not representable."); return false; }
         if(Damage.TotalDamage.IsZero())return true;
         FOGLargeNumber Actual;
         if(!ApplyDamageMutating(Source.UnitEntityId,TargetId,

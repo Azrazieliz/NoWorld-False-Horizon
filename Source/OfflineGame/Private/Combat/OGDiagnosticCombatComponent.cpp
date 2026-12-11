@@ -346,6 +346,7 @@ bool UOGDiagnosticCombatComponent::TryWorldAction(EOGDiagnosticCommand Command, 
     FOGDeterministicRng CandidateRng = Rng;
     const FOGDamageResolution Damage = OGDiagnosticContent::ResolveDamage(Definition, Source, Defender, Rank, CandidateRng,
         Enemy ? Enemy->GetCombatState()->GetExposure().DamageMultiplier(false, Now) : 10000);
+    if (!Damage.bExactArithmeticValid) { Status=TEXT("Exact damage settlement is not representable."); return false; }
     if (!(Enemy ? Enemy->GetCombatState()->ApplyResolvedDamage(Damage.TotalDamage, Error) :
         WorldTarget->ApplyResolvedWorldDamage(Damage.TotalDamage, GetOwner(), Error))) { Status = Error; return false; }
     Rng = CandidateRng;
@@ -397,6 +398,7 @@ bool UOGDiagnosticCombatComponent::ReceiveStrike(const FOGCombatUnitState& Sourc
     if (!FOGActionCombatAdapter::ResolveRankSuppressionMultiplier(Source, Target,
         OGRankSuppressionChannels::Damage(), {}, Rank, Error)) return false;
     const FOGDamageResolution Damage = OGDiagnosticContent::ResolveDamage(Definition, Source, Target, Rank, Rng);
+    if (!Damage.bExactArithmeticValid) { Error=TEXT("Exact damage settlement is not representable."); return false; }
     if (!ApplyResolvedWorldDamage(Damage.TotalDamage, Error)) return false;
     Status = IsWorldDefeated() ? TEXT("Party defeated. Leave training returns to your original World party.") :
         FString::Printf(TEXT("Enemy dealt %s; HP %s"), *FOGUiNumberFormatter::Format(Damage.TotalDamage, true, true), *GetHpText());
@@ -420,6 +422,7 @@ void UOGDiagnosticCombatComponent::OnQteAccepted(int32 AssistSlot, AActor* Targe
     const FOGDamageResolution Damage = OGDiagnosticContent::ResolveDamage(Definition, Source,
         Enemy->GetCombatState()->GetSnapshot(), Rank, Rng,
         Enemy->GetCombatState()->GetExposure().DamageMultiplier(false, GetWorld()->GetTimeSeconds()));
+    if (!Damage.bExactArithmeticValid) { Status=TEXT("Exact damage settlement is not representable."); return; }
     if (Enemy->GetCombatState()->ApplyResolvedDamage(Damage.TotalDamage, Error))
     { if (!Enemy->GetCombatState()->GetSnapshot().IsAlive()) PublishEnemyDefeat(Enemy->GetCombatState()->GetSnapshot(), Error); Status = TEXT("Companion QTE assist landed; control/resource state preserved."); Energy.FindOrAdd(Source.UnitEntityId) = FMath::Min(100, Energy.FindRef(Source.UnitEntityId) + 15); }
     OnPartyChanged();

@@ -93,6 +93,8 @@ public:
     bool EnsureMounted(const FOGContentId& PackageId, FGuid& OutLease, FString& OutError)
     { return Acquire(PackageId, OutLease, OutError); }
     bool Release(const FGuid& Lease, FString& OutError);
+    /** Verify ongoing native residency without copying retained package metadata. */
+    bool ValidateLeaseResidency(const FGuid& Lease,FString& Error) const;
     /** Read the exact verified snapshot retained by an existing consumer, including dependencies. */
     bool DescribeLease(const FGuid& Lease,TArray<FOGContentPackageRecord>& Out,FString& Error) const;
     /** Invalid lease means an embedded-only consumer, with no external package authority. */

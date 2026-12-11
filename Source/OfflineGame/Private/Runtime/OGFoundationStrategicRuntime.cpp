@@ -416,10 +416,22 @@ bool FOGFoundationStrategicRuntime::ExecuteInternal(FOGFoundationStrategicContex
             Context.RealityId, C.WorldTick, C.PayloadJson, Result.EntityId, Error);
         break;
     case EOGFoundationStrategicAction::IssueWarOrder:
+    {
         if (!CheckWar(Store, Context, Error)) return false;
+        // The ordinary Army command acts on the selected force the issuer's
+        // faction actually commands. Other authored delegated orders use the
+        // shared War service, not an arbitrary target in this command.
+        if (!Context.ArmyId.IsValid() || C.TargetId != Context.ArmyId)
+            return Fail(Error, TEXT("Select the actual Army receiving this order."));
+        FOGArmyRecord Army;
+        bool bArmyFound = false;
+        if (!Store.TryReadArmy(Context.ArmyId, bArmyFound, Army, Error)) return false;
+        if (!bArmyFound || Army.ArmyId != Context.ArmyId || Army.FactionId != Context.FactionId)
+            return Fail(Error, TEXT("The selected Army is outside this Faction's direct command."));
         bOk = FOGFactionWarService(Store).IssueWarOrder(Context.WarId, Context.FrontId,
-            Context.OwnerId, C.TargetId, C.DefinitionId, C.PayloadJson, C.WorldTick, Result.EntityId, Error);
+            Context.OwnerId, Army.ArmyId, C.DefinitionId, C.PayloadJson, C.WorldTick, Result.EntityId, Error);
         break;
+    }
     case EOGFoundationStrategicAction::RecordWarOrderOutcome:
         if (!Context.bDiagnostic) return Fail(Error, TEXT("Order outcomes require an authored Army resolution; direct outcome trigger is diagnostic only."));
         if (!CheckWar(Store, Context, Error)) return false;

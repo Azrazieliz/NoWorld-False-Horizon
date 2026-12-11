@@ -235,6 +235,33 @@ bool FOGNarrativeLanguageConditionTest::RunTest(const FString&)
     return TestTrue(TEXT("The actual authored requirement admits established literacy"),
         Narrative.Preview(F.Catalog,Start,2,Quote,Error) && Quote.bCanApply);
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNarrativeLanguageTeachingTest,
+    "OfflineGame.Narrative.Dialogue.AuthoredTeachingRaisesOnlyItsOwnedLanguageChannel",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGNarrativeLanguageTeachingTest::RunTest(const FString&)
+{
+    FFixture F; FString Error;
+    if (!F.Open(Error)) return false;
+    FOGNarrativeLanguageTeaching Lesson;
+    Lesson.LanguageId=FOGContentId(TEXT("test:language.taught"));
+    Lesson.AuthoredSpokenBps=7000; Lesson.AuthoredWrittenBps=1000;
+    auto& Choice=F.Catalog.Dialogues[0].Nodes[0].Choices[0];
+    Choice.Effects.LanguageTeaching.Add(Lesson);
+    FOGEntityLanguageRecord Prior;
+    Prior.EntityId=F.Context.RulerId; Prior.LanguageId=Lesson.LanguageId;
+    Prior.WrittenProficiencyBps=5000;
+    if (!F.Store.UpsertEntityLanguage(Prior,Error) ||
+        !F.Execute(F.Command(EOGNarrativeCommand::StartDialogue),1,Error)) return false;
+    auto Selection=F.Command(EOGNarrativeCommand::ChooseDialogue);
+    Selection.ChoiceId=Choice.ChoiceId;
+    if (!F.Execute(Selection,2,Error)) return false;
+    TArray<FOGEntityLanguageRecord> Retained;
+    if (!F.Store.ListEntityLanguages(F.Context.RulerId,Retained,Error) || Retained.Num()!=1) return false;
+    return TestTrue(TEXT("Actual lesson improves speech without erasing literacy and retains provenance"),
+        Retained[0].SpokenProficiencyBps==7000 && Retained[0].WrittenProficiencyBps==5000 &&
+        Retained[0].bHasObservedWorldTick && Retained[0].ObservedWorldTick==2 &&
+        Retained[0].StateJson.Contains(TEXT("language_teaching_event_id")));
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNarrativeCatalogContractTest,
     "OfflineGame.Narrative.Catalog.StrictTypedContract",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)

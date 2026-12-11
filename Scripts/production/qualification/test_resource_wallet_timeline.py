@@ -12,6 +12,8 @@ class ResourceWalletTimelineTests(unittest.TestCase):
     def setUp(self):
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
+        self.db.execute("CREATE TABLE entities(id TEXT PRIMARY KEY, created_world_tick INTEGER)")
+        self.db.execute("INSERT INTO entities VALUES ('old',0),('late',9007199254740993),('malformed',9.5)")
         self.db.execute("CREATE TABLE resource_balances(owner_entity_id TEXT, resource_content_id TEXT, amount INTEGER, PRIMARY KEY(owner_entity_id,resource_content_id))")
         self.db.execute("INSERT INTO resource_balances VALUES ('old','stock',15)")
         self.db.executescript((ROOT / "Database/Migrations/0019_exact_resource_wallet_timeline.sql").read_text())
@@ -33,6 +35,20 @@ class ResourceWalletTimelineTests(unittest.TestCase):
         self.assertEqual(self.save("old", 18, tick), 1)
         self.assertEqual(self.save("old", 19, tick+1), 1)
         self.assertEqual(self.db.execute("SELECT amount, updated_world_tick FROM resource_balances").fetchone(), (19, tick+1))
+
+    def test_wallet_mutation_cannot_predate_its_exact_owner(self):
+        born = 9007199254740993
+        self.assertEqual(self.save("late", 12, born - 1), 0)
+        self.assertEqual(self.save("late", 12, born), 1)
+        self.assertEqual(self.save("malformed", 12, born), 0)
+        self.assertEqual(self.save("missing", 12, born), 0)
+
+    def test_wallet_read_proves_owner_birth_without_rewriting_legacy_stock(self):
+        reader = self.src.split("bool FOGSQLiteWorldStore::TryReadResourceBalance(", 1)[1]
+        self.assertIn("LEFT JOIN entities owner ON owner.id = b.owner_entity_id", reader)
+        self.assertIn("OwnerBirthTick > AsOfWorldTick.GetValue()", reader)
+        self.assertIn("LatestWorldTick < OwnerBirthTick", reader)
+        self.assertIn("sqlite3_column_type(Statement, 1) != SQLITE_NULL", reader)
 
     def test_actual_late_project_does_not_spend_future_stock(self):
         reader = self.src.split("bool FOGSQLiteWorldStore::TryReadResourceBalance(", 1)[1]

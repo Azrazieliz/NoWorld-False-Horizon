@@ -779,6 +779,37 @@ bool Conditions(IOGWorldStore& Store, const FOGNarrativeConditions& C, const FOG
         }
     return true;
 }
+bool ReviewLanguageTeaching(IOGWorldStore& Store,const FOGNarrativeContext& Context,
+    const FOGNarrativeEffects& Effects,int64 Tick,FString& Stamp,
+    TArray<FOGEntityLanguageRecord>& Out,FString& Error)
+{
+    if (Effects.LanguageTeaching.IsEmpty()) return true;
+    const auto Learner=Context.InteractorEntityId.IsValid()?Context.InteractorEntityId:Context.RulerId;
+    TArray<FOGEntityLanguageRecord> Languages;
+    if (!Store.ListEntityLanguages(Learner,Languages,Error)) return false;
+    for (const auto& Rule:Effects.LanguageTeaching)
+    {
+        const auto* Prior=Languages.FindByPredicate([&](const auto& Row)
+        {return Row.EntityId==Learner && Row.LanguageId==Rule.LanguageId;});
+        const int32 BeforeSpoken=Prior?Prior->SpokenProficiencyBps:0;
+        const int32 BeforeWritten=Prior?Prior->WrittenProficiencyBps:0;
+        if (Prior && Prior->bHasObservedWorldTick && Prior->ObservedWorldTick>Tick)
+            return Fail(Error,TEXT("language teaching"),TEXT("lesson cannot precede retained language history"));
+        for (const auto& Value:{Learner.ToString(),Rule.LanguageId.ToString(),LexToString(BeforeSpoken),
+            LexToString(BeforeWritten),Prior?Prior->StateJson:FString()})
+            Part(Stamp,Value);
+        const int32 Spoken=FMath::Max(BeforeSpoken,Rule.AuthoredSpokenBps);
+        const int32 Written=FMath::Max(BeforeWritten,Rule.AuthoredWrittenBps);
+        if (Spoken==BeforeSpoken && Written==BeforeWritten) continue;
+        FOGEntityLanguageRecord Teaching=Prior?*Prior:FOGEntityLanguageRecord();
+        Teaching.EntityId=Learner; Teaching.LanguageId=Rule.LanguageId;
+        Teaching.SpokenProficiencyBps=Spoken; Teaching.WrittenProficiencyBps=Written;
+        Teaching.bHasObservedWorldTick=true; Teaching.ObservedWorldTick=Tick;
+        Out.Add(MoveTemp(Teaching));
+    }
+    return true;
+}
+
 bool Resources(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGNarrativeEffects& E,
     const FLocks& Locks, int64 Tick, FString& Stamp, FOGNarrativePreview& Out, FString& Error)
 {
@@ -1366,7 +1397,8 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
         }
         Out.Dialogue.UpdatedWorldTick = Tick;
     }
-    if (!Resources(Store,C.RulerId,*Effects,Locks,Tick,Stamp,Out,Error) ||
+    if (!ReviewLanguageTeaching(Store,C,*Effects,Tick,Stamp,Out.LanguageTeaching,Error) ||
+        !Resources(Store,C.RulerId,*Effects,Locks,Tick,Stamp,Out,Error) ||
         !ReviewSubjectFacts(Store,C,Effects->WitnessedFacts,Tick,Stamp,nullptr,Error)) return false;
     Out.ConfirmationToken = Digest(Stamp); Out.bCanApply = Out.MissingRequirements.IsEmpty(); return true;
 }
@@ -1555,6 +1587,20 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
     for (const auto& Discovery : EffectiveDiscoveries)
         DiscoveryFingerprints.Add(MakeShared<FJsonValueString>(DiscoveryFingerprint(Discovery,Source)));
     Receipt->SetArrayField(TEXT("discovery_fingerprints"),MoveTemp(DiscoveryFingerprints));
+    if (!Quote.LanguageTeaching.IsEmpty())
+    {
+        FArray Lessons;
+        for (const auto& Lesson:Quote.LanguageTeaching)
+        {
+            auto Row=MakeShared<FJsonObject>();
+            Row->SetStringField(TEXT("learner_id"),Lesson.EntityId.ToString());
+            Row->SetStringField(TEXT("language_id"),Lesson.LanguageId.ToString());
+            Row->SetNumberField(TEXT("spoken_proficiency_bps"),Lesson.SpokenProficiencyBps);
+            Row->SetNumberField(TEXT("written_proficiency_bps"),Lesson.WrittenProficiencyBps);
+            Lessons.Add(MakeShared<FJsonValueObject>(Row));
+        }
+        Receipt->SetArrayField(TEXT("language_teaching"),MoveTemp(Lessons));
+    }
     if (!BranchChanges.IsEmpty())
         Receipt->SetArrayField(TEXT("branch_changes"), MoveTemp(BranchChanges));
     FOGWorldEvent Event; Event.EventId = RequestId; Event.EventType = NarrativeReceiptType; Event.PrimaryEntity = C.RulerId;
@@ -1562,6 +1608,14 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
     if (C.InteractorEntityId.IsValid() && C.InteractorEntityId != C.RulerId) Event.RelatedEntities.AddUnique(C.InteractorEntityId);
     Event.WorldTick = Tick; Event.PayloadJson = Write(Receipt); Event.bChronicleEligible = true;
     if (!Store.AppendWorldEvent(Event,Error)) return false;
+    for (auto Teaching:Quote.LanguageTeaching)
+    {
+        FObject State;
+        if (!ReadObject(Teaching.StateJson,State,Error)) return false;
+        State->SetStringField(TEXT("language_teaching_event_id"),RequestId.ToString());
+        Teaching.StateJson=Write(State);
+        if (!Store.UpsertEntityLanguage(Teaching,Error)) return false;
+    }
     if (!RecordDiscoveries(Store,EffectiveDiscoveries,C.RulerId,Source,RequestId,Tick,Error) ||
         !RecordWitnessedFacts(Store,C,ChangedWitnessedFacts,RequestId,Tick,Error)) return false;
     return Transaction.Commit();

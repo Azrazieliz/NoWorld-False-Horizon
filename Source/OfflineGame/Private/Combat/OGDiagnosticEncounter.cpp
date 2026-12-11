@@ -199,6 +199,8 @@ bool FOGDiagnosticEncounter::ResolveNextAction(EOGDiagnosticCommand Command,
     const FOGDamageResolution Damage = OGDiagnosticContent::ResolveDamage(
         Definition, Source, *Target, RankMultiplierBps, CandidateRng,
         ExistingEffect ? ExistingEffect->DamageMultiplier(true, 0.0) : 10000);
+    if (!Damage.bExactArithmeticValid)
+    { Error=TEXT("Exact damage settlement is not representable."); return false; }
     if (FOGLargeNumber::Compare(Damage.TotalDamage, FOGLargeNumber()) > 0 &&
         !Candidate.ApplyDamage(Source.UnitEntityId, TargetId, Damage.TotalDamage,
             Definition.SkillId, Error)) return false;

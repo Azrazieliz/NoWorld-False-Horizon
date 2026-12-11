@@ -377,6 +377,15 @@ bool FOGOptionalPackageHost::ReadLiveLeaseClosure(const FGuid& Lease,TArray<FOGC
     return true;
 }
 
+bool FOGOptionalPackageHost::ValidateLeaseResidency(const FGuid& Lease,FString& Error) const
+{
+    Error.Reset();
+    if (!IsInGameThread() || bMutatingResidency || !Lease.IsValid())
+    { Error=TEXT("Live native residency requires a stable package lease."); return false; }
+    TArray<FOGContentId> Closure;
+    return ReadLiveLeaseClosure(Lease,Closure,Error);
+}
+
 bool FOGOptionalPackageHost::DescribeLease(const FGuid& Lease,TArray<FOGContentPackageRecord>& Out,FString& Error) const
 {
     Out.Reset(); Error.Reset();

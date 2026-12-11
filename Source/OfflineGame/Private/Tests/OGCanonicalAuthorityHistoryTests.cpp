@@ -178,6 +178,13 @@ bool FOGCanonicalWarHistoryTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Persist the owning War's order"), Store.UpsertWarOrder(Order, 13, Error));
     Order.IntentId = FOGContentId(TEXT("test:war_intent.changed"));
     TestFalse(TEXT("An issued order's intent cannot be rewritten"), Store.UpsertWarOrder(Order, 13, Error));
+    auto FutureOrder = Order;
+    FutureOrder.OrderId = FOGEntityId::NewId();
+    FutureOrder.RecipientEntityId = FOGEntityId::NewId();
+    if (!Store.UpsertEntity(FutureOrder.RecipientEntityId, TEXT("army"), 14, TEXT("{}"), Error)) return false;
+    TestFalse(TEXT("Later Army cannot receive a backdated War order"), Store.UpsertWarOrder(FutureOrder, 13, Error));
+    FutureOrder.IssuedWorldTick = 14;
+    TestTrue(TEXT("Joined recipient is valid at its real issue tick"), Store.UpsertWarOrder(FutureOrder, 14, Error));
     return true;
 }
 

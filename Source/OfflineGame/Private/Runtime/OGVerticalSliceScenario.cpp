@@ -1163,7 +1163,7 @@ bool FOGVerticalSliceScenarioHarness::RunFresh(
             BossUnit.Stats,
             ActionRng);
 
-    if (FOGLargeNumber::Compare(
+    if (!ActionDamage.bExactArithmeticValid || FOGLargeNumber::Compare(
             ActionDamage.TotalDamage,
             FOGLargeNumber()) <= 0)
     {

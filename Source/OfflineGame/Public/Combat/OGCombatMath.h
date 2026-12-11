@@ -151,6 +151,8 @@ struct OFFLINEGAME_API FOGDamageResolution
 
     UPROPERTY(BlueprintReadOnly)
     FOGLargeNumber TotalDamage;
+    /** False is an arithmetic refusal, not a miss or zero damage. */
+    UPROPERTY(BlueprintReadOnly) bool bExactArithmeticValid=true;
 };
 
 /**

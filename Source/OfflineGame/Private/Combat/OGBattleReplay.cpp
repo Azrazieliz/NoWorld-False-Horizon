@@ -100,6 +100,11 @@ FOGReplayResult FOGBattleReplay::Run(
                 Defender->Stats,
                 Rng);
 
+        if (!Damage.bExactArithmeticValid)
+        {
+            Result.Error=TEXT("Exact replay damage settlement is not representable.");
+            return Result;
+        }
         if (Damage.TotalDamage.GetSign() > 0)
         {
             if (!Battle.ApplyDamage(

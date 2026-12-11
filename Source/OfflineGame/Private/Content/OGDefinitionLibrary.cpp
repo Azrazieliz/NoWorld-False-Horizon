@@ -556,6 +556,15 @@ FOGDefinitionConsumerLease::~FOGDefinitionConsumerLease()
     if (!Host || !Host->Release(Lease,Error))
         UE_LOG(LogTemp,Error,TEXT("Definition consumer lease release failed: %s"),*Error);
 }
+bool FOGDefinitionConsumerLease::ValidateResidency(FString& Error) const
+{
+    Error.Reset();
+    if (!IsInGameThread()) return Fail(Error,TEXT("Definition source residency requires the game thread."));
+    if (!Owner.IsValid() && !Lease.IsValid()) return true; // Embedded definition or catalog.
+    if (!Host || !Lease.IsValid()) return Fail(Error,TEXT("Native definition residency has no live lease."));
+    return Host->ValidateLeaseResidency(Lease,Error);
+}
+
 bool FOGDefinitionConsumerLease::ValidateAsset(const FSoftObjectPath& Path,FString& Error) const
 {
     Error.Reset();

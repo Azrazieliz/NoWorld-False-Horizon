@@ -1328,7 +1328,12 @@ bool FOGSQLiteWorldStore::UpsertWarOrder(
         "order_entity_id, war_entity_id, front_entity_id, issuer_entity_id, "
         "recipient_entity_id, intent_content_id, constraints_json, issued_world_tick, "
         "outcome_state, outcome_json"
-        ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10 "
+        "WHERE EXISTS(SELECT 1 FROM war_orders saved WHERE saved.order_entity_id = ?1) "
+        "OR EXISTS(SELECT 1 FROM entities issuer JOIN entities recipient ON recipient.id = ?5 "
+        "WHERE issuer.id = ?4 AND typeof(issuer.created_world_tick) = 'integer' "
+        "AND issuer.created_world_tick BETWEEN 0 AND ?8 AND typeof(recipient.created_world_tick) = 'integer' "
+        "AND recipient.created_world_tick BETWEEN 0 AND ?8) "
         "ON CONFLICT(order_entity_id) DO UPDATE SET "
         "outcome_state = excluded.outcome_state, outcome_json = excluded.outcome_json "
         "WHERE war_orders.war_entity_id = excluded.war_entity_id "
@@ -1402,7 +1407,7 @@ bool FOGSQLiteWorldStore::UpsertWarOrder(
     if (!bSucceeded)
     {
         SqlError = bExecuted
-            ? TEXT("An issued War order's identity, intent and issue tick are immutable.")
+            ? TEXT("War orders must follow actor creation and retain issued identity, intent and chronology.")
             : LastError(TEXT("Upsert War order"));
     }
     sqlite3_finalize(Statement);

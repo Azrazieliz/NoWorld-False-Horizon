@@ -54,7 +54,7 @@ struct OFFLINEGAME_API FOGReferenceRigAdapter
     mutable TSharedPtr<const FOGReferenceCalibrationBasis, ESPMode::ThreadSafe> Calibration;
     bool Bind(USkeletalMeshComponent* Part, FString& Error);
     bool Map(const FOGReferenceMotionClip& Clip, const TMap<FName, FName>& Aliases,
-        TArray<FOGReferenceBoneConnection>& OutConnections, FString& Error) const;
+        TArray<FOGReferenceBoneConnection>& OutConnections,FString& Error,FOGOptionalPackageHost* Host=nullptr) const;
     bool Evaluate(const FOGReferenceMotionClip& Clip, const TArray<FOGReferenceBoneConnection>& Connections,
         double Seconds, TArray<FTransform>& OutPose) const;
 };
@@ -69,14 +69,14 @@ public:
         FOGReferenceCalibrationBasis& Out,FString& Error);
     static bool ValidateManifestJson(const FString& Json,FString& Error,bool RequireInstalledPackets=false);
     /** Installer hook after original source packets or their mounted catalog become available. */
-    static void RefreshInstalledSources();
+    static void RefreshInstalledSources(FOGOptionalPackageHost* Host=nullptr);
     static TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> Load(FName Id, FString& Error,
         FOGOptionalPackageHost* Host=nullptr,TUniquePtr<FOGDefinitionConsumerLease>* OutLease=nullptr);
     static TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> Decode(
         const TArray<uint8>& Bytes, FString& Error);
     static TArray<FOGSharedMotionEntry> Find(FName Action, FName Context, FName Rig,
-        FName Anatomy, const TArray<FName>& Capabilities, int32 Count, FName Role);
-    static TArray<FName> GetClipIds();
-    static FName CanonicalId(FName ExistingSourceId);
+        FName Anatomy, const TArray<FName>& Capabilities,int32 Count,FName Role,FOGOptionalPackageHost* Host=nullptr);
+    static TArray<FName> GetClipIds(FOGOptionalPackageHost* Host=nullptr);
+    static FName CanonicalId(FName ExistingSourceId,FOGOptionalPackageHost* Host=nullptr);
     static void TrimCache(int64 BudgetBytes = 128ll * 1024 * 1024);
 };

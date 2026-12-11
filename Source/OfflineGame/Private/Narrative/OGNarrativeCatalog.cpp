@@ -151,7 +151,7 @@ bool ReadConditions(const FObject& O, FOGNarrativeConditions& Out, const FString
 }
 bool ReadEffects(const FObject& O, FOGNarrativeEffects& Out, const FString& At, FString& Error)
 {
-    if (!Fields(O,{TEXT("costs"),TEXT("rewards"),TEXT("branch_locks"),TEXT("discoveries"),TEXT("witnessed_facts")},At,Error) ||
+    if (!Fields(O,{TEXT("costs"),TEXT("rewards"),TEXT("branch_locks"),TEXT("discoveries"),TEXT("witnessed_facts"),TEXT("language_teaching")},At,Error) ||
         !ReadSubjectFacts(O,TEXT("witnessed_facts"),Out.WitnessedFacts,At,Error)) return false;
     for (int32 Index = 0; Index < 2; ++Index)
     {
@@ -168,6 +168,18 @@ bool ReadEffects(const FObject& O, FOGNarrativeEffects& Out, const FString& At, 
         }
     }
     if (!ReadBranches(O,TEXT("branch_locks"),Out.BranchLocks,At,Error)) return false;
+    const FArray* Teaching=nullptr;
+    if (!Array(O,TEXT("language_teaching"),Teaching,At,Error,false,64)) return false;
+    for (const auto& Value:*Teaching)
+    {
+        FObject Lesson; FOGNarrativeLanguageTeaching Rule;
+        if (!Object(Value,Lesson,At,Error) ||
+            !Fields(Lesson,{TEXT("language_id"),TEXT("spoken_proficiency_bps"),TEXT("written_proficiency_bps")},At,Error) ||
+            !Id(Lesson,TEXT("language_id"),Rule.LanguageId,At,Error) ||
+            !Integer(Lesson,TEXT("spoken_proficiency_bps"),Rule.AuthoredSpokenBps,At,Error,0,10000) ||
+            !Integer(Lesson,TEXT("written_proficiency_bps"),Rule.AuthoredWrittenBps,At,Error,0,10000)) return false;
+        Out.LanguageTeaching.Add(MoveTemp(Rule));
+    }
     const FArray* Discoveries = nullptr;
     if (!Array(O,TEXT("discoveries"),Discoveries,At,Error,false,64)) return false;
     for (const auto& Value : *Discoveries)
@@ -281,6 +293,17 @@ bool ValidConditions(const FOGNarrativeConditions& C, bool HasSubject, const FSt
 bool ValidEffects(const FOGNarrativeEffects& E, const FOGNarrativeConditions& C, const FString& At, FString& Error)
 {
     if (!ValidBranches(E.BranchLocks,At,Error) || !ValidateDiscoveries(E.Discoveries,At,Error)) return false;
+    TSet<FOGContentId> Taught;
+    if (E.LanguageTeaching.Num()>64) return Fail(Error,At,TEXT("too many authored language lessons"));
+    for (const auto& Lesson:E.LanguageTeaching)
+    {
+        if (!Lesson.LanguageId.IsValid() || Taught.Contains(Lesson.LanguageId) ||
+            Lesson.AuthoredSpokenBps<0 || Lesson.AuthoredSpokenBps>10000 ||
+            Lesson.AuthoredWrittenBps<0 || Lesson.AuthoredWrittenBps>10000 ||
+            (Lesson.AuthoredSpokenBps==0 && Lesson.AuthoredWrittenBps==0))
+            return Fail(Error,At,TEXT("language lesson needs distinct exact language and explicit effective proficiency"));
+        Taught.Add(Lesson.LanguageId);
+    }
     for (const auto* List : {&E.Costs,&E.Rewards})
     {
         if (List->Num() > 64) return Fail(Error,At,TEXT("too many resources"));

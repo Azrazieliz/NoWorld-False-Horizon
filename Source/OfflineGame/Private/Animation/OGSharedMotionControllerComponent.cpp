@@ -986,6 +986,16 @@ void UOGSharedMotionControllerComponent::TickComponent(
         ApplyMorphOverlays();
         return;
     }
+    // A clip decoded before losing a native dependency is not authority to
+    // keep posing its body or mint an authored contact/completion witness.
+    FString ResidencyError;
+    for (const auto& Lease:ActiveMotionLeases)
+        if (!Lease || !Lease->ValidateResidency(ResidencyError))
+        {
+            UE_LOG(LogTemp,Warning,TEXT("Stop motion after loss of its native source: %s"),*ResidencyError);
+            StopAction();
+            return;
+        }
     const uint64 Generation = PlaybackGeneration;
     const float Before = ElapsedSeconds * PlaybackRate;
     ElapsedSeconds = bSceneTimeLocked && GetWorld()
@@ -1086,7 +1096,7 @@ bool UOGSharedMotionControllerComponent::PrepareReference(const FOGReferenceMoti
         if (!Part || ReferenceRigs[I].Mesh.Get()!=Part->GetSkeletalMeshAsset())
         { Out.Reset(); Error=TEXT("Character rig changed; refresh its shared-library connection."); return false; }
         TArray<FOGReferenceBoneConnection> Indices;
-        if (!ReferenceRigs[I].Map(Clip,SharedSourceBoneAliases,Indices,Error)) { Out.Reset(); return false; }
+        if (!ReferenceRigs[I].Map(Clip,SharedSourceBoneAliases,Indices,Error,GetMotionHost())) { Out.Reset(); return false; }
         Out.Add(MoveTemp(Indices));
     }
     return true;
@@ -1102,7 +1112,7 @@ bool UOGSharedMotionControllerComponent::FindReference(FName Action,FName Contex
     TUniquePtr<FOGDefinitionConsumerLease> ExplicitLease;
     const auto* Explicit=ResolveExplicitLibrary(ExplicitLease);
     const auto Choices=FOGSharedReferenceLibrary::Find(
-        Action,Context,RigProfile,AnatomyProfile,Capabilities,Count,Role);
+        Action,Context,RigProfile,AnatomyProfile,Capabilities,Count,Role,GetMotionHost());
     // Source-authentic presentation variation is best-effort and scoped to
     // the top authored priority. Failed alternate meshes/clip loads fall back
     // to the original complete ordering, without affecting pinned combat.
@@ -1117,7 +1127,7 @@ bool UOGSharedMotionControllerComponent::FindReference(FName Action,FName Contex
              Entry.SourceClipId==AvoidPreviousPresentation))
             continue;
         if (!RequiredSourceClip.IsNone() &&
-            FOGSharedReferenceLibrary::CanonicalId(RequiredSourceClip)!=Entry.SourceClipId) continue;
+            FOGSharedReferenceLibrary::CanonicalId(RequiredSourceClip,GetMotionHost())!=Entry.SourceClipId) continue;
         if (Entry.bUsesRootMotion || (!Entry.ContactNotify.IsNone() && Entry.ContactSeconds<0)) continue; // Existing collision-authorized native root path remains authoritative.
         if (!SharedLibrary.IsNull())
         {
@@ -1131,7 +1141,7 @@ bool UOGSharedMotionControllerComponent::FindReference(FName Action,FName Contex
                     (Count==1 ? Choice.SceneRole.IsNone() : Choice.SceneRole==Role))
                 {
                     DeclaresAction=true;
-                    if (FOGSharedReferenceLibrary::CanonicalId(Choice.SourceClipId)==Entry.SourceClipId)
+                    if (FOGSharedReferenceLibrary::CanonicalId(Choice.SourceClipId,GetMotionHost())==Entry.SourceClipId)
                     { Declared=true; break; }
                 }
             // Preserve an existing local semantic override. New globally installed
@@ -1152,7 +1162,7 @@ bool UOGSharedMotionControllerComponent::FindReference(FName Action,FName Contex
 }
 TArray<FName> UOGSharedMotionControllerComponent::GetSharedSourceMotionIds() const
 {
-    TArray<FName> Ids=FOGSharedReferenceLibrary::GetClipIds();
+    TArray<FName> Ids=FOGSharedReferenceLibrary::GetClipIds(GetMotionHost());
     TUniquePtr<FOGDefinitionConsumerLease> ExplicitLease;
     const UOGSharedMotionLibrary* Libraries[]={
         ResolveExplicitLibrary(ExplicitLease),FOGSharedMotionResolver::GetInstalledLibrary()};

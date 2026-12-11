@@ -335,23 +335,31 @@ FOGDamageResolution FOGCombatMath::ResolveDamage(
     const OGCombatRateArithmetic::FBonuses& Bonuses)
 {
     FOGDamageResolution Result;
+    if (!Request.BaseDamage.HasValidExactEncoding())
+    { Result.bExactArithmeticValid=false; return Result; }
+    FOGDeterministicRng CandidateRng=Rng;
+    const auto ScaleDamage=[](const FOGLargeNumber& Value,int64 FactorBps)
+    {
+        return FactorBps==10000?Value:FOGLargeNumber::ScaleByBasisPoints(Value,FactorBps);
+    };
 
     Result.Hit =
         ResolveHit(
             Attacker,
             Defender,
             Request.bAllowHitOverflowReplication,
-            Rng,Bonuses);
+            CandidateRng,Bonuses);
 
     if (Result.Hit.ResolvedHitInstances <= 0 ||
         Request.BaseDamage.GetSign() <= 0)
     {
+        Rng=CandidateRng;
         return Result;
     }
 
     Result.Crit =
         Request.bCanCrit
-            ? ResolveCrit(Attacker, Defender, Rng, Bonuses)
+            ? ResolveCrit(Attacker, Defender, CandidateRng, Bonuses)
             : FOGCritResolution();
 
     Result.Block =
@@ -359,7 +367,7 @@ FOGDamageResolution FOGCombatMath::ResolveDamage(
             Defender,
             Request.bCanBeBlocked &&
             Request.DamageType != EOGBaseDamageType::TrueDamage,
-            Rng);
+            CandidateRng);
 
     FOGLargeNumber Damage =
         Request.BaseDamage;
@@ -371,22 +379,23 @@ FOGDamageResolution FOGCombatMath::ResolveDamage(
             Bonuses.DefensePenetrationBps,Bonuses.DefensePenetrationProjectionDeltaBps);
         Result.DefenseMultiplierBps=ProjectDefenseMultiplierBps(Result.DefenseMultiplier);
 
-        Damage=FOGLargeNumber::Multiply(Damage,Result.DefenseMultiplier);
+        if (!(Result.DefenseMultiplier==FOGLargeNumber::FromInt64(1)))
+            Damage=FOGLargeNumber::Multiply(Damage,Result.DefenseMultiplier);
 
         Damage =
-            FOGLargeNumber::ScaleByBasisPoints(
+            ScaleDamage(
                 Damage,
                 Attacker.DamageDealtMultiplierBps+Bonuses.DamageDealtProjectionDeltaBps);
 
         Damage =
-            FOGLargeNumber::ScaleByBasisPoints(
+            ScaleDamage(
                 Damage,
                 Defender.DamageTakenMultiplierBps+Bonuses.DamageTakenProjectionDeltaBps);
 
         for (const int32 MultiplierBps : Request.AdditionalMultiplierBps)
         {
             Damage =
-                FOGLargeNumber::ScaleByBasisPoints(
+                ScaleDamage(
                     Damage,
                     MultiplierBps);
         }
@@ -394,7 +403,7 @@ FOGDamageResolution FOGCombatMath::ResolveDamage(
         if (Result.Block.bBlocked)
         {
             Damage =
-                FOGLargeNumber::ScaleByBasisPoints(
+                ScaleDamage(
                     Damage,
                     10000 - Result.Block.BlockReductionBps);
         }
@@ -405,20 +414,20 @@ FOGDamageResolution FOGCombatMath::ResolveDamage(
         Result.DefenseMultiplierBps = 10000;
 
         Damage =
-            FOGLargeNumber::ScaleByBasisPoints(
+            ScaleDamage(
                 Damage,
                 Attacker.DamageDealtMultiplierBps+Bonuses.DamageDealtProjectionDeltaBps);
 
         for (const int32 MultiplierBps : Request.AdditionalMultiplierBps)
         {
             Damage =
-                FOGLargeNumber::ScaleByBasisPoints(
+                ScaleDamage(
                     Damage,
                     MultiplierBps);
         }
 
         Damage =
-            FOGLargeNumber::ScaleByBasisPoints(
+            ScaleDamage(
                 Damage,
                 10000 -
                 FMath::Clamp(
@@ -434,14 +443,14 @@ FOGDamageResolution FOGCombatMath::ResolveDamage(
             10000);
 
     Damage =
-        FOGLargeNumber::ScaleByBasisPoints(
+        ScaleDamage(
             Damage,
             Result.RankSuppressionMultiplierBps);
 
     if (Result.Crit.bCritical)
     {
         Damage =
-            FOGLargeNumber::ScaleByBasisPoints(
+            ScaleDamage(
                 Damage,
                 10000LL + Result.Crit.EffectiveCritDamageBonusBps);
     }
@@ -450,8 +459,9 @@ FOGDamageResolution FOGCombatMath::ResolveDamage(
 
     // This baseline already resolves one authored amount for all replicated
     // instances. Settle the integer count exactly; projecting its product
-    // would lose HP or create it at the ten-digit boundary. The normalized
-    // formula amount and full admitted Hit/Dodge difference fit sparse arithmetic.
-    verify(FOGLargeNumber::TryMultiplyByInt64Exact(Damage,Result.Hit.ResolvedHitInstances,Result.TotalDamage));
+    // would lose HP or create it. An out-of-range exact product must
+    // refuse this detached action without advancing its entropy.
+    Result.bExactArithmeticValid=FOGLargeNumber::TryMultiplyByInt64Exact(Damage,Result.Hit.ResolvedHitInstances,Result.TotalDamage);
+    if (Result.bExactArithmeticValid) Rng=CandidateRng;
     return Result;
 }

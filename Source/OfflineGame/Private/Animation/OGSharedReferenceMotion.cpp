@@ -18,6 +18,11 @@ namespace
 {
 bool Fail(FString& Error, const TCHAR* Message) { Error = Message; return false; }
 FString LibraryRoot() { return FPaths::ProjectContentDir() / TEXT("NoWorld/Animation/SharedSource"); }
+bool EmbeddedFile(FOGOptionalPackageHost* Host,const FString& File,FString& Error)
+{
+    const auto Source=FOGDefinitionConsumerLease::ForCatalogSource(Host,FOGContentId(),Error);
+    return Source && Source->ValidateContentFile(File,false,Error);
+}
 struct FCachedReference
 {
     TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> Clip;
@@ -29,6 +34,7 @@ struct FReferenceRegistry
     bool bAttempted = false;
     int64 DefinitionRevision = -1;
     TWeakObjectPtr<UOGDefinitionLibrary> DefinitionOwner;
+    const FOGOptionalPackageHost* SourceHost=nullptr; // Cache discriminator only; never dereferenced.
     uint64 Clock = 0;
     TMap<FName, FString> Paths;
     TMap<FName, FOGContentId> ClipOwners;
@@ -181,8 +187,23 @@ struct FReferenceRegistry
         return (ClipOwners.Num()==Paths.Num() && NextRoute==Routes.Num()) ||
             Fail(Error,TEXT("Incomplete source-motion provenance."));
     }
-    void Ensure()
+    void Ensure(FOGOptionalPackageHost* Host)
     {
+        const FString BaseFile=LibraryRoot()/TEXT("SharedReferenceLibrary.json");
+        FString Base,Text,Error;
+        if (SourceHost!=Host)
+        {
+            // Do not reuse a hostless or previous native authority's raw bank.
+            SourceHost=Host;
+            bAttempted=false;
+            Calibration.Reset();
+        }
+        if (!EmbeddedFile(Host,BaseFile,Error))
+        {
+            bAttempted=false; bLoaded=false;
+            Paths.Reset(); ClipOwners.Reset(); Routes.Reset(); Aliases.Reset(); Cache.Reset(); Calibration.Reset();
+            return;
+        }
         auto* Definitions=UOGDefinitionLibrary::Get();
         if (Definitions) Definitions->EnsureDiscovered();
         const int64 Revision=Definitions?Definitions->GetRevision():-1;
@@ -191,8 +212,7 @@ struct FReferenceRegistry
         // Never keep a withdrawn declaration or a decoded same-path older revision.
         // Playing clips retain their own shared pointer and live closure.
         bLoaded=false; Paths.Reset(); ClipOwners.Reset(); Routes.Reset(); Aliases.Reset(); Cache.Reset();
-        FString Base,Text,Error;
-        if (!FFileHelper::LoadFileToString(Base,*(LibraryRoot()/TEXT("SharedReferenceLibrary.json")))) return;
+        if (!FFileHelper::LoadFileToString(Base,*BaseFile)) return;
         if (!UOGDefinitionLibrary::LoadCatalog(TEXT("source_motion"),Base,Text,Error))
         { UE_LOG(LogTemp,Error,TEXT("Original source catalog could not compose: %s"),*Error); return; }
         TArray<FOGPublishedCatalogFragment> Fragments;
@@ -226,17 +246,20 @@ bool BuildBasis(const FReferenceSkeleton& Ref, FOGReferenceCalibrationBasis& Out
     }
     return true;
 }
-TSharedPtr<const FOGReferenceCalibrationBasis, ESPMode::ThreadSafe> CalibrationBasis(FString& Error)
+TSharedPtr<const FOGReferenceCalibrationBasis, ESPMode::ThreadSafe> CalibrationBasis(FString& Error,FOGOptionalPackageHost* Host)
 {
     if (!IsInGameThread()) { Fail(Error,TEXT("Reference basis loads on the game thread.")); return nullptr; }
-    auto& R=Registry(); R.Ensure();
+    auto& R=Registry(); R.Ensure(Host);
+    const FString CalibrationFile=LibraryRoot()/TEXT("Calibration/KoikatsuOriginalReferenceV1.json");
+    if (!R.bLoaded || !EmbeddedFile(Host,CalibrationFile,Error))
+    { Fail(Error,TEXT("Independent original calibration has no embedded source authority.")); return nullptr; }
     if (R.Calibration) return R.Calibration;
     if (R.CalibrationPath.IsEmpty())
     { Fail(Error,TEXT("Recorded native source calibration is unavailable.")); return nullptr; }
     // The catalog's historical Skeleton identity is provenance, not a runtime asset dependency.
     // These rotations and hierarchy were extracted losslessly from the pinned original UE asset.
     FString Json;
-    if (!FFileHelper::LoadFileToString(Json,*(LibraryRoot()/TEXT("Calibration/KoikatsuOriginalReferenceV1.json"))))
+    if (!FFileHelper::LoadFileToString(Json,*CalibrationFile))
     { Fail(Error,TEXT("Independent original source calibration data is not installed.")); return nullptr; }
     auto Basis=MakeShared<FOGReferenceCalibrationBasis,ESPMode::ThreadSafe>();
     if (!FOGSharedReferenceLibrary::DecodeCalibration(Json,R.CalibrationPath,*Basis,Error)) return nullptr;
@@ -437,11 +460,11 @@ bool FOGReferenceRigAdapter::Bind(USkeletalMeshComponent* Part, FString& Error)
     return true;
 }
 bool FOGReferenceRigAdapter::Map(const FOGReferenceMotionClip& Clip,const TMap<FName,FName>& Aliases,
-    TArray<FOGReferenceBoneConnection>& Out,FString& Error) const
+    TArray<FOGReferenceBoneConnection>& Out,FString& Error,FOGOptionalPackageHost* Host) const
 {
     Out.Reset();
     if (!Mesh.IsValid()) return Fail(Error,TEXT("Character rig adapter expired."));
-    if (!Calibration) Calibration=CalibrationBasis(Error);
+    Calibration=CalibrationBasis(Error,Host);
     if (!Calibration) return false;
     TSet<int32> Used;
     for (const auto& Track:Clip.Tracks)
@@ -506,17 +529,17 @@ bool FOGSharedReferenceLibrary::ValidateManifestJson(const FString& Json,FString
         { Error=TEXT("Original source packet is not installed: ")+Pair.Key.ToString(); return false; }
     return true;
 }
-void FOGSharedReferenceLibrary::RefreshInstalledSources()
+void FOGSharedReferenceLibrary::RefreshInstalledSources(FOGOptionalPackageHost* Host)
 {
-    check(IsInGameThread()); auto& R=Registry(); R.bAttempted=false; R.Ensure();
+    check(IsInGameThread()); auto& R=Registry(); R.bAttempted=false; R.Ensure(Host);
 }
 TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> FOGSharedReferenceLibrary::Load(FName Id, FString& Error,
     FOGOptionalPackageHost* Host,TUniquePtr<FOGDefinitionConsumerLease>* OutLease)
 {
     if (OutLease) OutLease->Reset();
     if (!IsInGameThread()) { Fail(Error,TEXT("Shared asset loading requires the game thread.")); return nullptr; }
-    auto& R = Registry(); R.Ensure();
-    Id = CanonicalId(Id);
+    auto& R = Registry(); R.Ensure(Host);
+    Id = CanonicalId(Id,Host);
     const FString* Path = R.Paths.Find(Id);
     const auto* Owner=R.ClipOwners.Find(Id);
     if (!Path || !Owner) { Fail(Error,TEXT("Original shared motion is not installed.")); return nullptr; }
@@ -552,26 +575,26 @@ void FOGSharedReferenceLibrary::TrimCache(int64 Budget)
         Total-=R.Cache[Oldest].Clip->ResidentBytes; R.Cache.Remove(Oldest);
     }
 }
-FName FOGSharedReferenceLibrary::CanonicalId(FName Id)
+FName FOGSharedReferenceLibrary::CanonicalId(FName Id,FOGOptionalPackageHost* Host)
 {
     if (!IsInGameThread()) return NAME_None;
-    auto& R=Registry(); R.Ensure();
+    auto& R=Registry(); R.Ensure(Host);
     if (R.Paths.Contains(Id)) return Id;
     if (const auto* Choices=R.Aliases.Find(Id); Choices && Choices->Num()==1)
         for (FName Choice:*Choices) return Choice;
     return NAME_None; // Ambiguous historical IDs never select an arbitrary original.
 }
-TArray<FName> FOGSharedReferenceLibrary::GetClipIds()
+TArray<FName> FOGSharedReferenceLibrary::GetClipIds(FOGOptionalPackageHost* Host)
 {
-    check(IsInGameThread()); auto& R=Registry(); R.Ensure();
+    check(IsInGameThread()); auto& R=Registry(); R.Ensure(Host);
     TArray<FName> Ids; R.Paths.GetKeys(Ids); Ids.Sort(FNameLexicalLess()); return Ids;
 }
 TArray<FOGSharedMotionEntry> FOGSharedReferenceLibrary::Find(FName Action,FName Context,FName Rig,FName Anatomy,
-    const TArray<FName>& Capabilities,int32 Count,FName Role)
+    const TArray<FName>& Capabilities,int32 Count,FName Role,FOGOptionalPackageHost* Host)
 {
     TArray<FOGSharedMotionEntry> Out;
     if (!IsInGameThread() || Action.IsNone() || Context.IsNone() || Rig.IsNone() || Count<1) return Out;
-    auto& R=Registry(); R.Ensure();
+    auto& R=Registry(); R.Ensure(Host);
     for (const auto& E:R.Routes)
     {
         if (E.GameplayAction!=Action || E.GameplayContext!=Context ||

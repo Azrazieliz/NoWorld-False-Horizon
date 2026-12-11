@@ -988,6 +988,17 @@ bool FOGCharacterRoutesAndHigherOrderProgressionTest::RunTest(
     PersonalWorld.UpdatedWorldTick=100;
     PersonalWorld.EvolutionStateJson=TEXT("{\"revision\":2}");
     TestTrue(TEXT("Evolve intrinsic World Manifestation"),HigherOrder.UnlockOrEvolveProtagonistWorldManifestation(PersonalWorld,Error));
+    TestTrue(TEXT("A repeated exact expression remains idempotent"),
+        HigherOrder.UnlockOrEvolveProtagonistWorldManifestation(PersonalWorld,Error));
+    TArray<FOGWorldEvent> FantasmHistory,PersonalHistory;
+    TestTrue(TEXT("World Fantasm preserves exact material evolution history"),
+        Store.ListWorldEvents(ManifestationId,TEXT("progression.world_fantasm_evolved"),true,10,FantasmHistory,Error) &&
+        FantasmHistory.Num()==1 && FantasmHistory[0].WorldTick==60 &&
+        FantasmHistory[0].PayloadJson.Contains(TEXT("developed")));
+    TestTrue(TEXT("Intrinsic World evolution keeps provenance without duplicate chronology"),
+        Store.ListWorldEvents(ProtagonistId,TEXT("progression.personal_world_evolved"),true,10,PersonalHistory,Error) &&
+        PersonalHistory.Num()==1 && PersonalHistory[0].WorldTick==100 &&
+        PersonalHistory[0].PayloadJson.Contains(TEXT("emergent_from_history")));
     auto OldPersonal=PersonalWorld; OldPersonal.UpdatedWorldTick=95; OldPersonal.EvolutionStateJson=TEXT("{\"revision\":0}");
     TestFalse(TEXT("Reject reversed personal Manifestation evolution"),HigherOrder.UnlockOrEvolveProtagonistWorldManifestation(OldPersonal,Error));
     FOGProtagonistWorldManifestationStateRecord SavedPersonal;

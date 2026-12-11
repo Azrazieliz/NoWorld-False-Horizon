@@ -19,6 +19,8 @@ public:
     ~FOGDefinitionConsumerLease();
     FOGDefinitionConsumerLease(const FOGDefinitionConsumerLease&)=delete;
     FOGDefinitionConsumerLease& operator=(const FOGDefinitionConsumerLease&)=delete;
+    /** Existing playback cannot rely on stale native dependency mounts. */
+    bool ValidateResidency(FString& Error) const;
     bool ValidateAsset(const FSoftObjectPath& Path,FString& Error) const;
     /** A nested native consumer independently retains the same verified snapshot. */
     TUniquePtr<FOGDefinitionConsumerLease> Duplicate(FString& Error) const;

@@ -10,6 +10,31 @@
 
 namespace
 {
+const FString& NormalizeHigherOrderJson(const FString& Value)
+{
+    static const FString EmptyObject(TEXT("{}"));
+    return Value.IsEmpty()?EmptyObject:Value;
+}
+
+bool AppendHigherOrderHistory(IOGWorldStore& Store,const FOGEntityId& Entity,FName Type,
+    int64 UnlockedTick,int64 Tick,const FOGContentId& Grade,const FOGContentId& PreviousProfile,
+    const FOGContentId& Profile,const FString& Evolution,const FString& Provenance,FString& Error)
+{
+    const auto Payload=MakeShared<FJsonObject>();
+    Payload->SetStringField(TEXT("unlocked_world_tick_exact"),LexToString(UnlockedTick));
+    if (Grade.IsValid()) Payload->SetStringField(TEXT("grade"),Grade.ToString());
+    Payload->SetStringField(TEXT("previous_expression_profile"),PreviousProfile.ToString());
+    Payload->SetStringField(TEXT("expression_profile"),Profile.ToString());
+    Payload->SetStringField(TEXT("evolution_state_json"),NormalizeHigherOrderJson(Evolution));
+    if (!Provenance.IsEmpty())
+        Payload->SetStringField(TEXT("provenance_state_json"),Provenance);
+    FOGWorldEvent Event;
+    Event.EventId=FOGEntityId::NewId(); Event.EventType=Type;
+    Event.PrimaryEntity=Entity; Event.WorldTick=Tick; Event.bChronicleEligible=true;
+    if (!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Event.PayloadJson)))
+    { Error=TEXT("Cannot serialize canonical higher-order history."); return false; }
+    return Store.AppendWorldEvent(Event,Error);
+}
 // AF.2 / AG.1 / AF.3: direct grades from immutable Origin Rarity, not
 // sequential levels. These IDs extend the established core grade namespace.
 struct FOriginGradeBand { FName Rarity; const TCHAR* Fantasm; const TCHAR* Transcendence; };
@@ -212,7 +237,14 @@ bool FOGHigherOrderProgressionService::UnlockOrEvolveWorldFantasm(
     if (!Existing && !CheckAuthoredMRChronology(Store,Copy,State.UnlockedWorldTick,OutError)) return false;
     // The retained published Identity determines the direct base grade;
     // the canonical store also prohibits subsequent grade replacement.
-    if (!Store.UpsertManifestationWorldFantasmState(State,OutError) || !Store.CommitTransaction(OutError)) return false;
+    const bool Changed=!Existing || Prior.ExpressionProfileId!=State.ExpressionProfileId ||
+        NormalizeHigherOrderJson(Prior.EvolutionStateJson)!=NormalizeHigherOrderJson(State.EvolutionStateJson);
+    if (!Store.UpsertManifestationWorldFantasmState(State,OutError)) return false;
+    if (Changed && !AppendHigherOrderHistory(Store,State.ManifestationId,
+            Existing?TEXT("progression.world_fantasm_evolved"):TEXT("progression.world_fantasm_unlocked"),
+            State.UnlockedWorldTick,State.UpdatedWorldTick,State.GradeId,Prior.ExpressionProfileId,
+            State.ExpressionProfileId,State.EvolutionStateJson,FString(),OutError)) return false;
+    if (!Store.CommitTransaction(OutError)) return false;
     Committed=true;
     return true;
 }
@@ -238,7 +270,18 @@ bool FOGHigherOrderProgressionService::UnlockOrEvolveProtagonistWorldManifestati
     if (!IsCanonicalProtagonist(Store,State.OwnerEntityId,OutError)) return false;
     // No collectible rarity or hidden pseudo-rarity is consulted. Provenance
     // describes the separately qualified emergent personal-history synthesis.
-    if (!Store.UpsertProtagonistWorldManifestationState(State,OutError) || !Store.CommitTransaction(OutError)) return false;
+    bool Existing=false; FOGProtagonistWorldManifestationStateRecord Prior;
+    if (!Store.TryReadProtagonistWorldManifestationState(State.OwnerEntityId,Existing,Prior,OutError)) return false;
+    const bool Changed=!Existing || Prior.ExpressionProfileId!=State.ExpressionProfileId ||
+        NormalizeHigherOrderJson(Prior.EvolutionStateJson)!=NormalizeHigherOrderJson(State.EvolutionStateJson) ||
+        NormalizeHigherOrderJson(Prior.ProvenanceStateJson)!=NormalizeHigherOrderJson(State.ProvenanceStateJson);
+    if (!Store.UpsertProtagonistWorldManifestationState(State,OutError)) return false;
+    if (Changed && !AppendHigherOrderHistory(Store,State.OwnerEntityId,
+            Existing?TEXT("progression.personal_world_evolved"):TEXT("progression.personal_world_unlocked"),
+            State.UnlockedWorldTick,State.UpdatedWorldTick,FOGContentId(),Prior.ExpressionProfileId,
+            State.ExpressionProfileId,State.EvolutionStateJson,NormalizeHigherOrderJson(State.ProvenanceStateJson),OutError))
+        return false;
+    if (!Store.CommitTransaction(OutError)) return false;
     Committed=true;
     return true;
 }

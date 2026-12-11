@@ -92,6 +92,16 @@ void Conditions(FString& S, const FOGNarrativeConditions& C)
 void Effects(FString& S, const FOGNarrativeEffects& E)
 {
     SubjectFacts(S,TEXT("witnessed_facts.v1"),E.WitnessedFacts);
+    if (!E.LanguageTeaching.IsEmpty())
+    {
+        Part(S,TEXT("language_teaching.v1"));
+        Part(S,LexToString(E.LanguageTeaching.Num()));
+        for (const auto& Lesson:E.LanguageTeaching)
+        {
+            Part(S,Lesson.LanguageId.ToString());
+            Part(S,LexToString(Lesson.AuthoredSpokenBps)); Part(S,LexToString(Lesson.AuthoredWrittenBps));
+        }
+    }
     for (const auto* List : {&E.Costs,&E.Rewards})
     {
         AppendNarrativeFingerprintPart(S,LexToString(List->Num())); for (const auto& R : *List) { AppendNarrativeFingerprintPart(S,R.ResourceId.Value); AppendNarrativeFingerprintPart(S,R.DisplayName); AppendNarrativeFingerprintPart(S,LexToString(R.Amount)); }

@@ -367,6 +367,8 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
         }
         const FOGDamageResolution D=FOGCombatMath::ResolveDamage(
             Req,Attacker,Defender,Rng,StrikeRates);
+        if (!D.bExactArithmeticValid)
+        { OutError=TEXT("Exact damage settlement is not representable."); return false; }
         if(D.TotalDamage.IsZero())return true;
         FOGLargeNumber Actual;
         if(!ApplyDamageMutating(Source.UnitEntityId,Id,D.TotalDamage,

@@ -84,6 +84,25 @@ bool DecodeItemInstanceRow(sqlite3_stmt* Statement, const FOGEntityId& ItemId, i
     return true;
 }
 
+
+bool DecodeInventoryContainerRow(sqlite3_stmt* Statement, const FOGEntityId& ContainerId, int32 FirstColumn,
+    FOGInventoryContainerRecord& OutContainer, FString& OutError)
+{
+    FOGInventoryContainerRecord Container;
+    Container.ContainerId = ContainerId;
+    Container.OwnerEntityId = ParseItemEntity(ItemColumnText(Statement, FirstColumn));
+    Container.ContainerTypeId = FOGContentId(ItemColumnText(Statement, FirstColumn + 1));
+    Container.CapacityStateJson = ItemColumnText(Statement, FirstColumn + 2);
+    if (!Container.OwnerEntityId.IsValid() || !Container.ContainerTypeId.IsValid() ||
+        FName(*ItemColumnText(Statement, FirstColumn + 3)) != TEXT("inventory_container"))
+    {
+        OutError = TEXT("Stored inventory compartment has invalid canonical identity or owner.");
+        return false;
+    }
+    OutContainer = MoveTemp(Container);
+    return true;
+}
+
 }
 
 bool FOGSQLiteWorldStore::UpsertItemInstance(
@@ -799,8 +818,9 @@ bool FOGSQLiteWorldStore::TryReadInventoryContainer(
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
-        "SELECT owner_entity_id, container_type_content_id, capacity_state_json "
-        "FROM inventory_containers WHERE container_entity_id = ?;";
+        "SELECT c.owner_entity_id, c.container_type_content_id, c.capacity_state_json, e.kind "
+        "FROM inventory_containers c LEFT JOIN entities e ON e.id=c.container_entity_id "
+        "WHERE c.container_entity_id = ?;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -818,18 +838,9 @@ bool FOGSQLiteWorldStore::TryReadInventoryContainer(
     const int32 Step = sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
-        bOutFound = true;
-        OutContainer.ContainerId = ContainerId;
-        OutContainer.OwnerEntityId = ParseItemEntity(ItemColumnText(Statement, 0));
-        OutContainer.ContainerTypeId = FOGContentId(ItemColumnText(Statement, 1));
-        OutContainer.CapacityStateJson = ItemColumnText(Statement, 2);
-
-        if (!OutContainer.OwnerEntityId.IsValid() || !OutContainer.ContainerTypeId.IsValid())
-        {
-            OutError = TEXT("Stored inventory container is invalid.");
-            sqlite3_finalize(Statement);
-            return false;
-        }
+        bOutFound = DecodeInventoryContainerRow(Statement, ContainerId, 0, OutContainer, OutError);
+        sqlite3_finalize(Statement);
+        return bOutFound;
     }
     else if (Step != SQLITE_DONE)
     {
@@ -858,8 +869,9 @@ bool FOGSQLiteWorldStore::ListInventoryContainersByOwner(
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
-        "SELECT container_entity_id FROM inventory_containers "
-        "WHERE owner_entity_id = ? ORDER BY container_entity_id;";
+        "SELECT c.container_entity_id, c.owner_entity_id, c.container_type_content_id, c.capacity_state_json, e.kind "
+        "FROM inventory_containers c LEFT JOIN entities e ON e.id=c.container_entity_id "
+        "WHERE c.owner_entity_id = ? ORDER BY c.container_entity_id;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -874,47 +886,31 @@ bool FOGSQLiteWorldStore::ListInventoryContainersByOwner(
         return false;
     }
 
-    TArray<FOGEntityId> Ids;
     for (;;)
     {
         const int32 Step = sqlite3_step(Statement);
-        if (Step == SQLITE_DONE)
-        {
-            break;
-        }
+        if (Step == SQLITE_DONE) break;
         if (Step != SQLITE_ROW)
         {
             OutError = LastError(TEXT("Read inventory container list"));
             sqlite3_finalize(Statement);
+            OutContainers.Reset();
             return false;
         }
 
         const FOGEntityId Id = ParseItemEntity(ItemColumnText(Statement, 0));
-        if (!Id.IsValid())
-        {
-            OutError = TEXT("Stored inventory container list has invalid ID.");
-            sqlite3_finalize(Statement);
-            return false;
-        }
-        Ids.Add(Id);
-    }
-    sqlite3_finalize(Statement);
-
-    for (const FOGEntityId& Id : Ids)
-    {
-        bool bFound = false;
         FOGInventoryContainerRecord Container;
-        if (!TryReadInventoryContainer(Id, bFound, Container, OutError) || !bFound)
+        if (!Id.IsValid() || !DecodeInventoryContainerRow(Statement, Id, 1, Container, OutError) ||
+            Container.OwnerEntityId != OwnerId)
         {
-            if (OutError.IsEmpty())
-            {
-                OutError = TEXT("Inventory container disappeared during list read.");
-            }
+            if (OutError.IsEmpty()) OutError = TEXT("Stored inventory compartment list does not match canonical owner.");
+            sqlite3_finalize(Statement);
             OutContainers.Reset();
             return false;
         }
         OutContainers.Add(MoveTemp(Container));
     }
+    sqlite3_finalize(Statement);
     return true;
 }
 
