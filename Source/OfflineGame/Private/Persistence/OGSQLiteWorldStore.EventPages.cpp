@@ -20,8 +20,10 @@ bool FOGSQLiteWorldStore::ListWorldEventsPage(const FOGEntityId& Entity, FName T
     TArray<FOGWorldEvent>& Out, FOGWorldEventCursor& Next, FString& Error) const
 {
     Out.Reset(); Next = FOGWorldEventCursor(); Error.Reset();
-    if (!Database || Limit <= 0 || Limit > 1000 || (Before.EventId.IsValid() && Before.WorldTick < 0))
-    { Error = TEXT("Paged event history requires an open store, a valid cursor and a limit of 1..1000."); return false; }
+    // A keyset cursor is a stored sort key, not admission of a new event.
+    // Preserve traversal of exact signed ticks in legacy rows without rewriting history.
+    if (!Database || Limit <= 0 || Limit > 1000)
+    { Error = TEXT("Paged event history requires an open store and a limit of 1..1000."); return false; }
     FString Sql = TEXT("SELECT event_id FROM world_events WHERE 1=1 ");
     if (Entity.IsValid()) Sql += TEXT("AND (primary_entity_id = ? OR related_entities_json LIKE ?) ");
     if (!Type.IsNone()) Sql += TEXT("AND event_type = ? ");

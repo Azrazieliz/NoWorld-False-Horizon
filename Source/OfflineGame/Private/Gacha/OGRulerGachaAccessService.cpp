@@ -94,6 +94,17 @@ bool FOGRulerGachaAccessService::RefreshGachaQualification(
     for (const FOGTerritoryClaimRecord& Claim :
          Claims)
     {
+        // A current claim cannot prove an earlier qualification snapshot.
+        // Fail without resetting continuity or minting a permanent unlock.
+        if (Claim.ClaimStartWorldTick > WorldTick ||
+            Claim.UpdatedWorldTick > WorldTick ||
+            (Claim.bHasEffectiveControlStart && Claim.EffectiveControlStartWorldTick > WorldTick) ||
+            (Claim.bHasDisplacedWorldTick && Claim.DisplacedWorldTick > WorldTick))
+        {
+            OutError = TEXT("Gacha qualification cannot precede a retained Territory claim event.");
+            return Rollback();
+        }
+
         const bool bEffective =
             Claim.ControlState ==
                 FName(TEXT("controlled")) ||

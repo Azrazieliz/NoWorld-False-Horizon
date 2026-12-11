@@ -15,6 +15,14 @@ struct FOGCombatSequenceBoundaryFixture
     }
     static void SetAbilityRevision(FOGTurnBattle& Battle,int64 Revision)
     { Battle.NativeAbilityRevision=Revision; }
+    static void AppendDiagnosticTail(FOGTurnBattle& Battle,int32 Count)
+    {
+        for (int32 I=0;I<Count;++I)
+        {
+            FOGCombatLogEvent Entry; Entry.Type=EOGCombatLogEventType::ActionResolved;
+            Battle.Log.Append(MoveTemp(Entry));
+        }
+    }
     static void SetBindings(FOGTurnBattle& Battle,TArray<FOGCombatTriggerBinding> Bindings)
     { Battle.TriggerRuntime.SetBindings(MoveTemp(Bindings)); }
     static int64 TriggerCursor(const FOGTurnBattle& Battle)
@@ -215,6 +223,36 @@ bool FOGNativeEffectCheckpointInstanceBoundTest::RunTest(const FString&)
     TArray<uint8> Encoded;
     TestFalse(TEXT("Shared checkpoint validator rejects unreachable instance count"),F.Battle.ExportNativeCheckpoint(Encoded,F.Error));
     TestTrue(TEXT("No checkpoint bytes produced for invalid count"),Encoded.IsEmpty());
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeEffectCheckpointCauseTest,
+    "OfflineGame.Combat.Recovery.ActiveEffectApplicationAuthority",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGNativeEffectCheckpointCauseTest::RunTest(const FString&)
+{
+    FEffectFixture F; if (!F.Initialize()) return false;
+    auto D=F.Effect(EOGNativeEffectMechanic::StatModifier,5); D.bBeneficial=true;
+    if (!F.Install(D,true) || !F.Act(F.A,F.A,TEXT("effect"))) return false;
+    FOGNativeAbilityDefinition Alternate;
+    Alternate.SkillId=EffectTestId(TEXT("dispel")); Alternate.bNoResourceCost=true;
+    Alternate.Targets=EOGNativeAbilityTargets::Self;
+    Alternate.OriginalSourceReference=TEXT("both installed skills may apply this status");
+    FOGNativeAbilityEffectOperation Op; Op.Id=D.Effect.EffectId; Alternate.Effects={Op};
+    if (!F.Battle.RegisterNativeAbility(Alternate,F.Error)) return false;
+    auto& Effect=const_cast<FOGTurnBattleState&>(F.Battle.GetState()).Units[0].NativeEffects[0];
+    const auto Original=Effect;
+    TArray<uint8> Bytes;
+    Effect.SourceSkillId=EffectTestId(TEXT("basic"));
+    TestFalse(TEXT("An admitted unrelated ability cannot become the saved source"),
+        F.Battle.ExportNativeCheckpoint(Bytes,F.Error));
+    Effect.SourceSkillId=Alternate.SkillId;
+    TestFalse(TEXT("Another valid applying skill cannot overwrite the retained actual cause"),
+        F.Battle.ExportNativeCheckpoint(Bytes,F.Error));
+    Effect=Original;
+    FOGCombatSequenceBoundaryFixture::AppendDiagnosticTail(F.Battle,2049);
+    FOGTurnBattle Recovered;
+    TestTrue(TEXT("A valid active effect outlives its trimmed diagnostic witness"),
+        F.Battle.ExportNativeCheckpoint(Bytes,F.Error) && Recovered.RestoreNativeCheckpoint(Bytes,{},F.Error));
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeEffectCheckpointClockAuthorityTest,

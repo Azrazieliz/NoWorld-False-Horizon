@@ -1,4 +1,5 @@
 #include "UI/OGGate12NativeRulerWidget.h"
+#include "Content/OGDefinitionLibrary.h"
 #include "UI/OGReportPresentation.h"
 #include "UI/OGReactiveUiSubsystem.h"
 #include "UI/OGNativeUiStyle.h"
@@ -152,6 +153,7 @@ void UOGGate12NativeRulerWidget::NativeConstruct()
     {
         Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetGachaUi);
+        Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ReleaseFrozenSceneArtwork);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetDiplomacy);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetGathering);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetTurnFormationEditor);
@@ -182,6 +184,7 @@ void UOGGate12NativeRulerWidget::NativeDestruct()
         Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
         Core->OnCanonicalWorldEventsCommitted.RemoveAll(this);
     }
+    ReleaseFrozenSceneArtwork();
     ReleasePreviewStage();
     Super::NativeDestruct();
 }
@@ -367,6 +370,18 @@ void UOGGate12NativeRulerWidget::BuildRoot()
     NavSlot->SetPadding(FMargin(5.0f, 5.0f, 5.0f, 6.0f));
 }
 
+void UOGGate12NativeRulerWidget::ReleaseFrozenSceneArtwork()
+{
+    if (FrozenSceneArtwork)
+    {
+        FrozenSceneArtwork->SetOpacity(0.f);
+        FrozenSceneArtwork->SetBrush(FSlateBrush());
+    }
+    LoadedSceneTexture=nullptr;
+    LoadedSceneSource.Reset();
+    FrozenSceneArtworkLease.Reset();
+}
+
 void UOGGate12NativeRulerWidget::RefreshFrozenScene(
     EOGRulerPrimaryDestination Destination)
 {
@@ -374,9 +389,7 @@ void UOGGate12NativeRulerWidget::RefreshFrozenScene(
     // Gate10 corrected 2026-10-17 authority: every character, location and
     // environment in the frozen mockups is illustrative and MUST be discarded.
     // Never import cropped or retouched mockup screenshots as game art.
-    FrozenSceneArtwork->SetOpacity(0.f);
-    LoadedSceneTexture = nullptr;
-    LoadedSceneSource.Reset();
+    ReleaseFrozenSceneArtwork();
 
 
     if (Destination != EOGRulerPrimaryDestination::Home || !VisualCatalog)
@@ -419,10 +432,25 @@ void UOGGate12NativeRulerWidget::RefreshFrozenScene(
         const TSoftObjectPtr<UTexture2D>& Artwork =
             Profile.bSfwPresentation ? Approved->ApprovedSfwArtwork2D
                                      : Approved->OriginalArtwork2D;
-        UTexture2D* Texture = Artwork.IsNull()
-            ? nullptr : Artwork.LoadSynchronous();
-        if (!Texture)
-            continue;
+        if (Artwork.IsNull()) continue;
+        const FSoftObjectPath TexturePath=Artwork.ToSoftObjectPath();
+        TUniquePtr<FOGDefinitionConsumerLease> Lease;
+        if (auto* Library=UOGDefinitionLibrary::Get())
+            if (auto* Published=Cast<UOGGate12CharacterVisualCatalog>(
+                    Library->Resolve(TEXT("character_visual"),Owned->ActiveVersionId)))
+            {
+                const auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+                if (!Core || Published->Entries.Num()!=1 || &Published->Entries[0]!=Approved ||
+                    Approved->IdentityId!=Identity.IdentityId || Approved->VersionId!=Owned->ActiveVersionId)
+                    continue;
+                FString Error;
+                Lease=Library->AcquireConsumer(TEXT("character_visual"),Owned->ActiveVersionId,
+                    Published,Core->GetOptionalPackageHost(),Error);
+                if (!Lease || !Lease->ValidateAsset(TexturePath,Error)) continue;
+            }
+        UTexture2D* Texture=Artwork.LoadSynchronous();
+        if (!Texture || FSoftObjectPath(Texture)!=TexturePath) continue;
+        if (Lease) FrozenSceneArtworkLease=MakeShareable(Lease.Release());
 
         // Art is purely visual and non-interactive; the approved 5-destination
         // native UMG navigation and canonical state remain authoritative.

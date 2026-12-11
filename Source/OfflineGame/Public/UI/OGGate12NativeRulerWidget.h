@@ -15,6 +15,7 @@
 #include "Gacha/OGGachaService.h"
 #include "Combat/OGTurnFormationPresets.h"
 #include "Runtime/OGPackageReportManagementRecords.h"
+#include "Content/OGDefinitionLibrary.h"
 #include "OGGate12NativeRulerWidget.generated.h"
 
 class UVerticalBox;
@@ -27,6 +28,7 @@ class UScaleBox;
 class UOGGate12ExploredMapWidget;
 class UImage;
 class UTexture2D;
+class FOGDefinitionConsumerLease;
 class UHorizontalBox;
 class UUniformGridPanel;
 class UOGGate12CharacterVisualCatalog;
@@ -111,6 +113,7 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<UImage> FrozenSceneArtwork;
+    TSharedPtr<FOGDefinitionConsumerLease> FrozenSceneArtworkLease;
 
     // Figma-authored interface chrome only; interactions remain native UMG.
     UPROPERTY(Transient)
@@ -278,6 +281,9 @@ private:
     void BuildGachaPortrait();
     void HandleGachaAction(const FString& Action,UOGGate12RulerSessionSubsystem& Session);
     void ResetGachaUi();
+    void ReleaseGachaArtwork();
+    TArray<TWeakObjectPtr<UImage>> LeasedGachaArtwork;
+    TArray<TUniquePtr<FOGDefinitionConsumerLease>> GachaArtworkLeases;
     void ClearGachaReview();
     void FinishGachaReveal();
     bool AdvanceGachaReveal();
@@ -324,6 +330,7 @@ private:
     void ResetInventoryUi();
     bool SynchronizeInventoryContext(const UOGGate12RulerSessionSubsystem* Session);
     void AddCharacterVisual(UVerticalBox* Parent, const FOGRosterIdentityViewModel& Identity, bool bThreeDimensional);
+    void ReleaseFrozenSceneArtwork();
     void ReleasePreviewStage();
     void ReleaseRosterPreviewStages();
     void LoadSelectedPresentationPreference(const UOGGate12RulerSessionSubsystem* Session, FString& OutError);

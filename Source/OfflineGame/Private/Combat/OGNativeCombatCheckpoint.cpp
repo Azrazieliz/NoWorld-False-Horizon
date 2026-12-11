@@ -8,6 +8,9 @@
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "Misc/Crc.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "UObject/Class.h"
 
 namespace
@@ -171,6 +174,32 @@ public:
         return E.NextWorldTickMilliseconds>=Now && E.NextWorldTickMilliseconds-Now<=Interval &&
             (!bFinite || E.NextWorldTickMilliseconds<=E.ExpiresAtWorldMilliseconds);
     }
+    struct FEffectApplicationWitness
+    {
+        const FOGCombatLogEvent* Entry;
+        FOGContentId EffectId;
+    };
+    static bool HasExactEffectCause(const FOGTurnBattle& B,const FOGCombatUnitState& Target,
+        const FOGNativeEffectInstance& E,const TMap<FOGEntityId,FEffectApplicationWitness>& LatestApplications,
+        bool bHistoryTrimmed)
+    {
+        const auto* Owner=B.FindUnit(E.SourceUnitId);
+        const auto* Ability=Owner && E.SourceSkillId.IsValid()?B.FindNativeAbility(*Owner,E.SourceSkillId):nullptr;
+        if (!Ability || !Ability->Effects.ContainsByPredicate([&](const auto& Op)
+            {
+                return Op.Operation==EOGNativeEffectOperation::Apply && Op.Id==E.EffectId &&
+                    (!Op.bToSource || E.SourceUnitId==Target.UnitEntityId);
+            })) return false;
+
+        // A refresh retains the native instance ID. Use the latest available
+        // actual application; don't reinterpret the merged contribution rule.
+        const auto* Witness=LatestApplications.Find(E.InstanceId);
+        if (!Witness) return bHistoryTrimmed;
+        const auto* Entry=Witness->Entry;
+        return Witness->EffectId==E.EffectId && Entry->SourceUnitId==E.SourceUnitId && Entry->SkillId==E.SourceSkillId &&
+            Entry->TargetUnitId==Target.UnitEntityId;
+    }
+
     static bool Validate(const FOGTurnBattle& B,int32 Version,FString& Error)
     {
         const auto& S=B.State;
@@ -194,6 +223,23 @@ public:
             if (!Commands.Contains(Usage.Key) || Usage.Value < 0) return Bad();
         for (const auto& Cooldown : S.RulerCommandReadyAt)
             if (!Commands.Contains(Cooldown.Key) || Cooldown.Value < 0) return Bad();
+        TMap<FOGEntityId,FEffectApplicationWitness> LatestApplications;
+        const bool bHistoryTrimmed=B.Log.Events.IsEmpty()?B.Log.NextSequence>0:B.Log.Events[0].Sequence>0;
+        if (Version>=ExactEffectClockVersion &&
+            S.Units.ContainsByPredicate([](const auto& U){return !U.NativeEffects.IsEmpty();}))
+            for (const auto& Entry:B.Log.Events)
+            {
+                if (Entry.Type!=EOGCombatLogEventType::EffectApplied) continue;
+                FString InstanceText,EffectText; FGuid Instance;
+                TSharedPtr<FJsonObject> Application;
+                if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Entry.PayloadJson),Application) ||
+                    !Application || !Application->TryGetStringField(TEXT("instance_id"),InstanceText) ||
+                    !Application->TryGetStringField(TEXT("effect_id"),EffectText) ||
+                    !FGuid::Parse(InstanceText,Instance) || !Instance.IsValid()) return Bad();
+                FOGContentId EffectId(EffectText);
+                if (!EffectId.IsValid()) return Bad();
+                LatestApplications.Add(FOGEntityId(Instance),FEffectApplicationWitness{&Entry,MoveTemp(EffectId)});
+            }
         TSet<int32> Teams; TSet<FOGEntityId> Units; TSet<FString> Occupied; TSet<FString> ResourceKeys;
         for (const auto& T:S.Teams) { if (Teams.Contains(T.TeamIndex)) return Bad(); Teams.Add(T.TeamIndex); }
         for (const auto& U:S.Units)
@@ -233,6 +279,11 @@ public:
                 if (Version>=ExactEffectClockVersion && !HasExactEffectClock(B,U,E,*D))
                 {
                     Error=TEXT("Encounter checkpoint effect has no consistent authored clock and lifetime.");
+                    return false;
+                }
+                if (Version>=ExactEffectClockVersion && !HasExactEffectCause(B,U,E,LatestApplications,bHistoryTrimmed))
+                {
+                    Error=TEXT("Encounter checkpoint effect has no consistent authored application source.");
                     return false;
                 }
                 const bool Layer=D->Mechanic==EOGNativeEffectMechanic::Barrier ||

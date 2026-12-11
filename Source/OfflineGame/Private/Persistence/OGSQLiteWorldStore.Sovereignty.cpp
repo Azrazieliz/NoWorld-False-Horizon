@@ -875,7 +875,8 @@ bool FOGSQLiteWorldStore::ListActiveClaimsForLocation(
             "FROM location_territories lt "
             "JOIN territory_claims tc "
             "ON tc.territory_entity_id = lt.territory_entity_id "
-            "WHERE lt.location_entity_id = ? "
+            // Retained zero-coverage links prove no physical claim here.
+            "WHERE lt.location_entity_id = ? AND lt.coverage_bps > 0 "
             "AND tc.control_state NOT IN ('lost','expired','withdrawn') "
             "ORDER BY tc.updated_world_tick DESC, tc.claim_entity_id ASC;",
             {LocationId.ToString()},

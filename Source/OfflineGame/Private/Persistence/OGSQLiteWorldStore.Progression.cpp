@@ -1872,12 +1872,18 @@ bool FOGSQLiteWorldStore::UpsertManifestationRouteNode(
         ") SELECT ?, ?, ?, ?, ?, ?, ? "
         "WHERE EXISTS (SELECT 1 FROM character_manifestations m "
         "WHERE m.manifestation_entity_id = ?1 "
-        "AND lower(m.lifecycle_state) IN ('active', 'grand')) "
+        "AND lower(m.lifecycle_state) IN ('active', 'grand') "
+        "AND typeof(m.acquisition_world_tick) = 'integer' AND m.acquisition_world_tick >= 0 "
+        "AND (?5 IS NULL OR ?5 >= m.acquisition_world_tick) "
+        "AND (?6 IS NULL OR ?6 >= m.acquisition_world_tick)) "
         "ON CONFLICT(manifestation_entity_id, route_content_id, node_content_id) "
         "DO UPDATE SET state = excluded.state, "
         "entered_world_tick = COALESCE(manifestation_route_nodes.entered_world_tick, excluded.entered_world_tick), "
         "completed_world_tick = excluded.completed_world_tick, "
-        "state_json = excluded.state_json;";
+        "state_json = excluded.state_json "
+        "WHERE excluded.completed_world_tick IS NULL "
+        "OR COALESCE(manifestation_route_nodes.entered_world_tick, excluded.entered_world_tick) IS NULL "
+        "OR excluded.completed_world_tick >= COALESCE(manifestation_route_nodes.entered_world_tick, excluded.entered_world_tick);";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -1931,7 +1937,7 @@ bool FOGSQLiteWorldStore::UpsertManifestationRouteNode(
     if (!bSucceeded)
     {
         OutError = bStepped
-            ? TEXT("Progression cannot modify the retained history of a non-live Manifestation.")
+            ? TEXT("Route progress requires a live Manifestation and dates consistent with acquisition and first entry.")
             : LastError(TEXT("Upsert route node"));
     }
 
@@ -2265,7 +2271,9 @@ bool FOGSQLiteWorldStore::UpsertManifestationReinforcement(
         ") SELECT ?, ?, ?, ?, ? "
         "WHERE EXISTS (SELECT 1 FROM character_manifestations m "
         "WHERE m.manifestation_entity_id = ?1 "
-        "AND lower(m.lifecycle_state) IN ('active', 'grand')) "
+        "AND lower(m.lifecycle_state) IN ('active', 'grand') "
+        "AND typeof(m.acquisition_world_tick) = 'integer' "
+        "AND m.acquisition_world_tick BETWEEN 0 AND ?4) "
         "ON CONFLICT(manifestation_entity_id) DO UPDATE SET "
         "reinforcement_state = excluded.reinforcement_state, "
         "max_reinforced = excluded.max_reinforced, "
@@ -2319,7 +2327,7 @@ bool FOGSQLiteWorldStore::UpsertManifestationReinforcement(
     if (!bSucceeded)
     {
         OutError = bStepped
-            ? TEXT("Reinforcement requires a live Manifestation and may not predate retained progress.")
+            ? TEXT("Reinforcement requires a live Manifestation and may not predate its acquisition or retained progress.")
             : LastError(TEXT("Upsert reinforcement"));
     }
 

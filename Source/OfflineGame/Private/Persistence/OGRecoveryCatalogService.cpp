@@ -850,12 +850,13 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
             StagedSchemaError);
     StagedStore.Close();
     if (!StagedSchemaError.IsEmpty() ||
-        ImportedSchemaVersion <= 0)
+        ImportedSchemaVersion <= 0 ||
+        ImportedSchemaVersion != ImportBootstrap.TargetSchemaVersion)
     {
         CleanupStaging();
         OutError =
             StagedSchemaError.IsEmpty()
-                ? TEXT("Validated import has an invalid schema version.")
+                ? TEXT("Validated import does not match the target schema version.")
                 : StagedSchemaError;
         return false;
     }
@@ -1088,8 +1089,9 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
             *ImportSessionId);
     ImportedEntry.BackupPathOrUri =
         SourceBackupPath;
+    // Path and digest identify the original image, not its migrated copy.
     ImportedEntry.SchemaVersion =
-        ImportedSchemaVersion;
+        ImportBootstrap.SourceSchemaVersion;
     ImportedEntry.WorldIdentity =
         WorldIdentity;
     ImportedEntry.CreatedUtc =

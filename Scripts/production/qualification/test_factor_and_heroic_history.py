@@ -29,6 +29,22 @@ class ProgressionHistoryTests(unittest.TestCase):
         self.db.execute(statement, params)
         return self.db.execute("SELECT changes()").fetchone()[0]
 
+    def test_route_completion_cannot_predate_retained_entry_or_acquisition(self):
+        acquired = 2 ** 53 + 1
+        self.db.execute("INSERT INTO character_manifestations "
+                        "(manifestation_entity_id,owning_ruler_entity_id,identity_content_id,active_version_content_id,"
+                        " acquisition_world_tick) VALUES('factor','owner','identity','version',?)", (acquired,))
+        write = sql("OGSQLiteWorldStore.Progression.cpp", "UpsertManifestationRouteNode")
+        prefix = ("factor", "route", "node")
+        self.assertEqual(self.changes(write, prefix + ("completed", None, acquired - 1, "{}")), 0)
+        self.assertEqual(self.changes(write, prefix + ("entered", acquired - 1, None, "{}")), 0)
+        self.assertEqual(self.changes(write, prefix + ("entered", acquired + 1, None, "{}")), 1)
+        self.assertEqual(self.changes(write, prefix + ("completed", None, acquired, "{}")), 0)
+        self.assertEqual(self.changes(write, prefix + ("completed", None, acquired + 1, "{}")), 1)
+        self.assertEqual(self.db.execute("SELECT entered_world_tick, completed_world_tick "
+                                         "FROM manifestation_route_nodes").fetchone(),
+                         (acquired + 1, acquired + 1))
+
     def test_factor_tick_cannot_be_rewritten_but_growth_remains_possible(self):
         write = sql("OGSQLiteWorldStore.Progression.cpp","UpsertFactorInstance")
         original = ("factor","owner","dragon",None,10,5000,0,5000,1000,"{}")
@@ -132,6 +148,20 @@ class ProgressionHistoryTests(unittest.TestCase):
             before = self.db.execute("SELECT * FROM " + table).fetchall()
             self.assertEqual(self.changes(sql("OGSQLiteWorldStore.Progression.cpp", operation), change), 0)
             self.assertEqual(self.db.execute("SELECT * FROM " + table).fetchall(), before)
+
+    def test_first_reinforcement_must_follow_exact_manifestation_acquisition(self):
+        acquired = 2 ** 53 + 1
+        self.db.execute("INSERT INTO character_manifestations "
+                        "(manifestation_entity_id,owning_ruler_entity_id,identity_content_id,active_version_content_id,"
+                        " acquisition_world_tick) VALUES('factor','owner','identity','version',?)", (acquired,))
+        write = sql("OGSQLiteWorldStore.Progression.cpp", "UpsertManifestationReinforcement")
+        self.assertEqual(self.changes(write, ("factor","max_reinforced",1,acquired - 1,"{}")), 0)
+        self.assertIsNone(self.db.execute("SELECT updated_world_tick FROM manifestation_reinforcement").fetchone())
+        self.assertEqual(self.changes(write, ("factor","ordinary",0,acquired,"{}")), 1)
+        self.assertEqual(self.changes(write, ("factor","max_reinforced",1,acquired,"{}")), 1)
+        self.assertEqual(self.changes(write, ("factor","reopened",0,acquired + 1,"{}")), 1)
+        self.assertEqual(self.db.execute("SELECT max_reinforced,updated_world_tick FROM manifestation_reinforcement").fetchone(),
+                         (0,acquired + 1))
 
     def test_reinforcement_cannot_backdate_a_retained_mastery_state(self):
         self.db.execute("INSERT INTO character_manifestations "

@@ -213,12 +213,17 @@ bool ApplyTraining(IOGWorldStore& Store, const FOGProjectRecord& Project,
 
 bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Project,
     FOGProjectPhaseRecord& Phase, const FOGProjectPhasePlan& Plan,
-    const TMap<FOGContentId, FName>& PhaseStates, FString& Error)
+    const TArray<FOGProjectPhaseRecord>& Phases, const TMap<FOGContentId, int32>& PhaseIndices, FString& Error)
 {
     FString Unmet;
     for (const FOGContentId& Prerequisite : Plan.RequiredEarlierPhases)
     {
-        if (PhaseStates.FindRef(Prerequisite) != TEXT("completed"))
+        const int32* Index = PhaseIndices.Find(Prerequisite);
+        const auto* Earlier = Index && Phases.IsValidIndex(*Index) ? &Phases[*Index] : nullptr;
+        // The persisted prerequisite must still match the issuance contract:
+        // earlier authored sequence, due by this phase (including same-tick order).
+        if (!Earlier || Earlier->Status != TEXT("completed") || Earlier->ProjectId != Project.ProjectId ||
+            Earlier->Sequence >= Phase.Sequence || Earlier->ResolveWorldTick > Phase.ResolveWorldTick)
         {
             Unmet = TEXT("Requires the completion of ") + Prerequisite.ToString();
             break;
@@ -865,12 +870,12 @@ bool FOGProjectService::RefreshProjectPhases(
 
     if (Project.Status == EOGProjectStatus::Active || Project.Status == EOGProjectStatus::Completed)
     {
-        TMap<FOGContentId, FName> States;
+        TMap<FOGContentId, int32> PhaseIndices;
         TArray<int32> Order;
         for (int32 Index = 0; Index < OutPhases.Num(); ++Index)
         {
             Order.Add(Index);
-            States.Add(OutPhases[Index].PhaseId, OutPhases[Index].Status);
+            PhaseIndices.Add(OutPhases[Index].PhaseId, Index);
         }
         Order.Sort([&](int32 A, int32 B)
         {
@@ -903,7 +908,7 @@ bool FOGProjectService::RefreshProjectPhases(
                 if (!FOGProjectPhasePlan::ReadFrom(Phase.PayloadJson, Plan, OutError)) return Rollback();
                 if (Plan.IsConfigured())
                 {
-                    if (!SettleConditionalPhase(Store, Project, Phase, Plan, States, OutError)) return Rollback();
+                    if (!SettleConditionalPhase(Store, Project, Phase, Plan, OutPhases, PhaseIndices, OutError)) return Rollback();
                     bStopped = Phase.Status == TEXT("failed");
                 }
                 else
@@ -919,7 +924,6 @@ bool FOGProjectService::RefreshProjectPhases(
                 Phase.ProgressBps = FMath::Clamp(FMath::FloorToInt(Elapsed / Duration * 10000.0), 0, 10000);
                 Phase.Status = TEXT("active");
             }
-            States[Phase.PhaseId] = Phase.Status;
             if ((Phase.Status != Before || Phase.ProgressBps != BeforeProgress) &&
                 !Store.UpsertProjectPhase(Phase, OutError)) return Rollback();
         }

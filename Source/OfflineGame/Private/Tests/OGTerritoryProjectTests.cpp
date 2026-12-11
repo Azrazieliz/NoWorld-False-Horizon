@@ -788,4 +788,65 @@ bool FOGProjectPhaseRoleDeadlineTest::RunTest(const FString&)
     return bFuture && bDeadline && bBeforeAcquisition && bValid && bLegacy;
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGProjectPredecessorDeadlineTest,
+    "OfflineGame.WorldState.Project.SavedPredecessorMustBeEarlierAndDue",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGProjectPredecessorDeadlineTest::RunTest(const FString&)
+{
+    const FString Directory=MakeTerritoryTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory,true);
+    FOGSQLiteWorldStore Store;
+    FString Error;
+    const auto Ruler=FOGEntityId::NewId(), Location=FOGEntityId::NewId();
+    if (!Store.Open(FPaths::Combine(Directory,TEXT("predecessor-deadline.db")),Error) ||
+        !PrepareRulerAndLocation(Store,Ruler,Location,Error)) return false;
+    FOGProjectService Service(Store);
+    const FOGContentId Product(TEXT("test:resource.predecessor_output"));
+    auto Check=[&](int32 EarlierSequence,int64 EarlierDue,bool ShouldProduce)
+    {
+        FOGEntityId ProjectId;
+        if (!Service.StartProject(Ruler,Location,FOGContentId(TEXT("test:project.predecessor")),
+            {},10,40,TEXT("{}"),ProjectId,Error)) return false;
+        FOGProjectPhaseRecord Prerequisite;
+        Prerequisite.ProjectId=ProjectId;
+        Prerequisite.PhaseId=FOGContentId(TEXT("test:phase.prerequisite"));
+        Prerequisite.Sequence=EarlierSequence;
+        Prerequisite.StartWorldTick=10;
+        Prerequisite.ResolveWorldTick=EarlierDue;
+        Prerequisite.Status=TEXT("completed");
+        Prerequisite.ProgressBps=10000;
+        if (!Store.UpsertProjectPhase(Prerequisite,Error)) return false;
+        FOGProjectPhaseRecord Producing;
+        Producing.ProjectId=ProjectId;
+        Producing.PhaseId=FOGContentId(TEXT("test:phase.producing"));
+        Producing.Sequence=1;
+        Producing.StartWorldTick=10;
+        Producing.ResolveWorldTick=30;
+        FOGProjectPhasePlan Plan;
+        Plan.RequiredEarlierPhases.Add(Prerequisite.PhaseId);
+        auto& Output=Plan.Produces.AddDefaulted_GetRef();
+        Output.ResourceId=Product;
+        Output.Amount=5;
+        auto Root=MakeShared<FJsonObject>();
+        Plan.WriteTo(*Root);
+        if (!FJsonSerializer::Serialize(Root,TJsonWriterFactory<>::Create(&Producing.PayloadJson)) ||
+            !Service.SetProjectPhase(Producing,Error) ||
+            !Store.SetResourceBalance(Ruler,Product,0,Error)) return false;
+        FOGProjectRecord Project;
+        bool Found=false;
+        int64 Balance=0;
+        if (!Service.RefreshProject(ProjectId,40,Project,Error) ||
+            !Store.TryReadResourceBalance(Ruler,Product,Found,Balance,Error) || !Found) return false;
+        return TestEqual(TEXT("Only a prior and due phase can authorize resource output"),
+            Balance,ShouldProduce?int64(5):int64(0));
+    };
+    const bool bFuture=Check(0,35,false);
+    const bool bLater=Check(2,30,false);
+    const bool bSameTickEarlier=Check(0,30,true);
+    Store.Close();
+    IFileManager::Get().DeleteDirectory(*Directory,false,true);
+    return bFuture && bLater && bSameTickEarlier;
+}
+
 #endif

@@ -116,8 +116,17 @@ bool UOGGate12NativeRulerWidget::AdvanceGachaReveal()
     return true;
 }
 
+void UOGGate12NativeRulerWidget::ReleaseGachaArtwork()
+{
+    for (const auto& Image:LeasedGachaArtwork)
+        if (Image.IsValid()) Image->SetBrush(FSlateBrush());
+    LeasedGachaArtwork.Reset();
+    GachaArtworkLeases.Reset();
+}
+
 void UOGGate12NativeRulerWidget::ResetGachaUi()
 {
+    ReleaseGachaArtwork();
     if (GachaEventFeed) GachaEventFeed->Remove(GachaEventHandle);
     GachaEventFeed.Reset();GachaEventHandle.Reset();
     if (auto* Library=UOGDefinitionLibrary::Get()) Library->OnDefinitionsChanged.Remove(GachaLibraryHandle);
@@ -269,6 +278,7 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
     auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
     if (!Session||!Session->IsBoundToStoredRuler()) { ResetGachaUi();return; }
     ObserveGacha(*Session);
+    ReleaseGachaArtwork();
     Gate10PortraitGachaCanvas->ClearChildren();
     GachaAnimatedReveal=nullptr;
     GachaDrawButtons.Reset();GachaCostLabels.Reset();GachaReviewStatus=nullptr;GachaConfirmButton=nullptr;
@@ -313,8 +323,30 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
         const auto* Visual=VisualCatalog?VisualCatalog->FindExact(Identity,Version):nullptr;
         if (!Visual) return nullptr;
         const auto& Source=Profile.bSfwPresentation?Visual->ApprovedSfwArtwork2D:Visual->OriginalArtwork2D;
-        auto* Texture=Source.IsNull()?nullptr:Source.LoadSynchronous(); if (!Texture) return nullptr;
+        if (Source.IsNull()) return nullptr;
+        const FSoftObjectPath TexturePath=Source.ToSoftObjectPath();
+        TUniquePtr<FOGDefinitionConsumerLease> ArtworkLease;
+        if (auto* Library=UOGDefinitionLibrary::Get())
+            if (auto* Published=Cast<UOGGate12CharacterVisualCatalog>(
+                    Library->Resolve(TEXT("character_visual"),Version)))
+            {
+                auto* GI=GetGameInstance();
+                auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+                if (!Core || Published->Entries.Num()!=1 || &Published->Entries[0]!=Visual ||
+                    Visual->IdentityId!=Identity || Visual->VersionId!=Version) return nullptr;
+                FString Error;
+                ArtworkLease=Library->AcquireConsumer(TEXT("character_visual"),Version,Published,
+                    Core->GetOptionalPackageHost(),Error);
+                if (!ArtworkLease || !ArtworkLease->ValidateAsset(TexturePath,Error)) return nullptr;
+            }
+        auto* Texture=Source.LoadSynchronous();
+        if (!Texture || FSoftObjectPath(Texture)!=TexturePath) return nullptr;
         auto* Image=WidgetTree->ConstructWidget<UImage>(); Image->SetBrushFromTexture(Texture,true);
+        if (ArtworkLease)
+        {
+            LeasedGachaArtwork.Add(Image);
+            GachaArtworkLeases.Add(MoveTemp(ArtworkLease));
+        }
         Image->SetVisibility(ESlateVisibility::HitTestInvisible);
         auto* Fit=WidgetTree->ConstructWidget<UScaleBox>(); Fit->SetStretch(EStretch::ScaleToFit);
         Fit->AddChild(Image);Fit->SetVisibility(ESlateVisibility::HitTestInvisible);return Fit;

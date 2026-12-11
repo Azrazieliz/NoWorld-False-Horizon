@@ -1512,9 +1512,9 @@ bool FOGSQLiteWorldStore::AppendWorldEvent(const FOGWorldEvent& Event, FString& 
         return false;
     }
 
-    if (!Event.EventId.IsValid() || Event.EventType.IsNone())
+    if (!Event.EventId.IsValid() || Event.EventType.IsNone() || Event.WorldTick < 0)
     {
-        OutError = TEXT("World event requires a valid event ID and event type.");
+        OutError = TEXT("World event requires a valid event ID, event type and nonnegative canonical world tick.");
         return false;
     }
 
