@@ -2533,27 +2533,23 @@ bool FOGSQLiteWorldStore::UpsertLogisticsRoute(
         return false;
     }
 
-    const bool bOwnTransaction =
-        !bTransactionActive;
-    if (bOwnTransaction &&
-        !BeginTransaction(OutError))
+    // A bad route must not publish the entity mutation through a caller's
+    // transaction even if that caller handles the rejection and commits.
+    if (!BeginTransaction(OutError))
     {
         return false;
     }
 
-    auto Fail =
-        [this, bOwnTransaction, &OutError](
-            const FString& Error)
+    auto Fail = [this, &OutError](const FString& Error)
+    {
+        OutError = Error;
+        FString RollbackError;
+        if (!RollbackTransaction(RollbackError))
         {
-            OutError = Error;
-            if (bOwnTransaction)
-            {
-                FString RollbackError;
-                RollbackTransaction(
-                    RollbackError);
-            }
-            return false;
-        };
+            OutError += TEXT(" | Rollback error: ") + RollbackError;
+        }
+        return false;
+    };
 
     FString Error;
     if (!UpsertEntity(
@@ -2658,13 +2654,9 @@ bool FOGSQLiteWorldStore::UpsertLogisticsRoute(
         return Fail(SqlError);
     }
 
-    if (bOwnTransaction &&
-        !CommitTransaction(OutError))
+    if (!CommitTransaction(OutError))
     {
-        FString RollbackError;
-        RollbackTransaction(
-            RollbackError);
-        return false;
+        return Fail(FString(OutError));
     }
 
     return true;
