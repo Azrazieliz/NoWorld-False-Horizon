@@ -15,7 +15,8 @@ struct FObservedMove
     FName Key, Branch, Mode;
 };
 
-bool ReadMoveChoice(const FString& Resolution,FName& Branch,FName& Mode)
+bool ReadMoveChoice(const FString& Resolution,FName& Branch,FName& Mode,
+    FString* RawBranch=nullptr,FString* RawMode=nullptr)
 {
     FString BranchText,ModeText;
     if (!Resolution.IsEmpty())
@@ -28,6 +29,8 @@ bool ReadMoveChoice(const FString& Resolution,FName& Branch,FName& Mode)
     }
     Branch=FName(*BranchText);
     Mode=FName(*ModeText);
+    if (RawBranch) *RawBranch=MoveTemp(BranchText);
+    if (RawMode) *RawMode=MoveTemp(ModeText);
     return true;
 }
 
@@ -46,7 +49,10 @@ FObservedMove ReadMove(const FOGCombatUnitState& Source, const FOGResolvedCombat
         Source.UnitEntityId != Action.SourceUnitId)
         return Move;
 
-    if (!ReadMoveChoice(Action.ResolutionJson,Move.Branch,Move.Mode)) return Move;
+    // Preserve the original hash preimage, including empty branch or mode.
+    // FName's NAME_None spelling cannot substitute for the raw empty string.
+    FString Branch, Mode;
+    if (!ReadMoveChoice(Action.ResolutionJson,Move.Branch,Move.Mode,&Branch,&Mode)) return Move;
     const FString ExactMove = Source.IdentityId.ToString() + TEXT("|") + Source.SkillSet.CurrentForm.ToString() +
         TEXT("|") + Action.SkillId.ToString() + TEXT("|") + Branch.ToLower() + TEXT("|") + Mode.ToLower();
     Move.Key = FName(*(TEXT("combat.observed_move.") + FMD5::HashAnsiString(*ExactMove)));

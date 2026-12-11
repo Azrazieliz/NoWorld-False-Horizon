@@ -28,6 +28,17 @@ class CombatIntentWitnessTests(unittest.TestCase):
             self.assertIn(f'HasField(TEXT("{key}")', witness)
         self.assertIn("bHasNewScope", witness)
 
+    def test_exact_intent_key_preserves_raw_empty_and_case_normalized_values(self):
+        witness = (COMBAT / "OGCombatIntentKnowledge.cpp").read_text(encoding="utf-8")
+        move = witness.split("FObservedMove ReadMove(", 1)[1].split("bool IsPlayerOwned(", 1)[0]
+        self.assertIn("FString Branch, Mode;", move)
+        self.assertIn("ReadMoveChoice(Action.ResolutionJson,Move.Branch,Move.Mode,&Branch,&Mode)", move)
+        self.assertIn("Branch.ToLower()", move)
+        self.assertIn("Mode.ToLower()", move)
+        parser = witness.split("bool ReadMoveChoice(", 1)[1].split("bool ReadMoveScope(", 1)[0]
+        self.assertIn("if (RawBranch) *RawBranch=MoveTemp(BranchText);", parser)
+        self.assertIn("if (RawMode) *RawMode=MoveTemp(ModeText);", parser)
+
 
 if __name__ == "__main__":
     unittest.main()
