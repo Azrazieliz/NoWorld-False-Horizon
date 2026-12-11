@@ -332,16 +332,6 @@ void StampEvent(FString& Stamp, const FOGWorldEvent& E)
     for (const auto& S : {E.EventId.ToString(),E.EventType.ToString(),LexToString(E.WorldTick),E.PrimaryEntity.ToString(),E.PayloadJson,LexToString(E.bChronicleEligible)}) Part(Stamp,S);
     Part(Stamp,LexToString(E.RelatedEntities.Num())); for (const auto& Id : E.RelatedEntities) Part(Stamp,Id.ToString());
 }
-bool MatchesQuestObjectiveEvidence(const FOGWorldEvent& Event,const FOGNarrativeObjective& Objective,
-    const FOGEntityId& Ruler,const FOGNarrativeQuestState& State,int64 AsOf)
-{
-    const FOGEntityId Subject=Objective.Event.bSubjectIsRuler ? Ruler : State.SubjectId;
-    const auto* Baseline=State.AcceptanceBaseline.Find(Objective.ObjectiveId);
-    return Event.EventId.IsValid() && Event.WorldTick>=0 && Event.WorldTick<=AsOf &&
-        Event.EventType==Objective.Event.EventType && AppliesTo(Event,Subject) &&
-        (Objective.bAllowHistoricalEvents || Event.WorldTick>State.StartedWorldTick ||
-            (Event.WorldTick==State.StartedWorldTick && Baseline && !Baseline->Contains(Event.EventId)));
-}
 bool FindNarrativeEventAsOf(IOGWorldStore& Store, const FOGNarrativeEventRule& Rule, const FOGEntityId& Ruler,
     const FOGEntityId& Subject, int64 Tick, FOGWorldEvent& Out, FString& Error)
 {
@@ -839,6 +829,17 @@ bool FOGNarrativeService::ReadDialogue(const FOGNarrativeContext& Context, const
     Error.Reset(); FOGProjectRecord P; FString Hash; return LoadDialogue(Store,Context,DialogueId,Out,P,Hash,Error);
 }
 
+bool FOGNarrativeService::MatchesQuestObjectiveEvidence(const FOGWorldEvent& Event,const FOGNarrativeObjective& Objective,
+    const FOGEntityId& Ruler,const FOGNarrativeQuestState& State,int64 AsOf)
+{
+    const FOGEntityId Subject=Objective.Event.bSubjectIsRuler ? Ruler : State.SubjectId;
+    const auto* Baseline=State.AcceptanceBaseline.Find(Objective.ObjectiveId);
+    return Event.EventId.IsValid() && Event.WorldTick>=0 && Event.WorldTick<=AsOf &&
+        Event.EventType==Objective.Event.EventType && Subject.IsValid() &&
+        (Event.PrimaryEntity==Subject || Event.RelatedEntities.Contains(Subject)) &&
+        (Objective.bAllowHistoricalEvents || Event.WorldTick>State.StartedWorldTick ||
+            (Event.WorldTick==State.StartedWorldTick && Baseline && !Baseline->Contains(Event.EventId)));
+}
 bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGNarrativeCommand& Command,
     int64 Tick, FOGNarrativePreview& Out, FString& Error) const
 {

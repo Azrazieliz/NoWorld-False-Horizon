@@ -177,7 +177,16 @@ bool FOGTurnBattle::HasNativeActionExecutor(const FOGCombatUnitState& Source,con
     if (IsNativeAbilityAuthorized(Source,Skill) && FindNativeAbility(Source,Skill)) return true;
     Error=TEXT("No real native executor is registered for this exact source Version and ability."); return false;
 }
-bool FOGTurnBattle::IsNativeAbilityTarget(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,
+bool FOGTurnBattle::MatchesNativeAbilityTargetIdentity(const FOGCombatUnitState& Source,const FOGCombatUnitState& Target,
+    const FOGNativeAbilityDefinition& Definition)
+{
+    const bool SameUnit=Target.UnitEntityId==Source.UnitEntityId;
+    if (Definition.Targets==EOGNativeAbilityTargets::Self) return SameUnit;
+    if (SameUnit && !Definition.bIncludeSelf) return false;
+    const bool Allies=Definition.Targets==EOGNativeAbilityTargets::SingleAlly ||
+        Definition.Targets==EOGNativeAbilityTargets::AllAllies;
+    return (Target.TeamIndex==Source.TeamIndex)==Allies;
+}bool FOGTurnBattle::IsNativeAbilityTarget(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,
     const FOGCombatUnitState& Target,const FOGNativeAbilityDefinition& Definition) const
 {
     const bool SameUnit=Target.UnitEntityId==Source.UnitEntityId;
@@ -187,12 +196,9 @@ bool FOGTurnBattle::IsNativeAbilityTarget(const FOGResolvedCombatAction& Action,
         Target.Presence == EOGCombatPresence::Reserve && Target.IsAlive() &&
         Target.TeamIndex == Source.TeamIndex && DoesLeaderReactionReachReserves(Source, Action);
     if (!Target.IsLivingFieldTarget() && !ReserveSelf && !bLeaderReserveTarget) return false;
-    if (Definition.Targets==EOGNativeAbilityTargets::Self) return SameUnit;
-    if (SameUnit && !Definition.bIncludeSelf) return false;
-    const bool Allies=Definition.Targets==EOGNativeAbilityTargets::SingleAlly ||
-        Definition.Targets==EOGNativeAbilityTargets::AllAllies;
-    return (Target.TeamIndex==Source.TeamIndex)==Allies;
+    return MatchesNativeAbilityTargetIdentity(Source,Target,Definition);
 }
+
 bool FOGTurnBattle::ExpandNativeAbilityTargets(const FOGResolvedCombatAction& Original,FOGResolvedCombatAction& Expanded,
     bool& Handled,bool& Area,FString& Error) const
 {

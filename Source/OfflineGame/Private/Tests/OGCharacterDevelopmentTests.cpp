@@ -105,8 +105,24 @@ bool FOGCharacterDevelopmentLearnedProofClockTest::RunTest(const FString& Parame
     bool Already = false;
     TestFalse(TEXT("Reject development before the exact technique was learned"),
         Service.Apply(F.Ruler, F.CopyA, Definition, Quote.ConfirmationToken, Request, 20, Already, F.Error));
+    Skill.CurrentState=TEXT("sealed");
+    Proof.SourceContentOrEntityId=TEXT("fixture:lesson.development_prerequisite_seal");
+    Proof.SourceWorldTick=22;
+    if (!FOGCharacterProgressionService(F.Store).LearnSkill(Skill,{Proof},F.Error)) return false;
+    Skill.CurrentState=TEXT("learned");
+    Proof.SourceContentOrEntityId=TEXT("fixture:lesson.development_prerequisite_restore");
+    Proof.SourceWorldTick=23;
+    if (!FOGCharacterProgressionService(F.Store).LearnSkill(Skill,{Proof},F.Error)) return false;
+    FOGCharacterDevelopmentPreview Restored;
+    if (!TestTrue(TEXT("Review the exact restored skill"),Service.Preview(F.Ruler,F.CopyA,Definition,Restored,F.Error)))
+        return false;
+    TestEqual(TEXT("Restored technique cannot qualify before its exact state observation"),Restored.EarliestWorldTick,int64(23));
+    TestTrue(TEXT("Earlier confirmation did not review the new technique observation"),
+        Restored.ConfirmationToken != Quote.ConfirmationToken);
+    TestFalse(TEXT("Reject current learned state at the earlier sealed tick"),
+        Service.Apply(F.Ruler,F.CopyA,Definition,Restored.ConfirmationToken,Request,22,Already,F.Error));
     TestTrue(TEXT("Existing same-tick eligibility is preserved"),
-        Service.Apply(F.Ruler, F.CopyA, Definition, Quote.ConfirmationToken, Request, 21, Already, F.Error));
+        Service.Apply(F.Ruler,F.CopyA,Definition,Restored.ConfirmationToken,Request,23,Already,F.Error));
     return true;
 }
 

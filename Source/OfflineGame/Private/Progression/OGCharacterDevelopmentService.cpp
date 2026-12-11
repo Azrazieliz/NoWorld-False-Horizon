@@ -1,4 +1,5 @@
 #include "Progression/OGCharacterDevelopmentService.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "World/OGItemDurabilityState.h"
 #include "World/OGPhysicalItemStack.h"
@@ -293,22 +294,29 @@ bool PreviewItemCosts(IOGWorldStore& Store, const FOGEntityId& RulerId,
 
 bool PreviewProgressionRequirements(IOGWorldStore& Store, const FOGCharacterManifestationRecord& Manifestation,
     const FOGCharacterDevelopmentDefinition& Definition, FOGCharacterDevelopmentPreview& Out,
-    FString& Token, FString& Error)
+    FString& Token, FString& Error, TOptional<int64> AsOfWorldTick)
 {
     const FOGEntityId& Copy = Manifestation.ManifestationId;
+    const FOGCharacterProgressionService Progression(Store);
     TArray<FOGEntitySkillRecord> Skills;
     if (!Definition.RequiredSkills.IsEmpty() && !Store.ListEntitySkills(Copy,Skills,Error)) return false;
     for (const auto& Need : Definition.RequiredSkills)
     {
         const auto* Skill = Skills.FindByPredicate([&](const FOGEntitySkillRecord& Row)
             { return Row.OwnerEntityId == Copy && Row.SkillId == Need.SkillId; });
-        if (!Skill || Skill->CurrentState != Need.State)
+        bool bMatches = Skill && Skill->CurrentState == Need.State;
+        if (Skill && AsOfWorldTick.IsSet() &&
+            !Progression.ReadSkillStateAt(*Skill,Need.State,AsOfWorldTick.GetValue(),bMatches,Error))
+            return false;
+        if (!bMatches)
             Out.MissingRequirements.Add(Need.DisplayName);
         else
-            Out.EarliestWorldTick = FMath::Max(Out.EarliestWorldTick, Skill->LearnedWorldTick);
+            Out.EarliestWorldTick = FMath::Max(Out.EarliestWorldTick,
+                Skill->bHasStateObservedWorldTick ? Skill->StateObservedWorldTick : Skill->LearnedWorldTick);
         FingerprintPart(Token,LexToString(Skill != nullptr));
         if (Skill)
             for (const auto& Value : {Skill->CurrentState.ToString(),LexToString(Skill->LearnedWorldTick),
+                Skill->bHasStateObservedWorldTick ? LexToString(Skill->StateObservedWorldTick) : FString(TEXT("unset")),
                 Skill->DevelopmentStateJson})
                 FingerprintPart(Token,Value);
     }
@@ -582,7 +590,7 @@ bool FOGCharacterDevelopmentService::Preview(const FOGEntityId& RulerId,
     }
     FingerprintPart(TokenInput, OwnerState);
     FingerprintPart(TokenInput, LexToString(OwnerRevision));
-    if (!PreviewProgressionRequirements(Store,M,D,Out,TokenInput,Error) ||
+    if (!PreviewProgressionRequirements(Store,M,D,Out,TokenInput,Error,AsOfWorldTick) ||
         !PreviewItemCosts(Store,RulerId,D.ItemCosts,Out,TokenInput,Error,AsOfWorldTick)) return false;
     for (const auto& Cost : D.Costs)
     {

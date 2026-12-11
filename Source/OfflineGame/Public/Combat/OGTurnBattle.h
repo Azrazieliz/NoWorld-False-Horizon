@@ -489,6 +489,8 @@ private:
     TMap<FString,int64> NativeAbilityReadyActions;
     const FOGNativeAbilityDefinition* FindNativeAbility(const FOGCombatUnitState& Source,const FOGContentId& Skill) const;
     /** Shared living-target/allegiance rule; only a proven reserve reaction may target its own source. */
+    static bool MatchesNativeAbilityTargetIdentity(const FOGCombatUnitState& Source,const FOGCombatUnitState& Target,
+        const FOGNativeAbilityDefinition& Definition);
     bool IsNativeAbilityTarget(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,
         const FOGCombatUnitState& Target,const FOGNativeAbilityDefinition& Definition) const;
     bool ValidateNativeAbility(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,FString& Error,

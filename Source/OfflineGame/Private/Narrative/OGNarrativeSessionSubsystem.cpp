@@ -356,9 +356,10 @@ bool UOGNarrativeSessionSubsystem::PrepareQuestCommand(IOGWorldStore& Store,
     {
         FOGNarrativeContext LocalContext;
         if (!SubjectActor.IsValid() || !ResolveWorldSubject(*SubjectActor.Get(), SubjectInteractor.Get(), LocalContext, Error) ||
-            LocalContext.SubjectId != State.SubjectId)
-        { if (Error.IsEmpty()) Error = TEXT("Return to this quest's subject to complete it."); return false; }
-        Context.LocationId = LocalContext.LocationId;
+            LocalContext.SubjectId != State.SubjectId || LocalContext.RulerId != Context.RulerId ||
+            LocalContext.InteractorEntityId != Context.InteractorEntityId)
+        { if (Error.IsEmpty()) Error = TEXT("Return to this quest's subject with the current character to complete it."); return false; }
+        Context = LocalContext;
     }
     Out = FOGNarrativeCommand();
     Out.Context = Context;
@@ -372,8 +373,8 @@ bool UOGNarrativeSessionSubsystem::PrepareQuestCommand(IOGWorldStore& Store,
         {
             const TArray<FOGEntityId>* Credits = State.CreditedEvents.Find(Objective.ObjectiveId);
             if (Credits && Credits->Num() >= Objective.RequiredCount) continue;
-            const TArray<FOGEntityId>* Baseline = State.AcceptanceBaseline.Find(Objective.ObjectiveId);
-            const FOGEntityId Subject = Objective.Event.bSubjectIsRuler ? Context.RulerId : Context.SubjectId;
+            const FOGEntityId Subject = Objective.Event.bSubjectIsRuler ? Context.RulerId : State.SubjectId;
+            if (!Subject.IsValid()) continue;
             TArray<FOGEntityId> Eligible;
             FOGWorldEventCursor Cursor;
             const int32 Needed = FMath::Min(256, Objective.RequiredCount - (Credits ? Credits->Num() : 0));
@@ -385,11 +386,11 @@ bool UOGNarrativeSessionSubsystem::PrepareQuestCommand(IOGWorldStore& Store,
                 if (!Store.ListWorldEventsPage(Subject, Objective.Event.EventType, false, 256, Cursor, Events, Next, Error)) return false;
                 for (const FOGWorldEvent& Event : Events)
                 {
-                    if (Event.WorldTick > Tick) { Error = TEXT("Canonical time precedes the saved quest evidence."); return false; }
+                    if (Event.WorldTick > Tick) continue;
                     if (!Objective.bAllowHistoricalEvents && Event.WorldTick < State.StartedWorldTick)
                     { bReachedStart = true; break; }
                     if ((Credits && Credits->Contains(Event.EventId)) ||
-                        (!Objective.bAllowHistoricalEvents && Baseline && Baseline->Contains(Event.EventId))) continue;
+                        !FOGNarrativeService::MatchesQuestObjectiveEvidence(Event,Objective,Context.RulerId,State,Tick)) continue;
                     Eligible.Add(Event.EventId);
                     if (Eligible.Num() >= Needed) break;
                 }

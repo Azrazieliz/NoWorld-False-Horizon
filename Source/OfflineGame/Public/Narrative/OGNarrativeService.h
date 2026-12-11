@@ -224,6 +224,9 @@ class OFFLINEGAME_API FOGNarrativeService
 public:
     explicit FOGNarrativeService(IOGWorldStore& InStore) : Store(InStore) {}
 
+    /** Same exact evidence rule for candidate discovery and canonical settlement. */
+    static bool MatchesQuestObjectiveEvidence(const FOGWorldEvent& Event, const FOGNarrativeObjective& Objective,
+        const FOGEntityId& Ruler, const FOGNarrativeQuestState& State, int64 AsOf);
     bool Preview(const FOGNarrativeCatalog& Catalog, const FOGNarrativeCommand& Command,
         int64 WorldTick, FOGNarrativePreview& Out, FString& Error) const;
     bool Apply(const FOGNarrativeCatalog& Catalog, const FOGNarrativeCommand& Command,

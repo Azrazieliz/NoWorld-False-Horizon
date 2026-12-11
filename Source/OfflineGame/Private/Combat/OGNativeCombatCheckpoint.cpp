@@ -602,10 +602,28 @@ public:
                     (C.bHadContact && C.CompletedSteps.IsEmpty()) ||
                     C.BeforeEffectTargets.Num()!=C.ContactTargets.Num())
                 { Error=TEXT("Encounter checkpoint cast contradicts its committed cost and contact history."); return false; }
+                // Historical participants may now be defeated, but the
+                // original target identity, allegiance and lock do not change.
+                const bool bSelf=Ability->Targets==EOGNativeAbilityTargets::Self;
+                const bool bSingle=bSelf || Ability->Targets==EOGNativeAbilityTargets::SingleAlly ||
+                    Ability->Targets==EOGNativeAbilityTargets::SingleEnemy;
+                if ((bSelf && C.Root.TargetUnitIds.Num()!=1) || (bSingle && C.Root.TargetUnitIds.Num()>1))
+                { Error=TEXT("Encounter checkpoint cast contradicts its declared target shape."); return false; }
+                TSet<FOGEntityId> Declared;
+                for (const auto& Id:C.Root.TargetUnitIds)
+                {
+                    const auto* Participant=B.FindUnit(Id);
+                    if (!Participant || Declared.Contains(Id) || !B.MatchesNativeAbilityTargetIdentity(*Owner,*Participant,*Ability))
+                    { Error=TEXT("Encounter checkpoint cast has an invalid declared participant."); return false; }
+                    Declared.Add(Id);
+                }
                 TSet<FOGEntityId> Contacted;
                 for (const auto& Target:C.ContactTargets)
                 {
-                    if (!Units.Contains(Target) || Contacted.Contains(Target) || !C.BeforeEffectTargets.Contains(Target))
+                    const auto* Participant=B.FindUnit(Target);
+                    if (!Participant || !B.MatchesNativeAbilityTargetIdentity(*Owner,*Participant,*Ability) ||
+                        (bSingle && !C.Root.TargetUnitIds.IsEmpty() && Target!=C.Root.TargetUnitIds[0]) ||
+                        Contacted.Contains(Target) || !C.BeforeEffectTargets.Contains(Target))
                     { Error=TEXT("Encounter checkpoint cast has an inconsistent contacted participant."); return false; }
                     Contacted.Add(Target);
                 }

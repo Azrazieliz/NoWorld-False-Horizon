@@ -91,5 +91,19 @@ class ConvergenceSkillObservationTests(unittest.TestCase):
         self.assertLess(grand.index("!CheckSkillSnapshot(ExistingSkills)"), grand.index("if (!HasSkill(I))"))
 
 
+class DevelopmentSkillObservationTests(unittest.TestCase):
+    def test_paid_development_uses_exact_state_observation_in_quote_and_apply(self):
+        source = (ROOT / "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp").read_text(
+            encoding="utf-8")
+        proof = source.split("bool PreviewProgressionRequirements(", 1)[1].split(
+            "for (const auto& Need : Definition.RequiredProficiencies)", 1)[0]
+        self.assertIn("Progression.ReadSkillStateAt(*Skill,Need.State,AsOfWorldTick.GetValue()", proof)
+        self.assertIn("Skill->bHasStateObservedWorldTick ? Skill->StateObservedWorldTick", proof)
+        self.assertIn("LexToString(Skill->StateObservedWorldTick)", proof)
+        apply = source.split("::Apply(", 1)[1]
+        self.assertLess(apply.index("Preview(RulerId, ManifestationId, D, Quote, Error, Tick)"),
+                        apply.index("SetResourceBalance("))
+
+
 if __name__ == "__main__":
     unittest.main()
