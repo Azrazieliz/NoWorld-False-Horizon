@@ -24,9 +24,13 @@ public:
         const TArray<FOGNativeReactionRecord>& Reactions,const FOGEntityId& Ruler,int64 Tick,FName Operation,
         const FOGResolvedCombatAction* Cause,int32 StepIndex,const TArray<FOGWorldAbilityCastView>& ActiveCasts,
         FOGWorldEvent& Out,FString& Error);
+    /** Optional exact setup references, never eligibility or a stats snapshot. */
+    static TSharedPtr<class FJsonObject> CaptureTurnOpeningSetupReferences(class IOGWorldStore& Store,
+        const FOGTurnBattleState& State,const FOGEntityId& Ruler,const struct FOGPlayerTurnTactics& Tactics,
+        const FString& DefinitionPackageClosure,const FString& DefinitionSourceClosure);
     static bool BuildEncounterStartedEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,
         const TArray<FOGNativeReactionRecord>& Reactions,const FOGEntityId& RulerId,int64 WorldTick,
-        FOGWorldEvent& Out,FString& Error);
+        FOGWorldEvent& Out,FString& Error,const TSharedPtr<class FJsonObject>& SetupReferences=TSharedPtr<FJsonObject>());
     static bool BuildRulerCommandEvent(const FOGTurnBattleState& Before, const FOGTurnBattleState& After,
         const FOGResolvedCombatAction& Action, const TArray<FOGNativeReactionRecord>& Reactions,
         const FOGEntityId& Ruler, int64 Tick, FOGWorldEvent& Out, FString& Error);

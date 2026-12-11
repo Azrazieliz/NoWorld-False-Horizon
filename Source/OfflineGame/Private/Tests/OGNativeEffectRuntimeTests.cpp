@@ -153,6 +153,30 @@ bool FOGNativeEffectApplicationEvidenceTest::RunTest(const FString&)
     }
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeEffectExactSpeedTimelineTest,
+    "OfflineGame.Combat.SharedEffects.TurnTimelineUsesWideEffectiveSpeed",
+    EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGNativeEffectExactSpeedTimelineTest::RunTest(const FString&)
+{
+    FEffectFixture F; if (!F.Initialize()) return false;
+    auto D=F.Effect(EOGNativeEffectMechanic::StatModifier,5); D.bBeneficial=true;
+    D.Effect.MaxStacks=2;
+    D.Modifiers[0].Stat=EOGNativeEffectStat::Speed;
+    D.Modifiers[0].Flat=MAX_int32; D.Modifiers[0].AdditiveMultiplierBps=0;
+    if (!F.Install(D,true,2) || !F.Act(F.A,F.A,TEXT("effect"))) return false;
+    const auto Before=F.Battle.GetState().Units[0].NextActionValue;
+    TestEqual(TEXT("Existing reflected speed is still its int32 projection"),
+        F.Battle.GetNativeEffectiveStats(F.A).Speed,MAX_int32);
+
+    FOGResolvedCombatAction Next; Next.ActionId=FOGEntityId::NewId(); Next.SourceUnitId=F.A;
+    Next.TargetUnitIds={F.B}; Next.SkillId=EffectTestId(TEXT("basic"));
+    Next.ActionDelay=9007199254740993LL;
+    if (!F.Battle.ApplyResolvedAction(Next,F.Error)) return false;
+    const auto Expected=Before+Next.ActionDelay*100/(2LL*MAX_int32+100);
+    TestEqual(TEXT("Turn authoritative deadline uses the uncapped exact transient divisor"),
+        F.Battle.GetState().Units[0].NextActionValue,Expected);
+    return true;
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeEffectWideModifierTest,
     "OfflineGame.Combat.SharedEffects.StackedModifierDoesNotNarrowBeforeApplying",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)

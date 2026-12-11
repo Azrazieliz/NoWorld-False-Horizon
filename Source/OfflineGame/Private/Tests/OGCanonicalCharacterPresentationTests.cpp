@@ -405,6 +405,33 @@ bool FOGCanonicalVisualDefaultProviderTest::RunTest(const FString& Parameters)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCanonicalVisualSnapshotFenceTest,
+    "OfflineGame.Foundation.Presentation.StaleResolverOutputCannotPublishNativeBody",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGCanonicalVisualSnapshotFenceTest::RunTest(const FString&)
+{
+    FCanonicalVisualFixture F;
+    if (!F.Open() || !F.Configure()) return false;
+    const FString Retained = F.Presenter->GetProjection().EntityStateJson;
+    bool Mutated = false;
+    F.Presenter->SetVisualResolver([&](const FOGFoundationCharacterProjection& P, bool,
+        FOGCharacterVisualBinding&, FString& Error)
+    {
+        if (!Mutated)
+            Mutated = F.Store.UpsertEntity(P.Context.EntityId, P.EntityKind, 4,
+                TEXT("{\"changed_during_resolver\":true}"), Error);
+        return false;
+    });
+    TestFalse(TEXT("Resolver cannot publish a snapshot invalidated by a new canonical commit"), F.Refresh());
+    TestTrue(TEXT("Fixture changed the actual saved body while resolving"), Mutated);
+    TestEqual(TEXT("Rejected refresh leaves prior displayed canonical projection unchanged"),
+        F.Presenter->GetProjection().EntityStateJson, Retained);
+    TestTrue(TEXT("Next exact committed snapshot remains refreshable"), F.Refresh());
+    TestTrue(TEXT("Only fresh canonical state publishes"),
+        F.Presenter->GetProjection().EntityStateJson.Contains(TEXT("changed_during_resolver")));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCanonicalVisualRigTest,
     "OfflineGame.Foundation.Presentation.BodyRigModularAndMissingOptionalPreserveCurrent",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)

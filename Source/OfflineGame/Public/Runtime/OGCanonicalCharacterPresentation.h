@@ -155,4 +155,5 @@ private:
     FString AssetStatus;
     bool bPrivacyPresentation = false;
     bool bHasProjection = false;
+    bool bRefreshingCanonicalProjection = false;
 };

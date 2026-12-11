@@ -57,6 +57,39 @@ constexpr bool TryScaleDelay(T Delay,int Numerator,int Denominator,T& Out)
     return true;
 }
 
+// An admitted transient effective speed may be wider than int32, even when
+// the persisted base speed and UI projection retain their historical width.
+// Preserve floor(Delay*Numerator/Denominator) and the existing minimum of 1.
+template<typename T>
+constexpr bool TryScaleDelayWide(T Delay,int Numerator,T Denominator,T& Out)
+{
+    if (Delay<=0 || Numerator<=0 || Denominator<=0) return false;
+    if (Denominator<=std::numeric_limits<int>::max())
+        return TryScaleDelay(Delay,Numerator,static_cast<int>(Denominator),Out);
+
+    // In this branch Numerator<Denominator, so the final result fits Delay.
+    // Divide the residual product by binary accumulation; compare before
+    // doubling/adding the remainder so no intermediate needs a wider integer.
+    const T Residual=Delay%Denominator;
+    T Quotient=0,Remainder=0;
+    for (int Bit=std::numeric_limits<int>::digits-1;Bit>=0;--Bit)
+    {
+        Quotient+=Quotient;
+        if (Remainder>=Denominator-Remainder)
+        { Remainder-=Denominator-Remainder; ++Quotient; }
+        else Remainder+=Remainder;
+        if (Numerator & (1<<Bit))
+        {
+            if (Remainder>=Denominator-Residual)
+            { Remainder-=Denominator-Residual; ++Quotient; }
+            else Remainder+=Residual;
+        }
+    }
+    const T Scaled=(Delay/Denominator)*Numerator+Quotient;
+    Out=Scaled>0?Scaled:1;
+    return true;
+}
+
 // Readiness is evaluated for the next own-action index without forming an
 // unrepresentable Completed+1 value. Exhaustion of the actual action clock
 // is checked separately when admitting an ordinary action.

@@ -16,6 +16,15 @@
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "World/OGWorldSimulationReceiver.h"
 
+namespace
+{
+bool IsNarrativePresenceAt(const FOGWorldPresenceRecord& Presence, const FOGEntityId& Entity, int64 Tick)
+{
+    return Entity.IsValid() && Presence.EntityId==Entity && Presence.LocationId.IsValid() &&
+        !Presence.LocalPosition.ContainsNaN() && Presence.UpdatedWorldTick>=0 && Presence.UpdatedWorldTick<=Tick;
+}
+}
+
 void UOGNarrativeSessionSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
@@ -97,7 +106,8 @@ bool UOGNarrativeSessionSubsystem::ResolveWorldSubject(const AActor& Subject,
     const UOGGameCoreSubsystem* Core = Game ? Game->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
     const UOGGate12RulerSessionSubsystem* Ruler = Game ? Game->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
     IOGWorldStore* Store = Core ? Core->GetWorldStore() : nullptr;
-    if (!Core || !Core->IsCoreReady() || !Store || !Store->IsOpen() || !Ruler || !Ruler->IsBoundToStoredRuler())
+    if (!Core || !Core->IsCoreReady() || !Store || !Store->IsOpen() || Store->IsWriteTransactionActive() ||
+        !Ruler || !Ruler->IsBoundToStoredRuler())
     { Error = TEXT("Canonical narrative context is unavailable."); return false; }
     const FOGTurnBattle* Battle = Core->GetOwnedLuminousTurnBattle();
     if (Battle && Battle->GetState().Status == EOGTurnBattleStatus::Running)
@@ -107,13 +117,17 @@ bool UOGNarrativeSessionSubsystem::ResolveWorldSubject(const AActor& Subject,
     if (World->LineTraceSingleByChannel(Hit, Pawn->GetActorLocation(), Subject.GetActorLocation(), ECC_Visibility, Query) &&
         Hit.GetActor() != &Subject)
     { Error = TEXT("The canonical subject is not within clear interaction reach."); return false; }
+    const int64 Tick = Core->GetCanonicalWorldTick();
+    if (Tick < 0)
+    { Error = TEXT("Canonical time is unavailable for physical interaction."); return false; }
     const FOGEntityId Observer = Ruler->SelectedManifestationId.IsValid() ? Ruler->SelectedManifestationId : Ruler->BoundRulerId;
     bool bFound = false;
     if (Ruler->SelectedManifestationId.IsValid())
     {
         FOGCharacterManifestationRecord Owned;
         if (!Store->TryReadCharacterManifestation(Observer, bFound, Owned, Error) || !bFound ||
-            Owned.OwningRulerId != Ruler->BoundRulerId || !Owned.IsLiveLifecycle())
+            Owned.OwningRulerId != Ruler->BoundRulerId || !Owned.IsLiveLifecycle() ||
+            Owned.AcquisitionWorldTick < 0 || Owned.AcquisitionWorldTick > Tick)
         { if (Error.IsEmpty()) Error = TEXT("The interacting character is no longer an active owned copy."); return false; }
         const AOGContentPlayableCharacter* Content = Cast<AOGContentPlayableCharacter>(Pawn);
         const AOGLuminousV3PlayableCharacter* Legacy = Cast<AOGLuminousV3PlayableCharacter>(Pawn);
@@ -121,7 +135,8 @@ bool UOGNarrativeSessionSubsystem::ResolveWorldSubject(const AActor& Subject,
         const bool bPartyMatches = Party && Party->GetSlots().IsValidIndex(Party->GetControlledSlot()) &&
             Party->GetSlots()[Party->GetControlledSlot()].Unit.UnitEntityId == Observer &&
             Party->GetSlots()[Party->GetControlledSlot()].Unit.SkillSet.CurrentForm == Owned.ActiveVersionId &&
-            !Party->GetSlots()[Party->GetControlledSlot()].bDefeated;
+            !Party->GetSlots()[Party->GetControlledSlot()].bDefeated &&
+            Party->GetSlots()[Party->GetControlledSlot()].bAvailable;
         if (!(Content && Content->IsBoundToOwnedCombatUnit(Ruler->BoundRulerId, Observer, Owned.ActiveVersionId)) &&
             !(Legacy && Legacy->IsBoundToOwnedLuminousCombatUnit(Ruler->BoundRulerId, Observer, Owned.ActiveVersionId)) && !bPartyMatches)
         { Error = TEXT("The actual controlled World body does not match the selected owned character."); return false; }
@@ -152,14 +167,22 @@ bool UOGNarrativeSessionSubsystem::ResolveWorldSubject(const AActor& Subject,
         { if (Error.IsEmpty()) Error = TEXT("The NPC has no active canonical presence binding."); return false; }
     }
 
+    const FOGEntityId SubjectId = Placed ? Placed->CanonicalSubjectId : SubjectPresence.EntityId;
     FOGWorldPresenceRecord ObserverPresence;
     if (!Store->TryReadWorldPresence(Observer, bFound, ObserverPresence, Error) || !bFound ||
+        !IsNarrativePresenceAt(SubjectPresence, SubjectId, Tick) ||
+        !IsNarrativePresenceAt(ObserverPresence, Observer, Tick) ||
         ObserverPresence.LocationId != SubjectPresence.LocationId)
-    { if (Error.IsEmpty()) Error = TEXT("Canonical participants do not share a location."); return false; }
+    { if (Error.IsEmpty()) Error = TEXT("Canonical participants do not share a causally established location."); return false; }
+
+    FOGLocationRecord Location;
+    if (!Store->TryReadLocation(SubjectPresence.LocationId, bFound, Location, Error)) return false;
+    if (!bFound || !Location.bPhysicallyAccessible)
+    { Error = TEXT("The shared canonical Location is not physically accessible."); return false; }
 
     Out.RulerId = Ruler->BoundRulerId;
     Out.InteractorEntityId = Observer;
-    Out.SubjectId = Placed ? Placed->CanonicalSubjectId : SubjectPresence.EntityId;
+    Out.SubjectId = SubjectId;
     Out.LocationId = SubjectPresence.LocationId;
     return true;
 }
@@ -201,7 +224,8 @@ bool UOGNarrativeSessionSubsystem::ResolveRuntime(UOGGameCoreSubsystem*& Core, I
         bool bPresenceFound = false;
         FOGWorldPresenceRecord Presence;
         if (!Store->TryReadWorldPresence(Context.InteractorEntityId, bPresenceFound, Presence, Error)) return false;
-        if (bPresenceFound) Context.LocationId = Presence.LocationId;
+        if (bPresenceFound && IsNarrativePresenceAt(Presence, Context.InteractorEntityId, Core->GetCanonicalWorldTick()))
+            Context.LocationId = Presence.LocationId;
     }
     if (!FOGNarrativeCatalog::LoadInstalled(Catalog, Error)) return false;
     return true;

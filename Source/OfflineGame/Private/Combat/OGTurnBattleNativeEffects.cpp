@@ -34,8 +34,15 @@ bool FOGTurnBattle::RegisterNativeEffect(const FOGNativeEffectDefinition& Defini
 }
 FOGCombatStats FOGTurnBattle::GetNativeEffectiveStats(const FOGEntityId& UnitId) const
 {
+    int64 Speed=0;
+    return GetNativeEffectiveStatsWithSpeed(UnitId,Speed);
+}
+FOGCombatStats FOGTurnBattle::GetNativeEffectiveStatsWithSpeed(const FOGEntityId& UnitId,int64& OutSpeed) const
+{
+    OutSpeed=0;
     const auto* Unit=FindUnit(UnitId); if (!Unit) return FOGCombatStats();
     auto Result=Unit->Stats;
+    OutSpeed=Result.Speed;
     struct FContribution { int64 Flat=0,Multiplier=0; };
     TMap<EOGNativeEffectStat,FContribution> Contributions;
     for (const auto& Instance:Unit->NativeEffects)
@@ -66,7 +73,9 @@ FOGCombatStats FOGTurnBattle::GetNativeEffectiveStats(const FOGEntityId& UnitId)
         case EOGNativeEffectStat::Defense:
             Result.Defense=FOGLargeNumber::Add(FOGLargeNumber::ScaleByBasisPoints(Result.Defense,Multiplier),
                 FOGLargeNumber::FromInt64(Pair.Value.Flat)); break;
-        case EOGNativeEffectStat::Speed: Result.Speed=Integer(Result.Speed); break;
+        case EOGNativeEffectStat::Speed:
+            OutSpeed=OGStackedEffectArithmetic::ResolveRateWide(Result.Speed,Multiplier,Pair.Value.Flat);
+            Result.Speed=static_cast<int32>(FMath::Min<int64>(MAX_int32,OutSpeed)); break;
         case EOGNativeEffectStat::CritRate: Result.CritRateBps=Integer(Result.CritRateBps); break;
         case EOGNativeEffectStat::CritDamage: Result.CritDamageBonusBps=Integer(Result.CritDamageBonusBps); break;
         case EOGNativeEffectStat::CritRateResistance: Result.CritRateResistanceBps=Integer(Result.CritRateResistanceBps); break;
@@ -85,9 +94,13 @@ FOGCombatStats FOGTurnBattle::GetNativeEffectiveStats(const FOGEntityId& UnitId)
 }
 bool FOGTurnBattle::NativeEffectActionDelay(const FOGCombatUnitState& Source,int64 Delay,int64& OutDelay,FString& Error) const
 {
-    const int32 Base=Source.Stats.Speed,Effective=FMath::Max(1,GetNativeEffectiveStats(Source.UnitEntityId).Speed);
-    if (Base<=0 || Effective<=0 || Base==Effective) { OutDelay=Delay; return true; }
-    if (!OGCheckedCombatClock::TryScaleDelay(Delay,Base,Effective,OutDelay))
+    const int32 Base=Source.Stats.Speed;
+    if (Base<=0) { OutDelay=Delay; return true; }
+    int64 Effective=0;
+    GetNativeEffectiveStatsWithSpeed(Source.UnitEntityId,Effective);
+    Effective=FMath::Max<int64>(1,Effective);
+    if (Base==Effective) { OutDelay=Delay; return true; }
+    if (!OGCheckedCombatClock::TryScaleDelayWide(Delay,Base,Effective,OutDelay))
     { Error=TEXT("Effective action delay exceeds the current Turn representation."); return false; }
     return true;
 }

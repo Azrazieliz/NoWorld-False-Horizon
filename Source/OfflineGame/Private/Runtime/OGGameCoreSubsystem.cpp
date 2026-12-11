@@ -1497,13 +1497,22 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     if (!WorldStore->TryGetActiveTransactionReadStamp(OpeningStamp) || OpeningStamp.TransactionDepth!=1 ||
         OpeningStamp.DatabaseEpoch!=AdmissionStamp.DatabaseEpoch || OpeningStamp.LocalChanges!=AdmissionStamp.LocalChanges)
     { OutError=TEXT("The opening transaction does not match the admitted state."); return RollbackOpening(); }
+    TSharedPtr<FJsonObject> SetupReferences;
+    if (RequestedMode==EOGCombatExecutionMode::Turn && DevelopedState.EncounterDefinitionId.IsValid())
+    {
+        FString PackageClosure,SourceClosure,SetupError;
+        if (EncodeEncounterDefinitionClosure(CandidateConsumers,PackageClosure,SetupError) &&
+            EncodeEncounterDefinitionSources(CandidateConsumers,SourceClosure,SetupError))
+            SetupReferences=FOGCombatActionJournal::CaptureTurnOpeningSetupReferences(*WorldStore,
+                DevelopedState,RulerId,GetPlayerTurnTactics(),PackageClosure,SourceClosure);
+    }
     {
         TGuardValue<bool> Evaluation(bEvaluatingCanonicalCombatTransaction,true);
         if (!Candidate->ResolveNativeOpeningReactions(OutError)) return RollbackOpening();
     }
     FOGWorldEvent OpeningEvent;
     if (!FOGCombatActionJournal::BuildEncounterStartedEvent(DevelopedState,Candidate->GetState(),
-        Candidate->GetLastNativeReactions(),RulerId,GetCanonicalWorldTick(),OpeningEvent,OutError)) return RollbackOpening();
+        Candidate->GetLastNativeReactions(),RulerId,GetCanonicalWorldTick(),OpeningEvent,OutError,SetupReferences)) return RollbackOpening();
     FOGNativeBattleOutcome OpeningOutcome;
     if (!AttachCanonicalCombatEvidence(*Candidate,0,OpeningEvent,OutError) ||
         !WorldStore->AppendWorldEvent(OpeningEvent,OutError) ||

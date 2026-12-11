@@ -63,6 +63,8 @@ struct OFFLINEGAME_API FOGPlayerTurnTactics
     void CollectRules(const TArray<FOGEntityId>& Team, const TArray<FOGNativeBattleCommand>& Commands,
         TArray<FOGPlayerTurnRule>& Out) const;
 
+    /** Exact relevant policy references in the same team/global order as Auto. */
+    TSharedRef<class FJsonObject> EncodeApplicableRules(const TArray<FOGEntityId>& Team) const;
     static bool Read(const FString& Preset, FOGPlayerTurnTactics& Out);
     /** Preserve unrelated preferences and refuse to overwrite a library revised since it was displayed. */
     static bool Save(const FOGPlayerTurnTactics& Displayed, const FOGPlayerTurnTactics& Replacement,
@@ -72,4 +74,8 @@ struct OFFLINEGAME_API FOGPlayerTurnTactics
     {
         return Preset == Other.Preset && PlaybackRate == Other.PlaybackRate && Policies == Other.Policies;
     }
+
+private:
+    void ApplicablePolicies(const TArray<FOGEntityId>& Team,
+        TFunctionRef<void(const FOGPlayerTurnPolicy&)> Visit) const;
 };

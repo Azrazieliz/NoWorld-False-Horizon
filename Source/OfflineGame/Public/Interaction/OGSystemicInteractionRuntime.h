@@ -218,7 +218,7 @@ private:
     };
     const FOGInteractionActionNode* FindNode(FName Id) const;
     bool RefreshCharacters(FString&);
-    bool SolveStaging(const FVector&, const FOGInteractionActionNode*, FString&);
+    bool SolveStaging(const FVector&, const FOGInteractionActionNode*, FString&, bool bPreferAuthoredAnchor = true);
     bool StartNode(FName, FString&);
     bool CommitEvent(FName Type, FName Reason, int64 Tick,
         const FOGInteractionAuthoredConsequences* Consequences, FString&);

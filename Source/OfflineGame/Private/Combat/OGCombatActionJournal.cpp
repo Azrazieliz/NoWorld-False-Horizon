@@ -1,4 +1,5 @@
 #include "Combat/OGCombatActionJournal.h"
+#include "Combat/OGPlayerTurnTactics.h"
 #include "Persistence/OGWorldStore.h"
 #include "Misc/LexFromString.h"
 
@@ -378,8 +379,79 @@ FOGEntityId FOGCombatActionJournal::EncounterRecoveryRecordId(const FOGEntityId&
     return FOGEntityId(Id);
 }
 
+TSharedPtr<FJsonObject> FOGCombatActionJournal::CaptureTurnOpeningSetupReferences(IOGWorldStore& Store,
+    const FOGTurnBattleState& State,const FOGEntityId& Ruler,const FOGPlayerTurnTactics& Tactics,
+    const FString& DefinitionPackageClosure,const FString& DefinitionSourceClosure)
+{
+    if (!Store.IsWriteTransactionActive() || State.ExecutionMode!=EOGCombatExecutionMode::Turn ||
+        !State.EncounterDefinitionId.IsValid() || !Ruler.IsValid() ||
+        DefinitionPackageClosure.IsEmpty() || DefinitionSourceClosure.IsEmpty()) return nullptr;
+
+    FString Error;
+    TOptional<int32> TeamIndex;
+    TArray<const FOGCombatUnitState*> Owned;
+    for (const auto& Unit:State.Units)
+    {
+        if (Unit.UnitEntityId!=Ruler)
+        {
+            FOGCharacterManifestationRecord Copy; bool bFound=false;
+            if (!Store.TryReadCharacterManifestation(Unit.UnitEntityId,bFound,Copy,Error)) return nullptr;
+            if (!bFound || Copy.OwningRulerId!=Ruler) continue;
+            if (!Copy.IsLiveLifecycle() || Copy.IdentityId!=Unit.IdentityId ||
+                Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm) return nullptr;
+        }
+        if (!Unit.IdentityId.IsValid() || !Unit.SkillSet.CurrentForm.IsValid() ||
+            (TeamIndex.IsSet() && TeamIndex.GetValue()!=Unit.TeamIndex)) return nullptr;
+        TeamIndex=Unit.TeamIndex;
+        Owned.Add(&Unit);
+    }
+    if (Owned.IsEmpty()) return nullptr;
+    Owned.Sort([](const auto& A,const auto& B){return A.UnitEntityId.ToString()<B.UnitEntityId.ToString();});
+    TArray<FOGEntityId> TeamIds;
+    TArray<TSharedPtr<FJsonValue>> Participants;
+    for (const auto* Unit:Owned)
+    {
+        TeamIds.Add(Unit->UnitEntityId);
+        auto Participant=MakeShared<FJsonObject>();
+        Participant->SetStringField(TEXT("unit_id"),Unit->UnitEntityId.ToString());
+        Participant->SetStringField(TEXT("identity_id"),Unit->IdentityId.ToString());
+        Participant->SetStringField(TEXT("version_id"),Unit->SkillSet.CurrentForm.ToString());
+        TArray<FOGEquipmentBindingRecord> Bindings;
+        if (!Store.ListEquipmentBindings(Unit->UnitEntityId,Bindings,Error)) return nullptr;
+        Bindings.Sort([](const auto& A,const auto& B){return A.SlotId.ToString()<B.SlotId.ToString();});
+        TArray<TSharedPtr<FJsonValue>> Equipment;
+        for (const auto& Binding:Bindings)
+        {
+            FOGItemInstanceRecord Item; bool bFound=false;
+            if (Binding.WearerEntityId!=Unit->UnitEntityId || !Binding.SlotId.IsValid() ||
+                !Store.TryReadItemInstance(Binding.ItemId,bFound,Item,Error) || !bFound ||
+                !Item.DefinitionId.IsValid() ||
+                (Item.OwnerEntityId!=Ruler && Item.OwnerEntityId!=Unit->UnitEntityId)) return nullptr;
+            auto Row=MakeShared<FJsonObject>();
+            Row->SetStringField(TEXT("slot_id"),Binding.SlotId.ToString());
+            Row->SetStringField(TEXT("item_id"),Binding.ItemId.ToString());
+            Row->SetStringField(TEXT("definition_id"),Item.DefinitionId.ToString());
+            Row->SetStringField(TEXT("rank_id"),Item.CurrentRankId.ToString());
+            Row->SetStringField(TEXT("quality_id"),Item.QualityId.ToString());
+            Equipment.Add(MakeShared<FJsonValueObject>(Row));
+        }
+        Participant->SetArrayField(TEXT("equipment"),MoveTemp(Equipment));
+        Participants.Add(MakeShared<FJsonValueObject>(Participant));
+    }
+    auto Proof=MakeShared<FJsonObject>();
+    Proof->SetStringField(TEXT("schema"),TEXT("noworld.turn_opening_setup_references.v1"));
+    Proof->SetStringField(TEXT("encounter_definition_id"),State.EncounterDefinitionId.ToString());
+    Proof->SetNumberField(TEXT("team_index"),TeamIndex.GetValue());
+    Proof->SetArrayField(TEXT("owned_participants"),MoveTemp(Participants));
+    Proof->SetObjectField(TEXT("effective_tactics"),Tactics.EncodeApplicableRules(TeamIds));
+    Proof->SetStringField(TEXT("definition_package_closure"),DefinitionPackageClosure);
+    Proof->SetStringField(TEXT("definition_source_closure"),DefinitionSourceClosure);
+    return Proof;
+}
+
 bool FOGCombatActionJournal::BuildEncounterStartedEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,
-    const TArray<FOGNativeReactionRecord>& Reactions,const FOGEntityId& Ruler,int64 Tick,FOGWorldEvent& Out,FString& Error)
+    const TArray<FOGNativeReactionRecord>& Reactions,const FOGEntityId& Ruler,int64 Tick,FOGWorldEvent& Out,FString& Error,
+    const TSharedPtr<FJsonObject>& SetupReferences)
 {
     Out=FOGWorldEvent(); Error.Reset();
     if (!Before.BattleId.IsValid() || Before.BattleId!=After.BattleId || !Ruler.IsValid() || Tick<0 ||
@@ -446,6 +518,8 @@ bool FOGCombatActionJournal::BuildEncounterStartedEvent(const FOGTurnBattleState
         Formation.Add(MakeShared<FJsonValueObject>(TeamRow));
     }
     Payload->SetArrayField(TEXT("opening_formation"),MoveTemp(Formation));
+    if (SetupReferences.IsValid())
+        Payload->SetObjectField(TEXT("opening_setup_references"),SetupReferences);
     if (Before.ExecutionMode==EOGCombatExecutionMode::Turn && After.ExecutionMode==EOGCombatExecutionMode::Turn)
         Payload->SetStringField(TEXT("opening_ordinary_turns_exact"),LexToString(Before.ResolvedOrdinaryTurns));
     TArray<TSharedPtr<FJsonValue>> CommandSlots;

@@ -148,10 +148,33 @@ void FOGPlayerTurnTactics::CollectRules(const TArray<FOGEntityId>& Team,
             if (Commands.ContainsByPredicate([&](const FOGNativeBattleCommand& Candidate) { return Rule.Matches(Candidate); }))
                 Out.Add(Rule);
     };
+    ApplicablePolicies(Team,AppendCompatible);
+}
+
+void FOGPlayerTurnTactics::ApplicablePolicies(const TArray<FOGEntityId>& Team,
+    TFunctionRef<void(const FOGPlayerTurnPolicy&)> Visit) const
+{
     for (const FOGPlayerTurnPolicy& Policy : Policies)
-        if (!Policy.Team.IsEmpty() && Policy.Team == Team) AppendCompatible(Policy);
+        if (!Policy.Team.IsEmpty() && Policy.Team == Team) Visit(Policy);
     for (const FOGPlayerTurnPolicy& Policy : Policies)
-        if (Policy.Team.IsEmpty()) AppendCompatible(Policy);
+        if (Policy.Team.IsEmpty()) Visit(Policy);
+}
+
+TSharedRef<FJsonObject> FOGPlayerTurnTactics::EncodeApplicableRules(const TArray<FOGEntityId>& Team) const
+{
+    auto Result=MakeShared<FJsonObject>();
+    Result->SetNumberField(TEXT("preset"),static_cast<uint8>(Preset));
+    TArray<TSharedPtr<FJsonValue>> Ordered;
+    ApplicablePolicies(Team,[&](const FOGPlayerTurnPolicy& Policy)
+    {
+        auto Row=MakeShared<FJsonObject>();
+        Row->SetStringField(TEXT("policy_id"),Policy.Id.ToString(EGuidFormats::DigitsWithHyphensLower));
+        Row->SetBoolField(TEXT("team_specific"),!Policy.Team.IsEmpty());
+        Row->SetArrayField(TEXT("rules"),EncodeRules(Policy.Rules));
+        Ordered.Add(MakeShared<FJsonValueObject>(Row));
+    });
+    Result->SetArrayField(TEXT("applicable_policies"),MoveTemp(Ordered));
+    return Result;
 }
 
 bool FOGPlayerTurnTactics::Read(const FString& Preset, FOGPlayerTurnTactics& Out)

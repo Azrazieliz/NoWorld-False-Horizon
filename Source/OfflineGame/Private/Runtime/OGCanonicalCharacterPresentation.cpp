@@ -53,7 +53,8 @@ UOGCanonicalCharacterPresentation::UOGCanonicalCharacterPresentation()
 bool UOGCanonicalCharacterPresentation::BindRig(const FOGFoundationCharacterContext& InContext,
     USkeletalMeshComponent* Mesh, FName RigFamily, FString& Error)
 {
-    if (!IsValid(Mesh) || Mesh->GetOwner() != GetOwner() || !InContext.EntityId.IsValid())
+    if (bRefreshingCanonicalProjection || !IsValid(Mesh) ||
+        Mesh->GetOwner() != GetOwner() || !InContext.EntityId.IsValid())
     {
         Error = TEXT("Character presentation requires its owner's actual rig and canonical entity.");
         return false;
@@ -145,28 +146,36 @@ bool UOGCanonicalCharacterPresentation::Refresh(const FOGFoundationCharacterCont
 bool UOGCanonicalCharacterPresentation::RefreshFromCanonicalStore(const FOGFoundationCharacterContext& InContext,
     IOGWorldStore& Store, FOGOptionalPackageHost* Host, FString& Error)
 {
-    if (!IsValid(BoundMesh) || !Store.IsOpen())
-    { Error = TEXT("Canonical character store or bound rig unavailable; current visuals retained."); return false; }
+    if (bRefreshingCanonicalProjection || !IsValid(BoundMesh) || !Store.IsOpen() || Store.IsWriteTransactionActive())
+    { Error = TEXT("Presentation refresh needs a live rig and non-reentrant committed character state."); return false; }
+    TGuardValue<bool> Refreshing(bRefreshingCanonicalProjection, true);
+    const TWeakObjectPtr<USkeletalMeshComponent> PreparedMesh = BoundMesh.Get();
+    const bool PreparedPrivacy = bPrivacyPresentation;
+    FOGCanonicalReadStamp Before, After;
+    const bool HasStamp = Store.TryGetCanonicalReadStamp(Before);
     InstallDefaultVisualResolver();
     FOGFoundationCharacterProjection NewProjection;
     if (!FOGFoundationCharacterRuntime(Store).Project(InContext, NewProjection, Error)) return false;
+    if (NewProjection.bHasManifestation && !NewProjection.Manifestation.IsLiveLifecycle())
+    { Error = TEXT("Retained Manifestation history cannot publish an active World body."); return false; }
+    TGuardValue<IOGWorldStore*> ResolverScope(DefaultResolverStore, &Store);
+    TGuardValue<FOGOptionalPackageHost*> ResolverHostScope(DefaultResolverHost, Host);
+    FOGCharacterVisualBinding Binding;
+    FString ResolveError;
+    const bool Resolved = VisualResolver && VisualResolver(NewProjection, PreparedPrivacy, Binding, ResolveError);
+    if (!PreparedMesh.IsValid() || PreparedMesh.Get() != BoundMesh.Get() ||
+        PreparedPrivacy != bPrivacyPresentation || !Store.IsOpen() || Store.IsWriteTransactionActive() ||
+        (HasStamp && (!Store.TryGetCanonicalReadStamp(After) || Before != After)))
+    { Error = TEXT("The canonical character, native rig or Privacy state changed during preparation."); return false; }
+
     Context = NewProjection.Context;
     Projection = MoveTemp(NewProjection);
     bHasProjection = true;
     DeriveVisualState();
     AssetStatus.Reset();
-    TGuardValue<IOGWorldStore*> ResolverScope(DefaultResolverStore, &Store);
-    TGuardValue<FOGOptionalPackageHost*> ResolverHostScope(DefaultResolverHost, Host);
-    if (VisualResolver)
-    {
-        FOGCharacterVisualBinding Binding;
-        FString ResolveError;
-        if (VisualResolver(Projection, bPrivacyPresentation, Binding, ResolveError)) ApplyBinding(Binding, Store, Host);
-        else
-        {
-            AssetStatus = ResolveError.IsEmpty() ? TEXT("No authored visual binding; retaining current rig.") : ResolveError;
-        }
-    }
+    if (Resolved) ApplyBinding(Binding, Store, Host);
+    else if (VisualResolver)
+        AssetStatus = ResolveError.IsEmpty() ? TEXT("No authored visual binding; retaining current rig.") : ResolveError;
     ApplyMaterialState();
     PruneUnusedVisualAssets();
     OnProjectionChanged.Broadcast(Projection, bPrivacyPresentation);

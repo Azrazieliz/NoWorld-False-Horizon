@@ -68,6 +68,22 @@ static void VerifyClocks() {
         assert(OGCheckedCombatClock::TryScaleDelay(delay,numerator,denominator,out)==ok);
         assert(ok ? static_cast<__int128>(out)==expected : out==123); checks+=2;
     };
+    auto wideScale=[&](I delay,int numerator,I denominator){
+        I out=123;
+        const bool valid=delay>0 && numerator>0 && denominator>0;
+        const __int128 expected=valid?std::max<__int128>(1,static_cast<__int128>(delay)*numerator/denominator):0;
+        const bool ok=valid && expected<=M;
+        assert(OGCheckedCombatClock::TryScaleDelayWide(delay,numerator,denominator,out)==ok);
+        assert(ok ? static_cast<__int128>(out)==expected : out==123); checks+=2;
+    };
+    for(auto a:edges) for(auto denominator:edges)
+        for(int n:{0,1,100,2147483647}) wideScale(a,n,denominator);
+    wideScale(9007199254740993LL,100,4294967394LL);
+    for(int i=0;i<10000;++i){
+        I denominator=static_cast<I>(rng()&static_cast<std::uint64_t>(M));
+        wideScale(static_cast<I>(rng()&static_cast<std::uint64_t>(M)),
+                  static_cast<int>(rng()%2147483647ULL)+1,denominator);
+    }
     for(auto a:edges)for(auto b:edges)for(auto d:edges)shift(a,b,d);
     int ratios[]={-1,0,1,2,9000,9200,10000,10800,2147483647};
     for(auto a:edges)for(auto n:ratios)for(auto d:ratios)scale(a,n,d);
@@ -211,8 +227,9 @@ static void VerifyStackedEffectArithmetic()
         const auto Factor=std::max<I>(0,Multiplier);
         const auto Exact=static_cast<__int128>(Base)*Factor/10000+Flat;
         const auto Projected=std::min<__int128>(Max,std::max<__int128>(0,Exact));
+        assert(OGStackedEffectArithmetic::ResolveRateWide(Base,Factor,Flat)==std::max<__int128>(0,Exact));
         assert(OGStackedEffectArithmetic::ProjectRate(Base,Factor,Flat)==Projected);
-        ++checks;
+        checks+=2;
     };
     for (S Base:{Min,-100,-1,0,1,100,Max})
         for (I Factor:std::array<I,9>{-10000,0,9999,10000,10001,Max,I(Max)+1,3000010000LL,MaxMultiplier})

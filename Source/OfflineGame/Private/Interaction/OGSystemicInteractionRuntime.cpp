@@ -408,27 +408,43 @@ bool FOGSystemicInteractionRuntime::RefreshCharacters(FString& Error)
     return true;
 }
 
-bool FOGSystemicInteractionRuntime::SolveStaging(const FVector& Preferred, const FOGInteractionActionNode* Node, FString& Error)
+bool FOGSystemicInteractionRuntime::SolveStaging(const FVector& Preferred, const FOGInteractionActionNode* Node, FString& Error, bool bPreferAuthoredAnchor)
 {
     if (Preferred.ContainsNaN()) return FailSystemicInteraction(Error, TEXT("Staging position is not finite."));
     UWorld* World = Entry.World.Get();
     const FName AnchorTag = Node ? Node->EnvironmentAnchorTag : NAME_None;
-    TArray<FTransform> Anchors; Anchors.Add(FTransform(FQuat::Identity, Preferred));
+    constexpr int32 StagingRings=4;
+    constexpr double RingStep=350.0;
+    TArray<FTransform> Anchors, Nearby;
     if (World)
     {
-        TArray<FTransform> Nearby;
         for (TActorIterator<AActor> It(World); It; ++It)
             if (It->ActorHasTag(FName(TEXT("OGInteractionAnchor"))) &&
                 (AnchorTag.IsNone() || It->ActorHasTag(AnchorTag)) && !It->GetActorTransform().ContainsNaN())
                 Nearby.Add(FTransform(It->GetActorQuat(), It->GetActorLocation()));
         Nearby.Sort([Preferred](const FTransform& A, const FTransform& B)
             { return FVector::DistSquared(A.GetLocation(), Preferred) < FVector::DistSquared(B.GetLocation(), Preferred); });
-        Anchors.Append(Nearby);
+    }
+    int32 PreferredCount=0;
+    if (bPreferAuthoredAnchor && !AnchorTag.IsNone())
+    {
+        // Honor an authored nearby environment before a generic placement,
+        // without expanding the established local search or requiring an
+        // optional anchor to be loaded. Explicit user restaging is unchanged.
+        while (PreferredCount<Nearby.Num() &&
+            FVector::DistSquared(Nearby[PreferredCount].GetLocation(),Preferred)<=FMath::Square(StagingRings*RingStep))
+            ++PreferredCount;
+        if (PreferredCount>0) Anchors.Append(Nearby.GetData(), PreferredCount);
+    }
+    Anchors.Add(FTransform(FQuat::Identity, Preferred));
+    for (int32 Index = PreferredCount; Index < Nearby.Num(); ++Index) Anchors.Add(Nearby[Index]);
+    if (World)
+    {
         // Bounded geometry search budget does not bound logical participant arity.
-        for (int32 Ring = 1; Ring <= 4; ++Ring) for (int32 Sector = 0; Sector < 8; ++Sector)
+        for (int32 Ring = 1; Ring <= StagingRings; ++Ring) for (int32 Sector = 0; Sector < 8; ++Sector)
         {
             const double Angle = Sector * UE_DOUBLE_PI / 4.0;
-            Anchors.Add(FTransform(FQuat::Identity, Preferred + FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0) * (Ring * 350.0)));
+            Anchors.Add(FTransform(FQuat::Identity, Preferred + FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0) * (Ring * RingStep)));
         }
     }
     FCollisionQueryParams Params(SCENE_QUERY_STAT(OGInteractionStaging), false);
@@ -515,7 +531,7 @@ bool FOGSystemicInteractionRuntime::Restage(const FVector& Location, FString& Er
 {
     if (!bActive) return FailSystemicInteraction(Error, TEXT("No active interaction."));
     const auto* Node = FindNode(CurrentNode);
-    if (!SolveStaging(Location, Node, Error)) return false;
+    if (!SolveStaging(Location, Node, Error, false)) return false;
     Entry.PreferredLocation = Location;
     for (const auto& Participant : Participants) if (auto* Actor = Participant.Binding.Actor.Get())
         Actor->SetActorTransform(Participant.StagingTransform, false, nullptr, ETeleportType::TeleportPhysics);

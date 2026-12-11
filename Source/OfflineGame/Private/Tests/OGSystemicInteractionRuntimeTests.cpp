@@ -805,7 +805,17 @@ bool FOGInteractionStateEmbodiedPlacementTest::RunTest(const FString& Parameters
     Player->SetActorScale3D(FVector(1.5));
     const auto OriginalPlayer = Player->GetActorTransform(); const auto OriginalFocus = Focus->GetActorTransform();
     F.Entry.World = W.World; F.Entry.Participants[0].Actor = Player; F.Entry.Participants[1].Actor = Focus;
+    AActor* Anchor=W.World->SpawnActor<AActor>();
+    if (!Anchor) return false;
+    auto* Root=NewObject<UBoxComponent>(Anchor);
+    Anchor->AddInstanceComponent(Root); Anchor->SetRootComponent(Root);
+    Root->SetCollisionEnabled(ECollisionEnabled::NoCollision); Root->RegisterComponent();
+    const FVector AnchorPosition(650,200,0);
+    Anchor->SetActorLocation(AnchorPosition);
+    Anchor->Tags.Add(TEXT("OGInteractionAnchor"));
+    Anchor->Tags.Add(TEXT("source_environment"));
     auto Graph = FOGSystemicInteractionRuntime::MakeNeutralDiagnosticGraph();
+    Graph.Nodes[0].EnvironmentAnchorTag=TEXT("source_environment");
     FOGInteractionRolePlacement A; A.Role = TEXT("player");
     FOGInteractionRolePlacement B; B.Role = TEXT("participant");
     B.RelativeToAnchor = FTransform(FRotator(0, 40, 0), FVector(40, 0, 20));
@@ -813,6 +823,12 @@ bool FOGInteractionStateEmbodiedPlacementTest::RunTest(const FString& Parameters
     FOGSystemicInteractionRuntime Runtime(F.Store, F.Ruler);
     if (!TestTrue(TEXT("Nearby floor fits source group atomically"), Runtime.Enter(F.Entry, Graph, 5, F.Error))) return false;
     TestTrue(TEXT("Common floor correction preserves exact source offsets"), (Focus->GetActorLocation() - Player->GetActorLocation()).Equals(FVector(40, 0, 20)));
+    TestTrue(TEXT("Exact tagged environment wins over the generic initial placement"),
+        FVector::DistSquared2D(Player->GetActorLocation(),AnchorPosition)<1.0);
+    const FVector ManualPosition(100,300,0);
+    TestTrue(TEXT("Explicit user restage preserves its requested position priority"),Runtime.Restage(ManualPosition,F.Error)&&
+        FVector::DistSquared2D(Player->GetActorLocation(),ManualPosition)<1.0);
+    Anchor->Tags.Reset();
     TestTrue(TEXT("Canonical actor scale survives staging"), Player->GetActorScale3D().Equals(OriginalPlayer.GetScale3D()));
     const auto StagedPlayer = Player->GetActorTransform(); const auto StagedFocus = Focus->GetActorTransform();
     TestFalse(TEXT("No floor within bounded search fails restaging"), Runtime.Restage(FVector(1000000, 1000000, 0), F.Error));

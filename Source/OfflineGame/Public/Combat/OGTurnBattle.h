@@ -455,6 +455,7 @@ private:
         FOGLargeNumber& Consumed,FString& Error);
     bool AllocateNativeOverhealing(const FOGEntityId& Target,FOGLargeNumber Excess,
         FOGLargeNumber& OverflowHealing,FOGLargeNumber& BarrierGranted,FString& Error);
+    FOGCombatStats GetNativeEffectiveStatsWithSpeed(const FOGEntityId& UnitId,int64& OutSpeed) const;
     bool NativeEffectActionDelay(const FOGCombatUnitState& Source,int64 Delay,int64& OutDelay,FString& Error) const;
     bool bRequireNativeExecutors=false;
     bool TryAdvanceNativeAbilityRevision();
