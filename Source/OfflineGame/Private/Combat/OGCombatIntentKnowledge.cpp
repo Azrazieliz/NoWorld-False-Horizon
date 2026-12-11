@@ -15,6 +15,30 @@ struct FObservedMove
     FName Key, Branch, Mode;
 };
 
+bool ReadMoveChoice(const FString& Resolution,FName& Branch,FName& Mode)
+{
+    FString BranchText,ModeText;
+    if (!Resolution.IsEmpty())
+    {
+        TSharedPtr<FJsonObject> Context;
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Resolution),Context) || !Context)
+            return false;
+        Context->TryGetStringField(TEXT("branch"),BranchText);
+        Context->TryGetStringField(TEXT("mode"),ModeText);
+    }
+    Branch=FName(*BranchText);
+    Mode=FName(*ModeText);
+    return true;
+}
+
+bool ReadMoveScope(const FJsonObject& Json,const FOGCombatUnitState& Source,
+    const TCHAR* IdentityField,const TCHAR* VersionField)
+{
+    FString Identity,Version;
+    return Json.TryGetStringField(IdentityField,Identity) && Identity==Source.IdentityId.ToString() &&
+        Json.TryGetStringField(VersionField,Version) && Version==Source.SkillSet.CurrentForm.ToString();
+}
+
 FObservedMove ReadMove(const FOGCombatUnitState& Source, const FOGResolvedCombatAction& Action)
 {
     FObservedMove Move;
@@ -22,17 +46,7 @@ FObservedMove ReadMove(const FOGCombatUnitState& Source, const FOGResolvedCombat
         Source.UnitEntityId != Action.SourceUnitId)
         return Move;
 
-    FString Branch, Mode;
-    if (!Action.ResolutionJson.IsEmpty())
-    {
-        TSharedPtr<FJsonObject> Context;
-        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Action.ResolutionJson), Context) || !Context)
-            return Move;
-        Context->TryGetStringField(TEXT("branch"), Branch);
-        Context->TryGetStringField(TEXT("mode"), Mode);
-    }
-    Move.Branch = FName(*Branch);
-    Move.Mode = FName(*Mode);
+    if (!ReadMoveChoice(Action.ResolutionJson,Move.Branch,Move.Mode)) return Move;
     const FString ExactMove = Source.IdentityId.ToString() + TEXT("|") + Source.SkillSet.CurrentForm.ToString() +
         TEXT("|") + Action.SkillId.ToString() + TEXT("|") + Branch.ToLower() + TEXT("|") + Mode.ToLower();
     Move.Key = FName(*(TEXT("combat.observed_move.") + FMD5::HashAnsiString(*ExactMove)));
@@ -50,6 +64,45 @@ bool IsPlayerOwned(const IOGWorldStore& Store, const FOGEntityId& Ruler, const F
     bOwned = bFound && Record.OwningRulerId == Ruler;
     return true;
 }
+
+bool CheckObservedMoveReceipt(const IOGWorldStore& Store,const FOGEntityId& Ruler,
+    const FOGCombatUnitState& Source,const FOGContentId& Skill,const FObservedMove& Move,
+    const FOGKnowledgeFactRecord& Fact,bool& Proven,FString& Error)
+{
+    Proven=false;
+    if (Fact.BeliefState!=TEXT("confirmed") || !Fact.SourceEventId.IsValid() || !Fact.SourceEntityId.IsValid() ||
+        Fact.LearnedWorldTick<0 || Fact.UpdatedWorldTick<Fact.LearnedWorldTick ||
+        (Fact.bHasEvidenceWorldTick && Fact.EvidenceWorldTick!=Fact.UpdatedWorldTick)) return true;
+
+    TSharedPtr<FJsonObject> Value;
+    FString Ability,Branch,Mode;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Fact.ValueJson),Value) || !Value ||
+        !ReadMoveScope(*Value,Source,TEXT("identity_id"),TEXT("version_id")) ||
+        !Value->TryGetStringField(TEXT("ability_id"),Ability) || Ability!=Skill.ToString() ||
+        !Value->TryGetStringField(TEXT("branch"),Branch) || FName(*Branch)!=Move.Branch ||
+        !Value->TryGetStringField(TEXT("mode"),Mode) || FName(*Mode)!=Move.Mode) return true;
+
+    bool Found=false;
+    FOGWorldEvent Receipt;
+    if (!Store.TryReadWorldEvent(Fact.SourceEventId,Found,Receipt,Error)) return false;
+    if (!Found || Receipt.EventType!=TEXT("combat.turn_action_resolved") || Receipt.PrimaryEntity!=Ruler ||
+        Receipt.WorldTick!=Fact.UpdatedWorldTick || !Receipt.RelatedEntities.Contains(Fact.SourceEntityId)) return true;
+
+    TSharedPtr<FJsonObject> Payload;
+    FString ReceiptSource,ReceiptSkill,Resolution;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Receipt.PayloadJson),Payload) || !Payload ||
+        !Payload->TryGetStringField(TEXT("source_unit_id"),ReceiptSource) || ReceiptSource!=Fact.SourceEntityId.ToString() ||
+        !Payload->TryGetStringField(TEXT("skill_id"),ReceiptSkill) || ReceiptSkill!=Skill.ToString() ||
+        !Payload->TryGetStringField(TEXT("resolution_json"),Resolution)) return true;
+    // Older exact action receipts carry source and move choice but not separate
+    // identity/version fields; their typed observed fact retains that scope.
+    const bool bHasNewScope=Payload->HasField(TEXT("source_identity_id")) || Payload->HasField(TEXT("source_version_id"));
+    if (bHasNewScope && !ReadMoveScope(*Payload,Source,TEXT("source_identity_id"),TEXT("source_version_id"))) return true;
+    FName WitnessBranch,WitnessMode;
+    Proven=ReadMoveChoice(Resolution,WitnessBranch,WitnessMode) && WitnessBranch==Move.Branch && WitnessMode==Move.Mode;
+    return true;
+}
+
 }
 
 bool OGCombatIntentKnowledge::RecordObservedAction(IOGWorldStore& Store, const FOGTurnBattleState& Before,
@@ -77,7 +130,12 @@ bool OGCombatIntentKnowledge::RecordObservedAction(IOGWorldStore& Store, const F
     FOGKnowledgeFactRecord Fact;
     bool bFound = false;
     if (!Store.TryReadKnowledgeFact(Ruler, Move.Key, FOGEntityId(), bFound, Fact, Error)) return false;
-    if (bFound && Fact.BeliefState == TEXT("confirmed") && Fact.SourceEventId.IsValid()) return true;
+    if (bFound)
+    {
+        bool bProven=false;
+        if (!CheckObservedMoveReceipt(Store,Ruler,*Source,Action.SkillId,Move,Fact,bProven,Error)) return false;
+        if (bProven || Fact.UpdatedWorldTick>Event.WorldTick) return true;
+    }
     auto Value = MakeShared<FJsonObject>();
     Value->SetStringField(TEXT("identity_id"), Source->IdentityId.ToString());
     Value->SetStringField(TEXT("version_id"), Source->SkillSet.CurrentForm.ToString());
@@ -110,8 +168,9 @@ FString OGCombatIntentKnowledge::ReadKnownIntent(const IOGWorldStore& Store, con
     FOGKnowledgeFactRecord Fact;
     FString Error;
     bool bFound = false;
-    if (!Store.TryReadKnowledgeFact(Ruler, Move.Key, FOGEntityId(), bFound, Fact, Error) ||
-        !bFound || Fact.BeliefState != TEXT("confirmed") || !Fact.SourceEventId.IsValid())
+    bool bProven=false;
+    if (!Store.TryReadKnowledgeFact(Ruler, Move.Key, FOGEntityId(), bFound, Fact, Error) || !bFound ||
+        !CheckObservedMoveReceipt(Store,Ruler,Source,Action.SkillId,Move,Fact,bProven,Error) || !bProven)
         return FString();
 
     FOGNativeBattleCommandSet Set;

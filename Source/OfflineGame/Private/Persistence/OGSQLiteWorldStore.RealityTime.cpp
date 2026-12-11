@@ -728,34 +728,30 @@ bool FOGSQLiteWorldStore::UpsertJunction(
         (Junction.bHasOpenedWorldTick &&
          Junction.OpenedWorldTick < 0) ||
         (Junction.bHasClosedWorldTick &&
-         Junction.ClosedWorldTick < 0))
+         Junction.ClosedWorldTick < 0) ||
+        (Junction.bHasOpenedWorldTick && Junction.bHasClosedWorldTick &&
+         Junction.ClosedWorldTick < Junction.OpenedWorldTick))
     {
         OutError =
             TEXT("Junction record is invalid.");
         return false;
     }
 
-    const bool bOwnTransaction =
-        !bTransactionActive;
-    if (bOwnTransaction &&
-        !BeginTransaction(OutError))
+    if (!BeginTransaction(OutError))
     {
         return false;
     }
 
-    auto Fail =
-        [this, bOwnTransaction, &OutError](
-            const FString& Error)
+    auto Fail = [this, &OutError](const FString& Error)
+    {
+        OutError = Error;
+        FString RollbackError;
+        if (!RollbackTransaction(RollbackError))
         {
-            OutError = Error;
-            if (bOwnTransaction)
-            {
-                FString RollbackError;
-                RollbackTransaction(
-                    RollbackError);
-            }
-            return false;
-        };
+            OutError += TEXT(" | Rollback error: ") + RollbackError;
+        }
+        return false;
+    };
 
     FString Error;
     if (!UpsertEntity(
@@ -781,7 +777,9 @@ bool FOGSQLiteWorldStore::UpsertJunction(
         "stability_bps = excluded.stability_bps, "
         "opened_world_tick = excluded.opened_world_tick, "
         "closed_world_tick = excluded.closed_world_tick, "
-        "requirements_json = excluded.requirements_json;";
+        "requirements_json = excluded.requirements_json "
+        "WHERE max(coalesce(excluded.opened_world_tick,-1),coalesce(excluded.closed_world_tick,-1)) "
+        ">= max(coalesce(junctions.opened_world_tick,-1),coalesce(junctions.closed_world_tick,-1));";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -838,6 +836,7 @@ bool FOGSQLiteWorldStore::UpsertJunction(
         bSucceeded
             ? FString()
             : LastError(TEXT("Upsert Junction"));
+    const bool bApplied = bSucceeded && sqlite3_changes(Database) == 1;
     sqlite3_finalize(Statement);
 
     if (!bSucceeded)
@@ -845,13 +844,14 @@ bool FOGSQLiteWorldStore::UpsertJunction(
         return Fail(SqlError);
     }
 
-    if (bOwnTransaction &&
-        !CommitTransaction(OutError))
+    if (!bApplied)
     {
-        FString RollbackError;
-        RollbackTransaction(
-            RollbackError);
-        return false;
+        return Fail(TEXT("Junction write predates a retained transition."));
+    }
+
+    if (!CommitTransaction(OutError))
+    {
+        return Fail(FString(OutError));
     }
 
     return true;

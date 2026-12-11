@@ -77,7 +77,19 @@ public:
         FOGEntityId& OutTerritoryId,
         FString& OutError);
 
+    // Use this for a physical return route; the exact published Location
+    // must independently prove first anchoring. Existing anchors are retained.
+    bool AnchorManifestationAtWorldLocation(
+        const FOGEntityId& RulerId, const FOGEntityId& ManifestationId,
+        const FOGEntityId& LocationId, int64 WorldTick,
+        FOGEntityId& OutTerritoryId, FString& OutError);
+
 private:
+    bool AnchorManifestation(
+        const FOGEntityId& RulerId, const FOGEntityId& ManifestationId,
+        const FOGEntityId* PhysicalLocationId, int64 WorldTick,
+        FOGEntityId& OutTerritoryId, FString& OutError);
+
     static bool IsEffectiveState(FName ControlState);
 
     IOGWorldStore& Store;

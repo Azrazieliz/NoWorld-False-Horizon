@@ -679,18 +679,30 @@ bool FOGGachaAccessGateAndManifestationAnchorTest::RunTest(
     FOGTerritoryControlService Control(
         Store);
     FOGEntityId AnchoredTerritoryId;
+    TestFalse(TEXT("Physical route cannot use a preferred Territory without current Ruler presence"),
+        Control.AnchorManifestationAtWorldLocation(RulerId, Pull.ManifestationId, LocationId, 4, AnchoredTerritoryId, Error));
+    const FOGEntityId PhysicalLocationId = FOGEntityId::NewId(), PhysicalTerritoryId = FOGEntityId::NewId();
+    if (!PersistLocationAndTerritory(Store, PhysicalLocationId, PhysicalTerritoryId, RulerId, false, Error) ||
+        !Store.UpsertTerritoryClaim(MakeEffectiveClaim(FOGEntityId::NewId(), PhysicalTerritoryId, RulerId, 0, 10000), 0, Error))
+        return false;
+    FOGLocationTerritoryRecord Membership;
+    Membership.LocationId = PhysicalLocationId; Membership.TerritoryId = PhysicalTerritoryId;
+    FOGWorldPresenceRecord Presence;
+    Presence.EntityId = RulerId; Presence.LocationId = PhysicalLocationId;
+    Presence.UpdatedWorldTick = 4;
+    Presence.MovementContext = TEXT("world");
+    if (!Store.UpsertWorldPresence(Presence, Error)) return false;
+    TestFalse(TEXT("Unmapped physical Location cannot anchor to a preferred remote Territory"),
+        Control.AnchorManifestationAtWorldLocation(RulerId, Pull.ManifestationId, PhysicalLocationId, 4, AnchoredTerritoryId, Error));
+    if (!Store.UpsertLocationTerritory(Membership, Error)) return false;
+    TestFalse(TEXT("Stale presence cannot establish a first anchor"),
+        Control.AnchorManifestationAtWorldLocation(RulerId, Pull.ManifestationId, PhysicalLocationId, 5, AnchoredTerritoryId, Error));
+    TestTrue(TEXT("Current physical membership establishes first anchor even when another holding is preferred"),
+        Control.AnchorManifestationAtWorldLocation(RulerId, Pull.ManifestationId, PhysicalLocationId, 4, AnchoredTerritoryId, Error));
     TestTrue(
-        TEXT("Explicit roster anchoring succeeds in controlled Territory"),
-        Control.AnchorManifestationForWorldMode(
-            RulerId,
-            Pull.ManifestationId,
-            4,
-            AnchoredTerritoryId,
-            Error));
-    TestTrue(
-        TEXT("Explicit roster anchoring selects effective main Territory"),
+        TEXT("Explicit roster anchoring selects effective physical Territory"),
         AnchoredTerritoryId ==
-            TerritoryId);
+            PhysicalTerritoryId);
 
     bManifestationFound = false;
     Manifestation = FOGCharacterManifestationRecord();
@@ -705,7 +717,7 @@ bool FOGGachaAccessGateAndManifestationAnchorTest::RunTest(
         TEXT("Explicit first anchor is persisted"),
         bManifestationFound &&
         Manifestation.WorldModeAnchorTerritoryId ==
-            TerritoryId);
+            PhysicalTerritoryId);
     TestEqual(
         TEXT("Anchor tick matches explicit roster anchoring tick"),
         Manifestation.WorldModeAnchorTick,

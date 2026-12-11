@@ -51,6 +51,11 @@ struct OFFLINEGAME_API FOGLargeNumber
     static bool TryCompareIntegerScaled(const FOGLargeNumber& A,int64 AScale,
         const FOGLargeNumber& B,int64 BScale,int32& Out);
 
+    /** Compare A*B with C*D over exact retained digits, without rounding or
+     * storing either product. Malformed input leaves Out unchanged. */
+    static bool TryCompareProductsExact(const FOGLargeNumber& A,const FOGLargeNumber& B,
+        const FOGLargeNumber& C,const FOGLargeNumber& D,int32& Out);
+
     /** Exact state is retained only when it cannot be expressed by the original
      * scientific projection. This is the same value, not a second HP authority.
      * Assets and formula results retain the existing nine-digit precision. */

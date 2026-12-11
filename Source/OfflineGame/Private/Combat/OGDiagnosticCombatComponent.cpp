@@ -537,7 +537,7 @@ bool UOGDiagnosticCombatComponent::DeployManifestation(const FOGEntityId& Copy, 
     const int32 Kit = Manifestation.IdentityId == FOGContentId(TEXT("diagnostic:identity.kit_1")) ? 1 :
         Manifestation.IdentityId == FOGContentId(TEXT("diagnostic:identity.kit_2")) ? 2 : INDEX_NONE;
     if (Kit == INDEX_NONE) { Error = TEXT("Selected copy has no installed diagnostic kit definition."); return false; }
-    int64 Tick; if (!ReadTick(Tick, Error)) return false;
+    const int64 Tick = Presence.UpdatedWorldTick;
     FOGTerritoryControlService Territory(*Store); FOGEntityId Anchor;
     FOGCombatUnitState Unit = OGDiagnosticContent::MakeUnit(Copy, Kit);
     // Re-selecting an already deployed copy preserves its existing HP/state.
@@ -548,7 +548,7 @@ bool UOGDiagnosticCombatComponent::DeployManifestation(const FOGEntityId& Copy, 
     { Error = TEXT("Choose companion slot 1 or 2."); return false; }
     Candidate[CompanionSlot] = Unit;
     if (!FOGActionCombatAdapter::ValidateSwitchParty(Candidate, Error)) return false;
-    if (!Territory.AnchorManifestationForWorldMode(GetRulerId(), Copy, Tick, Anchor, Error)) return false;
+    if (!Territory.AnchorManifestationAtWorldLocation(GetRulerId(), Copy, Presence.LocationId, Tick, Anchor, Error)) return false;
     if (!GetParty()->AssignResolvedCompanion(CompanionSlot, Unit, Error)) return false;
     Energy.FindOrAdd(Copy) = FMath::Clamp(Energy.FindRef(Copy), 0, 100);
     if (!Qte.Configure(*GetParty(), Error)) return false;

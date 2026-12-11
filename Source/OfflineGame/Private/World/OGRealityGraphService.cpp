@@ -2,8 +2,18 @@
 
 #include "Dom/JsonObject.h"
 #include "Events/OGWorldEvent.h"
+#include "Misc/ScopeExit.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
+
+namespace
+{
+bool IsBeforeJunctionTransition(const FOGJunctionRecord& Junction, int64 WorldTick)
+{
+    return (Junction.bHasOpenedWorldTick && Junction.OpenedWorldTick > WorldTick) ||
+        (Junction.bHasClosedWorldTick && Junction.ClosedWorldTick > WorldTick);
+}
+}
 
 bool FOGRealityGraphService::SaveRealityNode(
     const FOGRealityNodeRecord& Reality,
@@ -284,6 +294,25 @@ bool FOGRealityGraphService::OpenJunction(
         return false;
     }
 
+    if (!Store.BeginTransaction(OutError))
+    {
+        return false;
+    }
+    bool bCommitted = false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString RollbackError;
+            Store.RollbackTransaction(RollbackError);
+        }
+    };
+    auto Commit = [&]()
+    {
+        bCommitted = Store.CommitTransaction(OutError);
+        return bCommitted;
+    };
+
     bool bFound = false;
     FOGJunctionRecord Junction;
     if (!Store.TryReadJunction(
@@ -302,10 +331,16 @@ bool FOGRealityGraphService::OpenJunction(
         return false;
     }
 
+    if (IsBeforeJunctionTransition(Junction, WorldTick))
+    {
+        OutError = TEXT("Junction command predates a retained transition.");
+        return false;
+    }
+
     if (Junction.State ==
         FName(TEXT("open")))
     {
-        return true;
+        return Commit();
     }
 
     Junction.State =
@@ -318,20 +353,11 @@ bool FOGRealityGraphService::OpenJunction(
         false;
     Junction.ClosedWorldTick = 0;
 
-    if (!Store.BeginTransaction(
-            OutError))
-    {
-        return false;
-    }
-
     if (!Store.UpsertJunction(
             Junction,
             WorldTick,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
@@ -355,22 +381,10 @@ bool FOGRealityGraphService::OpenJunction(
             Event,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
-    if (!Store.CommitTransaction(
-            OutError))
-    {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
-        return false;
-    }
-
-    return true;
+    return Commit();
 }
 
 bool FOGRealityGraphService::CloseJunction(
@@ -390,6 +404,25 @@ bool FOGRealityGraphService::CloseJunction(
         return false;
     }
 
+    if (!Store.BeginTransaction(OutError))
+    {
+        return false;
+    }
+    bool bCommitted = false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString RollbackError;
+            Store.RollbackTransaction(RollbackError);
+        }
+    };
+    auto Commit = [&]()
+    {
+        bCommitted = Store.CommitTransaction(OutError);
+        return bCommitted;
+    };
+
     bool bFound = false;
     FOGJunctionRecord Junction;
     if (!Store.TryReadJunction(
@@ -408,6 +441,17 @@ bool FOGRealityGraphService::CloseJunction(
         return false;
     }
 
+    if (IsBeforeJunctionTransition(Junction, WorldTick))
+    {
+        OutError = TEXT("Junction command predates a retained transition.");
+        return false;
+    }
+
+    if (Junction.State == FName(TEXT("closed")) && Junction.bHasClosedWorldTick)
+    {
+        return Commit();
+    }
+
     Junction.State =
         FName(TEXT("closed"));
     Junction.bHasClosedWorldTick =
@@ -415,20 +459,11 @@ bool FOGRealityGraphService::CloseJunction(
     Junction.ClosedWorldTick =
         WorldTick;
 
-    if (!Store.BeginTransaction(
-            OutError))
-    {
-        return false;
-    }
-
     if (!Store.UpsertJunction(
             Junction,
             WorldTick,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
@@ -451,20 +486,8 @@ bool FOGRealityGraphService::CloseJunction(
             Event,
             OutError))
     {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
         return false;
     }
 
-    if (!Store.CommitTransaction(
-            OutError))
-    {
-        FString RollbackError;
-        Store.RollbackTransaction(
-            RollbackError);
-        return false;
-    }
-
-    return true;
+    return Commit();
 }

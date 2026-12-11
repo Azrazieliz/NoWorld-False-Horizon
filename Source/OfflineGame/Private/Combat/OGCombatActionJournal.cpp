@@ -221,6 +221,15 @@ bool BuildNativeTurnEvent(const FOGTurnBattleState& Before,const FOGTurnBattleSt
     AddOutcomeState(After,Payload);
     Payload->SetStringField(TEXT("action_id"), Action.ActionId.ToString());
     Payload->SetStringField(TEXT("source_unit_id"), Action.SourceUnitId.ToString());
+    if (!bRulerCommand)
+    {
+        const auto* Source=FindUnit(Before,Action.SourceUnitId);
+        if (Source->IdentityId.IsValid() && Source->SkillSet.CurrentForm.IsValid())
+        {
+            Payload->SetStringField(TEXT("source_identity_id"),Source->IdentityId.ToString());
+            Payload->SetStringField(TEXT("source_version_id"),Source->SkillSet.CurrentForm.ToString());
+        }
+    }
     Payload->SetStringField(TEXT("skill_id"), Action.SkillId.ToString());
     Payload->SetStringField(TEXT("action_delay"), LexToString(Action.ActionDelay));
     Payload->SetNumberField(TEXT("interrupt_priority"),

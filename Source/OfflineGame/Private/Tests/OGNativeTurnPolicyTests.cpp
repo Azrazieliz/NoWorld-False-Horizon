@@ -49,6 +49,28 @@ bool FOGNativeTurnPolicyPriorityTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Lowest health is a ratio, not smallest absolute HP"), Action.TargetUnitIds.Num() == 1 && Action.TargetUnitIds[0] == B);
     TestEqual(TEXT("Source timing is retained without an AI balance multiplier"), Action.ActionDelay, int64(53));
     TestTrue(TEXT("Action has a new identity and unchanged source skill"), Action.ActionId.IsValid() && Action.SkillId == Attack);
+    const auto Earlier = A.ToString()<B.ToString() ? A : B;
+    const auto Later = Earlier==A ? B : A;
+    for (int32 Index=1; Index<3; ++Index)
+    {
+        auto& Unit=State.Units[Index];
+        FOGLargeNumber::TryFromInt64Exact(2222222222LL,Unit.Stats.MaxHp);
+        FOGLargeNumber::TryFromInt64Exact(Unit.UnitEntityId==Earlier?1600000001LL:1600000000LL,Unit.CurrentHp);
+    }
+    TestTrue(TEXT("Exact lower HP ratio overrides a rounded GUID tie"),
+        P->BuildDecision(State, Source, NAME_None, Action, Rule, Error) &&
+        Action.TargetUnitIds.Num()==1 && Action.TargetUnitIds[0]==Later);
+    State.Units[1].CurrentHp=State.Units[2].CurrentHp;
+    TestTrue(TEXT("Exact equal ratios still resolve by canonical GUID"),
+        P->BuildDecision(State, Source, NAME_None, Action, Rule, Error) &&
+        Action.TargetUnitIds.Num()==1 && Action.TargetUnitIds[0]==Earlier);
+    FOGLargeNumber High, Below;
+    int32 Order=0;
+    TestTrue(TEXT("Product ordering spans powers beyond signed and unsigned 64-bit storage"),
+        FOGLargeNumber::TryParseExactString(TEXT("bd1;9223372036854775807:1"),High) &&
+        FOGLargeNumber::TryParseExactString(TEXT("bd1;9223372036854775806:1"),Below) &&
+        FOGLargeNumber::TryCompareProductsExact(High,High,High,Below,Order) && Order>0);
+
     State.Units[0].CurrentHp = FOGLargeNumber::FromInt64(20);
     TestTrue(TEXT("Authored low-health self action wins"), P->BuildDecision(State, Source, NAME_None, Action, Rule, Error));
     TestTrue(TEXT("Healing choice targets self, not a fabricated ally"), Action.SkillId == Heal && Action.TargetUnitIds[0] == Source);

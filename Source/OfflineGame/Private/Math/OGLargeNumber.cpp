@@ -435,6 +435,56 @@ bool FOGLargeNumber::TryCompareIntegerScaled(const FOGLargeNumber& A,int64 AScal
     Out=Compare(ScaledA,ScaledB);
     return true;
 }
+bool FOGLargeNumber::TryCompareProductsExact(const FOGLargeNumber& A,const FOGLargeNumber& B,
+    const FOGLargeNumber& C,const FOGLargeNumber& D,int32& Out)
+{
+    if (!A.HasValidExactEncoding() || !B.HasValidExactEncoding() ||
+        !C.HasValidExactEncoding() || !D.HasValidExactEncoding()) return false;
+
+    // Comparison only: retain balanced digits of A*B-C*D. The common bias
+    // maps both inputs' full signed power range into nonnegative exponents.
+    // Product powers can exceed 64 bits, so retain the top bit separately;
+    // no allocation is proportional to a gap in decimal powers.
+    TMap<uint64,int64> LowDigits, HighDigits;
+    const auto AddProduct=[&](const FOGLargeNumber& Left,const FOGLargeNumber& Right,int64 Sign)
+    {
+        TArray<FOGExactDecimalDigit> L,R;
+        Left.ReadDigits(L);
+        Right.ReadDigits(R);
+        for (const auto& X:L) for (const auto& Y:R)
+        {
+            const uint64 LeftPower=static_cast<uint64>(X.Power)-static_cast<uint64>(MinimumExactPower);
+            const uint64 RightPower=static_cast<uint64>(Y.Power)-static_cast<uint64>(MinimumExactPower);
+            uint64 LowPower=LeftPower+RightPower;
+            bool bHigh=LowPower<LeftPower;
+            int64 Coefficient=Sign*static_cast<int64>(X.Coefficient)*Y.Coefficient;
+            while (Coefficient)
+            {
+                auto& Digits=bHigh?HighDigits:LowDigits;
+                int64 Value=Digits.FindRef(LowPower)+Coefficient;
+                // Two balanced input coefficients multiply to at most
+                // 2.5e17. The existing digit and subsequent carry fit int64.
+                BalanceDigit(Value,Coefficient);
+                if (Value) Digits.Add(LowPower,Value);
+                else Digits.Remove(LowPower);
+                if (Coefficient && ++LowPower == 0) bHigh=true;
+            }
+        }
+    };
+    AddProduct(A,B,1);
+    AddProduct(C,D,-1);
+
+    // Every lower balanced digit together is smaller in magnitude than
+    // the leading nonzero term, even if the represented product is huge.
+    const auto& Leading=HighDigits.IsEmpty()?LowDigits:HighDigits;
+    uint64 HighestPower=0;
+    int64 HighestCoefficient=0;
+    for (const auto& Digit:Leading)
+        if (!HighestCoefficient || Digit.Key>HighestPower)
+        { HighestPower=Digit.Key; HighestCoefficient=Digit.Value; }
+    Out=(HighestCoefficient>0)-(HighestCoefficient<0);
+    return true;
+}
 bool FOGLargeNumber::TryToInt32Exact(int32& Out) const
 {
     if (!HasValidExactEncoding()) return false;

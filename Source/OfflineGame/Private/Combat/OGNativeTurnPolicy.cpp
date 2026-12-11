@@ -6,14 +6,6 @@
 
 namespace
 {
-bool LowerHealthRatio(const FOGCombatUnitState& A, const FOGCombatUnitState& B)
-{
-    const int32 Comparison = FOGLargeNumber::Compare(
-        FOGLargeNumber::Multiply(A.CurrentHp, B.Stats.MaxHp),
-        FOGLargeNumber::Multiply(B.CurrentHp, A.Stats.MaxHp));
-    return Comparison < 0 || (Comparison == 0 && A.UnitEntityId.ToString() < B.UnitEntityId.ToString());
-}
-
 bool PickTargets(const FOGNativeTurnRule& Rule, const FOGCombatUnitState& Source,
     const FOGTurnBattleState& State, TArray<FOGEntityId>& Out)
 {
@@ -37,7 +29,15 @@ bool PickTargets(const FOGNativeTurnRule& Rule, const FOGCombatUnitState& Source
     const FOGCombatUnitState* Selected = Eligible[0];
     if (Rule.Targets == EOGNativeTurnTarget::LowestHealthAlly || Rule.Targets == EOGNativeTurnTarget::LowestHealthEnemy)
     {
-        for (const FOGCombatUnitState* Unit : Eligible) if (LowerHealthRatio(*Unit, *Selected)) Selected = Unit;
+        // Eligible is already ordered by GUID, so exact equality keeps the
+        // earlier unit without creating a health-based ordering bias.
+        for (const FOGCombatUnitState* Unit : Eligible)
+        {
+            int32 Order=0;
+            if (!FOGLargeNumber::TryCompareProductsExact(Unit->CurrentHp,Selected->Stats.MaxHp,
+                    Selected->CurrentHp,Unit->Stats.MaxHp,Order)) return false;
+            if (Order<0) Selected=Unit;
+        }
     }
     else if (Rule.Targets == EOGNativeTurnTarget::HighestAttackEnemy)
     {

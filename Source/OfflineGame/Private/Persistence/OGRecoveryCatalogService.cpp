@@ -174,10 +174,20 @@ bool FOGRecoveryCatalogService::LoadEntries(
         (*Object)->TryGetStringField(
             TEXT("path_or_uri"),
             Entry.BackupPathOrUri);
+        // Zero remains the legacy/unknown schema marker. An explicit
+        // value must be an exact representable version before narrowing.
         double Schema = 0.0;
-        (*Object)->TryGetNumberField(
-            TEXT("schema_version"),
-            Schema);
+        if (const auto* SchemaValue = (*Object)->Values.Find(TEXT("schema_version"));
+            SchemaValue &&
+            (!SchemaValue->IsValid() || (*SchemaValue)->Type != EJson::Number ||
+             !(*SchemaValue)->TryGetNumber(Schema) ||
+             !FMath::IsFinite(Schema) || Schema < 0 || Schema > MAX_int32 ||
+             FMath::TruncToDouble(Schema) != Schema))
+        {
+            OutEntries.Reset();
+            OutError = TEXT("Recovery catalog contains an invalid schema version; original catalog preserved.");
+            return false;
+        }
         Entry.SchemaVersion =
             static_cast<int32>(Schema);
         (*Object)->TryGetStringField(

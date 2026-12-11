@@ -170,21 +170,25 @@ bool FOGTurnBattle::SelectNativeReactionTarget(const FOGQueuedTriggeredAction& Q
     else
     {
         const bool Allies=Selection==EOGNativeReactionTarget::LowestHealthAlly;
-        TArray<const FOGCombatUnitState*> Targets;
-        for (const auto& U:State.Units)
-            if (U.IsLivingFieldTarget() && ((U.TeamIndex==Owner->TeamIndex)==Allies) &&
-                (U.UnitEntityId!=Owner->UnitEntityId || Ability->bIncludeSelf)) Targets.Add(&U);
-        Targets.Sort([Selection](const FOGCombatUnitState& A,const FOGCombatUnitState& B)
+        const FOGCombatUnitState* Selected=nullptr;
+        for (const auto& Unit:State.Units)
         {
-            if (Selection!=EOGNativeReactionTarget::FirstEnemy)
-            {
-                const int32 Health=FOGLargeNumber::Compare(
-                    FOGLargeNumber::Multiply(A.CurrentHp,B.Stats.MaxHp),FOGLargeNumber::Multiply(B.CurrentHp,A.Stats.MaxHp));
-                if (Health) return Health<0;
-            }
-            return A.UnitEntityId.ToString()<B.UnitEntityId.ToString();
-        });
-        if (!Targets.IsEmpty()) Action.TargetUnitIds.Add(Targets[0]->UnitEntityId);
+            if (!Unit.IsLivingFieldTarget() || ((Unit.TeamIndex==Owner->TeamIndex)!=Allies) ||
+                (Unit.UnitEntityId==Owner->UnitEntityId && !Ability->bIncludeSelf)) continue;
+            const bool ByHealth=Selection!=EOGNativeReactionTarget::FirstEnemy;
+            if (ByHealth && (Unit.Stats.MaxHp.GetSign()<=0 || !Unit.CurrentHp.HasValidExactEncoding() ||
+                    !Unit.Stats.MaxHp.HasValidExactEncoding()))
+            { AuthorityFailed=true; Error=TEXT("Reaction health ratio has invalid canonical vitality."); return false; }
+            if (!Selected) { Selected=&Unit; continue; }
+
+            int32 Order=0;
+            if (ByHealth && !FOGLargeNumber::TryCompareProductsExact(Unit.CurrentHp,Selected->Stats.MaxHp,
+                    Selected->CurrentHp,Unit.Stats.MaxHp,Order))
+            { AuthorityFailed=true; Error=TEXT("Reaction health ratio could not be compared exactly."); return false; }
+            if (Order<0 || (Order==0 && Unit.UnitEntityId.ToString()<Selected->UnitEntityId.ToString()))
+                Selected=&Unit;
+        }
+        if (Selected) Action.TargetUnitIds.Add(Selected->UnitEntityId);
     }
     if (Action.TargetUnitIds.IsEmpty() &&
         !(Ability->Targets == EOGNativeAbilityTargets::AllAllies && DoesLeaderReactionReachReserves(*Owner, Action)))

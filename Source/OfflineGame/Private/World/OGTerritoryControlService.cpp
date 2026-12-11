@@ -534,6 +534,22 @@ bool FOGTerritoryControlService::AnchorManifestationForWorldMode(
     FOGEntityId& OutTerritoryId,
     FString& OutError)
 {
+    return AnchorManifestation(RulerId, ManifestationId, nullptr, WorldTick, OutTerritoryId, OutError);
+}
+
+bool FOGTerritoryControlService::AnchorManifestationAtWorldLocation(
+    const FOGEntityId& RulerId, const FOGEntityId& ManifestationId,
+    const FOGEntityId& LocationId, int64 WorldTick,
+    FOGEntityId& OutTerritoryId, FString& OutError)
+{
+    return AnchorManifestation(RulerId, ManifestationId, &LocationId, WorldTick, OutTerritoryId, OutError);
+}
+
+bool FOGTerritoryControlService::AnchorManifestation(
+    const FOGEntityId& RulerId, const FOGEntityId& ManifestationId,
+    const FOGEntityId* PhysicalLocationId, int64 WorldTick,
+    FOGEntityId& OutTerritoryId, FString& OutError)
+{
     OutTerritoryId = FOGEntityId();
     OutError.Reset();
 
@@ -586,11 +602,20 @@ bool FOGTerritoryControlService::AnchorManifestationForWorldMode(
         return true;
     }
 
-    if (!FindPreferredEffectiveTerritoryForRuler(
-            RulerId,
-            WorldTick,
-            OutTerritoryId,
-            OutError))
+    if (PhysicalLocationId)
+    {
+        FOGWorldPresenceRecord Presence;
+        if (!Store.TryReadWorldPresence(RulerId, bFound, Presence, OutError)) return false;
+        if (!bFound || Presence.EntityId != RulerId ||
+            Presence.LocationId != *PhysicalLocationId || Presence.UpdatedWorldTick != WorldTick)
+        {
+            OutError = TEXT("First World Mode anchoring requires the owning Ruler's current physical presence.");
+            return false;
+        }
+        if (!FindUniqueEffectiveTerritoryAtLocation(*PhysicalLocationId, RulerId, WorldTick, OutTerritoryId, OutError))
+            return false;
+    }
+    else if (!FindPreferredEffectiveTerritoryForRuler(RulerId, WorldTick, OutTerritoryId, OutError))
     {
         return false;
     }
