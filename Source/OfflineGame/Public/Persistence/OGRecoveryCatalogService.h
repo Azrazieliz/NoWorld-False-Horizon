@@ -85,4 +85,9 @@ public:
 
     static FString HashFile(
         const FString& FilePath);
+private:
+    static bool LoadEntries(const FString& CatalogPath,TArray<FOGBackupCatalogEntry>& OutEntries,
+        TArray<uint8>& PreviousBytes,FString& OutError);
+    static bool ReadCatalogPublicationImage(const FString& ImagePath,TArray<FOGBackupCatalogEntry>& OutEntries,
+        TArray<uint8>& Bytes,FString& OutError);
 };

@@ -5,6 +5,8 @@
 #include "Persistence/OGWorldBootstrap.h"
 #include "Dom/JsonObject.h"
 #include "HAL/FileManager.h"
+#include "HAL/CriticalSection.h"
+#include "Misc/ScopeLock.h"
 #include "HAL/PlatformFileManager.h"
 #include "GenericPlatform/GenericPlatformFile.h"
 #include "Misc/DateTime.h"
@@ -40,9 +42,49 @@ FString ExactCatalogIdentityKey(const FString& BackupId)
     return Key;
 }
 
+FCriticalSection RecoveryCatalogPublicationLock;
+
+FString RecoveryCatalogRollbackPath(const FString& CatalogPath)
+{
+    return CatalogPath+TEXT(".publication-rollback");
+}
+
+bool ReadExactCatalogBytes(const FString& Path,TArray<uint8>& Bytes)
+{
+    Bytes.Reset();
+    TUniquePtr<IFileHandle> File(FPlatformFileManager::Get().GetPlatformFile().OpenRead(*Path,false));
+    if (!File) return false;
+    const int64 Size=File->Size();
+    // FString's existing catalog parser consumes an int32 byte count.
+    // Read exactly the handle's bytes, without file-reader sentinel padding.
+    if (Size<=0 || Size>MAX_int32) return false;
+    Bytes.SetNumUninitialized(static_cast<int32>(Size));
+    if (!File->Read(Bytes.GetData(),Size) || File->Tell()!=Size || File->Size()!=Size)
+    { Bytes.Reset(); return false; }
+    return true;
+}
+
+bool ReadMatchingCatalogBytes(const FString& Path,const TArray<uint8>& Expected)
+{
+    TArray<uint8> Observed;
+    return ReadExactCatalogBytes(Path,Observed) && Observed==Expected;
+}
+
+bool StoreFlushedCatalogImage(const FString& Path,const TArray<uint8>& Bytes,FString& Error)
+{
+    TUniquePtr<IFileHandle> File(FPlatformFileManager::Get().GetPlatformFile().OpenWrite(*Path));
+    if (!File || Bytes.IsEmpty() || !File->Write(Bytes.GetData(),Bytes.Num()) || !File->Flush(true))
+    { Error=TEXT("Could not write and flush a staged recovery catalog image."); return false; }
+    File.Reset();
+    if (!ReadMatchingCatalogBytes(Path,Bytes))
+    { Error=TEXT("Staged recovery catalog bytes did not validate."); return false; }
+    return true;
+}
+
 bool WriteRecoveryCatalogEntries(
     const FString& CatalogPath,
     const TArray<FOGBackupCatalogEntry>& Entries,
+    const TArray<uint8>& PreviousBytes,
     FString& OutError)
 {
     const FString Directory =
@@ -107,19 +149,36 @@ bool WriteRecoveryCatalogEntries(
     const TSharedRef<TJsonWriter<>> Writer =
         TJsonWriterFactory<>::Create(
             &Json);
-    if (!FJsonSerializer::Serialize(
-            Root,
-            Writer) ||
-        !FFileHelper::SaveStringToFile(
-            Json,
-            *CatalogPath,
-            FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
-    {
-        OutError =
-            TEXT("Failed to write recovery catalog.");
-        return false;
-    }
+    if (!FJsonSerializer::Serialize(Root,Writer))
+    { OutError=TEXT("Failed to encode the recovery catalog."); return false; }
 
+    const FTCHARToUTF8 Utf8(*Json);
+    TArray<uint8> PublishedImage;
+    PublishedImage.Append(reinterpret_cast<const uint8*>(Utf8.Get()),Utf8.Length());
+    IFileManager& Files=IFileManager::Get();
+    const FString Rollback=RecoveryCatalogRollbackPath(CatalogPath);
+    const FString Suffix=TEXT(".tmp_")+FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    const FString Temporary=CatalogPath+Suffix;
+    const FString PreviousTemporary=Rollback+Suffix;
+    ON_SCOPE_EXIT { Files.Delete(*Temporary,false,true,true); Files.Delete(*PreviousTemporary,false,true,true); };
+
+    if (!StoreFlushedCatalogImage(Temporary,PublishedImage,OutError)) return false;
+    // Keep an exact readable predecessor across platform replacement, even
+    // when the platform move cannot preserve its existing target on failure.
+    if (!PreviousBytes.IsEmpty() && !ReadMatchingCatalogBytes(Rollback,PreviousBytes))
+    {
+        if (!StoreFlushedCatalogImage(PreviousTemporary,PreviousBytes,OutError)) return false;
+        if (!Files.Move(*Rollback,*PreviousTemporary,true,true,false,true) ||
+            !ReadMatchingCatalogBytes(Rollback,PreviousBytes))
+        { OutError=TEXT("Cannot preserve the previous recovery catalog; the current file was not replaced."); return false; }
+    }
+    if (!Files.Move(*CatalogPath, *Temporary,true,true,false,true) ||
+        !ReadMatchingCatalogBytes(CatalogPath,PublishedImage))
+    { OutError=TEXT("Recovery catalog replacement could not be verified; prior catalog bytes were retained."); return false; }
+
+    // Only retire the transient predecessor after verification. If cleanup is
+    // refused, a subsequent load still prefers the validated primary.
+    Files.Delete(*Rollback,false,true,true);
     return true;
 }
 }
@@ -129,34 +188,41 @@ bool FOGRecoveryCatalogService::LoadEntries(
     TArray<FOGBackupCatalogEntry>& OutEntries,
     FString& OutError)
 {
-    OutEntries.Reset();
-    OutError.Reset();
+    FScopeLock Lock(&RecoveryCatalogPublicationLock);
+    TArray<uint8> PreviousBytes;
+    return LoadEntries(CatalogPath,OutEntries,PreviousBytes,OutError);
+}
 
-    if (CatalogPath.IsEmpty())
-    {
-        OutError =
-            TEXT("Recovery catalog path is empty.");
-        return false;
-    }
+bool FOGRecoveryCatalogService::LoadEntries(const FString& CatalogPath,TArray<FOGBackupCatalogEntry>& OutEntries,
+    TArray<uint8>& PreviousBytes,FString& OutError)
+{
+    OutEntries.Reset(); PreviousBytes.Reset(); OutError.Reset();
+    if (CatalogPath.IsEmpty()) { OutError=TEXT("Recovery catalog path is empty."); return false; }
+    IFileManager& Files=IFileManager::Get();
+    const FString Rollback=RecoveryCatalogRollbackPath(CatalogPath);
+    if (Files.DirectoryExists(*CatalogPath) || Files.DirectoryExists(*Rollback))
+    { OutError=TEXT("Recovery catalog path or its rollback image is a directory."); return false; }
+    const bool bPrimary=Files.FileExists(*CatalogPath);
+    const bool bPrevious=Files.FileExists(*Rollback);
+    if (!bPrimary && !bPrevious) return true;
+    if (bPrimary && ReadCatalogPublicationImage(CatalogPath,OutEntries,PreviousBytes,OutError)) return true;
 
-    if (IFileManager::Get().DirectoryExists(*CatalogPath))
-    { OutError=TEXT("Recovery catalog path is a directory."); return false; }
-    if (!IFileManager::Get().FileExists(
-            *CatalogPath))
-    {
-        return true;
-    }
+    FString RollbackError;
+    if (bPrevious && ReadCatalogPublicationImage(Rollback,OutEntries,PreviousBytes,RollbackError))
+    { OutError.Reset(); return true; }
+    OutEntries.Reset(); PreviousBytes.Reset();
+    if (OutError.IsEmpty()) OutError=MoveTemp(RollbackError);
+    return false;
+}
 
+bool FOGRecoveryCatalogService::ReadCatalogPublicationImage(const FString& ImagePath,
+    TArray<FOGBackupCatalogEntry>& OutEntries,TArray<uint8>& Bytes,FString& OutError)
+{
+    OutEntries.Reset(); Bytes.Reset(); OutError.Reset();
+    if (!ReadExactCatalogBytes(ImagePath,Bytes))
+    { OutError=TEXT("Failed to read the recovery catalog image."); return false; }
     FString Json;
-    if (!FFileHelper::LoadFileToString(
-            Json,
-            *CatalogPath))
-    {
-        OutError =
-            TEXT("Failed to read recovery catalog.");
-        return false;
-    }
-
+    FFileHelper::BufferToString(Json,Bytes.GetData(),Bytes.Num());
     TSharedPtr<FJsonObject> Root;
     const TSharedRef<TJsonReader<>> Reader =
         TJsonReaderFactory<>::Create(Json);
@@ -256,10 +322,13 @@ bool FOGRecoveryCatalogService::AddOrUpdateEntry(
         return false;
     }
 
+    FScopeLock Lock(&RecoveryCatalogPublicationLock);
     TArray<FOGBackupCatalogEntry> Entries;
+    TArray<uint8> PreviousBytes;
     if (!LoadEntries(
             CatalogPath,
             Entries,
+            PreviousBytes,
             OutError))
     {
         return false;
@@ -287,6 +356,7 @@ bool FOGRecoveryCatalogService::AddOrUpdateEntry(
     return WriteRecoveryCatalogEntries(
         CatalogPath,
         Entries,
+        PreviousBytes,
         OutError);
 }
 
@@ -309,10 +379,13 @@ bool FOGRecoveryCatalogService::RemoveEntriesByBackupIds(
         return true;
     }
 
+    FScopeLock Lock(&RecoveryCatalogPublicationLock);
     TArray<FOGBackupCatalogEntry> Entries;
+    TArray<uint8> PreviousBytes;
     if (!LoadEntries(
             CatalogPath,
             Entries,
+            PreviousBytes,
             OutError))
     {
         return false;
@@ -328,6 +401,7 @@ bool FOGRecoveryCatalogService::RemoveEntriesByBackupIds(
     return WriteRecoveryCatalogEntries(
         CatalogPath,
         Entries,
+        PreviousBytes,
         OutError);
 }
 
@@ -1204,16 +1278,17 @@ bool FOGRecoveryCatalogService::ClearWorld(
                     true);
         }
 
-        if (!CatalogPath.IsEmpty() &&
-            Files.FileExists(
-                *CatalogPath))
+        if (!CatalogPath.IsEmpty())
         {
-            bOk &=
-                Files.Delete(
-                    *CatalogPath,
-                    false,
-                    true,
-                    true);
+            FScopeLock Lock(&RecoveryCatalogPublicationLock);
+            const FString Rollback=RecoveryCatalogRollbackPath(CatalogPath);
+            const bool bRollbackRetired=!Files.DirectoryExists(*Rollback) &&
+                (!Files.FileExists(*Rollback) || Files.Delete(*Rollback,true,true,true));
+            bOk&=bRollbackRetired;
+            // Do not remove the primary while a backup the reader can
+            // resurrect still remains after an explicit catalog deletion.
+            if (bRollbackRetired && Files.FileExists(*CatalogPath))
+                bOk&=Files.Delete(*CatalogPath,true,true,true);
         }
     }
 

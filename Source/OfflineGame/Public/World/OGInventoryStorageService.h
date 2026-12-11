@@ -59,9 +59,9 @@ class OFFLINEGAME_API FOGInventoryStorageService
 public:
     explicit FOGInventoryStorageService(IOGWorldStore& InStore):Store(InStore) {}
     bool ReadDestinations(const FOGEntityId& Ruler,const FOGEntityId& Item,
-        TArray<FOGInventoryStorageMove>& Out,FString& Error) const;
+        TArray<FOGInventoryStorageMove>& Out,FString& Error,TOptional<int64> AsOfWorldTick = {}) const;
     bool Review(const FOGEntityId& Ruler,const FOGEntityId& Item,const FOGEntityId& Destination,
-        FOGInventoryStorageMove& Out,FString& Error) const;
+        FOGInventoryStorageMove& Out,FString& Error,TOptional<int64> AsOfWorldTick = {}) const;
     bool Move(const FOGInventoryStorageMove& Reviewed,const FOGEntityId& Request,int64 Tick,FString& Error);
     /** Called by the canonical acquisition inside its WorldStore transaction. */
     bool AcquireStowedItem(const FOGEntityId& Ruler, const FOGEntityId& Owner,
@@ -69,6 +69,7 @@ public:
         int64 WorldTick, const FOGEntityId& OriginReceiptId, FOGEntityId& OutItem, FOGEntityId& OutCompartment, FString& Error, bool* bCompartmentBlocked = nullptr);
 private:
     bool ReviewPlacement(const FOGEntityId& Ruler, const FOGEntityId& Item, const FOGEntityId& Destination,
-        int32 UnstowedAmount, FOGInventoryStorageMove& Out, FString& Error) const;
+        int32 UnstowedAmount, FOGInventoryStorageMove& Out, FString& Error,
+        TOptional<int64> AsOfWorldTick, bool* bAwaitingHistory = nullptr) const;
     IOGWorldStore& Store;
 };

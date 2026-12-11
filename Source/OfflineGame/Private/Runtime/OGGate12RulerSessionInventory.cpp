@@ -282,7 +282,7 @@ bool UOGGate12RulerSessionSubsystem::ReadOwnedStorage(const FOGEntityId& Item,
 {
     UOGGameCoreSubsystem* Core=nullptr; IOGWorldStore* Store=nullptr;
     return ResolveStore(Core,Store,Error) && bRulerValidated &&
-        FOGInventoryStorageService(*Store).ReadDestinations(BoundRulerId,Item,Out,Error);
+        FOGInventoryStorageService(*Store).ReadDestinations(BoundRulerId,Item,Out,Error,Core->GetCanonicalWorldTick());
 }
 
 bool UOGGate12RulerSessionSubsystem::ReviewOwnedStorage(const FOGEntityId& Item,
@@ -290,7 +290,7 @@ bool UOGGate12RulerSessionSubsystem::ReviewOwnedStorage(const FOGEntityId& Item,
 {
     UOGGameCoreSubsystem* Core=nullptr; IOGWorldStore* Store=nullptr;
     return ResolveStore(Core,Store,Error) && bRulerValidated &&
-        FOGInventoryStorageService(*Store).Review(BoundRulerId,Item,Destination,Out,Error);
+        FOGInventoryStorageService(*Store).Review(BoundRulerId,Item,Destination,Out,Error,Core->GetCanonicalWorldTick());
 }
 
 bool UOGGate12RulerSessionSubsystem::ConfirmOwnedStorage(const FOGInventoryStorageMove& Reviewed,

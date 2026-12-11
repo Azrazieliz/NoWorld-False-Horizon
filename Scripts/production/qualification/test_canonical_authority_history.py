@@ -135,6 +135,25 @@ class CanonicalAuthorityHistoryTests(unittest.TestCase):
         self.assertEqual(self.db.execute(war, ("warA", 1, "hold", None, 5, 10, "{}")).rowcount, 1)
         self.assertEqual(self.db.execute(war, ("warA", 0, "hold", None, 5, 0, "{}")).rowcount, 0)
 
+    def test_claim_requires_existing_ruler_and_territory_at_start(self):
+        self.seed_entities("claim", "territory", "region", "ruler")
+        start = 2**53 + 1
+        self.db.execute("UPDATE entities SET created_world_tick=? WHERE id='territory'", (start,))
+        self.db.execute("UPDATE entities SET created_world_tick=? WHERE id='ruler'", (start + 1,))
+        self.db.execute("INSERT INTO locations(location_entity_id,kind) VALUES('region','region')")
+        self.db.execute("INSERT INTO territories(territory_entity_id,root_location_entity_id) VALUES('territory','region')")
+        claim = writer_sql("OGSQLiteWorldStore.Sovereignty.cpp", "UpsertTerritoryClaim")
+
+        def persist(begun, effective):
+            return self.db.execute(claim, ("claim", "territory", "ruler", "control", "controlled", 9000,
+                                          begun, effective, None, None, start + 2, "{}")).rowcount
+
+        self.assertEqual(persist(start - 1, start + 2), 0)
+        self.assertEqual(persist(start, start + 2), 0)
+        self.assertEqual(persist(start + 1, start + 2), 1)
+        self.assertEqual(self.db.execute("SELECT claim_start_world_tick FROM territory_claims").fetchone(),
+                         (start + 1,))
+
     def test_claim_keeps_ownership_and_requires_new_continuity_after_loss(self):
         self.seed_entities("claim", "territory", "region", "ruler", "other-ruler")
         self.db.execute("INSERT INTO locations(location_entity_id,kind) VALUES('region','region')")

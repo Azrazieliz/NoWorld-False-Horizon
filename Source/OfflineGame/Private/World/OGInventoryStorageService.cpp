@@ -99,7 +99,7 @@ const FOGStorageItemFootprint* UOGInventoryStorageDefinition::FindFootprint(cons
 }
 
 bool FOGInventoryStorageService::ReadDestinations(const FOGEntityId& Ruler,const FOGEntityId& Item,
-    TArray<FOGInventoryStorageMove>& Out,FString& Error) const
+    TArray<FOGInventoryStorageMove>& Out,FString& Error,TOptional<int64> AsOfWorldTick) const
 {
     Error.Reset(); Out.Reset();
     FOGItemInstanceRecord Owned;
@@ -110,7 +110,7 @@ bool FOGInventoryStorageService::ReadDestinations(const FOGEntityId& Ruler,const
     for (const auto& Container:Containers)
     {
         FOGInventoryStorageMove Option;
-        if (!Review(Ruler,Item,Container.ContainerId,Option,Error)) return false;
+        if (!Review(Ruler,Item,Container.ContainerId,Option,Error,AsOfWorldTick)) return false;
         Options.Add(MoveTemp(Option));
     }
     Out=MoveTemp(Options);
@@ -118,15 +118,17 @@ bool FOGInventoryStorageService::ReadDestinations(const FOGEntityId& Ruler,const
 }
 
 bool FOGInventoryStorageService::Review(const FOGEntityId& Ruler,const FOGEntityId& ItemId,
-    const FOGEntityId& Destination,FOGInventoryStorageMove& Out,FString& Error) const
+    const FOGEntityId& Destination,FOGInventoryStorageMove& Out,FString& Error,TOptional<int64> AsOfWorldTick) const
 {
-    return ReviewPlacement(Ruler, ItemId, Destination, 1, Out, Error);
+    return ReviewPlacement(Ruler, ItemId, Destination, 1, Out, Error, AsOfWorldTick);
 }
 
 bool FOGInventoryStorageService::ReviewPlacement(const FOGEntityId& Ruler, const FOGEntityId& ItemId,
-    const FOGEntityId& Destination, int32 UnstowedAmount, FOGInventoryStorageMove& Out, FString& Error) const
+    const FOGEntityId& Destination, int32 UnstowedAmount, FOGInventoryStorageMove& Out, FString& Error,
+    TOptional<int64> AsOfWorldTick, bool* bAwaitingHistory) const
 {
     Error.Reset(); Out=FOGInventoryStorageMove();
+    if (bAwaitingHistory) *bAwaitingHistory=false;
     Out.Amount = UnstowedAmount;
     FOGItemInstanceRecord Item;
     if (!ReadOwnedItem(Store,Ruler,ItemId,Item,Error)) return false;
@@ -187,6 +189,17 @@ bool FOGInventoryStorageService::ReviewPlacement(const FOGEntityId& Ruler, const
     {
         FOGItemInstanceRecord Stored;
         if (!Store.TryReadItemInstance(Row.ItemId,Found,Stored,Error)) return false;
+        if (Found && AsOfWorldTick.IsSet())
+        {
+            bool bAvailable=false;
+            if (!FOGPhysicalItemStack::ReadAvailableAt(Stored,AsOfWorldTick.GetValue(),bAvailable,Error)) return false;
+            if (!bAvailable)
+            {
+                if (bAwaitingHistory) *bAwaitingHistory=true;
+                Out.Reason=TEXT("This compartment's current contents cannot prove capacity at this World tick.");
+                return true;
+            }
+        }
         const auto* Footprint=Found && Stored.OwnerEntityId==Item.OwnerEntityId
             ? Definition->FindFootprint(Stored.DefinitionId) : nullptr;
         if (!Footprint || !AddBurden(*Footprint,Row.Amount,Out.Before))
@@ -278,10 +291,14 @@ bool FOGInventoryStorageService::AcquireStowedItem(const FOGEntityId& Ruler, con
     History->SetStringField(TEXT("origin_harvest_event_id"),OriginReceiptId.ToString());
     if (!FJsonSerializer::Serialize(History,TJsonWriterFactory<>::Create(&Item.HistoryStateJson)) ||
         !Store.UpsertItemInstance(Item,WorldTick,Error)) return Rollback();
+    bool bAnyAwaitingHistory=false;
     for (const auto& Container : Containers)
     {
         FOGInventoryStorageMove Review;
-        if (!ReviewPlacement(Ruler, ItemId, Container.ContainerId, Units, Review, Error)) return Rollback();
+        bool bAwaitingHistory=false;
+        if (!ReviewPlacement(Ruler, ItemId, Container.ContainerId, Units, Review, Error, WorldTick, &bAwaitingHistory))
+            return Rollback();
+        bAnyAwaitingHistory |= bAwaitingHistory;
         if (!Review.bCanMove) continue;
         FOGContainerContentRecord Placement;
         Placement.ContainerId = Container.ContainerId;
@@ -294,6 +311,13 @@ bool FOGInventoryStorageService::AcquireStowedItem(const FOGEntityId& Ruler, con
     }
 
     if (!Store.RollbackTransaction(Error)) return false;
+    if (bAnyAwaitingHistory)
+    {
+        // Unproved historical capacity is not proof of a genuine full
+        // compartment and must not permanently settle an unsuccessful payout.
+        Error = TEXT("The required compartments cannot prove capacity at the acquisition tick.");
+        return false;
+    }
     if (bCompartmentBlocked) *bCompartmentBlocked = true;
     Error = TEXT("The required compartments cannot hold the harvested items.");
     return false;
@@ -322,7 +346,7 @@ bool FOGInventoryStorageService::Move(const FOGInventoryStorageMove& Reviewed,
         return true;
     }
     FOGInventoryStorageMove Fresh;
-    if (!Review(Reviewed.RulerId,Reviewed.ItemId,Reviewed.Destination,Fresh,Error)) return Rollback();
+    if (!Review(Reviewed.RulerId,Reviewed.ItemId,Reviewed.Destination,Fresh,Error,Tick)) return Rollback();
     if (!Fresh.bCanMove || Fresh.ConfirmationToken!=Reviewed.ConfirmationToken)
     { Error=Fresh.Reason.IsEmpty()?TEXT("Storage or the item changed. Review it again."):Fresh.Reason; return Rollback(); }
     FOGItemInstanceRecord Item;

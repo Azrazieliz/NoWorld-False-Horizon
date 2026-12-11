@@ -234,6 +234,52 @@ bool FOGRecoveryCatalogExactMutationTest::RunTest(const FString&)
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FOGRecoveryCatalogPublicationRestartTest,
+    "OfflineGame.Persistence.Recovery.CatalogPublicationRestartUsesExactPredecessor",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FOGRecoveryCatalogPublicationRestartTest::RunTest(const FString&)
+{
+    const FString Directory=MakeRecoveryTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory,true);
+    const FString CatalogPath=Directory/TEXT("RecoveryCatalog.json");
+    const FString Rollback=CatalogPath+TEXT(".publication-rollback");
+    const FString Prior=TEXT("{\"version\":1,\"entries\":[{\"backup_id\":\"old\",\"path_or_uri\":\"old.db\"}]}");
+    const FString Newer=TEXT("{\"version\":1,\"entries\":[{\"backup_id\":\"newer\",\"path_or_uri\":\"newer.db\"}]}");
+    FString Error;
+    TArray<FOGBackupCatalogEntry> Entries;
+    if (!FFileHelper::SaveStringToFile(Prior,*Rollback,FFileHelper::EEncodingOptions::ForceUnicode) ||
+        !FFileHelper::SaveStringToFile(Newer,*CatalogPath)) return false;
+    TestTrue(TEXT("Valid active catalog is preferred over a remaining predecessor"),
+        FOGRecoveryCatalogService::LoadEntries(CatalogPath,Entries,Error) &&
+        Entries.Num()==1 && Entries[0].BackupId==TEXT("newer"));
+
+    if (!FFileHelper::SaveStringToFile(TEXT("{interrupted"),*CatalogPath)) return false;
+    TestTrue(TEXT("Restart can read the preserved complete earlier image after an interrupted promotion"),
+        FOGRecoveryCatalogService::LoadEntries(CatalogPath,Entries,Error) &&
+        Entries.Num()==1 && Entries[0].BackupId==TEXT("old"));
+    FOGBackupCatalogEntry Added;
+    Added.BackupId=TEXT("new"); Added.BackupPathOrUri=TEXT("new.db"); Added.SchemaVersion=1;
+    Added.WorldIdentity=TEXT("test:world"); Added.CreatedUtc=TEXT("2026-01-01T00:00:00Z");
+    Added.ContentHash=TEXT("test-hash"); Added.SourceBuildVersion=TEXT("test-build");
+    if (!TestTrue(TEXT("A subsequent write can publish from the valid predecessor"),
+        FOGRecoveryCatalogService::AddOrUpdateEntry(CatalogPath,Added,Error))) return false;
+    TestTrue(TEXT("Both old and new valid artifacts remain in the published catalog"),
+        FOGRecoveryCatalogService::LoadEntries(CatalogPath,Entries,Error) && Entries.Num()==2);
+    TestFalse(TEXT("Verified publication retires the transient predecessor"),
+        IFileManager::Get().FileExists(*Rollback));
+
+    if (!FFileHelper::SaveStringToFile(Prior,*Rollback)) return false; // simulate cleanup interrupted after publish
+    TestTrue(TEXT("Explicit backup deletion retires both catalog paths"),
+        FOGRecoveryCatalogService::ClearWorld(Directory/TEXT("unused.db"),CatalogPath,FString(),true,Error));
+    TestTrue(TEXT("Reading after intentional deletion cannot resurrect the previous catalog"),
+        FOGRecoveryCatalogService::LoadEntries(CatalogPath,Entries,Error) && Entries.IsEmpty() &&
+        !IFileManager::Get().FileExists(*Rollback));
+    IFileManager::Get().DeleteDirectory(*Directory,false,true);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FOGDiagnosticsBundleTest,
     "OfflineGame.Diagnostics.BundleExcludesAbsoluteSavePath",
     EAutomationTestFlags_ApplicationContextMask |
