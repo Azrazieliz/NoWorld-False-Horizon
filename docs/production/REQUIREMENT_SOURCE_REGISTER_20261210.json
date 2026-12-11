@@ -6682,6 +6682,23 @@
               "evidence_commit": "dcf7f054d9edf9b0dc26f384a489ee8835723952",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact portable HP authoring and arithmetic checks passed."
+            },
+            {
+              "source_range": [
+                345,
+                374
+              ],
+              "responsibility": "COMBAT",
+              "implementation": "Explicit authored nominal HP conditions and exact acquired native present/absent effect IDs gate ability acceptance. Admitted World cadence unaffected by later state.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGNativeCombatAbility.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativeAbilities.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatCheckpoint.cpp"
+              ],
+              "remaining": "Actual thresholds and content are not invented.",
+              "evidence_commit": "1edb778bec3fcfe57b507699aaa96d4dc0af1b5f",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source or source-extracted SQL checks passed; no native execution."
             }
           ]
         },
@@ -7149,6 +7166,22 @@
               "evidence_commit": "3fa0473c30e2317103386489a9f1e90abf801797",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable numeric/source checks passed."
+            },
+            {
+              "source_range": [
+                458,
+                478
+              ],
+              "responsibility": "COMBAT / NUM",
+              "implementation": "Explicit damage-type conversion uses exact active authored source effect per packet. Both reachable existing damage routes must remain valid; existing DEF/true handling unchanged.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGNativeCombatAbility.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativeAbilities.cpp"
+              ],
+              "remaining": "No new coefficients, universal kit or healing conversion inferred.",
+              "evidence_commit": "0122baced7dc002f04824a907308de4b7213294d",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source or source-extracted SQL checks passed; no native execution."
             }
           ]
         },
@@ -12048,6 +12081,22 @@
               "evidence_commit": "7fdbcb592d5d56f2b7fa3a56bdd05435662b527e",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Two portable wiring tests passed."
+            },
+            {
+              "source_range": [
+                520,
+                532
+              ],
+              "responsibility": "KNOW / STORE",
+              "implementation": "Actual locality and typed party provenance precede narrative consequences; receipts only attest Codex discoveries actually awarded by this action. Existing first discovery remains owner of its provenance.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Narrative/OGNarrativeService.cpp",
+                "Source/OfflineGame/Private/Narrative/OGNarrativeSessionSubsystem.cpp"
+              ],
+              "remaining": "Historical receipts stay readable and journal remains nonlocal.",
+              "evidence_commit": "d438f0681806dda4c7d6de6464c35b5084eedeb9",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source or source-extracted SQL checks passed; no native execution."
             }
           ]
         },
@@ -12366,6 +12415,22 @@
               "evidence_commit": "6de0b2d5979108fd5a6695cbc863207f768f2a8f",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable exact geometry and transaction chronology checks passed."
+            },
+            {
+              "source_range": [
+                557,
+                565
+              ],
+              "responsibility": "WORLD / STORE",
+              "implementation": "Existing Director body completion requires same-body measured arrival from exact owning native physical writer, centrally verified for terminal readers. Generic completion cannot substitute.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGFoundationWorldSimulationRuntime.cpp",
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp"
+              ],
+              "remaining": "Native physics and measured movement unqualified.",
+              "evidence_commit": "2fdf1c3983ffc1b73fa7be5ef2817b366e2afaec",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source or source-extracted SQL checks passed; no native execution."
             }
           ]
         },
@@ -15364,6 +15429,23 @@
               "evidence_commit": "c9d022ab187f6086185f228e629b9ec869a21786",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Actual SQLite wide read/source checks passed."
+            },
+            {
+              "source_range": [
+                204,
+                216
+              ],
+              "responsibility": "ECON / UI",
+              "implementation": "Native trade paths require exact current physical publication and verify that each requested action belongs to the actual profile at render/review/commit. Existing causal receipts and personal inventory remain valid.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Interaction/OGFoundationInteractionHost.cpp",
+                "Source/OfflineGame/Private/Objects/OGObjectOfferDefinition.cpp",
+                "Source/OfflineGame/Private/UI/OGGate12NativeRulerInventory.cpp"
+              ],
+              "remaining": "No changes to prices or authored stock; native lifetime not executed.",
+              "evidence_commit": "f3a288e0652db8513ab20c296fbf313e89a868bf",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source or source-extracted SQL checks passed; no native execution."
             }
           ]
         },
@@ -17979,6 +18061,22 @@
               "evidence_commit": "a7a02c0bdd074a801e8218c766b15c2617514f04",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable intake and importer passed."
+            },
+            {
+              "source_range": [
+                729,
+                758
+              ],
+              "responsibility": "PROD / PKG",
+              "implementation": "Importer proves original pinned source and provenance again before native metadata rebind, uses documented Unreal material-used-texture and skeleton AnimPose APIs, and Asterion producer hashes the exact decoded trust-file bytes and requires same typed JSON seed.",
+              "source_paths": [
+                "Scripts/production/character_package_import.py",
+                "Scripts/production/asterion_content_intake.py"
+              ],
+              "remaining": "Actual native import/conversion and external toolchain qualification remain separate.",
+              "evidence_commit": "1bb9d08ca0b631fffb592e72eb5cf91e16fa4fec",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable mock-based API, file and input trust tests passed; no native import run."
             }
           ]
         },
@@ -18660,6 +18758,21 @@
               "evidence_commit": "3fa0473c30e2317103386489a9f1e90abf801797",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable exact lease ingress verified."
+            },
+            {
+              "source_range": [
+                759,
+                773
+              ],
+              "responsibility": "PKG / WORLD",
+              "implementation": "Runtime retires stale same-site streaming when exact canonical geometry or manifest/release proof fails, including safe pending teardown. Existing valid in-progress stream not retired.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGPackagedWorldSubsystem.cpp"
+              ],
+              "remaining": "Native streaming remains unqualified.",
+              "evidence_commit": "f3a288e0652db8513ab20c296fbf313e89a868bf",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source or source-extracted SQL checks passed; no native execution."
             }
           ]
         },
@@ -19451,6 +19564,23 @@
               "evidence_commit": "1f9a6f84131850eae26ce9a530e67576939eac97",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Two portable source checks passed."
+            },
+            {
+              "source_range": [
+                919,
+                929
+              ],
+              "responsibility": "WORLD / STRAT",
+              "implementation": "Live Project menu displays read-only lazy progress; only the admitted canonical deadline settles production. No missing legacy timer invented by UI refresh.",
+              "source_paths": [
+                "Source/OfflineGame/Private/UI/OGGate12NativeRulerProjects.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationStrategicRuntime.cpp",
+                "Source/OfflineGame/Private/World/OGProjectService.cpp"
+              ],
+              "remaining": "Actual live facility identity and full operating behavior distinct.",
+              "evidence_commit": "b3d03cdfd7d1db019045464140ac86c070883875",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source or source-extracted SQL checks passed; no native execution."
             }
           ]
         },
@@ -19571,6 +19701,21 @@
               "evidence_commit": "c9d022ab187f6086185f228e629b9ec869a21786",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Actual SQLite wide read/source checks passed."
+            },
+            {
+              "source_range": [
+                930,
+                945
+              ],
+              "responsibility": "ECON / NUM",
+              "implementation": "Actual restock route uses exact accumulated load before ownership transfer, without allowing rounded tiny increments beyond capacity.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Objects/OGMerchantRestock.cpp"
+              ],
+              "remaining": "No new approved capacity, route policy or financial redesign.",
+              "evidence_commit": "30c27c52ccb934f5b44df79ee2b4b4387624e431",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source or source-extracted SQL checks passed; no native execution."
             }
           ]
         }
@@ -26775,6 +26920,22 @@
               "evidence_commit": "7e8ea6153bc5bf82224c86b052de0dd68bd3ebca",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable production SQLite tests including retained entry and acquisition passed."
+            },
+            {
+              "source_range": [
+                652,
+                671
+              ],
+              "responsibility": "CHAR / ECON",
+              "implementation": "Actual charged development demands typed exact body, due retained route and acquired learned/affinity/proficiency evidence, plus globally unique physical equipment binding before approving requirement and charge.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Source/OfflineGame/Private/Tests/OGCharacterDevelopmentInventoryTests.cpp"
+              ],
+              "remaining": "Original values/thresholds stay, no body template or native fixture execution.",
+              "evidence_commit": "1bb9d08ca0b631fffb592e72eb5cf91e16fa4fec",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source or source-extracted SQL checks passed; no native execution."
             }
           ]
         },
@@ -28480,6 +28641,21 @@
               "evidence_commit": "1f9a6f84131850eae26ce9a530e67576939eac97",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact portable baseline including kit manifest passed; no native."
+            },
+            {
+              "source_range": [
+                883,
+                899
+              ],
+              "responsibility": "WORLD / STORE",
+              "implementation": "Timing delay retains the actual original execution basis rather than replacing clock resolver, scope and subject payload. Delay evidence remains separate from original composition and physical body authority.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp"
+              ],
+              "remaining": "No new delay values, unauthorized publishing defaults or reconstructed legacy decisions.",
+              "evidence_commit": "f321671bd6254020b1dce2550537e6d80268ea49",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source or source-extracted SQL checks passed; no native execution."
             }
           ]
         },
@@ -33806,6 +33982,21 @@
               "evidence_commit": "c158deb99ab275c7c4d939da8efb5d7af8fe30d5",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable call-path check passed."
+            },
+            {
+              "source_range": [
+                20,
+                105
+              ],
+              "responsibility": "KNOW / STORE",
+              "implementation": "Shared typed memory writer proves retained causal source event, rejects later evidence at earlier mutation and prevents replacing or erasing newer source; same-source refinement and source-less historical compatibility remain.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.CharacterKnowledge.cpp"
+              ],
+              "remaining": "Preserves privacy and no authored creative limitations.",
+              "evidence_commit": "abe2ee5d4b71f20b11910b1fec4ef250a2d15993",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source or source-extracted SQL checks passed; no native execution."
             }
           ]
         },
@@ -35525,6 +35716,22 @@
               "evidence_commit": "3fa0473c30e2317103386489a9f1e90abf801797",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable Project checks; source native fixture authored but unexecuted."
+            },
+            {
+              "source_range": [
+                496,
+                507
+              ],
+              "responsibility": "WORLD / STORE",
+              "implementation": "Actual authored Dispatch completion requires same deterministic settlement proof at replay; only existing specialized World owner can create/settle protected plan schema. Old legitimate generic/diagnostic route retained; contradictory missing proof does not discharge actual work.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGGatheringDispatch.cpp",
+                "Source/OfflineGame/Private/World/OGDispatchService.cpp"
+              ],
+              "remaining": "Generic unsupported policy is not implemented by inventing results.",
+              "evidence_commit": "abe2ee5d4b71f20b11910b1fec4ef250a2d15993",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source or source-extracted SQL checks passed; no native execution."
             }
           ]
         },
