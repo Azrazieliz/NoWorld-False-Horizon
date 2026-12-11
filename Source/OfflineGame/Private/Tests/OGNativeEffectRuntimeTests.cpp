@@ -206,6 +206,46 @@ bool FOGNativeEffectCheckpointClockAuthorityTest::RunTest(const FString&)
     TestFalse(TEXT("Impossible future application index rejected"),F.Battle.ExportNativeCheckpoint(Encoded,F.Error));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeBarrierDepletionCausalityTest,
+    "OfflineGame.Combat.SharedEffects.DepletionFollowsActualBarrierConsumption",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGNativeBarrierDepletionCausalityTest::RunTest(const FString&)
+{
+    FEffectFixture F; if (!F.Initialize(true)) return false;
+    FOGNativeAbilityDefinition Ability;
+    Ability.SkillId=EffectTestId(TEXT("effect")); Ability.bNoResourceCost=true;
+    Ability.Targets=EOGNativeAbilityTargets::Self;
+    Ability.OriginalSourceReference=TEXT("authored causal barrier fixture");
+    for (int32 Index=0;Index<3;++Index)
+    {
+        auto D=F.Effect(EOGNativeEffectMechanic::Barrier);
+        D.bBeneficial=true;
+        const FString Suffix=FString::Printf(TEXT("shield_%d"),Index);
+        D.Effect.EffectId=EffectTestId(*Suffix);
+        D.Effect.RulePriority.Authority=3-Index;
+        if (!F.Battle.RegisterNativeEffect(D,F.Error)) return false;
+        FOGNativeAbilityEffectOperation Op; Op.Id=D.Effect.EffectId; Ability.Effects.Add(Op);
+    }
+    if (!F.Battle.RegisterNativeAbility(Ability,F.Error) || !F.Act(F.A,F.A,TEXT("effect"))) return false;
+    auto& Layers=const_cast<FOGTurnBattleState&>(F.Battle.GetState()).Units[0].NativeEffects;
+    if (Layers.Num()!=3) return false;
+    // The third instance pre-exists without capacity. It did not absorb this hit.
+    Layers[2].BarrierRemaining=FOGLargeNumber();
+    const int64 First=F.Battle.GetLog().GetNextSequence();
+    if (!F.Act(F.B,F.A,TEXT("basic"))) return false;
+    TArray<FString> Removed;
+    for (const auto& Entry:F.Battle.GetLog().GetEvents())
+        if (Entry.Sequence>=First && Entry.Type==EOGCombatLogEventType::EffectRemoved &&
+            Entry.PayloadJson.Contains(TEXT("depleted"))) Removed.Add(Entry.PayloadJson);
+    TestTrue(TEXT("Only touched barriers deplete, in authored absorption order"),
+        Removed.Num()==2 && Removed[0].Contains(TEXT("test:effects.shield_0")) &&
+        Removed[1].Contains(TEXT("test:effects.shield_1")));
+    TestTrue(TEXT("An unrelated empty barrier does not emit a depletion"),
+        F.Battle.HasNativeEffect(F.A,EffectTestId(TEXT("shield_2"))));
+    TestTrue(TEXT("HP loss still excludes the exact amount absorbed"),
+        F.Battle.GetState().Units[0].CurrentHp==FOGLargeNumber::FromInt64(950));
+    return true;
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeEffectBarrierTest,
     "OfflineGame.Combat.SharedEffects.BarriersAbsorbActualDamageAndReleaseTheirSlot",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)

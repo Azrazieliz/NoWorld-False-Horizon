@@ -762,6 +762,28 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
                 true);
         };
 
+    // Import accepts a standalone backup image, not a live SQLite database.
+    // Copying only the main file can silently omit committed WAL pages (or
+    // bypass a rollback journal) while the copied image still passes integrity.
+    const auto HasStandaloneImportSource = [&]()
+    {
+        for (const TCHAR* Suffix : {TEXT("-wal"), TEXT("-journal")})
+        {
+            const FString Sidecar = SourceBackupPath + Suffix;
+            if (Files.DirectoryExists(*Sidecar) ||
+                (Files.FileExists(*Sidecar) && Files.FileSize(*Sidecar) != 0))
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+    if (!HasStandaloneImportSource())
+    {
+        CleanupStaging();
+        OutError = TEXT("Import requires a standalone World backup. Export the source as a backup before importing; no World was replaced.");
+        return false;
+    }
     const FString RequestedSourceHash = HashFile(SourceBackupPath);
     if (!ExpectedSourceHash.IsEmpty() && RequestedSourceHash != ExpectedSourceHash)
     {
@@ -784,7 +806,8 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
     // The catalog points at the original backup, not its migrated working
     // image. Bind the receipt to the exact original bytes that entered staging.
     const FString StagedOriginalHash = HashFile(StagingDatabasePath);
-    if (StagedOriginalHash.IsEmpty() || StagedOriginalHash != RequestedSourceHash)
+    if (StagedOriginalHash.IsEmpty() || StagedOriginalHash != RequestedSourceHash ||
+        !HasStandaloneImportSource())
     {
         CleanupStaging();
         OutError = TEXT("The import source changed while it was being copied. No World was replaced.");
@@ -834,6 +857,13 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
             StagedSchemaError.IsEmpty()
                 ? TEXT("Validated import has an invalid schema version.")
                 : StagedSchemaError;
+        return false;
+    }
+
+    if (!HasStandaloneImportSource() || HashFile(SourceBackupPath) != StagedOriginalHash)
+    {
+        CleanupStaging();
+        OutError = TEXT("The import source changed during validation. No World was replaced.");
         return false;
     }
 
@@ -1070,7 +1100,7 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
     ImportedEntry.ValidationState =
         FName(TEXT("validated"));
 
-    if (!Files.FileExists(*SourceBackupPath) ||
+    if (!HasStandaloneImportSource() || !Files.FileExists(*SourceBackupPath) ||
         HashFile(SourceBackupPath) != StagedOriginalHash)
     {
         CleanupStaging();

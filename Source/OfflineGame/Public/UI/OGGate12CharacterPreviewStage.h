@@ -4,6 +4,7 @@
 #include "GameFramework/Actor.h"
 #include "Core/OGEntityId.h"
 #include "Content/OGContentId.h"
+#include "Content/OGDefinitionLibrary.h"
 #include "OGGate12CharacterPreviewStage.generated.h"
 
 class USceneComponent;
@@ -51,6 +52,7 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+    TUniquePtr<FOGDefinitionConsumerLease> PreviewDefinitionLease;
     UPROPERTY(VisibleAnywhere)
     TObjectPtr<USceneComponent> StageRoot;
 

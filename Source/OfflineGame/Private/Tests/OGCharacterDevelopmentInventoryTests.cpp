@@ -135,6 +135,16 @@ bool FOGDevelopmentInventoryBundleTransactionTest::RunTest(const FString&)
     Binding.SlotId = FOGContentId(TEXT("test:development_inventory.slot"));
     Binding.ItemId = Equipped.ItemId;
     if (!F.Store.UpsertEquipmentBinding(Binding, F.Error)) return false;
+    FOGInventoryContainerRecord Container;
+    Container.ContainerId=FOGEntityId::NewId();
+    Container.OwnerEntityId=F.Ruler;
+    Container.ContainerTypeId=FOGContentId(TEXT("test:development_inventory.container"));
+    FOGContainerContentRecord Placement;
+    Placement.ContainerId=Container.ContainerId;
+    Placement.ItemId=A.ItemId;
+    Placement.Amount=1;
+    if (!F.Store.UpsertInventoryContainer(Container,0,F.Error) ||
+        !F.Store.UpsertContainerContent(Placement,F.Error)) return false;
     FOGCharacterDevelopmentService Service(F.Store);
     FOGCharacterDevelopmentPreview Quote;
     if (!TestTrue(TEXT("Discover usable offer without character-specific code"), Service.Preview(F.Ruler, F.Copy, F.Offer, Quote, F.Error))) return false;
@@ -144,6 +154,13 @@ bool FOGDevelopmentInventoryBundleTransactionTest::RunTest(const FString&)
     TestEqual(TEXT("Two exact instances selected"), Quote.ItemCosts[0].SelectedInstances.Num(), 2);
     const auto Request = FOGEntityId::NewId();
     bool Already = false;
+    Placement.Amount=2;
+    if (!F.Store.UpsertContainerContent(Placement,F.Error)) return false;
+    TestFalse(TEXT("Physical stack changed after review"),
+        Service.Apply(F.Ruler,F.Copy,F.Offer,Quote.ConfirmationToken,Request,1,Already,F.Error));
+    TestEqual(TEXT("Stale physical quote cannot debit the wallet"),F.Balance(),int64(500));
+    Placement.Amount=1;
+    if (!F.Store.UpsertContainerContent(Placement,F.Error)) return false;
     if (!TestTrue(TEXT("Confirm atomic strengthening"), Service.Apply(F.Ruler, F.Copy, F.Offer,
         Quote.ConfirmationToken, Request, 1, Already, F.Error))) return false;
     TestFalse(TEXT("First request is new"), Already);

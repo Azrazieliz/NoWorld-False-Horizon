@@ -1,5 +1,11 @@
 #include "World/OGDispatchService.h"
 
+#include "Dom/JsonObject.h"
+#include "Events/OGWorldEvent.h"
+#include "Misc/ScopeExit.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+
 bool FOGDispatchService::StartDispatch(
     const FOGEntityId& OwnerEntityId,
     const FOGEntityId& TargetEntityId,
@@ -301,6 +307,25 @@ bool FOGDispatchService::ResolveDispatchWithPolicy(
         return false;
     }
 
+    // A resolver can apply actual World changes (stock, ecology, etc.). Its
+    // authoritative inputs, outcome row and audit evidence must settle together.
+    if (!Store.BeginTransaction(OutError))
+    {
+        return false;
+    }
+    bool bCommitted = false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString RollbackError;
+            if (!Store.RollbackTransaction(RollbackError))
+            {
+                OutError += TEXT(" | Rollback error: ") + RollbackError;
+            }
+        }
+    };
+
     bool bFound = false;
     if (!Store.TryReadDispatch(
             DispatchId,
@@ -396,6 +421,47 @@ bool FOGDispatchService::ResolveDispatchWithPolicy(
         return false;
     }
 
+    const int64 PreviousDueWorldTick = OutDispatch.ResolveWorldTick;
+    auto PersistResolution = [&](bool bDelayed)
+    {
+        if (!Store.UpsertDispatch(OutDispatch, OutDispatch.StartWorldTick, OutError))
+        {
+            return false;
+        }
+
+        FOGWorldEvent Receipt;
+        Receipt.EventId = FOGEntityId::NewId();
+        Receipt.EventType = bDelayed ? TEXT("dispatch.lifecycle_delayed") : TEXT("dispatch.lifecycle_resolved");
+        Receipt.WorldTick = CurrentWorldTick;
+        Receipt.PrimaryEntity = DispatchId;
+        Receipt.RelatedEntities.Add(OutDispatch.OwnerEntityId);
+        // Specialized Dispatch services own player-facing reports and Chronicle entries.
+        Receipt.bChronicleEligible = false;
+        auto Payload = MakeShared<FJsonObject>();
+        Payload->SetStringField(TEXT("outcome"), OutDispatch.OutcomeState.ToString());
+        Payload->SetStringField(TEXT("due_world_tick_exact"), LexToString(PreviousDueWorldTick));
+        if (bDelayed)
+        {
+            Payload->SetStringField(TEXT("next_world_tick_exact"), LexToString(OutDispatch.ResolveWorldTick));
+        }
+        else
+        {
+            Payload->SetBoolField(TEXT("succeeded"), Resolution.bSucceeded);
+        }
+        if (!FJsonSerializer::Serialize(Payload, TJsonWriterFactory<>::Create(&Receipt.PayloadJson)))
+        {
+            OutError = TEXT("Dispatch lifecycle receipt could not be serialized.");
+            return false;
+        }
+        if (!Store.AppendWorldEvent(Receipt, OutError) ||
+            !Store.CommitTransaction(OutError))
+        {
+            return false;
+        }
+        bCommitted = true;
+        return true;
+    };
+
     if (Resolution.bDelay)
     {
         if (Resolution.DelayUntilWorldTick <=
@@ -419,10 +485,7 @@ bool FOGDispatchService::ResolveDispatchWithPolicy(
                 ? TEXT("{}")
                 : Resolution.ResultJson;
 
-        return Store.UpsertDispatch(
-            OutDispatch,
-            OutDispatch.StartWorldTick,
-            OutError);
+        return PersistResolution(true);
     }
 
     OutDispatch.Status =
@@ -439,8 +502,5 @@ bool FOGDispatchService::ResolveDispatchWithPolicy(
             ? TEXT("{}")
             : Resolution.ResultJson;
 
-    return Store.UpsertDispatch(
-        OutDispatch,
-        OutDispatch.StartWorldTick,
-        OutError);
+    return PersistResolution(false);
 }

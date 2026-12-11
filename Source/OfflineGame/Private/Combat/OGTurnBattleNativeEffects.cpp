@@ -349,6 +349,7 @@ bool FOGTurnBattle::ConsumeNativeVitalityLayers(const FOGEntityId& TargetId,bool
             NativeEffectDefinitions.FindChecked(Right.EffectId).Effect.RulePriority);
         return Priority?Priority>0:Left.InstanceId.ToString()<Right.InstanceId.ToString();
     });
+    TArray<FOGEntityId> Depleted;
     for (const int32 Index:Layers)
     {
         if (Amount.IsZero()) break;
@@ -360,15 +361,21 @@ bool FOGTurnBattle::ConsumeNativeVitalityLayers(const FOGEntityId& TargetId,bool
             !FOGLargeNumber::TryAccumulate(Absorbed,Used,Total))
         { Error=TEXT("Exact barrier consumption cannot be represented."); return false; }
         I.BarrierRemaining=MoveTemp(BarrierAfter); Amount=MoveTemp(AmountAfter); Absorbed=MoveTemp(Total);
+        if (!bOverflow && Used.GetSign()>0 && I.BarrierRemaining.IsZero() &&
+            NativeEffectDefinitions.FindChecked(I.EffectId).Mechanic==EOGNativeEffectMechanic::Barrier)
+            Depleted.Add(I.InstanceId);
     }
-    for (int32 At=Target->NativeEffects.Num()-1;!bOverflow && At>=0;--At)
+    // Causal removal follows actual prioritized absorption. A layer that
+    // was already empty did not deplete on this hit. Refillable layers stay.
+    for (const FOGEntityId& InstanceId:Depleted)
     {
-        const auto I=Target->NativeEffects[At]; const auto* D=NativeEffectDefinitions.Find(I.EffectId);
-        if (D && D->Mechanic==EOGNativeEffectMechanic::Barrier && I.BarrierRemaining.IsZero())
-        {
-            Target->NativeEffects.RemoveAt(At);
-            RecordNativeEffect(EOGCombatLogEventType::EffectRemoved,I.SourceUnitId,TargetId,I.SourceSkillId,I,TEXT("depleted"));
-        }
+        const int32 At=Target->NativeEffects.IndexOfByPredicate([&](const auto& Candidate)
+        { return Candidate.InstanceId==InstanceId; });
+        if (At==INDEX_NONE)
+        { Error=TEXT("Depleted barrier lost its exact native instance."); return false; }
+        const auto I=Target->NativeEffects[At];
+        Target->NativeEffects.RemoveAt(At);
+        RecordNativeEffect(EOGCombatLogEventType::EffectRemoved,I.SourceUnitId,TargetId,I.SourceSkillId,I,TEXT("depleted"));
     }
     return true;
 }

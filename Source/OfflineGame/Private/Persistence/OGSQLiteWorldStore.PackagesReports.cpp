@@ -886,7 +886,9 @@ bool FOGSQLiteWorldStore::UpsertManifestationManagementMetadata(
         "ON CONFLICT(manifestation_entity_id) DO UPDATE SET "
         "favorite = excluded.favorite, protected_state = excluded.protected_state, "
         "locked_state = excluded.locked_state, updated_world_tick = excluded.updated_world_tick, "
-        "state_json = excluded.state_json;";
+        "state_json = excluded.state_json "
+        "WHERE typeof(manifestation_management_metadata.updated_world_tick) = 'integer' "
+        "AND manifestation_management_metadata.updated_world_tick BETWEEN 0 AND excluded.updated_world_tick;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -907,8 +909,13 @@ bool FOGSQLiteWorldStore::UpsertManifestationManagementMetadata(
     {
         OutError = LastError(TEXT("Upsert Manifestation management metadata"));
     }
+    const bool bAccepted = bSucceeded && sqlite3_changes(Database) == 1;
+    if (bSucceeded && !bAccepted)
+    {
+        OutError = TEXT("Manifestation management metadata update predates retained state or its tick is invalid.");
+    }
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    return bAccepted;
 }
 
 bool FOGSQLiteWorldStore::TryReadManifestationManagementMetadata(
@@ -948,6 +955,13 @@ bool FOGSQLiteWorldStore::TryReadManifestationManagementMetadata(
     const int32 Step = sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
+        if (sqlite3_column_type(Statement, 3) != SQLITE_INTEGER ||
+            sqlite3_column_int64(Statement, 3) < 0)
+        {
+            OutError = TEXT("Manifestation management metadata contains an invalid canonical tick.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
         bOutFound = true;
         OutMetadata.ManifestationId = ManifestationId;
         OutMetadata.bFavorite = sqlite3_column_int(Statement, 0) != 0;

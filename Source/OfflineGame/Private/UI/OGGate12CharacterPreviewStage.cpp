@@ -5,6 +5,9 @@
 #include "Components/SceneCaptureComponent2D.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
+#include "Engine/GameInstance.h"
+#include "Runtime/OGGameCoreSubsystem.h"
+#include "UI/OGGate12CharacterVisualCatalog.h"
 #include "GameFramework/Pawn.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/PointLightComponent.h"
@@ -59,8 +62,27 @@ bool AOGGate12CharacterPreviewStage::InitializeApprovedPreview(
             UOGGate12CharacterPreviewConfiguration::StaticClass()))
         return false;
 
+    if (auto* Library=UOGDefinitionLibrary::Get())
+        if (auto* Published=Cast<UOGGate12CharacterVisualCatalog>(Library->Resolve(TEXT("character_visual"),VersionId)))
+        {
+            auto* GI=World->GetGameInstance();
+            auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+            const FSoftObjectPath ClassPath(PreviewClass.Get());
+            if (!Core || Published->Entries.Num()!=1 || Published->Entries[0].IdentityId!=IdentityId ||
+                Published->Entries[0].VersionId!=VersionId ||
+                Published->Entries[0].GenuineCharacterPreviewClass.ToSoftObjectPath()!=ClassPath)
+                return false;
+            FString Error;
+            auto Lease=Library->AcquireConsumer(TEXT("character_visual"),VersionId,Published,
+                Core->GetOptionalPackageHost(),Error);
+            if (!Lease || !Lease->ValidateAsset(ClassPath,Error)) return false;
+            PreviewDefinitionLease=MoveTemp(Lease);
+            Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
+            Core->OnCanonicalRuntimeReleasing.AddUObject(this,&ThisClass::ReleasePreview);
+        }
+
     RenderTarget = NewObject<UTextureRenderTarget2D>(this, NAME_None, RF_Transient);
-    if (!RenderTarget) return false;
+    if (!RenderTarget) { ReleasePreview(); return false; }
     RenderTarget->ClearColor = FLinearColor(0.f, 0.f, 0.f, 1.f);
     RenderTarget->InitAutoFormat(512, 768);
     RenderTarget->UpdateResourceImmediate(true);
@@ -269,11 +291,15 @@ void AOGGate12CharacterPreviewStage::ReleasePreview()
     if (IsValid(PreviewActor)) PreviewActor->Destroy();
     PreviewActor = nullptr;
     RenderTarget = nullptr;
+    PreviewDefinitionLease.Reset();
 }
 
 void AOGGate12CharacterPreviewStage::EndPlay(
     const EEndPlayReason::Type EndPlayReason)
 {
+    if (auto* GI=GetWorld()?GetWorld()->GetGameInstance():nullptr)
+        if (auto* Core=GI->GetSubsystem<UOGGameCoreSubsystem>())
+            Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
     ReleasePreview();
     Super::EndPlay(EndPlayReason);
 }

@@ -1,6 +1,7 @@
 #include "Progression/OGCharacterDevelopmentService.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "World/OGItemDurabilityState.h"
+#include "World/OGPhysicalItemStack.h"
 
 #include "Content/OGDefinitionLibrary.h"
 #include "Objects/OGObjectActionDefinition.h"
@@ -200,13 +201,11 @@ bool PreviewItemCosts(IOGWorldStore& Store, const FOGEntityId& RulerId,
     for (const auto& Copy : Copies)
         if (Copy.OwningRulerId == RulerId) Owners.AddUnique(Copy.ManifestationId);
     TArray<FOGItemInstanceRecord> Items;
-    TSet<FOGEntityId> Seen, Equipped;
+    TSet<FOGEntityId> Seen;
     for (const auto& Owner : Owners)
     {
         TArray<FOGItemInstanceRecord> Owned;
-        TArray<FOGEquipmentBindingRecord> Bindings;
-        if (!Store.ListItemInstancesByOwner(Owner, Owned, Error) ||
-            !Store.ListEquipmentBindings(Owner, Bindings, Error)) return false;
+        if (!Store.ListItemInstancesByOwner(Owner, Owned, Error)) return false;
         for (const auto& Item : Owned)
         {
             if (!Item.ItemId.IsValid() || Item.OwnerEntityId != Owner || Seen.Contains(Item.ItemId))
@@ -214,7 +213,6 @@ bool PreviewItemCosts(IOGWorldStore& Store, const FOGEntityId& RulerId,
             Seen.Add(Item.ItemId);
             Items.Add(Item);
         }
-        for (const auto& Binding : Bindings) Equipped.Add(Binding.ItemId);
     }
     Items.Sort([](const auto& A, const auto& B)
         { return A.ItemId.ToString() < B.ItemId.ToString(); });
@@ -241,7 +239,11 @@ bool PreviewItemCosts(IOGWorldStore& Store, const FOGEntityId& RulerId,
         for (const auto& Item : Items)
         {
             if (Item.DefinitionId != Cost.ObjectId || Item.CurrentRankId != Cost.RankId ||
-                Item.QualityId != Cost.QualityId || Equipped.Contains(Item.ItemId)) continue;
+                Item.QualityId != Cost.QualityId) continue;
+            bool Equipped=false;
+            FOGEquipmentBindingRecord Binding;
+            if (!Store.TryReadEquipmentBindingByItem(Item.ItemId,Equipped,Binding,Error)) return false;
+            if (Equipped) continue;
             ++P.AvailableInstances;
             if (P.SelectedInstances.Num() < Cost.InstanceCount) P.SelectedInstances.Add(Item);
         }
@@ -251,6 +253,10 @@ bool PreviewItemCosts(IOGWorldStore& Store, const FOGEntityId& RulerId,
                 *P.DisplayName, Cost.InstanceCount, P.AvailableInstances));
         for (const auto& Item : P.SelectedInstances)
         {
+            FOGContainerContentRecord Placement;
+            if (!FOGPhysicalItemStack::Read(Store,Item,Placement,Error)) return false;
+            FingerprintPart(Token, Placement.ContainerId.ToString());
+            FingerprintPart(Token, LexToString(Placement.Amount));
             TSharedPtr<FJsonObject> History;
             if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Item.HistoryStateJson), History) || !History.IsValid())
             { Error = TEXT("An input item's provenance is unreadable; no assets were consumed."); return false; }
@@ -647,6 +653,8 @@ bool FOGCharacterDevelopmentService::Apply(const FOGEntityId& RulerId,
         for (const auto& Selected : Cost.SelectedInstances)
         {
             auto Item = Selected;
+            FOGContainerContentRecord Placement;
+            if (!FOGPhysicalItemStack::Read(Store,Item,Placement,Error)) return Fail();
             TSharedPtr<FJsonObject> History;
             if (!ReadState(Item.HistoryStateJson, History, Error)) return Fail();
             History->SetStringField(TEXT("consumed_by_development_event"), RequestId.ToString());
@@ -661,6 +669,9 @@ bool FOGCharacterDevelopmentService::Apply(const FOGEntityId& RulerId,
             Change->SetStringField(TEXT("rank_id"), Item.CurrentRankId.ToString());
             Change->SetStringField(TEXT("quality_id"), Item.QualityId.ToString());
             Change->SetStringField(TEXT("owner_before"), Selected.OwnerEntityId.ToString());
+            Change->SetStringField(TEXT("units_exact"),LexToString(Placement.Amount));
+            if (Placement.ContainerId.IsValid())
+                Change->SetStringField(TEXT("source_container_id"),Placement.ContainerId.ToString());
             ConsumedItems.Add(MakeShared<FJsonValueObject>(Change));
         }
     FOGManifestationReinforcementRecord R;
