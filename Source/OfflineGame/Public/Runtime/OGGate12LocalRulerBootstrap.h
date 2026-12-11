@@ -34,6 +34,12 @@ struct OFFLINEGAME_API FOGGate12LocalRulerBootstrap
         const FOGContentId& IdentityId, const FOGEntityId& ManifestationId, int64 WorldTick,
         FOGCharacterManifestationRecord& Out, FString& OutError);
 
+    /** New player selection (including saved restore/possession) also honors
+     * the existing roster lock. Does not revoke physical checkpoint custody. */
+    static bool ReadSelectableWorldManifestation(IOGWorldStore& Store, const FOGEntityId& RulerId,
+        const FOGContentId& IdentityId,const FOGEntityId& ManifestationId,int64 WorldTick,
+        FOGCharacterManifestationRecord& Out,FString& OutError);
+
     /** Optional local control choice in the same saved binding. Empty selects the Ruler. */
     static bool SaveWorldSelection(IOGWorldStore& Store, const FOGEntityId& RulerId,
         const FOGEntityId& ManifestationId, const FOGContentId& IdentityId,

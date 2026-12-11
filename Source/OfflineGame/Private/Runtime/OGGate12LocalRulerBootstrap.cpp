@@ -2,6 +2,7 @@
 
 #include "Dom/JsonObject.h"
 #include "Persistence/OGWorldStore.h"
+#include "Misc/ScopeExit.h"
 #include "World/OGGatheringDispatch.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -128,10 +129,43 @@ bool FOGGate12LocalRulerBootstrap::ReadDeployableWorldManifestation(IOGWorldStor
     return true;
 }
 
+bool FOGGate12LocalRulerBootstrap::ReadSelectableWorldManifestation(IOGWorldStore& Store,
+    const FOGEntityId& RulerId,const FOGContentId& IdentityId,const FOGEntityId& ManifestationId,
+    int64 WorldTick,FOGCharacterManifestationRecord& Out,FString& OutError)
+{
+    Out=FOGCharacterManifestationRecord();
+    FOGCharacterManifestationRecord Copy;
+    if (!ReadDeployableWorldManifestation(Store,RulerId,IdentityId,ManifestationId,WorldTick,Copy,OutError))
+        return false;
+    bool Found=false;
+    FOGManifestationManagementMetadataRecord Metadata;
+    if (!Store.TryReadManifestationManagementMetadata(ManifestationId,Found,Metadata,OutError))
+        return false;
+    if (Found && (Metadata.ManifestationId!=ManifestationId || Metadata.bLocked))
+    {
+        OutError=TEXT("This Manifestation is locked or its saved selection authority is invalid.");
+        return false;
+    }
+    Out=MoveTemp(Copy);
+    return true;
+}
+
 bool FOGGate12LocalRulerBootstrap::SaveWorldSelection(
     IOGWorldStore& Store, const FOGEntityId& RulerId, const FOGEntityId& ManifestationId,
     const FOGContentId& IdentityId, int64 WorldTick, FString& OutError)
 {
+    OutError.Reset();
+    if (WorldTick<0) { OutError=TEXT("World selection requires a nonnegative canonical tick."); return false; }
+    if (!Store.BeginTransaction(OutError)) return false;
+    bool bCommitted=false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString RollbackError;
+            if (!Store.RollbackTransaction(RollbackError) && OutError.IsEmpty()) OutError=RollbackError;
+        }
+    };
     bool bBound = false;
     FOGEntityId BoundRuler;
     if (!TryLoad(Store, bBound, BoundRuler, OutError) || !bBound || BoundRuler != RulerId)
@@ -142,7 +176,7 @@ bool FOGGate12LocalRulerBootstrap::SaveWorldSelection(
     if (ManifestationId.IsValid())
     {
         FOGCharacterManifestationRecord Manifestation;
-        if (!ReadDeployableWorldManifestation(
+        if (!ReadSelectableWorldManifestation(
                 Store, RulerId, IdentityId, ManifestationId, WorldTick, Manifestation, OutError))
             return false;
     }
@@ -174,7 +208,10 @@ bool FOGGate12LocalRulerBootstrap::SaveWorldSelection(
         OutError = TEXT("Could not serialize the local World selection.");
         return false;
     }
-    return Store.UpsertEntity(LocalBindingRecordId(), Kind, CreatedTick, State, OutError);
+    if (!Store.UpsertEntity(LocalBindingRecordId(), Kind, CreatedTick, State, OutError) ||
+        !Store.CommitTransaction(OutError)) return false;
+    bCommitted=true;
+    return true;
 }
 
 bool FOGGate12LocalRulerBootstrap::Create(

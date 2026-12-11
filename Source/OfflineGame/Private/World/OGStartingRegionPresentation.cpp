@@ -6382,7 +6382,7 @@ void AOGWorldPresentationHud::OnGate12NativeWorldRequested()
             const auto* Binding = Cast<IOGGate12OwnedWorldCharacterBinding>(Replacement);
             return Core && Core->IsCoreReady() && Store && !Store->IsWriteTransactionActive() &&
                 Binding && Binding->MatchesOwnedCombatBody(RequestedRuler, RequestedCopy, VersionId) &&
-                FOGGate12LocalRulerBootstrap::ReadDeployableWorldManifestation(
+                FOGGate12LocalRulerBootstrap::ReadSelectableWorldManifestation(
                     *Store, RequestedRuler, RequestedIdentity, RequestedCopy,
                     Core->GetCanonicalWorldTick(), Current, Error) &&
                 Current.ActiveVersionId == VersionId;

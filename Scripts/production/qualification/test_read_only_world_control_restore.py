@@ -20,7 +20,7 @@ class ReadOnlyWorldControlRestoreTests(unittest.TestCase):
         fresh = bind.split("BoundRulerId = CandidateOwner;", 1)[1]
         proof = fresh.split("RestoreOwnedNativeEncounter(", 1)[0]
         for exact in ("FOGGate12LocalRulerBootstrap::TryLoad(", "LocalRuler == BoundRulerId",
-                      "FOGGate12LocalRulerBootstrap::ReadDeployableWorldManifestation(",
+                      "FOGGate12LocalRulerBootstrap::ReadSelectableWorldManifestation(",
                       "SavedWorldSelection, Core->GetCanonicalWorldTick()", "!Row.bLocked",
                       "SelectedManifestationId = SavedWorldSelection"):
             self.assertIn(exact, proof)
@@ -30,6 +30,14 @@ class ReadOnlyWorldControlRestoreTests(unittest.TestCase):
                       "Copy.ActiveVersionId.IsValid()", "Copy.AcquisitionWorldTick", "FOGGatheringDispatch::IsAssigned("):
             self.assertIn(exact, admission)
         self.assertNotIn("SaveWorldSelection(", fresh)
+        selection = boot.split("::ReadSelectableWorldManifestation(", 1)[1]
+        self.assertIn("Metadata.bLocked", selection)
+        save = boot.split("::SaveWorldSelection(", 1)[1].split("bool FOGGate12LocalRulerBootstrap::Create(", 1)[0]
+        self.assertLess(save.index("Store.BeginTransaction"), save.index("ReadSelectableWorldManifestation"))
+        self.assertLess(save.index("ReadSelectableWorldManifestation"), save.index("Store.UpsertEntity"))
+        physical = (RUNTIME / "OGFoundationWorldSimulationRuntime.cpp").read_text()
+        self.assertIn("FOGGate12LocalRulerBootstrap::ReadDeployableWorldManifestation(", physical)
+        self.assertNotIn("ReadSelectableWorldManifestation(", physical)
         self.assertNotIn("UpsertManifestationContextSelection(", fresh)
         restore = session.split("::TryRestoreLocalRuler(", 1)[1].split("::CreateLocalRuler(", 1)[0]
         self.assertNotIn("SelectedManifestationId =", restore)

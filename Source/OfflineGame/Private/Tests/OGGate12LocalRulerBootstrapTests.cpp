@@ -122,6 +122,20 @@ bool FOGOwnedWorldDeploymentAuthorityTest::RunTest(const FString&)
     TestTrue(TEXT("Acquire and save the exact choice once it actually exists"),
         FOGGate12LocalRulerBootstrap::SaveWorldSelection(Store, Ruler, Copy.ManifestationId, Copy.IdentityId, 10, Error));
     TestTrue(TEXT("No new blanket anchor gate on a valid legacy-owned copy"), Available(10));
+    FOGManifestationManagementMetadataRecord Flags;
+    Flags.ManifestationId=Copy.ManifestationId; Flags.UpdatedWorldTick=10;
+    Flags.bProtected=true; Flags.bLocked=true;
+    if (!Store.UpsertManifestationManagementMetadata(Flags,Error)) { AddError(Error); return false; }
+    TestFalse(TEXT("New selection cannot bypass the existing canonical roster lock"),
+        FOGGate12LocalRulerBootstrap::ReadSelectableWorldManifestation(
+            Store,Ruler,Copy.IdentityId,Copy.ManifestationId,10,Out,Error));
+    TestFalse(TEXT("Direct saved selection cannot bypass the roster lock"),
+        FOGGate12LocalRulerBootstrap::SaveWorldSelection(Store,Ruler,Copy.ManifestationId,Copy.IdentityId,10,Error));
+    TestTrue(TEXT("Lock does not invent a physical checkpoint revocation rule"),Available(10));
+    Flags.bLocked=false;
+    if (!Store.UpsertManifestationManagementMetadata(Flags,Error)) { AddError(Error); return false; }
+    TestTrue(TEXT("Protected alone does not remove selection"),
+        FOGGate12LocalRulerBootstrap::SaveWorldSelection(Store,Ruler,Copy.ManifestationId,Copy.IdentityId,10,Error));
     // Emulate retained/imported data where generic entity kind and ownership
     // row diverged. The historical typed row persists, but cannot admit a body.
     if (!Store.UpsertEntity(Copy.ManifestationId, TEXT("character"), 10, TEXT("{}"), Error))

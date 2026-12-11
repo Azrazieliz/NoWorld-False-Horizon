@@ -27,7 +27,7 @@ class OwnedWorldHandoffCustodyTests(unittest.TestCase):
             "Replacement->RefreshR1ExplorationAfterPossession();", 1)[0]
         self.assertIn("Session->SelectedManifestationId != RequestedCopy", handoff)
         self.assertIn("Binding->MatchesOwnedCombatBody(RequestedRuler, RequestedCopy, VersionId)", handoff)
-        self.assertIn("ReadDeployableWorldManifestation(", handoff)
+        self.assertIn("ReadSelectableWorldManifestation(", handoff)
         self.assertIn("Current.ActiveVersionId == VersionId", handoff)
         self.assertLess(handoff.index("FlushR1ExplorationBeforePossession("),
                         handoff.index("if (!StillOwnsHandoff()"))

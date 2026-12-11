@@ -219,7 +219,7 @@ bool UOGGate12RulerSessionSubsystem::BindExistingRuler(
         bLocalBinding && LocalRuler == BoundRulerId && SavedWorldSelection.IsValid())
     {
         FOGCharacterManifestationRecord Copy;
-        if (FOGGate12LocalRulerBootstrap::ReadDeployableWorldManifestation(
+        if (FOGGate12LocalRulerBootstrap::ReadSelectableWorldManifestation(
                 *Store, BoundRulerId, FOGContentId(), SavedWorldSelection, Core->GetCanonicalWorldTick(), Copy, SelectionError) &&
             OwnedRoster.ContainsByPredicate([&](const auto& Identity)
             {
@@ -736,7 +736,7 @@ bool UOGGate12RulerSessionSubsystem::ResolveSelectedOwnedWorldPawn(
         return false;
 
     FOGCharacterManifestationRecord Owned;
-    if (!FOGGate12LocalRulerBootstrap::ReadDeployableWorldManifestation(
+    if (!FOGGate12LocalRulerBootstrap::ReadSelectableWorldManifestation(
             *Store, BoundRulerId, SelectedIdentityId, SelectedManifestationId,
             Core->GetCanonicalWorldTick(), Owned, OutError)) return false;
 
