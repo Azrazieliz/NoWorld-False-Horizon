@@ -125,6 +125,12 @@ bool FOGTurnBattle::SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString
     if (State.Status!=EOGTurnBattleStatus::Running || !WorldCasts.IsEmpty() ||
         !OutstandingTriggeredActionSequences.IsEmpty() || static_cast<uint8>(Mode)>static_cast<uint8>(EOGCombatExecutionMode::World))
     { Error=TEXT("Combat mode changes require a running encounter at a completed action boundary."); return false; }
+    if (State.ExecutionMode==EOGCombatExecutionMode::World && Mode!=State.ExecutionMode)
+    {
+        const int64 NextWorldEffect=GetNextNativeWorldEffectTime();
+        if (NextWorldEffect>=0 && NextWorldEffect<=State.WorldElapsedMilliseconds)
+        { Error=TEXT("Resolve already-due World effect events before changing combat mode."); return false; }
+    }
     if (Mode!=State.ExecutionMode)
         for (const auto& Unit:State.Units) for (const auto& I:Unit.NativeEffects)
         {

@@ -91,6 +91,48 @@ bool FOGGate12LocalPlayerCreateRestoreTest::RunTest(const FString&)
     return bPassed;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGOwnedWorldDeploymentAuthorityTest,
+    "OfflineGame.Gate12.Ruler.WorldDeploymentRechecksPhysicalAvailability",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOGOwnedWorldDeploymentAuthorityTest::RunTest(const FString&)
+{
+    const FString Directory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"),
+        FGuid::NewGuid().ToString(EGuidFormats::Digits));
+    IFileManager::Get().MakeDirectory(*Directory, true);
+    FOGSQLiteWorldStore Store;
+    FString Error;
+    FOGEntityId Ruler;
+    if (!Store.Open(FPaths::Combine(Directory, TEXT("world.db")), Error) ||
+        !FOGGate12LocalRulerBootstrap::Create(Store, 0, Ruler, Error))
+    { AddError(Error); return false; }
+    FOGCharacterManifestationRecord Copy, Out;
+    Copy.ManifestationId = FOGEntityId::NewId(); Copy.OwningRulerId = Ruler;
+    Copy.IdentityId = FOGContentId(TEXT("test:identity.deployment"));
+    Copy.ActiveVersionId = FOGContentId(TEXT("test:version.deployment"));
+    Copy.AcquisitionWorldTick = 10;
+    if (!Store.UpsertCharacterManifestation(Copy, 0, Error)) { AddError(Error); return false; }
+    auto Available = [&](int64 Tick)
+    {
+        return FOGGate12LocalRulerBootstrap::ReadDeployableWorldManifestation(
+            Store, Ruler, Copy.IdentityId, Copy.ManifestationId, Tick, Out, Error);
+    };
+    TestFalse(TEXT("Saved roster row cannot grant deployment before acquisition"), Available(9));
+    TestTrue(TEXT("No new blanket anchor gate on a valid legacy-owned copy"), Available(10));
+    FOGDispatchRecord Order;
+    Order.DispatchId = FOGEntityId::NewId(); Order.OwnerEntityId = Ruler;
+    Order.Status = EOGDispatchStatus::Active; Order.StartWorldTick = 11; Order.ResolveWorldTick = 20;
+    Order.ParticipantEntityIds.Add(Copy.ManifestationId);
+    if (!Store.UpsertDispatch(Order, 11, Error)) { AddError(Error); return false; }
+    TestFalse(TEXT("A later physical reservation invalidates the previously deployable choice"), Available(12));
+    TestTrue(TEXT("Deployment denial identifies actual dispatch reservation"), Error.Contains(TEXT("away on a dispatch")));
+    Order.Status = EOGDispatchStatus::Succeeded;
+    if (!Store.UpsertDispatch(Order, 11, Error)) { AddError(Error); return false; }
+    TestTrue(TEXT("Legitimate return restores deployment"), Available(20));
+    Store.Close();
+    IFileManager::Get().DeleteDirectory(*Directory, false, true);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FOGGate12LocalPlayerBindingCollisionTest,
     "OfflineGame.Gate12.Ruler.ReservedBindingCollisionFailsClosed",

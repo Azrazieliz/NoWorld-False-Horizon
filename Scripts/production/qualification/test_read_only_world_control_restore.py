@@ -1,0 +1,30 @@
+"""Portable call-path checks for authoritative, read-only World control restore."""
+from pathlib import Path
+import unittest
+
+RUNTIME = Path(__file__).resolve().parents[3] / "Source/OfflineGame/Private/Runtime"
+
+
+class ReadOnlyWorldControlRestoreTests(unittest.TestCase):
+    def test_combat_recovery_never_replays_player_selection_writes(self):
+        recovery = (RUNTIME / "OGGameCoreEncounterRecovery.cpp").read_text()
+        restore = recovery.split("::RestoreOwnedNativeEncounter(", 1)[1].split("::CompleteNativeWorldRecovery(", 1)[0]
+        self.assertIn('ReadEncounterRecoveryId(*Record,TEXT("controlled_entity_id"),Controlled)', restore)
+        self.assertNotIn("SelectOwnedManifestation(", restore)
+        self.assertNotIn("SelectRulerForWorld(", restore)
+        self.assertNotIn("SaveWorldSelection(", restore)
+
+    def test_canonical_control_projects_before_combat_recovery_without_user_write(self):
+        session = (RUNTIME / "OGGate12RulerSessionSubsystem.cpp").read_text()
+        bind = session.split("::BindExistingRuler(", 1)[1].split("::RefreshCanonicalProjections(", 1)[0]
+        fresh = bind.split("BoundRulerId = CandidateOwner;", 1)[1]
+        proof = fresh.split("RestoreOwnedNativeEncounter(", 1)[0]
+        for exact in ("FOGGate12LocalRulerBootstrap::TryLoad(", "LocalRuler == BoundRulerId",
+                      "Copy.OwningRulerId == BoundRulerId", "Copy.IsLiveLifecycle()",
+                      "Copy.ActiveVersionId.IsValid()", "!Row.bLocked", "!bAssigned",
+                      "SelectedManifestationId = SavedWorldSelection"):
+            self.assertIn(exact, proof)
+        self.assertNotIn("SaveWorldSelection(", fresh)
+        self.assertNotIn("UpsertManifestationContextSelection(", fresh)
+        restore = session.split("::TryRestoreLocalRuler(", 1)[1].split("::CreateLocalRuler(", 1)[0]
+        self.assertNotIn("SelectedManifestationId =", restore)

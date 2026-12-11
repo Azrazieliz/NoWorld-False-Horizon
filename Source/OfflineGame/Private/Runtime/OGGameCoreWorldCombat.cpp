@@ -81,6 +81,17 @@ bool UOGGameCoreSubsystem::SetOwnedCombatExecutionMode(EOGCombatExecutionMode Mo
     { Error=TEXT("No live canonical encounter is available."); return false; }
     if (bNativeRecoveryAwaitingWorld) { Error=TEXT("Recovered World encounter is reconnecting its native bodies."); return false; }
     if (OwnedLuminousTurnBattle->GetState().ExecutionMode==Mode) return true;
+    const auto Encounter=OwnedLuminousTurnBattle->GetState().BattleId;
+    if (OwnedLuminousTurnBattle->GetState().ExecutionMode==EOGCombatExecutionMode::World)
+    {
+        if (!AdvanceOwnedWorldCombatTime(Error)) return false;
+        // The clock can commit reactions, release the fight, or leave
+        // bounded catch-up still owing complete gameplay milliseconds.
+        if (!OwnedLuminousTurnBattle || OwnedLuminousTurnBattle->GetState().BattleId!=Encounter ||
+            OwnedLuminousTurnBattle->GetState().ExecutionMode!=EOGCombatExecutionMode::World ||
+            OwnedLuminousTurnBattle->GetState().Status!=EOGTurnBattleStatus::Running)
+        { Error=TEXT("The original World phase ended while settling its gameplay clock."); return false; }
+    }
     if (!CanSetOwnedCombatExecutionMode(Mode,Error)) return false;
     TGuardValue<bool> Guard(bSubmittingNativeAction,true);
     if (!ExecuteWorldCombatMutation(TEXT("combat.world_mode_changed"),nullptr,INDEX_NONE,false,
@@ -270,6 +281,14 @@ bool UOGGameCoreSubsystem::CanSetOwnedCombatExecutionMode(EOGCombatExecutionMode
     Error.Reset();
     if (!bCoreReady || bReleasingCanonicalRuntime || !OwnedLuminousTurnBattle)
     { Error=TEXT("No live canonical encounter is available."); return false; }
+    const auto Current=OwnedLuminousTurnBattle->GetState().ExecutionMode;
+    if (Mode!=Current)
+    {
+        if (Current==EOGCombatExecutionMode::Turn && HasStagedTurnMotion(OwnedLuminousTurnBattle->GetState()))
+        { Error=TEXT("Settle the staged native Turn contact before changing combat mode."); return false; }
+        if (Current==EOGCombatExecutionMode::World && WorldCombatFractionalMilliseconds>=1.0)
+        { Error=TEXT("Settle outstanding whole World milliseconds before changing combat mode."); return false; }
+    }
     if (Mode==EOGCombatExecutionMode::World &&
         !ValidateOwnedWorldParticipants(OwnedLuminousTurnBattle->GetState(),ActiveCombatRulerId,Error)) return false;
     FOGTurnBattle Candidate=*OwnedLuminousTurnBattle;

@@ -49,9 +49,8 @@ bool UOGGate12RulerSessionSubsystem::TryRestoreLocalRuler(FString& OutError)
 
     bool bFound = false;
     FOGEntityId ExistingRuler;
-    FOGEntityId SavedWorldSelection;
     if (!FOGGate12LocalRulerBootstrap::TryLoad(
-            *Store, bFound, ExistingRuler, OutError, &SavedWorldSelection))
+            *Store, bFound, ExistingRuler, OutError))
     {
         UserFacingAvailability = OutError;
         return false;
@@ -63,25 +62,7 @@ bool UOGGate12RulerSessionSubsystem::TryRestoreLocalRuler(FString& OutError)
         OutError.Reset();
         return false;
     }
-    const bool bAlreadyBound = bRulerValidated && BoundRulerId == ExistingRuler;
-    if (!BindExistingRuler(ExistingRuler, OutError))
-    {
-        return false;
-    }
-    if (!bAlreadyBound && SavedWorldSelection.IsValid())
-    {
-        for (const FOGRosterIdentityViewModel& Identity : OwnedRoster)
-        {
-            if (Identity.Manifestations.ContainsByPredicate([&](const auto& Copy)
-                { return Copy.ManifestationId == SavedWorldSelection && !Copy.bLocked; }))
-            {
-                SelectedIdentityId = Identity.IdentityId;
-                SelectedManifestationId = SavedWorldSelection;
-                break;
-            }
-        }
-    }
-    return true;
+    return BindExistingRuler(ExistingRuler, OutError);
 }
 
 bool UOGGate12RulerSessionSubsystem::CreateLocalRuler(FString& OutError)
@@ -226,6 +207,38 @@ bool UOGGate12RulerSessionSubsystem::BindExistingRuler(
         ClearProjectionAndSelection();
         return false;
     }
+    // The local binding is authoritative for the player's currently selected
+    // body. The battle checkpoint's historical selection must not replay a
+    // user command or overwrite a later choice at a fresh clock tick.
+    bool bLocalBinding = false;
+    FOGEntityId LocalRuler, SavedWorldSelection;
+    FString SelectionError;
+    if (FOGGate12LocalRulerBootstrap::TryLoad(
+            *Store, bLocalBinding, LocalRuler, SelectionError, &SavedWorldSelection) &&
+        bLocalBinding && LocalRuler == BoundRulerId && SavedWorldSelection.IsValid())
+    {
+        bool bCopyFound = false, bAssigned = false;
+        FOGCharacterManifestationRecord Copy;
+        if (Store->TryReadCharacterManifestation(SavedWorldSelection, bCopyFound, Copy, SelectionError) &&
+            bCopyFound && Copy.OwningRulerId == BoundRulerId && Copy.IsLiveLifecycle() &&
+            Copy.ActiveVersionId.IsValid() &&
+            FOGGatheringDispatch::IsAssigned(*Store, BoundRulerId, SavedWorldSelection, bAssigned, SelectionError) &&
+            !bAssigned && OwnedRoster.ContainsByPredicate([&](const auto& Identity)
+            {
+                return Identity.IdentityId == Copy.IdentityId &&
+                    Identity.Manifestations.ContainsByPredicate([&](const auto& Row)
+                    {
+                        return Row.ManifestationId == SavedWorldSelection && !Row.bLocked;
+                    });
+            }))
+        {
+            SelectedIdentityId = Copy.IdentityId;
+            SelectedManifestationId = SavedWorldSelection;
+        }
+    }
+    if (!SelectionError.IsEmpty())
+        UE_LOG(LogTemp, Warning, TEXT("Stored World selection could not be projected: %s"), *SelectionError);
+
     bool Restored=false; FString RecoveryError;
     if (!Core->RestoreOwnedNativeEncounter(BoundRulerId,Restored,RecoveryError))
     {
@@ -547,35 +560,7 @@ bool UOGGate12RulerSessionSubsystem::SelectOwnedManifestation(
         return false;
     }
 
-    bool bFound = false;
-    FOGCharacterManifestationRecord Record;
-    if (!Store->TryReadCharacterManifestation(
-            ManifestationId, bFound, Record, OutError))
-    {
-        return false;
-    }
-
-    if (!bFound || Record.OwningRulerId != BoundRulerId ||
-        Record.IdentityId != IdentityId ||
-        !Record.ActiveVersionId.IsValid() ||
-        !Record.IsLiveLifecycle())
-    {
-        OutError =
-            TEXT("Selected Manifestation has no valid active owned Identity/Version mapping.");
-        return false;
-    }
-
-    bool Assigned=false;
-    if (!FOGGatheringDispatch::IsAssigned(*Store,BoundRulerId,ManifestationId,Assigned,OutError)) return false;
-    if (Assigned)
-    { OutError=TEXT("This Manifestation is away on a dispatch."); return false; }
-
     const int64 Tick = Core->GetCanonicalWorldTick();
-    if (Tick < 0)
-    {
-        OutError = TEXT("Cannot persist selection without canonical world time.");
-        return false;
-    }
 
     FOGManifestationContextSelectionRecord Selection;
     Selection.OwnerEntityId = BoundRulerId;
@@ -585,7 +570,10 @@ bool UOGGate12RulerSessionSubsystem::SelectOwnedManifestation(
     Selection.UpdatedWorldTick = Tick;
 
     if (!Store->BeginTransaction(OutError)) return false;
-    if (!Store->UpsertManifestationContextSelection(Selection, OutError) ||
+    FOGCharacterManifestationRecord Deployable;
+    if (!FOGGate12LocalRulerBootstrap::ReadDeployableWorldManifestation(
+            *Store, BoundRulerId, IdentityId, ManifestationId, Tick, Deployable, OutError) ||
+        !Store->UpsertManifestationContextSelection(Selection, OutError) ||
         !FOGGate12LocalRulerBootstrap::SaveWorldSelection(*Store, BoundRulerId, ManifestationId, OutError) ||
         !Store->CommitTransaction(OutError))
     {
@@ -750,18 +738,9 @@ bool UOGGate12RulerSessionSubsystem::ResolveSelectedOwnedWorldPawn(
         return false;
 
     FOGCharacterManifestationRecord Owned;
-    bool bFound = false;
-    if (!Store->TryReadCharacterManifestation(
-            SelectedManifestationId, bFound, Owned, OutError))
-        return false;
-    if (!bFound || Owned.OwningRulerId != BoundRulerId ||
-        Owned.IdentityId != SelectedIdentityId ||
-        !Owned.IsLiveLifecycle() ||
-        !Owned.ActiveVersionId.IsValid())
-    {
-        OutError = TEXT("Selected playable character is no longer an active owned Manifestation.");
-        return false;
-    }
+    if (!FOGGate12LocalRulerBootstrap::ReadDeployableWorldManifestation(
+            *Store, BoundRulerId, SelectedIdentityId, SelectedManifestationId,
+            Core->GetCanonicalWorldTick(), Owned, OutError)) return false;
 
     const FOGGate12CharacterVisualEntry* Assets = VisualCatalog
         ? VisualCatalog->FindExact(SelectedIdentityId, Owned.ActiveVersionId)

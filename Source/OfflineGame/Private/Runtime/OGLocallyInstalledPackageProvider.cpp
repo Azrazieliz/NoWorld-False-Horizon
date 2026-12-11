@@ -165,6 +165,37 @@ bool WriteReceipt(const FString& Filename, const FString& Json, FString& Error)
     { Files.Delete(*Temp); Error = TEXT("Cannot publish the native installation receipt."); return false; }
     return true;
 }
+bool RequireUniqueWorldLocationClaims(IOGWorldStore& Store,const FString& ReceiptRoot,
+    const FOGContentId& CandidateId,const TArray<FOGPackagedWorldRegion>& Regions,FString& Error)
+{
+    if (Regions.IsEmpty()) return true;
+    TSet<FOGEntityId> CandidateLocations;
+    for (const auto& Region:Regions) CandidateLocations.Add(Region.LocationId);
+    TArray<FOGContentPackageRecord> Current;
+    if (!Store.ListContentPackageRecords(Current,Error)) return false;
+    for (const auto& Other:Current)
+    {
+        if (Other.PackageId==CandidateId || !Other.bInstalled || !Other.bValidated ||
+            Other.DownloadState!=FName(TEXT("installed")) || Other.InstallUri.IsEmpty() ||
+            Other.InstallUri.StartsWith(TEXT("embedded:"),ESearchCase::CaseSensitive) ||
+            FPaths::GetExtension(Other.InstallUri).ToLower()!=TEXT("pak"))
+            continue;
+        TArray<FOGPackagedWorldRegion> ExistingRegions;
+        FString Ignored;
+        if (!FOGWorldRegionManifest::Parse(Other.ManifestJson,ExistingRegions,Ignored)) continue;
+        const auto* Conflict=ExistingRegions.FindByPredicate([&](const auto& Region)
+        { return CandidateLocations.Contains(Region.LocationId); });
+        if (!Conflict) continue;
+        TSharedPtr<FJsonObject> Receipt;
+        FString Json;
+        // An imported save's claim is a lookup hint, not an authentic veto.
+        if (!ReadReceipt(ReceiptRoot,Other,Receipt,Json,Ignored)) continue;
+        Error=TEXT("Canonical World location is already claimed by an authenticated package: ")+
+            Conflict->LocationId.ToString();
+        return false;
+    }
+    return true;
+}
 FPakPlatformFile* PakBackend()
 {
     return static_cast<FPakPlatformFile*>(FPlatformFileManager::Get().FindPlatformFile(FPakPlatformFile::GetTypeName()));
@@ -920,6 +951,9 @@ bool FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(IOGWorldStore& 
     if (!Found) Package.Category=FName(TEXT("optional"));
     TArray<FOGPackageDependencyRecord> Dependencies;
     if (!ParseTrustedDependencies(Package.ManifestJson,Package.PackageId,Dependencies,Error)) return false;
+    TArray<FOGPackagedWorldRegion> Regions;
+    if (!FOGWorldRegionManifest::Parse(Package.ManifestJson,Regions,Error) ||
+        !RequireUniqueWorldLocationClaims(Store,Root,Package.PackageId,Regions,Error)) return false;
     TSharedPtr<FJsonObject> Stored;
     FString Raw;
     TArray<FString> Candidates;
@@ -983,6 +1017,9 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     if (!ParseTrustedDependencies(Expected.ManifestJson,Expected.PackageId,Dependencies,Error)) return false;
     TArray<FSoftObjectPath> BundlePaths;
     if (!ParseBundlePaths(Expected.ManifestJson,BundlePaths,Error)) return false;
+    TArray<FOGPackagedWorldRegion> Regions;
+    if (!FOGWorldRegionManifest::Parse(Expected.ManifestJson,Regions,Error) ||
+        !RequireUniqueWorldLocationClaims(Store,Root,Expected.PackageId,Regions,Error)) return false;
     if (HasIoStoreCompanion(SourcePak))
     { Error = TEXT("IoStore installation is unsupported; supply a standalone pak."); return false; }
     bool Found = false;
@@ -1092,9 +1129,6 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
         if (!PakOwnsAsset(*Pak,Path))
         { Pak.SafeRelease(); Files.DeleteDirectory(*PayloadDirectory,false,true);
           Error=TEXT("Declared bundle is not in the verified installation: ")+Path.ToString(); return false; }
-    TArray<FOGPackagedWorldRegion> Regions;
-    if (!FOGWorldRegionManifest::Parse(Expected.ManifestJson,Regions,Error))
-    { Pak.SafeRelease(); Files.DeleteDirectory(*PayloadDirectory,false,true); return false; }
     for (const auto& Region:Regions)
         if (!PakOwnsAsset(*Pak,Region.Level,TEXT(".umap")))
         { Pak.SafeRelease(); Files.DeleteDirectory(*PayloadDirectory,false,true);

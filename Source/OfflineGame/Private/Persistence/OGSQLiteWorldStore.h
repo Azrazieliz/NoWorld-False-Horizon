@@ -165,8 +165,6 @@ public:
         const FOGEntityId&, bool&, FOGCharacterConvergenceRecord&, FString&) const override;
     virtual bool ListCharacterConvergencesByIdentity(
         const FOGContentId&, TArray<FOGCharacterConvergenceRecord>&, FString&) const override;
-    virtual bool UpsertCharacterConvergenceSource(
-        const FOGCharacterConvergenceSourceRecord&, FString&) override;
     virtual bool ListCharacterConvergenceSources(
         const FOGEntityId&, TArray<FOGCharacterConvergenceSourceRecord>&, FString&) const override;
 
@@ -427,6 +425,8 @@ private:
         const FOGEntityTranscendenceStateRecord&, FString&) override;
     virtual bool UpsertGrandClassSeat(const FOGGrandClassSeatRecord&, FString&) override;
     virtual bool DeleteGrandClassSeat(const FOGContentId&, FString&) override;
+    virtual bool UpsertCharacterConvergenceSource(
+        const FOGCharacterConvergenceSourceRecord&, FString&) override;
     virtual bool UpsertProtagonistWorldManifestationState(
         const FOGProtagonistWorldManifestationStateRecord&, FString&) override;
 

@@ -4,6 +4,8 @@
 #include "Core/OGEntityId.h"
 
 class IOGWorldStore;
+struct FOGContentId;
+struct FOGCharacterManifestationRecord;
 
 /**
  * Persist an explicitly created local Ruler and its world-specific active
@@ -25,6 +27,11 @@ struct OFFLINEGAME_API FOGGate12LocalRulerBootstrap
         FOGEntityId& OutRulerId,
         FString& OutError,
         FOGEntityId* OutWorldSelection = nullptr);
+
+    /** Recheck a candidate against the actual local owner, clock and physical reservations. */
+    static bool ReadDeployableWorldManifestation(IOGWorldStore& Store, const FOGEntityId& RulerId,
+        const FOGContentId& IdentityId, const FOGEntityId& ManifestationId, int64 WorldTick,
+        FOGCharacterManifestationRecord& Out, FString& OutError);
 
     /** Optional local control choice in the same saved binding. Empty selects the Ruler. */
     static bool SaveWorldSelection(IOGWorldStore& Store, const FOGEntityId& RulerId,

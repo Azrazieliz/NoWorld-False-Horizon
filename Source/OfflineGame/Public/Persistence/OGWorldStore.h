@@ -191,8 +191,6 @@ public:
         const FOGEntityId&, bool&, FOGCharacterConvergenceRecord&, FString&) const = 0;
     virtual bool ListCharacterConvergencesByIdentity(
         const FOGContentId&, TArray<FOGCharacterConvergenceRecord>&, FString&) const = 0;
-    virtual bool UpsertCharacterConvergenceSource(
-        const FOGCharacterConvergenceSourceRecord&, FString&) = 0;
     virtual bool ListCharacterConvergenceSources(
         const FOGEntityId&, TArray<FOGCharacterConvergenceSourceRecord>&, FString&) const = 0;
 
@@ -460,6 +458,11 @@ private:
     friend class FOGClassRecognitionService;
     virtual bool UpsertGrandClassSeat(const FOGGrandClassSeatRecord&, FString&) = 0;
     virtual bool DeleteGrandClassSeat(const FOGContentId&, FString&) = 0;
+
+    // Source links are written by the Convergence transaction that retires them.
+    friend class FOGGrandConvergenceService;
+    virtual bool UpsertCharacterConvergenceSource(
+        const FOGCharacterConvergenceSourceRecord&, FString&) = 0;
 
     // Intrinsic personal Worlds have no collectible rarity or template
     // shortcut; only the service's canonical protagonist admission can write.

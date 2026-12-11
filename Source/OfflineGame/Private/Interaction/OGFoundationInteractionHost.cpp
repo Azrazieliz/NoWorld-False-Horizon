@@ -2,6 +2,9 @@
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "UI/OGGate12NativeRulerWidget.h"
 #include "Blueprint/WidgetBlueprintLibrary.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 #include "Content/OGDefinitionLibrary.h"
 #include "Interaction/OGInteractionParticipantComponent.h"
@@ -333,21 +336,42 @@ bool UOGFoundationInteractionHost::BeginContext(FName Context,
 
 FOGEntityId UOGFoundationInteractionHost::GetAcceptedContextEvent(bool bCompletedBattle) const
 {
-    if (Core.IsValid())
+    if (Core.IsValid() && BoundStore)
     {
-        const auto Event = Core->GetLastNativeCombatEventProvenance();
-        if (Event.EventId.IsValid() && Event.OwningRulerId == BoundRulerId &&
-            Event.WorldTick >= 0 && Event.WorldTick <= Core->GetCanonicalWorldTick() &&
-            (!bCompletedBattle || Event.BattleStatus == EOGTurnBattleStatus::Completed))
-            return Event.EventId;
+        const auto Event=Core->GetLastNativeCombatEventProvenance();
+        if (Event.EventId.IsValid() && Event.BattleId.IsValid() && Event.OwningRulerId==BoundRulerId &&
+            Event.WorldTick>=0 && Event.WorldTick<=Core->GetCanonicalWorldTick() &&
+            (!bCompletedBattle || Event.BattleStatus==EOGTurnBattleStatus::Completed))
+        {
+            FOGWorldEvent Receipt; bool Found=false; FString Error;
+            TSharedPtr<FJsonObject> Root; FString Battle; double Status=-1;
+            if (BoundStore->TryReadWorldEvent(Event.EventId,Found,Receipt,Error) && Found &&
+                Receipt.EventId==Event.EventId && Receipt.PrimaryEntity==BoundRulerId &&
+                Receipt.WorldTick==Event.WorldTick && Receipt.RelatedEntities.Contains(Event.BattleId) &&
+                Receipt.EventType.ToString().StartsWith(TEXT("combat.")) &&
+                FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Receipt.PayloadJson),Root) && Root &&
+                Root->TryGetStringField(TEXT("battle_id"),Battle) && Battle==Event.BattleId.ToString() &&
+                Root->TryGetNumberField(TEXT("battle_status_after"),Status) &&
+                Status==static_cast<uint8>(Event.BattleStatus))
+                return Receipt.EventId;
+        }
     }
-    return Combat.IsValid() && Combat->IsActive() ? Combat->GetResolvedEncounterEventId() : FOGEntityId();
+    // A diagnostic receipt can only drive the explicitly selected neutral
+    // fixture; it is not a production source for an installed authored graph.
+    return !SelectedDefinition.IsValid() && HasExplicitFoundationFixtures() && Combat.IsValid() && Combat->IsActive()
+        ? Combat->GetResolvedEncounterEventId() : FOGEntityId();
 }
 
 bool UOGFoundationInteractionHost::EnterAuthored(const FOGInteractionEntry& Entry,
     const FOGInteractionActionGraph& Graph)
 {
     if (!Initialize() || IsActive()) return false;
+    if (Entry.Context==TEXT("post_combat") &&
+        (!Entry.ContextEventId.IsValid() || Entry.ContextEventId!=GetAcceptedContextEvent(true)))
+    {
+        Status=TEXT("Post-combat interaction requires the Ruler's canonical completed battle receipt.");
+        return false;
+    }
     if (Entry.World.IsValid())
     {
         FOGInteractionParticipant RealRuler; FString Error;

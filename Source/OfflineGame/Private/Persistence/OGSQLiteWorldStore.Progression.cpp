@@ -3437,9 +3437,18 @@ bool FOGSQLiteWorldStore::UpsertCharacterConvergenceSource(
     const char* Sql =
         "INSERT INTO character_convergence_sources("
         "convergence_entity_id, source_manifestation_entity_id, lineage_content_id, ordinal"
-        ") VALUES(?, ?, ?, ?) "
-        "ON CONFLICT(convergence_entity_id, source_manifestation_entity_id) DO UPDATE SET "
-        "lineage_content_id = excluded.lineage_content_id, ordinal = excluded.ordinal;";
+        ") SELECT ?1, ?2, ?3, ?4 FROM character_convergences c "
+        "JOIN character_manifestations r ON r.manifestation_entity_id = c.result_manifestation_entity_id "
+        "JOIN character_manifestations s ON s.manifestation_entity_id = ?2 "
+        "WHERE c.convergence_entity_id = ?1 "
+        "AND s.manifestation_entity_id <> r.manifestation_entity_id "
+        "AND s.owning_ruler_entity_id = r.owning_ruler_entity_id "
+        "AND s.identity_content_id = r.identity_content_id AND r.identity_content_id = c.identity_content_id "
+        "AND lower(r.lifecycle_state) = 'grand' AND lower(s.lifecycle_state) = 'active' "
+        "AND typeof(s.acquisition_world_tick) = 'integer' AND s.acquisition_world_tick BETWEEN 0 AND c.world_tick "
+        "AND NOT EXISTS (SELECT 1 FROM character_convergence_sources x "
+        "WHERE x.source_manifestation_entity_id = ?2 "
+        "OR (x.convergence_entity_id = ?1 AND (x.ordinal = ?4 OR x.lineage_content_id = ?3)));";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -3471,12 +3480,11 @@ bool FOGSQLiteWorldStore::UpsertCharacterConvergenceSource(
             4,
             Source.Ordinal) == SQLITE_OK &&
         sqlite3_step(Statement) ==
-            SQLITE_DONE;
+            SQLITE_DONE && sqlite3_changes(Database) == 1;
 
     if (!bSucceeded)
     {
-        OutError =
-            LastError(TEXT("Upsert Convergence source"));
+        OutError = TEXT("Convergence source must be a live acquired copy of the exact result owner and Identity, with unused lineage and ordinal.");
     }
 
     sqlite3_finalize(Statement);

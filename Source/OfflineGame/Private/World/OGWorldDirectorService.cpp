@@ -703,7 +703,7 @@ bool FOGWorldDirectorService::CompleteSchedule(
     }
 
     if (!bFound || Schedule.Status != FName(TEXT("active")) ||
-        (Schedule.bHasScheduledStartWorldTick && WorldTick < Schedule.ScheduledStartWorldTick))
+        !Schedule.bHasScheduledStartWorldTick || WorldTick < Schedule.ScheduledStartWorldTick)
     {
         OutError =
             TEXT("Only active Director content can complete at or after its scheduled start.");
@@ -711,10 +711,16 @@ bool FOGWorldDirectorService::CompleteSchedule(
     }
 
     TArray<FOGWorldEvent> Activation;
-    if (!Store.ListWorldEvents(ScheduleId, TEXT("world_director.activated"), false, 1, Activation, OutError)) return false;
-    if (Activation.IsEmpty() || WorldTick < Activation[0].WorldTick)
+    if (!Store.ListWorldEvents(ScheduleId, TEXT("world_director.activated"), false, 2, Activation, OutError)) return false;
+    TSharedPtr<FJsonObject> ActivationProof;
+    FString ActivatedContent;
+    if (Activation.Num() != 1 || Activation[0].PrimaryEntity != ScheduleId ||
+        Activation[0].WorldTick < Schedule.ScheduledStartWorldTick || WorldTick < Activation[0].WorldTick ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Activation[0].PayloadJson), ActivationProof) ||
+        !ActivationProof.IsValid() || !ActivationProof->TryGetStringField(TEXT("content"), ActivatedContent) ||
+        ActivatedContent != Schedule.ContentId.ToString())
     {
-        OutError = TEXT("Director completion requires the canonical activation receipt at or before completion.");
+        OutError = TEXT("Director completion requires one direct, causal activation receipt for the scheduled content.");
         return false;
     }
 
@@ -741,8 +747,10 @@ bool FOGWorldDirectorService::CompleteSchedule(
     Event.bChronicleEligible =
         true;
     Event.PayloadJson = FString::Printf(
-        TEXT("{\"content\":\"%s\",\"outcome\":%s}"),
+        TEXT("{\"content\":\"%s\",\"activation_event_id\":\"%s\",\"activation_tick_i64\":\"%lld\",\"outcome\":%s}"),
         *Schedule.ContentId.ToString(),
+        *Activation[0].EventId.ToString(),
+        static_cast<long long>(Activation[0].WorldTick),
         *OutcomeJson);
 
     if (!Store.AppendWorldEvent(

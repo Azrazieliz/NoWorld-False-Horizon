@@ -417,19 +417,6 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
         ? TEXT("Encounter recovered; waiting for its real World bodies and cast runners.")
         : TEXT("Turn encounter recovered at its last committed action.");
     PendingNativeRecoveryRuler=FOGEntityId(); Restored=true;
-    if (auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
-        Session && Session->BoundRulerId==Ruler)
-    {
-        FString SelectionError; bool Selected=false;
-        if (Controlled==Ruler) Selected=Session->SelectRulerForWorld(SelectionError);
-        else
-        {
-            bool HasCopy=false; FOGCharacterManifestationRecord Copy;
-            if (WorldStore->TryReadCharacterManifestation(Controlled,HasCopy,Copy,SelectionError) && HasCopy && Copy.OwningRulerId==Ruler)
-                Selected=Session->SelectOwnedManifestation(Copy.IdentityId,Controlled,SelectionError);
-        }
-        if (!Selected) NativeEncounterRecoveryStatus+=TEXT(" Select an available owned character to continue.");
-    }
     // Restore is a presentation refresh, not a new combat action or World event.
     const auto RestoredState=OwnedLuminousTurnBattle->GetState();
     OnNativeBattleStateCommitted.Broadcast(RestoredState,Receipt);

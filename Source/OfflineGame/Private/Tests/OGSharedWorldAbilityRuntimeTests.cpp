@@ -168,6 +168,42 @@ bool FOGWorldPeriodicLifetimeTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGHybridPhaseDueTickTest,
+    "OfflineGame.Combat.Hybrid.SettleAlreadyDueWorldEffectBeforeSwitch",
+    EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGHybridPhaseDueTickTest::RunTest(const FString&)
+{
+    FSharedWorldFixture F;
+    if (!F.Open(EOGWorldAbilityCostTiming::AcceptedStart,false,true,false,false,1000,1500,200,true)) return false;
+    const auto Root=F.Root();
+    if (!F.Battle.BeginWorldAbility(Root,F.Error) ||
+        !F.Battle.AdvanceWorldCombatClock(100,F.Error) ||
+        !F.Battle.ApplyWorldAbilityStep(Root.ActionId,0,{F.B},F.Error) ||
+        !F.Battle.AdvanceWorldCombatClock(300,F.Error) ||
+        !F.Battle.ApplyWorldAbilityStep(Root.ActionId,1,{},F.Error) ||
+        !F.Battle.AdvanceWorldCombatClock(500,F.Error) ||
+        !F.Battle.ApplyWorldAbilityStep(Root.ActionId,2,{},F.Error) ||
+        !F.Battle.AdvanceWorldCombatClock(1500,F.Error)) return false;
+
+    // Model a checkpoint/catch-up boundary where the exact timestamp is
+    // established but the periodic event at that timestamp is still due.
+    auto& Boundary=const_cast<FOGTurnBattleState&>(F.Battle.GetState());
+    if (Boundary.Units[1].NativeEffects.IsEmpty()) return false;
+    Boundary.WorldElapsedMilliseconds=Boundary.Units[1].NativeEffects[0].NextWorldTickMilliseconds;
+    TArray<uint8> Bytes;
+    FOGTurnBattle Recovered;
+    if (!F.Battle.ExportNativeCheckpoint(Bytes,F.Error) ||
+        !Recovered.RestoreNativeCheckpoint(Bytes,{},F.Error)) return false;
+    const auto Before=Recovered.GetState().Units[1].CurrentHp;
+    TestFalse(TEXT("Phase switch cannot discard an already-due interval event"),
+        Recovered.SetExecutionMode(EOGCombatExecutionMode::Turn,F.Error));
+    if (!Recovered.AdvanceWorldCombatClock(Boundary.WorldElapsedMilliseconds,F.Error)) return false;
+    TestTrue(TEXT("Prior authored periodic damage settles first"),
+        FOGLargeNumber::Compare(Recovered.GetState().Units[1].CurrentHp,Before)<0);
+    TestTrue(TEXT("Existing phase switch is available after its prior clock settles"),
+        Recovered.SetExecutionMode(EOGCombatExecutionMode::Turn,F.Error));
+    return true;
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGSharedWorldCheckpointTest,
     "OfflineGame.Combat.Recovery.ActiveCastEffectsCostsAndCooldown",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)

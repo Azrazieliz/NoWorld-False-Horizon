@@ -2,6 +2,7 @@
 
 #include "Dom/JsonObject.h"
 #include "Persistence/OGWorldStore.h"
+#include "World/OGGatheringDispatch.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -92,6 +93,30 @@ bool FOGGate12LocalRulerBootstrap::TryLoad(
             *OutWorldSelection = FOGEntityId(Selected);
         }
     }
+    return true;
+}
+
+bool FOGGate12LocalRulerBootstrap::ReadDeployableWorldManifestation(IOGWorldStore& Store,
+    const FOGEntityId& RulerId, const FOGContentId& IdentityId, const FOGEntityId& ManifestationId,
+    int64 WorldTick, FOGCharacterManifestationRecord& Out, FString& OutError)
+{
+    Out = FOGCharacterManifestationRecord();
+    bool Found = false;
+    FOGEntityId LocalRuler;
+    if (!TryLoad(Store, Found, LocalRuler, OutError)) return false;
+    if (!Found || LocalRuler != RulerId || !IdentityId.IsValid() || !ManifestationId.IsValid() || WorldTick < 0)
+    { OutError = TEXT("World deployment requires the actual local Ruler, owned Identity and canonical tick."); return false; }
+    FOGCharacterManifestationRecord Copy;
+    if (!Store.TryReadCharacterManifestation(ManifestationId, Found, Copy, OutError)) return false;
+    if (!Found || Copy.ManifestationId != ManifestationId || Copy.OwningRulerId != RulerId ||
+        Copy.IdentityId != IdentityId || !Copy.ActiveVersionId.IsValid() || !Copy.IsLiveLifecycle() ||
+        Copy.AcquisitionWorldTick < 0 || Copy.AcquisitionWorldTick > WorldTick)
+    { OutError = TEXT("Selected body is no longer an active, already acquired owned Manifestation."); return false; }
+    bool Assigned = false;
+    if (!FOGGatheringDispatch::IsAssigned(Store, RulerId, ManifestationId, Assigned, OutError)) return false;
+    if (Assigned)
+    { OutError = TEXT("This Manifestation is away on a dispatch."); return false; }
+    Out = MoveTemp(Copy);
     return true;
 }
 
