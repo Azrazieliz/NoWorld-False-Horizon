@@ -118,6 +118,7 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
     TArray<FOGContentPackageRecord> Packages;
     if (!Store->ListContentPackageRecords(Packages,Error)) return false;
     FOGContentPackageRecord Selected; FOGPackagedWorldRegion Region;
+    FOGContentId SelectedFirstRelease;
     FString UntrustedClaim;
     for (const auto& P:Packages)
     {
@@ -125,7 +126,8 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
             P.InstallUri.IsEmpty() || P.InstallUri.StartsWith(TEXT("embedded:"))) continue;
         TArray<FOGPackagedWorldRegion> Regions;
         FString ParseError;
-        if (!FOGWorldRegionManifest::Parse(P.ManifestJson,Regions,ParseError)) continue;
+        FOGContentId FirstRelease;
+        if (!FOGWorldRegionManifest::Parse(P.ManifestJson,Regions,ParseError,&FirstRelease)) continue;
         for (const auto& Candidate:Regions)
             if (Candidate.LocationId==Presence.LocationId)
             {
@@ -138,7 +140,7 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
                 { UntrustedClaim=MoveTemp(ProvenanceError); continue; }
                 if (Selected.PackageId.IsValid())
                 { Error=TEXT("Multiple authenticated packages claim the same canonical World location."); return false; }
-                Selected=P; Region=Candidate;
+                Selected=P; Region=Candidate; SelectedFirstRelease=FirstRelease;
             }
     }
     if (!bHandled)
@@ -151,6 +153,19 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
     {
         Error=TEXT("No authenticated package declaration for the canonical World location. ")+UntrustedClaim;
         return false;
+    }
+
+    if (SelectedFirstRelease.IsValid())
+    {
+        bool bReleaseFound=false;
+        FOGContentUnlockStateRecord Release;
+        if (!Store->TryReadContentUnlockState(SelectedFirstRelease,bReleaseFound,Release,Error)) return false;
+        // First release is historical evidence, not a revocable availability
+        // flag. Actual traversal, installed bytes, and package leases remain
+        // separately required after this authored opt-in is released.
+        if (!bReleaseFound || !Release.bHasReleasedWorldTick || Release.ReleasedWorldTick<0 ||
+            Release.ReleasedWorldTick>WorldTick)
+        { Error=TEXT("The authored World region has not reached its Director first release."); return false; }
     }
 
     FOGLocationRecord Location;

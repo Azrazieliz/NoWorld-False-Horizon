@@ -200,6 +200,12 @@ bool FOGFoundationWorldSimulationRuntime::ReadCanonical(const UOGWorldSimulation
         (State.Schedule.Status != TEXT("scheduled") && State.Schedule.Status != TEXT("active") &&
         State.Schedule.Status != TEXT("completed")))
         return FailFoundationWorldSimulation(Error, TEXT("World body requires a bounded scheduled, active or completed Director record."));
+    if (State.Schedule.Status == TEXT("active"))
+    {
+        FOGWorldEvent Activation;
+        if (!FOGWorldDirectorService(Store).ReadCanonicalActivation(State.Schedule, Tick, Activation, Error))
+            return false;
+    }
     Out = MoveTemp(State); return true;
 }
 

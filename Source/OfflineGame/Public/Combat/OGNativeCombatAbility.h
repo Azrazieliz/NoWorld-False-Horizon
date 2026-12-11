@@ -38,6 +38,8 @@ struct OFFLINEGAME_API FOGNativeAbilityPacket
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bCanCrit=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bCanBeBlocked=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowHitOverflow=false;
+    /** Original authority for ignoring only this packet's damage Rank channel. Empty uses ordinary suppression. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString RankDamageBypassSourceReference;
     FOGLargeNumber ResolveDefenseReference(const FOGCombatStats& SourceStats) const;
     bool operator==(const FOGNativeAbilityPacket& V) const;
 };

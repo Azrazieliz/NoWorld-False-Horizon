@@ -1,6 +1,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "Core/OGEntityId.h"
+#include "Content/OGContentId.h"
 #include "UObject/SoftObjectPath.h"
 
 /** A verified installation may expose actual cooked levels for pre-existing
@@ -13,5 +14,6 @@ struct OFFLINEGAME_API FOGPackagedWorldRegion
 };
 struct OFFLINEGAME_API FOGWorldRegionManifest
 {
-    static bool Parse(const FString& Json,TArray<FOGPackagedWorldRegion>& Out,FString& Error);
+    static bool Parse(const FString& Json,TArray<FOGPackagedWorldRegion>& Out,FString& Error,
+        FOGContentId* OutDirectorFirstRelease=nullptr);
 };

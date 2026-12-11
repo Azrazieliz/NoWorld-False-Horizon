@@ -4,12 +4,26 @@
 #include "Serialization/JsonSerializer.h"
 #include "Misc/PackageName.h"
 
-bool FOGWorldRegionManifest::Parse(const FString& Json,TArray<FOGPackagedWorldRegion>& Out,FString& Error)
+bool FOGWorldRegionManifest::Parse(const FString& Json,TArray<FOGPackagedWorldRegion>& Out,FString& Error,
+    FOGContentId* OutDirectorFirstRelease)
 {
     Out.Reset(); Error.Reset();
+    if (OutDirectorFirstRelease) *OutDirectorFirstRelease=FOGContentId();
     TSharedPtr<FJsonObject> Root;
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Root) || !Root)
     { Error=TEXT("Invalid World package manifest."); return false; }
+    FOGContentId DirectorFirstRelease;
+    if (Root->HasField(TEXT("director_first_release_content_id")))
+    {
+        FString Id;
+        const TArray<TSharedPtr<FJsonValue>>* Bundles=nullptr;
+        if (!Root->TryGetStringField(TEXT("director_first_release_content_id"),Id) ||
+            !(DirectorFirstRelease=FOGContentId(MoveTemp(Id))).IsValid() ||
+            !Root->HasField(TEXT("world_regions")) ||
+            (Root->HasField(TEXT("definition_bundles")) &&
+                (!Root->TryGetArrayField(TEXT("definition_bundles"),Bundles) || !Bundles || !Bundles->IsEmpty())))
+        { Error=TEXT("Director first release requires one exact content ID and a map-only package."); return false; }
+    }
     if (!Root->HasField(TEXT("world_regions"))) return true;
     const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
     if (!Root->TryGetArrayField(TEXT("world_regions"),Rows) || !Rows)
@@ -35,5 +49,8 @@ bool FOGWorldRegionManifest::Parse(const FString& Json,TArray<FOGPackagedWorldRe
         { Error=TEXT("Ambiguous location mapping or invalid cooked map identity."); return false; }
         Seen.Add(Region.LocationId); Out.Add(MoveTemp(Region));
     }
+    if (DirectorFirstRelease.IsValid() && Out.IsEmpty())
+    { Error=TEXT("Director first release requires at least one World region."); return false; }
+    if (OutDirectorFirstRelease) *OutDirectorFirstRelease=DirectorFirstRelease;
     return true;
 }

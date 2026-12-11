@@ -337,7 +337,8 @@ bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Act
         { Error=TEXT("Authored physical damage requires its positive resolved reference at contact."); return false; }
         Request.bCanCrit=Packet.bCanCrit; Request.bCanBeBlocked=Packet.bCanBeBlocked;
         Request.bAllowHitOverflowReplication=Packet.bAllowHitOverflow;
-        if (!ResolveRankSuppressionMultiplier(Source.UnitEntityId,Id,OGRankSuppressionChannels::Damage(),Request.RankSuppressionMultiplierBps,Error)) return false;
+        if (Packet.RankDamageBypassSourceReference.IsEmpty() &&
+            !ResolveRankSuppressionMultiplier(Source.UnitEntityId,Id,OGRankSuppressionChannels::Damage(),Request.RankSuppressionMultiplierBps,Error)) return false;
         const auto Damage=FOGCombatMath::ResolveDamage(Request,Attacker,GetNativeEffectiveStats(Id),Rng);
         if (!Damage.TotalDamage.IsZero() && !ApplyDamageMutating(Source.UnitEntityId,Id,Damage.TotalDamage,Action.SkillId,Error)) return false;
     }

@@ -123,6 +123,17 @@ class FixtureTest(unittest.TestCase):
         base='/Game/NoWorld/Packages/Validation/Character/'
         with self.assertRaisesRegex(Rejected,'bundle package claims'):
             manifest({'definition_bundles':[base+'Bundle.Bundle',base+'bundle.bundle']})
+    def test_director_first_release_opt_in_is_exact_and_map_only(self):
+        valid={"world_regions":[{"location_id":LOC,"level":
+            "/Game/NoWorld/Packages/Validation/Territory/Terrace.Terrace"}],
+            "director_first_release_content_id":"kit:release.terrace"}
+        self.assertIn(LOC,manifest(valid)[1])
+        for invalid in [dict(valid,director_first_release_content_id="not-an-id"),
+                        dict(valid,world_regions=[]),
+                        dict(valid,definition_bundles=[
+                            "/Game/NoWorld/Packages/Validation/Territory/Bundle.Bundle"])]:
+            with self.assertRaisesRegex(Rejected,"Director first release"):
+                manifest(invalid)
     def test_bad_location_guid(self):self.change_file(2,'manifest',lambda m:m['world_regions'][0].update(location_id='invalid'));self.reject('invalid canonical location')
     def test_world_path_outside_namespace(self):self.change_file(2,'manifest',lambda m:m['world_regions'][0].update(level='/Game/Maps/StartingWorld.StartingWorld'));self.reject('outside optional')
     def test_map_wrong_object(self):self.change_file(2,'manifest',lambda m:m['world_regions'][0].update(level='/Game/NoWorld/Packages/Validation/Territory/Terrace.Other'));self.reject('object name mismatch')

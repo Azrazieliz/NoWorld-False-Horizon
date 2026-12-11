@@ -84,6 +84,18 @@ bool FOGWorldBodyArrivalReplayTest::RunTest(const FString&)
     FOGFoundationWorldSimulationRuntime Runtime(F.Store); FOGFoundationWorldBodyState Before, Active;
     if (!TestTrue(TEXT("Read existing schedule"), Runtime.Read(*F.Definition, F.Entity, 9, Before, F.Error))) return false;
     TestFalse(TEXT("A future schedule cannot activate"), Runtime.ActivateDue(*F.Definition, Before, 9, F.Error));
+    auto RawActive = F.Schedule;
+    RawActive.Status = TEXT("active");
+    if (!F.Store.BeginTransaction(F.Error) || !F.Store.UpsertWorldDirectorSchedule(RawActive, 10, F.Error))
+        return false;
+    TestFalse(TEXT("A raw active row cannot authorize native movement"),
+        Runtime.Read(*F.Definition, F.Entity, 10, Active, F.Error));
+    auto ForgedCheckpoint = Before;
+    ForgedCheckpoint.Schedule = RawActive;
+    bool ForgedChange = false;
+    TestFalse(TEXT("Raw active state cannot persist a narrative physical checkpoint"),
+        Runtime.Checkpoint(*F.Definition, ForgedCheckpoint, FVector(50,0,0), 10, false, ForgedChange, F.Error));
+    if (!F.Store.RollbackTransaction(F.Error)) return false;
     if (!TestTrue(TEXT("Activate at canonical deadline"), Runtime.ActivateDue(*F.Definition, Before, 10, F.Error)) ||
         !TestTrue(TEXT("Read active authority"), Runtime.Read(*F.Definition, F.Entity, 10, Active, F.Error))) return false;
     bool Changed = false;

@@ -6,7 +6,8 @@ bool FOGNativeAbilityPacket::operator==(const FOGNativeAbilityPacket& V) const
     return Effect==V.Effect && Scaling==V.Scaling && FlatAmount==V.FlatAmount && DefenseReference==V.DefenseReference &&
         FixedDefenseReference==V.FixedDefenseReference && NegativeDefenseBase==V.NegativeDefenseBase &&
         DamageType==V.DamageType && Repeats==V.Repeats && bCanCrit==V.bCanCrit &&
-        bCanBeBlocked==V.bCanBeBlocked && bAllowHitOverflow==V.bAllowHitOverflow;
+        bCanBeBlocked==V.bCanBeBlocked && bAllowHitOverflow==V.bAllowHitOverflow &&
+        RankDamageBypassSourceReference==V.RankDamageBypassSourceReference;
 }
 FOGLargeNumber FOGNativeAbilityPacket::ResolveDefenseReference(const FOGCombatStats& SourceStats) const
 {
@@ -82,6 +83,9 @@ bool FOGNativeAbilityDefinition::Validate(FString& Error) const
             (Packet.bCanCrit || Packet.bCanBeBlocked || Packet.bAllowHitOverflow ||
              Packet.DefenseReference!=EOGNativeDefenseReference::Unspecified || Packet.DamageType!=EOGBaseDamageType::Physical))
         { Error=TEXT("Ordinary healing does not support damage-only flags; use its exact registered mechanic."); return false; }
+        if (!Packet.RankDamageBypassSourceReference.IsEmpty() &&
+            (Packet.Effect!=EOGNativeAbilityEffect::Damage || Packet.RankDamageBypassSourceReference.TrimStartAndEnd().IsEmpty()))
+        { Error=TEXT("Only a damage packet with explicit original authority may bypass damage Rank suppression."); return false; }
         const bool bPhysicalDamage=Packet.Effect==EOGNativeAbilityEffect::Damage && Packet.DamageType==EOGBaseDamageType::Physical;
         if (!Packet.NegativeDefenseBase.HasValidExactEncoding() || Packet.NegativeDefenseBase.GetSign()<=0 ||
             (!bPhysicalDamage && FOGLargeNumber::Compare(Packet.NegativeDefenseBase,FOGLargeNumber::FromInt64(2))!=0) ||
