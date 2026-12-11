@@ -256,7 +256,10 @@ bool FOGOptionalPackageClosureOrderTest::RunTest(const FString&)
     TestFalse(TEXT("Logical manager cannot withdraw an active external installation"),
         FOGPackageManagerService(F.Store).DeactivatePackage(Parent.PackageId,F.Error));
     TestTrue(TEXT("Host can explicitly deactivate the unmounted active revision"),Host.Deactivate(Parent.PackageId,F.Error));
-    TestTrue(TEXT("Persist duplicate physical identity fixture"), FOGPackageManagerService(F.Store).RegisterPackage(Parent, F.Error));
+    TestFalse(TEXT("Logical manager cannot replace a ready external revision even after host deactivation"),
+        FOGPackageManagerService(F.Store).RegisterPackage(Parent,F.Error));
+    TestTrue(TEXT("Inject duplicate physical identity in disposable store"),
+        F.Store.UpsertContentPackageRecord(Parent,F.Error));
     const int32 Before = F.MountCalls.Num();
     TestFalse(TEXT("Two logical IDs cannot own one physical container"), Host.Acquire(Parent.PackageId, Lease, F.Error));
     TestEqual(TEXT("Duplicate closure mounts nothing"), F.MountCalls.Num(), Before);

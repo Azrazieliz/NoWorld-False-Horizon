@@ -325,9 +325,14 @@ bool FOGFoundationWorldSimulationRuntime::CheckpointControlled(const UOGWorldSim
     if (!SameAuthority(Current, Expected) || !Current.bAvailable || Current.bHasSchedule ||
         !Current.LocalRulerId.IsValid())
         return FailFoundationWorldSimulation(Error, TEXT("Changed canonical position, availability, local owner or active version invalidates this physical writer."));
-    if (Actual == Current.Presence.LocalPosition) return Transaction.Commit(Error);
-    auto Presence = Current.Presence; Presence.LocalPosition = Actual; Presence.UpdatedWorldTick = Tick;
-    if (!FOGSharedWorldStateService(Store).UpdatePhysicalPresence(Presence, Error)) return false;
+    const bool bPositionChanged = Actual != Current.Presence.LocalPosition;
+    auto Presence = Current.Presence;
+    if (bPositionChanged)
+    {
+        Presence.LocalPosition = Actual;
+        Presence.UpdatedWorldTick = Tick;
+        if (!FOGSharedWorldStateService(Store).UpdatePhysicalPresence(Presence, Error)) return false;
+    }
 
     FOGEntityId AnchorTerritory;
     TArray<FOGEntityId> AnchoredCopies;
@@ -354,6 +359,10 @@ bool FOGFoundationWorldSimulationRuntime::CheckpointControlled(const UOGWorldSim
             }
         }
     }
+
+    // A real, measured stationary boundary can prove first return without
+    // rewriting the prior position or adding routine stationary events.
+    if (!bPositionChanged && AnchoredCopies.IsEmpty()) return Transaction.Commit(Error);
 
     auto Payload = MakeShared<FJsonObject>();
     Payload->SetStringField(TEXT("definition_id"), D.DefinitionId.ToString());

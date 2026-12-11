@@ -26,3 +26,19 @@ class WorldMovementTransactionAuthorityTests(unittest.TestCase):
         body = src.split("::Checkpoint(", 1)[1].split("::CheckpointControlled(", 1)[0]
         self.assertLess(body.index('Current.Schedule.Status == TEXT("completed")'),
                         body.index("CheckTransactionalMovementAuthority"))
+
+    def test_stationary_controlled_return_can_anchor_without_moving_presence(self):
+        src = SOURCE.read_text()
+        body = src.split("::CheckpointControlled(", 1)[1]
+        position = body.index("if (bPositionChanged)")
+        write = body.index("UpdatePhysicalPresence(")
+        proof = body.index("FindUniqueEffectiveTerritoryAtLocation(")
+        anchor = body.index("SetManifestationAnchor(")
+        no_op = body.index("if (!bPositionChanged && AnchoredCopies.IsEmpty())")
+        receipt = body.index("Store.AppendWorldEvent(")
+        self.assertLess(position, write)
+        self.assertLess(write, proof)
+        self.assertLess(proof, anchor)
+        self.assertLess(anchor, no_op)
+        self.assertLess(no_op, receipt)
+        self.assertIn("Current.EntityId == Current.LocalRulerId", body)

@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Combat/OGNativeEncounterDefinition.h"
+#include "Combat/OGRulerTurnCommand.h"
 #include "Misc/AutomationTest.h"
 
 namespace
@@ -72,16 +73,28 @@ bool FOGReusableWorldHybridFormationTest::RunTest(const FString&)
     Edge.From=EOGCombatExecutionMode::World; Edge.To=EOGCombatExecutionMode::Turn;
     Edge.BossIdentityId=B.Unit.IdentityId; Edge.BossVersionId=B.Unit.SkillSet.CurrentForm;
     Edge.CompletedSkillId=FOGContentId(TEXT("test:encounter.phase_skill"));
-    D->CombatPhaseEdges={Edge};
+    FOGDefinitionReference Command;
+    Command.System=UOGRulerTurnCommand::SystemId();
+    Command.Id=FOGContentId(TEXT("test:encounter.ruler_command"));
+    Command.MinimumVersion=1;
+    D->RulerCommands={Command};
     FOGTurnBattleState State; FString Error;
+    TestFalse(TEXT("World-only plan cannot retain a Turn command"),D->ValidateDefinition(Error));
+    auto WrongDirection=Edge; Swap(WrongDirection.From,WrongDirection.To);
+    D->CombatPhaseEdges={WrongDirection};
+    TestFalse(TEXT("An unreachable Turn-origin edge is not a Turn destination"),D->ValidateDefinition(Error));
+    D->CombatPhaseEdges={Edge};
     if (!D->Assemble({A,B,Reserve},FOGEntityId::NewId(),State,Error) ||
         !TestEqual(TEXT("Turn phase retains its actual successor lane"),State.Teams[1].Lanes.Num(),1)) return false;
+    if (!TestEqual(TEXT("Hybrid keeps the authored command slots"),State.RulerCommandSlots.Num(),UOGRulerTurnCommand::SlotCount)) return false;
+    TestEqual(TEXT("Retains exact command definition"),State.RulerCommandSlots[0],Command.Id);
     TestEqual(TEXT("World opening cannot occupy a Turn slot"),State.Units[1].OccupiedLaneIndex,INDEX_NONE);
     TestEqual(TEXT("Turn Leader remains authored"),State.Teams[1].LeaderUnitId,B.Unit.UnitEntityId);
     TestEqual(TEXT("Named successor stays in the source formation"),State.Teams[1].Lanes[0].OrderedUnitIds.Last(),Reserve.Unit.UnitEntityId);
     FOGTurnBattle Battle;
     if (!Battle.Initialize(State,Error) ||
         !TestTrue(TEXT("Settled standalone fixture can enter its retained formation"),Battle.SetExecutionMode(EOGCombatExecutionMode::Turn,Error))) return false;
+    TestEqual(TEXT("Authorized Turn phase sees its opening command loadout"),Battle.GetState().RulerCommandSlots[0],Command.Id);
     TestEqual(TEXT("Actual active unit occupies its authored lane"),Battle.GetState().Units[1].OccupiedLaneIndex,0);
     TestEqual(TEXT("World reserve does not become an active replacement"),Battle.GetState().Units[2].Presence,EOGCombatPresence::Reserve);
     return true;

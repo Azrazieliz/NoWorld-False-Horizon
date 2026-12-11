@@ -30,5 +30,22 @@ class OwnedAppearanceCustodyTests(unittest.TestCase):
         self.assertIn("ReadCanonicalWardrobe(OwnedBinding", active)
 
 
+class ExceptionalOwnedBodyCustodyTests(unittest.TestCase):
+    def test_luminous_projection_and_wardrobe_share_live_acquired_proof(self):
+        source = (ROOT / "Source/OfflineGame/Private/Koikatsu/OGLuminousV3PlayableCharacter.cpp").read_text()
+        proof = source.split("::ReadLiveOwnedBody(", 1)[1].split("::IsBoundToOwnedLuminousCombatUnit(", 1)[0]
+        self.assertIn('Kind!=TEXT("character_manifestation")', proof)
+        self.assertIn("Store->IsWriteTransactionActive()", proof)
+        self.assertIn("Copy.ActiveVersionId!=Version", proof)
+        self.assertIn("Copy.AcquisitionWorldTick>Core->GetCanonicalWorldTick()", proof)
+        authority, context = source.split("::IsBoundToOwnedLuminousCombatUnit(", 1)[1].split(
+            "::ResolveCanonicalControlledContext(", 1)
+        self.assertIn("ReadLiveOwnedBody(Ruler,Manifestation,BoundOwnedIdentity,Version", authority)
+        self.assertIn("ReadLiveOwnedBody(BoundOwnedRuler,BoundOwnedManifestation", context)
+        bind = source.split("::BindOwnedWorldCharacter_Implementation(", 1)[1].split("::BeginPlay(", 1)[0]
+        self.assertLess(bind.index("ReadLiveOwnedBody"), bind.index("BindCanonicalCharacter"))
+        self.assertGreater(bind.rindex("ReadLiveOwnedBody"), bind.index("BindActualNativeParticipant"))
+
+
 if __name__ == "__main__":
     unittest.main()

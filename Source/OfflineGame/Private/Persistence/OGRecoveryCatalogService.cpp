@@ -490,6 +490,21 @@ bool FOGRecoveryCatalogService::ExportWorldBackup(
         return false;
     }
 
+    // A previous validated export still owns its path and byte digest.
+    // Serialize the destination admission and publication across manual exports.
+    static FCriticalSection ManualExportMutex;
+    FScopeLock ExportLock(&ManualExportMutex);
+    for (const TCHAR* Suffix : {TEXT(""), TEXT("-wal"), TEXT("-shm"), TEXT("-journal")})
+    {
+        const FString ExistingPath = DestinationBackupPath + Suffix;
+        if (Files.FileExists(*ExistingPath) || Files.DirectoryExists(*ExistingPath))
+        {
+            Store.Close();
+            OutError = TEXT("Manual export destination is already occupied; previous recovery files were preserved.");
+            return false;
+        }
+    }
+
     if (!Store.BackupTo(
             DestinationBackupPath,
             OutError))
@@ -520,14 +535,14 @@ bool FOGRecoveryCatalogService::ExportWorldBackup(
         return false;
     }
 
-    OutBackupId =
+    const FString BackupId =
         FString::Printf(
             TEXT("manual_export:%s"),
             *FGuid::NewGuid().ToString(
                 EGuidFormats::DigitsWithHyphensLower));
 
     FOGBackupCatalogEntry Entry;
-    Entry.BackupId = OutBackupId;
+    Entry.BackupId = BackupId;
     Entry.BackupPathOrUri =
         DestinationBackupPath;
     Entry.SchemaVersion =
@@ -551,6 +566,7 @@ bool FOGRecoveryCatalogService::ExportWorldBackup(
         return false;
     }
 
+    OutBackupId = BackupId;
     return true;
 }
 

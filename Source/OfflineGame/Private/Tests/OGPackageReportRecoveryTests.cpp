@@ -843,6 +843,14 @@ bool FOGManualRecoveryExportImportTest::RunTest(
     Store.Close();
 
     const FString OriginalExportHash = FOGRecoveryCatalogService::HashFile(ExportPath);
+    FString ReusedBackupId;
+    TestFalse(TEXT("Healthy changed World cannot overwrite an existing export"),
+        FOGRecoveryCatalogService::ExportWorldBackup(DatabasePath, ExportPath, CatalogPath,
+            TEXT("test:world.manual_recovery"), TEXT("test-build"), ReusedBackupId, Error));
+    TestTrue(TEXT("Occupied export path receives no catalog identity"), ReusedBackupId.IsEmpty());
+    TestEqual(TEXT("Occupied path preserves the original export bytes"),
+        FOGRecoveryCatalogService::HashFile(ExportPath), OriginalExportHash);
+
     TestTrue(TEXT("Reopen World to construct inconsistent export source"), Store.Open(DatabasePath, Error));
     TestTrue(TEXT("Construct an orphan fact with raw SQLite"), Store.ExecuteSql(
         TEXT("PRAGMA foreign_keys=OFF;")

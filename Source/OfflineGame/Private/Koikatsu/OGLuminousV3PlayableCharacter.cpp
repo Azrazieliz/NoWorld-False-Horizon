@@ -516,6 +516,46 @@ bool AOGLuminousV3PlayableCharacter::RefreshPrivacyRenderedAppearance()
     return true;
 }
 
+bool AOGLuminousV3PlayableCharacter::ReadLiveOwnedBody(
+    const FOGEntityId& Ruler, const FOGEntityId& Manifestation,
+    const FOGContentId& Identity, const FOGContentId& Version, FString& Error) const
+{
+    const UGameInstance* Game=GetGameInstance();
+    const auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    const auto* Store=Core?Core->GetWorldStore():nullptr;
+    if (!IsInGameThread() || !Core || !Core->IsCoreReady() || !Store || !Store->IsOpen() ||
+        Store->IsWriteTransactionActive() || !Ruler.IsValid() || !Manifestation.IsValid() ||
+        !Identity.IsValid() || !Version.IsValid() || Identity.ToString()!=CanonicalLuminousIdentityId ||
+        Version.ToString()!=CanonicalLuminousVersionId || Core->GetCanonicalWorldTick()<0)
+    { Error=TEXT("Live Luminous appearance requires a committed exact canonical body."); return false; }
+    bool Found=false;
+    FName Kind;
+    FString State;
+    int64 Revision=0;
+    if (!Store->TryReadEntity(Ruler,Found,Kind,State,Revision,Error)) return false;
+    if (!Found || Kind!=TEXT("ruler") || State.Contains(TEXT("\"diagnosticFixture\"")))
+    { Error=TEXT("Luminous appearance requires the actual canonical owning Ruler."); return false; }
+    if (!Store->TryReadEntity(Manifestation,Found,Kind,State,Revision,Error)) return false;
+    if (!Found || Kind!=TEXT("character_manifestation"))
+    { Error=TEXT("Luminous appearance requires the actual canonical Manifestation entity."); return false; }
+    FOGCharacterManifestationRecord Copy;
+    if (!Store->TryReadCharacterManifestation(Manifestation,Found,Copy,Error)) return false;
+    if (!Found || Copy.ManifestationId!=Manifestation || Copy.OwningRulerId!=Ruler ||
+        Copy.IdentityId!=Identity || Copy.ActiveVersionId!=Version || !Copy.IsLiveLifecycle() ||
+        Copy.AcquisitionWorldTick<0 || Copy.AcquisitionWorldTick>Core->GetCanonicalWorldTick())
+    { Error=TEXT("Luminous is no longer the exact acquired active Version of this Ruler's Manifestation."); return false; }
+    return true;
+}
+
+bool AOGLuminousV3PlayableCharacter::IsBoundToOwnedLuminousCombatUnit(
+    const FOGEntityId& Ruler, const FOGEntityId& Manifestation, const FOGContentId& Version) const
+{
+    FString Error;
+    return bLuminousReady && bNativeOwnedCharacterBound && BoundOwnedRuler==Ruler &&
+        BoundOwnedManifestation==Manifestation && BoundOwnedVersion==Version &&
+        ReadLiveOwnedBody(Ruler,Manifestation,BoundOwnedIdentity,Version,Error);
+}
+
 bool AOGLuminousV3PlayableCharacter::ResolveCanonicalControlledContext(
     FOGFoundationCharacterContext& OutContext, FString& Error) const
 {
@@ -527,12 +567,8 @@ bool AOGLuminousV3PlayableCharacter::ResolveCanonicalControlledContext(
     }
     if (bNativeOwnedCharacterBound)
     {
-        if (BoundOwnedIdentity.ToString() != CanonicalLuminousIdentityId ||
-            BoundOwnedVersion.ToString() != CanonicalLuminousVersionId)
-        {
-            Error = TEXT("Owned Luminous binding no longer matches this authored World pawn.");
+        if (!ReadLiveOwnedBody(BoundOwnedRuler,BoundOwnedManifestation,BoundOwnedIdentity,BoundOwnedVersion,Error))
             return false;
-        }
         OutContext.EntityId = BoundOwnedManifestation;
         OutContext.ManifestationId = BoundOwnedManifestation;
         OutContext.OwnerEntityId = BoundOwnedRuler;
@@ -1209,26 +1245,8 @@ bool AOGLuminousV3PlayableCharacter::BindOwnedWorldCharacter_Implementation(
         LastLuminousError=TEXT("Exact accepted Luminous Identity/Version or native asset binding unavailable.");
         return false;
     }
-    UGameInstance* GI=GetGameInstance();
-    UOGGameCoreSubsystem* Core=GI ? GI->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
-    IOGWorldStore* Store=Core ? Core->GetWorldStore() : nullptr;
-    if (!Core || !Core->IsCoreReady() || !Store || !Store->IsOpen())
-    {
-        LastLuminousError=TEXT("Canonical ownership database unavailable.");
+    if (!ReadLiveOwnedBody(RulerId,ManifestationId,IdentityId,VersionId,LastLuminousError))
         return false;
-    }
-    FOGCharacterManifestationRecord Owned;
-    bool bFound=false;
-    if (!Store->TryReadCharacterManifestation(
-            ManifestationId,bFound,Owned,LastLuminousError) ||
-        !bFound || Owned.OwningRulerId!=RulerId ||
-        Owned.IdentityId!=IdentityId || Owned.ActiveVersionId!=VersionId ||
-        !Owned.IsLiveLifecycle())
-    {
-        if (LastLuminousError.IsEmpty())
-            LastLuminousError=TEXT("Luminous is not an active Manifestation of this Ruler.");
-        return false;
-    }
     // Attach this canonical CHARACTER once to its single shared controller.
     // All of its Versions reuse the same semantic motion bank; registered
     // native parts choose the compatible skeleton derivative automatically.
@@ -1272,6 +1290,14 @@ bool AOGLuminousV3PlayableCharacter::BindOwnedWorldCharacter_Implementation(
             if (!Participant->BindActualNativeParticipant(ManifestationId, Family, BindingError))
             { LastLuminousError = BindingError; bNativeOwnedCharacterBound = false; return false; }
         }
+    }
+    if (!ReadLiveOwnedBody(RulerId,ManifestationId,IdentityId,VersionId,LastLuminousError))
+    {
+        if (auto* Participant=FindComponentByClass<UOGInteractionParticipantComponent>();
+            Participant && Participant->GetBoundCanonicalEntityId()==ManifestationId) Participant->Unbind();
+        bNativeOwnedCharacterBound=false;
+        BoundOwnedRuler={}; BoundOwnedManifestation={}; BoundOwnedIdentity={}; BoundOwnedVersion={};
+        return false;
     }
     return true;
 }

@@ -10920,7 +10920,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         const FString StagingPath =
             FPaths::Combine(
                 ExportDirectory,
-                SuggestedName);
+                FGuid::NewGuid().ToString(EGuidFormats::Digits) + TEXT(".db"));
 
         if (UGameInstance* GameInstance = GetGameInstance())
         {

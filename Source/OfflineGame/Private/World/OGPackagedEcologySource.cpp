@@ -59,8 +59,8 @@ bool IsOwnedActive(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntity
     return false;
 }
 
-bool SameReceipt(const FOGWorldEvent& Event,const FOGEntityId& Ruler,const FOGEntityId& Unit,
-    const FString& Source,const FOGEntityId& SourceId,const UOGEcologyHarvestDefinition& Rule)
+bool SameReceipt(IOGWorldStore& Store,const FOGWorldEvent& Event,const FOGEntityId& Ruler,const FOGEntityId& Unit,
+    const FString& Source,const FOGEntityId& SourceId,const UOGEcologyHarvestDefinition& Rule,FString& Error)
 {
     TSharedPtr<FJsonObject> Payload;
     if (Event.EventType!=TEXT("ecology.source_harvested") || Event.PrimaryEntity!=Ruler ||
@@ -74,7 +74,8 @@ bool SameReceipt(const FOGWorldEvent& Event,const FOGEntityId& Ruler,const FOGEn
         return Payload->TryGetStringField(Key,Value) && FGuid::Parse(Value,Id) && Id.IsValid() &&
             Event.RelatedEntities.Contains(FOGEntityId(Id));
     };
-    return (!Rule.RewardItem.IsValid() || (LinkedId(TEXT("item_id")) && LinkedId(TEXT("container_id")))) &&
+    return (!Rule.RewardItem.IsValid() || (LinkedId(TEXT("item_id")) && LinkedId(TEXT("container_id")) &&
+        FOGInventoryStorageService::CheckHarvestItemOrigin(Store,Event,*Payload,Rule.RewardItem,Error))) &&
         Match(TEXT("source_id"),Source) && Match(TEXT("source_entity_id"),SourceId.ToString()) &&
         Match(TEXT("unit_id"),Unit.ToString()) && Match(TEXT("harvest_rule_id"),Rule.DefinitionId.ToString()) &&
         Match(TEXT("amount_exact"),LexToString(Rule.RewardAmount)) &&
@@ -164,7 +165,7 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
     if (!Store.TryReadWorldEvent(Request,Found,Previous,Error)) return Rollback();
     if (Found)
     {
-        if (!SameReceipt(Previous,Ruler,Unit,Source,State.Id,Rule))
+        if (!SameReceipt(Store,Previous,Ruler,Unit,Source,State.Id,Rule,Error))
         { Error=TEXT("The harvest request belongs to a different committed action."); return Rollback(); }
         if (!Store.CommitTransaction(Error)) return Rollback();
         RefreshCanonicalPresence();
@@ -212,6 +213,7 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
     if (Item.IsValid())
     {
         Event.RelatedEntities.AddUnique(Item); Event.RelatedEntities.AddUnique(Compartment);
+        Payload->SetStringField(TEXT("harvest_stock_origin"),TEXT("v1"));
         Payload->SetStringField(TEXT("item_id"),Item.ToString());
         Payload->SetStringField(TEXT("container_id"),Compartment.ToString());
     }

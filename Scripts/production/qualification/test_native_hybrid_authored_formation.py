@@ -8,8 +8,9 @@ class NativeHybridAuthoredFormation(unittest.TestCase):
         cpp = (Path(__file__).resolve().parents[3] /
                "Source/OfflineGame/Private/Combat/OGNativeEncounterDefinition.cpp").read_text()
         body = cpp.split("::Assemble(", 1)[1].split("::PrepareDefinition_Implementation(", 1)[0]
-        self.assertIn("bRetainTurnFormation=Mode==EOGCombatExecutionMode::Turn || CombatPhaseEdges.ContainsByPredicate", body)
-        self.assertIn("Edge.To==EOGCombatExecutionMode::Turn", body)
+        self.assertIn("bRetainTurnFormation=HasAuthoredTurnPhase(Mode,CombatPhaseEdges)", body)
+        predicate = cpp.split("bool HasAuthoredTurnPhase(", 1)[1].split("bool RankBandPairOverlaps(", 1)[0]
+        self.assertIn("Edge.From==OpeningMode && Edge.To==EOGCombatExecutionMode::Turn", predicate)
         self.assertEqual(body.count("if (bRetainTurnFormation)"), 2)
         self.assertIn("if (Mode==EOGCombatExecutionMode::Turn)", body)
         self.assertIn("Unit.OccupiedLaneIndex=INDEX_NONE;", body)

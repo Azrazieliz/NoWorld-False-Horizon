@@ -57,6 +57,7 @@ private:
     /** Commit only the exact record verified by the native host, inside its outer transaction. */
     bool ActivateVerifiedPackage(const FOGContentPackageRecord& Verified,FString& OutError);
     bool DeactivateVerifiedClosure(const FOGContentId& PackageId,FString& OutError);
+    bool RegisterPackageInternal(const FOGContentPackageRecord& Package,bool bVerifiedRevision,FString& OutError);
     bool ActivatePackageInternal(const FOGContentId& PackageId,
         const FOGContentPackageRecord* Verified,FString& OutError);
 

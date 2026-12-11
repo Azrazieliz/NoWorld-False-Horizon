@@ -215,6 +215,29 @@ bool FOGInventoryStorageService::ReviewPlacement(const FOGEntityId& Ruler, const
     return true;
 }
 
+bool FOGInventoryStorageService::CheckHarvestItemOrigin(IOGWorldStore& Store, const FOGWorldEvent& Event,
+    const FJsonObject& Receipt, const FOGContentId& Definition, FString& Error)
+{
+    const bool bTyped=Receipt.HasField(TEXT("harvest_stock_origin"));
+    FString Schema, ItemText;
+    FGuid Guid;
+    if ((bTyped && (!Receipt.TryGetStringField(TEXT("harvest_stock_origin"),Schema) || Schema!=TEXT("v1"))) ||
+        !Receipt.TryGetStringField(TEXT("item_id"),ItemText) || !FGuid::Parse(ItemText,Guid) || !Guid.IsValid())
+        return false;
+    bool Found=false;
+    FOGItemInstanceRecord Item;
+    const FOGEntityId ItemId(Guid);
+    if (!Store.TryReadItemInstance(ItemId,Found,Item,Error)) return false;
+    if (!Found) return !bTyped; // Retain already-issued historical receipt shapes.
+    TSharedPtr<FJsonObject> History;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Item.HistoryStateJson),History) || !History)
+        return false;
+    if (!History->HasField(TEXT("origin_harvest_event_id"))) return !bTyped;
+    FString Origin;
+    return Item.ItemId==ItemId && Item.DefinitionId==Definition && Item.CreatedWorldTick==Event.WorldTick &&
+        History->TryGetStringField(TEXT("origin_harvest_event_id"),Origin) && Origin==Event.EventId.ToString();
+}
+
 bool FOGInventoryStorageService::AcquireStowedItem(const FOGEntityId& Ruler, const FOGEntityId& Owner,
     const FOGContentId& ItemDefinition, const FOGContentId& ContainerType, int32 Units,
     int64 WorldTick, const FOGEntityId& OriginReceiptId, FOGEntityId& OutItem, FOGEntityId& OutCompartment, FString& Error, bool* bCompartmentBlocked)

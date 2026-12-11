@@ -1129,11 +1129,22 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
     }
     Receipt->SetArrayField(TEXT("resources"),Changes);
     FArray WitnessedFacts;
+    TArray<FOGNarrativeSubjectFact> ChangedWitnessedFacts;
+    const auto& Counterpart=C.InteractorEntityId.IsValid()?C.InteractorEntityId:C.RulerId;
     for (const auto& Fact : Effects->WitnessedFacts)
     {
+        FOGKnowledgeFactRecord Previous;
+        FOGContentId OldValue;
+        bool bAlreadyKnown=false;
+        if (!ReadWitnessedFact(Store,C.SubjectId,Counterpart,Fact.FactId,Tick,bAlreadyKnown,OldValue,Previous,Error))
+            return false;
+        if (bAlreadyKnown && OldValue == Fact.ValueId) continue;
+        ChangedWitnessedFacts.Add(Fact);
         auto Witnessed = MakeShared<FJsonObject>();
         Witnessed->SetStringField(TEXT("fact_id"),Fact.FactId.Value);
         Witnessed->SetStringField(TEXT("value_id"),Fact.ValueId.Value);
+        Witnessed->SetStringField(TEXT("witness_id"),C.SubjectId.ToString());
+        Witnessed->SetStringField(TEXT("counterpart_id"),Counterpart.ToString());
         WitnessedFacts.Add(MakeShared<FJsonValueObject>(Witnessed));
     }
     Receipt->SetArrayField(TEXT("witnessed_facts"),MoveTemp(WitnessedFacts));
@@ -1163,7 +1174,7 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
     Event.WorldTick = Tick; Event.PayloadJson = Write(Receipt); Event.bChronicleEligible = true;
     if (!Store.AppendWorldEvent(Event,Error)) return false;
     if (!RecordDiscoveries(Store,NewDiscoveries,C.RulerId,Source,RequestId,Tick,Error) ||
-        !RecordWitnessedFacts(Store,C,Effects->WitnessedFacts,RequestId,Tick,Error)) return false;
+        !RecordWitnessedFacts(Store,C,ChangedWitnessedFacts,RequestId,Tick,Error)) return false;
     return Transaction.Commit();
 }
 

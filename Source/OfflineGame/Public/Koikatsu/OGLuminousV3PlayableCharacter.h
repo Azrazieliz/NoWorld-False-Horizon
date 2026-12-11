@@ -191,13 +191,7 @@ public:
      * resemblance or a selected UI portrait. Includes exact active Version. */
     bool IsBoundToOwnedLuminousCombatUnit(const FOGEntityId& RulerId,
         const FOGEntityId& ManifestationId,
-        const FOGContentId& VersionId) const
-    {
-        return bLuminousReady && bNativeOwnedCharacterBound &&
-            BoundOwnedRuler==RulerId &&
-            BoundOwnedManifestation==ManifestationId &&
-            BoundOwnedVersion==VersionId;
-    }
+        const FOGContentId& VersionId) const;
 
     bool MatchesOwnedCombatBody(const FOGEntityId& Ruler,const FOGEntityId& Manifestation,
         const FOGContentId& Version) const override
@@ -320,6 +314,8 @@ private:
     bool ApplyVisualWardrobe(EOGLuminousV3Wardrobe Desired, FString& Error);
     bool IsIsolatedWardrobeQAContext() const;
     void ConcealUnsafeVisualParts();
+    bool ReadLiveOwnedBody(const FOGEntityId& Ruler, const FOGEntityId& Manifestation,
+        const FOGContentId& Identity, const FOGContentId& Version, FString& Error) const;
     bool ResolveCanonicalControlledContext(struct FOGFoundationCharacterContext& OutContext, FString& Error) const;
     bool RestoreCanonicalWardrobe();
     bool PersistCanonicalWardrobe(EOGLuminousV3Wardrobe Desired, FString& Error);

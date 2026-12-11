@@ -26,6 +26,11 @@ bool FOGPackageManagerService::RegisterPackage(
     const FOGContentPackageRecord& Package,
     FString& OutError)
 {
+    return RegisterPackageInternal(Package,false,OutError);
+}
+bool FOGPackageManagerService::RegisterPackageInternal(
+    const FOGContentPackageRecord& Package,bool bVerifiedRevision,FString& OutError)
+{
     FOGContentPackageRecord Registered = Package;
     // Registration/update cannot bypass dependency-aware activation.
     Registered.bActivated = false;
@@ -39,8 +44,15 @@ bool FOGPackageManagerService::RegisterPackage(
     TSet<FOGContentId> Visited;
     bool bFound=false;
     FOGContentPackageRecord Prior;
-    // Do not overwrite the old active record before checking its native owner.
-    if (!Store.TryReadContentPackageRecord(Registered.PackageId,bFound,Prior,OutError) ||
+    // Catalog refresh or imported metadata must not displace a ready
+    // external revision, even while inactive. Only the verified installer
+    // has proved the replacement manifest and its durable receipt.
+    const bool bReadPrior=Store.TryReadContentPackageRecord(Registered.PackageId,bFound,Prior,OutError);
+    const bool bReplacesReadyExternal=bReadPrior && bFound &&
+        Prior.bInstalled && Prior.bValidated && IsExternalInstallation(Prior);
+    if (bReplacesReadyExternal && !bVerifiedRevision)
+        OutError=TEXT("Only the verified native installer may replace a ready external package revision.");
+    if (!bReadPrior || (bReplacesReadyExternal && !bVerifiedRevision) ||
         (bFound && !MayInvalidateActivation(Prior,false,OutError)) ||
         !Store.UpsertContentPackageRecord(
             Registered,
@@ -89,7 +101,8 @@ bool FOGPackageManagerService::RegisterPackageWithDependencies(const FOGContentP
         if (!Store.RollbackTransaction(Failure)) Error+=TEXT(" Dependency replacement rollback failed: ")+Failure;
         return false;
     };
-    if (!RegisterPackage(Package,Error) || !Store.ClearPackageDependencies(Package.PackageId,Error)) return Rollback();
+    if (!RegisterPackageInternal(Package,true,Error) ||
+        !Store.ClearPackageDependencies(Package.PackageId,Error)) return Rollback();
     for (const auto& Edge:Dependencies)
         if (!Store.UpsertPackageDependency(Edge,Error)) return Rollback();
     if (!ValidateDependencyGraphInternal(&Package.PackageId,false,Error) || !Store.CommitTransaction(Error)) return Rollback();

@@ -5,6 +5,9 @@
 #include "World/OGItemKnowledgeCharacterRecords.h"
 #include "OGInventoryStorageService.generated.h"
 
+class FJsonObject;
+struct FOGWorldEvent;
+
 class IOGWorldStore;
 
 USTRUCT(BlueprintType)
@@ -63,6 +66,9 @@ public:
     bool Review(const FOGEntityId& Ruler,const FOGEntityId& Item,const FOGEntityId& Destination,
         FOGInventoryStorageMove& Out,FString& Error,TOptional<int64> AsOfWorldTick = {}) const;
     bool Move(const FOGInventoryStorageMove& Reviewed,const FOGEntityId& Request,int64 Tick,FString& Error);
+    /** Replays original delivery without requiring that the recipient still owns it. */
+    static bool CheckHarvestItemOrigin(IOGWorldStore& Store, const FOGWorldEvent& Event,
+        const FJsonObject& Receipt, const FOGContentId& Definition, FString& Error);
     /** Called by the canonical acquisition inside its WorldStore transaction. */
     bool AcquireStowedItem(const FOGEntityId& Ruler, const FOGEntityId& Owner,
         const FOGContentId& ItemDefinition, const FOGContentId& ContainerType, int32 Units,

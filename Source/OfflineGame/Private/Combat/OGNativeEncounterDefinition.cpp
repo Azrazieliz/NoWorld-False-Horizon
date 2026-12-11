@@ -22,6 +22,12 @@
 
 namespace
 {
+bool HasAuthoredTurnPhase(EOGCombatExecutionMode OpeningMode,const TArray<FOGEncounterCombatPhaseEdge>& Edges)
+{
+    return OpeningMode==EOGCombatExecutionMode::Turn || Edges.ContainsByPredicate([OpeningMode](const auto& Edge)
+    { return Edge.From==OpeningMode && Edge.To==EOGCombatExecutionMode::Turn; });
+}
+
 bool RankBandPairOverlaps(const FOGEncounterRankBand& A,const FOGEncounterRankBand& B,
                           const TArray<FOGContentId>& OrderedRanks)
 {
@@ -116,9 +122,9 @@ bool UOGNativeEncounterDefinition::ValidateDefinition_Implementation(FString& Er
     if (Teams.Num()<2) { Error=TEXT("An encounter needs at least two authored teams."); return false; }
     if (!RankRules.Id.IsEmpty() && (RankRules.System!=TEXT("rank_suppression") || RankRules.MinimumVersion<1))
     { Error=TEXT("Encounter rank rules must reference their shared native subsystem."); return false; }
-    if (Mode != EOGCombatExecutionMode::Turn && !RulerCommands.IsEmpty())
+    if (!HasAuthoredTurnPhase(Mode,CombatPhaseEdges) && !RulerCommands.IsEmpty())
     {
-        Error = TEXT("Ruler Commands are available in Turn encounters.");
+        Error = TEXT("Ruler Commands require an opening or explicitly authored destination Turn phase.");
         return false;
     }
     TSet<FOGContentId> CommandIds;
@@ -170,8 +176,7 @@ bool UOGNativeEncounterDefinition::Assemble(const TArray<FOGResolvedEncounterPar
     }
     // A native World-only encounter needs no strategic roster. A source
     // hybrid with a Turn destination must keep its actual authored origins.
-    const bool bRetainTurnFormation=Mode==EOGCombatExecutionMode::Turn || CombatPhaseEdges.ContainsByPredicate([](const auto& Edge)
-    { return Edge.To==EOGCombatExecutionMode::Turn; });
+    const bool bRetainTurnFormation=HasAuthoredTurnPhase(Mode,CombatPhaseEdges);
     TSet<FOGEntityId> Entities; TMap<FName,int32> Counts; TMap<int32,TMap<int32,FOGEntityId>> Formations;
     TMap<int32,int32> Rosters;
     TMap<int32,FOGEntityId> Leaders;

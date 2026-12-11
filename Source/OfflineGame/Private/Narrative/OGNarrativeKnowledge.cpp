@@ -83,7 +83,15 @@ bool HasNarrativeReceipt(IOGWorldStore& Store, const FOGKnowledgeFactRecord& Fac
             !Witnessed->TryGetStringField(TEXT("value_id"),Value)) { bVerified = false; return true; }
         if (Id.Equals(FactId->Value,ESearchCase::CaseSensitive))
         {
-            if (bVerified || !Value.Equals(ValueId->Value,ESearchCase::CaseSensitive))
+            bool bRolesMatch=true;
+            if (Witnessed->HasField(TEXT("witness_id")) || Witnessed->HasField(TEXT("counterpart_id")))
+            {
+                FString SourceWitness, SourceCounterpart;
+                bRolesMatch=Witnessed->TryGetStringField(TEXT("witness_id"),SourceWitness) &&
+                    Witnessed->TryGetStringField(TEXT("counterpart_id"),SourceCounterpart) &&
+                    SourceWitness == Witness.ToString() && SourceCounterpart == Counterpart.ToString();
+            }
+            if (bVerified || !bRolesMatch || !Value.Equals(ValueId->Value,ESearchCase::CaseSensitive))
             {
                 bVerified = false;
                 return true;
