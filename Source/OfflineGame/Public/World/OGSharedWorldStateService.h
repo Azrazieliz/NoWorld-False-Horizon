@@ -43,6 +43,10 @@ public:
         FOGWorldPresenceRecord& OutPresence,
         FString& OutError) const;
 
+    /** Re-prove exact producer evidence before using a retained belief at a World boundary. */
+    bool VerifyKnowledgeEvidence(const FOGKnowledgeFactRecord& Fact,int64 AsOfWorldTick,
+        bool& Visible,FString& Error) const;
+
     static FName LocationKnowledgeFactKey();
 
 private:

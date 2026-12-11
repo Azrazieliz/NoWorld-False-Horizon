@@ -75,6 +75,11 @@ public:
         const FOGEntityId&, TArray<FOGTerritoryClaimRecord>&, FString&) const override;
     virtual bool ListActiveClaimsForLocation(
         const FOGEntityId&, TArray<FOGTerritoryClaimRecord>&, FString&, int64 AsOfWorldTick = MAX_int64) const override;
+    /** A covered claim born by observation may have a newer, unprovable state.
+     * With no requested Ruler, any such claim can invalidate unique control. */
+    virtual bool HasUnprovenLocationClaimState(const FOGEntityId& LocationId, int64 AsOfWorldTick,
+        const FOGEntityId& RulerId, const FOGEntityId& RequiredTerritoryId, bool bHasOwnedClaim,
+        bool& bOutUnproven, FString& OutError) const override;
     virtual bool UpsertRulerSovereigntyState(const FOGRulerSovereigntyStateRecord&, FString&) override;
     virtual bool TryReadRulerSovereigntyState(
         const FOGEntityId&, bool&, FOGRulerSovereigntyStateRecord&, FString&) const override;

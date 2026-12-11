@@ -210,7 +210,7 @@ bool UOGGameCoreSubsystem::ReadRulerFieldSource(AActor*& OutBody, FOGCombatUnitS
         bool bRanked = false;
         if (!FOGRankService(*WorldStore).ResolveEffectiveRank(Out.UnitEntityId, bRanked, Out.RankProjection, Error) ||
             !FOGOwnedEquipmentService(*WorldStore).ProjectCombatUnit(Out, Error) ||
-            !FOGCharacterDevelopmentService(*WorldStore).ProjectCombatUnit(Out, Error) ||
+            !FOGCharacterDevelopmentService(*WorldStore).ProjectCombatUnit(Out, Error, TOptional<int64>(GetCanonicalWorldTick())) ||
             !FOGCombatVitalityService(*WorldStore).Project(Out, Error)) return false;
     }
     if (!Out.IsAlive() || Out.Presence == EOGCombatPresence::Removed)

@@ -65,6 +65,70 @@ bool MatchesLocationDiscoveryReceipt(IOGWorldStore& Store, const FOGEntityId& Re
     Error = TEXT("Location discovery requires the matching canonical Dispatch or physical observation evidence.");
     return false;
 }
+bool MatchesTypedDispatchFact(const FOGKnowledgeFactRecord& Fact, const FOGWorldEvent& Receipt)
+{
+    if (Receipt.EventType != TEXT("dispatch.authored_resolved")) return true;
+    if (Receipt.EventId != Fact.SourceEventId || Receipt.PrimaryEntity != Fact.OwnerEntityId ||
+        Receipt.WorldTick != Fact.UpdatedWorldTick || !Fact.bHasEvidenceWorldTick ||
+        Fact.EvidenceWorldTick != Receipt.WorldTick) return false;
+
+    TSharedPtr<FJsonObject> Report;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Receipt.PayloadJson), Report) || !Report)
+        return false;
+    if (!Report->HasField(TEXT("recorded_fact")))
+    {
+        // Older general Dispatch outcomes did not retain the exact full
+        // fingerprint, but still identify their actual granted fact key.
+        FString LegacyKey;
+        return Report->TryGetStringField(TEXT("recorded_fact_key"), LegacyKey) &&
+            LegacyKey == Fact.FactKey.ToString();
+    }
+
+    const TSharedPtr<FJsonObject>* Evidence = nullptr;
+    if (!Receipt.RelatedEntities.Contains(Fact.SubjectEntityId) ||
+        !Report->TryGetObjectField(TEXT("recorded_fact"), Evidence) || !Evidence || !Evidence->IsValid())
+        return false;
+    const auto Matches = [&](const TCHAR* Key, const FString& Expected)
+    {
+        FString Value;
+        return (*Evidence)->TryGetStringField(Key, Value) && Value == Expected;
+    };
+    double Confidence = 0;
+    return Matches(TEXT("key"), Fact.FactKey.ToString()) &&
+        Matches(TEXT("subject_id"), Fact.SubjectEntityId.ToString()) &&
+        Matches(TEXT("source_id"), Fact.SourceEntityId.ToString()) &&
+        Matches(TEXT("belief_state"), Fact.BeliefState.ToString()) &&
+        Matches(TEXT("value_json"), Fact.ValueJson) &&
+        (*Evidence)->HasTypedField<EJson::Number>(TEXT("confidence_bps")) &&
+        (*Evidence)->TryGetNumberField(TEXT("confidence_bps"), Confidence) && Confidence == Fact.ConfidenceBps;
+}
+}
+
+bool FOGSharedWorldStateService::VerifyKnowledgeEvidence(const FOGKnowledgeFactRecord& Fact,
+    int64 AsOfWorldTick,bool& Visible,FString& Error) const
+{
+    Visible=false;
+    if (Fact.LearnedWorldTick<0 || Fact.UpdatedWorldTick<Fact.LearnedWorldTick ||
+        Fact.UpdatedWorldTick>AsOfWorldTick || (Fact.bHasEvidenceWorldTick &&
+        (Fact.EvidenceWorldTick<0 || Fact.EvidenceWorldTick>Fact.UpdatedWorldTick)))
+        return true;
+    if (Fact.FactKey==FOGSharedWorldStateService::LocationKnowledgeFactKey())
+    {
+        EOGLocationKnowledgeLevel Level=EOGLocationKnowledgeLevel::Unknown;
+        return TryReadLocationKnowledge(Fact.OwnerEntityId,
+            Fact.SubjectEntityId,Visible,Level,Error,AsOfWorldTick);
+    }
+    if (!Fact.SourceEventId.IsValid())
+    {
+        Visible=true; // Legacy/source-less belief is not a claimed event.
+        return true;
+    }
+    bool Found=false;
+    FOGWorldEvent Receipt;
+    if (!Store.TryReadWorldEvent(Fact.SourceEventId,Found,Receipt,Error)) return false;
+    Visible=Found && Receipt.EventId==Fact.SourceEventId && Receipt.WorldTick>=0 &&
+        Receipt.WorldTick<=Fact.UpdatedWorldTick && MatchesTypedDispatchFact(Fact, Receipt);
+    return true;
 }
 
 FName FOGSharedWorldStateService::LocationKnowledgeFactKey()

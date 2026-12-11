@@ -7,6 +7,7 @@
 #include "Serialization/JsonSerializer.h"
 #include "World/OGFactionWarService.h"
 #include "World/OGFactionDiplomacyPolicy.h"
+#include "World/OGSharedWorldStateService.h"
 #include "Runtime/OGReportService.h"
 
 namespace
@@ -146,6 +147,9 @@ bool FOGRulerDiplomacyService::ReadFactions(const FOGEntityId& Ruler,TArray<FOGR
             Fact.LearnedWorldTick<0 || Fact.UpdatedWorldTick<Fact.LearnedWorldTick ||
             Fact.LearnedWorldTick>AsOfWorldTick || Fact.UpdatedWorldTick>AsOfWorldTick ||
             (Fact.bHasEvidenceWorldTick && (Fact.EvidenceWorldTick<0 || Fact.EvidenceWorldTick>AsOfWorldTick))) continue;
+        bool Proven=false;
+        if (!FOGSharedWorldStateService(Store).VerifyKnowledgeEvidence(Fact,AsOfWorldTick,Proven,Error)) return false;
+        if (!Proven) continue;
         auto& Name=Contacts.FindOrAdd(Fact.SubjectEntityId);
         if (Name.IsEmpty()) Name=ReadDisplayName(Fact.ValueJson);
     }

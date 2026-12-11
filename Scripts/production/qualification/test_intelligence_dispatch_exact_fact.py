@@ -10,8 +10,9 @@ class IntelligenceDispatchExactFact(unittest.TestCase):
         src = (ROOT / "Source/OfflineGame/Private/UI/OGUiViewModelService.cpp").read_text(
             encoding="utf-8"
         )
-        self.assertIn('Receipt.EventType != TEXT("dispatch.authored_resolved")', src)
-        self.assertIn('Report->HasField(TEXT("recorded_fact"))', src)
+        evidence = (ROOT / "Source/OfflineGame/Private/World/OGSharedWorldStateService.cpp").read_text()
+        self.assertIn('Receipt.EventType != TEXT("dispatch.authored_resolved")', evidence)
+        self.assertIn('Report->HasField(TEXT("recorded_fact"))', evidence)
         for marker in ('Receipt.PrimaryEntity != Fact.OwnerEntityId', 'Receipt.WorldTick != Fact.UpdatedWorldTick',
                        'Receipt.RelatedEntities.Contains(Fact.SubjectEntityId)',
                        'Matches(TEXT("key"), Fact.FactKey.ToString())',
@@ -19,14 +20,14 @@ class IntelligenceDispatchExactFact(unittest.TestCase):
                        'Matches(TEXT("belief_state"), Fact.BeliefState.ToString())',
                        'Matches(TEXT("value_json"), Fact.ValueJson)',
                        'Confidence == Fact.ConfidenceBps'):
-            self.assertIn(marker, src)
+            self.assertIn(marker, evidence)
         view = src.split("bool FOGUiViewModelService::BuildIntelligence(", 1)[1]
         view = view.split("FOGKnowledgeFactViewModel FOGUiViewModelService::ProjectKnowledgeFact", 1)[0]
         self.assertLess(view.index("VerifyProjectedKnowledgeFact(Store,Fact,MAX_int64"),
                         view.index("ProjectKnowledgeFact("))
 
     def test_legacy_dispatch_receipts_remain_key_bound(self):
-        src = (ROOT / "Source/OfflineGame/Private/UI/OGUiViewModelService.cpp").read_text(
+        src = (ROOT / "Source/OfflineGame/Private/World/OGSharedWorldStateService.cpp").read_text(
             encoding="utf-8"
         )
         self.assertIn('Report->TryGetStringField(TEXT("recorded_fact_key"), LegacyKey)', src)

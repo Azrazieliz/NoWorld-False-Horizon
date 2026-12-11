@@ -917,7 +917,7 @@ bool FOGCharacterDevelopmentService::ReadAppliedHistory(const FOGEntityId& Ruler
 }
 
 bool FOGCharacterDevelopmentService::ReadEarnedStats(const FOGEntityId& ManifestationId,
-    TMap<FName, FOGLargeNumber>& Out, FString& Error) const
+    TMap<FName, FOGLargeNumber>& Out, FString& Error,TOptional<int64> AsOfWorldTick) const
 {
     Out.Reset();
     Error.Reset();
@@ -925,18 +925,20 @@ bool FOGCharacterDevelopmentService::ReadEarnedStats(const FOGEntityId& Manifest
     FOGManifestationReinforcementRecord R;
     if (!Store.TryReadManifestationReinforcement(ManifestationId,Found,R,Error)) return false;
     if (!Found) return true;
+    if (AsOfWorldTick.IsSet() && (R.UpdatedWorldTick<0 || R.UpdatedWorldTick>AsOfWorldTick.GetValue()))
+    { Error=TEXT("Current earned stats cannot establish an earlier combat snapshot."); return false; }
     TSharedPtr<FJsonObject> State;
     return ReadState(R.StateJson,State,Error) && ReadGrants(State,Out,Error);
 }
 
 bool FOGCharacterDevelopmentService::ApplyEarnedStats(const FOGEntityId& ManifestationId,
-    FOGCombatStats& InOutStats, FString& Error) const
+    FOGCombatStats& InOutStats, FString& Error,TOptional<int64> AsOfWorldTick) const
 {
     TMap<FName, FOGLargeNumber> Grants;
-    return ReadEarnedStats(ManifestationId,Grants,Error) && AddStatGrants(InOutStats,Grants,Error);
+    return ReadEarnedStats(ManifestationId,Grants,Error,AsOfWorldTick) && AddStatGrants(InOutStats,Grants,Error);
 }
 
-bool FOGCharacterDevelopmentService::ProjectCombatUnit(FOGCombatUnitState& Unit, FString& Error) const
+bool FOGCharacterDevelopmentService::ProjectCombatUnit(FOGCombatUnitState& Unit, FString& Error,TOptional<int64> AsOfWorldTick) const
 {
     bool Found = false;
     FOGCharacterManifestationRecord M;
@@ -948,9 +950,11 @@ bool FOGCharacterDevelopmentService::ProjectCombatUnit(FOGCombatUnitState& Unit,
     if (!RequireCanonicalDevelopmentBody(Store, Unit.UnitEntityId, M, Error)) return false;
     const FOGCombatStats Base = Unit.bHasDevelopmentStatProjection ? Unit.DevelopmentBaseStats : Unit.Stats;
     FOGCombatStats Developed = Base;
-    if (!ApplyEarnedStats(Unit.UnitEntityId, Developed, Error)) return false;
+    if (!ApplyEarnedStats(Unit.UnitEntityId, Developed, Error, AsOfWorldTick)) return false;
     FOGEntityRankStateRecord Rank;
     if (!Store.TryReadEntityRankState(Unit.UnitEntityId, Found, Rank, Error)) return false;
+    if (Found && AsOfWorldTick.IsSet() &&
+        !FOGRankService::ValidateObservationTick(Rank,AsOfWorldTick.GetValue(),Error)) return false;
     Unit.DevelopmentBaseStats = Base;
     Unit.bHasDevelopmentStatProjection = true;
     Unit.Stats = Developed;

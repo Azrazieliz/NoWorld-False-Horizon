@@ -39,6 +39,18 @@ struct OFFLINEGAME_API FOGFactionProposalLink
 };
 
 USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGFactionProposalKnowledge
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGFactionNegotiator Owner=EOGFactionNegotiator::RespondingFaction;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGFactionNegotiator Subject=EOGFactionNegotiator::RequestingFaction;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName FactKey;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName RequiredBelief;
+    /** Optional exact authored persisted statement. Empty tests the specified belief category only. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString ExactValueJson;
+};
+
+USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGFactionProposalRule
 {
     GENERATED_BODY()
@@ -47,6 +59,7 @@ struct OFFLINEGAME_API FOGFactionProposalRule
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGEntityId ExactRequester;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGFactionProposalState> State;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGFactionProposalLink> Links;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGFactionProposalKnowledge> Knowledge;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAccept=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FText Reply;
 };

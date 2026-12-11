@@ -3,6 +3,7 @@
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
 #include "Persistence/OGWorldStore.h"
+#include "World/OGSharedWorldStateService.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
@@ -45,7 +46,21 @@ bool UOGFactionDiplomacyPolicy::ValidateDefinition_Implementation(FString& Error
         for (const auto& Link:Rule.Links)
             if (static_cast<uint8>(Link.Type)>static_cast<uint8>(EOGFactionLinkType::Subordination))
             { Error=TEXT("Diplomacy response references an invalid relationship."); return false; }
-        if (!Rule.ExactRequester.IsValid() && Rule.State.IsEmpty() && Rule.Links.IsEmpty())
+        for (const auto& Fact:Rule.Knowledge)
+        {
+            if ((Fact.Owner!=EOGFactionNegotiator::RespondingFaction &&
+                 Fact.Owner!=EOGFactionNegotiator::RespondingLeader) ||
+                static_cast<uint8>(Fact.Subject)>static_cast<uint8>(EOGFactionNegotiator::RespondingLeader) ||
+                Fact.FactKey.IsNone() || Fact.RequiredBelief.IsNone())
+            { Error=TEXT("Diplomacy knowledge must name the actual responder's exact subject belief."); return false; }
+            if (!Fact.ExactValueJson.IsEmpty())
+            {
+                TSharedPtr<FJsonValue> Value;
+                if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Fact.ExactValueJson),Value) || !Value)
+                { Error=TEXT("A diplomacy knowledge statement must be valid JSON."); return false; }
+            }
+        }
+        if (!Rule.ExactRequester.IsValid() && Rule.State.IsEmpty() && Rule.Links.IsEmpty() && Rule.Knowledge.IsEmpty())
             Terminal.Add(Rule.Proposal);
     }
     for (const auto Proposal:Offered)
@@ -94,6 +109,25 @@ bool UOGFactionDiplomacyPolicy::Decide(IOGWorldStore& Store,EOGFactionProposal P
             { Error=TEXT("A relationship required by this response has no proved state at the decision tick."); return false; }
             if ((Found && Row.bActive)!=Link.bMustBeActive) { Matches=false; break; }
         }
+        if (!Matches) continue;
+        for (const auto& Expected:Rule.Knowledge)
+        {
+            const auto Observer=SubjectId(Expected.Owner,Requester,Responder);
+            const auto Target=SubjectId(Expected.Subject,Requester,Responder);
+            if (!Observer.IsValid() || !Target.IsValid()) { Matches=false; break; }
+            bool Found=false;
+            FOGKnowledgeFactRecord Fact;
+            if (!Store.TryReadKnowledgeFact(Observer,Expected.FactKey,Target,Found,Fact,Error)) return false;
+            if (!Found || Fact.OwnerEntityId!=Observer || Fact.SubjectEntityId!=Target ||
+                Fact.FactKey!=Expected.FactKey || Fact.BeliefState!=Expected.RequiredBelief)
+            { Matches=false; break; }
+            if (!Expected.ExactValueJson.IsEmpty() && Fact.ValueJson!=Expected.ExactValueJson)
+            { Matches=false; break; }
+            bool Proven=false;
+            if (!FOGSharedWorldStateService(Store).VerifyKnowledgeEvidence(Fact,AsOfWorldTick,Proven,Error))
+                return false;
+            if (!Proven) { Matches=false; break; }
+        }
         if (Matches) { Out=&Rule; return true; }
     }
     Error=TEXT("The installed faction has no response for this proposal.");
@@ -122,6 +156,15 @@ FString UOGFactionDiplomacyPolicy::Fingerprint() const
             AddPart(Key,LexToString(static_cast<uint8>(Link.Type)));
             AddPart(Key,Link.bFromRespondingFaction?TEXT("responding"):TEXT("requesting"));
             AddPart(Key,Link.bMustBeActive?TEXT("active"):TEXT("inactive"));
+        }
+        if (!Rule.Knowledge.IsEmpty())
+        {
+            AddPart(Key,TEXT("responding_belief.v1"));
+            AddPart(Key,LexToString(Rule.Knowledge.Num()));
+            for (const auto& Fact:Rule.Knowledge)
+                for (const auto& Value:{LexToString(static_cast<uint8>(Fact.Owner)),LexToString(static_cast<uint8>(Fact.Subject)),
+                    Fact.FactKey.ToString(),Fact.RequiredBelief.ToString(),Fact.ExactValueJson})
+                    AddPart(Key,Value);
         }
     }
     return FMD5::HashAnsiString(*Key);

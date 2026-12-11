@@ -8,8 +8,9 @@ UI = Path(__file__).resolve().parents[3] / "Source/OfflineGame/Private/UI"
 class ReportIntelligenceSharedEvidence(unittest.TestCase):
     def test_both_projections_use_same_fact_proof(self):
         src = (UI / "OGUiViewModelService.cpp").read_text()
-        verify = src.split("bool FOGUiViewModelService::VerifyProjectedKnowledgeFact(", 1)[1].split(
-            "bool FOGUiViewModelService::BuildIntelligence(", 1)[0]
+        world = (UI.parent / "World/OGSharedWorldStateService.cpp").read_text()
+        verify = world.split("bool FOGSharedWorldStateService::VerifyKnowledgeEvidence(", 1)[1]
+        self.assertIn("VerifyKnowledgeEvidence(Fact,AsOfWorldTick,Visible,Error)", src)
         self.assertIn("Fact.UpdatedWorldTick>AsOfWorldTick", verify)
         self.assertIn("MatchesTypedDispatchFact(Fact, Receipt)", verify)
         self.assertIn("TryReadLocationKnowledge", verify)

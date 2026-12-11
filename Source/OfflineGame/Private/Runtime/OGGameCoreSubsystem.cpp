@@ -1528,13 +1528,14 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     { OutError=TEXT("Cannot establish a committed encounter admission snapshot."); return false; }
     TUniquePtr<FOGTurnBattle> Candidate=MakeUnique<FOGTurnBattle>();
     FOGTurnBattleState DevelopedState = InitialState;
-    if (!ValidateCanonicalEncounterParticipants(DevelopedState,RulerId,GetCanonicalWorldTick(),OutError)) return false;
+    const int64 AdmissionWorldTick=GetCanonicalWorldTick();
+    if (!ValidateCanonicalEncounterParticipants(DevelopedState,RulerId,AdmissionWorldTick,OutError)) return false;
     const EOGCombatExecutionMode RequestedMode=InitialState.ExecutionMode;
     DevelopedState.ExecutionMode=RequestedMode;
     if (RequestedMode==EOGCombatExecutionMode::World && !ValidateOwnedWorldParticipants(DevelopedState,RulerId,OutError)) return false;
     for (FOGCombatUnitState& Unit : DevelopedState.Units)
         if (!FOGOwnedEquipmentService(*WorldStore).ProjectCombatUnit(Unit, OutError) ||
-            !FOGCharacterDevelopmentService(*WorldStore).ProjectCombatUnit(Unit, OutError) ||
+            !FOGCharacterDevelopmentService(*WorldStore).ProjectCombatUnit(Unit, OutError, TOptional<int64>(AdmissionWorldTick)) ||
             !FOGCombatVitalityService(*WorldStore).Project(Unit,OutError)) return false;
     FString FormationError;
     if (!FOGTurnFormationPresets::ApplyToOpening(*WorldStore, RulerId, DevelopedState, FormationError))

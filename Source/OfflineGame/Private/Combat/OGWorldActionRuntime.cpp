@@ -17,7 +17,8 @@ bool ProjectLiveDevelopment(UWorld* World, FOGCombatUnitState& Unit, FString& Er
         ? World->GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
     return !Core || !Core->IsCoreReady() || !Core->GetWorldStore() ||
         (FOGOwnedEquipmentService(*Core->GetWorldStore()).ProjectCombatUnit(Unit, Error) &&
-         FOGCharacterDevelopmentService(*Core->GetWorldStore()).ProjectCombatUnit(Unit, Error));
+         FOGCharacterDevelopmentService(*Core->GetWorldStore()).ProjectCombatUnit(
+             Unit, Error, TOptional<int64>(Core->GetCanonicalWorldTick())));
 }
 }
 

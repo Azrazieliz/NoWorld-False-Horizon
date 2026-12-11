@@ -16,15 +16,16 @@ class PhysicalStockChronologyTests(unittest.TestCase):
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
         db.executescript("""
-            CREATE TABLE entities(id TEXT PRIMARY KEY, created_world_tick INTEGER);
+            CREATE TABLE entities(id TEXT PRIMARY KEY, created_world_tick INTEGER, kind TEXT);
             CREATE TABLE item_instances(item_entity_id TEXT, definition_content_id TEXT, owner_entity_id TEXT,
                 current_rank_content_id TEXT, quality_content_id TEXT, durability_state_json TEXT,
                 evolution_state_json TEXT, history_state_json TEXT);
-            INSERT INTO entities VALUES ('item', 9007199254740993);
+            INSERT INTO entities VALUES ('item', 9007199254740993, 'item');
             INSERT INTO item_instances VALUES ('item','stock','owner',NULL,NULL,'{}','{}','{}');
         """)
         self.assertEqual(db.execute(sql, ("item",)).fetchone()[7], 9007199254740993)
-        self.assertIn("sqlite3_column_type(Statement, 7) != SQLITE_INTEGER", body)
+        self.assertIn("DecodeItemInstanceRow(Statement, ItemId, 0", body)
+        self.assertIn("sqlite3_column_type(Statement, FirstColumn + 7) != SQLITE_INTEGER", src)
 
     def test_quote_restock_and_mutation_share_same_timeline_authority(self):
         stack = (ROOT / "World/OGPhysicalItemStack.cpp").read_text()

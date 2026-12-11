@@ -105,7 +105,7 @@ bool ProjectEquipment(IOGWorldStore& Store,const FOGEquipmentCatalog& Catalog,
         { Error=TEXT("An equipment modifier requires its own admitted stat resolver."); return false; }
     }
     return FOGOwnedEquipmentService(Store).ProjectCombatUnit(Unit,Catalog,Error) &&
-        FOGCharacterDevelopmentService(Store).ProjectCombatUnit(Unit,Error);
+        FOGCharacterDevelopmentService(Store).ProjectCombatUnit(Unit,Error,TOptional<int64>(Tick));
 }
 
 bool ApplyEquipment(IOGWorldStore& Store,const FOGEquipmentCatalog* AdmittedEquipment,

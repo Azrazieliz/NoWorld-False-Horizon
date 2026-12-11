@@ -56,6 +56,34 @@ bool BindOptionalItemContent(sqlite3_stmt* Statement, int32 Index, const FOGCont
         ? sqlite3_bind_null(Statement, Index) == SQLITE_OK
         : BindItemText(Statement, Index, Id.ToString());
 }
+
+bool DecodeItemInstanceRow(sqlite3_stmt* Statement, const FOGEntityId& ItemId, int32 FirstColumn,
+    FOGItemInstanceRecord& OutItem, FString& OutError)
+{
+    FOGItemInstanceRecord Item;
+    Item.ItemId = ItemId;
+    Item.DefinitionId = FOGContentId(ItemColumnText(Statement, FirstColumn));
+    Item.OwnerEntityId = ParseItemEntity(ItemColumnText(Statement, FirstColumn + 1));
+    Item.CurrentRankId = FOGContentId(ItemColumnText(Statement, FirstColumn + 2));
+    Item.QualityId = FOGContentId(ItemColumnText(Statement, FirstColumn + 3));
+    Item.DurabilityStateJson = ItemColumnText(Statement, FirstColumn + 4);
+    Item.EvolutionStateJson = ItemColumnText(Statement, FirstColumn + 5);
+    Item.HistoryStateJson = ItemColumnText(Statement, FirstColumn + 6);
+    Item.CreatedWorldTick = sqlite3_column_int64(Statement, FirstColumn + 7);
+    if (FName(*ItemColumnText(Statement, FirstColumn + 8)) != TEXT("item") ||
+        !Item.DefinitionId.IsValid() ||
+        (sqlite3_column_type(Statement, FirstColumn + 1) != SQLITE_NULL && !Item.OwnerEntityId.IsValid()) ||
+        (sqlite3_column_type(Statement, FirstColumn + 2) != SQLITE_NULL && !Item.CurrentRankId.IsValid()) ||
+        (sqlite3_column_type(Statement, FirstColumn + 3) != SQLITE_NULL && !Item.QualityId.IsValid()) ||
+        sqlite3_column_type(Statement, FirstColumn + 7) != SQLITE_INTEGER || Item.CreatedWorldTick < 0)
+    {
+        OutError = TEXT("Stored item has invalid canonical identity, owner or typed state.");
+        return false;
+    }
+    OutItem = MoveTemp(Item);
+    return true;
+}
+
 }
 
 bool FOGSQLiteWorldStore::UpsertItemInstance(
@@ -185,8 +213,8 @@ bool FOGSQLiteWorldStore::TryReadItemInstance(
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
         "SELECT definition_content_id, owner_entity_id, current_rank_content_id, quality_content_id, "
-        "durability_state_json, evolution_state_json, history_state_json, e.created_world_tick "
-        "FROM item_instances i JOIN entities e ON e.id=i.item_entity_id WHERE i.item_entity_id = ?;";
+        "durability_state_json, evolution_state_json, history_state_json, e.created_world_tick, e.kind "
+        "FROM item_instances i LEFT JOIN entities e ON e.id=i.item_entity_id WHERE i.item_entity_id = ?;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -204,24 +232,9 @@ bool FOGSQLiteWorldStore::TryReadItemInstance(
     const int32 Step = sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
-        bOutFound = true;
-        OutItem.ItemId = ItemId;
-        OutItem.DefinitionId = FOGContentId(ItemColumnText(Statement, 0));
-        OutItem.OwnerEntityId = ParseItemEntity(ItemColumnText(Statement, 1));
-        OutItem.CurrentRankId = FOGContentId(ItemColumnText(Statement, 2));
-        OutItem.QualityId = FOGContentId(ItemColumnText(Statement, 3));
-        OutItem.DurabilityStateJson = ItemColumnText(Statement, 4);
-        OutItem.EvolutionStateJson = ItemColumnText(Statement, 5);
-        OutItem.HistoryStateJson = ItemColumnText(Statement, 6);
-
-        OutItem.CreatedWorldTick = sqlite3_column_int64(Statement, 7);
-        if (!OutItem.DefinitionId.IsValid() ||
-            sqlite3_column_type(Statement, 7) != SQLITE_INTEGER || OutItem.CreatedWorldTick < 0)
-        {
-            OutError = TEXT("Stored item has an invalid definition or creation tick.");
-            sqlite3_finalize(Statement);
-            return false;
-        }
+        bOutFound = DecodeItemInstanceRow(Statement, ItemId, 0, OutItem, OutError);
+        sqlite3_finalize(Statement);
+        return bOutFound;
     }
     else if (Step != SQLITE_DONE)
     {
@@ -250,8 +263,11 @@ bool FOGSQLiteWorldStore::ListItemInstancesByOwner(
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
-        "SELECT item_entity_id FROM item_instances "
-        "WHERE owner_entity_id = ? ORDER BY item_entity_id;";
+        "SELECT i.item_entity_id, i.definition_content_id, i.owner_entity_id, "
+        "i.current_rank_content_id, i.quality_content_id, i.durability_state_json, "
+        "i.evolution_state_json, i.history_state_json, e.created_world_tick, e.kind "
+        "FROM item_instances i LEFT JOIN entities e ON e.id=i.item_entity_id "
+        "WHERE i.owner_entity_id = ? ORDER BY i.item_entity_id;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -266,48 +282,33 @@ bool FOGSQLiteWorldStore::ListItemInstancesByOwner(
         return false;
     }
 
-    TArray<FOGEntityId> Ids;
+    // Keep ownership predicate, row data and canonical item identity in one
+    // SQLite read view instead of re-reading each selected ID after finalization.
     for (;;)
     {
         const int32 Step = sqlite3_step(Statement);
-        if (Step == SQLITE_DONE)
-        {
-            break;
-        }
+        if (Step == SQLITE_DONE) break;
         if (Step != SQLITE_ROW)
         {
             OutError = LastError(TEXT("Read item owner list"));
             sqlite3_finalize(Statement);
+            OutItems.Reset();
             return false;
         }
 
         const FOGEntityId Id = ParseItemEntity(ItemColumnText(Statement, 0));
-        if (!Id.IsValid())
-        {
-            OutError = TEXT("Stored item list contains invalid ID.");
-            sqlite3_finalize(Statement);
-            return false;
-        }
-        Ids.Add(Id);
-    }
-    sqlite3_finalize(Statement);
-
-    for (const FOGEntityId& Id : Ids)
-    {
-        bool bFound = false;
         FOGItemInstanceRecord Item;
-        if (!TryReadItemInstance(Id, bFound, Item, OutError) || !bFound)
+        if (!Id.IsValid() || !DecodeItemInstanceRow(Statement, Id, 1, Item, OutError) ||
+            Item.OwnerEntityId != OwnerId)
         {
-            if (OutError.IsEmpty())
-            {
-                OutError = TEXT("Item disappeared during owner-list read.");
-            }
+            if (OutError.IsEmpty()) OutError = TEXT("Stored item list does not match canonical owner identity.");
+            sqlite3_finalize(Statement);
             OutItems.Reset();
             return false;
         }
         OutItems.Add(MoveTemp(Item));
     }
-
+    sqlite3_finalize(Statement);
     return true;
 }
 

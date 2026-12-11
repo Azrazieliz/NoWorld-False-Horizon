@@ -435,6 +435,11 @@ bool FOGTerritoryControlService::HasSecuredControlAtLocation(
         if (!RequiredTerritoryId.IsValid() || Claim.TerritoryId == RequiredTerritoryId)
             bHasOwnedClaim = true;
     }
+    bool bUnproven = false;
+    if (!Store.HasUnprovenLocationClaimState(LocationId, WorldTick, RulerId, RequiredTerritoryId,
+            bHasOwnedClaim, bUnproven, OutError)) return false;
+    if (bUnproven)
+    { OutError = TEXT("Older Location control cannot be settled from a newer covered claim."); return false; }
     bOutSecured = bHasOwnedClaim;
     return true;
 }
@@ -461,7 +466,14 @@ bool FOGTerritoryControlService::FindUniqueEffectiveTerritoryAtLocation(
         Effective = &Claim;
     }
     if (Effective && Effective->RulerId == RulerId)
+    {
+        bool bUnproven = false;
+        if (!Store.HasUnprovenLocationClaimState(LocationId, WorldTick, FOGEntityId(), FOGEntityId(),
+                false, bUnproven, OutError)) return false;
+        // A position can still be saved; it just cannot establish first return.
+        if (bUnproven) return true;
         OutTerritoryId = Effective->TerritoryId;
+    }
     return true;
 }
 

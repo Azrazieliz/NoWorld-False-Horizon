@@ -1069,6 +1069,46 @@ bool FOGSQLiteWorldStore::ListActiveClaimsForLocation(
     return true;
 }
 
+bool FOGSQLiteWorldStore::HasUnprovenLocationClaimState(const FOGEntityId& LocationId, int64 AsOfWorldTick,
+    const FOGEntityId& RulerId, const FOGEntityId& RequiredTerritoryId, bool bHasOwnedClaim,
+    bool& bOutUnproven, FString& OutError) const
+{
+    bOutUnproven = false;
+    OutError.Reset();
+    if (!LocationId.IsValid() || AsOfWorldTick < 0)
+    { OutError = TEXT("Location claim observation requires an exact Location and tick."); return false; }
+    TArray<FOGEntityId> Unknown;
+    // Do not filter by today's control_state: a later lost claim may have
+    // controlled or contested this site at the actual requested deadline.
+    if (!ReadClaimIds(Database,
+            "SELECT tc.claim_entity_id FROM location_territories lt "
+            "JOIN territory_claims tc ON tc.territory_entity_id=lt.territory_entity_id "
+            "JOIN entities place ON place.id=lt.location_entity_id "
+            "JOIN entities territory ON territory.id=lt.territory_entity_id "
+            "JOIN entities claim ON claim.id=tc.claim_entity_id "
+            "JOIN entities ruler ON ruler.id=tc.ruler_entity_id "
+            "WHERE lt.location_entity_id=?1 "
+            "AND COALESCE((SELECT h.coverage_bps FROM location_territory_coverage_history h "
+            "WHERE h.location_entity_id=lt.location_entity_id AND h.territory_entity_id=lt.territory_entity_id "
+            "AND h.effective_world_tick<=CAST(?2 AS INTEGER) ORDER BY h.effective_world_tick DESC LIMIT 1), "
+            "CASE WHEN lt.coverage_observed_world_tick IS NULL THEN lt.coverage_bps ELSE 0 END) > 0 "
+            "AND typeof(place.created_world_tick)='integer' AND place.created_world_tick BETWEEN 0 AND CAST(?2 AS INTEGER) "
+            "AND typeof(territory.created_world_tick)='integer' AND territory.created_world_tick BETWEEN 0 AND CAST(?2 AS INTEGER) "
+            "AND typeof(claim.created_world_tick)='integer' AND claim.created_world_tick BETWEEN 0 AND CAST(?2 AS INTEGER) "
+            "AND typeof(ruler.created_world_tick)='integer' AND ruler.created_world_tick BETWEEN 0 AND CAST(?2 AS INTEGER) "
+            "AND (typeof(tc.claim_start_world_tick)<>'integer' OR tc.claim_start_world_tick<=CAST(?2 AS INTEGER)) "
+            "AND (typeof(tc.updated_world_tick)<>'integer' OR tc.updated_world_tick<0 "
+            "OR tc.updated_world_tick<tc.claim_start_world_tick OR tc.updated_world_tick>CAST(?2 AS INTEGER)) "
+            "AND (?3='' OR tc.ruler_entity_id<>?3 OR (CAST(?4 AS INTEGER)=0 "
+            "AND (?5='' OR tc.territory_entity_id=?5))) LIMIT 1;",
+            {LocationId.ToString(), LexToString(AsOfWorldTick),
+                RulerId.IsValid() ? RulerId.ToString() : FString(), bHasOwnedClaim ? TEXT("1") : TEXT("0"),
+                RequiredTerritoryId.IsValid() ? RequiredTerritoryId.ToString() : FString()}, Unknown, OutError))
+        return false;
+    bOutUnproven = !Unknown.IsEmpty();
+    return true;
+}
+
 bool FOGSQLiteWorldStore::UpsertRulerSovereigntyState(
     const FOGRulerSovereigntyStateRecord& State,
     FString& OutError)

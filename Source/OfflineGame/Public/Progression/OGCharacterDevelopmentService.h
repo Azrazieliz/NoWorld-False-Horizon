@@ -176,13 +176,13 @@ public:
     bool ReadAppliedHistory(const FOGEntityId& RulerId, const FOGEntityId& ManifestationId,
         int32 Limit, TArray<FOGDevelopmentHistoryEntry>& Out, FString& Error) const;
     bool ReadEarnedStats(const FOGEntityId& ManifestationId,
-        TMap<FName, FOGLargeNumber>& Out, FString& Error) const;
+        TMap<FName, FOGLargeNumber>& Out, FString& Error,TOptional<int64> AsOfWorldTick={}) const;
     /** Add earned development grants to fresh content-resolved base stats.
      * Call once when constructing a battle snapshot, never once per hit. */
     bool ApplyEarnedStats(const FOGEntityId& ManifestationId,
-        FOGCombatStats& InOutStats, FString& Error) const;
+        FOGCombatStats& InOutStats, FString& Error,TOptional<int64> AsOfWorldTick={}) const;
     /** Idempotent bridge for both action-party and turn-battle snapshots. */
-    bool ProjectCombatUnit(FOGCombatUnitState& InOutUnit, FString& Error) const;
+    bool ProjectCombatUnit(FOGCombatUnitState& InOutUnit, FString& Error,TOptional<int64> AsOfWorldTick={}) const;
 
 private:
     IOGWorldStore& Store;
