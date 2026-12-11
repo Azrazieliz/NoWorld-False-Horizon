@@ -30,7 +30,9 @@ FString FactText(const FString& ValueJson)
     return Text;
 }
 
-FString StateLabel(EOGUiKnowledgeState State)
+}
+
+FString FOGReportPresentation::KnowledgeStateLabel(EOGUiKnowledgeState State)
 {
     switch (State)
     {
@@ -41,7 +43,6 @@ FString StateLabel(EOGUiKnowledgeState State)
     case EOGUiKnowledgeState::Contradicted: return TEXT("Contradicted");
     default: return FString();
     }
-}
 }
 
 bool FOGReportPresentation::Read(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGReportRecord& Report,
@@ -109,7 +110,7 @@ bool FOGReportPresentation::Read(IOGWorldStore& Store, const FOGEntityId& Ruler,
             !Source.RelatedEntities.Contains(Fact.SubjectEntityId)) continue;
 
         const auto Knowledge = FOGUiViewModelService::ProjectKnowledgeFact(&Fact, false);
-        const FString Belief = StateLabel(Knowledge.KnowledgeState);
+        const FString Belief = KnowledgeStateLabel(Knowledge.KnowledgeState);
         if (Belief.IsEmpty()) continue;
         const FString Value = FactText(Knowledge.ValueJson);
         if (!Value.IsEmpty()) Out.Analysis.AddUnique(Belief + TEXT(" · ") + Value);

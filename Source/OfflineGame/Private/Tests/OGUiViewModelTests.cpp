@@ -2,6 +2,7 @@
 #include "Runtime/OGManifestationManagementService.h"
 #include "Runtime/OGReportService.h"
 #include "UI/OGUiViewModelService.h"
+#include "UI/OGReportPresentation.h"
 #include "World/OGSharedWorldStateService.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -1180,4 +1181,22 @@ bool FOGUiNumberFormatterExponentBoundaryTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGRecordsBeliefLabelTest,
+    "OfflineGame.UI.Records.PreservesProjectedBeliefLabels",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGRecordsBeliefLabelTest::RunTest(const FString&)
+{
+    auto Confirm = [&](EOGUiKnowledgeState State, const TCHAR* Expected)
+    {
+        TestEqual(TEXT("Projected status has its exact display name"),
+            FOGReportPresentation::KnowledgeStateLabel(State), FString(Expected));
+    };
+    Confirm(EOGUiKnowledgeState::Confirmed, TEXT("Confirmed"));
+    Confirm(EOGUiKnowledgeState::Estimated, TEXT("Estimated"));
+    Confirm(EOGUiKnowledgeState::Rumor, TEXT("Rumor"));
+    Confirm(EOGUiKnowledgeState::Contradicted, TEXT("Contradicted"));
+    Confirm(EOGUiKnowledgeState::Outdated, TEXT("Outdated"));
+    Confirm(EOGUiKnowledgeState::Unknown, TEXT(""));
+    return true;
+}
 #endif

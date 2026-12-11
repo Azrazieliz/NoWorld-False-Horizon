@@ -1766,15 +1766,11 @@ void UOGGate12NativeRulerWidget::BuildRecords()
             AddMessage(Detail, TEXT("No known Intelligence entries."), 16, TextMuted);
         for (const FOGIntelligenceEntryViewModel& Entry : Session->IntelligenceProjection)
         {
-            // BuildIntelligence applies owner knowledge semantics; do not
-            // reveal the value JSON of unknown/outdated intelligence.
-            AddMessage(Detail,
-                FString::Printf(TEXT("%s / %s"),
-                    *Entry.FactKey.ToString(),
-                    Entry.Knowledge.KnowledgeState ==
-                        EOGUiKnowledgeState::Confirmed
-                        ? TEXT("Confirmed") : TEXT("Unconfirmed")),
-                16, TextMain);
+            // Preserve the actual owner-scoped projection status. Do not
+            // reveal raw values or infer a source from authoritative world data.
+            const FString Belief = FOGReportPresentation::KnowledgeStateLabel(Entry.Knowledge.KnowledgeState);
+            AddMessage(Detail, FString::Printf(TEXT("%s / %s"), *Entry.FactKey.ToString(),
+                Belief.IsEmpty() ? TEXT("Unknown") : *Belief), 16, TextMain);
         }
         break;
     }

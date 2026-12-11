@@ -4,6 +4,18 @@
 #include "Events/OGWorldEvent.h"
 #include "Misc/ScopeExit.h"
 
+namespace
+{
+bool CurrentClaimCanProveAt(const FOGTerritoryClaimRecord& Claim, int64 WorldTick)
+{
+    // A current row cannot reconstruct a pre-update historical control state.
+    // In particular it must not grant control before a newer reaffirmation.
+    return Claim.ClaimStartWorldTick <= WorldTick &&
+        Claim.UpdatedWorldTick <= WorldTick &&
+        (!Claim.bHasEffectiveControlStart || Claim.EffectiveControlStartWorldTick <= WorldTick);
+}
+}
+
 bool FOGTerritoryControlService::IsEffectiveState(
     FName ControlState)
 {
@@ -42,8 +54,7 @@ bool FOGTerritoryControlService::EvaluateEffectiveControl(
     for (const FOGTerritoryClaimRecord& Claim :
          Claims)
     {
-        if (!IsEffectiveState(
-                Claim.ControlState))
+        if (!IsEffectiveState(Claim.ControlState) || !CurrentClaimCanProveAt(Claim, WorldTick))
         {
             continue;
         }
@@ -433,8 +444,7 @@ bool FOGTerritoryControlService::FindPreferredEffectiveTerritoryForRuler(
     for (const FOGTerritoryClaimRecord& Claim :
          Claims)
     {
-        if (!IsEffectiveState(
-                Claim.ControlState))
+        if (!IsEffectiveState(Claim.ControlState) || !CurrentClaimCanProveAt(Claim, WorldTick))
         {
             continue;
         }

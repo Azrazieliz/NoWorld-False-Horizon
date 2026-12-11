@@ -304,6 +304,19 @@ bool UOGDefinitionLibrary::BuildCandidate(const TArray<FInstalledBundle>& Bundle
                 return Fail(Error,TEXT("Definition dependency has no verified package dependency lease: ")+Pair.Key);
         }
     }
+    // A Version may publish visual and appearance projections independently,
+    // but simultaneously admitted projections must describe the same Identity.
+    for (const auto& Pair:OutEntries)
+    {
+        if (Pair.Value.Entry.System!=TEXT("appearance")) continue;
+        const auto* Visual=OutEntries.Find(Key(TEXT("character_visual"),Pair.Value.Entry.Id));
+        if (!Visual) continue;
+        const auto* Appearance=Cast<UOGCharacterAppearanceDefinition>(Pair.Value.Asset);
+        const auto* Catalog=Cast<UOGGate12CharacterVisualCatalog>(Visual->Asset);
+        if (!Appearance || !Catalog || Catalog->Entries.Num()!=1 ||
+            Catalog->Entries[0].IdentityId!=Appearance->IdentityId)
+            return Fail(Error,TEXT("Visual and appearance projections disagree on canonical Identity: ")+Pair.Value.Entry.Id.ToString());
+    }
     // Reject definition cycles independently of bundle load ordering.
     TMap<FString,int32> Pending; TMap<FString,TArray<FString>> Dependents; TArray<FString> Ready;
     for (const auto& Pair:OutEntries)
