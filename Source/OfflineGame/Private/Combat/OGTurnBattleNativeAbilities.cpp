@@ -103,6 +103,8 @@ bool FOGTurnBattle::RegisterNativeAbility(const FOGNativeAbilityDefinition& Defi
             { Error=TEXT("Shared ability references an effect not admitted to this encounter: ")+Operation.Id.ToString(); return false; }
             if (Operation.bUseControlRankChannel && Effect->bBeneficial)
             { Error=TEXT("A beneficial application cannot select the harmful control Rank channel."); return false; }
+            if (Effect->bBeneficial && !Operation.RankChannelBypassSourceReference.IsEmpty())
+            { Error=TEXT("A beneficial application cannot declare a harmful Rank bypass."); return false; }
         }
     const FString Key=AbilityKey(Definition.IdentityId,Definition.VersionId,Definition.SkillId);
     if (const auto* Existing=NativeAbilities.Find(Key))

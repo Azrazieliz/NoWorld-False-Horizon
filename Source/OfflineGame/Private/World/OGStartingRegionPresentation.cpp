@@ -1,3 +1,4 @@
+#include "World/OGWorldRegionManifest.h"
 #include "World/OGStartingRegionPresentation.h"
 #include "Misc/ConfigCacheIni.h"
 #include "EngineSettings/GameMapsSettings.h"
@@ -7137,7 +7138,7 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                             return true;
                         },
                         PackageStorage,
-                        PackageError);
+                        PackageError,Core->GetOptionalPackageHost(),Core->GetCanonicalWorldTick());
                     CachedPackageEntries =
                         PackageStorage.Packages;
                 }
@@ -11549,6 +11550,23 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 
             const FOGPackageStorageEntryViewModel Entry =
                 CachedPackageEntries[Index];
+
+            {
+                auto* GI=GetGameInstance();
+                auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+                auto* Store=Core?Core->GetWorldStore():nullptr;
+                FOGContentPackageRecord Current;
+                bool bFound=false;
+                FString Error;
+                if (!Store || !Store->TryReadContentPackageRecord(Entry.PackageId,bFound,Current,Error) ||
+                    !bFound || !FOGWorldRegionManifest::IsPlayerVisible(Current,*Store,
+                        Core->GetOptionalPackageHost(),Core->GetCanonicalWorldTick()))
+                {
+                    FoundationStatusMessage=TEXT("Package review is stale or unavailable.");
+                    CachedPackageEntries.Reset();
+                    return;
+                }
+            }
 
             if (bArchive)
             {

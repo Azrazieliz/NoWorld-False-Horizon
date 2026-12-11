@@ -1,4 +1,5 @@
 #include "UI/OGGate12NativeRulerWidget.h"
+#include "World/OGWorldRegionManifest.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Runtime/OGAndroidBackupDocumentBridge.h"
@@ -11,13 +12,6 @@ namespace
 bool IsExternalPackage(const FOGContentPackageRecord& Record)
 {
     return !Record.InstallUri.IsEmpty() && !Record.InstallUri.StartsWith(TEXT("embedded:"),ESearchCase::CaseSensitive);
-}
-
-bool IsPlayerVisiblePackage(const FOGContentPackageRecord& Record)
-{
-    // Installed sealed content is not disclosed by ordinary management.
-    // Technical/Director admission remains distinct from this player surface.
-    return Record.SealedState!=FName(TEXT("sealed"));
 }
 
 bool MatchesDisplayedPackage(const FOGContentPackageRecord& A,const FOGContentPackageRecord& B)
@@ -50,7 +44,8 @@ void UOGGate12NativeRulerWidget::BuildContentPackages(UOGGate12RulerSessionSubsy
     Records.Sort([](const auto& A,const auto& B){return A.PackageId.ToString()<B.PackageId.ToString();});
     for (const auto& Record:Records)
     {
-        if (!Record.PackageId.IsValid() || !IsPlayerVisiblePackage(Record)) continue;
+        if (!Record.PackageId.IsValid() || !FOGWorldRegionManifest::IsPlayerVisible(Record,*Store,Core->GetOptionalPackageHost(),
+                Core->GetCanonicalWorldTick())) continue;
         VisibleContentPackages.Add(Record.PackageId,Record);
         const FString Id=Record.PackageId.ToString();
         const bool bExternal=IsExternalPackage(Record);
@@ -97,7 +92,9 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
     FString Error;
     if (!Store || !Store->IsOpen() || !Displayed ||
         !Store->TryReadContentPackageRecord(Id,bFound,Current,Error) || !bFound ||
-        !MatchesDisplayedPackage(*Displayed,Current) || !IsPlayerVisiblePackage(Current) || !IsExternalPackage(Current))
+        !MatchesDisplayedPackage(*Displayed,Current) || !IsExternalPackage(Current) ||
+        !FOGWorldRegionManifest::IsPlayerVisible(Current,*Store,Core->GetOptionalPackageHost(),
+            Core->GetCanonicalWorldTick()))
     {
         ContentPackageFeedback=Error.IsEmpty()?TEXT("Package review changed. Review the refreshed record before acting."):Error;
         BuildCurrentPage(); return;

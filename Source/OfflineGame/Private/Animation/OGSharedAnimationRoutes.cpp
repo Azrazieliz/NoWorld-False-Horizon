@@ -121,9 +121,10 @@ bool UOGSharedAnimationReceiver::ResolveMotion(FString& Error)
     if (!UOGInteractionParticipantComponent::DiscoverNativeBinding(GetOwner(),Parts,Actual,Error) || !Actual) return false;
     if (Motion.Get()!=Actual)
     {
-        StopOwnedBody();
         for (const auto& Expression:Expressions) ClearExpression(Expression);
         if (Motion.IsValid()) { Motion->OnAuthoredContact.RemoveAll(this); Motion->OnMotionFinished.RemoveAll(this); Motion->RemoveTickPrerequisiteComponent(this); }
+        CancelOwnedCombatRoutes();
+        StopOwnedBody();
         Motion=Actual; Actual->OnAuthoredContact.AddUniqueDynamic(this,&ThisClass::HandleContact);
         Actual->OnMotionFinished.AddUniqueDynamic(this,&ThisClass::HandleFinished); Actual->AddTickPrerequisiteComponent(this);
     }
@@ -156,7 +157,7 @@ bool UOGSharedAnimationReceiver::IsGameplayBodyBusy() const
 }
 void UOGSharedAnimationReceiver::StopOwnedBody()
 {
-    if (BodyIsOwned()) Motion->StopAction();
+    if (BodyIsOwned()) Motion->StopOwnedPresentationAction(BodyGeneration);
     BodyRoute=INDEX_NONE; BodyRequest=FOGEntityId(); bAutomaticBody=false;
 }
 FName UOGSharedAnimationReceiver::ExpressionLayer(const FExpression& E,FName Original) const
@@ -221,9 +222,9 @@ void UOGSharedAnimationReceiver::HandleContact(FName Action,FName)
 {
     const auto* D=Cast<UOGSharedAnimationRoutes>(BoundDefinition);
     if (D && Motion.IsValid())
-        if (const auto* Index=CombatRoutes.Find(Motion->GetActiveCombatReceipt()); Index && D->Routes.IsValidIndex(*Index))
+        if (const auto* Route=CombatRoutes.Find(Motion->GetActiveCombatReceipt()); Route && D->Routes.IsValidIndex(Route->Route))
         {
-            const auto R=D->Routes[*Index]; const auto Request=Motion->GetActiveCombatReceipt();
+            const auto R=D->Routes[Route->Route]; const auto Request=Motion->GetActiveCombatReceipt();
             OnSystemAnimation.Broadcast(R.SourceSystem,R.Event,Request,TEXT("contact")); return;
         }
     if (D && BodyIsOwned() && D->Routes[BodyRoute].Action==Action && BodyRequest.IsValid())
@@ -233,9 +234,9 @@ void UOGSharedAnimationReceiver::HandleFinished(FName Action,FName)
 {
     const auto* D=Cast<UOGSharedAnimationRoutes>(BoundDefinition);
     if (D && Motion.IsValid())
-        if (const auto* Index=CombatRoutes.Find(Motion->GetFinishingCombatReceipt()); Index && D->Routes.IsValidIndex(*Index))
+        if (const auto* Route=CombatRoutes.Find(Motion->GetFinishingCombatReceipt()); Route && D->Routes.IsValidIndex(Route->Route))
         {
-            const auto R=D->Routes[*Index]; const auto Request=Motion->GetFinishingCombatReceipt(); CombatRoutes.Remove(Request);
+            const auto R=D->Routes[Route->Route]; const auto Request=Motion->GetFinishingCombatReceipt(); CombatRoutes.Remove(Request);
             OnSystemAnimation.Broadcast(R.SourceSystem,R.Event,Request,TEXT("completed")); return;
         }
     if (!D || !D->Routes.IsValidIndex(BodyRoute) || !Motion.IsValid() || D->Routes[BodyRoute].Action!=Action ||
@@ -249,14 +250,32 @@ bool UOGSharedAnimationReceiver::DrivesAutomaticMotion(const AActor* Actor)
     const auto* D=Receiver?Cast<UOGSharedAnimationRoutes>(Receiver->BoundDefinition):nullptr;
     return Receiver && Receiver->IsActive() && D && !D->AutomaticRules.IsEmpty();
 }
+void UOGSharedAnimationReceiver::CancelOwnedCombatRoutes()
+{
+    auto Owned = MoveTemp(CombatRoutes);
+    CombatRoutes.Reset();
+    auto* Controller = Motion.Get();
+    if (!Controller) return;
+    const auto Active = Controller->GetActiveCombatReceipt();
+    // Remove queued owned clips before cancelling the active clip, since
+    // cancellation can immediately start the next surviving motion.
+    for (const auto& Entry : Owned)
+        if (Entry.Key != Active && IsValid(Controller))
+            Controller->CancelCombatAction(Entry.Value.Battle, Entry.Key);
+    if (const auto* Route = Owned.Find(Active); Route && IsValid(Controller))
+        Controller->CancelCombatAction(Route->Battle, Active);
+}
+
 void UOGSharedAnimationReceiver::ReleaseDefinition_Implementation()
 {
-    ++LifecycleGeneration; SetComponentTickEnabled(false); SetActive(false); StopOwnedBody();
+    ++LifecycleGeneration; SetComponentTickEnabled(false); SetActive(false);
     if (EntityFeed) EntityFeed->Remove(EntityFeedHandle);
     EntityFeed.Reset(); EntityFeedHandle.Reset(); PendingSystemEvents.Reset();
     for (const auto& E:Expressions) ClearExpression(E);
-    Expressions.Reset(); Receipts.Reset(); CombatRoutes.Reset();
+    Expressions.Reset(); Receipts.Reset();
     if (Motion.IsValid()) { Motion->OnAuthoredContact.RemoveAll(this); Motion->OnMotionFinished.RemoveAll(this); Motion->RemoveTickPrerequisiteComponent(this); }
+    CancelOwnedCombatRoutes();
+    StopOwnedBody();
     Motion.Reset();
 }
 void UOGSharedAnimationReceiver::TickComponent(float Delta,ELevelTick Tick,FActorComponentTickFunction* Function)
@@ -269,7 +288,7 @@ void UOGSharedAnimationReceiver::TickComponent(float Delta,ELevelTick Tick,FActo
     for (const auto& Entry:CombatRoutes) if (!Motion->IsCombatMotionPending(Entry.Key)) Interrupted.Add(Entry.Key);
     for (const auto& Request:Interrupted)
     {
-        const int32 Index=CombatRoutes.FindChecked(Request); CombatRoutes.Remove(Request);
+        const int32 Index=CombatRoutes.FindChecked(Request).Route; CombatRoutes.Remove(Request);
         if (D->Routes.IsValidIndex(Index))
         { const auto R=D->Routes[Index]; OnSystemAnimation.Broadcast(R.SourceSystem,R.Event,Request,TEXT("interrupted")); }
         if (!IsActive() || LifecycleGeneration!=Lifecycle || Cast<UOGSharedAnimationRoutes>(BoundDefinition)!=D) return;
@@ -379,7 +398,10 @@ bool UOGSharedAnimationReceiver::PresentAcceptedCombat(const FOGResolvedCombatAc
         Motion->EnqueueCombatAction(Route->Action,Battle.GetState().BattleId,Action.ActionId);
     if (!Played) { Error=TEXT("Accepted combat route could not resolve its shared source motion."); return false; }
     Receipts.Add(Action.ActionId,Key);
-    CombatRoutes.Add(Action.ActionId,D->Routes.IndexOfByPredicate([&](const auto& R){return &R==Route;}));
+    FOwnedCombatRoute Owned;
+    Owned.Route = D->Routes.IndexOfByPredicate([&](const auto& R){return &R==Route;});
+    Owned.Battle = Battle.GetState().BattleId;
+    CombatRoutes.Add(Action.ActionId, MoveTemp(Owned));
     Handled=true; return true;
 }
 

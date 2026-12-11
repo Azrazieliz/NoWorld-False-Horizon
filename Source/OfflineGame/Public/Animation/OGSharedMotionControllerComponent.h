@@ -244,6 +244,9 @@ protected:
 
 private:
     friend struct FOGSharedSceneLifecycleTestAccess;
+    friend struct FOGSharedAnimationRouteLifetimeTestAccess;
+    friend class UOGSharedAnimationReceiver;
+    void StopOwnedPresentationAction(uint64 ExpectedGeneration);
     const FOGDefinitionConsumerLease* NativeAssetAuthority=nullptr;
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> ActiveMotionLeases;
     TWeakObjectPtr<UOGGameCoreSubsystem> MotionCore;

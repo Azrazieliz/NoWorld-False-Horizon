@@ -677,7 +677,7 @@ bool FOGProjectService::SetProjectPhase(
 }
 
 bool FOGProjectService::ListOwnedProjects(const FOGEntityId& Owner, const FOGEntityId& Location,
-    TArray<FOGProjectRecord>& Out, FString& Error) const
+    TArray<FOGProjectRecord>& Out, FString& Error, const FOGEntityId& OnlyProject) const
 {
     Out.Reset();
     const FName ProjectStarted(TEXT("foundation.strategy.project_started"));
@@ -687,13 +687,14 @@ bool FOGProjectService::ListOwnedProjects(const FOGEntityId& Owner, const FOGEnt
     {
         TArray<FOGWorldEvent> Events;
         FOGWorldEventCursor Next;
-        if (!Store.ListWorldEventsPage(Owner, ProjectStarted, true, 64, Before, Events, Next, Error))
+        if (!Store.ListWorldEventsPage(OnlyProject.IsValid() ? OnlyProject : Owner, ProjectStarted, true, 64, Before, Events, Next, Error))
             return false;
         for (const FOGWorldEvent& Event : Events)
         {
             if (!Event.EventId.IsValid() || Event.WorldTick < 0 || Event.EventType != ProjectStarted ||
                 Event.PrimaryEntity != Owner || Event.RelatedEntities.Num() != 1) continue;
             const FOGEntityId& Id = Event.RelatedEntities[0];
+            if (OnlyProject.IsValid() && Id != OnlyProject) continue;
             if (!Id.IsValid() || Seen.Contains(Id)) continue;
             TSharedPtr<FJsonObject> Receipt;
             const TSharedPtr<FJsonObject>* Outcome = nullptr;

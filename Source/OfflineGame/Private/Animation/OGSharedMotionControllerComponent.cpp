@@ -1359,6 +1359,14 @@ bool UOGSharedMotionControllerComponent::StartImmediateCombatAction(FName Action
     if (!PlayAction(Action,TEXT("Combat"),false,1,NAME_None)) return false;
     CombatReceipts.Add(Receipt); ActiveCombatReceipt=Receipt; bPlayingQueuedCombat=true; return true;
 }
+void UOGSharedMotionControllerComponent::StopOwnedPresentationAction(uint64 ExpectedGeneration)
+{
+    if (!IsPlayingAction() || bPlayingQueuedCombat || GetPlaybackGeneration() != ExpectedGeneration) return;
+    TGuardValue<bool> Preserve(bPreserveCombatQueue, true);
+    StopAction();
+    StartNextCombatMotion();
+}
+
 void UOGSharedMotionControllerComponent::CancelCombatAction(const FOGEntityId& Battle,const FOGEntityId& Receipt)
 {
     if (CombatScope!=Battle || !Receipt.IsValid()) return;

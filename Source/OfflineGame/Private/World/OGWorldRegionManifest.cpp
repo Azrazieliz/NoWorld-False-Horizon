@@ -3,6 +3,8 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Misc/PackageName.h"
+#include "Persistence/OGWorldStore.h"
+#include "Runtime/OGOptionalPackageHost.h"
 
 bool FOGWorldRegionManifest::Parse(const FString& Json,TArray<FOGPackagedWorldRegion>& Out,FString& Error,
     FOGContentId* OutDirectorFirstRelease)
@@ -53,4 +55,37 @@ bool FOGWorldRegionManifest::Parse(const FString& Json,TArray<FOGPackagedWorldRe
     { Error=TEXT("Director first release requires at least one World region."); return false; }
     if (OutDirectorFirstRelease) *OutDirectorFirstRelease=DirectorFirstRelease;
     return true;
+}
+
+bool FOGWorldRegionManifest::HasCommittedFirstRelease(IOGWorldStore& Store,const FOGContentId& Id,
+    int64 WorldTick,FString& Error)
+{
+    if (!Id.IsValid()) return true; // An unbound package retains its historical behavior.
+    bool bFound=false;
+    FOGContentUnlockStateRecord Release;
+    if (Store.IsWriteTransactionActive() || WorldTick<0)
+    { Error=TEXT("Director first release requires committed canonical World state."); return false; }
+    if (!Store.TryReadContentUnlockState(Id,bFound,Release,Error)) return false;
+    if (!bFound || !Release.bHasReleasedWorldTick || Release.ReleasedWorldTick<0 ||
+        Release.ReleasedWorldTick>WorldTick)
+    { Error=TEXT("The authored World region has not reached its Director first release."); return false; }
+    return true;
+}
+
+bool FOGWorldRegionManifest::IsPlayerVisible(const FOGContentPackageRecord& Record,IOGWorldStore& Store,
+    const FOGOptionalPackageHost* Host,int64 WorldTick)
+{
+    if (Record.SealedState==FName(TEXT("sealed"))) return false;
+    TSharedPtr<FJsonObject> Root;
+    const TCHAR* Field=TEXT("director_first_release_content_id");
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Record.ManifestJson),Root) || !Root)
+        return !Record.ManifestJson.Contains(Field,ESearchCase::CaseSensitive);
+    if (!Root->HasField(Field)) return true;
+
+    TArray<FOGPackagedWorldRegion> Regions;
+    FOGContentId ReleaseId;
+    FString Error;
+    return Host && Parse(Record.ManifestJson,Regions,Error,&ReleaseId) && ReleaseId.IsValid() &&
+        Host->AuthenticateExternalDeclaration(Record,Error) &&
+        HasCommittedFirstRelease(Store,ReleaseId,WorldTick,Error);
 }

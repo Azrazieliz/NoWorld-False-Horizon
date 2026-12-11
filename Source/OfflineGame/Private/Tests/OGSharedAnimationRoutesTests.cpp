@@ -3,6 +3,38 @@
 #include "Animation/AnimSequence.h"
 #include "Interaction/OGSystemicInteractionRuntime.h"
 #include "Misc/AutomationTest.h"
+#include "Animation/OGSharedMotionControllerComponent.h"
+
+struct FOGSharedAnimationRouteLifetimeTestAccess
+{
+    static void Queue(UOGSharedAnimationReceiver& Receiver, UOGSharedMotionControllerComponent& Motion,
+        const FOGEntityId& Battle, const FOGEntityId& Owned, const FOGEntityId& Other)
+    {
+        Receiver.Motion = &Motion;
+        UOGSharedAnimationReceiver::FOwnedCombatRoute Route;
+        Route.Battle = Battle; Route.Route = 0;
+        Receiver.CombatRoutes.Add(Owned, Route);
+        Motion.CombatScope = Battle;
+        Motion.CombatQueue.Add({TEXT("Combat.Authored"), Owned});
+        Motion.CombatQueue.Add({TEXT("Combat.External"), Other});
+    }
+};
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGSharedAnimationRouteLifetimeTest,
+    "OfflineGame.Animation.Systems.RouteReleaseStopsOnlyOwnedCombatMotions",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGSharedAnimationRouteLifetimeTest::RunTest(const FString&)
+{
+    auto* Receiver = NewObject<UOGSharedAnimationReceiver>();
+    auto* Motion = NewObject<UOGSharedMotionControllerComponent>();
+    const FOGEntityId Battle = FOGEntityId::NewId(), Owned = FOGEntityId::NewId(), Other = FOGEntityId::NewId();
+    FOGSharedAnimationRouteLifetimeTestAccess::Queue(*Receiver, *Motion, Battle, Owned, Other);
+    TestTrue(TEXT("Exact receiver-owned presentation is queued"), Motion->IsCombatMotionPending(Owned));
+    Receiver->ReleaseDefinition_Implementation();
+    TestFalse(TEXT("Withdrawn component cannot leave its own prior presentation queued"), Motion->IsCombatMotionPending(Owned));
+    TestTrue(TEXT("Another system's motion in the same battle is untouched"), Motion->IsCombatMotionPending(Other));
+    return true;
+}
 
 namespace
 {

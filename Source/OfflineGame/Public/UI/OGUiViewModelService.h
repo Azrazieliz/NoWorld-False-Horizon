@@ -265,7 +265,7 @@ public:
         const FOGPackageSizeResolver& SizeResolver,
         const FOGPackageStorageActionResolver& ActionResolver,
         FOGPackageStorageViewModel& OutViewModel,
-        FString& OutError) const;
+        FString& OutError,const class FOGOptionalPackageHost* Host=nullptr,int64 WorldTick=-1) const;
 
     static bool ProjectRisk(
         int32 RiskBps,

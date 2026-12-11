@@ -3,6 +3,7 @@
 #include "Objects/OGObjectActionService.h"
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
+#include "Misc/LexFromString.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "UObject/StrongObjectPtr.h"
@@ -30,6 +31,103 @@ bool RewardGuid(const FJsonObject& Object,const TCHAR* Field,FOGEntityId& Id)
     Id=FOGEntityId(Guid);
     return true;
 }
+FOGEntityId AuthoredVictoryReceiptId(const FOGEntityId& Ruler,const FOGEntityId& Battle)
+{
+    return RewardId(TEXT("noworld.combat.victory.v1|")+Ruler.ToString()+TEXT("|")+Battle.ToString());
+}
+
+FOGEntityId LastVictoryContextId(const FOGEntityId& Ruler,const FOGContentId& Encounter)
+{
+    return RewardId(TEXT("noworld.combat.last_authored_victory.v1|")+Ruler.ToString()+TEXT("|")+Encounter.ToString());
+}
+
+bool ReadLastVictoryContext(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGContentId& Encounter,
+    FOGWorldEvent& Out,FOGEntityId& OutOpening,FString& Error)
+{
+    Out=FOGWorldEvent(); OutOpening=FOGEntityId(); Error.Reset();
+    if (!Ruler.IsValid() || !Encounter.IsValid())
+    { Error=TEXT("Previous victory requires an exact owner and authored encounter."); return false; }
+    const auto Invalid=[&]()
+    { Error=TEXT("Previous victory context contradicts the canonical authored receipts."); return false; };
+    bool bFound=false; FName Kind; FString State; int64 Revision=0;
+    if (!Store.TryReadEntity(LastVictoryContextId(Ruler,Encounter),bFound,Kind,State,Revision,Error)) return false;
+    if (!bFound) return true;
+    const auto ExpectedEncounter=Encounter.ToString();
+    FOGEntityId StoredRuler,VictoryId; FString Schema,StoredEncounter,WorldTick;
+    int64 Tick=-1; TSharedPtr<FJsonObject> Pointer;
+    if (Kind!=TEXT("combat_last_authored_victory") || !Json(State,Pointer) ||
+        !Pointer->TryGetStringField(TEXT("schema"),Schema) ||
+        !Schema.Equals(TEXT("noworld.combat.last_authored_victory.v1"),ESearchCase::CaseSensitive) ||
+        !RewardGuid(*Pointer,TEXT("ruler_id"),StoredRuler) || StoredRuler!=Ruler ||
+        !Pointer->TryGetStringField(TEXT("encounter_definition_id"),StoredEncounter) ||
+        !StoredEncounter.Equals(ExpectedEncounter,ESearchCase::CaseSensitive) ||
+        !Pointer->TryGetStringField(TEXT("world_tick_exact"),WorldTick) ||
+        !LexTryParseString(Tick,*WorldTick) || Tick<0 || WorldTick!=LexToString(Tick) ||
+        !RewardGuid(*Pointer,TEXT("victory_receipt_id"),VictoryId)) return Invalid();
+
+    FOGWorldEvent Victory;
+    if (!Store.TryReadWorldEvent(VictoryId,bFound,Victory,Error)) return false;
+    FOGEntityId Battle,OpeningId,CompletionId;
+    TSharedPtr<FJsonObject> Payload;
+    if (!bFound || Victory.EventType!=TEXT("combat.victory_resolved") ||
+        Victory.PrimaryEntity!=Ruler || Victory.WorldTick!=Tick || !Json(Victory.PayloadJson,Payload) ||
+        !Payload->TryGetStringField(TEXT("schema"),Schema) ||
+        !Schema.Equals(TEXT("noworld.combat.victory.v1"),ESearchCase::CaseSensitive) ||
+        !RewardGuid(*Payload,TEXT("battle_id"),Battle) ||
+        Victory.EventId!=VictoryId || Victory.EventId!=AuthoredVictoryReceiptId(Ruler,Battle) ||
+        !Payload->TryGetStringField(TEXT("encounter_definition_id"),StoredEncounter) ||
+        !StoredEncounter.Equals(ExpectedEncounter,ESearchCase::CaseSensitive) ||
+        !RewardGuid(*Payload,TEXT("opening_event_id"),OpeningId) ||
+        OpeningId!=FOGCombatActionJournal::EncounterOpeningReceiptId(Battle) ||
+        !RewardGuid(*Payload,TEXT("completion_event_id"),CompletionId) ||
+        !Victory.RelatedEntities.Contains(Battle) || !Victory.RelatedEntities.Contains(OpeningId) ||
+        !Victory.RelatedEntities.Contains(CompletionId)) return Invalid();
+
+    const auto MatchScope=[&](const FOGWorldEvent& Event,TSharedPtr<FJsonObject>& EventPayload)
+    {
+        FOGEntityId EventBattle;
+        FString EventEncounter;
+        return Event.PrimaryEntity==Ruler && Event.RelatedEntities.Contains(Battle) &&
+            Json(Event.PayloadJson,EventPayload) && RewardGuid(*EventPayload,TEXT("battle_id"),EventBattle) &&
+            EventBattle==Battle && EventPayload->TryGetStringField(TEXT("encounter_definition_id"),EventEncounter) &&
+            EventEncounter.Equals(ExpectedEncounter,ESearchCase::CaseSensitive);
+    };
+    FOGWorldEvent LinkedOpening,LinkedCompletion;
+    TSharedPtr<FJsonObject> Scope;
+    if (!Store.TryReadWorldEvent(OpeningId,bFound,LinkedOpening,Error)) return false;
+    if (!bFound || LinkedOpening.EventId!=OpeningId || LinkedOpening.EventType!=TEXT("combat.encounter_started") ||
+        LinkedOpening.WorldTick<0 || LinkedOpening.WorldTick>Tick || !MatchScope(LinkedOpening,Scope)) return Invalid();
+    if (!Store.TryReadWorldEvent(CompletionId,bFound,LinkedCompletion,Error)) return false;
+    double TerminalStatus=-1;
+    if (!bFound || LinkedCompletion.EventId!=CompletionId || !IsRewardCompletionType(LinkedCompletion.EventType) ||
+        LinkedCompletion.WorldTick!=Tick || !MatchScope(LinkedCompletion,Scope) ||
+        !Scope->TryGetNumberField(TEXT("battle_status_after"),TerminalStatus) ||
+        TerminalStatus!=static_cast<uint8>(EOGTurnBattleStatus::Completed)) return Invalid();
+    Out=MoveTemp(Victory); OutOpening=OpeningId;
+    return true;
+}
+
+bool AdvanceLastVictoryContext(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGContentId& Encounter,
+    const FOGWorldEvent& Receipt,FString& Error)
+{
+    FOGWorldEvent Previous; FOGEntityId PreviousOpening;
+    if (!ReadLastVictoryContext(Store,Ruler,Encounter,Previous,PreviousOpening,Error)) return false;
+    if (Previous.EventId.IsValid() && Receipt.WorldTick<Previous.WorldTick) return true;
+    // Equal-tick new victories follow transaction order. This method is not
+    // called for an idempotent retry of an already stored victory.
+    auto State=MakeShared<FJsonObject>();
+    State->SetStringField(TEXT("schema"),TEXT("noworld.combat.last_authored_victory.v1"));
+    State->SetStringField(TEXT("ruler_id"),Ruler.ToString());
+    State->SetStringField(TEXT("encounter_definition_id"),Encounter.ToString());
+    State->SetStringField(TEXT("victory_receipt_id"),Receipt.EventId.ToString());
+    State->SetStringField(TEXT("world_tick_exact"),LexToString(Receipt.WorldTick));
+    FString Encoded;
+    if (!FJsonSerializer::Serialize(State,TJsonWriterFactory<>::Create(&Encoded)))
+    { Error=TEXT("Failed to serialize previous authored victory context."); return false; }
+    return Store.UpsertEntity(LastVictoryContextId(Ruler,Encounter),TEXT("combat_last_authored_victory"),
+        Receipt.WorldTick,Encoded,Error);
+}
+
 bool WriteAuthoredVictoryReceipt(IOGWorldStore& Store,const FOGTurnBattleState& State,
     const FOGEntityId& Ruler,const FOGWorldEvent& Completion,const FJsonObject& CompletionPayload,
     int32 PlayerTeam,FOGEntityId& Out,FString& Error)
@@ -59,7 +157,7 @@ bool WriteAuthoredVictoryReceipt(IOGWorldStore& Store,const FOGTurnBattleState& 
     // One stable positive outcome per actual owned battle. No grant, no
     // mutable replay flag, and no dependence on that battle's reward table.
     FOGWorldEvent Receipt;
-    Receipt.EventId=RewardId(TEXT("noworld.combat.victory.v1|")+Ruler.ToString()+TEXT("|")+State.BattleId.ToString());
+    Receipt.EventId=AuthoredVictoryReceiptId(Ruler,State.BattleId);
     Receipt.EventType=TEXT("combat.victory_resolved");
     Receipt.PrimaryEntity=Ruler;
     Receipt.RelatedEntities={State.BattleId,OpeningId,Completion.EventId};
@@ -85,7 +183,11 @@ bool WriteAuthoredVictoryReceipt(IOGWorldStore& Store,const FOGTurnBattleState& 
             !Prior.PayloadJson.Equals(Receipt.PayloadJson,ESearchCase::CaseSensitive))
         { Error=TEXT("Existing victory evidence contradicts the canonical finishing event."); return false; }
     }
-    else if (!Store.AppendWorldEvent(Receipt,Error)) return false;
+    else
+    {
+        if (!Store.AppendWorldEvent(Receipt,Error) ||
+            !AdvanceLastVictoryContext(Store,Ruler,State.EncounterDefinitionId,Receipt,Error)) return false;
+    }
     Out=Receipt.EventId;
     return true;
 }
@@ -171,6 +273,12 @@ bool UOGCombatRewardDefinitionReceiver::PrepareDefinition_Implementation(
     { if (Error.IsEmpty()) Error=TEXT("Combat reward definition does not match this real entity kind."); return false; }
     return true;
 }
+bool FOGCombatRewardService::ReadLastAuthoredVictory(const FOGEntityId& Ruler,const FOGContentId& Encounter,
+    FOGWorldEvent& Out,FOGEntityId& OutOpening,FString& Error) const
+{
+    return ReadLastVictoryContext(Store,Ruler,Encounter,Out,OutOpening,Error);
+}
+
 bool FOGCombatRewardService::ApplyCommittedVictory(const FOGTurnBattleState& State,const FOGEntityId& Ruler,
     const FOGWorldEvent& Completion,FOGNativeBattleOutcome& Out,FString& Error)
 {

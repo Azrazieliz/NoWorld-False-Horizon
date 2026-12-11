@@ -155,18 +155,10 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
         return false;
     }
 
-    if (SelectedFirstRelease.IsValid())
-    {
-        bool bReleaseFound=false;
-        FOGContentUnlockStateRecord Release;
-        if (!Store->TryReadContentUnlockState(SelectedFirstRelease,bReleaseFound,Release,Error)) return false;
-        // First release is historical evidence, not a revocable availability
-        // flag. Actual traversal, installed bytes, and package leases remain
-        // separately required after this authored opt-in is released.
-        if (!bReleaseFound || !Release.bHasReleasedWorldTick || Release.ReleasedWorldTick<0 ||
-            Release.ReleasedWorldTick>WorldTick)
-        { Error=TEXT("The authored World region has not reached its Director first release."); return false; }
-    }
+    // First release is historical evidence; traversal and exact package
+    // residency remain independently required below.
+    if (!FOGWorldRegionManifest::HasCommittedFirstRelease(*Store,SelectedFirstRelease,WorldTick,Error))
+        return false;
 
     FOGLocationRecord Location;
     if (!Store->TryReadLocation(Presence.LocationId,Found,Location,Error)) return false;

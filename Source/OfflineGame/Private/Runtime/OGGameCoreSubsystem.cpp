@@ -6,6 +6,7 @@
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
 #include "Runtime/OGPlayerProfileSettings.h"
 #include "World/OGWorldSimulationReceiver.h"
 #include "World/OGGatheringDispatch.h"
@@ -1513,6 +1514,28 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     FOGWorldEvent OpeningEvent;
     if (!FOGCombatActionJournal::BuildEncounterStartedEvent(DevelopedState,Candidate->GetState(),
         Candidate->GetLastNativeReactions(),RulerId,GetCanonicalWorldTick(),OpeningEvent,OutError,SetupReferences)) return RollbackOpening();
+    if (DevelopedState.EncounterDefinitionId.IsValid())
+    {
+        FOGWorldEvent PreviousVictory; FOGEntityId PreviousOpening;
+        FString PreviousVictoryError;
+        if (FOGCombatRewardService(*WorldStore).ReadLastAuthoredVictory(RulerId,DevelopedState.EncounterDefinitionId,
+                PreviousVictory,PreviousOpening,PreviousVictoryError) &&
+            PreviousVictory.EventId.IsValid() && PreviousVictory.WorldTick<=OpeningEvent.WorldTick)
+        {
+            TSharedPtr<FJsonObject> OpeningPayload;
+            if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(OpeningEvent.PayloadJson),OpeningPayload) &&
+                OpeningPayload.IsValid())
+            {
+                OpeningPayload->SetStringField(TEXT("previous_authored_victory_receipt_id"),PreviousVictory.EventId.ToString());
+                OpeningPayload->SetStringField(TEXT("previous_authored_victory_opening_id"),PreviousOpening.ToString());
+                FString WithContext;
+                if (FJsonSerializer::Serialize(OpeningPayload.ToSharedRef(),TJsonWriterFactory<>::Create(&WithContext)))
+                    OpeningEvent.PayloadJson=MoveTemp(WithContext);
+            }
+        }
+        // Previous win context is historical evidence only. Missing or older
+        // unsupported context neither blocks a new battle nor grants auto-play.
+    }
     FOGNativeBattleOutcome OpeningOutcome;
     if (!AttachCanonicalCombatEvidence(*Candidate,0,OpeningEvent,OutError) ||
         !WorldStore->AppendWorldEvent(OpeningEvent,OutError) ||

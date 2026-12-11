@@ -90,7 +90,10 @@ protected:
 private:
     TWeakObjectPtr<UOGSharedMotionControllerComponent> Motion;
     TMap<FOGEntityId,FString> Receipts;
-    TMap<FOGEntityId,int32> CombatRoutes;
+    friend struct FOGSharedAnimationRouteLifetimeTestAccess;
+    struct FOwnedCombatRoute { int32 Route = INDEX_NONE; FOGEntityId Battle; };
+    TMap<FOGEntityId, FOwnedCombatRoute> CombatRoutes;
+    void CancelOwnedCombatRoutes();
     TSharedPtr<FOGWorldStoreCommittedEvents> EntityFeed;
     FDelegateHandle EntityFeedHandle;
     struct FPendingEvent { FName System,Event; FOGEntityId Request; };

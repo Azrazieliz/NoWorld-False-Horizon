@@ -303,7 +303,7 @@ bool FOGTurnBattle::ExecuteNativeEffects(const FOGResolvedCombatAction& Action,b
                 if (!Target->IsAlive() || Target->Presence==EOGCombatPresence::Removed) continue;
                 int32 Penetration=10000;
                 const FName RankChannel=Op.bUseControlRankChannel?OGRankSuppressionChannels::Control():OGRankSuppressionChannels::EffectPenetration();
-                if (!D->bBeneficial && Action.SourceUnitId!=TargetId &&
+                if (!D->bBeneficial && Action.SourceUnitId!=TargetId && Op.RankChannelBypassSourceReference.IsEmpty() &&
                     !ResolveRankSuppressionMultiplier(Action.SourceUnitId,TargetId,RankChannel,Penetration,Error)) return false;
                 if (!FOGCombatMath::RollBasisPoints(static_cast<int32>(static_cast<int64>(Op.ApplicationChanceBps)*Penetration/10000),Rng))
                 {

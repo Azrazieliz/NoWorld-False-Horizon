@@ -236,6 +236,7 @@ bool FOGCanonicalClockRuntime::LoadOrCreate(const FOGCanonicalClockPolicy& InPol
     }
     bLoaded = true;
     bHasOnlineAnchor = false;
+    bActiveSessionHasAdvanced = false;
     return true;
 }
 
@@ -285,6 +286,7 @@ bool FOGCanonicalClockRuntime::Save(const FOGCanonicalClockState& Candidate, int
 
 void FOGCanonicalClockRuntime::ResetOnlineAnchor(double NowMonotonicSeconds)
 {
+    bActiveSessionHasAdvanced = false;
     LastMonotonicSeconds = NowMonotonicSeconds;
     bHasOnlineAnchor = FMath::IsFinite(NowMonotonicSeconds) && NowMonotonicSeconds >= 0;
     OnlineFractionalMilliseconds = 0;
@@ -296,7 +298,7 @@ bool FOGCanonicalClockRuntime::AdvanceSource(int64 Milliseconds, int64 Numerator
     FOGCanonicalClockState Candidate;
     if (!FOGCanonicalClockAccumulator::Advance(State, Milliseconds, Numerator, Candidate, OutError)) return false;
     const int64 NewUtcAnchor = FMath::Max(UtcAnchor, LastUtcMilliseconds);
-    const bool bCanResolveDeferred = !bOffline && Candidate.CurrentWorldTick > State.CurrentWorldTick;
+    const bool bAdvancedActiveWorldTick = !bOffline && Candidate.CurrentWorldTick > State.CurrentWorldTick;
     const TArray<FDueAction> PreviousActions = DueActions;
     const int64 PreviousInterval = LastCatchupIntervalSequence;
     const bool bPreviousOpen = bHasOpenCatchupInterval;
@@ -328,11 +330,14 @@ bool FOGCanonicalClockRuntime::AdvanceSource(int64 Milliseconds, int64 Numerator
                 Action.OfflineCatchupInterval = LastCatchupIntervalSequence;
         }
     }
-    else if (bCanResolveDeferred) bHasOpenCatchupInterval = false;
+    else if (bAdvancedActiveWorldTick) bHasOpenCatchupInterval = false;
     if (!Save(Candidate, NewUtcAnchor, OutError))
         return Restore();
     // Elapsed time is committed once; each due resolution has its own atomic transaction.
-    return DrainDueActions(bCanResolveDeferred, OutError);
+    // The pump cap and a changed queue can require another pass in this same
+    // active session. Do not require another World tick for that continuation.
+    if (bAdvancedActiveWorldTick) bActiveSessionHasAdvanced = true;
+    return DrainDueActions(!bOffline && !bPaused && bActiveSessionHasAdvanced, OutError);
 }
 
 bool FOGCanonicalClockRuntime::PumpOnline(double NowMonotonicSeconds, int64 NowUtcMilliseconds, FString& OutError)
@@ -349,7 +354,8 @@ bool FOGCanonicalClockRuntime::PumpOnline(double NowMonotonicSeconds, int64 NowU
     if (!FMath::IsFinite(Milliseconds) || Milliseconds >= static_cast<double>(MAX_int64))
     { OutError = TEXT("Online elapsed input exceeds integer range."); return false; }
     const int64 WholeMilliseconds = static_cast<int64>(Milliseconds);
-    if (WholeMilliseconds == 0) return true;
+    if (WholeMilliseconds == 0) return !bPaused && bActiveSessionHasAdvanced
+        ? DrainDueActions(true, OutError) : true;
     const int64 Numerator = bPaused ? 0 : (Mode == EOGCanonicalClockMode::Ruler ? Policy.RulerRateNumerator : Policy.WorldRateNumerator);
     const uint64 BeforeCommit = CommitRevision;
     const bool bResult = AdvanceSource(WholeMilliseconds, Numerator, NowUtcMilliseconds, false, OutError);
@@ -368,6 +374,7 @@ bool FOGCanonicalClockRuntime::CatchupOffline(int64 NowUtcMilliseconds, FString&
     // Backward device time never rewinds canonical history or manufactures elapsed.
     const int64 Elapsed = NowUtcMilliseconds > LastUtcMilliseconds ? NowUtcMilliseconds - LastUtcMilliseconds : 0;
     bHasOnlineAnchor = false;
+    bActiveSessionHasAdvanced = false;
     return AdvanceSource(Elapsed, bPaused ? 0 : Policy.OfflineRateNumerator, NowUtcMilliseconds, true, OutError);
 }
 

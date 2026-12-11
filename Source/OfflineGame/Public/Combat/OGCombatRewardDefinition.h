@@ -53,6 +53,10 @@ public:
     explicit FOGCombatRewardService(IOGWorldStore& InStore):Store(InStore) {}
     bool ApplyCommittedVictory(const FOGTurnBattleState& State,const FOGEntityId& Ruler,
         const FOGWorldEvent& Completion,FOGNativeBattleOutcome& Out,FString& Error);
+    /** Read independent prior win evidence for this exact owner/encounter.
+     * Absence does not imply failure; no replay/eligibility is granted. */
+    bool ReadLastAuthoredVictory(const FOGEntityId& Ruler,const FOGContentId& Encounter,
+        FOGWorldEvent& Out,FOGEntityId& OutOpening,FString& Error) const;
 private:
     IOGWorldStore& Store;
 };

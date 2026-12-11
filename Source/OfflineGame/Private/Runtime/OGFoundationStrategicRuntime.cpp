@@ -102,12 +102,27 @@ bool AddEventAndReport(IOGWorldStore& Store, const FOGEntityId& Owner,
     return true;
 }
 bool Fail(FString& Error, const TCHAR* Reason) { Error = Reason; return false; }
+bool TryReadOwnedIssuedProject(IOGWorldStore& Store, const FOGEntityId& Owner,
+    const FOGEntityId& Id, FOGProjectRecord& Record, bool& bAuthorized, FString& Error)
+{
+    bAuthorized = false;
+    bool bFound = false;
+    if (!Store.TryReadProject(Id, bFound, Record, Error)) return false;
+    if (!bFound || Record.ProjectId != Id || Record.OwnerEntityId != Owner) return true;
+    if (Owner == DiagnosticOwner()) { bAuthorized = true; return true; }
+    TArray<FOGProjectRecord> Issued;
+    // Use the same exact receipt as owned/facility discovery, with a direct
+    // related-entity filter so boot recovery does not rescan all owner's orders.
+    if (!FOGProjectService(Store).ListOwnedProjects(Owner, Record.LocationId, Issued, Error, Id)) return false;
+    bAuthorized = Issued.Num() == 1;
+    return true;
+}
 bool CheckOwnedProject(IOGWorldStore& Store, const FOGEntityId& Owner,
     const FOGEntityId& Id, FOGProjectRecord& Record, FString& Error)
 {
-    bool bFound = false;
-    if (!Store.TryReadProject(Id, bFound, Record, Error)) return false;
-    return bFound && Record.OwnerEntityId == Owner ? true : Fail(Error, TEXT("Select an existing Project owned by this context."));
+    bool bAuthorized = false;
+    if (!TryReadOwnedIssuedProject(Store, Owner, Id, Record, bAuthorized, Error)) return false;
+    return bAuthorized || Fail(Error, TEXT("The Project no longer matches an owned canonical issuance."));
 }
 bool CheckOwnedDispatch(IOGWorldStore& Store, const FOGEntityId& Owner,
     const FOGEntityId& Id, FOGDispatchRecord& Record, FString& Error)
@@ -952,7 +967,9 @@ bool FOGFoundationStrategicRuntime::RestoreProjectDeadlines(
                 return Fail(Error, TEXT("Saved Project timer does not match its issued owner and deadline."));
 
             FOGProjectRecord Project;
-            if (!CheckOwnedProject(Store, Owner, Subject, Project, Error)) return false;
+            bool bIssued = false;
+            if (!TryReadOwnedIssuedProject(Store, Owner, Subject, Project, bIssued, Error)) return false;
+            if (!bIssued) continue;
             if (Project.Status!=EOGProjectStatus::Active &&
                 (Kind==TEXT("project") || Project.Status!=EOGProjectStatus::Completed)) continue;
             if (Kind==TEXT("project_phase"))

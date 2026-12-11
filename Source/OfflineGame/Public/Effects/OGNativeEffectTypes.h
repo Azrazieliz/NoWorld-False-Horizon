@@ -78,6 +78,8 @@ struct OFFLINEGAME_API FOGNativeAbilityEffectOperation
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 ApplicationChanceBps=10000;
     /** Harmful authored control application uses its own Rank channel, not debuff penetration. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bUseControlRankChannel=false;
+    /** Original authority for ignoring only this application's selected Rank channel. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString RankChannelBypassSourceReference;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumRemovals=1;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bOnlyOwnSource=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeDispelSelection DispelSelection=EOGNativeDispelSelection::Any;

@@ -1,4 +1,5 @@
 #include "UI/OGUiViewModelService.h"
+#include "World/OGWorldRegionManifest.h"
 
 #include "Gacha/OGGachaService.h"
 #include "Dom/JsonObject.h"
@@ -2012,7 +2013,7 @@ bool FOGUiViewModelService::BuildPackageStorage(
     const FOGPackageSizeResolver& SizeResolver,
     const FOGPackageStorageActionResolver& ActionResolver,
     FOGPackageStorageViewModel& OutViewModel,
-    FString& OutError) const
+    FString& OutError,const FOGOptionalPackageHost* Host,int64 WorldTick) const
 {
     OutViewModel =
         FOGPackageStorageViewModel();
@@ -2029,6 +2030,7 @@ bool FOGUiViewModelService::BuildPackageStorage(
     for (const FOGContentPackageRecord& Package :
          Packages)
     {
+        if (!FOGWorldRegionManifest::IsPlayerVisible(Package,Store,Host,WorldTick)) continue;
         FOGPackageStorageEntryViewModel View;
         View.PackageId =
             Package.PackageId;

@@ -100,6 +100,7 @@ private:
     double OnlineFractionalMilliseconds = 0;
     EOGCanonicalClockMode Mode = EOGCanonicalClockMode::World;
     bool bHasOnlineAnchor = false;
+    bool bActiveSessionHasAdvanced = false;
     bool bLoaded = false;
     bool bPaused = false;
     bool bHasOpenCatchupInterval = false;
