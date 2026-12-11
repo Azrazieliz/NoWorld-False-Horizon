@@ -3,6 +3,7 @@
 #include "World/OGOwnedEquipmentService.h"
 #include "World/OGPhysicalItemStack.h"
 #include "Progression/OGGrandConvergenceDefinition.h"
+#include "Progression/OGHigherOrderProgressionService.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Dom/JsonObject.h"
@@ -624,13 +625,19 @@ bool FOGGrandConvergenceService::PerformResolved(
         Event.RelatedEntities.Add(
             SourceId);
     }
-    Event.bChronicleEligible =
-        true;
-    Event.PayloadJson = FString::Printf(
-        TEXT("{\"identity\":\"%s\",\"rule\":\"%s\",\"source_count\":%d}"),
-        *ResultManifestation.IdentityId.ToString(),
-        *RuleId.ToString(),
-        SourceManifestationIds.Num());
+    Event.bChronicleEligible=true;
+    Event.RelatedEntities.AddUnique(ResultManifestation.OwningRulerId);
+    Event.RelatedEntities.AddUnique(Convergence.ConvergenceId);
+    const auto EventState=MakeShared<FJsonObject>();
+    EventState->SetStringField(TEXT("identity"),ResultManifestation.IdentityId.ToString());
+    EventState->SetStringField(TEXT("rule"),RuleId.ToString());
+    EventState->SetNumberField(TEXT("source_count"),SourceManifestationIds.Num());
+    EventState->SetStringField(TEXT("ruler_id"),ResultManifestation.OwningRulerId.ToString());
+    EventState->SetStringField(TEXT("convergence_id"),Convergence.ConvergenceId.ToString());
+    EventState->SetStringField(TEXT("previous_rarity"),bResultFound?ExistingResult.CurrentRarity.ToString():FString());
+    EventState->SetStringField(TEXT("result_rarity"),ResultManifestation.CurrentRarity.ToString());
+    if (!FJsonSerializer::Serialize(EventState,TJsonWriterFactory<>::Create(&Event.PayloadJson)))
+    { OutError=TEXT("Cannot serialize exact Grand progression provenance."); return false; }
 
     if (bResultFound
         ? !FOGCombatVitalityService(Store).AppendOwnedStatTransitionReceipt(Vitality,MechanicalCatalog,Event,OutError)
@@ -638,6 +645,10 @@ bool FOGGrandConvergenceService::PerformResolved(
     {
         return false;
     }
+
+    if (ResultManifestation.CurrentRarity==TEXT("MR") && (!bResultFound || ExistingResult.CurrentRarity!=TEXT("MR")) &&
+        !FOGHigherOrderProgressionService(Store,PackageHost).AcquireWorldFantasmFromConvergence(
+            ResultManifestation.ManifestationId,Convergence.ConvergenceId,Event.EventId,WorldTick,OutError)) return false;
 
     if (!Store.CommitTransaction(
             OutError))

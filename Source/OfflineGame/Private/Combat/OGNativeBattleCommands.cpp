@@ -189,18 +189,6 @@ double AutoHealthRatio(const FOGLargeNumber& Value,const FOGLargeNumber& Max)
         FMath::Pow(10.,static_cast<double>(Difference)),0.,1.);
 }
 
-FOGLargeNumber AutoPacketMagnitude(const FOGNativeAbilityPacket& Packet,const FOGCombatStats& Stats)
-{
-    FOGLargeNumber Value=Packet.FlatAmount;
-    for (const auto& Term:Packet.Scaling)
-    {
-        const auto& Stat=Term.Stat==EOGNativeScaleStat::MaxHp?Stats.MaxHp:
-            Term.Stat==EOGNativeScaleStat::Defense?Stats.Defense:Stats.Attack;
-        Value=FOGLargeNumber::Add(Value,FOGLargeNumber::ScaleByBasisPoints(Stat,Term.MultiplierBps));
-    }
-    return FOGLargeNumber::Multiply(Value,FOGLargeNumber::FromInt64(Packet.Repeats));
-}
-
 double AutoActionUtility(const FOGTurnBattle& Battle,const FOGCombatUnitState& Source,
     const FOGNativeBattleCommand& Command, const FOGResolvedCombatAction& Action,
     EOGPlayerTurnPreset Preset)
@@ -208,22 +196,25 @@ double AutoActionUtility(const FOGTurnBattle& Battle,const FOGCombatUnitState& S
     const double DamageBias = Preset == EOGPlayerTurnPreset::Pressure ? 2. : 1.;
     const double RecoveryBias = Preset == EOGPlayerTurnPreset::Recovery ? 2. : 1.;
     const auto* Definition=Battle.ReadNativeAbilityDefinition(Source,Command.SkillId);
-    const auto Stats=Battle.GetNativeEffectiveStats(Source.UnitEntityId);
     double Score=0.;
     if (Definition)
     {
-        FOGLargeNumber Damage,Healing;
-        for (const auto& Packet:Definition->Packets)
-        {
-            const auto Magnitude=AutoPacketMagnitude(Packet,Stats);
-            auto& Total=Packet.Effect==EOGNativeAbilityEffect::Healing?Healing:Damage;
-            Total=FOGLargeNumber::Add(Total,Magnitude);
-        }
         for (const auto& Id:Action.TargetUnitIds)
         {
             const auto* Target=Battle.GetState().Units.FindByPredicate(
                 [&Id](const auto& Unit){return Unit.UnitEntityId==Id;});
             if (!Target) continue;
+            FOGLargeNumber Damage,Healing;
+            for (const auto& Packet:Definition->Packets)
+            {
+                FOGLargeNumber PerRepeat;
+                // Unresolved preview (e.g. a future before-effect) adds no
+                // invented estimate; only actual execution settles it.
+                if (!Battle.TryPreviewNativePacketMagnitude(Packet,Source,*Target,PerRepeat)) continue;
+                const auto Magnitude=FOGLargeNumber::Multiply(PerRepeat,FOGLargeNumber::FromInt64(Packet.Repeats));
+                auto& Total=Packet.Effect==EOGNativeAbilityEffect::Healing?Healing:Damage;
+                Total=FOGLargeNumber::Add(Total,Magnitude);
+            }
             const auto TargetStats=Battle.GetNativeEffectiveStats(Id);
             const double Hp=AutoHealthRatio(Target->CurrentHp,TargetStats.MaxHp);
             if (Target->TeamIndex==Source.TeamIndex)

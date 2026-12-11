@@ -1414,12 +1414,23 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
     if (!Store.TryReadWorldEvent(RequestId,Found,Existing,Error)) return false;
     if (Found)
     {
-        FObject Receipt; FString Hash, Confirmed;
-        if (Existing.EventType != NarrativeReceiptType || Existing.PrimaryEntity != Command.Context.RulerId ||
+        const auto& C = Command.Context;
+        FObject Receipt; FString Schema, Kind, Content, Choice, Hash, Confirmed;
+        if (Existing.EventId != RequestId || Existing.EventType != NarrativeReceiptType ||
+            Existing.WorldTick < 0 || Existing.WorldTick > Tick || Existing.PrimaryEntity != C.RulerId ||
             !ReadObject(Existing.PayloadJson,Receipt,Error) ||
+            !String(Receipt,TEXT("schema"),Schema,TEXT("receipt"),Error) || !IsNarrativeReceiptSchema(Schema) ||
+            // v1/v2 keep their command-hash proof without retroactively requiring the current role index.
+            (Schema == NarrativeCommandReceiptSchema &&
+                ((C.SubjectId.IsValid() && !Existing.RelatedEntities.Contains(C.SubjectId)) ||
+                 (C.InteractorEntityId.IsValid() && C.InteractorEntityId != C.RulerId &&
+                    !Existing.RelatedEntities.Contains(C.InteractorEntityId)) ||
+                 !String(Receipt,TEXT("kind"),Kind,TEXT("receipt"),Error) || Kind != LexToString(static_cast<int32>(Command.Kind)) ||
+                 !String(Receipt,TEXT("content_id"),Content,TEXT("receipt"),Error) || Content != Command.ContentId.Value ||
+                 !String(Receipt,TEXT("choice_id"),Choice,TEXT("receipt"),Error,true,true) || Choice != Command.ChoiceId.Value)) ||
             !String(Receipt,TEXT("command_hash"),Hash,TEXT("receipt"),Error) || Hash != CommandHash(Command) ||
             !String(Receipt,TEXT("confirmation_token"),Confirmed,TEXT("receipt"),Error) || Confirmed != Token)
-            return Fail(Error,TEXT("request_id"),TEXT("already belongs to a different canonical command"));
+            return Fail(Error,TEXT("request_id"),TEXT("does not prove this canonical command at the supplied world time"));
         if (!Transaction.Commit()) return false;
         Already = true; return true;
     }

@@ -12,7 +12,7 @@ class ObjectTransferReceiptUnitCustody(unittest.TestCase):
         )
         self.assertIn("TransferredItems.AddUnique(Id)", src)
         self.assertIn("for (const auto& Id:TransferredItems) Event.RelatedEntities.AddUnique(Id);", src)
-        self.assertIn("if (!CheckPhysicalChangeReceipt(Store,Previous,Receipt,Error)) return Fail();", src)
+        self.assertRegex(src, r"if \(\!CheckWalletChangeReceipt\(Receipt,Reviewed\.Wallets,Error\) \|\|\s*\!CheckPhysicalChangeReceipt\(Store,Previous,Receipt,Error\)\) return Fail\(\);")
         self.assertIn('if (!Receipt->HasField(TEXT("physical_change_receipt"))) return true;', src)
         self.assertIn("Received->Num() != (Disposition==TEXT(\"transferred\") ? Units : 0)", src)
         self.assertIn("Delivered.Contains(Id)", src)

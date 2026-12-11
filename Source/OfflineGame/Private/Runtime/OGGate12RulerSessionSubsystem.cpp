@@ -5,6 +5,8 @@
 
 #include "Engine/GameInstance.h"
 #include "Content/OGDefinitionLibrary.h"
+#include "Characters/OGCharacterAppearanceDefinition.h"
+#include "Misc/ScopeExit.h"
 #include "Persistence/OGWorldStore.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12LocalRulerBootstrap.h"
@@ -635,6 +637,9 @@ bool UOGGate12RulerSessionSubsystem::SelectOwnedWardrobeChoice(
     UOGGameCoreSubsystem* Core = nullptr;
     IOGWorldStore* Store = nullptr;
     if (!ResolveStore(Core, Store, OutError)) return false;
+    FOGCanonicalReadStamp ReviewedSource;
+    if (!Store->TryGetCanonicalReadStamp(ReviewedSource))
+    { OutError=TEXT("Wardrobe selection requires a committed canonical review."); return false; }
     bool bFound = false;
     FOGCharacterManifestationRecord Record;
     if (!Store->TryReadCharacterManifestation(
@@ -655,6 +660,38 @@ bool UOGGate12RulerSessionSubsystem::SelectOwnedWardrobeChoice(
     {
         OutError = TEXT("Wardrobe value was not authored for this exact character Version.");
         return false;
+    }
+
+    const FName StateField=Entry->WardrobeStateJsonField;
+    TUniquePtr<FOGDefinitionConsumerLease> VisualAuthority,AppearanceAuthority;
+    // Keep the accepted native definitions through durable mutation. A menu
+    // entry or a previously loaded UObject is not a package grant.
+    if (auto* Library=UOGDefinitionLibrary::Get())
+    {
+        auto* Host=Core->GetOptionalPackageHost();
+        if (auto* Source=Library->Resolve(TEXT("character_visual"),Record.ActiveVersionId))
+        {
+            auto* Published=Cast<UOGGate12CharacterVisualCatalog>(Source);
+            if (!Published || Published->Entries.Num()!=1 || &Published->Entries[0]!=Entry)
+            { OutError=TEXT("The exact wardrobe visual source changed."); return false; }
+            VisualAuthority=Library->AcquireConsumer(TEXT("character_visual"),Record.ActiveVersionId,Source,Host,OutError);
+            if (!VisualAuthority) return false;
+        }
+        if (auto* Source=Library->Resolve(TEXT("appearance"),Record.ActiveVersionId))
+        {
+            auto* Appearance=Cast<UOGCharacterAppearanceDefinition>(Source);
+            AppearanceAuthority=Library->AcquireConsumer(TEXT("appearance"),Record.ActiveVersionId,Source,Host,OutError);
+            if (!AppearanceAuthority) return false;
+            if (!Appearance || Appearance->IdentityId!=IdentityId || Appearance->VersionId!=Record.ActiveVersionId ||
+                Appearance->WardrobeStateJsonField!=StateField ||
+                !Appearance->Wardrobes.ContainsByPredicate([&](const auto& Wardrobe)
+                    { return Wardrobe.WardrobeId==WardrobeChoice; }) ||
+                !Appearance->ValidateContract(OutError))
+            {
+                if (OutError.IsEmpty()) OutError=TEXT("The selected wardrobe disagrees with the exact native appearance.");
+                return false;
+            }
+        }
     }
 
     const int64 Tick = Core->GetCanonicalWorldTick();
@@ -692,7 +729,7 @@ bool UOGGate12RulerSessionSubsystem::SelectOwnedWardrobeChoice(
     }
     // Preserve all other JSON fields. Neither Privacy nor clothing equipment is touched.
     Outfit->SetStringField(
-        Entry->WardrobeStateJsonField.ToString(), WardrobeChoice.ToString());
+        StateField.ToString(), WardrobeChoice.ToString());
     FString Updated;
     if (!FJsonSerializer::Serialize(
             Outfit.ToSharedRef(), TJsonWriterFactory<>::Create(&Updated)))
@@ -707,8 +744,23 @@ bool UOGGate12RulerSessionSubsystem::SelectOwnedWardrobeChoice(
     if (Presentation.PresentationVariantStateJson.IsEmpty())
         Presentation.PresentationVariantStateJson = TEXT("{}");
 
-    if (!Runtime.SetPresentation(Context, Presentation, Tick, OutError))
+    if (!Store->BeginTransaction(OutError)) return false;
+    bool bCommitted=false;
+    ON_SCOPE_EXIT { if (!bCommitted) { FString Failure; Store->RollbackTransaction(Failure); } };
+    FOGCanonicalReadStamp LockedSource;
+    if (!Store->TryGetActiveTransactionReadStamp(LockedSource) ||
+        LockedSource.DatabaseEpoch!=ReviewedSource.DatabaseEpoch ||
+        LockedSource.DataVersion!=ReviewedSource.DataVersion ||
+        LockedSource.LocalChanges!=ReviewedSource.LocalChanges)
+    { OutError=TEXT("Canonical wardrobe source changed during review; refresh before retrying."); return false; }
+    bool bHasManagement=false;
+    FOGManifestationManagementMetadataRecord Management;
+    if (!Store->TryReadManifestationManagementMetadata(ManifestationId,bHasManagement,Management,OutError)) return false;
+    if (bHasManagement && Management.bLocked)
+    { OutError=TEXT("Locked Manifestations cannot change wardrobe."); return false; }
+    if (!Runtime.SetPresentation(Context,Presentation,Tick,OutError) || !Store->CommitTransaction(OutError))
         return false;
+    bCommitted=true;
     return RefreshCanonicalProjections(OutError);
 }
 

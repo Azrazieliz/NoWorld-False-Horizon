@@ -378,6 +378,19 @@ bool FOGNarrativeQuestPersistenceTest::RunTest(const FString&)
     const auto RequestId = FOGEntityId::NewId(); bool Already = false;
     TestTrue(TEXT("Apply authored reward"), Service.Apply(F.Catalog, Complete, Quote.ConfirmationToken, RequestId, 10, Already, Error));
     TestFalse(TEXT("First completion is new"), Already);
+    TestFalse(TEXT("A future receipt cannot report prior success"),
+        Service.Apply(F.Catalog, Complete, Quote.ConfirmationToken, RequestId, 9, Already, Error));
+    TestFalse(TEXT("A future receipt is not a replay"), Already);
+    FOGWorldEvent WrongRole; bool bReceiptFound=false;
+    if (!F.Store.TryReadWorldEvent(RequestId,bReceiptFound,WrongRole,Error) || !bReceiptFound) return false;
+    WrongRole.EventId=FOGEntityId::NewId(); WrongRole.RelatedEntities.Reset();
+    if (Complete.Context.SubjectId.IsValid() || (Complete.Context.InteractorEntityId.IsValid() &&
+            Complete.Context.InteractorEntityId!=Complete.Context.RulerId))
+    {
+        if (!F.Store.AppendWorldEvent(WrongRole,Error)) return false;
+        TestFalse(TEXT("A duplicate receipt hash cannot replace the ordered subject or actual interactor"),
+            Service.Apply(F.Catalog, Complete, Quote.ConfirmationToken, WrongRole.EventId, 11, Already, Error));
+    }
     TestTrue(TEXT("Exact request retry succeeds"), Service.Apply(F.Catalog, Complete, Quote.ConfirmationToken, RequestId, 11, Already, Error));
     TestTrue(TEXT("Retry recognized from persistent event receipt"), Already);
     bool Found = false; int64 Balance = 0;

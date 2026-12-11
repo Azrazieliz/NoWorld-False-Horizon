@@ -449,6 +449,17 @@ bool FOGTurnBattle::ResolveNativePacketMagnitude(const FOGNativeAbilityPacket& P
     if (Amount.GetSign()<0) { Error=TEXT("Authored scaling resolved to negative magnitude."); return false; }
     return true;
 }
+bool FOGTurnBattle::TryPreviewNativePacketMagnitude(const FOGNativeAbilityPacket& Packet,const FOGCombatUnitState& Source,
+    const FOGCombatUnitState& Target,FOGLargeNumber& Amount) const
+{
+    auto Attacker=GetNativeEffectiveStats(Source.UnitEntityId);
+    for (const auto* Family:FOGNativeCombatMechanisms::ActiveAuthorities(State.Units))
+        if (Family->ProjectOffensiveStats) Family->ProjectOffensiveStats(*this,Source.UnitEntityId,Attacker);
+    FOGCombatStats Defender;
+    FNativeWideRates DefenderRates;
+    FString Error;
+    return ResolveNativePacketMagnitude(Packet,Attacker,&Source,Target,Defender,DefenderRates,Amount,Error);
+}
 bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Action,FOGCombatUnitState& Source,
     const TArray<FOGNativeAbilityPacketSlice>& Slices,FOGDeterministicRng& Rng,FString& Error)
 {

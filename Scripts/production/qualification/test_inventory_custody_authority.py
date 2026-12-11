@@ -6,6 +6,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 STORE = ROOT / "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Items.cpp"
+BOOTSTRAP = ROOT / "Database/Migrations/0001_bootstrap.sql"
 MIGRATION = ROOT / "Database/Migrations/0013_items_knowledge_characters.sql"
 TRANSFER = ROOT / "Source/OfflineGame/Private/World/OGInventoryEquipmentService.cpp"
 
@@ -31,12 +32,13 @@ class ItemCustodyAuthorityTests(unittest.TestCase):
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
         self.db.execute("PRAGMA foreign_keys=ON")
-        self.db.execute("CREATE TABLE entities(id TEXT PRIMARY KEY)")
+        self.db.executescript(BOOTSTRAP.read_text(encoding="utf-8"))
         ddl = MIGRATION.read_text(encoding="utf-8").split(
             "CREATE TABLE IF NOT EXISTS item_owner_affinity", 1)[0]
         self.db.executescript(ddl)
-        self.db.executemany("INSERT INTO entities(id) VALUES(?)",
-                            [(key,) for key in ("owner", "buyer", "bag", "item")])
+        self.db.executemany("INSERT INTO entities(id,kind,created_world_tick) VALUES(?,?,0)",
+                            [("owner", "character"), ("buyer", "character"),
+                             ("bag", "inventory_container"), ("item", "item")])
         self.assertTrue(self.raw_item("owner"))
         self.assertTrue(self.raw_container("owner"))
         self.db.execute("INSERT INTO container_contents VALUES('bag', 'item', 5)")
@@ -50,7 +52,7 @@ class ItemCustodyAuthorityTests(unittest.TestCase):
         return self.db.execute(statement(body, "Sql"), args).rowcount == 1
 
     def raw_item(self, new_owner):
-        return self.raw(self.item, ("item", "test:item", new_owner, None, None, "{}", "{}", "{}"), 2)
+        return self.raw(self.item, ("item", "test:item", new_owner, None, None, "{}", "{}", "{}", 0), 2)
 
     def raw_container(self, new_owner):
         return self.raw(self.container, ("bag", new_owner, "test:bag", "{}"), 1)

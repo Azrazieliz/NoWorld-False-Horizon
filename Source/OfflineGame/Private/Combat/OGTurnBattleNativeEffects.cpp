@@ -59,20 +59,26 @@ FOGCombatStats FOGTurnBattle::GetNativeEffectiveStatsWithRates(const FOGEntityId
     for (const auto& Pair:Contributions)
     {
         const int64 Multiplier=FMath::Max<int64>(0,10000+Pair.Value.Multiplier);
-        const auto Large=[&](const FOGLargeNumber& Base)
+        const bool bIdentity=Multiplier==10000 && Pair.Value.Flat==0;
+        const auto SignedLarge=[&](const FOGLargeNumber& Base)
         {
-            const auto V=FOGLargeNumber::Add(FOGLargeNumber::ScaleByBasisPoints(Base,Multiplier),
+            // Opposing authored modifiers can cancel exactly. Keep the
+            // canonical signed stat instead of rounding it through x1 + 0.
+            if (bIdentity) return Base;
+            return FOGLargeNumber::Add(FOGLargeNumber::ScaleByBasisPoints(Base,Multiplier),
                 FOGLargeNumber::FromInt64(Pair.Value.Flat));
-            return V.GetSign()<0?FOGLargeNumber():V;
         };
         const auto Integer=[&](int32 Base)
         { return OGStackedEffectArithmetic::ProjectRate(Base,Multiplier,Pair.Value.Flat); };
         switch (Pair.Key)
         {
-        case EOGNativeEffectStat::Attack: Result.Attack=Large(Result.Attack); break;
-        case EOGNativeEffectStat::Defense:
-            Result.Defense=FOGLargeNumber::Add(FOGLargeNumber::ScaleByBasisPoints(Result.Defense,Multiplier),
-                FOGLargeNumber::FromInt64(Pair.Value.Flat)); break;
+        case EOGNativeEffectStat::Attack:
+        {
+            const auto Attack=SignedLarge(Result.Attack);
+            Result.Attack=Attack.GetSign()<0?FOGLargeNumber():Attack;
+            break;
+        }
+        case EOGNativeEffectStat::Defense: Result.Defense=SignedLarge(Result.Defense); break;
         case EOGNativeEffectStat::Speed:
             Rates.Speed=OGStackedEffectArithmetic::ResolveRateWide(Result.Speed,Multiplier,Pair.Value.Flat);
             Result.Speed=static_cast<int32>(FMath::Min<int64>(MAX_int32,Rates.Speed)); break;

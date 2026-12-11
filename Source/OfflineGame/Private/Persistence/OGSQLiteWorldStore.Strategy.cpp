@@ -1103,6 +1103,13 @@ bool FOGSQLiteWorldStore::TryReadFactionLink(
 
     if (Step == SQLITE_ROW)
     {
+        if (!OGSQLiteExactInteger::InRange(Statement, 0, 0, 1) ||
+            !OGSQLiteExactInteger::InRange(Statement, 1, 0, MAX_int64))
+        {
+            OutError = TEXT("Stored faction link has invalid exact state or chronology.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
         bOutFound = true;
         OutLink.SourceFactionId =
             SourceFactionId;
@@ -1683,7 +1690,10 @@ bool FOGSQLiteWorldStore::UpsertWar(
         "INSERT INTO wars("
         "war_entity_id, status, objective_type, objective_target_entity_id, "
         "start_world_tick, end_world_tick, resolution_json"
-        ") VALUES(?, ?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 "
+        "WHERE EXISTS(SELECT 1 FROM wars saved WHERE saved.war_entity_id = ?1) "
+        "OR ?4 IS NULL OR EXISTS (SELECT 1 FROM entities target WHERE target.id = ?4 "
+        "AND typeof(target.created_world_tick) = 'integer' AND target.created_world_tick BETWEEN 0 AND ?5) "
         "ON CONFLICT(war_entity_id) DO UPDATE SET "
         "status = excluded.status, "
         "objective_type = excluded.objective_type, "
@@ -1808,7 +1818,10 @@ bool FOGSQLiteWorldStore::UpsertWar(
         const char* InsertSql =
             "INSERT INTO war_participants("
             "war_entity_id, faction_entity_id, side_index, primary_participant"
-            ") VALUES(?, ?, ?, ?);";
+            ") SELECT ?1, ?2, ?3, ?4 WHERE ?5 = 0 OR EXISTS ("
+            "SELECT 1 FROM factions f JOIN entities participant ON participant.id = f.faction_entity_id "
+            "WHERE f.faction_entity_id = ?2 AND typeof(participant.created_world_tick) = 'integer' "
+            "AND participant.created_world_tick BETWEEN 0 AND ?6);";
 
         if (sqlite3_prepare_v2(
                 Database,
@@ -1822,7 +1835,7 @@ bool FOGSQLiteWorldStore::UpsertWar(
                     TEXT("Prepare war participant insert")));
         }
 
-        const bool bInsert =
+        const bool bParticipantExecuted =
             BindStrategyText(
                 Insert,
                 1,
@@ -1841,14 +1854,17 @@ bool FOGSQLiteWorldStore::UpsertWar(
                 4,
                 Participant.bPrimary ? 1 : 0) ==
                 SQLITE_OK &&
+            sqlite3_bind_int(Insert, 5, bWarFound ? 0 : 1) == SQLITE_OK &&
+            sqlite3_bind_int64(Insert, 6, War.StartWorldTick) == SQLITE_OK &&
             sqlite3_step(Insert) ==
                 SQLITE_DONE;
+        const bool bInsert = bParticipantExecuted && sqlite3_changes(Database) == 1;
 
         const FString InsertError =
             bInsert
                 ? FString()
-                : LastError(
-                    TEXT("Insert war participant"));
+                : (bParticipantExecuted ? TEXT("A founding War participant must exist by the declaration tick.") :
+                    LastError(TEXT("Insert war participant")));
 
         sqlite3_finalize(Insert);
 

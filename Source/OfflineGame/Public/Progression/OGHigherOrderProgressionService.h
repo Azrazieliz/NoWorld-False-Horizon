@@ -37,6 +37,11 @@ private:
     // canonical promotion receipt, never an arbitrary grant request.
     bool AcquireWorldFantasmFromDevelopment(const FOGEntityId& Copy,const FOGEntityId& Promotion,
         int64 Tick,FString& Error);
+    friend class FOGGrandConvergenceService;
+    bool AcquireWorldFantasmFromConvergence(const FOGEntityId& Copy,const FOGEntityId& Convergence,
+        const FOGEntityId& Cause,int64 Tick,FString& Error);
+    bool GrantFirstWorldFantasmFromAttestedMR(const FOGCharacterManifestationRecord& Copy,const FOGEntityId& Cause,
+        int64 Tick,FString& Error);
     IOGWorldStore& Store;
     FOGOptionalPackageHost* PackageHost=nullptr;
 };

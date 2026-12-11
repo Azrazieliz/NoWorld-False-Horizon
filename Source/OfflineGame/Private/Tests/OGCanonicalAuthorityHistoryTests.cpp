@@ -119,6 +119,22 @@ bool FOGCanonicalWarHistoryTest::RunTest(const FString& Parameters)
     }
 
     FOGFactionWarService Wars(Store);
+    auto DeclarationIssuer = Attacker, DeclarationTarget = Defender;
+    DeclarationIssuer.FactionId = FOGEntityId::NewId();
+    DeclarationTarget.FactionId = FOGEntityId::NewId();
+    if (!Store.UpsertFaction(DeclarationIssuer, 0, Error) || !Store.UpsertFaction(DeclarationTarget, 0, Error)) return false;
+    auto LaterFaction = DeclarationTarget;
+    LaterFaction.FactionId = FOGEntityId::NewId();
+    if (!Store.UpsertFaction(LaterFaction, 21, Error)) return false;
+    FOGEntityId Unfounded;
+    TestFalse(TEXT("A faction cannot found a War before its canonical birth"),
+        Wars.DeclareWar(DeclarationIssuer.FactionId, LaterFaction.FactionId, TEXT("contain"), Location.LocationId, 20, Unfounded, Error));
+    if (!Wars.BreakAlliance(DeclarationIssuer.FactionId, DeclarationTarget.FactionId, 20, Error)) return false;
+    TestFalse(TEXT("Later inactive Alliance does not prove a prior declaration's diplomatic state"),
+        Wars.DeclareWar(DeclarationIssuer.FactionId, DeclarationTarget.FactionId, TEXT("contain"), Location.LocationId, 19, Unfounded, Error));
+    TestTrue(TEXT("A neutral known present relation requires no artificial war prerequisite"),
+        Wars.DeclareWar(DeclarationIssuer.FactionId, DeclarationTarget.FactionId, TEXT("contain"), FOGEntityId(), 20, Unfounded, Error));
+
     FOGEntityId WarA;
     FOGEntityId WarB;
     FOGEntityId FrontId;

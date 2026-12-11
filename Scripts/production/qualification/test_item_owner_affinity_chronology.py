@@ -53,5 +53,22 @@ class ExactItemAffinityChronologyTests(unittest.TestCase):
             self.assertEqual(self.update("owner", 0, None, 30), 0)
             self.assertEqual(self.read(), (350, "gear:bond", bad_tick, "{}"))
 
+
+    def test_affinity_does_not_predate_item_or_historical_owner(self):
+        born = 9007199254740993
+        self.db.execute("UPDATE entities SET created_world_tick=4 WHERE id='item'")
+        self.db.execute("UPDATE entities SET created_world_tick=? WHERE id='other'", (born,))
+        self.assertEqual(self.update("owner", 12, None, 3), 0)
+        self.assertEqual(self.update("other", 12, None, born - 1), 0)
+        self.assertEqual(self.update("other", 12, None, born), 1)
+        self.assertEqual(self.read("other"), (12, None, born, "{}"))
+
+    def test_exact_value_cannot_be_repaired_by_overwriting_historical_affinity(self):
+        self.assertEqual(self.update("owner", 10, None, 3), 1)
+        self.db.execute("UPDATE item_owner_affinity SET affinity_value=10.75")
+        self.assertEqual(self.update("owner", 11, None, 4), 0)
+        self.assertEqual(self.read(), (10.75, None, 3, "{}"))
+
+
 if __name__ == "__main__":
     unittest.main()

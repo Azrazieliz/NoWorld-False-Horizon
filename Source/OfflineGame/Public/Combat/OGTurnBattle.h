@@ -301,6 +301,9 @@ public:
     bool HasPendingWorldCasts() const { return !WorldCasts.IsEmpty(); }
     bool RegisterNativeEffect(const FOGNativeEffectDefinition& Definition,FString& Error);
     FOGCombatStats GetNativeEffectiveStats(const FOGEntityId& UnitId) const;
+    // Current-state magnitude only; no prediction of later before-effects, RNG, or settlement.
+    bool TryPreviewNativePacketMagnitude(const FOGNativeAbilityPacket& Packet,const FOGCombatUnitState& Source,
+        const FOGCombatUnitState& Target,FOGLargeNumber& Amount) const;
     const FOGNativeAbilityDefinition* ReadNativeAbilityDefinition(const FOGCombatUnitState& Source,const FOGContentId& Skill) const
     { return FindNativeAbility(Source,Skill); }
     bool HasNativeEffect(const FOGEntityId& UnitId,const FOGContentId& Id,bool Family=false) const;

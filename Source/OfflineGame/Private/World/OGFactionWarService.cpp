@@ -159,7 +159,7 @@ bool FOGFactionWarService::DeclareWar(
         !DefenderFaction.IsValid() ||
         AttackerFaction ==
             DefenderFaction ||
-        ObjectiveType.IsNone())
+        ObjectiveType.IsNone() || WorldTick < 0)
     {
         OutError = TEXT("War declaration is invalid.");
         return false;
@@ -192,6 +192,14 @@ bool FOGFactionWarService::DeclareWar(
         FString RollbackError;
         Store.RollbackTransaction(
             RollbackError);
+        return false;
+    }
+
+    if (bAllianceKnown && ExistingAlliance.UpdatedWorldTick > WorldTick)
+    {
+        OutError = TEXT("War cannot be declared from a newer Alliance observation.");
+        FString RollbackError;
+        Store.RollbackTransaction(RollbackError);
         return false;
     }
 

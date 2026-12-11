@@ -4,6 +4,9 @@
 #include "Progression/OGGrandConvergenceService.h"
 #include "Progression/OGGrandConvergenceDefinition.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
+#include "Characters/OGCharacterSourceDefinition.h"
+#include "Content/OGDefinitionLibrary.h"
+#include "UObject/Package.h"
 #include "Misc/ScopeExit.h"
 #include "UObject/StrongObjectPtr.h"
 #include "Runtime/OGManifestationManagementService.h"
@@ -1096,6 +1099,24 @@ bool FOGProtectedManifestationConvergenceTest::RunTest(
     Definition->DefinitionId=RuleId; Definition->IdentityId=IdentityId; Definition->ResultVersionId=VersionId;
     Definition->OriginalSourceReference=TEXT("Isolated protected-source regression");
     Definition->ResultLevel=1; Definition->ResultRarity=TEXT("MR");
+    auto* GrandLibrary=UOGDefinitionLibrary::Get();
+    if (!GrandLibrary) return false;
+    GrandLibrary->EnsureDiscovered();
+    const FString GrandSuffix=FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    auto* GrandPackage=CreatePackage(*(TEXT("/Game/NoWorldQualification/GrandIdentity_")+GrandSuffix));
+    auto* GrandIdentity=NewObject<UOGCharacterIdentityAsset>(GrandPackage,TEXT("Identity"),RF_Public|RF_Standalone);
+    GrandIdentity->DefinitionId=IdentityId; GrandIdentity->Identity.IdentityId=IdentityId;
+    GrandIdentity->Identity.DisplayNameKey=TEXT("test.identity.grand");
+    GrandIdentity->Identity.OriginRarity=TEXT("SSR");
+    GrandIdentity->OriginalSourceReference=TEXT("isolated Grand MR provenance fixture");
+    auto* GrandBundle=NewObject<UOGDefinitionBundle>(GrandPackage,TEXT("Bundle"),RF_Public|RF_Standalone);
+    GrandBundle->BundleId=FOGContentId(TEXT("test:grand.origin.")+GrandSuffix);
+    FOGDefinitionAssetEntry GrandEntry;
+    GrandEntry.System=TEXT("character_identity"); GrandEntry.Id=IdentityId; GrandEntry.Asset=GrandIdentity;
+    GrandBundle->Assets={GrandEntry};
+    if (!GrandLibrary->InstallBundle(GrandBundle,Error)) return false;
+    ON_SCOPE_EXIT { FString Cleanup; GrandLibrary->RemoveBundle(GrandBundle->BundleId,Cleanup); };
+
     auto Seed=[&](const FOGEntityId& Copy,const FOGContentId& Route,const FOGContentId& NodeId)
     {
         FOGConvergenceLineageRequirement L; L.LineageId=Route; L.RequiredReinforcementState=TEXT("max_reinforced");

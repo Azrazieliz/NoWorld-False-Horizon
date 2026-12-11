@@ -32,6 +32,32 @@ FString Write(const TSharedRef<FJsonObject>& J)
 { FString S; FJsonSerializer::Serialize(J,TJsonWriterFactory<>::Create(&S)); return S; }
 bool Integer(const TSharedPtr<FJsonObject>& J,const TCHAR* Name,int64& Out)
 { FString S; return J && J->TryGetStringField(Name,S) && LexTryParseString(Out,*S) && LexToString(Out)==S; }
+bool CheckWalletChangeReceipt(const TSharedPtr<FJsonObject>& Receipt,
+    const TArray<FOGObjectActionWalletPreview>& Reviewed, FString& Error)
+{
+    const auto Fail=[&]() { Error=TEXT("Stored object receipt does not prove its reviewed wallet changes."); return false; };
+    const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+    // The original writer already emitted this ordered array, including for no-cost actions.
+    // Later legitimate spending or payment must not affect the historical proof.
+    if (!Receipt->TryGetArrayField(TEXT("wallet_changes"),Rows) || !Rows || Rows->Num()!=Reviewed.Num()) return Fail();
+    for (int32 I=0; I<Reviewed.Num(); ++I)
+    {
+        const FOGObjectActionWalletPreview& Wallet=Reviewed[I];
+        const TSharedPtr<FJsonObject>* Row=nullptr;
+        FString Owner,Resource;
+        int64 Before=0,After=0;
+        if (!(*Rows)[I] || !(*Rows)[I]->TryGetObject(Row) || !Row || !Row->IsValid() ||
+            !(*Row)->HasTypedField<EJson::String>(TEXT("owner_id")) ||
+            !(*Row)->TryGetStringField(TEXT("owner_id"),Owner) || Owner!=Wallet.OwnerId.ToString() ||
+            !(*Row)->HasTypedField<EJson::String>(TEXT("resource_id")) ||
+            !(*Row)->TryGetStringField(TEXT("resource_id"),Resource) || Resource!=Wallet.ResourceId.ToString() ||
+            !(*Row)->HasTypedField<EJson::String>(TEXT("before_exact")) ||
+            !Integer(*Row,TEXT("before_exact"),Before) || Before<0 || Before!=Wallet.Before ||
+            !(*Row)->HasTypedField<EJson::String>(TEXT("after_exact")) ||
+            !Integer(*Row,TEXT("after_exact"),After) || After<0 || After!=Wallet.After) return Fail();
+    }
+    return true;
+}
 bool CheckPhysicalChangeReceipt(IOGWorldStore& Store, const FOGWorldEvent& Event,
     const TSharedPtr<FJsonObject>& Receipt, FString& Error)
 {
@@ -753,7 +779,8 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
               Crafter!=Reviewed.Context.CraftingManifestationId.ToString())) ||
             (!Receipt->HasField(TEXT("crafting_manifestation_id")) && Reviewed.Context.CraftingManifestationId.IsValid()))
         { Error=TEXT("Request ID belongs to a different crafting character."); return Fail(); }
-        if (!CheckPhysicalChangeReceipt(Store,Previous,Receipt,Error)) return Fail();
+        if (!CheckWalletChangeReceipt(Receipt,Reviewed.Wallets,Error) ||
+            !CheckPhysicalChangeReceipt(Store,Previous,Receipt,Error)) return Fail();
         const TArray<TSharedPtr<FJsonValue>>* Ids=nullptr;
         if (!Receipt->TryGetArrayField(TEXT("created_item_ids"),Ids)) { Error=TEXT("Stored object receipt is incomplete."); return Fail(); }
         int32 Ordinal=0;

@@ -238,7 +238,45 @@ bool FOGHigherOrderProgressionService::AcquireWorldFantasmFromDevelopment(const 
         !Payload->TryGetStringField(TEXT("previous_rarity"),Before) || Before.IsEmpty() || FName(*Before)==TEXT("MR") ||
         !Payload->TryGetStringField(TEXT("result_rarity"),After) || FName(*After)!=TEXT("MR"))
     { Error=TEXT("World Fantasm acquisition requires this copy's exact promotion to Current Rarity MR."); return false; }
-
+    return GrantFirstWorldFantasmFromAttestedMR(Copy,Promotion,Tick,Error);
+}
+bool FOGHigherOrderProgressionService::AcquireWorldFantasmFromConvergence(const FOGEntityId& CopyId,
+    const FOGEntityId& Convergence,const FOGEntityId& Cause,int64 Tick,FString& Error)
+{
+    if (!Store.IsWriteTransactionActive() || !Convergence.IsValid() || !Cause.IsValid())
+    { Error=TEXT("A Grand World Fantasm acquisition requires its issuing Convergence transaction."); return false; }
+    bool HasCopy=false; FOGCharacterManifestationRecord Copy;
+    if (!CheckOwnedProgression(Store,CopyId,Tick,true,HasCopy,Copy,Error) ||
+        !FOGCharacterProgressionService::ValidateCurrentVersionAt(Store,Copy,Tick,Error)) return false;
+    bool Found=false; FOGWorldEvent Receipt;
+    if (!Store.TryReadWorldEvent(Cause,Found,Receipt,Error)) return false;
+    TSharedPtr<FJsonObject> Payload;
+    FString Ruler,Root,Rule,Before,After;
+    if (!Found || Receipt.EventId!=Cause || Receipt.EventType!=TEXT("character.grand_convergence") ||
+        Receipt.WorldTick!=Tick || Receipt.PrimaryEntity!=CopyId ||
+        !Receipt.RelatedEntities.Contains(Copy.OwningRulerId) || !Receipt.RelatedEntities.Contains(Convergence) ||
+        Copy.LifecycleState!=TEXT("grand") || Copy.CurrentRarity!=TEXT("MR") ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Receipt.PayloadJson),Payload) || !Payload ||
+        !Payload->TryGetStringField(TEXT("ruler_id"),Ruler) || Ruler!=Copy.OwningRulerId.ToString() ||
+        !Payload->TryGetStringField(TEXT("convergence_id"),Root) || Root!=Convergence.ToString() ||
+        !Payload->TryGetStringField(TEXT("rule"),Rule) ||
+        !Payload->TryGetStringField(TEXT("previous_rarity"),Before) || FName(*Before)==TEXT("MR") ||
+        !Payload->TryGetStringField(TEXT("result_rarity"),After) || FName(*After)!=TEXT("MR") ||
+        (Before.IsEmpty() && Copy.AcquisitionWorldTick!=Tick))
+    { Error=TEXT("World Fantasm acquisition requires this Grand's exact Current Rarity MR outcome."); return false; }
+    TArray<FOGCharacterConvergenceRecord> History;
+    if (!Store.ListCharacterConvergencesByIdentity(Copy.IdentityId,History,Error)) return false;
+    if (!History.ContainsByPredicate([&](const auto& Row)
+        { return Row.ConvergenceId==Convergence && Row.ResultManifestationId==CopyId &&
+            Row.WorldTick==Tick && Row.RuleId==FOGContentId(Rule); }))
+    { Error=TEXT("World Fantasm acquisition has no matching retained Convergence root."); return false; }
+    return GrantFirstWorldFantasmFromAttestedMR(Copy,Cause,Tick,Error);
+}
+bool FOGHigherOrderProgressionService::GrantFirstWorldFantasmFromAttestedMR(
+    const FOGCharacterManifestationRecord& Copy,const FOGEntityId& Cause,int64 Tick,FString& Error)
+{
+    const FOGEntityId CopyId=Copy.ManifestationId;
+    bool Found=false;
     FOGManifestationWorldFantasmStateRecord State;
     if (!Store.TryReadManifestationWorldFantasmState(CopyId,Found,State,Error)) return false;
     if (Found)
@@ -267,7 +305,7 @@ bool FOGHigherOrderProgressionService::AcquireWorldFantasmFromDevelopment(const 
     // Acquisition grants the grade only, not a guessed battlefield expression.
     return Store.UpsertManifestationWorldFantasmState(State,Error) &&
         AppendHigherOrderHistory(Store,CopyId,TEXT("progression.world_fantasm_unlocked"),Tick,Tick,
-            State.GradeId,FOGContentId(),State.ExpressionProfileId,State.EvolutionStateJson,FString(),Error,Promotion);
+            State.GradeId,FOGContentId(),State.ExpressionProfileId,State.EvolutionStateJson,FString(),Error,Cause);
 }
 
 bool FOGHigherOrderProgressionService::UnlockOrEvolveWorldFantasm(

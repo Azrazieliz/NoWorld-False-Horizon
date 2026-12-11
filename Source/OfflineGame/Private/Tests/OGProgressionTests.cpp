@@ -1134,6 +1134,24 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
     TStrongObjectPtr<UOGGrandConvergenceDefinition> Definition(NewObject<UOGGrandConvergenceDefinition>());
     Definition->DefinitionId=InitialRule; Definition->IdentityId=IdentityId; Definition->ResultVersionId=Result.ActiveVersionId;
     Definition->OriginalSourceReference=TEXT("Isolated authored regression rule"); Definition->ResultLevel=1; Definition->ResultRarity=TEXT("MR");
+    auto* GrandLibrary=UOGDefinitionLibrary::Get();
+    if (!GrandLibrary) return false;
+    GrandLibrary->EnsureDiscovered();
+    const FString GrandSuffix=FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    auto* GrandPackage=CreatePackage(*(TEXT("/Game/NoWorldQualification/GrandIdentity_")+GrandSuffix));
+    auto* GrandIdentity=NewObject<UOGCharacterIdentityAsset>(GrandPackage,TEXT("Identity"),RF_Public|RF_Standalone);
+    GrandIdentity->DefinitionId=IdentityId; GrandIdentity->Identity.IdentityId=IdentityId;
+    GrandIdentity->Identity.DisplayNameKey=TEXT("test.identity.grand");
+    GrandIdentity->Identity.OriginRarity=TEXT("SSR");
+    GrandIdentity->OriginalSourceReference=TEXT("isolated Grand MR provenance fixture");
+    auto* GrandBundle=NewObject<UOGDefinitionBundle>(GrandPackage,TEXT("Bundle"),RF_Public|RF_Standalone);
+    GrandBundle->BundleId=FOGContentId(TEXT("test:grand.origin.")+GrandSuffix);
+    FOGDefinitionAssetEntry GrandEntry;
+    GrandEntry.System=TEXT("character_identity"); GrandEntry.Id=IdentityId; GrandEntry.Asset=GrandIdentity;
+    GrandBundle->Assets={GrandEntry};
+    if (!GrandLibrary->InstallBundle(GrandBundle,Error)) return false;
+    ON_SCOPE_EXIT { FString Cleanup; GrandLibrary->RemoveBundle(GrandBundle->BundleId,Cleanup); };
+
     auto Lineage=[&](const FOGContentId& Id,const FOGContentId& Node,const FOGContentId& Skill,const FOGContentId& Form)
     {
         FOGConvergenceLineageRequirement L; L.LineageId=Id; FOGConvergenceRouteNode N; N.RouteId=Id; N.NodeId=Node;
@@ -1229,6 +1247,13 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
     if (!Store.UpsertEquipmentBinding(HistoricalBinding,Error)) return false;
     if (!TestTrue(TEXT("Perform authored Grand Convergence"),
         Perform(Result,{SourceA,SourceB},{SameLineage,OtherLineage},*Definition.Get(),120,ConvergenceId))) return false;
+    FOGManifestationWorldFantasmStateRecord GrandFantasm;
+    bool FoundGrandFantasm=false;
+    TestTrue(TEXT("MR Grand acquires direct immutable-Origin grade without invented expression"),
+        Store.TryReadManifestationWorldFantasmState(GrandResultId,FoundGrandFantasm,GrandFantasm,Error) &&
+        FoundGrandFantasm && GrandFantasm.UnlockedWorldTick==120 &&
+        GrandFantasm.GradeId==FOGContentId(TEXT("core:world_fantasm.world_alteration")) &&
+        GrandFantasm.ExpressionProfileId.IsEmpty());
     if (!Store.DeleteEquipmentBindingsForItem(HistoricalItem,Error)) return false;
     TArray<FOGCharacterConvergenceRecord> ImmutableHistory;
     if (!Store.ListCharacterConvergencesByIdentity(IdentityId,ImmutableHistory,Error)) return false;

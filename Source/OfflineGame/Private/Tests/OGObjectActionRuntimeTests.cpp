@@ -265,6 +265,32 @@ bool FOGObjectActionExchangeTest::RunTest(const FString&)
     TestFalse(TEXT("Publication retry does not reopen exhausted offer"),Review.bCanApply);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGObjectTradeWalletReplayTest,
+    "OfflineGame.Objects.Exchange.ReplayProvesReviewedWalletChanges",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGObjectTradeWalletReplayTest::RunTest(const FString&)
+{
+    FObjectActionFixture F; if (!F.Open()) return false;
+    FOGObjectActionService Service(F.Store);
+    FOGObjectActionContext Context; Context.RulerId=F.Ruler; Context.CounterpartyId=F.Merchant;
+    if (!Service.PublishOffer(*F.Trade,F.Merchant,F.Ruler,1,0,-1,FOGEntityId::NewId(),1,F.Error)) return false;
+    FOGObjectActionPreview Review;
+    if (!Service.Preview(*F.Trade,Context,1,Review,F.Error) || !Review.bCanApply) return false;
+    const auto Request=FOGEntityId::NewId();
+    bool Already=false; TArray<FOGEntityId> Created;
+    if (!Service.Apply(*F.Trade,Review,Request,1,Already,Created,F.Error) ||
+        !F.Store.SetResourceBalance(F.Ruler,ObjectTestId(TEXT("currency")),16,F.Error,2)) return false;
+    if (!TestTrue(TEXT("Prior trade remains provable after legitimate later spending"),
+        Service.Apply(*F.Trade,Review,Request,2,Already,Created,F.Error) && Already)) return false;
+    FOGWorldEvent Forged; bool Found=false;
+    if (!F.Store.TryReadWorldEvent(Request,Found,Forged,F.Error) || !Found) return false;
+    Forged.EventId=FOGEntityId::NewId();
+    if (Forged.PayloadJson.ReplaceInline(TEXT("\"after_exact\":\"17\""),TEXT("\"after_exact\":\"18\"")) != 1 ||
+        !F.Store.AppendWorldEvent(Forged,F.Error)) return false;
+    TestFalse(TEXT("Same roles and quote cannot prove a different wallet outcome"),
+        Service.Apply(*F.Trade,Review,Forged.EventId,2,Already,Created,F.Error));
+    return TestEqual(TEXT("Rejected replay never changes the current balance"),F.Balance(F.Ruler),static_cast<int64>(16));
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGObjectTradeSplitProofTest,
     "OfflineGame.Objects.Exchange.ReplayProvesTheExactSplitSource",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)

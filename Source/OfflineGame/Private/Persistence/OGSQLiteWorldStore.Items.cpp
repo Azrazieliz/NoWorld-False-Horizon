@@ -173,7 +173,11 @@ bool FOGSQLiteWorldStore::UpsertItemInstance(
         "INSERT INTO item_instances("
         "item_entity_id, definition_content_id, owner_entity_id, current_rank_content_id, "
         "quality_content_id, durability_state_json, evolution_state_json, history_state_json"
-        ") VALUES(?, ?, ?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE EXISTS ("
+        "SELECT 1 FROM entities anchor WHERE anchor.id=?1 "
+        "AND typeof(anchor.created_world_tick)='integer' AND anchor.created_world_tick BETWEEN 0 AND ?9) "
+        "AND (?3 IS NULL OR EXISTS (SELECT 1 FROM entities owner WHERE owner.id=?3 "
+        "AND typeof(owner.created_world_tick)='integer' AND owner.created_world_tick BETWEEN 0 AND ?9)) "
         "ON CONFLICT(item_entity_id) DO UPDATE SET "
         "definition_content_id = excluded.definition_content_id, "
         "owner_entity_id = excluded.owner_entity_id, "
@@ -197,12 +201,16 @@ bool FOGSQLiteWorldStore::UpsertItemInstance(
         BindItemText(Statement, 6, Item.DurabilityStateJson.IsEmpty() ? TEXT("{}") : Item.DurabilityStateJson) &&
         BindItemText(Statement, 7, Item.EvolutionStateJson.IsEmpty() ? TEXT("{}") : Item.EvolutionStateJson) &&
         BindItemText(Statement, 8, Item.HistoryStateJson.IsEmpty() ? TEXT("{}") : Item.HistoryStateJson) &&
+        sqlite3_bind_int64(Statement, 9, CreatedWorldTick) == SQLITE_OK &&
         sqlite3_step(Statement) == SQLITE_DONE;
 
-    const FString SqlError = bSucceeded ? FString() : LastError(TEXT("Upsert item instance"));
+    const bool bApplied = bSucceeded && sqlite3_changes(Database) == 1;
+    const FString SqlError = bApplied ? FString() : bSucceeded
+        ? TEXT("Item custody cannot predate its exact canonical item or owner.")
+        : LastError(TEXT("Upsert item instance"));
     sqlite3_finalize(Statement);
 
-    if (!bSucceeded)
+    if (!bApplied)
     {
         return Fail(SqlError);
     }
@@ -348,7 +356,9 @@ bool FOGSQLiteWorldStore::UpsertItemModifier(
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
         "INSERT INTO item_modifiers(item_entity_id, modifier_content_id, ordinal, state_json) "
-        "VALUES(?, ?, ?, ?) "
+        "SELECT ?1, ?2, ?3, ?4 WHERE EXISTS ("
+        "SELECT 1 FROM item_instances i JOIN entities e ON e.id=i.item_entity_id "
+        "WHERE i.item_entity_id=?1 AND e.kind='item' COLLATE NOCASE) "
         "ON CONFLICT(item_entity_id, modifier_content_id, ordinal) DO UPDATE SET "
         "state_json = excluded.state_json;";
 
@@ -365,12 +375,12 @@ bool FOGSQLiteWorldStore::UpsertItemModifier(
         BindItemText(Statement, 4, Modifier.StateJson.IsEmpty() ? TEXT("{}") : Modifier.StateJson) &&
         sqlite3_step(Statement) == SQLITE_DONE;
 
-    if (!bSucceeded)
-    {
-        OutError = LastError(TEXT("Upsert item modifier"));
-    }
+    const bool bApplied = bSucceeded && sqlite3_changes(Database) == 1;
+    if (!bApplied)
+        OutError = bSucceeded ? TEXT("Item modifier requires an existing canonical item.")
+                              : LastError(TEXT("Upsert item modifier"));
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    return bApplied;
 }
 
 bool FOGSQLiteWorldStore::ListItemModifiers(
@@ -389,8 +399,9 @@ bool FOGSQLiteWorldStore::ListItemModifiers(
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
-        "SELECT modifier_content_id, ordinal, state_json FROM item_modifiers "
-        "WHERE item_entity_id = ? ORDER BY ordinal, modifier_content_id;";
+        "SELECT m.modifier_content_id, m.ordinal, m.state_json, e.kind FROM item_modifiers m "
+        "LEFT JOIN entities e ON e.id=m.item_entity_id "
+        "WHERE m.item_entity_id = ? ORDER BY m.ordinal, m.modifier_content_id;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -415,6 +426,15 @@ bool FOGSQLiteWorldStore::ListItemModifiers(
         if (Step != SQLITE_ROW)
         {
             OutError = LastError(TEXT("Read item modifier list"));
+            sqlite3_finalize(Statement);
+            OutModifiers.Reset();
+            return false;
+        }
+
+        if (FName(*ItemColumnText(Statement, 3)) != TEXT("item") ||
+            !OGSQLiteExactInteger::InRange(Statement, 1, 0, MAX_int32))
+        {
+            OutError = TEXT("Stored item modifier has invalid canonical item identity or ordinal.");
             sqlite3_finalize(Statement);
             OutModifiers.Reset();
             return false;
@@ -1147,11 +1167,16 @@ bool FOGSQLiteWorldStore::UpsertItemOwnerAffinity(
     const char* Sql =
         "INSERT INTO item_owner_affinity("
         "item_entity_id, owner_entity_id, affinity_value, milestone_content_id, updated_world_tick, state_json"
-        ") VALUES(?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE EXISTS ("
+        "SELECT 1 FROM entities item JOIN entities owner ON owner.id=?2 WHERE item.id=?1 "
+        "AND item.kind='item' COLLATE NOCASE "
+        "AND typeof(item.created_world_tick)='integer' AND item.created_world_tick BETWEEN 0 AND ?5 "
+        "AND typeof(owner.created_world_tick)='integer' AND owner.created_world_tick BETWEEN 0 AND ?5) "
         "ON CONFLICT(item_entity_id, owner_entity_id) DO UPDATE SET "
         "affinity_value = excluded.affinity_value, milestone_content_id = excluded.milestone_content_id, "
         "updated_world_tick = excluded.updated_world_tick, state_json = excluded.state_json "
-        "WHERE typeof(item_owner_affinity.updated_world_tick) = 'integer' "
+        "WHERE typeof(item_owner_affinity.affinity_value) = 'integer' "
+        "AND typeof(item_owner_affinity.updated_world_tick) = 'integer' "
         "AND item_owner_affinity.updated_world_tick >= 0 "
         "AND excluded.updated_world_tick >= item_owner_affinity.updated_world_tick;";
 
@@ -1174,7 +1199,7 @@ bool FOGSQLiteWorldStore::UpsertItemOwnerAffinity(
     if (!bSucceeded)
     {
         OutError = bStepped
-            ? TEXT("Item-owner affinity cannot predate retained exact chronology.")
+            ? TEXT("Item-owner affinity requires exact item, owner and retained chronology.")
             : LastError(TEXT("Upsert item-owner affinity"));
     }
     sqlite3_finalize(Statement);
@@ -1200,8 +1225,10 @@ bool FOGSQLiteWorldStore::TryReadItemOwnerAffinity(
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
-        "SELECT affinity_value, milestone_content_id, updated_world_tick, state_json "
-        "FROM item_owner_affinity WHERE item_entity_id = ? AND owner_entity_id = ?;";
+        "SELECT a.affinity_value, a.milestone_content_id, a.updated_world_tick, a.state_json, "
+        "item.created_world_tick, owner.created_world_tick, item.kind "
+        "FROM item_owner_affinity a LEFT JOIN entities item ON item.id=a.item_entity_id "
+        "LEFT JOIN entities owner ON owner.id=a.owner_entity_id WHERE a.item_entity_id = ? AND a.owner_entity_id = ?;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -1220,11 +1247,16 @@ bool FOGSQLiteWorldStore::TryReadItemOwnerAffinity(
     const int32 Step = sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
+        const int64 Updated = sqlite3_column_int64(Statement, 2);
+        const FOGContentId Milestone(ItemColumnText(Statement, 1));
         if (sqlite3_column_type(Statement, 0) != SQLITE_INTEGER ||
-            sqlite3_column_type(Statement, 2) != SQLITE_INTEGER ||
-            sqlite3_column_int64(Statement, 2) < 0)
+            !OGSQLiteExactInteger::InRange(Statement, 2, 0, MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement, 4, 0, Updated) ||
+            !OGSQLiteExactInteger::InRange(Statement, 5, 0, Updated) ||
+            FName(*ItemColumnText(Statement, 6)) != TEXT("item") ||
+            (sqlite3_column_type(Statement, 1) != SQLITE_NULL && !Milestone.IsValid()))
         {
-            OutError = TEXT("Stored item-owner affinity or its chronology is not an exact signed 64-bit integer.");
+            OutError = TEXT("Stored item-owner affinity has invalid value, milestone or canonical chronology.");
             sqlite3_finalize(Statement);
             return false;
         }
@@ -1232,8 +1264,8 @@ bool FOGSQLiteWorldStore::TryReadItemOwnerAffinity(
         OutAffinity.ItemId = ItemId;
         OutAffinity.OwnerEntityId = OwnerId;
         OutAffinity.AffinityValue = sqlite3_column_int64(Statement, 0);
-        OutAffinity.MilestoneId = FOGContentId(ItemColumnText(Statement, 1));
-        OutAffinity.UpdatedWorldTick = sqlite3_column_int64(Statement, 2);
+        OutAffinity.MilestoneId = Milestone;
+        OutAffinity.UpdatedWorldTick = Updated;
         OutAffinity.StateJson = ItemColumnText(Statement, 3);
     }
     else if (Step != SQLITE_DONE)

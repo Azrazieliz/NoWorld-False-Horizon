@@ -19,6 +19,10 @@ class WarParticipationChronicle(unittest.TestCase):
             db.executescript("CREATE TABLE wars(war_entity_id TEXT PRIMARY KEY, status INTEGER,"
                              "start_world_tick INTEGER,end_world_tick INTEGER);"
                              "INSERT INTO wars VALUES ('war',0,10,0);"
+                             "CREATE TABLE entities(id TEXT PRIMARY KEY, created_world_tick INTEGER);"
+                             "CREATE TABLE factions(faction_entity_id TEXT PRIMARY KEY);"
+                             "INSERT INTO entities VALUES ('arrived',0),('departed',0),('late',0);"
+                             "INSERT INTO factions VALUES ('arrived'),('departed'),('late');"
                              + expected + migration.split(expected, 1)[1].split(";", 1)[0] + ";")
 
             def save(faction, side=1, start=11, end=None, reason=""):
