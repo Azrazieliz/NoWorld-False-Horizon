@@ -10,6 +10,12 @@ struct Term
     std::int64_t Exponent;
 };
 
+// Serialized exponents may each be int32 while their difference is not.
+constexpr std::int64_t ExponentDifference(std::int32_t Left,std::int32_t Right)
+{
+    return static_cast<std::int64_t>(Left)-Right;
+}
+
 // Intermediate only: project a nonnegative exact integer coefficient to nine
 // significant digits, but retain the widened exponent until the final ratio.
 // Callers provide an exponent derived from a serialized int32 exponent; no

@@ -1,4 +1,5 @@
 #include "Skills/OGSkillReadiness.h"
+#include "Math/OGWideDecimalTerm.h"
 
 namespace
 {
@@ -38,8 +39,7 @@ int32 FOGSkillReadiness::ComputeHpBps(
     Current.Normalize();
     Maximum.Normalize();
 
-    const int32 Delta =
-        Current.Exponent10 - Maximum.Exponent10;
+    const int64 Delta=OGWideDecimalTerm::ExponentDifference(Current.Exponent10,Maximum.Exponent10);
 
     if (Delta > 9)
     {
@@ -62,16 +62,19 @@ int32 FOGSkillReadiness::ComputeHpBps(
         return Power >= 0 && Power <= 9 ? Values[Power] : 1LL;
     };
 
+    // Only the already-proven [-9,9] interval enters the unchanged
+    // small integer projection below.
+    const int32 SmallDelta=static_cast<int32>(Delta);
     int64 CurrentSig = Current.Significand;
     int64 MaxSig = Maximum.Significand;
 
     if (Delta > 0)
     {
-        MaxSig /= Pow10(Delta);
+        MaxSig /= Pow10(SmallDelta);
     }
     else if (Delta < 0)
     {
-        CurrentSig /= Pow10(-Delta);
+        CurrentSig /= Pow10(-SmallDelta);
     }
 
     if (MaxSig <= 0)

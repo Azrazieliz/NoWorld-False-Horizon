@@ -1179,7 +1179,10 @@ bool FOGSQLiteWorldStore::UpsertItemOwnerAffinity(
         ") VALUES(?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(item_entity_id, owner_entity_id) DO UPDATE SET "
         "affinity_value = excluded.affinity_value, milestone_content_id = excluded.milestone_content_id, "
-        "updated_world_tick = excluded.updated_world_tick, state_json = excluded.state_json;";
+        "updated_world_tick = excluded.updated_world_tick, state_json = excluded.state_json "
+        "WHERE typeof(item_owner_affinity.updated_world_tick) = 'integer' "
+        "AND item_owner_affinity.updated_world_tick >= 0 "
+        "AND excluded.updated_world_tick >= item_owner_affinity.updated_world_tick;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -1187,7 +1190,7 @@ bool FOGSQLiteWorldStore::UpsertItemOwnerAffinity(
         return false;
     }
 
-    const bool bSucceeded =
+    const bool bStepped =
         BindItemText(Statement, 1, Affinity.ItemId.ToString()) &&
         BindItemText(Statement, 2, Affinity.OwnerEntityId.ToString()) &&
         sqlite3_bind_int64(Statement, 3, Affinity.AffinityValue) == SQLITE_OK &&
@@ -1196,9 +1199,12 @@ bool FOGSQLiteWorldStore::UpsertItemOwnerAffinity(
         BindItemText(Statement, 6, Affinity.StateJson.IsEmpty() ? TEXT("{}") : Affinity.StateJson) &&
         sqlite3_step(Statement) == SQLITE_DONE;
 
+    const bool bSucceeded = bStepped && sqlite3_changes(Database) == 1;
     if (!bSucceeded)
     {
-        OutError = LastError(TEXT("Upsert item-owner affinity"));
+        OutError = bStepped
+            ? TEXT("Item-owner affinity cannot predate retained exact chronology.")
+            : LastError(TEXT("Upsert item-owner affinity"));
     }
     sqlite3_finalize(Statement);
     return bSucceeded;
@@ -1243,6 +1249,14 @@ bool FOGSQLiteWorldStore::TryReadItemOwnerAffinity(
     const int32 Step = sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
+        if (sqlite3_column_type(Statement, 0) != SQLITE_INTEGER ||
+            sqlite3_column_type(Statement, 2) != SQLITE_INTEGER ||
+            sqlite3_column_int64(Statement, 2) < 0)
+        {
+            OutError = TEXT("Stored item-owner affinity or its chronology is not an exact signed 64-bit integer.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
         bOutFound = true;
         OutAffinity.ItemId = ItemId;
         OutAffinity.OwnerEntityId = OwnerId;

@@ -123,4 +123,33 @@ bool FOGSkillCooldownIsExplicitTest::RunTest(const FString& Parameters)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGSkillReadinessExactExponentTest,
+    "OfflineGame.Combat.SkillReadiness.ExtremeHealthExponentDifference",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGSkillReadinessExactExponentTest::RunTest(const FString&)
+{
+    FOGSkillActivationDefinition Definition;
+    Definition.SkillId=FOGContentId(TEXT("test:skill.health_threshold"));
+    FOGSkillReadinessRequirement Requirement;
+    Requirement.Kind=EOGReadinessRequirementKind::HpAtLeastBps;
+    Requirement.IntegerOperand=1;
+    Definition.Requirements.Add(Requirement);
+    FOGSkillRuntimeState SkillState; SkillState.SkillId=Definition.SkillId;
+    FOGSkillUserRuntimeState UserState;
+    UserState.CurrentHp=FOGLargeNumber(100000000,MIN_int32);
+    UserState.MaxHp=FOGLargeNumber(100000000,MAX_int32);
+    TestFalse(TEXT("Tiny nonzero HP does not become full health through signed wrap"),
+        FOGSkillReadiness::Evaluate(Definition,SkillState,UserState).bReady);
+    Definition.Requirements[0].Kind=EOGReadinessRequirementKind::HpAtMostBps;
+    Definition.Requirements[0].IntegerOperand=0;
+    TestTrue(TEXT("Tiny HP preserves the existing whole basis-point zero result"),
+        FOGSkillReadiness::Evaluate(Definition,SkillState,UserState).bReady);
+    Definition.Requirements[0].Kind=EOGReadinessRequirementKind::HpAtLeastBps;
+    Definition.Requirements[0].IntegerOperand=5000;
+    UserState.CurrentHp=FOGLargeNumber::FromInt64(50); UserState.MaxHp=FOGLargeNumber::FromInt64(100);
+    TestTrue(TEXT("Ordinary half-health boundary remains inclusive"),
+        FOGSkillReadiness::Evaluate(Definition,SkillState,UserState).bReady);
+    return true;
+}
+
 #endif

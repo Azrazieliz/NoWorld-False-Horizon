@@ -31,6 +31,30 @@ bool ReadDispatchId(const FJsonObject& Json,const TCHAR* Key,FOGEntityId& Out)
     return true;
 }
 
+bool ReadExactDispatchInt32(const FJsonObject& Json,const TCHAR* Key,int32& Out)
+{
+    const auto* Value=Json.Values.Find(Key);
+    double Number=0.0;
+    if (!Value || !Value->IsValid() || (*Value)->Type!=EJson::Number || !(*Value)->TryGetNumber(Number) ||
+        !FMath::IsFinite(Number) || Number<MIN_int32 || Number>MAX_int32 ||
+        Number!=static_cast<int32>(Number)) return false;
+    Out=static_cast<int32>(Number);
+    return true;
+}
+
+bool IsDispatchLocationKnowledgeLevel(int32 Level)
+{
+    return Level>=static_cast<int32>(EOGLocationKnowledgeLevel::Rumored) &&
+        Level<=static_cast<int32>(EOGLocationKnowledgeLevel::Explored);
+}
+
+bool IsDispatchKnowledgeEffect(FName Key,bool bHasSummary,FName Belief,int32 Confidence)
+{
+    return Key.IsNone() || (bHasSummary && Key!=FOGSharedWorldStateService::LocationKnowledgeFactKey() &&
+        (Belief==TEXT("confirmed") || Belief==TEXT("estimated") || Belief==TEXT("rumor")) &&
+        Confidence>=0 && Confidence<=10000);
+}
+
 bool HasDispatchSkill(IOGWorldStore& Store,const FOGEntityId& Participant,const FOGContentId& Skill,
     FName State,bool& Qualified,FString& Error)
 {
@@ -144,14 +168,10 @@ bool OGDispatchAuthored::Validate(const UOGGatheringDispatchDefinition& D,FStrin
         (D.bTransferHoldingStock && (D.DispatchType!=EOGDispatchType::Support || D.TargetLocationId==D.LocationId ||
             !D.ResourceId.IsValid() || D.ResourceName.IsEmpty() || D.Amount<=0)))
         return DispatchError(Error,TEXT("Dispatch requires an original target, briefing, risk policy, valid party limits and success effects."));
-    if (D.bRevealLocation && (D.RevealedLocationLevel<EOGLocationKnowledgeLevel::Rumored ||
-        D.RevealedLocationLevel>EOGLocationKnowledgeLevel::Explored))
+    if (D.bRevealLocation && !IsDispatchLocationKnowledgeLevel(static_cast<int32>(D.RevealedLocationLevel)))
         return DispatchError(Error,TEXT("Dispatch has an invalid authored location knowledge level."));
-    if (!D.KnowledgeFactKey.IsNone() && (D.KnowledgeSummary.IsEmpty() ||
-        (D.KnowledgeBeliefState!=TEXT("confirmed") && D.KnowledgeBeliefState!=TEXT("estimated") &&
-            D.KnowledgeBeliefState!=TEXT("rumor")) ||
-        D.KnowledgeConfidenceBps<0 || D.KnowledgeConfidenceBps>10000 ||
-        D.KnowledgeFactKey==FOGSharedWorldStateService::LocationKnowledgeFactKey()))
+    if (!IsDispatchKnowledgeEffect(D.KnowledgeFactKey,!D.KnowledgeSummary.IsEmpty(),
+        D.KnowledgeBeliefState,D.KnowledgeConfidenceBps))
         return DispatchError(Error,TEXT("Dispatch knowledge needs its own fact key, authored summary, belief and confidence."));
 
     TSet<FOGContentId> Ids;
@@ -328,12 +348,19 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
         !Plan->TryGetStringField(TEXT("resource"),Resource) ||
         !Plan->TryGetStringField(TEXT("resource_name"),ResourceName) ||
         !Plan->TryGetStringField(TEXT("amount"),AmountText) ||
-        !Plan->TryGetNumberField(TEXT("knowledge_level"),KnowledgeLevel) ||
+        !ReadExactDispatchInt32(*Plan,TEXT("knowledge_level"),KnowledgeLevel) ||
         !Plan->TryGetStringField(TEXT("knowledge_fact"),FactKey) ||
         !Plan->TryGetStringField(TEXT("knowledge_summary"),KnowledgeSummary) ||
         !Plan->TryGetStringField(TEXT("knowledge_belief"),Belief) ||
-        !Plan->TryGetNumberField(TEXT("knowledge_confidence"),Confidence))
+        !ReadExactDispatchInt32(*Plan,TEXT("knowledge_confidence"),Confidence))
         return DispatchError(Error,TEXT("Dispatch success effects are unreadable."));
+
+    const FName KnowledgeKey(*FactKey), BeliefState(*Belief);
+    // Inactive effects retain the original unset defaults (including
+    // confidence -1). Active effects obey the same contract as authored input.
+    if ((bReveal && !IsDispatchLocationKnowledgeLevel(KnowledgeLevel)) ||
+        !IsDispatchKnowledgeEffect(KnowledgeKey,!KnowledgeSummary.IsEmpty(),BeliefState,Confidence))
+        return DispatchError(Error,TEXT("The saved Dispatch knowledge effect is invalid."));
 
     int64 Delivered=0;
     if (bSuccess && bTransfer)
@@ -365,9 +392,6 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
     }
     if (bSuccess && bReveal)
     {
-        if (KnowledgeLevel<static_cast<int32>(EOGLocationKnowledgeLevel::Rumored) ||
-            KnowledgeLevel>static_cast<int32>(EOGLocationKnowledgeLevel::Explored))
-            return DispatchError(Error,TEXT("Invalid saved location knowledge level."));
         FOGSharedWorldStateService Knowledge(Store);
         auto Level=static_cast<EOGLocationKnowledgeLevel>(KnowledgeLevel);
         bool bKnown=false;
@@ -375,7 +399,6 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
             !Knowledge.TryReadLocationKnowledge(Order.OwnerEntityId,Target,bKnown,Level,Error)) return false;
         if (bKnown) Outcome->SetNumberField(TEXT("location_knowledge_level"),static_cast<int32>(Level));
     }
-    const FName KnowledgeKey(*FactKey);
     if (bSuccess && !KnowledgeKey.IsNone())
     {
         bool bFound=false;
@@ -390,7 +413,7 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
             auto Value=MakeShared<FJsonObject>();
             Value->SetStringField(TEXT("summary"),KnowledgeSummary);
             Fact.ValueJson=WriteDispatchObject(Value);
-            Fact.BeliefState=FName(*Belief);
+            Fact.BeliefState=BeliefState;
             Fact.ConfidenceBps=Confidence;
             Fact.LearnedWorldTick=Tick;
             Fact.UpdatedWorldTick=Tick;

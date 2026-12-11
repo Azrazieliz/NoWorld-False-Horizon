@@ -81,6 +81,12 @@ static void VerifyClocks() {
 }
 
 #include "OGWideDecimalTerm.h"
+static_assert(OGWideDecimalTerm::ExponentDifference(
+    std::numeric_limits<std::int32_t>::min(),std::numeric_limits<std::int32_t>::max())==-4294967295LL);
+static_assert(OGWideDecimalTerm::ExponentDifference(
+    std::numeric_limits<std::int32_t>::max(),std::numeric_limits<std::int32_t>::min())==4294967295LL);
+static_assert(OGWideDecimalTerm::ExponentDifference(-9,0)==-9);
+static_assert(OGWideDecimalTerm::ExponentDifference(9,0)==9);
 #include <cassert>
 #include <cstdint>
 #include <iostream>

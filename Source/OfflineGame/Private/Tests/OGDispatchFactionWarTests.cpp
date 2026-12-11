@@ -4,6 +4,10 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonSerializer.h"
+#include "World/OGDispatchAuthored.h"
+#include "World/OGSharedWorldStateService.h"
 #include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
@@ -653,6 +657,98 @@ bool FOGWarDeclarationDoesNotInventAllianceTest::RunTest(
         false,
         true);
 
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGDispatchKnowledgeAdmissionTest,
+    "OfflineGame.WorldState.Dispatch.ExactSavedKnowledgeAdmission",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGDispatchKnowledgeAdmissionTest::RunTest(const FString&)
+{
+    const FString Directory=MakeStrategyTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory,true);
+    FString Error;
+    FOGSQLiteWorldStore Store;
+    if (!Store.Open(FPaths::Combine(Directory,TEXT("dispatch-knowledge.db")),Error)) return false;
+
+    FOGDispatchRecord Order;
+    Order.DispatchId=FOGEntityId::NewId();
+    Order.OwnerEntityId=FOGEntityId::NewId();
+    Order.Type=EOGDispatchType::Reconnaissance;
+    Order.TargetEntityId=FOGEntityId::NewId();
+    Order.ParticipantEntityIds={Order.OwnerEntityId};
+    Order.StartWorldTick=1;
+    Order.ResolveWorldTick=10;
+    FOGLocationRecord Target;
+    Target.LocationId=Order.TargetEntityId;
+    Target.Kind=TEXT("region");
+    Target.bPhysicallyAccessible=true;
+    if (!PersistEntity(Store,Order.OwnerEntityId,TEXT("ruler"),Error) || !Store.UpsertLocation(Target,0,Error))
+        return false;
+
+    const FOGContentId Definition(TEXT("test:dispatch.knowledge"));
+    const auto Write=[](const TSharedRef<FJsonObject>& Json)
+    {
+        FString Out;
+        FJsonSerializer::Serialize(Json,TJsonWriterFactory<>::Create(&Out));
+        return Out;
+    };
+    const auto Evaluate=[&](bool Reveal,double Level,const FString& FactKey,const FString& Belief,
+        double Confidence,FOGDispatchResolutionResult& Result)
+    {
+        auto Plan=MakeShared<FJsonObject>();
+        Plan->SetStringField(TEXT("origin"),FOGEntityId::NewId().ToString());
+        Plan->SetStringField(TEXT("target"),Order.TargetEntityId.ToString());
+        Plan->SetNumberField(TEXT("type"),static_cast<int32>(Order.Type));
+        Plan->SetStringField(TEXT("skill_id"),TEXT(""));
+        Plan->SetStringField(TEXT("skill_state"),TEXT("None"));
+        Plan->SetStringField(TEXT("summary"),TEXT("Surveyed"));
+        Plan->SetBoolField(TEXT("transfer"),false);
+        Plan->SetStringField(TEXT("resource"),TEXT(""));
+        Plan->SetStringField(TEXT("resource_name"),TEXT(""));
+        Plan->SetStringField(TEXT("amount"),TEXT("0"));
+        Plan->SetBoolField(TEXT("reveal_location"),Reveal);
+        Plan->SetNumberField(TEXT("knowledge_level"),Level);
+        Plan->SetStringField(TEXT("knowledge_fact"),FactKey);
+        Plan->SetStringField(TEXT("knowledge_summary"),FactKey==TEXT("None") ? TEXT("") : TEXT("Evidence"));
+        Plan->SetStringField(TEXT("knowledge_belief"),Belief);
+        Plan->SetNumberField(TEXT("knowledge_confidence"),Confidence);
+        const FString Encoded=Write(Plan);
+        auto Envelope=MakeShared<FJsonObject>();
+        Envelope->SetStringField(TEXT("definition_id"),Definition.ToString());
+        Envelope->SetStringField(TEXT("authored_plan"),Encoded);
+        FOGDispatchResolutionContext Policy;
+        Policy.AbortPolicyJson=Write(Envelope);
+        auto& Constraint=Policy.HardConstraints.AddDefaulted_GetRef();
+        Constraint.ConstraintId=Definition; Constraint.StateJson=Encoded;
+        auto& Objective=Policy.MandatoryObjectives.AddDefaulted_GetRef();
+        Objective.ObjectiveId=FOGContentId(TEXT("test:survey"));
+        Objective.TargetEntityId=Order.TargetEntityId;
+        Objective.bMandatory=true;
+        Objective.StateJson=TEXT(R"JSON({"name":"Survey","target_event":"None","requires_access":true,"allow_prior":false})JSON");
+        return OGDispatchAuthored::Evaluate(Store,Order,Policy,FOGEntityId::NewId(),10,false,true,{},Result,Error);
+    };
+
+    FOGDispatchResolutionResult Result;
+    TestFalse(TEXT("Reject a fractional saved discovery level"),
+        Evaluate(true,2.5,TEXT("None"),TEXT("None"),-1,Result));
+    TestFalse(TEXT("Reject an unapproved belief with an active fact"),
+        Evaluate(false,0,TEXT("test.news"),TEXT("incorrect"),7500,Result));
+    TestFalse(TEXT("Reject fractional confidence even when it would round to an allowed amount"),
+        Evaluate(false,0,TEXT("test.news"),TEXT("estimated"),7500.5,Result));
+    TestFalse(TEXT("Do not admit the separately owned location knowledge key as a generic fact"),
+        Evaluate(false,0,FOGSharedWorldStateService::LocationKnowledgeFactKey().ToString(),TEXT("confirmed"),7500,Result));
+    TestTrue(TEXT("Legacy single-participant plans with inactive knowledge use the original default sentinel"),
+        Evaluate(false,0,TEXT("None"),TEXT("None"),-1,Result) && Result.bSucceeded);
+    TestTrue(TEXT("An exact actual location revelation remains admitted"),
+        Evaluate(true,2,TEXT("None"),TEXT("None"),-1,Result) && Result.bSucceeded);
+    bool bKnown=false;
+    EOGLocationKnowledgeLevel Level=EOGLocationKnowledgeLevel::Unknown;
+    TestTrue(TEXT("The actual exact level was persisted"),
+        FOGSharedWorldStateService(Store).TryReadLocationKnowledge(Order.OwnerEntityId,Order.TargetEntityId,bKnown,Level,Error) &&
+        bKnown && Level==EOGLocationKnowledgeLevel::Located);
+    Store.Close();
+    IFileManager::Get().DeleteDirectory(*Directory,false,true);
     return true;
 }
 
