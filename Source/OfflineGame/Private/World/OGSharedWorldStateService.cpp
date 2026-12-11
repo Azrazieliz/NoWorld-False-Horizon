@@ -38,7 +38,7 @@ bool ParseDiscoveryLevel(const FOGKnowledgeFactRecord& Fact,
     Out = static_cast<EOGLocationKnowledgeLevel>(static_cast<int32>(Number));
     return true;
 }
-bool MatchesDispatchLocationReport(IOGWorldStore& Store, const FOGEntityId& ReceiptId,
+bool MatchesLocationDiscoveryReceipt(IOGWorldStore& Store, const FOGEntityId& ReceiptId,
     const FOGEntityId& KnowledgeOwner, const FOGEntityId& LocationId,
     EOGLocationKnowledgeLevel Level, int64 WorldTick, FString& Error)
 {
@@ -48,19 +48,22 @@ bool MatchesDispatchLocationReport(IOGWorldStore& Store, const FOGEntityId& Rece
     TSharedPtr<FJsonObject> Proof;
     FString Site;
     double ReportedLevel = 0;
-    if (!bFound || Event.EventId != ReceiptId || Event.EventType != TEXT("dispatch.authored_resolved") ||
-        Event.PrimaryEntity != KnowledgeOwner || Event.WorldTick != WorldTick ||
-        !Event.RelatedEntities.Contains(LocationId) ||
-        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson), Proof) || !Proof ||
-        !Proof->TryGetStringField(TEXT("revealed_location_id"), Site) || Site != LocationId.ToString() ||
-        !Proof->HasTypedField<EJson::Number>(TEXT("reported_location_knowledge_level")) ||
-        !Proof->TryGetNumberField(TEXT("reported_location_knowledge_level"), ReportedLevel) ||
-        ReportedLevel != static_cast<int32>(Level))
+    if (bFound && Event.EventId == ReceiptId && Event.PrimaryEntity == KnowledgeOwner &&
+        Event.WorldTick == WorldTick && Event.RelatedEntities.Contains(LocationId) &&
+        FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson), Proof) && Proof)
     {
-        Error = TEXT("Location discovery requires the matching canonical Dispatch report evidence.");
-        return false;
+        if (Event.EventType == TEXT("dispatch.authored_resolved") &&
+            Proof->TryGetStringField(TEXT("revealed_location_id"), Site) && Site == LocationId.ToString() &&
+            Proof->HasTypedField<EJson::Number>(TEXT("reported_location_knowledge_level")) &&
+            Proof->TryGetNumberField(TEXT("reported_location_knowledge_level"), ReportedLevel) &&
+            ReportedLevel == static_cast<int32>(Level))
+            return true;
+        if (Event.EventType == TEXT("ecology.source_surveyed") && Level == EOGLocationKnowledgeLevel::Observed &&
+            Proof->TryGetStringField(TEXT("location_id"), Site) && Site == LocationId.ToString())
+            return true;
     }
-    return true;
+    Error = TEXT("Location discovery requires the matching canonical Dispatch or physical observation evidence.");
+    return false;
 }
 }
 
@@ -76,7 +79,7 @@ bool FOGSharedWorldStateService::RecordLocationDiscovery(
     EOGLocationKnowledgeLevel Level,
     int64 WorldTick,
     FString& OutError,
-    const FOGEntityId& DispatchReceiptId)
+    const FOGEntityId& DiscoveryReceiptId)
 {
     OutError.Reset();
 
@@ -87,8 +90,8 @@ bool FOGSharedWorldStateService::RecordLocationDiscovery(
         return false;
     }
 
-    if (DispatchReceiptId.IsValid() &&
-        !MatchesDispatchLocationReport(Store, DispatchReceiptId, KnowledgeOwnerId, LocationId, Level, WorldTick, OutError))
+    if (DiscoveryReceiptId.IsValid() &&
+        !MatchesLocationDiscoveryReceipt(Store, DiscoveryReceiptId, KnowledgeOwnerId, LocationId, Level, WorldTick, OutError))
         return false;
 
     bool bExisting = false;
@@ -146,9 +149,9 @@ bool FOGSharedWorldStateService::RecordLocationDiscovery(
             : WorldTick;
     Fact.UpdatedWorldTick =
         WorldTick;
-    if (DispatchReceiptId.IsValid())
+    if (DiscoveryReceiptId.IsValid())
     {
-        Fact.SourceEventId = DispatchReceiptId;
+        Fact.SourceEventId = DiscoveryReceiptId;
         Fact.bHasEvidenceWorldTick = true;
         Fact.EvidenceWorldTick = WorldTick;
     }
@@ -204,7 +207,7 @@ bool FOGSharedWorldStateService::TryReadLocationKnowledge(
     if (!ParseDiscoveryLevel(Fact, Level, OutError))
     { bOutKnown = false; return false; }
     // Manual and historical source-less observations remain valid. Once a
-    // fact claims a Dispatch receipt, read the exact same proof as its writer.
+    // fact claims a discovery receipt, read the exact same proof as its writer.
     if (Fact.SourceEventId.IsValid())
     {
         if (!Fact.bHasEvidenceWorldTick || Fact.EvidenceWorldTick != Fact.UpdatedWorldTick)
@@ -213,7 +216,7 @@ bool FOGSharedWorldStateService::TryReadLocationKnowledge(
             OutError = TEXT("Location report evidence does not match the retained observation tick.");
             return false;
         }
-        if (!MatchesDispatchLocationReport(Store, Fact.SourceEventId, KnowledgeOwnerId,
+        if (!MatchesLocationDiscoveryReceipt(Store, Fact.SourceEventId, KnowledgeOwnerId,
                 LocationId, Level, Fact.UpdatedWorldTick, OutError))
         { bOutKnown = false; return false; }
     }

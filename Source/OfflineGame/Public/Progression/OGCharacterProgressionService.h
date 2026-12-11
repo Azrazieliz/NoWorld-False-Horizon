@@ -30,6 +30,8 @@ public:
     /** False means the current record cannot establish past state; it is not gameplay failure. */
     bool ReadSkillStateAt(const FOGEntitySkillRecord& Skill, FName RequiredState,
         int64 Tick, bool& bMatches, FString& OutError) const;
+    static bool ReadSkillStateAt(const IOGWorldStore& ReadStore,const FOGEntitySkillRecord& Skill,FName RequiredState,
+        int64 Tick,bool& bMatches,FString& OutError);
 
     bool SetRouteNode(
         const FOGManifestationRouteNodeRecord& Node,

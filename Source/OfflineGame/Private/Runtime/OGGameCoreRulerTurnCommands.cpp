@@ -40,7 +40,7 @@ bool ReadCommand(IOGWorldStore& Store, const FOGTurnBattleState& State, const FO
     if (!Definition.TryReadClockAdmission(State,NextUses,NextReadyAt,Out.Reason)) return true;
 
     bool bKnown = false;
-    if (!Definition.IsKnownTo(Store, Ruler, bKnown, Error)) return false;
+    if (!Definition.IsKnownTo(Store,Ruler,Tick,bKnown,Error)) return false;
     if (!bKnown)
     {
         Out.Reason = TEXT("The Ruler needs the required skill state.");

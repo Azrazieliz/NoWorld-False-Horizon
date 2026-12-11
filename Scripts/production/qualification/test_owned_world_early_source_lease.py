@@ -12,6 +12,13 @@ class OwnedWorldEarlySourceLeaseTests(unittest.TestCase):
         self.assertIn("TUniquePtr<FOGDefinitionConsumerLease>& OutLease", session)
         self.assertLess(session.index("Lease->ValidateAsset(ClassPath"), session.index("LoadSynchronous()"))
         self.assertIn("OutLease=MoveTemp(Lease);", session)
+        self.assertIn("Lease=FOGDefinitionConsumerLease::ForBase", session)
+        before, after = session.split("ApprovedClass.LoadSynchronous()", 1)
+        self.assertIn("const auto ApprovedClass=Assets->ApprovedWorldPlayableClass;", before)
+        self.assertNotIn("Assets->", after)
+        self.assertLess(after.index("Library->GetRevision()!=VisualRevision"), after.index("OutWorldClass = PawnClass"))
+        self.assertLess(after.index("Lease->ValidateAsset(ClassPath"), after.index("OutWorldClass = PawnClass"))
+        self.assertIn("SelectedManifestationId!=Owned.ManifestationId", after)
         hud = (PRIVATE / "World/OGStartingRegionPresentation.cpp").read_text().split(
             "Catalog, Class, VersionId, BodyLease, Error", 1)[1]
         self.assertIn("RetainOwnedWorldVisualLease(MoveTemp(BodyLease))", hud)

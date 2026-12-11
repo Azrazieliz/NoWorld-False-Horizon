@@ -14,5 +14,5 @@ class DispatchLocationReportReadProof(unittest.TestCase):
         reader = reader.split("bool FOGSharedWorldStateService::UpdatePhysicalPresence(", 1)[0]
         self.assertIn("Fact.SourceEventId.IsValid()", reader)
         self.assertIn("Fact.EvidenceWorldTick != Fact.UpdatedWorldTick", reader)
-        self.assertIn("MatchesDispatchLocationReport(Store, Fact.SourceEventId, KnowledgeOwnerId", reader)
-        self.assertEqual(src.count("MatchesDispatchLocationReport("), 3)
+        self.assertIn("MatchesLocationDiscoveryReceipt(Store, Fact.SourceEventId, KnowledgeOwnerId", reader)
+        self.assertEqual(src.count("MatchesLocationDiscoveryReceipt("), 3)

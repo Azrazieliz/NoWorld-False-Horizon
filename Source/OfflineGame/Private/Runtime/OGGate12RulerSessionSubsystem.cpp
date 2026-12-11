@@ -749,23 +749,39 @@ bool UOGGate12RulerSessionSubsystem::ResolveSelectedOwnedWorldPawn(
         return false;
     }
 
-    const FSoftObjectPath ClassPath=Assets->ApprovedWorldPlayableClass.ToSoftObjectPath();
+    const auto ApprovedClass=Assets->ApprovedWorldPlayableClass;
+    const FSoftObjectPath ClassPath=ApprovedClass.ToSoftObjectPath();
+    auto* Library=UOGDefinitionLibrary::Get();
+    if (Library) Library->EnsureDiscovered();
+    const int64 VisualRevision=Library?Library->GetRevision():-1;
+    auto* Published=Library?Cast<UOGGate12CharacterVisualCatalog>(
+        Library->Resolve(TEXT("character_visual"),Owned.ActiveVersionId)):nullptr;
     TUniquePtr<FOGDefinitionConsumerLease> Lease;
-    if (auto* Library=UOGDefinitionLibrary::Get())
-        if (auto* Published=Cast<UOGGate12CharacterVisualCatalog>(
-                Library->Resolve(TEXT("character_visual"),Owned.ActiveVersionId)))
-        {
-            if (Published->Entries.Num()!=1 || &Published->Entries[0]!=Assets ||
-                Assets->IdentityId!=SelectedIdentityId || Assets->VersionId!=Owned.ActiveVersionId)
-            { OutError=TEXT("Owned World actor lacks its exact published visual source."); return false; }
-            Lease=Library->AcquireConsumer(TEXT("character_visual"),Owned.ActiveVersionId,Published,
-                Core->GetOptionalPackageHost(),OutError);
-            if (!Lease || !Lease->ValidateAsset(ClassPath,OutError)) return false;
-        }
-    // A legacy catalog entry cannot borrow a mounted class from an unrelated package.
-    if (!Lease && !FOGDefinitionConsumerLease::ForBase(Core->GetOptionalPackageHost(),ClassPath,OutError))
-        return false;
-    UClass* PawnClass = Assets->ApprovedWorldPlayableClass.LoadSynchronous();
+    if (Published)
+    {
+        if (Published->Entries.Num()!=1 || &Published->Entries[0]!=Assets ||
+            Assets->IdentityId!=Owned.IdentityId || Assets->VersionId!=Owned.ActiveVersionId)
+        { OutError=TEXT("Owned World actor lacks its exact published visual source."); return false; }
+        Lease=Library->AcquireConsumer(TEXT("character_visual"),Owned.ActiveVersionId,Published,
+            Core->GetOptionalPackageHost(),OutError);
+    }
+    else
+    {
+        // Keep the embedded proof too; a legacy catalog cannot supply a
+        // class mounted by an unrelated optional package.
+        Lease=FOGDefinitionConsumerLease::ForBase(Core->GetOptionalPackageHost(),ClassPath,OutError);
+    }
+    if (!Lease || !Lease->ValidateAsset(ClassPath,OutError)) return false;
+    UClass* PawnClass = ApprovedClass.LoadSynchronous();
+    // Synchronous loading can run callbacks. Do not publish a pawn from a
+    // replaced catalog source, changed selection or closed canonical runtime.
+    if (!IsValid(Core) || !Core->IsCoreReady() || Core->GetWorldStore()!=Store ||
+        BoundRulerId!=Owned.OwningRulerId || SelectedIdentityId!=Owned.IdentityId ||
+        SelectedManifestationId!=Owned.ManifestationId ||
+        (Library && (Library->GetRevision()!=VisualRevision ||
+            Library->Resolve(TEXT("character_visual"),Owned.ActiveVersionId)!=Published)))
+    { OutError=TEXT("Owned World visual authority changed during class loading."); return false; }
+    if (!Lease->ValidateAsset(ClassPath,OutError)) return false;
     if (!PawnClass || FSoftObjectPath(PawnClass)!=ClassPath ||
         !PawnClass->IsChildOf(AOGWorldPrototypeCharacter::StaticClass()) ||
         !PawnClass->ImplementsInterface(

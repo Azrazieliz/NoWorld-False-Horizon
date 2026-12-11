@@ -5,6 +5,7 @@
 #include "Content/OGDefinitionLibrary.h"
 #include "Combat/OGWorldAbilityExecutionComponent.h"
 #include "Combat/OGCombatActionJournal.h"
+#include "Combat/OGCombatIntentKnowledge.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -48,9 +49,12 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     if (!FOGCombatActionJournal::BuildWorldRuntimeEvent(Before,Candidate.GetState(),Candidate.GetLastNativeReactions(),
         ActiveCombatRulerId,GetCanonicalWorldTick(),Operation,Cause,StepIndex,Casts,Event,Error,PhaseWitness)) return Fail();
     FOGNativeBattleOutcome Outcome;
+    const bool bCanObserveContact=Operation==TEXT("combat.world_impact_resolved") && Cause && !Cause->TargetUnitIds.IsEmpty();
     if (!AttachCanonicalCombatEvidence(Candidate,FirstSequence,Event,Error) ||
         !WorldStore->AppendWorldEvent(Event,Error) ||
         !FOGCombatVitalityService(*WorldStore).Commit(Before,Candidate.GetState(),ActiveCombatRulerId,Event,Error) ||
+        (bCanObserveContact &&
+         !OGCombatIntentKnowledge::RecordObservedAction(*WorldStore,Before,ActiveCombatRulerId,*Cause,Event,Error)) ||
         (Candidate.GetState().Status==EOGTurnBattleStatus::Completed &&
          !FOGCombatRewardService(*WorldStore).ApplyCommittedVictory(Candidate.GetState(),ActiveCombatRulerId,Event,Outcome,Error)) ||
         !PersistNativeEncounter(Candidate,ActiveCombatRulerId,Event,Cause,false,Error) ||
@@ -170,6 +174,11 @@ bool UOGGameCoreSubsystem::SetOwnedCombatExecutionModeInternal(const FOGContentI
             { E=TEXT("Authored phase request changed inside the canonical transaction."); return false; }
             if (!ResolveOwnedCombatPhaseEdge(Candidate,PhaseEdgeId,Target,E,&PhaseWitness)) return false;
             PhaseWitness.bRequestedByNamedSkillCompletion=Request!=nullptr;
+            if (Request)
+            {
+                PhaseWitness.RequestReceiptId=Request->Receipt;
+                PhaseWitness.RequestFirstSequence=Request->FirstSequence;
+            }
             if (Target!=RequestedMode) { E=TEXT("Authored transition changed before commit."); return false; }
             if (!Candidate.SetExecutionMode(Target,E)) return false;
             PhaseWitness.NextPhaseStartSequence=Candidate.NativePhaseStartSequence;

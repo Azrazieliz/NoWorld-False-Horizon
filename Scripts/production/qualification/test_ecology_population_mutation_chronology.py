@@ -26,6 +26,23 @@ class EcologyPopulationMutationHistoryTests(unittest.TestCase):
             with self.subTest(file=file):
                 self.assertIn(use, (WORLD / file).read_text(encoding="utf-8"))
 
+    def test_missing_original_ecology_package_does_not_create_terminal_world_failure(self):
+        gather = (WORLD / "OGGatheringDispatch.cpp").read_text()
+        extraction = gather.split("bool SettleEcologyExtraction(",1)[1]
+        package = extraction.split("else if (!Rule || !MatchesEcologySite(",1)[1].split(
+            "else if (!Rule->ReadQualification(",1)[0]
+        self.assertIn("return false;",package)
+        self.assertNotIn("Unmet =",package)
+        self.assertIn("else if (Source.bRemoved) Unmet",extraction)
+        project = (WORLD / "OGProjectService.cpp").read_text()
+        restore = project.split("bool ReadRestorationOutcome(",1)[1].split("bool ApplyRestoration(",1)[0]
+        package = restore.split("if (!Rule || !Rule->ValidateDefinition(",1)[1].split(
+            "if (Restoration.Cause ==",1)[0]
+        self.assertIn("return false;",package)
+        self.assertNotIn("Unmet =",package)
+        self.assertIn("if (!bControlled)",restore)
+
+
 
 if __name__ == "__main__":
     unittest.main()

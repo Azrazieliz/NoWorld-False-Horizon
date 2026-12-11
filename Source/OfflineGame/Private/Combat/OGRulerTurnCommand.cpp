@@ -6,6 +6,7 @@
 #include "Math/OGCombatRateArithmetic.h"
 #include "Dom/JsonObject.h"
 #include "Persistence/OGWorldStore.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "Random/OGDeterministicRng.h"
 #include "Serialization/JsonSerializer.h"
 
@@ -112,16 +113,18 @@ bool UOGRulerTurnCommand::ValidateResolvedReferences(const FOGDefinitionResolver
     return true;
 }
 
-bool UOGRulerTurnCommand::IsKnownTo(const IOGWorldStore& Store, const FOGEntityId& Ruler,
-    bool& bKnown, FString& Error) const
+bool UOGRulerTurnCommand::IsKnownTo(const IOGWorldStore& Store,const FOGEntityId& Ruler,
+    int64 WorldTick,bool& bKnown,FString& Error) const
 {
-    bKnown = RequiredRulerSkill.IsEmpty();
-    if (bKnown) return true;
+    bKnown=false;
+    if (WorldTick<0) { Error=TEXT("Ruler Command knowledge requires the exact canonical World tick."); return false; }
+    if (RequiredRulerSkill.IsEmpty()) { bKnown=true; return true; }
     TArray<FOGEntitySkillRecord> Skills;
-    if (!Store.ListEntitySkills(Ruler, Skills, Error)) return false;
-    bKnown = Skills.ContainsByPredicate([&](const auto& Skill)
-        { return Skill.SkillId == RequiredRulerSkill && Skill.CurrentState == RequiredSkillState; });
-    return true;
+    if (!Store.ListEntitySkills(Ruler,Skills,Error)) return false;
+    const auto* Skill=Skills.FindByPredicate([&](const auto& Row)
+        { return Row.OwnerEntityId==Ruler && Row.SkillId==RequiredRulerSkill; });
+    return !Skill || FOGCharacterProgressionService::ReadSkillStateAt(
+        Store,*Skill,RequiredSkillState,WorldTick,bKnown,Error);
 }
 
 bool UOGRulerTurnCommand::TryReadClockAdmission(const FOGTurnBattleState& State, int32& NextUses,

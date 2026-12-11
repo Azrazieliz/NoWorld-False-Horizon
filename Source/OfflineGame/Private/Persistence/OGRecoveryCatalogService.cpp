@@ -578,6 +578,7 @@ FString ImportIntentPath(const FString& WorldPath)
     return WorldPath + TEXT(".import-pending");
 }
 
+constexpr int64 MaxImportIntentBytes = 4096;
 const TCHAR* const ImportDatabaseSuffixes[] = {TEXT(""), TEXT("-wal"), TEXT("-shm"), TEXT("-journal")};
 
 bool WriteImportIntent(const FString& WorldPath, const FString& Mode, const FString& ArchivePath,
@@ -585,7 +586,7 @@ bool WriteImportIntent(const FString& WorldPath, const FString& Mode, const FStr
 {
     IFileManager& Files = IFileManager::Get();
     const FString Path = ImportIntentPath(WorldPath);
-    if (Files.FileExists(*Path))
+    if (Files.FileExists(*Path) || Files.DirectoryExists(*Path))
     {
         OutError = TEXT("An earlier World import still requires recovery.");
         return false;
@@ -615,11 +616,24 @@ bool WriteImportIntent(const FString& WorldPath, const FString& Mode, const FStr
         return false;
     }
 
+    const FTCHARToUTF8 Utf8(*Json);
+    if (Utf8.Length() <= 0 || Utf8.Length() > MaxImportIntentBytes)
+    {
+        OutError = TEXT("The World import intent could not be represented within the recovery reader limit.");
+        return false;
+    }
+    const auto MatchesIntent = [&](const FString& Candidate)
+    {
+        TArray<uint8> Bytes;
+        return Files.FileSize(*Candidate) == Utf8.Length() &&
+            ReadExactCatalogBytes(Candidate, Bytes) && Bytes.Num() == Utf8.Length() &&
+            FMemory::Memcmp(Bytes.GetData(), Utf8.Get(), Utf8.Length()) == 0;
+    };
+
     const FString Temporary = Path + TEXT(".tmp_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
     ON_SCOPE_EXIT { Files.Delete(*Temporary, false, true, true); };
     {
         TUniquePtr<IFileHandle> File(FPlatformFileManager::Get().GetPlatformFile().OpenWrite(*Temporary));
-        const FTCHARToUTF8 Utf8(*Json);
         if (!File || !File->Write(reinterpret_cast<const uint8*>(Utf8.Get()), Utf8.Length()) || !File->Flush(true))
         {
             OutError = TEXT("Could not flush the World import recovery intent; no World was replaced.");
@@ -627,7 +641,9 @@ bool WriteImportIntent(const FString& WorldPath, const FString& Mode, const FStr
         }
     }
 
-    if (!Files.Move(*Path, *Temporary, false, false, false, true))
+    if (!MatchesIntent(Temporary) ||
+        !Files.Move(*Path, *Temporary, false, false, false, true) ||
+        !MatchesIntent(Path))
     {
         OutError = TEXT("Could not publish the World import recovery intent; no World was replaced.");
         return false;
@@ -654,7 +670,7 @@ bool FOGRecoveryCatalogService::ResolveInterruptedWorldImport(
     FString Json, Mode, Archive;
     TSharedPtr<FJsonObject> Intent;
     const TSharedPtr<FJsonObject>* Hashes = nullptr;
-    if (Files.FileSize(*Path) > 4096 ||
+    if (Files.FileSize(*Path) > MaxImportIntentBytes ||
         !FFileHelper::LoadFileToString(Json, *Path) ||
         !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Intent) ||
         !Intent.IsValid() || !Intent->TryGetStringField(TEXT("mode"), Mode) ||
@@ -711,7 +727,8 @@ bool FOGRecoveryCatalogService::ResolveInterruptedWorldImport(
         FString Report;
         if (!RestoreStore.Open(WorldPath, OutError) ||
             !RestoreStore.RestoreFrom(ArchivePath, OutError) ||
-            !RestoreStore.RunApplicationValidation(Report, OutError))
+            !RestoreStore.RunApplicationValidation(Report, OutError) ||
+            !RestoreStore.Checkpoint(OutError))
         {
             return false;
         }
@@ -1010,7 +1027,10 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         {
             bPendingArmed = WriteImportIntent(WorldDatabasePath, Mode, OutPreservedWorldPath, Suffixes, OutError);
         }
-        if (bPendingArmed && OutCanonicalWorldSafeToOpen) *OutCanonicalWorldSafeToOpen = false;
+        // A failed move/readback can still leave a marker. Do not claim a
+        // live World is reopenable while restart recovery evidence remains.
+        if (OutCanonicalWorldSafeToOpen && (bPendingArmed || HasInterruptedWorldImport(WorldDatabasePath)))
+            *OutCanonicalWorldSafeToOpen = false;
         return bPendingArmed;
     };
     ON_SCOPE_EXIT

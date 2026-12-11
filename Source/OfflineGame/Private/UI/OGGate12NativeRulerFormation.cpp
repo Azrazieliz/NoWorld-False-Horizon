@@ -233,7 +233,7 @@ void UOGGate12NativeRulerWidget::BuildRulerCommandLoadout(const UOGGate12RulerSe
         const auto* Command = Cast<UOGRulerTurnCommand>(Asset);
         FString Error;
         bool bKnown = false;
-        if (!Command || !Command->ValidateDefinition(Error) || !Command->IsKnownTo(*Store, Session.BoundRulerId, bKnown, Error) ||
+        if (!Command || !Command->ValidateDefinition(Error) || !Command->IsKnownTo(*Store,Session.BoundRulerId,Core->GetCanonicalWorldTick(),bKnown,Error) ||
             !bKnown) continue;
         AddAction(Content, Command->DisplayName.ToString(), TEXT("formation/commands/assign/") + Command->DefinitionId.ToString());
     }
@@ -308,7 +308,7 @@ void UOGGate12NativeRulerWidget::HandleTurnFormationAction(const FString& Action
                 const auto* Definition = Library ? Cast<UOGRulerTurnCommand>(Library->Resolve(UOGRulerTurnCommand::SystemId(), Id)) : nullptr;
                 bool bKnown = false;
                 if (Definition && Definition->ValidateDefinition(Error) &&
-                    Definition->IsKnownTo(*Store, FormationRuler, bKnown, Error) && bKnown)
+                    Definition->IsKnownTo(*Store,FormationRuler,Core->GetCanonicalWorldTick(),bKnown,Error) && bKnown)
                 {
                     const int32 Existing = CommandLoadoutDraft.IndexOfByKey(Id);
                     if (Existing == INDEX_NONE) CommandLoadoutDraft[CommandLoadoutSlot] = Id;

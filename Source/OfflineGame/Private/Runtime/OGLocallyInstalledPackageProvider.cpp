@@ -170,6 +170,40 @@ bool HasNativeReceipt(const FString& Root,const FOGContentPackageRecord& Package
     FString Raw,Error;
     return ReadReceipt(Root,Package,Receipt,Raw,Error);
 }
+bool HasConflictingRetainedVersion(const FString& Root,const FOGContentPackageRecord& Requested)
+{
+    // Receipt filenames index the artifact hash as well as the version, so
+    // checking only the selected World row misses later revisions retained
+    // after rollback. Use the existing receipt ledger, not imported state.
+    const FString Receipts=FPaths::Combine(Root,TEXT("Receipts"));
+    TArray<FString> Names;
+    IFileManager::Get().FindFiles(Names,*FPaths::Combine(Receipts,TEXT("*.json")),true,false);
+    for (const FString& Name:Names)
+    {
+        const FString Filename=FPaths::Combine(Receipts,Name);
+        FString Raw,Error;
+        TSharedPtr<FJsonObject> Candidate;
+        if (!SafePath(Filename,Root,Error) || !FFileHelper::LoadFileToString(Raw,*Filename) ||
+            !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Raw),Candidate) || !Candidate) continue;
+        FString Id,Hash;
+        double Version=0.;
+        FOGContentPackageRecord Native=Requested;
+        if (!Candidate->TryGetStringField(TEXT("package_id"),Id) ||
+            !Id.Equals(Requested.PackageId.ToString(),ESearchCase::CaseSensitive) ||
+            !Candidate->TryGetNumberField(TEXT("version"),Version) || Version!=Requested.Version ||
+            !Candidate->TryGetStringField(TEXT("sha256"),Hash) || !IsSha256(Hash) ||
+            !Candidate->TryGetStringField(TEXT("manifest"),Native.ManifestJson) ||
+            !Candidate->TryGetStringField(TEXT("path"),Native.InstallUri)) continue;
+        Native.ContentHash=TEXT("sha256:")+Hash;
+        // A filename alone or unrelated/corrupt catalog entry cannot veto a
+        // new install. Recheck the exact receipt and native managed path.
+        if (!Native.ContentHash.Equals(Requested.ContentHash,ESearchCase::CaseSensitive) &&
+            FPaths::IsSamePath(Filename,ReceiptFile(Root,Native)) &&
+            UOGDefinitionLibrary::ValidateUnambiguousJson(Raw,Error) &&
+            HasNativeReceipt(Root,Native)) return true;
+    }
+    return false;
+}
 FString SerializeReceipt(const TSharedPtr<FJsonObject>& Object)
 {
     FString Json;
@@ -255,6 +289,55 @@ bool ReadRetainedRevisionCandidates(const FString& Root,const FOGContentPackageR
     if (Candidates.IsEmpty())
     { Error=TEXT("Retained native revision receipt has no candidate paths."); return false; }
     return true;
+}
+
+bool HasMountedRetainedRevision(const FString& Root,const FOGContentId& PackageId)
+{
+    auto* Backend=PakBackend();
+    if (!Backend) return false;
+    TArray<FString> Mounted;
+    Backend->GetMountedPakFilenames(Mounted);
+    if (Mounted.IsEmpty()) return false;
+    for (FString& Path:Mounted) Path=Normalize(Path);
+    const FString Receipts=FPaths::Combine(Root,TEXT("Receipts"));
+    TArray<FString> Names;
+    IFileManager::Get().FindFiles(Names,*FPaths::Combine(Receipts,TEXT("*.json")),true,false);
+    for (const FString& Name:Names)
+    {
+        const FString Filename=FPaths::Combine(Receipts,Name);
+        FString Raw,Error;
+        TSharedPtr<FJsonObject> Candidate;
+        if (!SafePath(Filename,Root,Error) || !FFileHelper::LoadFileToString(Raw,*Filename) ||
+            !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Raw),Candidate) || !Candidate) continue;
+        FString Id,Hash,CurrentPath,PreviousPath;
+        double Version=0.;
+        FOGContentPackageRecord Native;
+        if (!Candidate->TryGetStringField(TEXT("package_id"),Id) ||
+            !Id.Equals(PackageId.ToString(),ESearchCase::CaseSensitive) ||
+            !Candidate->TryGetNumberField(TEXT("version"),Version) ||
+            !FMath::IsFinite(Version) || Version<1. || Version>double(MAX_int32) ||
+            Version!=static_cast<int32>(Version) ||
+            !Candidate->TryGetStringField(TEXT("sha256"),Hash) || !IsSha256(Hash) ||
+            !Candidate->TryGetStringField(TEXT("manifest"),Native.ManifestJson) ||
+            !Candidate->TryGetStringField(TEXT("path"),CurrentPath)) continue;
+        Candidate->TryGetStringField(TEXT("move_previous_path"),PreviousPath);
+        Native.PackageId=PackageId;
+        Native.Version=static_cast<int32>(Version);
+        Native.ContentHash=TEXT("sha256:")+Hash;
+        if (!FPaths::IsSamePath(Filename,ReceiptFile(Root,Native))) continue;
+        for (const FString& Path:{CurrentPath,PreviousPath})
+        {
+            if (Path.IsEmpty()) continue;
+            const FString Normalized=Normalize(Path);
+            if (!Mounted.ContainsByPredicate([&](const FString& MountedPath)
+                { return FPaths::IsSamePath(MountedPath,Normalized); })) continue;
+            Native.InstallUri=Path;
+            // Each path must independently authenticate against the existing
+            // stable or transitional receipt. A filename is not authority.
+            if (HasNativeReceipt(Root,Native)) return true;
+        }
+    }
+    return false;
 }
 
 // Serialized form of the existing FOGContentPackageManifest::Dependencies.
@@ -484,6 +567,22 @@ bool InspectCompletePakIndex(FPakFile& Pak,FOGOptionalPackageContainer& Containe
     { Error=TEXT("The exact manifest cooked registry is absent from its own verified Pak index."); return false; }
     if (!Container.CookedRegistryFile.IsEmpty() && CookedRegistryClaims!=1)
     { Error=TEXT("The exact declared cooked registry must be the sole registry indexed by the optional pak."); return false; }
+    return true;
+}
+bool MatchesVerifiedMountedIndex(FPakFile& Pak,const FOGOptionalPackageContainer& Verified,FString& Error)
+{
+    // The engine reopens the container to mount it. Do not retain ownership
+    // claims from the separately verified disk Pak unless the exact engine
+    // object exposes the same complete, unpruned project Content index.
+    FOGOptionalPackageContainer Mounted;
+    Mounted.CookedRegistryFile=Verified.CookedRegistryFile;
+    if (!InspectCompletePakIndex(Pak,Mounted,Error)) return false;
+    if (Mounted.ClaimedObjectPackages!=Verified.ClaimedObjectPackages ||
+        Mounted.ClaimedFiles.Num()!=Verified.ClaimedFiles.Num())
+    { Error=TEXT("Mounted optional pak does not have the verified complete index."); return false; }
+    for (int32 Index=0;Index<Mounted.ClaimedFiles.Num();++Index)
+        if (!Mounted.ClaimedFiles[Index].Equals(Verified.ClaimedFiles[Index],ESearchCase::CaseSensitive))
+        { Error=TEXT("Mounted optional pak file index differs from its verified bytes."); return false; }
     return true;
 }
 bool HasIoStoreCompanion(const FString& Pak)
@@ -904,6 +1003,7 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
         if (!Entry || !(*Entry)->Pak || !FPaths::IsSamePath((*Entry)->Filename,Container.Filename))
         { Error=TEXT("Verified mounted package is required for native admission."); return false; }
         (*Entry)->bCookedReferencesVerified=false;
+        if (!MatchesVerifiedMountedIndex(*(*Entry)->Pak,Container,Error)) return false;
         bool bReferencesVerified=Container.ClaimedObjectPackages.IsEmpty();
         if (!Container.CookedRegistryFile.IsEmpty())
         {
@@ -1066,6 +1166,8 @@ bool FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(IOGWorldStore& 
                 if (Existing->Contains(Normalize(Filename)))
                 { Error=TEXT("Unmount the current native revision before rollback."); return false; }
         }
+    if (HasMountedRetainedRevision(Root,Expected.PackageId))
+    { Error=TEXT("Unmount every authenticated retained native revision of this package before replacement."); return false; }
     FOGContentPackageRecord Package=Found?Previous:FOGContentPackageRecord();
     Package.PackageId=Expected.PackageId; Package.Version=Expected.Version;
     Package.ContentHash=TEXT("sha256:")+Expected.Sha256.ToLower();
@@ -1173,6 +1275,8 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
                 { Error = TEXT("Unmount optional content before replacing its installation."); return false; }
         }
     }
+    if (HasMountedRetainedRevision(Root,Expected.PackageId))
+    { Error=TEXT("Unmount every authenticated retained native revision of this package before replacement."); return false; }
     if (Found && !CheckForwardReleaseBinding(Previous,Expected.Version,FirstRelease,Error)) return false;
     FString Hash;
     if (!HashFileSha256(SourcePak, Hash, Error)) return false;
@@ -1193,6 +1297,8 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     ReceiptIdentity.PackageId=Expected.PackageId; ReceiptIdentity.Version=Expected.Version;
     ReceiptIdentity.ContentHash=TEXT("sha256:")+Hash;
     ReceiptIdentity.ManifestJson=Expected.ManifestJson;
+    if (HasConflictingRetainedVersion(Root,ReceiptIdentity))
+    { Error=TEXT("A different artifact requires a new native package revision, including after rollback."); return false; }
     const bool bRepairExistingReceipt=IFileManager::Get().FileExists(*ReceiptFile(Root,ReceiptIdentity));
     FString OriginalReceiptJson,RepairPreviousPath,RepairPreviousRoot;
     if (bRepairExistingReceipt)

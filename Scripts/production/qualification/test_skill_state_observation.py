@@ -122,5 +122,21 @@ class ConstitutionTechniqueAuthorityTests(unittest.TestCase):
         self.assertIn("ReadMovementAuthority(D, Current.EntityId, InTransaction, Error, Tick, true)", world)
 
 
+class RulerCommandTechniqueAuthorityTests(unittest.TestCase):
+    def test_command_settlement_preparation_and_native_ui_use_exact_current_technique(self):
+        path = ROOT / "Source/OfflineGame/Private"
+        known = (path / "Combat/OGRulerTurnCommand.cpp").read_text().split("::IsKnownTo(", 1)[1]
+        self.assertIn("Row.OwnerEntityId==Ruler && Row.SkillId==RequiredRulerSkill", known)
+        self.assertIn("Store,*Skill,RequiredSkillState,WorldTick,bKnown,Error", known)
+        actions = (path / "Runtime/OGGameCoreRulerTurnCommands.cpp").read_text()
+        self.assertIn("IsKnownTo(Store,Ruler,Tick,bKnown,Error)", actions)
+        self.assertIn("ReadRulerTurnCommandsFor(Candidate,Participant,Focus,Views,Error)", actions)
+        save = (path / "Combat/OGTurnFormationPresets.cpp").read_text()
+        self.assertIn("IsKnownTo(Store,Ruler,Tick,bKnown,Error)", save)
+        ui = (path / "UI/OGGate12NativeRulerFormation.cpp").read_text()
+        self.assertIn("IsKnownTo(*Store,Session.BoundRulerId,Core->GetCanonicalWorldTick(),bKnown,Error)", ui)
+        self.assertIn("IsKnownTo(*Store,FormationRuler,Core->GetCanonicalWorldTick(),bKnown,Error)", ui)
+
+
 if __name__ == "__main__":
     unittest.main()

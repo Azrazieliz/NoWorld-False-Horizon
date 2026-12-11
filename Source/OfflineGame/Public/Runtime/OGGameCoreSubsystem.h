@@ -423,7 +423,7 @@ private:
     TSharedPtr<FOGLocallyInstalledPackageProvider> InstalledPackageProvider;
     TUniquePtr<FOGOptionalPackageHost> OptionalPackageHost;
     TMap<FOGContentId,FString> DefinitionPackageRestoreFailures;
-    bool RestoreActivatedDefinitionPackages(FString& Error);
+    bool RestoreActivatedDefinitionPackages(FString& Error, bool bRetryFailedOnly = false);
     FOGOptionalPackageHostCallbacks OptionalPackageCallbacks;
     bool bOptionalPackageHostConfigured = false;
     FOGPerformanceTelemetry PerformanceTelemetry;

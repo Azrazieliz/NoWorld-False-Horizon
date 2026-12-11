@@ -730,7 +730,12 @@ bool FOGSystemicInteractionRuntime::LoadOptional(const FOGOptionalAssetReference
     if (!Reference.AssetPath.IsValid()) { Reason = TEXT("Optional presentation reference absent."); return false; }
     const FString Key = Reference.PackageId.ToString() + TEXT("|") + Reference.AssetPath.ToString();
     if (const auto* Existing = SessionAssets.Find(Key); Existing && Existing->IsValid())
-    { Asset = Existing->Get(); Reason.Reset(); return true; }
+    {
+        UObject* Cached=Existing->Get();
+        if (!OptionalAssets.ValidateResident(Reference,Cached,Reason)) return false;
+        Asset=Cached;
+        return true;
+    }
     if (!OptionalAssets.ActivateAndLoad(Reference, Asset, Reason)) return false;
     SessionAssets.Add(Key, Asset);
     return true;

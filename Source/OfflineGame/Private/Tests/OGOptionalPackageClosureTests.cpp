@@ -349,6 +349,8 @@ bool FOGOptionalAssetLeaseTest::RunTest(const FString&)
     FOGOptionalPackageHost* ReentrantReplacement=nullptr;
     bool bReplacementRejected=false;
     auto Callbacks=F.Callbacks();
+    Callbacks.StillPhysicallyMounted=[&](const FOGContentId&,const FString& Filename)
+    { return F.Mounted.Contains(Filename); };
     Callbacks.ValidateAssetAccess=[&](const TArray<FOGContentId>& Allowed,const FSoftObjectPath&,FString& Error)
     {
         if (Allowed.Contains(Package.PackageId))
@@ -379,7 +381,12 @@ bool FOGOptionalAssetLeaseTest::RunTest(const FString&)
     FOGOptionalAssetReference Ref{Package.PackageId, FSoftObjectPath(Existing.Get())};
     TestTrue(TEXT("Load already-resolvable fixture asset"), Loader.ActivateAndLoad(Ref, Asset, F.Error));
     TestTrue(TEXT("Asset residency owns physical lease"), Host.HasOutstandingLeases());
+    TestTrue(TEXT("Cached presentation still owns its exact live asset"),Loader.ValidateResident(Ref,Asset,F.Error));
+    F.Mounted.Remove(Package.InstallUri);
+    TestFalse(TEXT("Cached presentation cannot reuse a vanished physical mount"),Loader.ValidateResident(Ref,Asset,F.Error));
+    F.Mounted.Add(Package.InstallUri);
     FOGOptionalAssetReference WrongOwner{Unrelated.PackageId,Ref.AssetPath};
+    TestFalse(TEXT("A resident UObject is not proof of another package's lease"),Loader.ValidateResident(WrongOwner,Asset,F.Error));
     TestFalse(TEXT("Cached native asset cannot bypass another package closure"),Loader.ActivateAndLoad(WrongOwner,Asset,F.Error));
     TestNull(TEXT("Denied native access has no asset"),Asset);
     TestTrue(TEXT("Denied consumer's lease was released"),Host.Unmount(Unrelated.PackageId,F.Error));

@@ -368,16 +368,28 @@ bool UOGGameCoreSubsystem::RestoreVerifiedOptionalPackageRevision(const FOGTrust
     return true;
 }
 
-bool UOGGameCoreSubsystem::RestoreActivatedDefinitionPackages(FString& Error)
+bool UOGGameCoreSubsystem::RestoreActivatedDefinitionPackages(FString& Error, bool bRetryFailedOnly)
 {
-    DefinitionPackageRestoreFailures.Reset();
+    Error.Reset();
+    // Public gameplay clock is deliberately hidden until Core is ready;
+    // recovery has its own loaded canonical clock and authenticated package host.
+    const int64 RecoveryTick = CanonicalClock ? CanonicalClock->GetCanonicalWorldTick() : -1;
+    if (!IsInGameThread() || !WorldStore || !WorldStore->IsOpen() || WorldStore->IsWriteTransactionActive() ||
+        !OptionalPackageHost || RecoveryTick < 0 || bReleasingCanonicalRuntime)
+    {
+        Error = TEXT("Definition recovery requires the loaded canonical World at a committed boundary.");
+        return false;
+    }
     TArray<FOGContentPackageRecord> Packages;
-    if (!WorldStore || !OptionalPackageHost || !WorldStore->ListContentPackageRecords(Packages,Error)) return false;
+    if (!WorldStore->ListContentPackageRecords(Packages,Error)) return false;
+    const auto PreviousFailures = MoveTemp(DefinitionPackageRestoreFailures);
+    DefinitionPackageRestoreFailures.Reset();
     Packages.Sort([](const FOGContentPackageRecord& A,const FOGContentPackageRecord& B)
     {return A.PackageId.ToString()<B.PackageId.ToString();});
     for (const auto& Package:Packages)
     {
-        if (!Package.bActivated || Package.InstallUri.IsEmpty() || Package.InstallUri.StartsWith(TEXT("embedded:"))) continue;
+        if ((bRetryFailedOnly && !PreviousFailures.Contains(Package.PackageId)) ||
+            !Package.bActivated || Package.InstallUri.IsEmpty() || Package.InstallUri.StartsWith(TEXT("embedded:"))) continue;
         TSharedPtr<FJsonObject> Root;
         if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Package.ManifestJson),Root) || !Root)
         {
@@ -393,7 +405,7 @@ bool UOGGameCoreSubsystem::RestoreActivatedDefinitionPackages(FString& Error)
         }
         if (Bundles->IsEmpty()) continue;
         FString Failure; FGuid Lease;
-        if (!OptionalPackageHost->Acquire(Package.PackageId,Lease,Failure,GetCanonicalWorldTick()) ||
+        if (!OptionalPackageHost->Acquire(Package.PackageId,Lease,Failure,RecoveryTick) ||
             !OptionalPackageHost->Release(Lease,Failure))
             DefinitionPackageRestoreFailures.Add(Package.PackageId,Failure);
     }
@@ -564,6 +576,7 @@ bool UOGGameCoreSubsystem::PumpCanonicalClock(FString& OutError)
         CanonicalClock->ResetOnlineAnchor(FPlatformTime::Seconds());
     }
     bCoreReady = CanonicalClock->PumpOnline(FPlatformTime::Seconds(), CanonicalUtcMilliseconds(), OutError);
+    if (bCoreReady) BindWorldEventFeed();
     return bCoreReady;
 }
 
@@ -759,6 +772,15 @@ void UOGGameCoreSubsystem::VerifyCoreAfterResume(
     }
 
     if (bWasBackgrounded) bCanonicalClockNeedsCatchup = true;
+    // Returning after a legitimate install/restore should be able to repair
+    // previously unavailable bytes even if an authored deadline held readiness.
+    // Retry only already-activated failures and before the original due pass.
+    if (bWasBackgrounded && OptionalPackageHost && CanonicalClock && !DefinitionPackageRestoreFailures.IsEmpty())
+    {
+        FString DefinitionError;
+        if (!RestoreActivatedDefinitionPackages(DefinitionError, true))
+            UE_LOG(LogOfflineGame, Warning, TEXT("Definition recovery on resume failed: %s"), *DefinitionError);
+    }
     FString ClockError;
     if (!PumpCanonicalClock(ClockError))
     {
@@ -1372,15 +1394,50 @@ bool UOGGameCoreSubsystem::ReadOwnedCharacterSkills(
     FOGResolvedSkillSet& OutSkills,FString& OutError) const
 {
     OutSkills=FOGResolvedSkillSet(); OutError.Reset();
-    if (!bCoreReady || !WorldStore || !WorldStore->IsOpen() || !ManifestationId.IsValid() || !RulerId.IsValid())
+    const int64 Tick=GetCanonicalWorldTick();
+    auto* Store=WorldStore.Get();
+    if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !Store || !Store->IsOpen() ||
+        Tick<0 || !ManifestationId.IsValid() || !RulerId.IsValid())
     { OutError=TEXT("No live owned Manifestation or canonical WorldStore."); return false; }
-    FOGCharacterManifestationRecord Record; bool Found=false;
-    if (!WorldStore->TryReadCharacterManifestation(ManifestationId,Found,Record,OutError)) return false;
+    const bool bTransaction=Store->IsWriteTransactionActive();
+    auto* Library=UOGDefinitionLibrary::Get();
+    if (Library && !bTransaction) Library->EnsureDiscovered();
+    if (WorldStore.Get()!=Store || !bCoreReady || bReleasingCanonicalRuntime || GetCanonicalWorldTick()!=Tick)
+    { OutError=TEXT("Owned kit requires the original canonical World and observation tick."); return false; }
+    const int64 Revision=Library?Library->GetRevision():-1;
+    const auto StampForScope=[&](FOGCanonicalReadStamp& Stamp)
+    {
+        return bTransaction ? Store->TryGetActiveTransactionReadStamp(Stamp) : Store->TryGetCanonicalReadStamp(Stamp);
+    };
+    FOGCanonicalReadStamp Before;
+    if (!StampForScope(Before))
+    { OutError=TEXT("Owned kit could not establish its exact canonical read scope."); return false; }
+    bool Found=false;
+    FName Kind;
+    FString EntityJson;
+    int64 EntityRevision=0;
+    if (!Store->TryReadEntity(ManifestationId,Found,Kind,EntityJson,EntityRevision,OutError)) return false;
+    if (!Found || Kind!=TEXT("character_manifestation"))
+    { OutError=TEXT("Owned kit requires the actual canonical Manifestation entity."); return false; }
+    FOGCharacterManifestationRecord Record;
+    if (!Store->TryReadCharacterManifestation(ManifestationId,Found,Record,OutError)) return false;
     if (!Found || Record.ManifestationId!=ManifestationId || Record.OwningRulerId!=RulerId ||
-        !Record.IsLiveLifecycle())
-    { OutError=TEXT("Manifestation is not active or does not belong to this Ruler."); return false; }
-    return UOGCharacterGameplayDefinition::ResolveInstalledKit(
-        Record.IdentityId,Record.ActiveVersionId,OutSkills,OutError);
+        !Record.IdentityId.IsValid() || !Record.ActiveVersionId.IsValid() || !Record.IsLiveLifecycle() ||
+        Record.AcquisitionWorldTick<0 || Record.AcquisitionWorldTick>Tick)
+    { OutError=TEXT("Manifestation is not active and acquired by this Ruler at the current tick."); return false; }
+    FOGResolvedSkillSet Candidate;
+    if (!UOGCharacterGameplayDefinition::ResolveInstalledKit(
+        Record.IdentityId,Record.ActiveVersionId,Candidate,OutError)) return false;
+    // A native kit callback/source load may have advanced the World or changed
+    // the body's continuing Version. Do not publish a stale candidate packet.
+    FOGCanonicalReadStamp After;
+    if (WorldStore.Get()!=Store || !bCoreReady || bReleasingCanonicalRuntime || !Store->IsOpen() ||
+        Store->IsWriteTransactionActive()!=bTransaction || GetCanonicalWorldTick()!=Tick ||
+        (Library && Library->GetRevision()!=Revision) || !StampForScope(After) || After!=Before ||
+        Candidate.CurrentForm!=Record.ActiveVersionId)
+    { OutError=TEXT("Owned kit authority changed during exact Version resolution."); return false; }
+    OutSkills=MoveTemp(Candidate);
+    return true;
 }
 
 // Production GameCore owns only the session; all combat actions execute in the

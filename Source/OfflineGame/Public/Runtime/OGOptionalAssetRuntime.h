@@ -22,6 +22,8 @@ public:
     bool SetContainerHost(FOGOptionalPackageHost* InHost, FString& OutReason);
     bool IsAvailable(const FOGContentId& PackageId, FString& OutReason) const;
     bool ActivateAndLoad(const FOGOptionalAssetReference& Reference, UObject*& OutAsset, FString& OutReason);
+    /** Recheck a cache hit against the still-live exact asset and package lease, without activating anything. */
+    bool ValidateResident(const FOGOptionalAssetReference& Reference,UObject* Asset,FString& OutReason) const;
     void Release(const FOGOptionalAssetReference& Reference);
     void ReleaseAll();
     /** Retry a retained failed container release before discarding this loader. */

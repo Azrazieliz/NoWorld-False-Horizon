@@ -49,5 +49,22 @@ class OwnedVersionIdentityTests(unittest.TestCase):
         self.assertLess(host.index("Callbacks.AdmitContent("), host.index("Entry.bContentAdmitted=true"))
 
 
+class OwnedKitPublicationTests(unittest.TestCase):
+    def test_combat_owned_kit_publication_fences_body_source_and_clock(self):
+        root = Path(__file__).resolve().parents[3]
+        source = (root / "Source/OfflineGame/Private/Runtime/OGGameCoreSubsystem.cpp").read_text()
+        body = source.split("::ReadOwnedCharacterSkills(", 1)[1].split("::StartOwnedMechanismEncounter(", 1)[0]
+        self.assertIn('Kind!=TEXT("character_manifestation")', body)
+        self.assertIn("Record.OwningRulerId!=RulerId", body)
+        self.assertIn("Record.AcquisitionWorldTick>Tick", body)
+        self.assertIn("Store->TryGetActiveTransactionReadStamp(Stamp)", body)
+        self.assertIn("Store->TryGetCanonicalReadStamp(Stamp)", body)
+        before, after = body.split("UOGCharacterGameplayDefinition::ResolveInstalledKit(", 1)
+        self.assertIn("StampForScope(Before)", before)
+        self.assertIn("After!=Before", after)
+        self.assertIn("Candidate.CurrentForm!=Record.ActiveVersionId", after)
+        self.assertLess(after.index("Library->GetRevision()!=Revision"), after.index("OutSkills=MoveTemp(Candidate)"))
+
+
 if __name__ == "__main__":
     unittest.main()

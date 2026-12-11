@@ -21,14 +21,17 @@ class DispatchLocationWitnessTests(unittest.TestCase):
 
     def test_shared_location_writer_verifies_and_retains_source_receipt(self):
         writer = (ROOT / "OGSharedWorldStateService.cpp").read_text()
-        proof = writer.split("bool MatchesDispatchLocationReport(", 1)[1].split(
+        proof = writer.split("bool MatchesLocationDiscoveryReceipt(", 1)[1].split(
             "FName FOGSharedWorldStateService::LocationKnowledgeFactKey()", 1)[0]
         self.assertIn("Store.TryReadWorldEvent(ReceiptId", proof)
-        self.assertIn("Event.PrimaryEntity != KnowledgeOwner", proof)
-        self.assertIn("Event.WorldTick != WorldTick", proof)
+        self.assertIn("Event.PrimaryEntity == KnowledgeOwner", proof)
+        self.assertIn("Event.WorldTick == WorldTick", proof)
         self.assertIn("Event.RelatedEntities.Contains(LocationId)", proof)
-        self.assertIn("MatchesDispatchLocationReport(Store, DispatchReceiptId, KnowledgeOwnerId", writer)
-        self.assertIn("Fact.SourceEventId = DispatchReceiptId", writer)
+        self.assertIn('Event.EventType == TEXT("dispatch.authored_resolved")', proof)
+        self.assertIn('TryGetStringField(TEXT("revealed_location_id"), Site) && Site == LocationId.ToString()', proof)
+        self.assertIn("ReportedLevel == static_cast<int32>(Level)", proof)
+        self.assertIn("MatchesLocationDiscoveryReceipt(Store, DiscoveryReceiptId, KnowledgeOwnerId", writer)
+        self.assertIn("Fact.SourceEventId = DiscoveryReceiptId", writer)
         self.assertIn("Fact.EvidenceWorldTick = WorldTick", writer)
         self.assertIn("if (Level <= PriorLevel) return true;", writer)
 

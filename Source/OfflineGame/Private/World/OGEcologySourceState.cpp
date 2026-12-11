@@ -1,4 +1,5 @@
 #include "World/OGEcologySourceState.h"
+#include "World/OGSharedWorldStateService.h"
 
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
@@ -278,7 +279,11 @@ bool FOGEcologySourceState::Survey(IOGWorldStore& Store, const FString& Original
     Fact.BeliefState = TEXT("confirmed");
     Fact.bHasEvidenceWorldTick = true;
     Fact.EvidenceWorldTick = Tick;
+    // Explicit, successfully witnessed inspection also observes this exact
+    // authored site. Do not mark the area explored or reveal nearby sites.
     if (!Store.AppendWorldEvent(Event, Error) || !Store.UpsertKnowledgeFact(Fact, Error) ||
+        !FOGSharedWorldStateService(Store).RecordLocationDiscovery(Ruler, Location,
+            EOGLocationKnowledgeLevel::Observed, Tick, Error, Event.EventId) ||
         !Store.CommitTransaction(Error)) return Rollback();
     return true;
 }

@@ -142,6 +142,12 @@ bool FOGCharacterProgressionService::LearnSkill(
 bool FOGCharacterProgressionService::ReadSkillStateAt(const FOGEntitySkillRecord& Skill, FName RequiredState,
     int64 Tick, bool& bMatches, FString& OutError) const
 {
+    return ReadSkillStateAt(Store,Skill,RequiredState,Tick,bMatches,OutError);
+}
+
+bool FOGCharacterProgressionService::ReadSkillStateAt(const IOGWorldStore& ReadStore,
+    const FOGEntitySkillRecord& Skill,FName RequiredState,int64 Tick,bool& bMatches,FString& OutError)
+{
     bMatches = false;
     if (Tick < 0 || Skill.LearnedWorldTick < 0 || RequiredState.IsNone())
     {
@@ -160,7 +166,7 @@ bool FOGCharacterProgressionService::ReadSkillStateAt(const FOGEntitySkillRecord
         // identify which of their sources changed state, so later known
         // evidence makes the earlier state indeterminate rather than failed.
         TArray<FOGSkillProvenanceRecord> Sources;
-        if (!Store.ListSkillProvenance(Skill.OwnerEntityId, Skill.SkillId, Sources, OutError)) return false;
+        if (!ReadStore.ListSkillProvenance(Skill.OwnerEntityId, Skill.SkillId, Sources, OutError)) return false;
         if (Sources.ContainsByPredicate([Tick](const auto& Source) { return Source.SourceWorldTick > Tick; }))
         {
             OutError = TEXT("Legacy technique state cannot precede its retained proficiency evidence.");

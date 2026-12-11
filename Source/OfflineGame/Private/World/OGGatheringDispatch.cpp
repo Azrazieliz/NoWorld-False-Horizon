@@ -207,7 +207,10 @@ bool SettleEcologyExtraction(IOGWorldStore& Store, const FOGDispatchRecord& Orde
     else if (Source.bRemoved) Unmet = TEXT("The source was depleted before the party arrived.");
     else if (!Rule || !MatchesEcologySite(*Rule, Plan.Ecology.OriginalId, Plan.Origin, Plan.Resource, Plan.Amount) ||
         Rule->RewardItem != Plan.Ecology.RewardItem || Rule->RewardContainerType != Plan.Ecology.CompartmentType)
-        Unmet = TEXT("The source's harvesting requirements have changed.");
+    {
+        Error = TEXT("Gathering cannot settle without the installed original ecology rule and exact reward contract.");
+        return false;
+    }
     else if (!Rule->ReadQualification(Store, Order.OwnerEntityId, Participant, Order.ResolveWorldTick, Unmet, Error)) return false;
 
     FOGEntityId Item, Compartment;

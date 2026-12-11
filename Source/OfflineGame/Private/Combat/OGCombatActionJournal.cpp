@@ -783,17 +783,31 @@ bool FOGCombatActionJournal::BuildWorldRuntimeEvent(const FOGTurnBattleState& Be
         Proof->SetStringField(TEXT("previous_phase_start_sequence_exact"),LexToString(W.PreviousPhaseStartSequence));
         Proof->SetStringField(TEXT("next_phase_start_sequence_exact"),LexToString(W.NextPhaseStartSequence));
         if (W.bRequestedByNamedSkillCompletion)
+        {
+            if (!W.RequestReceiptId.IsValid() || W.RequestFirstSequence<W.PreviousPhaseStartSequence ||
+                W.RequestFirstSequence>W.BossCompletionSequence)
+            { Error=TEXT("Authored phase request lacks its accepted completion receipt."); return false; }
             Proof->SetBoolField(TEXT("requested_by_named_skill_completion"),true);
+            Proof->SetStringField(TEXT("request_receipt_id"),W.RequestReceiptId.ToString());
+            Proof->SetStringField(TEXT("request_first_sequence_exact"),LexToString(W.RequestFirstSequence));
+        }
         Payload->SetObjectField(TEXT("phase_transition"),Proof);
         Related.AddUnique(W.BossUnitId);
     }
     if (Cause)
     {
-        if (!Cause->ActionId.IsValid() || !FindUnit(Before,Cause->SourceUnitId) || !Cause->SkillId.IsValid())
+        const auto* Source=FindUnit(Before,Cause->SourceUnitId);
+        if (!Cause->ActionId.IsValid() || !Source || !Cause->SkillId.IsValid())
         { Error=TEXT("World action cause has no actual admitted source."); return false; }
         Payload->SetStringField(TEXT("action_id"),Cause->ActionId.ToString());
         Payload->SetStringField(TEXT("source_unit_id"),Cause->SourceUnitId.ToString());
         Payload->SetStringField(TEXT("skill_id"),Cause->SkillId.ToString()); Related.AddUnique(Cause->SourceUnitId);
+        if (Operation==TEXT("combat.world_impact_resolved"))
+        {
+            Payload->SetStringField(TEXT("source_identity_id"),Source->IdentityId.ToString());
+            Payload->SetStringField(TEXT("source_version_id"),Source->SkillSet.CurrentForm.ToString());
+            Payload->SetStringField(TEXT("resolution_json"),Cause->ResolutionJson);
+        }
         TArray<TSharedPtr<FJsonValue>> Targets;
         for (const auto& Id:Cause->TargetUnitIds)
         { if (!FindUnit(Before,Id)) { Error=TEXT("World receipt target was not admitted."); return false; } Targets.Add(MakeShared<FJsonValueString>(Id.ToString())); Related.AddUnique(Id); }

@@ -70,8 +70,8 @@ bool ReadRestorationOutcome(IOGWorldStore& Store, const FOGProjectRecord& Projec
     FString RuleError;
     if (!Rule || !Rule->ValidateDefinition(RuleError) || Rule->SurveySites.FindRef(Restoration.DestinationSourceId) != Destination.Location)
     {
-        Unmet = TEXT("The destination's original ecology rule is unavailable.");
-        return true;
+        Error = TEXT("Project restoration cannot settle without the installed original ecology rule and exact source binding.");
+        return false;
     }
 
     if (Restoration.Cause == EOGEcologyRestorationCause::PreservedStock)

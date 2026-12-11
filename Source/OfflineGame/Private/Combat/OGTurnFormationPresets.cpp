@@ -335,7 +335,7 @@ bool FOGTurnFormationPresets::SaveCommandSlots(IOGWorldStore& Store, const FOGEn
         if (Id.IsEmpty()) continue;
         const auto* Command = Library ? Cast<UOGRulerTurnCommand>(Library->Resolve(UOGRulerTurnCommand::SystemId(), Id)) : nullptr;
         bool bKnown = false;
-        if (!Command || !Command->ValidateDefinition(Error) || !Command->IsKnownTo(Store, Ruler, bKnown, Error) || !bKnown)
+        if (!Command || !Command->ValidateDefinition(Error) || !Command->IsKnownTo(Store,Ruler,Tick,bKnown,Error) || !bKnown)
         {
             if (Error.IsEmpty()) Error = TEXT("An equipped Ruler Command is no longer available.");
             return Rollback();

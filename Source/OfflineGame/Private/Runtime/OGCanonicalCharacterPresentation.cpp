@@ -279,8 +279,16 @@ void UOGCanonicalCharacterPresentation::ApplyBinding(const FOGCharacterVisualBin
         const FString Key = RootedRef.PackageId.ToString() + TEXT("|") + RootedRef.AssetPath.ToString();
         if (const auto* Existing = CachedVisualAssets.Find(Key); Existing && Existing->Object.IsValid())
         {
+            UObject* Cached=Existing->Object.Get();
+            FString Reason;
+            if (!Assets.ValidateResident(RootedRef,Cached,Reason))
+            {
+                if (!AssetStatus.IsEmpty()) AssetStatus += TEXT("; ");
+                AssetStatus += Reason;
+                return nullptr;
+            }
             OutKey = Key;
-            return Existing->Object.Get();
+            return Cached;
         }
         if (const auto* Expired = CachedVisualAssets.Find(Key))
         {

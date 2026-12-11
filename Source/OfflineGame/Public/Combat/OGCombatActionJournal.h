@@ -14,6 +14,8 @@ struct FOGCombatPhaseTransitionWitness
     int64 PreviousPhaseStartSequence=-1;
     int64 NextPhaseStartSequence=-1;
     bool bRequestedByNamedSkillCompletion=false;
+    FOGEntityId RequestReceiptId;
+    int64 RequestFirstSequence=-1;
 };
 
 /**

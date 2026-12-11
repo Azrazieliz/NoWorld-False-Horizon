@@ -91,7 +91,8 @@ bool CheckObservedMoveReceipt(const IOGWorldStore& Store,const FOGEntityId& Rule
     bool Found=false;
     FOGWorldEvent Receipt;
     if (!Store.TryReadWorldEvent(Fact.SourceEventId,Found,Receipt,Error)) return false;
-    if (!Found || Receipt.EventType!=TEXT("combat.turn_action_resolved") || Receipt.PrimaryEntity!=Ruler ||
+    const bool bWorldContact=Receipt.EventType==TEXT("combat.world_impact_resolved");
+    if (!Found || (!bWorldContact && Receipt.EventType!=TEXT("combat.turn_action_resolved")) || Receipt.PrimaryEntity!=Ruler ||
         Receipt.WorldTick!=Fact.UpdatedWorldTick || !Receipt.RelatedEntities.Contains(Fact.SourceEntityId)) return true;
 
     TSharedPtr<FJsonObject> Payload;
@@ -102,8 +103,20 @@ bool CheckObservedMoveReceipt(const IOGWorldStore& Store,const FOGEntityId& Rule
         !Payload->TryGetStringField(TEXT("resolution_json"),Resolution)) return true;
     // Older exact action receipts carry source and move choice but not separate
     // identity/version fields; their typed observed fact retains that scope.
-    const bool bHasNewScope=Payload->HasField(TEXT("source_identity_id")) || Payload->HasField(TEXT("source_version_id"));
+    const bool bHasNewScope=bWorldContact || Payload->HasField(TEXT("source_identity_id")) || Payload->HasField(TEXT("source_version_id"));
     if (bHasNewScope && !ReadMoveScope(*Payload,Source,TEXT("source_identity_id"),TEXT("source_version_id"))) return true;
+    if (bWorldContact)
+    {
+        FString TargetText; FGuid TargetId;
+        const TArray<TSharedPtr<FJsonValue>>* Targets=nullptr;
+        if (!Value->TryGetStringField(TEXT("observed_target_id"),TargetText) ||
+            !FGuid::Parse(TargetText,TargetId) || !TargetId.IsValid() ||
+            !Receipt.RelatedEntities.Contains(FOGEntityId(TargetId)) ||
+            !Payload->TryGetArrayField(TEXT("target_unit_ids"),Targets) || !Targets ||
+            !Targets->ContainsByPredicate([&](const auto& Entry)
+                { return Entry && Entry->Type==EJson::String && Entry->AsString()==TargetText; }))
+            return true;
+    }
     FName WitnessBranch,WitnessMode;
     Proven=ReadMoveChoice(Resolution,WitnessBranch,WitnessMode) && WitnessBranch==Move.Branch && WitnessMode==Move.Mode;
     return true;
@@ -123,13 +136,14 @@ bool OGCombatIntentKnowledge::RecordObservedAction(IOGWorldStore& Store, const F
     if (!IsPlayerOwned(Store, Ruler, Source->UnitEntityId, bOwned, Error)) return false;
     if (bOwned) return true;
 
+    FOGEntityId ObservedTarget;
     bool bObserved = false;
     for (const FOGEntityId& TargetId : Action.TargetUnitIds)
     {
         const auto* Target = Before.Units.FindByPredicate([&](const auto& Unit) { return Unit.UnitEntityId == TargetId; });
         if (!Target || !Target->IsLivingFieldTarget() || Target->TeamIndex == Source->TeamIndex) continue;
         if (!IsPlayerOwned(Store, Ruler, TargetId, bObserved, Error)) return false;
-        if (bObserved) break;
+        if (bObserved) { ObservedTarget=TargetId; break; }
     }
     if (!bObserved) return true;
 
@@ -148,6 +162,8 @@ bool OGCombatIntentKnowledge::RecordObservedAction(IOGWorldStore& Store, const F
     Value->SetStringField(TEXT("ability_id"), Action.SkillId.ToString());
     Value->SetStringField(TEXT("branch"), Move.Branch.IsNone() ? FString() : Move.Branch.ToString());
     Value->SetStringField(TEXT("mode"), Move.Mode.IsNone() ? FString() : Move.Mode.ToString());
+    if (Event.EventType==TEXT("combat.world_impact_resolved"))
+        Value->SetStringField(TEXT("observed_target_id"),ObservedTarget.ToString());
     if (!FJsonSerializer::Serialize(Value, TJsonWriterFactory<>::Create(&Fact.ValueJson)))
     {
         Error = TEXT("Could not record the observed move.");

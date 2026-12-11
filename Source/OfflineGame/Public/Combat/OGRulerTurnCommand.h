@@ -62,7 +62,7 @@ public:
     void CollectRecipientStackEffects(TArray<FOGDefinitionReference>& Out) const;
     bool TryReadClockAdmission(const struct FOGTurnBattleState& State, int32& NextUses,
         int64& NextReadyAt, FString& Reason) const;
-    bool IsKnownTo(const IOGWorldStore& Store, const FOGEntityId& Ruler, bool& bKnown, FString& Error) const;
+    bool IsKnownTo(const IOGWorldStore& Store, const FOGEntityId& Ruler,int64 WorldTick,bool& bKnown,FString& Error) const;
 };
 
 struct OFFLINEGAME_API FOGRulerTurnCommandView

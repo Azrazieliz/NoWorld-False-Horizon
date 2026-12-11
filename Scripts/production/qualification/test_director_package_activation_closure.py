@@ -28,7 +28,8 @@ class DirectorPackageActivationClosureTests(unittest.TestCase):
     def test_existing_live_producers_supply_clock(self):
         core = (SOURCE / "Runtime/OGGameCoreSubsystem.cpp").read_text()
         world = (SOURCE / "World/OGPackagedWorldSubsystem.cpp").read_text()
-        self.assertIn("Acquire(Package.PackageId,Lease,Failure,GetCanonicalWorldTick())", core)
+        self.assertIn("Acquire(Package.PackageId,Lease,Failure,RecoveryTick)", core)
+        self.assertIn("const int64 RecoveryTick = CanonicalClock ? CanonicalClock->GetCanonicalWorldTick() : -1;", core)
         self.assertIn("Acquire(Id,Lease,Error,GetCanonicalWorldTick())", core)
         self.assertIn("Acquire(Selected.PackageId,NewLease,Error,WorldTick)", world)
 

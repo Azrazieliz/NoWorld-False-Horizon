@@ -689,6 +689,48 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
                     !(*Proof)->TryGetBoolField(TEXT("requested_by_named_skill_completion"),Requested) ||
                     !Requested || !Edge->bRequestOnNamedSkillCompletion)
                     return InvalidPhase();
+                // Earlier opt-in builds wrote only the validated trigger kind.
+                if ((*Proof)->HasField(TEXT("request_receipt_id")) || (*Proof)->HasField(TEXT("request_first_sequence_exact")))
+                {
+                    FOGEntityId RequestedReceipt,PreviousReceipt;
+                    FString FirstText; int64 First=-1;
+                    FOGWorldEvent Parent;
+                    if (!ReadEncounterRecoveryId(**Proof,TEXT("request_receipt_id"),RequestedReceipt) ||
+                        !ReadEncounterRecoveryId(*Payload,TEXT("previous_combat_receipt_id"),PreviousReceipt) ||
+                        RequestedReceipt!=PreviousReceipt ||
+                        !(*Proof)->TryGetStringField(TEXT("request_first_sequence_exact"),FirstText) ||
+                        !LexTryParseString(First,*FirstText) || FirstText!=LexToString(First) ||
+                        First<PreviousPhase || First>Completion ||
+                        !ReadVerifiedEncounterCheckpointReceipt(*WorldStore,Ruler,BattleId,RequestedReceipt,
+                            Committed.WorldTick,EOGTurnBattleStatus::Running,Parent,Error)) return InvalidPhase();
+                    TSharedPtr<FJsonObject> ParentPayload;
+                    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Parent.PayloadJson),ParentPayload) ||
+                        !ParentPayload) return InvalidPhase();
+                    if (Edge->From==EOGCombatExecutionMode::Turn)
+                    {
+                        FOGEntityId Source; FString Skill;
+                        if (Parent.EventType!=TEXT("combat.turn_action_resolved") ||
+                            !ReadEncounterRecoveryId(*ParentPayload,TEXT("source_unit_id"),Source) ||
+                            !ParentPayload->TryGetStringField(TEXT("skill_id"),Skill) || Source!=BossId || Skill!=SkillText)
+                            return InvalidPhase();
+                    }
+                    else
+                    {
+                        const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+                        if (!Parent.EventType.ToString().StartsWith(TEXT("combat.world_")) ||
+                            !ParentPayload->TryGetArrayField(TEXT("world_cast_terminals"),Rows) || !Rows ||
+                            !Rows->ContainsByPredicate([&](const auto& Value)
+                            {
+                                const auto Row=Value && Value->Type==EJson::Object?Value->AsObject():TSharedPtr<FJsonObject>();
+                                FOGEntityId Source; FString Skill,Sequence; bool Completed=false;
+                                return Row && Row->TryGetBoolField(TEXT("world_action_complete"),Completed) && Completed &&
+                                    ReadEncounterRecoveryId(*Row,TEXT("source_id"),Source) &&
+                                    Row->TryGetStringField(TEXT("skill_id"),Skill) &&
+                                    Row->TryGetStringField(TEXT("sequence_exact"),Sequence) &&
+                                    Source==BossId && Skill==SkillText && Sequence==CompletionText;
+                            })) return InvalidPhase();
+                    }
+                }
             }
             // The live edge cannot choose between two copies with the exact
             // authored Identity and Version, even if only one has a receipt.

@@ -167,6 +167,30 @@ bool FOGOptionalAssetRuntime::ActivateAndLoad(const FOGOptionalAssetReference& R
     return true;
 }
 
+bool FOGOptionalAssetRuntime::ValidateResident(const FOGOptionalAssetReference& Ref,UObject* Asset,FString& Reason) const
+{
+    Reason.Reset();
+    if (!IsInGameThread() || !IsValid(Asset) || !Ref.AssetPath.IsValid() || FSoftObjectPath(Asset)!=Ref.AssetPath)
+    { Reason=TEXT("Cached optional presentation requires the exact resident object."); return false; }
+    const auto* Resident=ResidentAssets.Find(Ref.AssetPath);
+    const auto* PathLeases=Leases.Find(Ref.AssetPath);
+    const auto* Match=PathLeases?PathLeases->FindByPredicate(
+        [&](const FAssetLease& Lease) { return Lease.PackageId==Ref.PackageId; }):nullptr;
+    if (!Resident || Resident->Get()!=Asset || !Match)
+    { Reason=TEXT("Cached optional presentation has no matching retained asset lease."); return false; }
+    if (ContainerHost)
+    {
+        if (!Match->ContainerLease.IsValid())
+        { Reason=TEXT("Cached optional presentation lost its verified container lease."); return false; }
+        return ContainerHost->ValidateAssetAccess(Match->ContainerLease,Ref.AssetPath,Reason);
+    }
+    // A standalone loader can only create embedded leases; enforce that
+    // invariant also on reuse instead of treating optional paths as base.
+    if (Match->ContainerLease.IsValid() || UOGDefinitionLibrary::IsOptionalBundlePath(Ref.AssetPath.GetLongPackageName()))
+    { Reason=TEXT("Cached optional presentation requires native ownership authority."); return false; }
+    return true;
+}
+
 void FOGOptionalAssetRuntime::Release(const FOGOptionalAssetReference& Ref)
 {
     if (!IsInGameThread()) { UE_LOG(LogTemp,Error,TEXT("Optional asset release requires the game thread.")); return; }

@@ -13,6 +13,7 @@
 #include "Misc/ScopeExit.h"
 #include "UObject/StrongObjectPtr.h"
 #include "Combat/OGTurnFormationPresets.h"
+#include "Combat/OGRulerTurnCommand.h"
 #include "Progression/OGHigherOrderProgressionService.h"
 #include "Progression/OGRankService.h"
 
@@ -105,6 +106,44 @@ bool SetMaxReinforced(
         State,
         Error);
 }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGRulerAuthoredTechniqueObservationTest,
+    "OfflineGame.Progression.RulerCommand.ExactTechniqueObservation",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FOGRulerAuthoredTechniqueObservationTest::RunTest(const FString&)
+{
+    const FString Root=MakeProgressionTestDirectory();
+    IFileManager::Get().MakeDirectory(*Root,true);
+    FOGSQLiteWorldStore Store;
+    ON_SCOPE_EXIT { Store.Close(); IFileManager::Get().DeleteDirectory(*Root,false,true); };
+    FString Error;
+    const FOGEntityId Owner=FOGEntityId::NewId(), Other=FOGEntityId::NewId();
+    if (!Store.Open(Root/TEXT("world.sqlite"),Error) || !PersistProgressionEntity(Store,Owner,TEXT("ruler"),Error) ||
+        !PersistProgressionEntity(Store,Other,TEXT("ruler"),Error)) return false;
+    FOGEntitySkillRecord Skill; Skill.OwnerEntityId=Owner;
+    Skill.SkillId=FOGContentId(TEXT("test:skill.ruler_command")); Skill.LearnedWorldTick=10;
+    FOGSkillProvenanceRecord Proof; Proof.OwnerEntityId=Owner; Proof.SkillId=Skill.SkillId;
+    Proof.SourceKind=TEXT("authored_lesson"); Proof.SourceContentOrEntityId=TEXT("test:lesson.ruler_command");
+    Proof.SourceWorldTick=10;
+    FOGCharacterProgressionService Progression(Store);
+    if (!Progression.LearnSkill(Skill,{Proof},Error)) return false;
+    Skill.CurrentState=TEXT("sealed"); Proof.SourceContentOrEntityId=TEXT("test:lesson.ruler_command_seal"); Proof.SourceWorldTick=11;
+    if (!Progression.LearnSkill(Skill,{Proof},Error)) return false;
+    Skill.CurrentState=TEXT("learned"); Proof.SourceContentOrEntityId=TEXT("test:lesson.ruler_command_restore"); Proof.SourceWorldTick=12;
+    if (!Progression.LearnSkill(Skill,{Proof},Error)) return false;
+    TStrongObjectPtr<UOGRulerTurnCommand> Command(NewObject<UOGRulerTurnCommand>());
+    Command->RequiredRulerSkill=Skill.SkillId; Command->RequiredSkillState=TEXT("learned");
+    bool Known=false;
+    TestFalse(TEXT("Current restored state cannot pass an earlier command deadline"),
+        Command->IsKnownTo(Store,Owner,11,Known,Error));
+    TestFalse(TEXT("Earlier command did not obtain knowledge"),Known);
+    TestTrue(TEXT("Exact restoration tick admits this command for its real Ruler"),
+        Command->IsKnownTo(Store,Owner,12,Known,Error) && Known);
+    TestTrue(TEXT("Another Ruler cannot borrow the observed technique"),
+        Command->IsKnownTo(Store,Other,12,Known,Error) && !Known);
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
