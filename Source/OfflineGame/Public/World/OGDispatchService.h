@@ -13,6 +13,9 @@ public:
     {
     }
 
+    /** Stable identifier of the existing authored World plan and clock resolver. */
+    static FName AuthoredResolverKey();
+
     bool StartDispatch(
         const FOGEntityId& OwnerEntityId,
         const FOGEntityId& TargetEntityId,
@@ -70,5 +73,13 @@ public:
         FString& OutError);
 
 private:
+    friend class FOGGatheringDispatch;
+    bool StartDispatchWithAuthority(const FOGEntityId& OwnerEntityId,const FOGEntityId& TargetEntityId,
+        EOGDispatchType Type,const TArray<FOGEntityId>& ParticipantEntityIds,int64 StartWorldTick,
+        int64 ResolveWorldTick,int32 RiskBps,int32 RiskToleranceBps,const FString& AbortPolicyJson,
+        const TArray<FOGDispatchObjectiveRecord>& Objectives,const TArray<FOGDispatchConstraintRecord>& Constraints,
+        int64 ResolutionSeed,bool bAuthoredOwner,FOGEntityId& OutDispatchId,FString& OutError);
+    bool ResolveDispatchWithAuthority(const FOGEntityId& DispatchId,int64 CurrentWorldTick,
+        const FOGDispatchResolver& Resolver,bool bAuthoredOwner,FOGDispatchRecord& OutDispatch,FString& OutError);
     IOGWorldStore& Store;
 };

@@ -18,8 +18,30 @@ class SemanticMemoryAuthorityTests(unittest.TestCase):
         self.db.execute("""CREATE TABLE semantic_memories(memory_entity_id TEXT PRIMARY KEY, owner_entity_id TEXT,
             subject_entity_id TEXT, source_event_id TEXT, memory_type_content_id TEXT, salience_bps INTEGER, state_json TEXT)""")
 
-    def record(self, owner, event):
-        return self.db.execute(self.sql, ("memory", owner, None, event, "memory:kind", 4000, "{}")).rowcount
+        self.db.execute("CREATE TABLE world_events(event_id TEXT PRIMARY KEY, world_tick)")
+        self.db.executemany("INSERT INTO world_events VALUES (?,?)",
+                            (("new evidence", 2), ("foreign", 3), ("older", 1), ("future", 12),
+                             ("fractional", 2.5), ("negative", -1)))
+        self.db.execute("CREATE TABLE entities(id TEXT PRIMARY KEY, revision INTEGER, created_world_tick)")
+        self.db.execute("INSERT INTO entities VALUES ('memory',0,0),('unrelated',0,0)")
+
+    def record(self, owner, event, tick=6):
+        return self.db.execute(self.sql, ("memory", owner, None, event, "memory:kind", 4000, "{}", tick)).rowcount
+
+    def test_existing_memory_cannot_be_rebound_to_old_or_future_evidence(self):
+        for event in ("future", "negative", "fractional", "unavailable"):
+            self.assertEqual(self.record("owner", event), 0)
+        self.assertEqual(self.record("owner", "new evidence"), 1)
+        for event in (None, "older", "future", "negative", "fractional", "unavailable"):
+            self.assertEqual(self.record("owner", event), 0)
+        self.assertEqual(self.record("owner", "new evidence"), 1)
+        self.assertEqual(self.record("owner", "foreign"), 1)
+        self.assertEqual(self.db.execute("SELECT source_event_id FROM semantic_memories").fetchone(), ("foreign",))
+
+    def test_memory_mutation_cannot_predate_creation(self):
+        self.db.execute("UPDATE entities SET created_world_tick=4 WHERE id='memory'")
+        self.assertEqual(self.record("owner", None, 3), 0)
+        self.assertEqual(self.record("owner", None, 4), 1)
 
     def test_existing_memory_cannot_be_reassigned_but_owner_can_refresh_evidence(self):
         self.assertEqual(self.record("owner", None), 1)
@@ -41,8 +63,6 @@ class SemanticMemoryAuthorityTests(unittest.TestCase):
         self.assertNotIn("bOwnTransaction", writer)
 
     def test_outer_can_commit_unrelated_work_after_rejected_reassignment(self):
-        self.db.execute("CREATE TABLE entities(id TEXT PRIMARY KEY, revision INTEGER)")
-        self.db.execute("INSERT INTO entities VALUES ('memory',0),('unrelated',0)")
         self.assertEqual(self.record("owner", None), 1)
         self.db.commit()
         self.db.execute("BEGIN")

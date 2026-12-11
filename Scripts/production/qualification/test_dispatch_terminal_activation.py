@@ -19,7 +19,7 @@ class DispatchTerminalActivationTests(unittest.TestCase):
         self.assertIn("Activation[0].PrimaryEntity!=Current.ScheduleId", fence)
         self.assertIn("Activation[0].WorldTick<Current.ScheduledStartWorldTick || Activation[0].WorldTick>Tick", fence)
         self.assertIn("ActivatedContent!=Current.ContentId.ToString()", fence)
-        self.assertLess(src.index("world_director.activated"), src.index("ResolveDispatchWithPolicy("))
+        self.assertLess(src.index("world_director.activated"), src.index("ResolveDispatchWithAuthority("))
 
 
 if __name__ == "__main__":

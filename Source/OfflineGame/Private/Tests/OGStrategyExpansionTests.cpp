@@ -205,6 +205,13 @@ bool FOGDispatchObjectiveFidelityTest::RunTest(
             DispatchId,
             Error));
 
+    FOGEntityId UnsafeAuthoredId;
+    const FString OwnedSchema=FString::Printf(TEXT("{\"schema\":\"%s\"}"),*FOGDispatchService::AuthoredResolverKey().ToString());
+    TestFalse(TEXT("Generic issuance cannot create a specialized order without its World deadline"),
+        Service.StartDispatch(OwnerId,RescueTargetId,EOGDispatchType::Support,{ParticipantId},
+            10,20,2500,3000,OwnedSchema,{Rescue},{NoAbandonment},777,UnsafeAuthoredId,Error));
+    TestFalse(TEXT("Rejected generic issuance returns no order"),UnsafeAuthoredId.IsValid());
+
     FOGDispatchRecord Resolved;
     TestFalse(
         TEXT("Simple success/failure finalizer cannot bypass normalized mission policy"),

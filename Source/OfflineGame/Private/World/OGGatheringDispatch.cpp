@@ -15,7 +15,7 @@
 
 namespace
 {
-const FName ResolverKey(TEXT("noworld.gathering_dispatch.v1"));
+const FName ResolverKey=FOGDispatchService::AuthoredResolverKey();
 const FName StartedEvent(TEXT("dispatch.gathering_started"));
 const FName ResolvedEvent(TEXT("dispatch.gathering_resolved"));
 const FName AuthoredStartedEvent(TEXT("dispatch.authored_started"));
@@ -514,9 +514,9 @@ bool FOGGatheringDispatch::Start(const FOGGatheringDispatchQuote& Quote,const FO
     FOGEntityId DispatchId;
     const int64 Due=Tick+Fresh.Duration;
     const int64 Seed=static_cast<int64>(GetTypeHash(Request));
-    if (!FOGDispatchService(Store).StartDispatch(Fresh.RulerId,Fresh.TargetLocationId,Fresh.Type,
+    if (!FOGDispatchService(Store).StartDispatchWithAuthority(Fresh.RulerId,Fresh.TargetLocationId,Fresh.Type,
         Fresh.ParticipantIds,Tick,Due,Fresh.Risk,Fresh.RiskTolerance,Serialize(Plan),Fresh.Objectives,
-        Fresh.Constraints,Seed,DispatchId,Error)) return Rollback();
+        Fresh.Constraints,Seed,true,DispatchId,Error)) return Rollback();
 
     auto Provenance=MakeShared<FJsonObject>();
     Provenance->SetStringField(TEXT("audit_reason"),TEXT("Resolve the authored dispatch at its saved deadline."));
@@ -684,7 +684,7 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
         Result.ResultJson=Serialize(Json);
         return true;
     };
-    if (!FOGDispatchService(Store).ResolveDispatchWithPolicy(Id,Tick,Resolver,Settled,Error)) return Rollback();
+    if (!FOGDispatchService(Store).ResolveDispatchWithAuthority(Id,Tick,Resolver,true,Settled,Error)) return Rollback();
     FOGWorldEvent Receipt; Receipt.EventId=Current.ScheduleId; Receipt.EventType=bGathering?ResolvedEvent:AuthoredResolvedEvent;
     Receipt.WorldTick=Tick; Receipt.PrimaryEntity=Order.OwnerEntityId; Receipt.RelatedEntities={Id};
     for (const auto& Participant:Order.ParticipantEntityIds) Receipt.RelatedEntities.AddUnique(Participant);

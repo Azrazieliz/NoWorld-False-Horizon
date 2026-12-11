@@ -6,8 +6,18 @@
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 
+FName FOGDispatchService::AuthoredResolverKey() { return TEXT("noworld.gathering_dispatch.v1"); }
+
 namespace
 {
+bool IsOwnedAuthoredDispatchPolicy(const FString& Text)
+{
+    TSharedPtr<FJsonObject> Policy;
+    FString Schema;
+    return FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text),Policy) && Policy &&
+        Policy->TryGetStringField(TEXT("schema"),Schema) && FName(*Schema)==FOGDispatchService::AuthoredResolverKey();
+}
+
 TSharedRef<FJsonObject> EncodeAdmittedDispatchPolicy(const FOGDispatchRecord& Dispatch,
     const TArray<FOGDispatchObjectiveRecord>& Objectives,const TArray<FOGDispatchConstraintRecord>& Constraints)
 {
@@ -102,9 +112,24 @@ bool FOGDispatchService::StartDispatch(
     FOGEntityId& OutDispatchId,
     FString& OutError)
 {
+    return StartDispatchWithAuthority(OwnerEntityId,TargetEntityId,Type,ParticipantEntityIds,StartWorldTick,
+        ResolveWorldTick,RiskBps,RiskToleranceBps,AbortPolicyJson,Objectives,Constraints,
+        ResolutionSeed,false,OutDispatchId,OutError);
+}
+
+bool FOGDispatchService::StartDispatchWithAuthority(const FOGEntityId& OwnerEntityId,const FOGEntityId& TargetEntityId,
+    EOGDispatchType Type,const TArray<FOGEntityId>& ParticipantEntityIds,int64 StartWorldTick,int64 ResolveWorldTick,
+    int32 RiskBps,int32 RiskToleranceBps,const FString& AbortPolicyJson,const TArray<FOGDispatchObjectiveRecord>& Objectives,
+    const TArray<FOGDispatchConstraintRecord>& Constraints,int64 ResolutionSeed,bool bAuthoredOwner,
+    FOGEntityId& OutDispatchId,FString& OutError)
+{
     OutDispatchId =
         FOGEntityId();
     OutError.Reset();
+
+    if (IsOwnedAuthoredDispatchPolicy(AbortPolicyJson)!=bAuthoredOwner ||
+        (bAuthoredOwner && !Store.IsWriteTransactionActive()))
+    { OutError=TEXT("Authored Dispatch issuance requires its owning World order and deadline transaction."); return false; }
 
     if (!OwnerEntityId.IsValid() ||
         ResolveWorldTick <
@@ -314,6 +339,12 @@ bool FOGDispatchService::ResolveDispatchWithPolicy(
     FOGDispatchRecord& OutDispatch,
     FString& OutError)
 {
+    return ResolveDispatchWithAuthority(DispatchId,CurrentWorldTick,Resolver,false,OutDispatch,OutError);
+}
+
+bool FOGDispatchService::ResolveDispatchWithAuthority(const FOGEntityId& DispatchId,int64 CurrentWorldTick,
+    const FOGDispatchResolver& Resolver,bool bAuthoredOwner,FOGDispatchRecord& OutDispatch,FString& OutError)
+{
     OutDispatch =
         FOGDispatchRecord();
     OutError.Reset();
@@ -326,6 +357,9 @@ bool FOGDispatchService::ResolveDispatchWithPolicy(
             TEXT("Dispatch resolution request is invalid.");
         return false;
     }
+
+    if (bAuthoredOwner && !Store.IsWriteTransactionActive())
+    { OutError=TEXT("Authored Dispatch resolution requires its owning World settlement transaction."); return false; }
 
     // A resolver can apply actual World changes (stock, ecology, etc.). Its
     // authoritative inputs, outcome row and audit evidence must settle together.
@@ -362,6 +396,9 @@ bool FOGDispatchService::ResolveDispatchWithPolicy(
             TEXT("Dispatch does not exist.");
         return false;
     }
+
+    if (IsOwnedAuthoredDispatchPolicy(OutDispatch.AbortPolicyJson)!=bAuthoredOwner)
+    { OutError=TEXT("This Dispatch belongs to its original authored World resolver."); return false; }
 
     if (OutDispatch.Status !=
         EOGDispatchStatus::Active)

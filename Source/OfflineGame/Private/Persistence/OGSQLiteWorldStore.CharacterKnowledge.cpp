@@ -193,7 +193,7 @@ bool FOGSQLiteWorldStore::UpsertSemanticMemory(
 {
     OutError.Reset();
 
-    if (!Memory.MemoryId.IsValid() ||
+    if (CreatedWorldTick < 0 || !Memory.MemoryId.IsValid() ||
         !Memory.OwnerEntityId.IsValid() ||
         !Memory.MemoryTypeId.IsValid() ||
         Memory.SalienceBps < 0 ||
@@ -242,12 +242,20 @@ bool FOGSQLiteWorldStore::UpsertSemanticMemory(
         "INSERT INTO semantic_memories("
         "memory_entity_id, owner_entity_id, subject_entity_id, source_event_id, "
         "memory_type_content_id, salience_bps, state_json"
-        ") VALUES(?, ?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 "
+        "WHERE EXISTS (SELECT 1 FROM entities WHERE id = ?1 "
+        "AND typeof(created_world_tick) = 'integer' AND created_world_tick BETWEEN 0 AND ?8) "
+        "AND (?4 IS NULL OR EXISTS (SELECT 1 FROM world_events WHERE event_id = ?4 "
+        "AND typeof(world_tick) = 'integer' AND world_tick BETWEEN 0 AND ?8)) "
         "ON CONFLICT(memory_entity_id) DO UPDATE SET "
         "subject_entity_id = excluded.subject_entity_id, "
         "source_event_id = excluded.source_event_id, memory_type_content_id = excluded.memory_type_content_id, "
         "salience_bps = excluded.salience_bps, state_json = excluded.state_json "
-        "WHERE semantic_memories.owner_entity_id = excluded.owner_entity_id;";
+        "WHERE semantic_memories.owner_entity_id = excluded.owner_entity_id "
+        "AND (semantic_memories.source_event_id IS NULL OR EXISTS ("
+        "SELECT 1 FROM world_events previous JOIN world_events incoming ON incoming.event_id = excluded.source_event_id "
+        "WHERE previous.event_id = semantic_memories.source_event_id "
+        "AND typeof(previous.world_tick) = 'integer' AND previous.world_tick BETWEEN 0 AND incoming.world_tick));";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -262,6 +270,7 @@ bool FOGSQLiteWorldStore::UpsertSemanticMemory(
         BindCharacterText(Statement, 5, Memory.MemoryTypeId.ToString()) &&
         sqlite3_bind_int(Statement, 6, Memory.SalienceBps) == SQLITE_OK &&
         BindCharacterText(Statement, 7, Memory.StateJson.IsEmpty() ? TEXT("{}") : Memory.StateJson) &&
+        sqlite3_bind_int64(Statement, 8, CreatedWorldTick) == SQLITE_OK &&
         sqlite3_step(Statement) == SQLITE_DONE;
 
     const FString SqlError = bSucceeded ? FString() : LastError(TEXT("Upsert semantic memory"));
@@ -274,7 +283,7 @@ bool FOGSQLiteWorldStore::UpsertSemanticMemory(
     }
 
     if (!bApplied)
-        return Fail(TEXT("Semantic memory cannot be reassigned to another owner."));
+        return Fail(TEXT("Semantic memory requires the same owner and causal evidence without erasing retained provenance."));
     if (!CommitTransaction(OutError))
         return Fail(FString(OutError));
     return true;
