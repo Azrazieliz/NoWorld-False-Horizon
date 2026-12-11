@@ -333,7 +333,7 @@ private:
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> ActiveEncounterDefinitionConsumers;
     FOGCombatSourceCapabilityResolver MakeCanonicalCombatCapabilityResolver();
     FOGCombatCanonicalOperationExecutor MakeCanonicalCombatOperationExecutor();
-    bool AttachCanonicalOperationReceipts(const FOGTurnBattle& Candidate,int64 FirstSequence,FOGWorldEvent& Event,FString& Error) const;
+    bool AttachCanonicalCombatEvidence(const FOGTurnBattle& Candidate,int64 FirstSequence,FOGWorldEvent& Event,FString& Error) const;
     bool ValidateCanonicalEncounterParticipants(const FOGTurnBattleState& State,
         const FOGEntityId& Ruler,FString& Error) const;
     bool ReconcileOwnedActionBaseline(FOGTurnBattle& Candidate,FString& Error) const;

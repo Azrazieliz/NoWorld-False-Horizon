@@ -27,6 +27,15 @@ bool FOGSQLiteWorldStore::UpsertCharacterManifestation(
     int64 CreatedWorldTick,
     FString& OutError)
 {
+    return UpsertCharacterManifestationRow(Manifestation, CreatedWorldTick, false, OutError);
+}
+
+bool FOGSQLiteWorldStore::UpsertCharacterManifestationRow(
+    const FOGCharacterManifestationRecord& Manifestation,
+    int64 CreatedWorldTick,
+    bool bReconstructLegacyAcquisition,
+    FString& OutError)
+{
     OutError.Reset();
 
     if (!Manifestation.ManifestationId.IsValid() ||
@@ -128,7 +137,11 @@ bool FOGSQLiteWorldStore::UpsertCharacterManifestation(
         "lifecycle_state = excluded.lifecycle_state, "
         "build_label = excluded.build_label "
         "WHERE character_manifestations.world_mode_anchor_territory_id IS excluded.world_mode_anchor_territory_id "
-        "AND character_manifestations.world_mode_anchor_tick IS excluded.world_mode_anchor_tick;";
+        "AND character_manifestations.world_mode_anchor_tick IS excluded.world_mode_anchor_tick "
+        "AND (?15 = 1 OR ("
+        "character_manifestations.acquisition_world_tick IS excluded.acquisition_world_tick "
+        "AND character_manifestations.acquisition_ordinal IS excluded.acquisition_ordinal "
+        "AND character_manifestations.origin_pull_event_id IS excluded.origin_pull_event_id));";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -183,12 +196,13 @@ bool FOGSQLiteWorldStore::UpsertCharacterManifestation(
         BindStoreText(
             Statement,
             14,
-            Manifestation.BuildLabel);
+            Manifestation.BuildLabel) &&
+        sqlite3_bind_int(Statement, 15, bReconstructLegacyAcquisition ? 1 : 0) == SQLITE_OK;
 
     const bool bStepped = bBound && sqlite3_step(Statement) == SQLITE_DONE;
     const bool bSucceeded = bStepped && sqlite3_changes(Database) == 1;
     const FString SqlError = bSucceeded ? FString() :
-        (bStepped ? TEXT("World Mode anchor evidence cannot be changed through a Manifestation update.") :
+        (bStepped ? TEXT("Acquisition or first World Mode anchor evidence cannot be changed through a Manifestation update.") :
             LastError(TEXT("Upsert Character Manifestation")));
     sqlite3_finalize(Statement);
 

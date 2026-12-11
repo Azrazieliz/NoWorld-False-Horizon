@@ -120,13 +120,23 @@ FString FOGTurnBattle::DescribeNativeEffects(const FOGEntityId& UnitId) const
     return FString::Join(Labels,TEXT(" / "));
 }
 void FOGTurnBattle::RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntityId& Source,
-    const FOGEntityId& Target,const FOGContentId& Skill,const FOGNativeEffectInstance& Instance,const TCHAR* Reason)
+    const FOGEntityId& Target,const FOGContentId& Skill,const FOGNativeEffectInstance& Instance,const TCHAR* Reason,
+    const FOGEntityId* ApplicationAction,int32 OperationIndex,int32 RequestedStacks,int32 PriorStacks)
 {
     auto Json=MakeShared<FJsonObject>();
     Json->SetStringField(TEXT("effect_id"),Instance.EffectId.ToString());
     Json->SetStringField(TEXT("instance_id"),Instance.InstanceId.IsValid()?Instance.InstanceId.ToString():TEXT(""));
     Json->SetStringField(TEXT("reason"),Reason);
     Json->SetNumberField(TEXT("stacks"),Instance.Stacks);
+    if (ApplicationAction)
+    {
+        Json->SetStringField(TEXT("application_action_id"),ApplicationAction->ToString());
+        Json->SetNumberField(TEXT("operation_index"),OperationIndex);
+        Json->SetNumberField(TEXT("requested_stacks"),RequestedStacks);
+        Json->SetNumberField(TEXT("prior_stacks"),PriorStacks);
+        // Net change is evidence, not an assignment of surviving stacks.
+        Json->SetNumberField(TEXT("net_stack_delta"),Instance.Stacks-PriorStacks);
+    }
     Json->SetStringField(TEXT("remaining_actions_exact"),LexToString(Instance.RemainingActions));
     Json->SetStringField(TEXT("expires_world_ms_exact"),LexToString(Instance.ExpiresAtWorldMilliseconds));
     Json->SetStringField(TEXT("next_world_tick_ms_exact"),LexToString(Instance.NextWorldTickMilliseconds));
@@ -158,6 +168,7 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
     { return I.EffectId==D.Effect.EffectId && (!D.bPerSource || I.SourceUnitId==Action.SourceUnitId); };
     FOGNativeEffectInstance* Existing=D.Stacking==EOGNativeEffectStacking::Independent?nullptr:Target->NativeEffects.FindByPredicate(Same);
     const bool New=Existing==nullptr;
+    const int32 PriorStacks=New?0:Existing->Stacks;
     FOGNativeEffectInstance I=Existing?*Existing:FOGNativeEffectInstance();
     I.InstanceId=Existing?Existing->InstanceId:EffectInstanceId(State.BattleId,Action.ActionId,TargetId,OperationIndex);
     I.EffectId=D.Effect.EffectId; I.SourceUnitId=Action.SourceUnitId; I.SourceSkillId=Action.SkillId;
@@ -224,7 +235,8 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
         Target->NativeEffects.Add(I);
     }
     else *Existing=I;
-    RecordNativeEffect(EOGCombatLogEventType::EffectApplied,Action.SourceUnitId,TargetId,Action.SkillId,I,New?TEXT("applied"):TEXT("refreshed"));
+    RecordNativeEffect(EOGCombatLogEventType::EffectApplied,Action.SourceUnitId,TargetId,Action.SkillId,I,New?TEXT("applied"):TEXT("refreshed"),
+        &Action.ActionId,OperationIndex,Op.Stacks,PriorStacks);
     return true;
 }
 bool FOGTurnBattle::ExecuteNativeEffects(const FOGResolvedCombatAction& Action,bool BeforePackets,FOGDeterministicRng& Rng,FString& Error,uint8 Scope)

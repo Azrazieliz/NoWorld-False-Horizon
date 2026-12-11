@@ -424,6 +424,9 @@ public:
     virtual const FString& GetDatabasePath() const override { return DatabasePath; }
 
 private:
+    bool UpsertCharacterManifestationRow(
+        const FOGCharacterManifestationRecord&, int64, bool bReconstructLegacyAcquisition, FString&);
+
     virtual bool UpsertGrandClassSeat(const FOGGrandClassSeatRecord&, FString&) override;
     virtual bool DeleteGrandClassSeat(const FOGContentId&, FString&) override;
 

@@ -247,6 +247,16 @@ void StampEvent(FString& Stamp, const FOGWorldEvent& E)
     for (const auto& S : {E.EventId.ToString(),E.EventType.ToString(),LexToString(E.WorldTick),E.PrimaryEntity.ToString(),E.PayloadJson,LexToString(E.bChronicleEligible)}) Part(Stamp,S);
     Part(Stamp,LexToString(E.RelatedEntities.Num())); for (const auto& Id : E.RelatedEntities) Part(Stamp,Id.ToString());
 }
+bool MatchesQuestObjectiveEvidence(const FOGWorldEvent& Event,const FOGNarrativeObjective& Objective,
+    const FOGEntityId& Ruler,const FOGNarrativeQuestState& State,int64 AsOf)
+{
+    const FOGEntityId Subject=Objective.Event.bSubjectIsRuler ? Ruler : State.SubjectId;
+    const auto* Baseline=State.AcceptanceBaseline.Find(Objective.ObjectiveId);
+    return Event.EventId.IsValid() && Event.WorldTick>=0 && Event.WorldTick<=AsOf &&
+        Event.EventType==Objective.Event.EventType && AppliesTo(Event,Subject) &&
+        (Objective.bAllowHistoricalEvents || Event.WorldTick>State.StartedWorldTick ||
+            (Event.WorldTick==State.StartedWorldTick && Baseline && !Baseline->Contains(Event.EventId)));
+}
 bool ReadExpirationEvent(IOGWorldStore& Store, const FOGNarrativeEventRule& Rule, const FOGEntityId& Ruler,
     const FOGEntityId& Subject, int64 Tick, FOGWorldEvent& Out, FString& Error)
 {
@@ -783,11 +793,8 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
                     if (!Out.Quest.bExists || Out.Quest.bCompleted) continue;
                     for (const auto& O : Q->Objectives)
                     {
-                        const auto Subject = O.Event.bSubjectIsRuler ? C.RulerId : Out.Quest.SubjectId;
                         auto& Credits = Out.Quest.CreditedEvents.FindOrAdd(O.ObjectiveId);
-                        if (E.EventType == O.Event.EventType && AppliesTo(E,Subject) &&
-                            (O.bAllowHistoricalEvents || E.WorldTick > Out.Quest.StartedWorldTick ||
-                                (E.WorldTick == Out.Quest.StartedWorldTick && !Out.Quest.AcceptanceBaseline.FindRef(O.ObjectiveId).Contains(E.EventId))) &&
+                        if (MatchesQuestObjectiveEvidence(E,O,C.RulerId,Out.Quest,Tick) &&
                             Credits.Num() < O.RequiredCount && !Credits.Contains(E.EventId)) { Credits.Add(E.EventId); ++Added; }
                     }
                 }
@@ -799,6 +806,19 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
                 {
                     const auto* Credits = Out.Quest.CreditedEvents.Find(O.ObjectiveId);
                     if (!Credits || Credits->Num() < O.RequiredCount) Out.MissingRequirements.Add(TEXT("Incomplete objective: ") + O.DisplayName);
+                    if (!Credits) continue;
+                    // Recovered project credit IDs are pointers, not authority to
+                    // pay. Check the original predicate against retained events.
+                    for (const auto& Id : *Credits)
+                    {
+                        bool Found=false;
+                        FOGWorldEvent Event;
+                        if (!Store.TryReadWorldEvent(Id,Found,Event,Error)) return false;
+                        if (!Found || Event.EventId!=Id ||
+                            !MatchesQuestObjectiveEvidence(Event,O,C.RulerId,Out.Quest,Out.Quest.UpdatedWorldTick))
+                            return Fail(Error,TEXT("quest reward evidence"),TEXT("saved credit does not match canonical objective evidence"));
+                        StampEvent(Stamp,Event);
+                    }
                 }
                 if (!Conditions(Store,Q->Conditions,C,Locks,Tick,Stamp,Out.MissingRequirements,Error)) return false;
                 Effects = &Q->CompletionEffects; Out.Quest.bCompleted = true;

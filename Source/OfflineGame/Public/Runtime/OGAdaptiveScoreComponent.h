@@ -4,6 +4,7 @@
 #include "Components/ActorComponent.h"
 #include "Engine/DataAsset.h"
 #include "Runtime/OGSemanticAudioRuntime.h"
+#include "Content/OGDefinitionLibrary.h"
 #include "OGAdaptiveScoreComponent.generated.h"
 
 class UOGGameCoreSubsystem;
@@ -66,6 +67,7 @@ protected:
         FActorComponentTickFunction* ThisTickFunction) override;
 private:
     UPROPERTY(Transient) TObjectPtr<UOGAdaptiveScoreDefinition> ActiveScore;
+    TUniquePtr<FOGDefinitionConsumerLease> ActiveScoreLease;
     UPROPERTY(Transient) TObjectPtr<UOGSemanticAudioRuntime> Audio;
     TWeakObjectPtr<UOGGameCoreSubsystem> ObservedCore;
     TMap<FName, TArray<FName>> ProviderTags;

@@ -45,7 +45,7 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     if (!FOGCombatActionJournal::BuildWorldRuntimeEvent(Before,Candidate.GetState(),Candidate.GetLastNativeReactions(),
         ActiveCombatRulerId,GetCanonicalWorldTick(),Operation,Cause,StepIndex,Casts,Event,Error)) return Fail();
     FOGNativeBattleOutcome Outcome;
-    if (!AttachCanonicalOperationReceipts(Candidate,OwnedLuminousTurnBattle->GetLog().GetNextSequence(),Event,Error) ||
+    if (!AttachCanonicalCombatEvidence(Candidate,OwnedLuminousTurnBattle->GetLog().GetNextSequence(),Event,Error) ||
         !WorldStore->AppendWorldEvent(Event,Error) ||
         !FOGCombatVitalityService(*WorldStore).Commit(Before,Candidate.GetState(),ActiveCombatRulerId,Event,Error) ||
         (Candidate.GetState().Status==EOGTurnBattleStatus::Completed &&

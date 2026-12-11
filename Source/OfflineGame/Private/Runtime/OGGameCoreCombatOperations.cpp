@@ -24,16 +24,35 @@ FOGCombatCanonicalOperationExecutor UOGGameCoreSubsystem::MakeCanonicalCombatOpe
             Core->GetCanonicalWorldTick(),Receipt,Error);
     };
 }
-bool UOGGameCoreSubsystem::AttachCanonicalOperationReceipts(const FOGTurnBattle& Candidate,int64 FirstSequence,
+bool UOGGameCoreSubsystem::AttachCanonicalCombatEvidence(const FOGTurnBattle& Candidate,int64 FirstSequence,
     FOGWorldEvent& Event,FString& Error) const
 {
     if (!WorldStore || !WorldStore->IsWriteTransactionActive() || FirstSequence<0 ||
         FirstSequence>Candidate.GetLog().GetNextSequence())
-    { Error=TEXT("Cannot attach operation receipts outside the owning action transaction."); return false; }
-    TSet<FOGEntityId> Seen; TArray<TSharedPtr<FJsonValue>> Receipts;
+    { Error=TEXT("Cannot attach combat evidence outside the owning action transaction."); return false; }
+    TSet<FOGEntityId> Seen; TArray<TSharedPtr<FJsonValue>> Receipts,Applications;
     for (const auto& Log:Candidate.GetLog().GetEvents())
     {
-        if (Log.Sequence<FirstSequence || Log.Type!=EOGCombatLogEventType::CanonicalOperationApplied) continue;
+        if (Log.Sequence<FirstSequence) continue;
+        if (Log.Type==EOGCombatLogEventType::EffectApplied)
+        {
+            // New entries are taken from the accepted candidate only. Earlier
+            // checkpoints can retain logs without these additive audit fields.
+            TSharedPtr<FJsonObject> Application;
+            FString ActionText; FGuid ActionId;
+            if (!Log.SourceUnitId.IsValid() || !Log.TargetUnitId.IsValid() || !Log.SkillId.IsValid() ||
+                !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Log.PayloadJson),Application) ||
+                !Application || !Application->TryGetStringField(TEXT("application_action_id"),ActionText) ||
+                !FGuid::Parse(ActionText,ActionId) || !ActionId.IsValid())
+            { Error=TEXT("Accepted native effect application is missing causal evidence."); return false; }
+            Application->SetStringField(TEXT("sequence_exact"),LexToString(Log.Sequence));
+            Application->SetStringField(TEXT("source_id"),Log.SourceUnitId.ToString());
+            Application->SetStringField(TEXT("target_id"),Log.TargetUnitId.ToString());
+            Application->SetStringField(TEXT("skill_id"),Log.SkillId.ToString());
+            Applications.Add(MakeShared<FJsonValueObject>(Application));
+            continue;
+        }
+        if (Log.Type!=EOGCombatLogEventType::CanonicalOperationApplied) continue;
         bool Found=false; FOGWorldEvent Child;
         if (!Log.CanonicalReceiptId.IsValid() || Seen.Contains(Log.CanonicalReceiptId))
         { Error=TEXT("Canonical operation receipt is missing or repeated."); return false; }
@@ -50,13 +69,14 @@ bool UOGGameCoreSubsystem::AttachCanonicalOperationReceipts(const FOGTurnBattle&
         for (const auto& Related:Child.RelatedEntities)
             if (Related!=Candidate.GetState().BattleId) Event.RelatedEntities.AddUnique(Related);
     }
-    if (Receipts.IsEmpty()) return true;
+    if (Receipts.IsEmpty() && Applications.IsEmpty()) return true;
     TSharedPtr<FJsonObject> Payload;
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Payload) || !Payload)
     { Error=TEXT("Cannot extend the actual action receipt."); return false; }
-    Payload->SetArrayField(TEXT("canonical_operation_receipts"),MoveTemp(Receipts));
+    if (!Receipts.IsEmpty()) Payload->SetArrayField(TEXT("canonical_operation_receipts"),MoveTemp(Receipts));
+    if (!Applications.IsEmpty()) Payload->SetArrayField(TEXT("native_effect_applications"),MoveTemp(Applications));
     FString Json;
     if (!FJsonSerializer::Serialize(Payload.ToSharedRef(),TJsonWriterFactory<>::Create(&Json)))
-    { Error=TEXT("Cannot encode operation receipt linkage."); return false; }
+    { Error=TEXT("Cannot encode canonical combat evidence."); return false; }
     Event.PayloadJson=MoveTemp(Json); return true;
 }

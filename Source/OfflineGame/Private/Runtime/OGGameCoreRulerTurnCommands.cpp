@@ -388,7 +388,7 @@ bool UOGGameCoreSubsystem::CommitRulerTurnCommand(const FOGEntityId& Participant
     if (!FJsonSerializer::Serialize(Payload, TJsonWriterFactory<>::Create(&Action.ResolutionJson)) ||
         !FOGCombatActionJournal::BuildRulerCommandEvent(Before, After, Action, Candidate.GetLastNativeReactions(),
             ActiveCombatRulerId, GetCanonicalWorldTick(), Event, Error) ||
-        !AttachCanonicalOperationReceipts(Candidate,Battle->GetLog().GetNextSequence(),Event,Error) ||
+        !AttachCanonicalCombatEvidence(Candidate,Battle->GetLog().GetNextSequence(),Event,Error) ||
         !WorldStore->AppendWorldEvent(Event, Error) ||
         !FOGCombatVitalityService(*WorldStore).Commit(Before, After, ActiveCombatRulerId, Event, Error) ||
         (After.Status == EOGTurnBattleStatus::Completed &&

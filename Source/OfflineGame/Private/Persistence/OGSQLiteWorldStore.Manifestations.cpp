@@ -633,6 +633,16 @@ bool FOGSQLiteWorldStore::MigrateLegacyDuplicateManifestations0007(
 {
     OutError.Reset();
 
+    // Only the 0007 transform, after its DDL and before recording its ledger
+    // entry, may reconstruct acquisition evidence for historical rows.
+    const int32 SchemaVersion = GetSchemaVersion(OutError);
+    if (SchemaVersion == INDEX_NONE) return false;
+    if (SchemaVersion != 6 || !bTransactionActive)
+    {
+        OutError = TEXT("Legacy Manifestation acquisition reconstruction requires the migration 0007 transaction.");
+        return false;
+    }
+
     TArray<FLegacyManifestationMigrationRow> LegacyRows;
 
     sqlite3_stmt* LegacyStatement = nullptr;
@@ -889,9 +899,10 @@ bool FOGSQLiteWorldStore::MigrateLegacyDuplicateManifestations0007(
                 Row.CreatedWorldTick;
         }
 
-        if (!UpsertCharacterManifestation(
+        if (!UpsertCharacterManifestationRow(
                 Row.Manifestation,
                 Row.CreatedWorldTick,
+                true,
                 OutError))
         {
             return false;
@@ -975,9 +986,10 @@ bool FOGSQLiteWorldStore::MigrateLegacyDuplicateManifestations0007(
                 return false;
             }
 
-            if (!UpsertCharacterManifestation(
+            if (!UpsertCharacterManifestationRow(
                     Copy,
                     Copy.AcquisitionWorldTick,
+                    true,
                     OutError))
             {
                 return false;

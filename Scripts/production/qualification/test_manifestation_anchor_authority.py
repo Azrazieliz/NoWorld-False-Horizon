@@ -1,4 +1,4 @@
-"""Exercise default Manifestation writes against the canonical first anchor."""
+"""Exercise default Manifestation writes against the canonical acquisition and first-anchor evidence."""
 import json
 from pathlib import Path
 import re
@@ -23,7 +23,7 @@ class ManifestationAnchorAuthorityTests(unittest.TestCase):
             self.db.executescript(path.read_text(encoding="utf-8"))
         self.db.executemany("INSERT INTO entities(id,kind,created_world_tick) VALUES(?,?,0)",
                             [("ruler", "ruler"), ("copy", "character_manifestation")])
-        self.upsert = sql("OGSQLiteWorldStore.Content.cpp", "UpsertCharacterManifestation")
+        self.upsert = sql("OGSQLiteWorldStore.Content.cpp", "UpsertCharacterManifestationRow")
         self.anchor = sql("OGSQLiteWorldStore.Manifestations.cpp", "SetManifestationAnchor")
         self.assertEqual(self.write(self.upsert, self.row()), 1)
 
@@ -31,9 +31,10 @@ class ManifestationAnchorAuthorityTests(unittest.TestCase):
         self.db.execute(query, params)
         return self.db.execute("SELECT changes()").fetchone()[0]
 
-    def row(self, territory=None, tick=None, level=1):
-        return ("copy", "ruler", "identity", "version", level, "MR", "{}", 10, 0,
-                None, territory, tick, "active", "")
+    def row(self, territory=None, tick=None, level=1, acquired=10, ordinal=0,
+            pull=None, reconstruct=False):
+        return ("copy", "ruler", "identity", "version", level, "MR", "{}", acquired, ordinal,
+                pull, territory, tick, "active", "", int(reconstruct))
 
     def read(self):
         return self.db.execute("SELECT world_mode_anchor_territory_id,world_mode_anchor_tick,level "
@@ -53,6 +54,26 @@ class ManifestationAnchorAuthorityTests(unittest.TestCase):
             self.assertEqual(self.read(), ("controlled", 20, 1))
         self.assertEqual(self.write(self.upsert, self.row("controlled", 20, 3)), 1)
         self.assertEqual(self.read(), ("controlled", 20, 3))
+
+    def test_acquisition_tuple_is_null_safe_and_immutable_during_runtime(self):
+        for changes in ({"acquired": 9}, {"acquired": 11},
+                        {"ordinal": 1}, {"pull": "fabricated"}):
+            self.assertEqual(self.write(self.upsert, self.row(level=2, **changes)), 0)
+        self.assertEqual(self.read(), (None, None, 1))
+        self.assertEqual(self.write(self.upsert, self.row(level=2)), 1)
+
+    def test_migration_may_restore_source_but_further_runtime_changes_are_refused(self):
+        self.assertEqual(self.write(self.upsert, self.row(
+            acquired=4, ordinal=7, pull="retained", reconstruct=True)), 1)
+        self.assertEqual(self.write(self.upsert, self.row(acquired=4, ordinal=7)), 0)
+        self.assertEqual(self.write(self.upsert, self.row(
+            acquired=4, ordinal=7, pull="different")), 0)
+        self.assertEqual(self.write(self.upsert, self.row(
+            acquired=4, ordinal=7, pull="retained", level=3)), 1)
+        evidence = self.db.execute(
+            "SELECT acquisition_world_tick, acquisition_ordinal, origin_pull_event_id "
+            "FROM character_manifestations").fetchone()
+        self.assertEqual(evidence, (4, 7, "retained"))
 
 if __name__ == "__main__":
     unittest.main()

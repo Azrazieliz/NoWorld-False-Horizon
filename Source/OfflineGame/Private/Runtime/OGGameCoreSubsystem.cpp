@@ -1504,7 +1504,7 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     if (!FOGCombatActionJournal::BuildEncounterStartedEvent(DevelopedState,Candidate->GetState(),
         Candidate->GetLastNativeReactions(),RulerId,GetCanonicalWorldTick(),OpeningEvent,OutError)) return RollbackOpening();
     FOGNativeBattleOutcome OpeningOutcome;
-    if (!AttachCanonicalOperationReceipts(*Candidate,0,OpeningEvent,OutError) ||
+    if (!AttachCanonicalCombatEvidence(*Candidate,0,OpeningEvent,OutError) ||
         !WorldStore->AppendWorldEvent(OpeningEvent,OutError) ||
         !FOGCombatVitalityService(*WorldStore).Commit(DevelopedState,Candidate->GetState(),RulerId,OpeningEvent,OutError) ||
         (Candidate->GetState().Status==EOGTurnBattleStatus::Completed &&
@@ -1633,7 +1633,7 @@ bool UOGGameCoreSubsystem::ApplyOwnedLuminousTurnAction(
          Before, Candidate.GetState(), CompleteAction, Candidate.GetLastNativeReactions(), ActiveCombatRulerId,
          WorldTick, ActionEvent, OutError)) return RollbackAction();
     FOGNativeBattleOutcome Outcome;
-    if (!AttachCanonicalOperationReceipts(Candidate,OwnedLuminousTurnBattle->GetLog().GetNextSequence(),ActionEvent,OutError) ||
+    if (!AttachCanonicalCombatEvidence(Candidate,OwnedLuminousTurnBattle->GetLog().GetNextSequence(),ActionEvent,OutError) ||
         !WorldStore->AppendWorldEvent(ActionEvent,OutError) ||
         !FOGCombatVitalityService(*WorldStore).Commit(Before,Candidate.GetState(),ActiveCombatRulerId,ActionEvent,OutError) ||
         !OGCombatIntentKnowledge::RecordObservedAction(*WorldStore, Before, ActiveCombatRulerId, CompleteAction, ActionEvent, OutError) ||

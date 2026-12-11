@@ -2,6 +2,9 @@
 #include "Misc/AutomationTest.h"
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGCombatActionJournal.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 struct FOGCombatSequenceBoundaryFixture
 {
@@ -101,6 +104,43 @@ bool FOGNativeEffectModifierExpiryTest::RunTest(const FString&)
     TestFalse(TEXT("Expired instance removed"),F.Battle.HasNativeEffect(F.A,D.Effect.EffectId));
     if (!TestTrue(TEXT("Unmodified action"),F.Act(F.A,F.B,TEXT("basic")))) return false;
     TestTrue(TEXT("Actual damage uses modified then original stats"),F.Battle.GetState().Units[1].CurrentHp==FOGLargeNumber::FromInt64(500));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeEffectApplicationEvidenceTest,
+    "OfflineGame.Combat.SharedEffects.ApplicationEvidenceKeepsOriginalCause",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGNativeEffectApplicationEvidenceTest::RunTest(const FString&)
+{
+    FEffectFixture F; if (!F.Initialize()) return false;
+    auto D=F.Effect(EOGNativeEffectMechanic::StatModifier,5);
+    D.Stacking=EOGNativeEffectStacking::AddAndRefresh; D.bPerSource=false;
+    D.bBeneficial=true; D.Effect.MaxStacks=3;
+    if (!F.Install(D,true,2)) return false;
+    FOGEntityId Instance;
+    for (int32 I=0;I<3;++I)
+    {
+        FOGResolvedCombatAction Action;
+        Action.ActionId=FOGEntityId::NewId(); Action.SourceUnitId=F.A;
+        Action.TargetUnitIds={F.A}; Action.SkillId=EffectTestId(TEXT("effect")); Action.ActionDelay=100;
+        const int64 First=F.Battle.GetLog().GetNextSequence();
+        if (!F.Battle.ApplyResolvedAction(Action,F.Error)) return false;
+        const auto* Applied=F.Battle.GetLog().GetEvents().FindByPredicate([First](const auto& Entry)
+        { return Entry.Sequence>=First && Entry.Type==EOGCombatLogEventType::EffectApplied; });
+        TSharedPtr<FJsonObject> Evidence;
+        if (!Applied || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Applied->PayloadJson),Evidence) || !Evidence)
+            return false;
+        TestEqual(TEXT("Application evidence points to the immutable actual action"),
+            Evidence->GetStringField(TEXT("application_action_id")),Action.ActionId.ToString());
+        TestEqual(TEXT("Application preserves authored requested stack count"),
+            Evidence->GetNumberField(TEXT("requested_stacks")),2.0);
+        TestEqual(TEXT("Capped refresh does not claim to add requested stacks"),
+            Evidence->GetNumberField(TEXT("net_stack_delta")),I==0?2.0:(I==1?1.0:0.0));
+        TestEqual(TEXT("Effect operation index precedes its causal log payload"),
+            Evidence->GetNumberField(TEXT("operation_index")),0.0);
+        const auto Actual=F.Battle.GetState().Units[0].NativeEffects[0].InstanceId;
+        if (I==0) Instance=Actual;
+        TestTrue(TEXT("Recording provenance does not change merge identity"),Instance==Actual);
+    }
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeEffectWideModifierTest,

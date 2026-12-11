@@ -4,6 +4,7 @@
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "Narrative/OGNarrativeChronicle.h"
 #include "Narrative/OGNarrativeKnowledge.h"
+#include "Narrative/OGNarrativeFingerprint.h"
 #include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
@@ -142,6 +143,25 @@ bool FOGNarrativeQuestPersistenceTest::RunTest(const FString&)
     TestTrue(TEXT("Preaccept same-tick evidence is excluded"), Credits && !Credits->Contains(BeforeAcceptance.EventId));
     TestTrue(TEXT("Postaccept same-tick evidence is credited"), Credits && Credits->Contains(Advance.EvidenceEventIds[1]));
     auto Complete = F.Command(EOGNarrativeCommand::CompleteQuest);
+    FString ProjectKey;
+    for (const auto& Segment : {FString(TEXT("noworld.narrative.project.v1")),F.Context.RulerId.ToString(),
+        FString(TEXT("quest")),F.QuestId.Value,FOGEntityId().ToString()}) OGNarrative::Part(ProjectKey,Segment);
+    FGuid ProjectGuid;
+    FOGProjectRecord Saved;
+    bool bSaved=false;
+    if (!FGuid::ParseExact(OGNarrative::Digest(ProjectKey),EGuidFormats::Digits,ProjectGuid) ||
+        !F.Store.TryReadProject(FOGEntityId(ProjectGuid),bSaved,Saved,Error) || !bSaved) return false;
+    auto WrongCredit=Saved;
+    if (WrongCredit.PayloadJson.ReplaceInline(*Advance.EvidenceEventIds[2].ToString(),
+        *BeforeAcceptance.EventId.ToString())!=1 || !F.Store.UpsertProject(WrongCredit,5,Error)) return false;
+    TestFalse(TEXT("Same-tick preacceptance event cannot pay via a restored credit ID"),
+        Service.Preview(F.Catalog,Complete,10,Quote,Error));
+    bool bBalanceFound=false;
+    int64 BeforeReward=0;
+    TestTrue(TEXT("Invalid retained evidence leaves the post-acceptance balance unchanged"),
+        F.Store.TryReadResourceBalance(F.Context.RulerId,F.ResourceId,bBalanceFound,BeforeReward,Error) &&
+        bBalanceFound && BeforeReward==7);
+    if (!F.Store.UpsertProject(Saved,5,Error)) return false;
     if (!TestTrue(TEXT("Preview completion"), Service.Preview(F.Catalog, Complete, 10, Quote, Error)) || !Quote.bCanApply) return false;
     const auto RequestId = FOGEntityId::NewId(); bool Already = false;
     TestTrue(TEXT("Apply authored reward"), Service.Apply(F.Catalog, Complete, Quote.ConfirmationToken, RequestId, 10, Already, Error));

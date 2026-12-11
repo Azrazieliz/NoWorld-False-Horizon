@@ -182,6 +182,17 @@ void UOGAdaptiveScoreComponent::RefreshScore()
             ActiveScore = nullptr;
         }
         if (ActiveScore)
+        {
+            auto* Library=UOGDefinitionLibrary::Get();
+            ActiveScoreLease=Library?Library->AcquireAssetConsumer(
+                ActiveScore.Get(),Core->GetOptionalPackageHost(),Error,true):nullptr;
+            if (!ActiveScoreLease)
+            {
+                UE_LOG(LogTemp,Error,TEXT("Adaptive score does not have a verified consumer source: %s"),*Error);
+                ActiveScore=nullptr;
+            }
+        }
+        if (ActiveScore)
             for (const FOGAdaptiveScoreRule& Rule : ActiveScore->Rules)
             {
                 const FName Event(*FString::Printf(TEXT("Score.%s.%s"), *GetName(), *Rule.RuleId.ToString()));
@@ -276,9 +287,15 @@ void UOGAdaptiveScoreComponent::ClearOwnedScore()
 {
     if (Audio)
     {
-        for (const auto& Pair : EventsByRule) Audio->StopSemanticEvent(Pair.Value);
+        // Unregister stops active playback, cancels asynchronous requests and
+        // drops definition-owned sound references before the native lease ends.
+        for (const auto& Pair : EventsByRule) Audio->UnregisterEventDefinition(Pair.Value);
         ApplyNativeAudioContext(*Audio, nullptr, nullptr);
     }
+    EventsByRule.Reset();
+    if (ActiveScore) bAttemptedLoad=false;
+    ActiveScore=nullptr;
+    ActiveScoreLease.Reset();
     CurrentRule = PendingRule = NAME_None;
     FadingEvents.Reset();
 }
@@ -299,11 +316,6 @@ void UOGAdaptiveScoreComponent::EndPlay(const EEndPlayReason::Type Reason)
     }
     ObservedCore.Reset();
     ClearOwnedScore();
-    if (Audio)
-    {
-        Audio->OnSemanticEventPlayed.RemoveAll(this);
-        for (const auto& Pair : EventsByRule) Audio->UnregisterEventDefinition(Pair.Value);
-    }
-    EventsByRule.Reset();
+    if (Audio) Audio->OnSemanticEventPlayed.RemoveAll(this);
     Super::EndPlay(Reason);
 }

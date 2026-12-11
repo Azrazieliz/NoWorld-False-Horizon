@@ -113,27 +113,21 @@ bool FOGSQLiteWorldStore::UpsertTimeDomain(
         return false;
     }
 
-    const bool bOwnTransaction =
-        !bTransactionActive;
-    if (bOwnTransaction &&
-        !BeginTransaction(OutError))
+    if (!BeginTransaction(OutError))
     {
         return false;
     }
 
-    auto Fail =
-        [this, bOwnTransaction, &OutError](
-            const FString& Error)
+    auto Fail = [this, &OutError](const FString& Error)
+    {
+        OutError = Error;
+        FString RollbackError;
+        if (!RollbackTransaction(RollbackError))
         {
-            OutError = Error;
-            if (bOwnTransaction)
-            {
-                FString RollbackError;
-                RollbackTransaction(
-                    RollbackError);
-            }
-            return false;
-        };
+            OutError += TEXT(" | Rollback error: ") + RollbackError;
+        }
+        return false;
+    };
 
     FString Error;
     if (!UpsertEntity(
@@ -148,11 +142,18 @@ bool FOGSQLiteWorldStore::UpsertTimeDomain(
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
-        "INSERT INTO time_domains("
+        // Containment must reach a root. UNION also terminates on retained legacy cycles.
+        "WITH RECURSIVE parent_chain(id,parent_id) AS ("
+        "SELECT time_domain_entity_id,parent_time_domain_entity_id FROM time_domains WHERE time_domain_entity_id=?2 "
+        "UNION SELECT p.time_domain_entity_id,p.parent_time_domain_entity_id FROM time_domains p "
+        "JOIN parent_chain a ON p.time_domain_entity_id=a.parent_id"
+        ") INSERT INTO time_domains("
         "time_domain_entity_id, parent_time_domain_entity_id, "
         "rate_numerator, rate_denominator, parent_epoch_tick, "
         "local_epoch_tick, calendar_content_id, state_json"
-        ") VALUES(?, ?, ?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1,?2,?3,?4,?5,?6,?7,?8 WHERE ?2 IS NULL OR ("
+        "EXISTS (SELECT 1 FROM parent_chain WHERE parent_id IS NULL) "
+        "AND NOT EXISTS (SELECT 1 FROM parent_chain WHERE id=?1)) "
         "ON CONFLICT(time_domain_entity_id) DO UPDATE SET "
         "parent_time_domain_entity_id = excluded.parent_time_domain_entity_id, "
         "rate_numerator = excluded.rate_numerator, "
@@ -215,6 +216,7 @@ bool FOGSQLiteWorldStore::UpsertTimeDomain(
         bSucceeded
             ? FString()
             : LastError(TEXT("Upsert Time Domain"));
+    const bool bApplied = bSucceeded && sqlite3_changes(Database) == 1;
     sqlite3_finalize(Statement);
 
     if (!bSucceeded)
@@ -222,13 +224,14 @@ bool FOGSQLiteWorldStore::UpsertTimeDomain(
         return Fail(SqlError);
     }
 
-    if (bOwnTransaction &&
-        !CommitTransaction(OutError))
+    if (!bApplied)
     {
-        FString RollbackError;
-        RollbackTransaction(
-            RollbackError);
-        return false;
+        return Fail(TEXT("Time Domain parent is missing or does not lead to an acyclic root."));
+    }
+
+    if (!CommitTransaction(OutError))
+    {
+        return Fail(FString(OutError));
     }
 
     return true;
@@ -374,27 +377,21 @@ bool FOGSQLiteWorldStore::UpsertRealityNode(
         return false;
     }
 
-    const bool bOwnTransaction =
-        !bTransactionActive;
-    if (bOwnTransaction &&
-        !BeginTransaction(OutError))
+    if (!BeginTransaction(OutError))
     {
         return false;
     }
 
-    auto Fail =
-        [this, bOwnTransaction, &OutError](
-            const FString& Error)
+    auto Fail = [this, &OutError](const FString& Error)
+    {
+        OutError = Error;
+        FString RollbackError;
+        if (!RollbackTransaction(RollbackError))
         {
-            OutError = Error;
-            if (bOwnTransaction)
-            {
-                FString RollbackError;
-                RollbackTransaction(
-                    RollbackError);
-            }
-            return false;
-        };
+            OutError += TEXT(" | Rollback error: ") + RollbackError;
+        }
+        return false;
+    };
 
     FString Error;
     if (!UpsertEntity(
@@ -409,10 +406,17 @@ bool FOGSQLiteWorldStore::UpsertRealityNode(
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
-        "INSERT INTO reality_nodes("
+        // Containment must reach a root. UNION also terminates on retained legacy cycles.
+        "WITH RECURSIVE parent_chain(id,parent_id) AS ("
+        "SELECT reality_entity_id,parent_reality_entity_id FROM reality_nodes WHERE reality_entity_id=?2 "
+        "UNION SELECT p.reality_entity_id,p.parent_reality_entity_id FROM reality_nodes p "
+        "JOIN parent_chain a ON p.reality_entity_id=a.parent_id"
+        ") INSERT INTO reality_nodes("
         "reality_entity_id, parent_reality_entity_id, kind, "
         "world_rank_content_id, time_domain_entity_id, law_profile_content_id, state_json"
-        ") VALUES(?, ?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE ?2 IS NULL OR ("
+        "EXISTS (SELECT 1 FROM parent_chain WHERE parent_id IS NULL) "
+        "AND NOT EXISTS (SELECT 1 FROM parent_chain WHERE id=?1)) "
         "ON CONFLICT(reality_entity_id) DO UPDATE SET "
         "parent_reality_entity_id = excluded.parent_reality_entity_id, "
         "kind = excluded.kind, "
@@ -470,6 +474,7 @@ bool FOGSQLiteWorldStore::UpsertRealityNode(
         bSucceeded
             ? FString()
             : LastError(TEXT("Upsert Reality node"));
+    const bool bApplied = bSucceeded && sqlite3_changes(Database) == 1;
     sqlite3_finalize(Statement);
 
     if (!bSucceeded)
@@ -477,13 +482,14 @@ bool FOGSQLiteWorldStore::UpsertRealityNode(
         return Fail(SqlError);
     }
 
-    if (bOwnTransaction &&
-        !CommitTransaction(OutError))
+    if (!bApplied)
     {
-        FString RollbackError;
-        RollbackTransaction(
-            RollbackError);
-        return false;
+        return Fail(TEXT("Reality node parent is missing or does not lead to an acyclic root."));
+    }
+
+    if (!CommitTransaction(OutError))
+    {
+        return Fail(FString(OutError));
     }
 
     return true;

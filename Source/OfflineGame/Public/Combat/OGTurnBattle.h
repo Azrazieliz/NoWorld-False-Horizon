@@ -438,7 +438,8 @@ private:
     void RemoveNativeEffectsOnDefeat(const FOGEntityId& Target);
     void ClearNativeEncounterEffects();
     void RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntityId& Source,const FOGEntityId& Target,
-        const FOGContentId& Skill,const FOGNativeEffectInstance& Instance,const TCHAR* Reason);
+        const FOGContentId& Skill,const FOGNativeEffectInstance& Instance,const TCHAR* Reason,
+        const FOGEntityId* ApplicationAction=nullptr,int32 OperationIndex=INDEX_NONE,int32 RequestedStacks=0,int32 PriorStacks=0);
     bool AbsorbNativeBarriers(const FOGEntityId& Target,FOGLargeNumber& Amount,FOGLargeNumber& Absorbed,FString& Error);
     bool ConsumeNativeVitalityLayers(const FOGEntityId& Target,bool bOverflow,FOGLargeNumber& Amount,
         FOGLargeNumber& Consumed,FString& Error);

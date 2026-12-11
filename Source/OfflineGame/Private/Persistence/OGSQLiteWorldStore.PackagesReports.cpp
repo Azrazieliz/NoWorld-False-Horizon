@@ -986,10 +986,12 @@ bool FOGSQLiteWorldStore::UpsertManifestationContextSelection(
     const char* Sql =
         "INSERT INTO manifestation_context_selection("
         "owner_entity_id, context_content_id, manifestation_entity_id, updated_world_tick, state_json"
-        ") VALUES(?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5 FROM character_manifestations "
+        "WHERE manifestation_entity_id = ?3 AND owning_ruler_entity_id = ?1 "
         "ON CONFLICT(owner_entity_id, context_content_id) DO UPDATE SET "
         "manifestation_entity_id = excluded.manifestation_entity_id, "
-        "updated_world_tick = excluded.updated_world_tick, state_json = excluded.state_json;";
+        "updated_world_tick = excluded.updated_world_tick, state_json = excluded.state_json "
+        "WHERE excluded.updated_world_tick >= manifestation_context_selection.updated_world_tick;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -1009,8 +1011,13 @@ bool FOGSQLiteWorldStore::UpsertManifestationContextSelection(
     {
         OutError = LastError(TEXT("Upsert Manifestation context selection"));
     }
+    const bool bAccepted = bSucceeded && sqlite3_changes(Database) == 1;
+    if (bSucceeded && !bAccepted)
+    {
+        OutError = TEXT("Manifestation context selection does not belong to this owner or is older than its saved selection.");
+    }
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    return bAccepted;
 }
 
 bool FOGSQLiteWorldStore::TryReadManifestationContextSelection(
