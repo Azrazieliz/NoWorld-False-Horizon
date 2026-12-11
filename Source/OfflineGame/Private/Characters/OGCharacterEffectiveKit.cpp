@@ -4,6 +4,7 @@
 #include "Progression/OGCharacterProgressionService.h"
 #include "Progression/OGPersonalWorldSynthesis.h"
 #include "World/OGEquipmentGameplayService.h"
+#include "World/OGEquipmentDevelopmentService.h"
 #include "World/OGPhysicalItemStack.h"
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGNativeCombatAbility.h"
@@ -215,8 +216,11 @@ bool FOGCharacterEffectiveKit::Resolve(IOGWorldStore& Store,const FOGEntityId& E
     for (const auto& Function:Equipment)
     {
         Pending.Add(Equipped(Function));
+        Out.Sources.Append(Function.DevelopmentSources);
         auto Record=MakeShared<FJsonObject>(); Record->SetStringField(TEXT("item_id"),Function.ItemId.ToString());
         Record->SetStringField(TEXT("behavior_id"),Function.BehaviorId.ToString());
+        if (Function.DevelopmentReceiptId.IsValid())
+            Record->SetStringField(TEXT("development_receipt_id"),Function.DevelopmentReceiptId.ToString());
         if (!WriteSnapshot(Record,TEXT("function_base64"),FOGEquipmentFunction::StaticStruct(),&Function.Function,Error)) return false;
         EquipmentSources.Add(MakeShared<FJsonValueObject>(Record));
     }
@@ -318,6 +322,15 @@ bool FOGCharacterEffectiveKit::ReadRetained(IOGWorldStore& Store,const FOGCombat
             !Definition->Functions.ContainsByPredicate([&](const auto& F)
                 {return FOGEquipmentFunction::StaticStruct()->CompareScriptStruct(&F,&Function.Function,0);}))
         { if (Error.IsEmpty()) Error=TEXT("Retained equipment grant differs from its original item or executable definition."); return false; }
+        Function.DevelopmentReceiptId=EntityField(Row,TEXT("development_receipt_id"));
+        if (Function.DevelopmentReceiptId.IsValid())
+        {
+            if (!FOGEquipmentDevelopmentService::ReadBehaviorAtReceipt(Store,Function.ItemId,Function.BehaviorId,
+                Function.DevelopmentReceiptId,Observed,Function.DevelopmentSources,Error,Host)) return false;
+            Out.Sources.Append(Function.DevelopmentSources);
+        }
+        else if (Definition->bRequiresDevelopmentGrant)
+        { Error=TEXT("Retained evolved equipment function lacks its exact item development receipt."); return false; }
         Pending.Add(Equipped(Function));
     }
     if (!Compose(Unit.IdentityId,MoveTemp(Pending),Out,Error) || !FOGNativeCombatMechanisms::MatchesKit(Out.Skills,Unit.SkillSet))

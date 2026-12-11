@@ -13,6 +13,8 @@ struct OFFLINEGAME_API FOGEquipmentFunctionGrant
     FOGEntityId ItemId;
     FOGContentId BehaviorId;
     FOGEquipmentFunction Function;
+    FOGEntityId DevelopmentReceiptId;
+    TArray<FOGDefinitionReference> DevelopmentSources;
 };
 
 /** Projects the existing physical inventory and records actual use in the same

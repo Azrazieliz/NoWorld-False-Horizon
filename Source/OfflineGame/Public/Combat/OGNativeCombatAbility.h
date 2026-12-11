@@ -134,7 +134,9 @@ struct OFFLINEGAME_API FOGNativeAbilityDefinition
     bool MatchesSource(const FOGContentId& Identity,const FOGContentId& Version) const;
     bool Validate(FString& Error) const;
     void CollectMechanicalEffectReferences(TArray<FOGContentId>& Out) const;
+    void CollectFieldReferences(TArray<FOGContentId>& Out) const;
     bool RequiresMechanicalCapabilities() const;
+    bool RequiresSpatialWitnesses() const;
     bool operator==(const FOGNativeAbilityDefinition& V) const;
 };
 

@@ -7,6 +7,9 @@
 #include "Combat/OGCombatVitalityService.h"
 #include "World/OGOwnedEquipmentService.h"
 #include "World/OGPhysicalItemStack.h"
+#include "World/OGEquipmentDevelopmentService.h"
+#include "World/OGEquipmentGameplayService.h"
+#include "Characters/OGCharacterEffectiveKit.h"
 #include "World/OGProjectService.h"
 #include "World/OGSovereigntyService.h"
 #include "World/OGCharacterWorldStateService.h"
@@ -635,8 +638,9 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
     // eligibility is narrower (or includes equipped tools unavailable to
     // spending). Reserve those rows first without reserving any unit twice.
     for (const bool bRetainingPass : {true,false})
-    for (const auto& Input:D.Inputs)
+    for (int32 InputIndex=0;InputIndex<D.Inputs.Num();++InputIndex)
     {
+        const auto& Input=D.Inputs[InputIndex];
         if (bRetainingPass!=(Input.Disposition==EOGObjectInputDisposition::Retain)) continue;
         const auto* Definition=ResolveObject(Input.ObjectId,Error); if (!Definition) return false;
         const auto& Items=Work && Input.Disposition!=EOGObjectInputDisposition::Retain ?
@@ -703,6 +707,7 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
             Needed-=Count;
             SelectedUsed|=Item.ItemId==C.SelectedItemId && Input.Disposition==EOGObjectInputDisposition::Consume && Input.From==EOGObjectActionParty::Ruler;
             FOGObjectActionSelectedInput Selection; Selection.Item=Item; Selection.DisplayName=Definition->DisplayName;
+            Selection.RecipeInputIndex=InputIndex;
             Selection.Disposition=Input.Disposition;
             Selection.UnitCount=Count;
             Selection.SourceContainerId=Placement.ContainerId;
@@ -837,6 +842,13 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
     auto Requirements=OGObjectWork::Rules(C,Location,Tick,Work); bool Eligible=false;
     if (!FOGStrategicRuleExecution::Evaluate(Store,D.RequirementsJson,Requirements,Eligible,Error)) return false;
     if (!Eligible) Out.MissingRequirements.Add(TEXT("The authored local object requirements are not satisfied."));
+    if (D.ItemDevelopment.Id.IsValid() && Out.bEnhancesSubject)
+    {
+        bool Qualified=false; FString Reason;
+        if (!FOGEquipmentDevelopmentService::Qualify(Store,D,Out,Tick,Qualified,Out.ItemDevelopmentProof,Reason,Error)) return false;
+        if (!Qualified) Out.MissingRequirements.Add(Reason);
+        else AppendObjectServicePart(Quote,Write(Out.ItemDevelopmentProof.ToSharedRef()));
+    }
     AppendObjectServicePart(Quote,Location.ToString());
     Out.bCanApply=Out.MissingRequirements.IsEmpty(); Out.ConfirmationToken=ObjectActionStableDigest(Quote); return true;
 }
@@ -902,7 +914,8 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
             (!Receipt->HasField(TEXT("crafting_manifestation_id")) && Reviewed.Context.CraftingManifestationId.IsValid()))
         { Error=TEXT("Request ID belongs to a different crafting character."); return Fail(); }
         if (!CheckWalletChangeReceipt(Receipt,Reviewed.Wallets,Error) ||
-            !CheckPhysicalChangeReceipt(Store,Previous,Receipt,Error)) return Fail();
+            !CheckPhysicalChangeReceipt(Store,Previous,Receipt,Error) ||
+            !FOGEquipmentDevelopmentService::VerifyActionReceipt(Store,Previous,Error)) return Fail();
         const TArray<TSharedPtr<FJsonValue>>* Ids=nullptr;
         if (!Receipt->TryGetArrayField(TEXT("created_item_ids"),Ids)) { Error=TEXT("Stored object receipt is incomplete."); return Fail(); }
         int32 Ordinal=0;
@@ -954,6 +967,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
         Row->SetStringField(TEXT("owner_before"),Input.Item.OwnerEntityId.ToString());
         Row->SetStringField(TEXT("owner_after"),Input.NewOwnerId.IsValid()?Input.NewOwnerId.ToString():TEXT(""));
         Row->SetStringField(TEXT("units_exact"),LexToString(Input.UnitCount));
+        Row->SetNumberField(TEXT("recipe_input_index"),Input.RecipeInputIndex);
         if (Input.SourceContainerId.IsValid()) Row->SetStringField(TEXT("source_container_id"),Input.SourceContainerId.ToString());
         TArray<TSharedPtr<FJsonValue>> ReceivedIds;
         for (const auto& Id:Received)
@@ -975,6 +989,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
         Subject.HistoryStateJson=Write(History.ToSharedRef());
         if (!Store.UpsertItemInstance(Subject,Tick,Error)) return Fail();
     }
+    TSharedPtr<FJsonObject> ItemDevelopment;
     if (Fresh.bEnhancesSubject)
     {
         auto Subject=Fresh.SubjectBefore;
@@ -985,6 +1000,8 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
         History->SetStringField(TEXT("last_enhancement_event"),RequestId.ToString());
         History->SetStringField(FOGPhysicalItemStack::MutationTickField,LexToString(Tick));
         Subject.HistoryStateJson=Write(History.ToSharedRef());
+        if (D.ItemDevelopment.Id.IsValid() && !FOGEquipmentDevelopmentService::Apply(Store,D,Fresh,RequestId,Tick,
+            Changes,Subject,ItemDevelopment,Error)) return Fail();
         if (!Store.UpsertItemInstance(Subject,Tick,Error)) return Fail();
     }
     int32 Ordinal=0;
@@ -1084,6 +1101,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
         Receipt->SetStringField(TEXT("rank_after"),Fresh.EnhancedRankId.ToString());
         Receipt->SetStringField(TEXT("quality_before"),Fresh.SubjectBefore.QualityId.ToString());
         Receipt->SetStringField(TEXT("quality_after"),Fresh.EnhancedQualityId.ToString());
+        if (ItemDevelopment) Receipt->SetObjectField(TEXT("item_development"),ItemDevelopment);
     }
     if (Fresh.bRestoresHealth)
     {
@@ -1125,6 +1143,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
     for (const auto& Id:TransferredItems) Event.RelatedEntities.AddUnique(Id);
     for (const auto& Id:CreatedItems) Event.RelatedEntities.AddUnique(Id);
     if (Fresh.bRepairsSubject || Fresh.bEnhancesSubject) Event.RelatedEntities.AddUnique(Fresh.SubjectBefore.ItemId);
+    if (ItemDevelopment) Event.RelatedEntities.AddUnique(OGObjectWork::Id(ItemDevelopment,TEXT("receipt_id")));
     if (Fresh.bRestoresHealth) Event.RelatedEntities.AddUnique(Fresh.Context.HealthRecipientId);
     if (Fresh.bGrantsPractice) Event.RelatedEntities.AddUnique(Fresh.Context.PracticingManifestationId);
     if (Fresh.Context.CraftingManifestationId.IsValid()) Event.RelatedEntities.AddUnique(Fresh.Context.CraftingManifestationId);
@@ -1134,6 +1153,26 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
         (Fresh.bGrantsPractice && !FOGInventoryEquipmentService(Store).SetPracticeProficiency(Fresh.PracticeAfter,Event.EventId,Error)) ||
         (Fresh.bRestoresHealth && !FOGCombatVitalityService(Store).CommitConsumableRestoration(
             Fresh.Context.HealthRecipientId,D.RestoreHealthBps,Event,Error))) return Fail();
+    if (ItemDevelopment)
+    {
+        if (!FOGEquipmentDevelopmentService::VerifyActionReceipt(Store,Event,Error)) return Fail();
+        bool Bound=false; FOGEquipmentBindingRecord Binding; FOGItemInstanceRecord Item;
+        if (!Store.TryReadEquipmentBindingByItem(Fresh.SubjectBefore.ItemId,Bound,Binding,Error)) return Fail();
+        if (Bound)
+        {
+            bool Exists=false,Compatible=false;
+            if (!Store.TryReadItemInstance(Binding.ItemId,Exists,Item,Error) || !Exists ||
+                !FOGEquipmentGameplayService(Store).CanAttach(Binding.WearerEntityId,Item,Binding.SlotId,Tick,Compatible,Error)) return Fail();
+            if (!Compatible) { Error=TEXT("The developed item is incompatible with its current physical attachment."); return Fail(); }
+            FOGCharacterManifestationRecord Wearer;
+            if (!Store.TryReadCharacterManifestation(Binding.WearerEntityId,Exists,Wearer,Error)) return Fail();
+            if (Exists)
+            {
+                FOGCharacterEffectiveKitProjection Kit;
+                if (!FOGCharacterEffectiveKit::Resolve(Store,Wearer.ManifestationId,Wearer.IdentityId,Wearer.ActiveVersionId,Tick,nullptr,Kit,Error)) return Fail();
+            }
+        }
+    }
     if (!D.GameplayEffects.IsEmpty())
     {
         bool Applied=false; FString Reason;

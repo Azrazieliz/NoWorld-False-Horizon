@@ -1,5 +1,6 @@
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGNativeCombatMechanism.h"
+#include "Combat/OGNativeFieldEventEvidence.h"
 #include "Misc/SecureHash.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
@@ -107,6 +108,15 @@ bool FOGTurnBattle::EvaluateNativePassiveCondition(const FOGCombatTriggerBinding
         return AtMost ? Order<=0 : Order>=0;
     }
     if (!Owner) return false;
+    if (OGNativeFieldEventEvidence::IsPredicate(C.Predicate))
+    {
+        const auto* Event=Log.GetEvents().FindByPredicate([&](const auto& Entry){return Entry.Sequence==E.SourceSequence;});
+        FOGNativeFieldEventEvidence Evidence; FString Error; bool Matched=false;
+        if (!Event || Event->SourceUnitId!=E.SourceUnitId || Event->TargetUnitId!=E.TargetUnitId || Event->SkillId!=E.SkillId ||
+            !OGNativeFieldEventEvidence::Read(*Event,E.EventType,Evidence,Error) ||
+            !OGNativeFieldEventEvidence::Evaluate(C,Evidence,B.OwnerUnitId,Matched,Error)) return C.bInvert;
+        return Matched;
+    }
     const bool ReceiptAtLeast=C.Predicate==TEXT("event_magnitude_at_least") || C.Predicate==TEXT("event_magnitude_at_least_owner_max_hp_bps");
     const bool ReceiptAtMost=C.Predicate==TEXT("event_magnitude_at_most") || C.Predicate==TEXT("event_magnitude_at_most_owner_max_hp_bps");
     if (ReceiptAtLeast || ReceiptAtMost)
@@ -189,6 +199,21 @@ bool FOGTurnBattle::SelectNativeReactionTarget(const FOGQueuedTriggeredAction& Q
     const auto* Owner=FindUnit(Q.OwnerUnitId);
     if (!Owner) { Error=TEXT("Reaction owner is absent."); return false; }
     Action.ActionId=NativeReactionActionId(State.BattleId,Q.QueueSequence);
+    FOGEntityId FieldTarget;
+    const bool SelectField=Registered.Rule.Target==EOGNativeReactionTarget::FieldOwner ||
+        Registered.Rule.Target==EOGNativeReactionTarget::FieldParticipant || Registered.Rule.Target==EOGNativeReactionTarget::FieldAnchor;
+    if (SelectField || OGNativeFieldEventEvidence::IsEvent(Q.EventType))
+    {
+        const auto* Event=Log.GetEvents().FindByPredicate([&](const auto& Entry){return Entry.Sequence==Q.SourceSequence;});
+        FOGNativeFieldEventEvidence Evidence;
+        if (!HasNativeReactionProof(*Owner,Q.ActionId) || !Event || Event->SourceUnitId!=Q.EventSourceUnitId ||
+            Event->TargetUnitId!=Q.EventTargetUnitId || Event->SkillId!=Q.EventSkillId ||
+            !OGNativeFieldEventEvidence::Read(*Event,Q.EventType,Evidence,Error))
+        { AuthorityFailed=true; if (Error.IsEmpty()) Error=TEXT("The field reaction lost its exact native lifecycle receipt."); return false; }
+        if (SelectField)
+            FieldTarget=Registered.Rule.Target==EOGNativeReactionTarget::FieldOwner?Evidence.OwnerUnitId:
+                Registered.Rule.Target==EOGNativeReactionTarget::FieldAnchor?Evidence.AnchorUnitId:Evidence.ParticipantId;
+    }
     if (Registered.Rule.SpecializedActionIds.Contains(Q.ActionId))
     {
         const auto* M=FOGNativeCombatMechanisms::FindForSkill(*Owner,Q.ActionId);
@@ -197,7 +222,8 @@ bool FOGTurnBattle::SelectNativeReactionTarget(const FOGQueuedTriggeredAction& Q
         const auto Expected=Action.ActionId;
         const auto Result=M->PrepareReaction(*this,Q,Registered.Rule,Action,Error);
         if (Action.ActionId!=Expected || Action.SourceUnitId!=Q.OwnerUnitId || Action.SkillId!=Q.ActionId ||
-            Action.InterruptPriority!=Registered.Rule.Priority || Action.ActionDelay!=0)
+            Action.InterruptPriority!=Registered.Rule.Priority || Action.ActionDelay!=0 ||
+            (FieldTarget.IsValid() && (Action.TargetUnitIds.Num()!=1 || Action.TargetUnitIds[0]!=FieldTarget)))
         { AuthorityFailed=true; Error=TEXT("Specialized reaction adapter changed the admitted action identity or timing."); return false; }
         if (Result!=EOGSpecializedReactionAdmission::Ready)
         {
@@ -210,7 +236,8 @@ bool FOGTurnBattle::SelectNativeReactionTarget(const FOGQueuedTriggeredAction& Q
     const auto* Ability=FindNativeAbility(*Owner,Q.ActionId);
     if (!Ability) { AuthorityFailed=true; Error=TEXT("Reaction's registered native ability is absent."); return false; }
     const auto Selection=Registered.Rule.Target;
-    if (Ability->Targets==EOGNativeAbilityTargets::Self || Selection==EOGNativeReactionTarget::Owner)
+    if (FieldTarget.IsValid()) Action.TargetUnitIds.Add(FieldTarget);
+    else if (Ability->Targets==EOGNativeAbilityTargets::Self || Selection==EOGNativeReactionTarget::Owner)
         Action.TargetUnitIds.Add(Q.OwnerUnitId);
     else if (Selection==EOGNativeReactionTarget::EventSource) Action.TargetUnitIds.Add(Q.EventSourceUnitId);
     else if (Selection==EOGNativeReactionTarget::EventTarget) Action.TargetUnitIds.Add(Q.EventTargetUnitId);
@@ -273,7 +300,7 @@ bool FOGTurnBattle::ResolveNativeOpeningReactions(FString& Error)
 bool FOGTurnBattle::ResolveNativeReactions(FString& Error,TMap<FString,int32>* RootActivations)
 {
     TMap<FString,int32> LocalActivations;
-    auto& Activations=RootActivations?*RootActivations:LocalActivations;
+    auto& Activations=RootActivations?*RootActivations:NativeRootActivationBudget?*NativeRootActivationBudget:LocalActivations;
     TSet<FString> AcceptedGroups,RejectedGroups;
     while (true)
     {

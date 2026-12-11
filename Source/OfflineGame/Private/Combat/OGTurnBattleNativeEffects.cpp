@@ -42,7 +42,10 @@ FOGCombatStats FOGTurnBattle::GetNativeEffectiveStatsWithRates(const FOGEntityId
 {
     const auto* Unit=FindUnit(UnitId);
     if (!Unit) { Rates={}; return FOGCombatStats(); }
-    return ProjectNativeStatsWithRates(*Unit,DomainStatProjections.Find(UnitId),Rates);
+    TArray<FOGNativeEffectModifier> Contextual;
+    if (const auto* Domain=DomainStatProjections.Find(UnitId)) Contextual.Append(*Domain);
+    if (const auto* Fields=FieldStatProjections.Find(UnitId)) Contextual.Append(*Fields);
+    return ProjectNativeStatsWithRates(*Unit,Contextual.IsEmpty()?nullptr:&Contextual,Rates);
 }
 FOGCombatStats FOGTurnBattle::ProjectNativeStatsWithRates(const FOGCombatUnitState& Unit,
     const TArray<FOGNativeEffectModifier>* ContextualModifiers,FNativeWideRates& Rates) const
@@ -397,6 +400,11 @@ bool FOGTurnBattle::ExecuteNativeEffectOperation(const FOGResolvedCombatAction& 
             {
                 if (!ExecuteNativeEffectComposition(Action,Op,Index,TargetId,Rng,Error)) return false;
             }
+            else if (Op.Operation==EOGNativeEffectOperation::BeginField || Op.Operation==EOGNativeEffectOperation::EndField)
+            {
+                if (!FOGCombatMath::RollBasisPoints(Op.ApplicationChanceBps,Rng)) continue;
+                if (!ExecuteNativeFieldOperation(Action,Op,Index,TargetId,Error)) return false;
+            }
             else if (Op.Operation==EOGNativeEffectOperation::ResourceChange || Op.Operation==EOGNativeEffectOperation::ResourceConversion)
             {
                 if (!FOGCombatMath::RollBasisPoints(Op.ApplicationChanceBps,Rng)) continue;
@@ -481,6 +489,7 @@ bool FOGTurnBattle::ExecuteNativeEffectOperation(const FOGResolvedCombatAction& 
 }
 bool FOGTurnBattle::ExecuteNativeEffects(const FOGResolvedCombatAction& Action,bool BeforePackets,FOGDeterministicRng& Rng,FString& Error,uint8 Scope)
 {
+    if (!RefreshNativeFields(Error)) return false;
     const auto* Source=FindUnit(Action.SourceUnitId);
     const auto* Ability=Source?FindNativeAbility(*Source,Action.SkillId):nullptr;
     if (!Ability) return true;
@@ -656,7 +665,7 @@ bool FOGTurnBattle::ProcessNativeEffectOwnerAction(const FOGEntityId& Owner,FStr
             RecordNativeEffect(EOGCombatLogEventType::EffectRemoved,Expired.SourceUnitId,Entry.Target,Expired.SourceSkillId,Expired,TEXT("expired"));
         }
     }
-    return true;
+    return AdvanceNativeFieldOwnerAction(Owner,Error);
 }
 void FOGTurnBattle::RemoveNativeEffectsOnDefeat(const FOGEntityId& TargetId)
 {
@@ -668,9 +677,15 @@ void FOGTurnBattle::RemoveNativeEffectsOnDefeat(const FOGEntityId& TargetId)
         Target->NativeEffects.RemoveAt(Index);
         RecordNativeEffect(EOGCombatLogEventType::EffectRemoved,I.SourceUnitId,TargetId,I.SourceSkillId,I,TEXT("defeat"));
     }
+    FString FieldError;
+    if (!RefreshNativeFields(FieldError)) bNativeAbilityRevisionFailure=true;
 }
 void FOGTurnBattle::ClearNativeEncounterEffects()
 {
+    TArray<FOGNativeFieldInstance> Fields; GetNativeFields(Fields); FString FieldError;
+    for (const auto& Field:Fields)
+        if (!RemoveNativeField(Field.InstanceId,TEXT("encounter_ended"),FieldError)) bNativeAbilityRevisionFailure=true;
+    FieldStatProjections.Reset(); FieldRuleProjections.Reset();
     for (auto& Unit:State.Units)
     {
         const auto Previous=MoveTemp(Unit.NativeEffects); Unit.NativeEffects.Reset();

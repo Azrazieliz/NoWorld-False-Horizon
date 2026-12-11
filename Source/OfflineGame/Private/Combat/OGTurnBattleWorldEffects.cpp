@@ -21,13 +21,14 @@ int64 FOGTurnBattle::GetNextNativeWorldEffectTime() const
             (I.ExpiresAtWorldMilliseconds<0 || I.NextWorldTickMilliseconds<=I.ExpiresAtWorldMilliseconds))
             Consider(I.NextWorldTickMilliseconds);
     }
+    for (const auto& Pair:NativeFields) Consider(Pair.Value.ExpiresAtWorldMilliseconds);
     return Next;
 }
 bool FOGTurnBattle::ProcessNativeWorldEffectClock(int64 At,FString& Error)
 {
     // One deterministic event at a time. Resolve its reactions before selecting the next event:
     // a dispel, refresh or death can invalidate another event at the same millisecond.
-    FOGEntityId TargetId,InstanceId; bool Tick=false; int64 Best=MAX_int64;
+    FOGEntityId TargetId,InstanceId; bool Tick=false,FieldExpiry=false; int64 Best=MAX_int64;
     FString BestKey;
     for (const auto& Unit:State.Units) for (const auto& I:Unit.NativeEffects)
     {
@@ -39,7 +40,21 @@ bool FOGTurnBattle::ProcessNativeWorldEffectClock(int64 At,FString& Error)
         if (!InstanceId.IsValid() || Due<Best || (Due==Best && Key<BestKey))
         { TargetId=Unit.UnitEntityId; InstanceId=I.InstanceId; Tick=HasTick; Best=Due; BestKey=Key; }
     }
+    for (const auto& Pair:NativeFields)
+    {
+        const auto& I=Pair.Value; const int64 Due=I.ExpiresAtWorldMilliseconds;
+        if (Due<0 || Due>At) continue;
+        const FString Key=I.OwnerUnitId.ToString()+TEXT("|")+I.InstanceId.ToString();
+        if (!InstanceId.IsValid() || Due<Best || (Due==Best && Key<BestKey))
+        { TargetId=I.OwnerUnitId; InstanceId=I.InstanceId; FieldExpiry=true; Tick=false; Best=Due; BestKey=Key; }
+    }
     if (!InstanceId.IsValid()) return true;
+    if (FieldExpiry)
+    {
+        if (!RemoveNativeField(InstanceId,TEXT("world_expired"),Error) || !RefreshNativeFields(Error)) return false;
+        FlushTriggerRuntimeQueueToBattleQueue();
+        return ResolveNativeReactions(Error) && ResolvePendingReplacementsMutating(Error);
+    }
     auto* Target=FindMutableUnit(TargetId);
     auto* Stored=Target?Target->NativeEffects.FindByPredicate([&](const auto& I){return I.InstanceId==InstanceId;}):nullptr;
     if (!Stored) { Error=TEXT("World effect clock lost its selected instance."); return false; }

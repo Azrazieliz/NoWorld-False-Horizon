@@ -20,7 +20,7 @@ enum class EOGNativeEffectStat : uint8
     Hit, Dodge, BlockRate, BlockReduction, DefensePenetration, DamageDealt, DamageTaken, TrueDamageResistance
 };
 UENUM(BlueprintType)
-enum class EOGNativeEffectOperation : uint8 { Apply, DispelEffect, DispelFamily, CanonicalOperation, ResourceChange, ResourceConversion, ReplaceEffect, PropagateEffect };
+enum class EOGNativeEffectOperation : uint8 { Apply, DispelEffect, DispelFamily, CanonicalOperation, ResourceChange, ResourceConversion, ReplaceEffect, PropagateEffect, BeginField, EndField };
 UENUM(BlueprintType)
 enum class EOGNativeEffectMagnitudeInheritance : uint8 { Unspecified, AuthoredDefinition, SourceSnapshot };
 UENUM(BlueprintType)
@@ -143,7 +143,9 @@ struct OFFLINEGAME_API FOGNativeEffectDefinition
     bool operator==(const FOGNativeEffectDefinition& V) const;
     bool MatchesSynergyFamily(const FOGContentId& Family) const;
     void CollectMechanicalEffectReferences(TArray<FOGContentId>& Out) const;
+    void CollectFieldReferences(TArray<FOGContentId>& Out) const;
     bool RequiresMechanicalCapabilities() const;
+    bool RequiresSpatialWitnesses() const;
     bool HasMergedSourceStacks() const { return !bPerSource && Stacking==EOGNativeEffectStacking::AddAndRefresh; }
 };
 
@@ -155,6 +157,7 @@ struct OFFLINEGAME_API FOGNativeContextualRule
     FOGEntityId SourceCoreId;
     FOGEntityId SourceUnitId;
     FOGContentId SourcePowerId;
+    FOGEntityId SourceFieldInstanceId;
     FOGNativeEffectDefinition Definition;
 };
 

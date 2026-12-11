@@ -24,7 +24,11 @@ enum class EOGCombatLogEventType : uint8
     EffectResisted,
     CanonicalOperationApplied,
     ResourceChanged,
-    RuleResolved
+    RuleResolved,
+    FieldStarted,
+    FieldEntered,
+    FieldExited,
+    FieldEnded
 };
 
 USTRUCT(BlueprintType)

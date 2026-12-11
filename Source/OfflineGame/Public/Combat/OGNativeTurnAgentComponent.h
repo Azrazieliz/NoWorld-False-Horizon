@@ -60,6 +60,29 @@ struct OFFLINEGAME_API FOGNativeWorldWithdrawalRule
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float NavigationAcceptanceRadiusCentimeters=0;
 };
 
+UENUM(BlueprintType)
+enum class EOGNativeHeldCastConditionTarget : uint8 { Self, AcceptedFocus, AnyAcceptedTarget, EveryAcceptedTarget };
+
+/** An authored response while this body still owns an accepted World cast.
+ * It selects another existing policy rule; the native receiver continues to
+ * own cancellation windows, readiness, costs and real physical execution. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGNativeWorldHeldCastRule
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName RuleId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 Priority=0;
+    /** Empty considers any actual held skill; otherwise match this exact one. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId HeldSkillId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName RequiredPhase;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeHeldCastConditionTarget ConditionTarget=EOGNativeHeldCastConditionTarget::Self;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGNativeMechanicalCondition Condition;
+    /** Settled authored delivery steps; completion does not assert that a body was hit. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumCompletedSteps=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRequireAllStepsComplete=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ReplacementRuleId;
+};
+
 /** Source-authored decisions for one exact NPC Identity/kit. No default attacks or damage. */
 UCLASS(BlueprintType)
 class OFFLINEGAME_API UOGNativeTurnPolicy : public UDataAsset
@@ -78,6 +101,8 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0")) float DecisionDelaySeconds = 0.f;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGNativeTurnRule> Rules;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGNativeWorldWithdrawalRule> WorldWithdrawalRules;
+    /** Empty preserves the existing behavior of finishing the held cast. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGNativeWorldHeldCastRule> WorldHeldCastRules;
 
     /** Returns the exact policy and source ownership; keep the lease while using it. */
     static UOGNativeTurnPolicy* ResolveOwnedSource(const TSoftObjectPtr<UOGNativeTurnPolicy>& Explicit,
@@ -90,7 +115,7 @@ public:
     /** Pure selection. Caller verifies the canonical NPC and native physical body separately. */
     bool BuildDecision(const FOGTurnBattleState& State, const FOGEntityId& SourceId,
         FName CanonicalPhase, FOGResolvedCombatAction& Out, FName& OutRule, FString& Error,
-        const TSet<FName>* ExcludedRules = nullptr) const;
+        const TSet<FName>* ExcludedRules = nullptr,FName RequiredRule=NAME_None) const;
 };
 
 /** Drives only a configured real opponent's own turns in the GameCore-owned battle. */
@@ -144,6 +169,7 @@ private:
     bool BuildWorldWithdrawalDecision(const FOGTurnBattle&,FName Phase,
         const FOGNativeWorldWithdrawalRule*& Out,FString& Error) const;
     bool StepWorldWithdrawal(FName Phase,bool& Handled,FString& Error);
+    bool StepHeldWorldCast(FName Phase,bool& Replaced,FString& Error);
     bool bSubmitting = false;
     bool bAutoBindingEnabled = true;
     bool ReadCanonicalPhase(const FOGCombatUnitState& Unit, FName& OutPhase, FString& Error) const;

@@ -487,14 +487,17 @@ bool UOGNativeEncounterReceiver::BuildWorldParticipants(const AActor& Interactor
 
 int32 UOGNativeEncounterReceiver::ReconnectParticipantBodies(UWorld* World,const FOGTurnBattleState& State)
 {
-    TSet<FOGEntityId> Missing;
+    TSet<FOGEntityId> Missing,Wanted;
     for (const auto& Unit:State.Units)
+    {
+        if (Unit.CanAct() || (Unit.IsAlive() && Unit.Presence==EOGCombatPresence::Reserve)) Wanted.Add(Unit.UnitEntityId);
         if (Unit.CanAct() || (State.ExecutionMode==EOGCombatExecutionMode::World && Unit.IsAlive() &&
             Unit.Presence==EOGCombatPresence::Reserve)) Missing.Add(Unit.UnitEntityId);
+    }
     if (!World || !World->IsGameWorld() || State.Status!=EOGTurnBattleStatus::Running)
         return Missing.Num();
 
-    for (TActorIterator<AActor> It(World);It && !Missing.IsEmpty();++It)
+    for (TActorIterator<AActor> It(World);It && !Wanted.IsEmpty();++It)
     {
         AActor* Actor=*It;
         if (!IsValid(Actor) || Actor->IsActorBeingDestroyed()) continue;
@@ -502,12 +505,13 @@ int32 UOGNativeEncounterReceiver::ReconnectParticipantBodies(UWorld* World,const
         if (Body && Body->GetBoundBattleId()==State.BattleId)
         {
             Missing.Remove(Body->GetBoundUnitId());
+            Wanted.Remove(Body->GetBoundUnitId());
             continue;
         }
         const auto* Participant=Actor->FindComponentByClass<UOGInteractionParticipantComponent>();
         if (!Participant) continue;
         const FOGEntityId Id=Participant->GetBoundCanonicalEntityId();
-        if (!Missing.Contains(Id)) continue;
+        if (!Wanted.Contains(Id)) continue;
         if (!Body)
         {
             Body=NewObject<UOGCanonicalCombatActorBindingComponent>(Actor);
@@ -516,7 +520,7 @@ int32 UOGNativeEncounterReceiver::ReconnectParticipantBodies(UWorld* World,const
         }
         FString BindingError;
         if (Body->RefreshCanonicalEncounter(BindingError) && Body->IsBoundTo(State.BattleId,Id))
-            Missing.Remove(Id);
+        { Missing.Remove(Id); Wanted.Remove(Id); }
     }
     return Missing.Num();
 }

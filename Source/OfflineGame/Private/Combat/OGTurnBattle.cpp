@@ -75,10 +75,14 @@ bool FOGTurnBattle::Initialize(
     NativeFallbackConditions=ConditionEvaluator;
     SourceCapabilities=FOGCombatSourceCapabilityResolver(); SkillAuthority=FOGCombatSkillAuthorityResolver();
     CanonicalConditions=FOGCombatCanonicalConditionResolver(); CanonicalOperations=FOGCombatCanonicalOperationExecutor();
+    SpatialConditions=FOGCombatSpatialConditionResolver();
     // Opening resource truth comes only from admitted shared specifications, never caller snapshots.
     for (auto& Unit:State.Units) { Unit.BattleResources.Reset(); Unit.NativeEffects.Reset(); }
     NativeCompletedSkills.Reset(); NativeCompletionVersions.Reset(); NativePhaseStartSequence=0;
     NativeEffectDefinitions.Reset(); WorldAbilities.Reset(); WorldCasts.Reset(); WorldAbilityReadyAt.Reset(); WorldExecutionProof.Reset();
+    NativeFieldDefinitions.Reset(); NativeFields.Reset(); NativeFieldWitnesses={};
+    FieldStatProjections.Reset(); FieldRuleProjections.Reset(); bRefreshingNativeFields=false;
+    NativeRootActivationBudget=nullptr;
     DomainStatProjections.Reset();
     DomainRuleProjections.Reset();
     DomainConditionEffectIds.Reset();
@@ -601,7 +605,15 @@ bool FOGTurnBattle::CanBeginRootCombatMutation(FString& Error) const
 }
 bool FOGTurnBattle::CommitCombatCandidate(FOGTurnBattle&& Candidate,FString& Error)
 {
-    if (!CanBeginRootCombatMutation(Error) || !Candidate.ValidateCombatSequenceAdmission(Error)) return false;
+    if (!CanBeginRootCombatMutation(Error)) return false;
+    const int64 BeforeFields=Candidate.Log.GetNextSequence();
+    if (!Candidate.RefreshNativeFields(Error)) return false;
+    if (Candidate.Log.GetNextSequence()!=BeforeFields)
+    {
+        if (BeforeFields==Log.GetNextSequence()) Candidate.LastNativeReactions.Reset();
+        if (!Candidate.ResolveNativeReactions(Error)) return false;
+    }
+    if (!Candidate.ValidateCombatSequenceAdmission(Error)) return false;
     // The local scope may still be unwinding; never publish its transient flag.
     Candidate.bCombatMutationCandidate=false;
     *this=MoveTemp(Candidate);
@@ -678,6 +690,7 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
     OutError.Reset();
     FOGCombatUnitState* Source=FindMutableUnit(Action.SourceUnitId);
     if (!Source) { OutError=TEXT("Validated combat source is unavailable."); return false; }
+    if (!RefreshNativeFields(OutError)) return false;
     const FOGContentId AcceptedVersion=Source->SkillSet.CurrentForm;
     const bool bInterrupt=Action.InterruptPriority>0;
     if (!bInterrupt && State.ExecutionMode==EOGCombatExecutionMode::Turn && State.ResolvedOrdinaryTurns==MAX_int64)

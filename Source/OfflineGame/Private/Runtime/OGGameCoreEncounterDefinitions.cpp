@@ -11,6 +11,7 @@
 #include "Combat/OGRulerTurnCommand.h"
 #include "Combat/OGNativeCombatPassive.h"
 #include "Combat/OGCombatResourceDefinition.h"
+#include "Combat/OGNativeCombatField.h"
 #include "Effects/OGNativeCombatEffect.h"
 #include "World/OGDomainPowerExecution.h"
 #include "World/OGStrategicRuleExecution.h"
@@ -213,6 +214,30 @@ bool UOGGameCoreSubsystem::PinEncounterDefinitions(const FOGTurnBattle& Battle,
     {
         return Id.IsEmpty() || PinAsset(System,Id,Resolve(System,Id));
     };
+    const FOGDefinitionResolver ResolveDefinition=Resolve;
+    auto PinMechanicalClosure=[&](const UOGReusableDefinition& Source)
+    {
+        TArray<FOGDefinitionReference> Dependencies; Source.CollectRequiredDefinitions(Dependencies);
+        for (const auto& Ref:Dependencies)
+        {
+            if (Ref.System==TEXT("effect"))
+            {
+                const auto* Accepted=Battle.NativeEffectDefinitions.Find(Ref.Id);
+                const auto* Installed=Cast<UOGNativeCombatEffect>(Resolve(Ref.System,Ref.Id));
+                if (!Accepted || !Installed || !(Installed->Specification==*Accepted))
+                { Error=TEXT("An accepted mechanical source is missing its exact transitive effect: ")+Ref.Id.ToString(); return false; }
+            }
+            else if (Ref.System==UOGNativeCombatFieldDefinition::SystemId())
+            {
+                const auto* Accepted=Battle.FindNativeFieldDefinition(Ref.Id);
+                const auto* Installed=Cast<UOGNativeCombatFieldDefinition>(Resolve(Ref.System,Ref.Id));
+                if (!Accepted || !Installed || !(Installed->Specification==*Accepted))
+                { Error=TEXT("An accepted mechanical condition is missing its exact transitive field: ")+Ref.Id.ToString(); return false; }
+            }
+            if (!PinDeclared(Ref.System,Ref.Id)) return false;
+        }
+        return true;
+    };
     const auto& State=Battle.GetState();
     TMap<FOGContentId,FOGSynthesizedSkillProjection> Synthesized;
     if (!PinDeclared(TEXT("encounter"),State.EncounterDefinitionId)) return false;
@@ -299,9 +324,22 @@ bool UOGGameCoreSubsystem::PinEncounterDefinitions(const FOGTurnBattle& Battle,
     for (const auto& Pair:Battle.NativeEffectDefinitions)
     {
         auto* Asset=Cast<UOGNativeCombatEffect>(Resolve(TEXT("effect"),Pair.Key));
-        if (!Asset || !(Asset->Specification==Pair.Value))
+        if (!Asset || !(Asset->Specification==Pair.Value) || !Asset->ValidateDefinition(Error) ||
+            !Asset->ValidateResolvedReferences(ResolveDefinition,Error))
         { Error=TEXT("Accepted effect no longer matches its installed definition."); return false; }
-        if (!PinAsset(TEXT("effect"),Pair.Key,Asset)) return false;
+        if (!PinAsset(TEXT("effect"),Pair.Key,Asset) || !PinMechanicalClosure(*Asset)) return false;
+    }
+    TArray<FOGNativeCombatFieldSpecification> Fields; Battle.GetNativeFieldDefinitions(Fields);
+    for (const auto& Field:Fields)
+    {
+        auto* Asset=Cast<UOGNativeCombatFieldDefinition>(Resolve(UOGNativeCombatFieldDefinition::SystemId(),Field.FieldId));
+        if (!Asset || !(Asset->Specification==Field) || !Asset->ValidateDefinition(Error) ||
+            !Asset->ValidateResolvedReferences(ResolveDefinition,Error))
+        { if (Error.IsEmpty()) Error=TEXT("Accepted native field no longer matches its installed source specification."); return false; }
+        // The installed consumer retains the complete versioned definition
+        // closure, including observational cycles; every mechanical member
+        // also matches the exact snapshot admitted by the combat executor.
+        if (!PinAsset(UOGNativeCombatFieldDefinition::SystemId(),Field.FieldId,Asset) || !PinMechanicalClosure(*Asset)) return false;
     }
     for (const auto& Pair:Battle.NativeAbilities)
     {

@@ -9,6 +9,7 @@
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "Misc/Crc.h"
 #include "Misc/LexFromString.h"
+#include "Misc/SecureHash.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -21,7 +22,8 @@ namespace
 // v7 admits distinct temporary HP/overheal layers without changing nominal vitality.
 // v8 records explicitly scoped specialized passive-action bindings.
 // v9 uses the same payload but requires live-authored effect clock invariants.
-constexpr int32 CheckpointVersion=16;
+constexpr int32 CheckpointVersion=17;
+constexpr int32 NativeFieldVersion=17;
 constexpr int32 NativeRuleBudgetVersion=16;
 constexpr int32 NativeWorldCastAbilityKeyVersion=14;
 constexpr int32 NativeSkillVersionWitnessVersion=13;
@@ -31,7 +33,7 @@ constexpr int32 CrossSourceStackOwnershipVersion=10;
 constexpr int32 ExactEffectClockVersion=9;
 constexpr int32 ExactPassiveBindingVersion=9;
 constexpr int32 ExactWorldCastContactVersion=9;
-enum ECallbackRequirement : uint32 { IdentityCallback=1,ConditionCallback=2,RankCallback=4,SkillCallback=8,CanonicalConditionCallback=16 };
+enum ECallbackRequirement : uint32 { IdentityCallback=1,ConditionCallback=2,RankCallback=4,SkillCallback=8,CanonicalConditionCallback=16,FieldWitnessCallback=32,SpatialConditionCallback=64 };
 constexpr int32 MaximumCheckpointBytes=16*1024*1024;
 }
 
@@ -52,13 +54,15 @@ public:
         if (B.RankSuppressionResolver) Mask|=RankCallback;
         if (B.SkillAuthority) Mask|=SkillCallback;
         if (B.CanonicalConditions) Mask|=CanonicalConditionCallback;
+        if (B.NativeFieldWitnesses) Mask|=FieldWitnessCallback;
+        if (B.SpatialConditions) Mask|=SpatialConditionCallback;
         return Mask;
     }
     static bool Supported(const FOGTurnBattle& B,FString& Error)
     {
         if (!B.ValidateCombatSequenceAdmission(Error)) return false;
         if (B.NativeReactionProof.IsSet() || B.WorldExecutionProof.IsSet() || B.NativeDamageRuleContext.IsSet() ||
-            !B.NativeDamageRecipientPath.IsEmpty() || B.bAuthorizedRevivalHealInProgress ||
+            !B.NativeDamageRecipientPath.IsEmpty() || B.bAuthorizedRevivalHealInProgress || B.bRefreshingNativeFields || B.NativeRootActivationBudget ||
             !B.PendingTriggeredActions.IsEmpty() || !B.OutstandingTriggeredActionSequences.IsEmpty() ||
             !B.PendingDefeatedUnitIds.IsEmpty() || !B.TriggerRuntime.QueuedActions.IsEmpty())
         { Error=TEXT("Encounter checkpoint requires a fully settled action boundary."); return false; }
@@ -161,6 +165,8 @@ public:
                 F.Field(Budget.EffectId); F.Field(Budget.RuleIndex); F.Field(Budget.Terms);
                 F.Field(Budget.Epoch); F.Field(Budget.EncounterUses); F.Field(Budget.EpochUses);
             });
+        if (Version>=NativeFieldVersion)
+        { F.Map(B.NativeFieldDefinitions); F.Map(B.NativeFields); }
         return !Archive.IsError();
     }
     static bool HasExactEffectClock(const FOGTurnBattle& B,const FOGCombatUnitState& Target,
@@ -314,6 +320,120 @@ public:
                 return true; // Actual writers reserve N intervening actions, then the next index.
         }
         return false;
+    }
+    static bool ValidateFields(const FOGTurnBattle& B,FString& Error)
+    {
+        const auto Bad=[&](const TCHAR* Detail){ Error=Detail; return false; };
+        if ((!B.NativeFields.IsEmpty() || !B.NativeFieldDefinitions.IsEmpty()) && !B.NativeFieldWitnesses)
+            return Bad(TEXT("Recovered fields require the installed native geometry authority."));
+        if (!B.NativeFields.IsEmpty() && B.State.Status!=EOGTurnBattleStatus::Running)
+            return Bad(TEXT("An ended encounter cannot retain its field overlays."));
+        for (const auto& Pair:B.NativeFieldDefinitions)
+        {
+            const auto& D=Pair.Value;
+            if (Pair.Key!=D.FieldId || !D.Validate(Error)) return false;
+            TArray<FOGContentId> Conditions; D.RecipientCondition.CollectEffectReferences(Conditions);
+            for (const auto& Id:Conditions) if (!B.NativeEffectDefinitions.Contains(Id))
+                return Bad(TEXT("Recovered field conditions lost an admitted exact effect."));
+            if ((D.RecipientCondition.RequiresCapabilities() && !B.SourceCapabilities) ||
+                (D.RecipientCondition.RequiresSpatialWitnesses() && !B.SpatialConditions) ||
+                (D.RecipientCondition.Nodes.ContainsByPredicate([](const auto& Node)
+                    { return Node.Kind==EOGNativeConditionKind::CanonicalRequirement; }) && !B.CanonicalConditions))
+                return Bad(TEXT("Recovered field conditions lost their canonical read authority."));
+            TArray<FOGContentId> ObservedFields; D.RecipientCondition.CollectFieldReferences(ObservedFields);
+            for (const auto& Id:ObservedFields) if (!B.NativeFieldDefinitions.Contains(Id))
+                return Bad(TEXT("Recovered field conditions lost an observed field definition."));
+            for (const auto& Ref:D.StatEffects)
+            {
+                const auto* Effect=B.NativeEffectDefinitions.Find(Ref.Id);
+                if (!Effect || Effect->Mechanic!=EOGNativeEffectMechanic::StatModifier)
+                    return Bad(TEXT("Recovered field lost its shared stat modifier definition."));
+            }
+            for (const auto& Ref:D.RuleEffects)
+            {
+                const auto* Effect=B.NativeEffectDefinitions.Find(Ref.Id);
+                if (!Effect || Effect->Mechanic!=EOGNativeEffectMechanic::RuleModifier || !Effect->FreezeOtherTurnEffectIds.IsEmpty())
+                    return Bad(TEXT("Recovered field lost its contextual Authority clauses."));
+            }
+        }
+        TMap<FOGEntityId,const FOGCombatLogEvent*> Starts;
+        TSet<FOGEntityId> Ended;
+        for (const auto& Event:B.Log.Events)
+        {
+            if (Event.Type!=EOGCombatLogEventType::FieldStarted && Event.Type!=EOGCombatLogEventType::FieldEnded) continue;
+            TSharedPtr<FJsonObject> Data; FString Text; FGuid Id;
+            if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Data) || !Data ||
+                !Data->TryGetStringField(TEXT("field_instance_id"),Text) || !FGuid::Parse(Text,Id) || !Id.IsValid())
+                return Bad(TEXT("Retained field lifecycle receipt has no exact instance."));
+            if (Event.Type==EOGCombatLogEventType::FieldStarted)
+            {
+                if (Starts.Contains(FOGEntityId(Id)) || Ended.Contains(FOGEntityId(Id)))
+                    return Bad(TEXT("One accepted field activation cannot be replayed."));
+                Starts.Add(FOGEntityId(Id),&Event);
+            }
+            else Ended.Add(FOGEntityId(Id));
+        }
+        const bool Trimmed=B.Log.Events.IsEmpty()?B.Log.NextSequence>0:B.Log.Events[0].Sequence>0;
+        for (const auto& Pair:B.NativeFields)
+        {
+            const auto& F=Pair.Value; const auto* D=B.NativeFieldDefinitions.Find(F.DefinitionId);
+            const auto* Owner=B.FindUnit(F.OwnerUnitId); const auto* Anchor=B.FindUnit(F.AnchorUnitId);
+            const auto* Ability=B.NativeAbilities.Find(F.SourceAbilityKey);
+            if (!Pair.Key.IsValid() || Pair.Key!=F.InstanceId || !D || !Owner || !Anchor || !B.FindUnit(F.SourceTargetId) ||
+                !F.SourceActionId.IsValid() || !F.SourceSkillId.IsValid() || !F.SourceVersionId.IsValid() ||
+                !Ability || Ability->SkillId!=F.SourceSkillId || !Ability->MatchesSource(Owner->IdentityId,F.SourceVersionId) ||
+                !Ability->Effects.IsValidIndex(F.SourceOperationIndex) ||
+                !F.bHasAnchorTransform || F.AnchorTransform.ContainsNaN() ||
+                F.AppliedAtOwnerAction<0 || !OGCheckedCombatClock::IsNextActionReady(
+                    B.NativeOwnerActions.FindRef(F.OwnerUnitId),F.AppliedAtOwnerAction) ||
+                (D->TurnOwnerActions==-1?F.RemainingOwnerActions!=-1:
+                    (F.RemainingOwnerActions<=0 || F.RemainingOwnerActions>D->TurnOwnerActions)) ||
+                (D->WorldDurationMilliseconds==-1?F.ExpiresAtWorldMilliseconds!=-1:
+                    (F.ExpiresAtWorldMilliseconds<B.State.WorldElapsedMilliseconds ||
+                     F.ExpiresAtWorldMilliseconds-B.State.WorldElapsedMilliseconds>D->WorldDurationMilliseconds)) ||
+                (D->bRequiresLivingOwner && (!Owner->IsAlive() || Owner->Presence==EOGCombatPresence::Removed)) ||
+                (D->bFollowAnchor && (!Anchor->IsAlive() || Anchor->Presence==EOGCombatPresence::Removed)))
+                return Bad(TEXT("Recovered field has inconsistent source, anchor, accepted ability or exact lifetime."));
+            const auto& Operation=Ability->Effects[F.SourceOperationIndex];
+            if (Operation.Operation!=EOGNativeEffectOperation::BeginField || Operation.Id!=F.DefinitionId ||
+                (Operation.bToSource && F.SourceTargetId!=F.OwnerUnitId) ||
+                F.AnchorUnitId!=(D->bAnchorToTarget?F.SourceTargetId:F.OwnerUnitId) || Ended.Contains(F.InstanceId))
+                return Bad(TEXT("Recovered field contradicts its actual activating operation or ended lifecycle."));
+            const FString Key=TEXT("combat-field|")+B.State.BattleId.ToString()+TEXT("|")+F.SourceActionId.ToString()+
+                TEXT("|")+LexToString(F.SourceOperationIndex)+TEXT("|")+F.SourceTargetId.ToString();
+            FGuid Expected; FGuid::ParseExact(FMD5::HashAnsiString(*Key),EGuidFormats::Digits,Expected);
+            if (F.InstanceId!=FOGEntityId(Expected)) return Bad(TEXT("Recovered field instance differs from its exact accepted action."));
+            TSet<FOGEntityId> Members,Effective;
+            for (const auto& Member:F.Members)
+            {
+                if (!B.FindUnit(Member) || Members.Contains(Member)) return Bad(TEXT("Recovered field has foreign or repeated native members."));
+                Members.Add(Member);
+            }
+            for (const auto& Member:F.EffectiveMembers)
+            {
+                if (!Members.Contains(Member) || Effective.Contains(Member)) return Bad(TEXT("Recovered effective field membership lacks its physical witness."));
+                Effective.Add(Member);
+            }
+            const auto* const* Started=Starts.Find(F.InstanceId);
+            if (!Started)
+            { if (!Trimmed) return Bad(TEXT("Recovered field has no retained activation receipt.")); continue; }
+            const auto& Event=**Started; TSharedPtr<FJsonObject> Data;
+            if (Event.SourceUnitId!=F.OwnerUnitId || Event.TargetUnitId!=F.AnchorUnitId || Event.SkillId!=F.SourceSkillId ||
+                !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Data) || !Data)
+                return Bad(TEXT("Recovered field activation receipt belongs to another source."));
+            const auto Matches=[&](const TCHAR* Name,const FString& Value)
+            { FString Found; return Data->TryGetStringField(Name,Found) && Found==Value; };
+            double OperationIndex=-1;
+            if (!Matches(TEXT("field_id"),F.DefinitionId.ToString()) || !Matches(TEXT("field_owner_id"),F.OwnerUnitId.ToString()) ||
+                !Matches(TEXT("field_anchor_id"),F.AnchorUnitId.ToString()) || !Matches(TEXT("source_target_id"),F.SourceTargetId.ToString()) ||
+                !Matches(TEXT("source_action_id"),F.SourceActionId.ToString()) || !Matches(TEXT("source_version_id"),F.SourceVersionId.ToString()) ||
+                !Matches(TEXT("source_ability_key"),F.SourceAbilityKey) ||
+                !Data->TryGetNumberField(TEXT("source_operation_index"),OperationIndex) || OperationIndex!=F.SourceOperationIndex)
+                return Bad(TEXT("Recovered field activation differs from its immutable causal receipt."));
+        }
+        // Geometry and recipient/overlap reconstruction run only after the
+        // owning Core reconnects the actual saved native bodies and leases.
+        return true;
     }
     static bool Validate(const FOGTurnBattle& B,int32 Version,FString& Error)
     {
@@ -540,8 +660,13 @@ public:
             TArray<FOGContentId> MechanicalEffects; Pair.Value.CollectMechanicalEffectReferences(MechanicalEffects);
             for (const auto& Id:MechanicalEffects) if (!B.NativeEffectDefinitions.Contains(Id))
             { Error=TEXT("Recovered mechanical composition lost an admitted effect definition."); return false; }
+            TArray<FOGContentId> Fields; Pair.Value.CollectFieldReferences(Fields);
+            for (const auto& Id:Fields) if (!B.NativeFieldDefinitions.Contains(Id))
+            { Error=TEXT("Recovered ability lost its exact admitted native field definition."); return false; }
             if (Pair.Value.RequiresMechanicalCapabilities() && !B.SourceCapabilities)
             { Error=TEXT("Encounter recovery requires installed canonical constitution authority."); return false; }
+            if (Pair.Value.RequiresSpatialWitnesses() && !B.SpatialConditions)
+            { Error=TEXT("Encounter recovery requires the actual native spatial condition authority."); return false; }
             if (!B.CanonicalOperations && Pair.Value.Effects.ContainsByPredicate([](const auto& Op){return Op.Operation==EOGNativeEffectOperation::CanonicalOperation;}))
             { Error=TEXT("Encounter recovery requires installed canonical operation authority."); return false; }
             for (const auto& Unit:S.Units)
@@ -560,6 +685,11 @@ public:
             { Error=TEXT("Recovered native effect lost its exact mechanical condition authority."); return false; }
             if (Pair.Value.RequiresMechanicalCapabilities() && !B.SourceCapabilities)
             { Error=TEXT("Recovered native rule requires canonical capability authority."); return false; }
+            if (Pair.Value.RequiresSpatialWitnesses() && !B.SpatialConditions)
+            { Error=TEXT("Recovered native rule requires actual native spatial authority."); return false; }
+            TArray<FOGContentId> ObservedFields; Pair.Value.CollectFieldReferences(ObservedFields);
+            for (const auto& Id:ObservedFields) if (!B.NativeFieldDefinitions.Contains(Id))
+            { Error=TEXT("Recovered native rule lost an observed field definition."); return false; }
         }
         for (const auto& Pair:B.NativeRuleBudgets)
         {
@@ -575,6 +705,7 @@ public:
                 (Used.Terms.MaximumUsesPerOwnerAction==0 && (Used.ClockUnitId.IsValid() || Used.Epoch!=0 || Used.EpochUses!=0)))
             { if (Error.IsEmpty()) Error=TEXT("Recovered rule budget differs from its authored allowance or real owner clock."); return false; }
         }
+        if (!ValidateFields(B,Error)) return false;
         TMap<FOGContentId,TArray<const FOGWorldAbilitySpecification*>> WorldStagingBySkill;
         for (const auto& Pair:B.WorldAbilities)
         {
@@ -739,7 +870,7 @@ public:
         for (const auto& E:B.Log.Events)
         {
             if (E.Sequence<=Previous || E.Sequence>=B.Log.NextSequence ||
-                static_cast<uint8>(E.Type)>static_cast<uint8>(EOGCombatLogEventType::RuleResolved)) return Bad();
+                static_cast<uint8>(E.Type)>static_cast<uint8>(EOGCombatLogEventType::FieldEnded)) return Bad();
             if (E.Type==EOGCombatLogEventType::BattleEnded) ++BattleEndReceipts;
             if (E.Type==EOGCombatLogEventType::CanonicalOperationApplied)
             {
@@ -875,7 +1006,7 @@ bool FOGTurnBattle::RestoreNativeCheckpointWithBindings(const TArray<uint8>& Byt
     FMemoryReader Memory(Payload,true); FObjectAndNameAsStringProxyArchive Archive(Memory,false);
     FOGTurnBattle Candidate; uint32 Required=0;
     if (!FOGNativeCombatCheckpointCodec::Serialize(Candidate,Archive,Version,Required,Error) ||
-        Archive.IsError() || Memory.Tell()!=Memory.TotalSize() || (Required&~uint32(31))!=0)
+        Archive.IsError() || Memory.Tell()!=Memory.TotalSize() || (Required&~uint32(127))!=0)
     { if (Error.IsEmpty()) Error=TEXT("Native encounter checkpoint could not be decoded atomically."); return false; }
     FOGNativeCombatCheckpointCodec::MigrateLegacyCrossSourceStackOwnership(Candidate,Version);
     const bool SpecializedState=!FOGNativeCombatMechanisms::ActiveAuthorities(Candidate.State.Units).IsEmpty();
@@ -884,7 +1015,9 @@ bool FOGTurnBattle::RestoreNativeCheckpointWithBindings(const TArray<uint8>& Byt
         ((Required&IdentityCallback) && !Bindings.Identity.Override) ||
         ((Required&ConditionCallback) && !Bindings.Conditions) ||
         ((Required&RankCallback) && !Bindings.Rank) || ((Required&SkillCallback) && !Bindings.SkillAuthority) ||
-        ((Required&CanonicalConditionCallback) && !Bindings.CanonicalConditions))
+        ((Required&CanonicalConditionCallback) && !Bindings.CanonicalConditions) ||
+        ((Required&FieldWitnessCallback) && !Bindings.FieldWitnesses) ||
+        ((Required&SpatialConditionCallback) && !Bindings.SpatialConditions))
     { Error=TEXT("Installed native recovery provider has not rebuilt all required callback authority."); return false; }
     Candidate.IdentityContext=MoveTemp(Bindings.Identity);
     Candidate.NativeFallbackConditions=Bindings.Conditions;
@@ -893,6 +1026,8 @@ bool FOGTurnBattle::RestoreNativeCheckpointWithBindings(const TArray<uint8>& Byt
     Candidate.SourceCapabilities=MoveTemp(Bindings.SourceCapabilities);
     Candidate.SkillAuthority=MoveTemp(Bindings.SkillAuthority);
     Candidate.CanonicalConditions=MoveTemp(Bindings.CanonicalConditions);
+    Candidate.NativeFieldWitnesses=MoveTemp(Bindings.FieldWitnesses);
+    Candidate.SpatialConditions=MoveTemp(Bindings.SpatialConditions);
     Candidate.CanonicalOperations=MoveTemp(Bindings.CanonicalOperations);
     if (Bindings.RebindSpecialized && !Bindings.RebindSpecialized(Candidate,Error)) return false;
     if ((FOGNativeCombatCheckpointCodec::Requirements(Candidate)&Required)!=Required)

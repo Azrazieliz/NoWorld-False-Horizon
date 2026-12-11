@@ -56,6 +56,9 @@ public:
     UOGEquipmentBehaviorDefinition() { System=TEXT("equipment_behavior"); }
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId ObjectId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString OriginalSourceReference;
+    /** Present only on the individual item whose immutable development receipt
+     * earned this profile; installation alone never grants it to every model. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRequiresDevelopmentGrant=false;
     /** Optional body/role/environment compatibility beyond the exact installed
      * slot rule. Empty adds no requirement; anatomy is never inferred by name. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString AttachmentRequirementsJson;

@@ -182,6 +182,17 @@ bool FOGNativeAbilityDefinition::Validate(FString& Error) const
     }
     return true;
 }
+void FOGNativeAbilityDefinition::CollectFieldReferences(TArray<FOGContentId>& Out) const
+{
+    for (const auto& Packet:Packets) Packet.Condition.CollectFieldReferences(Out);
+    for (const auto& Op:Effects)
+    {
+        Op.Condition.CollectFieldReferences(Out);
+        if (Op.Operation==EOGNativeEffectOperation::BeginField || Op.Operation==EOGNativeEffectOperation::EndField) Out.AddUnique(Op.Id);
+    }
+    for (const auto* Program:{&BeforeEffectProgram,&AfterEffectProgram})
+        for (const auto& Node:*Program) Node.Condition.CollectFieldReferences(Out);
+}
 void FOGNativeAbilityDefinition::CollectMechanicalEffectReferences(TArray<FOGContentId>& Out) const
 {
     for (const auto& Packet:Packets)
@@ -207,6 +218,14 @@ bool FOGNativeAbilityDefinition::RequiresMechanicalCapabilities() const
     for (const auto& Effect:Effects) if (Effect.Condition.RequiresCapabilities()) return true;
     for (const auto* Program:{&BeforeEffectProgram,&AfterEffectProgram})
         for (const auto& Node:*Program) if (Node.Condition.RequiresCapabilities()) return true;
+    return false;
+}
+bool FOGNativeAbilityDefinition::RequiresSpatialWitnesses() const
+{
+    for (const auto& Packet:Packets) if (Packet.Condition.RequiresSpatialWitnesses()) return true;
+    for (const auto& Effect:Effects) if (Effect.Condition.RequiresSpatialWitnesses()) return true;
+    for (const auto* Program:{&BeforeEffectProgram,&AfterEffectProgram})
+        for (const auto& Node:*Program) if (Node.Condition.RequiresSpatialWitnesses()) return true;
     return false;
 }
 bool UOGNativeCombatAbility::ValidateInstalled(FString& Error) const

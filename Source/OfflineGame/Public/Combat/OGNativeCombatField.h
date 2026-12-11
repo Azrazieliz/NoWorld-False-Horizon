@@ -1,0 +1,88 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Content/OGDefinitionLibrary.h"
+#include "Effects/OGNativeEffectTypes.h"
+#include "OGNativeCombatField.generated.h"
+
+class AActor;
+
+UENUM(BlueprintType)
+enum class EOGNativeFieldRecipients : uint8 { All, Allies, Enemies, Owner };
+
+/** A sourced field combines an actual native volume/presentation with the same
+ * stat and Authority grammar used by other combat powers. Geometry is provided
+ * by the authored actor's named primitive; no universal radius is inferred. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGNativeCombatFieldSpecification
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId FieldId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString OriginalSourceReference;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TSoftClassPtr<AActor> PresentationClass;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName GeometryComponentName;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName AnchorSocket;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FTransform RelativeTransform;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bFollowAnchor=true;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAnchorToTarget=false;
+    /** Positive durations or explicitly -1 until removed/encounter completion.
+     * The two clocks advance only in their actual mode; no conversion is made. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 TurnOwnerActions=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 WorldDurationMilliseconds=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRequiresLivingOwner=true;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bIncludeReserves=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeFieldRecipients Recipients=EOGNativeFieldRecipients::All;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGNativeMechanicalCondition RecipientCondition;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> StatEffects;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> RuleEffects;
+    /** Explicitly permits a field whose mechanics are its authored native
+     * lifecycle reactions, without inventing a dummy stat/rule modifier. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bLifecycleOnly=false;
+    /** Recipient-local overlap: additive requires agreement by every source;
+     * exclusive uses this explicit priority. Ties need authored resolution. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ConflictGroup;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName OverlapPolicy=TEXT("exclusive");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGRulePriority Priority;
+    bool Validate(FString& Error) const;
+    void CollectFieldReferences(TArray<FOGContentId>& Out) const;
+    bool operator==(const FOGNativeCombatFieldSpecification& Other) const;
+};
+
+UCLASS(BlueprintType)
+class OFFLINEGAME_API UOGNativeCombatFieldDefinition : public UOGReusableDefinition
+{
+    GENERATED_BODY()
+public:
+    UOGNativeCombatFieldDefinition() { System=SystemId(); }
+    static FName SystemId() { return TEXT("combat_field"); }
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGNativeCombatFieldSpecification Specification;
+    virtual bool ValidateDefinition_Implementation(FString& Error) const override;
+    virtual void CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const override;
+    virtual bool ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const override;
+};
+
+/** One accepted field, owned by the existing encounter checkpoint. The anchor
+ * and raw Members are actual native witnesses; EffectiveMembers are the result
+ * of the authored recipient and overlap rules over those witnesses. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGNativeFieldInstance
+{
+    GENERATED_BODY()
+    UPROPERTY(BlueprintReadOnly) FOGEntityId InstanceId;
+    UPROPERTY(BlueprintReadOnly) FOGContentId DefinitionId;
+    UPROPERTY(BlueprintReadOnly) FOGEntityId OwnerUnitId;
+    UPROPERTY(BlueprintReadOnly) FOGEntityId AnchorUnitId;
+    UPROPERTY(BlueprintReadOnly) FOGContentId SourceSkillId;
+    UPROPERTY(BlueprintReadOnly) FOGContentId SourceVersionId;
+    UPROPERTY(BlueprintReadOnly) FString SourceAbilityKey;
+    UPROPERTY(BlueprintReadOnly) FOGEntityId SourceActionId;
+    UPROPERTY(BlueprintReadOnly) FOGEntityId SourceTargetId;
+    UPROPERTY(BlueprintReadOnly) int32 SourceOperationIndex=INDEX_NONE;
+    UPROPERTY(BlueprintReadOnly) bool bHasAnchorTransform=false;
+    UPROPERTY(BlueprintReadOnly) FTransform AnchorTransform;
+    UPROPERTY(BlueprintReadOnly) int64 AppliedAtOwnerAction=0;
+    UPROPERTY(BlueprintReadOnly) int64 RemainingOwnerActions=0;
+    UPROPERTY(BlueprintReadOnly) int64 ExpiresAtWorldMilliseconds=-1;
+    UPROPERTY(BlueprintReadOnly) TArray<FOGEntityId> Members;
+    UPROPERTY(BlueprintReadOnly) TArray<FOGEntityId> EffectiveMembers;
+};

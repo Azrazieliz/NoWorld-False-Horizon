@@ -2,6 +2,7 @@
 #include "Effects/OGEffectValidator.h"
 #include "Math/OGStackedEffectArithmetic.h"
 #include "Combat/OGCanonicalCombatOperations.h"
+#include "Combat/OGNativeCombatField.h"
 
 namespace
 {
@@ -147,6 +148,16 @@ bool FOGNativeEffectDefinition::RequiresMechanicalCapabilities() const
     return Rules.ContainsByPredicate([](const auto& Rule)
     { return Rule.Condition.RequiresCapabilities() || Rule.RedirectRecipientCondition.RequiresCapabilities(); });
 }
+void FOGNativeEffectDefinition::CollectFieldReferences(TArray<FOGContentId>& Out) const
+{
+    for (const auto& Rule:Rules)
+    { Rule.Condition.CollectFieldReferences(Out); Rule.RedirectRecipientCondition.CollectFieldReferences(Out); }
+}
+bool FOGNativeEffectDefinition::RequiresSpatialWitnesses() const
+{
+    return Rules.ContainsByPredicate([](const auto& Rule)
+    { return Rule.Condition.RequiresSpatialWitnesses() || Rule.RedirectRecipientCondition.RequiresSpatialWitnesses(); });
+}
 bool FOGNativeEffectDefinition::operator==(const FOGNativeEffectDefinition& V) const
 {
     return Effect.EffectId==V.Effect.EffectId && Effect.FamilyId==V.Effect.FamilyId && SynergyFamilies==V.SynergyFamilies &&
@@ -178,10 +189,10 @@ bool FOGNativeAbilityEffectOperation::Validate(FString& Error) const
         { Error=TEXT("Cleanse mechanism constraints require distinct existing mechanics."); return false; }
         Mechanics.Add(Mechanic);
     }
-    if (!Id.IsValid() || static_cast<uint8>(Operation)>static_cast<uint8>(EOGNativeEffectOperation::PropagateEffect) ||
+    if (!Id.IsValid() || static_cast<uint8>(Operation)>static_cast<uint8>(EOGNativeEffectOperation::EndField) ||
         static_cast<uint8>(DispelSelection)>static_cast<uint8>(EOGNativeDispelSelection::Harmful) ||
         Stacks<1 || Stacks>10000 || ApplicationChanceBps<0 || ApplicationChanceBps>10000 ||
-        MaximumRemovals<1 || ((bDispel || Operation==EOGNativeEffectOperation::ReplaceEffect) && !RemovalPriority.SourceRuleId.IsValid()))
+        MaximumRemovals<1 || ((bDispel || Operation==EOGNativeEffectOperation::ReplaceEffect || Operation==EOGNativeEffectOperation::EndField) && !RemovalPriority.SourceRuleId.IsValid()))
     { Error=TEXT("Effect operations require a real ID, explicit stack/chance/removal bounds and sourced removal priority."); return false; }
     if (bUseControlRankChannel && (!IsEffectApplication() || bToSource))
     { Error=TEXT("Only authored control effects applied to a target may select the control Rank channel."); return false; }
@@ -224,6 +235,10 @@ bool FOGNativeAbilityEffectOperation::Validate(FString& Error) const
     if (CanonicalOperationVersion!=0 || !CanonicalState.IsNone() || CanonicalMagnitudeBps!=0 ||
         !CanonicalEquipmentSlot.IsEmpty() || bAllowEmptyEquipmentSlot)
     { Error=TEXT("Only a canonical operation may declare canonical operation parameters."); return false; }
+    if ((Operation==EOGNativeEffectOperation::BeginField || Operation==EOGNativeEffectOperation::EndField) &&
+        (Stacks!=1 || DispelSelection!=EOGNativeDispelSelection::Any ||
+            (Operation==EOGNativeEffectOperation::BeginField && (bOnlyOwnSource || MaximumRemovals!=1 || !RemovalPriority.SourceRuleId.IsEmpty()))))
+    { Error=TEXT("Field operations use their actual authored field authority rather than status stack or cleanse parameters."); return false; }
     return true;
 }
 bool FOGNativeAbilityEffectOperation::operator==(const FOGNativeAbilityEffectOperation& V) const
@@ -269,6 +284,9 @@ void UOGNativeCombatEffect::CollectRequiredDefinitions(TArray<FOGDefinitionRefer
         FOGDefinitionReference Ref;
         Ref.System=TEXT("effect"); Ref.Id=Id; Out.Add(Ref);
     }
+    TArray<FOGContentId> Fields; Specification.CollectFieldReferences(Fields);
+    for (const auto& Id:Fields)
+    { FOGDefinitionReference Ref; Ref.System=UOGNativeCombatFieldDefinition::SystemId(); Ref.Id=Id; Out.Add(Ref); }
 }
 bool UOGNativeCombatEffect::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
 {
@@ -278,6 +296,13 @@ bool UOGNativeCombatEffect::ValidateResolvedReferences(const FOGDefinitionResolv
         const auto* Target=Cast<UOGNativeCombatEffect>(Resolve(TEXT("effect"),Id));
         if (!Target || Target->Specification.Effect.EffectId!=Id)
         { Error=TEXT("Native mechanical effect references a missing or mismatched exact definition."); return false; }
+    }
+    TArray<FOGContentId> Fields; Specification.CollectFieldReferences(Fields);
+    for (const auto& Id:Fields)
+    {
+        const auto* Field=Cast<UOGNativeCombatFieldDefinition>(Resolve(UOGNativeCombatFieldDefinition::SystemId(),Id));
+        if (!Field || Field->Specification.FieldId!=Id || !Field->ValidateDefinition(Error))
+        { if (Error.IsEmpty()) Error=TEXT("Native field membership requires its exact installed field authority."); return false; }
     }
     return true;
 }

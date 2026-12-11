@@ -12,6 +12,7 @@
 #include "Combat/OGWorldAbilityDefinition.h"
 #include "Rules/OGRulePriority.h"
 #include "Combat/OGWorldEncounterFlow.h"
+#include "Combat/OGNativeCombatField.h"
 #include "OGTurnBattle.generated.h"
 
 class UOGRulerTurnCommand;
@@ -182,6 +183,12 @@ using FOGCombatSourceCapabilityResolver=TFunction<bool(const FOGCombatUnitState&
 using FOGCombatSkillAuthorityResolver=TFunction<bool(const FOGCombatUnitState&,const FOGContentId&,bool&,FString&)>;
 using FOGCombatCanonicalConditionResolver=TFunction<bool(const FOGCombatUnitState&,const FOGCombatUnitState&,
     EOGNativeConditionSubject,const FString&,bool&,FString&)>;
+/** Native geometry/actor evidence is rebound by the owning Core. It cannot be
+ * supplied as a command argument or serialized executable callback. */
+using FOGCombatFieldWitnessResolver=TFunction<bool(const FOGTurnBattleState&,
+    const FOGNativeCombatFieldSpecification&,FOGNativeFieldInstance&,FString&)>;
+using FOGCombatSpatialConditionResolver=TFunction<bool(const FOGTurnBattleState&,
+    const FOGCombatUnitState&,const FOGCombatUnitState&,const FOGNativeConditionNode&,bool&,FString&)>;
 /** Canonical operation execution is bound only to the owner's active action transaction. */
 using FOGCombatCanonicalOperationExecutor=TFunction<bool(const FOGEntityId&,const FOGResolvedCombatAction&,
     const FOGCombatUnitState&,FOGCombatUnitState&,const FOGNativeAbilityEffectOperation&,int32,FOGEntityId&,FString&)>;
@@ -195,6 +202,8 @@ struct OFFLINEGAME_API FOGCombatRecoveryBindings
     FOGCombatSourceCapabilityResolver SourceCapabilities;
     FOGCombatSkillAuthorityResolver SkillAuthority;
     FOGCombatCanonicalConditionResolver CanonicalConditions;
+    FOGCombatFieldWitnessResolver FieldWitnesses;
+    FOGCombatSpatialConditionResolver SpatialConditions;
     FOGCombatCanonicalOperationExecutor CanonicalOperations;
 };
 
@@ -298,6 +307,7 @@ public:
     void BindSourceCapabilities(FOGCombatSourceCapabilityResolver Resolver) { SourceCapabilities=MoveTemp(Resolver); }
     void BindSkillAuthority(FOGCombatSkillAuthorityResolver Resolver) { SkillAuthority=MoveTemp(Resolver); }
     void BindCanonicalConditions(FOGCombatCanonicalConditionResolver Resolver) { CanonicalConditions=MoveTemp(Resolver); }
+    void BindSpatialConditions(FOGCombatSpatialConditionResolver Resolver) { SpatialConditions=MoveTemp(Resolver); }
     bool RegisterNativeAbility(const FOGNativeAbilityDefinition& Definition,FString& Error);
     bool HasNativeActionExecutor(const FOGCombatUnitState& Source,const FOGContentId& Skill,FString& Error) const;
     FName ResolveNativeAbilityMotion(const FOGCombatUnitState& Source,const FOGContentId& Skill) const;
@@ -332,6 +342,14 @@ public:
     }
     bool HasPendingWorldCasts() const { return !WorldCasts.IsEmpty(); }
     bool RegisterNativeEffect(const FOGNativeEffectDefinition& Definition,FString& Error);
+    bool RegisterNativeField(const FOGNativeCombatFieldSpecification& Definition,FString& Error);
+    void BindFieldWitnesses(FOGCombatFieldWitnessResolver Resolver) { NativeFieldWitnesses=MoveTemp(Resolver); }
+    void GetNativeFields(TArray<FOGNativeFieldInstance>& Out) const;
+    void GetNativeFieldDefinitions(TArray<FOGNativeCombatFieldSpecification>& Out) const;
+    const FOGNativeCombatFieldSpecification* FindNativeFieldDefinition(const FOGContentId& Id) const
+    { return NativeFieldDefinitions.Find(Id); }
+    /** Recovery verifies saved membership instead of replaying entry/exit. */
+    bool RefreshNativeFields(FString& Error,bool bRecovery=false);
     FOGCombatStats GetNativeEffectiveStats(const FOGEntityId& UnitId) const;
     // Current-state magnitude only; no prediction of later before-effects, RNG, or settlement.
     bool TryPreviewNativePacketMagnitude(const FOGNativeAbilityPacket& Packet,const FOGCombatUnitState& Source,
@@ -451,6 +469,9 @@ private:
     TSet<FString> NativePassiveActionOwners;
     FOGCombatConditionEvaluator NativeFallbackConditions;
     TOptional<FOGQueuedTriggeredAction> NativeReactionProof;
+    // One owning canonical action can settle field observations before and
+    // after its ordinary executor without renewing authored reaction budgets.
+    TMap<FString,int32>* NativeRootActivationBudget=nullptr;
     TArray<FOGNativeReactionRecord> LastNativeReactions;
     static FString NativePassiveKey(const FOGEntityId& Owner,const FOGContentId& Id);
     bool InitializeNativePassives(const TArray<FOGNativePassiveBinding>& Passives,
@@ -504,6 +525,19 @@ private:
         TMap<FString,int32>* RootActivations=nullptr, const FOGContentId& AcceptedVersion=FOGContentId());
     void RecordNativeCompletedSkill(const FOGResolvedCombatAction& Action,int64 Sequence,const FOGContentId& AcceptedVersion);
     TMap<FOGContentId,FOGNativeEffectDefinition> NativeEffectDefinitions;
+    TMap<FOGContentId,FOGNativeCombatFieldSpecification> NativeFieldDefinitions;
+    TMap<FOGEntityId,FOGNativeFieldInstance> NativeFields;
+    FOGCombatFieldWitnessResolver NativeFieldWitnesses;
+    TMap<FOGEntityId,TArray<FOGNativeEffectModifier>> FieldStatProjections;
+    TMap<FOGEntityId,TArray<FOGNativeContextualRule>> FieldRuleProjections;
+    bool bRefreshingNativeFields=false;
+    bool ExecuteNativeFieldOperation(const FOGResolvedCombatAction&,const FOGNativeAbilityEffectOperation&,
+        int32 Index,const FOGEntityId& Target,FString& Error);
+    bool RecordNativeField(EOGCombatLogEventType Type,const FOGNativeFieldInstance&,const FOGEntityId& Participant,
+        const TCHAR* Reason,FString& Error);
+    bool RemoveNativeField(const FOGEntityId& Id,const TCHAR* Reason,FString& Error);
+    bool AdvanceNativeFieldOwnerAction(const FOGEntityId& Owner,FString& Error);
+    const FOGNativeContextualRule* FindNativeContextualRule(const FOGEntityId& Recipient,const FOGEntityId& Instance) const;
     /** Derived from canonical Domain authority at the owning action boundary, rebuilt on recovery. */
     friend class FOGDomainPowerExecution;
     TMap<FOGEntityId,TArray<FOGNativeEffectModifier>> DomainStatProjections;
@@ -563,6 +597,7 @@ private:
     FOGCombatSkillAuthorityResolver SkillAuthority;
     FOGCombatCanonicalConditionResolver CanonicalConditions;
     FOGCombatCanonicalOperationExecutor CanonicalOperations;
+    FOGCombatSpatialConditionResolver SpatialConditions;
     bool ResolveNativePacketDamageType(const FOGCombatUnitState& Source,const FOGNativeAbilityPacket& Packet,
         EOGBaseDamageType& Type,FString& Error) const;
     bool ValidateNativePacketCapabilities(const FOGCombatUnitState& Source,const FOGContentId& Skill,FString& Error) const;

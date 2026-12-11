@@ -1,4 +1,5 @@
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "Combat/OGNativeBattlefieldSubsystem.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "Combat/OGCombatIntentKnowledge.h"
 #include "Combat/OGTurnFormationPresets.h"
@@ -1379,19 +1380,57 @@ void UOGGameCoreSubsystem::Deinitialize()
 
 namespace
 {
-bool AdmitSharedNativeEffects(FOGTurnBattle& Battle,const FOGNativeAbilityDefinition& Ability,FString& Error)
+bool AdmitSharedNativeReferences(FOGTurnBattle& Battle,TArray<FOGContentId> Effects,
+    TArray<FOGContentId> Fields,FString& Error)
 {
     auto* Library=UOGDefinitionLibrary::Get();
-    auto Admit=[&](const FOGContentId& Id)
+    const FOGDefinitionResolver Resolve=[Library](FName System,const FOGContentId& Id)->UDataAsset*
+    { return Library?Library->Resolve(System,Id):nullptr; };
+    TMap<FOGContentId,const UOGNativeCombatEffect*> EffectSources;
+    TMap<FOGContentId,const UOGNativeCombatFieldDefinition*> FieldSources;
+    auto Collect=[&](const UOGReusableDefinition& Definition)
     {
-        const auto* Asset=Library?Cast<UOGNativeCombatEffect>(Library->Resolve(TEXT("effect"),Id)):nullptr;
-        if (!Asset || !Asset->ValidateDefinition(Error) || !Battle.RegisterNativeEffect(Asset->Specification,Error))
-        { if (Error.IsEmpty()) Error=TEXT("Missing installed shared effect: ")+Id.ToString(); return false; }
-        return true;
+        TArray<FOGDefinitionReference> Dependencies; Definition.CollectRequiredDefinitions(Dependencies);
+        for (const auto& Ref:Dependencies)
+            if (Ref.System==TEXT("effect")) Effects.AddUnique(Ref.Id);
+            else if (Ref.System==UOGNativeCombatFieldDefinition::SystemId()) Fields.AddUnique(Ref.Id);
     };
-    TArray<FOGContentId> Effects; Ability.CollectMechanicalEffectReferences(Effects);
-    for (const auto& Effect:Effects) if (!Admit(Effect)) return false;
+    // Observational field/effect conditions may refer back to one another.
+    // Resolve the complete finite source closure before registering any field,
+    // without assigning an execution order to those references.
+    int32 EffectIndex=0,FieldIndex=0;
+    while (EffectIndex<Effects.Num() || FieldIndex<Fields.Num())
+    {
+        while (EffectIndex<Effects.Num())
+        {
+            const auto Id=Effects[EffectIndex++];
+            if (EffectSources.Contains(Id)) continue;
+            const auto* Asset=Cast<UOGNativeCombatEffect>(Resolve(TEXT("effect"),Id));
+            if (!Asset || !Asset->ValidateDefinition(Error) || !Asset->ValidateResolvedReferences(Resolve,Error))
+            { if (Error.IsEmpty()) Error=TEXT("Missing installed shared effect: ")+Id.ToString(); return false; }
+            EffectSources.Add(Id,Asset); Collect(*Asset);
+        }
+        while (FieldIndex<Fields.Num())
+        {
+            const auto Id=Fields[FieldIndex++];
+            if (FieldSources.Contains(Id)) continue;
+            const auto* Asset=Cast<UOGNativeCombatFieldDefinition>(Resolve(UOGNativeCombatFieldDefinition::SystemId(),Id));
+            if (!Asset || !Asset->ValidateDefinition(Error) || !Asset->ValidateResolvedReferences(Resolve,Error))
+            { if (Error.IsEmpty()) Error=TEXT("Missing installed native field: ")+Id.ToString(); return false; }
+            FieldSources.Add(Id,Asset); Collect(*Asset);
+        }
+    }
+    for (const auto& Id:Effects)
+        if (!Battle.RegisterNativeEffect(EffectSources.FindChecked(Id)->Specification,Error)) return false;
+    for (const auto& Id:Fields)
+        if (!Battle.RegisterNativeField(FieldSources.FindChecked(Id)->Specification,Error)) return false;
     return true;
+}
+bool AdmitSharedNativeEffects(FOGTurnBattle& Battle,const FOGNativeAbilityDefinition& Ability,FString& Error)
+{
+    TArray<FOGContentId> Effects,Fields;
+    Ability.CollectMechanicalEffectReferences(Effects); Ability.CollectFieldReferences(Fields);
+    return AdmitSharedNativeReferences(Battle,MoveTemp(Effects),MoveTemp(Fields),Error);
 }
 }
 bool UOGGameCoreSubsystem::StartApprovedLuminousEncounter(
@@ -1707,6 +1746,8 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     Candidate->BindSourceCapabilities(MakeCanonicalCombatCapabilityResolver());
     Candidate->BindSkillAuthority(MakeCanonicalCombatSkillResolver());
     Candidate->BindCanonicalConditions(MakeCanonicalCombatConditionResolver());
+    Candidate->BindFieldWitnesses(MakeCanonicalCombatFieldWitnessResolver());
+    Candidate->BindSpatialConditions(MakeCanonicalCombatSpatialResolver());
     Candidate->CanonicalOperations=MakeCanonicalCombatOperationExecutor();
     Candidate->RequireNativeActionExecutors(true);
     if (!FOGNativeCombatMechanisms::BindAuthorities(*Candidate,*WorldStore,RulerId,
@@ -1741,12 +1782,14 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
         { if (OutError.IsEmpty()) OutError=TEXT("An equipped Ruler Command is not installed."); return false; }
         TArray<FOGDefinitionReference> Effects;
         Command->CollectRecipientStackEffects(Effects);
+        TArray<FOGContentId> EffectIds;
         for (const auto& Ref:Effects)
         {
-            const auto* Effect=Cast<UOGNativeCombatEffect>(Definitions->Resolve(Ref.System,Ref.Id));
-            if (!Effect || !Effect->ValidateDefinition(OutError) || !Candidate->RegisterNativeEffect(Effect->Specification,OutError))
-            { if (OutError.IsEmpty()) OutError=TEXT("An equipped Ruler Command has no admitted recipient effect."); return false; }
+            if (Ref.System!=TEXT("effect"))
+            { OutError=TEXT("An equipped Ruler Command requires an exact shared recipient effect."); return false; }
+            EffectIds.AddUnique(Ref.Id);
         }
+        if (!AdmitSharedNativeReferences(*Candidate,MoveTemp(EffectIds),{},OutError)) return false;
     }
     // Admit the shared skill library once per encounter. Copies connect by their actual owned kit.
     TArray<UDataAsset*> SharedAbilities;
@@ -1812,6 +1855,8 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     if (RequestedMode!=EOGCombatExecutionMode::Turn && !Candidate->SetExecutionMode(RequestedMode,OutError)) return false;
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> CandidateConsumers;
     if (!PinEncounterDefinitions(*Candidate,CandidateConsumers,OutError)) return false;
+    FOGNativeBattlefieldTransaction NativeFields;
+    if (!NativeFields.Begin(*this,*Candidate,OutError)) return false;
     FOGCanonicalReadStamp BeforeOpening;
     if (!WorldStore->TryGetCanonicalReadStamp(BeforeOpening) || BeforeOpening!=AdmissionStamp ||
         (Definitions && Definitions->GetRevision()!=AdmissionDefinitionRevision))
@@ -1835,8 +1880,12 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     }
     {
         TGuardValue<bool> Evaluation(bEvaluatingCanonicalCombatTransaction,true);
-        if (!Candidate->ResolveNativeOpeningReactions(OutError)) return RollbackOpening();
+        TMap<FString,int32> Activations;
+        TGuardValue<TMap<FString,int32>*> Budget(Candidate->NativeRootActivationBudget,&Activations);
+        if (!Candidate->ResolveNativeOpeningReactions(OutError) ||
+            !SettleNativeCombatFieldObservations(*Candidate,OutError)) return RollbackOpening();
     }
+    if (!NativeFields.Prepare(*Candidate,OutError)) return RollbackOpening();
     FOGWorldEvent OpeningEvent;
     if (!FOGCombatActionJournal::BuildEncounterStartedEvent(DevelopedState,Candidate->GetState(),
         Candidate->GetLastNativeReactions(),RulerId,GetCanonicalWorldTick(),OpeningEvent,OutError,SetupReferences)) return RollbackOpening();
@@ -1925,6 +1974,7 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     const auto OpeningReactions=OwnedLuminousTurnBattle->GetLastNativeReactions();
     const auto OpeningState=OwnedLuminousTurnBattle->GetState();
     LastNativeOpeningReceipt=LastNativeBattleReceipt=OpeningEvent.EventId;
+    NativeFields.Commit(*OwnedLuminousTurnBattle);
     // An authored BattleStart reaction can already settle the encounter.
     // Expose its actual receipt, not a fictional ordinary action.
     if (OpeningState.Status==EOGTurnBattleStatus::Completed)
@@ -1949,6 +1999,7 @@ bool UOGGameCoreSubsystem::ConfigureOwnedNativeAbilities(const FOGEntityId& Unit
     { Error=TEXT("No live owned encounter is available for native ability admission."); return false; }
     FOGTurnBattle Candidate=*OwnedLuminousTurnBattle;
     TGuardValue<bool> Admitting(bSubmittingNativeAction,true);
+    Candidate.BindFieldWitnesses(MakeCanonicalCombatFieldWitnessResolver());
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> NewConsumers;
     if (!WorldStore || !WorldStore->IsOpen() || WorldStore->IsWriteTransactionActive() || !LastNativeBattleReceipt.IsValid())
     { Error=TEXT("Ability admission requires a settled canonical encounter receipt."); return false; }
@@ -2044,6 +2095,8 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
         LiveTurnSetupWitness->Battle==Encounter && LiveTurnSetupWitness->DefinitionRevision==CommandDefinitionRevision &&
         WorldStore->TryGetCanonicalReadStamp(CommandStart) && CommandStart==LiveTurnSetupWitness->Stamp;
     FOGTurnBattle Candidate = *OwnedLuminousTurnBattle;
+    FOGNativeBattlefieldTransaction NativeFields;
+    if (!NativeFields.Begin(*this,Candidate,OutError)) return false;
     if (!WorldStore->BeginTransaction(OutError)) return false;
     auto RollbackAction=[&](){FString Ignored; WorldStore->RollbackTransaction(Ignored); return false;};
     if (!ReconcileOwnedActionBaseline(Candidate,OutError)) return RollbackAction();
@@ -2079,14 +2132,22 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
     FOGResolvedCombatAction CompleteAction;
     {
         TGuardValue<bool> Evaluation(bEvaluatingCanonicalCombatTransaction,true);
-        if (!Candidate.ValidateResolvedAction(Action,CompleteAction,OutError)) return RollbackAction();
+        TMap<FString,int32> Activations;
+        TGuardValue<TMap<FString,int32>*> Budget(Candidate.NativeRootActivationBudget,&Activations);
+        Candidate.LastNativeReactions.Reset();
+        if (!SettleNativeCombatFieldObservations(Candidate,OutError) ||
+            !Candidate.ValidateResolvedAction(Action,CompleteAction,OutError)) return RollbackAction();
+        auto ObservedReactions=MoveTemp(Candidate.LastNativeReactions); Candidate.LastNativeReactions.Reset();
         if (Contact && CompleteAction.TargetUnitIds!=Action.TargetUnitIds)
         {
             OutError=TEXT("Canonical Turn recipients changed after physical contact.");
             return RollbackAction();
         }
-        if (!Candidate.ApplyResolvedAction(CompleteAction,OutError,Contact!=nullptr)) return RollbackAction();
+        if (!Candidate.ApplyResolvedAction(CompleteAction,OutError,Contact!=nullptr) ||
+            !SettleNativeCombatFieldObservations(Candidate,OutError)) return RollbackAction();
+        ObservedReactions.Append(MoveTemp(Candidate.LastNativeReactions)); Candidate.LastNativeReactions=MoveTemp(ObservedReactions);
     }
+    if (!NativeFields.Prepare(Candidate,OutError)) return RollbackAction();
     if (bOpeningSetupReferencesMatch)
     {
         // Canonical operations run within the action and can change gear or
@@ -2129,6 +2190,7 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
     CommittedNativeActionIds.Add(CompleteAction.ActionId);
     for (const auto& Reaction:Reactions) if (Reaction.bExecuted) CommittedNativeActionIds.Add(Reaction.Action.ActionId);
     LastNativeBattleReceipt=ActionEvent.EventId;
+    NativeFields.Commit(*OwnedLuminousTurnBattle);
     SetCommittedNativeCombatProvenance(ActionEvent,AcceptedState,&CompleteAction);
     QueueCommittedAuthoredPhaseRequest(ActionEvent);
     if (!LastNativeBattleOutcome.RewardEventIds.IsEmpty())

@@ -380,6 +380,9 @@ private:
     FOGCombatSkillAuthorityResolver MakeCanonicalCombatSkillResolver();
     FOGCombatCanonicalConditionResolver MakeCanonicalCombatConditionResolver();
     FOGCombatCanonicalOperationExecutor MakeCanonicalCombatOperationExecutor();
+    FOGCombatFieldWitnessResolver MakeCanonicalCombatFieldWitnessResolver();
+    bool SettleNativeCombatFieldObservations(FOGTurnBattle& Candidate,FString& Error);
+    FOGCombatSpatialConditionResolver MakeCanonicalCombatSpatialResolver();
     bool AttachCanonicalCombatEvidence(const FOGTurnBattle& Candidate,int64 FirstSequence,FOGWorldEvent& Event,FString& Error) const;
     bool ValidateCanonicalEncounterParticipants(const FOGTurnBattleState& State,
         const FOGEntityId& Ruler,int64 WorldTick,FString& Error) const;

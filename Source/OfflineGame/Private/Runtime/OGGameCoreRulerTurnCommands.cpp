@@ -1,4 +1,5 @@
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "Combat/OGNativeBattlefieldSubsystem.h"
 
 #include "Combat/OGRulerTurnCommand.h"
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
@@ -315,10 +316,12 @@ bool UOGGameCoreSubsystem::CommitRulerTurnCommand(const FOGEntityId& Participant
         return false;
     }
     TGuardValue<bool> Submitting(bSubmittingNativeAction, true);
+    FOGTurnBattle Candidate=*Battle;
+    FOGNativeBattlefieldTransaction NativeFields;
+    if (!NativeFields.Begin(*this,Candidate,Error)) return false;
     if (!WorldStore->BeginTransaction(Error)) return false;
     const auto Rollback = [&]() { FString Ignored; WorldStore->RollbackTransaction(Ignored); return false; };
 
-    FOGTurnBattle Candidate=*Battle;
     if (!ReconcileOwnedActionBaseline(Candidate,Error)) return Rollback();
     TArray<FOGRulerTurnCommandView> Views;
     if (!ReadRulerTurnCommandsFor(Candidate,Participant,Focus,Views,Error)) return Rollback();
@@ -353,9 +356,17 @@ bool UOGGameCoreSubsystem::CommitRulerTurnCommand(const FOGEntityId& Participant
     }
     {
         TGuardValue<bool> Evaluation(bEvaluatingCanonicalCombatTransaction,true);
-        if (!Candidate.ApplyRulerCommand(ActiveCombatRulerId, *Command, Offer->Targets, bField ? &Source : nullptr, Error))
+        TMap<FString,int32> Activations;
+        TGuardValue<TMap<FString,int32>*> Budget(Candidate.NativeRootActivationBudget,&Activations);
+        Candidate.LastNativeReactions.Reset();
+        if (!SettleNativeCombatFieldObservations(Candidate,Error)) return Rollback();
+        auto ObservedReactions=MoveTemp(Candidate.LastNativeReactions); Candidate.LastNativeReactions.Reset();
+        if (!Candidate.ApplyRulerCommand(ActiveCombatRulerId, *Command, Offer->Targets, bField ? &Source : nullptr, Error) ||
+            !SettleNativeCombatFieldObservations(Candidate,Error))
             return Rollback();
+        ObservedReactions.Append(MoveTemp(Candidate.LastNativeReactions)); Candidate.LastNativeReactions=MoveTemp(ObservedReactions);
     }
+    if (!NativeFields.Prepare(Candidate,Error)) return Rollback();
     const int64 ActionWorldTick = GetCanonicalWorldTick();
     if (Command->ResourceAmount > 0)
     {
@@ -397,6 +408,7 @@ bool UOGGameCoreSubsystem::CommitRulerTurnCommand(const FOGEntityId& Participant
     *OwnedLuminousTurnBattle = MoveTemp(Candidate);
     LastNativeBattleOutcome = MoveTemp(Outcome);
     LastNativeBattleReceipt = Event.EventId;
+    NativeFields.Commit(*OwnedLuminousTurnBattle);
     const auto State = OwnedLuminousTurnBattle->GetState();
     const auto Reactions = OwnedLuminousTurnBattle->GetLastNativeReactions();
     SetCommittedNativeCombatProvenance(Event,State,&Action);

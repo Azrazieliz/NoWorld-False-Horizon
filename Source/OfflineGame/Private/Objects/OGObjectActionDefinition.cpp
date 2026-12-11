@@ -2,6 +2,7 @@
 #include "Narrative/OGNarrativeKnowledge.h"
 #include "World/OGItemDurabilityState.h"
 #include "World/OGStrategicRuleExecution.h"
+#include "World/OGEquipmentDevelopmentDefinition.h"
 #include "JsonObjectConverter.h"
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
@@ -20,6 +21,10 @@ bool UOGObjectDefinition::ValidateDefinition_Implementation(FString& Error) cons
     if (!Super::ValidateDefinition_Implementation(Error)) return false;
     FOGItemDurabilityState Durability;
     if (!FOGItemDurabilityState::Read(InitialDurabilityJson,Durability,Error)) return false;
+    TSharedPtr<FJsonObject> InitialEvolution;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(InitialEvolutionJson),InitialEvolution) ||
+        !InitialEvolution || InitialEvolution->HasField(TEXT("earned_development")))
+    { Error=TEXT("An initial object definition cannot assert an individually earned evolution receipt."); return false; }
     if (System!=TEXT("object") || DefinitionId.Value.StartsWith(TEXT("diagnostic:")) ||
         OriginalSourceReference.TrimStartAndEnd().IsEmpty() || DisplayName.IsEmpty() || !OptionalId(InitialRankId) || !OptionalId(InitialQualityId) ||
         !JsonObject(InitialEvolutionJson))
@@ -155,12 +160,18 @@ bool UOGObjectActionDefinition::ValidateDefinition_Implementation(FString& Error
     {
         if (!OptionalId(EnhanceFromRankId) || !OptionalId(EnhanceFromQualityId) ||
             !OptionalId(EnhanceToRankId) || !OptionalId(EnhanceToQualityId) ||
-            (EnhanceFromRankId==EnhanceToRankId && EnhanceFromQualityId==EnhanceToQualityId))
+            (EnhanceFromRankId==EnhanceToRankId && EnhanceFromQualityId==EnhanceToQualityId && ItemDevelopment.Id.IsEmpty()))
         { Error=TEXT("Enhancement needs distinct exact starting and resulting item grades."); return false; }
     }
     else if (!EnhanceFromRankId.IsEmpty() || !EnhanceFromQualityId.IsEmpty() ||
              !EnhanceToRankId.IsEmpty() || !EnhanceToQualityId.IsEmpty())
     { Error=TEXT("Only enhancement may change an item's Rank or Quality."); return false; }
+    if (!ItemDevelopment.Id.IsEmpty() || !ItemDevelopment.System.IsNone())
+    {
+        if (!Enhances || ItemDevelopment.System!=UOGEquipmentDevelopmentDefinition::SystemId() ||
+            !ItemDevelopment.Id.IsValid() || ItemDevelopment.MinimumVersion<1 || (Work.DurationTicks==0 && !bExplicitInstantExecution))
+        { Error=TEXT("Individual item evolution requires an installed mechanic and authored work time or explicit instantaneous execution."); return false; }
+    }
     return true;
 }
 FString UOGObjectActionDefinition::Fingerprint() const
@@ -183,6 +194,9 @@ FString UOGObjectActionDefinition::Fingerprint() const
     if (Kind==EOGObjectActionKind::Enhance)
         for (const auto& Grade:{EnhanceFromRankId,EnhanceFromQualityId,EnhanceToRankId,EnhanceToQualityId})
             AppendObjectDefinitionPart(S,Grade.ToString());
+    if (ItemDevelopment.Id.IsValid())
+        for (const auto& Part:{ItemDevelopment.System.ToString(),ItemDevelopment.Id.ToString(),LexToString(ItemDevelopment.MinimumVersion)})
+            AppendObjectDefinitionPart(S,Part);
     if (Practice.Gain>0)
     {
         AppendObjectDefinitionPart(S,TEXT("equipment_practice"));
@@ -232,6 +246,7 @@ void UOGObjectActionDefinition::CollectRequiredDefinitions(TArray<FOGDefinitionR
     for (const auto& I:Inputs) Add(I.ObjectId);
     for (const auto& O:Outputs) Add(O.ObjectId);
     if (SubjectObjectId.IsValid()) Add(SubjectObjectId);
+    if (ItemDevelopment.Id.IsValid()) Out.Add(ItemDevelopment);
     const auto Action=[&](const FOGContentId& Id)
     { if (Id.IsValid()) { FOGDefinitionReference R; R.System=TEXT("object_action"); R.Id=Id; Out.Add(R); } };
     Action(Work.StartActionId); Action(Work.DeadlineActionId);
@@ -247,6 +262,15 @@ bool UOGObjectActionDefinition::ValidateResolvedReferences(const FOGDefinitionRe
         const auto* Action=Cast<UOGObjectActionDefinition>(Resolve(Ref.System,Ref.Id));
         if (!Action || Action==this || Action->Work.DurationTicks>0)
         { Error=TEXT("A work outcome or upfront operation must resolve an exact instantaneous object action."); return false; }
+    }
+    if (ItemDevelopment.Id.IsValid())
+    {
+        const auto* Development=Cast<UOGEquipmentDevelopmentDefinition>(Resolve(ItemDevelopment.System,ItemDevelopment.Id));
+        if (!Development || Development->ObjectId!=SubjectObjectId)
+        { Error=TEXT("The evolution recipe must retain this mechanic's exact physical object."); return false; }
+        for (const auto& Constituent:Development->Constituents)
+            if (!Inputs.IsValidIndex(Constituent.RecipeInputIndex))
+            { Error=TEXT("Equipment evolution references an absent actual recipe input."); return false; }
     }
     return true;
 }

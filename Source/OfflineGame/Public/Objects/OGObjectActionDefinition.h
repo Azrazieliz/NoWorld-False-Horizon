@@ -6,6 +6,8 @@
 #include "World/OGWorldStrategicEventDefinition.h"
 #include "OGObjectActionDefinition.generated.h"
 
+class FJsonObject;
+
 UENUM(BlueprintType)
 enum class EOGObjectActionKind : uint8 { Use, Craft, Repair, Exchange, Enhance };
 UENUM(BlueprintType)
@@ -143,6 +145,9 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId EnhanceFromQualityId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId EnhanceToRankId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId EnhanceToQualityId;
+    /** Optional sourced evolution/imprinting/fusion of the same selected
+     * instance, settled by this recipe's actual input and wallet transaction. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGDefinitionReference ItemDevelopment;
     /** Authored out-of-combat recovery as basis points of the recipient's retained maximum HP. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(ClampMin="0",ClampMax="10000")) int32 RestoreHealthBps=0;
     /** Optional original practice rule for the tool this action really uses and retains. */
@@ -192,6 +197,8 @@ struct OFFLINEGAME_API FOGObjectActionSelectedInput
     UPROPERTY(BlueprintReadOnly) FOGEntityId SourceContainerId;
     UPROPERTY(BlueprintReadOnly) int64 StackAmount=1;
     UPROPERTY(BlueprintReadOnly) FOGEntityId NewOwnerId;
+    /** Exact authored row, retained when physical selection spans several items. */
+    UPROPERTY(BlueprintReadOnly) int32 RecipeInputIndex=INDEX_NONE;
 };
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGObjectActionWalletPreview
@@ -246,4 +253,6 @@ struct OFFLINEGAME_API FOGObjectActionPreview
     FOGEntityId OfferId;
     FString OfferStateJson;
     int64 OfferRemaining=0;
+    /** Readonly qualification prepared from actual item, inputs and installed rule. */
+    TSharedPtr<FJsonObject> ItemDevelopmentProof;
 };

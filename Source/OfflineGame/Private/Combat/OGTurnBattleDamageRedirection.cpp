@@ -65,6 +65,8 @@ bool FOGTurnBattle::ResolveNativeDamageRedirection(const FOGCombatUnitState& Sou
     }
     if (const auto* Contextual=DomainRuleProjections.Find(Target.UnitEntityId))
         for (const auto& Rule:*Contextual) if (!Consider(Rule.Definition,Rule.InstanceId,Rule.SourceUnitId)) return false;
+    if (const auto* Contextual=FieldRuleProjections.Find(Target.UnitEntityId))
+        for (const auto& Rule:*Contextual) if (!Consider(Rule.Definition,Rule.InstanceId,Rule.SourceUnitId)) return false;
     return true;
 }
 

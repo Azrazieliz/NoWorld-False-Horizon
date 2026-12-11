@@ -1,0 +1,103 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Combat/OGNativeCombatField.h"
+#include "Components/ActorComponent.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "UObject/StrongObjectPtr.h"
+#include "OGNativeBattlefieldSubsystem.generated.h"
+
+class UOGGameCoreSubsystem;
+class IOGWorldStore;
+class FOGTurnBattle;
+class UShapeComponent;
+struct FOGTurnBattleState;
+
+/** Installed field actors declare their genuine renderer components here.
+ * This component supplies no mesh, material, volume, contact or damage. */
+UCLASS(Blueprintable,ClassGroup=(OfflineGame),meta=(BlueprintSpawnableComponent))
+class OFFLINEGAME_API UOGNativeBattlefieldPresentationComponent : public UActorComponent
+{
+    GENERATED_BODY()
+public:
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> RendererComponentNames;
+    UPROPERTY(VisibleInstanceOnly,BlueprintReadOnly) FOGNativeFieldInstance AcceptedField;
+    /** A source adapter must explicitly represent recipient-local exclusions
+     * when another actual field changes this field's visible boundaries. */
+    UFUNCTION(BlueprintNativeEvent,Category="Combat|Field")
+    bool CanPresentField(const FOGNativeCombatFieldSpecification& Specification,
+        const FOGNativeFieldInstance& Field,const TArray<FOGNativeFieldInstance>& Fields,FString& Error) const;
+    virtual bool CanPresentField_Implementation(const FOGNativeCombatFieldSpecification&,
+        const FOGNativeFieldInstance&,const TArray<FOGNativeFieldInstance>&,FString&) const;
+    UFUNCTION(BlueprintImplementableEvent,Category="Combat|Field")
+    void PresentField(const FOGNativeCombatFieldSpecification& Specification,
+        const FOGNativeFieldInstance& Field,const TArray<FOGNativeFieldInstance>& Fields);
+    bool ValidateActualPresentation(const FOGDefinitionConsumerLease& Source,FString& Error) const;
+};
+
+/** Physical projection of fields owned by the one canonical combat engine. */
+UCLASS()
+class OFFLINEGAME_API UOGNativeBattlefieldSubsystem : public UTickableWorldSubsystem
+{
+    GENERATED_BODY()
+public:
+    virtual void Initialize(FSubsystemCollectionBase&) override;
+    virtual void Deinitialize() override;
+    virtual void Tick(float DeltaSeconds) override;
+    virtual TStatId GetStatId() const override;
+    void BindBattle(UOGGameCoreSubsystem& Core,FOGTurnBattle& Battle);
+    bool BeginAction(UOGGameCoreSubsystem& Core,FOGTurnBattle& Battle,FString& Error);
+    bool PrepareCommit(const FOGTurnBattle& Battle,FString& Error);
+    void Commit(const FOGTurnBattle& Battle);
+    void Rollback();
+    bool Recover(UOGGameCoreSubsystem& Core,FOGTurnBattle& Battle,FString& Error);
+    UPROPERTY(BlueprintReadOnly) FString Status;
+private:
+    friend class UOGGameCoreSubsystem;
+    struct FSource
+    {
+        FOGNativeCombatFieldSpecification Specification;
+        TStrongObjectPtr<UClass> ActorClass;
+        TUniquePtr<FOGDefinitionConsumerLease> Lease;
+    };
+    struct FProjection
+    {
+        TWeakObjectPtr<AActor> Actor;
+        TWeakObjectPtr<UOGNativeBattlefieldPresentationComponent> Presentation;
+        TWeakObjectPtr<UShapeComponent> Geometry;
+        TSharedPtr<FSource> Source;
+        FOGNativeFieldInstance Field;
+        bool bActorTick=false,bCollision=false;
+        TArray<TPair<TWeakObjectPtr<UActorComponent>,bool>> ComponentTicks;
+    };
+    TWeakObjectPtr<UOGGameCoreSubsystem> Core;
+    IOGWorldStore* BoundStore=nullptr;
+    FOGEntityId BattleId;
+    bool bStaging=false,bProjecting=false;
+    TMap<FOGContentId,TSharedPtr<FSource>> Sources;
+    TMap<FOGContentId,FString> SourceFailures;
+    TMap<FOGEntityId,TSharedPtr<FProjection>> Active;
+    TMap<FOGEntityId,TSharedPtr<FProjection>> Staged;
+    TArray<FOGNativeFieldInstance> PreparedFields;
+    bool PrepareSources(const FOGTurnBattle& Battle,FString& Error);
+    bool CaptureWitness(const FOGTurnBattleState&,const FOGNativeCombatFieldSpecification&,
+        FOGNativeFieldInstance&,FString& Error);
+    bool ResolveTransform(const FOGTurnBattleState&,const FOGNativeCombatFieldSpecification&,
+        FOGNativeFieldInstance&,FTransform& Out,FString& Error) const;
+    bool StageProjection(const FOGNativeCombatFieldSpecification&,FOGNativeFieldInstance&,
+        const FTransform&,TSharedPtr<FProjection>& Out,FString& Error);
+    void DestroyProjection(TSharedPtr<FProjection>& Projection);
+    void ReleaseRuntime();
+};
+
+/** Database and native field changes share a lexical action lifetime. */
+class OFFLINEGAME_API FOGNativeBattlefieldTransaction
+{
+public:
+    ~FOGNativeBattlefieldTransaction();
+    bool Begin(UOGGameCoreSubsystem& Core,FOGTurnBattle& Battle,FString& Error);
+    bool Prepare(const FOGTurnBattle& Battle,FString& Error);
+    void Commit(const FOGTurnBattle& Battle);
+private:
+    TWeakObjectPtr<UOGNativeBattlefieldSubsystem> Runtime;
+};

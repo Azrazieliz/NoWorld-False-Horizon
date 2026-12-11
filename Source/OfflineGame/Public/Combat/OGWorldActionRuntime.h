@@ -90,6 +90,10 @@ public:
     UFUNCTION(BlueprintPure, Category="OfflineGame|World|Action")
     bool HasActiveAction() const { return bHasActiveAction; }
 
+    /** Read-only ownership for decisions about one actual accepted cast. */
+    bool IsCanonicalActionFor(const FOGEntityId& Battle,const FOGEntityId& Cast) const
+    { return bHasActiveAction && Battle.IsValid() && Cast.IsValid() && CanonicalBattleId==Battle && CanonicalCastId==Cast; }
+
     UFUNCTION(BlueprintPure, Category="OfflineGame|World|Action")
     bool CanCancelTo(EOGActionCancelDestination Destination) const;
 

@@ -54,8 +54,7 @@ bool UOGCanonicalCombatActorBindingComponent::RefreshCanonicalEncounter(FString&
     if (!Entity.IsValid()) return false;
     if (IsBoundTo(State.BattleId,Entity)) return true;
     const auto* Unit=State.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Entity;});
-    if (!Unit || (!Unit->CanAct() && !(State.ExecutionMode==EOGCombatExecutionMode::World &&
-        Unit->IsAlive() && Unit->Presence==EOGCombatPresence::Reserve))) return false;
+    if (!Unit || (!Unit->CanAct() && !(Unit->IsAlive() && Unit->Presence==EOGCombatPresence::Reserve))) return false;
     FOGFoundationCharacterProjection Projection;
     if (!Participant->GetCurrentProjection(Projection,Error) || Projection.Context.EntityId!=Entity) return false;
     const bool Bound=BindActualNativeUnit(Unit->UnitEntityId,Unit->IdentityId,Error);
@@ -100,8 +99,9 @@ bool UOGCanonicalCombatActorBindingComponent::BindActualNativeUnit(
     const FOGCombatUnitState* Unit=State.Units.FindByPredicate(
         [&UnitId](const FOGCombatUnitState& Candidate)
         { return Candidate.UnitEntityId==UnitId; });
-    const bool CanEmbody=Unit && (Unit->CanAct() || (State.ExecutionMode==EOGCombatExecutionMode::World &&
-        Unit->IsAlive() && Unit->Presence==EOGCombatPresence::Reserve));
+    // Binding an existing reserve body supplies geometry only; every action
+    // and field recipient still passes its own canonical presence rule.
+    const bool CanEmbody=Unit && (Unit->CanAct() || (Unit->IsAlive() && Unit->Presence==EOGCombatPresence::Reserve));
     if (!CanEmbody || Unit->IdentityId!=ApprovedIdentity)
     {
         OutError=TEXT("Actor Identity cannot be bound to an unavailable or nonmatching canonical unit.");

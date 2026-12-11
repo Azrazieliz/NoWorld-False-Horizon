@@ -17,6 +17,7 @@
 #include "World/OGFactionWarService.h"
 #include "World/OGEquipmentGameplayService.h"
 #include "World/OGCharacterWorldStateService.h"
+#include "Combat/OGNativeBattlefieldSubsystem.h"
 
 bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     const FOGResolvedCombatAction* Cause,int32 StepIndex,bool PublishRoot,
@@ -27,6 +28,8 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     { Error=TEXT("Canonical World combat requires its own live action transaction."); return false; }
     const int64 FirstSequence=OwnedLuminousTurnBattle->GetLog().GetNextSequence();
     FOGTurnBattle Candidate=*OwnedLuminousTurnBattle;
+    FOGNativeBattlefieldTransaction NativeFields;
+    if (!NativeFields.Begin(*this,Candidate,Error)) return false;
     if (!WorldStore->BeginTransaction(Error)) return false;
     auto Fail=[&](){FString Ignored; WorldStore->RollbackTransaction(Ignored); return false;};
     if (!ReconcileOwnedActionBaseline(Candidate,Error)) return Fail();
@@ -38,9 +41,17 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     { Error=TEXT("Cannot establish World action transaction authority."); return Fail(); }
     {
         TGuardValue<bool> Evaluation(bEvaluatingCanonicalCombatTransaction,true);
-        if (!Execute(Candidate,Error) || !CommitWorldPartyPresenceTransfer(Before,Candidate.GetState(),Error) ||
+        TMap<FString,int32> Activations;
+        TGuardValue<TMap<FString,int32>*> Budget(Candidate.NativeRootActivationBudget,&Activations);
+        Candidate.LastNativeReactions.Reset();
+        if (!SettleNativeCombatFieldObservations(Candidate,Error)) return Fail();
+        auto ObservedReactions=MoveTemp(Candidate.LastNativeReactions); Candidate.LastNativeReactions.Reset();
+        if (!Execute(Candidate,Error) || !SettleNativeCombatFieldObservations(Candidate,Error) ||
+            !CommitWorldPartyPresenceTransfer(Before,Candidate.GetState(),Error) ||
             !CommitWorldCombatDeparturePresence(Before,Candidate.GetState(),Error)) return Fail();
+        ObservedReactions.Append(MoveTemp(Candidate.LastNativeReactions)); Candidate.LastNativeReactions=MoveTemp(ObservedReactions);
     }
+    if (!NativeFields.Prepare(Candidate,Error)) return Fail();
     if (Operation==TEXT("combat.world_clock_advanced") &&
         Candidate.GetLog().GetNextSequence()==OwnedLuminousTurnBattle->GetLog().GetNextSequence() &&
         Candidate.GetState().Status==Before.Status)
@@ -52,6 +63,7 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
         { Error=TEXT("Cursor-only World advance unexpectedly changed canonical state."); return Fail(); }
         if (!WorldStore->CommitTransaction(Error)) return Fail();
         *OwnedLuminousTurnBattle=MoveTemp(Candidate);
+        NativeFields.Commit(*OwnedLuminousTurnBattle);
         return true;
     }
     TArray<FOGWorldAbilityCastView> Casts; Candidate.GetWorldCasts(Casts);
@@ -74,6 +86,7 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
         !PersistNativeEncounter(Candidate,ActiveCombatRulerId,Event,Cause,false,Error) ||
         !WorldStore->CommitTransaction(Error)) return Fail();
     *OwnedLuminousTurnBattle=MoveTemp(Candidate); LastNativeBattleOutcome=MoveTemp(Outcome); LastNativeBattleReceipt=Event.EventId;
+    NativeFields.Commit(*OwnedLuminousTurnBattle);
     const auto State=OwnedLuminousTurnBattle->GetState(); const auto Reactions=OwnedLuminousTurnBattle->GetLastNativeReactions();
     SetCommittedNativeCombatProvenance(Event,State,Cause);
     if (Operation!=TEXT("combat.world_mode_changed")) QueueCommittedAuthoredPhaseRequest(Event);

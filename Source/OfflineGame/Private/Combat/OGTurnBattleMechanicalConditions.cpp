@@ -94,6 +94,40 @@ bool FOGTurnBattle::EvaluateNativeMechanicalCondition(const FOGNativeMechanicalC
             { Error=TEXT("This mechanical condition requires the owning World's canonical read authority."); return false; }
             if (!CanonicalConditions(Source,Target,Node.Subject,Node.CanonicalPredicateJson,Value,Error)) return false;
             break;
+        case EOGNativeConditionKind::SpatialDistance:
+        case EOGNativeConditionKind::SpatialLineOfSight:
+            if (!SpatialConditions)
+            { Error=TEXT("This mechanical condition requires the participants' actual native spatial witnesses."); return false; }
+            if (!SpatialConditions(State,Source,Target,Node,Value,Error)) return false;
+            break;
+        case EOGNativeConditionKind::FieldMembership:
+        {
+            const auto* Definition=NativeFieldDefinitions.Find(Node.ContentId);
+            if (!Definition)
+            { Error=TEXT("Field membership lost its exact admitted field definition."); return false; }
+            if (Node.FieldMembership==EOGNativeFieldMembership::EffectiveRecipients && bRefreshingNativeFields)
+            { Error=TEXT("Effective field membership cannot qualify the projection that is currently computing it."); return false; }
+            TArray<FOGEntityId> Fields; NativeFields.GetKeys(Fields);
+            Fields.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+            for (const auto& Id:Fields)
+            {
+                const auto& Field=NativeFields.FindChecked(Id);
+                if (Field.DefinitionId!=Node.ContentId ||
+                    (Node.FieldOwner==EOGNativeFieldOwnerScope::Source && Field.OwnerUnitId!=Source.UnitEntityId) ||
+                    (Node.FieldOwner==EOGNativeFieldOwnerScope::Target && Field.OwnerUnitId!=Target.UnitEntityId)) continue;
+                if (Node.FieldMembership==EOGNativeFieldMembership::EffectiveRecipients)
+                    Value=Field.EffectiveMembers.Contains(Holder.UnitEntityId);
+                else
+                {
+                    auto Witness=Field;
+                    if (!NativeFieldWitnesses || !NativeFieldWitnesses(State,*Definition,Witness,Error))
+                    { if (Error.IsEmpty()) Error=TEXT("Geometric membership requires the field's actual native volume witness."); return false; }
+                    Value=Witness.Members.Contains(Holder.UnitEntityId);
+                }
+                if (Value) break;
+            }
+            break;
+        }
         }
         Values.Add(Value);
     }

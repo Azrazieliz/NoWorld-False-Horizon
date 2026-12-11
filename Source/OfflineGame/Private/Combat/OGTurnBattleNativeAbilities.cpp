@@ -143,9 +143,14 @@ bool FOGTurnBattle::RegisterNativeAbility(const FOGNativeAbilityDefinition& Defi
     if (!Definition.Validate(Error)) return false;
     if (Definition.RequiresMechanicalCapabilities() && !SourceCapabilities)
     { Error=TEXT("This ability requires installed canonical constitution authority."); return false; }
+    if (Definition.RequiresSpatialWitnesses() && !SpatialConditions)
+    { Error=TEXT("This ability requires actual bound native spatial-query authority."); return false; }
     TArray<FOGContentId> MechanicalEffects; Definition.CollectMechanicalEffectReferences(MechanicalEffects);
     for (const auto& Id:MechanicalEffects) if (!NativeEffectDefinitions.Contains(Id))
     { Error=TEXT("Mechanical composition references an effect not admitted to this encounter: ")+Id.ToString(); return false; }
+    TArray<FOGContentId> Fields; Definition.CollectFieldReferences(Fields);
+    for (const auto& Id:Fields) if (!NativeFieldDefinitions.Contains(Id))
+    { Error=TEXT("A field operation requires its exact admitted native field definition: ")+Id.ToString(); return false; }
     if (!CanonicalOperations && Definition.Effects.ContainsByPredicate([](const auto& Op){return Op.Operation==EOGNativeEffectOperation::CanonicalOperation;}))
     { Error=TEXT("This ability requires the canonical action operation executor."); return false; }
     if (!State.Units.ContainsByPredicate([this,&Definition](const FOGCombatUnitState& U)
@@ -549,6 +554,7 @@ bool FOGTurnBattle::TryPreviewNativePacketMagnitude(const FOGNativeAbilityPacket
 bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Action,FOGCombatUnitState& Source,
     const TArray<FOGNativeAbilityPacketSlice>& Slices,FOGDeterministicRng& Rng,FString& Error)
 {
+    if (!RefreshNativeFields(Error)) return false;
     const auto* Definition=FindNativeAbility(Source,Action.SkillId);
     if (!Definition) { Error=TEXT("Shared packet executor is absent."); return false; }
     for (const auto& Slice:Slices)

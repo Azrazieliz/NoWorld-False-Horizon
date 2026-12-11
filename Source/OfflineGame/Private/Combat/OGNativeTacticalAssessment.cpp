@@ -119,6 +119,8 @@ bool FOGTurnBattle::AssessNativeTacticalDefinition(const FOGResolvedCombatAction
             if (const auto* D=NativeEffectDefinitions.Find(Effect.EffectId); D && HasSurvival(*D)) Out.bHasUnresolvedMechanics=true;
         if (const auto* Rules=DomainRuleProjections.Find(Id))
             for (const auto& Rule:*Rules) if (HasSurvival(Rule.Definition)) Out.bHasUnresolvedMechanics=true;
+        if (const auto* Rules=FieldRuleProjections.Find(Id))
+            for (const auto& Rule:*Rules) if (HasSurvival(Rule.Definition)) Out.bHasUnresolvedMechanics=true;
         FOGLargeNumber LowerDamage,UpperDamage,Healing,Protection;
         for (const auto& Packet:Definition->Packets)
         {

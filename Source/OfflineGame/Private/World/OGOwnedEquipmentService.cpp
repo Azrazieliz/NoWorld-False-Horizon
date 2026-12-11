@@ -5,6 +5,7 @@
 #include "World/OGInventoryStorageService.h"
 #include "World/OGPhysicalItemStack.h"
 #include "World/OGEquipmentGameplayService.h"
+#include "World/OGEquipmentDevelopmentService.h"
 
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
@@ -151,6 +152,9 @@ bool FOGOwnedEquipmentService::ReadInventory(const FOGEntityId& Ruler,
             FOGOwnedInventoryItem Row;
             Row.Item = Item;
             Row.DisplayName = Catalog.ItemName(Item.DefinitionId);
+            FText HistoricalName;
+            if (!FOGEquipmentDevelopmentService::ReadHistoricalName(Store,Item,HistoricalName,Error)) return false;
+            if (!HistoricalName.IsEmpty()) Row.DisplayName=HistoricalName.ToString();
             if (!Store.ListItemModifiers(Item.ItemId, Row.Modifiers, Error)) return false;
             Snapshot.Items.Add(MoveTemp(Row));
         }
@@ -252,6 +256,9 @@ bool FOGOwnedEquipmentService::Preview(const FOGEntityId& Ruler,
         if (Out.PreviousItem.OwnerEntityId != Ruler && Out.PreviousItem.OwnerEntityId != Manifestation)
         { Error = TEXT("Stored equipment refers to an item owned by another character."); return false; }
         Out.PreviousItemName = Catalog.ItemName(Out.PreviousItem.DefinitionId);
+        FText HistoricalName;
+        if (!FOGEquipmentDevelopmentService::ReadHistoricalName(Store,Out.PreviousItem,HistoricalName,Error)) return false;
+        if (!HistoricalName.IsEmpty()) Out.PreviousItemName=HistoricalName.ToString();
     }
     if (bUnequip)
     {
@@ -283,6 +290,9 @@ bool FOGOwnedEquipmentService::Preview(const FOGEntityId& Ruler,
     if (!CanUseItemAt(Out.Item) ||
         (Out.bHasPreviousItem && !CanUseItemAt(Out.PreviousItem))) return false;
     Out.ItemName = Catalog.ItemName(Out.Item.DefinitionId);
+    FText HistoricalName;
+    if (!FOGEquipmentDevelopmentService::ReadHistoricalName(Store,Out.Item,HistoricalName,Error)) return false;
+    if (!HistoricalName.IsEmpty()) Out.ItemName=HistoricalName.ToString();
     TArray<FOGItemModifierRecord> Modifiers;
     if (!Store.ListItemModifiers(Out.Item.ItemId, Modifiers, Error)) return false;
     if (bUnequip && Modifiers.IsEmpty())

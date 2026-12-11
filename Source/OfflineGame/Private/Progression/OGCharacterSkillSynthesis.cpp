@@ -304,6 +304,9 @@ bool Compile(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGCharacte
     TArray<FOGContentId> Effects;
     Out.Ability.CollectMechanicalEffectReferences(Effects);
     for (const auto& Effect:Effects) AddReference(Out.Sources,Reference(TEXT("effect"),Effect));
+    TArray<FOGContentId> Fields;
+    Out.Ability.CollectFieldReferences(Fields);
+    for (const auto& Field:Fields) AddReference(Out.Sources,Reference(TEXT("combat_field"),Field));
     if (Rule.bHasWorldAbility)
     {
         Out.bHasWorldAbility=true; Out.WorldAbility=Rule.WorldAbility;

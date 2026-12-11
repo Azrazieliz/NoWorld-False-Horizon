@@ -86,11 +86,21 @@ bool UOGNativeTurnPolicy::Validate(FString& Error) const
         { if (Error.IsEmpty()) Error=TEXT("An autonomous World retreat needs a distinct exact rule, physical destination and source condition."); return false; }
         Ids.Add(Rule.RuleId);
     }
+    for (const auto& Rule:WorldHeldCastRules)
+    {
+        if (Rule.RuleId.IsNone() || Ids.Contains(Rule.RuleId) ||
+            (!Rule.HeldSkillId.IsEmpty() && !Rule.HeldSkillId.IsValid()) || Rule.MinimumCompletedSteps<0 ||
+            static_cast<uint8>(Rule.ConditionTarget)>static_cast<uint8>(EOGNativeHeldCastConditionTarget::EveryAcceptedTarget) ||
+            !Rule.Condition.Validate(Error) || (!Rule.RequiredPhase.IsNone() && CanonicalPhaseField.IsNone()) ||
+            Rule.ReplacementRuleId.IsNone() || !Rules.ContainsByPredicate([&](const auto& Action){return Action.RuleId==Rule.ReplacementRuleId;}))
+        { if (Error.IsEmpty()) Error=TEXT("A held World cast response needs its real context and an existing exact replacement action rule."); return false; }
+        Ids.Add(Rule.RuleId);
+    }
     return true;
 }
 
 bool UOGNativeTurnPolicy::BuildDecision(const FOGTurnBattleState& State, const FOGEntityId& SourceId,
-    FName Phase, FOGResolvedCombatAction& Out, FName& OutRule, FString& Error, const TSet<FName>* ExcludedRules) const
+    FName Phase, FOGResolvedCombatAction& Out, FName& OutRule, FString& Error, const TSet<FName>* ExcludedRules,FName RequiredRule) const
 {
     Out = FOGResolvedCombatAction(); OutRule = NAME_None;
     if (!Validate(Error)) return false;
@@ -104,6 +114,7 @@ bool UOGNativeTurnPolicy::BuildDecision(const FOGTurnBattleState& State, const F
     TArray<FOGEntityId> BestTargets;
     for (const FOGNativeTurnRule& Rule : Rules)
     {
+        if (!RequiredRule.IsNone() && Rule.RuleId!=RequiredRule) continue;
         if (ExcludedRules && ExcludedRules->Contains(Rule.RuleId)) continue;
         if ((!Rule.RequiredPhase.IsNone() && Rule.RequiredPhase != Phase) ||
             (!Source->SkillSet.ActiveSkills.Contains(Rule.SkillId) && !Source->SkillSet.IsUltimate(Rule.SkillId))) continue;

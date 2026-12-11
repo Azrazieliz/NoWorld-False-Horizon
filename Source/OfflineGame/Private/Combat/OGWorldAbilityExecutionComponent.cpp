@@ -2,6 +2,7 @@
 #include "Combat/OGWorldPartyExecution.h"
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Combat/OGNativeBattleCommands.h"
+#include "Combat/OGNativeCombatSpatialQuery.h"
 #include "Combat/OGTurnBattle.h"
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
@@ -54,10 +55,9 @@ bool KeepEligiblePhysicalContacts(const FOGTurnBattle& Battle,const FOGResolvedC
 bool VisibleBetween(UWorld* World,AActor* Source,AActor* Target,const FVector& From,const FVector& To,
     ECollisionChannel Channel,const AActor* AlsoIgnore=nullptr)
 {
-    if (!World || From.ContainsNaN() || To.ContainsNaN()) return false;
-    FHitResult Hit; FCollisionQueryParams Query(SCENE_QUERY_STAT(NativeWorldAbilityVisibility),false,Source);
-    if (AlsoIgnore) Query.AddIgnoredActor(AlsoIgnore);
-    return !World->LineTraceSingleByChannel(Hit,From,To,Channel,Query) || Hit.GetActor()==Target;
+    if (!World || !Source || !Target) return false;
+    bool Visible=false; FString Error;
+    return FOGNativeCombatSpatialQuery::LineOfSight(*World,*Source,*Target,From,To,Channel,false,Visible,Error,AlsoIgnore) && Visible;
 }
 }
 AOGNativeWorldProjectile::AOGNativeWorldProjectile()

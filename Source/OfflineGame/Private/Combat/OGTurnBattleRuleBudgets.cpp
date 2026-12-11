@@ -16,14 +16,13 @@ bool FOGTurnBattle::ReadNativeRuleBudget(const FOGEntityId& TargetId,const FOGEn
     Budget={}; Key.Reset(); Available=false;
     const auto* Target=FindUnit(TargetId);
     const auto* Instance=Target?Target->NativeEffects.FindByPredicate([&](const auto& I){return I.InstanceId==InstanceId;}):nullptr;
-    const auto* Contextual=DomainRuleProjections.Find(TargetId);
-    const auto* Domain=Contextual?Contextual->FindByPredicate([&](const auto& I){return I.InstanceId==InstanceId;}):nullptr;
+    const auto* Domain=FindNativeContextualRule(TargetId,InstanceId);
     const auto* Definition=Instance?NativeEffectDefinitions.Find(Instance->EffectId):Domain?&Domain->Definition:nullptr;
     if (!Target || !Definition || Definition->Mechanic!=EOGNativeEffectMechanic::RuleModifier || !Definition->Rules.IsValidIndex(RuleIndex))
     { Error=TEXT("Rule budget requires an actual active rule instance and its exact clause."); return false; }
     Budget.Terms=Definition->Rules[RuleIndex];
     Budget.EffectId=Definition->Effect.EffectId; Budget.RuleIndex=RuleIndex;
-    Budget.SourceId=Instance?Instance->SourceUnitId:Domain->SourceCoreId;
+    Budget.SourceId=Instance?Instance->SourceUnitId:Domain->SourceFieldInstanceId.IsValid()?Domain->SourceUnitId:Domain->SourceCoreId;
     Budget.RecipientId=TargetId; Budget.InstanceId=InstanceId;
     const auto& Rule=Budget.Terms;
     if (!Rule.BudgetId.IsValid()) { Available=true; return true; }

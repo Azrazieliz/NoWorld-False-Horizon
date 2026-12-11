@@ -7,7 +7,7 @@
 
 UENUM(BlueprintType)
 enum class EOGNativeReactionTarget : uint8
-{ Owner, EventSource, EventTarget, FirstEnemy, LowestHealthEnemy, LowestHealthAlly, RedirectRecipient };
+{ Owner, EventSource, EventTarget, FirstEnemy, LowestHealthEnemy, LowestHealthAlly, RedirectRecipient, FieldOwner, FieldParticipant, FieldAnchor };
 UENUM(BlueprintType)
 enum class EOGNativeReactionUnavailable : uint8 { Unspecified, Skip, RejectRootAction };
 

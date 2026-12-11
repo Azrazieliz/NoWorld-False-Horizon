@@ -4,10 +4,12 @@
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Effects/OGNativeCombatEffect.h"
+#include "Combat/OGNativeCombatField.h"
+#include "Combat/OGNativeFieldEventEvidence.h"
 
 bool OGNativePassivePredicates::IsSupported(FName Name)
 {
-    return Name==TEXT("owner_is_source") || Name==TEXT("owner_is_target") ||
+    return OGNativeFieldEventEvidence::IsPredicate(Name) || Name==TEXT("owner_is_source") || Name==TEXT("owner_is_target") ||
         Name==TEXT("source_is_enemy") || Name==TEXT("target_is_enemy") ||
         Name==TEXT("source_is_ally") || Name==TEXT("target_is_ally") ||
         Name==TEXT("owner_hp_at_most_bps") || Name==TEXT("owner_hp_at_least_bps") ||
@@ -46,11 +48,15 @@ bool FOGNativePassiveSpecification::Validate(FString& Error) const
             T.EventType==TEXT("OnHealingApplied") || T.EventType==TEXT("OnActionResolved") || T.EventType==TEXT("OnOwnerActionEnd") ||
             T.EventType==TEXT("OnEffectApplied") || T.EventType==TEXT("OnEffectRemoved") ||
             T.EventType==TEXT("OnEffectTicked") || T.EventType==TEXT("OnEffectResisted") ||
-            T.EventType==TEXT("OnResourceChanged") || T.EventType==TEXT("OnRuleResolved") || T.EventType==TEXT("OnDamageRedirected");
+            T.EventType==TEXT("OnResourceChanged") || T.EventType==TEXT("OnRuleResolved") || T.EventType==TEXT("OnDamageRedirected") ||
+            OGNativeFieldEventEvidence::IsEvent(T.EventType);
+        const bool FieldTarget=Rule.Target==EOGNativeReactionTarget::FieldOwner ||
+            Rule.Target==EOGNativeReactionTarget::FieldParticipant || Rule.Target==EOGNativeReactionTarget::FieldAnchor;
         if (!T.TriggerId.IsValid() || T.TriggerId.Value.StartsWith(TEXT("diagnostic:")) || Ids.Contains(T.TriggerId) || !Event || T.ActionIds.IsEmpty() ||
             Rule.MaximumActivationsPerRoot<1 || Rule.MaximumActivationsPerOwnerAction<0 || Rule.Priority<1 ||
-            static_cast<uint8>(Rule.Target)>static_cast<uint8>(EOGNativeReactionTarget::RedirectRecipient) ||
+            static_cast<uint8>(Rule.Target)>static_cast<uint8>(EOGNativeReactionTarget::FieldAnchor) ||
             (Rule.Target==EOGNativeReactionTarget::RedirectRecipient && T.EventType!=TEXT("OnDamageRedirected")) ||
+            (FieldTarget && !OGNativeFieldEventEvidence::IsEvent(T.EventType)) ||
             Rule.Unavailable==EOGNativeReactionUnavailable::Unspecified ||
             static_cast<uint8>(Rule.Unavailable)>static_cast<uint8>(EOGNativeReactionUnavailable::RejectRootAction))
         { Error=TEXT("Passive trigger requires a supported event, distinct ID, actions, explicit finite activation limit and unavailable policy."); return false; }
@@ -69,6 +75,11 @@ bool FOGNativePassiveSpecification::Validate(FString& Error) const
         }
         for (const auto& C:T.Conditions)
         {
+            if (OGNativeFieldEventEvidence::IsPredicate(C.Predicate))
+            {
+                if (!OGNativeFieldEventEvidence::ValidateCondition(C,T.EventType,Error)) return false;
+                continue;
+            }
             const bool Hp=C.Predicate==TEXT("owner_hp_at_most_bps") || C.Predicate==TEXT("owner_hp_at_least_bps");
             const bool Effect=C.Predicate==TEXT("owner_has_effect") || C.Predicate==TEXT("owner_has_effect_family") ||
                 C.Predicate==TEXT("source_has_effect") || C.Predicate==TEXT("target_has_effect");
@@ -105,6 +116,12 @@ bool UOGNativeCombatPassive::ValidateDefinition_Implementation(FString& Error) c
 void UOGNativeCombatPassive::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
 {
     Super::CollectRequiredDefinitions(Out);
+    for (const auto& Rule:Specification.Triggers) for (const auto& Condition:Rule.Trigger.Conditions)
+        if (Condition.Predicate==TEXT("event_field_is"))
+        {
+            FOGDefinitionReference Ref; Ref.System=UOGNativeCombatFieldDefinition::SystemId(); Ref.Id=Condition.ContentOperand;
+            if (!Out.ContainsByPredicate([&](const auto& Existing){return Existing.System==Ref.System && Existing.Id==Ref.Id;})) Out.Add(Ref);
+        }
     for (const auto& Rule:Specification.Triggers) for (const auto& Action:Rule.Trigger.ActionIds)
     {
         // A character depends on its passive. A specialized compiled adapter
@@ -117,6 +134,13 @@ void UOGNativeCombatPassive::CollectRequiredDefinitions(TArray<FOGDefinitionRefe
 }
 bool UOGNativeCombatPassive::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
 {
+    for (const auto& Rule:Specification.Triggers) for (const auto& Condition:Rule.Trigger.Conditions)
+        if (Condition.Predicate==TEXT("event_field_is"))
+        {
+            const auto* Field=Cast<UOGNativeCombatFieldDefinition>(Resolve(UOGNativeCombatFieldDefinition::SystemId(),Condition.ContentOperand));
+            if (!Field || !Field->ValidateDefinition(Error) || Field->Specification.FieldId!=Condition.ContentOperand)
+            { if (Error.IsEmpty()) Error=TEXT("A field-event predicate requires its exact installed field definition."); return false; }
+        }
     for (const auto& Rule:Specification.Triggers) for (const auto& Id:Rule.Trigger.ActionIds)
     {
         if (Rule.SpecializedActionIds.Contains(Id))

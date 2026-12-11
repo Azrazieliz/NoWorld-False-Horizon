@@ -2,18 +2,59 @@
 #include "CoreMinimal.h"
 #include "Content/OGContentId.h"
 #include "Math/OGLargeNumber.h"
+#include "Engine/EngineTypes.h"
 #include "OGNativeMechanicalCondition.generated.h"
 
 UENUM(BlueprintType)
 enum class EOGNativeConditionKind : uint8
 {
     All, Any, Not, Alive, Active, SameUnit, SameTeam, NominalHp, NominalHpRatio,
-    Resource, ExactEffectStacks, Capability, CompletedSkill, TurnMode, WorldMode, CanonicalRequirement
+    Resource, ExactEffectStacks, Capability, CompletedSkill, TurnMode, WorldMode, CanonicalRequirement,
+    SpatialDistance, SpatialLineOfSight, FieldMembership
 };
 UENUM(BlueprintType)
 enum class EOGNativeConditionSubject : uint8 { Source, Target };
 UENUM(BlueprintType)
 enum class EOGNativeConditionComparison : uint8 { Equal, NotEqual, Less, AtMost, Greater, AtLeast };
+UENUM(BlueprintType)
+enum class EOGNativeSpatialPoint : uint8 { Unspecified, ActorOrigin, ComponentOrigin, Socket };
+UENUM(BlueprintType)
+enum class EOGNativeFieldMembership : uint8 { Unspecified, RawGeometry, EffectiveRecipients };
+UENUM(BlueprintType)
+enum class EOGNativeFieldOwnerScope : uint8 { Any, Source, Target };
+
+/** Every point is explicitly authored against an actual bound native body.
+ * No eye height, attachment, offset or absent component is inferred. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGNativeSpatialEndpoint
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeSpatialPoint Point=EOGNativeSpatialPoint::Unspecified;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ComponentName;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName SocketName;
+    bool Validate(FString& Error) const;
+    bool IsEmpty() const { return Point==EOGNativeSpatialPoint::Unspecified && ComponentName.IsNone() && SocketName.IsNone(); }
+    bool operator==(const FOGNativeSpatialEndpoint& Other) const
+    { return Point==Other.Point && ComponentName==Other.ComponentName && SocketName==Other.SocketName; }
+};
+
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGNativeSpatialCondition
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGNativeSpatialEndpoint Source;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGNativeSpatialEndpoint Target;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double DistanceCentimeters=0;
+    /** ECC_MAX means unauthored; a line-of-sight clause must choose a real channel. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TEnumAsByte<ECollisionChannel> VisibilityChannel=ECC_MAX;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bTraceComplex=false;
+    bool Validate(bool LineOfSight,FString& Error) const;
+    bool IsEmpty() const
+    { return Source.IsEmpty() && Target.IsEmpty() && DistanceCentimeters==0 && VisibilityChannel==ECC_MAX && !bTraceComplex; }
+    bool operator==(const FOGNativeSpatialCondition& Other) const
+    { return Source==Other.Source && Target==Other.Target && DistanceCentimeters==Other.DistanceCentimeters &&
+        VisibilityChannel==Other.VisibilityChannel && bTraceComplex==Other.bTraceComplex; }
+};
 
 /** Typed, data-only expression. Children precede their parent; the final node
  * is the root. This permits nested conditions without recursive save objects,
@@ -34,6 +75,13 @@ struct OFFLINEGAME_API FOGNativeConditionNode
     /** The shared typed strategic predicate grammar, evaluated read-only by the
      * owning World. Actor=source, target=recipient, subject=this node's holder. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString CanonicalPredicateJson;
+    /** Source and Target endpoints always refer to the actual condition pair. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGNativeSpatialCondition Spatial;
+    /** FieldMembership selects this exact ContentId on this node's Subject.
+     * RawGeometry samples the real volume; EffectiveRecipients reads the
+     * current canonical recipient/overlap result without recomputing it. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeFieldMembership FieldMembership=EOGNativeFieldMembership::Unspecified;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeFieldOwnerScope FieldOwner=EOGNativeFieldOwnerScope::Any;
     bool operator==(const FOGNativeConditionNode& Other) const;
 };
 
@@ -45,7 +93,10 @@ struct OFFLINEGAME_API FOGNativeMechanicalCondition
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeConditionNode> Nodes;
     bool Validate(FString& Error) const;
     bool RequiresCapabilities() const;
+    bool RequiresSpatialWitnesses() const;
+    bool ContainsEffectiveFieldMembership() const;
     void CollectEffectReferences(TArray<FOGContentId>& Out) const;
+    void CollectFieldReferences(TArray<FOGContentId>& Out) const;
     bool operator==(const FOGNativeMechanicalCondition& Other) const { return Nodes==Other.Nodes; }
 };
 

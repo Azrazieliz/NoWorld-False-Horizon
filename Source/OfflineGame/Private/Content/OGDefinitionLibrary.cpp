@@ -6,6 +6,7 @@
 #include "Characters/OGCharacterAppearanceDefinition.h"
 #include "UI/OGGate12CharacterVisualCatalog.h"
 #include "Combat/OGNativeCombatAbility.h"
+#include "Combat/OGNativeCombatField.h"
 #include "Effects/OGNativeCombatEffect.h"
 #include "Interaction/OGInteractionDefinition.h"
 #include "Animation/OGSharedMotionLibrary.h"
@@ -83,7 +84,30 @@ void CollectAssetReferences(UDataAsset* Asset,TArray<FOGDefinitionReference>& Ou
         TArray<FOGContentId> Ids; Ability->Definition.CollectMechanicalEffectReferences(Ids);
         for (const auto& Id:Ids)
         { FOGDefinitionReference Ref; Ref.System=TEXT("effect"); Ref.Id=Id; Out.Add(Ref); }
+        TArray<FOGContentId> Fields; Ability->Definition.CollectFieldReferences(Fields);
+        for (const auto& Id:Fields)
+        { FOGDefinitionReference Ref; Ref.System=TEXT("combat_field"); Ref.Id=Id; Out.Add(Ref); }
     }
+}
+TSet<FString> ObservedFieldReferences(const FOGDefinitionAssetEntry& Entry,UDataAsset* Asset)
+{
+    // These native clauses only observe an already materialized field. They
+    // still require versioned definitions and verified package residency, but
+    // do not recursively construct the observed field or its rule sources.
+    TArray<FOGContentId> Ids;
+    if (const auto* Field=Cast<UOGNativeCombatFieldDefinition>(Asset))
+        Field->Specification.RecipientCondition.CollectFieldReferences(Ids);
+    if (const auto* Effect=Cast<UOGNativeCombatEffect>(Asset))
+        for (const auto& Rule:Effect->Specification.Rules)
+        { Rule.Condition.CollectFieldReferences(Ids); Rule.RedirectRecipientCondition.CollectFieldReferences(Ids); }
+    TSet<FString> Out;
+    for (const auto& Id:Ids) Out.Add(Key(TEXT("combat_field"),Id));
+    // An explicitly authored structural dependency remains structural even
+    // when another clause also observes that same definition.
+    for (const auto& Ref:Entry.Dependencies) Out.Remove(Key(Ref.System,Ref.Id));
+    if (const auto* Reusable=Cast<UOGReusableDefinition>(Asset))
+        for (const auto& Ref:Reusable->Dependencies) Out.Remove(Key(Ref.System,Ref.Id));
+    return Out;
 }
 bool ValidateAsset(const FOGDefinitionAssetEntry& E,UDataAsset* A,FString& Error)
 {
@@ -289,6 +313,9 @@ bool UOGDefinitionLibrary::BuildCandidate(const TArray<FInstalledBundle>& Bundle
             AddField(R.SourceDescriptor,R.BundleId.ToString()); AddField(R.SourceDescriptor,LexToString(R.BundleVersion));
             AddField(R.SourceDescriptor,R.PackageOwner.ToString()); AddField(R.SourceDescriptor,FSoftObjectPath(A).ToString());
             for (const auto& Descriptor:RefDescriptors) AddField(R.SourceDescriptor,Descriptor);
+            TArray<FString> Observed=ObservedFieldReferences(E,A).Array(); Observed.Sort();
+            for (const auto& Observation:Observed)
+            { AddField(R.SourceDescriptor,TEXT("native_field_observation")); AddField(R.SourceDescriptor,Observation); }
             OutEntries.Add(K,R); OutAssets.AddUnique(A);
             DefinitionOwners.Add(K,&B);
         }
@@ -320,13 +347,16 @@ bool UOGDefinitionLibrary::BuildCandidate(const TArray<FInstalledBundle>& Bundle
             Catalog->Entries[0].IdentityId!=Appearance->IdentityId)
             return Fail(Error,TEXT("Visual and appearance projections disagree on canonical Identity: ")+Pair.Value.Entry.Id.ToString());
     }
-    // Reject definition cycles independently of bundle load ordering.
+    // Reject construction dependency cycles independently of bundle ordering.
+    // Native field observations above remain in full required-source closure.
     TMap<FString,int32> Pending; TMap<FString,TArray<FString>> Dependents; TArray<FString> Ready;
     for (const auto& Pair:OutEntries)
     {
         const auto& Refs=Pair.Value.References;
+        const auto Observed=ObservedFieldReferences(Pair.Value.Entry,Pair.Value.Asset);
         TSet<FString> Unique;
-        for (const auto& Ref:Refs) Unique.Add(Key(Ref.System,Ref.Id));
+        for (const auto& Ref:Refs)
+        { const FString Target=Key(Ref.System,Ref.Id); if (!Observed.Contains(Target)) Unique.Add(Target); }
         Pending.Add(Pair.Key,Unique.Num());
         for (const auto& Target:Unique) Dependents.FindOrAdd(Target).Add(Pair.Key);
         if (Unique.IsEmpty()) Ready.Add(Pair.Key);
@@ -346,6 +376,10 @@ bool UOGDefinitionLibrary::BuildCandidate(const TArray<FInstalledBundle>& Bundle
             for (const auto& Id:Ids)
                 if (!Cast<UOGNativeCombatEffect>(Resolve(TEXT("effect"),Id)))
                     return Fail(Error,TEXT("Shared ability effect reference has the wrong native definition class."));
+            TArray<FOGContentId> Fields; Ability->Definition.CollectFieldReferences(Fields);
+            for (const auto& Id:Fields)
+                if (!Cast<UOGNativeCombatFieldDefinition>(Resolve(TEXT("combat_field"),Id)))
+                    return Fail(Error,TEXT("Shared ability field reference has the wrong native definition class."));
         }
     TArray<UOGSharedMotionLibrary*> MotionLibraries;
     for (const auto& Pair:OutEntries)

@@ -1,4 +1,5 @@
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "Combat/OGNativeBattlefieldSubsystem.h"
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGCombatActionJournal.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
@@ -533,12 +534,27 @@ bool UOGGameCoreSubsystem::CheckpointOwnedNativeEncounter(FString& Error)
     FOGWorldEvent Receipt; Receipt.EventId=LastNativeBattleReceipt;
     Receipt.WorldTick=CanonicalClock?CanonicalClock->GetCanonicalWorldTick():-1;
     FOGTurnBattle Candidate=*OwnedLuminousTurnBattle;
+    TGuardValue<bool> Checkpointing(bSubmittingNativeAction,true);
+    FOGNativeBattlefieldTransaction NativeFields;
+    // A saved encounter still waiting for its original physical World keeps
+    // that exact image. It cannot witness new geometry through absent bodies.
+    const bool VerifyFields=!bNativeRecoveryAwaitingWorld;
+    if (VerifyFields && !NativeFields.Begin(*this,Candidate,Error)) return false;
     if (!WorldStore->BeginTransaction(Error)) return false;
-    if ((Candidate.GetState().Status==EOGTurnBattleStatus::Running && !ReconcileOwnedActionBaseline(Candidate,Error)) ||
-        !PersistNativeEncounter(Candidate,ActiveCombatRulerId,Receipt,nullptr,false,Error) ||
+    auto Fail=[&](){FString Ignored; WorldStore->RollbackTransaction(Ignored); return false;};
+    if (Candidate.GetState().Status==EOGTurnBattleStatus::Running && !ReconcileOwnedActionBaseline(Candidate,Error)) return Fail();
+    if (VerifyFields)
+    {
+        TGuardValue<bool> Evaluation(bEvaluatingCanonicalCombatTransaction,true);
+        // Saving is not a new action. Membership or anchor changes must first
+        // be observed and settled by the real canonical combat runtime.
+        if (!Candidate.RefreshNativeFields(Error,true) || !NativeFields.Prepare(Candidate,Error)) return Fail();
+    }
+    if (!PersistNativeEncounter(Candidate,ActiveCombatRulerId,Receipt,nullptr,false,Error) ||
         !WorldStore->CommitTransaction(Error))
-    { FString Ignored; WorldStore->RollbackTransaction(Ignored); return false; }
+        return Fail();
     *OwnedLuminousTurnBattle=MoveTemp(Candidate);
+    if (VerifyFields) NativeFields.Commit(*OwnedLuminousTurnBattle);
     return true;
 }
 bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,bool& Restored,FString& Error)
@@ -662,7 +678,9 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
     Bindings.SourceCapabilities=MakeCanonicalCombatCapabilityResolver();
     Bindings.SkillAuthority=MakeCanonicalCombatSkillResolver();
     Bindings.CanonicalConditions=MakeCanonicalCombatConditionResolver();
+    Bindings.SpatialConditions=MakeCanonicalCombatSpatialResolver();
     Bindings.CanonicalOperations=MakeCanonicalCombatOperationExecutor();
+    Bindings.FieldWitnesses=MakeCanonicalCombatFieldWitnessResolver();
     if (!Rank.IsEmpty()) Bindings.Rank=MoveTemp(RankResolver); // Keep the original typed profile when one was admitted.
     auto Candidate=MakeUnique<FOGTurnBattle>();
     if (!Candidate->RestoreNativeCheckpointWithBindings(Bytes,MoveTemp(Bindings),Error) ||
@@ -966,7 +984,8 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
     LastNativeCombatEvent=FOGNativeCombatEventProvenance(); LastNativeBattleOutcome=FOGNativeBattleOutcome();
     bActiveNativeRecovery=true; bNativeEncounterRestored=true; ActiveNativeRecoveryProvider=Provider; ActiveNativeRankRecovery=Rank;
     NativeWorldRecoveryPresentation=MoveTemp(Physical); bNativeRecoveryBodiesRestored=false;
-    bNativeRecoveryAwaitingWorld=OwnedLuminousTurnBattle->GetState().ExecutionMode==EOGCombatExecutionMode::World;
+    TArray<FOGNativeFieldInstance> RetainedFields; OwnedLuminousTurnBattle->GetNativeFields(RetainedFields);
+    bNativeRecoveryAwaitingWorld=OwnedLuminousTurnBattle->GetState().ExecutionMode==EOGCombatExecutionMode::World || !RetainedFields.IsEmpty();
     LastWorldCombatSeconds=-1; WorldCombatFractionalMilliseconds=0; WorldCombatClockWorld.Reset();
     NativeEncounterRecoveryStatus=bNativeRecoveryAwaitingWorld
         ? TEXT("Encounter recovered; waiting for its real World bodies and cast runners.")
@@ -1147,6 +1166,9 @@ bool UOGGameCoreSubsystem::CompleteNativeWorldRecovery(FString& Error)
         Error=TEXT("Original World recovery changed during native activation.");
         return false;
     }
+    if (auto* Fields=RecoveryWorld->GetSubsystem<UOGNativeBattlefieldSubsystem>();
+        !Fields || !Fields->Recover(*this,*OwnedLuminousTurnBattle,Error))
+    { PausePrepared(); return false; }
     bNativeRecoveryBodiesRestored=true;
     bNativeRecoveryAwaitingWorld=false; LastWorldCombatSeconds=-1; WorldCombatFractionalMilliseconds=0;
     NativeEncounterRecoveryStatus=TEXT("World encounter recovered; native bodies and cast runners reconnected.");

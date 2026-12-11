@@ -68,6 +68,8 @@ bool FOGTurnBattle::ResolveNativeDamageRules(const FOGCombatUnitState& Source,co
     }
     if (const auto* Contextual=DomainRuleProjections.Find(Target.UnitEntityId))
         for (const auto& Rule:*Contextual) if (!Consider(Rule.Definition,Rule.InstanceId)) return false;
+    if (const auto* Contextual=FieldRuleProjections.Find(Target.UnitEntityId))
+        for (const auto& Rule:*Contextual) if (!Consider(Rule.Definition,Rule.InstanceId)) return false;
     if (!Selected) return true;
     if (RuleIndex) *RuleIndex=SelectedRule;
     const auto& Rule=Selected->Rules[SelectedRule];
@@ -155,6 +157,8 @@ bool FOGTurnBattle::ResolveNativeEffectRules(const FOGResolvedCombatAction& Acti
     }
     if (const auto* Contextual=DomainRuleProjections.Find(Target.UnitEntityId))
         for (const auto& Rule:*Contextual) if (!Consider(Rule.Definition,Rule.InstanceId)) return false;
+    if (const auto* Contextual=FieldRuleProjections.Find(Target.UnitEntityId))
+        for (const auto& Rule:*Contextual) if (!Consider(Rule.Definition,Rule.InstanceId)) return false;
     Prevented=Selected!=nullptr;
     if (RuleIndex) *RuleIndex=SelectedRule;
     return true;
@@ -169,8 +173,7 @@ bool FOGTurnBattle::RecordNativeRuleResolution(const FOGResolvedCombatAction& Ac
     { Error=TEXT("A resolved rule requires its actual active instance and durable sequence."); return false; }
     const auto* Holder=FindUnit(Target);
     const auto* Instance=Holder?Holder->NativeEffects.FindByPredicate([&](const auto& I){return I.InstanceId==RuleInstance;}):nullptr;
-    const auto* Contextual=DomainRuleProjections.Find(Target);
-    const auto* DomainRule=Contextual?Contextual->FindByPredicate([&](const auto& I){return I.InstanceId==RuleInstance;}):nullptr;
+    const auto* DomainRule=FindNativeContextualRule(Target,RuleInstance);
     if (!Instance && !DomainRule) { Error=TEXT("The winning rule instance is no longer present."); return false; }
     FOGNativeRuleBudgetState Budget; FString BudgetKey; bool Available=false;
     if (!ReadNativeRuleBudget(Target,RuleInstance,RuleIndex,Budget,BudgetKey,Available,Error) || !Available ||
@@ -190,7 +193,12 @@ bool FOGTurnBattle::RecordNativeRuleResolution(const FOGResolvedCombatAction& Ac
         Data->SetStringField(TEXT("rule_owner_epoch_exact"),LexToString(Used.Epoch));
         Data->SetStringField(TEXT("rule_epoch_uses_exact"),LexToString(Used.EpochUses));
     }
-    if (DomainRule)
+    if (DomainRule && DomainRule->SourceFieldInstanceId.IsValid())
+    {
+        Data->SetStringField(TEXT("field_instance_id"),DomainRule->SourceFieldInstanceId.ToString());
+        Data->SetStringField(TEXT("field_id"),DomainRule->SourcePowerId.ToString());
+    }
+    else if (DomainRule)
     {
         Data->SetStringField(TEXT("domain_core_id"),DomainRule->SourceCoreId.ToString());
         Data->SetStringField(TEXT("domain_power_id"),DomainRule->SourcePowerId.ToString());

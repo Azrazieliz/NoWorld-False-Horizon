@@ -262,7 +262,6 @@ bool UOGNativeTurnAgentComponent::StepOwnTurn(FString& Error)
     const bool WorldMode=Battle->GetState().ExecutionMode==EOGCombatExecutionMode::World;
     const int32 Acting=WorldMode?Battle->GetState().Units.IndexOfByPredicate([&](const auto& U){return U.UnitEntityId==BoundUnitId;}):Battle->SelectNextActingUnitIndex();
     if (!Battle->GetState().Units.IsValidIndex(Acting) || Battle->GetState().Units[Acting].UnitEntityId != BoundUnitId) return false;
-    if (WorldMode && Battle->GetUnitWorldCast(BoundUnitId).IsValid()) return false;
     const int64 Sequence = Battle->GetLog().GetNextSequence();
     if (!WorldMode && IsTurnDecisionBlocked(*Battle)) { Error = Status; return false; }
     TGuardValue<bool> Submitting(bSubmitting, true);
@@ -274,6 +273,14 @@ bool UOGNativeTurnAgentComponent::StepOwnTurn(FString& Error)
     { Error=TEXT("Native encounter is reconnecting its actual bodies."); return false; }
     if (WorldMode)
     {
+        if (Battle->GetUnitWorldCast(BoundUnitId).IsValid())
+        {
+            StopAbilityApproach();
+            bool Replaced=false;
+            if (!StepHeldWorldCast(Phase,Replaced,Error)) { Status=Error; return false; }
+            if (Replaced) { Status.Reset(); ReadyAtSeconds=-1; }
+            return Replaced;
+        }
         bool Withdrawing=false;
         if (!StepWorldWithdrawal(Phase,Withdrawing,Error)) { Status=Error; return false; }
         if (Withdrawing) return true;
@@ -448,7 +455,12 @@ void UOGNativeTurnAgentComponent::TickComponent(float DeltaTime, ELevelTick Tick
     if (Battle->GetState().ExecutionMode==EOGCombatExecutionMode::World)
     {
         const auto* Unit=Battle->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==BoundUnitId;});
-        if (!Unit || !Unit->CanAct() || Battle->GetUnitWorldCast(BoundUnitId).IsValid()) { StopAbilityApproach(); ReadyAtSeconds=-1; return; }
+        if (!Unit || !Unit->CanAct()) { StopAbilityApproach(); ReadyAtSeconds=-1; return; }
+        if (Battle->GetUnitWorldCast(BoundUnitId).IsValid())
+        {
+            StopAbilityApproach();
+            if (ActivePolicy->WorldHeldCastRules.IsEmpty()) { ReadyAtSeconds=-1; return; }
+        }
         const double Now=GetWorld()->GetTimeSeconds();
         if (ReadyAtSeconds<0) ReadyAtSeconds=Now+ActivePolicy->DecisionDelaySeconds;
         if (Now<ReadyAtSeconds) return;
