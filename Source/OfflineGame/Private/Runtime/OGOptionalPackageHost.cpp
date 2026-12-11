@@ -242,7 +242,7 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
     FOGPackageManagerService Manager(Store);
     for (const auto& Record : Ordered)
     {
-        if (!Manager.ActivatePackage(Record.PackageId, Error))
+        if (!Manager.ActivateVerifiedPackage(Record, Error))
         {
             FString RollbackError;
             Store.RollbackTransaction(RollbackError);

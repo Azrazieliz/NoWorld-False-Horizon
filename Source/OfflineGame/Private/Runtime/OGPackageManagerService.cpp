@@ -618,28 +618,39 @@ bool FOGPackageManagerService::DeactivatePackageAndDependents(
         OutError);
 }
 
-bool FOGPackageManagerService::ActivatePackage(
-    const FOGContentId& PackageId,
-    FString& OutError)
+bool FOGPackageManagerService::ActivatePackage(const FOGContentId& PackageId,FString& OutError)
+{
+    return ActivatePackageInternal(PackageId,nullptr,OutError);
+}
+
+bool FOGPackageManagerService::ActivateVerifiedPackage(const FOGContentPackageRecord& Verified,FString& OutError)
+{
+    if (!Store.IsWriteTransactionActive())
+    { OutError=TEXT("Verified package activation must use its native host transaction."); return false; }
+    return ActivatePackageInternal(Verified.PackageId,&Verified,OutError);
+}
+
+bool FOGPackageManagerService::ActivatePackageInternal(const FOGContentId& PackageId,
+    const FOGContentPackageRecord* Verified,FString& OutError)
 {
     if (!PackageId.IsValid())
-    {
-        OutError =
-            TEXT("Package activation requires a valid ID.");
-        return false;
-    }
-
-    if (!ValidateDependencyGraphInternal(
-            &PackageId,true,
-            OutError))
-    {
-        return false;
-    }
-
-    return Store.SetContentPackageActivated(
-        PackageId,
-        true,
-        OutError);
+    { OutError=TEXT("Package activation requires a valid ID."); return false; }
+    FOGContentPackageRecord Current;
+    bool bFound=false;
+    if (!Store.TryReadContentPackageRecord(PackageId,bFound,Current,OutError)) return false;
+    if (!bFound)
+    { OutError=TEXT("Package activation requires a registered installation."); return false; }
+    const bool bExternal=!Current.InstallUri.IsEmpty() &&
+        !Current.InstallUri.StartsWith(TEXT("embedded:"),ESearchCase::CaseSensitive);
+    if (bExternal && !Verified)
+    { OutError=TEXT("External package activation requires its verified native host."); return false; }
+    if (Verified && (Current.PackageId!=Verified->PackageId || Current.Version!=Verified->Version ||
+        !Current.ContentHash.Equals(Verified->ContentHash,ESearchCase::CaseSensitive) ||
+        !Current.ManifestJson.Equals(Verified->ManifestJson,ESearchCase::CaseSensitive) ||
+        !Current.InstallUri.Equals(Verified->InstallUri,ESearchCase::CaseSensitive)))
+    { OutError=TEXT("Canonical installation changed before the verified activation commit."); return false; }
+    if (!ValidateDependencyGraphInternal(&PackageId,true,OutError)) return false;
+    return Store.SetContentPackageActivated(PackageId,true,OutError);
 }
 
 bool FOGPackageManagerService::DeactivatePackage(

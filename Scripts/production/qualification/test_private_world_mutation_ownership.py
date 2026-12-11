@@ -6,6 +6,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = ROOT / "Source/OfflineGame"
 OWNERS = {
+    "UpsertFactorInstance": {"Private/Progression/OGFactorService.cpp"},
+    "UpsertFactorLineage": {"Private/Progression/OGFactorService.cpp"},
     "UpsertEntitySkill": {"Private/Progression/OGCharacterProgressionService.cpp"},
     "UpsertSkillProvenance": {"Private/Progression/OGCharacterProgressionService.cpp"},
     "UpsertDispatchObjective": {"Private/World/OGDispatchService.cpp"},
@@ -22,6 +24,13 @@ OWNERS = {
 
 
 class PrivateWorldMutationOwnershipTests(unittest.TestCase):
+    def test_factor_backend_is_private_on_both_store_views(self):
+        for relative in ("Public/Persistence/OGWorldStore.h", "Private/Persistence/OGSQLiteWorldStore.h"):
+            header = (SOURCE / relative).read_text(encoding="utf-8-sig")
+            private = header.rsplit("\nprivate:", 1)[1]
+            for method in ("UpsertFactorInstance", "UpsertFactorLineage"):
+                self.assertIn(f"virtual bool {method}(", private)
+
     def test_native_call_sites_stay_inside_authorized_services(self):
         pattern = re.compile(r"(?:\.|->)\s*(" + "|".join(OWNERS) + r")\s*\(")
         found = {name: set() for name in OWNERS}

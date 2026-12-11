@@ -29,6 +29,7 @@ public:
         const FOGPackageDependencyRecord& Dependency,
         FString& OutError);
 
+    /** Embedded compatibility only; external activation is owned by the verified host. */
     bool ActivatePackage(
         const FOGContentId& PackageId,
         FString& OutError);
@@ -48,6 +49,12 @@ public:
         FString& OutError) const;
 
 private:
+    friend class FOGOptionalPackageHost;
+    /** Commit only the exact record verified by the native host, inside its outer transaction. */
+    bool ActivateVerifiedPackage(const FOGContentPackageRecord& Verified,FString& OutError);
+    bool ActivatePackageInternal(const FOGContentId& PackageId,
+        const FOGContentPackageRecord* Verified,FString& OutError);
+
     bool ValidateDependencyGraphInternal(
         const FOGContentId* GraphRoot,bool bRequireActivation,
         FString& OutError) const;

@@ -114,12 +114,10 @@ public:
     virtual bool TryReadEntityRankState(
         const FOGEntityId&, bool&, FOGEntityRankStateRecord&, FString&) const override;
 
-    virtual bool UpsertFactorInstance(const FOGFactorInstanceRecord&, int64, FString&) override;
     virtual bool TryReadFactorInstance(
         const FOGEntityId&, bool&, FOGFactorInstanceRecord&, FString&) const override;
     virtual bool ListFactorInstancesByOwner(
         const FOGEntityId&, TArray<FOGFactorInstanceRecord>&, FString&) const override;
-    virtual bool UpsertFactorLineage(const FOGFactorLineageRecord&, FString&) override;
     virtual bool ListFactorLineageForChild(
         const FOGEntityId&, TArray<FOGFactorLineageRecord>&, FString&) const override;
 
@@ -427,6 +425,8 @@ private:
 
     virtual bool UpsertEntityTranscendenceState(
         const FOGEntityTranscendenceStateRecord&, FString&) override;
+    virtual bool UpsertFactorInstance(const FOGFactorInstanceRecord&, int64, FString&) override;
+    virtual bool UpsertFactorLineage(const FOGFactorLineageRecord&, FString&) override;
     virtual bool UpsertEntitySkill(const FOGEntitySkillRecord&, FString&) override;
     virtual bool UpsertSkillProvenance(const FOGSkillProvenanceRecord&, FString&) override;
     virtual bool UpsertGrandClassSeat(const FOGGrandClassSeatRecord&, FString&) override;

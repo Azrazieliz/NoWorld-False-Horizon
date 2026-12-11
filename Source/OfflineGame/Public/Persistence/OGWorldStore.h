@@ -139,12 +139,10 @@ public:
     virtual bool TryReadEntityRankState(
         const FOGEntityId&, bool&, FOGEntityRankStateRecord&, FString&) const = 0;
 
-    virtual bool UpsertFactorInstance(const FOGFactorInstanceRecord&, int64, FString&) = 0;
     virtual bool TryReadFactorInstance(
         const FOGEntityId&, bool&, FOGFactorInstanceRecord&, FString&) const = 0;
     virtual bool ListFactorInstancesByOwner(
         const FOGEntityId&, TArray<FOGFactorInstanceRecord>&, FString&) const = 0;
-    virtual bool UpsertFactorLineage(const FOGFactorLineageRecord&, FString&) = 0;
     virtual bool ListFactorLineageForChild(
         const FOGEntityId&, TArray<FOGFactorLineageRecord>&, FString&) const = 0;
 
@@ -461,6 +459,10 @@ private:
 
     // Learning and provenance must commit under one causal service decision.
     friend class FOGCharacterProgressionService;
+    // Factor lineage and mutable expression must be written with their committed receipt.
+    friend class FOGFactorService;
+    virtual bool UpsertFactorInstance(const FOGFactorInstanceRecord&, int64, FString&) = 0;
+    virtual bool UpsertFactorLineage(const FOGFactorLineageRecord&, FString&) = 0;
     virtual bool UpsertEntitySkill(const FOGEntitySkillRecord&, FString&) = 0;
     virtual bool UpsertSkillProvenance(const FOGSkillProvenanceRecord&, FString&) = 0;
 

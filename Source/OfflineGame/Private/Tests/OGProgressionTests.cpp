@@ -324,12 +324,19 @@ bool FOGRankAndFactorPersistenceTest::RunTest(
         }
     }
 
+    FOGFactorInstanceRecord SelfDerived = Dragon;
+    SelfDerived.FactorInstanceId = FOGEntityId::NewId();
     FOGFactorLineageRecord CyclicEdge;
-    CyclicEdge.ChildFactorInstanceId = Dragon.FactorInstanceId;
-    CyclicEdge.ParentFactorInstanceId = Hybrid.FactorInstanceId;
+    CyclicEdge.ChildFactorInstanceId = SelfDerived.FactorInstanceId;
+    CyclicEdge.ParentFactorInstanceId = SelfDerived.FactorInstanceId;
     CyclicEdge.RelationKind = FName(TEXT("synthesis_parent"));
-    TestFalse(TEXT("Reject a cycle through retained ancestry"),
-        Store.UpsertFactorLineage(CyclicEdge, Error));
+    TestFalse(TEXT("Acquisition refuses a self-ancestry cycle"),
+        FactorService.AcquireFactor(SelfDerived, {CyclicEdge}, Error));
+    bool bSelfDerivedFound = false;
+    FOGFactorInstanceRecord RejectedFactor;
+    TestTrue(TEXT("Failed lineage rolls back the newly staged Factor itself"),
+        Store.TryReadFactorInstance(SelfDerived.FactorInstanceId,bSelfDerivedFound,RejectedFactor,Error) &&
+        !bSelfDerivedFound);
     TestFalse(TEXT("Reject replay of existing Factor acquisition"),
         FactorService.AcquireFactor(Hybrid, {ParentA, ParentB}, Error));
 
@@ -356,7 +363,7 @@ bool FOGRankAndFactorPersistenceTest::RunTest(
     FOGFactorInstanceRecord Rewritten = Dragon;
     Rewritten.AcquiredWorldTick = 111;
     TestFalse(TEXT("Reject rewriting acquisition tick"),
-        Store.UpsertFactorInstance(Rewritten, 110, Error));
+        FactorService.AcquireFactor(Rewritten, {}, Error));
 
     TArray<FOGFactorInstanceRecord> OwnedFactors;
     TestTrue(
