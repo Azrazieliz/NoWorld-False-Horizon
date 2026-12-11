@@ -40,12 +40,23 @@ FOGCombatStats FOGTurnBattle::GetNativeEffectiveStats(const FOGEntityId& UnitId)
 FOGCombatStats FOGTurnBattle::GetNativeEffectiveStatsWithRates(const FOGEntityId& UnitId,FNativeWideRates& Rates) const
 {
     const auto* Unit=FindUnit(UnitId);
-    auto Result=Unit?Unit->Stats:FOGCombatStats();
+    if (!Unit) { Rates={}; return FOGCombatStats(); }
+    return ProjectNativeStatsWithRates(*Unit,DomainStatProjections.Find(UnitId),Rates);
+}
+FOGCombatStats FOGTurnBattle::ProjectNativeStatsWithRates(const FOGCombatUnitState& Unit,
+    const TArray<FOGNativeEffectModifier>* ContextualModifiers,FNativeWideRates& Rates) const
+{
+    auto Result=Unit.Stats;
     Rates={Result.Speed,Result.DamageDealtMultiplierBps,Result.DamageTakenMultiplierBps,Result.HitBps,Result.DodgeBps,Result.DefensePenetrationBps};
-    if (!Unit) return Result;
     struct FContribution { int64 Flat=0,Multiplier=0; };
     TMap<EOGNativeEffectStat,FContribution> Contributions;
-    for (const auto& Instance:Unit->NativeEffects)
+    if (ContextualModifiers) for (const auto& Modifier:*ContextualModifiers)
+    {
+        auto& Contribution=Contributions.FindOrAdd(Modifier.Stat);
+        Contribution.Flat+=Modifier.Flat;
+        Contribution.Multiplier+=Modifier.AdditiveMultiplierBps;
+    }
+    for (const auto& Instance:Unit.NativeEffects)
     {
         const auto* D=NativeEffectDefinitions.Find(Instance.EffectId);
         if (!D || D->Mechanic!=EOGNativeEffectMechanic::StatModifier) continue;

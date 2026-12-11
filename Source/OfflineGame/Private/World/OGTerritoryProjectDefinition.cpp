@@ -3,17 +3,21 @@
 #include "Dom/JsonObject.h"
 #include "Runtime/OGFoundationStrategicRuntime.h"
 #include "Runtime/OGCanonicalClockRuntime.h"
+#include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "World/OGProjectService.h"
+#include "World/OGTerritoryControlService.h"
 
 namespace
 {
-FString SaveProjectLabel(const FText& Label, const FString* Source = nullptr, const FOGProjectPhasePlan* Plan = nullptr)
+FString SaveProjectLabel(const FText& Label, const FString* Source = nullptr, const FOGProjectPhasePlan* Plan = nullptr,
+    const FOGEntityId* Territory = nullptr)
 {
     auto Payload = MakeShared<FJsonObject>();
     Payload->SetStringField(TEXT("display_name"), Label.ToString());
     if (Source)
         Payload->SetStringField(TEXT("original_source_reference"), *Source);
+    if (Territory) Payload->SetStringField(TEXT("territory_id"), Territory->ToString());
     if (Plan) Plan->WriteTo(*Payload);
     FString Json;
     FJsonSerializer::Serialize(Payload, TJsonWriterFactory<>::Create(&Json));
@@ -95,12 +99,13 @@ bool UOGTerritoryProjectDefinition::Issue(IOGWorldStore& Store, FOGFoundationStr
         return false;
     }
     if (!Clock || &Runtime.Store != &Store || &Clock->Store != &Store ||
-        Clock->GetCanonicalWorldTick() != WorldTick)
+        Clock->GetGameplayObservationTick() != WorldTick)
     {
         Error = TEXT("Project issuance, phases and deadlines require the same live canonical World clock observation.");
         return false;
     }
-    if (Store.IsWriteTransactionActive())
+    const bool bNestedExecution = Store.IsWriteTransactionActive();
+    if (bNestedExecution && !Clock->IsResolvingGameplayAction())
     {
         Error = TEXT("Issuing a Project requires its own transaction for the order and deadlines.");
         return false;
@@ -118,7 +123,10 @@ bool UOGTerritoryProjectDefinition::Issue(IOGWorldStore& Store, FOGFoundationStr
     bool bFound = false;
     if (!Store.TryReadTerritory(TerritoryId, bFound, Holding, Error))
         return Rollback();
-    if (!bFound || Holding.RootLocationId != LocationId)
+    bool bControlledSite = false;
+    if (bFound && !FOGTerritoryControlService(Store).HasSecuredControlAtLocation(
+        LocationId, RulerId, TerritoryId, WorldTick, bControlledSite, Error)) return Rollback();
+    if (!bFound || !bControlledSite)
     {
         Error = TEXT("The authored project belongs to a different holding.");
         return Rollback();
@@ -134,7 +142,7 @@ bool UOGTerritoryProjectDefinition::Issue(IOGWorldStore& Store, FOGFoundationStr
     Command.WorldTick = WorldTick;
     Command.DueWorldTick = WorldTick + DurationWorldTicks;
     Command.ResourceCosts = ResourceCosts;
-    Command.PayloadJson = SaveProjectLabel(DisplayName, &OriginalSourceReference);
+    Command.PayloadJson = SaveProjectLabel(DisplayName, &OriginalSourceReference, nullptr, &TerritoryId);
     FOGFoundationStrategicCommandResult Result;
     if (!Runtime.ExecuteInternal(Context, Command, Result, Error, false, true))
         return Rollback();
@@ -173,18 +181,38 @@ bool UOGTerritoryProjectDefinition::Issue(IOGWorldStore& Store, FOGFoundationStr
         !Runtime.ScheduleDueActionInternal(Context, Result.EntityId, FName(TEXT("project")),
             WorldTick, Command.DueWorldTick, Schedule, Error, true))
         return Rollback();
-    TArray<FOGEntityId> PhaseSchedules;
+    TArray<FOGCanonicalDueActionRegistration> PhaseSchedules;
+    const auto AddDeadline = [&](const FOGWorldDirectorScheduleRecord& Deadline)
+    {
+        TSharedPtr<FJsonObject> Provenance;
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Deadline.DecisionProvenanceJson), Provenance) || !Provenance)
+        { Error = TEXT("The issued Project deadline has no consequence provenance."); return false; }
+        FOGCanonicalDueActionRegistration Registration;
+        Registration.ScheduleId = Deadline.ScheduleId; Registration.ResolverKey = FOGFoundationStrategicRuntime::DueResolverKey();
+        Registration.ScopeId = RulerId;
+        FString ScopeText;
+        if (Provenance->TryGetStringField(TEXT("consequence_scope_id"), ScopeText) &&
+            (!FGuid::Parse(ScopeText, Registration.ScopeId.Value) || !Registration.ScopeId.IsValid())) return false;
+        Provenance->TryGetNumberField(TEXT("requested_loss_bps"), Registration.RequestedLossBps);
+        Provenance->TryGetNumberField(TEXT("maximum_loss_bps"), Registration.MaximumLossBps);
+        Provenance->TryGetBoolField(TEXT("causally_locked"), Registration.bCausallyLocked);
+        Provenance->TryGetBoolField(TEXT("protected_collapse"), Registration.bProtectedCollapse);
+        PhaseSchedules.Add(Registration);
+        return true;
+    };
     PhaseDeadlines.Sort();
     for (const int64 Due : PhaseDeadlines)
     {
         FOGWorldDirectorScheduleRecord PhaseSchedule;
         if (!Runtime.ScheduleDueActionInternal(Context, Result.EntityId, TEXT("project_phase"),
             WorldTick, Due, PhaseSchedule, Error, true)) return Rollback();
-        PhaseSchedules.Add(PhaseSchedule.ScheduleId);
+        if (!AddDeadline(PhaseSchedule)) return Rollback();
     }
-    if (Schedule.ScheduleId.IsValid()) PhaseSchedules.Add(Schedule.ScheduleId);
+    if (Schedule.ScheduleId.IsValid() && !AddDeadline(Schedule)) return Rollback();
     const bool bCommitted = !PhaseSchedules.IsEmpty() ?
-        Clock->CommitTransactionWithDueActions(PhaseSchedules, FOGFoundationStrategicRuntime::DueResolverKey(), RulerId, Error) :
+        (bNestedExecution ?
+            Clock->CommitNestedTransactionWithDueActions(PhaseSchedules, Error) :
+            Clock->CommitTransactionWithDueActions(PhaseSchedules, Error)) :
         Store.CommitTransaction(Error);
     if (!bCommitted) return Rollback();
 

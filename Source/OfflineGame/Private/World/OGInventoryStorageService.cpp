@@ -5,6 +5,7 @@
 #include "Objects/OGObjectActionDefinition.h"
 #include "Persistence/OGWorldStore.h"
 #include "World/OGPhysicalItemStack.h"
+#include "World/OGSovereigntyService.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
@@ -32,7 +33,10 @@ bool ReadOwnedItem(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntity
     if (Item.OwnerEntityId==Ruler) return true;
     FOGCharacterManifestationRecord Owner;
     if (!Store.TryReadCharacterManifestation(Item.OwnerEntityId,Found,Owner,Error)) return false;
-    if (Found && Owner.ManifestationId==Item.OwnerEntityId && Owner.OwningRulerId==Ruler &&
+    bool Commandable=false;
+    if (Found && !FOGSovereigntyService(Store).CanCommandManifestation(Ruler,Item.OwnerEntityId,
+        AsOfWorldTick.IsSet()?AsOfWorldTick.GetValue():MAX_int64,NAME_None,Commandable,Error)) return false;
+    if (Found && Owner.ManifestationId==Item.OwnerEntityId && Commandable &&
         Owner.IsLiveLifecycle() && Owner.AcquisitionWorldTick>=0 &&
         (!AsOfWorldTick.IsSet() || Owner.AcquisitionWorldTick<=AsOfWorldTick.GetValue())) return true;
     Error=TEXT("Only the Ruler's inventory and active owned characters may use this storage."); return false;
@@ -272,7 +276,9 @@ bool FOGInventoryStorageService::AcquireStowedItem(const FOGEntityId& Ruler, con
         bool Found=false;
         FOGCharacterManifestationRecord Recipient;
         if (!Store.TryReadCharacterManifestation(Owner,Found,Recipient,Error)) return false;
-        if (!Found || Recipient.ManifestationId!=Owner || Recipient.OwningRulerId!=Ruler ||
+        bool Commandable=false;
+        if (!FOGSovereigntyService(Store).CanCommandManifestation(Ruler,Owner,WorldTick,NAME_None,Commandable,Error)) return false;
+        if (!Found || Recipient.ManifestationId!=Owner || !Commandable ||
             !Recipient.IsLiveLifecycle() || Recipient.AcquisitionWorldTick<0 ||
             Recipient.AcquisitionWorldTick>WorldTick)
         {

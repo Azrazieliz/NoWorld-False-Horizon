@@ -1,4 +1,5 @@
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
+#include "World/OGSovereigntyService.h"
 #include "Misc/Paths.h"
 #include "Persistence/OGOpeningResumeValidation.h"
 #include "World/OGGatheringDispatch.h"
@@ -645,7 +646,9 @@ bool UOGGate12RulerSessionSubsystem::SelectOwnedWardrobeChoice(
     if (!Store->TryReadCharacterManifestation(
             ManifestationId, bFound, Record, OutError))
         return false;
-    if (!bFound || Record.OwningRulerId != BoundRulerId ||
+    bool Commandable=false;
+    if (!FOGSovereigntyService(*Store).CanCommandManifestation(BoundRulerId,ManifestationId,Core->GetCanonicalWorldTick(),NAME_None,Commandable,OutError)) return false;
+    if (!bFound || !Commandable ||
         Record.IdentityId != IdentityId || !Record.ActiveVersionId.IsValid() ||
         !Record.IsLiveLifecycle())
     {
@@ -703,7 +706,7 @@ bool UOGGate12RulerSessionSubsystem::SelectOwnedWardrobeChoice(
     FOGFoundationCharacterContext Context;
     Context.EntityId = ManifestationId;
     Context.ManifestationId = ManifestationId;
-    Context.OwnerEntityId = BoundRulerId;
+    Context.OwnerEntityId = Record.OwningRulerId;
     FOGFoundationCharacterRuntime Runtime(*Store);
     FOGFoundationCharacterProjection Projection;
     if (!Runtime.Project(Context, Projection, OutError))

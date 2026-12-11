@@ -3,6 +3,10 @@
 #include "CoreMinimal.h"
 #include "Persistence/OGWorldStore.h"
 #include "World/OGStrategyExpansionRecords.h"
+#include "World/OGTransportDefinition.h"
+
+class UOGCivilizationDevelopmentDefinition;
+class FOGCanonicalClockRuntime;
 
 using FOGLogisticsCapabilityValidator =
     TFunction<bool(
@@ -42,6 +46,29 @@ public:
         int64 WorldTick,
         const FOGLogisticsCapabilityValidator& CapabilityValidator,
         FString& OutError);
+
+    bool BeginCivilizationDevelopment(const FOGEntityId& Civilization,const FOGEntityId& Territory,
+        const FOGContentId& Definition,int64 Tick,FString& Error);
+    bool AdvanceCivilizations(int64 WorldTick,FString& Error);
+    bool AdvanceCivilization(const FOGEntityId& Civilization,int64 WorldTick,int64& OutNextDue,
+        FString& Error,FOGCanonicalClockRuntime* Clock=nullptr);
+    bool SetCivilizationManager(const FOGEntityId& Civilization,const FOGEntityId& Territory,
+        const FOGEntityId& Superior,const FOGEntityId& Manager,const FOGEntityId& Request,int64 Tick,FString& Error);
+
+    bool StartShipment(const FOGShipmentRequest& Request,int64 WorldTick,
+        FOGEntityId& OutShipmentId,int64& OutDueWorldTick,FString& OutError);
+    bool SaveAuthoredLogisticsRoute(const FOGLogisticsRouteRecord& Route,const FOGEntityId& Provider,
+        int64 WorldTick,FString& OutError);
+    bool AdvanceShipment(const FOGEntityId& ShipmentId,int64 WorldTick,bool bOffline,
+        int64& OutNextDueWorldTick,FString& OutOutcomeJson,FString& OutError);
+    bool RefreshShipmentDeadline(const FOGEntityId& ShipmentId,int64 WorldTick,FString& OutError);
+    bool RerouteShipment(const FOGEntityId& ShipmentId,const FOGEntityId& Owner,
+        const TArray<FOGEntityId>& Routes,const FOGEntityId& DestinationOwner,int64 WorldTick,
+        int64& OutNextDueWorldTick,FString& OutError);
+    /** Finds the shortest viable authored-duration path through the owner's actual routes. */
+    bool FindTransportPath(const FOGEntityId& Owner,const FOGEntityId& Provider,
+        const FOGEntityId& Origin,const FOGEntityId& Destination,int64 WorldTick,
+        TArray<FOGEntityId>& OutRouteIds,FString& OutError);
 
 private:
     IOGWorldStore& Store;

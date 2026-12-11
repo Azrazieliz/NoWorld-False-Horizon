@@ -158,6 +158,7 @@ public:
         const TArray<FString>& ArrayFields,FString& Out,FString& Error,const TArray<FString>& MetadataFields={});
 private:
     friend class FOGCharacterConstitutionQuery;
+    friend class FOGStrategicRuleExecution;
     friend class FOGHigherOrderProgressionService;
     friend class FOGDefinitionConsumerLease;
     bool RetainDefinitionClosure(const TArray<FString>& Roots,FOGDefinitionConsumerLease& Consumer,FString& Error);

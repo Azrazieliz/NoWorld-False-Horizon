@@ -7,6 +7,18 @@
 class FJsonObject;
 class IOGWorldStore;
 class FOGOptionalPackageHost;
+class UOGReusableDefinition;
+
+/** Synchronous canonical execution context; no optional package is fabricated. */
+class OFFLINEGAME_API FOGStrategicDefinitionScope
+{
+public:
+    FOGStrategicDefinitionScope(IOGWorldStore& Store,FOGOptionalPackageHost* Host);
+    ~FOGStrategicDefinitionScope();
+private:
+    IOGWorldStore* PreviousStore=nullptr;
+    FOGOptionalPackageHost* PreviousHost=nullptr;
+};
 
 /** Values selected by a gameplay service, never authority supplied by UI labels. */
 struct OFFLINEGAME_API FOGStrategicRuleContext
@@ -15,6 +27,7 @@ struct OFFLINEGAME_API FOGStrategicRuleContext
     int64 WorldTick=0;
     TMap<FName,FOGEntityId> Bindings;
     TSharedPtr<FJsonObject> Facts;
+    TSharedPtr<FJsonObject> Evidence;
     FOGOptionalPackageHost* PackageHost=nullptr;
 };
 
@@ -31,4 +44,6 @@ public:
     static FOGEntityId ResolveEntity(const FString& Binding,const FOGStrategicRuleContext& Context);
     /** Exact installed calendar identity, with an explicit existing-clock fallback. */
     static FOGCalendarElapsedResolver CalendarResolver(const FOGCalendarElapsedResolver& Fallback={});
+    static bool CaptureDefinitionProvenance(IOGWorldStore& Store,UOGReusableDefinition& Definition,
+        FOGOptionalPackageHost* Host,TSharedPtr<FJsonObject>& Out,FString& Error);
 };

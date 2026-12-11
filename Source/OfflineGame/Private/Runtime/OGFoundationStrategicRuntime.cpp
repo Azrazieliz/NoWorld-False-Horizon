@@ -1096,7 +1096,7 @@ bool FOGFoundationStrategicRuntime::RestoreProjectDeadlines(
         !Store.IsOpen() || Store.IsWriteTransactionActive())
         return Fail(Error, TEXT("Strategic recovery requires its own live canonical World clock."));
     TSet<FOGEntityId> Seen;
-    TMap<FOGEntityId,TArray<FOGEntityId>> ByOwner;
+    TMap<FOGEntityId,TArray<FOGCanonicalDueActionRegistration>> ByOwner;
     FOGWorldEventCursor Before;
     do
     {
@@ -1165,8 +1165,19 @@ bool FOGFoundationStrategicRuntime::RestoreProjectDeadlines(
             else if (Project.ResolveWorldTick != Due)
                 return Fail(Error, TEXT("Saved Project timer disagrees with the canonical order deadline."));
 
+            FOGCanonicalDueActionRegistration Registration;
+            Registration.ScheduleId = ScheduleId; Registration.ResolverKey = DueResolverKey();
+            Registration.ScopeId = Owner;
+            FString ScopeText;
+            if (Provenance->TryGetStringField(TEXT("consequence_scope_id"), ScopeText) &&
+                (!FGuid::Parse(ScopeText, Registration.ScopeId.Value) || !Registration.ScopeId.IsValid()))
+                return Fail(Error, TEXT("Saved Project deadline has an invalid consequence scope."));
+            Provenance->TryGetNumberField(TEXT("requested_loss_bps"), Registration.RequestedLossBps);
+            Provenance->TryGetNumberField(TEXT("maximum_loss_bps"), Registration.MaximumLossBps);
+            Provenance->TryGetBoolField(TEXT("causally_locked"), Registration.bCausallyLocked);
+            Provenance->TryGetBoolField(TEXT("protected_collapse"), Registration.bProtectedCollapse);
             Seen.Add(ScheduleId);
-            ByOwner.FindOrAdd(Owner).Add(ScheduleId);
+            ByOwner.FindOrAdd(Owner).Add(Registration);
         }
         Before = Next;
     } while (Before.EventId.IsValid());
@@ -1177,7 +1188,7 @@ bool FOGFoundationStrategicRuntime::RestoreProjectDeadlines(
     for (const auto& Owner : Owners)
     {
         if (!Store.BeginTransaction(Error)) return false;
-        if (!Clock.CommitTransactionWithDueActions(ByOwner.FindChecked(Owner), DueResolverKey(), Owner, Error))
+        if (!Clock.CommitTransactionWithDueActions(ByOwner.FindChecked(Owner), Error))
         {
             FString RollbackError;
             if (!Store.RollbackTransaction(RollbackError)) Error += TEXT(" | Rollback: ") + RollbackError;
@@ -1252,6 +1263,12 @@ bool FOGFoundationStrategicRuntime::ScheduleDueActionInternal(FOGFoundationStrat
     Provenance->SetStringField(TEXT("owner_id"), Context.OwnerId.ToString());
     Provenance->SetStringField(TEXT("action_kind"), Kind.ToString());
     Provenance->SetStringField(TEXT("resolver_key"), DueResolverKey().ToString());
+    if (Kind == TEXT("project") || Kind == TEXT("project_phase"))
+    {
+        TSharedPtr<FJsonObject> Governor;
+        if (!FOGProjectService::BuildDeadlineGovernor(Store, Subject, DueTick, Tick, Governor, Error)) return false;
+        for (const auto& Field : Governor->Values) Provenance->SetField(Field.Key, Field.Value);
+    }
     FOGFoundationStrategicCommand C; C.Action = EOGFoundationStrategicAction::ScheduleContent; C.WorldTick = Tick;
     C.Schedule.ContentId = Content; C.Schedule.EligibleSinceWorldTick = Tick;
     C.Schedule.EarliestStartWorldTick = DueTick; C.Schedule.LatestStartWorldTick = DueTick;

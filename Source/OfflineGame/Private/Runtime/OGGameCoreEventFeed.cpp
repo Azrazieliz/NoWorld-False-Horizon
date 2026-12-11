@@ -1,5 +1,6 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Async/Async.h"
+#include "World/OGFactionWarService.h"
 
 void UOGGameCoreSubsystem::BindWorldEventFeed()
 {
@@ -52,8 +53,18 @@ void UOGGameCoreSubsystem::FlushCommittedWorldEvents()
     const uint64 Generation=WorldEventFeedGeneration;
     auto Batch=MoveTemp(QueuedCommittedWorldEvents); QueuedCommittedWorldEvents.Reset();
     TMap<FOGEntityId,TArray<FOGWorldEvent>> ByEntity;
+    bool StrategicPhysicalBoundary=false;
     for (const auto& Event:Batch)
     {
+        if (WorldStrategicRuntime && (Event.EventType==TEXT("combat.turn_action_resolved") ||
+            Event.EventType==TEXT("combat.ruler_command") || Event.EventType==TEXT("combat.world_impact_resolved") ||
+            Event.EventType==TEXT("combat.world_clock_advanced")))
+        {
+            FString Error;
+            if (!FOGFactionWarService(*WorldStore).ObservePhysicalCombatReceipt(Event.EventId,Event.WorldTick,Error))
+                UE_LOG(LogTemp,Warning,TEXT("Military physical consequence remains unresolved: %s"),*Error);
+            else StrategicPhysicalBoundary=true;
+        }
         if (OwnedLuminousTurnBattle && Event.EventType==TEXT("object_action_applied") && Event.PrimaryEntity==ActiveCombatRulerId)
         {
             bool HealthChanged=false; FString Error;
@@ -71,6 +82,12 @@ void UOGGameCoreSubsystem::FlushCommittedWorldEvents()
         for (const auto& Id:Event.RelatedEntities) if (Id.IsValid()) Subjects.Add(Id);
         for (const auto& Id:Subjects)
             if (const auto* Feed=EntityEventFeeds.Find(Id); Feed && (*Feed)->IsBound()) ByEntity.FindOrAdd(Id).Add(Event);
+    }
+    if (StrategicPhysicalBoundary && WorldStrategicRuntime)
+    {
+        FString Error;
+        if (!WorldStrategicRuntime->Refresh(Error))
+            UE_LOG(LogTemp,Warning,TEXT("Strategic deadline recovery remains pending: %s"),*Error);
     }
     // Readers see the committed Store and the caller's completed in-memory state, outside its submission guard.
     OnCanonicalWorldEventsCommitted.Broadcast(Batch);

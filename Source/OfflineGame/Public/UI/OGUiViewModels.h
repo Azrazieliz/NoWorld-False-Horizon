@@ -58,6 +58,10 @@ struct OFFLINEGAME_API FOGRosterManifestationViewModel
     UPROPERTY(BlueprintReadOnly)
     FOGEntityId ManifestationId;
 
+    /** The contract remains with its original Ruler inside a superior's roster. */
+    UPROPERTY(BlueprintReadOnly)
+    FOGEntityId OwningRulerId;
+
     /** Exact canonical active Version of this owned Manifestation; used for art/3D asset lookup. */
     UPROPERTY(BlueprintReadOnly)
     FOGContentId ActiveVersionId;

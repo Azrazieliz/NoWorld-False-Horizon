@@ -3,6 +3,9 @@
 #include "CoreMinimal.h"
 #include "Persistence/OGWorldStore.h"
 #include "World/OGTerritoryStateRecords.h"
+#include "World/OGSovereigntyDefinitions.h"
+
+class FOGOptionalPackageHost;
 
 /**
  * Domain Core / Territory-heart authority.
@@ -35,6 +38,25 @@ public:
         const FOGLargeNumber& Damage,
         int64 WorldTick,
         FString& OutError);
+
+    bool Crystallize(const FOGEntityId& RulerId,const FOGEntityId& TerritoryId,
+        const FOGContentId& ProfileId,const FOGEntityId& RequestId,int64 WorldTick,
+        FOGEntityId& OutCoreId,FString& OutError,FOGOptionalPackageHost* Host=nullptr);
+    bool ExecuteOperation(const FOGEntityId& RulerId,const FOGEntityId& CoreId,
+        const FOGContentId& OperationId,const FOGEntityId& TargetId,const FOGEntityId& RequestId,
+        int64 WorldTick,FString& OutError,FOGOptionalPackageHost* Host=nullptr);
+    bool ResolveFusion(const FOGEntityId& RulerId,const FOGEntityId& AbsorberId,
+        const FOGEntityId& AbsorbedId,const FOGContentId& RuleId,const FOGEntityId& RequestId,
+        int64 WorldTick,FOGDomainCoreFusionRecord& OutFusion,FString& OutError,FOGOptionalPackageHost* Host=nullptr);
+    bool AdvanceCore(const FOGEntityId& CoreId,int64 WorldTick,FString& OutError,FOGOptionalPackageHost* Host=nullptr);
+    /** Settle Reserve at an actual state transition without firing autonomous
+     * behavior outside the authoritative Director consequence budget. */
+    bool RefreshOperationalState(const FOGEntityId& CoreId,int64 WorldTick,FString& OutError,FOGOptionalPackageHost* Host=nullptr);
+    bool NextAdvanceDeadline(const FOGEntityId& CoreId,int64 WorldTick,
+        TOptional<int64>& OutDeadline,FString& OutError) const;
+    bool ReadAvailablePowers(const FOGEntityId& CoreId,const FOGEntityId& LocationId,
+        int64 WorldTick,FOGDomainPowerProjection& Out,FString& OutError,FOGOptionalPackageHost* Host=nullptr) const;
+    static bool AdvanceAll(IOGWorldStore& Store,int64 WorldTick,FString& OutError,FOGOptionalPackageHost* Host=nullptr);
 
     bool CaptureIntactCore(
         const FOGEntityId& CoreId,
@@ -71,6 +93,9 @@ public:
         FString& OutError);
 
 private:
+    bool ExecuteOperationInternal(const FOGEntityId& RulerId,const FOGEntityId& CoreId,
+        const FOGContentId& OperationId,const FOGEntityId& TargetId,const FOGEntityId& RequestId,
+        int64 WorldTick,bool bAutonomous,FString& OutError,FOGOptionalPackageHost* Host);
     // The strategic fixture path supplies a precomputed outcome. Keep this
     // mutation private until an installed synthesis resolver can own it.
     friend class FOGFoundationStrategicRuntime;

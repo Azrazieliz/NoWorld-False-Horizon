@@ -6,6 +6,7 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
+#include "World/OGDomainPowerExecution.h"
 
 FOGCombatCanonicalOperationExecutor UOGGameCoreSubsystem::MakeCanonicalCombatOperationExecutor()
 {
@@ -113,5 +114,6 @@ bool UOGGameCoreSubsystem::AttachCanonicalCombatEvidence(const FOGTurnBattle& Ca
     FString Json;
     if (!FJsonSerializer::Serialize(Payload.ToSharedRef(),TJsonWriterFactory<>::Create(&Json)))
     { Error=TEXT("Cannot encode canonical combat evidence."); return false; }
-    Event.PayloadJson=MoveTemp(Json); return true;
+    Event.PayloadJson=MoveTemp(Json);
+    return FOGDomainPowerExecution::AttachCombatEvidence(Candidate,Event,Error);
 }

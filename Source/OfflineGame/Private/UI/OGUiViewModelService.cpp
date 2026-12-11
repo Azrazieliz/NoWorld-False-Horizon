@@ -8,6 +8,7 @@
 #include "Gacha/OGGachaService.h"
 #include "World/OGSharedWorldStateService.h"
 #include "World/OGTerritoryControlService.h"
+#include "World/OGSovereigntyService.h"
 
 namespace
 {
@@ -308,12 +309,13 @@ bool FOGUiViewModelService::BuildRoster(
     }
 
     TArray<FOGCharacterManifestationRecord> Manifestations;
-    if (!Store.ListCharacterManifestationsByOwner(
-            RulerId,
-            Manifestations,
-            OutError))
+    TArray<FOGEntityId> ContractRulers;
+    if (!FOGSovereigntyService(Store).ListContractRulers(RulerId,MAX_int64,NAME_None,ContractRulers,OutError)) return false;
+    for (const auto& ContractRuler:ContractRulers)
     {
-        return false;
+        TArray<FOGCharacterManifestationRecord> Contracts;
+        if (!Store.ListCharacterManifestationsByOwner(ContractRuler,Contracts,OutError)) return false;
+        Manifestations.Append(Contracts);
     }
 
     TMap<FOGContentId, TArray<FOGCharacterManifestationRecord>> Grouped;
@@ -431,6 +433,7 @@ bool FOGUiViewModelService::BuildRoster(
             FOGRosterManifestationViewModel ManifestationView;
             ManifestationView.ManifestationId =
                 Manifestation.ManifestationId;
+            ManifestationView.OwningRulerId=Manifestation.OwningRulerId;
             ManifestationView.ActiveVersionId =
                 Manifestation.ActiveVersionId;
             ManifestationView.BuildLabel =

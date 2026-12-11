@@ -11,6 +11,7 @@
 #include "Combat/OGNativeCombatPassive.h"
 #include "Combat/OGCombatResourceDefinition.h"
 #include "Effects/OGNativeCombatEffect.h"
+#include "World/OGDomainPowerExecution.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -41,9 +42,12 @@ FOGCombatSourceCapabilityResolver UOGGameCoreSubsystem::MakeCanonicalCombatCapab
             ? FOGCharacterConstitutionQuery::ResolveInActionTransaction(*Store,Context,Core->GetOptionalPackageHost(),Resolved,Error,WorldTick)
             : FOGCharacterConstitutionQuery::ResolveCommitted(*Store,Context,Core->GetOptionalPackageHost(),Resolved,Error,WorldTick);
         if (!bRead) return false;
-        if (!Resolved.bHasConstitution) return true;
+        FOGDomainCombatProjection Domain;
+        if (!FOGDomainPowerExecution::ReadForEntity(*Store,Unit.UnitEntityId,WorldTick,
+            Domain,Error,Core->GetOptionalPackageHost())) return false;
         for (FName Capability:Requirements)
-            if (!Resolved.Projection.Capabilities.Contains(Capability)) return true;
+            if ((!Resolved.bHasConstitution || !Resolved.Projection.Capabilities.Contains(Capability)) &&
+                !Domain.Capabilities.Contains(Capability)) return true;
         Allowed=true; return true;
     };
 }
@@ -134,7 +138,9 @@ bool UOGGameCoreSubsystem::ReconcileOwnedActionBaseline(FOGTurnBattle& Candidate
     bool HealthChanged=false;
     return Candidate.ReconcileCommittedHealth(*WorldStore,ActiveCombatRulerId,Previous.WorldTick,
         GetCanonicalWorldTick(),HealthChanged,Error) &&
-        Candidate.ReconcileCommittedRank(*WorldStore,GetCanonicalWorldTick(),Error);
+        Candidate.ReconcileCommittedRank(*WorldStore,GetCanonicalWorldTick(),Error) &&
+        FOGDomainPowerExecution::ApplyCombatProjection(*WorldStore,Candidate,GetCanonicalWorldTick(),
+            GetOptionalPackageHost(),Error,ActiveCombatRulerId);
 }
 
 bool UOGGameCoreSubsystem::PinEncounterDefinitions(const FOGTurnBattle& Battle,

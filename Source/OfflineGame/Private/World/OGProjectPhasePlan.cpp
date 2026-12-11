@@ -4,6 +4,8 @@
 #include "Misc/LexFromString.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "World/OGStrategicRuleExecution.h"
+#include "World/OGStrategicOutcomeScope.h"
 
 namespace
 {
@@ -189,17 +191,31 @@ const TCHAR* FOGProjectFacilityPlan::OperationId() const
 bool FOGProjectPhasePlan::IsConfigured() const
 {
     return bOptional || !RequiredEarlierPhases.IsEmpty() || !MinimumBalances.IsEmpty() ||
-        !Consumes.IsEmpty() || !Produces.IsEmpty() || !RequiredFacilityOrders.IsEmpty() || !RequiredAssignmentRoles.IsEmpty() || EcologyRestoration.IsConfigured() || Training.IsConfigured() || HasFacilityAuthority();
+        !Consumes.IsEmpty() || !Produces.IsEmpty() || !RequiredFacilityOrders.IsEmpty() || !RequiredAssignmentRoles.IsEmpty() || EcologyRestoration.IsConfigured() || Training.IsConfigured() || HasFacilityAuthority() ||
+        !RequirementsJson.IsEmpty() || !InterruptedWhenJson.IsEmpty() || TerritorialOutcomesJson != TEXT("[]");
 }
 
 bool FOGProjectPhasePlan::Validate(FString& Error) const
 {
-    if (!ValidIds(RequiredEarlierPhases) || !ValidIds(RequiredFacilityOrders) || !ValidIds(RequiredAssignmentRoles))
+    if ((!RequirementsJson.IsEmpty() && !FOGStrategicRuleExecution::ValidatePredicate(RequirementsJson, Error)) ||
+        (!InterruptedWhenJson.IsEmpty() && !FOGStrategicRuleExecution::ValidatePredicate(InterruptedWhenJson, Error))) return false;
+    TArray<TSharedPtr<FJsonValue>> Territorial;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(TerritorialOutcomesJson), Territorial))
+    { Error = TEXT("Project territorial consequences require an authored outcome array."); return false; }
+    if (!ValidIds(RequiredEarlierPhases) || !ValidIds(RequiredFacilityOrders) || !ValidIds(RequiredAssignmentRoles) || !ValidIds(ExclusiveAssignmentRoles))
     {
         Error = TEXT("A Project phase requires valid, distinct predecessor, facility and assignment identities.");
         return false;
     }
     TSet<FOGEntityId> Facilities;
+    for (const auto& Role : ExclusiveAssignmentRoles)
+        if (!RequiredAssignmentRoles.Contains(Role))
+        { Error = TEXT("An exclusive Project duty must be one of its actual required roles."); return false; }
+    bool Destructive = false;
+    if (!FOGStrategicOutcomeScope::HasDestructiveOutcome(TerritorialOutcomesJson, Destructive, Error) ||
+        RequestedIrreversibleLossBps < 0 || RequestedIrreversibleLossBps > 10000 ||
+        MaximumOfflineLossBps < 0 || MaximumOfflineLossBps > 10000 || (Destructive && RequestedIrreversibleLossBps == 0))
+    { Error = TEXT("Destructive Project consequences require their authored offline loss assessment."); return false; }
     for (const auto& Id : RequiredOperationalFacilities)
     {
         if (!Id.IsValid() || Facilities.Contains(Id))
@@ -254,9 +270,16 @@ void FOGProjectPhasePlan::WriteTo(FJsonObject& Payload) const
     if (!IsConfigured()) return;
     auto Plan = MakeShared<FJsonObject>();
     Plan->SetBoolField(TEXT("optional"), bOptional);
+    Plan->SetNumberField(TEXT("requested_loss_bps"), RequestedIrreversibleLossBps);
+    Plan->SetNumberField(TEXT("maximum_loss_bps"), MaximumOfflineLossBps);
+    Plan->SetBoolField(TEXT("protected_collapse"), bProtectedCatastrophicOutcome);
+    if (!RequirementsJson.IsEmpty()) Plan->SetStringField(TEXT("requirements_json"), RequirementsJson);
+    if (!InterruptedWhenJson.IsEmpty()) Plan->SetStringField(TEXT("interrupted_when_json"), InterruptedWhenJson);
+    if (TerritorialOutcomesJson != TEXT("[]")) Plan->SetStringField(TEXT("territorial_outcomes_json"), TerritorialOutcomesJson);
     WriteIds(*Plan, TEXT("earlier_phases"), RequiredEarlierPhases);
     WriteIds(*Plan, TEXT("facility_orders"), RequiredFacilityOrders);
     WriteIds(*Plan, TEXT("assignment_roles"), RequiredAssignmentRoles);
+    WriteIds(*Plan, TEXT("exclusive_assignment_roles"), ExclusiveAssignmentRoles);
     WriteAmounts(*Plan, TEXT("minimum_balances"), MinimumBalances);
     WriteAmounts(*Plan, TEXT("consumes"), Consumes);
     WriteAmounts(*Plan, TEXT("produces"), Produces);
@@ -321,6 +344,7 @@ bool FOGProjectPhasePlan::ReadFrom(const FString& Payload, FOGProjectPhasePlan& 
         !ReadIds(**Plan, TEXT("earlier_phases"), Out.RequiredEarlierPhases) ||
         !ReadIds(**Plan, TEXT("facility_orders"), Out.RequiredFacilityOrders, true) ||
         !ReadIds(**Plan, TEXT("assignment_roles"), Out.RequiredAssignmentRoles, true) ||
+        !ReadIds(**Plan, TEXT("exclusive_assignment_roles"), Out.ExclusiveAssignmentRoles, true) ||
         !ReadAmounts(**Plan, TEXT("minimum_balances"), Out.MinimumBalances) ||
         !ReadAmounts(**Plan, TEXT("consumes"), Out.Consumes) ||
         !ReadAmounts(**Plan, TEXT("produces"), Out.Produces) ||
@@ -331,5 +355,14 @@ bool FOGProjectPhasePlan::ReadFrom(const FString& Payload, FOGProjectPhasePlan& 
         Error = TEXT("The saved Project phase plan is incomplete.");
         return false;
     }
+    for (const auto& Field : {TPair<const TCHAR*, FString*>(TEXT("requirements_json"), &Out.RequirementsJson),
+         TPair<const TCHAR*, FString*>(TEXT("interrupted_when_json"), &Out.InterruptedWhenJson),
+         TPair<const TCHAR*, FString*>(TEXT("territorial_outcomes_json"), &Out.TerritorialOutcomesJson)})
+        if ((*Plan)->HasField(Field.Key) && !(*Plan)->TryGetStringField(Field.Key, *Field.Value))
+        { Error = TEXT("Project phase has an unreadable strategic execution contract."); return false; }
+    if (((*Plan)->HasField(TEXT("requested_loss_bps")) && !(*Plan)->TryGetNumberField(TEXT("requested_loss_bps"), Out.RequestedIrreversibleLossBps)) ||
+        ((*Plan)->HasField(TEXT("maximum_loss_bps")) && !(*Plan)->TryGetNumberField(TEXT("maximum_loss_bps"), Out.MaximumOfflineLossBps)) ||
+        ((*Plan)->HasField(TEXT("protected_collapse")) && !(*Plan)->TryGetBoolField(TEXT("protected_collapse"), Out.bProtectedCatastrophicOutcome)))
+    { Error = TEXT("Project phase has an unreadable consequence governor policy."); return false; }
     return Out.Validate(Error);
 }

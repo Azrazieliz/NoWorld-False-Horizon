@@ -38,6 +38,14 @@ struct OFFLINEGAME_API FOGCanonicalClockPolicy
 using FOGCanonicalDueActionResolver = TFunction<bool(
     IOGWorldStore&, const FOGWorldDirectorScheduleRecord&, int64, bool, FString&, FString&)>;
 
+struct OFFLINEGAME_API FOGCanonicalDueActionRegistration
+{
+    FOGEntityId ScheduleId, ScopeId;
+    FName ResolverKey;
+    int32 RequestedLossBps=0, MaximumLossBps=0;
+    bool bCausallyLocked=false, bProtectedCollapse=false;
+};
+
 /** Core-owned clock and bounded dispatcher. Uses the same canonical store and
  * existing Director; it does not implement content selection or time projection.
  * Clock entity and due registry travel with SQLite recovery/export/import.
@@ -56,12 +64,20 @@ public:
     /** True only for the exact canonical store this runtime can commit. */
     bool IsBoundToStore(const IOGWorldStore& InStore) const { return &Store == &InStore; }
     int64 GetCanonicalWorldTick() const { return bLoaded ? State.CurrentWorldTick : -1; }
+    /** Existing clock observation for the currently owned historical due transaction. */
+    int64 GetGameplayObservationTick() const { return bResolvingGameplayAction ? GameplayObservationTick : GetCanonicalWorldTick(); }
+    bool IsResolvingGameplayAction() const { return bResolvingGameplayAction; }
     const FOGCanonicalClockPolicy& GetPolicy() const { return Policy; }
     static FOGEntityId ClockEntityId();
     void RegisterResolver(FName Key, FOGCanonicalDueActionResolver Resolver);
     /** Commits the caller's root WorldStore write and its no-new-loss due registrations together. */
     bool CommitTransactionWithDueActions(const TArray<FOGEntityId>& ScheduleIds, FName ResolverKey,
         const FOGEntityId& ScopeId, FString& OutError);
+    bool CommitTransactionWithDueActions(const TArray<FOGCanonicalDueActionRegistration>& Actions,FString& OutError);
+    /** A nested gameplay issuer commits its own savepoint; the dispatcher retains the root. */
+    bool CommitNestedTransactionWithDueActions(const TArray<FOGEntityId>& ScheduleIds,FName ResolverKey,
+        const FOGEntityId& ScopeId,FString& OutError);
+    bool CommitNestedTransactionWithDueActions(const TArray<FOGCanonicalDueActionRegistration>& Actions,FString& OutError);
     /** Standalone registration owns the root transaction; use the batch API for an originating transaction. */
     bool RegisterDueAction(const FOGEntityId& ScheduleId, FName ResolverKey,
         const FOGEntityId& ScopeId, int32 RequestedLossBps, int32 MaximumLossBps,
@@ -91,6 +107,11 @@ private:
     bool DrainDueActions(bool bCanResolveDeferred, FString& OutError);
     friend class UOGTerritoryProjectDefinition;
     friend class UOGGameCoreSubsystem;
+    friend class FOGWorldStrategicRuntime;
+    bool StageGameplayDueAction(const FOGCanonicalDueActionRegistration& Action,FString& OutError);
+    TFunction<bool(int64,bool,FString&)> OnStrategicBoundary;
+    TFunction<bool(const FOGWorldDirectorScheduleRecord&,int64,FOGCanonicalDueActionRegistration&,
+        TSharedPtr<FJsonObject>&,FString&)> OnStrategicConsequenceAssessment;
     // Core-owned publication at a completed root commit, not a due resolver.
     TFunction<void()> OnCommittedDirectorActivation;
     IOGWorldStore& Store;
@@ -98,6 +119,7 @@ private:
     FOGCanonicalClockPolicy Policy;
     FOGCanonicalClockState State;
     TArray<FDueAction> DueActions;
+    TArray<FDueAction> PendingGameplayDueActions;
     TMap<FName, FOGCanonicalDueActionResolver> Resolvers;
     int64 LastUtcMilliseconds = 0;
     int64 LastCatchupIntervalSequence = 0;
@@ -111,4 +133,7 @@ private:
     bool bPaused = false;
     bool bHasOpenCatchupInterval = false;
     bool bDrainingDueActions = false;
+    bool bResolvingGameplayAction = false;
+    int64 GameplayObservationTick = -1;
+    TOptional<int64> GameplayCatchupInterval;
 };

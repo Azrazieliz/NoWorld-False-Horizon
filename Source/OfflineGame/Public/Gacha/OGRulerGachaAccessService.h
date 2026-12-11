@@ -34,6 +34,17 @@ public:
         FOGRulerGachaAccessRecord& OutAccess,
         FString& OutError);
 
+    /** Retains the qualification calendar through affiliated holdings and grace;
+     * a genuine loss resets this binding only before permanent unlock. */
+    bool RefreshFromPhysicalControl(const FOGEntityId& RulerId,int64 WorldTick,
+        const FOGCalendarElapsedResolver& CalendarResolver,FOGRulerGachaAccessRecord& OutAccess,FString& OutError);
+    bool NextQualificationDeadline(const FOGEntityId& RulerId,int64 WorldTick,
+        const FOGCalendarElapsedResolver& CalendarResolver,TOptional<int64>& OutDeadline,FString& OutError) const;
+    static bool RefreshAll(IOGWorldStore& Store,int64 WorldTick,
+        const FOGCalendarElapsedResolver& CalendarResolver,FString& OutError);
+    bool EnsureInitialDimensionalAllocation(const FOGEntityId& RulerId,int64 WorldTick,
+        bool& bOutGranted,FString& OutError);
+
 private:
     IOGWorldStore& Store;
 };

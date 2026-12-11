@@ -21,6 +21,7 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
+#include "World/OGDomainPowerExecution.h"
 
 namespace
 {
@@ -944,6 +945,8 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
     }
     TOptional<FAuthoredPhaseRequest> RestoredPhaseRequest;
     if (!ReadAuthoredPhaseRequest(*Candidate,Committed,RestoredPhaseRequest,Error)) return false;
+    if (!FOGDomainPowerExecution::ApplyCombatProjection(*WorldStore,*Candidate,AdmissionWorldTick,
+        GetOptionalPackageHost(),Error,Ruler)) return false;
     FOGCanonicalReadStamp PublicationStamp;
     if (!bCoreReady || bReleasingCanonicalRuntime || WorldStore.Get()!=AdmissionStore ||
         !AdmissionStore->TryGetCanonicalReadStamp(PublicationStamp) || PublicationStamp!=AdmissionStamp ||

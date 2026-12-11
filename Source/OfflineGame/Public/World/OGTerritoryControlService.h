@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Persistence/OGWorldStore.h"
 #include "World/OGTerritoryStateRecords.h"
+#include "World/OGWorldTimeService.h"
 
 /**
  * Authoritative Territory-claim control operations.
@@ -84,6 +85,17 @@ public:
         const FOGEntityId& RulerId, const FOGEntityId& ManifestationId,
         const FOGEntityId& LocationId, int64 WorldTick,
         FOGEntityId& OutTerritoryId, FString& OutError);
+
+    /** Applies only an actual persisted engagement, mission, Project, diplomacy
+     * or authored strategic outcome. UI ownership declarations are not evidence. */
+    bool ApplyResolvedOutcome(const FOGEntityId& SourceEventId,int32 OutcomeOrdinal,
+        int64 WorldTick,const FOGCalendarElapsedResolver& CalendarResolver,
+        FOGTerritoryClaimRecord& OutClaim,FString& OutError);
+    bool ResolveAcquisition(const FOGEntityId& RulerId,const FOGEntityId& TerritoryId,
+        const FOGContentId& DefinitionId,const FOGEntityId& SourceEventId,const FOGEntityId& RequestId,
+        int64 WorldTick,FOGTerritoryClaimRecord& OutClaim,FString& OutError);
+    bool RefreshReclamationWindows(int64 WorldTick,const FOGCalendarElapsedResolver& CalendarResolver,
+        TArray<FOGEntityId>& OutAffectedRulers,FString& OutError);
 
 private:
     friend class FOGFoundationStrategicRuntime;

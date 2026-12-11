@@ -86,6 +86,19 @@ namespace
         { Error = FString::Printf(TEXT("Invalid clock registry ID %s."), Key); return false; }
         return true;
     }
+    bool CollectConsequenceScopes(const TSharedPtr<FJsonObject>& Provenance,TSet<FOGEntityId>& Scopes,FString& Error)
+    {
+        const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+        if (!Provenance->TryGetArrayField(TEXT("consequence_scopes"),Rows)) return true;
+        for (const auto& Row:*Rows)
+        {
+            FOGEntityId Scope;
+            if (!Row || Row->Type!=EJson::Object || !ReadId(Row->AsObject(),TEXT("scope_id"),Scope,Error))
+            { if (Error.IsEmpty()) Error=TEXT("A strategic consequence needs its actual sovereign scope."); return false; }
+            Scopes.Add(Scope);
+        }
+        return true;
+    }
     bool ValidateDueResolverBinding(IOGWorldStore& Store, const FOGWorldDirectorScheduleRecord& Schedule,
         FName Key, const FOGEntityId& ScopeId, FString& Error)
     {
@@ -398,7 +411,14 @@ bool FOGCanonicalClockRuntime::RecordBoundary(int64 NowUtcMilliseconds, FString&
         return false;
     };
     TSet<FOGEntityId> Scopes;
-    for (const auto& Action : DueActions) Scopes.Add(Action.ScopeId);
+    for (const auto& Action : DueActions)
+    {
+        Scopes.Add(Action.ScopeId);
+        bool Found=false; FOGWorldDirectorScheduleRecord Schedule; TSharedPtr<FJsonObject> Provenance;
+        if (!Store.TryReadWorldDirectorSchedule(Action.ScheduleId,Found,Schedule,OutError) || !Found ||
+            !ParseObject(Schedule.DecisionProvenanceJson,Provenance,OutError) ||
+            !CollectConsequenceScopes(Provenance,Scopes,OutError)) return Rollback();
+    }
     for (const auto& Scope : Scopes)
         if (!Director.RecordActiveSessionBoundary(Scope, State.CurrentWorldTick, OutError)) return Rollback();
     bHasOpenCatchupInterval=false;
@@ -439,14 +459,26 @@ bool FOGCanonicalClockRuntime::StageDueAction(TArray<FDueAction>& Candidate,cons
                 Existing.MaximumLossBps==MaxLoss && Existing.bCausallyLocked==bLocked && Existing.bProtectedCollapse==bProtected) return true;
             OutError=TEXT("Due action registration conflicts with persisted contract."); return false;
         }
-    bool bBoundary=false;
-    FOGOfflineSimulationStateRecord Boundary;
-    if (!Store.TryReadOfflineSimulationState(ScopeId,bBoundary,Boundary,OutError)) return false;
-    if (!bBoundary && !Director.RecordActiveSessionBoundary(ScopeId,State.CurrentWorldTick,OutError)) return false;
+    TSet<FOGEntityId> Scopes{ScopeId}; TSharedPtr<FJsonObject> Provenance;
+    if (!ParseObject(Schedule.DecisionProvenanceJson,Provenance,OutError) ||
+        !CollectConsequenceScopes(Provenance,Scopes,OutError)) return false;
+    for (const auto& Scope:Scopes)
+    {
+        bool bBoundary=false; FOGOfflineSimulationStateRecord Boundary;
+        if (!Store.TryReadOfflineSimulationState(Scope,bBoundary,Boundary,OutError)) return false;
+        const int64 Origin=(bHasOpenCatchupInterval || (bResolvingGameplayAction && GameplayCatchupInterval.IsSet())) &&
+            Schedule.bHasEligibleSinceWorldTick?FMath::Min(State.CurrentWorldTick,Schedule.EligibleSinceWorldTick):State.CurrentWorldTick;
+        if (!bBoundary && !Director.RecordActiveSessionBoundary(Scope,Origin,OutError)) return false;
+    }
     FDueAction Action;
     Action.ScheduleId=ScheduleId; Action.ResolverKey=Key; Action.ScopeId=ScopeId;
     Action.RequestedLossBps=Loss; Action.MaximumLossBps=MaxLoss;
     Action.bCausallyLocked=bLocked; Action.bProtectedCollapse=bProtected;
+    if (Schedule.ScheduledStartWorldTick<=State.CurrentWorldTick)
+    {
+        if (bResolvingGameplayAction && GameplayCatchupInterval.IsSet()) Action.OfflineCatchupInterval=GameplayCatchupInterval;
+        else if (bHasOpenCatchupInterval) Action.OfflineCatchupInterval=LastCatchupIntervalSequence;
+    }
     Candidate.Add(Action);
     return true;
 }
@@ -501,12 +533,67 @@ bool FOGCanonicalClockRuntime::CommitTransactionWithDueActions(const TArray<FOGE
     return true;
 }
 
+bool FOGCanonicalClockRuntime::CommitTransactionWithDueActions(
+    const TArray<FOGCanonicalDueActionRegistration>& Actions,FString& Error)
+{
+    FOGCanonicalReadStamp Stamp;
+    if (bDrainingDueActions || !Store.TryGetActiveTransactionReadStamp(Stamp) || Stamp.TransactionDepth!=1)
+    { Error=TEXT("Strategic schedule publication requires the originating root World transaction."); return false; }
+    auto Candidate=DueActions;
+    for (const auto& A:Actions)
+        if (!StageDueAction(Candidate,A.ScheduleId,A.ResolverKey,A.ScopeId,A.RequestedLossBps,
+                A.MaximumLossBps,A.bCausallyLocked,A.bProtectedCollapse,Error)) return false;
+    if (!PersistClockRecord(State,LastUtcMilliseconds,Candidate,Error) || !Store.CommitTransaction(Error)) return false;
+    DueActions=MoveTemp(Candidate); ++CommitRevision; return true;
+}
+
+bool FOGCanonicalClockRuntime::StageGameplayDueAction(const FOGCanonicalDueActionRegistration& A,FString& Error)
+{
+    if (!bDrainingDueActions || !bResolvingGameplayAction || !Store.IsWriteTransactionActive())
+    { Error=TEXT("A successor deadline must belong to the active canonical gameplay transaction."); return false; }
+    return StageDueAction(PendingGameplayDueActions,A.ScheduleId,A.ResolverKey,A.ScopeId,
+        A.RequestedLossBps,A.MaximumLossBps,A.bCausallyLocked,A.bProtectedCollapse,Error);
+}
+
+bool FOGCanonicalClockRuntime::CommitNestedTransactionWithDueActions(const TArray<FOGEntityId>& Ids,
+    FName Key,const FOGEntityId& Scope,FString& Error)
+{
+    FOGCanonicalReadStamp Stamp;
+    if (!bDrainingDueActions || !bResolvingGameplayAction ||
+        !Store.TryGetActiveTransactionReadStamp(Stamp) || Stamp.TransactionDepth<2)
+    { Error=TEXT("A nested strategic issuer must own a savepoint below the clock transaction."); return false; }
+    auto Candidate=PendingGameplayDueActions;
+    for (const auto& Id:Ids)
+        if (!StageDueAction(Candidate,Id,Key,Scope,0,0,false,false,Error)) return false;
+    if (!Store.CommitTransaction(Error)) return false;
+    PendingGameplayDueActions=MoveTemp(Candidate); return true;
+}
+
+bool FOGCanonicalClockRuntime::CommitNestedTransactionWithDueActions(
+    const TArray<FOGCanonicalDueActionRegistration>& Actions,FString& Error)
+{
+    FOGCanonicalReadStamp Stamp;
+    if (!bDrainingDueActions || !bResolvingGameplayAction ||
+        !Store.TryGetActiveTransactionReadStamp(Stamp) || Stamp.TransactionDepth<2)
+    { Error=TEXT("Nested strategic deadlines require their gameplay issuer savepoint."); return false; }
+    auto Candidate=PendingGameplayDueActions;
+    for (const auto& A:Actions)
+        if (!StageDueAction(Candidate,A.ScheduleId,A.ResolverKey,A.ScopeId,A.RequestedLossBps,
+                A.MaximumLossBps,A.bCausallyLocked,A.bProtectedCollapse,Error)) return false;
+    if (!Store.CommitTransaction(Error)) return false;
+    PendingGameplayDueActions=MoveTemp(Candidate); return true;
+}
+
 bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString& OutError)
 {
     if (bDrainingDueActions || Store.IsWriteTransactionActive())
     { OutError = TEXT("Due resolution requires an independent root transaction."); return false; }
     TGuardValue<bool> Draining(bDrainingDueActions, true);
     struct FReady { FDueAction Action; FOGWorldDirectorScheduleRecord Schedule; };
+    int32 Processed=0;
+    bool IdleRefreshed=false;
+    while (Processed<Policy.MaxDueActionsPerPump)
+    {
     TArray<FReady> Ready;
     TSet<FOGEntityId> Completed;
     for (const auto& Action : DueActions)
@@ -542,10 +629,29 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
         if (A.Schedule.ContentId != B.Schedule.ContentId) return A.Schedule.ContentId.ToString() < B.Schedule.ContentId.ToString();
         return A.Schedule.ResolutionSeed < B.Schedule.ResolutionSeed;
     });
-    int32 Processed = 0;
-    for (auto& Entry : Ready)
+    if (Ready.IsEmpty())
     {
-        if (Processed++ >= Policy.MaxDueActionsPerPump) break;
+        if (IdleRefreshed || !OnStrategicBoundary) break;
+        IdleRefreshed=true;
+        if (!Store.BeginTransaction(OutError)) return false;
+        PendingGameplayDueActions=DueActions;
+        TGuardValue<bool> Resolving(bResolvingGameplayAction,true);
+        TGuardValue<int64> Observation(GameplayObservationTick,State.CurrentWorldTick);
+        TGuardValue<TOptional<int64>> Catchup(GameplayCatchupInterval,bHasOpenCatchupInterval?TOptional<int64>(LastCatchupIntervalSequence):TOptional<int64>());
+        if (!OnStrategicBoundary(GameplayObservationTick,bHasOpenCatchupInterval,OutError) ||
+            !PersistClockRecord(State,LastUtcMilliseconds,PendingGameplayDueActions,OutError) ||
+            !Store.CommitTransaction(OutError))
+        {
+            FString Failure;
+            while (Store.IsWriteTransactionActive()) if (!Store.RollbackTransaction(Failure)) break;
+            PendingGameplayDueActions.Reset(); return false;
+        }
+        DueActions=MoveTemp(PendingGameplayDueActions); ++CommitRevision;
+        continue;
+    }
+    auto Entry=Ready[0];
+    ++Processed;
+    {
         if (!Store.BeginTransaction(OutError)) return false;
         auto Rollback = [&]()
         {
@@ -581,8 +687,18 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
         }
         const FOGCanonicalDueActionResolver Resolver = *FoundResolver;
         const bool bGovernOffline = Entry.Action.OfflineCatchupInterval.IsSet();
+        TArray<FOGOfflineCatchupGovernorRequest> ApprovedAssessments;
         if (bGovernOffline)
         {
+            TSharedPtr<FJsonObject> Provenance;
+            if (!ParseObject(Entry.Schedule.DecisionProvenanceJson,Provenance,OutError)) return Rollback();
+            FOGCanonicalDueActionRegistration Assessment;
+            Assessment.ScheduleId=Entry.Action.ScheduleId; Assessment.ScopeId=Entry.Action.ScopeId;
+            Assessment.ResolverKey=Entry.Action.ResolverKey;
+            Assessment.RequestedLossBps=Entry.Action.RequestedLossBps; Assessment.MaximumLossBps=Entry.Action.MaximumLossBps;
+            Assessment.bCausallyLocked=Entry.Action.bCausallyLocked; Assessment.bProtectedCollapse=Entry.Action.bProtectedCollapse;
+            if (OnStrategicConsequenceAssessment && !OnStrategicConsequenceAssessment(Entry.Schedule,
+                Entry.Schedule.ScheduledStartWorldTick,Assessment,Provenance,OutError)) return Rollback();
             FOGOfflineCatchupGovernorRequest Request;
             Request.ScopeEntityId = Entry.Action.ScopeId;
             Request.CatchupWorldTick = State.CurrentWorldTick;
@@ -594,17 +710,95 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
                 if (Pending.ScopeId == Entry.Action.ScopeId && Pending.OfflineCatchupInterval.IsSet())
                     PendingIntervals.Add(Pending.OfflineCatchupInterval.GetValue());
             Request.PendingCatchupIntervals = MoveTemp(PendingIntervals);
-            Request.RequestedNewIrreversibleLossBps = Entry.Action.RequestedLossBps;
-            Request.MaxNewIrreversibleLossBps = bLegacyCatchupUntracked ? 0 : Entry.Action.MaximumLossBps;
-            Request.bCausallyLockedBeforeLogout = Entry.Action.bCausallyLocked;
-            Request.bWouldCauseProtectedCatastrophicCollapse = Entry.Action.bProtectedCollapse;
+            Request.RequestedNewIrreversibleLossBps = Assessment.RequestedLossBps;
+            Request.MaxNewIrreversibleLossBps = bLegacyCatchupUntracked ? 0 : Assessment.MaximumLossBps;
+            Request.bCausallyLockedBeforeLogout = Assessment.bCausallyLocked;
+            Request.bWouldCauseProtectedCatastrophicCollapse = Assessment.bProtectedCollapse;
             auto Decision = MakeShared<FJsonObject>();
             Decision->SetStringField(TEXT("schedule_id"), Entry.Action.ScheduleId.ToString());
             Decision->SetStringField(TEXT("resolver"), Entry.Action.ResolverKey.ToString());
             Decision->SetBoolField(TEXT("legacy_budget_untracked"), bLegacyCatchupUntracked);
+            const TSharedPtr<FJsonObject>* ActualAssessment=nullptr;
+            if (Provenance->TryGetObjectField(TEXT("due_consequence_assessment"),ActualAssessment))
+                Decision->SetObjectField(TEXT("due_consequence_assessment"),*ActualAssessment);
             Request.DecisionStateJson = Serialize(Decision);
-            FOGOfflineCatchupGovernorResult Result;
-            if (!Director.EvaluateOfflineCatchupGovernor(Request, Result, OutError)) return Rollback();
+            // One event may affect several independent sovereigns. Charge all
+            // actual authored scopes atomically; a deferred crisis consumes none.
+            TArray<FOGOfflineCatchupGovernorRequest> Assessments; Assessments.Add(Request);
+            const TArray<TSharedPtr<FJsonValue>>* Extra=nullptr;
+            if (Provenance->TryGetArrayField(TEXT("consequence_scopes"),Extra))
+            {
+                for (const auto& Value:*Extra)
+                {
+                    if (!Value || Value->Type!=EJson::Object) { OutError=TEXT("Strategic consequence scope is malformed."); return Rollback(); }
+                    const auto Object=Value->AsObject();
+                    FOGOfflineCatchupGovernorRequest Assessment=Request;
+                    if (!ReadId(Object,TEXT("scope_id"),Assessment.ScopeEntityId,OutError)) return Rollback();
+                    auto ReadBps=[&](const TCHAR* Key,int32& Out)
+                    {
+                        double Number=0; FString Text; int64 IntegerValue=0;
+                        if (Object->TryGetStringField(Key,Text) && LexTryParseString(IntegerValue,*Text) && Text==LexToString(IntegerValue) && IntegerValue>=0 && IntegerValue<=10000)
+                        { Out=static_cast<int32>(IntegerValue); return true; }
+                        if (Object->TryGetNumberField(Key,Number) && FMath::IsFinite(Number) && Number>=0 && Number<=10000 && FMath::FloorToDouble(Number)==Number)
+                        { Out=static_cast<int32>(Number); return true; }
+                        OutError=TEXT("Strategic consequence weights require exact authored basis points."); return false;
+                    };
+                    if (!ReadBps(TEXT("requested_loss_bps"),Assessment.RequestedNewIrreversibleLossBps) ||
+                        !ReadBps(TEXT("maximum_loss_bps"),Assessment.MaxNewIrreversibleLossBps) ||
+                        !Object->TryGetBoolField(TEXT("causally_locked"),Assessment.bCausallyLockedBeforeLogout) ||
+                        !Object->TryGetBoolField(TEXT("protected_collapse"),Assessment.bWouldCauseProtectedCatastrophicCollapse)) return Rollback();
+                    if (bLegacyCatchupUntracked) Assessment.MaxNewIrreversibleLossBps=0;
+                    // Keep the shared interval until every pending consequence has
+                    // drained, including actions whose primary scope differs.
+                    for (const auto& Pending:DueActions) if (Pending.OfflineCatchupInterval.IsSet())
+                        Assessment.PendingCatchupIntervals.GetValue().Add(Pending.OfflineCatchupInterval.GetValue());
+                    auto* Same=Assessments.FindByPredicate([&](const auto& A){return A.ScopeEntityId==Assessment.ScopeEntityId;});
+                    if (Same)
+                    {
+                        if (Same->RequestedNewIrreversibleLossBps==0) Same->MaxNewIrreversibleLossBps=Assessment.MaxNewIrreversibleLossBps;
+                        else if (Assessment.RequestedNewIrreversibleLossBps>0) Same->MaxNewIrreversibleLossBps=FMath::Min(Same->MaxNewIrreversibleLossBps,Assessment.MaxNewIrreversibleLossBps);
+                        Same->RequestedNewIrreversibleLossBps=FMath::Max(Same->RequestedNewIrreversibleLossBps,Assessment.RequestedNewIrreversibleLossBps);
+                        Same->bWouldCauseProtectedCatastrophicCollapse |= Assessment.bWouldCauseProtectedCatastrophicCollapse;
+                        Same->bCausallyLockedBeforeLogout &= Assessment.bCausallyLockedBeforeLogout;
+                    }
+                    else Assessments.Add(MoveTemp(Assessment));
+                }
+            }
+            if (!Store.BeginTransaction(OutError)) return Rollback();
+            FOGOfflineCatchupGovernorResult Result; int32 DeferredAssessment=INDEX_NONE;
+            for (int32 I=0;I<Assessments.Num();++I)
+            {
+                bool BoundaryFound=false; FOGOfflineSimulationStateRecord Boundary;
+                if (!Store.TryReadOfflineSimulationState(Assessments[I].ScopeEntityId,BoundaryFound,Boundary,OutError)) return Rollback();
+                if (!BoundaryFound)
+                {
+                    // This scope was discovered by the actual due-state assessment.
+                    // It has no evidence of an already locked pre-absence crisis.
+                    Assessments[I].bCausallyLockedBeforeLogout=false;
+                    const int64 Origin=Entry.Schedule.bHasEligibleSinceWorldTick?Entry.Schedule.EligibleSinceWorldTick:Entry.Schedule.ScheduledStartWorldTick;
+                    if (!Director.RecordActiveSessionBoundary(Assessments[I].ScopeEntityId,Origin,OutError)) return Rollback();
+                }
+                if (!Director.EvaluateOfflineCatchupGovernor(Assessments[I],Result,OutError)) return Rollback();
+                if (!Result.bApproved) { DeferredAssessment=I; break; }
+            }
+            if (DeferredAssessment!=INDEX_NONE)
+            {
+                if (!Store.RollbackTransaction(OutError)) return Rollback();
+                bool BoundaryFound=false; FOGOfflineSimulationStateRecord Boundary;
+                const auto& Denied=Assessments[DeferredAssessment];
+                if (!Store.TryReadOfflineSimulationState(Denied.ScopeEntityId,BoundaryFound,Boundary,OutError) ||
+                    (!BoundaryFound && !Director.RecordActiveSessionBoundary(Denied.ScopeEntityId,
+                        Entry.Schedule.bHasEligibleSinceWorldTick?Entry.Schedule.EligibleSinceWorldTick:Entry.Schedule.ScheduledStartWorldTick,OutError)) ||
+                    !Director.EvaluateOfflineCatchupGovernor(Denied,Result,OutError)) return Rollback();
+            }
+            else
+            {
+                // Reserve no irreversible budget for a phase whose gameplay may
+                // legitimately be blocked. The root lock keeps these proposals
+                // stable until the real resolver has produced its consequence.
+                if (!Store.RollbackTransaction(OutError)) return Rollback();
+                ApprovedAssessments=Assessments;
+            }
             if (!Result.bApproved)
             {
                 // Keep the unresolved crisis and its report across restart. It can only proceed once active time advances.
@@ -618,7 +812,8 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
                 Payload->SetStringField(TEXT("summary"),TEXT("An unresolved crisis reached the limits of offline simulation."));
                 Payload->SetStringField(TEXT("schedule_id"), Entry.Action.ScheduleId.ToString());
                 FOGEntityId ReportId;
-                if (!FOGReportService(Store).CreateReport(Entry.Action.ScopeId, Result.DecisionEventId,
+                const FOGEntityId ReportScope=DeferredAssessment!=INDEX_NONE?Assessments[DeferredAssessment].ScopeEntityId:Entry.Action.ScopeId;
+                if (!FOGReportService(Store).CreateReport(ReportScope, Result.DecisionEventId,
                         TEXT("offline_crisis"), FOGReportService::UrgentPriority, State.CurrentWorldTick,
                         Serialize(Payload), ReportId, OutError) ||
                     !PersistClockRecord(State, LastUtcMilliseconds, Candidate, OutError) ||
@@ -637,8 +832,42 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
         }
         FOGWorldEvent Activation;
         if (!Director.ReadCanonicalActivation(Entry.Schedule, State.CurrentWorldTick, Activation, OutError)) return Rollback();
+        PendingGameplayDueActions=DueActions;
+        TGuardValue<bool> Resolving(bResolvingGameplayAction,true);
+        TGuardValue<int64> Observation(GameplayObservationTick,
+            FMath::Max(Entry.Action.bDeferredUntilActive?State.CurrentWorldTick:Entry.Schedule.ScheduledStartWorldTick,Activation.WorldTick));
+        TGuardValue<TOptional<int64>> Catchup(GameplayCatchupInterval,Entry.Action.OfflineCatchupInterval);
+        if (OnStrategicBoundary && !OnStrategicBoundary(GameplayObservationTick,bGovernOffline,OutError)) return Rollback();
         FString Outcome;
         if (!Resolver(Store, Entry.Schedule, State.CurrentWorldTick, bGovernOffline, Outcome, OutError)) return Rollback();
+        if (OnStrategicBoundary && !OnStrategicBoundary(GameplayObservationTick,bGovernOffline,OutError)) return Rollback();
+        if (!ApprovedAssessments.IsEmpty())
+        {
+            TSharedPtr<FJsonObject> Resolved;
+            if (!ParseObject(Outcome,Resolved,OutError)) return Rollback();
+            bool EffectsApplied=true;
+            if (Resolved->HasField(TEXT("effects_applied")) && !Resolved->TryGetBoolField(TEXT("effects_applied"),EffectsApplied))
+            { OutError=TEXT("Resolved gameplay must report its actual consequence status."); return Rollback(); }
+            for (auto Assessment:ApprovedAssessments)
+            {
+                bool BoundaryFound=false; FOGOfflineSimulationStateRecord Boundary;
+                if (!Store.TryReadOfflineSimulationState(Assessment.ScopeEntityId,BoundaryFound,Boundary,OutError)) return Rollback();
+                if (!BoundaryFound && !Director.RecordActiveSessionBoundary(Assessment.ScopeEntityId,
+                    Entry.Schedule.bHasEligibleSinceWorldTick?Entry.Schedule.EligibleSinceWorldTick:Entry.Schedule.ScheduledStartWorldTick,OutError)) return Rollback();
+                if (!EffectsApplied)
+                {
+                    Assessment.RequestedNewIrreversibleLossBps=0;
+                    Assessment.bWouldCauseProtectedCatastrophicCollapse=false;
+                }
+                TSharedPtr<FJsonObject> Decision;
+                if (!ParseObject(Assessment.DecisionStateJson,Decision,OutError)) return Rollback();
+                Decision->SetBoolField(TEXT("effects_applied"),EffectsApplied);
+                Assessment.DecisionStateJson=Serialize(Decision);
+                FOGOfflineCatchupGovernorResult Applied;
+                if (!Director.EvaluateOfflineCatchupGovernor(Assessment,Applied,OutError) || !Applied.bApproved)
+                { if (OutError.IsEmpty()) OutError=TEXT("Actual consequences exceeded their atomic offline authorization."); return Rollback(); }
+            }
+        }
         FOGCanonicalReadStamp Stamp;
         if (!Store.IsWriteTransactionActive() ||
             (Store.TryGetActiveTransactionReadStamp(Stamp) && Stamp.TransactionDepth != 1))
@@ -654,15 +883,15 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
         }
         if (!Director.CompleteScheduleWithAuthority(Entry.Action.ScheduleId, CompletionTick,
                 Outcome, false, OutError, Entry.Action.ResolverKey)) return Rollback();
-        auto Previous = DueActions;
-        DueActions.RemoveAll([&Entry](const FDueAction& Action) { return Action.ScheduleId == Entry.Action.ScheduleId; });
-        // Commit consequences, completion receipt and registry removal together.
-        if (!PersistClockRecord(State, LastUtcMilliseconds, DueActions, OutError) || !Store.CommitTransaction(OutError))
-        { DueActions = MoveTemp(Previous); return Rollback(); }
+        PendingGameplayDueActions.RemoveAll([&Entry](const FDueAction& Action) { return Action.ScheduleId == Entry.Action.ScheduleId; });
+        // Successor timers, consequences and this completion share the dispatcher's root.
+        if (!PersistClockRecord(State, LastUtcMilliseconds, PendingGameplayDueActions, OutError) || !Store.CommitTransaction(OutError)) return Rollback();
+        DueActions=MoveTemp(PendingGameplayDueActions);
         ++CommitRevision;
         // The resolver and its activation now have a committed witness. A
         // subsequent due action may consume definitions from this release.
         if (bNewActivation && OnCommittedDirectorActivation) OnCommittedDirectorActivation();
+    }
     }
     return true;
 }

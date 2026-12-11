@@ -1,4 +1,5 @@
 #include "World/OGSovereigntyService.h"
+#include "OGSovereigntyJson.h"
 
 bool FOGSovereigntyService::IsEffectiveState(
     FName ControlState)
@@ -98,6 +99,22 @@ bool FOGSovereigntyService::RefreshSovereigntyState(
         }
     }
 
+    // The production evaluator also supplies actual inherited sovereignty.
+    // Governors never enter this graph; only persistent delegated Rulers do.
+    TSharedPtr<FJsonObject> Scope;
+    FString ScopeError;
+    if (OGSovereigntyJson::Read(ScopeStateJson,Scope,ScopeError))
+    {
+        bool Value=false;
+        if (Scope->TryGetBoolField(TEXT("has_effective_sovereignty"),Value)) bHasEffectiveControl|=Value;
+        if (Scope->TryGetBoolField(TEXT("has_grace_sovereignty"),Value)) bHasGraceContinuity|=Value;
+        int64 Earliest=0;
+        if ((bHasEffectiveControl || bHasGraceContinuity) && Scope->HasField(TEXT("earliest_control_tick")) &&
+            OGSovereigntyJson::Integer(Scope,TEXT("earliest_control_tick"),Earliest) && Earliest<=WorldTick &&
+            (!bHaveContinuityStart || Earliest<EarliestContinuityStart))
+        { bHaveContinuityStart=true; EarliestContinuityStart=Earliest; }
+    }
+
     bool bExistingFound = false;
     FOGRulerSovereigntyStateRecord Existing;
     if (!Store.TryReadRulerSovereigntyState(
@@ -117,6 +134,20 @@ bool FOGSovereigntyService::RefreshSovereigntyState(
             : ScopeStateJson;
     State.UpdatedWorldTick =
         WorldTick;
+
+    if (bExistingFound && Scope)
+    {
+        TSharedPtr<FJsonObject> Prior;
+        if (OGSovereigntyJson::Read(Existing.ScopeStateJson,Prior,ScopeError))
+        {
+            const TSharedPtr<FJsonObject>* Peak=nullptr;
+            if (Prior->TryGetObjectField(TEXT("historical_peak_scope"),Peak))
+                Scope->SetObjectField(TEXT("historical_peak_scope"),*Peak);
+            else if (Existing.CurrentTitle==TEXT("overlord"))
+                Scope->SetObjectField(TEXT("historical_peak_scope"),Prior);
+            State.ScopeStateJson=OGSovereigntyJson::Write(Scope);
+        }
+    }
 
     const bool bHasSovereigntyContinuity =
         bHasEffectiveControl ||

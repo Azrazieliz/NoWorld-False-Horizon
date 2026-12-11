@@ -8,6 +8,7 @@
 #include "World/OGFactionWarService.h"
 #include "World/OGFactionDiplomacyPolicy.h"
 #include "World/OGSharedWorldStateService.h"
+#include "World/OGSovereigntyService.h"
 #include "Runtime/OGReportService.h"
 
 namespace
@@ -36,12 +37,19 @@ FString ReadDisplayName(const FString& Json)
     return {};
 }
 
-bool IsRuler(IOGWorldStore& Store,const FOGEntityId& Id,FString& Error)
+bool IsRuler(IOGWorldStore& Store,const FOGEntityId& Id,int64 Tick,FString& Error)
 {
     bool Found=false; FName Kind; FString Json; int64 Revision=0;
     if (Id.IsValid() && Store.TryReadEntity(Id,Found,Kind,Json,Revision,Error) &&
-        Found && Kind==TEXT("ruler") && !Json.Contains(TEXT("\"diagnosticFixture\""))) return true;
-    if (Error.IsEmpty()) Error=TEXT("Diplomacy requires an existing production Ruler.");
+        Found && !Json.Contains(TEXT("\"diagnosticFixture\"")))
+    {
+        TSharedPtr<FJsonObject> Facts; bool Effective=false,Grace=false;
+        if (!FOGSovereigntyService(Store).BuildFacts(Id,Tick,Facts,Error)) return false;
+        Facts->TryGetBoolField(TEXT("has_effective_sovereignty"),Effective);
+        Facts->TryGetBoolField(TEXT("has_grace_sovereignty"),Grace);
+        if (Effective || Grace) return true;
+    }
+    if (Error.IsEmpty()) Error=TEXT("Diplomacy requires actual current or protected sovereign continuity.");
     return false;
 }
 
@@ -122,7 +130,7 @@ bool FOGRulerDiplomacyService::ReadFactions(const FOGEntityId& Ruler,TArray<FOGR
 {
     Led.Reset(); Known.Reset(); Error.Reset();
     if (AsOfWorldTick<0) { Error=TEXT("Diplomacy requires a canonical observation tick."); return false; }
-    if (!IsRuler(Store,Ruler,Error)) return false;
+    if (!IsRuler(Store,Ruler,AsOfWorldTick,Error)) return false;
     TArray<FOGEntityId> Owned;
     if (!Store.ListFactionIdsLedBy(Ruler,Owned,Error)) return false;
     TSet<FOGEntityId> Added;

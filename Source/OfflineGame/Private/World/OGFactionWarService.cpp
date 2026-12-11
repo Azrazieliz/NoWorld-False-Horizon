@@ -387,6 +387,32 @@ bool FOGFactionWarService::ResolveWar(
             ? TEXT("{}")
             : ResolutionJson;
 
+    TArray<FOGWarFrontRecord> Fronts;
+    TArray<FOGWarParticipantHistoryRecord> Participation;
+    TArray<FOGWarOrderRecord> Orders;
+    if (!Store.ListWarFronts(WarId,Fronts,OutError) ||
+        !Store.ListWarParticipantHistory(WarId,Participation,OutError) ||
+        !Store.ListWarOrders(WarId,Orders,OutError)) return false;
+    for (auto& Front:Fronts)
+    {
+        if (Front.bHasEndWorldTick) continue;
+        Front.bHasEndWorldTick=true; Front.EndWorldTick=WorldTick;
+        Front.State=FinalStatus==EOGWarStatus::Withdrawn ? FName(TEXT("withdrawn")) :
+            FinalStatus==EOGWarStatus::Collapsed ? FName(TEXT("collapsed")) : FName(TEXT("resolved"));
+        if (!Store.UpsertWarFront(Front,Front.StartWorldTick,OutError)) return false;
+    }
+    for (auto& Row:Participation)
+    {
+        if (Row.bHasLeftWorldTick) continue;
+        Row.bHasLeftWorldTick=true; Row.LeftWorldTick=WorldTick; Row.Reason=TEXT("war_resolved");
+        if (!Store.UpsertWarParticipantHistory(Row,OutError)) return false;
+    }
+    for (const auto& Order:Orders)
+    {
+        if (Order.OutcomeState!=TEXT("pending") && Order.OutcomeState!=TEXT("executing") && Order.OutcomeState!=TEXT("delayed")) continue;
+        if (!RecordWarOrderOutcome(Order.OrderId,TEXT("war_resolved"),War.ResolutionJson,WorldTick,OutError)) return false;
+    }
+
     if (!Store.UpsertWar(
             War,
             War.StartWorldTick,

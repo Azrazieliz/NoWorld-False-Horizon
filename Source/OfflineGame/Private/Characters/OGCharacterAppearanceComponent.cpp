@@ -1,4 +1,5 @@
 #include "Characters/OGCharacterAppearanceComponent.h"
+#include "World/OGSovereigntyService.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "Content/OGDefinitionLibrary.h"
 
@@ -180,14 +181,16 @@ bool UOGCharacterAppearanceComponent::ReadLiveCanonicalBody(
     FString State;
     int64 Revision = 0;
     if (!Store->TryReadEntity(Binding.Ruler, bFound, Kind, State, Revision, Error)) return false;
-    if (!bFound || Kind != FName(TEXT("ruler")) || State.Contains(TEXT("\"diagnosticFixture\"")))
+    if (!bFound || State.Contains(TEXT("\"diagnosticFixture\"")))
         return AppearanceError(Error, TEXT("Appearance owner must be an existing canonical Ruler, not a fixture."));
     if (!Store->TryReadEntity(Binding.Manifestation, bFound, Kind, State, Revision, Error)) return false;
     if (!bFound || Kind != TEXT("character_manifestation"))
         return AppearanceError(Error, TEXT("Appearance requires the actual canonical Manifestation entity."));
     FOGCharacterManifestationRecord Record;
     if (!Store->TryReadCharacterManifestation(Binding.Manifestation, bFound, Record, Error)) return false;
-    if (!bFound || Record.ManifestationId != Binding.Manifestation || Record.OwningRulerId != Binding.Ruler ||
+    bool Commandable=false;
+    if (!FOGSovereigntyService(*Store).CanCommandManifestation(Binding.Ruler,Binding.Manifestation,WorldTick,NAME_None,Commandable,Error)) return false;
+    if (!bFound || Record.ManifestationId != Binding.Manifestation || !Commandable ||
         Record.IdentityId != Binding.Identity || Record.ActiveVersionId != Binding.Version ||
         !Record.IsLiveLifecycle() || Record.AcquisitionWorldTick < 0 || Record.AcquisitionWorldTick > WorldTick)
         return AppearanceError(Error, TEXT("Exact owner/Identity/Version and acquired active lifecycle binding no longer exist."));
@@ -285,13 +288,20 @@ bool UOGCharacterAppearanceComponent::MatchesOwnedManifestation(
     const FOGEntityId& Ruler, const FOGEntityId& Manifestation) const
 {
     if (!IsInGameThread() || bInstalling || !bOwnedBound || !ActiveDefinition ||
-        OwnedBinding.Ruler != Ruler || OwnedBinding.Manifestation != Manifestation ||
+        OwnedBinding.Manifestation != Manifestation ||
         !HasCompleteNativeAppearance()) return false;
     FName Saved;
     UOGGameCoreSubsystem* Core = nullptr;
     FString Error;
-    return ReadCanonicalWardrobe(OwnedBinding, ActiveDefinition.Get(), Saved, Core, Error) &&
-        Core == BoundCore.Get() && Saved == RequestedWardrobe;
+    if (!ReadCanonicalWardrobe(OwnedBinding,ActiveDefinition.Get(),Saved,Core,Error) ||
+        Core!=BoundCore.Get() || Saved!=RequestedWardrobe) return false;
+    if (OwnedBinding.Ruler==Ruler) return true;
+    // Physical projections retain the true contract owner, while this native
+    // body may be commanded by that owner's current superior.
+    bool Found=false; FOGCharacterManifestationRecord Copy;
+    return Core && Core->GetWorldStore() &&
+        Core->GetWorldStore()->TryReadCharacterManifestation(Manifestation,Found,Copy,Error) &&
+        Found && Copy.OwningRulerId==Ruler;
 }
 
 bool UOGCharacterAppearanceComponent::InstallAppearance(

@@ -20,10 +20,50 @@ struct OFFLINEGAME_API FOGAuthoredDispatchObjective
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId ObjectiveId;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FText DisplayName;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bMandatory = true;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) int32 Priority = 0;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bRequireAccessibleTarget = false;
     /** Exact event on the target. By default only evidence after launch and through the deadline counts. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FName TargetEventType;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bAllowPriorEvidence = false;
+    /** Optional exact canonical condition and an actual executed mission stage. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(MultiLine=true)) FString CompletionPredicateJson;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId CompletionStageId;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(MultiLine=true)) FString ParticipantRequirementJson;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) int32 MinimumQualifiedParticipants = 0;
+};
+
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGDispatchResourceTransfer
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName SourceBinding = TEXT("origin");
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName DestinationBinding = TEXT("actor");
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId ResourceId;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) int64 Amount = 0;
+};
+
+/** Meaningful autonomous milestone; its offset uses the existing canonical
+ * Director, never per-participant ticks or a separate mission clock. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGDispatchMissionStage
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId StageId;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId ObjectiveId;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) int64 OffsetWorldTicks = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(MultiLine=true)) FString RequirementsJson;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(MultiLine=true)) FString AbortWhenJson;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(MultiLine=true)) FString CompatibleWithPrimaryWhenJson;
+    /** Unset retains the issued risk; a stage may author its own actual situation risk. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) int32 RiskBps = -1;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bAbortOnFailure = false;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) int32 RequestedIrreversibleLossBps = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) int32 MaximumOfflineLossBps = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bProtectedCatastrophicOutcome = false;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName ExceptionalEventKind;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGDispatchResourceTransfer> ResourceTransfers;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(MultiLine=true)) FString TerritorialOutcomesJson = TEXT("[]");
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(MultiLine=true)) FString FacilityOutcomesJson = TEXT("[]");
 };
 
 UCLASS(BlueprintType)
@@ -67,6 +107,10 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FName KnowledgeBeliefState;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) int32 KnowledgeConfidenceBps = -1;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FText SuccessSummary;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(MultiLine=true)) FString HardConstraintsJson;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(MultiLine=true)) FString AbortWhenJson;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGDispatchMissionStage> MissionStages;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) int64 ParticipantRecoveryWorldTicks = 0;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
 };
 
@@ -105,6 +149,10 @@ public:
     bool PreviewParty(const UOGGatheringDispatchDefinition& Definition,const FOGEntityId& Ruler,
         const FOGEntityId& Territory,const TArray<FOGEntityId>& Participants,int64 Tick,
         FOGGatheringDispatchQuote& Out,FString& Error) const;
+    /** Select a minimum feasible party from the actual available roster using
+     * authored capability counts and party bounds, then quote the same mission. */
+    bool SelectParty(const UOGGatheringDispatchDefinition& Definition,const FOGEntityId& Ruler,
+        const FOGEntityId& Territory,int64 Tick,FOGGatheringDispatchQuote& Out,FString& Error) const;
     bool Start(const FOGGatheringDispatchQuote& Quote,const FOGEntityId& Request,
         FOGCanonicalClockRuntime& Clock,FString& Error);
     bool ReadOrders(const FOGEntityId& Ruler,TArray<FOGDispatchRecord>& Out,FString& Error) const;

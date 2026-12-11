@@ -1,4 +1,5 @@
 #include "Runtime/OGGate12LocalRulerBootstrap.h"
+#include "World/OGSovereigntyService.h"
 #include "Progression/OGCharacterProgressionService.h"
 
 #include "Dom/JsonObject.h"
@@ -110,7 +111,9 @@ bool FOGGate12LocalRulerBootstrap::ReadDeployableWorldManifestation(IOGWorldStor
     { OutError = TEXT("World deployment requires the actual local Ruler, owned Identity and canonical tick."); return false; }
     FOGCharacterManifestationRecord Copy;
     if (!Store.TryReadCharacterManifestation(ManifestationId, Found, Copy, OutError)) return false;
-    if (!Found || Copy.ManifestationId != ManifestationId || Copy.OwningRulerId != RulerId ||
+    bool Commandable=false;
+    if (!FOGSovereigntyService(Store).CanCommandManifestation(RulerId,ManifestationId,WorldTick,NAME_None,Commandable,OutError)) return false;
+    if (!Found || Copy.ManifestationId != ManifestationId || !Commandable ||
         !Copy.IdentityId.IsValid() || (!IdentityId.IsEmpty() && Copy.IdentityId != IdentityId) ||
         !Copy.ActiveVersionId.IsValid() || !Copy.IsLiveLifecycle() ||
         Copy.AcquisitionWorldTick < 0 || Copy.AcquisitionWorldTick > WorldTick)
@@ -124,7 +127,9 @@ bool FOGGate12LocalRulerBootstrap::ReadDeployableWorldManifestation(IOGWorldStor
     { OutError = TEXT("Selected body does not match its canonical Manifestation entity."); return false; }
     if (!FOGCharacterProgressionService::ValidateCurrentVersionAt(Store,Copy,WorldTick,OutError)) return false;
     bool Assigned = false;
-    if (!FOGGatheringDispatch::IsAssigned(Store, RulerId, ManifestationId, Assigned, OutError)) return false;
+    if (!FOGGatheringDispatch::IsAssigned(Store, Copy.OwningRulerId, ManifestationId, Assigned, OutError)) return false;
+    if (!Assigned && Copy.OwningRulerId!=RulerId &&
+        !FOGGatheringDispatch::IsAssigned(Store,RulerId,ManifestationId,Assigned,OutError)) return false;
     if (Assigned)
     { OutError = TEXT("This Manifestation is away on a dispatch."); return false; }
     Out = MoveTemp(Copy);

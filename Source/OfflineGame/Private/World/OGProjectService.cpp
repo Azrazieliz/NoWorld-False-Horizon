@@ -8,9 +8,89 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "World/OGProjectPhasePlan.h"
+#include "World/OGOperationalFacilityDefinition.h"
 #include "World/OGEcologyHarvest.h"
 #include "World/OGEcologySourceState.h"
 #include "World/OGTerritoryControlService.h"
+#include "World/OGStrategicRuleExecution.h"
+#include "World/OGStrategicOutcomeScope.h"
+#include "World/OGDispatchService.h"
+#include "World/OGSovereigntyService.h"
+
+namespace
+{
+bool ReadProjectTerritory(IOGWorldStore& Store, const FOGProjectRecord& Project,
+    int64 Tick, FOGEntityId& Territory, FString& Error)
+{
+    TSharedPtr<FJsonObject> Payload; FString Identity;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Project.PayloadJson), Payload) || !Payload)
+    { Error = TEXT("The Project's canonical issuance payload is unreadable."); return false; }
+    if (Payload->TryGetStringField(TEXT("territory_id"), Identity))
+    {
+        if (FGuid::Parse(Identity, Territory.Value) && Territory.IsValid()) return true;
+        Error = TEXT("The Project's issued Territory identity is invalid."); return false;
+    }
+    return FOGTerritoryControlService(Store).FindUniqueEffectiveTerritoryAtLocation(
+        Project.LocationId, Project.OwnerEntityId, Tick, Territory, Error);
+}
+}
+
+bool FOGProjectService::BuildDeadlineGovernor(IOGWorldStore& Store, const FOGEntityId& ProjectId,
+    int64 DueTick, int64 ObservationTick, TSharedPtr<FJsonObject>& Out, FString& Error)
+{
+    bool Found = false;
+    FOGProjectRecord Project;
+    TArray<FOGProjectPhaseRecord> Phases;
+    if (!Store.TryReadProject(ProjectId, Found, Project, Error) || !Found ||
+        !Store.ListProjectPhases(ProjectId, Phases, Error)) return false;
+    FOGStrategicRuleContext Context;
+    Context.ActorId = Project.OwnerEntityId; Context.SubjectId = Project.ProjectId;
+    Context.TargetId = Project.LocationId; Context.LocationId = Project.LocationId; Context.WorldTick = ObservationTick;
+    if (!ReadProjectTerritory(Store, Project, ObservationTick, Context.TerritoryId, Error)) return false;
+    struct FAssessment { int32 Requested = 0; int32 Maximum = 10000; bool Protected = false; };
+    TMap<FOGEntityId, FAssessment> Assessments;
+    for (const auto& Phase : Phases)
+    {
+        if (Phase.ResolveWorldTick != DueTick) continue;
+        FOGProjectPhasePlan Plan;
+        if (!FOGProjectPhasePlan::ReadFrom(Phase.PayloadJson, Plan, Error)) return false;
+        if (Plan.RequestedIrreversibleLossBps == 0 && !Plan.bProtectedCatastrophicOutcome) continue;
+        TArray<TSharedPtr<FJsonValue>> Outcomes;
+        TSet<FOGEntityId> Affected;
+        if (!FOGStrategicOutcomeScope::ResolveArray(Plan.TerritorialOutcomesJson, Context, Outcomes, Error) ||
+            !FOGStrategicOutcomeScope::CollectSovereigns(Store, Outcomes, ObservationTick, Affected, Error)) return false;
+        if (Affected.IsEmpty()) Affected.Add(Project.OwnerEntityId);
+        for (const auto& Scope : Affected)
+        {
+            auto& A = Assessments.FindOrAdd(Scope);
+            A.Requested = FMath::Min(10000, A.Requested + Plan.RequestedIrreversibleLossBps);
+            A.Maximum = FMath::Min(A.Maximum, Plan.MaximumOfflineLossBps);
+            A.Protected |= Plan.bProtectedCatastrophicOutcome;
+        }
+    }
+    if (Assessments.IsEmpty()) Assessments.Add(Project.OwnerEntityId, FAssessment());
+    TArray<FOGEntityId> Scopes; Assessments.GetKeys(Scopes);
+    Scopes.Sort([](const auto& A, const auto& B) { return A.ToString() < B.ToString(); });
+    TArray<TSharedPtr<FJsonValue>> Rows;
+    Out = MakeShared<FJsonObject>();
+    for (const auto& Scope : Scopes)
+    {
+        const auto& A = Assessments.FindChecked(Scope);
+        auto Row = MakeShared<FJsonObject>();
+        Row->SetStringField(TEXT("scope_id"), Scope.ToString());
+        Row->SetNumberField(TEXT("requested_loss_bps"), A.Requested);
+        Row->SetNumberField(TEXT("maximum_loss_bps"), A.Requested == 0 ? 0 : A.Maximum);
+        Row->SetBoolField(TEXT("causally_locked"), false);
+        Row->SetBoolField(TEXT("protected_collapse"), A.Protected);
+        Rows.Add(MakeShared<FJsonValueObject>(Row));
+    }
+    const auto Primary = Rows[0]->AsObject();
+    Out->SetStringField(TEXT("consequence_scope_id"), Scopes[0].ToString());
+    for (const TCHAR* Field : {TEXT("requested_loss_bps"), TEXT("maximum_loss_bps"),
+        TEXT("causally_locked"), TEXT("protected_collapse")}) Out->SetField(Field, Primary->Values.FindChecked(Field));
+    Out->SetArrayField(TEXT("consequence_scopes"), Rows);
+    return true;
+}
 
 namespace
 {
@@ -209,8 +289,11 @@ bool ReadTrainingLearners(IOGWorldStore& Store, const FOGProjectRecord& Project,
         FOGCharacterManifestationRecord Learner;
         bool bFound = false;
         if (!Store.TryReadCharacterManifestation(Assignment.AssigneeEntityId, bFound, Learner, Error)) return false;
-        if (!bFound || Learner.ManifestationId != Assignment.AssigneeEntityId ||
-            Learner.OwningRulerId != Project.OwnerEntityId) continue;
+        if (!bFound || Learner.ManifestationId != Assignment.AssigneeEntityId) continue;
+        bool Commandable = false;
+        if (!FOGSovereigntyService(Store).CanCommandManifestation(Project.OwnerEntityId, Learner.ManifestationId,
+            Phase.ResolveWorldTick, NAME_None, Commandable, Error)) return false;
+        if (!Commandable) continue;
         bool bPhysical = false;
         if (!ReadProjectPhysicalAssignee(Store, Assignment.AssigneeEntityId, bPhysical, Error)) return false;
         if (!bPhysical) continue;
@@ -549,8 +632,12 @@ bool ReadFacilityHistory(IOGWorldStore& Store, const FOGEntityId& Facility, int6
         if (!Cursor.Previous.IsValid()) break;
         FFacilityWitness Prior;
         if (!ReadFacilityReceipt(Store, Cursor.Previous, Prior, Error)) return false;
+        const bool bPhysicalRestoration = Cursor.Operation == TEXT("restore") &&
+            Cursor.bOperational && Prior.bOperational &&
+            FOGProjectService::VerifyFacilityRestorationReceipt(Store, Facility, Cursor.Receipt, Error);
         if (Prior.Facility != Cursor.Facility || Prior.Location != Cursor.Location ||
-            Prior.Type != Cursor.Type || Prior.Tick > Cursor.Tick || Prior.bOperational == Cursor.bOperational)
+            Prior.Type != Cursor.Type || Prior.Tick > Cursor.Tick ||
+            (Prior.bOperational == Cursor.bOperational && !bPhysicalRestoration))
         { Error = TEXT("Facility lifecycle receipt chain has contradictory identity or state."); return false; }
         Cursor = MoveTemp(Prior);
     }
@@ -571,8 +658,16 @@ bool PrepareFacilityChange(IOGWorldStore& Store, const FOGProjectRecord& Project
     const bool Commission = Change.Operation == EOGProjectFacilityChange::Commission;
     if (Commission ? bExists : !bExists)
     { Unmet = Commission ? TEXT("Facility identity was already commissioned.") : TEXT("The exact facility has not been commissioned."); return true; }
+    bool bActualOperational = At.bOperational;
+    if (!Commission)
+    {
+        bool bHasPhysical = false, bPhysicalOperational = false; FOGEntityId PhysicalReceipt;
+        if (!FOGProjectService::ReadFacilityPhysicalAt(Store, Change.FacilityId, Phase.ResolveWorldTick,
+            bHasPhysical, bPhysicalOperational, PhysicalReceipt, Error)) return false;
+        if (bHasPhysical) bActualOperational &= bPhysicalOperational;
+    }
     if (!Commission && (At.Location != Project.LocationId || At.Type != Change.FacilityTypeId ||
-        At.bOperational != (Change.Operation == EOGProjectFacilityChange::Withdraw)))
+        bActualOperational != (Change.Operation == EOGProjectFacilityChange::Withdraw)))
     { Unmet = TEXT("The exact facility is at a different site, has a different type, or is not in the required operational state."); return true; }
     State.Facility = Change.FacilityId; State.Type = Change.FacilityTypeId; State.Location = Project.LocationId;
     State.Project = Project.ProjectId; State.Phase = Phase.PhaseId; State.Tick = Phase.ResolveWorldTick;
@@ -590,6 +685,18 @@ bool AppendProjectPhaseReceipt(IOGWorldStore& Store, const FOGProjectRecord& Pro
     Receipt->SetStringField(TEXT("phase_id"), Phase.PhaseId.ToString());
     Receipt->SetStringField(TEXT("status"), Phase.Status.ToString());
     Receipt->SetStringField(TEXT("reason"), Unmet);
+    if (Phase.Status == TEXT("completed"))
+    {
+        FOGProjectPhasePlan Plan;
+        if (!FOGProjectPhasePlan::ReadFrom(Phase.PayloadJson, Plan, Error)) return false;
+        TArray<TSharedPtr<FJsonValue>> Territorial;
+        FOGStrategicRuleContext Context;
+        Context.ActorId = Project.OwnerEntityId; Context.SubjectId = Project.ProjectId;
+        Context.TargetId = Project.LocationId; Context.LocationId = Project.LocationId; Context.WorldTick = Phase.ResolveWorldTick;
+        if (!ReadProjectTerritory(Store, Project, Phase.ResolveWorldTick, Context.TerritoryId, Error)) return false;
+        if (!FOGStrategicOutcomeScope::ResolveArray(Plan.TerritorialOutcomesJson, Context, Territorial, Error)) return false;
+        Receipt->SetArrayField(TEXT("territorial_outcomes"), Territorial);
+    }
     if (TrainingSkillId.IsValid())
     {
         Receipt->SetStringField(TEXT("training_skill_id"), TrainingSkillId.ToString());
@@ -617,6 +724,17 @@ bool AppendProjectPhaseReceipt(IOGWorldStore& Store, const FOGProjectRecord& Pro
         { Error = TEXT("A facility change requires successful settlement in the owning transaction."); return false; }
         Facility->Receipt = Event.EventId;
         auto Witness = EncodeFacility(*Facility);
+        // Commissioning history and later physical/production state occupy the
+        // same facility entity. A new Project phase retains both histories.
+        bool bPrior = false; FName PriorKind; FString PriorJson; int64 PriorRevision = 0;
+        if (!Store.TryReadEntity(Facility->Facility, bPrior, PriorKind, PriorJson, PriorRevision, Error)) return false;
+        if (bPrior)
+        {
+            TSharedPtr<FJsonObject> Prior;
+            if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(PriorJson), Prior) || !Prior) return false;
+            for (const TCHAR* Field : {TEXT("physical_state"), TEXT("operating_state")})
+                if (const auto* Value = Prior->Values.Find(Field)) Witness->SetField(Field, *Value);
+        }
         FString Projection;
         if (!FJsonSerializer::Serialize(Witness, TJsonWriterFactory<>::Create(&Projection)) ||
             !Store.UpsertEntity(Facility->Facility, TEXT("production_facility"), Facility->Tick, Projection, Error)) return false;
@@ -644,6 +762,7 @@ bool AppendProjectPhaseReceipt(IOGWorldStore& Store, const FOGProjectRecord& Pro
         return false;
     }
     if (!Store.AppendWorldEvent(Event, Error)) return false;
+    if (Facility && !FOGProjectService::InitializeFacilityFromProject(Store, Event.EventId, Error)) return false;
     OutReceiptId = Event.EventId;
     return true;
 }
@@ -654,8 +773,31 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
     FOGEntityId& OutReceiptId, FString& Error)
 {
     FString Unmet;
+    FOGStrategicRuleContext StrategicContext;
+    StrategicContext.ActorId = Project.OwnerEntityId; StrategicContext.SubjectId = Project.ProjectId;
+    StrategicContext.TargetId = Project.LocationId; StrategicContext.LocationId = Project.LocationId;
+    StrategicContext.WorldTick = Phase.ResolveWorldTick;
+    if (!ReadProjectTerritory(Store, Project, Phase.ResolveWorldTick, StrategicContext.TerritoryId, Error)) return false;
+    TArray<FOGProjectAssignmentRecord> StrategicAssignments;
+    if (!Store.ListProjectAssignments(Project.ProjectId, StrategicAssignments, Error)) return false;
+    for (const auto& Assignment : StrategicAssignments)
+        if (FOGProjectService::IsActiveAssignment(Assignment))
+            StrategicContext.Bindings.Add(FName(*Assignment.RoleId.ToString()), Assignment.AssigneeEntityId);
+    if (!Plan.InterruptedWhenJson.IsEmpty())
+    {
+        bool Interrupted = false;
+        if (!FOGStrategicRuleExecution::Evaluate(Store, Plan.InterruptedWhenJson, StrategicContext, Interrupted, Error)) return false;
+        if (Interrupted) Unmet = TEXT("The authored physical or strategic interruption condition occurred.");
+    }
+    if (Unmet.IsEmpty() && !Plan.RequirementsJson.IsEmpty())
+    {
+        bool Requirements = false;
+        if (!FOGStrategicRuleExecution::Evaluate(Store, Plan.RequirementsJson, StrategicContext, Requirements, Error)) return false;
+        if (!Requirements) Unmet = TEXT("The work lacks its actual construction, knowledge or capability requirements.");
+    }
     for (const FOGContentId& Prerequisite : Plan.RequiredEarlierPhases)
     {
+        if (!Unmet.IsEmpty()) break;
         const int32* Index = PhaseIndices.Find(Prerequisite);
         const auto* Earlier = Index && Phases.IsValidIndex(*Index) ? &Phases[*Index] : nullptr;
         // The persisted prerequisite must still match the issuance contract:
@@ -778,8 +920,11 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
             FOGCharacterManifestationRecord Assigned;
             bool bFound = false;
             if (!Store.TryReadCharacterManifestation(Assignment.AssigneeEntityId, bFound, Assigned, Error)) return false;
+            bool Commandable = false;
+            if (bFound && !FOGSovereigntyService(Store).CanCommandManifestation(Project.OwnerEntityId,
+                Assignment.AssigneeEntityId, Phase.ResolveWorldTick, NAME_None, Commandable, Error)) return false;
             if (bFound && Assigned.ManifestationId == Assignment.AssigneeEntityId &&
-                Assigned.OwningRulerId == Project.OwnerEntityId &&
+                Commandable &&
                 Assigned.AcquisitionWorldTick >= 0 &&
                 Assigned.AcquisitionWorldTick <= (bHasAssignmentTick ? AssignmentTick : Phase.ResolveWorldTick))
             {
@@ -909,6 +1054,14 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
 bool FOGProjectService::ReadOperationalFacilityAt(IOGWorldStore& Store, const FOGEntityId& Facility,
     const FOGEntityId& Location, int64 Tick, bool& bOperational, FOGEntityId& OutReceipt, FString& Error)
 {
+    TSet<FOGEntityId> Visiting;
+    return ReadOperationalFacilityInternal(Store, Facility, Location, Tick, bOperational, OutReceipt, Visiting, Error);
+}
+
+bool FOGProjectService::ReadOperationalFacilityInternal(IOGWorldStore& Store, const FOGEntityId& Facility,
+    const FOGEntityId& Location, int64 Tick, bool& bOperational, FOGEntityId& OutReceipt,
+    TSet<FOGEntityId>& Visiting, FString& Error)
+{
     bOperational = false; OutReceipt = FOGEntityId();
     if (!Location.IsValid())
     { Error = TEXT("Facility observation requires its exact physical site."); return false; }
@@ -917,6 +1070,32 @@ bool FOGProjectService::ReadOperationalFacilityAt(IOGWorldStore& Store, const FO
     if (!ReadFacilityHistory(Store, Facility, Tick, bExists, At, Latest, Error)) return false;
     if (bExists && At.Location == Location && At.bOperational)
     { bOperational = true; OutReceipt = At.Receipt; }
+    if (!bOperational) return true;
+    if (Visiting.Contains(Facility))
+    { Error = TEXT("Operational facility dependency cycle."); return false; }
+    Visiting.Add(Facility);
+    bool bHasPhysical = false, bPhysicalOperational = false; FOGEntityId PhysicalReceipt;
+    if (!ReadFacilityPhysicalAt(Store, Facility, Tick, bHasPhysical, bPhysicalOperational, PhysicalReceipt, Error)) return false;
+    if (bHasPhysical) { bOperational &= bPhysicalOperational; OutReceipt = PhysicalReceipt; }
+    auto* Library = UOGDefinitionLibrary::Get();
+    const auto* Definition = Library ? Cast<UOGOperationalFacilityDefinition>(
+        Library->Resolve(UOGOperationalFacilityDefinition::DefinitionSystem(), At.Type)) : nullptr;
+    if (bOperational && Definition)
+        for (const auto& Dependency : Definition->RequiredOperationalFacilities)
+        {
+            bool Found = false; FName Kind; FString Json; int64 Revision = 0;
+            if (!Store.TryReadEntity(Dependency, Found, Kind, Json, Revision, Error)) return false;
+            TSharedPtr<FJsonObject> State; FOGEntityId Site;
+            if (!Found) { bOperational = false; break; }
+            if (Kind != TEXT("production_facility") ||
+                !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), State) || !State ||
+                !ReadFacilityId(*State, TEXT("location_id"), Site))
+            { Error = TEXT("Facility dependency has invalid physical identity."); return false; }
+            bool Available = false; FOGEntityId DependencyReceipt;
+            if (!ReadOperationalFacilityInternal(Store, Dependency, Site, Tick, Available, DependencyReceipt, Visiting, Error)) return false;
+            if (!Available) { bOperational = false; break; }
+        }
+    Visiting.Remove(Facility);
     return true;
 }
 
@@ -1310,6 +1489,38 @@ bool FOGProjectService::IsActiveAssignment(const FOGProjectAssignmentRecord& Ass
     return bAssigned;
 }
 
+bool FOGProjectService::IsAssigneeCommitted(IOGWorldStore& Store, const FOGEntityId& Assignee,
+    int64 StartTick, int64 EndTick, const FOGEntityId& ExcludedProject, bool& bCommitted, FString& Error)
+{
+    bCommitted = false;
+    if (!Assignee.IsValid() || StartTick < 0 || EndTick < StartTick) return false;
+    TArray<FOGEntityId> Projects;
+    if (!Store.ListEntityIdsByKind(TEXT("project"), Projects, Error)) return false;
+    for (const auto& Id : Projects)
+    {
+        if (Id == ExcludedProject) continue;
+        bool Found = false; FOGProjectRecord Project;
+        if (!Store.TryReadProject(Id, Found, Project, Error)) return false;
+        if (!Found || Project.Status != EOGProjectStatus::Active || Project.ResolveWorldTick <= StartTick || Project.StartWorldTick >= EndTick) continue;
+        TArray<FOGProjectAssignmentRecord> Assignments;
+        TArray<FOGProjectPhaseRecord> Phases;
+        if (!Store.ListProjectAssignments(Id, Assignments, Error) || !Store.ListProjectPhases(Id, Phases, Error)) return false;
+        for (const auto& Assignment : Assignments)
+        {
+            if (Assignment.AssigneeEntityId != Assignee || !IsActiveAssignment(Assignment)) continue;
+            for (const auto& Phase : Phases)
+            {
+                if ((Phase.Status != TEXT("active") && Phase.Status != TEXT("planned")) ||
+                    Phase.ResolveWorldTick <= StartTick || Phase.StartWorldTick >= EndTick) continue;
+                FOGProjectPhasePlan Plan;
+                if (!FOGProjectPhasePlan::ReadFrom(Phase.PayloadJson, Plan, Error)) return false;
+                if (Plan.ExclusiveAssignmentRoles.Contains(Assignment.RoleId)) { bCommitted = true; return true; }
+            }
+        }
+    }
+    return true;
+}
+
 bool FOGProjectService::SetOwnedPhaseAssignment(const FOGEntityId& Owner, const FOGEntityId& ProjectId,
     const FOGContentId& Role, const FOGEntityId& Assignee, bool bAssigned, int64 Tick, FString& Error,
     const FOGEntityId& ExpectedIssuedLocation)
@@ -1365,11 +1576,14 @@ bool FOGProjectService::SetOwnedPhaseAssignment(const FOGEntityId& Owner, const 
     if (!Store.TryReadCharacterManifestation(Assignee, bFound, Copy, Error)) return Rollback();
     bool bPhysical = false;
     if (bAssigned && !ReadProjectPhysicalAssignee(Store, Assignee, bPhysical, Error)) return Rollback();
-    if (!bFound || Copy.ManifestationId != Assignee || Copy.OwningRulerId != Owner ||
+    bool Commandable = !bAssigned; // The issuing owner may release an obsolete duty.
+    if (bFound && bAssigned && !FOGSovereigntyService(Store).CanCommandManifestation(Owner,Assignee,
+        Tick,NAME_None,Commandable,Error)) return Rollback();
+    if (!bFound || Copy.ManifestationId != Assignee || !Commandable ||
         (bAssigned && !bPhysical) ||
         (bAssigned && (!Copy.IsLiveLifecycle() || Copy.AcquisitionWorldTick < 0 || Copy.AcquisitionWorldTick > Tick)))
     {
-        Error = TEXT("Select a real active Manifestation owned by this Ruler.");
+        Error = TEXT("Select a real active Manifestation under this Ruler's actual contract Authority.");
         return Rollback();
     }
 
@@ -1382,6 +1596,24 @@ bool FOGProjectService::SetOwnedPhaseAssignment(const FOGEntityId& Owner, const 
         FOGProjectPhasePlan Plan;
         if (!FOGProjectPhasePlan::ReadFrom(Phase.PayloadJson, Plan, Error)) return Rollback();
         if (!Plan.RequiredAssignmentRoles.Contains(Role)) continue;
+        if (bAssigned && Plan.ExclusiveAssignmentRoles.Contains(Role))
+        {
+            bool Busy = false;
+            if (!IsAssigneeCommitted(Store, Assignee, FMath::Max(Tick, Phase.StartWorldTick),
+                Phase.ResolveWorldTick, ProjectId, Busy, Error)) return Rollback();
+            TArray<FOGEntityId> Dispatches;
+            if (!Store.ListDispatchIds(FOGEntityId(), false, Dispatches, Error)) return Rollback();
+            for (const auto& DispatchId : Dispatches)
+            {
+                bool FoundDispatch = false; FOGDispatchRecord Dispatch;
+                if (!Store.TryReadDispatch(DispatchId, FoundDispatch, Dispatch, Error)) return Rollback();
+                if (!FoundDispatch || !Dispatch.ParticipantEntityIds.Contains(Assignee)) continue;
+                bool Reserves = false;
+                if (!FOGDispatchService::ReadMissionAvailability(Store, DispatchId, Reserves, Error)) return Rollback();
+                Busy |= Reserves;
+            }
+            if (Busy) { Error = TEXT("This specialist is already committed to overlapping work or Dispatch recovery."); return Rollback(); }
+        }
         if (Tick >= Phase.ResolveWorldTick)
         {
             Error = TEXT("Resolve outstanding due stages before changing their assignments.");
@@ -1588,6 +1820,20 @@ bool FOGProjectService::RefreshProjectPhasesInternal(const FOGEntityId& ProjectI
         }
     }
 
+    for (const auto& ReceiptId : StagedPhaseReceipts)
+    {
+        bool Found = false; FOGWorldEvent Receipt; TSharedPtr<FJsonObject> Payload;
+        if (!Store.TryReadWorldEvent(ReceiptId, Found, Receipt, OutError) || !Found ||
+            !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Receipt.PayloadJson), Payload) || !Payload) return Rollback();
+        const TArray<TSharedPtr<FJsonValue>>* Territorial = nullptr;
+        if (Payload->TryGetArrayField(TEXT("territorial_outcomes"), Territorial) && Territorial)
+            for (int32 Index = 0; Index < Territorial->Num(); ++Index)
+            {
+                FOGTerritoryClaimRecord Claim;
+                if (!FOGTerritoryControlService(Store).ApplyResolvedOutcome(ReceiptId, Index, Receipt.WorldTick,
+                    FOGStrategicRuleExecution::CalendarResolver(), Claim, OutError)) return Rollback();
+            }
+    }
     if (!Store.CommitTransaction(OutError)) return Rollback();
     if (OutPhaseReceipts) *OutPhaseReceipts = MoveTemp(StagedPhaseReceipts);
     return true;

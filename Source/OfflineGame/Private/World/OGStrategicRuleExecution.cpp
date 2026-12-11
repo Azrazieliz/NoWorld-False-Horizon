@@ -7,9 +7,12 @@
 #include "Serialization/JsonSerializer.h"
 #include "World/OGFixedDayCalendarDefinition.h"
 #include "World/OGTerritoryControlService.h"
+#include "World/OGProjectService.h"
 
 namespace
 {
+IOGWorldStore* ScopedStrategicStore=nullptr;
+FOGOptionalPackageHost* ScopedStrategicHost=nullptr;
 bool ParseRule(const FString& Json,TSharedPtr<FJsonObject>& Out,FString& Error)
 {
     if (!UOGDefinitionLibrary::ValidateUnambiguousJson(Json,Error)) return false;
@@ -108,9 +111,9 @@ bool ValidateNode(const TSharedPtr<FJsonObject>& P,FString& Error)
     }
     FString Source,Op;
     if (!P->TryGetStringField(TEXT("source"),Source)) { Error=TEXT("Predicate source must be named."); return false; }
-    const TSet<FString> Sources={TEXT("fact"),TEXT("resource"),TEXT("control"),TEXT("entity"),TEXT("capability"),TEXT("rank"),TEXT("presence"),TEXT("tick"),TEXT("core"),TEXT("concept"),TEXT("project"),TEXT("knowledge"),TEXT("receipt")};
+    const TSet<FString> Sources={TEXT("fact"),TEXT("resource"),TEXT("control"),TEXT("entity"),TEXT("capability"),TEXT("rank"),TEXT("presence"),TEXT("tick"),TEXT("core"),TEXT("concept"),TEXT("project"),TEXT("knowledge"),TEXT("receipt"),TEXT("facility")};
     if (!Sources.Contains(Source)) { Error=TEXT("Strategic predicate uses an unsupported canonical source."); return false; }
-    if (Source==TEXT("control") || Source==TEXT("presence")) return true;
+    if (Source==TEXT("control") || Source==TEXT("presence") || Source==TEXT("facility")) return true;
     if (!P->TryGetStringField(TEXT("op"),Op) || (Op!=TEXT("eq") && Op!=TEXT("ne") && Op!=TEXT("gt") && Op!=TEXT("gte") && Op!=TEXT("lt") && Op!=TEXT("lte") && Op!=TEXT("exists") && Op!=TEXT("contains")))
     { Error=TEXT("Strategic predicate requires an explicit supported comparison."); return false; }
     if (Op!=TEXT("exists") && !P->HasField(TEXT("value"))) { Error=TEXT("Strategic comparison requires an authored value."); return false; }
@@ -129,6 +132,11 @@ FOGEntityId FOGStrategicRuleExecution::ResolveEntity(const FString& Binding,cons
     if (const auto* Id=C.Bindings.Find(FName(*Binding))) return *Id;
     FGuid G; return FGuid::Parse(Binding,G)?FOGEntityId(G):FOGEntityId();
 }
+FOGStrategicDefinitionScope::FOGStrategicDefinitionScope(IOGWorldStore& Store,FOGOptionalPackageHost* Host)
+    :PreviousStore(ScopedStrategicStore),PreviousHost(ScopedStrategicHost)
+{ ScopedStrategicStore=&Store; ScopedStrategicHost=Host; }
+FOGStrategicDefinitionScope::~FOGStrategicDefinitionScope()
+{ ScopedStrategicStore=PreviousStore; ScopedStrategicHost=PreviousHost; }
 bool FOGStrategicRuleExecution::ValidatePredicate(const FString& Json,FString& Error)
 { Error.Reset(); TSharedPtr<FJsonObject> P; return ParseRule(Json,P,Error) && ValidateNode(P,Error); }
 bool FOGStrategicRuleExecution::Evaluate(IOGWorldStore& Store,const FString& Json,
@@ -174,6 +182,7 @@ bool FOGStrategicRuleExecution::Evaluate(IOGWorldStore& Store,const TSharedPtr<F
         if (!FOGTerritoryControlService(Store).EvaluateEffectiveControl(ResolveEntity(TerritoryBinding.IsEmpty()?TEXT("territory"):TerritoryBinding,C),C.WorldTick,Control,Error)) return false;
         Result=Control.EffectiveRulerIds.Contains(Entity);
         bool Secured=false; if (P->TryGetBoolField(TEXT("uncontested"),Secured) && Secured) Result &= !Control.bContested;
+        if (C.Evidence) C.Evidence->SetBoolField(TEXT("control:")+Entity.ToString()+TEXT(":")+Control.TerritoryId.ToString(),Result);
         return true;
     }
     else if (Source==TEXT("presence"))
@@ -181,7 +190,22 @@ bool FOGStrategicRuleExecution::Evaluate(IOGWorldStore& Store,const TSharedPtr<F
         FString LocationBinding; P->TryGetStringField(TEXT("location"),LocationBinding);
         bool Found=false; FOGWorldPresenceRecord Presence;
         if (!Store.TryReadWorldPresence(Entity,Found,Presence,Error)) return false;
-        Result=Found && Presence.UpdatedWorldTick<=C.WorldTick && Presence.LocationId==ResolveEntity(LocationBinding.IsEmpty()?TEXT("location"):LocationBinding,C); return true;
+        Result=Found && Presence.UpdatedWorldTick<=C.WorldTick && Presence.LocationId==ResolveEntity(LocationBinding.IsEmpty()?TEXT("location"):LocationBinding,C);
+        if (C.Evidence) C.Evidence->SetBoolField(TEXT("presence:")+Entity.ToString()+TEXT(":")+LocationBinding,Result);
+        return true;
+    }
+    else if (Source==TEXT("facility"))
+    {
+        FString LocationBinding; P->TryGetStringField(TEXT("location"),LocationBinding);
+        FOGEntityId Receipt;
+        if (!FOGProjectService::ReadOperationalFacilityAt(Store,Entity,
+            ResolveEntity(LocationBinding.IsEmpty()?TEXT("location"):LocationBinding,C),C.WorldTick,Result,Receipt,Error)) return false;
+        if (C.Evidence)
+        {
+            C.Evidence->SetBoolField(TEXT("facility:")+Entity.ToString(),Result);
+            if (Receipt.IsValid()) C.Evidence->SetStringField(TEXT("facility_receipt:")+Entity.ToString(),Receipt.ToString());
+        }
+        return true;
     }
     else if (Source==TEXT("resource"))
     {
@@ -204,7 +228,7 @@ bool FOGStrategicRuleExecution::Evaluate(IOGWorldStore& Store,const TSharedPtr<F
     {
         bool Found=false; FOGResolvedRankProjection Rank;
         if (!FOGRankService(Store).ResolveEffectiveRankAt(Entity,C.WorldTick,Found,Rank,Error)) return false;
-        if (Found) Actual=Field==TEXT("level")?Exact(Rank.Level):MakeShared<FJsonValueString>(Rank.RankId.ToString());
+        if (Found) { if (Field==TEXT("level")) Actual=Exact(Rank.Level); else Actual=MakeShared<FJsonValueString>(Rank.RankId.ToString()); }
     }
     else if (Source==TEXT("capability"))
     {
@@ -220,9 +244,10 @@ bool FOGStrategicRuleExecution::Evaluate(IOGWorldStore& Store,const TSharedPtr<F
         {
             FOGFoundationCharacterContext Character; Character.EntityId=Entity;
             FOGCommittedCharacterConstitution Constitution;
+            auto* Host=C.PackageHost?C.PackageHost:(ScopedStrategicStore==&Store?ScopedStrategicHost:nullptr);
             const bool Ok=Store.IsWriteTransactionActive()
-                ? FOGCharacterConstitutionQuery::ResolveInActionTransaction(Store,Character,C.PackageHost,Constitution,Error,C.WorldTick)
-                : FOGCharacterConstitutionQuery::ResolveCommitted(Store,Character,C.PackageHost,Constitution,Error,C.WorldTick);
+                ? FOGCharacterConstitutionQuery::ResolveInActionTransaction(Store,Character,Host,Constitution,Error,C.WorldTick)
+                : FOGCharacterConstitutionQuery::ResolveCommitted(Store,Character,Host,Constitution,Error,C.WorldTick);
             if (!Ok) return false;
             Actual=Exact(Constitution.bHasConstitution && Constitution.Projection.Capabilities.Contains(FName(*Id))?1:0);
         }
@@ -286,6 +311,12 @@ bool FOGStrategicRuleExecution::Evaluate(IOGWorldStore& Store,const TSharedPtr<F
         }
     }
     const auto* Expected=P->Values.Find(TEXT("value"));
+    if (C.Evidence)
+    {
+        const FString Key=Source+TEXT(":")+Entity.ToString()+TEXT(":")+Id+TEXT(":")+Path+TEXT(":")+Field;
+        if (Actual.IsValid()) C.Evidence->SetField(Key,Actual);
+        else C.Evidence->SetField(Key,MakeShared<FJsonValueNull>());
+    }
     return Compare(Actual,Expected?*Expected:nullptr,Op,Result,Error);
 }
 
@@ -303,4 +334,29 @@ FOGCalendarElapsedResolver FOGStrategicRuleExecution::CalendarResolver(const FOG
         if (Fallback) return Fallback(Query,Elapsed,Error);
         Error=TEXT("The exact authored local calendar required by this strategic transition is not installed."); return false;
     };
+}
+
+bool FOGStrategicRuleExecution::CaptureDefinitionProvenance(IOGWorldStore& Store,UOGReusableDefinition& Definition,
+    FOGOptionalPackageHost* Host,TSharedPtr<FJsonObject>& Out,FString& Error)
+{
+    Out.Reset(); auto* Library=UOGDefinitionLibrary::Get();
+    if (!Library) { Error=TEXT("Strategic execution requires its published definition library."); return false; }
+    if (!Host && ScopedStrategicStore==&Store) Host=ScopedStrategicHost;
+    auto Lease=Library->AcquireConsumerInternal(Definition.System,Definition.DefinitionId,&Definition,Host,Error,false,Store.IsWriteTransactionActive());
+    if (!Lease) return false;
+    TArray<FOGContentPackageRecord> Packages;
+    if (!Lease->DescribeClosure(Packages,Error)) return false;
+    Out=MakeShared<FJsonObject>(); auto Versions=MakeShared<FJsonObject>();
+    for (const auto& Package:Packages)
+    {
+        auto P=MakeShared<FJsonObject>(); P->SetNumberField(TEXT("version"),Package.Version);
+        P->SetStringField(TEXT("hash"),Package.ContentHash); Versions->SetObjectField(Package.PackageId.ToString(),P);
+    }
+    Out->SetObjectField(TEXT("package_versions"),Versions);
+    TArray<TSharedPtr<FJsonValue>> Sources;
+    for (const auto& Source:Lease->GetDefinitionSources()) Sources.Add(MakeShared<FJsonValueString>(Source));
+    Out->SetArrayField(TEXT("definition_sources"),Sources);
+    Out->SetStringField(TEXT("definition_id"),Definition.DefinitionId.ToString());
+    Out->SetStringField(TEXT("definition_system"),Definition.System.ToString());
+    return true;
 }

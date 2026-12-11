@@ -20,6 +20,10 @@ public:
     /** Resolve canonical ownership even for legacy schedules without explicit scope tags. */
     static bool VerifyAuthoredClockOwnership(IOGWorldStore& Store, const FOGWorldDirectorScheduleRecord& Schedule,
         FName Key, const FOGEntityId& ScopeId, FString& Error);
+    /** Optional milestones and recovery belong to the same issued Dispatch. */
+    bool AdvanceMission(const FOGEntityId& DispatchId, int64 Tick, int64& OutNextDue, FString& Error);
+    static bool ReadMissionAvailability(IOGWorldStore& Store, const FOGEntityId& DispatchId,
+        bool& bReservesParticipants, FString& Error);
 
     bool StartDispatch(
         const FOGEntityId& OwnerEntityId,
@@ -79,6 +83,9 @@ public:
 
 private:
     friend class FOGGatheringDispatch;
+    bool InitializeMissionExecution(const FOGDispatchRecord& Dispatch, const FString& AuthoredPlanJson, FString& Error);
+    bool BeginParticipantRecovery(const FOGDispatchRecord& Dispatch, int64 Tick,
+        const FOGEntityId& CauseEventId, FString& Error);
     bool StartDispatchWithAuthority(const FOGEntityId& OwnerEntityId,const FOGEntityId& TargetEntityId,
         EOGDispatchType Type,const TArray<FOGEntityId>& ParticipantEntityIds,int64 StartWorldTick,
         int64 ResolveWorldTick,int32 RiskBps,int32 RiskToleranceBps,const FString& AbortPolicyJson,

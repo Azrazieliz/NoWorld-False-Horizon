@@ -14,6 +14,7 @@
 #include "Progression/OGRankService.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "World/OGSharedWorldStateService.h"
+#include "World/OGSovereigntyService.h"
 
 namespace
 {
@@ -114,7 +115,19 @@ bool FOGFoundationCharacterRuntime::ProjectPhysicalState(const FOGFoundationChar
 {
     Out=FOGFoundationCharacterPhysicalProjection();
     FOGFoundationCharacterPhysicalProjection P;
-    if (!Resolve(Context, P.Context, 0, Error)) return false;
+    FOGFoundationCharacterContext Canonical=Context;
+    bool CopyFound=false; FOGCharacterManifestationRecord Copy;
+    if (!Store.TryReadCharacterManifestation(Context.EntityId,CopyFound,Copy,Error)) return false;
+    if (CopyFound && Context.OwnerEntityId.IsValid() && Context.OwnerEntityId!=Copy.OwningRulerId)
+    {
+        bool Commandable=false;
+        if (!FOGSovereigntyService(Store).CanCommandManifestation(Context.OwnerEntityId,Context.EntityId,MAX_int64,NAME_None,Commandable,Error)) return false;
+        if (!Commandable) { Error=TEXT("The selected character is outside this Ruler's current contract Authority."); return false; }
+        // Projection retains actual ownership for equipment, currencies and
+        // provenance; strategic command does not transfer the contract.
+        Canonical.OwnerEntityId=Copy.OwningRulerId;
+    }
+    if (!Resolve(Canonical, P.Context, 0, Error)) return false;
     bool Found = false;
     if (!Store.TryReadEntity(P.Context.EntityId, Found, P.EntityKind, P.EntityStateJson, P.EntityRevision, Error)) return false;
     if (!Found) { Error=TEXT("Canonical character entity disappeared during projection."); return false; }

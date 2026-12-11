@@ -15,6 +15,7 @@ bool UOGRulerTurnCommand::ValidateDefinition_Implementation(FString& Error) cons
     if (!Super::ValidateDefinition_Implementation(Error)) return false;
     if (System != SystemId() || DisplayName.IsEmpty() || OriginalSourceReference.TrimStartAndEnd().IsEmpty() ||
         (!RequiredRulerSkill.IsEmpty() && !RequiredRulerSkill.IsValid()) ||
+        (!DomainUseOperationId.IsEmpty() && (!DomainUseOperationId.IsValid() || !bRequiresDomainAuthority)) ||
         (RequiredRulerSkill.IsEmpty() != RequiredSkillState.IsNone()) ||
         static_cast<uint8>(Targets) > static_cast<uint8>(EOGRulerTurnCommandTargets::SelectedReserveAlly) ||
         RechargeTurns < 0 || MaxUses < 0 ||

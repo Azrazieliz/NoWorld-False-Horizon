@@ -78,6 +78,8 @@ bool FOGTurnBattle::Initialize(
     for (auto& Unit:State.Units) { Unit.BattleResources.Reset(); Unit.NativeEffects.Reset(); }
     NativeCompletedSkills.Reset(); NativeCompletionVersions.Reset(); NativePhaseStartSequence=0;
     NativeEffectDefinitions.Reset(); WorldAbilities.Reset(); WorldCasts.Reset(); WorldAbilityReadyAt.Reset(); WorldExecutionProof.Reset();
+    DomainStatProjections.Reset();
+    DomainProjectionEvidenceJson.Reset();
     State.WorldElapsedMilliseconds=0;
     NativeResourceSpecifications.Reset();
     NativeAbilities.Reset(); NativeAbilityAssetPaths.Reset(); NativeAbilityRevision=0; bNativeAbilityRevisionFailure=false; NativeOwnerActions.Reset(); NativeAbilityReadyActions.Reset();

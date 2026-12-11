@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Persistence/OGWorldStore.h"
 #include "World/OGRealityTimeRecords.h"
+#include "World/OGWorldStrategicEventDefinition.h"
 
 class FJsonObject;
 
@@ -111,6 +112,17 @@ public:
         const FOGOfflineCatchupGovernorRequest& Request,
         FOGOfflineCatchupGovernorResult& OutResult,
         FString& OutError);
+
+    /** Autonomous approved-template selection over actual canonical scopes. */
+    bool DiscoverStrategicEvents(int64 Tick,FOGOptionalPackageHost* Host,
+        const FOGStrategicScheduleSink& Schedule,FString& Error,bool bOffline=false);
+    /** Read actual due-phase eligibility and affected sovereigns before the clock governs it. */
+    bool DescribeStrategicEventConsequences(const FOGEntityId& Instance,int64 Tick,
+        TSharedPtr<FJsonObject>& Out,FString& Error) const;
+    /** Persistent phase resolution; every effect uses a canonical gameplay executor. */
+    bool AdvanceStrategicEvent(const FOGEntityId& Instance,int64 Tick,bool bOffline,
+        const FOGStrategicScheduleSink& Schedule,const FOGWorldStrategicEffectExecutor& Execute,
+        FString& OutcomeJson,FString& Error);
 
 private:
     friend class FOGFoundationWorldSimulationRuntime;

@@ -40,6 +40,10 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FString OriginalSourceReference;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId RequiredRulerSkill;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FName RequiredSkillState;
+    /** Command execution remains in the existing native Ruler command engine. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bRequiresDomainAuthority=false;
+    /** Optional existing Core operation pays authored Reserve/cost/overdraw and records use atomically. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId DomainUseOperationId;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGEntityId RequiredSecuredLocation;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) EOGRulerTurnCommandTargets Targets = EOGRulerTurnCommandTargets::SelectedAlly;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) EOGRulerTurnCommandEffect Effect = EOGRulerTurnCommandEffect::ShiftTimeline;

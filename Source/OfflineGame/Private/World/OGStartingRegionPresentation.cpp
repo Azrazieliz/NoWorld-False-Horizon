@@ -6317,7 +6317,6 @@ void AOGWorldPresentationHud::OnGate12NativeWorldRequested()
                 Projection.Manifestation.ManifestationId == Session->SelectedManifestationId &&
                 Projection.Manifestation.IdentityId == Session->SelectedIdentityId &&
                 Projection.Manifestation.ActiveVersionId == VersionId &&
-                Projection.Manifestation.OwningRulerId == Session->BoundRulerId &&
                 Binding->MatchesOwnedCombatBody(Session->BoundRulerId, Session->SelectedManifestationId, VersionId))
                 Replacement = Candidate;
             else if (StillEmbodiesCopy)

@@ -82,11 +82,22 @@ struct OFFLINEGAME_API FOGProjectPhasePlan
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGEntityId> RequiredOperationalFacilities;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGProjectFacilityPlan FacilityChange;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGContentId> RequiredAssignmentRoles;
+    /** Only duties whose authored work occupies the character exclude another
+     * concurrent physical assignment. Remote/advisory roles remain possible. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGContentId> ExclusiveAssignmentRoles;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGProjectResourceCost> MinimumBalances;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGProjectResourceCost> Consumes;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGProjectResourceCost> Produces;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGEcologyRestorationPlan EcologyRestoration;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGProjectTrainingPlan Training;
+    /** Canonical technology, knowledge, capacity, world-law and environment requirements. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(MultiLine=true)) FString RequirementsJson;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(MultiLine=true)) FString InterruptedWhenJson;
+    /** Consequences are published only by successful actual phase execution. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(MultiLine=true)) FString TerritorialOutcomesJson = TEXT("[]");
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) int32 RequestedIrreversibleLossBps = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) int32 MaximumOfflineLossBps = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bProtectedCatastrophicOutcome = false;
     /** An optional phase may be skipped when its conditions are unmet at its authored deadline. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bOptional = false;
 

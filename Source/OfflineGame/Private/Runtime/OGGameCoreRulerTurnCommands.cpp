@@ -21,6 +21,8 @@
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Serialization/JsonSerializer.h"
 #include "World/OGTerritoryControlService.h"
+#include "World/OGDomainPowerExecution.h"
+#include "World/OGFactionWarService.h"
 
 namespace
 {
@@ -32,7 +34,7 @@ const UOGRulerTurnCommand* FindCommand(const FOGContentId& Id)
 
 bool ReadCommand(IOGWorldStore& Store, const FOGTurnBattleState& State, const FOGEntityId& Ruler,
     int32 Team, const UOGRulerTurnCommand& Definition, const FOGEntityId& Focus, int64 Tick,
-    FOGRulerTurnCommandView& Out, FString& Error)
+    FOGRulerTurnCommandView& Out, FString& Error, FOGOptionalPackageHost* Host)
 {
     Out.Id = Definition.DefinitionId;
     Out.Name = Definition.DisplayName.ToString();
@@ -44,6 +46,15 @@ bool ReadCommand(IOGWorldStore& Store, const FOGTurnBattleState& State, const FO
     if (!bKnown)
     {
         Out.Reason = TEXT("The Ruler needs the required skill state.");
+        return true;
+    }
+
+    bool bDomainAllowed=false; FOGEntityId DomainCore;
+    if (!FOGDomainPowerExecution::ReadCommandAuthority(Store,Ruler,Definition,Tick,
+        bDomainAllowed,DomainCore,Error,Host)) return false;
+    if (!bDomainAllowed)
+    {
+        Out.Reason=TEXT("The command requires an active Domain power at the Ruler's actual location.");
         return true;
     }
 
@@ -128,7 +139,7 @@ bool UOGGameCoreSubsystem::ReadRulerTurnCommandsFor(const FOGTurnBattle& Battle,
         if (!Command || !Command->ValidateDefinition(Error)) continue;
         auto& View = Out.AddDefaulted_GetRef();
         if (!ReadCommand(*WorldStore, State, ActiveCombatRulerId, Source->TeamIndex, *Command, Focus,
-            GetCanonicalWorldTick(), View, Error)) return false;
+            GetCanonicalWorldTick(), View, Error, GetOptionalPackageHost())) return false;
         if (View.bAvailable && Command->Effect == EOGRulerTurnCommandEffect::DeployReserve &&
             !UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(), State.BattleId, View.Targets[0]))
         {
@@ -212,6 +223,8 @@ bool UOGGameCoreSubsystem::ReadRulerFieldSource(AActor*& OutBody, FOGCombatUnitS
             !FOGOwnedEquipmentService(*WorldStore).ProjectCombatUnit(Out, Error) ||
             !FOGCharacterDevelopmentService(*WorldStore).ProjectCombatUnit(Out, Error, TOptional<int64>(GetCanonicalWorldTick())) ||
             !FOGCombatVitalityService(*WorldStore).Project(Out, Error)) return false;
+        if (!FOGDomainPowerExecution::ProjectExternalCombatSource(*WorldStore,*Battle,Out,
+            GetCanonicalWorldTick(),GetOptionalPackageHost(),Error)) return false;
     }
     if (!Out.IsAlive() || Out.Presence == EOGCombatPresence::Removed)
     {
@@ -329,6 +342,8 @@ bool UOGGameCoreSubsystem::CommitRulerTurnCommand(const FOGEntityId& Participant
     {
         AActor* Body = nullptr;
         if (!ReadRulerFieldSource(Body, Source, Error) || Body != Contact->GetOwner()) return Rollback();
+        if (Candidate.GetState().Units.ContainsByPredicate([&](const auto& Unit){return Unit.UnitEntityId==Source.UnitEntityId;}))
+            Source.Stats=Candidate.GetNativeEffectiveStats(Source.UnitEntityId);
         for (const auto& Target : Offer->Targets)
             if (!UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(), Before.BattleId, Target))
             {
@@ -357,9 +372,13 @@ bool UOGGameCoreSubsystem::CommitRulerTurnCommand(const FOGEntityId& Participant
     Action.SourceUnitId = ActiveCombatRulerId;
     Action.SkillId = Id;
     Action.TargetUnitIds = Offer->Targets;
+    if (!FOGDomainPowerExecution::ConsumeCommandAuthority(*WorldStore,ActiveCombatRulerId,*Command,
+        Focus,Action.ActionId,ActionWorldTick,Error,GetOptionalPackageHost())) return Rollback();
     auto Payload = MakeShared<FJsonObject>();
     Payload->SetStringField(TEXT("resource_id"), Command->CostsResource.ToString());
     Payload->SetStringField(TEXT("resource_cost"), LexToString(Command->ResourceAmount));
+    if (Command->bRequiresDomainAuthority)
+        Payload->SetStringField(TEXT("domain_use_operation_id"),Command->DomainUseOperationId.ToString());
     FOGWorldEvent Event;
     FOGNativeBattleOutcome Outcome;
     const auto& After = Candidate.GetState();
@@ -368,6 +387,7 @@ bool UOGGameCoreSubsystem::CommitRulerTurnCommand(const FOGEntityId& Participant
             ActiveCombatRulerId, ActionWorldTick, Event, Error) ||
         !AttachCanonicalCombatEvidence(Candidate,Battle->GetLog().GetNextSequence(),Event,Error) ||
         !WorldStore->AppendWorldEvent(Event, Error) ||
+        !FOGFactionWarService(*WorldStore).ObservePhysicalCombatReceipt(Event.EventId,ActionWorldTick,Error) ||
         !FOGCombatVitalityService(*WorldStore).Commit(Before, After, ActiveCombatRulerId, Event, Error) ||
         (After.Status == EOGTurnBattleStatus::Completed &&
             !FOGCombatRewardService(*WorldStore).ApplyCommittedVictory(After, ActiveCombatRulerId, Event, Outcome, Error)) ||

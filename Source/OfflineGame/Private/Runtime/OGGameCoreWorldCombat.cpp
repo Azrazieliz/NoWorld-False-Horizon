@@ -1,4 +1,5 @@
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "World/OGSovereigntyService.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Combat/OGNativeEncounterDefinition.h"
@@ -13,6 +14,7 @@
 #include "Serialization/JsonSerializer.h"
 #include "Engine/World.h"
 #include "World/OGStartingRegionPresentation.h"
+#include "World/OGFactionWarService.h"
 
 bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     const FOGResolvedCombatAction* Cause,int32 StepIndex,bool PublishRoot,
@@ -56,6 +58,8 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     if (!AttachCanonicalCombatEvidence(Candidate,FirstSequence,Event,Error) ||
         (Operation!=TEXT("combat.world_mode_changed") && !AttachAuthoredPhaseRequest(Candidate,FirstSequence,Event,Error)) ||
         !WorldStore->AppendWorldEvent(Event,Error) ||
+        ((Operation==TEXT("combat.world_impact_resolved") || Operation==TEXT("combat.world_clock_advanced")) &&
+         !FOGFactionWarService(*WorldStore).ObservePhysicalCombatReceipt(Event.EventId,Event.WorldTick,Error)) ||
         !FOGCombatVitalityService(*WorldStore).Commit(Before,Candidate.GetState(),ActiveCombatRulerId,Event,Error) ||
         (bCanObserveContact &&
          !OGCombatIntentKnowledge::RecordObservedAction(*WorldStore,Before,ActiveCombatRulerId,*Cause,Event,Error)) ||
@@ -458,9 +462,8 @@ bool UOGGameCoreSubsystem::ValidateOwnedWorldParticipants(const FOGTurnBattleSta
         bool Owned=Unit.UnitEntityId==Ruler;
         if (!Owned)
         {
-            bool Found=false; FOGCharacterManifestationRecord M;
-            if (!WorldStore->TryReadCharacterManifestation(Unit.UnitEntityId,Found,M,Error)) return false;
-            Owned=Found && M.OwningRulerId==Ruler;
+            if (!FOGSovereigntyService(*WorldStore).CanCommandManifestation(Ruler,Unit.UnitEntityId,
+                GetCanonicalWorldTick(),NAME_None,Owned,Error)) return false;
         }
         if (Owned) ++OwnedActive;
     }

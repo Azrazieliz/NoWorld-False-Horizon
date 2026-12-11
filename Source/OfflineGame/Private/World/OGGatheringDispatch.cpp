@@ -1,7 +1,9 @@
 #include "World/OGGatheringDispatch.h"
+#include "World/OGProjectService.h"
 
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "Runtime/OGCanonicalClockRuntime.h"
 #include "Runtime/OGReportService.h"
 #include "Serialization/JsonReader.h"
@@ -12,6 +14,8 @@
 #include "World/OGEcologyHarvest.h"
 #include "World/OGEcologySourceState.h"
 #include "World/OGInventoryStorageService.h"
+#include "World/OGStrategicRuleExecution.h"
+#include "World/OGSovereigntyService.h"
 
 namespace
 {
@@ -149,9 +153,12 @@ bool IsActiveOwned(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntity
     Owned=false;
     FOGCharacterManifestationRecord Copy; bool Found=false;
     if (!Store.TryReadCharacterManifestation(Participant,Found,Copy,Error)) return false;
-    if (!(Found && Copy.ManifestationId==Participant && Copy.OwningRulerId==Ruler &&
+    if (!(Found && Copy.ManifestationId==Participant &&
         Copy.IsLiveLifecycle() && Copy.AcquisitionWorldTick>=0 && Copy.AcquisitionWorldTick<=Tick))
         return true;
+    bool Commandable=false;
+    if (!FOGSovereigntyService(Store).CanCommandManifestation(Ruler,Participant,Tick,NAME_None,Commandable,Error)) return false;
+    if (!Commandable) return true;
     FName Kind;
     FString State;
     int64 Revision=0;
@@ -431,6 +438,13 @@ bool RegisterOrder(IOGWorldStore& Store, FOGCanonicalClockRuntime& Clock, const 
         Error = TEXT("The selected authored Dispatch was not canonically issued.");
         return false;
     }
+    if (Clock.IsResolvingGameplayAction())
+    {
+        FOGCanonicalDueActionRegistration Registration;
+        Registration.ScheduleId = Issued.ScheduleId; Registration.ResolverKey = ResolverKey;
+        Registration.ScopeId = Order.OwnerEntityId;
+        return Clock.StageGameplayDueAction(Registration, Error);
+    }
     return Clock.RegisterDueAction(Issued.ScheduleId, ResolverKey, Order.OwnerEntityId, 0, 0, false, false, Error);
 }
 }
@@ -452,7 +466,7 @@ bool UOGGatheringDispatchDefinition::ValidateDefinition_Implementation(FString& 
 {
     if (!Super::ValidateDefinition_Implementation(Error)) return false;
     if (System!=TEXT("gathering_dispatch") || OriginalSourceReference.TrimStartAndEnd().IsEmpty() ||
-        DisplayName.IsEmpty() || !LocationId.IsValid() || DurationTicks<=0)
+        DisplayName.IsEmpty() || !LocationId.IsValid() || DurationTicks<=0 || ParticipantRecoveryWorldTicks<0)
     { Error=TEXT("Dispatch requires an original source, issuing holding and duration."); return false; }
     if (DispatchType!=EOGDispatchType::Gathering)
     {
@@ -463,6 +477,8 @@ bool UOGGatheringDispatchDefinition::ValidateDefinition_Implementation(FString& 
         }
         return OGDispatchAuthored::Validate(*this,Error);
     }
+    if (!MissionStages.IsEmpty() || !HardConstraintsJson.IsEmpty() || !AbortWhenJson.IsEmpty())
+    { Error = TEXT("Staged mission policies require an authored strategic Dispatch type; Gathering retains its exact extraction policy."); return false; }
     if ((ResourceId.IsValid() || (!EcologySourceId.IsEmpty() && ResourceId.IsEmpty())) &&
         !ResourceName.IsEmpty() && Amount>0 && MinimumPartySize==1 && MaximumPartySize==1) return true;
     Error=TEXT("Gathering dispatch requires original stock, quantity and one participant.");
@@ -480,14 +496,16 @@ bool FOGGatheringDispatch::ReadAssignedParticipants(IOGWorldStore& Store,TSet<FO
     Out.Reset();
     TArray<FOGEntityId> Ids;
     // An existing reservation follows a copy even if its owner changes.
-    if (!Store.ListDispatchIds(FOGEntityId(),true,Ids,Error)) return false;
+    if (!Store.ListDispatchIds(FOGEntityId(),false,Ids,Error)) return false;
     TSet<FOGEntityId> Assigned;
     for (const auto& Id:Ids)
     {
         bool Found=false;
         FOGDispatchRecord Order;
         if (!Store.TryReadDispatch(Id,Found,Order,Error)) return false;
-        if (Found && Order.Status==EOGDispatchStatus::Active)
+        bool Reserves=false;
+        if (Found && !FOGDispatchService::ReadMissionAvailability(Store,Id,Reserves,Error)) return false;
+        if (Found && Reserves)
         {
             if (ClaimsAuthoredDispatchPolicy(Order))
             {
@@ -525,7 +543,8 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
 {
     Out=FOGGatheringDispatchQuote(); Error.Reset();
     if (!Ruler.IsValid() || !Territory.IsValid() || !IsDistinctDispatchParty(Participants) || Tick<0 ||
-        !Definition.ValidateDefinition(Error) || Definition.DurationTicks>MAX_int64-Tick)
+        !Definition.ValidateDefinition(Error) || Definition.DurationTicks>MAX_int64-Tick ||
+        Definition.ParticipantRecoveryWorldTicks>MAX_int64-Tick-Definition.DurationTicks)
     { if (Error.IsEmpty()) Error=TEXT("Select an actual holding and distinct owned copies."); return false; }
     Out.DefinitionId=Definition.DefinitionId; Out.ResourceId=Definition.ResourceId; Out.RulerId=Ruler;
     Out.ParticipantIds=Participants;
@@ -540,6 +559,14 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
     Out.Amount=(bGathering || Definition.bTransferHoldingStock)?Definition.Amount:0;
     Out.Duration=Definition.DurationTicks;
     if (!bGathering && !OGDispatchAuthored::Prepare(Store,Definition,Out,Tick,Error)) return false;
+    if (bGathering && Definition.ParticipantRecoveryWorldTicks > 0)
+    {
+        auto Recovery = MakeShared<FJsonObject>();
+        Recovery->SetStringField(TEXT("origin"), Definition.LocationId.ToString());
+        Recovery->SetStringField(TEXT("recovery_world_ticks_exact"), LexToString(Definition.ParticipantRecoveryWorldTicks));
+        Recovery->SetArrayField(TEXT("mission_stages"), {});
+        Out.AuthoredPlanJson = Serialize(Recovery);
+    }
     if (!Out.bVisible) return true;
     const UOGEcologyHarvestDefinition* EcologyRule = nullptr;
     const bool bPhysicalSource = bGathering && !Definition.EcologySourceId.IsEmpty();
@@ -601,6 +628,11 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
         else if (Assigned.Contains(Participant)) Out.Reason=TEXT("A selected participant already has an active dispatch.");
         else
         {
+            bool ProjectCommitted=false;
+            if (!FOGProjectService::IsAssigneeCommitted(Store,Participant,Tick,
+                Tick+Definition.DurationTicks+Definition.ParticipantRecoveryWorldTicks,
+                FOGEntityId(),ProjectCommitted,Error)) return false;
+            if (ProjectCommitted) { Out.Reason=TEXT("A selected participant has an overlapping specialist assignment."); break; }
             bool bFound=false;
             FOGManifestationManagementMetadataRecord Metadata;
             if (!Store.TryReadManifestationManagementMetadata(Participant,bFound,Metadata,Error)) return false;
@@ -636,6 +668,7 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
     FString Key=Out.DefinitionId.ToString()+TEXT("|")+Out.RulerId.ToString()+TEXT("|")+Out.TerritoryId.ToString()+
         TEXT("|")+Out.LocationId.ToString()+TEXT("|")+Out.ParticipantId.ToString()+TEXT("|")+Out.ResourceId.ToString()+
         TEXT("|")+LexToString(Out.Amount)+TEXT("|")+LexToString(Out.Duration)+TEXT("|")+LexToString(Out.Available);
+    if (bGathering && !Out.AuthoredPlanJson.IsEmpty()) Key += TEXT("|") + Out.AuthoredPlanJson;
     if (bPhysicalSource)
     {
         auto Contract = MakeShared<FJsonObject>();
@@ -674,15 +707,126 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
     return true;
 }
 
+bool FOGGatheringDispatch::SelectParty(const UOGGatheringDispatchDefinition& Definition,
+    const FOGEntityId& Ruler, const FOGEntityId& Territory, int64 Tick,
+    FOGGatheringDispatchQuote& Out, FString& Error) const
+{
+    Out = {}; Error.Reset();
+    if (!Ruler.IsValid() || !Territory.IsValid() || Tick < 0 || !Definition.ValidateDefinition(Error) ||
+        Definition.DurationTicks > MAX_int64 - Tick ||
+        Definition.ParticipantRecoveryWorldTicks > MAX_int64 - Tick - Definition.DurationTicks) return false;
+    TArray<FOGCharacterManifestationRecord> Roster; TSet<FOGEntityId> Assigned;
+    TArray<FOGEntityId> ContractRulers;
+    if (!FOGSovereigntyService(Store).ListContractRulers(Ruler, Tick, NAME_None, ContractRulers, Error) ||
+        !ReadAssignedParticipants(Store, Assigned, Error)) return false;
+    for (const auto& ContractRuler : ContractRulers)
+    {
+        TArray<FOGCharacterManifestationRecord> ContractRoster;
+        if (!Store.ListCharacterManifestationsByOwner(ContractRuler, ContractRoster, Error)) return false;
+        Roster.Append(ContractRoster);
+    }
+    Roster.Sort([](const auto& A, const auto& B) { return A.ManifestationId.ToString() < B.ManifestationId.ToString(); });
+    TArray<FOGEntityId> Available;
+    for (const auto& Copy : Roster)
+    {
+        const auto Participant = Copy.ManifestationId;
+        bool Owned = false, Committed = false, Found = false;
+        if (Assigned.Contains(Participant)) continue;
+        if (!IsActiveOwned(Store, Ruler, Participant, Tick, Owned, Error)) return false;
+        if (!Owned) continue;
+        FOGManifestationManagementMetadataRecord Metadata;
+        if (!Store.TryReadManifestationManagementMetadata(Participant, Found, Metadata, Error)) return false;
+        if (Found && Metadata.bLocked) continue;
+        if (!FOGProjectService::IsAssigneeCommitted(Store, Participant, Tick,
+            Tick + Definition.DurationTicks + Definition.ParticipantRecoveryWorldTicks, {}, Committed, Error)) return false;
+        if (!Committed) Available.Add(Participant);
+    }
+    if (Definition.DispatchType == EOGDispatchType::Gathering)
+    {
+        for (const auto& Participant : Available)
+        {
+            if (!PreviewParty(Definition, Ruler, Territory, {Participant}, Tick, Out, Error)) return false;
+            if (Out.bCanStart) return true;
+        }
+        if (Out.Reason.IsEmpty()) Out.Reason = TEXT("No available participant meets this collection's actual requirements.");
+        return true;
+    }
+    TArray<int32> Required;
+    Required.Add(Definition.MinimumPartySize);
+    const bool NeedsSkill = !Definition.RequiredParticipantSkillId.IsEmpty();
+    if (NeedsSkill) Required.Add(Definition.MinimumQualifiedParticipants);
+    TArray<const FOGAuthoredDispatchObjective*> Objectives;
+    for (const auto& Objective : Definition.Objectives)
+        if (Objective.bMandatory && !Objective.ParticipantRequirementJson.IsEmpty())
+        { Objectives.Add(&Objective); Required.Add(Objective.MinimumQualifiedParticipants); }
+    TArray<TArray<int32>> Coverage;
+    FOGStrategicRuleContext Context;
+    Context.TargetId = Definition.TargetLocationId; Context.LocationId = Definition.TargetLocationId; Context.WorldTick = Tick;
+    for (const auto& Participant : Available)
+    {
+        TArray<int32> Axes; Axes.Add(1);
+        if (NeedsSkill)
+        {
+            TArray<FOGEntitySkillRecord> Skills; bool Skilled = false;
+            if (!Store.ListEntitySkills(Participant, Skills, Error)) return false;
+            const auto* Skill = Skills.FindByPredicate([&](const auto& Row)
+                { return Row.OwnerEntityId == Participant && Row.SkillId == Definition.RequiredParticipantSkillId; });
+            if (Skill && !FOGCharacterProgressionService(Store).ReadSkillStateAt(*Skill,
+                Definition.RequiredParticipantSkillState, Tick, Skilled, Error)) return false;
+            Axes.Add(Skilled ? 1 : 0);
+        }
+        Context.ActorId = Participant;
+        for (const auto* Objective : Objectives)
+        {
+            bool Qualified = false;
+            if (!FOGStrategicRuleExecution::Evaluate(Store, Objective->ParticipantRequirementJson, Context, Qualified, Error)) return false;
+            Axes.Add(Qualified ? 1 : 0);
+        }
+        Coverage.Add(MoveTemp(Axes));
+    }
+    TArray<TArray<int32>> Remaining;
+    Remaining.SetNum(Available.Num() + 1);
+    Remaining.Last().Init(0, Required.Num());
+    for (int32 Index = Available.Num() - 1; Index >= 0; --Index)
+    {
+        Remaining[Index] = Remaining[Index + 1];
+        for (int32 Axis = 0; Axis < Required.Num(); ++Axis) Remaining[Index][Axis] += Coverage[Index][Axis];
+    }
+    TArray<int32> Counts; Counts.Init(0, Required.Num());
+    TArray<FOGEntityId> Selected;
+    // Exact feasibility with suffix pruning avoids a heuristic power score.
+    // All bounds come from the installed mission and the real available roster.
+    TFunction<bool(int32, int32)> Search = [&](int32 Index, int32 Slots)
+    {
+        if (Available.Num() - Index < Slots) return false;
+        for (int32 Axis = 0; Axis < Required.Num(); ++Axis)
+            if (Counts[Axis] + FMath::Min(Slots, Remaining[Index][Axis]) < Required[Axis]) return false;
+        if (Slots == 0) return true;
+        if (Index >= Available.Num()) return false;
+        Selected.Add(Available[Index]);
+        for (int32 Axis = 0; Axis < Required.Num(); ++Axis) Counts[Axis] += Coverage[Index][Axis];
+        if (Search(Index + 1, Slots - 1)) return true;
+        Selected.Pop();
+        for (int32 Axis = 0; Axis < Required.Num(); ++Axis) Counts[Axis] -= Coverage[Index][Axis];
+        return Search(Index + 1, Slots);
+    };
+    for (int32 Size = Definition.MinimumPartySize; Size <= FMath::Min(Definition.MaximumPartySize, Available.Num()); ++Size)
+        if (Search(0, Size)) return PreviewParty(Definition, Ruler, Territory, Selected, Tick, Out, Error);
+    Out.Reason = TEXT("The available roster cannot satisfy the mandatory mission capabilities within its authored party size.");
+    return true;
+}
+
 bool FOGGatheringDispatch::Start(const FOGGatheringDispatchQuote& Quote,const FOGEntityId& Request,
     FOGCanonicalClockRuntime& Clock,FString& Error)
 {
     Error.Reset();
     if (!IsInGameThread() || !Request.IsValid() || Quote.Token.IsEmpty())
     { Error=TEXT("Review a gathering dispatch before starting it."); return false; }
-    const int64 Tick=Clock.GetCanonicalWorldTick();
-    if (!Clock.IsBoundToStore(Store) || Tick < 0 || !Store.IsOpen() || Store.IsWriteTransactionActive())
-    { Error = TEXT("Dispatch issuance requires its exact live World clock and an independent transaction boundary."); return false; }
+    const int64 Tick=Clock.GetGameplayObservationTick();
+    const bool bNestedExecution = Store.IsWriteTransactionActive();
+    if (!Clock.IsBoundToStore(Store) || Tick < 0 || !Store.IsOpen() ||
+        (bNestedExecution && !Clock.IsResolvingGameplayAction()))
+    { Error = TEXT("Dispatch issuance requires its exact live World clock or its owning canonical gameplay transaction."); return false; }
     if (!Store.BeginTransaction(Error)) return false;
     auto Rollback=[&](){FString Ignored; Store.RollbackTransaction(Ignored); return false;};
 
@@ -713,6 +857,7 @@ bool FOGGatheringDispatch::Start(const FOGGatheringDispatchQuote& Quote,const FO
     Plan->SetStringField(TEXT("resource_id"),Fresh.ResourceId.ToString()); Plan->SetStringField(TEXT("amount_exact"),LexToString(Fresh.Amount));
     Plan->SetStringField(TEXT("territory_id"),Fresh.TerritoryId.ToString()); Plan->SetStringField(TEXT("name"),Fresh.Name);
     Plan->SetStringField(TEXT("resource_name"),Fresh.ResourceName);
+    if (!Fresh.AuthoredPlanJson.IsEmpty()) Plan->SetStringField(TEXT("authored_plan"), Fresh.AuthoredPlanJson);
     const bool bGathering=Fresh.Type==EOGDispatchType::Gathering;
     if (bGathering)
     {
@@ -733,6 +878,12 @@ bool FOGGatheringDispatch::Start(const FOGGatheringDispatchQuote& Quote,const FO
     if (!FOGDispatchService(Store).StartDispatchWithAuthority(Fresh.RulerId,Fresh.TargetLocationId,Fresh.Type,
         Fresh.ParticipantIds,Tick,Due,Fresh.Risk,Fresh.RiskTolerance,Serialize(Plan),Fresh.Objectives,
         Fresh.Constraints,Seed,true,DispatchId,Error)) return Rollback();
+    if (!Fresh.AuthoredPlanJson.IsEmpty())
+    {
+        FOGDispatchRecord Issued; bool HasIssued=false;
+        if (!Store.TryReadDispatch(DispatchId,HasIssued,Issued,Error) || !HasIssued ||
+            !FOGDispatchService(Store).InitializeMissionExecution(Issued,Fresh.AuthoredPlanJson,Error)) return Rollback();
+    }
 
     auto Provenance=MakeShared<FJsonObject>();
     Provenance->SetStringField(TEXT("audit_reason"),TEXT("Resolve the authored dispatch at its saved deadline."));
@@ -769,7 +920,9 @@ bool FOGGatheringDispatch::Start(const FOGGatheringDispatchQuote& Quote,const FO
     // A visible, reserved Dispatch must also be runnable in this session.
     // The canonical clock publishes its registry with the originating World write.
     if (!Store.AppendWorldEvent(Event,Error) ||
-        !Clock.CommitTransactionWithDueActions({Deadline.ScheduleId},ResolverKey,Fresh.RulerId,Error))
+        !(bNestedExecution ?
+            Clock.CommitNestedTransactionWithDueActions({Deadline.ScheduleId},ResolverKey,Fresh.RulerId,Error) :
+            Clock.CommitTransactionWithDueActions({Deadline.ScheduleId},ResolverKey,Fresh.RulerId,Error)))
         return Rollback();
     return true;
 }
@@ -989,6 +1142,7 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
     Receipt.PayloadJson=Settled.ResultJson; Receipt.bChronicleEligible=true;
     FOGEntityId Report;
     if (!Store.AppendWorldEvent(Receipt,Error) ||
+        !FOGDispatchService(Store).BeginParticipantRecovery(Settled,Tick,Receipt.EventId,Error) ||
         (KnowledgeFact.IsSet() && !Store.UpsertKnowledgeFact(KnowledgeFact.GetValue(),Error)) ||
         (LocationDiscovery.IsSet() && !FOGSharedWorldStateService(Store).RecordLocationDiscovery(
             Order.OwnerEntityId,Order.TargetEntityId,LocationDiscovery.GetValue(),Tick,Error,Receipt.EventId)) ||

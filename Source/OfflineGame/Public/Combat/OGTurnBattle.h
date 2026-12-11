@@ -455,6 +455,10 @@ private:
         TMap<FString,int32>* RootActivations=nullptr, const FOGContentId& AcceptedVersion=FOGContentId());
     void RecordNativeCompletedSkill(const FOGResolvedCombatAction& Action,int64 Sequence,const FOGContentId& AcceptedVersion);
     TMap<FOGContentId,FOGNativeEffectDefinition> NativeEffectDefinitions;
+    /** Derived from canonical Domain authority at the owning action boundary, rebuilt on recovery. */
+    friend class FOGDomainPowerExecution;
+    TMap<FOGEntityId,TArray<FOGNativeEffectModifier>> DomainStatProjections;
+    FString DomainProjectionEvidenceJson;
     static bool IsNativeEffectExclusivelyOwned(const FOGNativeEffectDefinition& Definition,
         const FOGNativeEffectInstance& Effect,const FOGEntityId& Owner);
     bool ExecuteNativeEffects(const FOGResolvedCombatAction& Action,bool BeforePackets,FOGDeterministicRng& Rng,FString& Error,uint8 Scope=0);
@@ -479,6 +483,8 @@ private:
         const FOGCombatUnitState* Source,const FOGCombatUnitState& Target,FOGCombatStats& Defender,
         FNativeWideRates& DefenderRates,FOGLargeNumber& Amount,FString& Error) const;
     FOGCombatStats GetNativeEffectiveStatsWithRates(const FOGEntityId& UnitId,FNativeWideRates& Rates) const;
+    FOGCombatStats ProjectNativeStatsWithRates(const FOGCombatUnitState& Unit,
+        const TArray<FOGNativeEffectModifier>* ContextualModifiers,FNativeWideRates& Rates) const;
     bool NativeEffectActionDelay(const FOGCombatUnitState& Source,int64 Delay,int64& OutDelay,FString& Error) const;
     bool bRequireNativeExecutors=false;
     bool TryAdvanceNativeAbilityRevision();

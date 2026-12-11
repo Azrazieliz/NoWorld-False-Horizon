@@ -47,6 +47,10 @@ bool FOGWorldDirectorService::ValidateJsonObject(
     }
 
     return true;
+}
+
+namespace
+{
 bool ReadAuthoredResolver(const FString& DecisionJson,TSharedPtr<FJsonObject>& Provenance,
     FName& Resolver,FString& Error)
 {

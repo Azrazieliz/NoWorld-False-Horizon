@@ -12,6 +12,9 @@
 #include "World/OGWorldSimulationReceiver.h"
 #include "World/OGGatheringDispatch.h"
 #include "World/OGStartingRegionPresentation.h"
+#include "World/OGDomainPowerExecution.h"
+#include "World/OGFactionWarService.h"
+#include "World/OGSovereigntyService.h"
 
 #include "Combat/OGNativeCombatPassive.h"
 #include "Combat/OGCombatVitalityService.h"
@@ -303,6 +306,12 @@ bool UOGGameCoreSubsystem::InitializeCanonicalClock(FString& OutError)
     StrategicRuntime->RegisterClockResolvers(*CanonicalClock);
     if (!StrategicRuntime->RestoreProjectDeadlines(*CanonicalClock,OutError) ||
         !FOGGatheringDispatch::AttachClock(*WorldStore,*CanonicalClock,OutError))
+    {
+        ReleaseCanonicalRuntime();
+        return false;
+    }
+    WorldStrategicRuntime=MakeUnique<FOGWorldStrategicRuntime>(*WorldStore,*CanonicalClock,OptionalPackageHost.Get());
+    if (!WorldStrategicRuntime->Attach(OutError))
     {
         ReleaseCanonicalRuntime();
         return false;
@@ -599,6 +608,7 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
     TurnInspectionBattleId = FOGEntityId();
     PlayerTurnAutoBattleId=FOGEntityId();
     ActiveCombatRulerId = FOGEntityId();
+    WorldStrategicRuntime.Reset();
     // The release remains pending if any residency cannot be retired. Do not
     // resume the clock or expose a partially torn-down runtime in that state.
     if (OptionalPackageHost)
@@ -651,6 +661,11 @@ bool UOGGameCoreSubsystem::PumpCanonicalClock(FString& OutError)
     // Retry pending publication before any new due simulation, even when
     // gameplay readiness is withheld after a failed catch-up.
     PublishReleasedDefinitionPackages();
+    if (WorldStrategicRuntime && !WorldStrategicRuntime->Refresh(OutError))
+    {
+        bCoreReady=false;
+        return false;
+    }
     // Interaction action pacing and suspension of 3D presentation are not game pause.
     CanonicalClock->SetPaused(GetWorld() && GetWorld()->IsPaused());
     if (bCanonicalClockNeedsCatchup)
@@ -668,6 +683,23 @@ bool UOGGameCoreSubsystem::PumpCanonicalClock(FString& OutError)
     // A prior due root may have committed even if a later one failed.
     PublishReleasedDefinitionPackages();
     return bCoreReady;
+}
+
+bool UOGGameCoreSubsystem::ExecuteWorldStrategicCommand(const FOGWorldStrategicCommand& Command,
+    FOGWorldStrategicCommandResult& OutResult,FString& OutError)
+{
+    OutResult={}; OutError.Reset();
+    if (!IsInGameThread() || bReleasingCanonicalRuntime || bSubmittingNativeAction ||
+        !WorldStore || !WorldStore->IsOpen() || WorldStore->IsWriteTransactionActive() || !WorldStrategicRuntime)
+    { OutError=TEXT("Strategic commands require the ready native World session."); return false; }
+    const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    if (!Session || !Session->IsBoundToStoredRuler() || !Session->BoundRulerId.IsValid())
+    { OutError=TEXT("A stored Ruler must own the strategic command."); return false; }
+    const auto Ruler=Session->BoundRulerId;
+    if (!PumpCanonicalClock(OutError) || !WorldStrategicRuntime ||
+        !WorldStrategicRuntime->Execute(Ruler,Command,OutResult,OutError)) return false;
+    FlushCommittedWorldEvents();
+    return true;
 }
 
 bool UOGGameCoreSubsystem::FlushCanonicalClockBoundary(FString& OutError)
@@ -1512,7 +1544,13 @@ bool UOGGameCoreSubsystem::TryIsPlayerBattleParticipant(
     if (!WorldStore->TryReadCharacterManifestation(UnitId,Found,Record,Error)) return false;
     // Even an incompatible or inactive owned copy must never be treated as
     // an independent NPC merely because its kit cannot be loaded.
-    bOwned=Found && Record.OwningRulerId==ActiveCombatRulerId;
+    if (Found)
+    {
+        TArray<FOGEntityId> ContractRulers;
+        if (!FOGSovereigntyService(*WorldStore).ListContractRulers(ActiveCombatRulerId,GetCanonicalWorldTick(),
+            NAME_None,ContractRulers,Error)) return false;
+        bOwned=ContractRulers.Contains(Record.OwningRulerId);
+    }
     return true;
 }
 
@@ -1554,7 +1592,9 @@ bool UOGGameCoreSubsystem::ReadOwnedCharacterSkills(
     { OutError=TEXT("Owned kit requires the actual canonical Manifestation entity."); return false; }
     FOGCharacterManifestationRecord Record;
     if (!Store->TryReadCharacterManifestation(ManifestationId,Found,Record,OutError)) return false;
-    if (!Found || Record.ManifestationId!=ManifestationId || Record.OwningRulerId!=RulerId ||
+    bool CommandAllowed=false;
+    if (!FOGSovereigntyService(*Store).CanCommandManifestation(RulerId,ManifestationId,Tick,NAME_None,CommandAllowed,OutError)) return false;
+    if (!Found || Record.ManifestationId!=ManifestationId || !CommandAllowed ||
         !Record.IdentityId.IsValid() || !Record.ActiveVersionId.IsValid() || !Record.IsLiveLifecycle() ||
         Record.AcquisitionWorldTick<0 || Record.AcquisitionWorldTick>Tick)
     { OutError=TEXT("Manifestation is not active and acquired by this Ruler at the current tick."); return false; }
@@ -1655,6 +1695,8 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
         MoveTemp(NativeConditions),MoveTemp(IdentityContext),
         MoveTemp(RankResolver),NativePassives,OutError))
         return false;
+    if (!FOGDomainPowerExecution::ApplyCombatProjection(*WorldStore,*Candidate,AdmissionWorldTick,
+        GetOptionalPackageHost(),OutError,RulerId)) return false;
     Candidate->BindSourceCapabilities(MakeCanonicalCombatCapabilityResolver());
     Candidate->CanonicalOperations=MakeCanonicalCombatOperationExecutor();
     Candidate->RequireNativeActionExecutors(true);
@@ -2042,6 +2084,7 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
     if (!AttachCanonicalCombatEvidence(Candidate,FirstSequence,ActionEvent,OutError) ||
         !AttachAuthoredPhaseRequest(Candidate,FirstSequence,ActionEvent,OutError) ||
         !WorldStore->AppendWorldEvent(ActionEvent,OutError) ||
+        !FOGFactionWarService(*WorldStore).ObservePhysicalCombatReceipt(ActionEvent.EventId,WorldTick,OutError) ||
         !FOGCombatVitalityService(*WorldStore).Commit(Before,Candidate.GetState(),ActiveCombatRulerId,ActionEvent,OutError) ||
         !OGCombatIntentKnowledge::RecordObservedAction(*WorldStore, Before, ActiveCombatRulerId, CompleteAction, ActionEvent, OutError) ||
         (Candidate.GetState().Status==EOGTurnBattleStatus::Completed &&

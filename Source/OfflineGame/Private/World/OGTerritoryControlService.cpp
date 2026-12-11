@@ -3,6 +3,7 @@
 
 #include "Events/OGWorldEvent.h"
 #include "Misc/ScopeExit.h"
+#include "OGSovereigntyJson.h"
 
 namespace
 {
@@ -72,8 +73,19 @@ bool FOGTerritoryControlService::EvaluateEffectiveControl(
         }
     }
 
-    OutResult.bContested =
-        OutResult.EffectiveRulerIds.Num() > 1;
+    FString JointIdentity;
+    bool bSharedSovereignty=true;
+    for (const auto& Claim:Claims)
+    {
+        if (!IsEffectiveState(Claim.ControlState) || !CurrentClaimCanProveAt(Claim,WorldTick)) continue;
+        TSharedPtr<FJsonObject> State; FString Joint,Ignored;
+        if (!OGSovereigntyJson::Read(Claim.StateJson,State,Ignored) ||
+            !State->TryGetStringField(TEXT("co_sovereignty_id"),Joint) || Joint.IsEmpty())
+        { bSharedSovereignty=false; break; }
+        if (JointIdentity.IsEmpty()) JointIdentity=Joint;
+        else if (JointIdentity!=Joint) { bSharedSovereignty=false; break; }
+    }
+    OutResult.bContested=OutResult.EffectiveRulerIds.Num()>1 && !bSharedSovereignty;
     return true;
 }
 
@@ -425,13 +437,27 @@ bool FOGTerritoryControlService::HasSecuredControlAtLocation(
     TArray<FOGTerritoryClaimRecord> Claims;
     if (!ListActiveClaimsForLocation(LocationId, Claims, OutError, WorldTick)) return false;
     bool bHasOwnedClaim = false;
+    TSet<FString> JointSovereignties;
+    for (const auto& Claim:Claims)
+    {
+        if (Claim.RulerId!=RulerId || !IsEffectiveState(Claim.ControlState) || !CurrentClaimCanProveAt(Claim,WorldTick)) continue;
+        TSharedPtr<FJsonObject> State; FString Joint,Ignored;
+        if (OGSovereigntyJson::Read(Claim.StateJson,State,Ignored) && State->TryGetStringField(TEXT("co_sovereignty_id"),Joint) && !Joint.IsEmpty())
+            JointSovereignties.Add(Joint);
+    }
     for (const FOGTerritoryClaimRecord& Claim : Claims)
     {
         if (!IsEffectiveState(Claim.ControlState) || !CurrentClaimCanProveAt(Claim, WorldTick))
             continue;
         // A different Territory membership does not make a rival's control
         // irrelevant to the exact place where this action will take effect.
-        if (Claim.RulerId != RulerId) return true;
+        if (Claim.RulerId != RulerId)
+        {
+            TSharedPtr<FJsonObject> State; FString Joint,Ignored;
+            if (!OGSovereigntyJson::Read(Claim.StateJson,State,Ignored) || !State->TryGetStringField(TEXT("co_sovereignty_id"),Joint) ||
+                !JointSovereignties.Contains(Joint)) return true;
+            continue;
+        }
         if (!RequiredTerritoryId.IsValid() || Claim.TerritoryId == RequiredTerritoryId)
             bHasOwnedClaim = true;
     }
@@ -462,11 +488,15 @@ bool FOGTerritoryControlService::FindUniqueEffectiveTerritoryAtLocation(
     {
         if (!IsEffectiveState(Claim.ControlState) || !CurrentClaimCanProveAt(Claim, WorldTick))
             continue;
-        if (Effective) return true; // Multiple live claims do not prove a unique return.
+        if (Claim.RulerId!=RulerId) continue;
+        if (Effective && Effective->TerritoryId!=Claim.TerritoryId) return true;
         Effective = &Claim;
     }
     if (Effective && Effective->RulerId == RulerId)
     {
+        bool Secured=false;
+        if (!HasSecuredControlAtLocation(LocationId,RulerId,Effective->TerritoryId,WorldTick,Secured,OutError)) return false;
+        if (!Secured) return true;
         bool bUnproven = false;
         if (!Store.HasUnprovenLocationClaimState(LocationId, WorldTick, FOGEntityId(), FOGEntityId(),
                 false, bUnproven, OutError)) return false;
@@ -507,6 +537,10 @@ bool FOGTerritoryControlService::FindPreferredEffectiveTerritoryForRuler(
     bool bBestMain = false;
     int64 BestStart = 0;
     FString BestId;
+    bool bMainStateFound=false; TSharedPtr<FJsonObject> MainState; FOGEntityId AuthoredMain;
+    if (!OGSovereigntyJson::Load(Store,OGSovereigntyJson::StableId(TEXT("ruler_sovereignty_runtime"),RulerId.ToString()),
+        TEXT("ruler_sovereignty_runtime"),bMainStateFound,MainState,OutError) ||
+        !OGSovereigntyJson::Id(MainState,TEXT("main_territory_id"),AuthoredMain,false)) return false;
 
     for (const FOGTerritoryClaimRecord& Claim :
          Claims)
@@ -536,12 +570,13 @@ bool FOGTerritoryControlService::FindPreferredEffectiveTerritoryForRuler(
 
         const FString CandidateId =
             Claim.TerritoryId.ToString();
+        const bool bCandidateMain=AuthoredMain.IsValid()?Claim.TerritoryId==AuthoredMain:Territory.bMainTerritory;
 
         const bool bBetter =
             !bHaveBest ||
-            (Territory.bMainTerritory &&
+            (bCandidateMain &&
              !bBestMain) ||
-            (Territory.bMainTerritory ==
+            (bCandidateMain ==
                  bBestMain &&
              (Claim.ClaimStartWorldTick <
                   BestStart ||
@@ -555,7 +590,7 @@ bool FOGTerritoryControlService::FindPreferredEffectiveTerritoryForRuler(
         {
             bHaveBest = true;
             bBestMain =
-                Territory.bMainTerritory;
+                bCandidateMain;
             BestStart =
                 Claim.ClaimStartWorldTick;
             BestId =
@@ -656,9 +691,13 @@ bool FOGTerritoryControlService::AnchorManifestation(
         if (!FindUniqueEffectiveTerritoryAtLocation(*PhysicalLocationId, RulerId, WorldTick, OutTerritoryId, OutError))
             return false;
     }
-    else if (!FindPreferredEffectiveTerritoryForRuler(RulerId, WorldTick, OutTerritoryId, OutError))
+    else
     {
-        return false;
+        FOGWorldPresenceRecord Presence;
+        if (!Store.TryReadWorldPresence(RulerId,bFound,Presence,OutError)) return false;
+        if (!bFound || !Presence.LocationId.IsValid() || Presence.UpdatedWorldTick>WorldTick)
+        { OutError=TEXT("First World Mode anchoring requires the owning Ruler's actual physical return."); return false; }
+        if (!FindUniqueEffectiveTerritoryAtLocation(Presence.LocationId,RulerId,WorldTick,OutTerritoryId,OutError)) return false;
     }
 
     if (!OutTerritoryId.IsValid())

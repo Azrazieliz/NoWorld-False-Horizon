@@ -4,6 +4,7 @@
 #include "Persistence/OGWorldStore.h"
 #include "World/OGDispatchFactionWarRecords.h"
 #include "World/OGStrategyExpansionRecords.h"
+#include "World/OGMilitaryExecutionDefinition.h"
 
 class OFFLINEGAME_API FOGFactionWarService
 {
@@ -112,6 +113,26 @@ public:
         FName Reason,
         int64 WorldTick,
         FString& OutError);
+
+    /** Constitutes aggregate forces from actual resources and installed capability definitions. */
+    bool ConstituteArmy(const FOGEntityId& IssuerId,const FOGEntityId& FactionId,
+        const FOGEntityId& LocationId,const FOGContentId& DefinitionId,int64 Headcount,
+        const TArray<FOGEntityId>& Commanders,int64 WorldTick,FOGEntityId& OutArmyId,FString& OutError);
+
+    bool StartMilitaryOperation(const FOGMilitaryOperationRequest& Request,int64 WorldTick,
+        FOGEntityId& OutOperationId,int64& OutDueWorldTick,FString& OutError);
+    bool StartPendingMilitaryOrder(const FOGEntityId& OrderId,int64 WorldTick,
+        FOGEntityId& OutOperationId,int64& OutDueWorldTick,FString& OutError);
+    bool ObservePhysicalCombatReceipt(const FOGEntityId& ReceiptId,int64 WorldTick,FString& OutError);
+    bool RefreshMilitaryDeadline(const FOGEntityId& OperationId,int64 WorldTick,FString& OutError);
+    /** Invoked by the existing canonical Director/clock. Negative NextDue means terminal. */
+    bool AdvanceMilitaryOperation(const FOGEntityId& OperationId,int64 WorldTick,bool bOffline,
+        int64& OutNextDueWorldTick,FString& OutOutcomeJson,FString& OutError);
+
+    /** Update fronts through a recorded physical/strategic outcome, retaining history. */
+    bool EvolveFront(const FOGEntityId& FrontId,const FOGEntityId& CauseEventId,
+        const FOGEntityId& LocationId,const FOGEntityId& RealityId,FName State,
+        int64 WorldTick,FString& OutError);
 
 private:
     static void CanonicalizeAlliancePair(

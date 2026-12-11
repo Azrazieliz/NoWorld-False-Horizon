@@ -5,6 +5,8 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "World/OGSharedWorldStateService.h"
+#include "World/OGStrategicRuleExecution.h"
+#include "World/OGStrategicOutcomeScope.h"
 
 namespace
 {
@@ -147,7 +149,47 @@ bool EvaluateDispatchObjectives(IOGWorldStore& Store,const FOGDispatchRecord& Or
         const bool bHasRequiredEvidence=RequiredEvent.IsNone() || Evidence.IsValid();
         if (bHasRequiredEvidence && bNeedsAccess && !Accessible.IsSet())
             return DispatchError(Error,TEXT("Newer target geometry cannot establish accessibility at the Dispatch deadline."));
-        const bool bMet=bHasRequiredEvidence && (!bNeedsAccess || Accessible.Get(false));
+        bool bMet=bHasRequiredEvidence && (!bNeedsAccess || Accessible.Get(false));
+        FOGStrategicRuleContext Execution;
+        Execution.ActorId=Order.OwnerEntityId; Execution.SubjectId=Order.DispatchId;
+        Execution.TargetId=Order.TargetEntityId; Execution.LocationId=Order.TargetEntityId;
+        Execution.WorldTick=Order.ResolveWorldTick;
+        FString Predicate,StageId,ParticipantRequirement;
+        if (Spec->TryGetStringField(TEXT("completion_predicate"),Predicate) && !Predicate.IsEmpty())
+        {
+            bool Condition=false;
+            if (!FOGStrategicRuleExecution::Evaluate(Store,Predicate,Execution,Condition,Error)) return false;
+            bMet &= Condition;
+        }
+        if (Spec->TryGetStringField(TEXT("completion_stage_id"),StageId) && !StageId.IsEmpty())
+        {
+            bool Found=false; FName Kind; FString StateJson; int64 Revision=0;
+            TSharedPtr<FJsonObject> State;
+            const TSharedPtr<FJsonObject>* Mission=nullptr;
+            const TSharedPtr<FJsonObject>* OutcomesById=nullptr;
+            const TSharedPtr<FJsonObject>* Stage=nullptr;
+            bool Completed=false;
+            if (!Store.TryReadEntity(Order.DispatchId,Found,Kind,StateJson,Revision,Error)) return false;
+            if (Found && ReadDispatchObject(StateJson,State) &&
+                State->TryGetObjectField(TEXT("mission_execution"),Mission) && Mission &&
+                (*Mission)->TryGetObjectField(TEXT("stage_outcomes"),OutcomesById) && OutcomesById &&
+                (*OutcomesById)->TryGetObjectField(StageId,Stage) && Stage)
+                (*Stage)->TryGetBoolField(TEXT("completed"),Completed);
+            bMet &= Completed;
+        }
+        if (Spec->TryGetStringField(TEXT("participant_requirement"),ParticipantRequirement) && !ParticipantRequirement.IsEmpty())
+        {
+            int32 Minimum=0,Qualified=0;
+            if (!Spec->TryGetNumberField(TEXT("minimum_qualified"),Minimum) || Minimum<=0) return false;
+            for (const auto& Participant:Order.ParticipantEntityIds)
+            {
+                Execution.ActorId=Participant;
+                bool Capable=false;
+                if (!FOGStrategicRuleExecution::Evaluate(Store,ParticipantRequirement,Execution,Capable,Error)) return false;
+                if (Capable) ++Qualified;
+            }
+            bMet &= Qualified>=Minimum;
+        }
         AllMet &= bMet;
         auto Result=MakeShared<FJsonObject>();
         Result->SetStringField(TEXT("objective_id"),Objective.ObjectiveId.Value);
@@ -165,7 +207,7 @@ bool OGDispatchAuthored::Validate(const UOGGatheringDispatchDefinition& D,FStrin
 {
     const bool bSupported=D.DispatchType==EOGDispatchType::Exploration ||
         D.DispatchType==EOGDispatchType::Reconnaissance || D.DispatchType==EOGDispatchType::Espionage ||
-        D.DispatchType==EOGDispatchType::Support;
+        D.DispatchType==EOGDispatchType::Support || D.DispatchType==EOGDispatchType::Other;
     if (!bSupported || !D.TargetLocationId.IsValid() || D.Briefing.IsEmpty() ||
         D.RiskDescription.IsEmpty() || D.SuccessSummary.IsEmpty() || D.RiskBps<0 || D.RiskBps>10000 ||
         D.RiskToleranceBps<0 || D.RiskToleranceBps>10000 ||
@@ -182,16 +224,57 @@ bool OGDispatchAuthored::Validate(const UOGGatheringDispatchDefinition& D,FStrin
         D.KnowledgeBeliefState,D.KnowledgeConfidenceBps))
         return DispatchError(Error,TEXT("Dispatch knowledge needs its own fact key, authored summary, belief and confidence."));
 
+    if (D.ParticipantRecoveryWorldTicks<0 ||
+        (!D.HardConstraintsJson.IsEmpty() && !FOGStrategicRuleExecution::ValidatePredicate(D.HardConstraintsJson,Error)) ||
+        (!D.AbortWhenJson.IsEmpty() && !FOGStrategicRuleExecution::ValidatePredicate(D.AbortWhenJson,Error))) return false;
     TSet<FOGContentId> Ids;
     bool bMandatory=false;
     for (const auto& Objective:D.Objectives)
     {
         if (!Objective.ObjectiveId.IsValid() || Objective.DisplayName.IsEmpty() || Ids.Contains(Objective.ObjectiveId) ||
-            (!Objective.bRequireAccessibleTarget && Objective.TargetEventType.IsNone()))
+            (!Objective.bRequireAccessibleTarget && Objective.TargetEventType.IsNone() &&
+                Objective.CompletionPredicateJson.IsEmpty() && !Objective.CompletionStageId.IsValid()))
             return DispatchError(Error,TEXT("Dispatch objectives need distinct IDs and a canonical target predicate."));
         Ids.Add(Objective.ObjectiveId);
         bMandatory |= Objective.bMandatory;
+        if ((!Objective.CompletionPredicateJson.IsEmpty() &&
+                !FOGStrategicRuleExecution::ValidatePredicate(Objective.CompletionPredicateJson,Error)) ||
+            (!Objective.ParticipantRequirementJson.IsEmpty() &&
+                (!FOGStrategicRuleExecution::ValidatePredicate(Objective.ParticipantRequirementJson,Error) ||
+                 Objective.MinimumQualifiedParticipants<=0 || Objective.MinimumQualifiedParticipants>D.MaximumPartySize))) return false;
     }
+    TSet<FOGContentId> Stages;
+    for (const auto& Stage:D.MissionStages)
+    {
+        const auto* Objective=D.Objectives.FindByPredicate([&](const auto& O){return O.ObjectiveId==Stage.ObjectiveId;});
+        if (!Stage.StageId.IsValid() || Stages.Contains(Stage.StageId) || !Objective ||
+            Stage.OffsetWorldTicks<=0 || Stage.OffsetWorldTicks>=D.DurationTicks || Stage.RiskBps < -1 || Stage.RiskBps>10000 ||
+            !FOGStrategicRuleExecution::ValidatePredicate(Stage.RequirementsJson,Error) ||
+            (!Stage.AbortWhenJson.IsEmpty() && !FOGStrategicRuleExecution::ValidatePredicate(Stage.AbortWhenJson,Error)) ||
+            (!Objective->bMandatory && !FOGStrategicRuleExecution::ValidatePredicate(Stage.CompatibleWithPrimaryWhenJson,Error)))
+            return DispatchError(Error,TEXT("Mission stages require actual objectives, canonical requirements and dates before final resolution."));
+        Stages.Add(Stage.StageId);
+        bool TerritorialLoss=false,FacilityLoss=false;
+        if (!FOGStrategicOutcomeScope::HasDestructiveOutcome(Stage.TerritorialOutcomesJson,TerritorialLoss,Error) ||
+            !FOGStrategicOutcomeScope::HasDestructiveOutcome(Stage.FacilityOutcomesJson,FacilityLoss,Error) ||
+            Stage.RequestedIrreversibleLossBps<0 || Stage.RequestedIrreversibleLossBps>10000 ||
+            Stage.MaximumOfflineLossBps<0 || Stage.MaximumOfflineLossBps>10000 ||
+            ((TerritorialLoss || FacilityLoss) && Stage.RequestedIrreversibleLossBps==0))
+            return DispatchError(Error,TEXT("Destructive mission stages require their authored consequence governor assessment."));
+        for (const auto& Transfer:Stage.ResourceTransfers)
+            if (Transfer.SourceBinding.IsNone() || Transfer.DestinationBinding.IsNone() ||
+                !Transfer.ResourceId.IsValid() || Transfer.Amount<=0 || Transfer.SourceBinding==Transfer.DestinationBinding)
+                return DispatchError(Error,TEXT("Dispatch resource movement requires distinct real stores and a positive authored amount."));
+        for (const auto* Text:{&Stage.TerritorialOutcomesJson,&Stage.FacilityOutcomesJson})
+        {
+            TArray<TSharedPtr<FJsonValue>> Rows;
+            if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(*Text),Rows))
+                return DispatchError(Error,TEXT("Mission consequences must be authored consequence arrays."));
+        }
+    }
+    for (const auto& Objective:D.Objectives)
+        if (Objective.CompletionStageId.IsValid() && !Stages.Contains(Objective.CompletionStageId))
+            return DispatchError(Error,TEXT("An objective references a missing executed mission stage."));
     return bMandatory || DispatchError(Error,TEXT("Dispatch needs an authored mandatory objective."));
 }
 
@@ -253,6 +336,41 @@ bool OGDispatchAuthored::Prepare(IOGWorldStore& Store,const UOGGatheringDispatch
     Plan->SetStringField(TEXT("knowledge_summary"),D.KnowledgeSummary.ToString());
     Plan->SetStringField(TEXT("knowledge_belief"),D.KnowledgeBeliefState.ToString());
     Plan->SetNumberField(TEXT("knowledge_confidence"),D.KnowledgeConfidenceBps);
+    Plan->SetStringField(TEXT("hard_constraints_json"),D.HardConstraintsJson);
+    Plan->SetStringField(TEXT("abort_when_json"),D.AbortWhenJson);
+    Plan->SetStringField(TEXT("recovery_world_ticks_exact"),LexToString(D.ParticipantRecoveryWorldTicks));
+    TArray<TSharedPtr<FJsonValue>> Stages;
+    for (const auto& Stage:D.MissionStages)
+    {
+        auto Row=MakeShared<FJsonObject>();
+        Row->SetStringField(TEXT("stage_id"),Stage.StageId.ToString());
+        Row->SetStringField(TEXT("objective_id"),Stage.ObjectiveId.ToString());
+        Row->SetStringField(TEXT("offset_world_ticks_exact"),LexToString(Stage.OffsetWorldTicks));
+        Row->SetStringField(TEXT("requirements_json"),Stage.RequirementsJson);
+        Row->SetStringField(TEXT("abort_when_json"),Stage.AbortWhenJson);
+        Row->SetStringField(TEXT("compatible_with_primary_json"),Stage.CompatibleWithPrimaryWhenJson);
+        Row->SetNumberField(TEXT("risk_bps"),Stage.RiskBps);
+        Row->SetBoolField(TEXT("abort_on_failure"),Stage.bAbortOnFailure);
+        Row->SetNumberField(TEXT("requested_loss_bps"),Stage.RequestedIrreversibleLossBps);
+        Row->SetNumberField(TEXT("maximum_loss_bps"),Stage.MaximumOfflineLossBps);
+        Row->SetBoolField(TEXT("protected_collapse"),Stage.bProtectedCatastrophicOutcome);
+        Row->SetStringField(TEXT("exceptional_event_kind"),Stage.ExceptionalEventKind.ToString());
+        Row->SetStringField(TEXT("territorial_outcomes_json"),Stage.TerritorialOutcomesJson);
+        Row->SetStringField(TEXT("facility_outcomes_json"),Stage.FacilityOutcomesJson);
+        TArray<TSharedPtr<FJsonValue>> Transfers;
+        for (const auto& Transfer:Stage.ResourceTransfers)
+        {
+            auto Move=MakeShared<FJsonObject>();
+            Move->SetStringField(TEXT("source"),Transfer.SourceBinding.ToString());
+            Move->SetStringField(TEXT("destination"),Transfer.DestinationBinding.ToString());
+            Move->SetStringField(TEXT("resource_id"),Transfer.ResourceId.ToString());
+            Move->SetStringField(TEXT("amount_exact"),LexToString(Transfer.Amount));
+            Transfers.Add(MakeShared<FJsonValueObject>(Move));
+        }
+        Row->SetArrayField(TEXT("resource_transfers"),Transfers);
+        Stages.Add(MakeShared<FJsonValueObject>(Row));
+    }
+    Plan->SetArrayField(TEXT("mission_stages"),Stages);
     Quote.AuthoredPlanJson=WriteDispatchObject(Plan);
 
     for (const auto& Objective:D.Objectives)
@@ -260,12 +378,17 @@ bool OGDispatchAuthored::Prepare(IOGWorldStore& Store,const UOGGatheringDispatch
         FOGDispatchObjectiveRecord& Row=Quote.Objectives.AddDefaulted_GetRef();
         Row.ObjectiveId=Objective.ObjectiveId;
         Row.bMandatory=Objective.bMandatory;
+        Row.Priority=Objective.Priority;
         Row.TargetEntityId=D.TargetLocationId;
         auto Spec=MakeShared<FJsonObject>();
         Spec->SetStringField(TEXT("name"),Objective.DisplayName.ToString());
         Spec->SetStringField(TEXT("target_event"),Objective.TargetEventType.ToString());
         Spec->SetBoolField(TEXT("requires_access"),Objective.bRequireAccessibleTarget);
         Spec->SetBoolField(TEXT("allow_prior"),Objective.bAllowPriorEvidence);
+        Spec->SetStringField(TEXT("completion_predicate"),Objective.CompletionPredicateJson);
+        Spec->SetStringField(TEXT("completion_stage_id"),Objective.CompletionStageId.ToString());
+        Spec->SetStringField(TEXT("participant_requirement"),Objective.ParticipantRequirementJson);
+        Spec->SetNumberField(TEXT("minimum_qualified"),Objective.MinimumQualifiedParticipants);
         Row.StateJson=WriteDispatchObject(Spec);
         Quote.ObjectiveNames.Add(Objective.DisplayName.ToString()+
             (Objective.bMandatory?TEXT(" (required)"):TEXT(" (secondary)")));
@@ -283,6 +406,21 @@ bool OGDispatchAuthored::CheckQualification(IOGWorldStore& Store,const UOGGather
     if (!ReadQualifiedDispatchParty(Store,Participants,{},D.RequiredParticipantSkillId,
         D.RequiredParticipantSkillState,Tick,Skilled,Error)) return false;
     Qualified=D.RequiredParticipantSkillId.IsEmpty() || Skilled.Num()>=D.MinimumQualifiedParticipants;
+    FOGStrategicRuleContext Context;
+    Context.TargetId=D.TargetLocationId; Context.LocationId=D.TargetLocationId; Context.WorldTick=Tick;
+    for (const auto& Objective:D.Objectives)
+    {
+        if (!Objective.bMandatory || Objective.ParticipantRequirementJson.IsEmpty()) continue;
+        int32 Capable=0;
+        for (const auto& Participant:Participants)
+        {
+            Context.ActorId=Participant;
+            bool Meets=false;
+            if (!FOGStrategicRuleExecution::Evaluate(Store,Objective.ParticipantRequirementJson,Context,Meets,Error)) return false;
+            if (Meets) ++Capable;
+        }
+        Qualified &= Capable>=Objective.MinimumQualifiedParticipants;
+    }
     return true;
 }
 
@@ -385,9 +523,29 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
     if (!EvaluateDispatchObjectives(Store,Order,Policy.MandatoryObjectives,Accessible,
         bMandatory,ObjectiveResults,Error,LaunchBaseline)) return false;
     Result.bMandatoryObjectivesEvaluated=true;
-    const bool bHardConstraints=bHoldingAccess && bTarget && bQualified;
+    bool bHardConstraints=bHoldingAccess && bTarget && bQualified;
+    FOGStrategicRuleContext Execution;
+    Execution.ActorId=Order.OwnerEntityId; Execution.SubjectId=Order.DispatchId;
+    Execution.TargetId=Target; Execution.LocationId=Target; Execution.WorldTick=Tick;
+    Execution.Bindings.Add(TEXT("origin"),Origin);
+    FString AdditionalConstraints,AbortRule;
+    if (Plan->TryGetStringField(TEXT("hard_constraints_json"),AdditionalConstraints) && !AdditionalConstraints.IsEmpty())
+    {
+        bool Met=false;
+        if (!FOGStrategicRuleExecution::Evaluate(Store,AdditionalConstraints,Execution,Met,Error)) return false;
+        bHardConstraints &= Met;
+    }
     Result.bHardConstraintsEvaluated=true;
-    const bool bWithinTolerance=Order.RiskBps<=Policy.RiskToleranceBps;
+    bool bAbort=false;
+    if (Plan->TryGetStringField(TEXT("abort_when_json"),AbortRule) && !AbortRule.IsEmpty() &&
+        !FOGStrategicRuleExecution::Evaluate(Store,AbortRule,Execution,bAbort,Error)) return false;
+    bool StateFound=false; FName StateKind; FString ExecutionState; int64 ExecutionRevision=0;
+    if (!Store.TryReadEntity(Order.DispatchId,StateFound,StateKind,ExecutionState,ExecutionRevision,Error)) return false;
+    TSharedPtr<FJsonObject> SavedExecution; const TSharedPtr<FJsonObject>* Mission=nullptr;
+    if (StateFound && ReadDispatchObject(ExecutionState,SavedExecution) &&
+        SavedExecution->TryGetObjectField(TEXT("mission_execution"),Mission) && Mission)
+    { bool Aborted=false; (*Mission)->TryGetBoolField(TEXT("aborted"),Aborted); bAbort |= Aborted; }
+    const bool bWithinTolerance=Order.RiskBps<=Policy.RiskToleranceBps && !bAbort;
     Result.bSurvivalAbortPolicyEvaluated=true;
 
     bool bSuccess=bMandatory && bHardConstraints && bParticipantAvailable && bWithinTolerance;
@@ -503,7 +661,11 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
     }
 
     Result.bSucceeded=bSuccess;
-    Result.OutcomeState=bSuccess?(bSecondary?TEXT("completed"):TEXT("completed_with_secondary_unmet")):TEXT("returned_without_completion");
+    bool AnyObjectiveMet=false;
+    for (const auto& ObjectiveResult:ObjectiveResults)
+    { bool Met=false; if (ObjectiveResult->AsObject()->TryGetBoolField(TEXT("met"),Met)) AnyObjectiveMet |= Met; }
+    Result.OutcomeState=bSuccess?(bSecondary?TEXT("completed"):TEXT("partial_success")):
+        bAbort?TEXT("aborted"):AnyObjectiveMet?TEXT("partial_success"):TEXT("failed");
     Outcome->SetStringField(TEXT("definition_id"),DefinitionId);
     Outcome->SetStringField(TEXT("outcome"),Result.OutcomeState.ToString());
     Outcome->SetNumberField(TEXT("dispatch_type"),static_cast<int32>(Order.Type));

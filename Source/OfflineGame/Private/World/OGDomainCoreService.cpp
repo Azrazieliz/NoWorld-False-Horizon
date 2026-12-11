@@ -2,6 +2,8 @@
 
 #include "Events/OGWorldEvent.h"
 #include "Misc/ScopeExit.h"
+#include "World/OGTerritoryControlService.h"
+#include "OGSovereigntyJson.h"
 
 namespace
 {
@@ -372,6 +374,8 @@ bool FOGDomainCoreService::ApplyCoreDurabilityDamage(
         return Abort();
     }
 
+    if (!RefreshOperationalState(CoreId,WorldTick,OutError)) return Abort();
+
     // Damage is an authoritative accumulated amount, not the nine-digit
     // display projection. A lethal hit is clamped before subtraction.
     bool bJustBroken = false;
@@ -479,6 +483,8 @@ bool FOGDomainCoreService::ApplyCoreDurabilityDamage(
         }
     }
 
+    if (!RefreshOperationalState(CoreId,WorldTick,OutError)) return Abort();
+
     if (!Store.CommitTransaction(
             OutError))
     {
@@ -498,6 +504,8 @@ bool FOGDomainCoreService::CaptureIntactCore(
     FString& OutError)
 {
     OutError.Reset();
+    OGSovereigntyJson::FTransaction CaptureTransaction(Store,OutError);
+    if (!CaptureTransaction) return false;
 
     if (!CoreId.IsValid() ||
         !NewControllerRulerId.IsValid() ||
@@ -536,6 +544,15 @@ bool FOGDomainCoreService::CaptureIntactCore(
             TEXT("Broken/destroyed Domain Cores cannot be captured.");
         return false;
     }
+
+    bool TerritoryFound=false; FOGTerritoryRecord Territory; bool Secured=false;
+    if (!Store.TryReadTerritory(Core.TerritoryId,TerritoryFound,Territory,OutError) || !TerritoryFound ||
+        !FOGTerritoryControlService(Store).HasSecuredControlAtLocation(Territory.RootLocationId,NewControllerRulerId,
+            Core.TerritoryId,WorldTick,Secured,OutError)) return false;
+    if (!Secured)
+    { OutError=TEXT("Intact Core capture requires genuinely established territorial control."); return false; }
+
+    if (!RefreshOperationalState(CoreId,WorldTick,OutError)) return false;
 
     Core.ControllerRulerId =
         NewControllerRulerId;
@@ -632,7 +649,8 @@ bool FOGDomainCoreService::CaptureIntactCore(
         return false;
     }
 
-    return true;
+    if (!RefreshOperationalState(CoreId,WorldTick,OutError)) return false;
+    return CaptureTransaction.Commit();
 }
 
 bool FOGDomainCoreService::FuseCores(

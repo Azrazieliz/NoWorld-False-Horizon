@@ -1,4 +1,5 @@
 #include "Runtime/OGManifestationManagementService.h"
+#include "World/OGSovereigntyService.h"
 
 bool FOGManifestationManagementService::SetFlags(
     const FOGEntityId& ManifestationId,
@@ -71,12 +72,13 @@ bool FOGManifestationManagementService::SetContextSelection(
         return false;
     }
 
-    if (!bFound ||
-        Manifestation.OwningRulerId !=
-            Selection.OwnerEntityId)
+    bool Commandable=false;
+    if (!FOGSovereigntyService(Store).CanCommandManifestation(Selection.OwnerEntityId,Selection.ManifestationId,
+        Selection.UpdatedWorldTick,NAME_None,Commandable,OutError)) return false;
+    if (!bFound || !Commandable)
     {
         OutError =
-            TEXT("Manifestation context selection must reference a Manifestation owned by the selected owner.");
+            TEXT("Manifestation selection requires its actual owner or current superior contract Authority.");
         return false;
     }
 

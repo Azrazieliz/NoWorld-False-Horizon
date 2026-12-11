@@ -12,6 +12,7 @@
 #include "Runtime/OGPerformanceTelemetry.h"
 #include "Runtime/OGCanonicalClockRuntime.h"
 #include "Runtime/OGFoundationStrategicRuntime.h"
+#include "Runtime/OGWorldStrategicRuntime.h"
 #include "Runtime/OGOptionalPackageHost.h"
 #include "Runtime/OGPresentationModeSubsystem.h"
 #include "Subsystems/GameInstanceSubsystem.h"
@@ -251,6 +252,11 @@ public:
         return bCoreReady ? StrategicRuntime.Get() : nullptr;
     }
 
+    /** Strategic intent is issued by the bound stored Ruler at the live clock boundary. */
+    UFUNCTION(BlueprintCallable, Category = "OfflineGame|World|Strategy")
+    bool ExecuteWorldStrategicCommand(const FOGWorldStrategicCommand& Command,
+        FOGWorldStrategicCommandResult& OutResult, FString& OutError);
+
     // The installation host supplies byte/provenance and external-residency authority.
     // Imported world/package metadata cannot authorize physical mounting.
     bool ConfigureOptionalPackageHost(FOGOptionalPackageHostCallbacks Callbacks, FString& OutError);
@@ -433,6 +439,7 @@ private:
     TMap<FOGEntityId,FOGResolvedCombatAction> NativeWorldCastRequests;
     TUniquePtr<FOGCanonicalClockRuntime> CanonicalClock;
     TUniquePtr<FOGFoundationStrategicRuntime> StrategicRuntime;
+    TUniquePtr<FOGWorldStrategicRuntime> WorldStrategicRuntime;
     TSharedPtr<FOGLocallyInstalledPackageProvider> InstalledPackageProvider;
     TUniquePtr<FOGOptionalPackageHost> OptionalPackageHost;
     TMap<FOGContentId,FString> DefinitionPackageRestoreFailures;
