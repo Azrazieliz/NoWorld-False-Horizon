@@ -410,6 +410,35 @@ bool FOGTerritoryControlService::ListActiveClaimsForLocation(
         OutError);
 }
 
+bool FOGTerritoryControlService::HasSecuredControlAtLocation(
+    const FOGEntityId& LocationId, const FOGEntityId& RulerId,
+    const FOGEntityId& RequiredTerritoryId, int64 WorldTick, bool& bOutSecured, FString& OutError) const
+{
+    bOutSecured = false;
+    OutError.Reset();
+    if (!LocationId.IsValid() || !RulerId.IsValid() || WorldTick < 0)
+    {
+        OutError = TEXT("Secured control requires canonical Location/Ruler IDs and a nonnegative tick.");
+        return false;
+    }
+
+    TArray<FOGTerritoryClaimRecord> Claims;
+    if (!ListActiveClaimsForLocation(LocationId, Claims, OutError)) return false;
+    bool bHasOwnedClaim = false;
+    for (const FOGTerritoryClaimRecord& Claim : Claims)
+    {
+        if (!IsEffectiveState(Claim.ControlState) || !CurrentClaimCanProveAt(Claim, WorldTick))
+            continue;
+        // A different Territory membership does not make a rival's control
+        // irrelevant to the exact place where this action will take effect.
+        if (Claim.RulerId != RulerId) return true;
+        if (!RequiredTerritoryId.IsValid() || Claim.TerritoryId == RequiredTerritoryId)
+            bHasOwnedClaim = true;
+    }
+    bOutSecured = bHasOwnedClaim;
+    return true;
+}
+
 bool FOGTerritoryControlService::FindUniqueEffectiveTerritoryAtLocation(
     const FOGEntityId& LocationId, const FOGEntityId& RulerId,
     int64 WorldTick, FOGEntityId& OutTerritoryId, FString& OutError) const

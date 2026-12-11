@@ -29,7 +29,8 @@ bool FOGTurnBattle::RegisterNativeEffect(const FOGNativeEffectDefinition& Defini
         if (*Previous==Definition) return true;
         Error=TEXT("An admitted shared effect cannot be replaced during an encounter."); return false;
     }
-    NativeEffectDefinitions.Add(Definition.Effect.EffectId,Definition); ++NativeAbilityRevision; return true;
+    if (!TryAdvanceNativeAbilityRevision()) { Error=TEXT("Native ability revision exhausted."); return false; }
+    NativeEffectDefinitions.Add(Definition.Effect.EffectId,Definition); return true;
 }
 FOGCombatStats FOGTurnBattle::GetNativeEffectiveStats(const FOGEntityId& UnitId) const
 {
@@ -123,6 +124,11 @@ void FOGTurnBattle::RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntit
     const FOGEntityId& Target,const FOGContentId& Skill,const FOGNativeEffectInstance& Instance,const TCHAR* Reason,
     const FOGEntityId* ApplicationAction,int32 OperationIndex,int32 RequestedStacks,int32 PriorStacks)
 {
+    if (!TryAdvanceNativeAbilityRevision())
+    {
+        bNativeAbilityRevisionFailure=true;
+        return;
+    }
     auto Json=MakeShared<FJsonObject>();
     Json->SetStringField(TEXT("effect_id"),Instance.EffectId.ToString());
     Json->SetStringField(TEXT("instance_id"),Instance.InstanceId.IsValid()?Instance.InstanceId.ToString():TEXT(""));
@@ -149,7 +155,7 @@ void FOGTurnBattle::RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntit
     Event.PayloadJson.Reset();
     FJsonSerializer::Serialize(Json,TJsonWriterFactory<>::Create(&Event.PayloadJson));
     const int64 Sequence=Log.GetNextSequence();
-    Log.Append(MoveTemp(Event)); ++NativeAbilityRevision;
+    Log.Append(MoveTemp(Event));
     const FName Trigger=Type==EOGCombatLogEventType::EffectApplied?FName(TEXT("OnEffectApplied")):
         Type==EOGCombatLogEventType::EffectRemoved?FName(TEXT("OnEffectRemoved")):
         Type==EOGCombatLogEventType::EffectTicked?FName(TEXT("OnEffectTicked")):FName(TEXT("OnEffectResisted"));

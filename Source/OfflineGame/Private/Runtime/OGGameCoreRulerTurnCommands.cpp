@@ -60,21 +60,9 @@ bool ReadCommand(IOGWorldStore& Store, const FOGTurnBattleState& State, const FO
 
     if (Definition.RequiredSecuredLocation.IsValid())
     {
-        TArray<FOGTerritoryClaimRecord> Claims;
-        if (!Store.ListActiveClaimsForLocation(Definition.RequiredSecuredLocation, Claims, Error)) return false;
         bool bControls = false;
-        for (const auto& Claim : Claims)
-        {
-            if (Claim.RulerId != Ruler) continue;
-            FOGTerritoryEffectiveControlResult Control;
-            if (!FOGTerritoryControlService(Store).EvaluateEffectiveControl(
-                Claim.TerritoryId, Tick, Control, Error)) return false;
-            if (!Control.bContested && Control.EffectiveRulerIds.Contains(Ruler))
-            {
-                bControls = true;
-                break;
-            }
-        }
+        if (!FOGTerritoryControlService(Store).HasSecuredControlAtLocation(
+            Definition.RequiredSecuredLocation, Ruler, FOGEntityId(), Tick, bControls, Error)) return false;
         if (!bControls)
         {
             Out.Reason = TEXT("The required location is no longer secured.");

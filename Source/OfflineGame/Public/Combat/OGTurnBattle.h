@@ -447,6 +447,9 @@ private:
         FOGLargeNumber& OverflowHealing,FOGLargeNumber& BarrierGranted,FString& Error);
     bool NativeEffectActionDelay(const FOGCombatUnitState& Source,int64 Delay,int64& OutDelay,FString& Error) const;
     bool bRequireNativeExecutors=false;
+    bool TryAdvanceNativeAbilityRevision();
+    // Transient failure of the detached root; never serialized or published.
+    bool bNativeAbilityRevisionFailure=false;
     int64 NativeAbilityRevision=0;
     TMap<FString,FOGNativeAbilityDefinition> NativeAbilities;
     /** Exact installed source paths for direct authored ability admissions. */

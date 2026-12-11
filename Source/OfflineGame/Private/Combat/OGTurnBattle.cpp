@@ -79,7 +79,7 @@ bool FOGTurnBattle::Initialize(
     NativeEffectDefinitions.Reset(); WorldAbilities.Reset(); WorldCasts.Reset(); WorldAbilityReadyAt.Reset(); WorldExecutionProof.Reset();
     State.WorldElapsedMilliseconds=0;
     NativeResourceSpecifications.Reset();
-    NativeAbilities.Reset(); NativeAbilityAssetPaths.Reset(); NativeAbilityRevision=0; NativeOwnerActions.Reset(); NativeAbilityReadyActions.Reset();
+    NativeAbilities.Reset(); NativeAbilityAssetPaths.Reset(); NativeAbilityRevision=0; bNativeAbilityRevisionFailure=false; NativeOwnerActions.Reset(); NativeAbilityReadyActions.Reset();
     Log.Reset();
     TriggerRuntime.Reset();
     PendingTriggeredActions.Reset();
@@ -558,8 +558,22 @@ bool FOGTurnBattle::ReadMechanismCommandResources(const FOGEntityId& UnitId,int3
     OwnerActions=Legacy; return true;
 }
 
+bool FOGTurnBattle::TryAdvanceNativeAbilityRevision()
+{
+    int64 Next=0;
+    if (bNativeAbilityRevisionFailure || !OGCheckedCombatClock::TryAdd<int64>(NativeAbilityRevision,1,Next))
+        return false;
+    NativeAbilityRevision=Next;
+    return true;
+}
+
 bool FOGTurnBattle::ValidateCombatSequenceAdmission(FString& Error) const
 {
+    if (bNativeAbilityRevisionFailure || NativeAbilityRevision<0)
+    {
+        Error=TEXT("Native ability revision exhausted or invalid; no battle mutation was committed.");
+        return false;
+    }
     if (!Log.HasSequenceFailure() && !TriggerRuntime.HasSequenceFailure()) return true;
     Error=Log.HasSequenceFailure()?TEXT("Combat journal sequence exhausted; no battle mutation was committed."):
         TEXT("Combat trigger sequence exhausted; no battle mutation was committed.");
@@ -1483,7 +1497,7 @@ void FOGTurnBattle::QueueTriggerEvent(
     const FOGContentId& SkillId,
     int64 SourceSequence)
 {
-    if (Log.HasSequenceFailure() || TriggerRuntime.HasSequenceFailure()) return;
+    if (Log.HasSequenceFailure() || TriggerRuntime.HasSequenceFailure() || bNativeAbilityRevisionFailure) return;
     FOGCombatTriggerContext Context;
     Context.EventType = EventType;
     Context.SourceUnitId =
@@ -1503,7 +1517,7 @@ void FOGTurnBattle::QueueTriggerEvent(
 
 void FOGTurnBattle::FlushTriggerRuntimeQueueToBattleQueue()
 {
-    if (Log.HasSequenceFailure() || TriggerRuntime.HasSequenceFailure()) return;
+    if (Log.HasSequenceFailure() || TriggerRuntime.HasSequenceFailure() || bNativeAbilityRevisionFailure) return;
     TArray<FOGQueuedTriggeredAction> NewlyQueued =
         TriggerRuntime.DrainQueuedActions();
 

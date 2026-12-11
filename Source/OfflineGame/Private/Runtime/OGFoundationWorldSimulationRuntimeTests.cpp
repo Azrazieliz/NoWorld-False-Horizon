@@ -116,6 +116,56 @@ bool FOGWorldBodyArrivalReplayTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGWorldControlledBodyAcquisitionChronologyTest,
+    "OfflineGame.Foundation.WorldBody.ControlRequiresAcquiredManifestation",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOGWorldControlledBodyAcquisitionChronologyTest::RunTest(const FString&)
+{
+    FWorldBodyFixture F;
+    if (!F.Open()) { AddError(F.Error); return false; }
+    FOGEntityId Ruler;
+    if (!FOGGate12LocalRulerBootstrap::Create(F.Store, 0, Ruler, F.Error))
+    { AddError(F.Error); return false; }
+    auto* Definition = F.Definition.Get();
+    Definition->bControlledPresence = true;
+    Definition->EntityKind = TEXT("character_manifestation");
+    Definition->RequiredStateValues.Reset();
+    Definition->RequiredStateValues.Add(TEXT("state"), TEXT("ready"));
+    Definition->AbsentStateValues.Reset();
+    Definition->ScheduleIdField = NAME_None;
+    Definition->ArrivalStateField = NAME_None;
+    Definition->ArrivalStateValue.Reset();
+    Definition->AcceptanceRadiusCm = 0.f;
+
+    FOGCharacterManifestationRecord Copy;
+    Copy.ManifestationId = FOGEntityId::NewId(); Copy.OwningRulerId = Ruler;
+    Copy.IdentityId = FOGContentId(TEXT("test:identity.control"));
+    Copy.ActiveVersionId = FOGContentId(TEXT("test:version.control"));
+    Copy.CurrentRarity = TEXT("MR"); Copy.AcquisitionWorldTick = 8;
+    FOGWorldPresenceRecord Presence;
+    Presence.EntityId = Copy.ManifestationId; Presence.LocationId = F.Location;
+    Presence.MovementContext = Definition->MovementContext;
+    if (!F.Store.UpsertCharacterManifestation(Copy, 0, F.Error) ||
+        !F.Store.UpsertEntity(Copy.ManifestationId, TEXT("character_manifestation"), 0, TEXT("{\"state\":\"ready\"}"), F.Error) ||
+        !F.Store.UpsertWorldPresence(Presence, F.Error))
+    { AddError(F.Error); return false; }
+
+    FOGFoundationWorldSimulationRuntime Runtime(F.Store);
+    FOGFoundationWorldBodyState Proof;
+    TestFalse(TEXT("Physical presence alone cannot authorize control before acquisition"),
+        Runtime.Read(*Definition, Copy.ManifestationId, 7, Proof, F.Error));
+    if (!TestTrue(TEXT("Existing owned controlled route remains available exactly at acquisition"),
+        Runtime.Read(*Definition, Copy.ManifestationId, 8, Proof, F.Error))) return false;
+    bool Changed = false;
+    TestFalse(TEXT("An acquired proof cannot be reused for a backdated movement"),
+        Runtime.CheckpointControlled(*Definition, Proof, FVector(10,0,0), 7, Changed, F.Error));
+    TestFalse(TEXT("Rejected movement does not commit"), Changed);
+    TestTrue(TEXT("No blanket first-anchor gate on the already-authorized physical control route"),
+        Runtime.CheckpointControlled(*Definition, Proof, FVector(10,0,0), 8, Changed, F.Error));
+    TestTrue(TEXT("Current acquired movement commits"), Changed);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGWorldControlledReturnAnchoringTest,
     "OfflineGame.Foundation.WorldBody.PhysicalReturnAnchorsOnlyAtUniqueProvenLocation",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

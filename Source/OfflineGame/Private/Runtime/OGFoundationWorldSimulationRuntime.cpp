@@ -160,8 +160,9 @@ bool FOGFoundationWorldSimulationRuntime::ReadCanonical(const UOGWorldSimulation
             const auto& M = State.ControlledManifestation;
             if (!State.bHasControlledManifestation || M.ManifestationId != Entity ||
                 M.OwningRulerId != State.LocalRulerId || !M.IsLiveLifecycle() ||
+                M.AcquisitionWorldTick < 0 || M.AcquisitionWorldTick > Tick ||
                 !M.IdentityId.IsValid() || !M.ActiveVersionId.IsValid())
-                return FailFoundationWorldSimulation(Error, TEXT("Controlled presence needs an exact active Manifestation owned by the stored local Ruler."));
+                return FailFoundationWorldSimulation(Error, TEXT("Controlled presence needs an exact active Manifestation already acquired by the stored local Ruler."));
         }
         // No Director read or route inference for genuine player-controlled presence.
         Out = MoveTemp(State); return true;

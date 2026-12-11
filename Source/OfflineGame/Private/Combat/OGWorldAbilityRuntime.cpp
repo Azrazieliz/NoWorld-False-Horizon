@@ -40,7 +40,8 @@ bool FOGTurnBattle::RegisterWorldAbility(const FOGWorldAbilitySpecification& Spe
         if (FOGWorldAbilitySpecification::StaticStruct()->CompareScriptStruct(Previous,&Spec,0)) return true;
         Error=TEXT("An admitted World ability cannot change during an encounter."); return false;
     }
-    WorldAbilities.Add(Spec.SkillId,Spec); ++NativeAbilityRevision; return true;
+    if (!TryAdvanceNativeAbilityRevision()) { Error=TEXT("Native ability revision exhausted."); return false; }
+    WorldAbilities.Add(Spec.SkillId,Spec); return true;
 }
 int64 FOGTurnBattle::GetWorldAbilityReadyAt(const FOGEntityId& Unit,const FOGContentId& Skill) const
 { return WorldAbilityReadyAt.FindRef(WorldKey(Unit,Skill)); }
@@ -130,7 +131,8 @@ bool FOGTurnBattle::SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString
         I.WorldTickIntervalMilliseconds=Interval;
         I.NextWorldTickMilliseconds=Interval>0?State.WorldElapsedMilliseconds+Interval:-1;
     }
-    LastNativeReactions.Reset(); ++NativeAbilityRevision; return true;
+    if (!TryAdvanceNativeAbilityRevision()) { Error=TEXT("Native ability revision exhausted."); return false; }
+    LastNativeReactions.Reset(); return true;
 }
 bool FOGTurnBattle::CanBeginWorldAbility(const FOGResolvedCombatAction& Root,FString& Error) const
 {

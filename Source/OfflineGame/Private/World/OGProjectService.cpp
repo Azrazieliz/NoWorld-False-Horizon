@@ -16,22 +16,8 @@ namespace
 bool ControlsEcologyLocation(IOGWorldStore& Store, const FOGEntityId& Ruler,
     const FOGEntityId& Location, int64 Tick, bool& bControlled, FString& Error)
 {
-    bControlled = false;
-    TArray<FOGTerritoryClaimRecord> Claims;
-    if (!Store.ListActiveClaimsForLocation(Location, Claims, Error)) return false;
-    for (const auto& Claim : Claims)
-    {
-        if (Claim.RulerId != Ruler) continue;
-        FOGTerritoryEffectiveControlResult Control;
-        if (!FOGTerritoryControlService(Store).EvaluateEffectiveControl(Claim.TerritoryId, Tick, Control, Error))
-            return false;
-        if (!Control.bContested && Control.EffectiveRulerIds.Contains(Ruler))
-        {
-            bControlled = true;
-            break;
-        }
-    }
-    return true;
+    return FOGTerritoryControlService(Store).HasSecuredControlAtLocation(
+        Location, Ruler, FOGEntityId(), Tick, bControlled, Error);
 }
 
 bool ReadRestorationOutcome(IOGWorldStore& Store, const FOGProjectRecord& Project, const FOGProjectPhaseRecord& Phase,

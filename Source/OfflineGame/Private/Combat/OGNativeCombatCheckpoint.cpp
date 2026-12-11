@@ -179,7 +179,8 @@ public:
             (S.Status!=EOGTurnBattleStatus::Running && S.Status!=EOGTurnBattleStatus::Completed) ||
             (S.ExecutionMode!=EOGCombatExecutionMode::Turn && S.ExecutionMode!=EOGCombatExecutionMode::World) ||
             S.WorldElapsedMilliseconds<0 || S.CurrentActionValue<0 ||
-            B.Log.NextSequence<0 || B.TriggerRuntime.NextQueueSequence<0) return Bad();
+            B.Log.NextSequence<0 || B.TriggerRuntime.NextQueueSequence<0 ||
+            B.NativeAbilityRevision<0 || B.bNativeAbilityRevisionFailure) return Bad();
         if (S.ResolvedOrdinaryTurns < 0 || (!S.RulerCommandSlots.IsEmpty() &&
             S.RulerCommandSlots.Num() != UOGRulerTurnCommand::SlotCount)) return Bad();
         TSet<FOGContentId> Commands;

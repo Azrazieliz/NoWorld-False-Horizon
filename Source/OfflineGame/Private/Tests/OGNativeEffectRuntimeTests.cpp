@@ -13,6 +13,8 @@ struct FOGCombatSequenceBoundaryFixture
         Battle.Log.NextSequence=Log;
         Battle.TriggerRuntime.NextQueueSequence=Triggers;
     }
+    static void SetAbilityRevision(FOGTurnBattle& Battle,int64 Revision)
+    { Battle.NativeAbilityRevision=Revision; }
     static void SetBindings(FOGTurnBattle& Battle,TArray<FOGCombatTriggerBinding> Bindings)
     { Battle.TriggerRuntime.SetBindings(MoveTemp(Bindings)); }
     static int64 TriggerCursor(const FOGTurnBattle& Battle)
@@ -159,6 +161,39 @@ bool FOGNativeEffectWideModifierTest::RunTest(const FString&)
     TestTrue(TEXT("Magnitude uses the full admitted multiplier"),Stats.Attack==FOGLargeNumber::FromInt64(30000100));
     TestEqual(TEXT("Rate output fits even when its multiplier does not fit int32"),Stats.Speed,30000100);
     TestEqual(TEXT("Original speed remains unchanged"),F.Battle.GetState().Units[0].Stats.Speed,100);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeCombatRevisionBoundaryTest,
+    "OfflineGame.Combat.Recovery.AbilityRevisionLastCommitRemainsReadable",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGNativeCombatRevisionBoundaryTest::RunTest(const FString&)
+{
+    FEffectFixture F; if (!F.Initialize()) return false;
+    auto D=F.Effect(EOGNativeEffectMechanic::StatModifier,5); D.bBeneficial=true;
+    if (!F.Install(D,true)) return false;
+    FOGCombatSequenceBoundaryFixture::SetAbilityRevision(F.Battle,MAX_int64-1);
+    if (!TestTrue(TEXT("Last representable revision can commit an effect"),F.Act(F.A,F.A,TEXT("effect"))))
+        return false;
+    TestEqual(TEXT("Last revision is exact"),F.Battle.GetNativeAbilityRevision(),MAX_int64);
+    TArray<uint8> Encoded;
+    FOGTurnBattle Recovered;
+    if (!TestTrue(TEXT("Last revision can round-trip through checkpoint"),
+        F.Battle.ExportNativeCheckpoint(Encoded,F.Error) && Recovered.RestoreNativeCheckpoint(Encoded,{},F.Error)))
+        return false;
+    TestTrue(TEXT("Idempotent admission does not require the next revision"),Recovered.RegisterNativeEffect(D,F.Error));
+    auto Other=D; Other.Effect.EffectId=EffectTestId(TEXT("other_definition"));
+    TestFalse(TEXT("New definition cannot wrap exhausted revision"),Recovered.RegisterNativeEffect(Other,F.Error));
+    const auto BeforeLog=Recovered.GetLog().GetNextSequence();
+    const auto BeforeTimeline=Recovered.GetState().CurrentActionValue;
+    FOGResolvedCombatAction Action;
+    Action.ActionId=FOGEntityId::NewId(); Action.SourceUnitId=F.A;
+    Action.TargetUnitIds={F.A}; Action.SkillId=EffectTestId(TEXT("effect")); Action.ActionDelay=100;
+    TestFalse(TEXT("Effect refresh fails closed when no next revision exists"),Recovered.ApplyResolvedAction(Action,F.Error));
+    TestEqual(TEXT("Rejected refresh publishes no log"),Recovered.GetLog().GetNextSequence(),BeforeLog);
+    TestEqual(TEXT("Rejected refresh publishes no timing"),Recovered.GetState().CurrentActionValue,BeforeTimeline);
+    TestEqual(TEXT("Rejected refresh preserves exact revision"),Recovered.GetNativeAbilityRevision(),MAX_int64);
+    FOGCombatSequenceBoundaryFixture::SetAbilityRevision(Recovered,-1);
+    TestFalse(TEXT("Negative ability revision cannot export"),Recovered.ExportNativeCheckpoint(Encoded,F.Error));
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeEffectCheckpointInstanceBoundTest,

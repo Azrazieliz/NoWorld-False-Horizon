@@ -125,14 +125,8 @@ FOGContentId DueContent(const FOGEntityId& Dispatch)
 bool HasHoldingAccess(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& Territory,
     const FOGEntityId& Location,int64 Tick,bool& Allowed,FString& Error)
 {
-    TArray<FOGTerritoryClaimRecord> Claims;
-    if (!Store.ListActiveClaimsForLocation(Location,Claims,Error)) return false;
-    Allowed=false;
-    if (!Claims.ContainsByPredicate([&](const auto& Claim){return Claim.RulerId==Ruler && Claim.TerritoryId==Territory;})) return true;
-    FOGTerritoryEffectiveControlResult Control;
-    if (!FOGTerritoryControlService(Store).EvaluateEffectiveControl(Territory,Tick,Control,Error)) return false;
-    Allowed=!Control.bContested && Control.EffectiveRulerIds.Contains(Ruler);
-    return true;
+    return FOGTerritoryControlService(Store).HasSecuredControlAtLocation(
+        Location, Ruler, Territory, Tick, Allowed, Error);
 }
 bool ReadStock(IOGWorldStore& Store,const FOGEntityId& Owner,const FOGContentId& Resource,int64& Out,FString& Error)
 {

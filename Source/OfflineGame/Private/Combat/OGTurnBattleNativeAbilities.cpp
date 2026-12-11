@@ -69,7 +69,8 @@ bool FOGTurnBattle::ConfigureNativeResource(const FOGEntityId& UnitId,
     { Error=TEXT("Opening resource definitions cannot be added after this unit has acted."); return false; }
     FOGCombatResourceValue Value; Value.ResourceId=Specification.ResourceId; Value.DisplayName=Specification.DisplayName;
     Value.Maximum=Specification.Maximum; Value.Value=Specification.OpeningValue;
-    Unit->BattleResources.Add(Value); NativeResourceSpecifications.Add(Key,Specification); ++NativeAbilityRevision;
+    if (!TryAdvanceNativeAbilityRevision()) { Error=TEXT("Native ability revision exhausted."); return false; }
+    Unit->BattleResources.Add(Value); NativeResourceSpecifications.Add(Key,Specification);
     return true;
 }
 bool FOGTurnBattle::RegisterNativeAbility(const FOGNativeAbilityDefinition& Definition,FString& Error)
@@ -110,7 +111,8 @@ bool FOGTurnBattle::RegisterNativeAbility(const FOGNativeAbilityDefinition& Defi
                     Pair.Value.MatchesSource(Unit.IdentityId,Unit.SkillSet.CurrentForm) &&
                     !FOGNativeCombatMechanisms::FindForSkill(Unit,Definition.SkillId) && CanAdmitNativeAbility(Unit,Definition.SkillId))
                 { Error=TEXT("Overlapping source scopes cannot replace an admitted shared ability."); return false; }
-    NativeAbilities.Add(Key,Definition); ++NativeAbilityRevision; return true;
+    if (!TryAdvanceNativeAbilityRevision()) { Error=TEXT("Native ability revision exhausted."); return false; }
+    NativeAbilities.Add(Key,Definition); return true;
 }
 bool FOGTurnBattle::HasNativeActionExecutor(const FOGCombatUnitState& Source,const FOGContentId& Skill,FString& Error) const
 {

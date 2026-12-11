@@ -48,6 +48,12 @@ public:
         TArray<FOGTerritoryClaimRecord>& OutClaims,
         FString& OutError) const;
 
+    /** Prove effective, uncontested Location control across every current
+     * Territory membership. A valid RequiredTerritoryId binds the owned holding. */
+    bool HasSecuredControlAtLocation(
+        const FOGEntityId& LocationId, const FOGEntityId& RulerId,
+        const FOGEntityId& RequiredTerritoryId, int64 WorldTick, bool& bOutSecured, FString& OutError) const;
+
     /** Resolve explicit current Location membership only. Missing, foreign
      * or ambiguous effective control is not an error and grants no proof. */
     bool FindUniqueEffectiveTerritoryAtLocation(
