@@ -58,6 +58,34 @@ bool FOGReusableWorldEncounterTest::RunTest(const FString&)
     TestEqual(TEXT("World mode does not fabricate turn lanes"),State.Teams[0].Lanes.Num(),0);
     FOGTurnBattle Battle; return TestTrue(TEXT("Shared World executor admits the source plan"),Battle.Initialize(State,Error));
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGReusableWorldHybridFormationTest,
+    "OfflineGame.Combat.Encounters.AuthoredWorldHybridRetainsTurnFormation",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGReusableWorldHybridFormationTest::RunTest(const FString&)
+{
+    auto* D=EncounterFixture(EOGCombatExecutionMode::World);
+    auto A=EncounterUnit(TEXT("allies"),0),B=EncounterUnit(TEXT("opponents"),0),Reserve=EncounterUnit(TEXT("opponents"),6);
+    B.bTeamLeader=true; Reserve.bWorldActive=false;
+    FOGEncounterCombatPhaseEdge Edge;
+    Edge.EdgeId=FOGContentId(TEXT("test:encounter.edge"));
+    Edge.OriginalSourceReference=TEXT("isolated hybrid formation fixture");
+    Edge.From=EOGCombatExecutionMode::World; Edge.To=EOGCombatExecutionMode::Turn;
+    Edge.BossIdentityId=B.Unit.IdentityId; Edge.BossVersionId=B.Unit.SkillSet.CurrentForm;
+    Edge.CompletedSkillId=FOGContentId(TEXT("test:encounter.phase_skill"));
+    D->CombatPhaseEdges={Edge};
+    FOGTurnBattleState State; FString Error;
+    if (!D->Assemble({A,B,Reserve},FOGEntityId::NewId(),State,Error) ||
+        !TestEqual(TEXT("Turn phase retains its actual successor lane"),State.Teams[1].Lanes.Num(),1)) return false;
+    TestEqual(TEXT("World opening cannot occupy a Turn slot"),State.Units[1].OccupiedLaneIndex,INDEX_NONE);
+    TestEqual(TEXT("Turn Leader remains authored"),State.Teams[1].LeaderUnitId,B.Unit.UnitEntityId);
+    TestEqual(TEXT("Named successor stays in the source formation"),State.Teams[1].Lanes[0].OrderedUnitIds.Last(),Reserve.Unit.UnitEntityId);
+    FOGTurnBattle Battle;
+    if (!Battle.Initialize(State,Error) ||
+        !TestTrue(TEXT("Settled standalone fixture can enter its retained formation"),Battle.SetExecutionMode(EOGCombatExecutionMode::Turn,Error))) return false;
+    TestEqual(TEXT("Actual active unit occupies its authored lane"),Battle.GetState().Units[1].OccupiedLaneIndex,0);
+    TestEqual(TEXT("World reserve does not become an active replacement"),Battle.GetState().Units[2].Presence,EOGCombatPresence::Reserve);
+    return true;
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGEncounterRankSourceTest,
     "OfflineGame.Combat.Encounters.RankChannelsUseSourceOrderingAndIntervals",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)

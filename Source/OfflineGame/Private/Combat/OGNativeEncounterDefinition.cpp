@@ -168,6 +168,10 @@ bool UOGNativeEncounterDefinition::Assemble(const TArray<FOGResolvedEncounterPar
         for (int32 Slot = 0; Slot < FMath::Min(RulerCommands.Num(), UOGRulerTurnCommand::SlotCount); ++Slot)
             Candidate.RulerCommandSlots[Slot] = RulerCommands[Slot].Id;
     }
+    // A native World-only encounter needs no strategic roster. A source
+    // hybrid with a Turn destination must keep its actual authored origins.
+    const bool bRetainTurnFormation=Mode==EOGCombatExecutionMode::Turn || CombatPhaseEdges.ContainsByPredicate([](const auto& Edge)
+    { return Edge.To==EOGCombatExecutionMode::Turn; });
     TSet<FOGEntityId> Entities; TMap<FName,int32> Counts; TMap<int32,TMap<int32,FOGEntityId>> Formations;
     TMap<int32,int32> Rosters;
     TMap<int32,FOGEntityId> Leaders;
@@ -182,7 +186,7 @@ bool UOGNativeEncounterDefinition::Assemble(const TArray<FOGResolvedEncounterPar
         { Error=TEXT("Encounter participants must be distinct actual resolved units bound to authored roles."); return false; }
         Entities.Add(U.UnitEntityId); ++Counts.FindOrAdd(Input.Role); ++Rosters.FindOrAdd(Plan->TeamIndex);
         auto Unit=U; Unit.TeamIndex=Plan->TeamIndex; Unit.NextActionValue=Input.OpeningActionValue;
-        if (Mode==EOGCombatExecutionMode::Turn)
+        if (bRetainTurnFormation)
         {
             if (Input.FormationIndex<0 || Input.FormationIndex>=FOGTurnTeamState::MaxRosterSize ||
                 Formations.FindOrAdd(Plan->TeamIndex).Contains(Input.FormationIndex))
@@ -194,6 +198,9 @@ bool UOGNativeEncounterDefinition::Assemble(const TArray<FOGResolvedEncounterPar
                 { Error = TEXT("A Turn formation can name only one Leader."); return false; }
                 Leaders.Add(Plan->TeamIndex, U.UnitEntityId);
             }
+        }
+        if (Mode==EOGCombatExecutionMode::Turn)
+        {
             Unit.Presence=Unit.IsAlive()?(Input.FormationIndex<FOGTurnTeamState::MaxActiveSize?
                 EOGCombatPresence::Active:EOGCombatPresence::Reserve):EOGCombatPresence::Defeated;
             Unit.OccupiedLaneIndex=Unit.CanAct()?Input.FormationIndex%FOGTurnTeamState::MaxActiveSize:INDEX_NONE;
@@ -216,7 +223,7 @@ bool UOGNativeEncounterDefinition::Assemble(const TArray<FOGResolvedEncounterPar
     for (int32 TeamId:Teams)
     {
         auto& Team=Candidate.Teams.AddDefaulted_GetRef(); Team.TeamIndex=TeamId;
-        if (Mode==EOGCombatExecutionMode::Turn)
+        if (bRetainTurnFormation)
         {
             if (Rosters.FindChecked(TeamId)>FOGTurnTeamState::MaxRosterSize) { Error=TEXT("Turn roster exceeds its canonical team capacity."); return false; }
             Team.LeaderUnitId = Leaders.FindRef(TeamId);

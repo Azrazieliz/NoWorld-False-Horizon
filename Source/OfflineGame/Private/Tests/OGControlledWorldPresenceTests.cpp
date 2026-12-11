@@ -127,8 +127,13 @@ bool FOGControlledPresenceOwnershipTest::RunTest(const FString&)
     bool Changed = false;
     TestFalse(TEXT("Version replacement invalidates an old physical writer"), Runtime.CheckpointControlled(*F.Definition, Before, FVector(1,0,0), 1, Changed, F.Error));
     M.OwningRulerId = FOGEntityId::NewId();
-    if (!F.Store.UpsertEntity(M.OwningRulerId, TEXT("ruler"), 1, TEXT("{}"), F.Error) ||
-        !F.Store.UpsertCharacterManifestation(M, 1, F.Error)) return false;
+    if (!F.Store.UpsertEntity(M.OwningRulerId, TEXT("ruler"), 1, TEXT("{}"), F.Error)) return false;
+    TestFalse(TEXT("Generic metadata cannot reassign an already acquired body"),
+        F.Store.UpsertCharacterManifestation(M, 1, F.Error));
+    const FString RestoredOwner = FString::Printf(
+        TEXT("UPDATE character_manifestations SET owning_ruler_entity_id='%s' WHERE manifestation_entity_id='%s';"),
+        *M.OwningRulerId.ToString(), *M.ManifestationId.ToString());
+    if (!F.Store.ExecuteSql(RestoredOwner, F.Error)) return false;
     TestFalse(TEXT("Foreign ownership is never inferred from possession"), Runtime.Read(*F.Definition, M.ManifestationId, 1, Before, F.Error));
     return true;
 }

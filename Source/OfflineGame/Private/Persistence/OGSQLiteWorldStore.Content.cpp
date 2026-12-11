@@ -155,7 +155,8 @@ bool FOGSQLiteWorldStore::UpsertCharacterManifestationRow(
         "OR lower(excluded.lifecycle_state) = 'converged') "
         "AND (?15 = 1 OR ?16 = 1 OR character_manifestations.active_version_content_id IS excluded.active_version_content_id) "
         "AND (?15 = 1 OR ("
-        "character_manifestations.acquisition_world_tick IS excluded.acquisition_world_tick "
+        "character_manifestations.owning_ruler_entity_id IS excluded.owning_ruler_entity_id "
+        "AND character_manifestations.acquisition_world_tick IS excluded.acquisition_world_tick "
         "AND character_manifestations.acquisition_ordinal IS excluded.acquisition_ordinal "
         "AND character_manifestations.origin_pull_event_id IS excluded.origin_pull_event_id));";
 

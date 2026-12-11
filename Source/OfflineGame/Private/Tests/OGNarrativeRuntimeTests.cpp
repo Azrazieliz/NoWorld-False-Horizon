@@ -446,8 +446,11 @@ bool FOGNarrativeKnowledgeReassignedCounterpartTest::RunTest(const FString&)
     FOGNarrativeContext Reassigned=F.Context;
     Reassigned.RulerId=FOGEntityId::NewId();
     Counterpart.OwningRulerId=Reassigned.RulerId;
-    if (!F.Store.UpsertEntity(Reassigned.RulerId,TEXT("ruler"),6,TEXT("{}"),Error) ||
-        !F.Store.UpsertCharacterManifestation(Counterpart,6,Error)) return false;
+    if (!F.Store.UpsertEntity(Reassigned.RulerId,TEXT("ruler"),6,TEXT("{}"),Error)) return false;
+    const FString RestoredOwner=FString::Printf(
+        TEXT("UPDATE character_manifestations SET owning_ruler_entity_id='%s' WHERE manifestation_entity_id='%s';"),
+        *Reassigned.RulerId.ToString(),*Counterpart.ManifestationId.ToString());
+    if (!F.Store.ExecuteSql(RestoredOwner,Error)) return false;
     FString Stamp;
     TArray<FString> Missing;
     TestTrue(TEXT("The resident can still read the same counterpart's old outcome from its original Ruler"),

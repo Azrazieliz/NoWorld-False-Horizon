@@ -47,6 +47,18 @@ class ManifestationAnchorAuthorityTests(unittest.TestCase):
         return self.db.execute("SELECT world_mode_anchor_territory_id,world_mode_anchor_tick,level "
                                "FROM character_manifestations WHERE manifestation_entity_id = 'copy'").fetchone()
 
+    def test_existing_acquisition_owner_is_not_mutable_metadata(self):
+        self.db.execute("INSERT INTO entities(id,kind,created_world_tick) VALUES('buyer','ruler',0)")
+        replacement = list(self.row(level=2, version="other", authored_version=True))
+        replacement[1] = "buyer"
+        self.assertEqual(self.write(self.upsert, replacement), 0)
+        replacement[15] = 0
+        self.assertEqual(self.write(self.upsert, replacement), 0)
+        self.assertEqual(self.db.execute("SELECT owning_ruler_entity_id, active_version_content_id, level "
+                                         "FROM character_manifestations").fetchone(), ("ruler", "version", 1))
+        replacement[14] = 1  # Established private legacy reconstruction is not an ordinary write.
+        self.assertEqual(self.write(self.upsert, replacement), 1)
+
     def test_existing_version_is_writable_only_by_its_owned_authored_writer(self):
         self.assertEqual(self.write(self.upsert, self.row(version="other")), 0)
         self.assertEqual(self.write(self.upsert, self.row(level=2)), 1)
