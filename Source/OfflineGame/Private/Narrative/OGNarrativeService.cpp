@@ -246,12 +246,13 @@ bool LoadDialogue(IOGWorldStore& Store, const FOGNarrativeContext& Context, cons
 }
 const FOGContentId BranchContent(TEXT("noworld:narrative.branches"));
 bool LoadLocks(IOGWorldStore& Store, const FOGEntityId& Ruler, FLocks& Out,
-    bool& Found, FOGProjectRecord& P, FString& Error)
+    bool& Found, FOGProjectRecord& P, FString& Error, FObject* OutOrigins = nullptr)
 {
     FObject Root; Out.Reset();
+    if (OutOrigins) *OutOrigins = MakeShared<FJsonObject>();
     if (!Load(Store,Ruler,TEXT("branches"),BranchContent,FOGEntityId(),Found,P,Root,Error)) return false;
     if (!Found) return true;
-    if (!Fields(Root,{TEXT("schema"),TEXT("locks")},TEXT("branch state"),Error)) return false;
+    if (!Fields(Root,{TEXT("schema"),TEXT("locks"),TEXT("lock_receipts")},TEXT("branch state"),Error)) return false;
     const auto* V = Root->Values.Find(TEXT("locks")); FObject Locks;
     if (!V || !Object(*V,Locks,TEXT("locks"),Error) || Locks->Values.Num() > 4096 || P.Status != EOGProjectStatus::Active)
         return Fail(Error,TEXT("branch state"),TEXT("invalid lock map or project status"));
@@ -261,6 +262,46 @@ bool LoadLocks(IOGWorldStore& Store, const FOGEntityId& Ruler, FLocks& Out,
         if (!FOGContentId(FString(*Pair.Key)).IsValid() || !Pair.Value.IsValid() || Pair.Value->Type != EJson::String ||
             !Pair.Value->TryGetString(Value) || !FOGContentId(Value).IsValid()) return Fail(Error,TEXT("branch state"),TEXT("invalid canonical branch/value ID"));
         Out.Add(FOGContentId(FString(*Pair.Key)),FOGContentId(Value));
+    }
+    // Older entries may lack typed links. Newly recorded entries must prove
+    // the exact branch value in the immutable command that established it.
+    if (const auto* Links = Root->Values.Find(TEXT("lock_receipts")))
+    {
+        FObject Origins;
+        if (!Object(*Links,Origins,TEXT("lock_receipts"),Error) || Origins->Values.Num()>Out.Num())
+            return Fail(Error,TEXT("branch state"),TEXT("invalid branch origin map"));
+        for (const auto& Pair : Origins->Values)
+        {
+            const auto* Value=Out.Find(FOGContentId(FString(*Pair.Key)));
+            FString IdText; FGuid Guid;
+            if (!Value || !Pair.Value.IsValid() || !Pair.Value->TryGetString(IdText) ||
+                !FGuid::ParseExact(IdText,EGuidFormats::DigitsWithHyphens,Guid) || !Guid.IsValid())
+                return Fail(Error,TEXT("branch state"),TEXT("invalid branch receipt identity"));
+            const FOGEntityId ReceiptId(Guid);
+            FOGWorldEvent Receipt; bool Seen=false;
+            if (!Store.TryReadWorldEvent(ReceiptId,Seen,Receipt,Error)) return false;
+            FObject Evidence;
+            FString Schema, Hash, Token;
+            const FArray* Changes=nullptr;
+            if (!Seen || Receipt.EventId!=ReceiptId || Receipt.PrimaryEntity!=Ruler ||
+                Receipt.EventType!=NarrativeReceiptType || Receipt.WorldTick<P.StartWorldTick ||
+                Receipt.WorldTick>P.ResolveWorldTick || !ReadObject(Receipt.PayloadJson,Evidence,Error) ||
+                !Evidence->TryGetStringField(TEXT("schema"),Schema) || !IsNarrativeReceiptSchema(Schema) ||
+                !Evidence->TryGetStringField(TEXT("command_hash"),Hash) || Hash.IsEmpty() ||
+                !Evidence->TryGetStringField(TEXT("confirmation_token"),Token) || Token.IsEmpty() ||
+                !Evidence->TryGetArrayField(TEXT("branch_changes"),Changes) || !Changes)
+                return Fail(Error,TEXT("branch state"),TEXT("branch origin is not a canonical decision receipt"));
+            if (!Changes->ContainsByPredicate([&](const auto& Change)
+            {
+                if (!Change.IsValid() || Change->Type!=EJson::Object) return false;
+                const auto& Row=Change->AsObject();
+                FString Branch,Selected;
+                return Row.IsValid() && Row->TryGetStringField(TEXT("branch_id"),Branch) &&
+                    Branch==Pair.Key && Row->TryGetStringField(TEXT("value_id"),Selected) && Selected==(*Value).Value;
+            }))
+                return Fail(Error,TEXT("branch state"),TEXT("saved branch value differs from its canonical decision"));
+        }
+        if (OutOrigins) *OutOrigins=Origins;
     }
     return true;
 }
@@ -1196,7 +1237,8 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
     if (!Effects->BranchLocks.IsEmpty())
     {
         FLocks Locks; bool Exists = false; FOGProjectRecord P;
-        if (!LoadLocks(Store,C.RulerId,Locks,Exists,P,Error)) return false;
+        FObject Origins;
+        if (!LoadLocks(Store,C.RulerId,Locks,Exists,P,Error,&Origins)) return false;
         for (const auto& Lock : Effects->BranchLocks)
         {
             if (const auto* Previous = Locks.Find(Lock.BranchId))
@@ -1205,6 +1247,7 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
                 continue;
             }
             Locks.Add(Lock.BranchId,Lock.ValueId);
+            Origins->SetStringField(Lock.BranchId.Value,RequestId.ToString());
             auto Change = MakeShared<FJsonObject>();
             Change->SetStringField(TEXT("branch_id"), Lock.BranchId.Value);
             Change->SetStringField(TEXT("value_id"), Lock.ValueId.Value);
@@ -1216,6 +1259,7 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
         Keys.Sort([](const auto& A,const auto& B){return A.Value < B.Value;});
         for (const auto& Key : Keys) Values->SetStringField(Key.Value,Locks.FindRef(Key).Value);
         Root->SetObjectField(TEXT("locks"),Values);
+        Root->SetObjectField(TEXT("lock_receipts"),Origins);
         FOGNarrativeContext LedgerContext = C;
         if (!Exists && Q)
         {

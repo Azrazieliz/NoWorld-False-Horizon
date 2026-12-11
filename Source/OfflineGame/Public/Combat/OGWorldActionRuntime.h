@@ -98,6 +98,8 @@ public:
 
 private:
     friend class UOGWorldAbilityExecutionComponent;
+    friend struct FOGNativeCombatExecutionTestAccess;
+    void EndCanonicalAuthoredActionIfOwned(const FOGEntityId& Battle,const FOGEntityId& Cast);
     bool BeginCanonicalAuthoredAction(const FOGWorldActionState& State,UOGGameCoreSubsystem& Core,
         const FOGEntityId& Battle,const FOGEntityId& Cast);
     TWeakObjectPtr<UOGGameCoreSubsystem> CanonicalCore;

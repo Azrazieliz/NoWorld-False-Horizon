@@ -186,16 +186,21 @@ void UOGCanonicalCombatActorBindingComponent::UnbindVisual()
 {
     if (BoundCore.IsValid())
     { BoundCore->OnNativeCombatActionResolved.RemoveAll(this); BoundCore->OnNativeBattleStateCommitted.RemoveAll(this); BoundCore->OnCanonicalRuntimeReleasing.RemoveAll(this); }
-    if (auto* Execution=GetOwner()?GetOwner()->FindComponentByClass<UOGWorldAbilityExecutionComponent>():nullptr)
-        Execution->CancelActiveCast();
-    BoundCore.Reset();
+    const auto EndingBattle=BoundBattleId, EndingUnit=BoundUnitId;
+    TWeakObjectPtr<UOGWorldAbilityExecutionComponent> Execution(
+        GetOwner()?GetOwner()->FindComponentByClass<UOGWorldAbilityExecutionComponent>():nullptr);
+    const auto EndingCast=Execution.IsValid()?Execution->GetActiveCastId():FOGEntityId();
     auto* Appearance=GetOwner()?GetOwner()->FindComponentByClass<UOGCharacterAppearanceComponent>():nullptr;
     auto* Motion=Appearance?Appearance->GetMotionController():nullptr;
-    if (!Motion && GetOwner()) Motion=GetOwner()->FindComponentByClass<UOGSharedMotionControllerComponent>();
-    if (Motion) Motion->CancelCombatActions(BoundBattleId);
+    if (!Appearance && GetOwner()) Motion=GetOwner()->FindComponentByClass<UOGSharedMotionControllerComponent>();
+    BoundCore.Reset();
     LastPresentedAction=FOGEntityId(); bHasVisualHp=false; bAutomaticBinding=false;
     BoundBattleId=FOGEntityId();
     BoundUnitId=FOGEntityId();
+    // Drop this reservation before callbacks; exact captured IDs cannot
+    // release a different cast installed by the next embodiment.
+    if (Motion && EndingBattle.IsValid()) Motion->CancelCombatActions(EndingBattle);
+    if (Execution.IsValid()) Execution->CancelCastForBody(EndingBattle,EndingUnit,EndingCast);
 }
 
 bool UOGCanonicalCombatActorBindingComponent::IsBoundTo(

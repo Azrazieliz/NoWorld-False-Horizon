@@ -23,6 +23,16 @@ struct FOGNativeCombatExecutionTestAccess
         R.Root.ActionId=R.ActiveCast; R.Root.SkillId=FOGContentId(TEXT("test:physical_impact_owner"));
         B.BoundBattleId=R.BattleId; B.BoundUnitId=R.Root.SourceUnitId;
     }
+    static void SeedCastOverlay(UOGWorldActionRuntimeComponent& Actions,const FOGWorldActionState& State,
+        const UOGWorldAbilityExecutionComponent& Runner)
+    {
+        Actions.BeginAuthoredAction(State);
+        Actions.CanonicalBattleId=Runner.BattleId; Actions.CanonicalCastId=Runner.ActiveCast;
+    }
+    static void MakeStaleReservation(UOGCanonicalCombatActorBindingComponent& Body)
+    { Body.BoundUnitId=FOGEntityId::NewId(); }
+    static void RestoreReservation(UOGCanonicalCombatActorBindingComponent& Body,const UOGWorldAbilityExecutionComponent& Runner)
+    { Body.BoundUnitId=Runner.Root.SourceUnitId; Body.BoundBattleId=Runner.BattleId; }
     static void LoseMotion(UOGWorldAbilityExecutionComponent& R)
     { R.bTracksSourceMotion=true; R.bSourceMotionFinished=false; R.SourceMotion.Reset(); }
     static bool AttemptUnissuedProjectileContact(UOGWorldAbilityExecutionComponent& R,const FOGEntityId& Cast,FString& Error)
@@ -88,7 +98,13 @@ bool FOGNativeCastUnbindCleanupTest::RunTest(const FString&)
     FOGNativeCombatExecutionTestAccess::Seed(*Runner,*Body);
     auto* Projectile=F.World->SpawnActor<AOGNativeWorldProjectile>();
     FOGNativeCombatExecutionTestAccess::AddProjectile(*Runner,Projectile);
-    FOGWorldActionState Action; Action.ActionId=TEXT("test:local_cast"); Actions->BeginAuthoredAction(Action);
+    FOGWorldActionState Action; Action.ActionId=TEXT("test:local_cast");
+    FOGNativeCombatExecutionTestAccess::SeedCastOverlay(*Actions,Action,*Runner);
+    FOGNativeCombatExecutionTestAccess::MakeStaleReservation(*Body);
+    Body->UnbindVisual();
+    TestTrue(TEXT("Stale body reservation cannot release another accepted cast"),Runner->HasActiveCast());
+    TestTrue(TEXT("Stale body reservation cannot end another cast overlay"),Actions->HasActiveAction());
+    FOGNativeCombatExecutionTestAccess::RestoreReservation(*Body,*Runner);
     int32 Ends=0;
     Actions->OnAuthoredActionEnded.AddLambda([&](){++Ends; Runner->CancelActiveCast();});
     Body->UnbindVisual();
@@ -101,6 +117,9 @@ bool FOGNativeCastUnbindCleanupTest::RunTest(const FString&)
     TestTrue(TEXT("No cancelled projectile is captured"),Saved.Projectiles.IsEmpty());
     Actions->BeginAuthoredAction(Action); Runner->CancelActiveCast();
     TestTrue(TEXT("Duplicate cancellation preserves a subsequent unrelated action"),Actions->HasActiveAction());
+    FOGNativeCombatExecutionTestAccess::Seed(*Runner,*Body);
+    Body->UnbindVisual();
+    TestTrue(TEXT("Ending a real cast cannot consume an unrelated newer authored overlay"),Actions->HasActiveAction());
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeCastStaleSourceMotionTest,
@@ -130,7 +149,7 @@ bool FOGNativeCastStaleSourceMotionTest::RunTest(const FString&)
     TestFalse(TEXT("Lost original motion invalidates ownership"),FOGNativeCombatExecutionTestAccess::BodyCurrent(*Runner));
     TestFalse(TEXT("Contact admission rechecks source motion after clock advancement"),
         FOGNativeCombatExecutionTestAccess::OwnsImpact(*Runner,Accepted,0));
-    FOGWorldActionState Action; Action.ActionId=TEXT("test:local_cast"); Actions->BeginAuthoredAction(Action);
+    FOGWorldActionState Action; Action.ActionId=TEXT("test:local_cast"); FOGNativeCombatExecutionTestAccess::SeedCastOverlay(*Actions,Action,*Runner);
     FString Error; const auto Cast=Runner->GetActiveCastId();
     TestFalse(TEXT("Physical callback cannot apply a lost source contact"),FOGNativeCombatExecutionTestAccess::AttemptUnissuedProjectileContact(*Runner,Cast,Error));
     TestFalse(TEXT("Interrupted local receipt is released"),Runner->HasActiveCast());
@@ -190,7 +209,7 @@ bool FOGNativeCastFinishedRigReplacementTest::RunTest(const FString&)
         TestTrue(Case+TEXT(": finished recovery allows a different cosmetic receipt"),Motion->GetActiveCombatReceipt()!=Cast);
         TestTrue(Case+TEXT(": cosmetic receipt/generation changes preserve recovery"),
             FOGNativeCombatExecutionTestAccess::BodyCurrent(*Runner));
-        FOGWorldActionState Action; Action.ActionId=TEXT("test:local_recovery"); Actions->BeginAuthoredAction(Action);
+        FOGWorldActionState Action; Action.ActionId=TEXT("test:local_recovery"); FOGNativeCombatExecutionTestAccess::SeedCastOverlay(*Actions,Action,*Runner);
         auto* Projectile=F.World->SpawnActor<AOGNativeWorldProjectile>();
         FOGNativeCombatExecutionTestAccess::AddProjectile(*Runner,Projectile);
         if (Replacement==0)

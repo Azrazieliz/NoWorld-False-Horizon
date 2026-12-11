@@ -867,13 +867,24 @@ void UOGWorldAbilityExecutionComponent::TickComponent(float Delta,ELevelTick Tic
             if (!CommitContacts(Index,Targets,Error) && OwnsTick()) Status=Error;
     }
 }
+void UOGWorldAbilityExecutionComponent::CancelCastForBody(
+    const FOGEntityId& Battle,const FOGEntityId& Unit,const FOGEntityId& ExpectedCast)
+{
+    if (Battle.IsValid() && Unit.IsValid() && ExpectedCast.IsValid() &&
+        BattleId==Battle && Root.SourceUnitId==Unit && ActiveCast==ExpectedCast)
+        CancelActiveCast();
+}
+
 void UOGWorldAbilityExecutionComponent::CancelActiveCast()
 {
     if (bEndingLocal || !ActiveCast.IsValid()) return;
+    const auto EndingCast=ActiveCast, EndingBattle=BattleId, EndingUnit=Root.SourceUnitId;
     FString Error;
-    if (Core.IsValid() && !Core->CancelOwnedWorldAbility(ActiveCast,Error)) Status=Error;
-    // A commit notification can forbid reentry. Release contact now; the World clock
-    // cancels accepted casts whose exact runner has gone away on its next transaction.
+    const bool bCancelled=!Core.IsValid() || Core->CancelOwnedWorldAbility(EndingCast,Error);
+    // Canonical cancellation can invoke callbacks. An old request can never
+    // release a different runner installed during that notification.
+    if (ActiveCast!=EndingCast || BattleId!=EndingBattle || Root.SourceUnitId!=EndingUnit) return;
+    if (!bCancelled) Status=Error;
     EndLocalCast();
 }
 void UOGWorldAbilityExecutionComponent::EndLocalCast(bool CompletedNormally)
@@ -884,10 +895,11 @@ void UOGWorldAbilityExecutionComponent::EndLocalCast(bool CompletedNormally)
     const bool CompleteLoop=CompletedNormally && EndingMotion.IsValid() && EndingMotion->IsLoopingAction();
     ClearSourceMotionTracking();
     ActiveCast=FOGEntityId(); Completed.Reset(); SpawnedProjectiles.Reset();
-    for (auto& Projectile:Projectiles) if (Projectile.IsValid()) Projectile->Destroy();
+    auto EndingProjectiles=MoveTemp(Projectiles);
     Projectiles.Reset(); PreviousStarts.Reset(); PreviousEnds.Reset();
+    for (auto& Projectile:EndingProjectiles) if (Projectile.IsValid()) Projectile->Destroy();
     if (auto* Actions=GetOwner()?GetOwner()->FindComponentByClass<UOGWorldActionRuntimeComponent>():nullptr)
-        if (Actions->HasActiveAction()) Actions->EndAuthoredAction();
+        Actions->EndCanonicalAuthoredActionIfOwned(EndingBattle,EndingCast);
     // Completion listeners may start a new cast. All old local state is released before publishing the final cue.
     if (EndingMotion.IsValid())
     {

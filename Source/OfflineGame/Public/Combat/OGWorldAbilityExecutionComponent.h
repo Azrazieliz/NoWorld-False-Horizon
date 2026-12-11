@@ -117,6 +117,8 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
     virtual void TickComponent(float,ELevelTick,FActorComponentTickFunction*) override;
 private:
+    friend class UOGCanonicalCombatActorBindingComponent;
+    void CancelCastForBody(const FOGEntityId& Battle,const FOGEntityId& Unit,const FOGEntityId& ExpectedCast);
     TWeakObjectPtr<UOGGameCoreSubsystem> Core;
     FOGEntityId ActiveCast;
     FOGEntityId BattleId;

@@ -25,5 +25,23 @@ class WorldStepRunnerContinuity(unittest.TestCase):
         self.assertIn("if (!OwnsTick()) { if (IsValid(Projectile)) Projectile->Destroy(); return; }", tick)
 
 
+class WorldCastUnbindCustody(unittest.TestCase):
+    def test_teardown_cannot_cancel_other_body_or_reentrant_action(self):
+        path = Path(__file__).resolve().parents[3] / "Source/OfflineGame/Private/Combat"
+        runner = (path / "OGWorldAbilityExecutionComponent.cpp").read_text()
+        cancel = runner.split("::CancelCastForBody(", 1)[1].split("::EndLocalCast(", 1)[0]
+        self.assertIn("BattleId==Battle && Root.SourceUnitId==Unit && ActiveCast==ExpectedCast", cancel)
+        self.assertIn("if (ActiveCast!=EndingCast || BattleId!=EndingBattle || Root.SourceUnitId!=EndingUnit) return;", cancel)
+        end = runner.split("::EndLocalCast(", 1)[1].split("::EndPlay(", 1)[0]
+        self.assertIn("EndCanonicalAuthoredActionIfOwned(EndingBattle,EndingCast)", end)
+        self.assertLess(end.index("MoveTemp(Projectiles)"), end.index("Projectile->Destroy()"))
+        binding = (path / "OGCanonicalCombatActorBindingComponent.cpp").read_text()
+        unbind = binding.split("::UnbindVisual(", 1)[1].split("::IsBoundTo(", 1)[0]
+        self.assertLess(unbind.index("BoundUnitId=FOGEntityId();"), unbind.index("CancelCastForBody("))
+        self.assertNotIn("->CancelActiveCast();", unbind)
+        action = (path / "OGWorldActionRuntime.cpp").read_text()
+        self.assertIn("CanonicalBattleId==Battle && CanonicalCastId==Cast", action)
+
+
 if __name__ == "__main__":
     unittest.main()

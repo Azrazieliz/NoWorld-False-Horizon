@@ -69,6 +69,14 @@ void UOGWorldActionRuntimeComponent::EndAuthoredAction()
     if (WasActive) OnAuthoredActionEnded.Broadcast();
 }
 
+void UOGWorldActionRuntimeComponent::EndCanonicalAuthoredActionIfOwned(
+    const FOGEntityId& Battle,const FOGEntityId& Cast)
+{
+    if (bHasActiveAction && Battle.IsValid() && Cast.IsValid() &&
+        CanonicalBattleId==Battle && CanonicalCastId==Cast)
+        EndAuthoredAction();
+}
+
 bool UOGWorldActionRuntimeComponent::CanCancelTo(EOGActionCancelDestination Destination) const
 {
     if (!bHasActiveAction) return true;

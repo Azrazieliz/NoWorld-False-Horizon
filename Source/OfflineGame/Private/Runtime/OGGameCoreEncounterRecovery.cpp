@@ -109,6 +109,37 @@ bool ValidateCommittedActionHistory(IOGWorldStore& Store,const FOGEntityId& Rule
 
     if (OpeningPayload->HasField(TEXT("combat_receipt_chain_version")))
     {
+        struct FTerminalSource { FOGEntityId Source; FOGContentId Skill; };
+        TMap<FOGEntityId,FTerminalSource> UnmatchedTerminals;
+        TSet<FOGEntityId> TerminalIds;
+        const auto ReadTerminals=[&](const FOGWorldEvent& Event,const FJsonObject& Payload)
+        {
+            if (!Payload.HasField(TEXT("world_cast_terminals"))) return true;
+            const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+            if (!Event.EventType.ToString().StartsWith(TEXT("combat.world_")) ||
+                !Payload.TryGetArrayField(TEXT("world_cast_terminals"),Rows) || !Rows || Rows->IsEmpty()) return false;
+            int64 PreviousSequence=-1;
+            for (const auto& Value:*Rows)
+            {
+                const auto Row=Value && Value->Type==EJson::Object?Value->AsObject():TSharedPtr<FJsonObject>();
+                FOGEntityId Cast,Source; FString SkillText,SequenceText; int64 Sequence=-1;
+                bool Completed=false,Cancelled=false;
+                if (!Row || !ReadEncounterRecoveryId(*Row,TEXT("world_terminal_cast_id"),Cast) ||
+                    !ReadEncounterRecoveryId(*Row,TEXT("source_id"),Source) || !Event.RelatedEntities.Contains(Source) ||
+                    !Row->TryGetStringField(TEXT("skill_id"),SkillText) ||
+                    !Row->TryGetStringField(TEXT("sequence_exact"),SequenceText) ||
+                    !LexTryParseString(Sequence,*SequenceText) || SequenceText!=LexToString(Sequence) ||
+                    Sequence<=PreviousSequence || TerminalIds.Contains(Cast)) return false;
+                Row->TryGetBoolField(TEXT("world_action_complete"),Completed);
+                Row->TryGetBoolField(TEXT("world_cast_cancelled"),Cancelled);
+                const FOGContentId Skill(SkillText);
+                if (Completed==Cancelled || !Skill.IsValid()) return false;
+                TerminalIds.Add(Cast);
+                UnmatchedTerminals.Add(Cast,FTerminalSource{Source,Skill});
+                PreviousSequence=Sequence;
+            }
+            return true;
+        };
         FOGWorldEvent Current=Latest;
         TSet<FOGEntityId> Visited;
         for (;;)
@@ -123,12 +154,26 @@ bool ValidateCommittedActionHistory(IOGWorldStore& Store,const FOGEntityId& Rule
                 !Payload.IsValid() || !ReadEncounterRecoveryId(*Payload,TEXT("battle_id"),CurrentBattle) ||
                 CurrentBattle!=Battle || !Payload->HasTypedField<EJson::Number>(TEXT("combat_receipt_chain_version")) ||
                 !Payload->TryGetNumberField(TEXT("combat_receipt_chain_version"),Version) || Version!=1 ||
-                !AddReceiptActions(Current,*Payload)) return Invalid();
+                !AddReceiptActions(Current,*Payload) || !ReadTerminals(Current,*Payload)) return Invalid();
+            if (Current.EventType==TEXT("combat.world_cast_started"))
+            {
+                FOGEntityId Cast;
+                if (!ReadEncounterRecoveryId(*Payload,TEXT("action_id"),Cast)) return Invalid();
+                if (const auto* Expected=UnmatchedTerminals.Find(Cast))
+                {
+                    FOGEntityId Source; FString SkillText;
+                    if (!ReadEncounterRecoveryId(*Payload,TEXT("source_unit_id"),Source) || Expected->Source!=Source ||
+                        !Payload->TryGetStringField(TEXT("skill_id"),SkillText) || Expected->Skill!=FOGContentId(SkillText))
+                        return Invalid();
+                    UnmatchedTerminals.Remove(Cast);
+                }
+            }
             Visited.Add(Current.EventId);
             if (Current.EventId==Opening)
             {
                 if (Current.EventType!=TEXT("combat.encounter_started") ||
                     Payload->HasField(TEXT("previous_combat_receipt_id"))) return Invalid();
+                if (!UnmatchedTerminals.IsEmpty()) return Invalid();
                 return SameActions();
             }
             FOGEntityId PreviousId;
