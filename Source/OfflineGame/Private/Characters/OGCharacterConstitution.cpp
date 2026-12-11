@@ -173,6 +173,8 @@ bool ConditionMatches(const FOGConstitutionCondition& C,const FOGFoundationChara
                 if (Form->UnlockedWorldTick<0)
                     return Fail(Error,TEXT("Canonical form has an invalid unlock clock."));
                 if (Form->UnlockedWorldTick>AsOfWorldTick.GetValue()) break;
+                if (!FOGCharacterProgressionService::ValidateCurrentFormAt(
+                        *Form,AsOfWorldTick.GetValue(),Error)) return false;
             }
             Match=Form->State==C.State;
         }

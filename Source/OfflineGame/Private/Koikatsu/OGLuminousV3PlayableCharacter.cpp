@@ -1,4 +1,5 @@
 #include "Koikatsu/OGLuminousV3PlayableCharacter.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "Animation/AnimSingleNodeInstance.h"
 #include "Combat/OGTurnContactActionComponent.h"
 #include "Koikatsu/OGExactOriginalLuminousParts.h"
@@ -545,7 +546,7 @@ bool AOGLuminousV3PlayableCharacter::ReadLiveOwnedBody(
         Copy.IdentityId!=Identity || Copy.ActiveVersionId!=Version || !Copy.IsLiveLifecycle() ||
         Copy.AcquisitionWorldTick<0 || Copy.AcquisitionWorldTick>Core->GetCanonicalWorldTick())
     { Error=TEXT("Luminous is no longer the exact acquired active Version of this Ruler's Manifestation."); return false; }
-    return true;
+    return FOGCharacterProgressionService::ValidateCurrentVersionAt(*Store,Copy,Core->GetCanonicalWorldTick(),Error);
 }
 
 bool AOGLuminousV3PlayableCharacter::IsBoundToOwnedLuminousCombatUnit(
@@ -641,6 +642,9 @@ bool AOGLuminousV3PlayableCharacter::RestoreCanonicalWardrobe()
     FOGFoundationCharacterRuntime Runtime(*Core->GetWorldStore());
     FOGFoundationCharacterProjection Projection;
     if (!Runtime.Project(Context, Projection, Error) || !Projection.bHasPresentation) return false;
+    if (Projection.Presentation.ManifestationId!=Context.ManifestationId ||
+        Projection.Presentation.UpdatedWorldTick<0 ||
+        Projection.Presentation.UpdatedWorldTick>Core->GetCanonicalWorldTick()) return false;
     TSharedPtr<FJsonObject> Outfit;
     if (!FJsonSerializer::Deserialize(
         TJsonReaderFactory<>::Create(Projection.Presentation.OutfitStateJson), Outfit) || !Outfit.IsValid())

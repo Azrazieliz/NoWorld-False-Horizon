@@ -380,7 +380,9 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
         LastEffectiveHpDamage.Remove(TargetId);
         FOGCombatUnitState* Target=FindMutableUnit(TargetId);
         if(!Target || !Target->IsAlive())return true;
-        FOGCombatStats EffectiveAttacker=GetNativeEffectiveStats(Source.UnitEntityId);
+        FNativeWideRates AttackerRates,DefenderRates;
+        FOGCombatStats EffectiveAttacker=GetNativeEffectiveStatsWithRates(Source.UnitEntityId,AttackerRates);
+        const auto Defender=GetNativeEffectiveStatsWithRates(Target->UnitEntityId,DefenderRates);
         int32 DawnAtk=0,DawnSpd=0,DawnHeal=0,DawnReduction=0;
         GetApprovedDawnBlessingBps(Source.UnitEntityId,
             DawnAtk,DawnSpd,DawnHeal,DawnReduction);
@@ -388,6 +390,10 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
             EffectiveAttacker.Attack=FOGLargeNumber::ScaleByBasisPoints(
                 EffectiveAttacker.Attack,10000+DawnAtk);
         OGCombatRateArithmetic::FBonuses StrikeRates;
+        StrikeRates.HitProjectionDeltaBps=AttackerRates.Hit-EffectiveAttacker.HitBps;
+        StrikeRates.DodgeProjectionDeltaBps=DefenderRates.Dodge-Defender.DodgeBps;
+        StrikeRates.DamageDealtProjectionDeltaBps=AttackerRates.DamageDealt-EffectiveAttacker.DamageDealtMultiplierBps;
+        StrikeRates.DamageTakenProjectionDeltaBps=DefenderRates.DamageTaken-Defender.DamageTakenMultiplierBps;
         if(StateOfOwner.HemalMarks.FindRef(TargetId)>=2)
             StrikeRates.CritDamageBonusBps+=1800; // Scarlet Rhythm P2
         if(CurrentOwnerAction<=StateOfOwner.RevivalAfterglowExpiresOwnerAction)
@@ -416,7 +422,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
         if(bUlt && UltimateBranch==TEXT("night"))
             StrikeRates.DefensePenetrationBps+=2000;
         const FOGDamageResolution Damage=FOGCombatMath::ResolveDamage(
-            Request,EffectiveAttacker,GetNativeEffectiveStats(Target->UnitEntityId),Rng,StrikeRates);
+            Request,EffectiveAttacker,Defender,Rng,StrikeRates);
         if(Damage.TotalDamage.IsZero())return true;
         FOGLargeNumber Actual;
         if(!ApplyDamageMutating(Source.UnitEntityId,TargetId,

@@ -306,6 +306,7 @@ bool FOGTurnBattle::ApplyRulerFieldAttack(const UOGRulerTurnCommand& Definition,
                 RankSuppressionResolver, Request.RankSuppressionMultiplierBps, Error)) return false;
             OGCombatRateArithmetic::FBonuses WideBonuses;
             WideBonuses.DamageTakenProjectionDeltaBps=DefenderRates.DamageTaken-Defender.DamageTakenMultiplierBps;
+            WideBonuses.DodgeProjectionDeltaBps=DefenderRates.Dodge-Defender.DodgeBps;
             const auto Hit = FOGCombatMath::ResolveDamage(Request, Attacker, Defender, Rng, WideBonuses);
             if (!Hit.TotalDamage.IsZero() && !ApplyDamageMutating(PowerSource.UnitEntityId, Id, Hit.TotalDamage,
                 Definition.DefinitionId, Error)) return false;

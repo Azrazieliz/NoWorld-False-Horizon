@@ -2,6 +2,7 @@
 
 #include "Components/AudioComponent.h"
 #include "Components/ForceFeedbackComponent.h"
+#include "Content/OGDefinitionLibrary.h"
 #include "Engine/AssetManager.h"
 #include "Engine/StreamableManager.h"
 #include "Engine/World.h"
@@ -10,6 +11,8 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
+#include "Runtime/OGGameCoreSubsystem.h"
+#include "UObject/Package.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundBase.h"
 #include "Sound/SoundClass.h"
@@ -17,6 +20,31 @@
 
 namespace
 {
+    template<typename T>
+    T* ResolveExactAudioAsset(T* Hard,const TSoftObjectPtr<T>& Soft)
+    {
+        if (Hard) return Hard;
+        auto* Loaded=Soft.Get();
+        return Loaded && FSoftObjectPath(Loaded)==Soft.ToSoftObjectPath()?Loaded:nullptr;
+    }
+
+    bool VerifyEventPaths(const FOGSemanticAudioEventDefinition& Definition,const FOGDefinitionConsumerLease* Lease,
+        FOGOptionalPackageHost* Host,FString& Error)
+    {
+        const auto Verify=[&](const UObject* Loaded,const FSoftObjectPath& Path)
+        {
+            // An already-created local transient sound has no installed file
+            // to borrow. Ordinary package paths always need explicit proof.
+            if (Loaded && Loaded->GetOutermost()==GetTransientPackage()) return true;
+            if (Path.IsNull()) return true;
+            if (Lease) return Lease->ValidateAsset(Path,Error);
+            return FOGDefinitionConsumerLease::ForBase(Host,Path,Error).IsValid();
+        };
+        return Verify(Definition.Sound.Get(),Definition.Sound?FSoftObjectPath(Definition.Sound.Get()):Definition.SoftSound.ToSoftObjectPath()) &&
+            Verify(Definition.Attenuation.Get(),Definition.Attenuation?FSoftObjectPath(Definition.Attenuation.Get()):Definition.SoftAttenuation.ToSoftObjectPath()) &&
+            Verify(Definition.Haptic.Get(),Definition.Haptic?FSoftObjectPath(Definition.Haptic.Get()):Definition.SoftHaptic.ToSoftObjectPath());
+    }
+
     constexpr int32 MaxOwnedEvents = 32;
     float SafeUnit(float Value)
     {
@@ -171,13 +199,39 @@ void UOGSemanticAudioRuntime::RegisterEventDefinition(FName EventName, const FOG
         return A.StartSeconds < B.StartSeconds;
     });
     Definitions.Add(EventName, MoveTemp(Clean));
+    EventSources.Remove(EventName);
     LastPlayedAt.Remove(EventName);
+}
+
+bool UOGSemanticAudioRuntime::RegisterVerifiedEventDefinition(FName EventName,
+    const FOGSemanticAudioEventDefinition& Definition,const TSharedPtr<FOGDefinitionConsumerLease>& Source,FString& Error)
+{
+    if (EventName.IsNone() || !Source || !VerifyEventPaths(Definition,Source.Get(),nullptr,Error)) return false;
+    RegisterEventDefinition(EventName,Definition);
+    EventSources.Add(EventName,Source);
+    return true;
+}
+
+bool UOGSemanticAudioRuntime::ValidateEventSource(FName EventName,const FOGSemanticAudioEventDefinition& Definition) const
+{
+    FString Error;
+    const auto* Source=EventSources.Find(EventName);
+    auto* Host=PackageCore.IsValid()?PackageCore->GetOptionalPackageHost():nullptr;
+    return VerifyEventPaths(Definition,Source?Source->Get():nullptr,Host,Error);
+}
+
+void UOGSemanticAudioRuntime::DiscardVerifiedEventSources()
+{
+    TArray<FName> Names;
+    EventSources.GetKeys(Names);
+    for (FName Name:Names) UnregisterEventDefinition(Name);
 }
 
 void UOGSemanticAudioRuntime::UnregisterEventDefinition(FName EventName)
 {
     StopSemanticEvent(EventName);
     Definitions.Remove(EventName);
+    EventSources.Remove(EventName);
     LastPlayedAt.Remove(EventName);
 }
 
@@ -228,6 +282,8 @@ bool UOGSemanticAudioRuntime::PlaySemanticEvent(FName EventName, FVector Locatio
     if (PendingEvents.ContainsByPredicate([EventName](const FPendingEvent& P) { return P.Name == EventName; }))
         return false;
 
+    if (!ValidateEventSource(EventName,*Def)) return false;
+
     TArray<FSoftObjectPath> Paths;
     if (!Def->Sound && !Def->SoftSound.IsNull() && !Def->SoftSound.IsValid()) Paths.AddUnique(Def->SoftSound.ToSoftObjectPath());
     if (!Def->Attenuation && !Def->SoftAttenuation.IsNull() && !Def->SoftAttenuation.IsValid()) Paths.AddUnique(Def->SoftAttenuation.ToSoftObjectPath());
@@ -261,10 +317,11 @@ void UOGSemanticAudioRuntime::FinishPendingEvent(uint64 Token)
     PendingEvents.RemoveAt(Index);
     auto* Def = Definitions.Find(Pending.Name);
     if (!Def || !IsLocalPresentation() || (Def->bWorldOnly && !bWorldActive)) return;
+    if (!ValidateEventSource(Pending.Name,*Def)) return;
     // Hold resolved assets through reflected definition references after releasing the handle.
-    if (!Def->Sound) Def->Sound = Def->SoftSound.Get();
-    if (!Def->Attenuation) Def->Attenuation = Def->SoftAttenuation.Get();
-    if (!Def->Haptic) Def->Haptic = Def->SoftHaptic.Get();
+    if (!Def->Sound) Def->Sound = ResolveExactAudioAsset(Def->Sound.Get(),Def->SoftSound);
+    if (!Def->Attenuation) Def->Attenuation = ResolveExactAudioAsset(Def->Attenuation.Get(),Def->SoftAttenuation);
+    if (!Def->Haptic) Def->Haptic = ResolveExactAudioAsset(Def->Haptic.Get(),Def->SoftHaptic);
     PlayResolvedEvent(Pending.Name, *Def, Pending.Location);
 }
 
@@ -272,9 +329,9 @@ bool UOGSemanticAudioRuntime::PlayResolvedEvent(FName EventName,
     const FOGSemanticAudioEventDefinition& Definition, const FVector& Location)
 {
     if (ActiveEvents.Num() >= MaxOwnedEvents || !GetWorld()) return false;
-    USoundBase* Sound = Definition.Sound ? Definition.Sound.Get() : Definition.SoftSound.Get();
-    USoundAttenuation* Attenuation = Definition.Attenuation ? Definition.Attenuation.Get() : Definition.SoftAttenuation.Get();
-    UForceFeedbackEffect* Haptic = Definition.Haptic ? Definition.Haptic.Get() : Definition.SoftHaptic.Get();
+    USoundBase* Sound = ResolveExactAudioAsset(Definition.Sound.Get(),Definition.SoftSound);
+    USoundAttenuation* Attenuation = ResolveExactAudioAsset(Definition.Attenuation.Get(),Definition.SoftAttenuation);
+    UForceFeedbackEffect* Haptic = ResolveExactAudioAsset(Definition.Haptic.Get(),Definition.SoftHaptic);
     FActiveEvent Event;
     Event.Name = EventName;
     Event.Definition = Definition;
@@ -557,6 +614,12 @@ void UOGSemanticAudioRuntime::TickComponent(float DeltaTime, ELevelTick TickType
 void UOGSemanticAudioRuntime::BeginPlay()
 {
     Super::BeginPlay();
+    if (UGameInstance* Game=GetWorld()?GetWorld()->GetGameInstance():nullptr)
+        if (auto* Core=Game->GetSubsystem<UOGGameCoreSubsystem>())
+        {
+            PackageCore=Core;
+            Core->OnCanonicalRuntimeReleasing.AddUObject(this,&ThisClass::DiscardVerifiedEventSources);
+        }
     if (UGameInstance* Instance = GetWorld() ? GetWorld()->GetGameInstance() : nullptr)
         if (auto* Mode = Instance->GetSubsystem<UOGPresentationModeSubsystem>())
         {
@@ -574,6 +637,9 @@ void UOGSemanticAudioRuntime::EndPlay(const EEndPlayReason::Type EndPlayReason)
         if (auto* Mode = Instance->GetSubsystem<UOGPresentationModeSubsystem>())
             Mode->OnPresentationModeChanged.RemoveDynamic(this, &UOGSemanticAudioRuntime::HandlePresentationModeChanged);
     CancelOwnedPresentation();
+    DiscardVerifiedEventSources();
+    if (auto* Core=PackageCore.Get()) Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
+    PackageCore.Reset();
     ReleaseDynamicRangeMixOwnership();
     OnCaptionChanged.Clear();
     OnSemanticEventPlayed.Clear();

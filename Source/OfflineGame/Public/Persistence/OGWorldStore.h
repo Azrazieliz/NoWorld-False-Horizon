@@ -28,6 +28,16 @@ private:
     FOGDirectorLifecycleWriteAuthority& operator=(const FOGDirectorLifecycleWriteAuthority&) = delete;
 };
 
+/** Private Project service custody for installed plan admission and resolving existing phases. */
+class FOGProjectPhaseWriteAuthority final
+{
+private:
+    friend class FOGProjectService;
+    FOGProjectPhaseWriteAuthority() {}
+    FOGProjectPhaseWriteAuthority(const FOGProjectPhaseWriteAuthority&) = delete;
+    FOGProjectPhaseWriteAuthority& operator=(const FOGProjectPhaseWriteAuthority&) = delete;
+};
+
 /** Non-persisted cache invalidation token, never a gameplay counter. */
 struct FOGCanonicalReadStamp
 {
@@ -177,7 +187,7 @@ public:
     virtual bool ListManifestationRouteNodes(
         const FOGEntityId&, TArray<FOGManifestationRouteNodeRecord>&, FString&) const = 0;
     virtual bool UpsertManifestationForm(
-        const FOGManifestationFormRecord&, FString&) = 0;
+        const FOGManifestationFormRecord&, FString&,TOptional<int64> ObservationTick={}) = 0;
     virtual bool ListManifestationForms(
         const FOGEntityId&, TArray<FOGManifestationFormRecord>&, FString&) const = 0;
     virtual bool UpsertManifestationReinforcement(
@@ -281,8 +291,10 @@ public:
     virtual bool ListWarParticipantHistory(
         const FOGEntityId&, TArray<FOGWarParticipantHistoryRecord>&, FString&) const = 0;
 
+    virtual bool RequiresOwnedProjectExecution(const FOGProjectRecord&, bool&, FString&) const = 0;
     virtual bool UpsertProjectPhase(
-        const FOGProjectPhaseRecord&, FString&) = 0;
+        const FOGProjectPhaseRecord&, FString&,
+        const FOGProjectPhaseWriteAuthority* Authority = nullptr) = 0;
     virtual bool ListProjectPhases(
         const FOGEntityId&, TArray<FOGProjectPhaseRecord>&, FString&) const = 0;
     virtual bool UpsertProjectAssignment(

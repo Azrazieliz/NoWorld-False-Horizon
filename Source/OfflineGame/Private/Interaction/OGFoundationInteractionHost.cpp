@@ -37,6 +37,15 @@
 namespace
 {
     const FName InteractionClip(TEXT("FoundationInteraction.Optional"));
+    TUniquePtr<FOGDefinitionConsumerLease> AcquireInteractionDefinitionSource(
+        UOGInteractionDefinition* Definition,FOGOptionalPackageHost* Host,FString& Error)
+    {
+        if (!IsValid(Definition))
+        { Error=TEXT("The interaction definition is no longer available."); return nullptr; }
+        if (auto* Library=UOGDefinitionLibrary::Get())
+            return Library->AcquireAssetConsumer(Definition,Host,Error,true);
+        return FOGDefinitionConsumerLease::ForBase(Host,FSoftObjectPath(Definition),Error);
+    }
     bool ValidateUniqueAuthoredBodies(const FOGInteractionEntry& Entry,FString& Error)
     {
         TSet<FOGEntityId> Selected;
@@ -316,7 +325,8 @@ void UOGFoundationInteractionHost::RefreshProductionSelection()
     for (auto* Definition:Definitions)
     {
         FOGInteractionActionGraph Checked; FString Error;
-        if (!Definition->BuildGraph(Checked, Error)) continue;
+        const auto Source=AcquireInteractionDefinitionSource(Definition,PackageHost,Error);
+        if (!Source || !Definition->BuildGraph(Checked, Error)) continue;
         if (Ids.Contains(Definition->GraphId)) Ambiguous.Add(Definition->GraphId);
         Ids.Add(Definition->GraphId); AvailableDefinitions.Add(Definition);
     }
@@ -363,10 +373,7 @@ bool UOGFoundationInteractionHost::BeginContext(FName Context,
     TUniquePtr<FOGDefinitionConsumerLease> DefinitionConsumer;
     if (auto* Definition = SelectedDefinition.Get())
     {
-        auto* PackageHost = Core->GetOptionalPackageHost();
-        auto* Library = UOGDefinitionLibrary::Get();
-        DefinitionConsumer = Library ? Library->AcquireAssetConsumer(Definition, PackageHost, Error, true)
-            : FOGDefinitionConsumerLease::ForBase(PackageHost, FSoftObjectPath(Definition), Error);
+        DefinitionConsumer=AcquireInteractionDefinitionSource(Definition,Core->GetOptionalPackageHost(),Error);
         if (!DefinitionConsumer) { Status = Error; return false; }
         TArray<FOGInteractionParticipant> Bound;
         if (!Definition->BuildGraph(Graph, Error) || !Definition->BindRoles(Entry.Participants, Bound, Error))
@@ -503,10 +510,19 @@ TArray<FOGFoundationInteractionRow> UOGFoundationInteractionHost::GetRows() cons
     if (!IsActive())
     {
         const bool bReady = Core.IsValid() && Core->IsCoreReady() && BoundRulerId.IsValid();
-        for (const auto& Available : AvailableDefinitions)
-            if (const auto* Definition = Available.Get())
-                Rows.Add({FName(*(TEXT("definition.") + Definition->GraphId.ToString())),
-                    (Definition == SelectedDefinition.Get() ? TEXT("Selected / ") : TEXT("Choose / ")) + Definition->DisplayName.ToString(), true});
+        bool bSelectedSourceReady=false;
+        if (bReady)
+            for (const auto& Available : AvailableDefinitions)
+                if (auto* Definition=Available.Get())
+                {
+                    FString Error;
+                    const auto Source=AcquireInteractionDefinitionSource(Definition,Core->GetOptionalPackageHost(),Error);
+                    if (!Source) continue;
+                    const bool bSelected=Definition==SelectedDefinition.Get();
+                    bSelectedSourceReady|=bSelected;
+                    Rows.Add({FName(*(TEXT("definition.") + Definition->GraphId.ToString())),
+                        (bSelected?TEXT("Selected / "):TEXT("Choose / "))+Definition->DisplayName.ToString(),true});
+                }
         for (int32 I = 0; I < AvailableParticipants.Num(); ++I)
         {
             const auto& P = AvailableParticipants[I];
@@ -531,7 +547,7 @@ TArray<FOGFoundationInteractionRow> UOGFoundationInteractionHost::GetRows() cons
         }
         Rows.Add({TEXT("refresh"), TEXT("Refresh nearby character bindings"), bReady});
         Rows.Add({TEXT("clear_participants"), TEXT("Clear participant selection"), !SelectedParticipants.IsEmpty()});
-        const bool bContent = SelectedDefinition.IsValid() ||
+        const bool bContent = bSelectedSourceReady ||
             (HasExplicitFoundationFixtures() && Combat.IsValid() && Combat->IsActive());
         Rows.Add({TEXT("world"), TEXT("Begin World interaction"), bReady && bContent});
         Rows.Add({TEXT("ruler"), TEXT("Begin Ruler interaction"), bReady && bContent});
@@ -593,11 +609,14 @@ bool UOGFoundationInteractionHost::ActivateRow(FName Id)
     if (Key.StartsWith(TEXT("definition.")))
     {
         for (const auto& Available : AvailableDefinitions)
-            if (const auto* Definition = Available.Get(); Definition && Key == TEXT("definition.") + Definition->GraphId.ToString())
+            if (auto* Definition=Available.Get())
             {
-                SelectedDefinition = Available;
-                SelectedGraphId = Definition->GraphId;
-                Status = Definition->Description.ToString();
+                FString Error;
+                const auto Source=AcquireInteractionDefinitionSource(Definition,Core->GetOptionalPackageHost(),Error);
+                if (!Source || Key!=TEXT("definition.")+Definition->GraphId.ToString()) continue;
+                SelectedDefinition=Available;
+                SelectedGraphId=Definition->GraphId;
+                Status=Definition->Description.ToString();
                 return true;
             }
         return false;

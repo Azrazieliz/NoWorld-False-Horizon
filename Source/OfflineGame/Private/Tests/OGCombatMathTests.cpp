@@ -86,7 +86,7 @@ bool FOGHitOverflowReplicationTest::RunTest(const FString& Parameters)
     TestEqual(
         TEXT("Two full 100% bands create two guaranteed hit instances"),
         Result.GuaranteedHitInstances,
-        2);
+        int64(2));
 
     TestEqual(
         TEXT("No remainder remains"),
@@ -96,7 +96,7 @@ bool FOGHitOverflowReplicationTest::RunTest(const FString& Parameters)
     TestEqual(
         TEXT("Exactly two hit instances resolve"),
         Result.ResolvedHitInstances,
-        2);
+        int64(2));
 
     return true;
 }
@@ -125,7 +125,7 @@ bool FOGIndivisibleHitNoReplicationTest::RunTest(const FString& Parameters)
     TestEqual(
         TEXT("Indivisible strike resolves only once"),
         Result.ResolvedHitInstances,
-        1);
+        int64(1));
 
     return true;
 }
@@ -314,12 +314,12 @@ bool FOGExtremeHitCritRepresentationTest::RunTest(const FString&)
     TestTrue(TEXT("Crit probability remains certain"),Crit.bCritical);
     const auto Hit=FOGCombatMath::ResolveHit(A,D,true,Rng);
     TestEqual(TEXT("Full post-dodge hit magnitude"),Hit.EffectiveHitBps,int64(4294967295LL));
-    TestEqual(TEXT("All complete hit bands retained"),Hit.GuaranteedHitInstances,429496);
+    TestEqual(TEXT("All complete hit bands retained"),Hit.GuaranteedHitInstances,int64(429496));
     TestEqual(TEXT("Exact overflow remainder retained"),Hit.OverflowRemainderBps,7295);
     TestTrue(TEXT("One stochastic fractional hit only"),
         Hit.ResolvedHitInstances==429496 || Hit.ResolvedHitInstances==429497);
     const auto Single=FOGCombatMath::ResolveHit(A,D,false,Rng);
-    TestEqual(TEXT("Authored indivisible strike still hits once"),Single.ResolvedHitInstances,1);
+    TestEqual(TEXT("Authored indivisible strike still hits once"),Single.ResolvedHitInstances,int64(1));
     A.HitBps=10000; D.DodgeBps=0;
     FOGDamageRequest Request; Request.BaseDamage=FOGLargeNumber::FromInt64(10000);
     Request.DamageType=EOGBaseDamageType::TrueDamage; Request.bCanBeBlocked=false;
@@ -329,7 +329,7 @@ bool FOGExtremeHitCritRepresentationTest::RunTest(const FString&)
     A.HitBps=2000000000; Request.bCanCrit=false;
     Request.BaseDamage=FOGLargeNumber(123456789,-3);
     const auto Replicated=FOGCombatMath::ResolveDamage(Request,A,D,Rng);
-    TestEqual(TEXT("Exact count of equal replicated packets"),Replicated.Hit.ResolvedHitInstances,200000);
+    TestEqual(TEXT("Exact count of equal replicated packets"),Replicated.Hit.ResolvedHitInstances,int64(200000));
     TestTrue(TEXT("Aggregate damage rounds once instead of per hit"),
         Replicated.TotalDamage==FOGLargeNumber(246913578,2));
     return true;
@@ -431,8 +431,24 @@ bool FOGCombatExactReplicatedTotalTest::RunTest(const FString&)
     const auto Result=FOGCombatMath::ResolveDamage(Request,Source,Target,Rng);
     FOGLargeNumber Expected;
     if (!FOGLargeNumber::TryFromInt64Exact(1999999998,Expected)) return false;
-    TestEqual(TEXT("Two authored guaranteed instances"),Result.Hit.ResolvedHitInstances,2);
+    TestEqual(TEXT("Two authored guaranteed instances"),Result.Hit.ResolvedHitInstances,int64(2));
     return TestTrue(TEXT("No projection is applied to the aggregate committed amount"),Result.TotalDamage==Expected);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCombatWideHitEffectInstancesTest,
+    "OfflineGame.Combat.Math.WideEffectiveHitRetainsAllAdmittedInstances",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGCombatWideHitEffectInstancesTest::RunTest(const FString&)
+{
+    FOGCombatStats Source,Target;
+    Source.HitBps=MAX_int32; Target.DodgeBps=0;
+    OGCombatRateArithmetic::FBonuses Bonuses;
+    Bonuses.HitProjectionDeltaBps=30000000000000LL-MAX_int32;
+    FOGDeterministicRng Rng(1);
+    const auto Result=FOGCombatMath::ResolveHit(Source,Target,true,Rng,Bonuses);
+    TestEqual(TEXT("All complete authored Hit bands are represented"),Result.ResolvedHitInstances,int64(3000000000LL));
+    const auto Indivisible=FOGCombatMath::ResolveHit(Source,Target,false,Rng,Bonuses);
+    return TestEqual(TEXT("Explicit indivisible policy is unchanged"),Indivisible.ResolvedHitInstances,int64(1));
 }
 
 #endif

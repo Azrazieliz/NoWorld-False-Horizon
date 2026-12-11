@@ -473,6 +473,7 @@ bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Act
         FOGCombatStats Attacker=GetNativeEffectiveStatsWithRates(Source.UnitEntityId,AttackerRates);
         OGCombatRateArithmetic::FBonuses WideBonuses;
         WideBonuses.DamageDealtProjectionDeltaBps=AttackerRates.DamageDealt-Attacker.DamageDealtMultiplierBps;
+        WideBonuses.HitProjectionDeltaBps=AttackerRates.Hit-Attacker.HitBps;
         for (const auto* Family:FOGNativeCombatMechanisms::ActiveAuthorities(State.Units))
             if (Family->ProjectOffensiveStats) Family->ProjectOffensiveStats(*this,Source.UnitEntityId,Attacker);
         FNativeWideRates DefenderRates;
@@ -495,6 +496,7 @@ bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Act
         if (Packet.RankDamageBypassSourceReference.IsEmpty() &&
             !ResolveRankSuppressionMultiplier(Source.UnitEntityId,Id,OGRankSuppressionChannels::Damage(),Request.RankSuppressionMultiplierBps,Error)) return false;
         WideBonuses.DamageTakenProjectionDeltaBps=DefenderRates.DamageTaken-Defender.DamageTakenMultiplierBps;
+        WideBonuses.DodgeProjectionDeltaBps=DefenderRates.Dodge-Defender.DodgeBps;
         const auto Damage=FOGCombatMath::ResolveDamage(Request,Attacker,Defender,Rng,WideBonuses);
         if (!Damage.TotalDamage.IsZero() && !ApplyDamageMutating(Source.UnitEntityId,Id,Damage.TotalDamage,Action.SkillId,Error)) return false;
     }

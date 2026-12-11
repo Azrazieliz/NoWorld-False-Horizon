@@ -208,11 +208,12 @@ void UOGAdaptiveScoreComponent::RefreshScore()
             { UE_LOG(LogTemp,Warning,TEXT("Adaptive score rule has no verified native source: %s"),*Error); return; }
 
         ActiveScore=Candidate;
-        ActiveScoreLease=MoveTemp(Lease);
+        ActiveScoreLease=MakeShareable(Lease.Release());
         for (const FOGAdaptiveScoreRule& Rule : ActiveScore->Rules)
         {
             const FName Event(*FString::Printf(TEXT("Score.%s.%s"), *GetName(), *Rule.RuleId.ToString()));
-            Audio->RegisterEventDefinition(Event, Rule.Audio);
+            if (!Audio->RegisterVerifiedEventDefinition(Event,Rule.Audio,ActiveScoreLease,Error))
+            { ClearOwnedScore(); return; }
             EventsByRule.Add(Rule.RuleId, Event);
         }
     }

@@ -48,6 +48,10 @@ bool UOGObjectActionDefinition::ValidateDefinition_Implementation(FString& Error
     if (RequiredCraftFacilityLocationId.IsValid() &&
         (Kind!=EOGObjectActionKind::Craft || CounterpartyEntityKind.IsNone()))
     { Error=TEXT("A physical crafting site must be attached to a canonical station offer."); return false; }
+    if ((RequiredCrafterSkillId.IsEmpty()!=RequiredCrafterSkillState.IsNone()) ||
+        (!RequiredCrafterSkillId.IsEmpty() &&
+         (Kind!=EOGObjectActionKind::Craft || !RequiredCrafterSkillId.IsValid())))
+    { Error=TEXT("Craft technique requirements must name an exact Skill and its authored state."); return false; }
     bool Cost=false; int64 OutputCount=0;
     for (const auto& I:Inputs)
     {
@@ -167,6 +171,12 @@ FString UOGObjectActionDefinition::Fingerprint() const
     {
         AppendObjectDefinitionPart(S,TEXT("required_craft_facility_location"));
         AppendObjectDefinitionPart(S,RequiredCraftFacilityLocationId.ToString());
+    }
+    if (RequiredCrafterSkillId.IsValid())
+    {
+        AppendObjectDefinitionPart(S,TEXT("required_crafter_skill"));
+        AppendObjectDefinitionPart(S,RequiredCrafterSkillId.ToString());
+        AppendObjectDefinitionPart(S,RequiredCrafterSkillState.ToString());
     }
     return FMD5::HashAnsiString(*S);
 }

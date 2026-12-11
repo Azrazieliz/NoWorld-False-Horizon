@@ -67,7 +67,7 @@ protected:
         FActorComponentTickFunction* ThisTickFunction) override;
 private:
     UPROPERTY(Transient) TObjectPtr<UOGAdaptiveScoreDefinition> ActiveScore;
-    TUniquePtr<FOGDefinitionConsumerLease> ActiveScoreLease;
+    TSharedPtr<FOGDefinitionConsumerLease> ActiveScoreLease;
     UPROPERTY(Transient) TObjectPtr<UOGSemanticAudioRuntime> Audio;
     TWeakObjectPtr<UOGGameCoreSubsystem> ObservedCore;
     TMap<FName, TArray<FName>> ProviderTags;

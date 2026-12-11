@@ -1,5 +1,6 @@
 #include "Objects/OGObjectActionService.h"
 #include "Narrative/OGNarrativeKnowledge.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "World/OGItemDurabilityState.h"
 #include "Objects/OGObjectOfferDefinition.h"
 #include "Combat/OGCombatVitalityService.h"
@@ -192,6 +193,17 @@ void ItemQuote(FString& S,const FOGItemInstanceRecord& I)
     for (const auto& V:{I.ItemId.ToString(),I.OwnerEntityId.ToString(),I.DefinitionId.ToString(),I.CurrentRankId.ToString(),
         I.QualityId.ToString(),I.DurabilityStateJson,I.EvolutionStateJson,I.HistoryStateJson}) AppendObjectServicePart(S,V);
 }
+bool QuoteSinglePhysicalSubject(IOGWorldStore& Store,const FOGItemInstanceRecord& Item,
+    FString& Quote,TArray<FString>& Missing,FString& Error)
+{
+    FOGContainerContentRecord Placement;
+    if (!FOGPhysicalItemStack::Read(Store,Item,Placement,Error)) return false;
+    AppendObjectServicePart(Quote,Placement.ContainerId.ToString());
+    AppendObjectServicePart(Quote,LexToString(Placement.Amount));
+    if (Placement.Amount!=1)
+        Missing.Add(TEXT("This operation requires one individual item, not an aggregate stack."));
+    return true;
+}
 bool ReadParty(IOGWorldStore& Store,const FOGEntityId& Owner,FName Expected,FString& State,int64& Revision,FString& Error)
 {
     bool Found=false; FName Kind;
@@ -364,6 +376,36 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
                 AppendObjectServicePart(Quote,Value);
         }
     }
+    if (D.RequiredCrafterSkillId.IsValid())
+    {
+        FOGCharacterManifestationRecord Crafter;
+        bool Found=false;
+        if (C.CraftingManifestationId.IsValid() &&
+            !Store.TryReadCharacterManifestation(C.CraftingManifestationId,Found,Crafter,Error)) return false;
+        if (!Found || !IsOwnedBodyAt(Crafter,C.CraftingManifestationId,C.RulerId,Tick) ||
+            (D.Practice.Gain>0 && C.PracticingManifestationId!=C.CraftingManifestationId))
+            Out.MissingRequirements.Add(TEXT("Choose the active owned character who will perform this craft."));
+        else
+        {
+            TArray<FOGEntitySkillRecord> Skills;
+            if (!Store.ListEntitySkills(C.CraftingManifestationId,Skills,Error)) return false;
+            const auto* Skill=Skills.FindByPredicate([&](const auto& Row)
+            { return Row.OwnerEntityId==C.CraftingManifestationId && Row.SkillId==D.RequiredCrafterSkillId; });
+            bool Qualified=false;
+            if (Skill && !FOGCharacterProgressionService(Store).ReadSkillStateAt(*Skill,D.RequiredCrafterSkillState,Tick,Qualified,Error))
+                return false;
+            if (!Qualified)
+                Out.MissingRequirements.Add(TEXT("The chosen crafter has not learned this recipe's required technique."));
+            else
+                for (const auto& Value:{Crafter.ManifestationId.ToString(),Crafter.ActiveVersionId.ToString(),
+                    Skill->SkillId.ToString(),Skill->CurrentState.ToString(),LexToString(Skill->LearnedWorldTick),
+                    LexToString(Skill->bHasStateObservedWorldTick),LexToString(Skill->StateObservedWorldTick),Skill->DevelopmentStateJson})
+                    AppendObjectServicePart(Quote,Value);
+        }
+    }
+    else if (C.CraftingManifestationId.IsValid())
+    { Error=TEXT("This authored operation does not bind a crafting character."); return false; }
+
     if (!D.RequiredRecipeDiscoveryId.IsEmpty())
     {
         FOGKnowledgeFactRecord Fact;
@@ -400,6 +442,7 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
             Out.bRepairsSubject=true; Out.SubjectBefore=*Item; Out.SubjectDurabilityAfter=Write(Condition.ToSharedRef());
             Out.RepairBeforeConditionBps=Before.ConditionBps; Out.RepairAfterConditionBps=D.RepairToConditionBps; Out.bSubjectWasBroken=Before.bBroken;
             ItemQuote(Quote,*Item); Used.Add(Item->ItemId);
+            if (!QuoteSinglePhysicalSubject(Store,*Item,Quote,Out.MissingRequirements,Error)) return false;
         }
     }
     if (D.Kind==EOGObjectActionKind::Enhance)
@@ -414,10 +457,7 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
             Out.bEnhancesSubject=true; Out.SubjectBefore=*Item;
             Out.EnhancedRankId=D.EnhanceToRankId; Out.EnhancedQualityId=D.EnhanceToQualityId;
             ItemQuote(Quote,*Item); Used.Add(Item->ItemId);
-            TArray<FOGContainerContentRecord> Storage;
-            if (!Store.ListContainerPlacementsForItem(Item->ItemId,Storage,Error)) return false;
-            if (Storage.Num()>1 || (!Storage.IsEmpty() && Storage[0].Amount!=1))
-                Out.MissingRequirements.Add(TEXT("Enhancement requires a single item instance in one physical location."));
+            if (!QuoteSinglePhysicalSubject(Store,*Item,Quote,Out.MissingRequirements,Error)) return false;
             TArray<FOGItemModifierRecord> Modifiers;
             if (!Store.ListItemModifiers(Item->ItemId,Modifiers,Error)) return false;
             for (const auto& Modifier:Modifiers)
@@ -464,6 +504,14 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
         if (!Store.ListEquipmentBindings(C.PracticingManifestationId,Bindings,Error)) return false;
         for (const auto& Binding:Bindings) PractitionerEquipment.Add(Binding.ItemId);
     }
+    TSet<FOGEntityId> CrafterEquipment;
+    if (D.RequiredCrafterSkillId.IsValid() && C.CraftingManifestationId.IsValid())
+    {
+        TArray<FOGEquipmentBindingRecord> Bindings;
+        if (!Store.ListEquipmentBindings(C.CraftingManifestationId,Bindings,Error)) return false;
+        for (const auto& Binding:Bindings)
+            if (Binding.WearerEntityId==C.CraftingManifestationId) CrafterEquipment.Add(Binding.ItemId);
+    }
     TMap<FOGEntityId,int64> ReservedUnits;
     bool SelectedUsed=false;
     for (const auto& Input:D.Inputs)
@@ -486,6 +534,11 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
             if (PracticeTool &&
                 ((Item.OwnerEntityId!=C.RulerId && Item.OwnerEntityId!=C.PracticingManifestationId) ||
                  (Equipped.Contains(Item.ItemId) && !PractitionerEquipment.Contains(Item.ItemId))))
+                continue;
+            if (CraftTool && D.RequiredCrafterSkillId.IsValid() &&
+                ((Input.From==EOGObjectActionParty::Ruler &&
+                  Item.OwnerEntityId!=C.RulerId && Item.OwnerEntityId!=C.CraftingManifestationId) ||
+                 (Equipped.Contains(Item.ItemId) && !CrafterEquipment.Contains(Item.ItemId))))
                 continue;
             if (PracticeTool || CraftTool)
             {
@@ -677,6 +730,12 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
               Practitioner!=Reviewed.Context.PracticingManifestationId.ToString())) ||
             (!Receipt->HasField(TEXT("practicing_manifestation_id")) && Reviewed.Context.PracticingManifestationId.IsValid()))
         { Error=TEXT("Request ID belongs to a different practicing character."); return Fail(); }
+        FString Crafter;
+        if ((Receipt->HasField(TEXT("crafting_manifestation_id")) &&
+             (!Receipt->TryGetStringField(TEXT("crafting_manifestation_id"),Crafter) ||
+              Crafter!=Reviewed.Context.CraftingManifestationId.ToString())) ||
+            (!Receipt->HasField(TEXT("crafting_manifestation_id")) && Reviewed.Context.CraftingManifestationId.IsValid()))
+        { Error=TEXT("Request ID belongs to a different crafting character."); return Fail(); }
         if (!CheckPhysicalChangeReceipt(Store,Previous,Receipt,Error)) return Fail();
         const TArray<TSharedPtr<FJsonValue>>* Ids=nullptr;
         if (!Receipt->TryGetArrayField(TEXT("created_item_ids"),Ids)) { Error=TEXT("Stored object receipt is incomplete."); return Fail(); }
@@ -792,6 +851,11 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
     }
     if (Fresh.bGrantsPractice && !Store.UpsertEquipmentProficiency(Fresh.PracticeAfter,Error)) return Fail();
     auto Receipt=MakeShared<FJsonObject>();
+    if (Fresh.Context.CraftingManifestationId.IsValid())
+    {
+        Receipt->SetStringField(TEXT("crafting_manifestation_id"),Fresh.Context.CraftingManifestationId.ToString());
+        Receipt->SetStringField(TEXT("crafting_skill_id"),D.RequiredCrafterSkillId.ToString());
+    }
     if (Fresh.CraftFacilityLocationId.IsValid())
         Receipt->SetStringField(TEXT("craft_facility_location_id"),Fresh.CraftFacilityLocationId.ToString());
     if (Fresh.RecipeKnowledgeSourceEventId.IsValid())
@@ -875,6 +939,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
     if (Fresh.bRepairsSubject || Fresh.bEnhancesSubject) Event.RelatedEntities.AddUnique(Fresh.SubjectBefore.ItemId);
     if (Fresh.bRestoresHealth) Event.RelatedEntities.AddUnique(Fresh.Context.HealthRecipientId);
     if (Fresh.bGrantsPractice) Event.RelatedEntities.AddUnique(Fresh.Context.PracticingManifestationId);
+    if (Fresh.Context.CraftingManifestationId.IsValid()) Event.RelatedEntities.AddUnique(Fresh.Context.CraftingManifestationId);
     if (!(EquipmentTransition.Origin?
             Vitality.AppendOwnedStatTransitionReceipt(EquipmentTransition,nullptr,Event,Error):
             Store.AppendWorldEvent(Event,Error)) ||

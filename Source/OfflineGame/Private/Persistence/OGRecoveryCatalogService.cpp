@@ -784,7 +784,8 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
     FString& OutError,
     bool bPreserveUnreadableWorld,
     bool* OutCanonicalWorldSafeToOpen,
-    const FString& ExpectedSourceHash)
+    const FString& ExpectedSourceHash,
+    TFunction<bool(bool&, FString&)> BeforeCanonicalReplacement)
 {
     OutPreservedWorldPath.Reset();
     OutError.Reset();
@@ -994,6 +995,24 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         CleanupStaging();
         OutError = TEXT("The import source changed during validation. No World was replaced.");
         return false;
+    }
+
+    if (BeforeCanonicalReplacement)
+    {
+        if (!BeforeCanonicalReplacement(bPreserveUnreadableWorld, OutError))
+        {
+            if (OutCanonicalWorldSafeToOpen) *OutCanonicalWorldSafeToOpen = false;
+            CleanupStaging();
+            return false;
+        }
+        if (OutCanonicalWorldSafeToOpen)
+            *OutCanonicalWorldSafeToOpen = !bPreserveUnreadableWorld && !HasInterruptedWorldImport(WorldDatabasePath);
+        if (!HasStandaloneImportSource() || HashFile(SourceBackupPath) != StagedOriginalHash)
+        {
+            CleanupStaging();
+            OutError = TEXT("The import source changed while releasing the prior World. No World was replaced.");
+            return false;
+        }
     }
 
     if (!ResolveInterruptedWorldImport(WorldDatabasePath, ProtectedArchiveDirectory, true, OutError))

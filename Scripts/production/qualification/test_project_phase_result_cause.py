@@ -12,7 +12,7 @@ class ProjectPhaseResultCauseTests(unittest.TestCase):
         self.assertIn("StagedPhaseReceipts.Add(ReceiptId)", src)
         refresh = src.split("bool FOGProjectService::RefreshProject(", 1)[1].split(
             "bool FOGProjectService::SetProjectPhase(", 1)[0]
-        self.assertIn("RefreshProjectPhases(ProjectId, CurrentWorldTick, Phases, OutError, &PhaseReceipts)", refresh)
+        self.assertIn("RefreshProjectPhasesInternal(ProjectId, CurrentWorldTick, Phases, OutError, &PhaseReceipts, bOwnsExecution)", refresh)
         self.assertLess(refresh.index("if (!Store.CommitTransaction("),
                         refresh.index("*OutPhaseReceipts = MoveTemp(PhaseReceipts)"))
 

@@ -20,12 +20,15 @@ class OwnedAppearanceCustodyTests(unittest.TestCase):
                       "Record.AcquisitionWorldTick > WorldTick"):
             self.assertIn(token, proof)
         self.assertIn("Store->TryReadEntity(Binding.Manifestation", proof)
+        self.assertIn("ValidateCurrentVersionAt(*Store,Record,WorldTick,Error)", proof)
 
     def test_native_owned_asset_resolution_and_refresh_share_the_same_body_proof(self):
         bind = section("BindOwnedManifestation", "ReleaseOwnedManifestation")
         self.assertLess(bind.index("ReadLiveCanonicalBody"), bind.index("FindDefinition("))
         wardrobe = section("ReadCanonicalWardrobe", "BindOwnedManifestation")
         self.assertLess(wardrobe.index("ReadLiveCanonicalBody"), wardrobe.index("TryReadManifestationPresentationState"))
+        self.assertLess(wardrobe.index("Presentation.UpdatedWorldTick>Core->GetCanonicalWorldTick()"),
+                        wardrobe.index("FJsonSerializer::Deserialize"))
         active = section("MatchesOwnedManifestation", "InstallAppearance")
         self.assertIn("ReadCanonicalWardrobe(OwnedBinding", active)
 
@@ -38,6 +41,10 @@ class ExceptionalOwnedBodyCustodyTests(unittest.TestCase):
         self.assertIn("Store->IsWriteTransactionActive()", proof)
         self.assertIn("Copy.ActiveVersionId!=Version", proof)
         self.assertIn("Copy.AcquisitionWorldTick>Core->GetCanonicalWorldTick()", proof)
+        self.assertIn("ValidateCurrentVersionAt(*Store,Copy,Core->GetCanonicalWorldTick(),Error)", proof)
+        wardrobe = source.split("::RestoreCanonicalWardrobe(", 1)[1].split("::SetLuminousWardrobe(", 1)[0]
+        self.assertLess(wardrobe.index("Projection.Presentation.UpdatedWorldTick>Core->GetCanonicalWorldTick()"),
+                        wardrobe.index("CurrentWardrobe = Saved"))
         authority, context = source.split("::IsBoundToOwnedLuminousCombatUnit(", 1)[1].split(
             "::ResolveCanonicalControlledContext(", 1)
         self.assertIn("ReadLiveOwnedBody(Ruler,Manifestation,BoundOwnedIdentity,Version", authority)

@@ -897,6 +897,50 @@ bool FOGProjectPlanVersionCustodyTest::RunTest(const FString&)
         FOGProjectPhasePlan::ReadFrom(TEXT("{\"conditional_phase_v2\":{}}"), Plan, Error));
     TestFalse(TEXT("A bad known plan could never supply a saved prerequisite"),
         FOGProjectPhasePlan::ReadFrom(TEXT("{\"conditional_phase_v1\":null}"), Plan, Error));
+    const FString Directory = MakeTerritoryTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory, true);
+    FOGSQLiteWorldStore Store;
+    const auto Ruler = FOGEntityId::NewId(), Location = FOGEntityId::NewId();
+    if (!Store.Open(FPaths::Combine(Directory, TEXT("authored-plan.db")), Error) ||
+        !PrepareRulerAndLocation(Store, Ruler, Location, Error)) return false;
+    FOGProjectService Projects(Store);
+    FOGEntityId ProjectId;
+    if (!Projects.StartProject(Ruler, Location, FOGContentId(TEXT("test:project.version_custody")),
+            {}, 1, 25, TEXT("{}"), ProjectId, Error)) return false;
+    FOGProjectPhaseRecord Original;
+    Original.ProjectId = ProjectId;
+    Original.PhaseId = FOGContentId(TEXT("test:phase.issued"));
+    Original.StartWorldTick = 1;
+    Original.ResolveWorldTick = 15;
+    Original.Status = TEXT("planned");
+    if (!Store.UpsertProjectPhase(Original, Error)) return false;
+    // This fixture writes the same direct issue shape as installed admission.
+    FOGWorldEvent Issue;
+    Issue.EventId = FOGEntityId::NewId();
+    Issue.EventType = TEXT("foundation.strategy.project_started");
+    Issue.PrimaryEntity = Ruler;
+    Issue.RelatedEntities = {ProjectId};
+    Issue.WorldTick = 1;
+    Issue.bChronicleEligible = true;
+    Issue.PayloadJson = FString::Printf(
+        TEXT("{\"action\":\"foundation.strategy.project_started\",\"subject_id\":\"%s\",\"project_due_tick_exact\":\"25\"}"),
+        *ProjectId.ToString());
+    if (!Store.AppendWorldEvent(Issue, Error)) return false;
+    FOGProjectPhaseRecord Edited = Original;
+    Edited.ResolveWorldTick = 16;
+    TestFalse(TEXT("The raw store cannot retime an installed pending phase"), Store.UpsertProjectPhase(Edited, Error));
+    Edited.PhaseId = FOGContentId(TEXT("test:phase.injection"));
+    TestFalse(TEXT("Generic service cannot append a new phase to an issued plan"), Projects.SetProjectPhase(Edited, Error));
+    FOGProjectRecord Header;
+    TArray<FOGProjectPhaseRecord> Saved;
+    TestFalse(TEXT("Generic service cannot settle an installed order before its resolver"),
+        Projects.RefreshProject(ProjectId, 25, Header, Error));
+    TestFalse(TEXT("Generic phase service cannot settle an installed phase before its resolver"),
+        Projects.RefreshProjectPhases(ProjectId, 15, Saved, Error));
+    TestTrue(TEXT("Rejected edits leave the canonical issued plan intact"),
+        Store.ListProjectPhases(ProjectId, Saved, Error) && Saved.Num() == 1 && Saved[0].ResolveWorldTick == 15);
+    Store.Close();
+    IFileManager::Get().DeleteDirectory(*Directory, false, true);
     return true;
 }
 

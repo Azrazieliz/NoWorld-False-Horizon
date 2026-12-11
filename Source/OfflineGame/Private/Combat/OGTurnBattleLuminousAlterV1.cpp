@@ -315,7 +315,9 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
                         Entry.Value.WoundExpiryOwnerAction.FindRef(Id)>=Entry.Value.OwnerActions)
                     { bHadActiveBleed=true; break; }
         }
-        FOGCombatStats Attacker=GetNativeEffectiveStats(Source.UnitEntityId);
+        FNativeWideRates AttackerRates,DefenderRates;
+        FOGCombatStats Attacker=GetNativeEffectiveStatsWithRates(Source.UnitEntityId,AttackerRates);
+        const auto Defender=GetNativeEffectiveStatsWithRates(T->UnitEntityId,DefenderRates);
         int32 DawnAtk=0,DawnSpd=0,DawnHeal=0,DawnReduction=0;
         GetApprovedDawnBlessingBps(Source.UnitEntityId,
             DawnAtk,DawnSpd,DawnHeal,DawnReduction);
@@ -323,6 +325,10 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
             Attacker.Attack=FOGLargeNumber::ScaleByBasisPoints(
                 Attacker.Attack,10000+DawnAtk);
         OGCombatRateArithmetic::FBonuses StrikeRates;
+        StrikeRates.HitProjectionDeltaBps=AttackerRates.Hit-Attacker.HitBps;
+        StrikeRates.DodgeProjectionDeltaBps=DefenderRates.Dodge-Defender.DodgeBps;
+        StrikeRates.DamageDealtProjectionDeltaBps=AttackerRates.DamageDealt-Attacker.DamageDealtMultiplierBps;
+        StrikeRates.DamageTakenProjectionDeltaBps=DefenderRates.DamageTaken-Defender.DamageTakenMultiplierBps;
         StrikeRates.CritDamageBonusBps=Own.MartyrMomentum*800;
         if(Current<=Own.MartyrStanceExpires)
         {
@@ -359,7 +365,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
             if (Order<=0) Req.AdditionalMultiplierBps.Add(11200);
         }
         const FOGDamageResolution D=FOGCombatMath::ResolveDamage(
-            Req,Attacker,GetNativeEffectiveStats(T->UnitEntityId),Rng,StrikeRates);
+            Req,Attacker,Defender,Rng,StrikeRates);
         if(D.TotalDamage.IsZero())return true;
         FOGLargeNumber Actual;
         if(!ApplyDamageMutating(Source.UnitEntityId,Id,D.TotalDamage,

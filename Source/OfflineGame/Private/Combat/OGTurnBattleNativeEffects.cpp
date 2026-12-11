@@ -41,7 +41,7 @@ FOGCombatStats FOGTurnBattle::GetNativeEffectiveStatsWithRates(const FOGEntityId
 {
     const auto* Unit=FindUnit(UnitId);
     auto Result=Unit?Unit->Stats:FOGCombatStats();
-    Rates={Result.Speed,Result.DamageDealtMultiplierBps,Result.DamageTakenMultiplierBps};
+    Rates={Result.Speed,Result.DamageDealtMultiplierBps,Result.DamageTakenMultiplierBps,Result.HitBps,Result.DodgeBps};
     if (!Unit) return Result;
     struct FContribution { int64 Flat=0,Multiplier=0; };
     TMap<EOGNativeEffectStat,FContribution> Contributions;
@@ -80,8 +80,12 @@ FOGCombatStats FOGTurnBattle::GetNativeEffectiveStatsWithRates(const FOGEntityId
         case EOGNativeEffectStat::CritDamage: Result.CritDamageBonusBps=Integer(Result.CritDamageBonusBps); break;
         case EOGNativeEffectStat::CritRateResistance: Result.CritRateResistanceBps=Integer(Result.CritRateResistanceBps); break;
         case EOGNativeEffectStat::CritDamageResistance: Result.CritDamageResistanceBps=Integer(Result.CritDamageResistanceBps); break;
-        case EOGNativeEffectStat::Hit: Result.HitBps=Integer(Result.HitBps); break;
-        case EOGNativeEffectStat::Dodge: Result.DodgeBps=Integer(Result.DodgeBps); break;
+        case EOGNativeEffectStat::Hit:
+            Rates.Hit=OGStackedEffectArithmetic::ResolveRateWide(Result.HitBps,Multiplier,Pair.Value.Flat);
+            Result.HitBps=static_cast<int32>(FMath::Min<int64>(MAX_int32,Rates.Hit)); break;
+        case EOGNativeEffectStat::Dodge:
+            Rates.Dodge=OGStackedEffectArithmetic::ResolveRateWide(Result.DodgeBps,Multiplier,Pair.Value.Flat);
+            Result.DodgeBps=static_cast<int32>(FMath::Min<int64>(MAX_int32,Rates.Dodge)); break;
         case EOGNativeEffectStat::BlockRate: Result.BlockRateBps=Integer(Result.BlockRateBps); break;
         case EOGNativeEffectStat::BlockReduction: Result.BlockReductionBps=Integer(Result.BlockReductionBps); break;
         case EOGNativeEffectStat::DefensePenetration: Result.DefensePenetrationBps=Integer(Result.DefensePenetrationBps); break;

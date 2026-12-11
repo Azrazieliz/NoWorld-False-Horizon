@@ -1,4 +1,5 @@
 #include "Persistence/OGSQLiteWorldStore.h"
+#include "Progression/OGCharacterProgressionService.h"
 
 #include "sqlite/sqlite3.h"
 #include "OGSQLiteExactInteger.h"
@@ -2161,7 +2162,7 @@ bool FOGSQLiteWorldStore::ListManifestationRouteNodes(
 
 bool FOGSQLiteWorldStore::UpsertManifestationForm(
     const FOGManifestationFormRecord& Form,
-    FString& OutError)
+    FString& OutError,TOptional<int64> ObservationTick)
 {
     OutError.Reset();
 
@@ -2176,7 +2177,10 @@ bool FOGSQLiteWorldStore::UpsertManifestationForm(
     }
 
     TSharedPtr<FJsonObject> Incoming;
-    const FString NewState = Form.StateJson.IsEmpty() ? TEXT("{}") : Form.StateJson;
+    const int64 Observed=ObservationTick.Get(Form.UnlockedWorldTick);
+    if (Observed<Form.UnlockedWorldTick)
+    { OutError=TEXT("Form state cannot be observed before its unlock."); return false; }
+    FString NewState=Form.StateJson.IsEmpty()?TEXT("{}"):Form.StateJson;
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(NewState), Incoming) || !Incoming)
     { OutError = TEXT("Manifestation form state requires a canonical object."); return false; }
     if (!BeginTransaction(OutError)) return false;
@@ -2186,6 +2190,11 @@ bool FOGSQLiteWorldStore::UpsertManifestationForm(
     if (!ListManifestationForms(Form.ManifestationId, Forms, OutError)) return false;
     if (const auto* Previous = Forms.FindByPredicate([&](const auto& Row) { return Row.FormId == Form.FormId; }))
     {
+        TOptional<int64> RetainedObservation;
+        if (!FOGCharacterProgressionService::ReadFormObservationTick(*Previous,RetainedObservation,OutError))
+            return false;
+        if (Observed<RetainedObservation.Get(Previous->UnlockedWorldTick))
+        { OutError=TEXT("Form state cannot replace a later canonical observation."); return false; }
         TSharedPtr<FJsonObject> Retained;
         const FString OldState = Previous->StateJson.IsEmpty() ? TEXT("{}") : Previous->StateJson;
         if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(OldState), Retained) || !Retained)
@@ -2199,6 +2208,13 @@ bool FOGSQLiteWorldStore::UpsertManifestationForm(
             { OutError = TEXT("An existing form cannot lose or replace its authored Version or inheritance evidence."); return false; }
         }
     }
+
+    // Clock is owned by the action, never inherited from arbitrary incoming
+    // JSON; in particular a Grand copy gets its own observation, not its parent's.
+    Incoming->SetStringField(FOGCharacterProgressionService::FormObservationClockField,LexToString(Observed));
+    NewState.Reset();
+    if (!FJsonSerializer::Serialize(Incoming,TJsonWriterFactory<>::Create(&NewState)))
+    { OutError=TEXT("Cannot serialize the exact form state observation."); return false; }
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =

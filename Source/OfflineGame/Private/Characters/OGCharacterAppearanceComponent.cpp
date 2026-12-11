@@ -1,4 +1,5 @@
 #include "Characters/OGCharacterAppearanceComponent.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "Content/OGDefinitionLibrary.h"
 
 #include "Animation/OGSharedMotionControllerComponent.h"
@@ -188,7 +189,7 @@ bool UOGCharacterAppearanceComponent::ReadLiveCanonicalBody(
         Record.IdentityId != Binding.Identity || Record.ActiveVersionId != Binding.Version ||
         !Record.IsLiveLifecycle() || Record.AcquisitionWorldTick < 0 || Record.AcquisitionWorldTick > WorldTick)
         return AppearanceError(Error, TEXT("Exact owner/Identity/Version and acquired active lifecycle binding no longer exist."));
-    return true;
+    return FOGCharacterProgressionService::ValidateCurrentVersionAt(*Store,Record,WorldTick,Error);
 }
 
 bool UOGCharacterAppearanceComponent::ReadCanonicalWardrobe(
@@ -208,6 +209,8 @@ bool UOGCharacterAppearanceComponent::ReadCanonicalWardrobe(
     if (!bFound) return true;
     if (Presentation.ManifestationId != Binding.Manifestation)
         return AppearanceError(Error, TEXT("Presentation record does not belong to the exact Manifestation."));
+    if (Presentation.UpdatedWorldTick<0 || Presentation.UpdatedWorldTick>Core->GetCanonicalWorldTick())
+        return AppearanceError(Error, TEXT("Current wardrobe cannot be rendered before its canonical change."));
     TSharedPtr<FJsonObject> Outfit;
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Presentation.OutfitStateJson), Outfit) || !Outfit.IsValid())
         return AppearanceError(Error, TEXT("Stored OutfitStateJson is malformed; appearance was not changed."));

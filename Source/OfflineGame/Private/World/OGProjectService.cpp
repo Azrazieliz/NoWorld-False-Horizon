@@ -762,6 +762,12 @@ bool FOGProjectService::RefreshProject(
     const FOGEntityId& ProjectId, int64 CurrentWorldTick, FOGProjectRecord& OutProject, FString& OutError,
     TArray<FOGEntityId>* OutPhaseReceipts)
 {
+    return RefreshProjectInternal(ProjectId, CurrentWorldTick, OutProject, OutError, OutPhaseReceipts, false);
+}
+
+bool FOGProjectService::RefreshProjectInternal(const FOGEntityId& ProjectId, int64 CurrentWorldTick,
+    FOGProjectRecord& OutProject, FString& OutError, TArray<FOGEntityId>* OutPhaseReceipts, bool bOwnsExecution)
+{
     OutProject = FOGProjectRecord();
     if (OutPhaseReceipts) OutPhaseReceipts->Reset();
     TArray<FOGEntityId> PhaseReceipts;
@@ -772,6 +778,8 @@ bool FOGProjectService::RefreshProject(
         return false;
     }
 
+    if (bOwnsExecution && !Store.IsWriteTransactionActive())
+    { OutError = TEXT("Owned Project execution requires its originating World transaction."); return false; }
     if (!Store.BeginTransaction(OutError)) return false;
     auto Rollback = [&]()
     {
@@ -788,12 +796,19 @@ bool FOGProjectService::RefreshProject(
         OutError = TEXT("Project does not exist.");
         return Rollback();
     }
+    bool bRequired = false;
+    if (!bOwnsExecution && !Store.RequiresOwnedProjectExecution(Project, bRequired, OutError)) return Rollback();
+    if (bRequired)
+    {
+        OutError = TEXT("Installed Project execution belongs to its original issue or canonical deadline.");
+        return Rollback();
+    }
     const EOGProjectStatus PreviousStatus = Project.Status;
     const int32 PreviousProgress = Project.ProgressBps;
     if (PreviousStatus == EOGProjectStatus::Active || PreviousStatus == EOGProjectStatus::Completed)
     {
         TArray<FOGProjectPhaseRecord> Phases;
-        if (!RefreshProjectPhases(ProjectId, CurrentWorldTick, Phases, OutError, &PhaseReceipts)) return Rollback();
+        if (!RefreshProjectPhasesInternal(ProjectId, CurrentWorldTick, Phases, OutError, &PhaseReceipts, bOwnsExecution)) return Rollback();
         if (Phases.ContainsByPredicate([](const auto& Phase) { return Phase.Status == TEXT("failed"); }))
         {
             Project.Status = EOGProjectStatus::Failed;
@@ -830,6 +845,12 @@ bool FOGProjectService::RefreshProject(
 bool FOGProjectService::SetProjectPhase(
     const FOGProjectPhaseRecord& Phase,
     FString& OutError)
+{
+    return SetProjectPhaseInternal(Phase, OutError, false);
+}
+
+bool FOGProjectService::SetProjectPhaseInternal(const FOGProjectPhaseRecord& Phase,
+    FString& OutError, bool bIssuedPlan)
 {
     bool bFound = false;
     FOGProjectRecord Project;
@@ -878,9 +899,8 @@ bool FOGProjectService::SetProjectPhase(
         OutError = TEXT("Training must be issued as a new phase with an achievable authored assignment duration.");
         return false;
     }
-    return Store.UpsertProjectPhase(
-        Phase,
-        OutError);
+    const FOGProjectPhaseWriteAuthority Authority;
+    return Store.UpsertProjectPhase(Phase, OutError, bIssuedPlan ? &Authority : nullptr);
 }
 
 bool FOGProjectService::ListOwnedProjects(const FOGEntityId& Owner, const FOGEntityId& Location,
@@ -1130,6 +1150,13 @@ bool FOGProjectService::RefreshProjectPhases(
     TArray<FOGProjectPhaseRecord>& OutPhases, FString& OutError,
     TArray<FOGEntityId>* OutPhaseReceipts)
 {
+    return RefreshProjectPhasesInternal(ProjectId, CurrentWorldTick, OutPhases, OutError, OutPhaseReceipts, false);
+}
+
+bool FOGProjectService::RefreshProjectPhasesInternal(const FOGEntityId& ProjectId, int64 CurrentWorldTick,
+    TArray<FOGProjectPhaseRecord>& OutPhases, FString& OutError, TArray<FOGEntityId>* OutPhaseReceipts, bool bOwnsExecution)
+{
+    const FOGProjectPhaseWriteAuthority Authority;
     OutPhases.Reset();
     if (OutPhaseReceipts) OutPhaseReceipts->Reset();
     TArray<FOGEntityId> StagedPhaseReceipts;
@@ -1140,6 +1167,8 @@ bool FOGProjectService::RefreshProjectPhases(
         return false;
     }
 
+    if (bOwnsExecution && !Store.IsWriteTransactionActive())
+    { OutError = TEXT("Owned Project execution requires its originating World transaction."); return false; }
     if (!Store.BeginTransaction(OutError)) return false;
     auto Rollback = [&]()
     {
@@ -1154,6 +1183,13 @@ bool FOGProjectService::RefreshProjectPhases(
     if (!bFound)
     {
         OutError = TEXT("Project phase owner is no longer available.");
+        return Rollback();
+    }
+    bool bRequired = false;
+    if (!bOwnsExecution && !Store.RequiresOwnedProjectExecution(Project, bRequired, OutError)) return Rollback();
+    if (bRequired)
+    {
+        OutError = TEXT("Installed Project execution belongs to its original issue or canonical deadline.");
         return Rollback();
     }
     if (!Store.ListProjectPhases(ProjectId, OutPhases, OutError)) return Rollback();
@@ -1219,7 +1255,7 @@ bool FOGProjectService::RefreshProjectPhases(
                 Phase.Status = TEXT("active");
             }
             if ((Phase.Status != Before || Phase.ProgressBps != BeforeProgress) &&
-                !Store.UpsertProjectPhase(Phase, OutError)) return Rollback();
+                !Store.UpsertProjectPhase(Phase, OutError, &Authority)) return Rollback();
         }
     }
 

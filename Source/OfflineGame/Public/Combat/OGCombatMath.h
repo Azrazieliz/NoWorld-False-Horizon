@@ -46,13 +46,13 @@ struct OFFLINEGAME_API FOGHitResolution
     int64 EffectiveHitBps = 0;
 
     UPROPERTY(BlueprintReadOnly)
-    int32 GuaranteedHitInstances = 0;
+    int64 GuaranteedHitInstances = 0;
 
     UPROPERTY(BlueprintReadOnly)
     int32 OverflowRemainderBps = 0;
 
     UPROPERTY(BlueprintReadOnly)
-    int32 ResolvedHitInstances = 0;
+    int64 ResolvedHitInstances = 0;
 };
 
 USTRUCT(BlueprintType)
@@ -172,7 +172,8 @@ public:
         const FOGCombatStats& Attacker,
         const FOGCombatStats& Defender,
         bool bAllowOverflowReplication,
-        FOGDeterministicRng& Rng);
+        FOGDeterministicRng& Rng,
+        const OGCombatRateArithmetic::FBonuses& Bonuses={});
 
     static FOGBlockResolution ResolveBlock(
         const FOGCombatStats& Defender,

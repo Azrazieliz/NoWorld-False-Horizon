@@ -363,7 +363,7 @@ bool FOGFoundationCharacterRuntime::SetForm(const FOGFoundationCharacterContext&
     State.UnlockedWorldTick = Tick;
     for (const auto& Form : Existing)
         if (Form.FormId == State.FormId) State.UnlockedWorldTick = Form.UnlockedWorldTick;
-    return FOGCharacterProgressionService(Store).UnlockOrUpdateForm(State, Error);
+    return FOGCharacterProgressionService(Store).UnlockOrUpdateForm(State, Tick, Error);
 }
 bool FOGFoundationCharacterRuntime::TransitionVersion(const FOGFoundationCharacterContext& C,
     const FOGContentId& Rule,int64 Tick,FString& Error)

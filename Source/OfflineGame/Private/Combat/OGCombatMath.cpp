@@ -191,12 +191,16 @@ FOGHitResolution FOGCombatMath::ResolveHit(
     const FOGCombatStats& Attacker,
     const FOGCombatStats& Defender,
     bool bAllowOverflowReplication,
-    FOGDeterministicRng& Rng)
+    FOGDeterministicRng& Rng,
+    const OGCombatRateArithmetic::FBonuses& Bonuses)
 {
     FOGHitResolution Result;
 
-    Result.EffectiveHitBps =
-        FMath::Max<int64>(0,static_cast<int64>(Attacker.HitBps)-Defender.DodgeBps);
+    // The existing authored native effect budget fits the composed rates
+    // and their difference in int64, even past the legacy stat projection.
+    const int64 Hit=static_cast<int64>(Attacker.HitBps)+Bonuses.HitProjectionDeltaBps;
+    const int64 Dodge=static_cast<int64>(Defender.DodgeBps)+Bonuses.DodgeProjectionDeltaBps;
+    Result.EffectiveHitBps=FMath::Max<int64>(0,Hit-Dodge);
 
     if (!bAllowOverflowReplication)
     {
@@ -213,10 +217,7 @@ FOGHitResolution FOGCombatMath::ResolveHit(
         return Result;
     }
 
-    // The full difference of two int32 inputs can produce at most 429497
-    // resolved instances. The existing hit-count and replay fields fit it.
-    Result.GuaranteedHitInstances =
-        static_cast<int32>(Result.EffectiveHitBps / 10000);
+    Result.GuaranteedHitInstances = Result.EffectiveHitBps / 10000;
 
     Result.OverflowRemainderBps =
         static_cast<int32>(Result.EffectiveHitBps % 10000);
@@ -338,7 +339,7 @@ FOGDamageResolution FOGCombatMath::ResolveDamage(
             Attacker,
             Defender,
             Request.bAllowHitOverflowReplication,
-            Rng);
+            Rng,Bonuses);
 
     if (Result.Hit.ResolvedHitInstances <= 0 ||
         Request.BaseDamage.GetSign() <= 0)
@@ -448,7 +449,7 @@ FOGDamageResolution FOGCombatMath::ResolveDamage(
     // This baseline already resolves one authored amount for all replicated
     // instances. Settle the integer count exactly; projecting its product
     // would lose HP or create it at the ten-digit boundary. The normalized
-    // formula amount and full int32 Hit/Dodge difference fit sparse arithmetic.
+    // formula amount and full admitted Hit/Dodge difference fit sparse arithmetic.
     verify(FOGLargeNumber::TryMultiplyByInt64Exact(Damage,Result.Hit.ResolvedHitInstances,Result.TotalDamage));
     return Result;
 }

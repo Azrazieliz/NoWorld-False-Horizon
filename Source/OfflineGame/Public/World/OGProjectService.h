@@ -68,5 +68,13 @@ public:
         TArray<FOGEntityId>* OutPhaseReceipts = nullptr);
 
 private:
+    friend class UOGTerritoryProjectDefinition;
+    friend class FOGFoundationStrategicRuntime;
+    bool RefreshProjectInternal(const FOGEntityId& ProjectId, int64 CurrentWorldTick,
+        FOGProjectRecord& OutProject, FString& OutError, TArray<FOGEntityId>* OutPhaseReceipts, bool bOwnsExecution);
+    bool RefreshProjectPhasesInternal(const FOGEntityId& ProjectId, int64 CurrentWorldTick,
+        TArray<FOGProjectPhaseRecord>& OutPhases, FString& OutError,
+        TArray<FOGEntityId>* OutPhaseReceipts, bool bOwnsExecution);
+    bool SetProjectPhaseInternal(const FOGProjectPhaseRecord& Phase, FString& OutError, bool bIssuedPlan);
     IOGWorldStore& Store;
 };

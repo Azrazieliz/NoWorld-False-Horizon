@@ -13,7 +13,9 @@ class ProjectExactProgressTests(unittest.TestCase):
         self.assertIn("OGCheckedTimeProjection::TryMulDiv(", src)
         self.assertNotIn("FloorToInt(Elapsed / Duration", src)
         for method, record in (("RefreshProject", "Project"), ("RefreshProjectPhases", "Phase")):
-            body = src.split(f"::{method}(", 1)[1].split("\nbool FOGProjectService::", 1)[0]
+            public = src.split(f"::{method}(", 1)[1].split("\nbool FOGProjectService::", 1)[0]
+            self.assertIn(f"{method}Internal(", public)
+            body = src.split(f"::{method}Internal(", 1)[1].split("\nbool FOGProjectService::", 1)[0]
             self.assertIn(f"ProjectProgressAt({record}.StartWorldTick, {record}.ResolveWorldTick, CurrentWorldTick,",
                           body)
             self.assertIn(f"{record}.ProgressBps, OutError)) return Rollback();", body)

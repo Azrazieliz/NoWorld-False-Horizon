@@ -952,15 +952,6 @@ bool UOGGameCoreSubsystem::ImportCanonicalWorldBackup(
     OutPreservedWorldPath.Reset();
     OutError.Reset();
 
-    const bool bReadableLiveWorld = bCoreReady && WorldStore && WorldStore->IsOpen();
-    if (bReadableLiveWorld &&
-        (!FlushCanonicalClockBoundary(OutError) ||
-         !CheckpointOwnedNativeEncounter(OutError) ||
-         !CheckpointPlayerWorldState(OutError)))
-    {
-        return false;
-    }
-
     const FString DatabaseDirectory =
         FPaths::Combine(
             FPaths::ProjectSavedDir(),
@@ -970,19 +961,49 @@ bool UOGGameCoreSubsystem::ImportCanonicalWorldBackup(
             DatabaseDirectory,
             TEXT("WorldState.db"));
 
-    FString CheckpointError;
-    if (bReadableLiveWorld && !WorldStore->Checkpoint(CheckpointError))
+    bool bRuntimeQuiesced = false;
+    const auto QuiescePriorWorld = [&](bool& bPreserveUnreadableWorld, FString& OutError)
     {
-        OutError = FString::Printf(
-            TEXT("World checkpoint failed before import: %s"),
-            *CheckpointError);
-        return false;
-    }
+        const bool bLiveRuntimeReady = bCoreReady && WorldStore && WorldStore->IsOpen();
+        if (bLiveRuntimeReady &&
+            (!FlushCanonicalClockBoundary(OutError) ||
+             !CheckpointOwnedNativeEncounter(OutError) ||
+             !CheckpointPlayerWorldState(OutError)))
+        {
+            return false;
+        }
 
-    if (!ReleaseCanonicalRuntime(&OutError)) return false;
-    if (WorldStore) WorldStore->Close();
-    WorldStore.Reset();
-    bCoreReady = false;
+        if (WorldStore && WorldStore->IsOpen() && WorldStore->IsWriteTransactionActive())
+        {
+            OutError = TEXT("World import waits for the current canonical SQLite transaction.");
+            return false;
+        }
+
+        if (!ReleaseCanonicalRuntime(&OutError)) return false;
+
+        // A package/runtime startup failure can make Core unready while the
+        // canonical SQLite World is still valid. Preserve that World as a normal
+        // validated online backup, not merely a raw unreadable file set.
+        bool bReadablePriorWorld = false;
+        if (WorldStore && WorldStore->IsOpen())
+        {
+            FString Report;
+            FString ValidationError;
+            bReadablePriorWorld = WorldStore->RunApplicationValidation(Report, ValidationError);
+            if (bReadablePriorWorld && !WorldStore->Checkpoint(OutError))
+            {
+                OutError = FString::Printf(TEXT("World checkpoint failed before import: %s"), *OutError);
+                return false;
+            }
+        }
+
+        if (WorldStore) WorldStore->Close();
+        WorldStore.Reset();
+        bCoreReady = false;
+        bPreserveUnreadableWorld = !bReadablePriorWorld;
+        bRuntimeQuiesced = true;
+        return true;
+    };
 
     bool bCanonicalWorldSafeToOpen = false;
     const bool bImported =
@@ -999,9 +1020,13 @@ bool UOGGameCoreSubsystem::ImportCanonicalWorldBackup(
             FApp::GetBuildVersion(),
             OutPreservedWorldPath,
             OutError,
-            !bReadableLiveWorld,
+            false,
             &bCanonicalWorldSafeToOpen,
-            ExpectedSourceHash);
+            ExpectedSourceHash,
+            QuiescePriorWorld);
+
+    // A rejected staging image never borrowed or closed the live World.
+    if (!bRuntimeQuiesced) return false;
 
     if (!bCanonicalWorldSafeToOpen)
     {

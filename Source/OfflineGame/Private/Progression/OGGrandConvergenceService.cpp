@@ -246,6 +246,8 @@ bool FOGGrandConvergenceService::PerformResolved(
         if (!Store.ListManifestationRouteNodes(SourceId,Nodes,OutError) ||
             !Store.ListManifestationForms(SourceId,Forms,OutError) ||
             !Store.ListEntitySkills(SourceId,Skills,OutError) || !CheckSkillSnapshot(Skills)) return false;
+        for (const auto& Form:Forms)
+            if (!FOGCharacterProgressionService::ValidateCurrentFormAt(Form,WorldTick,OutError)) return false;
         for (const auto& R:Need->CompletedNodes)
             if (!Nodes.ContainsByPredicate([&](const auto& N){return N.RouteId==R.RouteId &&
                 N.NodeId==R.NodeId && N.State==TEXT("completed") && N.bHasCompletedWorldTick && N.CompletedWorldTick<=WorldTick;}))
@@ -340,6 +342,8 @@ bool FOGGrandConvergenceService::PerformResolved(
     if (ExistingNodes.ContainsByPredicate([&](const auto& N){return (N.bHasEnteredWorldTick && N.EnteredWorldTick>WorldTick) || (N.bHasCompletedWorldTick && N.CompletedWorldTick>WorldTick);}) ||
         ExistingForms.ContainsByPredicate([&](const auto& F){return F.UnlockedWorldTick>WorldTick;}))
     { OutError=TEXT("Grand extension cannot precede existing progression."); return false; }
+    for (const auto& Form:ExistingForms)
+        if (!FOGCharacterProgressionService::ValidateCurrentFormAt(Form,WorldTick,OutError)) return false;
     const auto HasSkill=[&](const FOGContentId& Id)
     {
         const auto Known=[&](const auto& S){return S.SkillId==Id && S.CurrentState==TEXT("learned") && S.LearnedWorldTick<=WorldTick;};
@@ -515,7 +519,7 @@ bool FOGGrandConvergenceService::PerformResolved(
         Proof->SetStringField(TEXT("convergence_id"),Convergence.ConvergenceId.ToString());
         if (Associated.IsValid()) Proof->SetStringField(TEXT("version_id"),Associated.ToString());
         if (!FJsonSerializer::Serialize(Proof,TJsonWriterFactory<>::Create(&Form.StateJson)) ||
-            !Store.UpsertManifestationForm(Form,OutError)) return false;
+            !Store.UpsertManifestationForm(Form,OutError,WorldTick)) return false;
         ExistingForms.Add(Form); return true;
     };
     for (const auto& R:Rule.FormSynthesis)

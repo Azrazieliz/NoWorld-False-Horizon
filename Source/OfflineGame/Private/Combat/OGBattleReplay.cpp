@@ -126,8 +126,8 @@ FOGReplayResult FOGBattleReplay::Run(
             Command.ActionDelay;
         Action.ResolutionJson =
             FString::Printf(
-                TEXT("{\"hits\":%d,\"crit\":%s,\"block\":%s,\"rank_bps\":%d,\"damage\":\"%s\",\"rng_draws\":%llu}"),
-                Damage.Hit.ResolvedHitInstances,
+                TEXT("{\"hits\":%lld,\"crit\":%s,\"block\":%s,\"rank_bps\":%d,\"damage\":\"%s\",\"rng_draws\":%llu}"),
+                static_cast<long long>(Damage.Hit.ResolvedHitInstances),
                 Damage.Crit.bCritical
                     ? TEXT("true")
                     : TEXT("false"),

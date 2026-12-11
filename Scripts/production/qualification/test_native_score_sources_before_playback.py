@@ -9,7 +9,7 @@ class NativeScoreSourcesBeforePlayback(unittest.TestCase):
     def test_exact_native_score_leased_before_loading_or_registering_event(self):
         src=SCORE.read_text().split("::RefreshScore(",1)[1]
         flow=("AcquireAssetConsumer(Published,Host,Error,true)", "Lease->ValidateAsset(ScorePath,Error)",
-              "Score.LoadSynchronous()", "VerifyScoreAudioSources(", "Audio->RegisterEventDefinition(")
+              "Score.LoadSynchronous()", "VerifyScoreAudioSources(", "Audio->RegisterVerifiedEventDefinition(")
         order=[src.index(needle) for needle in flow]
         self.assertEqual(order,sorted(order))
         self.assertIn("FSoftObjectPath(Candidate)!=ScorePath",src)

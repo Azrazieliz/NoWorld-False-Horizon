@@ -25,7 +25,7 @@ class ProjectAuthoredIssueOwnerTests(unittest.TestCase):
         for proof in ("Library->Resolve(DefinitionSystem(), DefinitionId) != this",
                       "&Runtime.Store != &Store", "&Clock->Store != &Store", "Store.BeginTransaction(Error)"):
             self.assertLess(authored.index(proof), call)
-        self.assertLess(call, authored.index("Projects.SetProjectPhase(Phase, Error)"))
+        self.assertLess(call, authored.index("Projects.SetProjectPhaseInternal(Phase, Error, true)"))
         self.assertLess(call, authored.index("Clock->CommitTransactionWithDueActions("))
 
 

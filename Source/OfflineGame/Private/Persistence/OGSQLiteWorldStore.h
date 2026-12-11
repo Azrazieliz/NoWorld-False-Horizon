@@ -143,7 +143,7 @@ public:
     virtual bool ListManifestationRouteNodes(
         const FOGEntityId&, TArray<FOGManifestationRouteNodeRecord>&, FString&) const override;
     virtual bool UpsertManifestationForm(
-        const FOGManifestationFormRecord&, FString&) override;
+        const FOGManifestationFormRecord&, FString&,TOptional<int64> ObservationTick={}) override;
     virtual bool ListManifestationForms(
         const FOGEntityId&, TArray<FOGManifestationFormRecord>&, FString&) const override;
     virtual bool UpsertManifestationReinforcement(
@@ -251,8 +251,10 @@ public:
     virtual bool ListWarParticipantHistory(
         const FOGEntityId&, TArray<FOGWarParticipantHistoryRecord>&, FString&) const override;
 
+    virtual bool RequiresOwnedProjectExecution(const FOGProjectRecord&, bool&, FString&) const override;
     virtual bool UpsertProjectPhase(
-        const FOGProjectPhaseRecord&, FString&) override;
+        const FOGProjectPhaseRecord&, FString&,
+        const FOGProjectPhaseWriteAuthority* Authority = nullptr) override;
     virtual bool ListProjectPhases(
         const FOGEntityId&, TArray<FOGProjectPhaseRecord>&, FString&) const override;
     virtual bool UpsertProjectAssignment(

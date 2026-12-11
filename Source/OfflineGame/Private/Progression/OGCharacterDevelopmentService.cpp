@@ -833,7 +833,7 @@ bool FOGCharacterDevelopmentService::Apply(const FOGEntityId& RulerId,
         Form.FormId = Id;
         Form.State = TEXT("unlocked");
         Form.UnlockedWorldTick = Tick;
-        if (!Store.UpsertManifestationForm(Form, Error)) return Fail();
+        if (!Store.UpsertManifestationForm(Form, Error, Tick)) return Fail();
     }
     auto Payload = MakeShared<FJsonObject>();
     Payload->SetStringField(TEXT("ruler_id"), RulerId.ToString());

@@ -14,6 +14,8 @@ struct FBonuses
     // Exact portion not representable in the legacy int32 stat projection.
     std::int64_t DamageDealtProjectionDeltaBps=0;
     std::int64_t DamageTakenProjectionDeltaBps=0;
+    std::int64_t HitProjectionDeltaBps=0;
+    std::int64_t DodgeProjectionDeltaBps=0;
 };
 constexpr std::int64_t Compose(std::int32_t Base,std::int32_t Bonus,std::int32_t Resistance=0)
 {

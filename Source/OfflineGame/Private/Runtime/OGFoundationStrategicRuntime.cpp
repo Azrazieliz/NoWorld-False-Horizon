@@ -248,7 +248,8 @@ bool FOGFoundationStrategicRuntime::ExecuteInternal(FOGFoundationStrategicContex
         FOGProjectRecord Before, After;
         if (!CheckOwnedProject(Store, Context.OwnerId, C.SubjectId, Before, Error)) return false;
         TArray<FOGEntityId> PhaseReceipts;
-        bOk = FOGProjectService(Store).RefreshProject(C.SubjectId, C.WorldTick, After, Error, &PhaseReceipts);
+        bOk = FOGProjectService(Store).RefreshProjectInternal(C.SubjectId, C.WorldTick, After, Error,
+            &PhaseReceipts, bValidatedStrategicDeadline);
         const bool bHeaderChanged = Before.Status != After.Status || Before.ProgressBps != After.ProgressBps;
         Result.bChanged = bOk && (bHeaderChanged || !PhaseReceipts.IsEmpty());
         if (bOk && Result.bChanged)

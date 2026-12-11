@@ -160,11 +160,11 @@ bool UOGTerritoryProjectDefinition::Issue(IOGWorldStore& Store, FOGFoundationStr
         // canonical settlements, so only register internal distinct ticks.
         if (Phase.ResolveWorldTick > WorldTick && Phase.ResolveWorldTick < Command.DueWorldTick)
             PhaseDeadlines.AddUnique(Phase.ResolveWorldTick);
-        if (!Projects.SetProjectPhase(Phase, Error))
+        if (!Projects.SetProjectPhaseInternal(Phase, Error, true))
             return Rollback();
     }
     FOGProjectRecord Project;
-    if (!Phases.IsEmpty() && !Projects.RefreshProject(Result.EntityId, WorldTick, Project, Error))
+    if (!Phases.IsEmpty() && !Projects.RefreshProjectInternal(Result.EntityId, WorldTick, Project, Error, nullptr, true))
         return Rollback();
 
     FOGWorldDirectorScheduleRecord Schedule;

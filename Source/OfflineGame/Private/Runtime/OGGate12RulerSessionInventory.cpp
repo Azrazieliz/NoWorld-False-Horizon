@@ -149,6 +149,7 @@ bool ObjectActionTargets(IOGWorldStore& Store, const FOGObjectActionPreview& Rev
         if (M.OwningRulerId != Review.Context.RulerId || !M.IsLiveLifecycle()) continue;
         bool Affected = M.ManifestationId == Selected || M.ManifestationId == Review.Context.HealthRecipientId ||
             M.ManifestationId == Review.Context.PracticingManifestationId ||
+            M.ManifestationId == Review.Context.CraftingManifestationId ||
             M.ManifestationId == Review.SubjectBefore.OwnerEntityId ||
             Review.Inputs.ContainsByPredicate([&](const auto& I) { return I.Item.OwnerEntityId == M.ManifestationId; });
         TArray<FOGEquipmentBindingRecord> Bindings;
@@ -458,6 +459,8 @@ bool UOGGate12RulerSessionSubsystem::ReviewOwnedObjectAction(const FOGContentId&
     FOGObjectActionContext Context; Context.RulerId=BoundRulerId; Context.CounterpartyId=Counterparty; Context.SelectedItemId=SelectedItem;
     if (Definition->Practice.Gain>0)
         Context.PracticingManifestationId=SelectedManifestationId;
+    if (Definition->RequiredCrafterSkillId.IsValid())
+        Context.CraftingManifestationId=SelectedManifestationId;
     if (Definition->RestoreHealthBps>0)
         Context.HealthRecipientId=SelectedManifestationId.IsValid()?SelectedManifestationId:BoundRulerId;
     if (!FOGObjectActionService(*Store).Preview(*Definition,Context,Core->GetCanonicalWorldTick(),Out,Error)) return false;
@@ -487,6 +490,8 @@ bool UOGGate12RulerSessionSubsystem::ConfirmOwnedObjectAction(const FOGObjectAct
     if (!HasReceipt)
     {
         const auto Recipient=SelectedManifestationId.IsValid()?SelectedManifestationId:BoundRulerId;
+        if (Definition->RequiredCrafterSkillId.IsValid() && Reviewed.Context.CraftingManifestationId!=SelectedManifestationId)
+        { Error=TEXT("The crafting character changed. Review the recipe again."); return false; }
         if (Definition->Practice.Gain>0 && Reviewed.Context.PracticingManifestationId!=SelectedManifestationId)
         { Error=TEXT("The practicing character changed. Review the action again."); return false; }
         if (Definition->RestoreHealthBps>0 && Reviewed.Context.HealthRecipientId!=Recipient)

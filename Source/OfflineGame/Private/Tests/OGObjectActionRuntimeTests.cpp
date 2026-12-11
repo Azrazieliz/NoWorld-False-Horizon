@@ -524,6 +524,40 @@ bool FOGObjectActionRepairTest::RunTest(const FString&)
         Item.DurabilityStateJson.Contains(TEXT("retained")) && Item.DurabilityStateJson.Contains(TEXT("9000")));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGObjectActionRepairSingleUnitTest,
+    "OfflineGame.Objects.Repair.AggregateStockIsNotOneRepairableItem",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGObjectActionRepairSingleUnitTest::RunTest(const FString&)
+{
+    FObjectActionFixture F; if (!F.Open()) return false;
+    bool Found=false; FOGItemInstanceRecord Item;
+    if (!F.Store.TryReadItemInstance(F.Ingredient,Found,Item,F.Error) || !Found) return false;
+    Item.DurabilityStateJson=TEXT("{\"condition_bps\":1000,\"broken\":true}");
+    if (!F.Store.UpsertItemInstance(Item,1,F.Error)) return false;
+    FOGInventoryContainerRecord Container;
+    Container.ContainerId=FOGEntityId::NewId(); Container.OwnerEntityId=F.Ruler;
+    Container.ContainerTypeId=ObjectTestId(TEXT("repair_toolcase"));
+    FOGContainerContentRecord Placement;
+    Placement.ContainerId=Container.ContainerId; Placement.ItemId=F.Ingredient; Placement.Amount=1;
+    if (!F.Store.UpsertInventoryContainer(Container,1,F.Error) ||
+        !F.Store.UpsertContainerContent(Placement,F.Error)) return false;
+    auto* Repair=NewObject<UOGObjectActionDefinition>();
+    Repair->DefinitionId=ObjectTestId(TEXT("repair_unit")); Repair->DisplayName=FText::FromString(TEXT("Fixture repair"));
+    Repair->OriginalSourceReference=TEXT("native single unit repair"); Repair->Kind=EOGObjectActionKind::Repair;
+    Repair->SubjectObjectId=F.Material->DefinitionId; Repair->RepairToConditionBps=9000; Repair->Resources=F.Craft->Resources;
+    FOGObjectActionContext Context; Context.RulerId=F.Ruler; Context.SelectedItemId=F.Ingredient;
+    FOGObjectActionService Service(F.Store);
+    FOGObjectActionPreview Review;
+    if (!Service.Preview(*Repair,Context,1,Review,F.Error) || !Review.bCanApply) return false;
+    Placement.Amount=2;
+    if (!F.Store.UpsertContainerContent(Placement,F.Error)) return false;
+    bool Already=false; TArray<FOGEntityId> Created;
+    TestFalse(TEXT("The old quote cannot repair a whole group of units for one price"),
+        Service.Apply(*Repair,Review,FOGEntityId::NewId(),2,Already,Created,F.Error));
+    return TestTrue(TEXT("No payment or condition mutation on rejected physical custody"),
+        F.Balance(F.Ruler)==20 && F.Store.TryReadItemInstance(F.Ingredient,Found,Item,F.Error) &&
+        Found && Item.DurabilityStateJson.Contains(TEXT("1000")));
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGObjectActionLateRollbackTest,
     "OfflineGame.Objects.Crafting.OutputIdentityCollisionRollsBackEarlierWrites",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)

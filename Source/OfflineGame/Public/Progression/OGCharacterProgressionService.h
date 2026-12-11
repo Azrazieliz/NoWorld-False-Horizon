@@ -38,9 +38,14 @@ public:
         const FOGManifestationRouteNodeRecord& Node,
         FString& OutError);
 
-    bool UnlockOrUpdateForm(
-        const FOGManifestationFormRecord& Form,
-        FString& OutError);
+    bool UnlockOrUpdateForm(const FOGManifestationFormRecord& Form,int64 WorldTick,FString& OutError);
+
+    // Older rows legitimately have no explicit latest observation. The
+    // immutable first unlock is never replaced by this separate clock.
+    static constexpr const TCHAR* FormObservationClockField=TEXT("form_state_observed_world_tick_exact");
+    static bool ReadFormObservationTick(const FOGManifestationFormRecord& Form,
+        TOptional<int64>& OutObservation,FString& Error);
+    static bool ValidateCurrentFormAt(const FOGManifestationFormRecord& Form,int64 Tick,FString& Error);
 
     bool SetReinforcement(
         const FOGManifestationReinforcementRecord& Reinforcement,

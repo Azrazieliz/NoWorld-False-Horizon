@@ -826,9 +826,23 @@ bool FOGCharacterRoutesAndHigherOrderProgressionTest::RunTest(
 
     TestTrue(
         TEXT("Unlock Manifestation form"),
-        CharacterService.UnlockOrUpdateForm(
-            Form,
-            Error));
+        CharacterService.UnlockOrUpdateForm(Form,41,Error));
+    Form.State=TEXT("sealed");
+    const int64 ExactObserved=(int64(1)<<53)+1;
+    TestTrue(TEXT("Later form state retains an exact observation without redating its unlock"),
+        CharacterService.UnlockOrUpdateForm(Form,ExactObserved,Error));
+    Form.State=TEXT("unlocked");
+    TestFalse(TEXT("An older operation cannot replace the later sealed state"),
+        CharacterService.UnlockOrUpdateForm(Form,ExactObserved-1,Error));
+    TArray<FOGManifestationFormRecord> ObservedForms;
+    if (!Store.ListManifestationForms(ManifestationId,ObservedForms,Error)) return false;
+    const auto* Sealed=ObservedForms.FindByPredicate([&](const auto& Row){return Row.FormId==Form.FormId;});
+    if (!TestNotNull(TEXT("Canonical form is retained"),Sealed)) return false;
+    TestEqual(TEXT("First unlock not rewritten"),Sealed->UnlockedWorldTick,int64(41));
+    TestFalse(TEXT("Latest form is unproven an exact tick before observation"),
+        FOGCharacterProgressionService::ValidateCurrentFormAt(*Sealed,ExactObserved-1,Error));
+    TestTrue(TEXT("Same-tick observed form is usable"),
+        FOGCharacterProgressionService::ValidateCurrentFormAt(*Sealed,ExactObserved,Error));
 
     FOGHigherOrderProgressionService HigherOrder(
         Store);

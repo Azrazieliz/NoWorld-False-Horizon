@@ -101,6 +101,9 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGObjectPractice Practice;
     /** Optional exact Codex discovery required for this authored known recipe. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId RequiredRecipeDiscoveryId;
+    /** Optional exact learned method required of the character actually crafting. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId RequiredCrafterSkillId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName RequiredCrafterSkillState;
     /** Optional exact physical site for a recipe that uses its existing canonical counterparty as a station. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGEntityId RequiredCraftFacilityLocationId;
     /** Any counterparty access requires a real, explicitly published canonical offer. */
@@ -121,6 +124,7 @@ struct OFFLINEGAME_API FOGObjectActionContext
     UPROPERTY(EditAnywhere,BlueprintReadWrite) FOGEntityId SelectedItemId;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) FOGEntityId HealthRecipientId;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) FOGEntityId PracticingManifestationId;
+    UPROPERTY(EditAnywhere,BlueprintReadWrite) FOGEntityId CraftingManifestationId;
 };
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGObjectActionSelectedInput

@@ -66,8 +66,11 @@ public:
     /**
      * Validate/migrate an imported backup on an isolated working copy, preserve
      * the current canonical world, then restore the validated import through
-     * SQLite's backup API. Call from recovery/opening flow, not while gameplay
-     * is actively mutating the world database. On failure, a false
+     * SQLite's backup API. Call from recovery/opening flow. The optional
+     * live owner callback runs once after isolated staging is validated and
+     * before any canonical replacement, to quiesce runtime and classify the
+     * prior World. Direct callers must already own a quiesced destination.
+     * On failure, a false
      * OutCanonicalWorldSafeToOpen forbids reopening a possibly replaced World.
      */
     static bool ImportWorldBackup(
@@ -81,7 +84,8 @@ public:
         FString& OutError,
         bool bPreserveUnreadableWorld = false,
         bool* OutCanonicalWorldSafeToOpen = nullptr,
-        const FString& ExpectedSourceHash = FString());
+        const FString& ExpectedSourceHash = FString(),
+        TFunction<bool(bool&, FString&)> BeforeCanonicalReplacement = {});
 
     static FString HashFile(
         const FString& FilePath);

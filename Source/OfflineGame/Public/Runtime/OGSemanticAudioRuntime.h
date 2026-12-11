@@ -6,6 +6,9 @@
 #include "Runtime/OGPresentationModeSubsystem.h"
 #include "OGSemanticAudioRuntime.generated.h"
 
+class FOGDefinitionConsumerLease;
+class UOGGameCoreSubsystem;
+
 class UAudioComponent;
 class UForceFeedbackComponent;
 class UForceFeedbackEffect;
@@ -116,6 +119,9 @@ public:
 
     UFUNCTION(BlueprintCallable, Category="OfflineGame|Audio")
     void RegisterEventDefinition(FName EventName, const FOGSemanticAudioEventDefinition& Definition);
+    /** Capture the producer's exact package closure for pending and active native audio. */
+    bool RegisterVerifiedEventDefinition(FName EventName,const FOGSemanticAudioEventDefinition& Definition,
+        const TSharedPtr<FOGDefinitionConsumerLease>& Source,FString& Error);
     UFUNCTION(BlueprintCallable, Category="OfflineGame|Audio")
     void UnregisterEventDefinition(FName EventName);
     /** True means playback started or optional soft content was queued, not audible. */
@@ -184,6 +190,10 @@ private:
     float GetDynamicFallbackGain(EOGSemanticAudioCategory Category) const;
     bool IsLocalPresentation() const;
 
+    bool ValidateEventSource(FName EventName,const FOGSemanticAudioEventDefinition& Definition) const;
+    void DiscardVerifiedEventSources();
+    TWeakObjectPtr<UOGGameCoreSubsystem> PackageCore;
+    TMap<FName,TSharedPtr<FOGDefinitionConsumerLease>> EventSources;
     UPROPERTY(Transient) TMap<FName, FOGSemanticAudioEventDefinition> Definitions;
     UPROPERTY(Transient) TObjectPtr<USoundClass> MusicRoute;
     UPROPERTY(Transient) TObjectPtr<USoundClass> VoiceRoute;

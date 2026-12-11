@@ -8,6 +8,7 @@
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonReader.h"
 #include "Misc/ScopeExit.h"
+#include "Misc/LexFromString.h"
 
 bool FOGCharacterProgressionService::ValidateManifestationExists(
     const FOGEntityId& ManifestationId,
@@ -194,9 +195,36 @@ bool FOGCharacterProgressionService::SetRouteNode(
         OutError);
 }
 
+bool FOGCharacterProgressionService::ReadFormObservationTick(const FOGManifestationFormRecord& Form,
+    TOptional<int64>& OutObservation,FString& Error)
+{
+    OutObservation.Reset();
+    TSharedPtr<FJsonObject> State;
+    if (Form.UnlockedWorldTick<0 || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(
+            Form.StateJson.IsEmpty()?TEXT("{}"):Form.StateJson),State) || !State)
+    { Error=TEXT("Canonical form has invalid unlock history or state."); return false; }
+    if (!State->HasField(FormObservationClockField)) return true;
+    FString Exact;
+    int64 Tick=0;
+    if (!State->TryGetStringField(FormObservationClockField,Exact) || !LexTryParseString(Tick,*Exact) ||
+        LexToString(Tick)!=Exact || Tick<Form.UnlockedWorldTick)
+    { Error=TEXT("Canonical form has an invalid exact state observation."); return false; }
+    OutObservation=Tick;
+    return true;
+}
+
+bool FOGCharacterProgressionService::ValidateCurrentFormAt(
+    const FOGManifestationFormRecord& Form,int64 Tick,FString& Error)
+{
+    TOptional<int64> Observation;
+    if (!ReadFormObservationTick(Form,Observation,Error)) return false;
+    if (Tick<Form.UnlockedWorldTick || Observation.Get(Form.UnlockedWorldTick)>Tick)
+    { Error=TEXT("Current form state cannot qualify before its retained observation."); return false; }
+    return true;
+}
+
 bool FOGCharacterProgressionService::UnlockOrUpdateForm(
-    const FOGManifestationFormRecord& Form,
-    FString& OutError)
+    const FOGManifestationFormRecord& Form,int64 WorldTick,FString& OutError)
 {
     if (!ValidateManifestationExists(
             Form.ManifestationId,
@@ -205,9 +233,7 @@ bool FOGCharacterProgressionService::UnlockOrUpdateForm(
         return false;
     }
 
-    return Store.UpsertManifestationForm(
-        Form,
-        OutError);
+    return Store.UpsertManifestationForm(Form,OutError,WorldTick);
 }
 
 bool FOGCharacterProgressionService::SetReinforcement(
@@ -305,6 +331,7 @@ bool FOGCharacterProgressionService::TransitionResolved(const FOGEntityId& Owner
         F.State==TEXT("unlocked") && F.UnlockedWorldTick<=WorldTick;});
     if (!Acquired)
     { Error=TEXT("This Manifestation has not acquired the required form."); return false; }
+    if (!ValidateCurrentFormAt(*Acquired,WorldTick,Error)) return false;
     // Ordinary authored forms may be associated with a Version by the
     // transition rule itself. A synthesized/inherited explicit association
     // is stronger evidence and cannot be reinterpreted as a different body.

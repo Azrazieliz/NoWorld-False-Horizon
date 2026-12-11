@@ -3,6 +3,7 @@
 
 #include "Dom/JsonObject.h"
 #include "Misc/LexFromString.h"
+#include "Misc/ScopeExit.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "sqlite/sqlite3.h"
@@ -1872,9 +1873,45 @@ bool FOGSQLiteWorldStore::ListWarParticipantHistory(
     return true;
 }
 
+bool FOGSQLiteWorldStore::RequiresOwnedProjectExecution(const FOGProjectRecord& Parent,
+    bool& bRequired, FString& OutError) const
+{
+    bRequired = false;
+    OutError.Reset();
+    // Classify the immutable direct issue, not mutable header JSON or a
+    // new guess about older fixture/import rows. Hold this proof through
+    // the upsert so another connection cannot insert an issue in between.
+    const FName Started(TEXT("foundation.strategy.project_started"));
+    FOGWorldEventCursor Before;
+    do
+    {
+        TArray<FOGWorldEvent> Events;
+        FOGWorldEventCursor Next;
+        if (!ListWorldEventsPage(Parent.ProjectId, Started, true, 64, Before, Events, Next, OutError)) return false;
+        for (const FOGWorldEvent& Event : Events)
+        {
+            if (Event.EventType != Started || Event.PrimaryEntity != Parent.OwnerEntityId ||
+                Event.RelatedEntities.Num() != 1 || Event.RelatedEntities[0] != Parent.ProjectId) continue;
+            TSharedPtr<FJsonObject> Proof;
+            FString Action, Subject;
+            if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson), Proof) && Proof &&
+                Proof->TryGetStringField(TEXT("action"), Action) && Action == Started.ToString() &&
+                Proof->TryGetStringField(TEXT("subject_id"), Subject) && Subject == Parent.ProjectId.ToString() &&
+                Proof->HasField(TEXT("project_due_tick_exact")))
+            {
+                bRequired = true;
+                return true;
+            }
+        }
+        Before = Next;
+    } while (Before.EventId.IsValid());
+    return true;
+}
+
 bool FOGSQLiteWorldStore::UpsertProjectPhase(
     const FOGProjectPhaseRecord& Phase,
-    FString& OutError)
+    FString& OutError,
+    const FOGProjectPhaseWriteAuthority* Authority)
 {
     OutError.Reset();
 
@@ -1891,6 +1928,31 @@ bool FOGSQLiteWorldStore::UpsertProjectPhase(
         OutError =
             TEXT("Project phase is invalid.");
         return false;
+    }
+
+    if (Authority && !IsWriteTransactionActive())
+    { OutError = TEXT("Authored Project phase writes require the owning World transaction."); return false; }
+    if (!BeginTransaction(OutError)) return false;
+    bool bCommitted = false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString RollbackError;
+            if (!RollbackTransaction(RollbackError)) OutError += TEXT(" | Rollback: ") + RollbackError;
+        }
+    };
+    if (!Authority)
+    {
+        FOGProjectRecord Parent;
+        bool bFound = false;
+        if (!TryReadProject(Phase.ProjectId, bFound, Parent, OutError)) return false;
+        if (!bFound)
+        { OutError = TEXT("Project phase requires its canonical parent."); return false; }
+        bool bRequired = false;
+        if (!RequiresOwnedProjectExecution(Parent, bRequired, OutError)) return false;
+        if (bRequired)
+        { OutError = TEXT("An installed Project's phase plan cannot be edited by a generic World writer."); return false; }
     }
 
     sqlite3_stmt* Statement = nullptr;
@@ -1972,7 +2034,9 @@ bool FOGSQLiteWorldStore::UpsertProjectPhase(
     sqlite3_finalize(Statement);
     if (bSucceeded && !bApplied)
         OutError = TEXT("Project phase conflicts with the issued parent window or retained terminal outcome.");
-    return bApplied;
+    if (!bApplied || !CommitTransaction(OutError)) return false;
+    bCommitted = true;
+    return true;
 }
 
 bool FOGSQLiteWorldStore::ListProjectPhases(
