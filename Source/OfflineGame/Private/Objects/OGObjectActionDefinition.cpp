@@ -1,6 +1,8 @@
 #include "Objects/OGObjectActionDefinition.h"
 #include "Narrative/OGNarrativeKnowledge.h"
 #include "World/OGItemDurabilityState.h"
+#include "World/OGStrategicRuleExecution.h"
+#include "JsonObjectConverter.h"
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
 #include "Serialization/JsonReader.h"
@@ -35,6 +37,34 @@ bool UOGObjectActionDefinition::UsesCounterparty() const
 bool UOGObjectActionDefinition::ValidateDefinition_Implementation(FString& Error) const
 {
     if (!Super::ValidateDefinition_Implementation(Error)) return false;
+    if (!FOGStrategicRuleExecution::ValidatePredicate(RequirementsJson,Error) ||
+        !FOGStrategicRuleExecution::ValidatePredicate(Work.ContinuationRequirementsJson,Error)) return false;
+    if (!RemoteCounterpartyAccessJson.IsEmpty() && !FOGStrategicRuleExecution::ValidatePredicate(RemoteCounterpartyAccessJson,Error)) return false;
+    if (bCounterpartyPerformsWork && (!UsesCounterparty() || Work.DurationTicks<=0))
+    { Error=TEXT("A professional commission requires a real published counterparty service and authored work time."); return false; }
+    if (Work.DurationTicks>0 && RequestedIrreversibleLossBps==0 &&
+        (Inputs.ContainsByPredicate([](const auto& Row){return Row.Disposition==EOGObjectInputDisposition::Consume;}) ||
+         Resources.ContainsByPredicate([](const auto& Row){return Row.Amount<0;}) || Work.CancelledEscrow==EOGObjectEscrowDisposition::Forfeit ||
+         Work.Outcomes.ContainsByPredicate([](const auto& Outcome){return Outcome.UnusedEscrow==EOGObjectEscrowDisposition::Forfeit;})))
+    { Error=TEXT("Timed material consumption and forfeiture require an authored offline consequence assessment."); return false; }
+    if (Work.DurationTicks<0 || Work.ReviewIntervalTicks<0 || Work.RetryTicks<0 || Work.DeadlineTicks<0 ||
+        RequestedIrreversibleLossBps<0 || RequestedIrreversibleLossBps>10000 || MaximumOfflineLossBps<0 || MaximumOfflineLossBps>10000 ||
+        (Kind==EOGObjectActionKind::Craft && Work.DurationTicks==0 && !bExplicitInstantExecution) ||
+        (Work.DurationTicks>0 && Kind==EOGObjectActionKind::Exchange) ||
+        (Work.DurationTicks==0 && (!Work.Outcomes.IsEmpty() || Work.StartActionId.IsValid() || Work.DeadlineActionId.IsValid())))
+    { Error=TEXT("Crafting requires authored work time or an explicit instantaneous mechanism; timed work and offline consequences need exact nonnegative values."); return false; }
+    TSet<FName> OutcomeIds;
+    for (const auto& Outcome:Work.Outcomes)
+    {
+        if (Outcome.OutcomeId.IsNone() || OutcomeIds.Contains(Outcome.OutcomeId) ||
+            (Outcome.Status!=TEXT("completed") && Outcome.Status!=TEXT("partial") && Outcome.Status!=TEXT("failed")) ||
+            !FOGStrategicRuleExecution::ValidatePredicate(Outcome.RequirementsJson,Error))
+        { if (Error.IsEmpty()) Error=TEXT("Work outcomes require distinct authored identities and actual eligibility."); return false; }
+        OutcomeIds.Add(Outcome.OutcomeId);
+    }
+    for (const auto& Effect:GameplayEffects)
+        if (Effect.Kind.IsNone() || !JsonObject(Effect.PayloadJson))
+        { Error=TEXT("Object gameplay consequences require a structured authored execution contract."); return false; }
     if (System!=TEXT("object_action") || DefinitionId.Value.StartsWith(TEXT("diagnostic:")) ||
         OriginalSourceReference.TrimStartAndEnd().IsEmpty() || DisplayName.IsEmpty() ||
         static_cast<uint8>(Kind)>static_cast<uint8>(EOGObjectActionKind::Enhance) ||
@@ -185,6 +215,14 @@ FString UOGObjectActionDefinition::Fingerprint() const
         AppendObjectDefinitionPart(S,RequiredCrafterSkillId.ToString());
         AppendObjectDefinitionPart(S,RequiredCrafterSkillState.ToString());
     }
+    if (!RequirementsJson.IsEmpty() || !RemoteCounterpartyAccessJson.IsEmpty() || bCounterpartyPerformsWork || Work.DurationTicks>0 || bExplicitInstantExecution || !GameplayEffects.IsEmpty() ||
+        RequestedIrreversibleLossBps>0 || MaximumOfflineLossBps>0 || bProtectedCatastrophicOutcome)
+    {
+        FString Plan; FJsonObjectConverter::UStructToJsonObjectString(Work,Plan);
+        for (const auto& Part:{RequirementsJson,RemoteCounterpartyAccessJson,LexToString(bCounterpartyPerformsWork),Plan,LexToString(bExplicitInstantExecution),LexToString(RequestedIrreversibleLossBps),
+            LexToString(MaximumOfflineLossBps),LexToString(bProtectedCatastrophicOutcome)}) AppendObjectDefinitionPart(S,Part);
+        for (const auto& Effect:GameplayEffects) { AppendObjectDefinitionPart(S,Effect.Kind.ToString()); AppendObjectDefinitionPart(S,Effect.PayloadJson); }
+    }
     return FMD5::HashAnsiString(*S);
 }
 void UOGObjectActionDefinition::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
@@ -194,11 +232,21 @@ void UOGObjectActionDefinition::CollectRequiredDefinitions(TArray<FOGDefinitionR
     for (const auto& I:Inputs) Add(I.ObjectId);
     for (const auto& O:Outputs) Add(O.ObjectId);
     if (SubjectObjectId.IsValid()) Add(SubjectObjectId);
+    const auto Action=[&](const FOGContentId& Id)
+    { if (Id.IsValid()) { FOGDefinitionReference R; R.System=TEXT("object_action"); R.Id=Id; Out.Add(R); } };
+    Action(Work.StartActionId); Action(Work.DeadlineActionId);
+    for (const auto& Outcome:Work.Outcomes) Action(Outcome.ResolutionActionId);
 }
 bool UOGObjectActionDefinition::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
 {
     TArray<FOGDefinitionReference> References; CollectRequiredDefinitions(References);
     for (const auto& Ref:References) if (Ref.System==TEXT("object") && !Cast<UOGObjectDefinition>(Resolve(Ref.System,Ref.Id)))
     { Error=TEXT("Object action requires the shared native object definition class."); return false; }
+    for (const auto& Ref:References) if (Ref.System==TEXT("object_action"))
+    {
+        const auto* Action=Cast<UOGObjectActionDefinition>(Resolve(Ref.System,Ref.Id));
+        if (!Action || Action==this || Action->Work.DurationTicks>0)
+        { Error=TEXT("A work outcome or upfront operation must resolve an exact instantaneous object action."); return false; }
+    }
     return true;
 }

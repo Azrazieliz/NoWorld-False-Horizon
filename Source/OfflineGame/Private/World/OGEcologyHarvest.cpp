@@ -2,6 +2,9 @@
 #include "World/OGItemDurabilityState.h"
 #include "World/OGPhysicalItemStack.h"
 #include "World/OGSovereigntyService.h"
+#include "World/OGCharacterWorldStateService.h"
+#include "World/OGWorldExplorationService.h"
+#include "World/OGStrategicRuleExecution.h"
 
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
@@ -48,6 +51,8 @@ void ReadSockets(AActor& Actor, FName Socket, TMap<TWeakObjectPtr<USkeletalMeshC
 bool UOGEcologyHarvestDefinition::ValidateDefinition_Implementation(FString& Error) const
 {
     if (!Super::ValidateDefinition_Implementation(Error)) return false;
+    for (const auto* Predicate:{&AvailabilityRequirementsJson,&DiscoveryRequirementsJson,&HarvestRequirementsJson})
+        if (!FOGStrategicRuleExecution::ValidatePredicate(*Predicate,Error)) return false;
     const bool bResource = RewardResource.IsValid() && RewardItem.IsEmpty() && RewardContainerType.IsEmpty();
     const bool bItem = RewardResource.IsEmpty() && RewardItem.IsValid() && RewardContainerType.IsValid() && RewardAmount <= MAX_int32;
     if (System != SystemId() || SourceMesh.IsNull() || DisplayName.IsEmpty() || (!bResource && !bItem) ||
@@ -77,6 +82,38 @@ bool UOGEcologyHarvestDefinition::ValidateDefinition_Implementation(FString& Err
         Error = TEXT("A motion-based harvest requires an authored action, socket and contact radius.");
         return false;
     }
+    return true;
+}
+
+void UOGEcologyHarvestDefinition::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
+{
+    Super::CollectRequiredDefinitions(Out);
+    if (NaturalRecoveryDefinitionId.IsValid())
+    { FOGDefinitionReference Ref; Ref.System=UOGEcologyRecoveryDefinition::SystemId(); Ref.Id=NaturalRecoveryDefinitionId; Out.Add(Ref); }
+}
+
+bool UOGEcologyHarvestDefinition::ReadSourceQualification(IOGWorldStore& Store,const FString& OriginalSource,
+    const FOGEntityId& Ruler,const FOGEntityId& Unit,int64 Tick,bool Survey,FString& Unmet,FString& Error,FOGOptionalPackageHost* Host) const
+{
+    Unmet.Reset(); const auto Location=SurveySites.FindRef(OriginalSource);
+    if (!Location.IsValid()) return true; // Preserved unsurveyed legacy sources keep their existing physical contract.
+    FOGEcologySourceState Source;
+    if (!Source.Read(Store,OriginalSource,Error) || !Source.RequirePopulationStateAt(Tick,Error)) return false;
+    FOGStrategicRuleContext C; C.ActorId=Unit; C.SubjectId=Source.Id; C.TargetId=Source.Id; C.LocationId=Location; C.WorldTick=Tick; C.PackageHost=Host;
+    C.Bindings.Add(TEXT("owner"),Ruler); C.Bindings.Add(TEXT("source"),Source.Id); C.Facts=MakeShared<FJsonObject>(); C.Evidence=MakeShared<FJsonObject>();
+    C.Facts->SetBoolField(TEXT("depleted"),Source.bRemoved); C.Facts->SetBoolField(TEXT("survey"),Survey);
+    C.Facts->SetBoolField(TEXT("harvest_preserves_viability"),bHarvestPreservesViability);
+    C.Facts->SetStringField(TEXT("original_source_id"),OriginalSource);
+    if (Source.Payload) C.Facts->SetObjectField(TEXT("source_state"),Source.Payload);
+    bool Found=false; FOGLocationRecord Place;
+    if (!Store.TryReadLocation(Location,Found,Place,Error)) return false;
+    if (!Found || Place.LatestGeometryWorldTick>Tick) { Unmet=TEXT("The source's current habitat is unavailable."); return true; }
+    C.TerritoryId=Place.TerritoryId; C.Facts->SetBoolField(TEXT("habitat_accessible"),Place.bPhysicallyAccessible);
+    bool Available=false,Qualified=false;
+    if (!FOGStrategicRuleExecution::Evaluate(Store,AvailabilityRequirementsJson,C,Available,Error) ||
+        !FOGStrategicRuleExecution::Evaluate(Store,Survey?DiscoveryRequirementsJson:HarvestRequirementsJson,C,Qualified,Error)) return false;
+    if (!Available) Unmet=TEXT("The source is unavailable under its actual ecological conditions.");
+    else if (!Qualified) Unmet=Survey?TEXT("The source is not recognizable through the observer's actual capabilities."):TEXT("The source's actual extraction requirements are not satisfied.");
     return true;
 }
 
@@ -160,14 +197,9 @@ UOGGameCoreSubsystem* UOGEcologyHarvestComponent::ResolveWorldAuthority(
 
     if (ControlledUnit != Ruler)
     {
-        FOGCharacterManifestationRecord Record;
-        bool bFound = false;
-        if (!Store->TryReadCharacterManifestation(ControlledUnit, bFound, Record, Error)) return nullptr;
         bool Commandable=false;
-        if (!FOGSovereigntyService(*Store).CanCommandManifestation(Ruler,ControlledUnit,Core->GetCanonicalWorldTick(),NAME_None,Commandable,Error)) return nullptr;
-        if (!bFound || Record.ManifestationId != ControlledUnit || !Commandable ||
-            !Record.IsLiveLifecycle() || Record.AcquisitionWorldTick < 0 ||
-            Record.AcquisitionWorldTick > Core->GetCanonicalWorldTick())
+        if (!FOGCharacterWorldStateService(*Store).CanCommandIndividual(Ruler,ControlledUnit,Core->GetCanonicalWorldTick(),NAME_None,Commandable,Error)) return nullptr;
+        if (!Commandable)
         {
             Error = TEXT("The controlled Manifestation is no longer owned and active.");
             return nullptr;
@@ -202,13 +234,19 @@ bool UOGEcologyHarvestDefinition::ReadQualification(IOGWorldStore& Store,
             FOGItemInstanceRecord Tool;
             bool bFound = false;
             if (!Store.TryReadItemInstance(Binding.ItemId, bFound, Tool, Error)) return false;
-            if (!bFound || (Tool.OwnerEntityId!=Ruler && Tool.OwnerEntityId!=Unit) ||
-                Tool.DefinitionId!=RequiredTool) continue;
+            if (!bFound || Tool.DefinitionId!=RequiredTool) continue;
+            bool LawfulOwner=Tool.OwnerEntityId==Ruler || Tool.OwnerEntityId==Unit;
+            if (!LawfulOwner && !FOGCharacterWorldStateService(Store).CanManageIndividual(
+                Tool.OwnerEntityId,Unit,AsOfWorldTick,NAME_None,LawfulOwner,Error)) return false;
+            if (!LawfulOwner) continue;
             bool bExact=false; FOGEquipmentBindingRecord Exact;
             if (!Store.TryReadEquipmentBindingByItem(Tool.ItemId,bExact,Exact,Error)) return false;
             if (!bExact || Exact.WearerEntityId!=Unit || Exact.SlotId!=Binding.SlotId || Exact.StateJson!=Binding.StateJson)
                 continue;
             bool bAvailable=false;
+            FString CustodyReason;
+            if (!FOGPhysicalItemStack::ReadCustodyAvailability(Store,Tool,bAvailable,CustodyReason,Error)) return false;
+            if (!bAvailable) continue;
             if (!FOGPhysicalItemStack::ReadAvailableAt(Tool,AsOfWorldTick,bAvailable,Error)) return false;
             if (!bAvailable) continue;
             FOGItemDurabilityState Condition;
@@ -271,6 +309,9 @@ FString UOGEcologyHarvestComponent::ReadPrompt()
         if (!Core || !State.Read(*Core->GetWorldStore(), Source, Error) ||
             !State.IsKnownTo(*Core->GetWorldStore(), Owner, Core->GetCanonicalWorldTick(), bKnown, Error)) return Prompt;
         bSurvey = !bKnown;
+        FString Unmet;
+        if (!Definition->ReadSourceQualification(*Core->GetWorldStore(),Source,Owner,Unit,Core->GetCanonicalWorldTick(),bSurvey,
+            Unmet,Error,Core->GetOptionalPackageHost()) || !Unmet.IsEmpty()) return Prompt;
     }
     Prompt = FString(bSurvey ? TEXT("Survey ") : TEXT("Harvest ")) + Definition->DisplayName.ToString();
     return Prompt;
@@ -308,6 +349,9 @@ bool UOGEcologyHarvestComponent::TryHarvest(const FHitResult& Hit)
         FOGEcologySourceState State;
         bool bKnown = false;
         if (!State.Read(Store, Source, Feedback) || !State.IsKnownTo(Store, Ruler, Core->GetCanonicalWorldTick(), bKnown, Feedback)) return true;
+        FString Unmet;
+        if (!Definition->ReadSourceQualification(Store,Source,Ruler,Unit,Core->GetCanonicalWorldTick(),!bKnown,Unmet,Feedback,Core->GetOptionalPackageHost())) return true;
+        if (!Unmet.IsEmpty()) { Feedback=Unmet; return true; }
         if (!bKnown)
         {
             if (FOGEcologySourceState::Survey(Store, Source, *Definition,

@@ -94,7 +94,7 @@ template<class T> T* Definition(const FOGContentId& Id,FString& Error)
 bool Source(IOGWorldStore& Store,const FOGEntityId& Id,int64 Tick,FOGWorldEvent& Event,FString& Error)
 {
     bool Found=false;
-    if (Tick<0 || !Store.TryReadWorldEvent(Id,Found,Event,Error) || !Found || Event.WorldTick>Tick)
+    if (Tick<0 || !Store.TryReadWorldEvent(Id,Found,Event,Error) || !Found || Event.WorldTick<0 || Event.WorldTick>Tick)
     { if (Error.IsEmpty()) Error=TEXT("Knowledge needs an actual nonfuture canonical source receipt."); return false; }
     return true;
 }
@@ -838,7 +838,7 @@ bool FOGCharacterWorldStateService::VerifyKnowledgeReceipt(IOGWorldStore& Store,
         Fact.EvidenceWorldTick<0 || Fact.EvidenceWorldTick>Fact.UpdatedWorldTick) return true;
     bool Found=false; FOGWorldEvent Event;
     if (!Store.TryReadWorldEvent(Fact.SourceEventId,Found,Event,Error)) return false;
-    const bool Native=Event.EventType==TEXT("interaction.action_completed");
+    const bool Native=Event.EventType==TEXT("interaction.action_completed") || Event.EventType==TEXT("ecology.source_surveyed");
     if (!Found || (!Native && Event.EventType!=TEXT("knowledge.belief_resolved") && Event.EventType!=TEXT("knowledge.assertion_resolved")) ||
         (Event.PrimaryEntity!=Fact.OwnerEntityId && (!Native || !Event.RelatedEntities.Contains(Fact.OwnerEntityId))) ||
         (Fact.SubjectEntityId.IsValid() && !Event.RelatedEntities.Contains(Fact.SubjectEntityId)) ||

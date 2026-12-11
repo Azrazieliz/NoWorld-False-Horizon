@@ -2,6 +2,7 @@
 #include "World/OGEcologyHarvest.h"
 #include "World/OGSharedWorldStateService.h"
 #include "World/OGSovereigntyService.h"
+#include "World/OGCharacterWorldStateService.h"
 
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
@@ -61,6 +62,13 @@ bool FOGEcologySourceState::Read(IOGWorldStore& Store, const FString& OriginalId
     {
         Error = TEXT("The saved record does not belong to this ecology source.");
         return false;
+    }
+    if (Payload->HasField(TEXT("population_revision_exact")))
+    {
+        FString Exact;
+        if (!Payload->TryGetStringField(TEXT("population_revision_exact"),Exact) || !LexTryParseString(PopulationRevision,*Exact) ||
+            PopulationRevision<0 || LexToString(PopulationRevision)!=Exact)
+        { Error=TEXT("The ecology source has an invalid retained population generation."); return false; }
     }
     if (Payload->HasField(PopulationTickField))
     {
@@ -129,6 +137,10 @@ bool FOGEcologySourceState::Write(IOGWorldStore& Store, bool bRemove, int64 Tick
     auto Updated = MakeShared<FJsonObject>();
     Updated->Values = Payload->Values;
     Updated->SetBoolField(TEXT("removed"), bRemove);
+    if (bRemoved!=bRemove && PopulationRevision==MAX_int64)
+    { Error=TEXT("The source's population history identity cannot be represented."); return false; }
+    const int64 NewPopulationRevision=PopulationRevision+(bRemoved!=bRemove?1:0);
+    Updated->SetStringField(TEXT("population_revision_exact"),LexToString(NewPopulationRevision));
     if (bRemoved != bRemove)
         Updated->SetStringField(PopulationTickField, LexToString(Tick));
 
@@ -144,6 +156,7 @@ bool FOGEcologySourceState::Write(IOGWorldStore& Store, bool bRemove, int64 Tick
     Payload = MoveTemp(Updated);
     if (bRemoved != bRemove) LastPopulationMutationTick = Tick;
     bRemoved = bRemove;
+    PopulationRevision=NewPopulationRevision;
     return true;
 }
 
@@ -223,13 +236,9 @@ bool FOGEcologySourceState::WriteObservedSurvey(IOGWorldStore& Store, const FStr
     }
     if (Observer != Ruler)
     {
-        bool bObserverFound = false;
-        FOGCharacterManifestationRecord Copy;
-        if (!Store.TryReadCharacterManifestation(Observer, bObserverFound, Copy, Error)) return Rollback();
         bool Commandable=false;
-        if (!FOGSovereigntyService(Store).CanCommandManifestation(Ruler,Observer,Tick,NAME_None,Commandable,Error)) return Rollback();
-        if (!bObserverFound || Copy.ManifestationId != Observer || !Commandable ||
-            !Copy.IsLiveLifecycle() || Copy.AcquisitionWorldTick < 0 || Copy.AcquisitionWorldTick > Tick)
+        if (!FOGCharacterWorldStateService(Store).CanCommandIndividual(Ruler,Observer,Tick,NAME_None,Commandable,Error)) return Rollback();
+        if (!Commandable)
         {
             Error = TEXT("Survey requires a live owned observer already acquired at this World tick.");
             return Rollback();
@@ -301,6 +310,25 @@ bool FOGEcologySourceState::WriteObservedSurvey(IOGWorldStore& Store, const FStr
     Fact.BeliefState = TEXT("confirmed");
     Fact.bHasEvidenceWorldTick = true;
     Fact.EvidenceWorldTick = Tick;
+    auto Proof = MakeShared<FJsonObject>();
+    Proof->SetStringField(TEXT("owner_id"), Fact.OwnerEntityId.ToString());
+    Proof->SetStringField(TEXT("fact_key"), Fact.FactKey.ToString());
+    Proof->SetStringField(TEXT("subject_id"), Fact.SubjectEntityId.ToString());
+    Proof->SetStringField(TEXT("value_json"), Fact.ValueJson);
+    Proof->SetStringField(TEXT("belief_state"), Fact.BeliefState.ToString());
+    Proof->SetNumberField(TEXT("confidence_bps"), Fact.ConfidenceBps);
+    Proof->SetStringField(TEXT("source_entity_id"), Fact.SourceEntityId.ToString());
+    Proof->SetStringField(TEXT("learned_tick"), LexToString(Fact.LearnedWorldTick));
+    Proof->SetStringField(TEXT("updated_tick"), LexToString(Fact.UpdatedWorldTick));
+    Proof->SetStringField(TEXT("evidence_tick"), LexToString(Fact.EvidenceWorldTick));
+    Proof->SetStringField(TEXT("language_id"), Fact.LanguageContextId.ToString());
+    Proof->SetBoolField(TEXT("accessible"), true);
+    Value->SetArrayField(TEXT("knowledge_facts"), {MakeShared<FJsonValueObject>(Proof)});
+    if (!Encode(Value, Event.PayloadJson))
+    {
+        Error = TEXT("Could not retain the exact observed source knowledge.");
+        return Rollback();
+    }
     // Explicit, successfully witnessed inspection also observes this exact
     // authored site. Do not mark the area explored or reveal nearby sites.
     if (!Store.AppendWorldEvent(Event, Error) || !Store.UpsertKnowledgeFact(Fact, Error) ||

@@ -6,6 +6,10 @@
 #include "Effects/OGNativeCombatEffect.h"
 #include "OGMilitaryLogisticsInternal.h"
 
+namespace { thread_local const IOGWorldStore* ResolvingDomainStore=nullptr; }
+bool FOGDomainPowerExecution::IsResolvingProjection(const IOGWorldStore& Store)
+{ return ResolvingDomainStore==&Store; }
+
 bool UOGDomainCombatPowerDefinition::ValidateDefinition_Implementation(FString& Error) const
 {
     if (!Super::ValidateDefinition_Implementation(Error) ||
@@ -45,6 +49,7 @@ bool FOGDomainPowerExecution::ReadForEntity(IOGWorldStore& Store,const FOGEntity
     FOGDomainCombatProjection& Out,FString& Error,FOGOptionalPackageHost* Host)
 {
     using namespace OGMilitaryLogistics;
+    TGuardValue<const IOGWorldStore*> ProjectionGuard(ResolvingDomainStore,&Store);
     Out={}; Error.Reset();
     bool Found=false; FOGWorldPresenceRecord Presence;
     if (!Store.TryReadWorldPresence(Entity,Found,Presence,Error)) return false;

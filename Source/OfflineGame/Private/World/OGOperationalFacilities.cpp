@@ -6,6 +6,7 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "World/OGProjectService.h"
+#include "Objects/OGObjectActionService.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "World/OGTerritoryControlService.h"
 
@@ -296,7 +297,8 @@ bool FOGProjectService::ApplyFacilityOutcome(const FOGEntityId& CauseEventId, in
          Cause.EventType != TEXT("individual.state_changed") && Cause.EventType != TEXT("individual.died") &&
          Cause.EventType != TEXT("individual.revived") && Cause.EventType != TEXT("individual.recruited") &&
          Cause.EventType != TEXT("individual.released") && Cause.EventType != TEXT("individual.heroified") &&
-         Cause.EventType != TEXT("relationship.resolved") && Cause.EventType != TEXT("individual.action_resolved")) || !FacilityObject(Cause.PayloadJson, Payload) ||
+         Cause.EventType != TEXT("relationship.resolved") && Cause.EventType != TEXT("individual.action_resolved") &&
+         Cause.EventType != TEXT("world.exploration_resolved") && Cause.EventType != TEXT("object_action_applied")) || !FacilityObject(Cause.PayloadJson, Payload) ||
         !Payload->TryGetArrayField(TEXT("facility_outcomes"), Outcomes) || !Outcomes || !Outcomes->IsValidIndex(OutcomeOrdinal))
         return FacilityError(Error, TEXT("Facility mutation requires an actual producer's exact canonical consequence."));
     const auto Outcome = (*Outcomes)[OutcomeOrdinal]->AsObject();
@@ -467,6 +469,12 @@ bool FOGProjectService::InterruptProject(const FOGEntityId& ProjectId, const FOG
     { if (!Store.CommitTransaction(Error)) return false; Committed = true; return true; }
     TSharedPtr<FJsonObject> Payload;
     if (!FacilityObject(Project.PayloadJson, Payload)) return false;
+    if (Payload->HasTypedField<EJson::Object>(TEXT("object_action_execution")))
+    {
+        if (!FOGObjectActionService(Store).InterruptWork(ProjectId,CauseEventId,Tick,bCancel,Reason,Error) ||
+            !Store.CommitTransaction(Error)) return false;
+        Committed=true; return true;
+    }
     Payload->SetStringField(TEXT("interruption_event_id"), CauseEventId.ToString());
     Payload->SetStringField(TEXT("interruption_world_tick_exact"), LexToString(Tick));
     Payload->SetStringField(TEXT("interruption_reason"), Reason);

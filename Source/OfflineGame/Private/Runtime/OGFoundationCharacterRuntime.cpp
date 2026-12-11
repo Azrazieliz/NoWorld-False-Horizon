@@ -203,7 +203,7 @@ bool FOGFoundationCharacterRuntime::Project(const FOGFoundationCharacterContext&
             if (!Store.TryReadWorldEvent(Fact.SourceEventId,FoundSource,Source,Error)) return false;
             bool ExactKnowledge=FoundSource && (Source.EventType==TEXT("knowledge.belief_resolved") ||
                 Source.EventType==TEXT("knowledge.assertion_resolved"));
-            if (FoundSource && Source.EventType==TEXT("interaction.action_completed"))
+            if (FoundSource && (Source.EventType==TEXT("interaction.action_completed") || Source.EventType==TEXT("ecology.source_surveyed")))
             {
                 TSharedPtr<FJsonObject> Proof; if (!ReadObject(Source.PayloadJson,Proof,Error)) return false;
                 ExactKnowledge=Proof->HasField(TEXT("knowledge_facts"));
@@ -484,6 +484,12 @@ bool FOGFoundationCharacterRuntime::Unequip(const FOGFoundationCharacterContext&
     if (!Store.TryReadEquipmentBindingByItem(Binding.ItemId,Found,Exact,Error)) return false;
     if (!Found || Exact.WearerEntityId!=R.EntityId || Exact.SlotId!=Slot)
     { Error=TEXT("Cannot remove an inconsistent physical binding."); return false; }
+    FOGItemInstanceRecord Item;
+    if (!Store.TryReadItemInstance(Binding.ItemId,Found,Item,Error)) return false;
+    if (!Found) { Error=TEXT("Cannot remove an equipment binding without its actual item."); return false; }
+    bool Available=false; FString Reason;
+    if (!FOGPhysicalItemStack::ReadCustodyAvailability(Store,Item,Available,Reason,Error)) return false;
+    if (!Available) { Error=MoveTemp(Reason); return false; }
     return Store.DeleteEquipmentBindingsForItem(Binding.ItemId, Error);
 }
 bool FOGFoundationCharacterRuntime::SetAffinity(const FOGFoundationCharacterContext& C,
@@ -519,6 +525,12 @@ bool FOGFoundationCharacterRuntime::ChangeDurability(const FOGFoundationCharacte
     if (!Store.TryReadItemInstance(ItemId, Found, Item, Error)) return false;
     if (!Found || (Item.OwnerEntityId != R.EntityId && Item.OwnerEntityId != R.OwnerEntityId))
     { Error = TEXT("Equipment durability change requires an owned item."); return false; }
+    if (Restore)
+    {
+        bool Available=false; FString Reason;
+        if (!FOGPhysicalItemStack::ReadCustodyAvailability(Store,Item,Available,Reason,Error)) return false;
+        if (!Available) { Error=MoveTemp(Reason); return false; }
+    }
     bool bAvailable=false;
     if (!FOGPhysicalItemStack::ReadAvailableAt(Item,Tick,bAvailable,Error)) return false;
     if (!bAvailable)

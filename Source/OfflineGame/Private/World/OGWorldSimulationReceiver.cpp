@@ -1,4 +1,7 @@
 #include "World/OGWorldSimulationReceiver.h"
+#include "World/OGPackagedWorldSubsystem.h"
+#include "World/OGWorldExplorationService.h"
+#include "World/OGWorldModeInterfaces.h"
 #include "AIController.h"
 #include "Navigation/PathFollowingComponent.h"
 #include "Engine/GameInstance.h"
@@ -192,6 +195,9 @@ bool UOGWorldSimulationReceiver::PrepareDefinition_Implementation(UDataAsset* As
     { bWaitingForNativePrerequisites = true; return FailBody(Error, TEXT("World schedule needs its existing non-player pawn, movement component and AIController.")); }
     if (!Registry || !Registry->CanClaim(Context.EntityId, this))
     { bWaitingForNativePrerequisites = true; return FailBody(Error, TEXT("Another streamed body already owns this canonical entity.")); }
+    if (D->bControlledPresence &&
+        !PrepareExplorationResidency(Core,Context.EntityId,Accepted.Presence,true,Error))
+    { bWaitingForNativePrerequisites = true; return false; }
     if (!FindLocationFrame(Accepted.Presence.LocationId, Error))
     { bWaitingForNativePrerequisites = true; return false; }
     Prepared = D; BoundContext = Context; BoundCore = Core; return true;
@@ -252,6 +258,56 @@ bool UOGWorldSimulationReceiver::FindLocationFrame(const FOGEntityId& Location, 
         return false;
     }
     LocationFrame = Found;
+    return true;
+}
+bool UOGWorldSimulationReceiver::PrepareExplorationResidency(UOGGameCoreSubsystem* Core,
+    const FOGEntityId& Entity,const FOGWorldPresenceRecord& Presence,bool Binding,FString& Error)
+{
+    auto* Store=Core?Core->GetWorldStore():nullptr;
+    if (!Store || !Store->IsOpen() || Store->IsWriteTransactionActive())
+        return FailBody(Error,TEXT("Exploration residency requires committed canonical presence."));
+    FOGWorldExplorationService Exploration(*Store);
+    if (!Exploration.FindNativeHandoff(Entity,Presence,PendingExplorationHandoff,Error)) return false;
+    if (!PendingExplorationHandoff.IsValid()) return true;
+    const auto RetainBlocker=[&]()
+    {
+        if (CurrentCore(this)==Core && Core->IsCoreReady() && Core->GetWorldStore()==Store && !Store->IsWriteTransactionActive())
+        {
+            FString RetentionError;
+            if (!Exploration.RecordNativeHandoff(PendingExplorationHandoff,Entity,false,Error,
+                Core->GetCanonicalWorldTick(),RetentionError)) Error+=TEXT(" Handoff state: ")+RetentionError;
+        }
+        return false;
+    };
+    auto* Game=GetWorld()?GetWorld()->GetGameInstance():nullptr;
+    auto* Packages=Game?Game->GetSubsystem<UOGPackagedWorldSubsystem>():nullptr;
+    if (!Packages)
+    { Error=TEXT("The authored World package residency adapter is unavailable for this destination."); return RetainBlocker(); }
+    const TWeakObjectPtr<UOGWorldSimulationReceiver> Self(this);
+    const TWeakObjectPtr<AActor> Body(GetOwner());
+    const TWeakObjectPtr<UOGGameCoreSubsystem> Lifetime(Core);
+    bool Handled=false;
+    const bool Prepared=Binding?Packages->PrepareForBodyPresence(this,Entity,Handled,Error):
+        Packages->PrepareForControlledBody(this,Handled,Error);
+    if (!Self.IsValid() || !Body.IsValid() || !Lifetime.IsValid() || CurrentCore(this)!=Core ||
+        Core->GetWorldStore()!=Store || !Core->IsCoreReady())
+        return FailBody(Error,TEXT("The native body or canonical lifetime changed while admitting the destination."));
+    if (!Prepared) return RetainBlocker();
+    UOGWorldSimulationLocationComponent* Frame=nullptr;
+    if (!ResolveUniqueLocationFrame(Presence.LocationId,Frame,Error)) return RetainBlocker();
+    if (Handled)
+    {
+        if (!Packages->IsRegionReady(GetWorld()) || Packages->PresenceEntityId!=Entity ||
+            Packages->LocationId!=Presence.LocationId || !Packages->TracksStreamedLevel(Frame->GetOwner()->GetLevel()))
+        { Error=TEXT("The destination frame is not owned by the exact admitted World package instance."); return RetainBlocker(); }
+    }
+    else
+    {
+        const auto* Provider=Cast<IOGWorldEntryProvider>(Frame->GetOwner());
+        if (Packages->TracksStreamedLevel(Frame->GetOwner()->GetLevel()) || !Provider ||
+            !Provider->HasAdmittedWorldContent() || !Provider->IsWorldContentReadyForEntry())
+        { Error=TEXT("No installed entry mapping or admitted native provider owns the destination's exact Location frame."); return RetainBlocker(); }
+    }
     return true;
 }
 void UOGWorldSimulationReceiver::SetBodySuppressed(bool Suppressed)
@@ -772,17 +828,22 @@ void UOGWorldSimulationReceiver::RefreshControlled()
     Accepted = MoveTemp(Current);
     if (!ValidateControlledPawn(Error))
     { InvalidateControlledPresence(); Status = Error; return; }
+    if (Accepted.bAbsent || !Accepted.bAvailable)
+    {
+        InvalidateControlledPresence(); SetBodySuppressed(Accepted.bAbsent);
+        Status = TEXT("Canonical controlled presence is absent or unavailable."); return;
+    }
+    if ((PresenceChanged || bRestoreRequired || PendingExplorationHandoff.IsValid()) &&
+        !PrepareExplorationResidency(Core,BoundContext.EntityId,Accepted.Presence,false,Error))
+    { InvalidateControlledPresence(); SetBodySuppressed(true); Status=Error; return; }
+    if (!bActive || !Prepared || !IsValid(Pawn) || CurrentCore(this)!=Core ||
+        !Registry->Owns(BoundContext.EntityId,this)) return;
     if (!FindLocationFrame(Accepted.Presence.LocationId, Error))
     { InvalidateControlledPresence(); SetBodySuppressed(true); Status = Error; return; }
     const FTransform FrameTransform = LocationFrame->GetComponentTransform();
     const bool Restore = bRestoreRequired || PresenceChanged ||
         ControlledController.Get() != Pawn->GetController() || PreviousFrame != LocationFrame.Get() ||
         !FrameTransform.Equals(AcceptedFrameTransform);
-    if (Accepted.bAbsent || !Accepted.bAvailable)
-    {
-        InvalidateControlledPresence(); SetBodySuppressed(Accepted.bAbsent);
-        Status = TEXT("Canonical controlled presence is absent or unavailable."); return;
-    }
     if (Restore)
     {
         SetBodySuppressed(true);
@@ -793,6 +854,15 @@ void UOGWorldSimulationReceiver::RefreshControlled()
         bRestoreRequired = false; bHasAccepted = true; LastCheckpointTick = Tick;
     }
     SetBodySuppressed(false); Status.Reset();
+    if (PendingExplorationHandoff.IsValid())
+    {
+        const auto CompletedHandoff=PendingExplorationHandoff;
+        PendingExplorationHandoff={};
+        if (!FOGWorldExplorationService(*Store).RecordNativeHandoff(CompletedHandoff,BoundContext.EntityId,true,
+            FString(),Tick,Error))
+        { PendingExplorationHandoff=CompletedHandoff; Status=Error; }
+        return;
+    }
     if (!Restore && Tick - LastCheckpointTick >= Prepared->CheckpointIntervalWorldTicks &&
         !CheckpointControlledPresence(Error)) Status = Error;
 }

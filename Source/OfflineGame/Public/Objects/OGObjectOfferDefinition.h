@@ -27,6 +27,8 @@ struct OFFLINEGAME_API FOGMerchantRestockRule
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGEntityId SupplierId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName SupplierKind;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGEntityId RouteId;
+    /** Empty uses the actual supplier as transport provider; capability still comes from the route's installed plan. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGEntityId TransportProviderId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId ObjectId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId RankId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId QualityId;
@@ -46,7 +48,7 @@ public:
     /** Explicit opt-in for actors that already own a separate World interaction. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FText WorldInteractionPrompt;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGObjectOfferSpecification> Offers;
-    /** Move existing supplier stock through an authored live route when a market is visited. */
+    /** Dispatch existing supplier stock through the real persistent transport lifecycle. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGMerchantRestockRule> RestockRules;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
     virtual void CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const override;

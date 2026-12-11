@@ -37,6 +37,12 @@ public:
     /** A held resource representing viable stock of this population. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId ReintroductionStock;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) int64 ReintroductionStockAmount = 0;
+    /** Natural recovery is opt-in and must preserve a causal viable source. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId NaturalRecoveryDefinitionId;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bHarvestPreservesViability = false;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FString AvailabilityRequirementsJson=TEXT("{\"constant\":true}");
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FString DiscoveryRequirementsJson=TEXT("{\"constant\":true}");
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FString HarvestRequirementsJson=TEXT("{\"constant\":true}");
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId RewardResource;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId RewardItem;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId RewardContainerType;
@@ -53,8 +59,11 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly) float ContactRadiusCm = 0.f;
 
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
+    virtual void CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const override;
     bool ReadQualification(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGEntityId& Unit,
         int64 AsOfWorldTick, FString& Unmet, FString& Error) const;
+    bool ReadSourceQualification(IOGWorldStore& Store,const FString& OriginalSource,const FOGEntityId& Ruler,
+        const FOGEntityId& Unit,int64 Tick,bool bSurvey,FString& Unmet,FString& Error,FOGOptionalPackageHost* Host=nullptr) const;
 };
 
 /** Local physical input adapter. Settlement stays in the original WorldStore harvest transaction. */

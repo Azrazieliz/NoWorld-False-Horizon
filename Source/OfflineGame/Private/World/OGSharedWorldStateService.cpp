@@ -54,7 +54,7 @@ bool MatchesLocationDiscoveryReceipt(IOGWorldStore& Store, const FOGEntityId& Re
         Event.WorldTick == WorldTick && Event.RelatedEntities.Contains(LocationId) &&
         FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson), Proof) && Proof)
     {
-        if (Event.EventType == TEXT("dispatch.authored_resolved") &&
+        if ((Event.EventType == TEXT("dispatch.authored_resolved") || Event.EventType == TEXT("world.exploration_resolved")) &&
             Proof->TryGetStringField(TEXT("revealed_location_id"), Site) && Site == LocationId.ToString() &&
             Proof->HasTypedField<EJson::Number>(TEXT("reported_location_knowledge_level")) &&
             Proof->TryGetNumberField(TEXT("reported_location_knowledge_level"), ReportedLevel) &&
@@ -118,9 +118,17 @@ bool FOGSharedWorldStateService::VerifyKnowledgeEvidence(const FOGKnowledgeFactR
     {
         bool Found=false; FOGWorldEvent Source;
         if (!Store.TryReadWorldEvent(Fact.SourceEventId,Found,Source,Error)) return false;
-        if (Found && (Source.EventType==TEXT("knowledge.belief_resolved") || Source.EventType==TEXT("knowledge.assertion_resolved") ||
-            Source.EventType==TEXT("interaction.action_completed")))
+        if (Found && (Source.EventType==TEXT("knowledge.belief_resolved") || Source.EventType==TEXT("knowledge.assertion_resolved")))
             return FOGCharacterWorldStateService::VerifyKnowledgeReceipt(Store,Fact,AsOfWorldTick,Visible,Error);
+        if (Found && Fact.FactKey!=LocationKnowledgeFactKey() &&
+            (Source.EventType==TEXT("interaction.action_completed") || Source.EventType==TEXT("ecology.source_surveyed")))
+        {
+            TSharedPtr<FJsonObject> Proof;
+            if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Source.PayloadJson),Proof) || !Proof)
+            { Error=TEXT("Canonical knowledge source proof is not an object."); return false; }
+            if (Proof->HasField(TEXT("knowledge_facts")))
+                return FOGCharacterWorldStateService::VerifyKnowledgeReceipt(Store,Fact,AsOfWorldTick,Visible,Error);
+        }
         if (Found && Source.EventType==TEXT("noworld.narrative.command_applied"))
             return FOGNarrativeService::VerifyNarrativeKnowledgeFact(Store,Fact,AsOfWorldTick,Visible,Error);
     }

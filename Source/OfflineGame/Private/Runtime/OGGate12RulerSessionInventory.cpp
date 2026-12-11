@@ -6,6 +6,7 @@
 #include "EngineUtils.h"
 #include "GameFramework/Actor.h"
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "Runtime/OGWorldStrategicRuntime.h"
 #include "World/OGOwnedEquipmentService.h"
 #include "Objects/OGObjectActionService.h"
 #include "World/OGInventoryStorageService.h"
@@ -484,10 +485,12 @@ bool UOGGate12RulerSessionSubsystem::ReviewOwnedObjectAction(const FOGContentId&
     const auto* Definition=Library?Cast<UOGObjectActionDefinition>(Library->Resolve(TEXT("object_action"),ActionId)):nullptr;
     if (!Definition) { Error=TEXT("This object action is unavailable."); return false; }
     FOGObjectActionContext Context; Context.RulerId=BoundRulerId; Context.CounterpartyId=Counterparty; Context.SelectedItemId=SelectedItem;
+    Context.InteractorEntityId=SelectedManifestationId.IsValid()?SelectedManifestationId:BoundRulerId;
     if (Definition->Practice.Gain>0)
         Context.PracticingManifestationId=SelectedManifestationId;
-    if (Definition->RequiredCrafterSkillId.IsValid())
-        Context.CraftingManifestationId=SelectedManifestationId;
+    if (Definition->RequiredCrafterSkillId.IsValid() || Definition->Work.DurationTicks>0)
+        Context.CraftingManifestationId=SelectedManifestationId.IsValid()?SelectedManifestationId:BoundRulerId;
+    if (Definition->bCounterpartyPerformsWork) Context.CraftingManifestationId=Counterparty;
     if (Definition->RestoreHealthBps>0)
         Context.HealthRecipientId=SelectedManifestationId.IsValid()?SelectedManifestationId:BoundRulerId;
     if (!FOGObjectActionService(*Store).Preview(*Definition,Context,Core->GetCanonicalWorldTick(),Out,Error)) return false;
@@ -504,7 +507,7 @@ bool UOGGate12RulerSessionSubsystem::ConfirmOwnedObjectAction(const FOGObjectAct
     if (bInventoryCommandInFlight) { Error=TEXT("An inventory confirmation is already in progress."); return false; }
     TGuardValue<bool> InFlight(bInventoryCommandInFlight,true);
     UOGGameCoreSubsystem* Core=nullptr; IOGWorldStore* Store=nullptr;
-    if (!ResolveStore(Core,Store,Error) || !bRulerValidated || Reviewed.Context.RulerId!=BoundRulerId)
+    if (!ResolveStore(Core,Store,Error) || !bRulerValidated || Reviewed.Context.RulerId!=BoundRulerId || Reviewed.Context.SourceEventId.IsValid())
     { if (Error.IsEmpty()) Error=TEXT("The active Ruler changed. Review this action again."); return false; }
     auto* Library=UOGDefinitionLibrary::Get();
     const auto* Definition=Library?Cast<UOGObjectActionDefinition>(Library->Resolve(TEXT("object_action"),Reviewed.ActionId)):nullptr;
@@ -517,7 +520,8 @@ bool UOGGate12RulerSessionSubsystem::ConfirmOwnedObjectAction(const FOGObjectAct
     if (!HasReceipt)
     {
         const auto Recipient=SelectedManifestationId.IsValid()?SelectedManifestationId:BoundRulerId;
-        if (Definition->RequiredCrafterSkillId.IsValid() && Reviewed.Context.CraftingManifestationId!=SelectedManifestationId)
+        const auto Crafter=Definition->bCounterpartyPerformsWork?Reviewed.Context.CounterpartyId:Recipient;
+        if ((Definition->RequiredCrafterSkillId.IsValid() || Definition->Work.DurationTicks>0) && Reviewed.Context.CraftingManifestationId!=Crafter)
         { Error=TEXT("The crafting character changed. Review the recipe again."); return false; }
         if (Definition->Practice.Gain>0 && Reviewed.Context.PracticingManifestationId!=SelectedManifestationId)
         { Error=TEXT("The practicing character changed. Review the action again."); return false; }
@@ -532,7 +536,10 @@ bool UOGGate12RulerSessionSubsystem::ConfirmOwnedObjectAction(const FOGObjectAct
     if (OwnedInventoryBattleLocked(*Core,GetWorld(),BoundRulerId,Targets))
     { Error=TEXT("Finish the active battle or action first."); return false; }
     bool Already=false; TArray<FOGEntityId> Created;
-    if (!FOGObjectActionService(*Store).Apply(*Definition,Reviewed,RequestId,Core->GetCanonicalWorldTick(),Already,Created,Error)) return false;
+    auto* Execution=Core->GetWorldStrategicRuntime(); FOGEntityId Project;
+    if (!Execution || !Execution->ExecuteGameplayAction([&](int64 Tick,const FOGWorldStrategicEffectExecutor& Effects,FString& Failure)
+        { return FOGObjectActionService(*Store).Execute(*Definition,Reviewed,RequestId,Tick,Effects,
+            Core->GetCanonicalClockRuntime(),Already,Created,Project,Failure); },Error)) return false;
     TArray<FString> Warnings;
     RefreshInventoryBodies(GetWorld(),BoundRulerId,Targets,Warnings);
     FString Warning; if (!RefreshCanonicalProjections(Warning)) Warnings.Add(Warning);

@@ -125,18 +125,25 @@ bool OGMilitaryLogistics::CompareCapabilities(IOGWorldStore& Store,const TArray<
     return true;
 }
 
+bool OGMilitaryLogistics::ProjectArmyPopulation(FOGArmyRecord& Army,const FOGMilitaryArmyConsequence& Change,
+    int64& OutLost,FString& Error)
+{
+    OutLost=0;
+    if (Army.Headcount<0 || Change.CasualtyBps<0 || Change.CasualtyBps>10000 || Change.AdditionalCasualties<0)
+    { Error=TEXT("Authored military casualties are invalid."); return false; }
+    const int64 Proportional=Fraction(Army.Headcount,Change.CasualtyBps);
+    OutLost=Proportional+FMath::Min(Army.Headcount-Proportional,Change.AdditionalCasualties);
+    Army.Headcount-=OutLost;
+    if (!Change.State.IsNone()) Army.State=Change.State;
+    if (Army.Headcount==0) Army.State=TEXT("destroyed");
+    return true;
+}
 bool OGMilitaryLogistics::ChangeArmy(IOGWorldStore& Store,FOGArmyRecord& Army,
     const FOGMilitaryArmyConsequence& Change,int64 At,TSharedPtr<FJsonObject>& Evidence,FString& Error)
 {
     Evidence=MakeShared<FJsonObject>(); Put(Evidence,TEXT("army_id"),Army.ArmyId);
-    PutTick(Evidence,TEXT("before_headcount"),Army.Headcount);
-    if (Change.CasualtyBps<0 || Change.CasualtyBps>10000 || Change.AdditionalCasualties<0)
-    { Error=TEXT("Authored military casualties are invalid."); return false; }
-    const int64 Proportional=Fraction(Army.Headcount,Change.CasualtyBps);
-    const int64 Lost=Proportional+FMath::Min(Army.Headcount-Proportional,Change.AdditionalCasualties);
-    Army.Headcount-=Lost;
-    if (!Change.State.IsNone()) Army.State=Change.State;
-    if (Army.Headcount==0) Army.State=TEXT("destroyed");
+    PutTick(Evidence,TEXT("before_headcount"),Army.Headcount); int64 Lost=0;
+    if (!ProjectArmyPopulation(Army,Change,Lost,Error)) return false;
     if (!Consume(Store,Army.ArmyId,Change.ConsumedResources,At,Error)) return false;
     TArray<FOGArmyCapabilityRecord> Capabilities;
     if (!Store.ListArmyCapabilities(Army.ArmyId,Capabilities,Error)) return false;

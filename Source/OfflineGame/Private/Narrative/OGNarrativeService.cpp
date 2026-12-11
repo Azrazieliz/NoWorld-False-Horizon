@@ -1431,8 +1431,9 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
     const bool HasSubject = !SubjectRule.ActorId.IsEmpty() || !SubjectRule.IdentityId.IsEmpty();
     const bool Local = (IsDialogue && !Closing) || Command.Kind == EOGNarrativeCommand::AcceptQuest ||
         (Command.Kind == EOGNarrativeCommand::CompleteQuest && HasSubject && !Q->bAllowRemoteCompletion);
-    if (!ContextCheck(Store,C,Local,Tick,Stamp,Out.MissingRequirements,Error,!Closing) ||
-        !SubjectCheck(Store,SubjectRule,C,Local && HasSubject,Tick,Stamp,Out.MissingRequirements,Error,!Closing)) return false;
+    const bool RequiresAvailableParticipant=!Closing && Command.Kind!=EOGNarrativeCommand::AdvanceQuest;
+    if (!ContextCheck(Store,C,Local,Tick,Stamp,Out.MissingRequirements,Error,RequiresAvailableParticipant) ||
+        !SubjectCheck(Store,SubjectRule,C,Local && HasSubject,Tick,Stamp,Out.MissingRequirements,Error,RequiresAvailableParticipant)) return false;
 
     if (Q)
     {

@@ -8,6 +8,11 @@
 #include "World/OGOwnedEquipmentService.h"
 #include "World/OGPhysicalItemStack.h"
 #include "World/OGProjectService.h"
+#include "World/OGSovereigntyService.h"
+#include "World/OGCharacterWorldStateService.h"
+#include "World/OGStrategicOutcomeScope.h"
+#include "Runtime/OGCanonicalClockRuntime.h"
+#include "OGObjectWorkInternal.h"
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
 #include "Serialization/JsonReader.h"
@@ -133,7 +138,7 @@ bool CheckOfferAvailabilityReceipt(IOGWorldStore& Store, const FOGEntityId& Offe
     FOGWorldEvent Event; bool Found=false;
     if (!Store.TryReadWorldEvent(EventId,Found,Event,Error)) return false;
     TSharedPtr<FJsonObject> Source;
-    if (!Found || Event.EventId!=EventId || Event.EventType!=ActionEvent || !Event.PrimaryEntity.IsValid() ||
+    if (!Found || Event.EventId!=EventId || (Event.EventType!=ActionEvent && Event.EventType!=TEXT("object_work.started")) || !Event.PrimaryEntity.IsValid() ||
         (!Allowed.IsEmpty() && Event.PrimaryEntity.ToString()!=Allowed) || Event.WorldTick!=AvailabilityTick ||
         !Event.RelatedEntities.Contains(OfferId) || !Object(Event.PayloadJson,Source)) return Fail();
     const auto Matches=[&](const TCHAR* Key,const FString& Expected)
@@ -246,6 +251,22 @@ bool IsOwnedBodyAt(const FOGCharacterManifestationRecord& Copy,const FOGEntityId
     return Copy.ManifestationId==Body && Copy.OwningRulerId==Ruler && Copy.IsLiveLifecycle() &&
         Copy.AcquisitionWorldTick>=0 && Copy.AcquisitionWorldTick<=Tick;
 }
+bool CommissionedWorker(IOGWorldStore& Store,const UOGObjectActionDefinition& D,const FOGObjectActionContext& C,
+    const TSharedPtr<FJsonObject>& Work,int64 Tick,bool& Allowed,FString& Error)
+{
+    bool Commission=D.bCounterpartyPerformsWork; FOGEntityId Counterparty=C.CounterpartyId;
+    if (Work)
+    {
+        Work->TryGetBoolField(TEXT("counterparty_performs_work"),Commission);
+        const TSharedPtr<FJsonObject>* Saved=nullptr;
+        if (Work->TryGetObjectField(TEXT("context"),Saved)) Counterparty=OGObjectWork::Id(*Saved,TEXT("counterparty_id"));
+    }
+    Allowed=false;
+    if (!Commission || !C.CraftingManifestationId.IsValid() || C.CraftingManifestationId!=Counterparty) return true;
+    FOGWorldIndividualView Actual;
+    if (!FOGCharacterWorldStateService(Store).ReadIndividual(Counterparty,Tick,Actual,Error)) return false;
+    Allowed=Actual.bAvailable; return true;
+}
 bool OwnedItems(IOGWorldStore& Store,const FOGEntityId& Owner,bool IncludeManifestations,int64 Tick,
     TArray<FOGItemInstanceRecord>& Out,TSet<FOGEntityId>& Equipped,FString& Quote,FString& Error)
 {
@@ -308,15 +329,32 @@ const UOGObjectDefinition* ResolveObject(const FOGContentId& Id,FString& Error)
     return D;
 }
 }
-bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FOGObjectActionContext& C,
+bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FOGObjectActionContext& InContext,
     int64 Tick,FOGObjectActionPreview& Out,FString& Error) const
 {
+    auto C=InContext;
+    if (D.bCounterpartyPerformsWork) C.CraftingManifestationId=C.CounterpartyId;
     Out=FOGObjectActionPreview(); Error.Reset();
     if (!IsInGameThread() || !Store.IsOpen() || Tick<0 || !D.ValidateDefinition(Error)) return false;
     Out.ActionId=D.DefinitionId; Out.DisplayName=D.DisplayName; Out.Description=D.Description; Out.Context=C; Out.Outputs=D.Outputs;
     FString Quote=D.Fingerprint(),State; int64 Revision=0;
     if (!ReadParty(Store,C.RulerId,TEXT("ruler"),State,Revision,Error)) return false;
+    TSharedPtr<FJsonObject> WorkRoot,Work; FOGProjectRecord WorkProject;
+    if (C.ExecutionProjectId.IsValid())
+    {
+        if (!OGObjectWork::Read(Store,C.ExecutionProjectId,Tick,WorkProject,WorkRoot,Work,Error) ||
+            WorkProject.OwnerEntityId!=C.RulerId || OGObjectWork::Terminal(WorkProject)) return false;
+        AppendObjectServicePart(Quote,C.ExecutionProjectId.ToString());
+    }
     AppendObjectServicePart(Quote,C.RulerId.ToString()); AppendObjectServicePart(Quote,C.CounterpartyId.ToString()); AppendObjectServicePart(Quote,C.SelectedItemId.ToString());
+    AppendObjectServicePart(Quote,C.InteractorEntityId.ToString());
+    if (C.SourceEventId.IsValid()) AppendObjectServicePart(Quote,C.SourceEventId.ToString());
+    if (!Work && C.InteractorEntityId.IsValid())
+    {
+        bool Commandable=false;
+        if (!FOGSovereigntyService(Store).CanCommandManifestation(C.RulerId,C.InteractorEntityId,Tick,NAME_None,Commandable,Error)) return false;
+        if (!Commandable) Out.MissingRequirements.Add(TEXT("The actual interacting individual is unavailable or outside this Ruler's authority."));
+    }
     if (D.UsesCounterparty())
     {
         if (C.CounterpartyId==C.RulerId || !ReadParty(Store,C.CounterpartyId,D.CounterpartyEntityKind,State,Revision,Error)) return false;
@@ -346,7 +384,10 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
             {
                 if (!CheckOfferAvailabilityReceipt(Store,Out.OfferId,Offer,Action,Counterparty,Allowed,
                         Remaining,AvailabilityTick,Error)) return false;
-                if ((!Allowed.IsEmpty() && Allowed!=C.RulerId.ToString()) || Remaining==0 || Tick<Opens || (Closes>=0 && Tick>=Closes))
+                const bool ReservedOffer=Work && OGObjectWork::Id(Work,TEXT("offer_id"))==Out.OfferId &&
+                    Work->GetStringField(TEXT("action_id"))==D.DefinitionId.ToString();
+                if ((!Allowed.IsEmpty() && Allowed!=C.RulerId.ToString()) ||
+                    (!ReservedOffer && (Remaining==0 || Tick<Opens || (Closes>=0 && Tick>=Closes))))
                     Out.MissingRequirements.Add(TEXT("This stored offer is unavailable, exhausted or outside its availability window."));
                 Out.OfferStateJson=OfferState; Out.OfferRemaining=Remaining;
                 AppendObjectServicePart(Quote,OfferState); AppendObjectServicePart(Quote,LexToString(OfferRevision));
@@ -355,6 +396,30 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
     }
     else if (C.CounterpartyId.IsValid())
     { Error=TEXT("This definition has no counterparty operation."); return false; }
+    if (D.UsesCounterparty() && !Work)
+    {
+        const auto Customer=C.InteractorEntityId.IsValid()?C.InteractorEntityId:C.RulerId;
+        FOGWorldPresenceRecord Here,There; bool HereFound=false,ThereFound=false;
+        if (!Store.TryReadWorldPresence(Customer,HereFound,Here,Error) || !Store.TryReadWorldPresence(C.CounterpartyId,ThereFound,There,Error)) return false;
+        const bool Together=HereFound && ThereFound && Here.UpdatedWorldTick<=Tick && There.UpdatedWorldTick<=Tick && Here.LocationId==There.LocationId;
+        bool Remote=false;
+        if (!Together && !D.RemoteCounterpartyAccessJson.IsEmpty())
+        {
+            auto Access=OGObjectWork::Rules(C,HereFound?Here.LocationId:FOGEntityId(),Tick);
+            if (!FOGStrategicRuleExecution::Evaluate(Store,D.RemoteCounterpartyAccessJson,Access,Remote,Error)) return false;
+        }
+        const bool Physical=D.Inputs.ContainsByPredicate([](const auto& Row)
+            {return (Row.From==EOGObjectActionParty::Ruler && Row.Disposition!=EOGObjectInputDisposition::Retain) ||
+                (Row.From==EOGObjectActionParty::Counterparty && Row.Disposition==EOGObjectInputDisposition::Transfer);}) ||
+            D.Outputs.ContainsByPredicate([](const auto& Row){return Row.To==EOGObjectActionParty::Ruler;});
+        if (!Together && (!Remote || Physical)) Out.MissingRequirements.Add(TEXT("This physical transaction requires the actual customer and counterparty at the same location."));
+        if (D.CounterpartyEntityKind==TEXT("npc"))
+        {
+            FOGWorldIndividualView Other;
+            if (!FOGCharacterWorldStateService(Store).ReadIndividual(C.CounterpartyId,Tick,Other,Error)) return false;
+            if (!Other.bAvailable) Out.MissingRequirements.Add(TEXT("The actual merchant or professional is unavailable."));
+        }
+    }
     if (D.RequiredCraftFacilityLocationId.IsValid())
     {
         bool AtSite=false, SiteFound=false;
@@ -421,11 +486,11 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
     }
     if (D.RequiredCrafterSkillId.IsValid())
     {
-        FOGCharacterManifestationRecord Crafter;
-        bool Found=false;
-        if (C.CraftingManifestationId.IsValid() &&
-            !Store.TryReadCharacterManifestation(C.CraftingManifestationId,Found,Crafter,Error)) return false;
-        if (!Found || !IsOwnedBodyAt(Crafter,C.CraftingManifestationId,C.RulerId,Tick) ||
+        bool Commandable=false;
+        if (C.CraftingManifestationId.IsValid() && !FOGSovereigntyService(Store).CanCommandManifestation(
+            C.RulerId,C.CraftingManifestationId,Tick,TEXT("project"),Commandable,Error)) return false;
+        if (!Commandable && !CommissionedWorker(Store,D,C,Work,Tick,Commandable,Error)) return false;
+        if (!Commandable ||
             (D.Practice.Gain>0 && C.PracticingManifestationId!=C.CraftingManifestationId))
             Out.MissingRequirements.Add(TEXT("Choose the active owned character who will perform this craft."));
         else
@@ -440,13 +505,13 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
             if (!Qualified)
                 Out.MissingRequirements.Add(TEXT("The chosen crafter has not learned this recipe's required technique."));
             else
-                for (const auto& Value:{Crafter.ManifestationId.ToString(),Crafter.ActiveVersionId.ToString(),
+                for (const auto& Value:{C.CraftingManifestationId.ToString(),
                     Skill->SkillId.ToString(),Skill->CurrentState.ToString(),LexToString(Skill->LearnedWorldTick),
                     LexToString(Skill->bHasStateObservedWorldTick),LexToString(Skill->StateObservedWorldTick),Skill->DevelopmentStateJson})
                     AppendObjectServicePart(Quote,Value);
         }
     }
-    else if (C.CraftingManifestationId.IsValid())
+    else if (C.CraftingManifestationId.IsValid() && D.Work.DurationTicks==0 && !C.ExecutionProjectId.IsValid())
     { Error=TEXT("This authored operation does not bind a crafting character."); return false; }
 
     if (!D.RequiredRecipeDiscoveryId.IsEmpty())
@@ -469,6 +534,15 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
     TArray<FOGItemInstanceRecord> PlayerItems,OtherItems; TSet<FOGEntityId> Equipped;
     if (!OwnedItems(Store,C.RulerId,true,Tick,PlayerItems,Equipped,Quote,Error) ||
         (D.UsesCounterparty() && !OwnedItems(Store,C.CounterpartyId,false,Tick,OtherItems,Equipped,Quote,Error))) return false;
+    TArray<FOGItemInstanceRecord> ReservedPlayerItems,ReservedOtherItems;
+    if (Work && (!OwnedItems(Store,OGObjectWork::Escrow(Work,EOGObjectActionParty::Ruler),false,Tick,ReservedPlayerItems,Equipped,Quote,Error) ||
+        !OwnedItems(Store,OGObjectWork::Escrow(Work,EOGObjectActionParty::Counterparty),false,Tick,ReservedOtherItems,Equipped,Quote,Error))) return false;
+    if (C.SelectedItemId.IsValid())
+    {
+        bool Reserved=false;
+        if (!ReadWorkReservation(Store,C.SelectedItemId,C.ExecutionProjectId,Reserved,Error)) return false;
+        if (Reserved) Out.MissingRequirements.Add(TEXT("The selected object is committed to another actual Project."));
+    }
     TSet<FOGEntityId> Used;
     if (D.Kind==EOGObjectActionKind::Repair)
     {
@@ -565,7 +639,9 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
     {
         if (bRetainingPass!=(Input.Disposition==EOGObjectInputDisposition::Retain)) continue;
         const auto* Definition=ResolveObject(Input.ObjectId,Error); if (!Definition) return false;
-        const auto& Items=Input.From==EOGObjectActionParty::Ruler?PlayerItems:OtherItems;
+        const auto& Items=Work && Input.Disposition!=EOGObjectInputDisposition::Retain ?
+            (Input.From==EOGObjectActionParty::Ruler?ReservedPlayerItems:ReservedOtherItems) :
+            (Input.From==EOGObjectActionParty::Ruler?PlayerItems:OtherItems);
         TArray<const FOGItemInstanceRecord*> Matches;
         const bool PracticeTool=D.Practice.Gain>0 && Input.From==EOGObjectActionParty::Ruler &&
             Input.Disposition==EOGObjectInputDisposition::Retain && Input.ObjectId==D.Practice.ToolObjectId;
@@ -575,6 +651,9 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
             Input.Disposition==EOGObjectInputDisposition::Retain;
         for (const auto& Item:Items)
         {
+            bool Committed=false;
+            if (!ReadWorkReservation(Store,Item.ItemId,C.ExecutionProjectId,Committed,Error)) return false;
+            if (Committed) continue;
             if (Used.Contains(Item.ItemId) || Item.DefinitionId!=Input.ObjectId ||
                 Item.CurrentRankId!=Input.RankId || Item.QualityId!=Input.QualityId ||
                 (Input.Disposition!=EOGObjectInputDisposition::Retain && Equipped.Contains(Item.ItemId)))
@@ -710,6 +789,7 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
     for (const auto& Change:D.Resources)
     {
         FOGObjectActionWalletPreview Wallet; Wallet.OwnerId=Party(C,Change.Account); Wallet.ResourceId=Change.ResourceId; Wallet.DisplayName=Change.DisplayName;
+        if (Work && Change.Amount<0) Wallet.OwnerId=OGObjectWork::Escrow(Work,Change.Account);
         bool Found=false; if (!Store.TryReadResourceBalance(Wallet.OwnerId,Change.ResourceId,Found,Wallet.Before,Error, Tick)) return false;
         if (!Found) Wallet.Before=0;
         if (Wallet.Before<0) { Error=TEXT("Stored resource balance is invalid."); return false; }
@@ -730,6 +810,8 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
         FOGItemInstanceRecord Archetype;
         Archetype.DefinitionId=Spec->DefinitionId;
         Archetype.OwnerEntityId=Party(C,Output.To);
+        // Finished commissioned goods remain at their real worksite until collected or shipped.
+        if (C.ExecutionProjectId.IsValid() && Output.To==EOGObjectActionParty::Ruler) Archetype.OwnerEntityId=C.ExecutionProjectId;
         Archetype.CurrentRankId=Spec->InitialRankId;
         Archetype.QualityId=Spec->InitialQualityId;
         Archetype.DurabilityStateJson=Spec->InitialDurabilityJson;
@@ -738,6 +820,24 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
             Archetype.DurabilityStateJson,Archetype.EvolutionStateJson}) AppendObjectServicePart(Quote,Value);
         Out.OutputArchetypes.Add(MoveTemp(Archetype));
     }
+    FOGEntityId Location=Work?WorkProject.LocationId:D.RequiredCraftFacilityLocationId;
+    const FOGEntityId Actor=C.CraftingManifestationId.IsValid()?C.CraftingManifestationId:
+        (C.InteractorEntityId.IsValid()?C.InteractorEntityId:C.RulerId);
+    FOGWorldPresenceRecord Presence; bool Present=false;
+    if (!Store.TryReadWorldPresence(Actor,Present,Presence,Error)) return false;
+    if (!Location.IsValid() && Present && Presence.UpdatedWorldTick<=Tick) Location=Presence.LocationId;
+    if (D.Work.DurationTicks>0 || C.ExecutionProjectId.IsValid())
+    {
+        bool Commandable=false;
+        if (!FOGSovereigntyService(Store).CanCommandManifestation(C.RulerId,Actor,Tick,TEXT("project"),Commandable,Error)) return false;
+        if (!Commandable && !CommissionedWorker(Store,D,C,Work,Tick,Commandable,Error)) return false;
+        if (!Commandable || !Present || Presence.UpdatedWorldTick>Tick || Presence.LocationId!=Location)
+            Out.MissingRequirements.Add(TEXT("Production requires its available assigned craftsperson at the actual work site."));
+    }
+    auto Requirements=OGObjectWork::Rules(C,Location,Tick,Work); bool Eligible=false;
+    if (!FOGStrategicRuleExecution::Evaluate(Store,D.RequirementsJson,Requirements,Eligible,Error)) return false;
+    if (!Eligible) Out.MissingRequirements.Add(TEXT("The authored local object requirements are not satisfied."));
+    AppendObjectServicePart(Quote,Location.ToString());
     Out.bCanApply=Out.MissingRequirements.IsEmpty(); Out.ConfirmationToken=ObjectActionStableDigest(Quote); return true;
 }
 bool FOGObjectActionService::Apply(const UOGObjectActionDefinition& Definition,const FOGObjectActionPreview& Reviewed,
@@ -747,9 +847,14 @@ bool FOGObjectActionService::ApplyWithinTransaction(const UOGObjectActionDefinit
     const FOGEntityId& Request,int64 Tick,bool& Already,TArray<FOGEntityId>& Created,FString& Error)
 { return ApplyImpl(Definition,Reviewed,Request,Tick,Already,Created,Error,true); }
 bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const FOGObjectActionPreview& Reviewed,
-    const FOGEntityId& RequestId,int64 Tick,bool& AlreadyApplied,TArray<FOGEntityId>& CreatedItems,FString& Error,bool bRequiresCallerTransaction)
+    const FOGEntityId& RequestId,int64 Tick,bool& AlreadyApplied,TArray<FOGEntityId>& CreatedItems,FString& Error,bool bRequiresCallerTransaction,
+    const FOGWorldStrategicEffectExecutor& Effects,FOGCanonicalClockRuntime* Clock,bool bCompletingWork)
 {
     AlreadyApplied=false; CreatedItems.Reset(); Error.Reset();
+    if ((D.Work.DurationTicks>0 || Reviewed.Context.ExecutionProjectId.IsValid()) && !bCompletingWork)
+    { Error=TEXT("Timed object production must execute through its actual Project and canonical clock."); return false; }
+    if (!D.GameplayEffects.IsEmpty() && (!Effects || !Clock || !Clock->IsResolvingGameplayAction() || Clock->GetGameplayObservationTick()!=Tick))
+    { Error=TEXT("Object World consequences require the authoritative gameplay execution transaction."); return false; }
     if (bRequiresCallerTransaction && !Store.IsWriteTransactionActive())
     { Error=TEXT("Cross-system object execution requires the caller's active write transaction."); return false; }
     if (!IsInGameThread() || !RequestId.IsValid() || Reviewed.ConfirmationToken.IsEmpty() || Reviewed.ActionId!=D.DefinitionId || Tick<0 ||
@@ -842,7 +947,8 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
     {
         if (Input.Disposition==EOGObjectInputDisposition::Retain) continue;
         TArray<FOGEntityId> Received;
-        if (!FOGPhysicalItemStack::Take(Store,Input.Item,Input.NewOwnerId,Input.UnitCount,RequestId,Tick,Received,Error)) return Fail();
+        if (!FOGPhysicalItemStack::Take(Store,Input.Item,Input.NewOwnerId,Input.UnitCount,RequestId,Tick,Received,Error,
+            TEXT("last_object_action_event"),Fresh.Context.ExecutionProjectId)) return Fail();
         auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("item_id"),Input.Item.ItemId.ToString());
         Row->SetStringField(TEXT("definition_id"),Input.Item.DefinitionId.ToString());
         Row->SetStringField(TEXT("owner_before"),Input.Item.OwnerEntityId.ToString());
@@ -888,6 +994,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
         for (int32 I=0;I<Output.InstanceCount;++I)
         {
             FOGItemInstanceRecord Item=Fresh.OutputArchetypes[OutputIndex];
+            Item.CreatedWorldTick=Tick;
             Item.ItemId=ObjectOutputId(RequestId,Ordinal++);
             bool Exists=false; FName Kind; FString State; int64 Revision=0;
             if (!Store.TryReadEntity(Item.ItemId,Exists,Kind,State,Revision,Error)) return Fail();
@@ -899,7 +1006,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
         }
     }
     FString OfferPublication;
-    if (Fresh.OfferId.IsValid())
+    if (Fresh.OfferId.IsValid() && !Fresh.Context.ExecutionProjectId.IsValid())
     {
         TSharedPtr<FJsonObject> Offer;
         if (!Object(Fresh.OfferStateJson,Offer)) { Error=TEXT("Canonical offer snapshot is invalid."); return Fail(); }
@@ -928,7 +1035,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
         Receipt->SetStringField(TEXT("recipe_discovery_id"),D.RequiredRecipeDiscoveryId.ToString());
         Receipt->SetStringField(TEXT("recipe_knowledge_source_event_id"),Fresh.RecipeKnowledgeSourceEventId.ToString());
     }
-    if (Fresh.OfferId.IsValid())
+    if (Fresh.OfferId.IsValid() && !Fresh.Context.ExecutionProjectId.IsValid())
     {
         Receipt->SetStringField(TEXT("offer_id"),Fresh.OfferId.ToString());
         Receipt->SetStringField(TEXT("offer_publication_event_id"),OfferPublication);
@@ -951,6 +1058,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
     Receipt->SetStringField(TEXT("ruler_id"),Fresh.Context.RulerId.ToString());
     Receipt->SetStringField(TEXT("counterparty_id"),Fresh.Context.CounterpartyId.IsValid()?Fresh.Context.CounterpartyId.ToString():TEXT(""));
     Receipt->SetStringField(TEXT("selected_item_id"),Fresh.Context.SelectedItemId.IsValid()?Fresh.Context.SelectedItemId.ToString():TEXT(""));
+    if (Fresh.Context.ExecutionProjectId.IsValid()) Receipt->SetStringField(TEXT("project_id"),Fresh.Context.ExecutionProjectId.ToString());
     Receipt->SetStringField(TEXT("physical_change_receipt"),TEXT("v1"));
     Receipt->SetArrayField(TEXT("item_changes"),MoveTemp(Changes));
     TArray<TSharedPtr<FJsonValue>> Outputs,Wallets;
@@ -993,9 +1101,23 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
         Deltas.Add(MakeShared<FJsonValueObject>(Delta));
         Receipt->SetArrayField(TEXT("unit_deltas"),MoveTemp(Deltas));
     }
+    FOGEntityId EffectLocation=Fresh.CraftFacilityLocationId;
+    FOGWorldPresenceRecord EffectPresence; bool PresenceFound=false;
+    const auto EffectActor=Fresh.Context.CraftingManifestationId.IsValid()?Fresh.Context.CraftingManifestationId:
+        (Fresh.Context.InteractorEntityId.IsValid()?Fresh.Context.InteractorEntityId:Fresh.Context.RulerId);
+    if (!Store.TryReadWorldPresence(EffectActor,PresenceFound,EffectPresence,Error)) return Fail();
+    if (!EffectLocation.IsValid() && PresenceFound && EffectPresence.UpdatedWorldTick<=Tick) EffectLocation=EffectPresence.LocationId;
+    auto EffectContext=OGObjectWork::Rules(Fresh.Context,EffectLocation,Tick);
+    Receipt->SetStringField(TEXT("actor_id"),EffectContext.ActorId.ToString());
+    Receipt->SetStringField(TEXT("subject_id"),EffectContext.SubjectId.ToString());
+    Receipt->SetStringField(TEXT("target_id"),EffectContext.TargetId.ToString());
+    Receipt->SetStringField(TEXT("location_id"),EffectContext.LocationId.ToString());
+    if (!OGObjectWork::PutOrigin(Store,Fresh.Context,Tick,Receipt,Error) ||
+        !OGObjectWork::ResolveReceiptArrays(D.GameplayEffects,EffectContext,Receipt,Error)) return Fail();
     FOGWorldEvent Event; Event.EventId=RequestId; Event.EventType=ActionEvent; Event.WorldTick=Tick;
     Event.PrimaryEntity=Fresh.Context.RulerId; Event.bChronicleEligible=true; Event.PayloadJson=Write(Receipt);
     if (Fresh.Context.CounterpartyId.IsValid()) Event.RelatedEntities.Add(Fresh.Context.CounterpartyId);
+    if (Fresh.Context.SourceEventId.IsValid()) Event.RelatedEntities.AddUnique(Fresh.Context.SourceEventId);
     if (Fresh.OfferId.IsValid()) Event.RelatedEntities.AddUnique(Fresh.OfferId);
     if (Fresh.CraftFacilityLocationId.IsValid()) Event.RelatedEntities.AddUnique(Fresh.CraftFacilityLocationId);
     if (Fresh.OperationalFacilityId.IsValid()) Event.RelatedEntities.AddUnique(Fresh.OperationalFacilityId);
@@ -1011,8 +1133,14 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
             Store.AppendWorldEvent(Event,Error)) ||
         (Fresh.bGrantsPractice && !FOGInventoryEquipmentService(Store).SetPracticeProficiency(Fresh.PracticeAfter,Event.EventId,Error)) ||
         (Fresh.bRestoresHealth && !FOGCombatVitalityService(Store).CommitConsumableRestoration(
-            Fresh.Context.HealthRecipientId,D.RestoreHealthBps,Event,Error)) ||
-        !Store.CommitTransaction(Error)) return Fail();
+            Fresh.Context.HealthRecipientId,D.RestoreHealthBps,Event,Error))) return Fail();
+    if (!D.GameplayEffects.IsEmpty())
+    {
+        bool Applied=false; FString Reason;
+        if (!Effects(D.GameplayEffects,EffectContext,Event.EventId,Applied,Reason,Error) || !Applied)
+        { if (Error.IsEmpty()) Error=Reason.IsEmpty()?TEXT("The actual object consequence could not execute."):Reason; return Fail(); }
+    }
+    if (!Store.CommitTransaction(Error)) return Fail();
     return true;
 }
 bool FOGObjectActionService::PublishOffer(const UOGObjectActionDefinition& Definition,

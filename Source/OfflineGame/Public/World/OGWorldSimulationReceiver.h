@@ -146,6 +146,7 @@ private:
     TSharedPtr<FOGWorldStoreCommittedEvents> ScheduleFeed;
     FDelegateHandle EntityHandle, ScheduleHandle, ReleaseHandle;
     FOGEntityId ObservedSchedule;
+    FOGEntityId PendingExplorationHandoff;
     FOGFoundationWorldBodyState Accepted;
     uint32 MoveRequestId = 0;
     uint32 CompletedMoveRequestId = 0;
@@ -174,6 +175,8 @@ private:
     void WatchControlledPath();
     void HandleControlledMoveCompleted(FAIRequestID, const FPathFollowingResult&);
     bool FindLocationFrame(const FOGEntityId&, FString&);
+    bool PrepareExplorationResidency(UOGGameCoreSubsystem*,const FOGEntityId&,
+        const FOGWorldPresenceRecord&,bool bBinding,FString&);
     void WatchSchedule(const FOGEntityId&);
     void HandleCommitted(const TArray<FOGWorldEvent>&);
     void HandleMoveCompleted(FAIRequestID, const FPathFollowingResult&);

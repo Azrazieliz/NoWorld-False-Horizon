@@ -12,6 +12,7 @@
 #include "World/OGDispatchAuthored.h"
 #include "World/OGTerritoryControlService.h"
 #include "World/OGEcologyHarvest.h"
+#include "World/OGWorldExplorationService.h"
 #include "World/OGEcologySourceState.h"
 #include "World/OGInventoryStorageService.h"
 #include "World/OGStrategicRuleExecution.h"
@@ -243,6 +244,8 @@ bool SettleEcologyExtraction(IOGWorldStore& Store, const FOGDispatchRecord& Orde
             return false;
         }
         else if (!Rule->ReadQualification(Store, Order.OwnerEntityId, Participant, Order.ResolveWorldTick, Unmet, Error)) return false;
+        if (Unmet.IsEmpty() && Rule && !Rule->ReadSourceQualification(Store,Plan.Ecology.OriginalId,Order.OwnerEntityId,Participant,
+            Tick,false,Unmet,Error)) return false;
     }
 
     FOGEntityId Item, Compartment;
@@ -313,7 +316,8 @@ bool SettleEcologyExtraction(IOGWorldStore& Store, const FOGDispatchRecord& Orde
     Event.WorldTick = Tick;
     Event.PayloadJson = Result.ResultJson;
     Event.bChronicleEligible = true;
-    if (!Source.Write(Store, true, Tick, Error) || !Store.AppendWorldEvent(Event, Error)) return false;
+    if (!Source.Write(Store, true, Tick, Error) || !Store.AppendWorldEvent(Event, Error) ||
+        !FOGWorldExplorationService(Store).ObserveEcologyReceipt(Event.EventId,Tick,Error)) return false;
     OutExtraction=MoveTemp(Event);
     return true;
 }
@@ -525,6 +529,9 @@ bool FOGGatheringDispatch::ReadAssignedParticipants(IOGWorldStore& Store,TSet<FO
     }
     TArray<FOGEntityId> Autonomous;
     if (!Store.ListEntityIdsByKind(TEXT("individual_autonomy"),Autonomous,Error)) return false;
+    TArray<FOGEntityId> Explorations;
+    if (!Store.ListEntityIdsByKind(TEXT("exploration_operation"),Explorations,Error)) return false;
+    Autonomous.Append(Explorations);
     for (const auto& RuntimeId:Autonomous)
     {
         bool Found=false; FName Kind; FString Json; int64 Revision=0; TSharedPtr<FJsonObject> State;
@@ -532,6 +539,19 @@ bool FOGGatheringDispatch::ReadAssignedParticipants(IOGWorldStore& Store,TSet<FO
         if (!Found || !Parse(Json,State)) continue;
         bool Reserves=false; FOGEntityId Actor;
         if (State->TryGetBoolField(TEXT("reserves_actor"),Reserves) && Reserves && GuidField(*State,TEXT("actor_id"),Actor)) Assigned.Add(Actor);
+    }
+    TArray<FOGEntityId> Projects;
+    if (!Store.ListEntityIdsByKind(TEXT("project"),Projects,Error)) return false;
+    for (const auto& ProjectId:Projects)
+    {
+        bool Found=false; FOGProjectRecord Project; TSharedPtr<FJsonObject> Payload;
+        if (!Store.TryReadProject(ProjectId,Found,Project,Error)) return false;
+        if (!Found || Project.Status!=EOGProjectStatus::Active || !Parse(Project.PayloadJson,Payload) ||
+            !Payload->HasTypedField<EJson::Object>(TEXT("object_action_execution"))) continue;
+        TArray<FOGProjectAssignmentRecord> Assignments;
+        if (!Store.ListProjectAssignments(Project.ProjectId,Assignments,Error)) return false;
+        for (const auto& Assignment:Assignments)
+            if (FOGProjectService::IsActiveAssignment(Assignment)) Assigned.Add(Assignment.AssigneeEntityId);
     }
     Out=MoveTemp(Assigned);
     return true;
@@ -661,6 +681,7 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
     if (Out.Reason.IsEmpty() && EcologyRule)
     {
         if (!EcologyRule->ReadQualification(Store, Ruler, Participants[0], Tick, Out.Reason, Error)) return false;
+        if (Out.Reason.IsEmpty() && !EcologyRule->ReadSourceQualification(Store,Out.Ecology.OriginalId,Ruler,Participants[0],Tick,false,Out.Reason,Error)) return false;
         if (Out.Reason.IsEmpty() && Out.Ecology.CompartmentType.IsValid())
         {
             TArray<FOGInventoryContainerRecord> Compartments;

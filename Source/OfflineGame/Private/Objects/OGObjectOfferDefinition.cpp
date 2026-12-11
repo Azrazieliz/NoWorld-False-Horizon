@@ -1,6 +1,7 @@
 #include "Objects/OGObjectOfferDefinition.h"
 #include "Objects/OGObjectActionService.h"
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "Runtime/OGWorldStrategicRuntime.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Combat/OGTurnBattle.h"
@@ -249,8 +250,10 @@ bool UOGObjectOfferDefinitionReceiver::OpenFromWorldInteraction(
     FGuid Lease,AfterRestock;
     const bool Admitted=ReadActiveWorldOfferLease(Counterparty,Lease);
     const TStrongObjectPtr<UOGObjectOfferDefinition> ExactProfile(Admitted?Prepared.Get():nullptr);
-    const bool Ready=Store && ExactProfile.IsValid() && FOGObjectActionService(*Store).RestockOffers(*ExactProfile.Get(),
-        Counterparty,Core->GetCanonicalWorldTick(),Error);
+    auto* Execution=Core?Core->GetWorldStrategicRuntime():nullptr;
+    const bool Ready=Store && ExactProfile.IsValid() && Execution && Execution->ExecuteGameplayAction(
+        [&](int64 Tick,const FOGWorldStrategicEffectExecutor&,FString& Failure)
+        { return FOGObjectActionService(*Store).RestockOffers(*ExactProfile.Get(),Counterparty,Tick,Failure); },Error);
     if (!Ready || !ReadActiveWorldOfferLease(Counterparty,AfterRestock) || AfterRestock!=Lease ||
         !IsValid(Hud) || !Hud->ShowNativeObjectOffers(Counterparty, this, Error))
     {

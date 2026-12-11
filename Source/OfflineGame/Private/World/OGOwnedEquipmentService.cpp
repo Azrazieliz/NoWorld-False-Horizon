@@ -1,4 +1,5 @@
 #include "World/OGOwnedEquipmentService.h"
+#include "Objects/OGObjectActionService.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "World/OGItemDurabilityState.h"
 #include "World/OGInventoryStorageService.h"
@@ -271,6 +272,13 @@ bool FOGOwnedEquipmentService::Preview(const FOGEntityId& Ruler,
     }
     if (Out.Item.OwnerEntityId != Ruler && Out.Item.OwnerEntityId != Manifestation)
     { Error = TEXT("This item belongs to another owner or Manifestation."); return false; }
+    for (const FOGItemInstanceRecord* Candidate:{&Out.Item,Out.bHasPreviousItem?&Out.PreviousItem:nullptr})
+    {
+        if (!Candidate) continue;
+        bool Available=false; FString Reason;
+        if (!FOGPhysicalItemStack::ReadCustodyAvailability(Store,*Candidate,Available,Reason,Error)) return false;
+        if (!Available) Out.MissingRequirements.AddUnique(Reason);
+    }
     if (!CanUseItemAt(Out.Item) ||
         (Out.bHasPreviousItem && !CanUseItemAt(Out.PreviousItem))) return false;
     Out.ItemName = Catalog.ItemName(Out.Item.DefinitionId);
@@ -415,7 +423,9 @@ bool FOGOwnedEquipmentService::Apply(const FOGOwnedEquipmentPreview& Reviewed,
         PhysicalChanges.Add(Fresh.PreviousItem);
     for (auto& Item : PhysicalChanges)
     {
-        bool Available=false;
+        bool Available=false; FString Reason;
+        if (!FOGPhysicalItemStack::ReadCustodyAvailability(Store,Item,Available,Reason,Error)) return Fail();
+        if (!Available) { Error=MoveTemp(Reason); return Fail(); }
         if (!FOGPhysicalItemStack::ReadAvailableAt(Item,Tick,Available,Error)) return Fail();
         if (!Available) { Error=TEXT("Equipment change precedes the item's current physical history."); return Fail(); }
         TSharedPtr<FJsonObject> History;

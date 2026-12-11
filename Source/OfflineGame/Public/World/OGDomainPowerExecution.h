@@ -51,6 +51,7 @@ struct OFFLINEGAME_API FOGDomainCombatProjection
 class OFFLINEGAME_API FOGDomainPowerExecution
 {
 public:
+    static bool IsResolvingProjection(const IOGWorldStore& Store);
     static bool ReadForEntity(IOGWorldStore& Store,const FOGEntityId& Entity,int64 WorldTick,
         FOGDomainCombatProjection& Out,FString& Error,FOGOptionalPackageHost* Host=nullptr);
     static bool ApplyCombatProjection(IOGWorldStore& Store,FOGTurnBattle& Battle,int64 WorldTick,

@@ -105,5 +105,8 @@ public:
         TArray<FOGSemanticMemoryRecord>& Out,FString& Error);
 
 private:
+    bool ApplyIndividualRuleInternal(const FOGEntityId& EntityId,const FOGContentId& RuleId,const FOGEntityId& SourceEventId,
+        const FOGEntityId& RequestId,int64 WorldTick,const FOGWorldStrategicEffectExecutor& Execute,bool& bOutApplied,
+        FString& OutError,FOGOptionalPackageHost* Host,const FOGEntityId& CausalActionId);
     IOGWorldStore& Store;
 };

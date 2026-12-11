@@ -2,6 +2,7 @@
 #include "World/OGEcologyHarvest.h"
 #include "World/OGEcologySourceState.h"
 #include "World/OGInventoryStorageService.h"
+#include "World/OGWorldExplorationService.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Persistence/OGWorldStore.h"
@@ -321,7 +322,8 @@ bool AOGStartingRegionGenerator::PersistGate02ScatterMutation(
         if(!FJsonSerializer::Serialize(
                Receipt.ToSharedRef(),
                TJsonWriterFactory<>::Create(&Event.PayloadJson)) ||
-           !Store->AppendWorldEvent(Event,OutError))
+           !Store->AppendWorldEvent(Event,OutError) ||
+           !FOGWorldExplorationService(*Store).ObserveEcologyReceipt(Event.EventId,CanonicalTick,OutError,Core->GetOptionalPackageHost()))
         {
             FString Ignored; Store->RollbackTransaction(Ignored);
             return false;
@@ -481,6 +483,12 @@ bool AOGStartingRegionGenerator::TryResolveGate02SourceScatterHit(
 bool AOGStartingRegionGenerator::CommitEcologyHarvest(const FString& Source,const UOGEcologyHarvestDefinition& Rule,
     const FOGEntityId& Ruler,const FOGEntityId& Unit,const FOGEntityId& Request,const FOGEcologyPhysicalContactAuthority&, FString& Error)
 {
+    auto* Game=GetWorld()?GetWorld()->GetGameInstance():nullptr;
+    auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    FString Unmet;
+    if (!Core || !Core->GetWorldStore() || !Rule.ReadSourceQualification(*Core->GetWorldStore(),Source,Ruler,Unit,
+        Core->GetCanonicalWorldTick(),false,Unmet,Error,Core->GetOptionalPackageHost())) return false;
+    if (!Unmet.IsEmpty()) { Error=Unmet; return false; }
     if (Rule.RewardItem.IsValid())
     {
         FOGEcologyItemYield Yield;

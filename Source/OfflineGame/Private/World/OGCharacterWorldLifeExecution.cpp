@@ -17,6 +17,8 @@ namespace
 {
 FOGEntityId LifeKey(const FOGEntityId& Entity) { return StableId(TEXT("individual_lifecycle"),Entity.ToString()); }
 FOGEntityId ContractKey(const FOGEntityId& Entity) { return StableId(TEXT("individual_contract"),Entity.ToString()); }
+FOGEntityId FollowupCause(const FOGEntityId& Transition,int64 Due)
+{ return StableId(TEXT("individual_followup_due"),Transition.ToString()+TEXT(":")+LexToString(Due)); }
 FOGEntityId RelationshipKey(FOGEntityId A,FOGEntityId B,const FOGContentId& Type,bool Symmetric)
 {
     if (Symmetric && A.ToString()>B.ToString()) Swap(A,B);
@@ -35,6 +37,63 @@ bool Event(IOGWorldStore& Store,const FOGEntityId& Id,int64 Tick,FOGWorldEvent& 
 }
 bool Mentions(const FOGWorldEvent& Event,const FOGEntityId& Entity)
 { return Entity.IsValid() && (Event.PrimaryEntity==Entity || Event.RelatedEntities.Contains(Entity)); }
+bool RootCause(IOGWorldStore& Store,const FOGWorldEvent& Source,const TSharedPtr<FJsonObject>& Payload,int64 Tick,
+    FOGEntityId& Out,FString& Error)
+{
+    FOGWorldEvent Cursor=Source; auto Current=Payload; TSet<FOGEntityId> Seen;
+    for (;;)
+    {
+        if (Seen.Contains(Cursor.EventId)) { Error=TEXT("Canonical individual provenance contains a causal cycle."); return false; }
+        Seen.Add(Cursor.EventId);
+        FOGEntityId Declared;
+        if (!Id(Current,TEXT("root_cause_event_id"),Declared,false)) return false;
+        if (Declared.IsValid() && Cursor.RelatedEntities.Contains(Declared))
+        {
+            FOGWorldEvent Root; TSharedPtr<FJsonObject> RootPayload;
+            if (!Event(Store,Declared,Tick,Root,RootPayload,Error)) return false;
+            Out=Declared; return true;
+        }
+        const bool Derived=Cursor.EventType==TEXT("individual.generated") || Cursor.EventType==TEXT("individual.promoted") || Cursor.EventType==TEXT("individual.state_changed") ||
+            Cursor.EventType==TEXT("individual.died") || Cursor.EventType==TEXT("individual.revived") ||
+            Cursor.EventType==TEXT("individual.recruited") || Cursor.EventType==TEXT("individual.released") ||
+            Cursor.EventType==TEXT("individual.heroified") || Cursor.EventType==TEXT("relationship.resolved") ||
+            Cursor.EventType==TEXT("individual.rule_blocked") || Cursor.EventType==TEXT("relationship.blocked");
+        if (!Derived) { Out=Cursor.EventId; return true; }
+        FOGEntityId Parent;
+        if (!Id(Current,TEXT("source_event_id"),Parent,false)) return false;
+        if (!Parent.IsValid() || !Cursor.RelatedEntities.Contains(Parent)) { Out=Cursor.EventId; return true; }
+        if (!Event(Store,Parent,Tick,Cursor,Current,Error)) return false;
+    }
+}
+struct FCausalRule
+{
+    FOGEntityId Root,Marker;
+    TSharedPtr<FJsonObject> State;
+    bool Found=false;
+};
+bool CausalRule(IOGWorldStore& Store,const FOGWorldEvent& Source,const TSharedPtr<FJsonObject>& Payload,
+    FName System,const FOGContentId& Rule,const FOGEntityId& Subject,int64 Tick,const FOGEntityId& Action,
+    FCausalRule& Out,FString& Error)
+{
+    Out={};
+    if (Action.IsValid()) Out.Root=Action;
+    else if (!RootCause(Store,Source,Payload,Tick,Out.Root,Error)) return false;
+    Out.Marker=StableId(TEXT("individual_causal_application"),Out.Root.ToString()+TEXT(":")+System.ToString()+TEXT(":")+Rule.ToString()+TEXT(":")+Subject.ToString());
+    if (!Load(Store,Out.Marker,TEXT("individual_causal_application"),Out.Found,Out.State,Error)) return false;
+    if (!Out.Found)
+    {
+        Out.State->SetStringField(TEXT("root_cause_event_id"),Out.Root.ToString()); Out.State->SetStringField(TEXT("rule_system"),System.ToString());
+        Out.State->SetStringField(TEXT("rule_id"),Rule.ToString()); Out.State->SetStringField(TEXT("subject_key"),Subject.ToString());
+        Out.State->SetStringField(TEXT("source_event_id"),Source.EventId.ToString());
+    }
+    return true;
+}
+bool MarkCausalRule(IOGWorldStore& Store,const FCausalRule& Causal,FName Status,const FOGEntityId& Receipt,int64 Tick,FString& Error)
+{
+    Causal.State->SetStringField(TEXT("status"),Status.ToString()); Causal.State->SetStringField(TEXT("receipt_id"),Receipt.ToString());
+    PutInteger(Causal.State,TEXT("updated_world_tick"),Tick);
+    return Save(Store,Causal.Marker,TEXT("individual_causal_application"),Tick,Causal.State,Error);
+}
 FOGEntityId Participant(const FString& Binding,const FOGWorldEvent& Source,const TSharedPtr<FJsonObject>& Payload,const FOGEntityId& Subject)
 {
     if (Binding==TEXT("source_primary")) return Source.PrimaryEntity;
@@ -103,26 +162,28 @@ bool ExecuteEffects(const TArray<FOGWorldStrategicEventEffect>& Effects,const FO
 }
 bool Blocked(IOGWorldStore& Store,FTransaction& Attempt,FName Type,const FOGEntityId& Subject,
     const FOGEntityId& Source,const FOGContentId& Rule,const FOGEntityId& Request,int64 Tick,
-    const FString& Reason,const FOGEntityId& Owner,FString& Error)
+    const FString& Reason,const FOGEntityId& Owner,const FCausalRule& Causal,FString& Error)
 {
     if (!Attempt.Rollback()) return false;
     FTransaction ReceiptTransaction(Store,Error); if (!ReceiptTransaction) return false;
     auto Payload=MakeShared<FJsonObject>(); Payload->SetStringField(TEXT("rule_id"),Rule.ToString());
     Payload->SetStringField(TEXT("source_event_id"),Source.ToString()); Payload->SetStringField(TEXT("attempt_request_id"),Request.ToString());
     Payload->SetStringField(TEXT("reason"),Reason.IsEmpty()?TEXT("The authored consequence could not be fulfilled."):Reason);
+    Payload->SetStringField(TEXT("root_cause_event_id"),Causal.Root.ToString());
     Payload->SetBoolField(TEXT("effects_applied"),false);
     const auto ReceiptId=StableId(TEXT("individual_blocked_attempt"),Request.ToString()+TEXT(":")+LexToString(Tick)+TEXT(":")+Reason);
     bool Replayed=false;
     if (!Receipt(Store,ReceiptId,Type,Subject,Tick,Payload,Replayed,Error)) return false;
     if (!Replayed)
     {
-        if (!Emit(Store,ReceiptId,Type,Subject,Tick,Payload,{Source,Owner},Error)) return false;
+        if (!Emit(Store,ReceiptId,Type,Subject,Tick,Payload,{Source,Owner,Causal.Root},Error)) return false;
         if (Owner.IsValid())
         {
             FOGEntityId Report;
             if (!FOGReportService(Store).CreateReport(Owner,ReceiptId,TEXT("individual"),0,Tick,Write(Payload),Report,Error)) return false;
         }
     }
+    if (!MarkCausalRule(Store,Causal,TEXT("blocked"),ReceiptId,Tick,Error)) return false;
     return ReceiptTransaction.Commit();
 }
 void AppendBiography(const TSharedPtr<FJsonObject>& Life,const FOGEntityId& Receipt,const FOGEntityId& Source,
@@ -249,10 +310,19 @@ bool Consequences(IOGWorldStore& Store,const TArray<FOGWorldStrategicEventEffect
     return true;
 }
 bool ProjectedLife(IOGWorldStore& Store,const UOGIndividualLifecycleRuleDefinition& Rule,const FOGStrategicRuleContext& Context,
-    const FOGWorldIndividualView& Before,const FOGEntityId& Source,TSharedPtr<FJsonObject>& Payload,FString& Error)
+    const FOGWorldIndividualView& Before,const FOGEntityId& Source,TSharedPtr<FJsonObject>& Payload,FString& Error,
+    const FOGEntityId& CausalAction=FOGEntityId())
 {
     Payload=MakeShared<FJsonObject>(); Payload->SetStringField(TEXT("entity_id"),Before.EntityId.ToString());
     Payload->SetStringField(TEXT("rule_id"),Rule.DefinitionId.ToString()); Payload->SetStringField(TEXT("source_event_id"),Source.ToString());
+    FOGEntityId Root=CausalAction;
+    if (!Root.IsValid())
+    {
+        FOGWorldEvent ActualSource; TSharedPtr<FJsonObject> SourcePayload;
+        if (!Event(Store,Source,Context.WorldTick,ActualSource,SourcePayload,Error) ||
+            !RootCause(Store,ActualSource,SourcePayload,Context.WorldTick,Root,Error)) return false;
+    }
+    Payload->SetStringField(TEXT("root_cause_event_id"),Root.ToString());
     Payload->SetStringField(TEXT("actor_id"),Context.ActorId.ToString()); Payload->SetStringField(TEXT("before_life_state"),Before.LifeState.ToString());
     const FString After=Rule.Transition==EOGIndividualLifeTransition::Die?TEXT("dead"):
         Rule.Transition==EOGIndividualLifeTransition::Resurrect?TEXT("alive"):Before.LifeState.ToString();
@@ -299,6 +369,10 @@ bool ProjectedRelationship(IOGWorldStore& Store,const UOGIndividualRelationshipR
     Payload=MakeShared<FJsonObject>(); Payload->SetStringField(TEXT("rule_id"),Rule.DefinitionId.ToString());
     Payload->SetStringField(TEXT("source_event_id"),Source.ToString()); Payload->SetStringField(TEXT("first_id"),Context.ActorId.ToString());
     Payload->SetStringField(TEXT("second_id"),Context.TargetId.ToString()); Payload->SetStringField(TEXT("relationship_type_id"),Rule.RelationshipTypeId.ToString());
+    FOGWorldEvent ActualSource; TSharedPtr<FJsonObject> SourcePayload; FOGEntityId Root;
+    if (!Event(Store,Source,Context.WorldTick,ActualSource,SourcePayload,Error) ||
+        !RootCause(Store,ActualSource,SourcePayload,Context.WorldTick,Root,Error)) return false;
+    Payload->SetStringField(TEXT("root_cause_event_id"),Root.ToString());
     TSharedPtr<FJsonObject> Changes,Provenance;
     if (!RelationshipChanges(Rule,Child(Context.Facts,TEXT("relationship")),Source,Request,Context.WorldTick,Changes,Error) ||
         !FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,Rule,Context.PackageHost,Provenance,Error)) return false;
@@ -317,11 +391,15 @@ void OrderedDefinitions(UOGDefinitionLibrary& Library,FName System,UClass* Class
 }
 bool LifeContext(IOGWorldStore& Store,const UOGIndividualLifecycleRuleDefinition& Rule,const FOGEntityId& Subject,
     const FOGWorldEvent& Source,const TSharedPtr<FJsonObject>& Payload,int64 Tick,
-    FOGWorldIndividualView& View,FOGStrategicRuleContext& Context,bool& Eligible,FString& Error,FOGOptionalPackageHost* Host)
+    FOGWorldIndividualView& View,FOGStrategicRuleContext& Context,bool& Eligible,FString& Error,FOGOptionalPackageHost* Host,
+    const FOGEntityId& CausalAction=FOGEntityId())
 {
     Eligible=false;
     if (!Rule.ValidateDefinition(Error) || !FOGCharacterWorldStateService(Store).ReadIndividual(Subject,Tick,View,Error)) return false;
     if (!Rule.SubjectKinds.Contains(View.EntityKind) || !Mentions(Source,Subject) || !TransitionApplies(View,Rule)) return true;
+    FCausalRule Previous;
+    if (!CausalRule(Store,Source,Payload,Rule.System,Rule.DefinitionId,Subject,Tick,CausalAction,Previous,Error)) return false;
+    if (Previous.Found) return true;
     Context.ActorId=Participant(Rule.ActorBinding,Source,Payload,Subject);
     if (!Context.ActorId.IsValid() || !Mentions(Source,Context.ActorId)) return true;
     if ((Rule.Transition==EOGIndividualLifeTransition::Recruit && View.ContractRulerId.IsValid() && View.ContractRulerId!=Context.ActorId) ||
@@ -357,6 +435,9 @@ bool RelationshipContext(IOGWorldStore& Store,const UOGIndividualRelationshipRul
     const auto First=Participant(Rule.FirstParticipantBinding,Source,Payload,Source.PrimaryEntity);
     const auto Second=Participant(Rule.SecondParticipantBinding,Source,Payload,Source.PrimaryEntity);
     if (!Mentions(Source,First) || !Mentions(Source,Second) || First==Second) return true;
+    FCausalRule Previous;
+    if (!CausalRule(Store,Source,Payload,Rule.System,Rule.DefinitionId,RelationshipKey(First,Second,Rule.RelationshipTypeId,Rule.bSymmetric),Tick,{},Previous,Error)) return false;
+    if (Previous.Found) return true;
     bool Found=false; FName Kind; FString State; int64 Revision=0;
     for (const auto& Entity:{First,Second})
     {
@@ -487,10 +568,24 @@ bool FOGCharacterWorldStateService::GenerateIndividual(const FOGEntityId& Source
         !Origin->TryGetStringField(TEXT("definition_id"),DefinitionText) || !Origin->TryGetStringField(TEXT("seed_exact"),SeedText) ||
         !LexTryParseString(Seed,*SeedText) || LexToString(Seed)!=SeedText || !Origin->TryGetStringField(TEXT("movement_context"),Movement))
     { OutError=TEXT("Individual origin requires exact authored composition, actor, physical location and persistent seed."); return false; }
+    FOGEntityId Root;
+    if (!RootCause(Store,Source,SourceJson,WorldTick,Root,OutError)) return false;
+    Origin->SetStringField(TEXT("source_event_id"),SourceEventId.ToString()); Origin->SetStringField(TEXT("root_cause_event_id"),Root.ToString());
     const auto Request=StableId(TEXT("individual_origin_receipt"),SourceEventId.ToString()+TEXT(":")+LexToString(SourceOrdinal));
     const auto Individual=StableId(TEXT("world_individual"),Request.ToString()); bool Replayed=false;
-    if (!Receipt(Store,Request,TEXT("individual.generated"),Individual,WorldTick,Origin,Replayed,OutError)) return false;
-    if (Replayed) { OutIndividual=Individual; return Transaction.Commit(); }
+    FOGWorldEvent PreviousOrigin;
+    if (!Store.TryReadWorldEvent(Request,Replayed,PreviousOrigin,OutError)) return false;
+    if (Replayed)
+    {
+        TSharedPtr<FJsonObject> Previous,Expected;
+        if (PreviousOrigin.EventType!=TEXT("individual.generated") || PreviousOrigin.PrimaryEntity!=Individual ||
+            PreviousOrigin.WorldTick>WorldTick || !Read(PreviousOrigin.PayloadJson,Previous,OutError) || !Read(Write(Origin),Expected,OutError)) return false;
+        // These are retained execution evidence, not the authored origin operands.
+        for (const TCHAR* Field:{TEXT("definition_provenance"),TEXT("source_event_id"),TEXT("root_cause_event_id")})
+        { Previous->RemoveField(Field); Expected->RemoveField(Field); }
+        if (Write(Previous)!=Write(Expected)) { OutError=TEXT("The individual origin receipt has different authored operands."); return false; }
+        OutIndividual=Individual; return Transaction.Commit();
+    }
     auto* Library=UOGDefinitionLibrary::Get(); auto* Definition=Library?Cast<UOGWorldIndividualOriginDefinition>(Library->Resolve(UOGWorldIndividualOriginDefinition::SystemId(),FOGContentId(DefinitionText))):nullptr;
     if (!Definition || !Definition->ValidateDefinition(OutError) || !Definition->AcceptedSourceEventTypes.Contains(Source.EventType))
     { if (OutError.IsEmpty()) OutError=TEXT("The individual origin has no installed causal generation rule."); return false; }
@@ -575,13 +670,20 @@ bool FOGCharacterWorldStateService::GenerateIndividual(const FOGEntityId& Source
     AppendBiography(Life,Request,SourceEventId,Definition->DefinitionId,WorldTick,Origin);
     if (!Save(Store,LifeKey(Individual),TEXT("individual_lifecycle"),WorldTick,Life,OutError)) return false;
     Origin->SetObjectField(TEXT("definition_provenance"),Provenance);
-    if (!Emit(Store,Request,TEXT("individual.generated"),Individual,WorldTick,Origin,{SourceEventId,Actor,Location},OutError)) return false;
+    if (!Emit(Store,Request,TEXT("individual.generated"),Individual,WorldTick,Origin,{SourceEventId,Actor,Location,Root},OutError)) return false;
     OutIndividual=Individual; return Transaction.Commit();
 }
 
 bool FOGCharacterWorldStateService::ApplyIndividualRule(const FOGEntityId& EntityId,const FOGContentId& RuleId,
     const FOGEntityId& SourceEventId,const FOGEntityId& RequestId,int64 WorldTick,const FOGWorldStrategicEffectExecutor& Execute,
     bool& bOutApplied,FString& OutError,FOGOptionalPackageHost* Host)
+{
+    return ApplyIndividualRuleInternal(EntityId,RuleId,SourceEventId,RequestId,WorldTick,Execute,bOutApplied,OutError,Host,{});
+}
+
+bool FOGCharacterWorldStateService::ApplyIndividualRuleInternal(const FOGEntityId& EntityId,const FOGContentId& RuleId,
+    const FOGEntityId& SourceEventId,const FOGEntityId& RequestId,int64 WorldTick,const FOGWorldStrategicEffectExecutor& Execute,
+    bool& bOutApplied,FString& OutError,FOGOptionalPackageHost* Host,const FOGEntityId& CausalActionId)
 {
     bOutApplied=false; FTransaction Transaction(Store,OutError); if (!Transaction) return false;
     auto Request=MakeShared<FJsonObject>(); Request->SetStringField(TEXT("entity_id"),EntityId.ToString());
@@ -605,15 +707,31 @@ bool FOGCharacterWorldStateService::ApplyIndividualRule(const FOGEntityId& Entit
     auto* Library=UOGDefinitionLibrary::Get(); auto* Rule=Library?Cast<UOGIndividualLifecycleRuleDefinition>(Library->Resolve(UOGIndividualLifecycleRuleDefinition::SystemId(),RuleId)):nullptr;
     if (!Rule || !Rule->ValidateDefinition(OutError) || !Rule->AcceptedSourceEventTypes.Contains(Source.EventType))
     { if (OutError.IsEmpty()) OutError=TEXT("Individual consequence lacks its exact installed source-event rule."); return false; }
+    if (CausalActionId.IsValid())
+    {
+        FOGWorldEvent Action; TSharedPtr<FJsonObject> ActionPayload; FOGEntityId Parent;
+        if (!Event(Store,CausalActionId,WorldTick,Action,ActionPayload,OutError) || Action.EventType!=TEXT("individual.followup_due") ||
+            Action.PrimaryEntity!=EntityId || !Id(ActionPayload,TEXT("source_event_id"),Parent) || Parent!=SourceEventId)
+        { if (OutError.IsEmpty()) OutError=TEXT("Individual followup requires its actual scheduled causal action."); return false; }
+    }
+    FCausalRule Causal;
+    if (!CausalRule(Store,Source,SourceJson,Rule->System,RuleId,EntityId,WorldTick,CausalActionId,Causal,OutError)) return false;
+    if (Causal.Found)
+    {
+        FString Status; Causal.State->TryGetStringField(TEXT("status"),Status);
+        bOutApplied=Status==TEXT("applied"); return Transaction.Commit();
+    }
     FOGWorldIndividualView Before;
     FOGStrategicRuleContext Context; bool Eligible=false;
-    if (!LifeContext(Store,*Rule,EntityId,Source,SourceJson,WorldTick,Before,Context,Eligible,OutError,Host)) return false;
+    if (!LifeContext(Store,*Rule,EntityId,Source,SourceJson,WorldTick,Before,Context,Eligible,OutError,Host,CausalActionId)) return false;
     if (!Eligible) return Transaction.Commit();
     bool Affordable=false; TArray<TSharedPtr<FJsonValue>> SelectedCosts;
     if (!CanPay(Store,Context.ActorId,Rule->Costs,WorldTick,Affordable,SelectedCosts,OutError)) return false;
     if (!Affordable) return Transaction.Commit();
     TSharedPtr<FJsonObject> Provenance;
     if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Rule,Host,Provenance,OutError)) return false;
+    if (!MarkCausalRule(Store,Causal,TEXT("resolving"),RequestId,WorldTick,OutError)) return false;
+    Request->SetStringField(TEXT("root_cause_event_id"),Causal.Root.ToString());
     TSharedPtr<FJsonObject> Entity,Life;
     if (!Read(Before.StateJson,Entity,OutError) || !Read(Before.LifecycleJson,Life,OutError)) return false;
     auto Conditions=Child(Life,TEXT("conditions"));
@@ -689,11 +807,11 @@ bool FOGCharacterWorldStateService::ApplyIndividualRule(const FOGEntityId& Entit
     Request->SetObjectField(TEXT("biography_fact"),Biography); Request->SetStringField(TEXT("summary"),Rule->ReportSummary.ToString());
     Request->SetArrayField(TEXT("consumed_resources"),SelectedCosts); Request->SetObjectField(TEXT("world_state_inputs"),Context.Evidence);
     if (!ReceiptEffects(Rule->Effects,Context,Request,OutError) ||
-        !Emit(Store,RequestId,LifeEvent(Rule->Transition),EntityId,WorldTick,Request,{SourceEventId,Context.ActorId,Before.LocationId,Before.ContractRulerId},OutError)) return false;
+        !Emit(Store,RequestId,LifeEvent(Rule->Transition),EntityId,WorldTick,Request,{SourceEventId,Context.ActorId,Before.LocationId,Before.ContractRulerId,Causal.Root},OutError)) return false;
     bool EffectsApplied=false; FString FailureReason;
     if (!ExecuteEffects(Rule->Effects,Execute,Context,RequestId,EffectsApplied,FailureReason,OutError)) return false;
     if (!EffectsApplied) return Blocked(Store,Transaction,TEXT("individual.rule_blocked"),EntityId,SourceEventId,RuleId,RequestId,
-        WorldTick,FailureReason,Before.ContractRulerId,OutError);
+        WorldTick,FailureReason,Before.ContractRulerId,Causal,OutError);
     if (!Spend(Store,Context.ActorId,Rule->Costs,WorldTick,OutError)) return false;
     if (Rule->Transition==EOGIndividualLifeTransition::Promote &&
         !PromoteNpc(EntityId,Rule->SimulationTierId,WorldTick,SourceEventId,Rule->PresentationPackageStateJson,OutError)) return false;
@@ -808,6 +926,7 @@ bool FOGCharacterWorldStateService::ApplyIndividualRule(const FOGEntityId& Entit
             if (!FOGReportService(Store).CreateReport(Owner,RequestId,TEXT("individual"),Urgent?FOGReportService::UrgentPriority:0,WorldTick,Write(ReportPayload),Report,OutError)) return false;
         }
     }
+    if (!MarkCausalRule(Store,Causal,TEXT("applied"),RequestId,WorldTick,OutError)) return false;
     bOutApplied=true; return Transaction.Commit();
 }
 
@@ -835,6 +954,8 @@ bool FOGCharacterWorldStateService::ApplyRelationshipRule(const FOGContentId& Ru
     const auto First=Participant(Rule->FirstParticipantBinding,Source,SourceJson,Source.PrimaryEntity);
     const auto Second=Participant(Rule->SecondParticipantBinding,Source,SourceJson,Source.PrimaryEntity);
     if (!Mentions(Source,First) || !Mentions(Source,Second) || First==Second) return Transaction.Commit();
+    FCausalRule Causal;
+    if (!CausalRule(Store,Source,SourceJson,Rule->System,RuleId,RelationshipKey(First,Second,Rule->RelationshipTypeId,Rule->bSymmetric),WorldTick,{},Causal,OutError)) return false;
     auto Request=MakeShared<FJsonObject>(); Request->SetStringField(TEXT("rule_id"),RuleId.ToString());
     Request->SetStringField(TEXT("source_event_id"),SourceEventId.ToString()); Request->SetStringField(TEXT("first_id"),First.ToString()); Request->SetStringField(TEXT("second_id"),Second.ToString());
     bool Replayed=false; FOGWorldEvent Previous;
@@ -851,6 +972,11 @@ bool FOGCharacterWorldStateService::ApplyRelationshipRule(const FOGContentId& Ru
             { OutError=TEXT("The relationship request already names a different canonical consequence."); return false; }
         }
         bOutApplied=true; return Transaction.Commit();
+    }
+    if (Causal.Found)
+    {
+        FString Status; Causal.State->TryGetStringField(TEXT("status"),Status);
+        bOutApplied=Status==TEXT("applied"); return Transaction.Commit();
     }
     FOGWorldIndividualView A,B;
     if (!ReadIndividual(First,WorldTick,A,OutError) || !ReadIndividual(Second,WorldTick,B,OutError)) return false;
@@ -872,6 +998,7 @@ bool FOGCharacterWorldStateService::ApplyRelationshipRule(const FOGContentId& Ru
     bool Affordable=false; TArray<TSharedPtr<FJsonValue>> SelectedCosts;
     if (!CanPay(Store,Context.ActorId,Rule->Costs,WorldTick,Affordable,SelectedCosts,OutError)) return false;
     if (!Affordable) return Transaction.Commit();
+    if (!MarkCausalRule(Store,Causal,TEXT("resolving"),RequestId,WorldTick,OutError)) return false;
     TSharedPtr<FJsonObject> Provenance;
     if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Rule,Host,Provenance,OutError)) return false;
     auto Facts=Child(Relationship,TEXT("facts"));
@@ -882,14 +1009,15 @@ bool FOGCharacterWorldStateService::ApplyRelationshipRule(const FOGContentId& Ru
     Relationship->SetStringField(TEXT("type_id"),Rule->RelationshipTypeId.ToString()); Relationship->SetBoolField(TEXT("symmetric"),Rule->bSymmetric);
     PutInteger(Relationship,TEXT("updated_world_tick"),WorldTick); Relationship->SetObjectField(TEXT("provenance"),Provenance);
     Request->SetObjectField(TEXT("definition_provenance"),Provenance);
+    Request->SetStringField(TEXT("root_cause_event_id"),Causal.Root.ToString());
     Request->SetStringField(TEXT("relationship_type_id"),Rule->RelationshipTypeId.ToString()); Request->SetObjectField(TEXT("changed_facts"),ChangedFacts);
     Request->SetArrayField(TEXT("consumed_resources"),SelectedCosts); Request->SetObjectField(TEXT("world_state_inputs"),Context.Evidence);
     if (!ReceiptEffects(Rule->Effects,Context,Request,OutError) ||
-        !Emit(Store,RequestId,TEXT("relationship.resolved"),First,WorldTick,Request,{Second,SourceEventId},OutError)) return false;
+        !Emit(Store,RequestId,TEXT("relationship.resolved"),First,WorldTick,Request,{Second,SourceEventId,Causal.Root},OutError)) return false;
     bool EffectsApplied=false; FString FailureReason;
     if (!ExecuteEffects(Rule->Effects,Execute,Context,RequestId,EffectsApplied,FailureReason,OutError)) return false;
     if (!EffectsApplied) return Blocked(Store,Transaction,TEXT("relationship.blocked"),First,SourceEventId,RuleId,RequestId,
-        WorldTick,FailureReason,A.ContractRulerId,OutError);
+        WorldTick,FailureReason,A.ContractRulerId,Causal,OutError);
     if (!Spend(Store,Context.ActorId,Rule->Costs,WorldTick,OutError)) return false;
     // An effect may have resolved a different meaningful fact on this pair.
     TSharedPtr<FJsonObject> CurrentRelationship;
@@ -907,6 +1035,7 @@ bool FOGCharacterWorldStateService::ApplyRelationshipRule(const FOGContentId& Ru
         FOGEntityId Report;
         if (!FOGReportService(Store).CreateReport(A.ContractRulerId,RequestId,TEXT("relationship"),0,WorldTick,Write(ReportPayload),Report,OutError)) return false;
     }
+    if (!MarkCausalRule(Store,Causal,TEXT("applied"),RequestId,WorldTick,OutError)) return false;
     bOutApplied=true; return Transaction.Commit();
 }
 
@@ -1110,7 +1239,8 @@ bool FOGCharacterWorldStateService::DescribeIndividualTransition(const FOGEntity
     FOGWorldEvent Source; TSharedPtr<FJsonObject> Payload;
     if (!Event(Store,SourceId,WorldTick,Source,Payload,OutError)) return false;
     FOGWorldIndividualView View; FOGStrategicRuleContext Context; bool Eligible=false;
-    if (!LifeContext(Store,*Rule,Entity,Source,Payload,WorldTick,View,Context,Eligible,OutError,Host)) return false;
+    const auto CausalAction=FollowupCause(TransitionId,Due);
+    if (!LifeContext(Store,*Rule,Entity,Source,Payload,WorldTick,View,Context,Eligible,OutError,Host,CausalAction)) return false;
     Out->SetObjectField(TEXT("due_state_inputs"),Context.Evidence?Context.Evidence:MakeShared<FJsonObject>());
     if (!Eligible) return true;
     int64 LockedAt=-1;
@@ -1124,7 +1254,7 @@ bool FOGCharacterWorldStateService::DescribeIndividualTransition(const FOGEntity
     }
     const auto Affected=AvailabilityLoss(View,*Rule)?(View.ContractRulerId.IsValid()?View.ContractRulerId:Entity):FOGEntityId();
     TSharedPtr<FJsonObject> Projected;
-    if (!ProjectedLife(Store,*Rule,Context,View,SourceId,Projected,OutError)) return false;
+    if (!ProjectedLife(Store,*Rule,Context,View,SourceId,Projected,OutError,CausalAction)) return false;
     return Consequences(Store,Rule->Effects,Rule->Costs,Context,Affected,Rule->RequestedIrreversibleLossBps,
         Rule->MaximumOfflineLossBps,Rule->bProtectedCatastrophicCollapse,LockedAt,Entity,Projected,Out,OutError);
 }
@@ -1142,7 +1272,16 @@ bool FOGCharacterWorldStateService::AdvanceIndividual(const FOGEntityId& Transit
         !Pending->TryGetStringField(TEXT("status"),Status) || !Integer(Pending,TEXT("next_due_tick"),Due)) return false;
     if (Status!=TEXT("pending") || Due>WorldTick) return Transaction.Commit();
     bool Applied=false; const auto Request=StableId(TEXT("individual_followup"),TransitionId.ToString()+TEXT(":")+LexToString(Due));
-    if (!ApplyIndividualRule(Entity,FOGContentId(RuleText),Source,Request,WorldTick,Execute,Applied,OutError,Host)) return false;
+    const auto CausalAction=FollowupCause(TransitionId,Due);
+    auto ActionPayload=MakeShared<FJsonObject>(); ActionPayload->SetStringField(TEXT("transition_id"),TransitionId.ToString());
+    ActionPayload->SetStringField(TEXT("source_event_id"),Source.ToString()); ActionPayload->SetStringField(TEXT("rule_id"),RuleText);
+    PutInteger(ActionPayload,TEXT("due_world_tick"),Due);
+    bool ExistingAction=false;
+    if (!Receipt(Store,CausalAction,TEXT("individual.followup_due"),Entity,WorldTick,ActionPayload,ExistingAction,OutError)) return false;
+    if (!ExistingAction && !Emit(Store,CausalAction,TEXT("individual.followup_due"),Entity,WorldTick,ActionPayload,{Source,TransitionId,Location},OutError)) return false;
+    bool PreviousApplication=false; FOGWorldEvent PreviousReceipt;
+    if (!Store.TryReadWorldEvent(Request,PreviousApplication,PreviousReceipt,OutError)) return false;
+    if (!ApplyIndividualRuleInternal(Entity,FOGContentId(RuleText),Source,Request,WorldTick,Execute,Applied,OutError,Host,CausalAction)) return false;
     if (Applied)
     { Pending->SetStringField(TEXT("status"),TEXT("completed")); PutInteger(Pending,TEXT("next_due_tick"),-1); Pending->SetStringField(TEXT("receipt_id"),Request.ToString()); }
     else
@@ -1160,7 +1299,7 @@ bool FOGCharacterWorldStateService::AdvanceIndividual(const FOGEntityId& Transit
     PutInteger(Pending,TEXT("updated_world_tick"),WorldTick);
     if (!Save(Store,TransitionId,TEXT("individual_transition"),WorldTick,Pending,OutError)) return false;
     if (!Transaction.Commit()) return false;
-    if (OutApplied) *OutApplied=Applied; return true;
+    if (OutApplied) *OutApplied=Applied && !PreviousApplication; return true;
 }
 
 bool FOGCharacterWorldStateService::RefreshIndividualDeadline(const FOGEntityId& TransitionId,int64 WorldTick,FString& OutError)

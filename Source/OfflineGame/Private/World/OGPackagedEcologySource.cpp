@@ -3,6 +3,8 @@
 #include "World/OGEcologySourceState.h"
 #include "World/OGInventoryStorageService.h"
 #include "World/OGSovereigntyService.h"
+#include "World/OGCharacterWorldStateService.h"
+#include "World/OGWorldExplorationService.h"
 #include "World/OGPackagedWorldSubsystem.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/GameInstance.h"
@@ -52,12 +54,9 @@ bool HasDuplicateAdmittedSource(const AOGPackagedEcologySource* Actor,
 bool IsOwnedActive(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& Unit,int64 Tick,FString& Error)
 {
     if (Unit==Ruler) return true;
-    bool Found=false; FOGCharacterManifestationRecord Record;
-    if (!Store.TryReadCharacterManifestation(Unit,Found,Record,Error)) return false;
     bool Commandable=false;
-    if (!FOGSovereigntyService(Store).CanCommandManifestation(Ruler,Unit,Tick,NAME_None,Commandable,Error)) return false;
-    if (Found && Record.ManifestationId==Unit && Commandable && Record.IsLiveLifecycle() &&
-        Record.AcquisitionWorldTick>=0 && Record.AcquisitionWorldTick<=Tick) return true;
+    if (!FOGCharacterWorldStateService(Store).CanCommandIndividual(Ruler,Unit,Tick,NAME_None,Commandable,Error)) return false;
+    if (Commandable) return true;
     Error=TEXT("The collecting character is not an active owned participant.");
     return false;
 }
@@ -183,6 +182,7 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
     { Error=TEXT("The surveyed source is depleted or its exact binding changed."); return Rollback(); }
     FString Unmet;
     if (!Rule.ReadQualification(Store,Ruler,Unit,Tick,Unmet,Error)) return Rollback();
+    if (Unmet.IsEmpty() && !Rule.ReadSourceQualification(Store,Source,Ruler,Unit,Tick,false,Unmet,Error,Core->GetOptionalPackageHost())) return Rollback();
     if (!Unmet.IsEmpty()) { Error=MoveTemp(Unmet); return Rollback(); }
     FOGEntityId Item,Compartment;
     if (Rule.RewardItem.IsValid())
@@ -222,7 +222,9 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
     }
     Event.bChronicleEligible=true;
     if (!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Event.PayloadJson)) ||
-        !Store.AppendWorldEvent(Event,Error) || !Store.CommitTransaction(Error)) return Rollback();
+        !Store.AppendWorldEvent(Event,Error) ||
+        !FOGWorldExplorationService(Store).ObserveEcologyReceipt(Event.EventId,Tick,Error,Core->GetOptionalPackageHost()) ||
+        !Store.CommitTransaction(Error)) return Rollback();
     RefreshCanonicalPresence();
     return true;
 }

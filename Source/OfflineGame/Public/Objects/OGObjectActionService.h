@@ -5,6 +5,7 @@
 
 class UOGObjectOfferDefinition;
 struct FOGObjectOfferSpecification;
+class FOGCanonicalClockRuntime;
 
 /** One canonical transaction for use, crafting, repair and stocked exchanges.
  * No UI-provided prices/grants and no alternate item database or wallet. */
@@ -19,6 +20,31 @@ public:
     /** Native orchestration only: caller owns commit/rollback of an already-open Store transaction. */
     bool ApplyWithinTransaction(const UOGObjectActionDefinition& Definition,const FOGObjectActionPreview& Reviewed,
         const FOGEntityId& RequestId,int64 WorldTick,bool& AlreadyApplied,TArray<FOGEntityId>& CreatedItems,FString& Error);
+    /** Existing object transaction with canonical World consequences. Timed actions issue a real Project. */
+    bool Execute(const UOGObjectActionDefinition& Definition,const FOGObjectActionPreview& Reviewed,
+        const FOGEntityId& RequestId,int64 WorldTick,const FOGWorldStrategicEffectExecutor& Effects,
+        FOGCanonicalClockRuntime* Clock,bool& AlreadyApplied,TArray<FOGEntityId>& CreatedItems,
+        FOGEntityId& OutProject,FString& Error);
+    bool BeginWork(const UOGObjectActionDefinition& Definition,const FOGObjectActionPreview& Reviewed,
+        const FOGEntityId& RequestId,int64 WorldTick,const FOGWorldStrategicEffectExecutor& Effects,
+        FOGCanonicalClockRuntime* Clock,FOGEntityId& OutProject,FString& Error);
+    bool AdvanceWork(const FOGEntityId& Project,int64 WorldTick,bool bOffline,
+        const FOGWorldStrategicEffectExecutor& Effects,FOGCanonicalClockRuntime* Clock,
+        int64& OutNextDue,FString& OutOutcomeJson,FString& Error);
+    bool DescribeWorkConsequences(const FOGEntityId& Project,int64 WorldTick,
+        TSharedPtr<FJsonObject>& Out,FString& Error) const;
+    bool RefreshWorkDeadline(const FOGEntityId& Project,int64 WorldTick,FString& Error);
+    bool CancelWork(const FOGEntityId& Project,const FOGEntityId& Ruler,const FOGEntityId& Request,
+        int64 WorldTick,FString& Error);
+    bool InterruptWork(const FOGEntityId& Project,const FOGEntityId& Cause,int64 WorldTick,
+        bool bCancel,const FString& Reason,FString& Error);
+    /** Explicit collection of still-existing property, never a refund of consumed materials. */
+    bool CollectWorkEscrow(const FOGEntityId& Project,const FOGEntityId& Ruler,const FOGEntityId& Request,
+        int64 WorldTick,FString& Error);
+    static bool WatchesEventType(FName Type);
+    bool ObserveReceipt(const FOGEntityId& Event,int64 WorldTick,FString& Error);
+    static bool ReadWorkReservation(const IOGWorldStore& Store,const FOGEntityId& Item,
+        const FOGEntityId& ExcludedProject,bool& Reserved,FString& Error);
     /** Native shop/world producer publishes access, never creates stock/currency or an NPC.
      * RemainingUses=-1 is an explicit unlimited offer; zero closes it. */
     bool PublishOffer(const UOGObjectActionDefinition& Definition,const FOGEntityId& Counterparty,
@@ -40,6 +66,8 @@ private:
         const FOGEntityId& Counterparty, const FOGEntityId& AllowedRuler, int64 RemainingUses,
         int64 OpensTick, int64 ClosesTick, const FOGEntityId& RequestId, int64 WorldTick, FString& Error);
     bool ApplyImpl(const UOGObjectActionDefinition&,const FOGObjectActionPreview&,const FOGEntityId&,int64,
-        bool&,TArray<FOGEntityId>&,FString&,bool bRequiresCallerTransaction);
+        bool&,TArray<FOGEntityId>&,FString&,bool bRequiresCallerTransaction,
+        const FOGWorldStrategicEffectExecutor& Effects={},FOGCanonicalClockRuntime* Clock=nullptr,
+        bool bCompletingWork=false);
     IOGWorldStore& Store;
 };

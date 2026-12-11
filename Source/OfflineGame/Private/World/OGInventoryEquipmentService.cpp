@@ -1,5 +1,7 @@
 #include "World/OGInventoryEquipmentService.h"
 #include "World/OGItemDurabilityState.h"
+#include "World/OGPhysicalItemStack.h"
+#include "World/OGCharacterWorldStateService.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
@@ -71,6 +73,12 @@ bool FOGInventoryEquipmentService::TransferItem(
     bool bFound=false; FOGItemInstanceRecord Item;
     if (!Store.TryReadItemInstance(ItemId,bFound,Item,OutError)) return false;
     if (!bFound) { OutError=TEXT("Item transfer references an unknown item."); return false; }
+    bool CustodyAvailable=false; FString CustodyReason;
+    if (!FOGPhysicalItemStack::ReadCustodyAvailability(Store,Item,CustodyAvailable,CustodyReason,OutError)) return false;
+    if (!CustodyAvailable) { OutError=MoveTemp(CustodyReason); return false; }
+    bool CurrentAtTick=false;
+    if (!FOGPhysicalItemStack::ReadAvailableAt(Item,WorldTick,CurrentAtTick,OutError)) return false;
+    if (!CurrentAtTick) { OutError=TEXT("Item transfer cannot precede its actual physical history."); return false; }
 
     bool bAffinityFound=false; FOGItemOwnerAffinityRecord ExistingAffinity,NewAffinity;
     if (!Store.TryReadItemOwnerAffinity(ItemId,NewOwnerEntityId,bAffinityFound,ExistingAffinity,OutError) ||
@@ -144,6 +152,20 @@ bool FOGInventoryEquipmentService::EquipItem(
         return false;
     }
 
+    bool CustodyAvailable=false; FString CustodyReason;
+    if (!FOGPhysicalItemStack::ReadCustodyAvailability(Store,Item,CustodyAvailable,CustodyReason,OutError)) return false;
+    if (!CustodyAvailable) { OutError=MoveTemp(CustodyReason); return false; }
+    bool HasPrevious=false; FOGEquipmentBindingRecord Previous;
+    if (!Store.TryReadEquipmentBinding(WearerEntityId,SlotId,HasPrevious,Previous,OutError)) return false;
+    if (HasPrevious && Previous.ItemId!=ItemId)
+    {
+        FOGItemInstanceRecord PreviousItem;
+        if (!Store.TryReadItemInstance(Previous.ItemId,bFound,PreviousItem,OutError)) return false;
+        if (!bFound) { OutError=TEXT("The occupied equipment slot has no actual physical item."); return false; }
+        if (!FOGPhysicalItemStack::ReadCustodyAvailability(Store,PreviousItem,CustodyAvailable,CustodyReason,OutError)) return false;
+        if (!CustodyAvailable) { OutError=MoveTemp(CustodyReason); return false; }
+    }
+
     FOGItemDurabilityState Durability;
     if (!FOGItemDurabilityState::Read(Item.DurabilityStateJson,Durability,OutError)) return false;
     if (!Durability.IsUsable())
@@ -157,8 +179,10 @@ bool FOGInventoryEquipmentService::EquipItem(
     if (!Store.TryReadCharacterManifestation(WearerEntityId,bManifestationFound,Owned,OutError)) return false;
     if (bManifestationFound && (!Owned.IsLiveLifecycle() || Owned.ManifestationId!=WearerEntityId))
     { OutError=TEXT("Retired Manifestations cannot equip physical items."); return false; }
-    const bool bLawfulOwner=Item.OwnerEntityId==WearerEntityId ||
+    bool bLawfulOwner=Item.OwnerEntityId==WearerEntityId ||
         (bManifestationFound && Owned.OwningRulerId==Item.OwnerEntityId);
+    if (!bLawfulOwner && !FOGCharacterWorldStateService(Store).CanManageIndividual(
+        Item.OwnerEntityId,WearerEntityId,MAX_int64,NAME_None,bLawfulOwner,OutError)) return false;
     if (!bLawfulOwner)
     {
         OutError = TEXT("Equipment owner mismatch: item does not belong to wearer or owning Ruler.");
@@ -252,7 +276,7 @@ bool FOGInventoryEquipmentService::ReadVerifiedProficiency(const FOGEntityId& Ow
 }
 
 bool FOGInventoryEquipmentService::SetPracticeProficiency(FOGEquipmentProficiencyRecord Record,
-    const FOGWorldEvent& Event, FString& Error)
+    const FOGEntityId& ReceiptId, FString& Error)
 {
     if (!Store.IsWriteTransactionActive())
     { Error=TEXT("Equipment practice must commit with its action."); return false; }

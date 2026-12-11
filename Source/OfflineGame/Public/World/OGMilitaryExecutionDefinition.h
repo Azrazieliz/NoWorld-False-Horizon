@@ -62,7 +62,9 @@ struct OFFLINEGAME_API FOGMilitaryTerritorialConsequence
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 ControlStrengthBps = 0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bDisplaceOpposingClaims = false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bCaptureActiveCore = false;
-    /** These conditions must prove effective control independently of winning an engagement. */
+    /** These conditions use the selected engagement's canonical pre-change
+     * inputs, plus explicit aftermath facts projected from its exact losses.
+     * Effective control remains independent of winning an engagement. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString ControlRequirementsJson;
 };
 

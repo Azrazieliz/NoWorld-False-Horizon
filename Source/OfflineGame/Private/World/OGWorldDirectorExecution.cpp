@@ -241,7 +241,7 @@ bool UOGWorldStrategicEventDefinition::ValidateDefinition_Implementation(FString
         for (const auto& Effect:Phase.Effects)
         {
             const TSet<FName> Allowed={TEXT("resource_transfer"),TEXT("territorial_outcomes"),TEXT("facility_outcomes"),TEXT("geography_outcomes"),TEXT("core_outcome"),TEXT("project"),TEXT("project_interrupt"),TEXT("military_operation"),TEXT("shipment"),TEXT("dispatch"),TEXT("faction_relation"),TEXT("knowledge"),TEXT("world_state"),
-                TEXT("individual_origin"),TEXT("individual_origins"),TEXT("individual_rule"),TEXT("relationship_rule"),TEXT("individual_autonomy"),TEXT("knowledge_observe"),TEXT("knowledge_profile"),TEXT("knowledge_communicate"),TEXT("memory_operation")};
+                TEXT("individual_origin"),TEXT("individual_origins"),TEXT("individual_rule"),TEXT("relationship_rule"),TEXT("individual_autonomy"),TEXT("knowledge_observe"),TEXT("knowledge_profile"),TEXT("knowledge_communicate"),TEXT("memory_operation"),TEXT("exploration_action"),TEXT("object_action"),TEXT("object_work")};
             TSharedPtr<FJsonObject> Payload;
             if (!Allowed.Contains(Effect.Kind) || !Read(Effect.PayloadJson,Payload,Error))
             { if (Error.IsEmpty()) Error=TEXT("World event effect has no canonical gameplay executor."); return false; }

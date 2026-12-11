@@ -17,7 +17,9 @@
 #include "World/OGWorldDirectorService.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "World/OGIndividualAutonomyService.h"
+#include "World/OGWorldExplorationService.h"
 #include "Narrative/OGNarrativeService.h"
+#include "Objects/OGObjectActionService.h"
 
 namespace
 {
@@ -57,18 +59,19 @@ bool SequencedKind(const FString& Kind)
     return Kind==TEXT("military_operation") || Kind==TEXT("logistics_shipment") ||
         Kind==TEXT("individual_autonomy") || Kind==TEXT("individual_transition") ||
         Kind==TEXT("knowledge_runtime") || Kind==TEXT("knowledge_belief") ||
-        Kind==TEXT("knowledge_transmission") || Kind==TEXT("narrative_project");
+        Kind==TEXT("knowledge_transmission") || Kind==TEXT("narrative_project") ||
+        Kind==TEXT("exploration_operation") || Kind==TEXT("ecology_recovery") || Kind==TEXT("object_work");
 }
 bool LifecycleDeadline(IOGWorldStore& Store,const FString& Kind,const FOGEntityId& Subject,
     int64& Due,int64& Sequence,FString& Error)
 {
     TSharedPtr<FJsonObject> State; Due=-1; Sequence=0;
-    if (Kind==TEXT("narrative_project"))
+    if (Kind==TEXT("narrative_project") || Kind==TEXT("object_work"))
     {
         bool Found=false; FOGProjectRecord Project; TSharedPtr<FJsonObject> Root;
         if (!Store.TryReadProject(Subject,Found,Project,Error) || !Found || !Parse(Project.PayloadJson,Root,Error)) return false;
         const TSharedPtr<FJsonObject>* Execution=nullptr;
-        if (!Root->TryGetObjectField(TEXT("narrative_execution"),Execution)) return false;
+        if (!Root->TryGetObjectField(Kind==TEXT("object_work")?TEXT("object_action_execution"):TEXT("narrative_execution"),Execution)) return false;
         State=*Execution;
         if (!Exact(State,TEXT("next_due_world_tick_exact"),Due) || !Exact(State,TEXT("attempt_ordinal_exact"),Sequence)) return false;
     }
@@ -118,12 +121,16 @@ bool FOGWorldStrategicRuntime::Attach(FString& Error)
         { if (!FOGCivilizationLogisticsService(Store).DescribeShipmentConsequences(Subject,Tick,true,Actual,E)) return false; }
         else if (Kind==TEXT("individual_autonomy"))
         { if (!FOGIndividualAutonomyService(Store).DescribeConsequences(Subject,Tick,true,Actual,E,Host)) return false; }
+        else if (Kind==TEXT("exploration_operation"))
+        { if (!FOGWorldExplorationService(Store).DescribeConsequences(Subject,Tick,true,Actual,E,Host)) return false; }
         else if (Kind==TEXT("individual_transition"))
         { if (!FOGCharacterWorldStateService(Store).DescribeIndividualTransition(Subject,Tick,Actual,E,Host)) return false; }
         else if (Kind==TEXT("living_world_receipt"))
         { if (!FOGCharacterWorldStateService(Store).DescribeCanonicalEvent(Subject,Tick,Actual,E,Host)) return false; }
         else if (Kind==TEXT("narrative_project"))
         { if (!FOGNarrativeService(Store).DescribeLifecycleConsequences(Subject,Tick,Actual,E)) return false; }
+        else if (Kind==TEXT("object_work"))
+        { if (!FOGObjectActionService(Store).DescribeWorkConsequences(Subject,Tick,Actual,E)) return false; }
         else if (Kind==TEXT("director_event"))
         {
             if (!FOGWorldDirectorService(Store).DescribeStrategicEventConsequences(Subject,Tick,Actual,E)) return false;
@@ -307,6 +314,8 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
             if (Kind==TEXT("logistics_shipment") && !FOGCivilizationLogisticsService(Store).RefreshShipmentDeadline(Subject,Tick,Error)) return false;
             if (Kind==TEXT("individual_autonomy") && !FOGIndividualAutonomyService(Store).RefreshDeadline(Subject,Tick,Error)) return false;
             if (Kind==TEXT("individual_transition") && !FOGCharacterWorldStateService(Store).RefreshIndividualDeadline(Subject,Tick,Error)) return false;
+            if (Kind==TEXT("exploration_operation") && !FOGWorldExplorationService(Store).RefreshDeadline(Subject,Tick,Error)) return false;
+            if (Kind==TEXT("ecology_recovery") && !FOGWorldExplorationService(Store).RefreshEcologyDeadline(Subject,Tick,Error)) return false;
             TSharedPtr<FJsonObject> EntityState; if (!Entity(Store,Subject,Kind,EntityState,Error)) return false;
             TSharedPtr<FJsonObject> State=EntityState;
             if (ObjectField)
@@ -331,6 +340,8 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
         !Scan(TEXT("knowledge_runtime"),nullptr,TEXT("next_due_tick")) ||
         !Scan(TEXT("knowledge_belief"),nullptr,TEXT("next_due_tick")) ||
         !Scan(TEXT("knowledge_transmission"),nullptr,TEXT("next_due_tick")) ||
+        !Scan(TEXT("exploration_operation"),nullptr,TEXT("next_due_tick")) ||
+        !Scan(TEXT("ecology_recovery"),nullptr,TEXT("next_due_tick")) ||
         !Scan(TEXT("ruler_gacha_clock"),nullptr,TEXT("next_due_tick"))) return false;
     TArray<FOGEntityId> Projects;
     if (!Store.ListEntityIdsByKind(TEXT("project"),Projects,Error)) return false;
@@ -338,14 +349,24 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
     {
         bool Found=false; FOGProjectRecord Project; TSharedPtr<FJsonObject> Root;
         if (!Store.TryReadProject(ProjectId,Found,Project,Error) || !Found || !Parse(Project.PayloadJson,Root,Error)) return false;
-        const TSharedPtr<FJsonObject>* Execution=nullptr; int64 Due=-1,Sequence=0;
-        if (!Root->TryGetObjectField(TEXT("narrative_execution"),Execution)) continue;
-        if (!Exact(*Execution,TEXT("next_due_world_tick_exact"),Due) || !Exact(*Execution,TEXT("attempt_ordinal_exact"),Sequence)) return false;
-        if (Due<0 || Due==MAX_int64) continue;
-        TSharedPtr<FJsonObject> Assessment;
-        if (!FOGNarrativeService(Store).DescribeLifecycleConsequences(ProjectId,FMath::Min(Tick,Due),Assessment,Error)) return false;
-        Assessment->SetStringField(TEXT("sequence"),LexToString(Sequence));
-        if (!Enqueue(TEXT("narrative_project"),ProjectId,Project.OwnerEntityId,Due,Assessment)) return false;
+        if (Root->HasField(TEXT("object_action_execution")))
+        {
+            if (!FOGObjectActionService(Store).RefreshWorkDeadline(ProjectId,Tick,Error) ||
+                !Store.TryReadProject(ProjectId,Found,Project,Error) || !Found || !Parse(Project.PayloadJson,Root,Error)) return false;
+        }
+        for (const FName Kind:{FName(TEXT("narrative_project")),FName(TEXT("object_work"))})
+        {
+            const TSharedPtr<FJsonObject>* Execution=nullptr; int64 Due=-1,Sequence=0;
+            if (!Root->TryGetObjectField(Kind==TEXT("object_work")?TEXT("object_action_execution"):TEXT("narrative_execution"),Execution)) continue;
+            if (!Exact(*Execution,TEXT("next_due_world_tick_exact"),Due) || !Exact(*Execution,TEXT("attempt_ordinal_exact"),Sequence)) return false;
+            if (Due<0 || Due==MAX_int64) continue;
+            TSharedPtr<FJsonObject> Assessment;
+            if (Kind==TEXT("object_work"))
+            { if (!FOGObjectActionService(Store).DescribeWorkConsequences(ProjectId,FMath::Min(Tick,Due),Assessment,Error)) return false; }
+            else if (!FOGNarrativeService(Store).DescribeLifecycleConsequences(ProjectId,FMath::Min(Tick,Due),Assessment,Error)) return false;
+            Assessment->SetStringField(TEXT("sequence"),LexToString(Sequence));
+            if (!Enqueue(Kind,ProjectId,Project.OwnerEntityId,Due,Assessment)) return false;
+        }
     }
     TArray<FOGEntityId> Civilizations;
     if (!Store.ListCivilizationIds(Civilizations,Error)) return false;
@@ -457,6 +478,10 @@ bool FOGWorldStrategicRuntime::Resolve(IOGWorldStore& Incoming,const FOGWorldDir
     else if (Kind==TEXT("dispatch")) Ok=FOGDispatchService(Store).AdvanceMission(Subject,Tick,Next,Error);
     else if (Kind==TEXT("individual_autonomy"))
         Ok=FOGIndividualAutonomyService(Store).Advance(Subject,Tick,bOffline,Effects,Next,Outcome,Error,Host);
+    else if (Kind==TEXT("exploration_operation"))
+        Ok=FOGWorldExplorationService(Store).Advance(Subject,Tick,bOffline,Effects,Next,Outcome,Error,Host);
+    else if (Kind==TEXT("ecology_recovery"))
+        Ok=FOGWorldExplorationService(Store).AdvanceEcologyRecovery(Subject,Tick,Next,Outcome,Error,Host);
     else if (Kind==TEXT("individual_transition"))
     {
         bool Applied=false; Ok=FOGCharacterWorldStateService(Store).AdvanceIndividual(Subject,Tick,Effects,Error,Host,&Applied);
@@ -465,6 +490,8 @@ bool FOGWorldStrategicRuntime::Resolve(IOGWorldStore& Incoming,const FOGWorldDir
     else if (Kind==TEXT("living_world_receipt")) Ok=ObserveCanonicalReceipt(Subject,Tick,Outcome,Error);
     else if (Kind==TEXT("narrative_project"))
         Ok=FOGNarrativeService(Store).AdvanceLifecycle(Subject,Tick,bOffline,Effects,&Clock,Next,Outcome,Error);
+    else if (Kind==TEXT("object_work"))
+        Ok=FOGObjectActionService(Store).AdvanceWork(Subject,Tick,bOffline,Effects,&Clock,Next,Outcome,Error);
     else if (Kind==TEXT("knowledge_runtime")) Ok=FOGCharacterWorldStateService(Store).AdvanceKnowledgeProfile(Subject,Tick,Next,Error,Host);
     else if (Kind==TEXT("knowledge_belief")) Ok=FOGCharacterWorldStateService(Store).AdvanceKnowledgeBelief(Subject,Tick,Next,Error);
     else if (Kind==TEXT("knowledge_transmission")) Ok=FOGCharacterWorldStateService(Store).AdvanceKnowledgeTransmission(Subject,Tick,Next,Outcome,Error);

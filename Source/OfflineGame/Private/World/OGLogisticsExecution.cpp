@@ -1,6 +1,8 @@
 #include "World/OGCivilizationLogisticsService.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "World/OGSovereigntyService.h"
+#include "World/OGPhysicalItemStack.h"
+#include "World/OGProjectService.h"
 #include "OGMilitaryLogisticsInternal.h"
 #include "JsonObjectConverter.h"
 #include "Misc/ScopeExit.h"
@@ -26,6 +28,14 @@ bool UOGTransportDefinition::ValidateDefinition_Implementation(FString& Error) c
         if (!Load.ResourceId.IsValid() || Resources.Contains(Load.ResourceId) || !Load.LoadPerUnit.HasValidExactEncoding() || Load.LoadPerUnit.GetSign()<0)
         { Error=TEXT("Transport load mapping is invalid or duplicated."); return false; }
         Resources.Add(Load.ResourceId);
+    }
+    TSet<FOGContentId> Objects;
+    for (const auto& Load:Plan.ObjectLoads)
+    {
+        if (!Load.ObjectId.IsValid() || Objects.Contains(Load.ObjectId) ||
+            !Load.LoadPerUnit.HasValidExactEncoding() || Load.LoadPerUnit.GetSign()<=0)
+        { Error=TEXT("Physical transport requires a distinct positive authored load for each carried object."); return false; }
+        Objects.Add(Load.ObjectId);
     }
     for (const auto& Outcome:Plan.Outcomes)
     {
@@ -92,6 +102,103 @@ bool ReadCargo(const TSharedPtr<FJsonObject>& State,TArray<FOGProjectResourceCos
     }
     return true;
 }
+bool PhysicalIds(const TSharedPtr<FJsonObject>& State,TArray<FOGEntityId>& Out,FString& Error)
+{
+    Out.Reset();
+    return !State->HasField(TEXT("physical_item_ids")) || Ids(State,TEXT("physical_item_ids"),Out,Error);
+}
+bool PhysicalStockAt(IOGWorldStore& Store,const FOGEntityId& Owner,const FOGEntityId& Location,
+    int64 At,bool& Present,FString& Error)
+{
+    Present=false; bool Found=false;
+    if (Owner==Location) { Present=true; return true; }
+    FOGArmyRecord Army;
+    if (!Store.TryReadArmy(Owner,Found,Army,Error)) return false;
+    if (Found) { Present=Army.LocationId==Location && Army.State!=TEXT("destroyed"); return true; }
+    FOGWorldPresenceRecord Presence;
+    if (!Store.TryReadWorldPresence(Owner,Found,Presence,Error)) return false;
+    if (Found) { Present=Presence.LocationId==Location && Presence.UpdatedWorldTick<=At; return true; }
+    FOGTerritoryRecord Territory; FOGDomainCoreRecord Core;
+    FOGProjectRecord Project;
+    if (!Store.TryReadProject(Owner,Found,Project,Error)) return false;
+    if (Found) { Present=Project.LocationId==Location && Project.StartWorldTick<=At; return true; }
+    if (!Store.TryReadTerritory(Owner,Found,Territory,Error)) return false;
+    if (Found) return StockpileAt(Store,Owner,Location,At,Present,Error);
+    if (!Store.TryReadDomainCore(Owner,Found,Core,Error)) return false;
+    if (Found) return StockpileAt(Store,Owner,Location,At,Present,Error);
+    FName Kind; FString Json; int64 Revision=0;
+    if (!Store.TryReadEntity(Owner,Found,Kind,Json,Revision,Error)) return false;
+    if (Found && Kind==TEXT("production_facility"))
+    {
+        TSharedPtr<FJsonObject> Facility;
+        if (!Parse(Json,Facility,Error)) return false;
+        const auto* Physical=Facility->Values.Find(TEXT("physical_state"));
+        const auto Body=Physical ? (*Physical)->AsObject() : nullptr;
+        Present=Body.IsValid() && Id(Body,TEXT("location_id"))==Location;
+        if (!Present) Present=Id(Facility,TEXT("location_id"))==Location;
+    }
+    return true;
+}
+bool ReadPhysicalCargo(IOGWorldStore& Store,const FOGEntityId& Shipment,
+    const TSharedPtr<FJsonObject>& State,int64 At,TArray<FOGItemInstanceRecord>& Out,FString& Error)
+{
+    Out.Reset(); TArray<FOGEntityId> Items; TSet<FOGEntityId> Seen;
+    if (!PhysicalIds(State,Items,Error)) return false;
+    for (const auto& ItemId:Items)
+    {
+        bool Found=false,Available=false; FOGItemInstanceRecord Item;
+        if (!Store.TryReadItemInstance(ItemId,Found,Item,Error) || !Found ||
+            !FOGPhysicalItemStack::ReadAvailableAt(Item,At,Available,Error)) return false;
+        if (!Available || Item.OwnerEntityId!=Shipment || Seen.Contains(ItemId))
+        { Error=TEXT("The actual shipment no longer holds its exact physical cargo."); return false; }
+        FOGContainerContentRecord Placement;
+        if (!FOGPhysicalItemStack::Read(Store,Item,Placement,Error)) return false;
+        if (Placement.Amount!=1) { Error=TEXT("Shipment physical cargo must retain one real identity per transported unit."); return false; }
+        Seen.Add(ItemId); Out.Add(Item);
+    }
+    Out.Sort([](const auto& A,const auto& B){return A.ItemId.ToString()<B.ItemId.ToString();});
+    return true;
+}
+bool ResolvePhysicalCargo(IOGWorldStore& Store,const FOGEntityId& Shipment,const TSharedPtr<FJsonObject>& State,
+    const FOGTransportOutcomeRule& Outcome,const FOGEntityId& Receipt,int64 At,
+    const TSharedPtr<FJsonObject>& Payload,bool& Changed,FString& Error)
+{
+    TArray<FOGItemInstanceRecord> Items;
+    if (!ReadPhysicalCargo(Store,Shipment,State,At,Items,Error)) return false;
+    TMap<FOGContentId,int64> Counts,Losses;
+    for (const auto& Item:Items) ++Counts.FindOrAdd(Item.DefinitionId);
+    for (const auto& Count:Counts) Losses.Add(Count.Key,Outcome.Outcome==TEXT("lost") ? Count.Value : Fraction(Count.Value,Outcome.CargoLossBps));
+    TArray<FOGEntityId> Retained,Lost;
+    for (const auto& Item:Items)
+    {
+        int64& RemainingLoss=Losses.FindChecked(Item.DefinitionId);
+        if (RemainingLoss>0)
+        {
+            TArray<FOGEntityId> Ignored;
+            if (!FOGPhysicalItemStack::Take(Store,Item,{},1,Receipt,At,Ignored,Error,TEXT("last_transport_loss"),{},Shipment)) return false;
+            --RemainingLoss; Lost.Add(Item.ItemId); Changed=true;
+        }
+        else Retained.Add(Item.ItemId);
+    }
+    PutIds(State,TEXT("physical_item_ids"),Retained); PutIds(Payload,TEXT("lost_item_ids"),Lost);
+    PutIds(Payload,TEXT("retained_item_ids"),Retained);
+    return true;
+}
+bool DeliverPhysicalCargo(IOGWorldStore& Store,const FOGEntityId& Shipment,const TSharedPtr<FJsonObject>& State,
+    const FOGEntityId& Recipient,const FOGEntityId& Receipt,int64 At,const TSharedPtr<FJsonObject>& Payload,FString& Error)
+{
+    TArray<FOGItemInstanceRecord> Items;
+    if (!ReadPhysicalCargo(Store,Shipment,State,At,Items,Error)) return false;
+    TArray<FOGEntityId> Delivered;
+    for (const auto& Item:Items)
+    {
+        TArray<FOGEntityId> Received;
+        if (!FOGPhysicalItemStack::Take(Store,Item,Recipient,1,Receipt,At,Received,Error,TEXT("last_transport_arrival"),{},Shipment)) return false;
+        Delivered.Append(Received);
+    }
+    PutIds(Payload,TEXT("delivered_item_ids"),Delivered); PutIds(State,TEXT("physical_item_ids"),{});
+    return true;
+}
 void PutCargo(const TSharedPtr<FJsonObject>& State,const TArray<FOGProjectResourceCost>& Cargo)
 {
     TArray<TSharedPtr<FJsonValue>> Rows;
@@ -155,7 +262,8 @@ bool RouteRequirements(IOGWorldStore& Store,const FOGLogisticsRouteRecord& Route
     }
     return Condition(Store,Plan.RequirementsJson,Context,Allowed,Error);
 }
-bool CargoLoad(const FOGTransportPlan& Plan,const TArray<FOGProjectResourceCost>& Cargo,int64 Headcount,
+bool CargoLoad(IOGWorldStore& Store,const FOGTransportPlan& Plan,const TArray<FOGProjectResourceCost>& Cargo,
+    const TSharedPtr<FJsonObject>& State,int64 Headcount,
     FOGLargeNumber& Out,FString& Error)
 {
     Out={};
@@ -166,6 +274,18 @@ bool CargoLoad(const FOGTransportPlan& Plan,const TArray<FOGProjectResourceCost>
         FOGLargeNumber Value,Sum;
         if (!FOGLargeNumber::TryMultiplyByInt64Exact(Load->LoadPerUnit,Item.Amount,Value) || !FOGLargeNumber::TryAccumulate(Out,Value,Sum))
         { Error=TEXT("Transport load cannot be represented exactly."); return false; }
+        Out=MoveTemp(Sum);
+    }
+    TArray<FOGEntityId> Objects;
+    if (!PhysicalIds(State,Objects,Error)) return false;
+    for (const auto& Id:Objects)
+    {
+        bool Found=false; FOGItemInstanceRecord Item;
+        if (!Store.TryReadItemInstance(Id,Found,Item,Error) || !Found) return false;
+        const auto* Load=Plan.ObjectLoads.FindByPredicate([&](const auto& Row){return Row.ObjectId==Item.DefinitionId;});
+        FOGLargeNumber Sum;
+        if (!Load || !FOGLargeNumber::TryAccumulate(Out,Load->LoadPerUnit,Sum))
+        { Error=TEXT("The authored mechanism cannot carry this physical object with an exact load."); return false; }
         Out=MoveTemp(Sum);
     }
     if (Headcount>0)
@@ -281,7 +401,7 @@ bool EnterLeg(IOGWorldStore& Store,const FOGEntityId& Shipment,const TSharedPtr<
     }
     FOGLargeNumber Load;
     bool CapacityAvailable=false;
-    if (!CargoLoad(Definition->Plan,Cargo,Headcount,Load,Error) ||
+    if (!CargoLoad(Store,Definition->Plan,Cargo,State,Headcount,Load,Error) ||
         !ReserveCapacity(Store,Route,Definition->Plan,Id(State,TEXT("provider_id")),Shipment,Load,At,CapacityAvailable,Error)) return false;
     if (!CapacityAvailable) return Wait(TEXT("Route carrying capacity is committed to other journeys."));
     TMap<FOGContentId,int64> Costs;
@@ -390,6 +510,10 @@ bool SelectTransportOutcome(IOGWorldStore& Store,const TSharedPtr<FJsonObject>& 
     if (!RouteRequirements(Store,Route,Plan,Context,Accessible,Error)) return false;
     bool DestinationPresent=false;
     if (!StockpileAt(Store,Id(State,TEXT("destination_owner_id")),Id(State,TEXT("destination_id")),WorldTick,DestinationPresent,Error)) return false;
+    TArray<FOGEntityId> PhysicalItems;
+    if (!PhysicalIds(State,PhysicalItems,Error)) return false;
+    if (!PhysicalItems.IsEmpty() && !PhysicalStockAt(Store,Id(State,TEXT("destination_owner_id")),
+        Id(State,TEXT("destination_id")),WorldTick,DestinationPresent,Error)) return false;
     Accessible&=DestinationPresent;
     FOGLargeNumber PhysicalCapacity,Reserved;
     if (!ProviderCapacity(Store,Plan,Id(State,TEXT("provider_id")),WorldTick,PhysicalCapacity,Error) ||
@@ -487,7 +611,7 @@ bool FOGCivilizationLogisticsService::StartShipment(const FOGShipmentRequest& Re
 {
     OutShipmentId={}; OutDueWorldTick=INDEX_NONE; Error.Reset();
     if (!Request.OwnerId.IsValid() || !Request.DestinationOwnerId.IsValid() || !Request.ProviderId.IsValid() ||
-        Request.RouteIds.IsEmpty() || (Request.Cargo.IsEmpty() && !Request.MovingArmyId.IsValid()) || WorldTick<0 ||
+        Request.RouteIds.IsEmpty() || (Request.Cargo.IsEmpty() && Request.PhysicalCargo.IsEmpty() && !Request.MovingArmyId.IsValid()) || WorldTick<0 ||
         (Request.ReinforceArmyId.IsValid() && (!Request.MovingArmyId.IsValid() || Request.ReinforceArmyId==Request.MovingArmyId)))
     { Error=TEXT("Shipment requires actual endpoints, capability provider and cargo or military deployment."); return false; }
     if (!Store.BeginTransaction(Error)) return false;
@@ -506,6 +630,15 @@ bool FOGCivilizationLogisticsService::StartShipment(const FOGShipmentRequest& Re
             if (!Store.ListTerritoryClaimsByTerritory(SourceOwner,Claims,Error)) return false;
             for (const auto& Claim:Claims) if (Claim.RulerId==Request.OwnerId && Claim.ControlState==TEXT("controlled") && Claim.UpdatedWorldTick<=WorldTick) Allowed=true;
         }
+        if (!Allowed)
+        {
+            FOGProjectRecord Project;
+            if (!Store.TryReadProject(SourceOwner,Found,Project,Error)) return false;
+            Allowed=Found && Project.OwnerEntityId==Request.OwnerId &&
+                (Project.Status==EOGProjectStatus::Completed || Project.Status==EOGProjectStatus::Failed || Project.Status==EOGProjectStatus::Cancelled);
+        }
+        if (!Allowed && !FOGSovereigntyService(Store).CanCommandManifestation(Request.OwnerId,SourceOwner,
+            WorldTick,TEXT("resource_allocation"),Allowed,Error)) return false;
         if (!Allowed) { Error=TEXT("Resource shipment lacks actual control or delegated allocation of its source holding."); return false; }
     }
     FOGEntityId FirstOrigin,LastDestination; TSet<FOGEntityId> Used;
@@ -521,6 +654,9 @@ bool FOGCivilizationLogisticsService::StartShipment(const FOGShipmentRequest& Re
     bool SourcePresent=false,DestinationPresent=false;
     if (!StockpileAt(Store,SourceOwner,FirstOrigin,WorldTick,SourcePresent,Error) ||
         !StockpileAt(Store,Request.DestinationOwnerId,LastDestination,WorldTick,DestinationPresent,Error)) return false;
+    if (!Request.PhysicalCargo.IsEmpty() &&
+        (!PhysicalStockAt(Store,SourceOwner,FirstOrigin,WorldTick,SourcePresent,Error) ||
+         !PhysicalStockAt(Store,Request.DestinationOwnerId,LastDestination,WorldTick,DestinationPresent,Error))) return false;
     if (!SourcePresent || !DestinationPresent)
     { Error=TEXT("The transport network must actually connect its Core or territorial resource stockpiles."); return false; }
     if (Request.MovingArmyId.IsValid())
@@ -541,14 +677,42 @@ bool FOGCivilizationLogisticsService::StartShipment(const FOGShipmentRequest& Re
     Put(State,TEXT("destination_id"),LastDestination); PutIds(State,TEXT("route_ids"),Request.RouteIds);
     PutTick(State,TEXT("created_tick"),WorldTick); PutTick(State,TEXT("sequence"),0);
     PutCargo(State,Request.Cargo);
+    const FOGEntityId DepartureReceipt=FOGEntityId::NewId();
+    // The shipment is a real custody entity before a physical item can refer to it.
+    if (!Write(Store,Shipment,TEXT("logistics_shipment"),State,WorldTick,WorldTick,Error)) return false;
+    TArray<FOGEntityId> PhysicalItems;
+    TArray<TSharedPtr<FJsonValue>> PhysicalOrigins;
+    TSet<FOGEntityId> SelectedItems;
+    for (const auto& Selected:Request.PhysicalCargo)
+    {
+        bool Found=false; FOGItemInstanceRecord Item;
+        if (!Selected.ItemId.IsValid() || Selected.Units<=0 || SelectedItems.Contains(Selected.ItemId) ||
+            !Store.TryReadItemInstance(Selected.ItemId,Found,Item,Error) || !Found || Item.OwnerEntityId!=SourceOwner)
+        { if (Error.IsEmpty()) Error=TEXT("Physical shipment cargo requires distinct available goods belonging to its actual source."); return false; }
+        SelectedItems.Add(Selected.ItemId);
+        TArray<FOGEntityId> Received;
+        if (!FOGPhysicalItemStack::Take(Store,Item,Shipment,Selected.Units,DepartureReceipt,WorldTick,Received,Error,
+            TEXT("last_transport_departure"))) return false;
+        PhysicalItems.Append(Received);
+        auto Origin=MakeShared<FJsonObject>(); Put(Origin,TEXT("source_item_id"),Item.ItemId);
+        Put(Origin,TEXT("legal_source_owner_id"),SourceOwner); PutTick(Origin,TEXT("units"),Selected.Units);
+        PutIds(Origin,TEXT("escrow_item_ids"),Received); PhysicalOrigins.Add(MakeShared<FJsonValueObject>(Origin));
+    }
+    PutIds(State,TEXT("physical_item_ids"),PhysicalItems);
+    State->SetArrayField(TEXT("physical_cargo_origins"),PhysicalOrigins);
     if (!Consume(Store,SourceOwner,Request.Cargo,WorldTick,Error) ||
         !EnterLeg(Store,Shipment,State,0,WorldTick,OutDueWorldTick,Error) ||
         !Write(Store,Shipment,TEXT("logistics_shipment"),State,WorldTick,WorldTick,Error)) return false;
     auto Payload=MakeShared<FJsonObject>(); Put(Payload,TEXT("shipment_id"),Shipment); PutCargo(Payload,Request.Cargo);
     Put(Payload,TEXT("origin_id"),FirstOrigin); Put(Payload,TEXT("destination_id"),LastDestination);
     Put(Payload,TEXT("moving_army_id"),Request.MovingArmyId);
-    FOGEntityId EventId;
-    if (!Emit(Store,TEXT("logistics.departed"),Shipment,WorldTick,Payload,{Request.OwnerId,FirstOrigin,LastDestination},EventId,Error) ||
+    PutIds(Payload,TEXT("physical_item_ids"),PhysicalItems); Payload->SetArrayField(TEXT("physical_cargo_origins"),PhysicalOrigins);
+    Put(Payload,TEXT("source_owner_id"),SourceOwner); Put(Payload,TEXT("destination_owner_id"),Request.DestinationOwnerId);
+    FOGWorldEvent Departure; Departure.EventId=DepartureReceipt; Departure.EventType=TEXT("logistics.departed");
+    Departure.PrimaryEntity=Shipment; Departure.WorldTick=WorldTick; Departure.bChronicleEligible=true;
+    Departure.PayloadJson=Json(Payload); Departure.RelatedEntities={Request.OwnerId,SourceOwner,Request.DestinationOwnerId,FirstOrigin,LastDestination};
+    for (const auto& Item:PhysicalItems) Departure.RelatedEntities.AddUnique(Item);
+    if (!Store.AppendWorldEvent(Departure,Error) ||
         !Store.CommitTransaction(Error)) return false;
     Committed=true; OutShipmentId=Shipment; return true;
 }
@@ -613,7 +777,7 @@ bool FOGCivilizationLogisticsService::DescribeShipmentConsequences(const FOGEnti
         if (ArmyId.IsValid())
         { FOGArmyRecord Army; if (!Store.TryReadArmy(ArmyId,Found,Army,Error) || !Found) return false; Headcount=Army.Headcount; Allowed&=Army.LocationId==Route.OriginLocationId; }
         FOGLargeNumber Load;
-        if (!CargoLoad(Plan,Cargo,Headcount,Load,Error) ||
+        if (!CargoLoad(Store,Plan,Cargo,State,Headcount,Load,Error) ||
             !ReserveCapacity(Store,Route,Plan,Id(State,TEXT("provider_id")),ShipmentId,Load,WorldTick,Capacity,Error)) return false;
         if (Allowed && Resources && Capacity && Plan.DepartureCosts.ContainsByPredicate([](const auto& Cost){return Cost.Amount>0;}))
             Scopes.Add(Id(State,TEXT("owner_id")));
@@ -629,6 +793,13 @@ bool FOGCivilizationLogisticsService::DescribeShipmentConsequences(const FOGEnti
     if (Cargo.ContainsByPredicate([&](const auto& Item)
         {return Fraction(Item.Amount,Selected->CargoLossBps)>0 || (Item.Amount>0 && (Selected->Outcome==TEXT("lost") || Selected->Outcome==TEXT("captured")));}))
         Scopes.Add(Id(State,TEXT("owner_id")));
+    TArray<FOGItemInstanceRecord> Objects;
+    if (!ReadPhysicalCargo(Store,ShipmentId,State,WorldTick,Objects,Error)) return false;
+    TMap<FOGContentId,int64> ObjectCounts;
+    for (const auto& Item:Objects) ++ObjectCounts.FindOrAdd(Item.DefinitionId);
+    for (const auto& Count:ObjectCounts)
+        if (Fraction(Count.Value,Selected->CargoLossBps)>0 || Selected->Outcome==TEXT("lost") || Selected->Outcome==TEXT("captured"))
+            Scopes.Add(Id(State,TEXT("owner_id")));
     const auto ArmyId=Id(State,TEXT("moving_army_id"));
     if (ArmyId.IsValid())
     {
@@ -743,8 +914,14 @@ bool FOGCivilizationLogisticsService::AdvanceShipment(const FOGEntityId& Shipmen
     auto Payload=MakeShared<FJsonObject>(); Put(Payload,TEXT("shipment_id"),ShipmentId); Put(Payload,TEXT("route_id"),Route.RouteId);
     PutTick(Payload,TEXT("sequence"),Sequence); Payload->SetStringField(TEXT("outcome"),Selected->Outcome.ToString());
     Payload->SetBoolField(TEXT("offline"),bOffline); PutCargo(Payload,Cargo);
+    const FOGEntityId ResolutionReceipt=FOGEntityId::NewId();
+    TArray<FOGEntityId> PhysicalBefore;
+    if (!PhysicalIds(State,PhysicalBefore,Error)) return false;
+    PutIds(Payload,TEXT("physical_item_ids_before"),PhysicalBefore);
     TArray<TSharedPtr<FJsonValue>> Losses;
     bool EffectsApplied=false;
+    if (!ResolvePhysicalCargo(Store,ShipmentId,State,*Selected,ResolutionReceipt,WorldTick,Payload,EffectsApplied,Error)) return false;
+    EffectsApplied|=!PhysicalBefore.IsEmpty() && Selected->Outcome==TEXT("captured");
     for (auto& Item:Cargo)
     {
         const int64 Lost=Fraction(Item.Amount,Selected->CargoLossBps); Item.Amount-=Lost;
@@ -778,7 +955,7 @@ bool FOGCivilizationLogisticsService::AdvanceShipment(const FOGEntityId& Shipmen
         RemainingHeadcount=Remaining.Headcount;
     }
     FOGLargeNumber RemainingLoad;
-    if (!CargoLoad(Plan,Cargo,RemainingHeadcount,RemainingLoad,Error)) return false;
+    if (!CargoLoad(Store,Plan,Cargo,State,RemainingHeadcount,RemainingLoad,Error)) return false;
     State->SetStringField(TEXT("reserved_load"),RemainingLoad.ToExactString());
     if (Selected->Outcome==TEXT("delayed") || Selected->Outcome==TEXT("interrupted"))
     {
@@ -799,6 +976,8 @@ bool FOGCivilizationLogisticsService::AdvanceShipment(const FOGEntityId& Shipmen
         if (Final)
         {
             for (const auto& Item:Cargo) if (!Credit(Store,Id(State,TEXT("destination_owner_id")),Item.ResourceId,Item.Amount,WorldTick,Error)) return false;
+            if (!DeliverPhysicalCargo(Store,ShipmentId,State,Id(State,TEXT("destination_owner_id")),ResolutionReceipt,WorldTick,Payload,Error)) return false;
+            PutCargo(State,{});
             State->SetStringField(TEXT("status"),TEXT("delivered")); PutTick(State,TEXT("next_due_tick"),INDEX_NONE);
             State->SetStringField(TEXT("reserved_load"),TEXT("0")); Put(State,TEXT("location_id"),Route.DestinationLocationId);
         }
@@ -824,12 +1003,40 @@ bool FOGCivilizationLogisticsService::AdvanceShipment(const FOGEntityId& Shipmen
     else
     {
         FOGEntityId Recipient;
-        const bool ReturnedToOrigin=Selected->Outcome==TEXT("returned") && Route.OriginLocationId==Id(State,TEXT("origin_id"));
+        bool ReturnedToOrigin=Selected->Outcome==TEXT("returned") && Route.OriginLocationId==Id(State,TEXT("origin_id"));
+        TArray<FOGEntityId> PhysicalRemaining;
+        if (!PhysicalIds(State,PhysicalRemaining,Error)) return false;
+        if (ReturnedToOrigin && !PhysicalRemaining.IsEmpty())
+        {
+            bool Present=false;
+            if (!PhysicalStockAt(Store,Id(State,TEXT("source_owner_id")),Route.OriginLocationId,WorldTick,Present,Error)) return false;
+            ReturnedToOrigin=Present;
+        }
         if (ReturnedToOrigin) Recipient=Id(State,TEXT("source_owner_id"));
         if (Selected->Outcome==TEXT("captured")) Recipient=FOGStrategicRuleExecution::ResolveEntity(Selected->CaptureOwnerBinding.ToString(),Context);
         if (Selected->Outcome==TEXT("captured") && !Recipient.IsValid())
         { Error=TEXT("Captured cargo has no actual canonical captor."); return false; }
         if (Recipient.IsValid()) for (const auto& Item:Cargo) if (!Credit(Store,Recipient,Item.ResourceId,Item.Amount,WorldTick,Error)) return false;
+        if (Recipient.IsValid())
+        {
+            FOGEntityId PhysicalRecipient=Recipient;
+            if (Selected->Outcome==TEXT("captured") && !PhysicalRemaining.IsEmpty())
+            {
+                bool Present=false;
+                if (!PhysicalStockAt(Store,Recipient,Route.OriginLocationId,WorldTick,Present,Error)) return false;
+                if (!Present && !PhysicalStockAt(Store,Recipient,Route.DestinationLocationId,WorldTick,Present,Error)) return false;
+                if (!Present)
+                {
+                    // Property is held by the actual intercepting force, not teleported into its distant ruler's pocket.
+                    PhysicalRecipient=Context.Bindings.FindRef(TEXT("interceptor"));
+                    if (!PhysicalRecipient.IsValid())
+                    { Error=TEXT("Captured physical goods require an actual intercepting custodian."); return false; }
+                }
+                Put(Payload,TEXT("physical_recipient_id"),PhysicalRecipient);
+            }
+            if (!DeliverPhysicalCargo(Store,ShipmentId,State,PhysicalRecipient,ResolutionReceipt,WorldTick,Payload,Error)) return false;
+            PutCargo(State,{});
+        }
         if (Selected->Outcome==TEXT("returned") && !TransferArmy(Store,MovingArmy,Route.OriginLocationId,{},WorldTick,Error)) return false;
         State->SetStringField(TEXT("status"),Selected->Outcome==TEXT("returned") && !ReturnedToOrigin ? TEXT("returned_to_waypoint") : Selected->Outcome.ToString());
         PutTick(State,TEXT("next_due_tick"),INDEX_NONE);
@@ -841,10 +1048,13 @@ bool FOGCivilizationLogisticsService::AdvanceShipment(const FOGEntityId& Shipmen
     PutTick(State,TEXT("sequence"),Sequence+1);
     Payload->SetBoolField(TEXT("effects_applied"),EffectsApplied);
     OutOutcomeJson=Json(Payload); State->SetStringField(TEXT("last_outcome_json"),OutOutcomeJson);
-    FOGEntityId EventId;
     TArray<FOGEntityId> Related={Route.RouteId,Id(State,TEXT("owner_id")),Route.OriginLocationId,Route.DestinationLocationId};
     if (MovingArmy.IsValid()) Related.Add(MovingArmy);
-    if (!Emit(Store,TEXT("logistics.resolved"),ShipmentId,WorldTick,Payload,Related,EventId,Error) ||
+    for (const auto& Item:PhysicalBefore) Related.AddUnique(Item);
+    FOGWorldEvent Event; Event.EventId=ResolutionReceipt; Event.EventType=TEXT("logistics.resolved");
+    Event.PrimaryEntity=ShipmentId; Event.WorldTick=WorldTick; Event.bChronicleEligible=true;
+    Event.RelatedEntities=MoveTemp(Related); Event.PayloadJson=OutOutcomeJson;
+    if (!Store.AppendWorldEvent(Event,Error) ||
         !Write(Store,ShipmentId,TEXT("logistics_shipment"),State,Created,WorldTick,Error) || !Store.CommitTransaction(Error)) return false;
     Committed=true; return true;
 }
@@ -877,6 +1087,9 @@ bool FOGCivilizationLogisticsService::RerouteShipment(const FOGEntityId& Shipmen
     }
     bool DestinationPresent=false;
     if (!StockpileAt(Store,DestinationOwner,Last,WorldTick,DestinationPresent,Error)) return false;
+    TArray<FOGEntityId> PhysicalItems;
+    if (!PhysicalIds(State,PhysicalItems,Error)) return false;
+    if (!PhysicalItems.IsEmpty() && !PhysicalStockAt(Store,DestinationOwner,Last,WorldTick,DestinationPresent,Error)) return false;
     if (!DestinationPresent) { Error=TEXT("The new destination stockpile is not reached by this network."); return false; }
     const auto ArmyId=Id(State,TEXT("moving_army_id"));
     if (ArmyId.IsValid())

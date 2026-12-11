@@ -10,6 +10,7 @@ class APawn;
 class ULevel;
 class ULevelStreamingDynamic;
 class UOGGameCoreSubsystem;
+class UOGWorldSimulationReceiver;
 
 /** Presentation residency for a canonical location, never World simulation
  * or travel authority. Holds the verified package closure until its level
@@ -23,6 +24,9 @@ public:
     void Deinitialize() override;
     /** false includes pending level streaming; caller stays in Ruler Mode. */
     bool PrepareForRuler(const FOGEntityId& Ruler,bool& bHandled,FString& Error);
+    /** Prepare the actual possessed body's canonical destination without changing
+     * the Ruler's separate presence or placing a body outside its Location frame. */
+    bool PrepareForControlledBody(UOGWorldSimulationReceiver* Receiver,bool& bHandled,FString& Error);
     bool HasAdmittedRegion(const UWorld* World) const;
     bool IsRegionReady(const UWorld* World) const;
     /** Generic providers must not independently authorize our managed level, even during retirement. */
@@ -32,11 +36,14 @@ public:
     bool OwnsReadyActor(const AActor* Actor, const FOGEntityId& ExpectedLocation) const;
     bool ReleaseRegion(FString& Error);
 private:
+    friend class UOGWorldSimulationReceiver;
+    bool PrepareForBodyPresence(UOGWorldSimulationReceiver* Receiver,const FOGEntityId& Entity,
+        bool& bHandled,FString& Error);
     UPROPERTY(Transient)
     TObjectPtr<ULevelStreamingDynamic> StreamingLevel;
     TWeakObjectPtr<UWorld> StreamingWorld;
     TWeakObjectPtr<UOGGameCoreSubsystem> Core;
-    FOGEntityId OwnerId,LocationId;
+    FOGEntityId OwnerId,LocationId,PresenceEntityId;
     FOGContentId PackageId,DirectorFirstReleaseId;
     FSoftObjectPath LevelPath;
     FGuid Lease;
@@ -50,5 +57,7 @@ private:
     TWeakObjectPtr<APawn> AppliedEntryPawn;
     int64 AppliedPresenceTick=-1;
     FVector AppliedPresencePosition=FVector::ZeroVector;
+    bool PrepareForPresence(const FOGEntityId& Ruler,const FOGEntityId& Entity,
+        bool bPlaceEntry,bool& bHandled,FString& Error);
     void OnCanonicalRuntimeReleasing();
 };

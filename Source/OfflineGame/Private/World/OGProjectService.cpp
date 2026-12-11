@@ -18,6 +18,7 @@
 #include "World/OGSovereigntyService.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "World/OGGatheringDispatch.h"
+#include "World/OGPhysicalItemStack.h"
 
 namespace
 {
@@ -1300,6 +1301,16 @@ bool FOGProjectService::RefreshProjectInternal(const FOGEntityId& ProjectId, int
         OutError = TEXT("Project does not exist.");
         return Rollback();
     }
+    TSharedPtr<FJsonObject> ExecutionRoot;
+    if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Project.PayloadJson),ExecutionRoot) && ExecutionRoot &&
+        ExecutionRoot->HasTypedField<EJson::Object>(TEXT("object_action_execution")))
+    {
+        // Production completion requires its real recipe, escrow and authored outcome.
+        // A generic lazy Project read never manufactures those consequences.
+        OutProject=Project;
+        if (!Store.CommitTransaction(OutError)) return Rollback();
+        return true;
+    }
     bool bRequired = false;
     if (!bOwnsExecution && !Store.RequiresOwnedProjectExecution(Project, bRequired, OutError)) return Rollback();
     if (bRequired)
@@ -1523,6 +1534,10 @@ bool FOGProjectService::IsAssigneeCommitted(IOGWorldStore& Store, const FOGEntit
         for (const auto& Assignment : Assignments)
         {
             if (Assignment.AssigneeEntityId != Assignee || !IsActiveAssignment(Assignment)) continue;
+            TSharedPtr<FJsonObject> Payload;
+            if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Project.PayloadJson),Payload) && Payload &&
+                Payload->HasTypedField<EJson::Object>(TEXT("object_action_execution")))
+            { bCommitted=true; return true; }
             for (const auto& Phase : Phases)
             {
                 if ((Phase.Status != TEXT("active") && Phase.Status != TEXT("planned")) ||
@@ -1711,6 +1726,18 @@ bool FOGProjectService::AssignProjectRole(
         OutError =
             TEXT("Project assignment requires an existing Project.");
         return false;
+    }
+
+    if (IsActiveAssignment(Assignment))
+    {
+        FOGItemInstanceRecord Item;
+        if (!Store.TryReadItemInstance(Assignment.AssigneeEntityId,bFound,Item,OutError)) return false;
+        if (bFound)
+        {
+            bool Available=false; FString Reason;
+            if (!FOGPhysicalItemStack::ReadCustodyAvailability(Store,Item,Available,Reason,OutError,Project.ProjectId)) return false;
+            if (!Available) { OutError=MoveTemp(Reason); return false; }
+        }
     }
 
     return Store.UpsertProjectAssignment(

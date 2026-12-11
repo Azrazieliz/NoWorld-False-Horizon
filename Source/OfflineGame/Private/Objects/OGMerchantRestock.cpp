@@ -6,6 +6,7 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "World/OGPhysicalItemStack.h"
+#include "World/OGCivilizationLogisticsService.h"
 
 namespace
 {
@@ -141,7 +142,6 @@ bool FOGObjectActionService::RestockOffers(const UOGObjectOfferDefinition& Profi
         MerchantState.Contains(TEXT("\"diagnosticFixture\"")))
     { if (Error.IsEmpty()) Error=TEXT("The actual production merchant is unavailable."); return Rollback(); }
 
-    TMap<FOGEntityId,FOGLargeNumber> UsedRouteLoad;
     for (const auto& Rule:Profile.RestockRules)
     {
         const auto& Offer=*Profile.Offers.FindByPredicate([&](const auto& Row){return Row.ActionId==Rule.OfferActionId;});
@@ -155,103 +155,104 @@ bool FOGObjectActionService::RestockOffers(const UOGObjectOfferDefinition& Profi
         int64 Last=-1;
         if (!ReadDeliveryTick(Store,StateId,Merchant,Rule.RestockId,Last,Error)) return Rollback();
         if (Last>=0 && (Tick<Last || Tick-Last<Rule.DeliveryIntervalTicks)) continue;
+        FString Saved; FName SavedKind; int64 SavedRevision=0;
+        if (!Store.TryReadEntity(StateId,Found,SavedKind,Saved,SavedRevision,Error)) return Rollback();
+        if (Found)
+        {
+            TSharedPtr<FJsonObject> Previous; FString ShipmentText; FGuid ShipmentGuid;
+            if (!Parse(Saved,Previous)) return Rollback();
+            if (Previous->TryGetStringField(TEXT("shipment_id"),ShipmentText) && FGuid::Parse(ShipmentText,ShipmentGuid))
+            {
+                FName ShipmentKind; FString ShipmentJson; int64 ShipmentRevision=0;
+                if (!Store.TryReadEntity(FOGEntityId(ShipmentGuid),Found,ShipmentKind,ShipmentJson,ShipmentRevision,Error)) return Rollback();
+                TSharedPtr<FJsonObject> Shipment;
+                if (!Found || ShipmentKind!=TEXT("logistics_shipment") || !Parse(ShipmentJson,Shipment))
+                { Error=TEXT("The merchant's actual replenishment shipment is missing."); return Rollback(); }
+                const FString Status=Shipment->GetStringField(TEXT("status"));
+                if (Status!=TEXT("delivered") && Status!=TEXT("returned") && Status!=TEXT("lost") && Status!=TEXT("captured")) continue;
+            }
+        }
         bool Eligible=false;
         if (!EligibleSupplier(Store,Rule,Eligible,Error)) return Rollback();
         if (!Eligible) continue;
         FOGLogisticsRouteRecord Route;
         if (!Store.TryReadLogisticsRoute(Rule.RouteId,Found,Route,Error)) return Rollback();
-        if (!Found || Route.LatestKnownWorldTick > Tick || Route.Status!=TEXT("open") || Route.Capacity.GetSign()<=0) continue;
+        if (!Found || Route.LatestKnownWorldTick>Tick || Route.Status!=TEXT("open") || Route.Capacity.GetSign()<=0) continue;
+        const auto* Mechanism=Cast<UOGTransportDefinition>(Library->Resolve(TEXT("world.transport"),Route.TransportCapabilityId));
+        if (!Mechanism || !Mechanism->ValidateDefinition(Error)) return Rollback();
+        const auto* Load=Mechanism->Plan.ObjectLoads.FindByPredicate([&](const auto& Row){return Row.ObjectId==Rule.ObjectId;});
+        if (!Load || FOGLargeNumber::Compare(Load->LoadPerUnit,Rule.RouteLoadPerItem)!=0)
+        { Error=TEXT("Merchant replenishment requires the installed route's exact physical object load rule."); return Rollback(); }
         bool AtOrigin=false,AtDestination=false;
         if (!ReadAnchoredAt(Store,Rule.SupplierId,Route.OriginLocationId,Tick,AtOrigin,Error) ||
             !ReadAnchoredAt(Store,Merchant,Route.DestinationLocationId,Tick,AtDestination,Error)) return Rollback();
         if (!AtOrigin || !AtDestination) continue;
-
         TArray<FOGItemInstanceRecord> Stock;
         if (!Store.ListItemInstancesByOwner(Merchant,Stock,Error)) return Rollback();
-        int32 OnHand=0;
-        bool bCurrentStockProven=true;
+        int32 OnHand=0; bool CurrentStockProven=true;
         for (const auto& Item:Stock)
         {
             if (Item.OwnerEntityId!=Merchant || !Matches(Item,Rule)) continue;
-            bool bAvailable=false;
-            if (!FOGPhysicalItemStack::ReadAvailableAt(Item,Tick,bAvailable,Error)) return Rollback();
-            // This later saved custody is not proof the merchant had no
-            // stock earlier; don't convert ambiguity into a real delivery.
-            if (!bAvailable) { bCurrentStockProven=false; break; }
-            // Equipped property is not saleable stock, as in the actual exchange.
-            bool Equipped=false; FOGEquipmentBindingRecord Binding;
-            if (!Store.TryReadEquipmentBindingByItem(Item.ItemId,Equipped,Binding,Error)) return Rollback();
+            bool Available=false,Equipped=false; FOGEquipmentBindingRecord Binding;
+            if (!FOGPhysicalItemStack::ReadAvailableAt(Item,Tick,Available,Error) ||
+                !Store.TryReadEquipmentBindingByItem(Item.ItemId,Equipped,Binding,Error)) return Rollback();
+            if (!Available) { CurrentStockProven=false; break; }
             if (Equipped) continue;
             FOGContainerContentRecord Placement;
             if (!FOGPhysicalItemStack::Read(Store,Item,Placement,Error)) return Rollback();
-            // The authored stock target is an int32 unit count, while a saved stack can be much larger.
             OnHand+=static_cast<int32>(FMath::Min<int64>(Placement.Amount,Rule.MaximumOnHand-OnHand));
             if (OnHand==Rule.MaximumOnHand) break;
         }
-        if (!bCurrentStockProven) continue;
+        if (!CurrentStockProven) continue;
         const int32 Limit=FMath::Min(Rule.MaximumPerDelivery,Rule.MaximumOnHand-OnHand);
         if (Limit<=0) continue;
-
         TArray<FOGItemInstanceRecord> Supply;
         if (!Store.ListItemInstancesByOwner(Rule.SupplierId,Supply,Error)) return Rollback();
         Supply.Sort([](const auto& A,const auto& B){return A.ItemId.ToString()<B.ItemId.ToString();});
-        const FOGEntityId DeliveryId=FOGEntityId::NewId();
-        TArray<TSharedPtr<FJsonValue>> Moved;
-        TArray<FOGEntityId> Related={Rule.SupplierId,Rule.RouteId};
-        auto& RouteLoad=UsedRouteLoad.FindOrAdd(Rule.RouteId);
+        FOGShipmentRequest Request; Request.OwnerId=Rule.SupplierId; Request.DestinationOwnerId=Merchant;
+        Request.ProviderId=Rule.TransportProviderId.IsValid()?Rule.TransportProviderId:Rule.SupplierId;
+        Request.RouteIds={Rule.RouteId}; int32 Selected=0; FOGLargeNumber ReservedLoad;
         for (const auto& Item:Supply)
         {
-            if (Moved.Num()>=Limit) break;
+            if (Selected>=Limit) break;
             if (Item.OwnerEntityId!=Rule.SupplierId || !Matches(Item,Rule)) continue;
-            bool bAvailable=false;
-            if (!FOGPhysicalItemStack::ReadAvailableAt(Item,Tick,bAvailable,Error)) return Rollback();
-            if (!bAvailable) continue;
-            bool Equipped=false; FOGEquipmentBindingRecord Binding;
-            if (!Store.TryReadEquipmentBindingByItem(Item.ItemId,Equipped,Binding,Error)) return Rollback();
-            if (Equipped) continue;
+            bool Available=false,Equipped=false; FOGEquipmentBindingRecord Binding;
+            if (!FOGPhysicalItemStack::ReadAvailableAt(Item,Tick,Available,Error) ||
+                !Store.TryReadEquipmentBindingByItem(Item.ItemId,Equipped,Binding,Error)) return Rollback();
+            if (!Available || Equipped) continue;
             FOGContainerContentRecord Placement;
             if (!FOGPhysicalItemStack::Read(Store,Item,Placement,Error)) return Rollback();
-            const auto Available=FMath::Min<int64>(Placement.Amount,Limit-Moved.Num());
-            auto Load=RouteLoad;
             int32 Units=0;
-            while (Units<Available)
+            const int64 AvailableUnits=FMath::Min<int64>(Placement.Amount,Limit-Selected);
+            while (Units<AvailableUnits)
             {
-                // A rounded projection can silently lose a smaller shipment
-                // after a larger one has filled the same exact route.
-                FOGLargeNumber NextLoad;
-                if (!FOGLargeNumber::TryAccumulate(Load,Rule.RouteLoadPerItem,NextLoad))
-                { Error=TEXT("Cannot accumulate exact merchant delivery load."); return Rollback(); }
-                if (FOGLargeNumber::Compare(NextLoad,Route.Capacity)>0) break;
-                Load=NextLoad;
-                ++Units;
+                FOGLargeNumber Next;
+                if (!FOGLargeNumber::TryAccumulate(ReservedLoad,Load->LoadPerUnit,Next)) return Rollback();
+                if (FOGLargeNumber::Compare(Next,Route.Capacity)>0) break;
+                ReservedLoad=MoveTemp(Next); ++Units;
             }
-            if (Units==0) break;
-            TArray<FOGEntityId> Received;
-            if (!FOGPhysicalItemStack::Take(Store,Item,Merchant,Units,DeliveryId,Tick,Received,Error,
-                TEXT("last_merchant_delivery"))) return Rollback();
-            RouteLoad=Load;
-            for (const auto& Id:Received)
-            {
-                Related.Add(Id);
-                Moved.Add(MakeShared<FJsonValueString>(Id.ToString()));
-            }
+            if (Units>0) { FOGShipmentPhysicalCargo Cargo; Cargo.ItemId=Item.ItemId; Cargo.Units=Units; Request.PhysicalCargo.Add(Cargo); Selected+=Units; }
         }
-        if (Moved.IsEmpty()) continue;
-
-        auto Receipt=MakeShared<FJsonObject>();
+        if (Request.PhysicalCargo.IsEmpty()) continue;
+        FOGEntityId Shipment; int64 Due=0; FString Unavailable;
+        // Capacity, fuel and capability are rechecked by the actual shipment service in its savepoint.
+        if (!FOGCivilizationLogisticsService(Store).StartShipment(Request,Tick,Shipment,Due,Unavailable)) continue;
+        const auto DeliveryId=FOGEntityId::NewId(); auto Receipt=MakeShared<FJsonObject>();
         Receipt->SetStringField(TEXT("delivery_event_id"),DeliveryId.ToString());
         Receipt->SetStringField(TEXT("merchant_id"),Merchant.ToString());
         Receipt->SetStringField(TEXT("supplier_id"),Rule.SupplierId.ToString());
         Receipt->SetStringField(TEXT("restock_id"),Rule.RestockId.ToString());
         Receipt->SetStringField(TEXT("offer_id"),Rule.OfferActionId.ToString());
         Receipt->SetStringField(TEXT("route_id"),Rule.RouteId.ToString());
+        Receipt->SetStringField(TEXT("shipment_id"),Shipment.ToString());
+        Receipt->SetStringField(TEXT("state"),TEXT("dispatched"));
         Receipt->SetStringField(TEXT("last_delivery_tick_exact"),LexToString(Tick));
-        Receipt->SetArrayField(TEXT("item_ids"),MoveTemp(Moved));
+        Receipt->SetStringField(TEXT("expected_arrival_tick_exact"),LexToString(Due));
+        Receipt->SetStringField(TEXT("physical_units_exact"),LexToString(Selected));
         FOGWorldEvent Event; Event.EventId=DeliveryId; Event.EventType=DeliveryEventKind;
-        Event.WorldTick=Tick; Event.PrimaryEntity=Merchant; Event.RelatedEntities=MoveTemp(Related); Event.bChronicleEligible=true;
+        Event.WorldTick=Tick; Event.PrimaryEntity=Merchant; Event.RelatedEntities={Rule.SupplierId,Rule.RouteId,Shipment}; Event.bChronicleEligible=true;
         if (!FJsonSerializer::Serialize(Receipt,TJsonWriterFactory<>::Create(&Event.PayloadJson)) ||
-            !Store.UpsertEntity(StateId,DeliveryStateKind,Tick,Event.PayloadJson,Error) ||
-            !Store.AppendWorldEvent(Event,Error)) return Rollback();
+            !Store.UpsertEntity(StateId,DeliveryStateKind,Tick,Event.PayloadJson,Error) || !Store.AppendWorldEvent(Event,Error)) return Rollback();
     }
     if (!Store.CommitTransaction(Error)) return Rollback();
     return true;

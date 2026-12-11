@@ -1,4 +1,5 @@
 #include "World/OGPhysicalItemStack.h"
+#include "Objects/OGObjectActionService.h"
 
 #include "Dom/JsonObject.h"
 #include "Misc/LexFromString.h"
@@ -81,9 +82,61 @@ bool FOGPhysicalItemStack::ReadAvailableAt(
     return true;
 }
 
+bool FOGPhysicalItemStack::ReadCustodyAvailability(const IOGWorldStore& Store,const FOGItemInstanceRecord& Item,
+    bool& bAvailable,FString& Reason,FString& Error,const FOGEntityId& ExecutingProject,const FOGEntityId& ExecutingShipment)
+{
+    bAvailable=false; Reason.Reset();
+    if (!Item.OwnerEntityId.IsValid()) { Reason=TEXT("The physical item has been consumed or has no current custodian."); return true; }
+    bool Reserved=false;
+    if (!FOGObjectActionService::ReadWorkReservation(Store,Item.ItemId,ExecutingProject,Reserved,Error)) return false;
+    if (Reserved) { Reason=TEXT("The physical item is retained by an active production Project."); return true; }
+    bool Found=false; FName Kind; FString State; int64 Revision=0;
+    if (!Store.TryReadEntity(Item.OwnerEntityId,Found,Kind,State,Revision,Error)) return false;
+    if (!Found) { Reason=TEXT("The physical item's canonical custodian is unavailable."); return true; }
+    if (Kind==TEXT("object_work_escrow"))
+    {
+        TSharedPtr<FJsonObject> Escrow; FString ProjectText;
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(State),Escrow) || !Escrow ||
+            !Escrow->TryGetStringField(TEXT("project_id"),ProjectText))
+        { Error=TEXT("The physical production escrow has no exact Project provenance."); return false; }
+        if (!ExecutingProject.IsValid() || ProjectText!=ExecutingProject.ToString())
+        { Reason=TEXT("The physical item is held by its production Project."); return true; }
+        FOGProjectRecord Project; TSharedPtr<FJsonObject> Root; const TSharedPtr<FJsonObject>* Work=nullptr;
+        if (!Store.TryReadProject(ExecutingProject,Found,Project,Error)) return false;
+        if (!Found || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Project.PayloadJson),Root) || !Root ||
+            !Root->TryGetObjectField(TEXT("object_action_execution"),Work))
+        { Error=TEXT("Physical escrow release requires its actual object-production Project."); return false; }
+        const TArray<TSharedPtr<FJsonValue>>* Items=nullptr;
+        if (!(*Work)->TryGetArrayField(TEXT("escrow_items"),Items))
+        { Error=TEXT("The production Project has no retained physical escrow ledger."); return false; }
+        for (const auto& Value:*Items)
+        {
+            const auto Row=Value->AsObject(); FString ItemId,EscrowId;
+            if (Row && Row->TryGetStringField(TEXT("item_id"),ItemId) && ItemId==Item.ItemId.ToString() &&
+                Row->TryGetStringField(TEXT("escrow_id"),EscrowId) && EscrowId==Item.OwnerEntityId.ToString())
+            { bAvailable=true; return true; }
+        }
+        Reason=TEXT("The Project does not retain this physical escrow item."); return true;
+    }
+    if (Kind==TEXT("logistics_shipment"))
+    {
+        if (!ExecutingShipment.IsValid() || ExecutingShipment!=Item.OwnerEntityId)
+        { Reason=TEXT("The physical item is in the custody of its transport shipment."); return true; }
+        TSharedPtr<FJsonObject> Shipment; const TArray<TSharedPtr<FJsonValue>>* Items=nullptr;
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(State),Shipment) || !Shipment ||
+            !Shipment->TryGetArrayField(TEXT("physical_item_ids"),Items))
+        { Error=TEXT("Transport custody has no actual retained physical cargo ledger."); return false; }
+        for (const auto& Value:*Items)
+            if (Value->Type==EJson::String && Value->AsString()==Item.ItemId.ToString()) { bAvailable=true; return true; }
+        Reason=TEXT("The shipment does not retain this physical cargo item."); return true;
+    }
+    bAvailable=true; return true;
+}
+
 bool FOGPhysicalItemStack::Take(IOGWorldStore& Store, const FOGItemInstanceRecord& Item,
     const FOGEntityId& Recipient, int32 Units, const FOGEntityId& EventId, int64 Tick,
-    TArray<FOGEntityId>& Received, FString& Error, const TCHAR* TransferHistoryKey)
+    TArray<FOGEntityId>& Received, FString& Error, const TCHAR* TransferHistoryKey,const FOGEntityId& ExecutingProject,
+    const FOGEntityId& ExecutingShipment)
 {
     Received.Reset();
     if (!Store.IsWriteTransactionActive() || Units <= 0 || !EventId.IsValid() ||
@@ -103,6 +156,9 @@ bool FOGPhysicalItemStack::Take(IOGWorldStore& Store, const FOGItemInstanceRecor
         return false;
     }
     bool bAvailable = false;
+    FString CustodyReason;
+    if (!ReadCustodyAvailability(Store,Current,bAvailable,CustodyReason,Error,ExecutingProject,ExecutingShipment)) return false;
+    if (!bAvailable) { Error=MoveTemp(CustodyReason); return false; }
     if (!ReadAvailableAt(Current, Tick, bAvailable, Error)) return false;
     if (!bAvailable)
     {

@@ -1,5 +1,9 @@
 #include "World/OGTraversalFramework.h"
 #include "Characters/OGCharacterConstitution.h"
+#include "World/OGDomainPowerExecution.h"
+#include "Runtime/OGGameCoreSubsystem.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
 
 const FName FOGTraversalCapabilityIds::Sprint(TEXT("traversal.sprint"));
 const FName FOGTraversalCapabilityIds::Climb(TEXT("traversal.climb"));
@@ -48,9 +52,7 @@ void UOGTraversalCapabilityComponent::SetTraversalMode(EOGTraversalMode NewMode)
 bool UOGTraversalCapabilityComponent::HasCapability(FName CapabilityId) const
 {
     if (CapabilityId.IsNone()) return false;
-    if (!bCanonicalConstitutionRequired) return Capabilities.Contains(CapabilityId);
-    auto* Source=Constitution.Get();
-    return Source && Source->HasProjectedCapability(CapabilityId);
+    return GetEffectiveCapabilities().Contains(CapabilityId);
 }
 
 bool UOGTraversalCapabilityComponent::CanCommandMode(EOGTraversalMode Mode) const
@@ -64,7 +66,19 @@ TArray<FName> UOGTraversalCapabilityComponent::GetEffectiveCapabilities() const
 {
     if (!bCanonicalConstitutionRequired) return Capabilities;
     auto* Source=Constitution.Get();
-    return Source?Source->ReadCapabilities():TArray<FName>();
+    CapabilityReadError.Reset(); FOGCharacterConstitutionProjection Projection;
+    if (!Source || !Source->ReadProjection(Projection,CapabilityReadError)) return {};
+    TArray<FName> Effective=Projection.Capabilities;
+    auto* Game=GetWorld()?GetWorld()->GetGameInstance():nullptr;
+    auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    if (Core && Core->IsCoreReady() && Core->GetWorldStore() && Source->BoundContext.EntityId.IsValid())
+    {
+        FOGDomainCombatProjection Domain;
+        if (FOGDomainPowerExecution::ReadForEntity(*Core->GetWorldStore(),Source->BoundContext.EntityId,
+            Core->GetCanonicalWorldTick(),Domain,CapabilityReadError,Core->GetOptionalPackageHost()))
+            for (const auto& Capability:Domain.Capabilities) Effective.AddUnique(Capability);
+    }
+    return Effective;
 }
 bool UOGTraversalCapabilityComponent::AttachConstitution(UOGCharacterConstitutionReceiver* Source)
 {

@@ -1,4 +1,5 @@
 #include "World/OGInventoryStorageService.h"
+#include "Objects/OGObjectActionService.h"
 
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
@@ -140,6 +141,9 @@ bool FOGInventoryStorageService::ReviewPlacement(const FOGEntityId& Ruler, const
     if (!Found || Container.OwnerEntityId!=Item.OwnerEntityId)
     { Error=TEXT("The item and destination must belong to the same stored owner."); return false; }
     Out.RulerId=Ruler; Out.ItemId=ItemId; Out.OwnerId=Item.OwnerEntityId; Out.Destination=Destination;
+    bool CustodyAvailable=false;
+    if (!FOGPhysicalItemStack::ReadCustodyAvailability(Store,Item,CustodyAvailable,Out.Reason,Error)) return false;
+    if (!CustodyAvailable) return true;
     const auto* Definition=ResolveStorage(Container);
     Out.DestinationName=Definition?Definition->DisplayName.ToString():Container.ContainerTypeId.ToString();
     if (AsOfWorldTick.IsSet())

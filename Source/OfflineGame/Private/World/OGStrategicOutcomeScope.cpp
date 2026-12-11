@@ -8,6 +8,8 @@
 #include "World/OGCharacterWorldStateService.h"
 #include "World/OGWorldIndividualDefinitions.h"
 #include "World/OGKnowledgeExecutionDefinition.h"
+#include "World/OGWorldExplorationService.h"
+#include "Objects/OGObjectActionDefinition.h"
 #include "Misc/ScopeExit.h"
 
 bool FOGStrategicOutcomeScope::ResolveArray(const FString& Json, const FOGStrategicRuleContext& Context,
@@ -226,8 +228,9 @@ struct FEffectScopeWalk
                 if (!Program || !Program->AsObject() || !Owners(ScopeId(Program->AsObject(),TEXT("territory_id")),Out,Path,Error)) return false;
             return true;
         }
-        if (Kind==TEXT("logistics_shipment") || Kind==TEXT("knowledge_runtime") || Kind==TEXT("knowledge_transmission"))
-            return Owners(ScopeId(State,Kind==TEXT("knowledge_transmission")?TEXT("sender_id"):TEXT("owner_id")),Out,Path,Error);
+        if (Kind==TEXT("logistics_shipment") || Kind==TEXT("object_work_escrow") || Kind==TEXT("knowledge_runtime") || Kind==TEXT("knowledge_transmission") ||
+            Kind==TEXT("exploration_operation") || Kind==TEXT("ecology_recovery"))
+            return Owners(ScopeId(State,TEXT("owner_id")),Out,Path,Error);
         if (Kind==TEXT("individual_autonomy")) return Owners(ScopeId(State,TEXT("actor_id")),Out,Path,Error);
         Error=FString::Printf(TEXT("The affected %s entity has no canonical sovereign ownership contract for this consequence."),*Kind.ToString()); return false;
     }
@@ -318,7 +321,106 @@ struct FEffectScopeWalk
                 auto* Library=UOGDefinitionLibrary::Get(); const auto* Rule=Library?Cast<UOGSemanticMemoryOperationDefinition>(Library->Resolve(UOGSemanticMemoryOperationDefinition::SystemId(),FOGContentId(Id))):nullptr;
                 if (!Rule || !Rule->ValidateDefinition(Error)) { if (Error.IsEmpty()) Error=TEXT("Memory consequence assessment requires its installed operation."); return false; }
                 const bool Destructive=Rule->Operation==EOGMemoryOperation::Seal || Rule->Operation==EOGMemoryOperation::Destroy || Rule->Operation==EOGMemoryOperation::Revise;
-                if (!Envelope(0,Destructive,Requested,Error) || (Destructive && !Add(ScopeBound(Payload,TEXT("owner_id"),Context),ParentRequested,Maximum,Protected,false,Error))) return false;
+                auto Owner=ScopeBound(Payload,TEXT("owner_id"),Context); if (!Owner.IsValid()) Owner=Context.ActorId;
+                if (!Envelope(0,Destructive,Requested,Error) || (Destructive && !Add(Owner,ParentRequested,Maximum,Protected,false,Error))) return false;
+            }
+            else if (Effect.Kind==TEXT("knowledge_communicate") || Effect.Kind==TEXT("exploration_action"))
+            {
+                FString Id; if (!Payload->TryGetStringField(TEXT("definition_id"),Id)) return false;
+                auto* Library=UOGDefinitionLibrary::Get(); const TArray<FOGProjectResourceCost>* Costs=nullptr;
+                FOGEntityId Owner;
+                if (Effect.Kind==TEXT("knowledge_communicate"))
+                {
+                    const auto* Rule=Library?Cast<UOGKnowledgeCommunicationDefinition>(
+                        Library->Resolve(UOGKnowledgeCommunicationDefinition::SystemId(),FOGContentId(Id))):nullptr;
+                    if (!Rule || !Rule->ValidateDefinition(Error)) return false;
+                    Costs=&Rule->Costs; Owner=ScopeBound(Payload,TEXT("sender_id"),Context);
+                }
+                else
+                {
+                    const auto* Rule=Library?Cast<UOGWorldExplorationDefinition>(
+                        Library->Resolve(UOGWorldExplorationDefinition::SystemId(),FOGContentId(Id))):nullptr;
+                    if (!Rule || !Rule->ValidateDefinition(Error)) return false;
+                    Costs=&Rule->Costs; Owner=ScopeBound(Payload,TEXT("owner_id"),Context);
+                }
+                if (!Owner.IsValid()) Owner=Context.ActorId;
+                const bool Consumes=Costs->ContainsByPredicate([](const auto& Cost){return Cost.Amount>0;});
+                if (Consumes && (!Envelope(0,true,Requested,Error) || !Add(Owner,ParentRequested,Maximum,Protected,false,Error))) return false;
+            }
+            else if (Effect.Kind==TEXT("object_action") || Effect.Kind==TEXT("object_work"))
+            {
+                FString Id; if (!Payload->TryGetStringField(TEXT("definition_id"),Id)) return false;
+                auto* Library=UOGDefinitionLibrary::Get(); const auto* Operation=Library?Cast<UOGObjectActionDefinition>(Library->Resolve(TEXT("object_action"),FOGContentId(Id))):nullptr;
+                if (!Operation || !Operation->ValidateDefinition(Error)) return false;
+                const auto* Issued=Operation;
+                const bool Upfront=Operation->Work.DurationTicks>0;
+                if (Operation->Work.DurationTicks>0)
+                {
+                    // Reserving actual property is not consuming it. The work's existing future clock boundary assesses its real outcome.
+                    if (!Operation->Work.StartActionId.IsValid()) continue;
+                    Operation=Cast<UOGObjectActionDefinition>(Library->Resolve(TEXT("object_action"),Operation->Work.StartActionId));
+                    if (!Operation || Operation->Work.DurationTicks>0 || !Operation->ValidateDefinition(Error))
+                    { Error=TEXT("The actual production upfront action is unavailable or is itself timed."); return false; }
+                }
+                const FString Key=TEXT("object_action:")+Operation->DefinitionId.ToString();
+                if (Rules.Contains(Key)) { Error=TEXT("Immediate object effects contain an authored reference cycle: ")+Key; return false; }
+                Rules.Add(Key); ON_SCOPE_EXIT { Rules.Remove(Key); };
+                auto Owner=Context.ActorId;
+                const auto Authority=Context.Bindings.FindRef(TEXT("effect_authority")); if (Authority.IsValid()) Owner=Authority;
+                auto Counterparty=ScopeBound(Payload,TEXT("counterparty_id"),Context);
+                const auto Item=ScopeBound(Payload,TEXT("selected_item_id"),Context);
+                auto Interactor=ScopeBound(Payload,TEXT("interactor_id"),Context); if (!Interactor.IsValid()) Interactor=Context.ActorId;
+                auto Crafter=ScopeBound(Payload,TEXT("crafting_manifestation_id"),Context);
+                if (Issued->bCounterpartyPerformsWork) Crafter=Counterparty;
+                if (Upfront && !Operation->RequiredCrafterSkillId.IsValid()) Crafter={};
+                if (Upfront && !Operation->UsesCounterparty()) Counterparty={};
+                FOGStrategicRuleContext Child; Child.ActorId=Crafter.IsValid()?Crafter:(Interactor.IsValid()?Interactor:Owner);
+                Child.SubjectId=Item; Child.TargetId=Counterparty.IsValid()?Counterparty:ScopeBound(Payload,TEXT("health_recipient_id"),Context);
+                Child.LocationId=Operation->RequiredCraftFacilityLocationId; Child.WorldTick=Tick; Child.PackageHost=Host;
+                Child.Bindings.Add(TEXT("ruler"),Owner); Child.Bindings.Add(TEXT("owner"),Owner); Child.Bindings.Add(TEXT("counterparty"),Counterparty);
+                Child.Bindings.Add(TEXT("effect_authority"),Owner);
+                Child.Bindings.Add(TEXT("item"),Item); Child.Bindings.Add(TEXT("interactor"),Interactor); Child.Bindings.Add(TEXT("crafter"),Crafter);
+                if (!Child.LocationId.IsValid())
+                { bool Found=false; FOGWorldPresenceRecord Presence; if (!Store.TryReadWorldPresence(Child.ActorId,Found,Presence,Error)) return false;
+                  if (Found && Presence.UpdatedWorldTick<=Tick) Child.LocationId=Presence.LocationId; }
+                const bool Consumes=Operation->Inputs.ContainsByPredicate([](const auto& Row){return Row.Disposition==EOGObjectInputDisposition::Consume;}) ||
+                    Operation->Resources.ContainsByPredicate([](const auto& Row){return Row.Amount<0;});
+                if (!Envelope(Operation->RequestedIrreversibleLossBps,Consumes,Requested,Error)) return false;
+                const int32 ChildMaximum=FMath::Min(Maximum,Operation->MaximumOfflineLossBps);
+                const bool ChildProtected=Protected || Operation->bProtectedCatastrophicOutcome;
+                for (const auto& Input:Operation->Inputs)
+                    if (Input.Disposition==EOGObjectInputDisposition::Consume && !Add(Input.From==EOGObjectActionParty::Ruler?Owner:Counterparty,
+                        ParentRequested,ChildMaximum,ChildProtected,false,Error)) return false;
+                for (const auto& Resource:Operation->Resources)
+                    if (Resource.Amount<0 && !Add(Resource.Account==EOGObjectActionParty::Ruler?Owner:Counterparty,
+                        ParentRequested,ChildMaximum,ChildProtected,false,Error)) return false;
+                auto ChildSource=MakeShared<FJsonObject>();
+                ChildSource->SetStringField(TEXT("action_id"),Operation->DefinitionId.ToString());
+                ChildSource->SetStringField(TEXT("definition_fingerprint"),Operation->Fingerprint());
+                ChildSource->SetStringField(TEXT("ruler_id"),Owner.ToString()); ChildSource->SetStringField(TEXT("counterparty_id"),Counterparty.ToString());
+                ChildSource->SetStringField(TEXT("selected_item_id"),Item.ToString()); ChildSource->SetStringField(TEXT("interactor_id"),Interactor.ToString());
+                ChildSource->SetStringField(TEXT("crafting_manifestation_id"),Crafter.ToString());
+                const auto Recipient=ScopeBound(Payload,TEXT("health_recipient_id"),Context);
+                if (Recipient.IsValid() && Operation->RestoreHealthBps>0) ChildSource->SetStringField(TEXT("health_recipient_id"),Recipient.ToString());
+                ChildSource->SetStringField(TEXT("actor_id"),Child.ActorId.ToString()); ChildSource->SetStringField(TEXT("subject_id"),Child.SubjectId.ToString());
+                ChildSource->SetStringField(TEXT("target_id"),Child.TargetId.ToString()); ChildSource->SetStringField(TEXT("location_id"),Child.LocationId.ToString());
+                FString RootCause; if (Source && Source->TryGetStringField(TEXT("root_cause_event_id"),RootCause)) ChildSource->SetStringField(TEXT("root_cause_event_id"),RootCause);
+                for (const auto& ChildEffect:Operation->GameplayEffects)
+                {
+                    const FName Field=ChildEffect.Kind==TEXT("individual_origin")?FName(TEXT("individual_origins")):ChildEffect.Kind;
+                    if (Field!=TEXT("territorial_outcomes") && Field!=TEXT("facility_outcomes") && Field!=TEXT("geography_outcomes") && Field!=TEXT("individual_origins")) continue;
+                    FScopeObject Operands; if (!ScopeRead(ChildEffect.PayloadJson,Operands,Error)) return false;
+                    const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr; TArray<TSharedPtr<FJsonValue>> Singular,Resolved,Combined;
+                    if (ChildEffect.Kind==TEXT("individual_origin")) { Singular.Add(MakeShared<FJsonValueObject>(Operands)); Rows=&Singular; }
+                    else if (!Operands->TryGetArrayField(TEXT("outcomes"),Rows)) return false;
+                    FString Text; FJsonSerializer::Serialize(*Rows,TJsonWriterFactory<>::Create(&Text));
+                    if (!FOGStrategicOutcomeScope::ResolveArray(Text,Child,Resolved,Error)) return false;
+                    const TArray<TSharedPtr<FJsonValue>>* Prior=nullptr;
+                    if (ChildSource->TryGetArrayField(Field.ToString(),Prior)) Combined=*Prior;
+                    Combined.Append(Resolved); ChildSource->SetArrayField(Field.ToString(),Combined);
+                }
+                if (!Walk(Operation->GameplayEffects,Child,Owner,ChildSource,Operation->RequestedIrreversibleLossBps,
+                    ChildMaximum,ChildProtected,Error)) return false;
             }
             else if (Effect.Kind==TEXT("individual_rule") || Effect.Kind==TEXT("relationship_rule"))
             {
@@ -328,6 +430,7 @@ struct FEffectScopeWalk
                 Rules.Add(Key); ON_SCOPE_EXIT { Rules.Remove(Key); };
                 auto* Library=UOGDefinitionLibrary::Get(); FOGStrategicRuleContext Child;
                 Child.WorldTick=Tick; Child.PackageHost=Host; auto ChildSource=MakeShared<FJsonObject>();
+                FString RootCause; if (Source && Source->TryGetStringField(TEXT("root_cause_event_id"),RootCause)) ChildSource->SetStringField(TEXT("root_cause_event_id"),RootCause);
                 int32 ChildRequested=0,ChildMaximum=Maximum; bool ChildProtected=Protected; FOGEntityId ChildPrimary;
                 const TArray<FOGWorldStrategicEventEffect>* ChildEffects=nullptr;
                 if (Effect.Kind==TEXT("individual_rule"))

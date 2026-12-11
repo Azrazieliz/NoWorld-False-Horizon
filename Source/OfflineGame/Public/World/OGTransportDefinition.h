@@ -14,6 +14,14 @@ struct OFFLINEGAME_API FOGTransportResourceLoad
 };
 
 USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGTransportObjectLoad
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId ObjectId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber LoadPerUnit;
+};
+
+USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGTransportOutcomeRule
 {
     GENERATED_BODY()
@@ -48,6 +56,8 @@ struct OFFLINEGAME_API FOGTransportPlan
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId ProviderCapacityCapability;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 KnownRiskBps = 0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGTransportResourceLoad> ResourceLoads;
+    /** Physical goods retain their real item identity and history in shipment custody. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGTransportObjectLoad> ObjectLoads;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber MilitaryUnitLoad;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGProjectResourceCost> DepartureCosts;
     /** Cross-Reality travel may have a Junction dependency, or an authored independent mechanism. */
@@ -68,6 +78,12 @@ public:
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
 };
 
+struct OFFLINEGAME_API FOGShipmentPhysicalCargo
+{
+    FOGEntityId ItemId;
+    int32 Units=1;
+};
+
 struct OFFLINEGAME_API FOGShipmentRequest
 {
     FOGEntityId OwnerId, DestinationOwnerId, ProviderId;
@@ -75,6 +91,7 @@ struct OFFLINEGAME_API FOGShipmentRequest
     FOGEntityId SourceOwnerId;
     TArray<FOGEntityId> RouteIds;
     TArray<FOGProjectResourceCost> Cargo;
+    TArray<FOGShipmentPhysicalCargo> PhysicalCargo;
     /** Optional whole-army deployment. Reinforcement transfers a whole independently constituted detachment. */
     FOGEntityId MovingArmyId, ReinforceArmyId;
 };

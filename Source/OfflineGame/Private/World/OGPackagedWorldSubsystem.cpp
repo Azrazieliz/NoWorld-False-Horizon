@@ -1,5 +1,7 @@
 #include "World/OGPackagedWorldSubsystem.h"
 #include "World/OGWorldRegionManifest.h"
+#include "World/OGWorldSimulationReceiver.h"
+#include "World/OGCharacterWorldStateService.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Runtime/OGOptionalPackageHost.h"
@@ -80,11 +82,25 @@ bool UOGPackagedWorldSubsystem::OwnsReadyActor(const AActor* Actor, const FOGEnt
     bool bPresenceFound=false;
     FOGWorldPresenceRecord Presence;
     FString Error;
+    const FOGEntityId PresenceOwner=PresenceEntityId.IsValid()?PresenceEntityId:OwnerId;
     if (!OwnerId.IsValid() || WorldTick<0 ||
-        !Store->TryReadWorldPresence(OwnerId,bPresenceFound,Presence,Error) ||
-        !bPresenceFound || Presence.EntityId!=OwnerId ||
+        !Store->TryReadWorldPresence(PresenceOwner,bPresenceFound,Presence,Error) ||
+        !bPresenceFound || Presence.EntityId!=PresenceOwner ||
         Presence.UpdatedWorldTick<0 || Presence.UpdatedWorldTick>WorldTick)
         return false;
+    if (PresenceOwner!=OwnerId)
+    {
+        const auto* Player=UGameplayStatics::GetPlayerController(Actor->GetWorld(),0);
+        const auto* Body=Player?Player->GetPawn():nullptr;
+        const auto* Receiver=Body?Body->FindComponentByClass<UOGWorldSimulationReceiver>():nullptr;
+        const auto* Registry=Actor->GetWorld()->GetSubsystem<UOGWorldSimulationBodyRegistry>();
+        bool Commandable=false;
+        if (!Player || !Player->IsLocalController() || !Receiver || !Receiver->IsBodyActive() ||
+            !Receiver->IsControlledPresence() || Receiver->BoundContext.EntityId!=PresenceOwner ||
+            !Registry || !Registry->Owns(PresenceOwner,Receiver) ||
+            !FOGCharacterWorldStateService(*Store).CanCommandIndividual(OwnerId,PresenceOwner,WorldTick,
+                NAME_None,Commandable,Error) || !Commandable) return false;
+    }
     const auto IsWithinRegion=[&](FOGEntityId Cursor)
     {
         const FOGEntityId StartingLocation=Cursor;
@@ -129,7 +145,7 @@ bool UOGPackagedWorldSubsystem::ReleaseRegion(FString& Error)
         { if (Error.IsEmpty()) Error=TEXT("The previous World package lease could not be released."); return false; }
         Lease.Invalidate();
     }
-    StreamingWorld.Reset(); OwnerId=FOGEntityId(); LocationId=FOGEntityId();
+    StreamingWorld.Reset(); OwnerId=FOGEntityId(); LocationId=FOGEntityId(); PresenceEntityId=FOGEntityId();
     PackageId=FOGContentId(); DirectorFirstReleaseId=FOGContentId(); LevelPath.Reset(); PackageVersion=0;
     PackageHash.Reset(); PackageManifest.Reset(); PackageInstallUri.Reset();
     AppliedEntryPawn.Reset(); AppliedPresenceTick=-1; bRegionReleasePending=false;
@@ -138,8 +154,67 @@ bool UOGPackagedWorldSubsystem::ReleaseRegion(FString& Error)
 
 bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& bHandled,FString& Error)
 {
+    auto* Player=GetWorld()?UGameplayStatics::GetPlayerController(GetWorld(),0):nullptr;
+    auto* Body=Player?Player->GetPawn():nullptr;
+    auto* Receiver=Body?Body->FindComponentByClass<UOGWorldSimulationReceiver>():nullptr;
+    if (Receiver && Receiver->IsBodyActive() && Receiver->IsControlledPresence() &&
+        Receiver->BoundContext.EntityId!=Ruler)
+    {
+        const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+        if (!Session || Session->BoundRulerId!=Ruler)
+        { Error=TEXT("The World entry request does not match the actual controlled body's Ruler session."); return false; }
+        return PrepareForControlledBody(Receiver,bHandled,Error);
+    }
+    return PrepareForPresence(Ruler,Ruler,true,bHandled,Error);
+}
+
+bool UOGPackagedWorldSubsystem::PrepareForControlledBody(UOGWorldSimulationReceiver* Receiver,
+    bool& bHandled,FString& Error)
+{
+    bHandled=false;
+    const auto* Registry=GetWorld()?GetWorld()->GetSubsystem<UOGWorldSimulationBodyRegistry>():nullptr;
+    if (!Receiver || !Receiver->IsBodyActive() || !Receiver->IsControlledPresence() || !Registry ||
+        !Registry->Owns(Receiver->BoundContext.EntityId,Receiver))
+    { Error=TEXT("Destination residency requires its exclusively bound controlled body."); return false; }
+    return PrepareForBodyPresence(Receiver,Receiver->BoundContext.EntityId,bHandled,Error);
+}
+
+bool UOGPackagedWorldSubsystem::PrepareForBodyPresence(UOGWorldSimulationReceiver* Receiver,
+    const FOGEntityId& Entity,bool& bHandled,FString& Error)
+{
+    bHandled=false; Error.Reset();
+    auto* World=GetWorld(); auto* Store=Core.IsValid()?Core->GetWorldStore():nullptr;
+    auto* Body=Receiver?Cast<APawn>(Receiver->GetOwner()):nullptr;
+    auto* Player=Body?Cast<APlayerController>(Body->GetController()):nullptr;
+    const auto* Binding=Body?Body->FindComponentByClass<UOGSystemBindingComponent>():nullptr;
+    auto* Registry=World?World->GetSubsystem<UOGWorldSimulationBodyRegistry>():nullptr;
+    auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    if (!IsInGameThread() || !Core.IsValid() || !Core->IsCoreReady() || !Store || !Store->IsOpen() ||
+        Store->IsWriteTransactionActive() || !Receiver || !Binding || Binding->CanonicalEntityId!=Entity ||
+        Receiver->GetWorld()!=World || !Player ||
+        !Player->IsLocalController() || Player->GetPawn()!=Body || !Registry ||
+        !Registry->CanClaim(Entity,Receiver) || !Session || !Session->IsBoundToStoredRuler())
+    { Error=TEXT("Destination residency requires the actual current locally possessed canonical body."); return false; }
+    bool Commandable=false;
+    if (!FOGCharacterWorldStateService(*Store).CanCommandIndividual(Session->BoundRulerId,
+        Entity,Core->GetCanonicalWorldTick(),NAME_None,Commandable,Error)) return false;
+    if (!Commandable)
+    { Error=TEXT("The current Ruler cannot command this physical destination body."); return false; }
+    bool Found=false; FOGWorldPresenceRecord Presence;
+    if (!Store->TryReadWorldPresence(Entity,Found,Presence,Error)) return false;
+    if (!Found) { Error=TEXT("The controlled body has no canonical destination checkpoint."); return false; }
+    if (IsValid(StreamingLevel) && Body->GetLevel()==StreamingLevel->GetLoadedLevel() &&
+        (StreamingWorld.Get()!=World || OwnerId!=Session->BoundRulerId || LocationId!=Presence.LocationId ||
+        PresenceEntityId!=Entity))
+    { Error=TEXT("This controlled body belongs to the departing level; an authored persistent-body handoff is required."); return false; }
+    return PrepareForPresence(Session->BoundRulerId,Entity,false,bHandled,Error);
+}
+
+bool UOGPackagedWorldSubsystem::PrepareForPresence(const FOGEntityId& Ruler,const FOGEntityId& Entity,
+    bool bPlaceEntry,bool& bHandled,FString& Error)
+{
     Error.Reset(); bHandled=false;
-    if (!IsInGameThread() || bReleasing || !Ruler.IsValid() || !Core.IsValid() || !Core->IsCoreReady())
+    if (!IsInGameThread() || bReleasing || !Ruler.IsValid() || !Entity.IsValid() || !Core.IsValid() || !Core->IsCoreReady())
     { Error=TEXT("Canonical World preparation is unavailable."); return false; }
     auto* Store=Core->GetWorldStore(); auto* Host=Core->GetOptionalPackageHost();
     UWorld* World=GetWorld();
@@ -159,7 +234,7 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
 
     bool Found=false;
     FOGWorldPresenceRecord Presence;
-    if (!Store->TryReadWorldPresence(Ruler,Found,Presence,Error)) return RetireRejectedRegion();
+    if (!Store->TryReadWorldPresence(Entity,Found,Presence,Error)) return RetireRejectedRegion();
     if (!Found)
     {
         if (Lease.IsValid() && !ReleaseRegion(Error)) return false;
@@ -167,14 +242,14 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
     }
 
     const int64 WorldTick=Core->GetCanonicalWorldTick();
-    if (WorldTick<0 || Presence.EntityId!=Ruler || !Presence.LocationId.IsValid() ||
+    if (WorldTick<0 || Presence.EntityId!=Entity || !Presence.LocationId.IsValid() ||
         Presence.UpdatedWorldTick<0 || Presence.UpdatedWorldTick>WorldTick || Presence.LocalPosition.ContainsNaN())
     { Error=TEXT("The saved Ruler presence is not a causal World-entry checkpoint."); return RetireRejectedRegion(); }
 
     // A previous lease is not admission for another canonical owner/location.
     // Retire it even when the new location is still sealed or fails verification;
     // otherwise generic readiness and actor queries keep seeing the old region.
-    if (Lease.IsValid() && (StreamingWorld.Get()!=World || OwnerId!=Ruler || LocationId!=Presence.LocationId) &&
+    if (Lease.IsValid() && (StreamingWorld.Get()!=World || OwnerId!=Ruler || PresenceEntityId!=Entity || LocationId!=Presence.LocationId) &&
         !ReleaseRegion(Error)) return false;
 
     TArray<FOGContentPackageRecord> Packages;
@@ -227,7 +302,7 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
     if (!Found || Location.LatestGeometryWorldTick>WorldTick || !Location.bPhysicallyAccessible)
     { Error=TEXT("The actual canonical World location is unavailable or inaccessible."); return RetireRejectedRegion(); }
 
-    const bool Same=HasAdmittedRegion(World) && OwnerId==Ruler && LocationId==Presence.LocationId &&
+    const bool Same=HasAdmittedRegion(World) && OwnerId==Ruler && PresenceEntityId==Entity && LocationId==Presence.LocationId &&
         PackageId==Selected.PackageId && PackageVersion==Selected.Version && LevelPath==Region.Level &&
         PackageHash==Selected.ContentHash && PackageManifest==Selected.ManifestJson &&
         PackageInstallUri==Selected.InstallUri && Selected.bActivated;
@@ -240,7 +315,7 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
         if (!Host->Acquire(Selected.PackageId,NewLease,Error,WorldTick)) return false;
         // Keep ownership even when initiating streaming or releasing it fails.
         Lease=NewLease; StreamingWorld=World;
-        OwnerId=Ruler; LocationId=Presence.LocationId; PackageId=Selected.PackageId;
+        OwnerId=Ruler; PresenceEntityId=Entity; LocationId=Presence.LocationId; PackageId=Selected.PackageId;
         PackageVersion=Selected.Version; LevelPath=Region.Level;
         DirectorFirstReleaseId=SelectedFirstRelease;
         PackageHash=Selected.ContentHash; PackageManifest=Selected.ManifestJson;
@@ -267,14 +342,27 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
     if (!IsRegionReady(World))
     { Error=TEXT("The selected World is loading. Remain in Ruler Mode until the level is ready."); return false; }
 
+    // Controlled travel is positioned by its existing receiver only after that
+    // receiver has the admitted destination's unique Location-local frame.
+    if (!bPlaceEntry) return true;
+
     APlayerController* Controller=UGameplayStatics::GetPlayerController(World,0);
     APawn* Body=Controller?Controller->GetPawn():nullptr;
     if (!IsValid(Body) || !Controller->IsLocalController())
     { Error=TEXT("World entry requires its current locally possessed body."); return false; }
+    const auto* Binding=Body->FindComponentByClass<UOGSystemBindingComponent>();
+    auto* Receiver=Body->FindComponentByClass<UOGWorldSimulationReceiver>();
+    UOGWorldSimulationLocationComponent* Frame=nullptr;
+    if (!Binding || Binding->CanonicalEntityId!=Entity || !Receiver ||
+        !Receiver->ResolveUniqueLocationFrame(Presence.LocationId,Frame,Error))
+    { if (Error.IsEmpty()) Error=TEXT("World entry requires the exact canonical body's authored Location frame."); return false; }
+    if (!OwnsReadyActor(Frame->GetOwner(),Presence.LocationId))
+    { Error=TEXT("The World entry frame is not owned by the admitted destination package."); return false; }
     if (AppliedEntryPawn.Get()!=Body || AppliedPresenceTick!=Presence.UpdatedWorldTick ||
         AppliedPresencePosition!=Presence.LocalPosition)
     {
-        if (!Body->SetActorLocation(Presence.LocalPosition,false,nullptr,ETeleportType::TeleportPhysics))
+        if (!Body->SetActorLocation(Frame->GetComponentTransform().TransformPosition(Presence.LocalPosition),
+            false,nullptr,ETeleportType::TeleportPhysics))
         { Error=TEXT("The existing local body could not be placed at its canonical location."); return false; }
         AppliedEntryPawn=Body;
         AppliedPresenceTick=Presence.UpdatedWorldTick;

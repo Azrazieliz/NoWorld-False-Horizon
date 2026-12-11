@@ -10,6 +10,7 @@
 #include "World/OGProjectService.h"
 #include "World/OGSharedWorldStateService.h"
 #include "World/OGCharacterWorldStateService.h"
+#include "World/OGDomainPowerExecution.h"
 
 namespace
 {
@@ -257,7 +258,19 @@ bool FOGStrategicRuleExecution::Evaluate(IOGWorldStore& Store,const TSharedPtr<F
                 ? FOGCharacterConstitutionQuery::ResolveInActionTransaction(Store,Character,Host,Constitution,Error,C.WorldTick)
                 : FOGCharacterConstitutionQuery::ResolveCommitted(Store,Character,Host,Constitution,Error,C.WorldTick);
             if (!Ok) return false;
-            Actual=Exact(Constitution.bHasConstitution && Constitution.Projection.Capabilities.Contains(FName(*Id))?1:0);
+            bool Available=Constitution.bHasConstitution && Constitution.Projection.Capabilities.Contains(FName(*Id));
+            if (!Available && !FOGDomainPowerExecution::IsResolvingProjection(Store))
+            {
+                FOGDomainCombatProjection Domain;
+                if (!FOGDomainPowerExecution::ReadForEntity(Store,Entity,C.WorldTick,Domain,Error,Host)) return false;
+                Available=Domain.Capabilities.Contains(FName(*Id));
+                if (Available && C.Evidence)
+                {
+                    TSharedPtr<FJsonObject> Source; if (!ParseRule(Domain.EvidenceJson,Source,Error)) return false;
+                    C.Evidence->SetObjectField(TEXT("domain_capability:")+Entity.ToString()+TEXT(":")+Id,Source);
+                }
+            }
+            Actual=Exact(Available?1:0);
         }
         if (!Actual) Actual=Exact(0);
     }

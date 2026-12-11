@@ -17,6 +17,8 @@
 #include "World/OGTerritoryControlService.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "World/OGIndividualAutonomyService.h"
+#include "World/OGWorldExplorationService.h"
+#include "Objects/OGObjectActionService.h"
 
 namespace
 {
@@ -325,6 +327,18 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
         if (!CommandId(Payload, TEXT("moving_army_id"), Request.MovingArmyId, Error) ||
             !CommandId(Payload, TEXT("reinforce_army_id"), Request.ReinforceArmyId, Error) ||
             !CommandId(Payload, TEXT("source_owner_id"), Request.SourceOwnerId, Error)) return false;
+        const TArray<TSharedPtr<FJsonValue>>* Cargo=nullptr;
+        if (Payload->TryGetArrayField(TEXT("physical_cargo"),Cargo))
+            for (const auto& Value:*Cargo)
+            {
+                if (!Value || Value->Type!=EJson::Object) { Error=TEXT("Shipment physical cargo must name exact existing item units."); return false; }
+                const auto Row=Value->AsObject(); FOGShipmentPhysicalCargo Item; FString Units; int64 Count=0;
+                if (!CommandId(Row,TEXT("item_id"),Item.ItemId,Error) || !Item.ItemId.IsValid() ||
+                    !Row->TryGetStringField(TEXT("units_exact"),Units) || !LexTryParseString(Count,*Units) ||
+                    Units!=LexToString(Count) || Count<=0 || Count>MAX_int32)
+                { if (Error.IsEmpty()) Error=TEXT("Shipment cargo units require an exact positive physical item count."); return false; }
+                Item.Units=static_cast<int32>(Count); Request.PhysicalCargo.Add(Item);
+            }
         if (Request.MovingArmyId.IsValid() && !RequireArmy(Store, Ruler, Request.MovingArmyId, Command.TerritoryId, Tick, Error)) return false;
         if (Request.ReinforceArmyId.IsValid() && !RequireArmy(Store, Ruler, Request.ReinforceArmyId, Command.TerritoryId, Tick, Error)) return false;
         if (!Civilization.StartShipment(Request, Tick, Out.EntityId, Out.NextDueWorldTick, Error)) return false;
@@ -345,6 +359,23 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
             Tick, Out.NextDueWorldTick, Error)) return false;
         Out.EntityId = Command.SubjectId;
         break;
+    case EOGWorldStrategicAction::CancelObjectWork:
+        if (!FOGObjectActionService(Store).CancelWork(Command.SubjectId,Ruler,Command.RequestId,Tick,Error)) return false;
+        Out.EntityId=Command.SubjectId;
+        break;
+    case EOGWorldStrategicAction::CollectObjectWorkEscrow:
+        if (!FOGObjectActionService(Store).CollectWorkEscrow(Command.SubjectId,Ruler,Command.RequestId,Tick,Error)) return false;
+        Out.EntityId=Command.SubjectId;
+        break;
+    case EOGWorldStrategicAction::BeginExploration:
+    {
+        FOGWorldExplorationRequest Request; Request.RequestId=Command.RequestId; Request.OwnerId=Ruler;
+        Request.ActorId=Command.SubjectId; Request.TargetId=Command.TargetId; Request.DefinitionId=Command.DefinitionId;
+        if (!RequireIndividual(Store,Ruler,Request.ActorId,Tick,false,Error) ||
+            !CommandId(Payload,TEXT("source_event_id"),Request.CauseEventId,Error) ||
+            !FOGWorldExplorationService(Store).Begin(Request,Tick,Out.EntityId,Out.NextDueWorldTick,Error,Host)) return false;
+        break;
+    }
     case EOGWorldStrategicAction::BeginIndividualAutonomy:
     {
         if (!RequireIndividual(Store,Ruler,Command.SubjectId,Tick,false,Error)) return false;

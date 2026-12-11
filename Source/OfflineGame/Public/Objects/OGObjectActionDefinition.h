@@ -3,6 +3,7 @@
 #include "Content/OGDefinitionLibrary.h"
 #include "Math/OGLargeNumber.h"
 #include "World/OGItemKnowledgeCharacterRecords.h"
+#include "World/OGWorldStrategicEventDefinition.h"
 #include "OGObjectActionDefinition.generated.h"
 
 UENUM(BlueprintType)
@@ -72,6 +73,41 @@ struct OFFLINEGAME_API FOGObjectPractice
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGObjectPracticeGrade> Grades;
 };
 
+UENUM(BlueprintType)
+enum class EOGObjectEscrowDisposition : uint8 { Retain, Return, Forfeit };
+
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGObjectWorkOutcome
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName OutcomeId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString RequirementsJson;
+    /** Empty selects the issued recipe. Another action must be an instantaneous authored operation. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId ResolutionActionId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bExecuteAction=true;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Status=TEXT("completed");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGObjectEscrowDisposition UnusedEscrow=EOGObjectEscrowDisposition::Retain;
+};
+
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGObjectWorkPlan
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 DurationTicks=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bLocalDuration=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString ContinuationRequirementsJson;
+    /** No cadence means meaningful receipts wake the existing Project. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 ReviewIntervalTicks=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 RetryTicks=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 DeadlineTicks=0;
+    /** Optional actual upfront operation; remaining recipe inputs are reserved until resolution. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId StartActionId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId DeadlineActionId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bWaitWhenUnavailable=true;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGObjectEscrowDisposition CancelledEscrow=EOGObjectEscrowDisposition::Retain;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGObjectWorkOutcome> Outcomes;
+};
+
 /** Shared executable recipe. Instances, wallets, stock and repair condition stay canonical in WorldStore. */
 UCLASS(BlueprintType)
 class OFFLINEGAME_API UOGObjectActionDefinition : public UOGReusableDefinition
@@ -83,6 +119,18 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FText DisplayName;
     UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FText Description;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString OriginalSourceReference;
+    /** Conditions and consequences use canonical capabilities, knowledge, locations and receipts. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString RequirementsJson;
+    /** Explicit authored remote access for non-physical dealings; physical exchange still requires actual co-location. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString RemoteCounterpartyAccessJson;
+    /** A published service offer authorizes its actual available NPC to perform this commission. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bCounterpartyPerformsWork=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGObjectWorkPlan Work;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bExplicitInstantExecution=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldStrategicEventEffect> GameplayEffects;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 RequestedIrreversibleLossBps=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumOfflineLossBps=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bProtectedCatastrophicOutcome=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bExplicitNoCost=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGObjectActionInput> Inputs;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGObjectActionOutput> Outputs;
@@ -122,11 +170,16 @@ struct OFFLINEGAME_API FOGObjectActionContext
 {
     GENERATED_BODY()
     UPROPERTY(EditAnywhere,BlueprintReadWrite) FOGEntityId RulerId;
+    UPROPERTY(EditAnywhere,BlueprintReadWrite) FOGEntityId InteractorEntityId;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) FOGEntityId CounterpartyId;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) FOGEntityId SelectedItemId;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) FOGEntityId HealthRecipientId;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) FOGEntityId PracticingManifestationId;
     UPROPERTY(EditAnywhere,BlueprintReadWrite) FOGEntityId CraftingManifestationId;
+    /** Runtime-only escrow binding; ordinary confirmations cannot choose a Project. */
+    FOGEntityId ExecutionProjectId;
+    /** Actual parent producer retained by authored execution; native review leaves it empty. */
+    FOGEntityId SourceEventId;
 };
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGObjectActionSelectedInput

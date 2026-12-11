@@ -1,7 +1,9 @@
 #include "Runtime/OGWorldStrategicRuntime.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "World/OGIndividualAutonomyService.h"
+#include "World/OGWorldExplorationService.h"
 #include "Narrative/OGNarrativeService.h"
+#include "Objects/OGObjectActionService.h"
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
 #include "Serialization/JsonSerializer.h"
@@ -56,11 +58,26 @@ bool FOGWorldStrategicRuntime::IngestCanonicalReceipts(int64 Tick,FString& Error
                     !Individuals.WatchesKnowledgeEventType(Event.EventType,Knowledge,Error) ||
                     !Autonomy.WatchesEventType(Event.EventType,Action,Error) ||
                     !FOGNarrativeService::WatchesEventType(Event.EventType,Narrative,Error)) return false;
-                Watches=Life || Knowledge || Action || Narrative;
+                Watches=Life || Knowledge || Action || Narrative || FOGWorldExplorationService::WatchesEcologyEventType(Event.EventType) ||
+                    FOGObjectActionService::WatchesEventType(Event.EventType);
                 // Scheduler bookkeeping is never itself a witnessed physical or social act.
                 if (Event.EventType==TEXT("world_strategic.timer_issued") ||
-                    Event.EventType==TEXT("living_world.observation_completed")) Watches=false;
+                    Event.EventType==TEXT("living_world.observation_completed") ||
+                    Event.EventType==TEXT("world_director.offline_catchup_governed")) Watches=false;
                 WatchedTypes.Add(Event.EventType,Watches);
+            }
+            if (Watches && (Event.EventType==TEXT("world_director.scheduled") || Event.EventType==TEXT("world_director.delayed") ||
+                Event.EventType==TEXT("world_director.activated") || Event.EventType==TEXT("world_director.completed")))
+            {
+                bool HasSchedule=false; FOGWorldDirectorScheduleRecord RelatedSchedule;
+                if (!Store.TryReadWorldDirectorSchedule(Event.PrimaryEntity,HasSchedule,RelatedSchedule,Error)) return false;
+                if (HasSchedule)
+                {
+                    TSharedPtr<FJsonObject> Provenance;
+                    if (!LivingParse(RelatedSchedule.DecisionProvenanceJson,Provenance,Error)) return false;
+                    FString ScheduledKind; Provenance->TryGetStringField(TEXT("action_kind"),ScheduledKind);
+                    if (ScheduledKind==TEXT("living_world_receipt")) Watches=false;
+                }
             }
             if (Watches && Event.WorldTick>=0)
             {
@@ -103,6 +120,8 @@ bool FOGWorldStrategicRuntime::ObserveCanonicalReceipt(const FOGEntityId& Source
     if (!Individuals.ObserveCanonicalEvent(SourceId,Tick,Effects,Error,Host,&LifeApplied,&Applied) ||
         !Individuals.ObserveKnowledgeEvent(SourceId,Tick,Error,Host) ||
         !FOGIndividualAutonomyService(Store).ObserveReceipt(SourceId,Tick,Error,Host) ||
+        !FOGWorldExplorationService(Store).ObserveEcologyReceipt(SourceId,Tick,Error,Host) ||
+        !FOGObjectActionService(Store).ObserveReceipt(SourceId,Tick,Error) ||
         !FOGNarrativeService(Store).ObserveReceipt(SourceId,Tick,Error)) return false;
     auto Result=MakeShared<FJsonObject>(); Result->SetStringField(TEXT("source_event_id"),SourceId.ToString());
     Result->SetStringField(TEXT("source_event_type"),Source.EventType.ToString());

@@ -203,4 +203,6 @@ bool CompareCapabilities(IOGWorldStore& Store,const TArray<FOGArmyRecord>& Own,
     bool& Match,FString& Error);
 bool ChangeArmy(IOGWorldStore& Store,FOGArmyRecord& Army,const FOGMilitaryArmyConsequence& Change,
     int64 Tick,TSharedPtr<FJsonObject>& OutEvidence,FString& Error);
+bool ProjectArmyPopulation(FOGArmyRecord& Army,const FOGMilitaryArmyConsequence& Change,
+    int64& OutLost,FString& Error);
 }

@@ -20,9 +20,17 @@ public:
     /** Uses exact creation and known shared physical-stack mutation, not inferred legacy history. */
     static bool ReadAvailableAt(const FOGItemInstanceRecord& Item, int64 Tick, bool& bAvailable, FString& Error);
 
+    /** Actual custody for an active use or physical mutation. A reservation does
+     * not erase passive mechanics of an item that remains physically worn.
+     * Work and transport settlement may name only their exact retained owner. */
+    static bool ReadCustodyAvailability(const IOGWorldStore& Store,const FOGItemInstanceRecord& Item,
+        bool& bAvailable,FString& Reason,FString& Error,
+        const FOGEntityId& ExecutingProject=FOGEntityId(),const FOGEntityId& ExecutingShipment=FOGEntityId());
+
     /** Called inside the consuming action's WorldStore transaction. An empty recipient consumes the units. */
     static bool Take(IOGWorldStore& Store, const FOGItemInstanceRecord& Item,
         const FOGEntityId& Recipient, int32 Units, const FOGEntityId& EventId, int64 Tick,
         TArray<FOGEntityId>& Received, FString& Error,
-        const TCHAR* TransferHistoryKey = TEXT("last_object_action_event"));
+        const TCHAR* TransferHistoryKey = TEXT("last_object_action_event"),
+        const FOGEntityId& ExecutingProject=FOGEntityId(),const FOGEntityId& ExecutingShipment=FOGEntityId());
 };

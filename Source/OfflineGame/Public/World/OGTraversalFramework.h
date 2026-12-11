@@ -86,6 +86,7 @@ public:
     /** Effective gameplay capabilities, never inferred from visible wardrobe. */
     UFUNCTION(BlueprintPure,Category="OfflineGame|Traversal")
     TArray<FName> GetEffectiveCapabilities() const;
+    UFUNCTION(BlueprintPure,Category="OfflineGame|Traversal") FString GetCapabilityStatus() const { return CapabilityReadError; }
     bool AttachConstitution(UOGCharacterConstitutionReceiver* Source);
     bool OwnsConstitution(const UOGCharacterConstitutionReceiver* Source) const;
     void DetachConstitution(const UOGCharacterConstitutionReceiver* Source);
@@ -110,6 +111,7 @@ public:
 
 private:
     TWeakObjectPtr<UOGCharacterConstitutionReceiver> Constitution;
+    mutable FString CapabilityReadError;
     bool bCanonicalConstitutionRequired=false;
     UPROPERTY(VisibleAnywhere, Category="OfflineGame|Traversal")
     EOGTraversalMode CurrentMode = EOGTraversalMode::Ground;

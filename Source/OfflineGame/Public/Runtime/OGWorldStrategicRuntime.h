@@ -15,7 +15,8 @@ enum class EOGWorldStrategicAction : uint8
     ConstituteArmy, DeclareWar, LeaveWar, CreateFront, MilitaryOperation,
     SaveTransportRoute, StartShipment, BeginCivilizationDevelopment,
     AcquireTerritory, SetCivilizationManager, RerouteShipment,
-    BeginIndividualAutonomy, BeginKnowledgeProfile, CommunicateKnowledge, ApplyMemoryOperation
+    BeginIndividualAutonomy, BeginKnowledgeProfile, CommunicateKnowledge, ApplyMemoryOperation,
+    BeginExploration, CancelObjectWork, CollectObjectWorkEscrow
 };
 
 /** Native intent; owner and observation time are supplied by the actual player session. */

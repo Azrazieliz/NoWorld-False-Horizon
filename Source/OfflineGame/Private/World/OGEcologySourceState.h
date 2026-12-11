@@ -16,6 +16,7 @@ struct FOGEcologySourceState
     int64 ReadRevision = 0;
     bool bReadFound = false;
     TOptional<int64> LastPopulationMutationTick;
+    int64 PopulationRevision=0;
     bool bRemoved = false;
     FName RecordKind;
 

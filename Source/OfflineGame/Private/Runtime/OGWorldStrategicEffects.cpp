@@ -13,6 +13,8 @@
 #include "World/OGSharedWorldStateService.h"
 #include "World/OGTerritoryControlService.h"
 #include "World/OGTerritoryProjectDefinition.h"
+#include "World/OGWorldExplorationService.h"
+#include "Objects/OGObjectActionService.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "World/OGIndividualAutonomyService.h"
 
@@ -63,6 +65,21 @@ bool Costs(const TSharedPtr<FJsonObject>& P,const TCHAR* K,TArray<FOGProjectReso
     }
     return true;
 }
+bool PhysicalCargo(const TSharedPtr<FJsonObject>& P,const FOGStrategicRuleContext& C,
+    TArray<FOGShipmentPhysicalCargo>& Out,FString& Error)
+{
+    const TArray<TSharedPtr<FJsonValue>>* Items=nullptr;
+    if (!P->TryGetArrayField(TEXT("physical_cargo"),Items)) return true;
+    for (const auto& Item:*Items)
+    {
+        if (!Item || Item->Type!=EJson::Object) { Error=TEXT("Physical cargo needs exact existing item rows."); return false; }
+        const auto Row=Item->AsObject(); int64 Units=0;
+        FOGShipmentPhysicalCargo Cargo; Cargo.ItemId=Entity(Row,TEXT("item_id"),C);
+        if (!Cargo.ItemId.IsValid() || !Exact(Row,TEXT("units_exact"),Units,Error) || Units<=0 || Units>MAX_int32) return false;
+        Cargo.Units=static_cast<int32>(Units); Out.Add(Cargo);
+    }
+    return true;
+}
 FOGEntityId Stable(const FString& Key)
 { FGuid Guid; FGuid::ParseExact(FMD5::HashAnsiString(*Key),EGuidFormats::Digits,Guid); return FOGEntityId(Guid); }
 FName ReceiptKind(FName Kind)
@@ -76,7 +93,7 @@ bool ActualProducer(FName Type)
     static const TSet<FName> Types={TEXT("world.strategic_resolved"),TEXT("noworld.narrative.command_applied"),
         TEXT("individual.generated"),TEXT("individual.promoted"),TEXT("individual.state_changed"),TEXT("individual.died"),
         TEXT("individual.revived"),TEXT("individual.recruited"),TEXT("individual.released"),TEXT("individual.heroified"),
-        TEXT("relationship.resolved"),TEXT("individual.action_resolved")};
+        TEXT("relationship.resolved"),TEXT("individual.action_resolved"),TEXT("world.exploration_resolved"),TEXT("object_action_applied")};
     return Types.Contains(Type);
 }
 }
@@ -232,6 +249,44 @@ bool FOGWorldStrategicRuntime::ApplyEffect(const FOGWorldStrategicEventEffect& E
         return FOGDomainCoreService(Store).ExecuteOperation(C.ActorId,Core,FOGContentId(Operation),Entity(P,TEXT("target_id"),C),
             C.Bindings.FindRef(TEXT("effect")),C.WorldTick,Error,Host);
     }
+    if (Effect.Kind==TEXT("exploration_action"))
+    {
+        FOGWorldExplorationRequest Request; Request.RequestId=C.Bindings.FindRef(TEXT("effect"));
+        Request.ActorId=Entity(P,TEXT("actor_id"),C); if (!Request.ActorId.IsValid()) Request.ActorId=C.ActorId;
+        Request.OwnerId=Entity(P,TEXT("owner_id"),C); if (!Request.OwnerId.IsValid()) Request.OwnerId=C.ActorId;
+        Request.TargetId=Entity(P,TEXT("target_id"),C); Request.CauseEventId=Cause;
+        FString Definition; if (!P->TryGetStringField(TEXT("definition_id"),Definition)) return false;
+        Request.DefinitionId=FOGContentId(Definition); FOGEntityId Operation; int64 Due=-1;
+        if (!FOGWorldExplorationService(Store).Begin(Request,C.WorldTick,Operation,Due,Error,Host)) return false;
+        Created.Add(Operation); return true;
+    }
+    if (Effect.Kind==TEXT("object_action") || Effect.Kind==TEXT("object_work"))
+    {
+        FString Definition; if (!P->TryGetStringField(TEXT("definition_id"),Definition)) return false;
+        auto* Library=UOGDefinitionLibrary::Get(); const auto* D=Library?Cast<UOGObjectActionDefinition>(
+            Library->Resolve(TEXT("object_action"),FOGContentId(Definition))):nullptr;
+        if (!D || (Effect.Kind==TEXT("object_work") && D->Work.DurationTicks<=0))
+        { Error=TEXT("An object work effect requires its exact installed timed recipe or service."); return false; }
+        FOGObjectActionContext Object; Object.RulerId=C.Bindings.FindRef(TEXT("effect_authority"));
+        if (!Object.RulerId.IsValid()) Object.RulerId=C.ActorId;
+        Object.SourceEventId=Cause;
+        Object.InteractorEntityId=Entity(P,TEXT("interactor_id"),C);
+        if (!Object.InteractorEntityId.IsValid()) Object.InteractorEntityId=C.ActorId;
+        Object.CounterpartyId=Entity(P,TEXT("counterparty_id"),C); Object.SelectedItemId=Entity(P,TEXT("selected_item_id"),C);
+        Object.HealthRecipientId=Entity(P,TEXT("health_recipient_id"),C);
+        Object.PracticingManifestationId=Entity(P,TEXT("practicing_manifestation_id"),C);
+        Object.CraftingManifestationId=Entity(P,TEXT("crafting_manifestation_id"),C);
+        FOGObjectActionService Service(Store); FOGObjectActionPreview Quote;
+        if (!Service.Preview(*D,Object,C.WorldTick,Quote,Error)) return false;
+        if (!Quote.bCanApply) { Error=FString::Join(Quote.MissingRequirements,TEXT(" ")); return false; }
+        const FOGWorldStrategicEffectExecutor Executor=
+            [this](const auto& Batch,const auto& Context,const auto& Source,bool& Applied,FString& Reason,FString& E)
+            { return ApplyEffects(Batch,Context,Source,Applied,Reason,E); };
+        bool Already=false; FOGEntityId Project;
+        if (!Service.Execute(*D,Quote,C.Bindings.FindRef(TEXT("effect")),C.WorldTick,Executor,&Clock,Already,Created,Project,Error)) return false;
+        if (Project.IsValid()) Created.Insert(Project,0);
+        return true;
+    }
     if (Effect.Kind==TEXT("project"))
     {
         FString Definition;
@@ -267,7 +322,9 @@ bool FOGWorldStrategicRuntime::ApplyEffect(const FOGWorldStrategicEventEffect& E
         FOGShipmentRequest Request; Request.OwnerId=C.ActorId;
         Request.ProviderId=Entity(P,TEXT("provider_id"),C); Request.DestinationOwnerId=Entity(P,TEXT("destination_owner_id"),C);
         Request.MovingArmyId=Entity(P,TEXT("moving_army_id"),C); Request.ReinforceArmyId=Entity(P,TEXT("reinforce_army_id"),C);
-        if (!Entities(P,TEXT("route_ids"),C,Request.RouteIds,Error) || !Costs(P,TEXT("cargo"),Request.Cargo,Error)) return false;
+        Request.SourceOwnerId=Entity(P,TEXT("source_owner_id"),C);
+        if (!Entities(P,TEXT("route_ids"),C,Request.RouteIds,Error) || !Costs(P,TEXT("cargo"),Request.Cargo,Error) ||
+            !PhysicalCargo(P,C,Request.PhysicalCargo,Error)) return false;
         FOGEntityId Shipment; int64 Due=-1;
         if (!FOGCivilizationLogisticsService(Store).StartShipment(Request,C.WorldTick,Shipment,Due,Error)) return false;
         Created.Add(Shipment); return true;
