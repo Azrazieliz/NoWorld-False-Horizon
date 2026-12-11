@@ -10356,12 +10356,12 @@
             "CHAR"
           ],
           "remaining_classes": [
-            "structural",
             "gameplay",
+            "artistic",
             "native",
-            "artistic"
+            "physical"
           ],
-          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+          "source_review": "SECTION_RECONCILED_GAMEPLAY_AND_QUALIFICATION_REMAIN",
           "notes": [],
           "blocks": [
             [
@@ -10387,6 +10387,24 @@
               "evidence_commit": "ac766303c055a3cff88c1ddb29421d1dfb40c637",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            },
+            {
+              "source_range": [
+                878,
+                885
+              ],
+              "responsibility": "ECON / GACHA / WORLD",
+              "implementation": "The complete S.9 boundary is reconciled: approved native Gacha issues a Character Manifestation, not weapon/equipment inventory; its production review uses character banner definitions. Gear is created and moved through existing item, inventory, World loot/quest and authored object action authority rather than an equipment banner.",
+              "evidence_commit": "b4266a8d20b1c2239d4430f89748807156dd191c",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Gacha/OGSharedGachaBannerDefinition.cpp",
+                "Source/OfflineGame/Private/Objects/OGObjectActionService.cpp",
+                "Source/OfflineGame/Private/World/OGInventoryEquipmentService.cpp"
+              ],
+              "source_maturity": "SECTION_RECONCILED_GAMEPLAY_AND_QUALIFICATION_REMAIN",
+              "executed_evidence": "Full authority range and exact handoff source inspected at b4266a8d; exact hosted source-only preflight 48806297897 passed. No native or physical execution.",
+              "remaining": "Remaining individual equipment sources, drops, forging, event/faction/territory acquisition and signature content belong to World/Economy and authored production. Distinct item provenance and wider World integration issues stay in their own clauses. Native/device qualification is unexecuted."
             }
           ]
         },
@@ -35297,14 +35315,9 @@
             "GOV"
           ],
           "remaining_classes": [
-            "external",
-            "structural",
-            "native",
-            "physical",
-            "authority",
-            "qualification"
+            "authority"
           ],
-          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [
             "Apply latest owner supersession: no Gate method, Android-only release, original First World discard allowed; preserve surviving gameplay mechanics and evidence."
           ],
@@ -35333,6 +35346,22 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Full original range read and current exact source inspected; no native or physical execution.",
               "remaining": "Historical observations are not current defects by themselves. Remaining Factor/Rank, Director release/composition and Core lifecycle integration are separate implementation obligations; no native qualification."
+            },
+            {
+              "source_range": [
+                236,
+                251
+              ],
+              "responsibility": "PROD / GOV",
+              "implementation": "AU.1 records historical reasons not to build an obsolete architecture; it does not define an additional runtime contract. The current owner hold remains binding independently.",
+              "evidence_commit": "b4266a8d20b1c2239d4430f89748807156dd191c",
+              "source_paths": [
+                "AGENTS.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Full authority range and exact handoff source inspected at b4266a8d; exact hosted source-only preflight 48806297897 passed. No native or physical execution.",
+              "remaining": "Duplicate Manifestations, sovereignty, Core, Rank, Factors, higher order and Director remain governed by their individual applicable scopes. Nothing was closed in those domains by this classification."
             }
           ]
         },
@@ -35347,12 +35376,10 @@
             "PROD"
           ],
           "remaining_classes": [
-            "external",
-            "structural",
             "native",
-            "physical"
+            "external"
           ],
-          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+          "source_review": "SECTION_RECONCILED_QUALIFICATION_ONLY",
           "notes": [],
           "blocks": [
             [
@@ -35392,6 +35419,23 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Read original authority and current source. No native, physical or owner result.",
               "remaining": "Native environment, compilation and package checks expressly deferred at source-only owner hold."
+            },
+            {
+              "source_range": [
+                252,
+                270
+              ],
+              "responsibility": "PROD",
+              "implementation": "AU.2 is environment readiness only. Existing verification script defines toolchain presence, probes and host prerequisites; this section is not an application architecture or evidence the host is ready. Its no-compile condition followed the latest owner hold.",
+              "evidence_commit": "b4266a8d20b1c2239d4430f89748807156dd191c",
+              "source_paths": [
+                "Scripts/windows_unreal_environment_check.ps1",
+                "docs/production/SOURCE_PREBUILD_VALIDATION.md",
+                "AGENTS.md"
+              ],
+              "source_maturity": "SECTION_RECONCILED_QUALIFICATION_ONLY",
+              "executed_evidence": "Full authority range and exact handoff source inspected at b4266a8d; exact hosted source-only preflight 48806297897 passed. No native or physical execution.",
+              "remaining": "The actual UE 5.8/MSVC/SDK/JDK/NDK/path/disk readiness check belongs to separately authorized native infrastructure qualification. Do not treat this disposition as an executed check. Later native-before-Android ordering remains open under AU.4."
             }
           ]
         },
@@ -43239,14 +43283,12 @@
             "PROD"
           ],
           "remaining_classes": [
-            "authority",
-            "qualification",
-            "external",
-            "structural",
-            "native",
+            "gameplay",
+            "artistic",
+            "owner-decision",
             "physical"
           ],
-          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+          "source_review": "SECTION_RECONCILED_GAMEPLAY_AND_QUALIFICATION_REMAIN",
           "notes": [],
           "blocks": [
             [
@@ -43270,6 +43312,23 @@
               "evidence_commit": "ac766303c055a3cff88c1ddb29421d1dfb40c637",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            },
+            {
+              "source_range": [
+                625,
+                640
+              ],
+              "responsibility": "PROD / CONTENT / NUM",
+              "implementation": "BA.4 explicitly lists deliberately unfinished individual kits, locations, narrative, audio and identity production, authored tuning and physical budgets. It does not impose a new shared architectural obligation; each item stays within its established owner.",
+              "evidence_commit": "b4266a8d20b1c2239d4430f89748807156dd191c",
+              "source_paths": [
+                "README.md",
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_RECONCILED_GAMEPLAY_AND_QUALIFICATION_REMAIN",
+              "executed_evidence": "Full authority range and exact handoff source inspected at b4266a8d; exact hosted source-only preflight 48806297897 passed. No native or physical execution.",
+              "remaining": "Character/World/Content own individual systems and assets; Narrative and Audio own authored arcs and media; the owner retains undecided calibration; physical profiling owns S26 Ultra budgets. Do not infer completion of content, tuning or device qualification."
             }
           ]
         },
@@ -43797,13 +43856,11 @@
             "CHAR"
           ],
           "remaining_classes": [
-            "structural",
-            "gameplay",
+            "authority",
             "artistic",
-            "native",
             "physical"
           ],
-          "source_review": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
+          "source_review": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
           "notes": [],
           "blocks": [
             [
@@ -43828,6 +43885,22 @@
               "evidence_commit": "40e67bc7d91c05e44e29658db32cb7aa86ba011f",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            },
+            {
+              "source_range": [
+                766,
+                771
+              ],
+              "responsibility": "ART / PRESENT",
+              "implementation": "The BC opening is the original approved visual direction (anime/PBR with physical grounding); its six-line range is not itself a runtime contract.",
+              "evidence_commit": "b4266a8d20b1c2239d4430f89748807156dd191c",
+              "source_paths": [
+                "docs/production/NOWORLD_7STAR_AUTHORITY.md",
+                "docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md"
+              ],
+              "source_maturity": "SECTION_REVIEWED_AUTHORITY_CONTEXT_ONLY",
+              "executed_evidence": "Full authority range and exact handoff source inspected at b4266a8d; exact hosted source-only preflight 48806297897 passed. No native or physical execution.",
+              "remaining": "Preserve approved visual direction in artistic production and device qualification. Body, presentation and animation architecture requirements remain tracked in the following distinct clauses."
             }
           ]
         },
