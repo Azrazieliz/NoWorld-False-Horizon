@@ -154,8 +154,6 @@ public:
     virtual bool TryReadProtagonistWorldManifestationState(
         const FOGEntityId&, bool&, FOGProtagonistWorldManifestationStateRecord&, FString&) const override;
 
-    virtual bool UpsertCharacterConvergence(
-        const FOGCharacterConvergenceRecord&, int64, FString&) override;
     virtual bool TryReadCharacterConvergence(
         const FOGEntityId&, bool&, FOGCharacterConvergenceRecord&, FString&) const override;
     virtual bool ListCharacterConvergencesByIdentity(
@@ -433,6 +431,8 @@ private:
     virtual bool DeleteGrandClassSeat(const FOGContentId&, FString&) override;
     virtual bool SetManifestationAnchor(
         const FOGEntityId&, const FOGEntityId&, int64, FString&) override;
+    virtual bool UpsertCharacterConvergence(
+        const FOGCharacterConvergenceRecord&, int64, FString&) override;
     virtual bool UpsertCharacterConvergenceSource(
         const FOGCharacterConvergenceSourceRecord&, FString&) override;
     virtual bool UpsertProtagonistWorldManifestationState(

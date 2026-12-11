@@ -19,6 +19,7 @@ OWNERS = {
     "DeleteGrandClassSeat": {"Private/Progression/OGClassRecognitionService.cpp"},
     "SetManifestationAnchor": {"Private/World/OGTerritoryControlService.cpp",
                                "Private/Runtime/OGFoundationWorldSimulationRuntime.cpp"},
+    "UpsertCharacterConvergence": {"Private/Progression/OGGrandConvergenceService.cpp"},
     "UpsertCharacterConvergenceSource": {"Private/Progression/OGGrandConvergenceService.cpp"},
 }
 

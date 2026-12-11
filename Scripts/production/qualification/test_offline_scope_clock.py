@@ -18,6 +18,11 @@ class OfflineScopeClockTests(unittest.TestCase):
         self.db.execute("""CREATE TABLE offline_simulation_state(scope_entity_id TEXT PRIMARY KEY,
             last_active_world_tick INTEGER, last_catchup_world_tick INTEGER, governor_state_json TEXT)""")
 
+        self.db.executescript("""
+            CREATE TABLE entities(id TEXT PRIMARY KEY, created_world_tick INTEGER);
+            INSERT INTO entities VALUES ('valid',0),('fractional',0),('negative',0),('catchup_fractional',0);
+        """)
+
     def record(self, scope, active, catchup):
         return self.db.execute(self.sql, (scope, active, catchup, "{}")).rowcount
 
@@ -34,6 +39,15 @@ class OfflineScopeClockTests(unittest.TestCase):
         self.assertEqual(self.record("valid", 8, 5), 1)
         self.assertEqual(self.record("valid", 7, 6), 0)
         self.assertEqual(self.record("valid", 8, 4), 0)
+
+    def test_actual_scope_must_exist_at_both_persisted_boundaries(self):
+        born = 2**53 + 1
+        self.db.execute("INSERT INTO entities VALUES ('late', ?)", (born,))
+        self.assertEqual(self.record("missing", born, born), 0)
+        self.assertEqual(self.record("late", born - 1, born), 0)
+        self.assertEqual(self.record("late", born, born - 1), 0)
+        self.assertEqual(self.record("late", born, born), 1)
+        self.assertEqual(self.record("late", born + 1, born), 1)
 
     def test_reader_validates_both_storage_domains_before_exposing_found(self):
         proof = self.reader.split("bOutFound = true", 1)[0]

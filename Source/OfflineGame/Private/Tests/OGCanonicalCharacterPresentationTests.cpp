@@ -216,13 +216,17 @@ bool FOGCanonicalVisualMetadataTest::RunTest(const FString& Parameters)
     Convergence.RuleId = FOGContentId(TEXT("test:rule.body_convergence"));
     Convergence.WorldTick = 2;
     Convergence.StateJson = TEXT("{\"body_influence\":\"convergence_authored\"}");
-    TestTrue(TEXT("Persist existing current-result convergence metadata"),
-        F.Store.UpsertCharacterConvergence(Convergence, 2, F.Error));
-    auto Rewritten = Convergence;
-    Rewritten.WorldTick = 3;
-    Rewritten.StateJson = TEXT("{}");
-    TestFalse(TEXT("Direct canonical writer cannot rewrite retained Convergence history"),
-        F.Store.UpsertCharacterConvergence(Rewritten, 3, F.Error));
+    // Read-side fixture models an older persisted projection, not an
+    // authored fusion. The actual Convergence writer is service-private.
+    if (!TestTrue(TEXT("Create retained Convergence projection entity"),
+        F.Store.UpsertEntity(Convergence.ConvergenceId, TEXT("character_convergence"), 2, TEXT("{}"), F.Error))) return false;
+    const FString RetainedConvergence = FString::Printf(
+        TEXT("INSERT INTO character_convergences(convergence_entity_id,identity_content_id,result_manifestation_entity_id,rule_content_id,world_tick,state_json) "
+             "VALUES('%s','%s','%s','%s',2,'%s');"),
+        *Convergence.ConvergenceId.ToString(), *Convergence.IdentityId.ToString(),
+        *Convergence.ResultManifestationId.ToString(), *Convergence.RuleId.ToString(), *Convergence.StateJson);
+    if (!TestTrue(TEXT("Load retained current-result Convergence projection data"),
+        F.Store.ExecuteSql(RetainedConvergence, F.Error))) return false;
     FOGManifestationPresentationStateRecord Presentation;
     Presentation.SelectedSkinId = FOGContentId(TEXT("test:skin.current"));
     Presentation.OutfitStateJson = TEXT("{\"outfit_id\":\"test:outfit.current\",\"damage_bps\":2000}");

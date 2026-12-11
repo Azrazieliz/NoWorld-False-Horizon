@@ -179,8 +179,6 @@ public:
     virtual bool TryReadProtagonistWorldManifestationState(
         const FOGEntityId&, bool&, FOGProtagonistWorldManifestationStateRecord&, FString&) const = 0;
 
-    virtual bool UpsertCharacterConvergence(
-        const FOGCharacterConvergenceRecord&, int64, FString&) = 0;
     virtual bool TryReadCharacterConvergence(
         const FOGEntityId&, bool&, FOGCharacterConvergenceRecord&, FString&) const = 0;
     virtual bool ListCharacterConvergencesByIdentity(
@@ -481,6 +479,8 @@ private:
 
     // Source links are written by the Convergence transaction that retires them.
     friend class FOGGrandConvergenceService;
+    virtual bool UpsertCharacterConvergence(
+        const FOGCharacterConvergenceRecord&, int64, FString&) = 0;
     virtual bool UpsertCharacterConvergenceSource(
         const FOGCharacterConvergenceSourceRecord&, FString&) = 0;
 

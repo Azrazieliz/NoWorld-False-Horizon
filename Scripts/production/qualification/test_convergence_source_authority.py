@@ -37,6 +37,11 @@ class ConvergenceSourceAuthorityTests(unittest.TestCase):
             self.assertIn("sqlite3_changes(Database) == 1", receipt)
             receipt_sql = re.search(r"const char\* Sql =\s*(.*?);\s*\n", receipt, re.S).group(1)
             receipt_write = "".join(json.loads(value) for value in re.findall(r'"(?:[^"\\]|\\.)*"', receipt_sql))
+            db.execute("INSERT INTO entities(id,kind,created_world_tick) VALUES('merge3','character_convergence',10)")
+            self.assertEqual(db.execute(receipt_write, ("merge3", "hero", "source", "new", 10, "{}")).rowcount, 0)
+            self.assertEqual(db.execute(receipt_write, ("merge3", "other_hero", "result", "new", 10, "{}")).rowcount, 0)
+            self.assertEqual(db.execute(receipt_write, ("merge3", "hero", "result", "new", 9, "{}")).rowcount, 0)
+            self.assertEqual(db.execute(receipt_write, ("merge3", "hero", "result", "new", 10, "{}")).rowcount, 1)
             self.assertEqual(db.execute(receipt_write, ("merge", "hero", "result", "replacement", 20, "{}")).rowcount, 0)
             self.assertEqual(db.execute("SELECT rule_content_id, world_tick FROM character_convergences "
                                         "WHERE convergence_entity_id='merge'").fetchone(), ("rule", 10))

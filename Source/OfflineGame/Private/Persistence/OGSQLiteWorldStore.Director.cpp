@@ -798,7 +798,9 @@ bool FOGSQLiteWorldStore::UpsertOfflineSimulationState(
     const char* Sql =
         "INSERT INTO offline_simulation_state("
         "scope_entity_id, last_active_world_tick, last_catchup_world_tick, governor_state_json"
-        ") VALUES(?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4 FROM entities scope "
+        "WHERE scope.id = ?1 AND typeof(scope.created_world_tick) = 'integer' "
+        "AND scope.created_world_tick BETWEEN 0 AND MIN(?2, ?3) "
         "ON CONFLICT(scope_entity_id) DO UPDATE SET "
         "last_active_world_tick = excluded.last_active_world_tick, "
         "last_catchup_world_tick = excluded.last_catchup_world_tick, "
@@ -846,7 +848,7 @@ bool FOGSQLiteWorldStore::UpsertOfflineSimulationState(
     if (!bUpdated)
     {
         OutError =
-            bSucceeded ? TEXT("Offline simulation history cannot move backward or overwrite a malformed boundary.") :
+            bSucceeded ? TEXT("Offline simulation history requires a scope that already exists and cannot move backward or overwrite a malformed boundary.") :
                 LastError(TEXT("Upsert offline simulation state"));
     }
 

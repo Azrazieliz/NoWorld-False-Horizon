@@ -342,7 +342,7 @@ bool MatchesQuestObjectiveEvidence(const FOGWorldEvent& Event,const FOGNarrative
         (Objective.bAllowHistoricalEvents || Event.WorldTick>State.StartedWorldTick ||
             (Event.WorldTick==State.StartedWorldTick && Baseline && !Baseline->Contains(Event.EventId)));
 }
-bool ReadExpirationEvent(IOGWorldStore& Store, const FOGNarrativeEventRule& Rule, const FOGEntityId& Ruler,
+bool FindNarrativeEventAsOf(IOGWorldStore& Store, const FOGNarrativeEventRule& Rule, const FOGEntityId& Ruler,
     const FOGEntityId& Subject, int64 Tick, FOGWorldEvent& Out, FString& Error)
 {
     Out = FOGWorldEvent();
@@ -359,7 +359,7 @@ bool ReadExpirationEvent(IOGWorldStore& Store, const FOGNarrativeEventRule& Rule
         {
             if (!Event.EventId.IsValid() || Event.WorldTick < 0 ||
                 Event.EventType != Rule.EventType || !AppliesTo(Event,EventSubject))
-                return Fail(Error,TEXT("expiration"),TEXT("invalid canonical quest expiration event"));
+                return Fail(Error,TEXT("event condition"),TEXT("invalid canonical narrative event evidence"));
             if (Event.WorldTick > Tick) continue;
             Out = Event;
             return true;
@@ -367,7 +367,7 @@ bool ReadExpirationEvent(IOGWorldStore& Store, const FOGNarrativeEventRule& Rule
         if (!Next.EventId.IsValid()) return true;
         if (Cursor.EventId.IsValid() && (Next.WorldTick > Cursor.WorldTick ||
             (Next.WorldTick == Cursor.WorldTick && Next.EventId.ToString() >= Cursor.EventId.ToString())))
-            return Fail(Error,TEXT("expiration"),TEXT("quest expiration history did not advance"));
+            return Fail(Error,TEXT("event condition"),TEXT("narrative event history did not advance"));
         Cursor=Next;
     }
 }
@@ -501,22 +501,17 @@ bool Conditions(IOGWorldStore& Store, const FOGNarrativeConditions& C, const FOG
         {
             const auto Subject = Rule.bSubjectIsRuler ? Context.RulerId : Context.SubjectId;
             if (!Subject.IsValid()) { Missing.Add(TEXT("Event condition requires its bound canonical subject.")); continue; }
-            TArray<FOGWorldEvent> Events;
-            if (!Store.ListWorldEvents(Subject,Rule.EventType,false,1,Events,Error)) return false;
-            Part(Stamp,LexToString(Events.Num()));
-            if (!Events.IsEmpty())
-            {
-                StampEvent(Stamp,Events[0]);
-                if (Events[0].WorldTick > Tick) return Fail(Error,TEXT("event condition"),TEXT("command tick precedes the canonical event ledger"));
-                if (Events[0].EventType != Rule.EventType || !AppliesTo(Events[0],Subject)) return Fail(Error,TEXT("event condition"),TEXT("store returned evidence outside exact subject/type"));
-            }
-            if (Index == 0 ? Events.IsEmpty() : !Events.IsEmpty())
+            FOGWorldEvent Witness;
+            if (!FindNarrativeEventAsOf(Store,Rule,Context.RulerId,Context.SubjectId,Tick,Witness,Error)) return false;
+            Part(Stamp,LexToString(Witness.EventId.IsValid() ? 1 : 0));
+            if (Witness.EventId.IsValid()) StampEvent(Stamp,Witness);
+            if (Index == 0 ? !Witness.EventId.IsValid() : Witness.EventId.IsValid())
                 Missing.Add(Index == 0 ? TEXT("A required canonical event has not occurred.") : TEXT("A canonical event excludes this authored branch."));
         }
     return true;
 }
 bool Resources(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGNarrativeEffects& E,
-    const FLocks& Locks, FString& Stamp, FOGNarrativePreview& Out, FString& Error)
+    const FLocks& Locks, int64 Tick, FString& Stamp, FOGNarrativePreview& Out, FString& Error)
 {
     TMap<FOGContentId,FOGNarrativeResourcePreview> Rows;
     for (int32 Index = 0; Index < 2; ++Index)
@@ -529,7 +524,7 @@ bool Resources(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGNarrativ
     for (const auto& Key : Keys)
     {
         auto Row = Rows.FindRef(Key); bool Found = false;
-        if (!Store.TryReadResourceBalance(Ruler,Key,Found,Row.BalanceBefore,Error)) return false;
+        if (!Store.TryReadResourceBalance(Ruler,Key,Found,Row.BalanceBefore,Error,Tick)) return false;
         if (!Found) Row.BalanceBefore = 0;
         for (const auto& S : {Key.Value,LexToString(Found),LexToString(Row.BalanceBefore)}) Part(Stamp,S);
         if (Row.BalanceBefore < 0) return Fail(Error,TEXT("resources"),TEXT("canonical balance cannot be negative"));
@@ -833,7 +828,7 @@ bool FOGNarrativeService::ReadQuestExpiration(const FOGNarrativeQuestDefinition&
 {
     bExpired = false;
     FOGWorldEvent Event;
-    if (!ReadExpirationEvent(Store,Quest.ExpirationEvent,Ruler,Subject,Tick,Event,Error)) return false;
+    if (!FindNarrativeEventAsOf(Store,Quest.ExpirationEvent,Ruler,Subject,Tick,Event,Error)) return false;
     bExpired = Event.EventId.IsValid();
     return true;
 }
@@ -900,7 +895,7 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
         {
             FOGWorldEvent Expiration;
             const FOGEntityId Subject = Out.Quest.bExists ? Out.Quest.SubjectId : C.SubjectId;
-            if (!ReadExpirationEvent(Store,Q->ExpirationEvent,C.RulerId,Subject,Tick,Expiration,Error)) return false;
+            if (!FindNarrativeEventAsOf(Store,Q->ExpirationEvent,C.RulerId,Subject,Tick,Expiration,Error)) return false;
             if (Expiration.EventId.IsValid())
             {
                 StampEvent(Stamp,Expiration);
@@ -1005,7 +1000,7 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
         }
         Out.Dialogue.UpdatedWorldTick = Tick;
     }
-    if (!Resources(Store,C.RulerId,*Effects,Locks,Stamp,Out,Error) ||
+    if (!Resources(Store,C.RulerId,*Effects,Locks,Tick,Stamp,Out,Error) ||
         !ReviewSubjectFacts(Store,C,Effects->WitnessedFacts,Tick,Stamp,nullptr,Error)) return false;
     Out.ConfirmationToken = Digest(Stamp); Out.bCanApply = Out.MissingRequirements.IsEmpty(); return true;
 }

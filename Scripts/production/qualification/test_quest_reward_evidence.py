@@ -8,7 +8,7 @@ SOURCE = Path(__file__).resolve().parents[3] / "Source/OfflineGame/Private/Narra
 class QuestRewardEvidenceTests(unittest.TestCase):
     def test_completion_and_advancement_share_the_event_eligibility_predicate(self):
         text = SOURCE.read_text(encoding="utf-8")
-        proof = text.split("bool MatchesQuestObjectiveEvidence(", 1)[1].split("bool ReadExpirationEvent(", 1)[0]
+        proof = text.split("bool MatchesQuestObjectiveEvidence(", 1)[1].split("bool FindNarrativeEventAsOf(", 1)[0]
         for condition in ("Event.EventType==Objective.Event.EventType", "AppliesTo(Event,Subject)",
                           "Event.WorldTick<=AsOf", "Objective.bAllowHistoricalEvents",
                           "!Baseline->Contains(Event.EventId)", "State.StartedWorldTick"):

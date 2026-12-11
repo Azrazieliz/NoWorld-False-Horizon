@@ -3148,32 +3148,27 @@ bool FOGSQLiteWorldStore::UpsertCharacterConvergence(
         !Convergence.IdentityId.IsValid() ||
         !Convergence.ResultManifestationId.IsValid() ||
         !Convergence.RuleId.IsValid() ||
-        Convergence.WorldTick < 0)
+        Convergence.WorldTick < 0 || CreatedWorldTick != Convergence.WorldTick)
     {
         OutError =
             TEXT("Character Convergence record is invalid.");
         return false;
     }
 
-    const bool bOwnTransaction =
-        !bTransactionActive;
-    if (bOwnTransaction &&
-        !BeginTransaction(OutError))
+    // Keep the generic receipt entity and qualified typed cause together
+    // even when a caller already owns the outer Convergence transaction.
+    if (!BeginTransaction(OutError))
     {
         return false;
     }
 
     auto Fail =
-        [this, bOwnTransaction, &OutError](
+        [this, &OutError](
             const FString& Error)
         {
             OutError = Error;
-            if (bOwnTransaction)
-            {
-                FString RollbackError;
-                RollbackTransaction(
-                    RollbackError);
-            }
+            FString RollbackError;
+            if (!RollbackTransaction(RollbackError)) OutError += TEXT("; Convergence receipt rollback failed: ") + RollbackError;
             return false;
         };
 
@@ -3201,7 +3196,12 @@ bool FOGSQLiteWorldStore::UpsertCharacterConvergence(
         "INSERT INTO character_convergences("
         "convergence_entity_id, identity_content_id, result_manifestation_entity_id, "
         "rule_content_id, world_tick, state_json"
-        ") VALUES(?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5, ?6 FROM character_manifestations m "
+        "JOIN entities e ON e.id = m.manifestation_entity_id "
+        "WHERE m.manifestation_entity_id = ?3 AND m.identity_content_id = ?2 "
+        "AND lower(m.lifecycle_state) = 'grand' AND lower(e.kind) = 'character_manifestation' "
+        "AND typeof(m.acquisition_world_tick) = 'integer' AND m.acquisition_world_tick BETWEEN 0 AND ?5 "
+        "AND typeof(e.created_world_tick) = 'integer' AND e.created_world_tick BETWEEN 0 AND ?5 "
         "ON CONFLICT(convergence_entity_id) DO NOTHING;";
 
     if (sqlite3_prepare_v2(
@@ -3256,8 +3256,7 @@ bool FOGSQLiteWorldStore::UpsertCharacterConvergence(
         return Fail(SqlError);
     }
 
-    if (bOwnTransaction &&
-        !CommitTransaction(OutError))
+    if (!CommitTransaction(OutError))
     {
         FString RollbackError;
         RollbackTransaction(
