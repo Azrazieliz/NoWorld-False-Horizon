@@ -674,6 +674,19 @@ bool FOGSQLiteWorldStore::TryReadContentUnlockState(
         sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
+        // SQLite INTEGER affinity is not strict: migrated/imported rows may
+        // contain TEXT or REAL values. Never let implicit coercion manufacture
+        // the first-release tick that authorizes World package discovery.
+        const int EligibleType=sqlite3_column_type(Statement,1);
+        const int ReleasedType=sqlite3_column_type(Statement,2);
+        if ((EligibleType!=SQLITE_NULL && EligibleType!=SQLITE_INTEGER) ||
+            (ReleasedType!=SQLITE_NULL && ReleasedType!=SQLITE_INTEGER))
+        {
+            bOutFound = false;
+            OutError = TEXT("Stored Director unlock chronology does not contain exact integer ticks.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
         bOutFound = true;
         OutUnlock.ContentId =
             ContentId;
@@ -682,9 +695,7 @@ bool FOGSQLiteWorldStore::TryReadContentUnlockState(
                 Statement,
                 0));
 
-        if (sqlite3_column_type(
-                Statement,
-                1) != SQLITE_NULL)
+        if (EligibleType!=SQLITE_NULL)
         {
             OutUnlock.bHasEligibleWorldTick =
                 true;
@@ -694,9 +705,7 @@ bool FOGSQLiteWorldStore::TryReadContentUnlockState(
                     1);
         }
 
-        if (sqlite3_column_type(
-                Statement,
-                2) != SQLITE_NULL)
+        if (ReleasedType!=SQLITE_NULL)
         {
             OutUnlock.bHasReleasedWorldTick =
                 true;

@@ -126,7 +126,7 @@ bool FOGEcologyActiveToolProofTest::RunTest(const FString&)
     Tool.ItemId=FOGEntityId::NewId();
     Tool.OwnerEntityId=Ruler;
     Tool.DefinitionId=Rule->RequiredTool;
-    Tool.DurabilityStateJson=TEXT("{"condition_bps":0,"broken":true}");
+    Tool.DurabilityStateJson=TEXT("{\"condition_bps\":0,\"broken\":true}");
     FOGEquipmentBindingRecord Binding;
     Binding.ItemId=Tool.ItemId; Binding.WearerEntityId=Ruler;
     Binding.SlotId=FOGContentId(TEXT("test:slot.tools"));

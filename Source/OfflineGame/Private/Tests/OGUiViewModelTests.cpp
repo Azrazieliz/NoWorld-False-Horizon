@@ -330,11 +330,14 @@ bool FOGRosterIdentityGroupingViewModelTest::RunTest(
         FOGContentId(TEXT("test:fantasm.lr"));
     Fantasm.UnlockedWorldTick = 21;
     Fantasm.UpdatedWorldTick = 21;
-    TestTrue(
-        TEXT("Persist World Fantasm grade"),
-        Store.UpsertManifestationWorldFantasmState(
-            Fantasm,
-            Error));
+    // Projection-only fixture: retain an imported historical value without
+    // pretending this test has authored the prerequisites for a new unlock.
+    TestTrue(TEXT("Seed retained World Fantasm for UI projection"), Store.ExecuteSql(
+        FString::Printf(TEXT("INSERT INTO manifestation_world_fantasm_state "
+            "(manifestation_entity_id,grade_content_id,unlocked_world_tick,updated_world_tick) "
+            "VALUES('%s','%s',%lld,%lld);"), *Fantasm.ManifestationId.ToString(),
+            *Fantasm.GradeId.ToString(), static_cast<long long>(Fantasm.UnlockedWorldTick),
+            static_cast<long long>(Fantasm.UpdatedWorldTick)), Error));
 
     FOGManifestationContextSelectionRecord Selection;
     Selection.OwnerEntityId = RulerId;

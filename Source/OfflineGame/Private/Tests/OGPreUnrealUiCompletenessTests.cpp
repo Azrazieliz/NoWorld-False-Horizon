@@ -1,6 +1,7 @@
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "UI/OGUiViewModelService.h"
 #include "World/OGFactionWarService.h"
+#include "World/OGDispatchService.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -225,11 +226,14 @@ bool FOGUiCharacterCompletenessTest::RunTest(
         20;
     Fantasm.UpdatedWorldTick =
         20;
-    TestTrue(
-        TEXT("Persist selected World Fantasm"),
-        Store.UpsertManifestationWorldFantasmState(
-            Fantasm,
-            Error));
+    // Projection-only fixture: retain an imported historical value without
+    // pretending this test has authored the prerequisites for a new unlock.
+    TestTrue(TEXT("Seed retained World Fantasm for UI projection"), Store.ExecuteSql(
+        FString::Printf(TEXT("INSERT INTO manifestation_world_fantasm_state "
+            "(manifestation_entity_id,grade_content_id,unlocked_world_tick,updated_world_tick) "
+            "VALUES('%s','%s',%lld,%lld);"), *Fantasm.ManifestationId.ToString(),
+            *Fantasm.GradeId.ToString(), static_cast<long long>(Fantasm.UnlockedWorldTick),
+            static_cast<long long>(Fantasm.UpdatedWorldTick)), Error));
 
     FOGEntitySkillRecord Skill;
     Skill.OwnerEntityId =
@@ -1570,8 +1574,6 @@ bool FOGUiRecoveryPackageStrategyCompletenessTest::RunTest(
         1);
 
     FOGDispatchRecord Dispatch;
-    Dispatch.DispatchId =
-        FOGEntityId::NewId();
     Dispatch.OwnerEntityId =
         RulerId;
     Dispatch.TargetEntityId =
@@ -1594,16 +1596,7 @@ bool FOGUiRecoveryPackageStrategyCompletenessTest::RunTest(
         5000;
     Dispatch.AbortPolicyJson =
         TEXT("{\"abort_if\":\"survival\"}");
-    TestTrue(
-        TEXT("Persist Dispatch"),
-        Store.UpsertDispatch(
-            Dispatch,
-            20,
-            Error));
-
     FOGDispatchObjectiveRecord Objective;
-    Objective.DispatchId =
-        Dispatch.DispatchId;
     Objective.ObjectiveId =
         FOGContentId(TEXT("test:objective.rescue"));
     Objective.Priority =
@@ -1612,22 +1605,14 @@ bool FOGUiRecoveryPackageStrategyCompletenessTest::RunTest(
         true;
     Objective.TargetEntityId =
         SpecialistId;
-    TestTrue(
-        TEXT("Persist mandatory Dispatch objective"),
-        Store.UpsertDispatchObjective(
-            Objective,
-            Error));
-
     FOGDispatchConstraintRecord Constraint;
-    Constraint.DispatchId =
-        Dispatch.DispatchId;
     Constraint.ConstraintId =
         FOGContentId(TEXT("test:constraint.survival"));
-    TestTrue(
-        TEXT("Persist Dispatch constraint"),
-        Store.UpsertDispatchConstraint(
-            Constraint,
-            Error));
+    TestTrue(TEXT("Admit Dispatch with authored mandatory clauses"),
+        FOGDispatchService(Store).StartDispatch(Dispatch.OwnerEntityId, Dispatch.TargetEntityId,
+            Dispatch.Type, Dispatch.ParticipantEntityIds, Dispatch.StartWorldTick, Dispatch.ResolveWorldTick,
+            Dispatch.RiskBps, Dispatch.RiskToleranceBps, Dispatch.AbortPolicyJson,
+            {Objective}, {Constraint}, 0, Dispatch.DispatchId, Error));
 
     const TArray<int32> AuthoredRiskThresholds =
     {

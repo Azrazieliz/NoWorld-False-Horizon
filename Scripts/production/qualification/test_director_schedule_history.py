@@ -102,6 +102,25 @@ class DirectorScheduleHistoryTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT released_world_tick FROM content_unlock_state").fetchone(), (None,))
 
 
+    def test_imported_fractional_or_text_release_is_not_exact_tick_evidence(self):
+        for invalid in ("not-a-world-tick", 159.5):
+            self.db.execute(
+                "INSERT OR REPLACE INTO content_unlock_state VALUES ('core:sealed_event','released',100,?,'{}')",
+                (invalid,),
+            )
+            self.assertNotEqual(
+                self.db.execute("SELECT typeof(released_world_tick) FROM content_unlock_state").fetchone()[0],
+                "integer",
+            )
+        reader = STORE.read_text(encoding="utf-8").split("::TryReadContentUnlockState(", 1)[1]
+        type_check = reader.index("ReleasedType!=SQLITE_NULL && ReleasedType!=SQLITE_INTEGER")
+        self.assertLess(type_check, reader.index("OutUnlock.bHasReleasedWorldTick"))
+        self.assertIn("EligibleType!=SQLITE_NULL && EligibleType!=SQLITE_INTEGER", reader)
+        self.assertLess(type_check, reader.index("sqlite3_column_int64"))
+        self.assertLess(reader.index("bOutFound = false;", type_check),
+                        reader.index("OutUnlock.bHasReleasedWorldTick"))
+
+
     def test_equal_due_keys_are_stably_ordered_by_saved_registration(self):
         clock = (ROOT / "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp").read_text(
             encoding="utf-8"
