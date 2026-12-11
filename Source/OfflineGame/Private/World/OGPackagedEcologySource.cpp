@@ -48,12 +48,13 @@ bool HasDuplicateAdmittedSource(const AOGPackagedEcologySource* Actor,
     return false;
 }
 
-bool IsOwnedActive(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& Unit,FString& Error)
+bool IsOwnedActive(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& Unit,int64 Tick,FString& Error)
 {
     if (Unit==Ruler) return true;
     bool Found=false; FOGCharacterManifestationRecord Record;
     if (!Store.TryReadCharacterManifestation(Unit,Found,Record,Error)) return false;
-    if (Found && Record.OwningRulerId==Ruler && Record.IsLiveLifecycle()) return true;
+    if (Found && Record.ManifestationId==Unit && Record.OwningRulerId==Ruler && Record.IsLiveLifecycle() &&
+        Record.AcquisitionWorldTick>=0 && Record.AcquisitionWorldTick<=Tick) return true;
     Error=TEXT("The collecting character is not an active owned participant.");
     return false;
 }
@@ -63,11 +64,18 @@ bool SameReceipt(const FOGWorldEvent& Event,const FOGEntityId& Ruler,const FOGEn
 {
     TSharedPtr<FJsonObject> Payload;
     if (Event.EventType!=TEXT("ecology.source_harvested") || Event.PrimaryEntity!=Ruler ||
-        !Event.RelatedEntities.Contains(SourceId) ||
+        !Event.RelatedEntities.Contains(SourceId) || !Event.RelatedEntities.Contains(Unit) ||
         !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Payload) || !Payload) return false;
     const auto Match=[&](const TCHAR* Key,const FString& Expected)
     { FString Value; return Payload->TryGetStringField(Key,Value) && Value==Expected; };
-    return Match(TEXT("source_id"),Source) && Match(TEXT("source_entity_id"),SourceId.ToString()) &&
+    const auto LinkedId=[&](const TCHAR* Key)
+    {
+        FString Value; FGuid Id;
+        return Payload->TryGetStringField(Key,Value) && FGuid::Parse(Value,Id) && Id.IsValid() &&
+            Event.RelatedEntities.Contains(FOGEntityId(Id));
+    };
+    return (!Rule.RewardItem.IsValid() || (LinkedId(TEXT("item_id")) && LinkedId(TEXT("container_id")))) &&
+        Match(TEXT("source_id"),Source) && Match(TEXT("source_entity_id"),SourceId.ToString()) &&
         Match(TEXT("unit_id"),Unit.ToString()) && Match(TEXT("harvest_rule_id"),Rule.DefinitionId.ToString()) &&
         Match(TEXT("amount_exact"),LexToString(Rule.RewardAmount)) &&
         Match(TEXT("resource_id"),Rule.RewardResource.ToString()) &&
@@ -166,7 +174,7 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
     const auto Location=Rule.SurveySites.FindRef(Source);
     bool LocationFound=false,Known=false; FOGLocationRecord Place;
     if (!Store.TryReadLocation(Location,LocationFound,Place,Error) ||
-        !State.IsKnownTo(Store,Ruler,Tick,Known,Error) || !IsOwnedActive(Store,Ruler,Unit,Error)) return Rollback();
+        !State.IsKnownTo(Store,Ruler,Tick,Known,Error) || !IsOwnedActive(Store,Ruler,Unit,Tick,Error)) return Rollback();
     if (!LocationFound || !Place.bPhysicallyAccessible || Place.LatestGeometryWorldTick>Tick || !Known || State.bRemoved || State.Location!=Location || State.HarvestRule!=Rule.DefinitionId)
     { Error=TEXT("The surveyed source is depleted or its exact binding changed."); return Rollback(); }
     FString Unmet;
