@@ -4367,6 +4367,23 @@
               "evidence_commit": "ac766303c055a3cff88c1ddb29421d1dfb40c637",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Full original range read and exact repository source traced at the pinned commit. No native or physical execution in this review."
+            },
+            {
+              "source_range": [
+                684,
+                705
+              ],
+              "responsibility": "CHAR / MOTION",
+              "implementation": "Native Mount/Vehicle input requires current exact rider, attachment and authored capability both at receipt and when consuming queued control. Losing capability suppresses control without enforcing a risky dismount or forcing a character template.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp",
+                "Source/OfflineGame/Private/Tests/OGFoundationTraversalRegressionTests.cpp",
+                "Source/OfflineGame/Public/World/OGStartingRegionPresentation.h"
+              ],
+              "remaining": "Physical movement/animation/device and additional unique modes remain distinct.",
+              "evidence_commit": "6f6d84a4e80467fbf840f2aca70b02512fd0823f",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source baseline; expanded native coverage unexecuted."
             }
           ]
         },
@@ -7694,6 +7711,23 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
               "remaining": "Actual Rank advancement/regression and authored milestone proof, complete production rank registry and autonomous progression remain unresolved; native acceptance absent."
+            },
+            {
+              "source_range": [
+                674,
+                686
+              ],
+              "responsibility": "CHAR / STORE",
+              "implementation": "Only qualified higher-order service commits durable Transcendence. Exact SQL first-write proof requires canonical existent owner at breakthrough, and owned manifestation live/acquired/MR. Existing immutable proof and evolution preserved; no universal rarity rule imposed on independent noncopy protagonist or NPC.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Public/Persistence/OGWorldStore.h",
+                "Scripts/production/qualification/test_higher_order_chronology.py"
+              ],
+              "remaining": "Actual highest qualified breakthrough grade provider still outstanding; no guessed rule.",
+              "evidence_commit": "e4b041ea5a94a8285d2f59c9e2b8ca2314a44cbc",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Direct portable SQL proof passed; native evidence separate."
             }
           ]
         },
@@ -11244,6 +11278,24 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Read original authority and current source. No native, physical or owner result.",
               "remaining": "Death, allegiance and territory reach all narrative consumers only when integrated; verify native recovery."
+            },
+            {
+              "source_range": [
+                510,
+                519
+              ],
+              "responsibility": "KNOW / STORE",
+              "implementation": "Actual completed-quest and selected-branch condition now verifies exact World-effective command receipts and binds them to quote fingerprint; later independent locks do not suppress a proved earlier choice and existing genuine historical command schema is supported.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Narrative/OGNarrativeService.cpp",
+                "Source/OfflineGame/Private/Tests/OGNarrativeRuntimeTests.cpp",
+                "Scripts/production/qualification/test_dependent_quest_completion_receipt.py",
+                "Scripts/production/qualification/test_narrative_branch_lock_witness.py"
+              ],
+              "remaining": "Broader discovery content, alternative branch designs and native presentation not inferred.",
+              "evidence_commit": "6f6d84a4e80467fbf840f2aca70b02512fd0823f",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable proof checks passed; native fixtures authored but unexecuted."
             }
           ]
         },
@@ -11325,6 +11377,40 @@
               "evidence_commit": "863d33f9e401210f9cd121e3213172e22c41e0ba",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable wiring regression passed; native fixture not run."
+            },
+            {
+              "source_range": [
+                520,
+                532
+              ],
+              "responsibility": "KNOW / STORE",
+              "implementation": "Actual completed-quest and selected-branch condition now verifies exact World-effective command receipts and binds them to quote fingerprint; later independent locks do not suppress a proved earlier choice and existing genuine historical command schema is supported.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Narrative/OGNarrativeService.cpp",
+                "Source/OfflineGame/Private/Tests/OGNarrativeRuntimeTests.cpp",
+                "Scripts/production/qualification/test_dependent_quest_completion_receipt.py",
+                "Scripts/production/qualification/test_narrative_branch_lock_witness.py"
+              ],
+              "remaining": "Broader discovery content, alternative branch designs and native presentation not inferred.",
+              "evidence_commit": "6f6d84a4e80467fbf840f2aca70b02512fd0823f",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable proof checks passed; native fixtures authored but unexecuted."
+            },
+            {
+              "source_range": [
+                520,
+                532
+              ],
+              "responsibility": "KNOW / STORE",
+              "implementation": "Saved accepted quest closure and missed-opportunity projection independently prove exact causal original event and deterministic canonical matching failure/missed receipt. Opportunity consequences only project after effective cause tick.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Narrative/OGNarrativeService.cpp",
+                "Scripts/production/qualification/test_quest_terminal_closure_witness.py"
+              ],
+              "remaining": "No new availability policy, and actual fuller narrative content/historical source not fabricated.",
+              "evidence_commit": "e4b041ea5a94a8285d2f59c9e2b8ca2314a44cbc",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable causal proof regression passed."
             }
           ]
         },
@@ -11422,6 +11508,24 @@
               "evidence_commit": "1c5289e006789f9d636cdbb656e185219524ef1e",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable source regression exposes old missing frame and passed corrected order/payload check."
+            },
+            {
+              "source_range": [
+                533,
+                556
+              ],
+              "responsibility": "KNOW / STORE",
+              "implementation": "Actual completed-quest and selected-branch condition now verifies exact World-effective command receipts and binds them to quote fingerprint; later independent locks do not suppress a proved earlier choice and existing genuine historical command schema is supported.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Narrative/OGNarrativeService.cpp",
+                "Source/OfflineGame/Private/Tests/OGNarrativeRuntimeTests.cpp",
+                "Scripts/production/qualification/test_dependent_quest_completion_receipt.py",
+                "Scripts/production/qualification/test_narrative_branch_lock_witness.py"
+              ],
+              "remaining": "Broader discovery content, alternative branch designs and native presentation not inferred.",
+              "evidence_commit": "6f6d84a4e80467fbf840f2aca70b02512fd0823f",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable proof checks passed; native fixtures authored but unexecuted."
             }
           ]
         },
@@ -15903,6 +16007,23 @@
               "evidence_commit": "ac766303c055a3cff88c1ddb29421d1dfb40c637",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Actual original authority and current source inspected; no native, physical or owner result."
+            },
+            {
+              "source_range": [
+                561,
+                570
+              ],
+              "responsibility": "CHAR / COMBAT",
+              "implementation": "Qualified gameplay service is sole writer of World Fantasm projection, preventing raw bypass before authored Origin Rarity, encounter and acquired MR qualification. SQL verifies exact acquired live MR at first unlock; existing later evolution and record history kept.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Public/Persistence/OGWorldStore.h",
+                "Scripts/production/qualification/test_higher_order_chronology.py"
+              ],
+              "remaining": "Actual qualified activation/no initial universal predetermined loadout/specific skill execution remain independent.",
+              "evidence_commit": "6f6d84a4e80467fbf840f2aca70b02512fd0823f",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Higher-order production SQL suite passed."
             }
           ]
         },
@@ -19358,6 +19479,24 @@
               "evidence_commit": "40e67bc7d91c05e44e29658db32cb7aa86ba011f",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Full original range read and exact canonical source inspected; no native or physical execution."
+            },
+            {
+              "source_range": [
+                282,
+                300
+              ],
+              "responsibility": "COMBAT",
+              "implementation": "Journal living-team projection calls the actual battle continuation predicate: World only active living field; Turn counts surviving reserve. No change to defeating/payout/winner rules.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatActionJournal.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattle.cpp",
+                "Source/OfflineGame/Private/Tests/OGBattleOutcomeProjectionTests.cpp",
+                "Scripts/production/qualification/test_battle_outcome_team_projection.py"
+              ],
+              "remaining": "Actual native skirmish and device evidence separate.",
+              "evidence_commit": "6f6d84a4e80467fbf840f2aca70b02512fd0823f",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable check passed; native fixture unexecuted."
             }
           ]
         },
@@ -19957,6 +20096,23 @@
               "evidence_commit": "40e67bc7d91c05e44e29658db32cb7aa86ba011f",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Full original range read and exact canonical source inspected; no native or physical execution."
+            },
+            {
+              "source_range": [
+                405,
+                414
+              ],
+              "responsibility": "COMBAT / WORLD",
+              "implementation": "Already admitted World-origin mode switch restores valid authored active Turn lanes rather than leaving uncheckpointable empty slots. Existing valid positions retained; duplicate occupancy fails atomically; reserves, timers and eligibility unchanged.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGWorldAbilityRuntime.cpp",
+                "Source/OfflineGame/Private/Tests/OGHybridTurnLaneBindingTests.cpp",
+                "Scripts/production/qualification/test_world_origin_turn_slot_binding.py"
+              ],
+              "remaining": "This does not convert finite timers/cooldowns or provide complete authored hybrid boss phase driver. No new balance/mapping assumed.",
+              "evidence_commit": "e4b041ea5a94a8285d2f59c9e2b8ca2314a44cbc",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Two portable source checks passed; native checkpoint/sequence fixture not run."
             }
           ]
         },
@@ -21216,6 +21372,23 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
               "remaining": "Actual highest qualified grade selection, proof computation and user confirmation absent from inspected commit boundary."
+            },
+            {
+              "source_range": [
+                708,
+                728
+              ],
+              "responsibility": "CHAR / STORE",
+              "implementation": "Only qualified higher-order service commits durable Transcendence. Exact SQL first-write proof requires canonical existent owner at breakthrough, and owned manifestation live/acquired/MR. Existing immutable proof and evolution preserved; no universal rarity rule imposed on independent noncopy protagonist or NPC.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Public/Persistence/OGWorldStore.h",
+                "Scripts/production/qualification/test_higher_order_chronology.py"
+              ],
+              "remaining": "Actual highest qualified breakthrough grade provider still outstanding; no guessed rule.",
+              "evidence_commit": "e4b041ea5a94a8285d2f59c9e2b8ca2314a44cbc",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Direct portable SQL proof passed; native evidence separate."
             }
           ]
         },
@@ -23738,6 +23911,23 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
               "remaining": "Actual Factor-specific morphology, costs, reversibility, duration and retained powers/transition constraints need authored resolver; avoid generic toggled loadouts."
+            },
+            {
+              "source_range": [
+                516,
+                529
+              ],
+              "responsibility": "CHAR / MOTION",
+              "implementation": "Native Mount/Vehicle input requires current exact rider, attachment and authored capability both at receipt and when consuming queued control. Losing capability suppresses control without enforcing a risky dismount or forcing a character template.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp",
+                "Source/OfflineGame/Private/Tests/OGFoundationTraversalRegressionTests.cpp",
+                "Source/OfflineGame/Public/World/OGStartingRegionPresentation.h"
+              ],
+              "remaining": "Physical movement/animation/device and additional unique modes remain distinct.",
+              "evidence_commit": "6f6d84a4e80467fbf840f2aca70b02512fd0823f",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source baseline; expanded native coverage unexecuted."
             }
           ]
         },
@@ -27053,6 +27243,23 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
               "remaining": "Implement genuine emergent identity/field synthesis from causal state, not caller-selected predefined template, including distinct histories producing distinct outputs."
+            },
+            {
+              "source_range": [
+                191,
+                201
+              ],
+              "responsibility": "CHAR / WORLD",
+              "implementation": "Qualified service alone writes personal World Manifestation. Actual local Ruler binding and canonical protagonist authority applied by service; SQL independently proves actual entity kind and birth chronology at first unlock.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Public/Persistence/OGWorldStore.h",
+                "Scripts/production/qualification/test_higher_order_chronology.py"
+              ],
+              "remaining": "Personal authored World manifestation content/creation and values remain separate; no inferred qualification chosen.",
+              "evidence_commit": "6f6d84a4e80467fbf840f2aca70b02512fd0823f",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Direct extracted SQL higher-order tests passed."
             }
           ]
         },
@@ -29989,6 +30196,23 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Read original authority and current source. No native, physical or owner result.",
               "remaining": "Shared World/capability/progression qualification remains; optional historical first World is not a mandatory prerequisite. No performance/runtime claim."
+            },
+            {
+              "source_range": [
+                835,
+                852
+              ],
+              "responsibility": "CHAR / COMBAT",
+              "implementation": "Qualified gameplay service is sole writer of World Fantasm projection, preventing raw bypass before authored Origin Rarity, encounter and acquired MR qualification. SQL verifies exact acquired live MR at first unlock; existing later evolution and record history kept.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Public/Persistence/OGWorldStore.h",
+                "Scripts/production/qualification/test_higher_order_chronology.py"
+              ],
+              "remaining": "Actual qualified activation/no initial universal predetermined loadout/specific skill execution remain independent.",
+              "evidence_commit": "6f6d84a4e80467fbf840f2aca70b02512fd0823f",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Higher-order production SQL suite passed."
             }
           ]
         },
@@ -32792,6 +33016,23 @@
               "evidence_commit": "1c5289e006789f9d636cdbb656e185219524ef1e",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact SQLite INTEGER regression beyond 2^53 passed; no native run."
+            },
+            {
+              "source_range": [
+                579,
+                612
+              ],
+              "responsibility": "CHAR / WORLD",
+              "implementation": "Qualified service alone writes personal World Manifestation. Actual local Ruler binding and canonical protagonist authority applied by service; SQL independently proves actual entity kind and birth chronology at first unlock.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Public/Persistence/OGWorldStore.h",
+                "Scripts/production/qualification/test_higher_order_chronology.py"
+              ],
+              "remaining": "Personal authored World manifestation content/creation and values remain separate; no inferred qualification chosen.",
+              "evidence_commit": "6f6d84a4e80467fbf840f2aca70b02512fd0823f",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Direct extracted SQL higher-order tests passed."
             }
           ]
         },
