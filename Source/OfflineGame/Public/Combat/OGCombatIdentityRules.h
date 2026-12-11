@@ -20,7 +20,9 @@ struct FOGIdentityExclusivityContext
 {
     /**
      * Optional mechanic-specific exception hook. It is evaluated only when two
-     * units share one Character Identity.
+     * units share one Character Identity but have distinct valid Versions.
+     * Each unordered coexisting pair must independently be allowed; authored
+     * coexistence is not a transitive relation.
      */
     TFunction<EOGIdentityExclusivityOverrideDecision(
         const FOGCombatUnitState& ExistingUnit,
@@ -31,7 +33,8 @@ struct FOGIdentityExclusivityContext
  * Shared local encounter validator used by both action and turn executors.
  *
  * Default: one Manifestation of a canonical Character Identity in the entire
- * local encounter. Explicit mechanics may allow a specific duplicate pair.
+ * local encounter. Explicit mechanics may allow distinct alternate Versions pairwise,
+ * never an exact repeated Version or entity.
  */
 OFFLINEGAME_API bool ValidateLocalIdentityExclusivity(
     const TArray<FOGCombatUnitState>& Units,

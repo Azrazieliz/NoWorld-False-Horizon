@@ -595,7 +595,7 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
                 if (!IsActiveOwned(Store,Order.OwnerEntityId,Participant,Owned,Failure)) return false;
                 if (!Owned) Unavailable.Add(Participant);
             }
-            return OGDispatchAuthored::Evaluate(Store,Order,Context,Schedule.ScheduleId,Tick,bOffline,Access,Unavailable,Result,Failure);
+            return OGDispatchAuthored::Evaluate(Store,Order,Context,Plan.Origin,Schedule.ScheduleId,Tick,bOffline,Access,Unavailable,Result,Failure);
         }
         if (Context.MandatoryObjectives.Num()!=1 || !Context.SecondaryObjectives.IsEmpty() || !Context.HardConstraints.IsEmpty() ||
             Context.MandatoryObjectives[0].ObjectiveId!=Plan.Definition ||

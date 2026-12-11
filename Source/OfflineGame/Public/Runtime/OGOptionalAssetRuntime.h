@@ -32,6 +32,7 @@ private:
     bool CheckDependencies(const FOGContentId&, TSet<FOGContentId>& Visiting, TSet<FOGContentId>& Complete, bool bRequireActivated, FString&) const;
     IOGWorldStore& Store;
     FOGOptionalPackageHost* ContainerHost = nullptr;
+    bool bAcquiringAsset = false;
     TMap<FSoftObjectPath, TStrongObjectPtr<UObject>> ResidentAssets;
     TMap<FSoftObjectPath, TArray<FAssetLease>> Leases;
     TSet<FGuid> PendingReleases;

@@ -26,12 +26,14 @@ bool Parse(const FString& Json,TSharedPtr<FJsonObject>& Out)
 bool Matches(const FOGItemInstanceRecord& Item,const FOGMerchantRestockRule& Rule)
 { return Item.DefinitionId==Rule.ObjectId && Item.CurrentRankId==Rule.RankId && Item.QualityId==Rule.QualityId; }
 
-bool ReadAnchoredAt(IOGWorldStore& Store,const FOGEntityId& Actor,const FOGEntityId& Location,bool& At,FString& Error)
+bool ReadAnchoredAt(IOGWorldStore& Store,const FOGEntityId& Actor,const FOGEntityId& Location,
+    int64 DeliveryTick,bool& At,FString& Error)
 {
     if (Actor==Location) { At=true; return true; }
     FOGWorldPresenceRecord Presence; bool Found=false;
     if (!Store.TryReadWorldPresence(Actor,Found,Presence,Error)) return false;
-    At=Found && Presence.LocationId==Location;
+    // Current presence cannot prove an actor was at this endpoint before it was recorded.
+    At=Found && Presence.LocationId==Location && Presence.UpdatedWorldTick <= DeliveryTick;
     return true;
 }
 
@@ -102,8 +104,8 @@ bool FOGObjectActionService::RestockOffers(const UOGObjectOfferDefinition& Profi
         if (!Store.TryReadLogisticsRoute(Rule.RouteId,Found,Route,Error)) return Rollback();
         if (!Found || Route.Status!=TEXT("open") || Route.Capacity.GetSign()<=0) continue;
         bool AtOrigin=false,AtDestination=false;
-        if (!ReadAnchoredAt(Store,Rule.SupplierId,Route.OriginLocationId,AtOrigin,Error) ||
-            !ReadAnchoredAt(Store,Merchant,Route.DestinationLocationId,AtDestination,Error)) return Rollback();
+        if (!ReadAnchoredAt(Store,Rule.SupplierId,Route.OriginLocationId,Tick,AtOrigin,Error) ||
+            !ReadAnchoredAt(Store,Merchant,Route.DestinationLocationId,Tick,AtDestination,Error)) return Rollback();
         if (!AtOrigin || !AtDestination) continue;
 
         TArray<FOGItemInstanceRecord> Stock;

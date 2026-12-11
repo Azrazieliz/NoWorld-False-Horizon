@@ -361,6 +361,36 @@ bool FOGCombatActionJournal::BuildEncounterStartedEvent(const FOGTurnBattleState
         Row->SetArrayField(TEXT("battle_resources"),MoveTemp(Resources)); Units.Add(MakeShared<FJsonValueObject>(Row));
     }
     Payload->SetArrayField(TEXT("opening_units"),MoveTemp(Units));
+    // Opening reactions can change live placement. Provenance for the setup
+    // must use the admitted pre-reaction formation, not that resulting state.
+    if (Before.EncounterDefinitionId.IsValid())
+        Payload->SetStringField(TEXT("encounter_definition_id"),Before.EncounterDefinitionId.ToString());
+    TArray<TSharedPtr<FJsonValue>> Formation;
+    for (const auto& Team:Before.Teams)
+    {
+        auto TeamRow=MakeShared<FJsonObject>();
+        TeamRow->SetNumberField(TEXT("team_index"),Team.TeamIndex);
+        if (Team.LeaderUnitId.IsValid())
+            TeamRow->SetStringField(TEXT("leader_unit_id"),Team.LeaderUnitId.ToString());
+        TArray<TSharedPtr<FJsonValue>> Lanes;
+        for (const auto& Lane:Team.Lanes)
+        {
+            auto LaneRow=MakeShared<FJsonObject>();
+            LaneRow->SetNumberField(TEXT("lane_index"),Lane.LaneIndex);
+            TArray<TSharedPtr<FJsonValue>> OrderedUnits;
+            for (const auto& UnitId:Lane.OrderedUnitIds)
+                OrderedUnits.Add(MakeShared<FJsonValueString>(UnitId.ToString()));
+            LaneRow->SetArrayField(TEXT("ordered_unit_ids"),MoveTemp(OrderedUnits));
+            Lanes.Add(MakeShared<FJsonValueObject>(LaneRow));
+        }
+        TeamRow->SetArrayField(TEXT("lanes"),MoveTemp(Lanes));
+        Formation.Add(MakeShared<FJsonValueObject>(TeamRow));
+    }
+    Payload->SetArrayField(TEXT("opening_formation"),MoveTemp(Formation));
+    TArray<TSharedPtr<FJsonValue>> CommandSlots;
+    for (const auto& Slot:Before.RulerCommandSlots)
+        CommandSlots.Add(MakeShared<FJsonValueString>(Slot.ToString()));
+    Payload->SetArrayField(TEXT("opening_ruler_command_slots"),MoveTemp(CommandSlots));
     if (!AddNativeReactions(Before,After,Reactions,Payload,Related,Error)) return false;
     if (!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Out.PayloadJson)))
     { Error=TEXT("Cannot serialize native encounter opening."); return false; }

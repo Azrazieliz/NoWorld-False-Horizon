@@ -47,7 +47,8 @@ bool FOGOptionalAssetRuntime::SetContainerHost(FOGOptionalPackageHost* InHost, F
 {
     Reason.Reset();
     if (!IsInGameThread()) { Reason=TEXT("Optional container host replacement requires the game thread."); return false; }
-    if (!Leases.IsEmpty()) { Reason = TEXT("Release optional assets before replacing their container host."); return false; }
+    if (bAcquiringAsset || !Leases.IsEmpty())
+    { Reason = TEXT("Finish acquisition and release optional assets before replacing their container host."); return false; }
     if (!FlushPendingReleases(Reason)) return false;
     ContainerHost = InHost;
     return true;
@@ -91,6 +92,8 @@ bool FOGOptionalAssetRuntime::ActivateAndLoad(const FOGOptionalAssetReference& R
     Asset = nullptr;
     Reason.Reset();
     if (!IsInGameThread()) { Reason = TEXT("Optional asset loading requires the game thread."); return false; }
+    if (bAcquiringAsset) { Reason=TEXT("Optional asset acquisition cannot reenter an active acquisition."); return false; }
+    TGuardValue<bool> Acquiring(bAcquiringAsset,true);
     if (!Ref.AssetPath.IsValid()) { Reason = TEXT("Optional asset path absent."); return false; }
     TSet<FOGContentId> Visiting, Complete;
     if (!CheckDependencies(Ref.PackageId, Visiting, Complete, false, Reason)) return false;

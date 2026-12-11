@@ -157,8 +157,19 @@ bool FOGMerchantRestockPhysicalUnitsTest::RunTest(const FString&)
     FOGLogisticsRouteRecord Route;
     Route.RouteId=FOGEntityId::NewId();
     Route.OwnerEntityId=Supplier;
-    Route.OriginLocationId=Supplier;
-    Route.DestinationLocationId=F.Merchant;
+    FOGLocationRecord Origin,Destination;
+    Origin.LocationId=FOGEntityId::NewId(); Origin.Kind=TEXT("region");
+    Destination.LocationId=FOGEntityId::NewId(); Destination.Kind=TEXT("region");
+    if (!F.Store.UpsertLocation(Origin,0,F.Error) || !F.Store.UpsertLocation(Destination,0,F.Error)) return false;
+    FOGWorldPresenceRecord SupplierPresence,MerchantPresence;
+    SupplierPresence.EntityId=Supplier; SupplierPresence.LocationId=Origin.LocationId;
+    MerchantPresence.EntityId=F.Merchant; MerchantPresence.LocationId=Destination.LocationId;
+    SupplierPresence.MovementContext=MerchantPresence.MovementContext=TEXT("ground");
+    SupplierPresence.UpdatedWorldTick=2; MerchantPresence.UpdatedWorldTick=3;
+    if (!F.Store.UpsertWorldPresence(SupplierPresence,F.Error) ||
+        !F.Store.UpsertWorldPresence(MerchantPresence,F.Error)) return false;
+    Route.OriginLocationId=Origin.LocationId;
+    Route.DestinationLocationId=Destination.LocationId;
     Route.TransportCapabilityId=ObjectTestId(TEXT("road"));
     Route.Capacity=FOGLargeNumber(1,0);
     if (!F.Store.UpsertLogisticsRoute(Route,0,F.Error)) return false;
@@ -190,7 +201,13 @@ bool FOGMerchantRestockPhysicalUnitsTest::RunTest(const FString&)
     MerchantStack.Amount=1;
     if (!F.Store.UpsertContainerContent(MerchantStack,F.Error) ||
         !StoreStack(Supplier,Supply,5,SupplierStack) ||
-        !TestTrue(TEXT("Restock from a supplier stack through the live route"),Service.RestockOffers(*Profile,F.Merchant,2,F.Error)) ||
+        !Service.RestockOffers(*Profile,F.Merchant,1,F.Error) ||
+        !F.Store.ListItemInstancesByOwner(F.Merchant,Stock,F.Error) ||
+        !TestEqual(TEXT("Presence after delivery tick does not justify transfer"),Stock.Num(),1) ||
+        !Service.RestockOffers(*Profile,F.Merchant,2,F.Error) ||
+        !F.Store.ListItemInstancesByOwner(F.Merchant,Stock,F.Error) ||
+        !TestEqual(TEXT("A present supplier cannot deliver to a not-yet-present merchant"),Stock.Num(),1) ||
+        !TestTrue(TEXT("Restock when both endpoints are proven"),Service.RestockOffers(*Profile,F.Merchant,3,F.Error)) ||
         !F.Store.ListItemInstancesByOwner(F.Merchant,Stock,F.Error)) return false;
     if (!TestEqual(TEXT("The route has capacity for just one transferred unit"),Stock.Num(),2)) return false;
     const auto* Delivered=Stock.FindByPredicate([&](const auto& Item){return Item.ItemId!=F.Stock;});
@@ -201,7 +218,7 @@ bool FOGMerchantRestockPhysicalUnitsTest::RunTest(const FString&)
     TArray<FOGContainerContentRecord> Remaining;
     if (!F.Store.ListContainerPlacementsForItem(Supply,Remaining,F.Error) || Remaining.Num()!=1) return false;
     TestEqual(TEXT("The supplier retains exactly four units"),Remaining[0].Amount,int64(4));
-    if (!Service.RestockOffers(*Profile,F.Merchant,2,F.Error) ||
+    if (!Service.RestockOffers(*Profile,F.Merchant,3,F.Error) ||
         !F.Store.ListItemInstancesByOwner(F.Merchant,Stock,F.Error)) return false;
     TestEqual(TEXT("Retry does not move more stock"),Stock.Num(),2);
     return true;

@@ -418,6 +418,7 @@ bool FOGNativeCallbackRecoveryTest::RunTest(const FString&)
     auto Source=NativeTestUnit(0,TEXT("test:callback.identity"));
     Source.SkillSet.ActiveSkills={FOGContentId(TEXT("test:callback.strike"))};
     auto Enemy=NativeTestUnit(1,TEXT("test:callback.identity"));
+    Enemy.SkillSet.CurrentForm=FOGContentId(TEXT("test:callback.alternate_version"));
     FOGIdentityExclusivityContext OriginalIdentity;
     OriginalIdentity.Override=[](const auto&,const auto&){return EOGIdentityExclusivityOverrideDecision::AllowDuplicate;};
     FOGCombatConditionEvaluator OriginalConditions=[](const auto&,const auto&,const auto&){return true;};

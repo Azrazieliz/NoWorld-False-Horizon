@@ -279,7 +279,7 @@ bool OGDispatchAuthored::CheckQualification(IOGWorldStore& Store,const UOGGather
 }
 
 bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& Order,
-    const FOGDispatchResolutionContext& Policy,const FOGEntityId& ReceiptId,int64 Tick,bool bOffline,
+    const FOGDispatchResolutionContext& Policy,const FOGEntityId& HoldingOrigin,const FOGEntityId& ReceiptId,int64 Tick,bool bOffline,
     bool bHoldingAccess,const TArray<FOGEntityId>& UnavailableParticipants,
     FOGDispatchResolutionResult& Result,FString& Error)
 {
@@ -292,7 +292,7 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
         !Envelope->TryGetStringField(TEXT("authored_plan"),PlanText) ||
         Policy.HardConstraints.Num()!=1 || Policy.HardConstraints[0].ConstraintId!=FOGContentId(DefinitionId) ||
         Policy.HardConstraints[0].StateJson!=PlanText || Policy.MandatoryObjectives.IsEmpty() ||
-        !ReadDispatchObject(PlanText,Plan) || !ReadDispatchId(*Plan,TEXT("origin"),Origin) ||
+        !ReadDispatchObject(PlanText,Plan) || !ReadDispatchId(*Plan,TEXT("origin"),Origin) || Origin!=HoldingOrigin ||
         !ReadDispatchId(*Plan,TEXT("target"),Target) || Target!=Order.TargetEntityId ||
         !Plan->TryGetNumberField(TEXT("type"),Type) || Type!=static_cast<int32>(Order.Type) ||
         !Plan->TryGetStringField(TEXT("skill_id"),Skill) ||

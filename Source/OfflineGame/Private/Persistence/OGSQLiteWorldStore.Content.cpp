@@ -39,23 +39,20 @@ bool FOGSQLiteWorldStore::UpsertCharacterManifestation(
         return false;
     }
 
-    const bool bOwnTransaction = !bTransactionActive;
-    if (bOwnTransaction && !BeginTransaction(OutError))
+    // Own a savepoint even while borrowed, so a failed typed admission
+    // cannot leak its companion canonical entity update.
+    if (!BeginTransaction(OutError))
     {
         return false;
     }
 
-    auto Fail = [this, bOwnTransaction, &OutError](const FString& Error)
+    auto Fail = [this, &OutError](const FString& Error)
     {
         OutError = Error;
-        if (bOwnTransaction)
+        FString RollbackError;
+        if (!RollbackTransaction(RollbackError))
         {
-            FString RollbackError;
-            RollbackTransaction(RollbackError);
-            if (!RollbackError.IsEmpty())
-            {
-                OutError += FString::Printf(TEXT(" | Rollback error: %s"), *RollbackError);
-            }
+            OutError += FString::Printf(TEXT(" | Rollback error: %s"), *RollbackError);
         }
         return false;
     };
@@ -128,10 +125,10 @@ bool FOGSQLiteWorldStore::UpsertCharacterManifestation(
         "acquisition_world_tick = excluded.acquisition_world_tick, "
         "acquisition_ordinal = excluded.acquisition_ordinal, "
         "origin_pull_event_id = excluded.origin_pull_event_id, "
-        "world_mode_anchor_territory_id = excluded.world_mode_anchor_territory_id, "
-        "world_mode_anchor_tick = excluded.world_mode_anchor_tick, "
         "lifecycle_state = excluded.lifecycle_state, "
-        "build_label = excluded.build_label;";
+        "build_label = excluded.build_label "
+        "WHERE character_manifestations.world_mode_anchor_territory_id IS excluded.world_mode_anchor_territory_id "
+        "AND character_manifestations.world_mode_anchor_tick IS excluded.world_mode_anchor_tick;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -188,10 +185,11 @@ bool FOGSQLiteWorldStore::UpsertCharacterManifestation(
             14,
             Manifestation.BuildLabel);
 
-    const bool bSucceeded = bBound && sqlite3_step(Statement) == SQLITE_DONE;
-    const FString SqlError = bSucceeded
-        ? FString()
-        : LastError(TEXT("Upsert Character Manifestation"));
+    const bool bStepped = bBound && sqlite3_step(Statement) == SQLITE_DONE;
+    const bool bSucceeded = bStepped && sqlite3_changes(Database) == 1;
+    const FString SqlError = bSucceeded ? FString() :
+        (bStepped ? TEXT("World Mode anchor evidence cannot be changed through a Manifestation update.") :
+            LastError(TEXT("Upsert Character Manifestation")));
     sqlite3_finalize(Statement);
 
     if (!bSucceeded)
@@ -199,7 +197,7 @@ bool FOGSQLiteWorldStore::UpsertCharacterManifestation(
         return Fail(SqlError);
     }
 
-    if (bOwnTransaction && !CommitTransaction(OutError))
+    if (!CommitTransaction(OutError))
     {
         FString RollbackError;
         RollbackTransaction(RollbackError);

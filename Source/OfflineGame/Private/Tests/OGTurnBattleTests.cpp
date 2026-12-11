@@ -533,6 +533,9 @@ bool FOGSharedIdentityExclusivityRuleTest::RunTest(
     Duplicate.IdentityId =
         First.IdentityId;
 
+    First.SkillSet.CurrentForm = FOGContentId(TEXT("test:identity.first_version"));
+    Duplicate.SkillSet.CurrentForm = FOGContentId(TEXT("test:identity.alternate_version"));
+
     FString Error;
     TestFalse(
         TEXT("Action combat rejects duplicate Character Identity by default"),
@@ -591,6 +594,37 @@ bool FOGSharedIdentityExclusivityRuleTest::RunTest(
             {First, Duplicate},
             OverrideContext,
             Error));
+
+    auto RepeatedVersion = Duplicate;
+    RepeatedVersion.SkillSet.CurrentForm = First.SkillSet.CurrentForm;
+    TestFalse(TEXT("Exception cannot allow repeated exact Version"),
+        FOGActionCombatAdapter::ValidateSwitchParty({First, RepeatedVersion}, OverrideContext, Error));
+    auto RepeatedVersionState = Initial;
+    RepeatedVersionState.Units[1] = RepeatedVersion;
+    FOGTurnBattle RepeatedVersionBattle;
+    TestFalse(TEXT("Turn likewise rejects repeated exact Version before its exception"),
+        RepeatedVersionBattle.Initialize(RepeatedVersionState, {}, {}, OverrideContext, {}, Error));
+    auto MissingVersion = Duplicate;
+    MissingVersion.SkillSet.CurrentForm = FOGContentId();
+    TestFalse(TEXT("Exception cannot treat an unresolved Version as alternate"),
+        FOGActionCombatAdapter::ValidateSwitchParty({First, MissingVersion}, OverrideContext, Error));
+
+    auto Third = MakeUnit(0, EOGCombatPresence::Active, 150, 1000);
+    Third.IdentityId = First.IdentityId;
+    Third.SkillSet.CurrentForm = FOGContentId(TEXT("test:identity.third_version"));
+    FOGIdentityExclusivityContext NonTransitive;
+    NonTransitive.Override = [Anchor = First.UnitEntityId](const auto& A, const auto& B)
+    {
+        return A.UnitEntityId == Anchor || B.UnitEntityId == Anchor ?
+            EOGIdentityExclusivityOverrideDecision::AllowDuplicate :
+            EOGIdentityExclusivityOverrideDecision::RejectDuplicate;
+    };
+    TestFalse(TEXT("Two valid pairs with anchor cannot authorize the other pair"),
+        FOGActionCombatAdapter::ValidateSwitchParty({First, Duplicate, Third}, NonTransitive, Error));
+    TestFalse(TEXT("Pair rejection is unchanged by roster order"),
+        FOGActionCombatAdapter::ValidateSwitchParty({Duplicate, Third, First}, NonTransitive, Error));
+    TestTrue(TEXT("Independently authorized distinct Versions can coexist"),
+        FOGActionCombatAdapter::ValidateSwitchParty({First, Duplicate, Third}, OverrideContext, Error));
 
     FOGTurnBattle OverrideBattle;
     Error.Reset();

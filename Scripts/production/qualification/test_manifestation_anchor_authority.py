@@ -1,0 +1,58 @@
+"""Exercise default Manifestation writes against the canonical first anchor."""
+import json
+from pathlib import Path
+import re
+import sqlite3
+import unittest
+
+ROOT = Path(__file__).resolve().parents[3]
+STORE = ROOT / "Source/OfflineGame/Private/Persistence"
+
+def sql(file, method):
+    body = (STORE / file).read_text(encoding="utf-8").split(
+        "bool FOGSQLiteWorldStore::" + method + "(", 1)[1]
+    definition = re.search(r"const char\* Sql =\s*(.*?);\s*\n", body, re.S).group(1)
+    return "".join(json.loads(value) for value in re.findall(r'"(?:[^"\\]|\\.)*"', definition))
+
+class ManifestationAnchorAuthorityTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.execute("PRAGMA foreign_keys=ON")
+        for path in sorted((ROOT / "Database/Migrations").glob("*.sql")):
+            self.db.executescript(path.read_text(encoding="utf-8"))
+        self.db.executemany("INSERT INTO entities(id,kind,created_world_tick) VALUES(?,?,0)",
+                            [("ruler", "ruler"), ("copy", "character_manifestation")])
+        self.upsert = sql("OGSQLiteWorldStore.Content.cpp", "UpsertCharacterManifestation")
+        self.anchor = sql("OGSQLiteWorldStore.Manifestations.cpp", "SetManifestationAnchor")
+        self.assertEqual(self.write(self.upsert, self.row()), 1)
+
+    def write(self, query, params):
+        self.db.execute(query, params)
+        return self.db.execute("SELECT changes()").fetchone()[0]
+
+    def row(self, territory=None, tick=None, level=1):
+        return ("copy", "ruler", "identity", "version", level, "MR", "{}", 10, 0,
+                None, territory, tick, "active", "")
+
+    def read(self):
+        return self.db.execute("SELECT world_mode_anchor_territory_id,world_mode_anchor_tick,level "
+                               "FROM character_manifestations WHERE manifestation_entity_id = 'copy'").fetchone()
+
+    def test_generic_writer_cannot_establish_first_anchor(self):
+        self.assertEqual(self.write(self.upsert, self.row("controlled", 20, 2)), 0)
+        self.assertEqual(self.read(), (None, None, 1))
+        self.assertEqual(self.write(self.upsert, self.row(level=2)), 1)
+        self.assertEqual(self.write(self.anchor, ("controlled", 20, "copy")), 1)
+        self.assertEqual(self.read(), ("controlled", 20, 2))
+
+    def test_generic_writer_cannot_erase_or_retime_existing_anchor(self):
+        self.assertEqual(self.write(self.anchor, ("controlled", 20, "copy")), 1)
+        for territory, tick in ((None,None), ("another",20), ("controlled",21)):
+            self.assertEqual(self.write(self.upsert, self.row(territory, tick, 2)), 0)
+            self.assertEqual(self.read(), ("controlled", 20, 1))
+        self.assertEqual(self.write(self.upsert, self.row("controlled", 20, 3)), 1)
+        self.assertEqual(self.read(), ("controlled", 20, 3))
+
+if __name__ == "__main__":
+    unittest.main()

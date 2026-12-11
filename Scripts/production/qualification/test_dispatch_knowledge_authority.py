@@ -11,6 +11,13 @@ class DispatchKnowledgeAuthorityTests(unittest.TestCase):
         self.text = SOURCE.read_text(encoding="utf-8")
         self.evaluate = self.text.split("bool OGDispatchAuthored::Evaluate(", 1)[1]
 
+    def test_authored_effect_origin_is_the_origin_used_for_holding_access(self):
+        settlement = SOURCE.with_name("OGGatheringDispatch.cpp").read_text(encoding="utf-8")
+        self.assertIn("HasHoldingAccess(Store,Order.OwnerEntityId,Plan.Territory,Plan.Origin,Tick,Access,Failure)", settlement)
+        self.assertIn("Evaluate(Store,Order,Context,Plan.Origin,Schedule.ScheduleId,", settlement)
+        origin_check = 'ReadDispatchId(*Plan,TEXT("origin"),Origin) || Origin!=HoldingOrigin'
+        self.assertLess(self.evaluate.index(origin_check), self.evaluate.index("Store.SetResourceBalance("))
+
     def test_numeric_fields_are_exact_before_any_world_write(self):
         for key in ("knowledge_level", "knowledge_confidence"):
             self.assertIn(f'ReadExactDispatchInt32(*Plan,TEXT("{key}"),', self.evaluate)

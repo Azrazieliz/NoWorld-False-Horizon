@@ -693,11 +693,12 @@ bool FOGDispatchKnowledgeAdmissionTest::RunTest(const FString&)
         FJsonSerializer::Serialize(Json,TJsonWriterFactory<>::Create(&Out));
         return Out;
     };
+    const FOGEntityId HoldingOrigin=FOGEntityId::NewId();
     const auto Evaluate=[&](bool Reveal,double Level,const FString& FactKey,const FString& Belief,
-        double Confidence,FOGDispatchResolutionResult& Result)
+        double Confidence,FOGDispatchResolutionResult& Result,bool bMatchOrigin=true)
     {
         auto Plan=MakeShared<FJsonObject>();
-        Plan->SetStringField(TEXT("origin"),FOGEntityId::NewId().ToString());
+        Plan->SetStringField(TEXT("origin"),(bMatchOrigin?HoldingOrigin:FOGEntityId::NewId()).ToString());
         Plan->SetStringField(TEXT("target"),Order.TargetEntityId.ToString());
         Plan->SetNumberField(TEXT("type"),static_cast<int32>(Order.Type));
         Plan->SetStringField(TEXT("skill_id"),TEXT(""));
@@ -726,10 +727,12 @@ bool FOGDispatchKnowledgeAdmissionTest::RunTest(const FString&)
         Objective.TargetEntityId=Order.TargetEntityId;
         Objective.bMandatory=true;
         Objective.StateJson=TEXT(R"JSON({"name":"Survey","target_event":"None","requires_access":true,"allow_prior":false})JSON");
-        return OGDispatchAuthored::Evaluate(Store,Order,Policy,FOGEntityId::NewId(),10,false,true,{},Result,Error);
+        return OGDispatchAuthored::Evaluate(Store,Order,Policy,HoldingOrigin,FOGEntityId::NewId(),10,false,true,{},Result,Error);
     };
 
     FOGDispatchResolutionResult Result;
+    TestFalse(TEXT("Reject a different effect origin even when the holding origin is accessible"),
+        Evaluate(false,0,TEXT("None"),TEXT("None"),-1,Result,false));
     TestFalse(TEXT("Reject a fractional saved discovery level"),
         Evaluate(true,2.5,TEXT("None"),TEXT("None"),-1,Result));
     TestFalse(TEXT("Reject an unapproved belief with an active fact"),

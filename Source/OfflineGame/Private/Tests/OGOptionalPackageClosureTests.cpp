@@ -328,20 +328,30 @@ bool FOGOptionalAssetLeaseTest::RunTest(const FString&)
     if (!F.Add(TEXT("diagnostic:optional.asset_lease"), Package)) return false;
     FOGContentPackageRecord Unrelated;
     if (!F.Add(TEXT("diagnostic:optional.unrelated_asset"),Unrelated)) return false;
+    FOGOptionalAssetRuntime* ReentrantLoader=nullptr;
+    FOGOptionalPackageHost* ReentrantReplacement=nullptr;
+    bool bReplacementRejected=false;
     auto Callbacks=F.Callbacks();
     Callbacks.ValidateAssetAccess=[&](const TArray<FOGContentId>& Allowed,const FSoftObjectPath&,FString& Error)
     {
-        if (Allowed.Contains(Package.PackageId)) return true;
+        if (Allowed.Contains(Package.PackageId))
+        {
+            FString ReplacementError;
+            bReplacementRejected=!ReentrantLoader->SetContainerHost(ReentrantReplacement,ReplacementError);
+            return true;
+        }
         Error=TEXT("Fixture direct native asset belongs to another package.");
         return false;
     };
     FOGOptionalPackageHost Host(F.Store, MoveTemp(Callbacks), F.Engine());
     FOGOptionalPackageHost Replacement(F.Store, F.Callbacks(), F.Engine());
     FOGOptionalAssetRuntime Loader(F.Store, &Host);
+    ReentrantLoader=&Loader; ReentrantReplacement=&Replacement;
     FOGOptionalAssetReference Missing{Package.PackageId, FSoftObjectPath(TEXT("/Game/__ClosureMissing__/NoAsset.NoAsset"))};
     UObject* Asset = nullptr;
     TestFalse(TEXT("Missing optional asset falls back"), Loader.ActivateAndLoad(Missing, Asset, F.Error));
     TestNull(TEXT("Missing asset returns null"), Asset);
+    TestTrue(TEXT("Ownership callback cannot swap the host of an in-flight lease"),bReplacementRejected);
     TestFalse(TEXT("Missing asset releases its physical lease"), Host.HasOutstandingLeases());
     FOGContentPackageRecord Read;
     TestTrue(TEXT("Logical package remains present"), F.Read(Package.PackageId, Read));
