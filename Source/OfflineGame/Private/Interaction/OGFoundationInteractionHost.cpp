@@ -10,6 +10,7 @@
 #include "Interaction/OGInteractionParticipantComponent.h"
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Narrative/OGNarrativeWorldActor.h"
+#include "Objects/OGObjectOfferDefinition.h"
 #include "Runtime/OGCanonicalCharacterPresentation.h"
 #include "EngineUtils.h"
 #include "Combat/OGDiagnosticCombatComponent.h"
@@ -518,8 +519,11 @@ TArray<FOGFoundationInteractionRow> UOGFoundationInteractionHost::GetRows() cons
             {
                 auto* Game=GetWorld()?GetWorld()->GetGameInstance():nullptr;
                 auto* Session=Game?Game->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+                auto* Receiver=P.Actor->FindComponentByClass<UOGObjectOfferDefinitionReceiver>();
+                FGuid Lease;
                 TArray<FOGObjectActionPreview> Offers; FString Error;
-                if (Session && Session->ReadOwnedObjectActions(FOGEntityId(),P.Character.EntityId,Offers,Error) && !Offers.IsEmpty())
+                if (Receiver && Receiver->ReadActiveWorldOfferLease(P.Character.EntityId, Lease) &&
+                    Session && Session->ReadOwnedObjectActions(FOGEntityId(),P.Character.EntityId,Offers,Error) && !Offers.IsEmpty())
                     Rows.Add({FName(*(TEXT("object_offers.")+P.Character.EntityId.ToString())),TEXT("Trade / ")+Name,true});
             }
         }
@@ -579,7 +583,8 @@ bool UOGFoundationInteractionHost::ActivateRow(FName Id)
             if (auto* Candidate=Cast<UOGGate12NativeRulerWidget>(Widget); Candidate && Candidate->GetWorld()==GetWorld())
             { if (Screen) { Status=TEXT("Trade interface is unavailable."); return false; } Screen=Candidate; }
         FString Error;
-        const bool Opened=Screen && Screen->OpenObjectActionsForCounterparty(Participant->Character.EntityId,Error);
+        auto* Receiver=Participant->Actor->FindComponentByClass<UOGObjectOfferDefinitionReceiver>();
+        const bool Opened=Screen && Receiver && Screen->OpenWorldObjectActions(Participant->Character.EntityId,Receiver,Error);
         Status=Opened?TEXT("Trade opened."):Error.IsEmpty()?TEXT("Trade interface is unavailable."):Error;
         return Opened;
     }

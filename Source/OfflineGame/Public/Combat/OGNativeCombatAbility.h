@@ -62,6 +62,9 @@ struct OFFLINEGAME_API FOGNativeAbilityPacketSlice
 };
 /** Shared skill mechanics. Empty scope accepts any real kit owning this skill ID.
  * Special mechanics retain their own native executors, including every Luminous form. */
+UENUM(BlueprintType)
+enum class EOGNativeHpReadiness : uint8 { None, Below, AtMost, Above, AtLeast };
+
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGNativeAbilityDefinition
 {
@@ -80,6 +83,9 @@ struct OFFLINEGAME_API FOGNativeAbilityDefinition
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeAbilityResourceAmount> ResourceCosts;
     /** Optional exact nominal HP sacrifice. Positive payment must leave the source alive; it is not incoming damage. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber SourceNonlethalHpCost;
+    /** Optional exact source nominal-HP condition for accepting the action. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeHpReadiness SourceHpReadiness=EOGNativeHpReadiness::None;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 SourceHpThresholdBps=0;
     /** Applied once after successful resolution, clamped to the source's admitted resource capacity. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeAbilityResourceAmount> ResourceChanges;
     /** Number of intervening own actions; no arbitrary timer or global team cooldown. */

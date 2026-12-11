@@ -371,6 +371,29 @@ class CharacterPackageTests(unittest.TestCase):
         self.assertEqual(len(receipt["sources"]), 5)
         self.assertIn("error", receipt)
 
+    def test_changed_original_never_gets_rebound_or_saved_after_native_snapshot_import(self):
+        for changed in ("cloth.fbx", "evidence.json"):
+            original = self.root / changed
+            if not original.exists():
+                proof = next(row for row in self.doc["sources"] if row["role"] == "provenance")
+                original = self.root / proof["path"]
+            exact = original.read_bytes()
+            def import_snapshot(*unused):
+                original.write_bytes(b"changed while consuming verified snapshots")
+            editor = SimpleNamespace(does_asset_exist=lambda path: False)
+            u = SimpleNamespace(Texture2D=object(), Material=object(), Skeleton=object(),
+                                SkeletalMesh=object(), EditorAssetLibrary=editor)
+            try:
+                with self.subTest(source=original), patch.dict(sys.modules, {"unreal": u}), \
+                     patch.object(self.mod, "_import_native", side_effect=import_snapshot), \
+                     patch.object(self.mod, "_verify_native"), patch.object(self.mod, "_load_exact"), \
+                     patch.object(self.mod, "_verify_skeleton"):
+                    with self.assertRaisesRegex(self.mod.ImportFailure, "SHA256.*before original source rebinding") as raised:
+                        self.mod.import_package(self.doc, self.roots, dry_run=False)
+                    self.assertFalse(raised.exception.receipt["native_verified"])
+            finally:
+                original.write_bytes(exact)
+
     def test_native_skeleton_rejects_extra_missing_or_reordered_bones(self):
         contract = self.doc["wardrobes"][0]["skeleton"]
         for names in (["root", "joint"], ["root", "joint", "extra", "unwanted"],

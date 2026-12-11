@@ -26,7 +26,8 @@ bool FOGNativeAbilityDefinition::operator==(const FOGNativeAbilityDefinition& V)
         OriginalSourceReference==V.OriginalSourceReference && MotionSemantic==V.MotionSemantic &&
         RequiredSourceCapabilities==V.RequiredSourceCapabilities &&
         bNoResourceCost==V.bNoResourceCost && ResourceCosts==V.ResourceCosts &&
-        SourceNonlethalHpCost==V.SourceNonlethalHpCost && ResourceChanges==V.ResourceChanges && CooldownOwnerActions==V.CooldownOwnerActions && Targets==V.Targets &&
+        SourceNonlethalHpCost==V.SourceNonlethalHpCost && SourceHpReadiness==V.SourceHpReadiness &&
+        SourceHpThresholdBps==V.SourceHpThresholdBps && ResourceChanges==V.ResourceChanges && CooldownOwnerActions==V.CooldownOwnerActions && Targets==V.Targets &&
         bIncludeSelf==V.bIncludeSelf && Packets==V.Packets && Effects==V.Effects && TurnActionValueDelta==V.TurnActionValueDelta;
 }
 bool FOGNativeAbilityDefinition::MatchesSource(const FOGContentId& Identity,const FOGContentId& Version) const
@@ -46,6 +47,10 @@ bool FOGNativeAbilityDefinition::Validate(FString& Error) const
     if (!SourceNonlethalHpCost.HasValidExactEncoding() || SourceNonlethalHpCost.GetSign()<0 ||
         bNoResourceCost!=(ResourceCosts.IsEmpty() && SourceNonlethalHpCost.IsZero()) || CooldownOwnerActions<0)
     { Error=TEXT("Declare either no cost or exact typed costs and a valid own-action cooldown."); return false; }
+    if (static_cast<uint8>(SourceHpReadiness)>static_cast<uint8>(EOGNativeHpReadiness::AtLeast) ||
+        SourceHpThresholdBps<0 || SourceHpThresholdBps>10000 ||
+        (SourceHpReadiness==EOGNativeHpReadiness::None && SourceHpThresholdBps!=0))
+    { Error=TEXT("A source HP readiness condition requires an exact ratio and explicit comparison."); return false; }
     TSet<FName> Capabilities;
     for (const FName Capability:RequiredSourceCapabilities)
     {

@@ -633,6 +633,19 @@ def _stage_sources(plan, directory):
     return staged
 
 
+def _verified_originals_for_rebind(plan):
+    """Prove the current authoring paths still identify the staged bytes."""
+    originals = {}
+    for row in plan["sources"]:
+        path = _resolve_source(row, {row["root"]: Path(row["resolved_root"])})
+        _require(str(path) == row["resolved_path"],
+                 "Source path changed before original source rebinding: " + row["id"])
+        _require(_sha256(path) == row["sha256"],
+                 "SHA256 changed before original source rebinding: " + row["id"])
+        originals[row["id"]] = str(path)
+    return originals
+
+
 def import_package(manifest, source_roots, *, dry_run=True, existing_policy="reject"):
     """Validate, then optionally import from the Unreal Editor Python environment.
 
@@ -673,13 +686,15 @@ def import_package(manifest, source_roots, *, dry_run=True, existing_policy="rej
             _import_native(u, plan, staged, receipt)
             _verify_native(u, plan, receipt)
             # Rebind import-data filenames to verified originals, not expired snapshots.
-            sources = {s["id"]: s for s in plan["sources"]}
+            # Verify every content/evidence source before changing any asset
+            # metadata or saving a native result with a stale lineage link.
+            sources = _verified_originals_for_rebind(plan)
             rows = list(plan["manifest"]["textures"])
             rows += [p for w in plan["manifest"]["wardrobes"] for p in w["parts"]]
             for row in rows:
                 asset = u.load_asset(row["object_path"])
                 asset.get_editor_property("asset_import_data").scripted_update_filename_only(
-                    sources[row["source_id"]]["resolved_path"])
+                    sources[row["source_id"]])
             for row in plan["assets"]:
                 asset = _load_exact(u, row["object_path"], classes[row["kind"]])
                 u.EditorAssetLibrary.set_metadata_tag(asset, METADATA_KEY, plan["manifest_sha256"])

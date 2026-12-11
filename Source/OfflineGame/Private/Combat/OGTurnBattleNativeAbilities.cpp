@@ -243,6 +243,26 @@ bool FOGTurnBattle::ValidateNativeAbility(const FOGResolvedCombatAction& Action,
     const bool Continuation=PaidCast && PaidCast->Root.SourceUnitId==Source.UnitEntityId &&
         PaidCast->Root.SkillId==Action.SkillId && WorldExecutionProof.GetValue().SourceUnitId==Source.UnitEntityId;
     const bool AlreadyPaid=Continuation && PaidCast->bCostsPaid;
+    // This is authored acceptance readiness, not a maintenance condition.
+    // Once a World cast is held, changes in HP do not re-gate its contacts.
+    if (!Continuation && Definition->SourceHpReadiness!=EOGNativeHpReadiness::None)
+    {
+        int32 Order=0;
+        if (Source.Stats.MaxHp.GetSign()<=0 || Source.CurrentHp.GetSign()<0 ||
+            !FOGLargeNumber::TryCompareProductsExact(Source.CurrentHp,FOGLargeNumber::FromInt64(10000),
+                Source.Stats.MaxHp,FOGLargeNumber::FromInt64(Definition->SourceHpThresholdBps),Order))
+        { if (AuthorityFailed) *AuthorityFailed=true; Error=TEXT("Exact authored HP readiness cannot be evaluated."); return false; }
+        bool Ready=false;
+        switch (Definition->SourceHpReadiness)
+        {
+        case EOGNativeHpReadiness::Below: Ready=Order<0; break;
+        case EOGNativeHpReadiness::AtMost: Ready=Order<=0; break;
+        case EOGNativeHpReadiness::Above: Ready=Order>0; break;
+        case EOGNativeHpReadiness::AtLeast: Ready=Order>=0; break;
+        default: break;
+        }
+        if (!Ready) { Error=TEXT("The source's nominal HP does not meet the authored readiness condition."); return false; }
+    }
     if (State.ExecutionMode==EOGCombatExecutionMode::World && FindWorldAbility(Source,Action.SkillId) &&
         !Continuation && State.WorldElapsedMilliseconds<WorldAbilityReadyAt.FindRef(CooldownKey))
     { Error=TEXT("The authored World cooldown is not ready."); return false; }

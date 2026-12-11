@@ -88,7 +88,6 @@ public:
     void ShowWorldTransitionError(const FString& Error);
     /** Existing NPC/world interactions can open this same native transaction interface. */
     UFUNCTION(BlueprintCallable,Category="OfflineGame|Ruler|Objects")
-    bool OpenObjectActionsForCounterparty(const FOGEntityId& Counterparty,FString& Error);
     bool OpenWorldObjectActions(const FOGEntityId& Counterparty,
         UOGObjectOfferDefinitionReceiver* Receiver,FString& Error);
 

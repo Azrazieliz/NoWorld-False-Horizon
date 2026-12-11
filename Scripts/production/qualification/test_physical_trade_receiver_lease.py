@@ -24,7 +24,7 @@ class PhysicalTradeReceiverLeaseTests(unittest.TestCase):
         self.assertLess(confirm.index("!HasCurrentWorldObjectOffer()"), confirm.index("Session.ConfirmOwnedObjectAction("))
         review = confirm.split('else if (Action.StartsWith(TEXT("inventory/object/review/")))', 1)[1]
         self.assertLess(review.index("!HasCurrentWorldObjectOffer()"), review.index("Session.ReviewOwnedObjectAction("))
-        self.assertIn("return OpenWorldObjectActions(Counterparty, nullptr, Error);", ui)
+        self.assertNotIn("return OpenWorldObjectActions(Counterparty, nullptr, Error);", ui)
 
 
 if __name__ == "__main__":

@@ -469,17 +469,12 @@ void UOGGate12NativeRulerWidget::ClearObjectActionCounterparty()
 
 bool UOGGate12NativeRulerWidget::HasCurrentWorldObjectOffer() const
 {
-    if (!WorldObjectOfferLease.IsValid()) return true; // Nonphysical interfaces have their own authority.
+    if (!WorldObjectOfferLease.IsValid()) return !ObjectActionCounterpartyId.IsValid();
     const auto* Receiver=WorldObjectOfferReceiver.Get();
     FGuid CurrentLease;
     return Receiver && Receiver->GetWorld() == GetWorld() &&
         Receiver->ReadActiveWorldOfferLease(ObjectActionCounterpartyId, CurrentLease) &&
         CurrentLease == WorldObjectOfferLease;
-}
-
-bool UOGGate12NativeRulerWidget::OpenObjectActionsForCounterparty(const FOGEntityId& Counterparty,FString& Error)
-{
-    return OpenWorldObjectActions(Counterparty, nullptr, Error);
 }
 
 bool UOGGate12NativeRulerWidget::OpenWorldObjectActions(const FOGEntityId& Counterparty,
@@ -490,7 +485,8 @@ bool UOGGate12NativeRulerWidget::OpenWorldObjectActions(const FOGEntityId& Count
     if (!Session || !Counterparty.IsValid()) { Error=TEXT("This counterparty is unavailable."); return false; }
     const TWeakObjectPtr<UOGObjectOfferDefinitionReceiver> PhysicalReceiver(Receiver);
     FGuid SourceLease;
-    if (Receiver && (Receiver->GetWorld()!=GetWorld() || !Receiver->ReadActiveWorldOfferLease(Counterparty, SourceLease)))
+    if (!Receiver || Receiver->GetWorld()!=GetWorld() ||
+        !Receiver->ReadActiveWorldOfferLease(Counterparty, SourceLease))
     { Error=TEXT("This physical World offer is unavailable."); return false; }
     TArray<FOGObjectActionPreview> Actions;
     if (!Session->ReadOwnedObjectActions(FOGEntityId(),Counterparty,Actions,Error)) return false;
