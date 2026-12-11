@@ -26,6 +26,6 @@ class ConstitutionActiveVersionChronologyTests(unittest.TestCase):
         prepare = prepare.split("::ActivateDefinition_Implementation(", 1)[0]
         observe = prepare.index("Runtime->GetCanonicalWorldTick()")
         body = prepare.index("RequireObservableOwnedBody(*Store,Physical.Manifestation,Tick,Error)")
-        evaluate = prepare.index("Evaluate(Physical,Projection,Error,&Observer,TOptional<int64>(Tick))")
+        evaluate = prepare.index("Evaluate(Physical,Projection,Error,&Observer,TOptional<int64>(Tick),Store)")
         publish = prepare.index("Prepared=Definition")
         self.assertEqual(sorted([observe, body, evaluate, publish]), [observe, body, evaluate, publish])

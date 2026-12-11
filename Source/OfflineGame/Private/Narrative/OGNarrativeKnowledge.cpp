@@ -249,6 +249,32 @@ bool ReadDiscoveryFact(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOG
     return true;
 }
 
+bool ReviewDiscoveryUpdate(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGNarrativeDiscovery& Discovery,
+    int64 Tick,bool& bUpdate,FOGKnowledgeFactRecord& Fact,FString& Error)
+{
+    bUpdate=false;
+    bool Found=false;
+    if (!ReadDiscoveryFact(Store,Ruler,Discovery.EntryId,Found,Fact,Error)) return false;
+    if (!Found)
+    {
+        bUpdate=true;
+        Fact.LearnedWorldTick=Tick;
+        return true;
+    }
+    const auto Strength=[](FName Belief)
+    {
+        return Belief==TEXT("confirmed") ? 3 : Belief==TEXT("estimated") ? 2 : Belief==TEXT("rumor") ? 1 : 0;
+    };
+    FOGNarrativeDiscovery Existing;
+    if (!ReadDiscoveryPayload(Fact,Ruler,Existing)) return false;
+    // The first discovery remains known, while a later actual stronger
+    // authored observation may refine the entry. Repeats and weaker reports
+    // do not rewrite words, confidence, or the effective evidence.
+    bUpdate=Tick>=Fact.UpdatedWorldTick && Existing.Category==Discovery.Category &&
+        Strength(Discovery.BeliefState)>Strength(Fact.BeliefState);
+    return true;
+}
+
 bool ValidateDiscoveries(const TArray<FOGNarrativeDiscovery>& Discoveries, const FString& At, FString& Error)
 {
     if (Discoveries.Num() > 64) return Fail(Error,At,TEXT("too many discoveries"));
@@ -273,11 +299,10 @@ bool RecordDiscoveries(IOGWorldStore& Store, const TArray<FOGNarrativeDiscovery>
     for (const FOGNarrativeDiscovery& Discovery : Discoveries)
     {
         FOGKnowledgeFactRecord Fact;
-        bool bFound = false;
-        // A content entry can be learned from several scenes. Preserve the
-        // first committed excerpt and its provenance for this Ruler.
-        if (!ReadDiscoveryFact(Store,Ruler,Discovery.EntryId,bFound,Fact,Error)) return false;
-        if (bFound) continue;
+        bool bUpdate=false;
+        if (!ReviewDiscoveryUpdate(Store,Ruler,Discovery,Tick,bUpdate,Fact,Error)) return false;
+        if (!bUpdate) continue;
+        const int64 Learned=Fact.LearnedWorldTick;
 
         FObject Value = MakeShared<FJsonObject>();
         Value->SetStringField(TEXT("schema"),DiscoverySchema);
@@ -290,7 +315,7 @@ bool RecordDiscoveries(IOGWorldStore& Store, const TArray<FOGNarrativeDiscovery>
         Fact.OwnerEntityId = Ruler;
         Fact.FactKey = DiscoveryKey(Discovery.EntryId);
         Fact.ValueJson = Write(Value);
-        Fact.LearnedWorldTick = Tick;
+        Fact.LearnedWorldTick = Learned;
         Fact.UpdatedWorldTick = Tick;
         Fact.BeliefState = Discovery.BeliefState;
         Fact.ConfidenceBps = Discovery.ConfidenceBps;

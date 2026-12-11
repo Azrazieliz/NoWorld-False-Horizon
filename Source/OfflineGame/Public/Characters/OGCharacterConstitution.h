@@ -101,7 +101,7 @@ public:
     bool Evaluate(const FOGFoundationCharacterPhysicalProjection& State,
         FOGCharacterConstitutionProjection& Out,FString& Error,
         const FOGConstitutionSkillObserver* SkillObserver=nullptr,
-        TOptional<int64> AsOfWorldTick={}) const;
+        TOptional<int64> AsOfWorldTick={},const IOGWorldStore* AsOfStore=nullptr) const;
 };
 
 /** Value-only committed constitution plus exact published definition consumers.

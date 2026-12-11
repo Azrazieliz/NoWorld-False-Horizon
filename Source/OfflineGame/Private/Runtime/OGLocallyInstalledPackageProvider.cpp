@@ -112,7 +112,7 @@ FString ReceiptFile(const FString& Root, const FOGContentPackageRecord& Package)
 }
 FString SerializeReceipt(const TSharedPtr<FJsonObject>& Object);
 bool ReadReceipt(const FString& Root, const FOGContentPackageRecord& Package,
-    TSharedPtr<FJsonObject>& Receipt, FString& Json, FString& Error)
+    TSharedPtr<FJsonObject>& Receipt, FString& Json,FString& Error,FString* OutRawReceipt=nullptr)
 {
     const FString Filename = ReceiptFile(Root, Package);
     if (!SafePath(Filename, Root, Error)) return false;
@@ -120,6 +120,9 @@ bool ReadReceipt(const FString& Root, const FOGContentPackageRecord& Package,
         !UOGDefinitionLibrary::ValidateUnambiguousJson(Json,Error) ||
         !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Receipt) || !Receipt)
     { if (Error.IsEmpty()) Error=TEXT("No native installation receipt exists for this optional package."); return false; }
+    // A caller preparing another transition must retain the actual on-disk
+    // prior receipt, not the normalized view of its selected path.
+    FString RawReceipt=OutRawReceipt?Json:FString();
     FString Id, Hash, Manifest, Path, ManagedRoot;
     double Version = 0., ReceiptVersion = 0., Order = -1.;
     if (!Receipt->TryGetNumberField(TEXT("receipt_version"), ReceiptVersion) || ReceiptVersion != 1 ||
@@ -162,6 +165,7 @@ bool ReadReceipt(const FString& Root, const FOGContentPackageRecord& Package,
         Receipt->RemoveField(TEXT("move_previous_root"));
         Json=SerializeReceipt(Receipt);
     }
+    if (OutRawReceipt) *OutRawReceipt=MoveTemp(RawReceipt);
     return true;
 }
 bool HasNativeReceipt(const FString& Root,const FOGContentPackageRecord& Package)
@@ -1477,8 +1481,8 @@ bool FOGLocallyInstalledPackageProvider::PrepareStorageMove(const FOGContentPack
     const FString Root = DefaultRoot();
     const FString ReceiptFilename = ReceiptFile(Root, Package);
     if (!IFileManager::Get().FileExists(*ReceiptFilename)) return true; // Preserve legacy storage behavior without minting trust.
-    TSharedPtr<FJsonObject> Receipt; FString Json;
-    if (!ReadReceipt(Root, Package, Receipt, Json, Error) || !SafePath(Destination, DestinationRoot, Error)) return false;
+    TSharedPtr<FJsonObject> Receipt; FString Json,RawReceipt;
+    if (!ReadReceipt(Root, Package, Receipt, Json, Error,&RawReceipt) || !SafePath(Destination, DestinationRoot, Error)) return false;
     FOGOptionalPackageContainer Container;
     Container.Filename = Normalize(Package.InstallUri);
     if (FPakPlatformFile* Backend = PakBackend())
@@ -1495,7 +1499,9 @@ bool FOGLocallyInstalledPackageProvider::PrepareStorageMove(const FOGContentPack
     const FString OriginalRoot=Receipt->GetStringField(TEXT("managed_root"));
     Receipt->SetStringField(TEXT("path"), Normalize(Destination));
     Receipt->SetStringField(TEXT("managed_root"), Normalize(DestinationRoot));
-    Move.ReceiptFilename = ReceiptFilename; Move.OriginalJson = Json; Move.DestinationJson = SerializeReceipt(Receipt);
+    Move.ReceiptFilename=ReceiptFilename;
+    Move.OriginalJson=MoveTemp(RawReceipt);
+    Move.DestinationJson=SerializeReceipt(Receipt);
     Receipt->SetStringField(TEXT("move_previous_path"),Normalize(Package.InstallUri));
     Receipt->SetStringField(TEXT("move_previous_root"),OriginalRoot);
     Move.TransitionJson=SerializeReceipt(Receipt);
@@ -1503,13 +1509,13 @@ bool FOGLocallyInstalledPackageProvider::PrepareStorageMove(const FOGContentPack
 }
 bool FOGLocallyInstalledPackageProvider::PublishStorageMove(const FOGOptionalPackageStorageReceiptMove& Move, FString& Error)
 {
-    return Move.ReceiptFilename.IsEmpty() || WriteReceipt(Move.ReceiptFilename, Move.TransitionJson, Error);
+    return Move.ReceiptFilename.IsEmpty() || WriteReceiptIfUnchanged(Move.ReceiptFilename,Move.OriginalJson,Move.TransitionJson,Error);
 }
 bool FOGLocallyInstalledPackageProvider::FinalizeStorageMove(const FOGOptionalPackageStorageReceiptMove& Move,FString& Error)
 {
-    return Move.ReceiptFilename.IsEmpty() || WriteReceipt(Move.ReceiptFilename,Move.DestinationJson,Error);
+    return Move.ReceiptFilename.IsEmpty() || WriteReceiptIfUnchanged(Move.ReceiptFilename,Move.TransitionJson,Move.DestinationJson,Error);
 }
 bool FOGLocallyInstalledPackageProvider::RollbackStorageMove(const FOGOptionalPackageStorageReceiptMove& Move, FString& Error)
 {
-    return Move.ReceiptFilename.IsEmpty() || WriteReceipt(Move.ReceiptFilename, Move.OriginalJson, Error);
+    return Move.ReceiptFilename.IsEmpty() || WriteReceiptIfUnchanged(Move.ReceiptFilename,Move.TransitionJson,Move.OriginalJson,Error);
 }

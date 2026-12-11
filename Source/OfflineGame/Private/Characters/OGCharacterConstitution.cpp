@@ -119,7 +119,7 @@ FOGConstitutionSkillObserver ObserveSkillAt(IOGWorldStore& Store,int64 Tick)
 }
 bool ConditionMatches(const FOGConstitutionCondition& C,const FOGFoundationCharacterPhysicalProjection& P,
     const FJsonObject& Entity,bool& Out,FString& Error,const FOGConstitutionSkillObserver* SkillObserver,
-    TOptional<int64> AsOfWorldTick)
+    TOptional<int64> AsOfWorldTick,const IOGWorldStore* AsOfStore)
 {
     bool Match=false;
     switch (C.Kind)
@@ -129,10 +129,37 @@ bool ConditionMatches(const FOGConstitutionCondition& C,const FOGFoundationChara
     case EOGConstitutionConditionKind::Version:
         Match=P.bHasManifestation && P.Manifestation.ActiveVersionId==C.Id; break;
     case EOGConstitutionConditionKind::Factor:
-        Match=P.Factors.ContainsByPredicate([&](const auto& F){
-            return F.FactorId==C.Id && F.PurityBps>=C.MinimumPurityBps &&
-                F.MaturityBps>=C.MinimumMaturityBps && F.CompletenessBps>=C.MinimumCompletenessBps &&
-                F.ExpressionWeightBps>=C.MinimumExpressionBps; }); break;
+        {
+            bool bExpressionIndeterminate=false;
+            for (const auto& F:P.Factors)
+            {
+                if (F.FactorId!=C.Id || F.PurityBps<C.MinimumPurityBps ||
+                    F.MaturityBps<C.MinimumMaturityBps || F.CompletenessBps<C.MinimumCompletenessBps) continue;
+                if (AsOfWorldTick.IsSet())
+                {
+                    const int64 Tick=AsOfWorldTick.GetValue();
+                    if (F.AcquiredWorldTick<0)
+                        return Fail(Error,TEXT("Canonical Factor has an invalid acquisition clock."));
+                    if (F.AcquiredWorldTick>Tick) continue;
+                    // Emphasis is mutable, unlike possession. A zero minimum
+                    // deliberately leaves other owned Factors causally active.
+                    if (C.MinimumExpressionBps>0)
+                    {
+                        if (!AsOfStore)
+                            return Fail(Error,TEXT("Scoped Factor emphasis requires its canonical source."));
+                        TArray<FOGWorldEvent> Previous;
+                        if (!AsOfStore->ListWorldEvents(F.FactorInstanceId,TEXT("factor.expression_changed"),
+                                false,1,Previous,Error)) return false;
+                        if (!Previous.IsEmpty() && Previous[0].WorldTick>Tick)
+                        { bExpressionIndeterminate=true; continue; }
+                    }
+                }
+                Match |= F.ExpressionWeightBps>=C.MinimumExpressionBps;
+            }
+            if (!Match && bExpressionIndeterminate)
+                return Fail(Error,TEXT("Current Factor emphasis cannot establish earlier physical capability."));
+        }
+        break;
     case EOGConstitutionConditionKind::Class:
         if (const auto* Class=P.Classes.FindByPredicate([&](const auto& R){return R.ClassId==C.Id;}))
         {
@@ -293,7 +320,7 @@ bool UOGCharacterConstitutionDefinition::ValidateDefinition_Implementation(FStri
 }
 bool UOGCharacterConstitutionDefinition::Evaluate(const FOGFoundationCharacterPhysicalProjection& State,
     FOGCharacterConstitutionProjection& Out,FString& Error,const FOGConstitutionSkillObserver* SkillObserver,
-    TOptional<int64> AsOfWorldTick) const
+    TOptional<int64> AsOfWorldTick,const IOGWorldStore* AsOfStore) const
 {
     Out={}; Error.Reset();
     if (!ValidateDefinition(Error)) return false;
@@ -312,7 +339,7 @@ bool UOGCharacterConstitutionDefinition::Evaluate(const FOGFoundationCharacterPh
         for (const auto& Condition:Claim.Conditions)
         {
             bool Matches=false;
-            if (!ConditionMatches(Condition,State,*Entity,Matches,Error,SkillObserver,AsOfWorldTick)) return false;
+            if (!ConditionMatches(Condition,State,*Entity,Matches,Error,SkillObserver,AsOfWorldTick,AsOfStore)) return false;
             Applicable &= Matches;
         }
         if (!Applicable) continue;
@@ -427,7 +454,7 @@ bool FOGCharacterConstitutionQuery::ResolveScoped(IOGWorldStore& Store,
             auto Lease=Library->AcquireConsumerInternal(TEXT("constitution"),Entry.Definition.Id,
                 Definition.Get(),Host,Error,false,bActionTransaction);
             if (!Lease || !Definition->Evaluate(Physical,Candidate.Projection,Error,
-                    AsOfWorldTick.IsSet()?&Observer:nullptr,AsOfWorldTick)) return false;
+                    AsOfWorldTick.IsSet()?&Observer:nullptr,AsOfWorldTick,&Store)) return false;
             Candidate.Consumers.Add(MoveTemp(Lease));
             Candidate.DefinitionId=Entry.Definition.Id; Candidate.bHasConstitution=true;
         }
@@ -465,7 +492,7 @@ bool UOGCharacterConstitutionReceiver::PrepareDefinition_Implementation(UDataAss
     if (!FOGFoundationCharacterRuntime(*Store).ProjectPhysicalState(Selected,Physical,Error) ||
         Physical.EntityKind!=Context.EntityKind ||
         (Physical.bHasManifestation && !RequireObservableOwnedBody(*Store,Physical.Manifestation,Tick,Error)) ||
-        !Definition->Evaluate(Physical,Projection,Error,&Observer,TOptional<int64>(Tick))) return false;
+        !Definition->Evaluate(Physical,Projection,Error,&Observer,TOptional<int64>(Tick),Store)) return false;
     Prepared=Definition; Core=Runtime; bTraversalExpected=Components.Num()==1;
     Traversal=bTraversalExpected?Components[0]:nullptr;
     BoundContext=Context; Cached=MoveTemp(Projection); bHasCache=false; return true;

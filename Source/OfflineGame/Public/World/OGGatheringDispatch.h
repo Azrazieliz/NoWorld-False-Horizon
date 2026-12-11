@@ -112,6 +112,10 @@ public:
     static const UOGGatheringDispatchDefinition* FindDefinition(const FOGContentId& Id);
     static bool VerifyIssuedDeadline(IOGWorldStore& Store, const FOGDispatchRecord& Order,
         const FOGWorldDirectorScheduleRecord& Schedule, FString& Error, FOGWorldEvent* Issuance = nullptr);
+    /** Exact consequence floor, read inside the owning clock transaction after settlement. */
+    static bool ReadClockSettlementTick(IOGWorldStore& Store, const FOGWorldDirectorScheduleRecord& Schedule,
+        const FOGEntityId& Scope, int64 ActivationTick, int64 ObservedTick, const FString& Outcome,
+        int64& OutTick, FString& Error);
     static bool AttachClock(IOGWorldStore& Store,FOGCanonicalClockRuntime& Clock,FString& Error);
     static bool ReadAssignedParticipants(IOGWorldStore& Store,TSet<FOGEntityId>& Out,FString& Error);
     static bool IsAssigned(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& Participant,

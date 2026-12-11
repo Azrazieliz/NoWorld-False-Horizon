@@ -10,6 +10,7 @@
 #include "Serialization/JsonWriter.h"
 #include "World/OGWorldTimeService.h"
 #include "World/OGDispatchService.h"
+#include "World/OGGatheringDispatch.h"
 
 namespace
 {
@@ -642,7 +643,14 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
             (Store.TryGetActiveTransactionReadStamp(Stamp) && Stamp.TransactionDepth != 1))
         { OutError = TEXT("Due resolver violated root transaction ownership."); return Rollback(); }
         const int64 NominalCompletionTick = Entry.Action.bDeferredUntilActive ? State.CurrentWorldTick : Entry.Schedule.ScheduledStartWorldTick;
-        const int64 CompletionTick = FMath::Max(NominalCompletionTick, Activation.WorldTick);
+        int64 CompletionTick = FMath::Max(NominalCompletionTick, Activation.WorldTick);
+        if (Entry.Action.ResolverKey == FOGDispatchService::AuthoredResolverKey())
+        {
+            int64 SettlementTick = -1;
+            if (!FOGGatheringDispatch::ReadClockSettlementTick(Store, Entry.Schedule, Entry.Action.ScopeId,
+                    Activation.WorldTick, State.CurrentWorldTick, Outcome, SettlementTick, OutError)) return Rollback();
+            CompletionTick = FMath::Max(CompletionTick, SettlementTick);
+        }
         if (!Director.CompleteScheduleWithAuthority(Entry.Action.ScheduleId, CompletionTick,
                 Outcome, false, OutError, Entry.Action.ResolverKey)) return Rollback();
         auto Previous = DueActions;

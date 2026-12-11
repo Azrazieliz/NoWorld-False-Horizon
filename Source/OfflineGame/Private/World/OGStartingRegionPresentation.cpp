@@ -7040,6 +7040,17 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
     FOGPackageStorageViewModel PackageStorage;
     FString ProjectionError;
 
+    FString BackupCatalogError;
+    if (RecordsDestination == TEXT("recovery"))
+    {
+        // Recovery is specifically needed when there is no usable World or
+        // active Ruler. Its protected file catalog is independent of both.
+        const FString RecoveryCatalogPath = FPaths::Combine(
+            FPaths::ProjectSavedDir(), TEXT("OfflineGame"), TEXT("RecoveryCatalog.json"));
+        if (FOGRecoveryCatalogService::LoadEntries(RecoveryCatalogPath, BackupCatalog, BackupCatalogError))
+            BackupManager = FOGUiViewModelService::BuildBackupManager(BackupCatalog);
+    }
+
     if (UGameInstance* GameInstance = GetGameInstance())
     {
         if (UOGGameCoreSubsystem* Core =
@@ -7152,22 +7163,6 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                                 ProjectionError = GachaError;
                             }
                         }
-                    }
-
-                    const FString RecoveryCatalogPath =
-                        FPaths::Combine(
-                            FPaths::ProjectSavedDir(),
-                            TEXT("OfflineGame"),
-                            TEXT("RecoveryCatalog.json"));
-                    FString BackupError;
-                    if (FOGRecoveryCatalogService::LoadEntries(
-                            RecoveryCatalogPath,
-                            BackupCatalog,
-                            BackupError))
-                    {
-                        BackupManager =
-                            FOGUiViewModelService::BuildBackupManager(
-                                BackupCatalog);
                     }
 
                     FString PackageError;
@@ -8728,6 +8723,17 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                     FString::Printf(
                         TEXT("Document transfer failed: %s"),
                         *TransferDetail),
+                    SubText,
+                    ContentX + 24.0f * Scale,
+                    RecordY + 4.0f * Scale,
+                    nullptr,
+                    0.46f * Scale,
+                    false);
+            }
+            else if (!BackupCatalogError.IsEmpty())
+            {
+                DrawFoundationText(
+                    FString::Printf(TEXT("Recovery catalog unavailable: %s"), *BackupCatalogError),
                     SubText,
                     ContentX + 24.0f * Scale,
                     RecordY + 4.0f * Scale,

@@ -9,7 +9,7 @@ class AlterPursuitOwnedBleed(unittest.TestCase):
     def test_native_bleed_requires_positive_unambiguous_pre_hit_ownership(self):
         cpp = (SOURCE / "OGTurnBattleLuminousAlterV1.cpp").read_text()
         strike = cpp.split("auto Strike=", 1)[1]
-        self.assertIn("D->Mechanic==EOGNativeEffectMechanic::PeriodicDamage", strike)
+        self.assertIn("D->Mechanic!=EOGNativeEffectMechanic::PeriodicDamage", strike)
         self.assertIn("IsNativeEffectExclusivelyOwned(*D,I,Source.UnitEntityId)", strike)
         self.assertLess(strike.index("bHadOwnedBleed="), strike.index("ApplyDamageMutating"))
         self.assertIn("RegisterPursuitOnDefeat(Id,Actual,bHadOwnedBleed)", strike)

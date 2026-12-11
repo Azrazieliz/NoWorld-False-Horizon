@@ -751,6 +751,36 @@ bool FOGGatheringDispatch::AttachClock(IOGWorldStore& Store,FOGCanonicalClockRun
     return true;
 }
 
+bool FOGGatheringDispatch::ReadClockSettlementTick(IOGWorldStore& Store,
+    const FOGWorldDirectorScheduleRecord& Schedule, const FOGEntityId& Scope, int64 ActivationTick,
+    int64 ObservedTick, const FString& Outcome, int64& OutTick, FString& Error)
+{
+    OutTick = -1;
+    TSharedPtr<FJsonObject> Provenance;
+    FOGEntityId OrderId;
+    if (!Store.IsWriteTransactionActive() || ActivationTick < 0 || ObservedTick < ActivationTick ||
+        !Parse(Schedule.DecisionProvenanceJson, Provenance) ||
+        !GuidField(*Provenance, TEXT("dispatch_id"), OrderId) || Schedule.ContentId != DueContent(OrderId))
+    { Error = TEXT("Dispatch consequence observation requires its owning active clock frame."); return false; }
+    bool bFound = false;
+    FOGDispatchRecord Order;
+    if (!Store.TryReadDispatch(OrderId, bFound, Order, Error)) return false;
+    if (!bFound || Order.DispatchId != OrderId || Order.OwnerEntityId != Scope || Order.ResultJson != Outcome ||
+        (Order.Status != EOGDispatchStatus::Succeeded && Order.Status != EOGDispatchStatus::Failed))
+    { Error = TEXT("Dispatch consequence must match the just-settled canonical order."); return false; }
+
+    FOGWorldEvent Receipt;
+    if (!Store.TryReadWorldEvent(Schedule.ScheduleId, bFound, Receipt, Error)) return false;
+    const FName Expected = Order.Type == EOGDispatchType::Gathering ? ResolvedEvent : AuthoredResolvedEvent;
+    if (!bFound || Receipt.EventId != Schedule.ScheduleId || Receipt.EventType != Expected ||
+        Receipt.PrimaryEntity != Order.OwnerEntityId || Receipt.PayloadJson != Outcome ||
+        !Receipt.RelatedEntities.Contains(OrderId) ||
+        Receipt.WorldTick < ActivationTick || Receipt.WorldTick > ObservedTick)
+    { Error = TEXT("Dispatch clock completion cannot precede or substitute its exact authored consequence."); return false; }
+    OutTick = Receipt.WorldTick;
+    return true;
+}
+
 bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorScheduleRecord& Schedule,
     int64 Tick,bool bOffline,FString& Outcome,FString& Error)
 {

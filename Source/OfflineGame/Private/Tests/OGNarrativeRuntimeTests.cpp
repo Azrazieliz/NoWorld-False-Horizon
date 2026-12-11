@@ -78,6 +78,51 @@ struct FFixture
 };
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNarrativeDiscoveryPromotionTest,
+    "OfflineGame.Narrative.Codex.LaterConfirmedObservationRefinesRumor",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGNarrativeDiscoveryPromotionTest::RunTest(const FString&)
+{
+    FFixture F; FString Error;
+    if (!F.Open(Error)) return false;
+    FOGNarrativeDiscovery Rumor;
+    Rumor.EntryId=FOGContentId(TEXT("noworld:recipe.test_preparation"));
+    Rumor.Category=TEXT("items"); Rumor.DisplayName=TEXT("Fixture preparation");
+    Rumor.Summary=TEXT("Someone proposed a technique.");
+    Rumor.BeliefState=TEXT("rumor"); Rumor.ConfidenceBps=3000;
+    auto Confirmed=Rumor;
+    Confirmed.Summary=TEXT("A verified teacher demonstrated the technique.");
+    Confirmed.BeliefState=TEXT("confirmed"); Confirmed.ConfidenceBps=10000;
+    auto LaterQuest=F.Catalog.Quests[0];
+    LaterQuest.QuestId=FOGContentId(TEXT("test:quest.later_rumor"));
+    LaterQuest.Objectives[0].ObjectiveId=FOGContentId(TEXT("test:objective.later_rumor"));
+    LaterQuest.AcceptEffects.Costs.Reset();
+    LaterQuest.AcceptEffects.Discoveries.Add(Rumor);
+    F.Catalog.Quests.Add(LaterQuest);
+    F.Catalog.Quests[0].AcceptEffects.Discoveries.Add(Rumor);
+    F.Catalog.Dialogues[0].Nodes[0].Choices[0].Effects.Discoveries.Add(Confirmed);
+    if (!F.Execute(F.Command(EOGNarrativeCommand::AcceptQuest),1,Error) ||
+        !F.Execute(F.Command(EOGNarrativeCommand::StartDialogue),1,Error)) return false;
+    FOGKnowledgeFactRecord Prior, Result;
+    bool Found=false;
+    if (!TestTrue(TEXT("First canonical report remains a rumor"),
+        OGNarrative::ReadDiscoveryFact(F.Store,F.Context.RulerId,Rumor.EntryId,Found,Prior,Error) &&
+        Found && Prior.BeliefState==TEXT("rumor"))) return false;
+    auto Choice=F.Command(EOGNarrativeCommand::ChooseDialogue);
+    Choice.ChoiceId=F.Catalog.Dialogues[0].Nodes[0].Choices[0].ChoiceId;
+    if (!F.Execute(Choice,2,Error)) return false;
+    if (!TestTrue(TEXT("Actual stronger evidence promotes belief but preserves first discovery"),
+        OGNarrative::ReadDiscoveryFact(F.Store,F.Context.RulerId,Rumor.EntryId,Found,Result,Error) &&
+        Found && Result.BeliefState==TEXT("confirmed") && Result.LearnedWorldTick==1 &&
+        Result.UpdatedWorldTick==2 && Result.SourceEventId!=Prior.SourceEventId)) return false;
+    const auto Proof=Result.SourceEventId;
+    auto Later=F.Command(EOGNarrativeCommand::AcceptQuest);
+    Later.ContentId=LaterQuest.QuestId;
+    if (!F.Execute(Later,3,Error)) return false;
+    return TestTrue(TEXT("Later weaker report changes neither truth label nor proof"),
+        OGNarrative::ReadDiscoveryFact(F.Store,F.Context.RulerId,Rumor.EntryId,Found,Result,Error) &&
+        Found && Result.BeliefState==TEXT("confirmed") && Result.SourceEventId==Proof);
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNarrativeCatalogContractTest,
     "OfflineGame.Narrative.Catalog.StrictTypedContract",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)

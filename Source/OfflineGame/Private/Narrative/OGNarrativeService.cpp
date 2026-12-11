@@ -1442,19 +1442,18 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
     const bool bRemoteTurnInAllowed = Q && Command.Kind == EOGNarrativeCommand::CompleteQuest &&
         Q->bAllowRemoteCompletion;
     const FOGEntityId Source = Q ? (bRemoteTurnInAllowed ? FOGEntityId() : Quote.Quest.SubjectId) : C.SubjectId;
-    // The receipt attests changes that actually committed, not every
-    // authored candidate. An already known entry retains its original
-    // excerpt and cannot acquire a second provenance from this action.
-    TArray<FOGNarrativeDiscovery> NewDiscoveries;
+    // Attest only discoveries and author-confirmed improvements that
+    // actually commit. Repeats and weaker reports do not rewrite history.
+    TArray<FOGNarrativeDiscovery> EffectiveDiscoveries;
     for (const auto& Discovery : Effects->Discoveries)
     {
-        bool bAlreadyKnown = false;
+        bool bUpdate = false;
         FOGKnowledgeFactRecord PreviousFact;
-        if (!ReadDiscoveryFact(Store,C.RulerId,Discovery.EntryId,bAlreadyKnown,PreviousFact,Error)) return false;
-        if (!bAlreadyKnown) NewDiscoveries.Add(Discovery);
+        if (!ReviewDiscoveryUpdate(Store,C.RulerId,Discovery,Tick,bUpdate,PreviousFact,Error)) return false;
+        if (bUpdate) EffectiveDiscoveries.Add(Discovery);
     }
     FArray DiscoveryFingerprints;
-    for (const auto& Discovery : NewDiscoveries)
+    for (const auto& Discovery : EffectiveDiscoveries)
         DiscoveryFingerprints.Add(MakeShared<FJsonValueString>(DiscoveryFingerprint(Discovery,Source)));
     Receipt->SetArrayField(TEXT("discovery_fingerprints"),MoveTemp(DiscoveryFingerprints));
     if (!BranchChanges.IsEmpty())
@@ -1464,7 +1463,7 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
     if (C.InteractorEntityId.IsValid() && C.InteractorEntityId != C.RulerId) Event.RelatedEntities.AddUnique(C.InteractorEntityId);
     Event.WorldTick = Tick; Event.PayloadJson = Write(Receipt); Event.bChronicleEligible = true;
     if (!Store.AppendWorldEvent(Event,Error)) return false;
-    if (!RecordDiscoveries(Store,NewDiscoveries,C.RulerId,Source,RequestId,Tick,Error) ||
+    if (!RecordDiscoveries(Store,EffectiveDiscoveries,C.RulerId,Source,RequestId,Tick,Error) ||
         !RecordWitnessedFacts(Store,C,ChangedWitnessedFacts,RequestId,Tick,Error)) return false;
     return Transaction.Commit();
 }

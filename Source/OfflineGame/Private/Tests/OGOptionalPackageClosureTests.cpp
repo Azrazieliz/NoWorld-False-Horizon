@@ -653,6 +653,20 @@ bool FOGOptionalNativeStorageMoveTest::RunTest(const FString&)
     TestTrue(TEXT("Prepare both verified relocation locations"),Provider.PrepareStorageMove(
         Original,InterruptedCopy,InterruptedRoot,Interrupted,F.Error));
     TestTrue(TEXT("Publish crash-recoverable transition"),Provider.PublishStorageMove(Interrupted,F.Error));
+    const FString SecondRoot=FPaths::Combine(F.Root,TEXT("second-interrupted-storage"));
+    const FString SecondCopy=FPaths::Combine(SecondRoot,FPaths::GetCleanFilename(OriginalUri));
+    if (!IFileManager::Get().MakeDirectory(*SecondRoot,true) ||
+        IFileManager::Get().Copy(*SecondCopy,*OriginalUri,false,false)!=COPY_OK) return false;
+    FOGOptionalPackageStorageReceiptMove SecondMove;
+    if (!TestTrue(TEXT("Prepare a second relocation from the current valid path"),
+        Provider.PrepareStorageMove(Original,SecondCopy,SecondRoot,SecondMove,F.Error))) return false;
+    TestTrue(TEXT("Publish a second exact transition"),Provider.PublishStorageMove(SecondMove,F.Error));
+    TestFalse(TEXT("Stale finalization cannot replace a different transition"),
+        Provider.FinalizeStorageMove(Interrupted,F.Error));
+    TestFalse(TEXT("Stale rollback cannot replace a different transition"),
+        Provider.RollbackStorageMove(Interrupted,F.Error));
+    TestTrue(TEXT("Rolling back the second move restores the exact earlier interrupted receipt"),
+        Provider.RollbackStorageMove(SecondMove,F.Error));
     FOGLocallyInstalledPackageProvider ReopenedProvider;
     FString RecoveredPath;
     TestTrue(TEXT("Interrupted move before DB commit resolves old canonical location"),

@@ -288,6 +288,33 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
         LastEffectiveHpDamage.Remove(Id);
         FOGCombatUnitState* T=FindMutableUnit(Id);
         if(!T || !T->IsAlive())return true;
+        // Bleeding is an actual admitted pre-hit status, distinct from
+        // Pursuit's stronger exclusively source-owned condition.
+        const auto& Legacy=LegacyLuminousState();
+        const auto& BleedFamily=Legacy.AcceptedBleedFamilyId;
+        const bool bOwnWound=Own.SeveringWounds.FindRef(Id)>0 && Own.WoundExpiryOwnerAction.FindRef(Id)>=Current;
+        bool bHadActiveBleed=bOwnWound, bHadOwnedBleed=bOwnWound;
+        if (BleedFamily.IsValid())
+        {
+            for (const auto& I:T->NativeEffects)
+            {
+                const auto* D=NativeEffectDefinitions.Find(I.EffectId);
+                if (!D || I.Stacks<=0 || D->Mechanic!=EOGNativeEffectMechanic::PeriodicDamage ||
+                    !D->MatchesSynergyFamily(BleedFamily)) continue;
+                bHadActiveBleed=true;
+                bHadOwnedBleed|=IsNativeEffectExclusivelyOwned(*D,I,Source.UnitEntityId);
+            }
+            if (!bHadActiveBleed)
+                for (const auto& Entry:Legacy.LuminousBaseStates)
+                    if (Entry.Value.HemorrhageStacks.FindRef(Id)>0 &&
+                        Entry.Value.HemorrhageEndOwnerAction.FindRef(Id)>=Entry.Value.OwnerActions)
+                    { bHadActiveBleed=true; break; }
+            if (!bHadActiveBleed)
+                for (const auto& Entry:Legacy.LuminousAlterStates)
+                    if (Entry.Key!=Source.UnitEntityId && Entry.Value.SeveringWounds.FindRef(Id)>0 &&
+                        Entry.Value.WoundExpiryOwnerAction.FindRef(Id)>=Entry.Value.OwnerActions)
+                    { bHadActiveBleed=true; break; }
+        }
         FOGCombatStats Attacker=GetNativeEffectiveStats(Source.UnitEntityId);
         int32 DawnAtk=0,DawnSpd=0,DawnHeal=0,DawnReduction=0;
         GetApprovedDawnBlessingBps(Source.UnitEntityId,
@@ -305,9 +332,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
             Attacker.Attack=FOGLargeNumber::ScaleByBasisPoints(
                 Attacker.Attack,12600);
             StrikeRates.CritRateBps+=1800;
-            if(Own.SeveringWounds.FindRef(Id)>0 &&
-               Own.WoundExpiryOwnerAction.FindRef(Id)>=Current)
-                StrikeRates.DefensePenetrationBps+=1200;
+            if(bHadActiveBleed) StrikeRates.DefensePenetrationBps+=1200;
         }
         if(Current<=Own.DeathPriceExpiresOwnerAction)
             StrikeRates.CritDamageBonusBps+=2000;
@@ -324,7 +349,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
             Req.AdditionalMultiplierBps.Add(13000);
         else if (!bUlt && Own.SeveringWounds.FindRef(Id) >= 2)
             Req.AdditionalMultiplierBps.Add(11400);
-        if(Own.SeveringWounds.FindRef(Id)>0)
+        if(bHadActiveBleed)
         {
             int32 Order=0;
             if (!CompareAlterNominalHp(Source.CurrentHp,Source.Stats.MaxHp,4000,Order))
@@ -334,17 +359,6 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
         const FOGDamageResolution D=FOGCombatMath::ResolveDamage(
             Req,Attacker,GetNativeEffectiveStats(T->UnitEntityId),Rng,StrikeRates);
         if(D.TotalDamage.IsZero())return true;
-        // A genuine defeating packet can clear an active Bleed before the
-        // next read; capture only proven source ownership at this contact.
-        const auto& BleedFamily=LegacyLuminousState().AcceptedBleedFamilyId;
-        const bool bHadOwnedBleed=(Own.SeveringWounds.FindRef(Id)>0 &&
-            Own.WoundExpiryOwnerAction.FindRef(Id)>=Current) ||
-            (BleedFamily.IsValid() && T->NativeEffects.ContainsByPredicate([&](const auto& I)
-            {
-                const auto* D=NativeEffectDefinitions.Find(I.EffectId);
-                return D && D->Mechanic==EOGNativeEffectMechanic::PeriodicDamage && D->MatchesSynergyFamily(BleedFamily) &&
-                    IsNativeEffectExclusivelyOwned(*D,I,Source.UnitEntityId);
-            }));
         FOGLargeNumber Actual;
         if(!ApplyDamageMutating(Source.UnitEntityId,Id,D.TotalDamage,
                         Action.SkillId,OutError,false,&Actual))return false;
