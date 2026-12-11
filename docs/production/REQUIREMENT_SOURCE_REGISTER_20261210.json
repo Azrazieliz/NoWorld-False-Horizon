@@ -5996,6 +5996,25 @@
               "evidence_commit": "40e67bc7d91c05e44e29658db32cb7aa86ba011f",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Full original section and pinned source reviewed; no native, physical or device run."
+            },
+            {
+              "source_range": [
+                260,
+                310
+              ],
+              "responsibility": "COMBAT",
+              "implementation": "Shared Turn/World/recovery Identity engine rejects repeated entity and unproven/repeated exact Version. Every pair of alternate Versions of the same Identity independently needs an explicit authorized exception, rather than comparing all against only the first entry.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatIdentityRules.cpp",
+                "Source/OfflineGame/Private/Combat/OGActionCombatAdapter.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatCheckpoint.cpp",
+                "Source/OfflineGame/Private/Tests/OGTurnBattleTests.cpp",
+                "Scripts/production/qualification/test_combat_identity_admission.py"
+              ],
+              "remaining": "Typed installed-package exception authoring/recovery-safe binding remains explicitly open; no invented lore or default roster limit.",
+              "evidence_commit": "ed004e8fc49028d234dc6a59aa5f772b6a9cccfb",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Two scoped portable source checks passed after explaining missing pair comparisons; native fixtures unexecuted."
             }
           ]
         },
@@ -6080,6 +6099,25 @@
               "evidence_commit": "40e67bc7d91c05e44e29658db32cb7aa86ba011f",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Full original section and pinned source reviewed; no native, physical or device run."
+            },
+            {
+              "source_range": [
+                311,
+                339
+              ],
+              "responsibility": "COMBAT",
+              "implementation": "Shared Turn/World/recovery Identity engine rejects repeated entity and unproven/repeated exact Version. Every pair of alternate Versions of the same Identity independently needs an explicit authorized exception, rather than comparing all against only the first entry.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatIdentityRules.cpp",
+                "Source/OfflineGame/Private/Combat/OGActionCombatAdapter.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatCheckpoint.cpp",
+                "Source/OfflineGame/Private/Tests/OGTurnBattleTests.cpp",
+                "Scripts/production/qualification/test_combat_identity_admission.py"
+              ],
+              "remaining": "Typed installed-package exception authoring/recovery-safe binding remains explicitly open; no invented lore or default roster limit.",
+              "evidence_commit": "ed004e8fc49028d234dc6a59aa5f772b6a9cccfb",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Two scoped portable source checks passed after explaining missing pair comparisons; native fixtures unexecuted."
             }
           ]
         },
@@ -6232,6 +6270,24 @@
               "evidence_commit": "4b5bfac63ff2607c8950edd0e6ce9c849cb65d68",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "UBSan reproduced signed extreme exponent overflow; portable tested widened differences and legacy small interval."
+            },
+            {
+              "source_range": [
+                345,
+                374
+              ],
+              "responsibility": "NUM / COMBAT",
+              "implementation": "Native opponent min/max HP and passive owner-HP boundaries compare exact integer-scaled values rather than rounded thresholds, using the existing canonical arithmetic path. Preserve inclusive/equality, existing unrestricted semantics and fail closed for an inverted unavailable condition.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGNativeTurnPolicy.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativePassives.cpp",
+                "Source/OfflineGame/Private/Tests/OGNativeCombatAbilityTests.cpp",
+                "Scripts/production/qualification/test_authored_combat_health_windows.py"
+              ],
+              "remaining": "Actual lowest-health relative target comparisons are distinct and not included; no authored timing or balance changes.",
+              "evidence_commit": "d9bec0364c66b08d90a83f1e9d34aa16c5efb11e",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable integration checks and independent integer/decimal edge fixtures red/green. Native qualifying tests added but not executed."
             }
           ]
         },
@@ -7119,6 +7175,39 @@
               "evidence_commit": "ac766303c055a3cff88c1ddb29421d1dfb40c637",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Full original range read and exact canonical source inspected; no native or physical execution."
+            },
+            {
+              "source_range": [
+                621,
+                637
+              ],
+              "responsibility": "STORE",
+              "implementation": "Opening canonical event now retains admitted pre-opening-reaction source definition, battle teams/presence, ordered successor lanes, leader and command slot positions. This data does not disappear with the finished encounter runtime snapshot.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatActionJournal.cpp",
+                "Scripts/production/qualification/test_opening_formation_provenance.py"
+              ],
+              "remaining": "Validated previous-clear, skill/gear/build/tactics evidence, manual input provenance and full recall/Auto integration remain. Do not equate opening roster with a completed trusted clear.",
+              "evidence_commit": "ed004e8fc49028d234dc6a59aa5f772b6a9cccfb",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Two source checks failed baseline and passed corrected opening event wiring; no Unreal."
+            },
+            {
+              "source_range": [
+                621,
+                637
+              ],
+              "responsibility": "STORE",
+              "implementation": "Native encounter recovery links new snapshots to the exact canonical opening and reads that receipt before restoring live or terminal state. Current exact encounter definition is checked when the original opener actually named it; legacy unknown definition is not guessed, malformed or conflicting present definition rejected. Old records without link preserve prior legacy admission.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGGameCoreEncounterRecovery.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatActionJournal.cpp",
+                "Scripts/production/qualification/test_encounter_recovery_opening.py"
+              ],
+              "remaining": "Exact trusted previous-clear/manual decision proof still open, and native restore needs real execution. No audit of or changes to user saves.",
+              "evidence_commit": "d9bec0364c66b08d90a83f1e9d34aa16c5efb11e",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable three-check wiring red/green, source owning commit order examined, native unrun."
             }
           ]
         },
@@ -13541,6 +13630,41 @@
               "evidence_commit": "40e67bc7d91c05e44e29658db32cb7aa86ba011f",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            },
+            {
+              "source_range": [
+                204,
+                216
+              ],
+              "responsibility": "ECON / STRAT",
+              "implementation": "Live merchant restock now accepts actual endpoint actor presence only at or before delivery WorldTick; stationary site-as-actor endpoint identity remains legitimate. Real route, positive capacity, physical stock and transfers remain analyzed by the existing producer.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Objects/OGMerchantRestock.cpp",
+                "Source/OfflineGame/Private/Tests/OGObjectActionRuntimeTests.cpp",
+                "Scripts/production/qualification/test_merchant_restock_anchor_chronology.py"
+              ],
+              "remaining": "Exact shared throughput, real transport duration/arrival and blockade/route capability producer still not implemented by this fix.",
+              "evidence_commit": "ed004e8fc49028d234dc6a59aa5f772b6a9cccfb",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Targeted portable source guard reproduced absent chronology and passed; native inventory fixture authored but unexecuted."
+            },
+            {
+              "source_range": [
+                204,
+                216
+              ],
+              "responsibility": "ECON",
+              "implementation": "Merchant on-hand replenishment excludes currently equipped items from the same saleable stock projection as Exchange quote and settlement. Canonical reverse binding keeps personal equipped property untouched, rather than letting it suppress needed restock.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Objects/OGMerchantRestock.cpp",
+                "Source/OfflineGame/Private/Objects/OGObjectActionService.cpp",
+                "Source/OfflineGame/Private/Tests/OGObjectActionRuntimeTests.cpp",
+                "Scripts/production/qualification/test_merchant_restock_saleable_stock.py"
+              ],
+              "remaining": "Price context, real lifecycle/route authoring, debt, and full world economy remain separately scoped.",
+              "evidence_commit": "d9bec0364c66b08d90a83f1e9d34aa16c5efb11e",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source regression failed before matching reverse binding and passed after. Expanded native fixture unexecuted."
             }
           ]
         },
@@ -13743,6 +13867,23 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Read original authority and current source. No native, physical or owner result.",
               "remaining": "Physical/aggregate route lifecycle, interruption, monopoly substitution and NPC reaction integration remain structural."
+            },
+            {
+              "source_range": [
+                255,
+                264
+              ],
+              "responsibility": "ECON / STRAT",
+              "implementation": "Live merchant restock now accepts actual endpoint actor presence only at or before delivery WorldTick; stationary site-as-actor endpoint identity remains legitimate. Real route, positive capacity, physical stock and transfers remain analyzed by the existing producer.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Objects/OGMerchantRestock.cpp",
+                "Source/OfflineGame/Private/Tests/OGObjectActionRuntimeTests.cpp",
+                "Scripts/production/qualification/test_merchant_restock_anchor_chronology.py"
+              ],
+              "remaining": "Exact shared throughput, real transport duration/arrival and blockade/route capability producer still not implemented by this fix.",
+              "evidence_commit": "ed004e8fc49028d234dc6a59aa5f772b6a9cccfb",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Targeted portable source guard reproduced absent chronology and passed; native inventory fixture authored but unexecuted."
             }
           ]
         },
@@ -16088,6 +16229,41 @@
               "evidence_commit": "02207a81e89cc840394e61974e194cd7a783671a",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Native source inspected and portable package checks passed. No native package admission test."
+            },
+            {
+              "source_range": [
+                759,
+                773
+              ],
+              "responsibility": "PKG",
+              "implementation": "Optional asset loading now keeps host authority fixed throughout acquisition, including reentrant validation/load, and rejects recursively entering the acquisition. An unsuccessful load releases to the same host that acquired the lease, rather than a replacement; existing resident lease policy retained.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGOptionalAssetRuntime.cpp",
+                "Source/OfflineGame/Private/Runtime/OGOptionalPackageHost.cpp",
+                "Source/OfflineGame/Private/Tests/OGOptionalPackageClosureTests.cpp"
+              ],
+              "remaining": "Actual native unloading/GC/device verification and non-asset consumers remain separately unqualified.",
+              "evidence_commit": "ed004e8fc49028d234dc6a59aa5f772b6a9cccfb",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source guard and existing native reentrant fixture authored; no native run."
+            },
+            {
+              "source_range": [
+                759,
+                773
+              ],
+              "responsibility": "PKG",
+              "implementation": "Native bundle admission verifies exact loaded visual/appearance Version assets against current active/grand canonical Identity ownership before publication. Unknown, unowned and retired-only Versions establish no binding. Same Identity update and rollback remain admissible.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGLocallyInstalledPackageProvider.cpp",
+                "Source/OfflineGame/Private/Runtime/OGOptionalPackageHost.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Manifestations.cpp",
+                "Scripts/production/qualification/test_owned_version_identity.py"
+              ],
+              "remaining": "Fully historical authored ownership, explicit correction migration and native runtime remain separate. No implicit new support for retargeting a previously owned identity.",
+              "evidence_commit": "d9bec0364c66b08d90a83f1e9d34aa16c5efb11e",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Actual SQLite migrations and exact query verified five cases plus source placement. No native run."
             }
           ]
         },
@@ -16691,6 +16867,24 @@
               "evidence_commit": "4b5bfac63ff2607c8950edd0e6ce9c849cb65d68",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable wiring showed both old input omissions, now exact source checks pass."
+            },
+            {
+              "source_range": [
+                904,
+                918
+              ],
+              "responsibility": "ECON",
+              "implementation": "Real Dispatch settlement now binds outer origin that proved holding access to the exact inner saved origin it can debit. Existing real orders already mint both from the same authoritative location; prior differing record can no longer debit a different location.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGDispatchAuthored.cpp",
+                "Source/OfflineGame/Private/World/OGGatheringDispatch.cpp",
+                "Source/OfflineGame/Private/Tests/OGDispatchFactionWarTests.cpp",
+                "Scripts/production/qualification/test_dispatch_knowledge_authority.py"
+              ],
+              "remaining": "Actual remote route/facility proof and generalized permitted delegated effects remain. Input hypothesis not used to invent policy.",
+              "evidence_commit": "ed004e8fc49028d234dc6a59aa5f772b6a9cccfb",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Scoped guard red and corrected portable suite passed; native mismatch fixture not run."
             }
           ]
         },
@@ -16811,6 +17005,23 @@
               "evidence_commit": "28e075605dec6d265c2065aadc2804dad96a0f79",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Actual SQLite migration/schema and C++ DML regression reproduced nested orphan/revision leak and passed with unrelated caller writes preserved."
+            },
+            {
+              "source_range": [
+                930,
+                945
+              ],
+              "responsibility": "ECON / STRAT",
+              "implementation": "Live merchant restock now accepts actual endpoint actor presence only at or before delivery WorldTick; stationary site-as-actor endpoint identity remains legitimate. Real route, positive capacity, physical stock and transfers remain analyzed by the existing producer.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Objects/OGMerchantRestock.cpp",
+                "Source/OfflineGame/Private/Tests/OGObjectActionRuntimeTests.cpp",
+                "Scripts/production/qualification/test_merchant_restock_anchor_chronology.py"
+              ],
+              "remaining": "Exact shared throughput, real transport duration/arrival and blockade/route capability producer still not implemented by this fix.",
+              "evidence_commit": "ed004e8fc49028d234dc6a59aa5f772b6a9cccfb",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Targeted portable source guard reproduced absent chronology and passed; native inventory fixture authored but unexecuted."
             }
           ]
         }
@@ -19171,6 +19382,41 @@
               "evidence_commit": "bc431c118af7912d4c454f508f3c81ff23b0f9e2",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Actual SQLite reproduced the pre-acquisition write and now passes its rejection plus valid acquisition and immutable history."
+            },
+            {
+              "source_range": [
+                575,
+                587
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Ordinary full Manifestation write cannot amend or create retained first anchor metadata: existing row must match NULL-safe exact anchor ID and time. Its companion entity upsert and typed write now own a nested savepoint. Dedicated same-owner valid first anchor remains permitted and legacy creation/migration may retain exact imported anchors.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Content.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Manifestations.cpp",
+                "Scripts/production/qualification/test_manifestation_anchor_authority.py"
+              ],
+              "remaining": "Actual physical return producer and World deployment/selected-copy activation evidence still open unless subsequent patch explicitly establishes them; acquisition origin compatibility unchanged.",
+              "evidence_commit": "ed004e8fc49028d234dc6a59aa5f772b6a9cccfb",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Two production-CRUD SQLite regressions show exact guard and normal updates. No Unreal."
+            },
+            {
+              "source_range": [
+                575,
+                587
+              ],
+              "responsibility": "CHAR",
+              "implementation": "Controlled protagonist-body movement checkpoint can now establish an eligible copy’s first World anchor, using exact canonical movement in actual Location and a single effective as-of owned claim from membership. Anchors share the existing movement transaction and receipt. Unclear, foreign, future or absent proof grants no new anchor and does not stop movement; historical anchors untouched.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGFoundationWorldSimulationRuntime.cpp",
+                "Source/OfflineGame/Private/World/OGTerritoryControlService.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Manifestations.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationWorldSimulationRuntimeTests.cpp"
+              ],
+              "remaining": "Actual authored deployment callers still do not uniformly enforce first-anchor, and runtime on-location/transition tests are qualification. No blanket lock or production native assertion.",
+              "evidence_commit": "d9bec0364c66b08d90a83f1e9d34aa16c5efb11e",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Actual SQLite claim membership fixture checked unique/overlapping/absent. Native body fixture authored but unexecuted."
             }
           ]
         },
@@ -27867,6 +28113,58 @@
               "evidence_commit": "5885eea7a5c0b43344533a56fe756fbcfe6c1f49",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Three portable case/click/hash wiring checks passed; no native builder or app runtime used."
+            },
+            {
+              "source_range": [
+                818,
+                834
+              ],
+              "responsibility": "PKG",
+              "implementation": "Optional asset loading now keeps host authority fixed throughout acquisition, including reentrant validation/load, and rejects recursively entering the acquisition. An unsuccessful load releases to the same host that acquired the lease, rather than a replacement; existing resident lease policy retained.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGOptionalAssetRuntime.cpp",
+                "Source/OfflineGame/Private/Runtime/OGOptionalPackageHost.cpp",
+                "Source/OfflineGame/Private/Tests/OGOptionalPackageClosureTests.cpp"
+              ],
+              "remaining": "Actual native unloading/GC/device verification and non-asset consumers remain separately unqualified.",
+              "evidence_commit": "ed004e8fc49028d234dc6a59aa5f772b6a9cccfb",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source guard and existing native reentrant fixture authored; no native run."
+            },
+            {
+              "source_range": [
+                818,
+                834
+              ],
+              "responsibility": "PKG",
+              "implementation": "Native bundle admission verifies exact loaded visual/appearance Version assets against current active/grand canonical Identity ownership before publication. Unknown, unowned and retired-only Versions establish no binding. Same Identity update and rollback remain admissible.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGLocallyInstalledPackageProvider.cpp",
+                "Source/OfflineGame/Private/Runtime/OGOptionalPackageHost.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Manifestations.cpp",
+                "Scripts/production/qualification/test_owned_version_identity.py"
+              ],
+              "remaining": "Fully historical authored ownership, explicit correction migration and native runtime remain separate. No implicit new support for retargeting a previously owned identity.",
+              "evidence_commit": "d9bec0364c66b08d90a83f1e9d34aa16c5efb11e",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Actual SQLite migrations and exact query verified five cases plus source placement. No native run."
+            },
+            {
+              "source_range": [
+                818,
+                834
+              ],
+              "responsibility": "STORE",
+              "implementation": "Native encounter recovery links new snapshots to the exact canonical opening and reads that receipt before restoring live or terminal state. Current exact encounter definition is checked when the original opener actually named it; legacy unknown definition is not guessed, malformed or conflicting present definition rejected. Old records without link preserve prior legacy admission.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGGameCoreEncounterRecovery.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatActionJournal.cpp",
+                "Scripts/production/qualification/test_encounter_recovery_opening.py"
+              ],
+              "remaining": "Exact trusted previous-clear/manual decision proof still open, and native restore needs real execution. No audit of or changes to user saves.",
+              "evidence_commit": "d9bec0364c66b08d90a83f1e9d34aa16c5efb11e",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable three-check wiring red/green, source owning commit order examined, native unrun."
             }
           ]
         },
@@ -34515,6 +34813,24 @@
               "executed_evidence": "Full pinned authority range and exact source inspected. Historical acceptance checked against https://github.com/Azrazieliz/NoWorld-False-Horizon/issues/41. No Unreal or phone validation.",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "evidence_commit": "4df8ae9a62b1dbdca1904b39cb576c735c357cef"
+            },
+            {
+              "source_range": [
+                213,
+                218
+              ],
+              "responsibility": "NUM / COMBAT",
+              "implementation": "Native opponent min/max HP and passive owner-HP boundaries compare exact integer-scaled values rather than rounded thresholds, using the existing canonical arithmetic path. Preserve inclusive/equality, existing unrestricted semantics and fail closed for an inverted unavailable condition.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGNativeTurnPolicy.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativePassives.cpp",
+                "Source/OfflineGame/Private/Tests/OGNativeCombatAbilityTests.cpp",
+                "Scripts/production/qualification/test_authored_combat_health_windows.py"
+              ],
+              "remaining": "Actual lowest-health relative target comparisons are distinct and not included; no authored timing or balance changes.",
+              "evidence_commit": "d9bec0364c66b08d90a83f1e9d34aa16c5efb11e",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable integration checks and independent integer/decimal edge fixtures red/green. Native qualifying tests added but not executed."
             }
           ]
         },
@@ -40322,6 +40638,23 @@
               "evidence_commit": "e448c4a8a887b3c4687ec27e98525f0149ceb141",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Static source checked; native fault fixture includes real SQLite failure seam but no native run."
+            },
+            {
+              "source_range": [
+                789,
+                806
+              ],
+              "responsibility": "PKG",
+              "implementation": "Optional asset loading now keeps host authority fixed throughout acquisition, including reentrant validation/load, and rejects recursively entering the acquisition. An unsuccessful load releases to the same host that acquired the lease, rather than a replacement; existing resident lease policy retained.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGOptionalAssetRuntime.cpp",
+                "Source/OfflineGame/Private/Runtime/OGOptionalPackageHost.cpp",
+                "Source/OfflineGame/Private/Tests/OGOptionalPackageClosureTests.cpp"
+              ],
+              "remaining": "Actual native unloading/GC/device verification and non-asset consumers remain separately unqualified.",
+              "evidence_commit": "ed004e8fc49028d234dc6a59aa5f772b6a9cccfb",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Source guard and existing native reentrant fixture authored; no native run."
             }
           ]
         },
@@ -40897,6 +41230,25 @@
               "executed_evidence": "Full pinned authority range and exact source inspected. No Unreal or phone validation.",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "evidence_commit": "4df8ae9a62b1dbdca1904b39cb576c735c357cef"
+            },
+            {
+              "source_range": [
+                910,
+                923
+              ],
+              "responsibility": "COMBAT",
+              "implementation": "Shared Turn/World/recovery Identity engine rejects repeated entity and unproven/repeated exact Version. Every pair of alternate Versions of the same Identity independently needs an explicit authorized exception, rather than comparing all against only the first entry.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatIdentityRules.cpp",
+                "Source/OfflineGame/Private/Combat/OGActionCombatAdapter.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatCheckpoint.cpp",
+                "Source/OfflineGame/Private/Tests/OGTurnBattleTests.cpp",
+                "Scripts/production/qualification/test_combat_identity_admission.py"
+              ],
+              "remaining": "Typed installed-package exception authoring/recovery-safe binding remains explicitly open; no invented lore or default roster limit.",
+              "evidence_commit": "ed004e8fc49028d234dc6a59aa5f772b6a9cccfb",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Two scoped portable source checks passed after explaining missing pair comparisons; native fixtures unexecuted."
             }
           ]
         },
