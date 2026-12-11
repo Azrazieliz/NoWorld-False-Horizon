@@ -109,7 +109,8 @@ bool FOGSQLiteWorldStore::UpsertDispatch(
 {
     OutError.Reset();
 
-    if (!Dispatch.DispatchId.IsValid() ||
+    if (static_cast<uint8>(Dispatch.Status) > static_cast<uint8>(EOGDispatchStatus::Cancelled) ||
+        !Dispatch.DispatchId.IsValid() ||
         !Dispatch.OwnerEntityId.IsValid() ||
         Dispatch.ResolveWorldTick <
             Dispatch.StartWorldTick ||
@@ -167,6 +168,14 @@ bool FOGSQLiteWorldStore::UpsertDispatch(
         return Fail(EntityError);
     if (bExisting && ExistingKind != TEXT("dispatch"))
         return Fail(TEXT("A Dispatch cannot replace an unrelated canonical entity."));
+    FOGDispatchRecord ExistingDispatch;
+    bool bDispatchFound = false;
+    if (!TryReadDispatch(Dispatch.DispatchId, bDispatchFound, ExistingDispatch, OutError))
+        return Fail(OutError);
+    if (bDispatchFound && ExistingDispatch.Status != EOGDispatchStatus::Planned &&
+        ExistingDispatch.Status != EOGDispatchStatus::Active &&
+        ExistingDispatch.ParticipantEntityIds != Dispatch.ParticipantEntityIds)
+        return Fail(TEXT("A terminal Dispatch cannot replace or reorder its canonical party."));
     if (!UpsertEntity(
             Dispatch.DispatchId,
             TEXT("dispatch"),
@@ -177,6 +186,9 @@ bool FOGSQLiteWorldStore::UpsertDispatch(
         return Fail(EntityError);
     }
 
+    static_assert(static_cast<uint8>(EOGDispatchStatus::Planned) == 0 &&
+                  static_cast<uint8>(EOGDispatchStatus::Active) == 1,
+                  "Dispatch writer transition predicate must match the persisted enum.");
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
         "INSERT INTO dispatches("
@@ -197,7 +209,20 @@ bool FOGSQLiteWorldStore::UpsertDispatch(
         "delay_until_world_tick = excluded.delay_until_world_tick, "
         "resolution_seed = excluded.resolution_seed, "
         "result_json = excluded.result_json "
-        "WHERE dispatches.owner_entity_id = excluded.owner_entity_id;";
+        "WHERE dispatches.owner_entity_id = excluded.owner_entity_id "
+        "AND (dispatches.status IN (0,1) OR ("
+        "dispatches.target_entity_id IS excluded.target_entity_id "
+        "AND dispatches.dispatch_type = excluded.dispatch_type "
+        "AND dispatches.start_world_tick = excluded.start_world_tick "
+        "AND dispatches.risk_bps = excluded.risk_bps "
+        "AND dispatches.risk_tolerance_bps = excluded.risk_tolerance_bps "
+        "AND dispatches.abort_policy_json = excluded.abort_policy_json "
+        "AND dispatches.resolution_seed = excluded.resolution_seed "
+        "AND dispatches.status = excluded.status "
+        "AND dispatches.resolve_world_tick = excluded.resolve_world_tick "
+        "AND dispatches.outcome_state IS excluded.outcome_state "
+        "AND dispatches.delay_until_world_tick IS excluded.delay_until_world_tick "
+        "AND dispatches.result_json = excluded.result_json));";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -308,7 +333,7 @@ bool FOGSQLiteWorldStore::UpsertDispatch(
     }
 
     if (!bApplied)
-        return Fail(TEXT("A Dispatch cannot be reassigned to another owner."));
+        return Fail(TEXT("A Dispatch cannot be reassigned or have its terminal contract or outcome rewritten."));
 
     sqlite3_stmt* Reset = nullptr;
     if (sqlite3_prepare_v2(

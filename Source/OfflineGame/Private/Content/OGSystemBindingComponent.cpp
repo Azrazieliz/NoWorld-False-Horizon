@@ -189,6 +189,19 @@ bool UOGSystemBindingComponent::ResolveCanonicalProfile(IOGWorldStore& Store,con
 {
     Out=FOGContentId(); Error.Reset();
     if (bOutSourceAvailable) *bOutSourceAvailable=false;
+    bool Found = false;
+    FName EntityKind;
+    FString CurrentState;
+    int64 Revision = 0;
+    if (!Store.TryReadEntity(Entity, Found, EntityKind, CurrentState, Revision, Error)) return false;
+    if (!Found || !CurrentState.Equals(State, ESearchCase::CaseSensitive))
+        return FailBinding(Error, TEXT("Composition requires the exact current canonical entity state."));
+    FOGCharacterManifestationRecord M;
+    if (!Store.TryReadCharacterManifestation(Entity, Found, M, Error)) return false;
+    if ((EntityKind == TEXT("character_manifestation")) != Found ||
+        (Found && (M.ManifestationId != Entity || !M.IsLiveLifecycle())))
+        return FailBinding(Error, TEXT("Only a live typed Manifestation can supply active body composition."));
+
     TSharedPtr<FJsonObject> Json;
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(State),Json) || !Json ||
         Json->HasField(TEXT("diagnosticFixture")))
@@ -203,8 +216,6 @@ bool UOGSystemBindingComponent::ResolveCanonicalProfile(IOGWorldStore& Store,con
         if (bOutSourceAvailable) *bOutSourceAvailable=true;
         return true;
     }
-    bool Found=false; FOGCharacterManifestationRecord M;
-    if (!Store.TryReadCharacterManifestation(Entity,Found,M,Error)) return false;
     if (!Found)
     { if (bOutSourceAvailable) *bOutSourceAvailable=true; return true; }
     auto* Library=UOGDefinitionLibrary::Get();

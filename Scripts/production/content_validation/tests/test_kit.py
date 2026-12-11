@@ -27,6 +27,26 @@ class FixtureTest(unittest.TestCase):
         self.assertEqual(compare_plans(self.root/'baseline.json',self.root/'character_only.json',CHAR)['operation'],'addition');self.assertEqual(compare_plans(self.root/'character_only.json',self.path,WORLD)['operation'],'addition')
     def test_update_character_and_territory_independently(self):
         for kind,pid in [('character',CHAR),('territory',WORLD)]:self.assertEqual(compare_plans(self.path,self.root/(kind+'_v2.json'),pid)['operation'],'update')
+    def test_update_cannot_silently_replace_an_authored_first_release_binding(self):
+        target=self.root/'territory_v2.json'
+        update=read_json(target)
+        key='director_first_release_content_id'
+        release='kit:release.terrace'
+        old_index=next(i for i,row in enumerate(self.plan['packages']) if row['package_id']==WORLD)
+        self.change_file(old_index,'manifest',lambda row:row.update({key:release}))
+        item=next(row for row in update['packages'] if row['package_id']==WORLD)
+        path=self.root/item['manifest']
+        authored=read_json(path)
+        for override in ({},{key:'kit:release.other'},{key:release}):
+            candidate=dict(authored,**override)
+            self.write(path,candidate)
+            item['manifest_sha256']=digest(path)
+            self.write(target,update)
+            if override.get(key)==release:
+                self.assertEqual(compare_plans(self.path,target,WORLD)['operation'],'update')
+            else:
+                with self.assertRaisesRegex(Rejected,'first-release binding changed'):
+                    compare_plans(self.path,target,WORLD)
     def test_update_preserves_saved_character_wardrobe_selector(self):
         target=self.root/'character_v2.json'
         update=read_json(target)

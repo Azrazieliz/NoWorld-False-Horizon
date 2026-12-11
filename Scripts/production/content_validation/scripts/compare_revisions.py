@@ -12,7 +12,12 @@ def compare_plans(before,after,changed,mode='fixture'):
     require(all(p[id]==q[id] for id in set(p)-{changed}),'unrelated package descriptor changed')
     if changed in p:
         x,y=p[changed],q[changed];require(y['version']>x['version'],'update must increase package revision (rollback separate)');require(x['sha256']!=y['sha256'],'revision changed without artifact change')
-        _,loc_a=manifest(read_json(safe_file(before.parent,x['manifest'])));_,loc_b=manifest(read_json(safe_file(after.parent,y['manifest'])))
+        old_manifest=read_json(safe_file(before.parent,x['manifest']))
+        new_manifest=read_json(safe_file(after.parent,y['manifest']))
+        _,loc_a=manifest(old_manifest);_,loc_b=manifest(new_manifest)
+        release_key='director_first_release_content_id'
+        require(release_key not in old_manifest or old_manifest[release_key]==new_manifest.get(release_key),
+                'existing Director first-release binding changed; explicit release-authority migration required')
         require(set(loc_a)<=set(loc_b),'existing canonical location ID removed; explicit state migration required')
         def definitions(root,item):
             d=read_json(safe_file(root,item['definitions']))
