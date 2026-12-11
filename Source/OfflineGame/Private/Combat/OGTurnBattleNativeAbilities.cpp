@@ -474,6 +474,7 @@ bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Act
         OGCombatRateArithmetic::FBonuses WideBonuses;
         WideBonuses.DamageDealtProjectionDeltaBps=AttackerRates.DamageDealt-Attacker.DamageDealtMultiplierBps;
         WideBonuses.HitProjectionDeltaBps=AttackerRates.Hit-Attacker.HitBps;
+        WideBonuses.DefensePenetrationProjectionDeltaBps=AttackerRates.DefensePenetration-Attacker.DefensePenetrationBps;
         for (const auto* Family:FOGNativeCombatMechanisms::ActiveAuthorities(State.Units))
             if (Family->ProjectOffensiveStats) Family->ProjectOffensiveStats(*this,Source.UnitEntityId,Attacker);
         FNativeWideRates DefenderRates;

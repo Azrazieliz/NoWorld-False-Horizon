@@ -1,6 +1,7 @@
 #include "Progression/OGGrandConvergenceService.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "World/OGOwnedEquipmentService.h"
+#include "World/OGPhysicalItemStack.h"
 #include "Progression/OGGrandConvergenceDefinition.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
@@ -133,6 +134,7 @@ bool FOGGrandConvergenceService::PerformResolved(
     TArray<FOGEntitySkillRecord> SourceSkills;
     TArray<FOGManifestationFormRecord> SourceForms;
     TArray<FOGManifestationRouteNodeRecord> SourceNodes;
+    TArray<TSharedPtr<FJsonValue>> SourceEquipmentEvidence;
     TSet<FOGEntityId> UniqueSources;
     TArray<FOGCharacterManifestationRecord> Sources;
     Sources.Reserve(
@@ -266,6 +268,35 @@ bool FOGGrandConvergenceService::PerformResolved(
             Nodes.ContainsByPredicate([&](const auto& N){return (N.bHasEnteredWorldTick && N.EnteredWorldTick>WorldTick) || (N.bHasCompletedWorldTick && N.CompletedWorldTick>WorldTick);}) ||
             Forms.ContainsByPredicate([&](const auto& F){return F.UnlockedWorldTick>WorldTick;}))
         { OutError=TEXT("Convergence cannot consume future progression."); return false; }
+        // Source slot mappings remain raw historical records. The item and
+        // its provenance may later change owner or disappear; freeze the
+        // proved claim in this immutable Grand history, without transferring it.
+        TArray<FOGEquipmentBindingRecord> Bindings;
+        if (!Store.ListEquipmentBindings(SourceId,Bindings,OutError)) return false;
+        for (const auto& Binding:Bindings)
+        {
+            FOGItemInstanceRecord Item;
+            bool FoundItem=false,Available=false;
+            if (Binding.WearerEntityId!=SourceId ||
+                !FOGPhysicalItemStack::RequireExclusiveEquipmentClaim(Store,Binding,OutError) ||
+                !Store.TryReadItemInstance(Binding.ItemId,FoundItem,Item,OutError)) return false;
+            if (!FoundItem || (Item.OwnerEntityId!=SourceId && Item.OwnerEntityId!=Source.OwningRulerId))
+            { OutError=TEXT("Convergence cannot record foreign or missing equipped source stock."); return false; }
+            if (!FOGPhysicalItemStack::ReadAvailableAt(Item,WorldTick,Available,OutError)) return false;
+            if (!Available)
+            { OutError=TEXT("Convergence cannot record equipped source provenance from after its action."); return false; }
+            const auto Evidence=MakeShared<FJsonObject>();
+            Evidence->SetStringField(TEXT("source_manifestation_id"),SourceId.ToString());
+            Evidence->SetStringField(TEXT("source_version_id"),Source.ActiveVersionId.ToString());
+            Evidence->SetStringField(TEXT("slot_id"),Binding.SlotId.ToString());
+            Evidence->SetStringField(TEXT("slot_state_json"),Binding.StateJson);
+            Evidence->SetStringField(TEXT("item_id"),Item.ItemId.ToString());
+            Evidence->SetStringField(TEXT("definition_id"),Item.DefinitionId.ToString());
+            Evidence->SetStringField(TEXT("owner_entity_id"),Item.OwnerEntityId.ToString());
+            Evidence->SetStringField(TEXT("created_world_tick_exact"),LexToString(Item.CreatedWorldTick));
+            Evidence->SetStringField(TEXT("item_history_json"),Item.HistoryStateJson);
+            SourceEquipmentEvidence.Add(MakeShared<FJsonValueObject>(Evidence));
+        }
         SourceSkills.Append(Skills); SourceForms.Append(Forms); SourceNodes.Append(Nodes);
         Sources.Add(MoveTemp(Source));
     }
@@ -428,10 +459,13 @@ bool FOGGrandConvergenceService::PerformResolved(
         RuleId;
     Convergence.WorldTick =
         WorldTick;
-    Convergence.StateJson =
-        StateJson.IsEmpty()
-            ? TEXT("{}")
-            : StateJson;
+    TSharedPtr<FJsonObject> GrandHistory;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(
+            StateJson.IsEmpty()?TEXT("{}"):StateJson),GrandHistory) || !GrandHistory)
+    { OutError=TEXT("Convergence history requires a canonical JSON object."); return false; }
+    GrandHistory->SetArrayField(TEXT("source_equipment_evidence"),SourceEquipmentEvidence);
+    if (!FJsonSerializer::Serialize(GrandHistory,TJsonWriterFactory<>::Create(&Convergence.StateJson)))
+    { OutError=TEXT("Cannot serialize retained source equipment provenance."); return false; }
 
     if (!Store.UpsertCharacterConvergence(
             Convergence,

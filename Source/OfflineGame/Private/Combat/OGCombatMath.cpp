@@ -269,11 +269,13 @@ FOGBlockResolution FOGCombatMath::ResolveBlock(
 
 FOGLargeNumber FOGCombatMath::ResolveDefenseMultiplier(
     const FOGLargeNumber& DefenseReference,const FOGLargeNumber& DefenderDefense,int32 DefensePenetrationBps,
-    const FOGLargeNumber& NegativeDefenseBase,int32 AdditionalDefensePenetrationBps)
+    const FOGLargeNumber& NegativeDefenseBase,int32 AdditionalDefensePenetrationBps,int64 DefensePenetrationProjectionDeltaBps)
 {
     // The caller must supply the skill's positive authored reference; no universal fallback.
     if (DefenseReference.GetSign()<=0) return FOGLargeNumber();
-    const int64 Remaining=10000LL-OGCombatRateArithmetic::Compose(DefensePenetrationBps,AdditionalDefensePenetrationBps);
+    const int64 Penetration=OGCombatRateArithmetic::Compose(DefensePenetrationBps,AdditionalDefensePenetrationBps)+
+        DefensePenetrationProjectionDeltaBps;
+    const int64 Remaining=10000LL-Penetration;
     auto Defense=DefenderDefense; Defense.Normalize();
     if (Defense.IsZero() || Remaining==0) return FOGLargeNumber::FromInt64(1);
 
@@ -284,7 +286,7 @@ FOGLargeNumber FOGCombatMath::ResolveDefenseMultiplier(
     const bool bNegative=(Defense.Significand<0)!=(Remaining<0);
     const uint64 Coefficient=static_cast<uint64>(Defense.Significand<0?-Defense.Significand:Defense.Significand);
     const uint64 Scalar=static_cast<uint64>(Remaining<0?-Remaining:Remaining);
-    const auto Effective=OGWideDecimalTerm::Normalize(Coefficient*Scalar,
+    const auto Effective=OGWideDecimalTerm::MultiplyNormalized(Coefficient,Scalar,
         static_cast<int64>(Defense.Exponent10)-4);
     auto Reference=DefenseReference; Reference.Normalize();
     const auto Ref=OGWideDecimalTerm::Normalize(static_cast<uint64>(Reference.Significand),Reference.Exponent10);
@@ -366,7 +368,7 @@ FOGDamageResolution FOGCombatMath::ResolveDamage(
     {
         Result.DefenseMultiplier=ResolveDefenseMultiplier(
             Request.DefenseReference,Defender.Defense,Attacker.DefensePenetrationBps,Request.NegativeDefenseBase,
-            Bonuses.DefensePenetrationBps);
+            Bonuses.DefensePenetrationBps,Bonuses.DefensePenetrationProjectionDeltaBps);
         Result.DefenseMultiplierBps=ProjectDefenseMultiplierBps(Result.DefenseMultiplier);
 
         Damage=FOGLargeNumber::Multiply(Damage,Result.DefenseMultiplier);

@@ -3,6 +3,7 @@
 #include "Progression/OGClassRecognitionService.h"
 #include "Progression/OGFactorService.h"
 #include "Progression/OGGrandConvergenceService.h"
+#include "World/OGInventoryEquipmentService.h"
 #include "Progression/OGGrandConvergenceDefinition.h"
 #include "Progression/OGCharacterVersionTransitionDefinition.h"
 #include "Runtime/OGFoundationCharacterRuntime.h"
@@ -1208,8 +1209,25 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
     FOGCharacterManifestationRecord Before; bool BeforeFound=false;
     TestTrue(TEXT("Invalid initial synthesis retains the source"),
         Store.TryReadCharacterManifestation(SourceA,BeforeFound,Before,Error)&&BeforeFound&&Before.IsLiveLifecycle());
+    FOGEntityId HistoricalItem;
+    if (!FOGInventoryEquipmentService(Store).CreateItem(
+            RulerId,FOGContentId(TEXT("test:convergence.source_equipment")),{}, {},35,HistoricalItem,Error)) return false;
+    FOGEquipmentBindingRecord HistoricalBinding;
+    HistoricalBinding.WearerEntityId=SourceA; HistoricalBinding.ItemId=HistoricalItem;
+    HistoricalBinding.SlotId=FOGContentId(TEXT("test:convergence.source_slot"));
+    if (!Store.UpsertEquipmentBinding(HistoricalBinding,Error)) return false;
     if (!TestTrue(TEXT("Perform authored Grand Convergence"),
         Perform(Result,{SourceA,SourceB},{SameLineage,OtherLineage},*Definition.Get(),120,ConvergenceId))) return false;
+    if (!Store.DeleteEquipmentBindingsForItem(HistoricalItem,Error)) return false;
+    TArray<FOGCharacterConvergenceRecord> ImmutableHistory;
+    if (!Store.ListCharacterConvergencesByIdentity(IdentityId,ImmutableHistory,Error)) return false;
+    TestTrue(TEXT("Grand retains exact equipment provenance after source slot cleanup"),
+        ImmutableHistory.ContainsByPredicate([&](const auto& Row)
+        { return Row.ConvergenceId==ConvergenceId && Row.StateJson.Contains(TEXT("source_equipment_evidence")) &&
+            Row.StateJson.Contains(HistoricalItem.ToString()) && Row.StateJson.Contains(HistoricalBinding.SlotId.ToString()); }));
+    TArray<FOGEquipmentBindingRecord> GrandBindings;
+    TestTrue(TEXT("Historical equipment is not automatically transferred to Grand"),
+        Store.ListEquipmentBindings(GrandResultId,GrandBindings,Error) && GrandBindings.IsEmpty());
     TArray<FOGEntitySkillRecord> InheritedSkills; TArray<FOGManifestationFormRecord> InheritedForms;
     TArray<FOGManifestationRouteNodeRecord> ExpressedNodes;
     if (!Store.ListEntitySkills(GrandResultId,InheritedSkills,Error) || !Store.ListManifestationForms(GrandResultId,InheritedForms,Error) ||

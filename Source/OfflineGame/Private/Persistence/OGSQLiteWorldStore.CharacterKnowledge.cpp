@@ -2,6 +2,10 @@
 
 #include "sqlite/sqlite3.h"
 #include "Persistence/OGSQLiteExactInteger.h"
+#include "Dom/JsonObject.h"
+#include "Misc/LexFromString.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 namespace
 {
@@ -80,12 +84,26 @@ bool FOGSQLiteWorldStore::UpsertEntityLanguage(
         Language.SpokenProficiencyBps < 0 ||
         Language.SpokenProficiencyBps > 10000 ||
         Language.WrittenProficiencyBps < 0 ||
-        Language.WrittenProficiencyBps > 10000)
+        Language.WrittenProficiencyBps > 10000 ||
+        (Language.bHasObservedWorldTick && Language.ObservedWorldTick<0))
     {
         OutError = TEXT("Entity language record is invalid.");
         return false;
     }
 
+    FString State=Language.StateJson.IsEmpty()?FString(TEXT("{}")):Language.StateJson;
+    TSharedPtr<FJsonObject> Payload;
+    constexpr const TCHAR* TickKey=TEXT("language_observed_world_tick_exact");
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(State),Payload) || !Payload ||
+        (!Language.bHasObservedWorldTick && Payload->HasField(TickKey)))
+    { OutError=TEXT("Language state has an invalid observation contract."); return false; }
+    if (Language.bHasObservedWorldTick)
+    {
+        Payload->SetStringField(TickKey,LexToString(Language.ObservedWorldTick));
+        State.Reset();
+        if (!FJsonSerializer::Serialize(Payload.ToSharedRef(),TJsonWriterFactory<>::Create(&State)))
+        { OutError=TEXT("Could not encode the language observation."); return false; }
+    }
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
         "INSERT INTO entity_languages("
@@ -94,7 +112,16 @@ bool FOGSQLiteWorldStore::UpsertEntityLanguage(
         "ON CONFLICT(entity_id, language_content_id) DO UPDATE SET "
         "spoken_proficiency_bps = excluded.spoken_proficiency_bps, "
         "written_proficiency_bps = excluded.written_proficiency_bps, "
-        "state_json = excluded.state_json;";
+        "state_json = excluded.state_json "
+        "WHERE CASE WHEN json_valid(entity_languages.state_json) THEN "
+        "CASE WHEN json_type(entity_languages.state_json,'$.language_observed_world_tick_exact') IS NULL THEN 1 "
+        "ELSE json_type(entity_languages.state_json,'$.language_observed_world_tick_exact') = 'text' "
+        "AND json_type(excluded.state_json,'$.language_observed_world_tick_exact') = 'text' "
+        "AND CAST(CAST(json_extract(entity_languages.state_json,'$.language_observed_world_tick_exact') AS INTEGER) AS TEXT) "
+        "= json_extract(entity_languages.state_json,'$.language_observed_world_tick_exact') "
+        "AND CAST(json_extract(entity_languages.state_json,'$.language_observed_world_tick_exact') AS INTEGER) >= 0 "
+        "AND CAST(json_extract(excluded.state_json,'$.language_observed_world_tick_exact') AS INTEGER) "
+        ">= CAST(json_extract(entity_languages.state_json,'$.language_observed_world_tick_exact') AS INTEGER) END ELSE 0 END;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -107,15 +134,15 @@ bool FOGSQLiteWorldStore::UpsertEntityLanguage(
         BindCharacterText(Statement, 2, Language.LanguageId.ToString()) &&
         sqlite3_bind_int(Statement, 3, Language.SpokenProficiencyBps) == SQLITE_OK &&
         sqlite3_bind_int(Statement, 4, Language.WrittenProficiencyBps) == SQLITE_OK &&
-        BindCharacterText(Statement, 5, Language.StateJson.IsEmpty() ? TEXT("{}") : Language.StateJson) &&
+        BindCharacterText(Statement, 5, State) &&
         sqlite3_step(Statement) == SQLITE_DONE;
 
-    if (!bSucceeded)
-    {
-        OutError = LastError(TEXT("Upsert entity language"));
-    }
+    const bool bAccepted=bSucceeded && sqlite3_changes(Database)==1;
+    if (!bAccepted)
+        OutError=bSucceeded ? TEXT("A language observation cannot lose or precede retained chronology.") :
+            LastError(TEXT("Upsert entity language"));
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    return bAccepted;
 }
 
 bool FOGSQLiteWorldStore::ListEntityLanguages(
@@ -172,9 +199,21 @@ bool FOGSQLiteWorldStore::ListEntityLanguages(
         Language.WrittenProficiencyBps = sqlite3_column_int(Statement, 2);
         Language.StateJson = CharacterColumnText(Statement, 3);
 
-        if (!Language.LanguageId.IsValid())
+        TSharedPtr<FJsonObject> Payload;
+        constexpr const TCHAR* TickKey=TEXT("language_observed_world_tick_exact");
+        bool Valid=Language.LanguageId.IsValid() && OGSQLiteExactInteger::InRange(Statement,1,0,10000) &&
+            OGSQLiteExactInteger::InRange(Statement,2,0,10000) &&
+            FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Language.StateJson),Payload) && Payload.IsValid();
+        if (Valid && Payload->HasField(TickKey))
         {
-            OutError = TEXT("Stored entity language has invalid content ID.");
+            FString Clock;
+            Language.bHasObservedWorldTick=true;
+            Valid=Payload->TryGetStringField(TickKey,Clock) && LexTryParseString(Language.ObservedWorldTick,*Clock) &&
+                Language.ObservedWorldTick>=0 && Clock==LexToString(Language.ObservedWorldTick);
+        }
+        if (!Valid)
+        {
+            OutError = TEXT("Stored entity language has invalid identity, proficiency or chronology.");
             sqlite3_finalize(Statement);
             OutLanguages.Reset();
             return false;

@@ -197,7 +197,7 @@ public:
         const FOGLargeNumber& DefenderDefense,
         int32 DefensePenetrationBps,
         const FOGLargeNumber& NegativeDefenseBase = FOGLargeNumber::FromInt64(2),
-        int32 AdditionalDefensePenetrationBps=0);
+        int32 AdditionalDefensePenetrationBps=0,int64 DefensePenetrationProjectionDeltaBps=0);
 
     static FOGDamageResolution ResolveDamage(
         const FOGDamageRequest& Request,

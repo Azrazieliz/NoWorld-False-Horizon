@@ -41,7 +41,7 @@ FOGCombatStats FOGTurnBattle::GetNativeEffectiveStatsWithRates(const FOGEntityId
 {
     const auto* Unit=FindUnit(UnitId);
     auto Result=Unit?Unit->Stats:FOGCombatStats();
-    Rates={Result.Speed,Result.DamageDealtMultiplierBps,Result.DamageTakenMultiplierBps,Result.HitBps,Result.DodgeBps};
+    Rates={Result.Speed,Result.DamageDealtMultiplierBps,Result.DamageTakenMultiplierBps,Result.HitBps,Result.DodgeBps,Result.DefensePenetrationBps};
     if (!Unit) return Result;
     struct FContribution { int64 Flat=0,Multiplier=0; };
     TMap<EOGNativeEffectStat,FContribution> Contributions;
@@ -88,7 +88,9 @@ FOGCombatStats FOGTurnBattle::GetNativeEffectiveStatsWithRates(const FOGEntityId
             Result.DodgeBps=static_cast<int32>(FMath::Min<int64>(MAX_int32,Rates.Dodge)); break;
         case EOGNativeEffectStat::BlockRate: Result.BlockRateBps=Integer(Result.BlockRateBps); break;
         case EOGNativeEffectStat::BlockReduction: Result.BlockReductionBps=Integer(Result.BlockReductionBps); break;
-        case EOGNativeEffectStat::DefensePenetration: Result.DefensePenetrationBps=Integer(Result.DefensePenetrationBps); break;
+        case EOGNativeEffectStat::DefensePenetration:
+            Rates.DefensePenetration=OGStackedEffectArithmetic::ResolveRateWide(Result.DefensePenetrationBps,Multiplier,Pair.Value.Flat);
+            Result.DefensePenetrationBps=static_cast<int32>(FMath::Min<int64>(MAX_int32,Rates.DefensePenetration)); break;
         case EOGNativeEffectStat::DamageDealt:
             Rates.DamageDealt=OGStackedEffectArithmetic::ResolveRateWide(Result.DamageDealtMultiplierBps,Multiplier,Pair.Value.Flat);
             Result.DamageDealtMultiplierBps=static_cast<int32>(FMath::Min<int64>(MAX_int32,Rates.DamageDealt)); break;

@@ -114,6 +114,12 @@ bool FOGOwnedEquipmentService::ReadInventory(const FOGEntityId& Ruler,
 {
     Out = FOGOwnedInventorySnapshot();
     Error.Reset();
+    FOGCanonicalReadStamp Before;
+    if (!Store.TryGetCanonicalReadStamp(Before))
+    {
+        Error = TEXT("Owned inventory requires a committed canonical read scope.");
+        return false;
+    }
     if (!ValidateRuler(Ruler, Error)) return false;
     FOGOwnedInventorySnapshot Snapshot;
     if (Identity.IsValid() || Manifestation.IsValid())
@@ -147,6 +153,12 @@ bool FOGOwnedEquipmentService::ReadInventory(const FOGEntityId& Ruler,
             Snapshot.Items.Add(MoveTemp(Row));
         }
     }
+    for (const FOGEquipmentBindingRecord& Binding : AllBindings)
+        if (!Seen.Contains(Binding.ItemId))
+        {
+            Error = TEXT("Stored equipment refers to an item outside this canonical inventory.");
+            return false;
+        }
     for (auto& Item : Snapshot.Items)
         for (const auto& Binding : AllBindings)
             if (Binding.ItemId == Item.Item.ItemId) Item.Bindings.Add(Binding);
@@ -182,6 +194,12 @@ bool FOGOwnedEquipmentService::ReadInventory(const FOGEntityId& Ruler,
     else Snapshot.Availability = TEXT("Choose an owned Manifestation to inspect equipment slots.");
     Snapshot.Items.Sort([](const auto& A, const auto& B)
     { return A.DisplayName == B.DisplayName ? A.Item.ItemId.ToString() < B.Item.ItemId.ToString() : A.DisplayName < B.DisplayName; });
+    FOGCanonicalReadStamp After;
+    if (!Store.TryGetCanonicalReadStamp(After) || After != Before)
+    {
+        Error = TEXT("Canonical inventory changed before its owned projection could be published.");
+        return false;
+    }
     Out = MoveTemp(Snapshot);
     return true;
 }

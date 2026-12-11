@@ -465,7 +465,7 @@ private:
         FOGLargeNumber& Consumed,FString& Error);
     bool AllocateNativeOverhealing(const FOGEntityId& Target,const FOGLargeNumber& Received,const FOGLargeNumber& NormalRestored,
         FOGLargeNumber& OverflowHealing,FOGLargeNumber& BarrierGranted,FString& Error);
-    struct FNativeWideRates { int64 Speed=0,DamageDealt=0,DamageTaken=0,Hit=0,Dodge=0; };
+    struct FNativeWideRates { int64 Speed=0,DamageDealt=0,DamageTaken=0,Hit=0,Dodge=0,DefensePenetration=0; };
     bool ResolveNativePacketMagnitude(const FOGNativeAbilityPacket& Packet,const FOGCombatStats& Attacker,
         const FOGCombatUnitState* Source,const FOGCombatUnitState& Target,FOGCombatStats& Defender,
         FNativeWideRates& DefenderRates,FOGLargeNumber& Amount,FString& Error) const;

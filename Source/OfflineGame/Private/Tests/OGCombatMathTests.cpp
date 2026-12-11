@@ -451,4 +451,16 @@ bool FOGCombatWideHitEffectInstancesTest::RunTest(const FString&)
     return TestEqual(TEXT("Explicit indivisible policy is unchanged"),Indivisible.ResolvedHitInstances,int64(1));
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCombatWidePenetrationTermTest,
+    "OfflineGame.Combat.Math.WideEffectsKeepExactEffectiveNegativeDefense",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGCombatWidePenetrationTermTest::RunTest(const FString&)
+{
+    constexpr int64 Wide=10000000000010000LL;
+    const auto Result=FOGCombatMath::ResolveDefenseMultiplier(FOGLargeNumber::FromInt64(1),FOGLargeNumber(1,-12),
+        MAX_int32,FOGLargeNumber::FromInt64(2),0,Wide-MAX_int32);
+    return TestTrue(TEXT("Effective DEF remains -1 for the existing negative-DEF power law"),
+        Result==FOGLargeNumber::FromInt64(2));
+}
+
 #endif

@@ -588,7 +588,7 @@ bool FOGSQLiteWorldStore::ListEquipmentBindings(
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
-        "SELECT slot_content_id FROM equipment_bindings "
+        "SELECT slot_content_id, item_entity_id, state_json FROM equipment_bindings "
         "WHERE wearer_entity_id = ? ORDER BY slot_content_id;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
@@ -604,7 +604,6 @@ bool FOGSQLiteWorldStore::ListEquipmentBindings(
         return false;
     }
 
-    TArray<FOGContentId> Slots;
     for (;;)
     {
         const int32 Step = sqlite3_step(Statement);
@@ -616,35 +615,26 @@ bool FOGSQLiteWorldStore::ListEquipmentBindings(
         {
             OutError = LastError(TEXT("Read equipment binding list"));
             sqlite3_finalize(Statement);
+            OutBindings.Reset();
             return false;
         }
 
-        FOGContentId Slot(ItemColumnText(Statement, 0));
-        if (!Slot.IsValid())
-        {
-            OutError = TEXT("Stored equipment slot ID is invalid.");
-            sqlite3_finalize(Statement);
-            return false;
-        }
-        Slots.Add(MoveTemp(Slot));
-    }
-    sqlite3_finalize(Statement);
-
-    for (const FOGContentId& Slot : Slots)
-    {
-        bool bFound = false;
         FOGEquipmentBindingRecord Binding;
-        if (!TryReadEquipmentBinding(WearerId, Slot, bFound, Binding, OutError) || !bFound)
+        Binding.WearerEntityId = WearerId;
+        Binding.SlotId = FOGContentId(ItemColumnText(Statement, 0));
+        Binding.ItemId = ParseItemEntity(ItemColumnText(Statement, 1));
+        Binding.StateJson = ItemColumnText(Statement, 2);
+        if (!Binding.SlotId.IsValid() || !Binding.ItemId.IsValid())
         {
-            if (OutError.IsEmpty())
-            {
-                OutError = TEXT("Equipment binding disappeared during list read.");
-            }
+            OutError = TEXT("Stored equipment binding list contains invalid physical identity.");
+            sqlite3_finalize(Statement);
             OutBindings.Reset();
             return false;
         }
         OutBindings.Add(MoveTemp(Binding));
     }
+    sqlite3_finalize(Statement);
+
     return true;
 }
 

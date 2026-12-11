@@ -219,6 +219,12 @@ struct OFFLINEGAME_API FOGEntityLanguageRecord
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FString StateJson = TEXT("{}");
+    /** Newly authored observations are causal; historical states can lack a clock. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly)
+    bool bHasObservedWorldTick = false;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly)
+    int64 ObservedWorldTick = 0;
 };
 
 USTRUCT(BlueprintType)

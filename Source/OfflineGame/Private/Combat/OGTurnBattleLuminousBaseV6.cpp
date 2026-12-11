@@ -391,6 +391,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
                 EffectiveAttacker.Attack,10000+DawnAtk);
         OGCombatRateArithmetic::FBonuses StrikeRates;
         StrikeRates.HitProjectionDeltaBps=AttackerRates.Hit-EffectiveAttacker.HitBps;
+        StrikeRates.DefensePenetrationProjectionDeltaBps=AttackerRates.DefensePenetration-EffectiveAttacker.DefensePenetrationBps;
         StrikeRates.DodgeProjectionDeltaBps=DefenderRates.Dodge-Defender.DodgeBps;
         StrikeRates.DamageDealtProjectionDeltaBps=AttackerRates.DamageDealt-EffectiveAttacker.DamageDealtMultiplierBps;
         StrikeRates.DamageTakenProjectionDeltaBps=DefenderRates.DamageTaken-Defender.DamageTakenMultiplierBps;
