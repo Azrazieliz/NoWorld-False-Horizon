@@ -3,6 +3,7 @@
 #include "Objects/OGObjectActionService.h"
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
+#include "Misc/ScopeExit.h"
 #include "Misc/LexFromString.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -283,6 +284,16 @@ bool FOGCombatRewardService::ApplyCommittedVictory(const FOGTurnBattleState& Sta
     const FOGWorldEvent& Completion,FOGNativeBattleOutcome& Out,FString& Error)
 {
     Out=FOGNativeBattleOutcome(); Error.Reset();
+    bool bSavepointOpen=false,bSucceeded=false;
+    ON_SCOPE_EXIT
+    {
+        if (bSavepointOpen)
+        {
+            FString RollbackError;
+            if (!Store.RollbackTransaction(RollbackError)) Error+=TEXT(" | Rollback: ")+RollbackError;
+        }
+        if (!bSucceeded) Out=FOGNativeBattleOutcome();
+    };
     if (!Store.IsWriteTransactionActive()) { Error=TEXT("Victory grants require the finishing action's active write transaction."); return false; }
     if (State.Status!=EOGTurnBattleStatus::Completed || !Ruler.IsValid() || Completion.PrimaryEntity!=Ruler ||
         !Completion.EventId.IsValid() || Completion.WorldTick<0)
@@ -316,11 +327,16 @@ bool FOGCombatRewardService::ApplyCommittedVictory(const FOGTurnBattleState& Sta
     Out.bVictory=Out.bHasPlayerTeam && State.Units.ContainsByPredicate([&](const auto& U)
         { return U.TeamIndex==Out.PlayerTeamIndex && U.Presence!=EOGCombatPresence::Removed && U.IsAlive() &&
             (State.ExecutionMode!=EOGCombatExecutionMode::World || U.Presence==EOGCombatPresence::Active); });
-    if (!Out.bVictory) return true;
+    if (!Out.bVictory) { bSucceeded=true; return true; }
     for (const auto& Unit:State.Units)
         if (Unit.TeamIndex!=Out.PlayerTeamIndex && Unit.Presence!=EOGCombatPresence::Removed && Unit.IsAlive() &&
             (State.ExecutionMode!=EOGCombatExecutionMode::World || Unit.Presence==EOGCombatPresence::Active))
         { Error=TEXT("A living opposing team remains; victory cannot grant rewards."); return false; }
+    // Each object action owns its own savepoint, but every defeated life and
+    // the authored victory receipt form one economic outcome under the
+    // finishing action's caller transaction.
+    if (!Store.BeginTransaction(Error)) return false;
+    bSavepointOpen=true;
     auto* Library=UOGDefinitionLibrary::Get();
     TArray<const FOGCombatUnitState*> Defeated;
     for (const auto& U:State.Units)
@@ -415,6 +431,9 @@ bool FOGCombatRewardService::ApplyCommittedVictory(const FOGTurnBattleState& Sta
             Out.RewardLines.Add((Spec?Spec->DisplayName.ToString():FString(TEXT("Item")))+FString::Printf(TEXT(" x%d"),Object.InstanceCount));
         }
     }
-    return WriteAuthoredVictoryReceipt(Store,State,Ruler,Stored,*Proof,Out.PlayerTeamIndex,
-        Out.VictoryEvidenceEventId,Error);
+    if (!WriteAuthoredVictoryReceipt(Store,State,Ruler,Stored,*Proof,Out.PlayerTeamIndex,
+        Out.VictoryEvidenceEventId,Error) || !Store.CommitTransaction(Error)) return false;
+    bSavepointOpen=false;
+    bSucceeded=true;
+    return true;
 }

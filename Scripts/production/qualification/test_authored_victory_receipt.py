@@ -20,8 +20,9 @@ class AuthoredVictoryReceiptTests(unittest.TestCase):
 
     def test_no_reward_battle_can_still_write_positive_victory_evidence(self):
         victory = SOURCE.read_text().split("::ApplyCommittedVictory(", 1)[1]
-        write = victory.index("return WriteAuthoredVictoryReceipt(")
-        self.assertLess(victory.index("if (!Out.bVictory) return true;"), write)
+        write = victory.index("WriteAuthoredVictoryReceipt(")
+        self.assertLess(victory.index("if (!Out.bVictory)"), write)
+        self.assertLess(write, victory.index("!Store.CommitTransaction(Error)"))
         self.assertLess(victory.index("for (const auto* Unit:Defeated)"), write)
         self.assertIn("Out.VictoryEvidenceEventId", victory[write:])
         self.assertIn("Store.IsWriteTransactionActive()", victory)

@@ -357,6 +357,34 @@ bool FOGNativeVictoryRewardsTest::RunTest(const FString&)
             !F.Store.CommitTransaction(F.Error)) return Rollback();
         return true;
     };
+    // The second lexically ordered defeated life fails after the first life
+    // has attempted its bona fide reward. Keep and commit unrelated parent work.
+    {
+        auto Faulty=After, FaultyBefore=Before;
+        Faulty.BattleId=FaultyBefore.BattleId=FOGEntityId::NewId();
+        auto Later=Enemy, LaterBefore=Before.Units[1];
+        Later.UnitEntityId=LaterBefore.UnitEntityId=FOGEntityId(FGuid(MAX_uint32,MAX_uint32,MAX_uint32,MAX_uint32));
+        Faulty.Units.Add(Later); FaultyBefore.Units.Add(LaterBefore);
+        FOGResolvedCombatAction Action;
+        Action.ActionId=FOGEntityId::NewId(); Action.SourceUnitId=F.Ruler;
+        Action.SkillId=ObjectTestId(TEXT("finishing_action")); Action.TargetUnitIds={F.Merchant,Later.UnitEntityId};
+        Action.ActionDelay=100;
+        FOGWorldEvent Completion;
+        if (!FOGCombatActionJournal::BuildResolvedActionEvent(FaultyBefore,Faulty,Action,F.Ruler,2,Completion,F.Error) ||
+            !F.Store.BeginTransaction(F.Error) ||
+            !F.Store.UpsertEntity(Later.UnitEntityId,TEXT("npc"),2,TEXT("{\"combat_reward_definition_id\":5}"),F.Error) ||
+            !F.Store.AppendWorldEvent(Completion,F.Error)) return false;
+        FOGNativeBattleOutcome Rejected;
+        TestFalse(TEXT("A later defeated life with a broken source rejects the whole batch"),
+            FOGCombatRewardService(F.Store).ApplyCommittedVictory(Faulty,F.Ruler,Completion,Rejected,F.Error));
+        TestTrue(TEXT("Rejected batch reports no partial outcomes and leaves parent scope active"),
+            Rejected.RewardEventIds.IsEmpty() && Rejected.CreatedItemIds.IsEmpty() && F.Store.IsWriteTransactionActive());
+        if (!F.Store.CommitTransaction(F.Error)) return false;
+        TestEqual(TEXT("Earlier defeated enemy wallet grant did not escape rejection"),F.Balance(F.Ruler),int64(20));
+        TArray<FOGWorldEvent> Awards;
+        TestTrue(TEXT("Earlier defeated enemy receipt did not escape rejection"),
+            F.Store.ListWorldEvents(F.Ruler,TEXT("combat_reward_claimed"),true,16,Awards,F.Error) && Awards.IsEmpty());
+    }
     FOGNativeBattleOutcome Outcome;
     if (!TestTrue(TEXT("Commit finishing action and source rewards together"),Commit(Outcome))) return false;
     TestTrue(TEXT("Actual victory and actual created item recorded"),Outcome.bVictory && Outcome.RewardEventIds.Num()==1 && Outcome.CreatedItemIds.Num()==1);

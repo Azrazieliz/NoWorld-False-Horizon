@@ -70,6 +70,8 @@ private:
     TMap<FOGContentId, TSharedPtr<FResidency>> Residency;
     TMap<FOGContentId, TSet<FString>> VerifiedPaths;
     bool Resolve(const FOGContentPackageRecord&, FOGOptionalPackageContainer&, FString&);
+    bool CheckForwardReleaseBinding(const FOGContentPackageRecord& Previous,int32 CandidateVersion,
+        const FOGContentId& FirstRelease,FString& Error);
     bool Verify(const FOGContentPackageRecord&, FOGOptionalPackageContainer&, FString&);
     bool CanTakeOwnership(const FOGOptionalPackageContainer&, FString&) const;
     bool CanUnload(const FOGContentId&, FString&) const;

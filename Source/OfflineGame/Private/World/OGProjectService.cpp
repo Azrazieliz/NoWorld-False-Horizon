@@ -169,7 +169,7 @@ bool ReadTrainingLearners(IOGWorldStore& Store, const FOGProjectRecord& Project,
             !State->TryGetBoolField(TEXT("assigned"), bAssigned) || !bAssigned ||
             !ReadAssignmentChangeTick(*State, bHasTick, Tick) || !bHasTick ||
             Tick < Project.StartWorldTick || Tick >= Phase.ResolveWorldTick ||
-            Learner.AcquisitionWorldTick > Tick ||
+            Learner.AcquisitionWorldTick < 0 || Learner.AcquisitionWorldTick > Tick ||
             Phase.ResolveWorldTick - FMath::Max(Tick, Phase.StartWorldTick) < Training.MinimumAssignmentWorldTicks)
         {
             Unmet = TEXT("Training requires a learner with a proven, sufficiently long assignment before its deadline.");
@@ -291,7 +291,8 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
             bool bFound = false;
             if (!Store.TryReadCharacterManifestation(Assignment.AssigneeEntityId, bFound, Assigned, Error)) return false;
             if (bFound && Assigned.OwningRulerId == Project.OwnerEntityId && Assigned.IsLiveLifecycle() &&
-                (!bHasAssignmentTick || Assigned.AcquisitionWorldTick <= AssignmentTick))
+                Assigned.AcquisitionWorldTick >= 0 &&
+                Assigned.AcquisitionWorldTick <= (bHasAssignmentTick ? AssignmentTick : Phase.ResolveWorldTick))
                 FilledRoles.Add(Assignment.RoleId);
         }
 
@@ -797,7 +798,8 @@ bool FOGProjectService::SetOwnedPhaseAssignment(const FOGEntityId& Owner, const 
     }
     FOGCharacterManifestationRecord Copy;
     if (!Store.TryReadCharacterManifestation(Assignee, bFound, Copy, Error)) return Rollback();
-    if (!bFound || Copy.OwningRulerId != Owner || (bAssigned && !Copy.IsLiveLifecycle()))
+    if (!bFound || Copy.OwningRulerId != Owner ||
+        (bAssigned && (!Copy.IsLiveLifecycle() || Copy.AcquisitionWorldTick < 0 || Copy.AcquisitionWorldTick > Tick)))
     {
         Error = TEXT("Select a real active Manifestation owned by this Ruler.");
         return Rollback();

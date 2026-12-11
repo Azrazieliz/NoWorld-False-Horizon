@@ -918,6 +918,24 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
     return Result;
 }
 
+bool FOGLocallyInstalledPackageProvider::CheckForwardReleaseBinding(const FOGContentPackageRecord& Previous,
+    int32 CandidateVersion,const FOGContentId& FirstRelease,FString& Error)
+{
+    if (CandidateVersion<=Previous.Version) return true;
+    // A selected newer revision is a forward update even when its bytes are
+    // retained locally. A genuine rollback is not a forward update.
+    FOGOptionalPackageContainer Prior;
+    FString PriorError;
+    if (!Resolve(Previous,Prior,PriorError)) return true;
+    TArray<FOGPackagedWorldRegion> PriorRegions;
+    FOGContentId PriorFirstRelease;
+    if (!FOGWorldRegionManifest::Parse(Previous.ManifestJson,PriorRegions,Error,&PriorFirstRelease))
+        return false;
+    if (PriorFirstRelease.IsValid() && PriorFirstRelease!=FirstRelease)
+    { Error=TEXT("Existing Director first-release binding changed; explicit release-authority migration required."); return false; }
+    return true;
+}
+
 bool FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(IOGWorldStore& Store,
     const FOGTrustedOptionalPackageInstall& Expected,FString& Uri,FString& Error)
 {
@@ -952,8 +970,10 @@ bool FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(IOGWorldStore& 
     TArray<FOGPackageDependencyRecord> Dependencies;
     if (!ParseTrustedDependencies(Package.ManifestJson,Package.PackageId,Dependencies,Error)) return false;
     TArray<FOGPackagedWorldRegion> Regions;
-    if (!FOGWorldRegionManifest::Parse(Package.ManifestJson,Regions,Error) ||
-        !RequireUniqueWorldLocationClaims(Store,Root,Package.PackageId,Regions,Error)) return false;
+    FOGContentId FirstRelease;
+    if (!FOGWorldRegionManifest::Parse(Package.ManifestJson,Regions,Error,&FirstRelease) ||
+        !RequireUniqueWorldLocationClaims(Store,Root,Package.PackageId,Regions,Error) ||
+        (Found && !CheckForwardReleaseBinding(Previous,Package.Version,FirstRelease,Error))) return false;
     TSharedPtr<FJsonObject> Stored;
     FString Raw;
     TArray<FString> Candidates;
@@ -1042,22 +1062,7 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
                 { Error = TEXT("Unmount optional content before replacing its installation."); return false; }
         }
     }
-    if (Found && Expected.Version>Previous.Version)
-    {
-        // Match forward-update preflight without treating an imported save's
-        // manifest as authority or changing independently selected rollback.
-        FOGOptionalPackageContainer Prior;
-        FString PriorError;
-        if (Resolve(Previous,Prior,PriorError))
-        {
-            TArray<FOGPackagedWorldRegion> PriorRegions;
-            FOGContentId PriorFirstRelease;
-            if (!FOGWorldRegionManifest::Parse(Previous.ManifestJson,PriorRegions,Error,&PriorFirstRelease))
-                return false;
-            if (PriorFirstRelease.IsValid() && PriorFirstRelease!=FirstRelease)
-            { Error=TEXT("Existing Director first-release binding changed; explicit release-authority migration required."); return false; }
-        }
-    }
+    if (Found && !CheckForwardReleaseBinding(Previous,Expected.Version,FirstRelease,Error)) return false;
     FString Hash;
     if (!HashFileSha256(SourcePak, Hash, Error)) return false;
     if (!Hash.Equals(Expected.Sha256, ESearchCase::IgnoreCase))

@@ -11,12 +11,18 @@ class DirectorWorldBindingRevisionTests(unittest.TestCase):
         text = PROVIDER.read_text(encoding="utf-8")
         rollback, install = text.split("FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(", 1)[1].split(
             "FOGLocallyInstalledPackageProvider::InstallVerifiedPak(", 1)
-        self.assertNotIn("PriorFirstRelease", rollback)
-        self.assertIn("Parse(Expected.ManifestJson,Regions,Error,&FirstRelease)", install)
-        guard = install.split("if (Found && Expected.Version>Previous.Version)", 1)[1]
+        guard = text.split("FOGLocallyInstalledPackageProvider::CheckForwardReleaseBinding(", 1)[1].split(
+            "FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(", 1)[0]
+        self.assertIn("CandidateVersion<=Previous.Version", guard)
         self.assertLess(guard.index("Resolve(Previous,Prior,PriorError)"), guard.index("Parse(Previous.ManifestJson"))
         self.assertIn("PriorFirstRelease.IsValid() && PriorFirstRelease!=FirstRelease", guard)
-        self.assertLess(install.index("PriorFirstRelease!=FirstRelease"), install.index("HashFileSha256(SourcePak"))
+        for path,manifest,boundary in (
+            (rollback,"Package.ManifestJson","ReadRetainedRevisionCandidates"),
+            (install,"Expected.ManifestJson","HashFileSha256(SourcePak"),
+        ):
+            self.assertIn(f"Parse({manifest},Regions,Error,&FirstRelease)", path)
+            self.assertLess(path.index("CheckForwardReleaseBinding("), path.index(boundary))
+
 
 
 if __name__ == "__main__":

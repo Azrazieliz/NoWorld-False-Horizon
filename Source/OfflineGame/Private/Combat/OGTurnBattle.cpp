@@ -696,11 +696,14 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
             if (M->BeforeSchedule) M->BeforeSchedule(*this,Action,*Source,AuthoredDelay);
         int64 AuthoredNext=0, BaselineNext=0;
         const int64 StandardDelay = FMath::Max<int64>(1, Action.ActionDelay);
-        if (AuthoredDelay<=0 || !OGCheckedCombatClock::TryAdd(State.CurrentActionValue,AuthoredDelay,AuthoredNext) ||
-            !OGCheckedCombatClock::TryAdd(State.CurrentActionValue,StandardDelay,BaselineNext))
+        if (AuthoredDelay<=0 || !OGCheckedCombatClock::TryAdd(State.CurrentActionValue,AuthoredDelay,AuthoredNext))
         { OutError=TEXT("Next Turn action exceeds the current timeline representation."); return false; }
+        // The unmodified delay is a recap comparison, not a scheduled event.
+        // If that counterfactual cannot be represented, report the actual
+        // previous deadline instead of rejecting an exact authored result.
+        StandardNext=OGCheckedCombatClock::TryAdd(State.CurrentActionValue,StandardDelay,BaselineNext)
+            ?BaselineNext:Source->NextActionValue;
         Source->NextActionValue=AuthoredNext;
-        StandardNext=BaselineNext;
     }
 
     // Action ownership and owner-wide mechanism state are separate. Shared
