@@ -302,8 +302,9 @@ bool FOGTurnBattle::ExecuteNativeEffects(const FOGResolvedCombatAction& Action,b
                 if (!D) { Error=TEXT("Effect has no admitted executor: ")+Op.Id.ToString(); return false; }
                 if (!Target->IsAlive() || Target->Presence==EOGCombatPresence::Removed) continue;
                 int32 Penetration=10000;
+                const FName RankChannel=Op.bUseControlRankChannel?OGRankSuppressionChannels::Control():OGRankSuppressionChannels::EffectPenetration();
                 if (!D->bBeneficial && Action.SourceUnitId!=TargetId &&
-                    !ResolveRankSuppressionMultiplier(Action.SourceUnitId,TargetId,OGRankSuppressionChannels::EffectPenetration(),Penetration,Error)) return false;
+                    !ResolveRankSuppressionMultiplier(Action.SourceUnitId,TargetId,RankChannel,Penetration,Error)) return false;
                 if (!FOGCombatMath::RollBasisPoints(static_cast<int32>(static_cast<int64>(Op.ApplicationChanceBps)*Penetration/10000),Rng))
                 {
                     FOGNativeEffectInstance I; I.EffectId=Op.Id;

@@ -96,8 +96,14 @@ bool FOGTurnBattle::RegisterNativeAbility(const FOGNativeAbilityDefinition& Defi
                     { Error=TEXT("A shared ability references a battle resource not admitted for an actual source unit."); return false; }
                 }
     for (const auto& Operation:Definition.Effects)
-        if (Operation.Operation==EOGNativeEffectOperation::Apply && !NativeEffectDefinitions.Contains(Operation.Id))
-        { Error=TEXT("Shared ability references an effect not admitted to this encounter: ")+Operation.Id.ToString(); return false; }
+        if (Operation.Operation==EOGNativeEffectOperation::Apply)
+        {
+            const auto* Effect=NativeEffectDefinitions.Find(Operation.Id);
+            if (!Effect)
+            { Error=TEXT("Shared ability references an effect not admitted to this encounter: ")+Operation.Id.ToString(); return false; }
+            if (Operation.bUseControlRankChannel && Effect->bBeneficial)
+            { Error=TEXT("A beneficial application cannot select the harmful control Rank channel."); return false; }
+        }
     const FString Key=AbilityKey(Definition.IdentityId,Definition.VersionId,Definition.SkillId);
     if (const auto* Existing=NativeAbilities.Find(Key))
     {

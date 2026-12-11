@@ -73,6 +73,8 @@ bool FOGNativeAbilityEffectOperation::Validate(FString& Error) const
         Stacks<1 || Stacks>10000 || ApplicationChanceBps<0 || ApplicationChanceBps>10000 ||
         MaximumRemovals<1 || ((Operation==EOGNativeEffectOperation::DispelEffect || Operation==EOGNativeEffectOperation::DispelFamily) && !RemovalPriority.SourceRuleId.IsValid()))
     { Error=TEXT("Effect operations require a real ID, explicit stack/chance/removal bounds and sourced removal priority."); return false; }
+    if (bUseControlRankChannel && (Operation!=EOGNativeEffectOperation::Apply || bToSource))
+    { Error=TEXT("Only authored control effects applied to a target may select the control Rank channel."); return false; }
     if (Operation==EOGNativeEffectOperation::CanonicalOperation)
     {
         bool Harmful=false;
@@ -86,7 +88,7 @@ bool FOGNativeAbilityEffectOperation::Validate(FString& Error) const
 bool FOGNativeAbilityEffectOperation::operator==(const FOGNativeAbilityEffectOperation& V) const
 {
     return Operation==V.Operation && Id==V.Id && bToSource==V.bToSource && bBeforePackets==V.bBeforePackets &&
-        Stacks==V.Stacks && ApplicationChanceBps==V.ApplicationChanceBps && MaximumRemovals==V.MaximumRemovals &&
+        Stacks==V.Stacks && ApplicationChanceBps==V.ApplicationChanceBps && bUseControlRankChannel==V.bUseControlRankChannel && MaximumRemovals==V.MaximumRemovals &&
         bOnlyOwnSource==V.bOnlyOwnSource && DispelSelection==V.DispelSelection && SamePriority(RemovalPriority,V.RemovalPriority) &&
         CanonicalOperationVersion==V.CanonicalOperationVersion && CanonicalState==V.CanonicalState &&
         CanonicalMagnitudeBps==V.CanonicalMagnitudeBps && CanonicalEquipmentSlot==V.CanonicalEquipmentSlot &&
