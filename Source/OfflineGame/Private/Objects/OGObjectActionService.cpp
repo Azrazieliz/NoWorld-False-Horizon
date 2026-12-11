@@ -514,8 +514,13 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
     }
     TMap<FOGEntityId,int64> ReservedUnits;
     bool SelectedUsed=false;
+    // For the same exact party, object, Rank and Quality, retained tool
+    // eligibility is narrower (or includes equipped tools unavailable to
+    // spending). Reserve those rows first without reserving any unit twice.
+    for (const bool bRetainingPass : {true,false})
     for (const auto& Input:D.Inputs)
     {
+        if (bRetainingPass!=(Input.Disposition==EOGObjectInputDisposition::Retain)) continue;
         const auto* Definition=ResolveObject(Input.ObjectId,Error); if (!Definition) return false;
         const auto& Items=Input.From==EOGObjectActionParty::Ruler?PlayerItems:OtherItems;
         TArray<const FOGItemInstanceRecord*> Matches;
@@ -549,7 +554,15 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
             Matches.Add(&Item);
         }
         Matches.Sort([&](const FOGItemInstanceRecord& A,const FOGItemInstanceRecord& B)
-        { if ((A.ItemId==C.SelectedItemId)!=(B.ItemId==C.SelectedItemId)) return A.ItemId==C.SelectedItemId; return A.ItemId.ToString()<B.ItemId.ToString(); });
+        {
+            if (bRetainingPass)
+            {
+                const bool AEquipped=Equipped.Contains(A.ItemId), BEquipped=Equipped.Contains(B.ItemId);
+                if (AEquipped!=BEquipped) return AEquipped;
+            }
+            if ((A.ItemId==C.SelectedItemId)!=(B.ItemId==C.SelectedItemId)) return A.ItemId==C.SelectedItemId;
+            return A.ItemId.ToString()<B.ItemId.ToString();
+        });
         int32 Needed=Input.InstanceCount;
         for (const FOGItemInstanceRecord* Candidate : Matches)
         {
@@ -558,7 +571,11 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
             FOGContainerContentRecord Placement;
             if (!FOGPhysicalItemStack::Read(Store,Item,Placement,Error)) return false;
             auto& Reserved=ReservedUnits.FindOrAdd(Item.ItemId);
-            const int32 Count=static_cast<int32>(FMath::Min<int64>(Needed,Placement.Amount-Reserved));
+            const bool bSelectedConsumption=Input.Disposition==EOGObjectInputDisposition::Consume &&
+                Input.From==EOGObjectActionParty::Ruler;
+            const int64 ReservedForSelected=D.Kind==EOGObjectActionKind::Use && !SelectedUsed &&
+                Item.ItemId==C.SelectedItemId && !bSelectedConsumption ? 1 : 0;
+            const int32 Count=static_cast<int32>(FMath::Min<int64>(Needed,Placement.Amount-Reserved-ReservedForSelected));
             if (Count<=0) continue;
             Reserved+=Count;
             Needed-=Count;

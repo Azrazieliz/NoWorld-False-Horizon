@@ -1911,7 +1911,7 @@ bool FOGSQLiteWorldStore::RequiresOwnedProjectExecution(const FOGProjectRecord& 
 bool FOGSQLiteWorldStore::UpsertProjectPhase(
     const FOGProjectPhaseRecord& Phase,
     FString& OutError,
-    const FOGProjectPhaseWriteAuthority* Authority)
+    const FOGProjectWriteAuthority* Authority)
 {
     OutError.Reset();
 

@@ -558,6 +558,34 @@ bool FOGObjectActionRepairSingleUnitTest::RunTest(const FString&)
         F.Balance(F.Ruler)==20 && F.Store.TryReadItemInstance(F.Ingredient,Found,Item,F.Error) &&
         Found && Item.DurabilityStateJson.Contains(TEXT("1000")));
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGObjectActionConstrainedInputsTest,
+    "OfflineGame.Objects.Crafting.ProtectsOnlyUsableRetainedToolFromEarlierMaterialRow",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGObjectActionConstrainedInputsTest::RunTest(const FString&)
+{
+    FObjectActionFixture F; if (!F.Open()) return false;
+    auto ToolRequirement=F.Craft->Inputs[0];
+    ToolRequirement.Disposition=EOGObjectInputDisposition::Retain;
+    F.Craft->Inputs.Add(ToolRequirement); // Material was listed before this tool.
+    FOGItemInstanceRecord Material;
+    Material.ItemId=FOGEntityId::NewId(); Material.OwnerEntityId=F.Ruler;
+    Material.DefinitionId=F.Material->DefinitionId;
+    Material.DurabilityStateJson=TEXT("{\"condition_bps\":0,\"broken\":true}");
+    if (!F.Store.UpsertItemInstance(Material,0,F.Error)) return false;
+    FOGObjectActionService Service(F.Store);
+    FOGObjectActionContext Context; Context.RulerId=F.Ruler; Context.SelectedItemId=F.Ingredient;
+    FOGObjectActionPreview Review;
+    if (!TestTrue(TEXT("The only usable tool and another exact material permit the recipe"),
+        Service.Preview(*F.Craft,Context,1,Review,F.Error) && Review.bCanApply &&
+        Review.Inputs.Num()==2)) return false;
+    bool Already=false; TArray<FOGEntityId> Created;
+    if (!Service.Apply(*F.Craft,Review,FOGEntityId::NewId(),1,Already,Created,F.Error)) return false;
+    bool Found=false; FOGItemInstanceRecord Remaining;
+    if (!F.Store.TryReadItemInstance(Material.ItemId,Found,Remaining,F.Error) || !Found) return false;
+    TestFalse(TEXT("The eligible alternative material was consumed"),Remaining.OwnerEntityId.IsValid());
+    return TestTrue(TEXT("The actual retained tool remains held"),
+        F.Store.TryReadItemInstance(F.Ingredient,Found,Remaining,F.Error) && Found && Remaining.OwnerEntityId==F.Ruler);
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGObjectActionLateRollbackTest,
     "OfflineGame.Objects.Crafting.OutputIdentityCollisionRollsBackEarlierWrites",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)

@@ -205,9 +205,7 @@ bool ConditionMatches(const FOGConstitutionCondition& C,const FOGFoundationChara
                 const int64 Tick=AsOfWorldTick.GetValue();
                 // Retained entry/completion clocks constrain the current
                 // route row, but do not reconstruct an older arbitrary state.
-                if ((Node->bHasEnteredWorldTick && Node->EnteredWorldTick>Tick) ||
-                    (Node->bHasCompletedWorldTick && Node->CompletedWorldTick>Tick))
-                    return Fail(Error,TEXT("Current development route state cannot establish earlier physical capability."));
+                if (!FOGCharacterProgressionService::ValidateCurrentRouteAt(*Node,Tick,Error)) return false;
             }
             Match=Node->State==C.State;
         }

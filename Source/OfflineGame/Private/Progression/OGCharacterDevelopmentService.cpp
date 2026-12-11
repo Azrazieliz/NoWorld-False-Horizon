@@ -574,9 +574,12 @@ bool FOGCharacterDevelopmentService::Preview(const FOGEntityId& RulerId,
     for (const auto& Required : D.RequiredRoutes)
     {
         const auto* Evidence = Routes.FindByPredicate([&Required](const FOGManifestationRouteNodeRecord& Node)
-            { return Node.RouteId == Required.RouteId && Node.NodeId == Required.NodeId && Node.State == Required.State; });
-        FingerprintPart(TokenInput, Evidence ? TEXT("required_route_present") : TEXT("required_route_absent"));
-        if (!Evidence)
+            { return Node.RouteId == Required.RouteId && Node.NodeId == Required.NodeId; });
+        if (Evidence && AsOfWorldTick.IsSet() &&
+            !FOGCharacterProgressionService::ValidateCurrentRouteAt(*Evidence,AsOfWorldTick.GetValue(),Error)) return false;
+        const bool Qualified=Evidence && Evidence->State==Required.State;
+        FingerprintPart(TokenInput, Qualified ? TEXT("required_route_present") : TEXT("required_route_absent"));
+        if (!Qualified)
         {
             Out.MissingRequirements.Add(TEXT("Requires route ") + Required.NodeId.ToString() + TEXT(" / ") + Required.State.ToString());
             continue;
@@ -634,6 +637,8 @@ bool FOGCharacterDevelopmentService::Preview(const FOGEntityId& RulerId,
         FingerprintPart(TokenInput, Previous ? TEXT("route_present") : TEXT("route_absent"));
         if (Previous)
         {
+            if (AsOfWorldTick.IsSet() &&
+                !FOGCharacterProgressionService::ValidateCurrentRouteAt(*Previous,AsOfWorldTick.GetValue(),Error)) return false;
             FingerprintPart(TokenInput, Previous->State.ToString());
             FingerprintPart(TokenInput, Previous->StateJson);
             FingerprintPart(TokenInput, Previous->bHasEnteredWorldTick ? LexToString(Previous->EnteredWorldTick) : TEXT("unset"));
@@ -820,7 +825,7 @@ bool FOGCharacterDevelopmentService::Apply(const FOGEntityId& RulerId,
         Node.State = Grant.State;
         if (!Node.bHasEnteredWorldTick) { Node.bHasEnteredWorldTick = true; Node.EnteredWorldTick = Tick; }
         if (Grant.State == TEXT("completed")) { Node.bHasCompletedWorldTick = true; Node.CompletedWorldTick = Tick; }
-        if (!Store.UpsertManifestationRouteNode(Node, Error)) return Fail();
+        if (!Store.UpsertManifestationRouteNode(Node, Error, Tick)) return Fail();
     }
     for (const auto& Id : D.GrantedForms)
     {

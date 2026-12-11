@@ -179,9 +179,42 @@ bool FOGCharacterProgressionService::ReadSkillStateAt(const IOGWorldStore& ReadS
     return true;
 }
 
+bool FOGCharacterProgressionService::ReadRouteObservationTick(const FOGManifestationRouteNodeRecord& Node,
+    TOptional<int64>& OutObservation,FString& Error)
+{
+    OutObservation.Reset();
+    TSharedPtr<FJsonObject> State;
+    if ((Node.bHasEnteredWorldTick && Node.EnteredWorldTick<0) ||
+        (Node.bHasCompletedWorldTick && Node.CompletedWorldTick<0) ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(
+            Node.StateJson.IsEmpty()?TEXT("{}"):Node.StateJson),State) || !State)
+    { Error=TEXT("Canonical route has invalid milestones or state."); return false; }
+    if (!State->HasField(RouteObservationClockField)) return true;
+    FString Exact;
+    int64 Tick=0;
+    if (!State->TryGetStringField(RouteObservationClockField,Exact) || !LexTryParseString(Tick,*Exact) ||
+        LexToString(Tick)!=Exact || Tick<0 ||
+        (Node.bHasEnteredWorldTick && Tick<Node.EnteredWorldTick) ||
+        (Node.bHasCompletedWorldTick && Tick<Node.CompletedWorldTick))
+    { Error=TEXT("Canonical route has an invalid exact state observation."); return false; }
+    OutObservation=Tick;
+    return true;
+}
+
+bool FOGCharacterProgressionService::ValidateCurrentRouteAt(
+    const FOGManifestationRouteNodeRecord& Node,int64 Tick,FString& Error)
+{
+    TOptional<int64> Observation;
+    if (!ReadRouteObservationTick(Node,Observation,Error)) return false;
+    if (Tick<0 || (Observation.IsSet() && Observation.GetValue()>Tick) ||
+        (Node.bHasEnteredWorldTick && Node.EnteredWorldTick>Tick) ||
+        (Node.bHasCompletedWorldTick && Node.CompletedWorldTick>Tick))
+    { Error=TEXT("Current development route state cannot establish earlier authority."); return false; }
+    return true;
+}
+
 bool FOGCharacterProgressionService::SetRouteNode(
-    const FOGManifestationRouteNodeRecord& Node,
-    FString& OutError)
+    const FOGManifestationRouteNodeRecord& Node,int64 WorldTick,FString& OutError)
 {
     if (!ValidateManifestationExists(
             Node.ManifestationId,
@@ -190,9 +223,7 @@ bool FOGCharacterProgressionService::SetRouteNode(
         return false;
     }
 
-    return Store.UpsertManifestationRouteNode(
-        Node,
-        OutError);
+    return Store.UpsertManifestationRouteNode(Node,OutError,WorldTick);
 }
 
 bool FOGCharacterProgressionService::ReadFormObservationTick(const FOGManifestationFormRecord& Form,

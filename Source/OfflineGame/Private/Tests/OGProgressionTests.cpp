@@ -793,14 +793,10 @@ bool FOGCharacterRoutesAndHigherOrderProgressionTest::RunTest(
 
     TestTrue(
         TEXT("Evolution route can be completed"),
-        CharacterService.SetRouteNode(
-            Evolution,
-            Error));
+        CharacterService.SetRouteNode(Evolution,30,Error));
     TestTrue(
         TEXT("Separate Corruption route can coexist"),
-        CharacterService.SetRouteNode(
-            Corruption,
-            Error));
+        CharacterService.SetRouteNode(Corruption,40,Error));
 
     TArray<FOGManifestationRouteNodeRecord> Nodes;
     TestTrue(
@@ -813,6 +809,20 @@ bool FOGCharacterRoutesAndHigherOrderProgressionTest::RunTest(
         TEXT("Route families coexist without enum exclusivity"),
         Nodes.Num(),
         2);
+    Evolution.State=TEXT("entered");
+    Evolution.bHasCompletedWorldTick=false;
+    const int64 ExactRouteObservation=(int64(1)<<53)+9;
+    TestTrue(TEXT("Reopened authored node carries its actual observation, not old entry"),
+        CharacterService.SetRouteNode(Evolution,ExactRouteObservation,Error));
+    TestFalse(TEXT("Older operation cannot replace the later reopened node"),
+        CharacterService.SetRouteNode(Evolution,ExactRouteObservation-1,Error));
+    if (!Store.ListManifestationRouteNodes(ManifestationId,Nodes,Error)) return false;
+    const auto* Reopened=Nodes.FindByPredicate([&](const auto& Row){return Row.NodeId==Evolution.NodeId;});
+    if (!TestNotNull(TEXT("Reopened node remains readable"),Reopened)) return false;
+    TestFalse(TEXT("The current route state does not establish an earlier capability"),
+        FOGCharacterProgressionService::ValidateCurrentRouteAt(*Reopened,ExactRouteObservation-1,Error));
+    TestTrue(TEXT("Exact current route observation is valid"),
+        FOGCharacterProgressionService::ValidateCurrentRouteAt(*Reopened,ExactRouteObservation,Error));
 
     FOGManifestationFormRecord Form;
     Form.ManifestationId =

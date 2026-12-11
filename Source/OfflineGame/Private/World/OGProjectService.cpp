@@ -833,8 +833,10 @@ bool FOGProjectService::RefreshProjectInternal(const FOGEntityId& ProjectId, int
                         Project.ProgressBps, OutError)) return Rollback();
             }
         }
+        const FOGProjectWriteAuthority Authority;
         if ((Project.Status != PreviousStatus || Project.ProgressBps != PreviousProgress) &&
-            !Store.UpsertProject(Project, Project.StartWorldTick, OutError)) return Rollback();
+            !Store.UpsertProject(Project, Project.StartWorldTick, OutError,
+                bOwnsExecution ? &Authority : nullptr)) return Rollback();
     }
     if (!Store.CommitTransaction(OutError)) return Rollback();
     OutProject = MoveTemp(Project);
@@ -899,7 +901,7 @@ bool FOGProjectService::SetProjectPhaseInternal(const FOGProjectPhaseRecord& Pha
         OutError = TEXT("Training must be issued as a new phase with an achievable authored assignment duration.");
         return false;
     }
-    const FOGProjectPhaseWriteAuthority Authority;
+    const FOGProjectWriteAuthority Authority;
     return Store.UpsertProjectPhase(Phase, OutError, bIssuedPlan ? &Authority : nullptr);
 }
 
@@ -1156,7 +1158,7 @@ bool FOGProjectService::RefreshProjectPhases(
 bool FOGProjectService::RefreshProjectPhasesInternal(const FOGEntityId& ProjectId, int64 CurrentWorldTick,
     TArray<FOGProjectPhaseRecord>& OutPhases, FString& OutError, TArray<FOGEntityId>* OutPhaseReceipts, bool bOwnsExecution)
 {
-    const FOGProjectPhaseWriteAuthority Authority;
+    const FOGProjectWriteAuthority Authority;
     OutPhases.Reset();
     if (OutPhaseReceipts) OutPhaseReceipts->Reset();
     TArray<FOGEntityId> StagedPhaseReceipts;

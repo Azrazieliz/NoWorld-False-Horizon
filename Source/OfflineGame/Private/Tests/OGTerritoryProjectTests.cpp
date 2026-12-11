@@ -933,6 +933,16 @@ bool FOGProjectPlanVersionCustodyTest::RunTest(const FString&)
     TestFalse(TEXT("Generic service cannot append a new phase to an issued plan"), Projects.SetProjectPhase(Edited, Error));
     FOGProjectRecord Header;
     TArray<FOGProjectPhaseRecord> Saved;
+    bool bHeaderFound = false;
+    if (!Store.TryReadProject(ProjectId, bHeaderFound, Header, Error) || !bHeaderFound) return false;
+    auto Rewritten = Header;
+    Rewritten.Status = EOGProjectStatus::Cancelled;
+    TestFalse(TEXT("Raw header writer cannot cancel or preempt the installed order"),
+        Store.UpsertProject(Rewritten, 1, Error));
+    Rewritten = Header;
+    Rewritten.ResolveWorldTick = 21;
+    TestFalse(TEXT("Raw header writer cannot retime an installed order"),
+        Store.UpsertProject(Rewritten, 1, Error));
     TestFalse(TEXT("Generic service cannot settle an installed order before its resolver"),
         Projects.RefreshProject(ProjectId, 25, Header, Error));
     TestFalse(TEXT("Generic phase service cannot settle an installed phase before its resolver"),

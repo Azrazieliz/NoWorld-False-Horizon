@@ -341,6 +341,7 @@ private:
     void HandleApplicationHasReactivated();
     void HandleApplicationWillEnterBackground();
     void HandleApplicationHasEnteredForeground();
+    bool CreateSettledManualRecoverySnapshot(FString& OutSnapshotPath, FString& OutError);
     bool CheckpointPlayerWorldState(FString& OutError);
     void CheckpointForLifecycleBoundary(const TCHAR* BoundaryName);
     void QueueAutomaticExternalBackup();

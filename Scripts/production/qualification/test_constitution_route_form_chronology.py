@@ -15,7 +15,6 @@ class ConstitutionRouteFormChronologyTests(unittest.TestCase):
                         form.index("Match=Form->State==C.State"))
         route = cpp.split("case EOGConstitutionConditionKind::RouteNode:", 1)[1]
         route = route.split("case EOGConstitutionConditionKind::Transcendence:", 1)[0]
-        self.assertIn("Node->bHasEnteredWorldTick && Node->EnteredWorldTick>Tick", route)
-        self.assertIn("Node->bHasCompletedWorldTick && Node->CompletedWorldTick>Tick", route)
-        self.assertLess(route.index("return Fail(Error"), route.index("Match=Node->State==C.State"))
+        self.assertLess(route.index("ValidateCurrentRouteAt(*Node,Tick,Error)"),
+                        route.index("Match=Node->State==C.State"))
         self.assertIn("Matches,Error,SkillObserver,AsOfWorldTick", cpp)

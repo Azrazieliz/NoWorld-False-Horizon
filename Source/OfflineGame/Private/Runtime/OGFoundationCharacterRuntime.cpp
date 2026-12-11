@@ -351,7 +351,7 @@ bool FOGFoundationCharacterRuntime::SetRouteNode(const FOGFoundationCharacterCon
 {
     if (!RequireManifestation(C, Tick, Error)) return false;
     State.ManifestationId = C.EntityId;
-    return FOGCharacterProgressionService(Store).SetRouteNode(State, Error);
+    return FOGCharacterProgressionService(Store).SetRouteNode(State, Tick, Error);
 }
 bool FOGFoundationCharacterRuntime::SetForm(const FOGFoundationCharacterContext& C,
     FOGManifestationFormRecord State, int64 Tick, FString& Error)

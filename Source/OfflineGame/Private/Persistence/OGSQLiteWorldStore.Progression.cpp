@@ -1931,7 +1931,7 @@ bool FOGSQLiteWorldStore::ListSkillProvenance(
 
 bool FOGSQLiteWorldStore::UpsertManifestationRouteNode(
     const FOGManifestationRouteNodeRecord& Node,
-    FString& OutError)
+    FString& OutError,TOptional<int64> ObservationTick)
 {
     OutError.Reset();
 
@@ -1952,6 +1952,49 @@ bool FOGSQLiteWorldStore::UpsertManifestationRouteNode(
             TEXT("Manifestation route node is invalid.");
         return false;
     }
+
+    if (!BeginTransaction(OutError)) return false;
+    bool Committed=false;
+    ON_SCOPE_EXIT { if (!Committed) { FString Ignored; RollbackTransaction(Ignored); } };
+    TOptional<int64> Observed=ObservationTick;
+    if (!Observed.IsSet())
+    {
+        if (Node.bHasEnteredWorldTick) Observed=Node.EnteredWorldTick;
+        if (Node.bHasCompletedWorldTick) Observed=Node.CompletedWorldTick;
+    }
+    if (Observed.IsSet() && (Observed.GetValue()<0 ||
+        (Node.bHasEnteredWorldTick && Observed.GetValue()<Node.EnteredWorldTick) ||
+        (Node.bHasCompletedWorldTick && Observed.GetValue()<Node.CompletedWorldTick)))
+    { OutError=TEXT("Route state observation cannot predate its milestones."); return false; }
+    if (Observed.IsSet())
+    {
+        FOGCharacterManifestationRecord Copy; bool Found=false;
+        if (!TryReadCharacterManifestation(Node.ManifestationId,Found,Copy,OutError)) return false;
+        if (!Found || !Copy.IsLiveLifecycle() || Copy.AcquisitionWorldTick<0 || Copy.AcquisitionWorldTick>Observed.GetValue())
+        { OutError=TEXT("Route state observation requires its live acquired Manifestation."); return false; }
+    }
+    TArray<FOGManifestationRouteNodeRecord> Current;
+    if (!ListManifestationRouteNodes(Node.ManifestationId,Current,OutError)) return false;
+    if (const auto* Previous=Current.FindByPredicate([&](const auto& Row)
+        { return Row.RouteId==Node.RouteId && Row.NodeId==Node.NodeId; }))
+    {
+        TOptional<int64> Retained;
+        if (!FOGCharacterProgressionService::ReadRouteObservationTick(*Previous,Retained,OutError)) return false;
+        if ((Retained.IsSet() || Previous->bHasEnteredWorldTick || Previous->bHasCompletedWorldTick) &&
+            (!Observed.IsSet() || !FOGCharacterProgressionService::ValidateCurrentRouteAt(
+                *Previous,Observed.GetValue(),OutError)))
+        { if (OutError.IsEmpty()) OutError=TEXT("Route state requires a current observation."); return false; }
+    }
+    TSharedPtr<FJsonObject> Incoming;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(
+            Node.StateJson.IsEmpty()?TEXT("{}"):Node.StateJson),Incoming) || !Incoming)
+    { OutError=TEXT("Canonical route state requires a JSON object."); return false; }
+    Incoming->RemoveField(FOGCharacterProgressionService::RouteObservationClockField);
+    if (Observed.IsSet())
+        Incoming->SetStringField(FOGCharacterProgressionService::RouteObservationClockField,LexToString(Observed.GetValue()));
+    FString NewState;
+    if (!FJsonSerializer::Serialize(Incoming,TJsonWriterFactory<>::Create(&NewState)))
+    { OutError=TEXT("Cannot serialize the exact route state observation."); return false; }
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
@@ -2016,9 +2059,7 @@ bool FOGSQLiteWorldStore::UpsertManifestationRouteNode(
         BindProgressionText(
             Statement,
             7,
-            Node.StateJson.IsEmpty()
-                ? TEXT("{}")
-                : Node.StateJson) &&
+            NewState) &&
         sqlite3_step(Statement) ==
             SQLITE_DONE;
 
@@ -2031,7 +2072,9 @@ bool FOGSQLiteWorldStore::UpsertManifestationRouteNode(
     }
 
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    if (!bSucceeded || !CommitTransaction(OutError)) return false;
+    Committed=true;
+    return true;
 }
 
 bool FOGSQLiteWorldStore::ListManifestationRouteNodes(

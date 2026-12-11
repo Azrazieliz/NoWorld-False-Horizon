@@ -4,6 +4,7 @@
 #include "Persistence/OGWorldStore.h"
 
 struct sqlite3;
+struct sqlite3_stmt;
 
 class FOGSQLiteWorldStore final : public IOGWorldStore
 {
@@ -13,7 +14,7 @@ public:
 
     virtual bool Open(const FString&, FString&) override;
     /** Open an established SQLite image without admitting a new World. */
-    bool OpenExisting(const FString& AbsoluteDatabasePath, FString& OutError);
+    virtual bool OpenExisting(const FString& AbsoluteDatabasePath, FString& OutError) override;
     virtual void Close() override;
     virtual bool IsOpen() const override { return Database != nullptr; }
 
@@ -29,7 +30,7 @@ public:
     virtual int32 GetSchemaVersion(FString&) const override;
 
     static int32 LatestSchemaVersion();
-    bool RunApplicationValidation(FString& OutReport, FString& OutError) const;
+    virtual bool RunApplicationValidation(FString& OutReport, FString& OutError) const override;
 
     // Persistence-internal migration helpers. This concrete header lives under
     // Private; gameplay/UI code must continue to use IOGWorldStore instead.
@@ -111,7 +112,8 @@ public:
     bool ValidateSkillStateObservation0021(FString& OutError) const;
     bool ValidateLocationTerritoryCoverage0020(FString& OutError) const;
     bool ValidateResourceWalletTimeline0019(FString& OutError) const;
-    virtual bool UpsertProject(const FOGProjectRecord&, int64, FString&) override;
+    virtual bool UpsertProject(const FOGProjectRecord&, int64, FString&,
+        const FOGProjectWriteAuthority* Authority = nullptr) override;
     virtual bool TryReadProject(const FOGEntityId&, bool&, FOGProjectRecord&, FString&) const override;
 
     virtual bool UpsertEntityRankState(const FOGEntityRankStateRecord&, FString&) override;
@@ -139,7 +141,7 @@ public:
         const FOGEntityId&, const FOGContentId&, TArray<FOGSkillProvenanceRecord>&, FString&) const override;
 
     virtual bool UpsertManifestationRouteNode(
-        const FOGManifestationRouteNodeRecord&, FString&) override;
+        const FOGManifestationRouteNodeRecord&, FString&,TOptional<int64> ObservationTick={}) override;
     virtual bool ListManifestationRouteNodes(
         const FOGEntityId&, TArray<FOGManifestationRouteNodeRecord>&, FString&) const override;
     virtual bool UpsertManifestationForm(
@@ -254,7 +256,7 @@ public:
     virtual bool RequiresOwnedProjectExecution(const FOGProjectRecord&, bool&, FString&) const override;
     virtual bool UpsertProjectPhase(
         const FOGProjectPhaseRecord&, FString&,
-        const FOGProjectPhaseWriteAuthority* Authority = nullptr) override;
+        const FOGProjectWriteAuthority* Authority = nullptr) override;
     virtual bool ListProjectPhases(
         const FOGEntityId&, TArray<FOGProjectPhaseRecord>&, FString&) const override;
     virtual bool UpsertProjectAssignment(

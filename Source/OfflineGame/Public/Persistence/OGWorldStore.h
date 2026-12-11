@@ -28,14 +28,14 @@ private:
     FOGDirectorLifecycleWriteAuthority& operator=(const FOGDirectorLifecycleWriteAuthority&) = delete;
 };
 
-/** Private Project service custody for installed plan admission and resolving existing phases. */
-class FOGProjectPhaseWriteAuthority final
+/** Private Project service custody for installed plans, headers and their causal settlement. */
+class FOGProjectWriteAuthority final
 {
 private:
     friend class FOGProjectService;
-    FOGProjectPhaseWriteAuthority() {}
-    FOGProjectPhaseWriteAuthority(const FOGProjectPhaseWriteAuthority&) = delete;
-    FOGProjectPhaseWriteAuthority& operator=(const FOGProjectPhaseWriteAuthority&) = delete;
+    FOGProjectWriteAuthority() {}
+    FOGProjectWriteAuthority(const FOGProjectWriteAuthority&) = delete;
+    FOGProjectWriteAuthority& operator=(const FOGProjectWriteAuthority&) = delete;
 };
 
 /** Non-persisted cache invalidation token, never a gameplay counter. */
@@ -73,6 +73,12 @@ public:
     virtual ~IOGWorldStore() = default;
 
     virtual bool Open(const FString& AbsoluteDatabasePath, FString& OutError) = 0;
+    /** Establish existing recovery identity without permission to create a World. */
+    virtual bool OpenExisting(const FString&, FString& OutError)
+    {
+        OutError = TEXT("This World store does not support existing-image admission.");
+        return false;
+    }
     virtual void Close() = 0;
     virtual bool IsOpen() const = 0;
 
@@ -155,7 +161,8 @@ public:
         const FOGEntityId&, TArray<FOGDomainCoreLineageRecord>&, FString&) const = 0;
     virtual bool SetResourceBalance(const FOGEntityId&, const FOGContentId&, int64, FString&, TOptional<int64> AppliedWorldTick = {}) = 0;
     virtual bool TryReadResourceBalance(const FOGEntityId&, const FOGContentId&, bool&, int64&, FString&, TOptional<int64> AsOfWorldTick = {}) const = 0;
-    virtual bool UpsertProject(const FOGProjectRecord&, int64, FString&) = 0;
+    virtual bool UpsertProject(const FOGProjectRecord&, int64, FString&,
+        const FOGProjectWriteAuthority* Authority = nullptr) = 0;
     virtual bool TryReadProject(const FOGEntityId&, bool&, FOGProjectRecord&, FString&) const = 0;
 
     virtual bool UpsertEntityRankState(const FOGEntityRankStateRecord&, FString&) = 0;
@@ -183,7 +190,7 @@ public:
         const FOGEntityId&, const FOGContentId&, TArray<FOGSkillProvenanceRecord>&, FString&) const = 0;
 
     virtual bool UpsertManifestationRouteNode(
-        const FOGManifestationRouteNodeRecord&, FString&) = 0;
+        const FOGManifestationRouteNodeRecord&, FString&,TOptional<int64> ObservationTick={}) = 0;
     virtual bool ListManifestationRouteNodes(
         const FOGEntityId&, TArray<FOGManifestationRouteNodeRecord>&, FString&) const = 0;
     virtual bool UpsertManifestationForm(
@@ -294,7 +301,7 @@ public:
     virtual bool RequiresOwnedProjectExecution(const FOGProjectRecord&, bool&, FString&) const = 0;
     virtual bool UpsertProjectPhase(
         const FOGProjectPhaseRecord&, FString&,
-        const FOGProjectPhaseWriteAuthority* Authority = nullptr) = 0;
+        const FOGProjectWriteAuthority* Authority = nullptr) = 0;
     virtual bool ListProjectPhases(
         const FOGEntityId&, TArray<FOGProjectPhaseRecord>&, FString&) const = 0;
     virtual bool UpsertProjectAssignment(
@@ -460,6 +467,14 @@ public:
 
     virtual bool BackupTo(const FString&, FString&) = 0;
     virtual bool RestoreFrom(const FString&, FString&) = 0;
+    /** Full canonical schema, semantic and integrity admission. Fail closed
+     * for stores which do not implement this proof. */
+    virtual bool RunApplicationValidation(FString& OutReport, FString& OutError) const
+    {
+        OutReport.Reset();
+        OutError = TEXT("This World store does not support canonical application validation.");
+        return false;
+    }
     virtual bool RunIntegrityCheck(FString&, FString&) const = 0;
     virtual bool Checkpoint(FString&) = 0;
 

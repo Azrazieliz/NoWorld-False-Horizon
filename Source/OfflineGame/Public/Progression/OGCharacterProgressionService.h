@@ -34,9 +34,11 @@ public:
     static bool ReadSkillStateAt(const IOGWorldStore& ReadStore,const FOGEntitySkillRecord& Skill,FName RequiredState,
         int64 Tick,bool& bMatches,FString& OutError);
 
-    bool SetRouteNode(
-        const FOGManifestationRouteNodeRecord& Node,
-        FString& OutError);
+    bool SetRouteNode(const FOGManifestationRouteNodeRecord& Node,int64 WorldTick,FString& OutError);
+    static constexpr const TCHAR* RouteObservationClockField=TEXT("route_state_observed_world_tick_exact");
+    static bool ReadRouteObservationTick(const FOGManifestationRouteNodeRecord& Node,
+        TOptional<int64>& OutObservation,FString& Error);
+    static bool ValidateCurrentRouteAt(const FOGManifestationRouteNodeRecord& Node,int64 Tick,FString& Error);
 
     bool UnlockOrUpdateForm(const FOGManifestationFormRecord& Form,int64 WorldTick,FString& OutError);
 

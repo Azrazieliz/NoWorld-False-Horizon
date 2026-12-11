@@ -248,6 +248,8 @@ bool FOGGrandConvergenceService::PerformResolved(
             !Store.ListEntitySkills(SourceId,Skills,OutError) || !CheckSkillSnapshot(Skills)) return false;
         for (const auto& Form:Forms)
             if (!FOGCharacterProgressionService::ValidateCurrentFormAt(Form,WorldTick,OutError)) return false;
+        for (const auto& Node:Nodes)
+            if (!FOGCharacterProgressionService::ValidateCurrentRouteAt(Node,WorldTick,OutError)) return false;
         for (const auto& R:Need->CompletedNodes)
             if (!Nodes.ContainsByPredicate([&](const auto& N){return N.RouteId==R.RouteId &&
                 N.NodeId==R.NodeId && N.State==TEXT("completed") && N.bHasCompletedWorldTick && N.CompletedWorldTick<=WorldTick;}))
@@ -344,6 +346,8 @@ bool FOGGrandConvergenceService::PerformResolved(
     { OutError=TEXT("Grand extension cannot precede existing progression."); return false; }
     for (const auto& Form:ExistingForms)
         if (!FOGCharacterProgressionService::ValidateCurrentFormAt(Form,WorldTick,OutError)) return false;
+    for (const auto& Node:ExistingNodes)
+        if (!FOGCharacterProgressionService::ValidateCurrentRouteAt(Node,WorldTick,OutError)) return false;
     const auto HasSkill=[&](const FOGContentId& Id)
     {
         const auto Known=[&](const auto& S){return S.SkillId==Id && S.CurrentState==TEXT("learned") && S.LearnedWorldTick<=WorldTick;};
@@ -535,7 +539,7 @@ bool FOGGrandConvergenceService::PerformResolved(
         FOGManifestationRouteNodeRecord Node; Node.ManifestationId=ResultManifestation.ManifestationId;
         Node.RouteId=R.RouteId; Node.NodeId=R.NodeId; Node.State=TEXT("completed");
         Node.bHasEnteredWorldTick=Node.bHasCompletedWorldTick=true; Node.EnteredWorldTick=Node.CompletedWorldTick=WorldTick;
-        if (!Store.UpsertManifestationRouteNode(Node,OutError)) return false;
+        if (!Store.UpsertManifestationRouteNode(Node,OutError,WorldTick)) return false;
     }
 
     for (int32 Index = 0;

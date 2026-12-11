@@ -876,6 +876,18 @@ bool UOGGameCoreSubsystem::CreateManualRecoverySnapshot(
     }
     else if (!WorldStore->Checkpoint(OutError)) return false;
 
+    return CreateSettledManualRecoverySnapshot(OutSnapshotPath, OutError);
+}
+
+bool UOGGameCoreSubsystem::CreateSettledManualRecoverySnapshot(
+    FString& OutSnapshotPath, FString& OutError)
+{
+    if (!WorldStore || !WorldStore->IsOpen() || WorldStore->IsWriteTransactionActive())
+    {
+        OutError = TEXT("Recovery snapshot requires a settled canonical World.");
+        return false;
+    }
+
     const FString DatabaseDirectory =
         FPaths::Combine(
             FPaths::ProjectSavedDir(),
@@ -1079,15 +1091,18 @@ bool UOGGameCoreSubsystem::ClearCanonicalWorld(
         OutError = TEXT("Resolve the interrupted World import before clearing the canonical World.");
         return false;
     }
-    if (!bReleasingCanonicalRuntime && !FlushCanonicalClockBoundary(OutError)) return false;
-
-    FString SafetySnapshot;
-    if (!CreateManualRecoverySnapshot(
-            SafetySnapshot,
-            OutError))
+    if (!bReleasingCanonicalRuntime && bCoreReady &&
+        (!FlushCanonicalClockBoundary(OutError) ||
+         !CheckpointOwnedNativeEncounter(OutError) ||
+         !CheckpointPlayerWorldState(OutError)))
     {
         return false;
     }
+
+    // Teardown can itself settle the current encounter or record an
+    // interaction's canonical exit. Preserve the final settled SQLite
+    // image, not the live projection from before those callbacks.
+    if (!ReleaseCanonicalRuntime(&OutError)) return false;
 
     const FString CatalogPath =
         FPaths::Combine(
@@ -1107,7 +1122,9 @@ bool UOGGameCoreSubsystem::ClearCanonicalWorld(
         return false;
     }
 
-    if (!ReleaseCanonicalRuntime(&OutError)) return false;
+    FString SafetySnapshot;
+    if (!CreateSettledManualRecoverySnapshot(SafetySnapshot, OutError))
+        return false; // Preserve the original Store and files for retry.
     WorldStore->Close();
     WorldStore.Reset();
     bCoreReady = false;

@@ -1324,7 +1324,8 @@ bool FOGSQLiteWorldStore::ValidateResourceWalletTimeline0019(FString& OutError) 
 bool FOGSQLiteWorldStore::UpsertProject(
     const FOGProjectRecord& Project,
     int64 CreatedWorldTick,
-    FString& OutError)
+    FString& OutError,
+    const FOGProjectWriteAuthority* Authority)
 {
     OutError.Reset();
 
@@ -1342,6 +1343,8 @@ bool FOGSQLiteWorldStore::UpsertProject(
         return false;
     }
 
+    if (Authority && !IsWriteTransactionActive())
+    { OutError = TEXT("Authored Project header changes require their originating World transaction."); return false; }
     // Project identity/envelope and typed progress form one canonical
     // update, including when a narrative or strategic caller owns the outer scope.
     if (!BeginTransaction(OutError))
@@ -1357,6 +1360,21 @@ bool FOGSQLiteWorldStore::UpsertProject(
             OutError += TEXT(" | Rollback error: ") + RollbackError;
         return false;
     };
+
+    FOGProjectRecord Prior;
+    bool bProjectFound = false, bRequiresOwner = false;
+    if (!TryReadProject(Project.ProjectId, bProjectFound, Prior, OutError) ||
+        (bProjectFound && !RequiresOwnedProjectExecution(Prior, bRequiresOwner, OutError)))
+        return Fail(FString(OutError));
+    if (bRequiresOwner)
+    {
+        if (!Authority)
+            return Fail(TEXT("Installed Project headers can only be updated by their owning execution."));
+        if (Project.OwnerEntityId != Prior.OwnerEntityId || Project.LocationId != Prior.LocationId ||
+            Project.ProjectTypeId != Prior.ProjectTypeId || Project.StartWorldTick != Prior.StartWorldTick ||
+            Project.ResolveWorldTick != Prior.ResolveWorldTick || Project.PayloadJson != Prior.PayloadJson)
+            return Fail(TEXT("An issued installed Project cannot rewrite its origin, site, contract or deadline."));
+    }
 
     FString EntityError, ExistingState;
     bool bExisting = false;
