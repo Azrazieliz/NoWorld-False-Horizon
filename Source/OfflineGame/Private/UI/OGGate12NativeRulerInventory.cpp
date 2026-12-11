@@ -256,6 +256,13 @@ void UOGGate12NativeRulerWidget::BuildInventory()
     AddMessage(Body, TEXT("OWNED ITEM"), 21, InventorySilver);
     AddMessage(Body, InventoryItemLabel(Snapshot, *Selected), 20, InventoryText);
     AddMessage(Body, TEXT("Owner: ") + InventoryCopyLabel(Session, Selected->Item.OwnerEntityId), 16, InventoryMuted);
+    TArray<FString> ItemChronicle;
+    FString ChronicleError;
+    if (Session->ReadOwnedItemChronicle(Selected->Item.ItemId,ItemChronicle,ChronicleError) && !ItemChronicle.IsEmpty())
+    {
+        AddMessage(Body,TEXT("RECENT ITEM HISTORY"),18,InventorySilver);
+        for (const auto& Row:ItemChronicle) AddMessage(Body,Row,15,InventoryMuted);
+    }
     if (!Selected->Modifiers.IsEmpty())
         AddMessage(Body, FString::Printf(TEXT("Stored modifiers: %d"), Selected->Modifiers.Num()), 15, InventoryMuted);
     for (const auto& Binding : Selected->Bindings)

@@ -454,10 +454,49 @@ void UOGWorldSimulationReceiver::Refresh()
     { StopOwnedMove(); Status = TEXT("Existing NPC AI controller/path follower is unavailable."); return; }
     if (Accepted.Schedule.Status == TEXT("scheduled"))
     {
+        const FOGEntityId Entity = BoundContext.EntityId;
+        const FOGEntityId ScheduleId = Accepted.Schedule.ScheduleId;
+        const FOGWorldPresenceRecord Restored = Accepted.Presence;
+        TStrongObjectPtr<UOGWorldSimulationDefinition> Definition(Prepared.Get());
+        const TWeakObjectPtr<UOGGameCoreSubsystem> CoreProof(Core);
+        const TWeakObjectPtr<APawn> PawnProof(Pawn);
+        const TWeakObjectPtr<AAIController> ControllerProof(AI);
+        const TWeakObjectPtr<UPathFollowingComponent> PathProof(CurrentPath);
+        const TWeakObjectPtr<UOGWorldSimulationBodyRegistry> RegistryProof(Registry);
+        const auto FrameProof = LocationFrame;
         FOGFoundationWorldSimulationRuntime Runtime(*Store, Core->GetOptionalPackageHost());
-        if (!Runtime.ActivateDue(*Prepared, Accepted, Tick, Error) ||
-            !Runtime.Read(*Prepared, BoundContext.EntityId, Tick, Accepted, Error))
+        const bool bActivated = Runtime.ActivateDue(*Definition, Accepted, Tick, Error);
+
+        // A committed activation broadcasts before returning. Listeners can
+        // synchronously replace the pawn, binding, frame or World runtime.
+        // Never stop a replacement's move or use its state as the old one.
+        if (!bActive || !bHasAccepted || bRestoreRequired || Prepared.Get() != Definition.Get() ||
+            BoundContext.EntityId != Entity || CoreProof.Get() != Core || BoundCore.Get() != Core ||
+            PawnProof.Get() != Pawn || GetOwner() != Pawn || ControllerProof.Get() != AI ||
+            Pawn->GetController() != AI || PathProof.Get() != CurrentPath ||
+            AI->GetPathFollowingComponent() != CurrentPath ||
+            !RegistryProof.IsValid() || !RegistryProof->Owns(Entity, this) ||
+            !FrameProof.IsValid() || FrameProof.Get() != LocationFrame.Get() ||
+            CurrentCore(this) != Core || !Core->IsCoreReady() || Core->GetWorldStore() != Store)
+            return;
+        if (!bActivated) { StopOwnedMove(); Status = Error; return; }
+        UOGWorldSimulationLocationComponent* LiveFrame = nullptr;
+        if (Core->GetCanonicalWorldTick() != Tick ||
+            !ResolveUniqueLocationFrame(Restored.LocationId, LiveFrame, Error) ||
+            LiveFrame != FrameProof.Get() || !OwnsNpcFrame(LiveFrame))
+        { bRestoreRequired = true; return; }
+        if (HasExistingBodyActivity(Pawn, Core, Entity) ||
+            CurrentPath->GetStatus() != EPathFollowingStatus::Idle)
+            return;
+        FOGFoundationWorldBodyState AfterActivation;
+        if (!Runtime.Read(*Definition, Entity, Tick, AfterActivation, Error))
         { StopOwnedMove(); Status = Error; return; }
+        if (!AfterActivation.bAvailable || !AfterActivation.bHasSchedule ||
+            AfterActivation.Schedule.ScheduleId != ScheduleId ||
+            AfterActivation.Schedule.Status != TEXT("active") ||
+            !SamePosition(Restored, AfterActivation.Presence))
+        { bRestoreRequired = true; return; }
+        Accepted = MoveTemp(AfterActivation);
     }
     if (bArrivalPending)
     {

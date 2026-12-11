@@ -352,7 +352,7 @@ bool PreviewProgressionRequirements(IOGWorldStore& Store, const FOGCharacterMani
         if (!Store.TryReadItemInstance(Binding.ItemId,bFound,Item,Error)) return false;
         for (const auto& Value : {Binding.ItemId.ToString(),Binding.StateJson,LexToString(bFound),
             Item.OwnerEntityId.ToString(),Item.DefinitionId.Value,Item.CurrentRankId.Value,Item.QualityId.Value,
-            Item.DurabilityStateJson,Item.EvolutionStateJson})
+            Item.DurabilityStateJson,Item.EvolutionStateJson,LexToString(Item.CreatedWorldTick),Item.HistoryStateJson})
             FingerprintPart(Token,Value);
         const bool bOwnedEquippedItem = bFound && Binding.WearerEntityId == Copy && Binding.SlotId == Need.SlotId &&
             Item.ItemId == Binding.ItemId && Item.DefinitionId == Need.ItemDefinitionId &&
@@ -369,6 +369,16 @@ bool PreviewProgressionRequirements(IOGWorldStore& Store, const FOGCharacterMani
         if (!Store.TryReadEquipmentBindingByItem(Item.ItemId,bUniqueBinding,ExactBinding,Error)) return false;
         if (!bUniqueBinding || ExactBinding.WearerEntityId != Copy || ExactBinding.SlotId != Need.SlotId ||
             ExactBinding.StateJson != Binding.StateJson)
+        {
+            Out.MissingRequirements.Add(Need.DisplayName);
+            continue;
+        }
+        TArray<FOGContainerContentRecord> Stowed;
+        if (!Store.ListContainerPlacementsForItem(Item.ItemId,Stowed,Error)) return false;
+        bool bAvailable=true;
+        if (AsOfWorldTick.IsSet() &&
+            !FOGPhysicalItemStack::ReadAvailableAt(Item,AsOfWorldTick.GetValue(),bAvailable,Error)) return false;
+        if (!Stowed.IsEmpty() || !bAvailable)
         {
             Out.MissingRequirements.Add(Need.DisplayName);
             continue;

@@ -923,7 +923,8 @@ bool FOGTurnBattle::ApplyHealingMutating(
     const FOGEntityId& TargetUnitId,
     const FOGLargeNumber& Amount,
     const FOGContentId& SkillId,
-    FString& OutError)
+    FString& OutError,
+    const FOGLargeNumber* AuthoredRestorationLimit,FOGLargeNumber* OutExactHpRestored)
 {
     OutError.Reset();
 
@@ -966,6 +967,13 @@ bool FOGTurnBattle::ApplyHealingMutating(
     if (Received.GetSign()<0 || !Received.HasValidExactEncoding() || !HpBefore.HasValidExactEncoding() ||
         !MaxHp.HasValidExactEncoding())
     { OutError=TEXT("Invalid exact healing or HP state."); return false; }
+    if (AuthoredRestorationLimit)
+    {
+        if (!AuthoredRestorationLimit->HasValidExactEncoding() || AuthoredRestorationLimit->GetSign()<0)
+        { OutError=TEXT("Invalid authored actual restoration limit."); return false; }
+        if (FOGLargeNumber::Compare(Received,*AuthoredRestorationLimit)>0)
+            Received=*AuthoredRestorationLimit;
+    }
     FOGLargeNumber NewHp=HpBefore,NormalRestored,OverflowRestored,BarrierGranted,ActuallyRestored;
     if (FOGLargeNumber::Compare(HpBefore,MaxHp)<0)
     {
@@ -1018,6 +1026,7 @@ bool FOGTurnBattle::ApplyHealingMutating(
     if (ActuallyRestored.GetSign()>0)
         QueueTriggerEvent(TEXT("OnHealingApplied"),SourceUnitId,TargetUnitId,SkillId,HealingSequence);
 
+    if (OutExactHpRestored) *OutExactHpRestored=ActuallyRestored;
     return true;
 }
 

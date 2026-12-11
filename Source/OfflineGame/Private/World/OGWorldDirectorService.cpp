@@ -650,7 +650,7 @@ bool FOGWorldDirectorService::ActivateDueContentWithAuthority(const FOGEntityId&
             OutError, FOGEntityId(), &LifecycleAuthority) ||
         !Store.UpsertContentUnlockState(
             Unlock,
-            OutError))
+            OutError, &LifecycleAuthority))
     {
         return false;
     }

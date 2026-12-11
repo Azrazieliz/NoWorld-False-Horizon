@@ -440,6 +440,8 @@ bool FOGOwnedEquipmentService::Apply(const FOGOwnedEquipmentPreview& Reviewed,
     Event.WorldTick = Tick;
     Event.PrimaryEntity = Fresh.Target.ManifestationId;
     Event.RelatedEntities = {Fresh.RulerId, Fresh.Item.ItemId};
+    if (Fresh.bHasPreviousItem && Fresh.PreviousItem.ItemId.IsValid())
+        Event.RelatedEntities.AddUnique(Fresh.PreviousItem.ItemId);
     if (Fresh.StorageContainerId.IsValid()) Event.RelatedEntities.AddUnique(Fresh.StorageContainerId);
     Event.bChronicleEligible = true;
     FJsonSerializer::Serialize(Receipt, TJsonWriterFactory<>::Create(&Event.PayloadJson));

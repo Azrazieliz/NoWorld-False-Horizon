@@ -1053,9 +1053,9 @@ bool FOGWorldDirectorDeterminismAndBoundsTest::RunTest(
     Unwitnessed.State=FName(TEXT("released"));
     Unwitnessed.bHasReleasedWorldTick=true;
     Unwitnessed.ReleasedWorldTick=Request.LatestStartWorldTick;
-    TestTrue(TEXT("Inject standalone release row without Director event in disposable fixture"),
+    TestFalse(TEXT("Reject standalone release without the owning Director activation"),
         Store.UpsertContentUnlockState(Unwitnessed,Error));
-    TestFalse(TEXT("An unwitnessed row cannot grant authored map visibility"),
+    TestFalse(TEXT("Unreleased content cannot grant authored map visibility"),
         FOGWorldRegionManifest::HasCommittedFirstRelease(Store,Unwitnessed.ContentId,250,Error));
 
     TArray<FOGWorldEvent> CompositionAudit;

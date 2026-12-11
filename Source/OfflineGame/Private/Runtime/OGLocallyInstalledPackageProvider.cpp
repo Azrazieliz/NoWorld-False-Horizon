@@ -1222,7 +1222,10 @@ bool FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(IOGWorldStore& 
         const FString FullSaved=Normalize(FPaths::ProjectSavedDir());
         Package.StorageClass=FName((FPaths::IsUnderDirectory(Package.InstallUri,Root) ||
             FPaths::IsUnderDirectory(Package.InstallUri,FullSaved))?TEXT("local_hot"):TEXT("managed_external"));
-        if (!FOGPackageManagerService(Store).RegisterPackageWithDependencies(Package,Dependencies,Error)) return false;
+        const auto RecheckWorldClaims=[&](FString& Failure)
+        { return RequireUniqueWorldLocationClaims(Store,Root,Package.PackageId,Regions,Failure); };
+        if (!FOGPackageManagerService(Store).RegisterPackageWithDependencies(
+                Package,Dependencies,Found?&Previous:nullptr,Error,RecheckWorldClaims)) return false;
         // An interrupted repair or relocation remains recoverable through the
         // transitional receipt until the selected canonical URI is durable.
         // Narrow it only after successful registration; never delete the old
@@ -1419,7 +1422,10 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     }
     if (!WriteReceipt(ReceiptFilename,SerializeReceipt(Receipt),Error))
     { Files.DeleteDirectory(*PayloadDirectory,false,true); return false; }
-    if (!FOGPackageManagerService(Store).RegisterPackageWithDependencies(Package,Dependencies,Error))
+    const auto RecheckWorldClaims=[&](FString& Failure)
+    { return RequireUniqueWorldLocationClaims(Store,Root,Package.PackageId,Regions,Failure); };
+    if (!FOGPackageManagerService(Store).RegisterPackageWithDependencies(
+            Package,Dependencies,Found?&Previous:nullptr,Error,RecheckWorldClaims))
     {
         // Retain the verified candidate. A repair's transitional receipt
         // still authenticates the previous canonical URI; another revision's

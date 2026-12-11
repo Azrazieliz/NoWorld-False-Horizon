@@ -160,10 +160,17 @@ bool CopyDatabaseWithoutMigrating(
         return false;
     }
 
-    if (!bReplaceExistingDestination && Files.FileExists(*DestinationPath))
+    if (!bReplaceExistingDestination)
     {
-        OutError = TEXT("Pre-migration recovery path already exists; the previous copy was not replaced.");
-        return false;
+        for (const TCHAR* Suffix : {TEXT(""), TEXT("-wal"), TEXT("-shm"), TEXT("-journal")})
+        {
+            const FString ExistingPath = DestinationPath + Suffix;
+            if (Files.FileExists(*ExistingPath) || Files.DirectoryExists(*ExistingPath))
+            {
+                OutError = TEXT("Migration copy destination or SQLite sidecar already exists; existing files were preserved.");
+                return false;
+            }
+        }
     }
 
     sqlite3* SourceDatabase = nullptr;
@@ -492,8 +499,7 @@ bool FOGWorldBootstrap::PrepareWorld(
             *FDateTime::UtcNow().ToString(
                 TEXT("%Y%m%dT%H%M%S")),
             *FGuid::NewGuid()
-                .ToString(EGuidFormats::Digits)
-                .Left(8));
+                .ToString(EGuidFormats::Digits));
 
     OutResult.RecoveryDatabasePath =
         FPaths::Combine(
@@ -535,6 +541,24 @@ bool FOGWorldBootstrap::PrepareWorld(
         return false;
     }
 
+    int32 PreservedSchemaVersion = INDEX_NONE;
+    if (!ReadSchemaVersionWithoutMutation(OutResult.RecoveryDatabasePath, PreservedSchemaVersion, OutError) ||
+        PreservedSchemaVersion != OutResult.SourceSchemaVersion ||
+        !CheckpointSourceWithoutMigration(OutResult.RecoveryDatabasePath, OutError))
+    {
+        if (OutError.IsEmpty())
+            OutError = TEXT("The protected migration copy does not match the observed source schema.");
+        WriteMigrationReport(
+            OutResult.MigrationReportPath,
+            TEXT("recovery_verification_failed"),
+            AbsoluteDatabasePath,
+            WorkingPath,
+            OutResult,
+            OutError,
+            ReportError);
+        return false;
+    }
+
     WriteMigrationReport(
         OutResult.MigrationReportPath,
         TEXT("recovery_preserved"),
@@ -544,15 +568,11 @@ bool FOGWorldBootstrap::PrepareWorld(
         FString(),
         ReportError);
 
-    Files.Delete(*WorkingPath, false, true, true);
-    if (Files.Copy(
-            *WorkingPath,
-            *OutResult.RecoveryDatabasePath,
-            true,
-            true) != COPY_OK)
+    // Read through SQLite even though the archive is checkpointed. A raw
+    // main-file copy is not authority for any committed journal pages.
+    if (!CopyDatabaseWithoutMigrating(OutResult.RecoveryDatabasePath, WorkingPath, false, OutError))
     {
-        OutError =
-            TEXT("Failed to create migration working copy.");
+        OutError = FString::Printf(TEXT("Failed to create migration working copy: %s"), *OutError);
         WriteMigrationReport(
             OutResult.MigrationReportPath,
             TEXT("working_copy_failed"),

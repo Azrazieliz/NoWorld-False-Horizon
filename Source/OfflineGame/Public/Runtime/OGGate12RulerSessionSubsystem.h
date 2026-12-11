@@ -111,6 +111,7 @@ public:
 
     /** Real item instances only; browsing also works before selecting a copy. */
     bool ReadOwnedInventory(FOGOwnedInventorySnapshot& Out, FString& OutError);
+    bool ReadOwnedItemChronicle(const FOGEntityId& ItemId, TArray<FString>& Out, FString& Error);
     bool ReviewOwnedEquipment(const FOGContentId& SlotId, const FOGEntityId& ItemId,
         bool bUnequip, FOGOwnedEquipmentPreview& Out, FString& OutError);
     /** A committed command returns true even when OutError contains a later

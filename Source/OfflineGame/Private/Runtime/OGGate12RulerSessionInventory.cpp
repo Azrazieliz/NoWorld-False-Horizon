@@ -13,9 +13,68 @@
 #include "Characters/OGCharacterAppearanceComponent.h"
 #include "Runtime/OGCanonicalCharacterPresentation.h"
 #include "Templates/UnrealTemplate.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 namespace
 {
+FString PhysicalItemChronicleLabel(const FOGWorldEvent& Event,const FOGEntityId& ItemId)
+{
+    if (!Event.RelatedEntities.Contains(ItemId) && Event.PrimaryEntity!=ItemId) return FString();
+    const auto Type=Event.EventType;
+    if (Type!=TEXT("equipment_changed") && Type!=TEXT("equipment.transferred") &&
+        Type!=TEXT("inventory.storage_moved") && Type!=TEXT("object_action_applied") &&
+        Type!=TEXT("ecology.source_harvested") && Type!=TEXT("ecology.source_extracted")) return FString();
+    TSharedPtr<FJsonObject> Payload;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Payload) || !Payload)
+        return FString();
+    const FString Id=ItemId.ToString();
+    const auto Equals=[&](const TCHAR* Field)
+    {
+        FString Value;
+        return Payload->TryGetStringField(Field,Value) && Value==Id;
+    };
+    const auto Includes=[&](const TSharedPtr<FJsonObject>& Object,const TCHAR* Field)
+    {
+        const TArray<TSharedPtr<FJsonValue>>* Items=nullptr;
+        return Object->TryGetArrayField(Field,Items) && Items && Items->ContainsByPredicate([&](const auto& Value)
+        {
+            FString Text;
+            return Value.IsValid() && Value->TryGetString(Text) && Text==Id;
+        });
+    };
+    if (Type==TEXT("equipment_changed"))
+    {
+        FString Action;
+        if (!Payload->TryGetStringField(TEXT("action"),Action)) return FString();
+        if (Equals(TEXT("item_id")) && Action==TEXT("unequip")) return TEXT("Unequipped");
+        if (Equals(TEXT("item_id")) && Action==TEXT("equip")) return TEXT("Equipped");
+        if (Equals(TEXT("previous_item_id")) && Action==TEXT("equip")) return TEXT("Replaced in equipment slot");
+    }
+    else if (Type==TEXT("equipment.transferred") && Equals(TEXT("item_id"))) return TEXT("Changed owner");
+    else if (Type==TEXT("inventory.storage_moved") && Equals(TEXT("item_id"))) return TEXT("Moved between storage locations");
+    else if ((Type==TEXT("ecology.source_harvested") || Type==TEXT("ecology.source_extracted")) &&
+        Equals(TEXT("item_id"))) return TEXT("Collected from a World source");
+    else if (Type==TEXT("object_action_applied"))
+    {
+        if (Equals(TEXT("repaired_item_id"))) return TEXT("Repaired");
+        if (Equals(TEXT("enhanced_item_id"))) return TEXT("Enhanced");
+        if (Includes(Payload,TEXT("created_item_ids"))) return TEXT("Created by a committed action");
+        const TArray<TSharedPtr<FJsonValue>>* Changes=nullptr;
+        if (Payload->TryGetArrayField(TEXT("item_changes"),Changes) && Changes)
+            for (const auto& Change:*Changes)
+            {
+                if (!Change || Change->Type!=EJson::Object) continue;
+                const auto Row=Change->AsObject();
+                FString Disposition;
+                if (Row && Row->TryGetStringField(TEXT("disposition"),Disposition) &&
+                    Disposition==TEXT("transferred") && Includes(Row,TEXT("received_item_ids")))
+                    return TEXT("Transferred in a physical exchange");
+            }
+    }
+    return FString();
+}
 bool InventoryUnit(const FOGCombatUnitState& Unit, const FOGEntityId& Ruler,
     const TArray<FOGCharacterManifestationRecord>& Targets)
 {
@@ -189,6 +248,51 @@ bool UOGGate12RulerSessionSubsystem::ReadOwnedInventory(
     else if (OwnedInventoryBattleLocked(*Core, GetWorld(), BoundRulerId,
         Out.bHasTarget ? TArray<FOGCharacterManifestationRecord>{Out.Target} : TArray<FOGCharacterManifestationRecord>{}))
         Out.Availability = TEXT("Finish the active battle or action before changing equipment.");
+    return true;
+}
+
+bool UOGGate12RulerSessionSubsystem::ReadOwnedItemChronicle(const FOGEntityId& ItemId,
+    TArray<FString>& Out,FString& Error)
+{
+    Out.Reset();
+    UOGGameCoreSubsystem* Core=nullptr; IOGWorldStore* Store=nullptr;
+    if (!ResolveStore(Core,Store,Error) || !bRulerValidated || !BoundRulerId.IsValid() || !ItemId.IsValid()) return false;
+    bool Found=false;
+    FOGItemInstanceRecord Item;
+    if (!Store->TryReadItemInstance(ItemId,Found,Item,Error) || !Found || Item.ItemId!=ItemId) return false;
+    const int64 Tick=Core->GetCanonicalWorldTick();
+    if (Tick<0 || Item.CreatedWorldTick<0 || Item.CreatedWorldTick>Tick) return false;
+    if (Item.OwnerEntityId!=BoundRulerId)
+    {
+        FOGCharacterManifestationRecord Owner;
+        if (!Store->TryReadCharacterManifestation(Item.OwnerEntityId,Found,Owner,Error) || !Found ||
+            Owner.ManifestationId!=Item.OwnerEntityId || Owner.OwningRulerId!=BoundRulerId ||
+            Owner.AcquisitionWorldTick<0 || Owner.AcquisitionWorldTick>Tick) return false;
+    }
+    // This is a recent display slice, not a limit on canonical item history.
+    constexpr int32 RecentEntries=12;
+    TArray<FString> Rows;
+    FOGWorldEventCursor Cursor;
+    do
+    {
+        TArray<FOGWorldEvent> Events;
+        FOGWorldEventCursor Next;
+        if (!Store->ListWorldEventsPage(ItemId,NAME_None,false,64,Cursor,Events,Next,Error)) return false;
+        for (const auto& Event:Events)
+        {
+            if (!Event.EventId.IsValid() || Event.WorldTick<Item.CreatedWorldTick || Event.WorldTick>Tick) continue;
+            const auto Label=PhysicalItemChronicleLabel(Event,ItemId);
+            if (Label.IsEmpty()) continue;
+            Rows.Add(TEXT("World tick ")+LexToString(Event.WorldTick)+TEXT(" / ")+Label);
+            if (Rows.Num()>=RecentEntries) break;
+        }
+        if (Cursor.EventId.IsValid() && Next.EventId.IsValid() &&
+            (Next.WorldTick>Cursor.WorldTick ||
+             (Next.WorldTick==Cursor.WorldTick && Next.EventId.ToString()>=Cursor.EventId.ToString())))
+            return false;
+        Cursor=Next;
+    } while (Cursor.EventId.IsValid() && Rows.Num()<RecentEntries);
+    Out=MoveTemp(Rows);
     return true;
 }
 

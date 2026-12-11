@@ -19,3 +19,13 @@ class ConstitutionActiveVersionChronologyTests(unittest.TestCase):
         self.assertIn("AsOfWorldTick.IsSet() && Physical.bHasManifestation", cpp)
         self.assertLess(cpp.index("RequireObservableOwnedBody(Store,Physical.Manifestation"),
                         cpp.index("UOGSystemBindingComponent::ResolveCanonicalProfile("))
+
+    def test_native_receiver_prepares_the_same_exact_body_and_claims_as_refresh(self):
+        cpp = SOURCE.read_text(encoding="utf-8")
+        prepare = cpp.split("::PrepareDefinition_Implementation(", 1)[1]
+        prepare = prepare.split("::ActivateDefinition_Implementation(", 1)[0]
+        observe = prepare.index("Runtime->GetCanonicalWorldTick()")
+        body = prepare.index("RequireObservableOwnedBody(*Store,Physical.Manifestation,Tick,Error)")
+        evaluate = prepare.index("Evaluate(Physical,Projection,Error,&Observer,TOptional<int64>(Tick))")
+        publish = prepare.index("Prepared=Definition")
+        self.assertEqual(sorted([observe, body, evaluate, publish]), [observe, body, evaluate, publish])

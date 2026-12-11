@@ -108,6 +108,16 @@ bool FOGTurnBattle::NativeEffectActionDelay(const FOGCombatUnitState& Source,int
     { Error=TEXT("Effective action delay exceeds the current Turn representation."); return false; }
     return true;
 }
+bool FOGTurnBattle::IsNativeEffectExclusivelyOwned(const FOGNativeEffectDefinition& D,
+    const FOGNativeEffectInstance& I,const FOGEntityId& Owner)
+{
+    if (!Owner.IsValid() || I.Stacks<=0) return false;
+    if (!D.HasMergedSourceStacks()) return I.SourceUnitId==Owner;
+    if (I.LegacyUnattributedStacks!=0 || I.StackContributions.IsEmpty()) return false;
+    return !I.StackContributions.ContainsByPredicate([&](const auto& Contribution)
+    { return Contribution.SourceUnitId!=Owner; });
+}
+
 bool FOGTurnBattle::HasNativeEffect(const FOGEntityId& UnitId,const FOGContentId& Id,bool Family) const
 {
     const auto* Unit=FindUnit(UnitId); if (!Unit) return false;
@@ -343,18 +353,9 @@ bool FOGTurnBattle::ExecuteNativeEffects(const FOGResolvedCombatAction& Action,b
                         (Op.MaximumDispelPotencyTier>=0 && D->Effect.PotencyTier>Op.MaximumDispelPotencyTier) ||
                         (!Op.AllowedDispelMechanics.IsEmpty() && !Op.AllowedDispelMechanics.Contains(D->Mechanic)) ||
                         FOGRulePriority::Compare(Op.RemovalPriority,D->Effect.RulePriority)<0) continue;
-                    if (Op.bOnlyOwnSource)
-                    {
-                        if (D->HasMergedSourceStacks())
-                        {
-                            // Whole-instance dispel cannot delete someone else's
-                            // stacks or guess a policy for partial mixed removal.
-                            if (I.LegacyUnattributedStacks!=0 || I.StackContributions.IsEmpty() ||
-                                I.StackContributions.ContainsByPredicate([&](const auto& Contribution)
-                                { return Contribution.SourceUnitId!=Action.SourceUnitId; })) continue;
-                        }
-                        else if (I.SourceUnitId!=Action.SourceUnitId) continue;
-                    }
+                    // An exclusive claim cannot borrow someone's stacks
+                    // or guess the source of a legacy aggregate.
+                    if (Op.bOnlyOwnSource && !IsNativeEffectExclusivelyOwned(*D,I,Action.SourceUnitId)) continue;
                     Eligible.Add(I.InstanceId);
                 }
                 // Chance applies to the authored operation on this target,

@@ -18,7 +18,7 @@ class ExternalPackageDependencyWriterTests(unittest.TestCase):
         self.assertLess(setter.index("IsExternalInstallation(Owner)"),setter.index("Store.UpsertPackageDependency"))
         self.assertIn("Store.RollbackTransaction",setter)
         provider=(SOURCE/"Private/Runtime/OGLocallyInstalledPackageProvider.cpp").read_text()
-        self.assertEqual(provider.count(".RegisterPackageWithDependencies(Package,Dependencies,Error)"),2)
+        self.assertEqual(provider.count("Package,Dependencies,Found?&Previous:nullptr,Error,RecheckWorldClaims"),2)
         self.assertIn("VerifyTrustedDependencies(Store,P,E,true)",provider)
 
 

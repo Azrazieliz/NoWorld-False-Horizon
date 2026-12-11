@@ -67,6 +67,37 @@ TStrongObjectPtr<UOGCharacterConstitutionDefinition> Definition()
 }
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCanonicalConstitutionClassChronologyTest,
+    "OfflineGame.Foundation.Character.Constitution.RecognizedClassAndExpressionChronology",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGCanonicalConstitutionClassChronologyTest::RunTest(const FString&)
+{
+    auto D=Definition();
+    auto Mastery=Claim(TEXT("test:class.mastery"),TEXT("Test.ClassMastery"));
+    Mastery.Conditions.Add(Source(EOGConstitutionConditionKind::Class,TEXT("test:class.body")));
+    D->Claims.Add(Mastery);
+    auto Expression=Claim(TEXT("test:class.expression"),TEXT("Test.ClassExpression"));
+    auto Required=Mastery.Conditions[0];
+    Required.State=TEXT("expressible");
+    Expression.Conditions.Add(Required);
+    D->Claims.Add(Expression);
+    FOGFoundationCharacterPhysicalProjection Body;
+    Body.Context.EntityId=FOGEntityId::NewId(); Body.EntityStateJson=TEXT("{}");
+    FOGEntityClassRecord Class;
+    Class.OwnerEntityId=Body.Context.EntityId; Class.ClassId=Required.Id;
+    Class.RecognizedWorldTick=2; Class.UpdatedWorldTick=4;
+    Body.Classes.Add(Class);
+    FOGCharacterConstitutionProjection Result; FString Error;
+    if (!D->Evaluate(Body,Result,Error,nullptr,TOptional<int64>(1))) return false;
+    TestFalse(TEXT("Future recognition does not grant anything"),Result.Capabilities.Contains(TEXT("Test.ClassMastery")));
+    TestFalse(TEXT("Existing mastery does not prove a future current expression"),
+        D->Evaluate(Body,Result,Error,nullptr,TOptional<int64>(3)));
+    if (!D->Evaluate(Body,Result,Error,nullptr,TOptional<int64>(4))) return false;
+    TestTrue(TEXT("At the exact expression tick both authored capabilities qualify"),
+        Result.Capabilities.Contains(TEXT("Test.ClassMastery")) && Result.Capabilities.Contains(TEXT("Test.ClassExpression")));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCanonicalConstitutionCausalTest,
     "OfflineGame.Foundation.Character.Constitution.CanonicalCausalAnatomyAndCapabilities",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)

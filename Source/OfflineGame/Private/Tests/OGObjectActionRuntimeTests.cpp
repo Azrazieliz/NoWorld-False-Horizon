@@ -265,6 +265,42 @@ bool FOGObjectActionExchangeTest::RunTest(const FString&)
     TestFalse(TEXT("Publication retry does not reopen exhausted offer"),Review.bCanApply);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGObjectTradeSplitProofTest,
+    "OfflineGame.Objects.Exchange.ReplayProvesTheExactSplitSource",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGObjectTradeSplitProofTest::RunTest(const FString&)
+{
+    FObjectActionFixture F; if (!F.Open()) return false;
+    FOGInventoryContainerRecord Container;
+    Container.ContainerId=FOGEntityId::NewId(); Container.OwnerEntityId=F.Merchant;
+    Container.ContainerTypeId=ObjectTestId(TEXT("trade_stock"));
+    FOGContainerContentRecord Placement;
+    Placement.ContainerId=Container.ContainerId; Placement.ItemId=F.Stock; Placement.Amount=2;
+    if (!F.Store.UpsertInventoryContainer(Container,0,F.Error) ||
+        !F.Store.UpsertContainerContent(Placement,F.Error)) return false;
+    FOGObjectActionService Service(F.Store);
+    FOGObjectActionContext Context; Context.RulerId=F.Ruler; Context.CounterpartyId=F.Merchant;
+    if (!Service.PublishOffer(*F.Trade,F.Merchant,F.Ruler,1,0,-1,FOGEntityId::NewId(),1,F.Error)) return false;
+    FOGObjectActionPreview Review;
+    if (!Service.Preview(*F.Trade,Context,1,Review,F.Error) || !Review.bCanApply) return false;
+    const auto Request=FOGEntityId::NewId();
+    bool Already=false; TArray<FOGEntityId> Created;
+    if (!Service.Apply(*F.Trade,Review,Request,1,Already,Created,F.Error)) return false;
+    if (!TestTrue(TEXT("Real split delivery replays without another payment"),
+        Service.Apply(*F.Trade,Review,Request,2,Already,Created,F.Error) && Already)) return false;
+    TArray<FOGItemInstanceRecord> Received;
+    if (!F.Store.ListItemInstancesByOwner(F.Ruler,Received,F.Error)) return false;
+    auto* Split=Received.FindByPredicate([&](const auto& Item)
+        {return Item.DefinitionId==F.Product->DefinitionId && Item.ItemId!=F.Stock;});
+    if (!Split) return false;
+    // Simulate recovery with a split bound to a different source. An ID in
+    // the receipt's related rows cannot by itself prove actual delivery.
+    Split->HistoryStateJson.ReplaceInline(*F.Stock.ToString(),*F.Ingredient.ToString());
+    if (!F.Store.UpsertItemInstance(*Split,2,F.Error)) return false;
+    TestFalse(TEXT("Replay refuses a retained unit whose original source does not match"),
+        Service.Apply(*F.Trade,Review,Request,2,Already,Created,F.Error));
+    return TestEqual(TEXT("Rejected replay never charges again"),F.Balance(F.Ruler),static_cast<int64>(17));
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGMerchantRestockPhysicalUnitsTest,
     "OfflineGame.Objects.MerchantRestock.PhysicalUnitCapacityAndConservation",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)

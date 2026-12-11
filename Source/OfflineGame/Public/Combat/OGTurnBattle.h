@@ -383,7 +383,8 @@ private:
         const FOGLargeNumber& Amount,const FOGContentId& SkillId,FString& OutError,bool bPeriodicContribution=false,
         FOGLargeNumber* OutExactHpLoss=nullptr);
     bool ApplyHealingMutating(const FOGEntityId& SourceUnitId,const FOGEntityId& TargetUnitId,
-        const FOGLargeNumber& Amount,const FOGContentId& SkillId,FString& OutError);
+        const FOGLargeNumber& Amount,const FOGContentId& SkillId,FString& OutError,
+        const FOGLargeNumber* AuthoredRestorationLimit=nullptr,FOGLargeNumber* OutExactHpRestored=nullptr);
     bool ChangePresenceMutating(const FOGEntityId& UnitId,EOGCombatPresence NewPresence,FString& OutError);
     friend class UOGGameCoreSubsystem;
     bool ApplyRulerCommand(const FOGEntityId& Ruler, const UOGRulerTurnCommand& Definition,
@@ -445,6 +446,8 @@ private:
         TMap<FString,int32>* RootActivations=nullptr);
     void RecordNativeCompletedSkill(const FOGResolvedCombatAction& Action,int64 Sequence);
     TMap<FOGContentId,FOGNativeEffectDefinition> NativeEffectDefinitions;
+    static bool IsNativeEffectExclusivelyOwned(const FOGNativeEffectDefinition& Definition,
+        const FOGNativeEffectInstance& Effect,const FOGEntityId& Owner);
     bool ExecuteNativeEffects(const FOGResolvedCombatAction& Action,bool BeforePackets,FOGDeterministicRng& Rng,FString& Error,uint8 Scope=0);
     bool ApplyNativeEffect(const FOGNativeEffectDefinition& Definition,const FOGNativeAbilityEffectOperation& Operation,
         const FOGResolvedCombatAction& Action,const FOGEntityId& TargetId,int32 OperationIndex,FString& Error);

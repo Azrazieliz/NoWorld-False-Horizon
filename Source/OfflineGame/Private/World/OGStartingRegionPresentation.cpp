@@ -8505,11 +8505,15 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                 FPaths::Combine(
                     FPaths::ProjectSavedDir(),
                     TEXT("OfflineGame"));
+#if PLATFORM_ANDROID
+            const FString ImportedBackupPath = PickedImportPath;
+#else
             const FString ImportedBackupPath =
                 FPaths::Combine(
                     Base,
                     TEXT("Import"),
                     TEXT("selected_import.db"));
+#endif
 
             FString TransferDetail;
             const FName TransferState =
@@ -8583,7 +8587,7 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                     ? TEXT("Confirm restore selected import")
                     : TEXT("Validate and restore selected import"),
                 FName(TEXT("OG.Recovery.RestorePickedImport")),
-                TransferState == FName(TEXT("imported")) &&
+                TransferState == FName(TEXT("imported")) && !ImportedBackupPath.IsEmpty() &&
                     IFileManager::Get().FileExists(
                         *ImportedBackupPath));
 

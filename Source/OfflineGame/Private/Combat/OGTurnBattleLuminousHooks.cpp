@@ -36,6 +36,18 @@ void FOGTurnBattle::ApplyLuminousBeforeSchedule(const FOGResolvedCombatAction& A
            LegacyLuminousState().LuminousBaseStates.Find(Source.UnitEntityId))
         if(S->bAttunementActive && !S->bDayAttunement)
             AuthoredDelay=FMath::Max<int64>(1,(AuthoredDelay/10800)*10000+(AuthoredDelay%10800)*10000/10800);
+    // Alter v1 Martyr Crown supplies +12% SPD on the actual owner clock.
+    // The prospective A3 deadline is published only on successful cast:
+    // failed admission/execution discards this same detached candidate.
+    if (Source.SkillSet.ActiveSkills.Contains(FOGContentId(TEXT("combat:luminous_valentine.alter.active_1"))))
+    {
+        const auto* Alter=LegacyLuminousState().LuminousAlterStates.Find(Source.UnitEntityId);
+        const bool bCastingCrown=Action.SkillId==FOGContentId(TEXT("combat:luminous_valentine.alter.active_3"));
+        const bool bActiveCrown=Alter && Alter->OwnerActions>=0 && Alter->OwnerActions<MAX_int64 &&
+            Alter->OwnerActions+1<=Alter->MartyrStanceExpires;
+        if (bCastingCrown || bActiveCrown)
+            AuthoredDelay=FMath::Max<int64>(1,(AuthoredDelay/11200)*10000+(AuthoredDelay%11200)*10000/11200);
+    }
     if(Action.SkillId==FOGContentId(
             TEXT("combat:luminous_valentine.base.skill.scarlet_cadence")))
         if(FLuminousBaseBattleRuntime* S=
@@ -158,6 +170,13 @@ void FOGTurnBattle::ApplyLuminousOffensiveModifiers(const FOGEntityId& Source,FO
 
 void FOGTurnBattle::ResolveLuminousDefeat(const FOGEntityId& Target)
 {
+    // Overdraw is tied to actual defeat even when a lawful revival later
+    // returns this body. Don't clear unrelated owner resources or buffs.
+    if (auto* Alter=LegacyLuminousState().LuminousAlterStates.Find(Target))
+    {
+        Alter->MartyrStanceExpires=INDEX_NONE;
+        Alter->bMartyrNextFinisherPending=false;
+    }
     TryResolveApprovedLuminousBaseRevival(Target);
     TryResolveApprovedLuminousAllyCovenant(Target);
     TryResolveApprovedLuminousAlterRevival(Target);

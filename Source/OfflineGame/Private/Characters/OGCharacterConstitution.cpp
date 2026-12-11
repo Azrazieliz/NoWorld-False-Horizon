@@ -134,8 +134,22 @@ bool ConditionMatches(const FOGConstitutionCondition& C,const FOGFoundationChara
                 F.MaturityBps>=C.MinimumMaturityBps && F.CompletenessBps>=C.MinimumCompletenessBps &&
                 F.ExpressionWeightBps>=C.MinimumExpressionBps; }); break;
     case EOGConstitutionConditionKind::Class:
-        Match=P.Classes.ContainsByPredicate([&](const auto& R){ return R.ClassId==C.Id &&
-            (C.State.IsNone() || R.CurrentExpressionState==C.State); }); break;
+        if (const auto* Class=P.Classes.FindByPredicate([&](const auto& R){return R.ClassId==C.Id;}))
+        {
+            if (AsOfWorldTick.IsSet())
+            {
+                const int64 Tick=AsOfWorldTick.GetValue();
+                if (Class->RecognizedWorldTick<0 || Class->UpdatedWorldTick<Class->RecognizedWorldTick)
+                    return Fail(Error,TEXT("Canonical Class observation clocks are invalid."));
+                if (Class->RecognizedWorldTick>Tick) break;
+                // Recognition is durable. A particular current expression,
+                // unlike mastery itself, cannot be projected backwards.
+                if (!C.State.IsNone() && Class->UpdatedWorldTick>Tick)
+                    return Fail(Error,TEXT("Current Class expression cannot establish earlier physical capability."));
+            }
+            Match=C.State.IsNone() || Class->CurrentExpressionState==C.State;
+        }
+        break;
     case EOGConstitutionConditionKind::Skill:
         if (const auto* Skill=P.Skills.FindByPredicate([&](const auto& R){return R.SkillId==C.Id;}))
         {
@@ -426,7 +440,9 @@ bool UOGCharacterConstitutionReceiver::PrepareDefinition_Implementation(UDataAss
     if (Tick<0) return Fail(Error,TEXT("Native constitution preparation requires a canonical World tick."));
     const auto Observer=ObserveSkillAt(*Store,Tick);
     if (!FOGFoundationCharacterRuntime(*Store).ProjectPhysicalState(Selected,Physical,Error) ||
-        Physical.EntityKind!=Context.EntityKind || !Definition->Evaluate(Physical,Projection,Error,&Observer)) return false;
+        Physical.EntityKind!=Context.EntityKind ||
+        (Physical.bHasManifestation && !RequireObservableOwnedBody(*Store,Physical.Manifestation,Tick,Error)) ||
+        !Definition->Evaluate(Physical,Projection,Error,&Observer,TOptional<int64>(Tick))) return false;
     Prepared=Definition; Core=Runtime; bTraversalExpected=Components.Num()==1;
     Traversal=bTraversalExpected?Components[0]:nullptr;
     BoundContext=Context; Cached=MoveTemp(Projection); bHasCache=false; return true;

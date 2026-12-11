@@ -17,7 +17,7 @@ class ExternalInstalledRecordReplaceOwnerTests(unittest.TestCase):
         self.assertIn("MayInvalidateActivation(Prior,false,OutError)",guard)
         self.assertIn("RegisterPackageInternal(Package,true,Error)",internal)
         provider=(SOURCE/"OGLocallyInstalledPackageProvider.cpp").read_text()
-        self.assertEqual(provider.count(".RegisterPackageWithDependencies(Package,Dependencies,Error)"),2)
+        self.assertEqual(provider.count("Package,Dependencies,Found?&Previous:nullptr,Error,RecheckWorldClaims"),2)
 
 
 if __name__ == "__main__":

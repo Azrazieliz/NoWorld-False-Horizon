@@ -93,7 +93,8 @@ bool FOGPackageManagerService::RegisterPackageInternal(
 }
 
 bool FOGPackageManagerService::RegisterPackageWithDependencies(const FOGContentPackageRecord& Package,
-    const TArray<FOGPackageDependencyRecord>& Dependencies,FString& Error)
+    const TArray<FOGPackageDependencyRecord>& Dependencies,
+    const FOGContentPackageRecord* ExpectedPrior,FString& Error,TFunctionRef<bool(FString&)> RecheckWorldClaims)
 {
     Error.Reset();
     if (!IsExternalInstallation(Package))
@@ -113,6 +114,18 @@ bool FOGPackageManagerService::RegisterPackageWithDependencies(const FOGContentP
         if (!Store.RollbackTransaction(Failure)) Error+=TEXT(" Dependency replacement rollback failed: ")+Failure;
         return false;
     };
+    FOGContentPackageRecord Current;
+    bool bFound=false;
+    if (!Store.TryReadContentPackageRecord(Package.PackageId,bFound,Current,Error)) return Rollback();
+    // Native receipt/compatibility decisions were taken against the prior
+    // canonical row before hashing/copying. The write lock must still protect
+    // exactly that source (or its explicit absence) before replacing anything.
+    if (bFound!=(ExpectedPrior!=nullptr) || (ExpectedPrior && !MatchesStorageSource(*ExpectedPrior,Current)))
+    { Error=TEXT("Canonical package changed during verified native installation or recovery."); return Rollback(); }
+    // Two different package IDs can race for a canonical location without
+    // changing the reviewed prior for either ID. Recheck authenticated
+    // competing declarations while this same canonical write lock is held.
+    if (!RecheckWorldClaims(Error)) return Rollback();
     if (!RegisterPackageInternal(Package,true,Error) ||
         !Store.ClearPackageDependencies(Package.PackageId,Error)) return Rollback();
     for (const auto& Edge:Dependencies)

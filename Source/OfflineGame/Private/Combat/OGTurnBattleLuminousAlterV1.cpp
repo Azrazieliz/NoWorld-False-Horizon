@@ -216,26 +216,22 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
         if(Current<=Own.DeathPriceExpiresOwnerAction)
             Heal=FOGLargeNumber::ScaleByBasisPoints(Heal,7000);
         if(Heal.IsZero())return true;
-        const FOGLargeNumber BeforeHeal=Source.CurrentHp;
-        if(!ApplyHealingMutating(Source.UnitEntityId,Source.UnitEntityId,
-                        Heal,Action.SkillId,OutError))return false;
         FOGLargeNumber Actual;
-        if (!FOGLargeNumber::TrySubtract(Source.CurrentHp,BeforeHeal,Actual) ||
-            (Actual.GetSign()>0 && !FOGLargeNumber::TryAccumulate(ActualSiphonRestored,Actual,ActualSiphonRestored)))
+        if(!ApplyHealingMutating(Source.UnitEntityId,Source.UnitEntityId,
+                        Heal,Action.SkillId,OutError,&Remaining,&Actual))return false;
+        if (Actual.GetSign()>0 && !FOGLargeNumber::TryAccumulate(ActualSiphonRestored,Actual,ActualSiphonRestored))
         { OutError=TEXT("Invalid exact siphon restoration."); return false; }
         return true;
     };
 
     // P4 Pursuit must be based on an actual final HP hit, not projected
     // damage, a shield interaction or another Manifestation's kill.
-    auto RegisterPursuitOnDefeat=[&](const FOGEntityId& Victim,const FOGLargeNumber& Actual)->void
+    auto RegisterPursuitOnDefeat=[&](const FOGEntityId& Victim,const FOGLargeNumber& Actual,bool bHadOwnedBleed)->void
     {
         const FOGCombatUnitState* Defeated=FindUnit(Victim);
         if(!Defeated || Defeated->IsAlive() ||
            Own.LastPursuitOwnerAction==Current ||
-           Own.SeveringWounds.FindRef(Victim)<=0 ||
-           Own.WoundExpiryOwnerAction.FindRef(Victim)<Current ||
-           Actual.GetSign()<=0)
+           !bHadOwnedBleed || Actual.GetSign()<=0)
             return;
         Own.LastPursuitOwnerAction=Current;
         Own.bPursuitDelayPending=true;
@@ -262,9 +258,9 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
         {
             FOGLargeNumber Actual;
             if(!ApplyDamageMutating(Source.UnitEntityId,T->UnitEntityId,
-                Tick,Action.SkillId,OutError,false,&Actual))return false;
+                Tick,Action.SkillId,OutError,true,&Actual))return false;
             if(Actual.IsZero())continue;
-            RegisterPursuitOnDefeat(T->UnitEntityId,Actual);
+            RegisterPursuitOnDefeat(T->UnitEntityId,Actual,true);
             Own.RedTithe=FMath::Min(100,Own.RedTithe+5);
             // 9% Wound Siphon uses the SAME allowance as direct damage.
             const FOGLargeNumber Heal=FOGLargeNumber::ScaleByBasisPoints(
@@ -338,12 +334,23 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
         const FOGDamageResolution D=FOGCombatMath::ResolveDamage(
             Req,Attacker,GetNativeEffectiveStats(T->UnitEntityId),Rng,StrikeRates);
         if(D.TotalDamage.IsZero())return true;
+        // A genuine defeating packet can clear an active Bleed before the
+        // next read; capture only proven source ownership at this contact.
+        const auto& BleedFamily=LegacyLuminousState().AcceptedBleedFamilyId;
+        const bool bHadOwnedBleed=(Own.SeveringWounds.FindRef(Id)>0 &&
+            Own.WoundExpiryOwnerAction.FindRef(Id)>=Current) ||
+            (BleedFamily.IsValid() && T->NativeEffects.ContainsByPredicate([&](const auto& I)
+            {
+                const auto* D=NativeEffectDefinitions.Find(I.EffectId);
+                return D && D->Mechanic==EOGNativeEffectMechanic::PeriodicDamage && D->MatchesSynergyFamily(BleedFamily) &&
+                    IsNativeEffectExclusivelyOwned(*D,I,Source.UnitEntityId);
+            }));
         FOGLargeNumber Actual;
         if(!ApplyDamageMutating(Source.UnitEntityId,Id,D.TotalDamage,
                         Action.SkillId,OutError,false,&Actual))return false;
         if (HitLoss) *HitLoss=Actual;
         if(!Actual.IsZero())
-            RegisterPursuitOnDefeat(Id,Actual);
+            RegisterPursuitOnDefeat(Id,Actual,bHadOwnedBleed);
         if(!Actual.IsZero()&&Eligible.Contains(Id))
         {
             if(bSeal)

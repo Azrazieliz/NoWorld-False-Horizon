@@ -52,7 +52,8 @@ private:
     friend class FOGLocallyInstalledPackageProvider;
     /** Replace the installed revision and its complete trusted dependency declaration atomically. */
     bool RegisterPackageWithDependencies(const FOGContentPackageRecord& Package,
-        const TArray<FOGPackageDependencyRecord>& Dependencies,FString& OutError);
+        const TArray<FOGPackageDependencyRecord>& Dependencies,const FOGContentPackageRecord* ExpectedPrior,
+        FString& OutError,TFunctionRef<bool(FString&)> RecheckWorldClaims);
 
 
     /** Commit only the exact record verified by the native host, inside its outer transaction. */

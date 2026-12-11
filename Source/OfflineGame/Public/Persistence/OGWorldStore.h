@@ -226,7 +226,8 @@ public:
     virtual bool ListWorldDirectorSchedulesByContent(
         const FOGContentId&, TArray<FOGWorldDirectorScheduleRecord>&, FString&) const = 0;
     virtual bool UpsertContentUnlockState(
-        const FOGContentUnlockStateRecord&, FString&) = 0;
+        const FOGContentUnlockStateRecord&, FString&,
+        const FOGDirectorLifecycleWriteAuthority* ReleaseAuthority = nullptr) = 0;
     virtual bool TryReadContentUnlockState(
         const FOGContentId&, bool&, FOGContentUnlockStateRecord&, FString&) const = 0;
     virtual bool UpsertOfflineSimulationState(

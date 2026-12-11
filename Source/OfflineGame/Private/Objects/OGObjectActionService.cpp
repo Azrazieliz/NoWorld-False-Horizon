@@ -31,7 +31,8 @@ FString Write(const TSharedRef<FJsonObject>& J)
 { FString S; FJsonSerializer::Serialize(J,TJsonWriterFactory<>::Create(&S)); return S; }
 bool Integer(const TSharedPtr<FJsonObject>& J,const TCHAR* Name,int64& Out)
 { FString S; return J && J->TryGetStringField(Name,S) && LexTryParseString(Out,*S) && LexToString(Out)==S; }
-bool CheckPhysicalChangeReceipt(const FOGWorldEvent& Event, const TSharedPtr<FJsonObject>& Receipt, FString& Error)
+bool CheckPhysicalChangeReceipt(IOGWorldStore& Store, const FOGWorldEvent& Event,
+    const TSharedPtr<FJsonObject>& Receipt, FString& Error)
 {
     // Previously shipped receipts may name split units only in the payload.
     if (!Receipt->HasField(TEXT("physical_change_receipt"))) return true;
@@ -68,6 +69,22 @@ bool CheckPhysicalChangeReceipt(const FOGWorldEvent& Event, const TSharedPtr<FJs
         {
             FString Text; FOGEntityId Id;
             if (!Unit || !Unit->TryGetString(Text) || !Link(Text,Id) || Delivered.Contains(Id)) return Fail();
+            bool Exists=false;
+            FOGItemInstanceRecord Physical;
+            if (!Store.TryReadItemInstance(Id,Exists,Physical,Error)) return false;
+            if (!Exists || Physical.ItemId!=Id || Physical.CreatedWorldTick<0 ||
+                Physical.CreatedWorldTick>Event.WorldTick) return Fail();
+            if (Id!=SourceId)
+            {
+                // In a split the new unit retains its original source and
+                // action. Later movement/evolution is not evidence against it.
+                TSharedPtr<FJsonObject> History;
+                FString Origin,SplitEvent;
+                if (Physical.CreatedWorldTick!=Event.WorldTick || !Object(Physical.HistoryStateJson,History) ||
+                    !History->TryGetStringField(TEXT("split_from_item_id"),Origin) || Origin!=SourceId.ToString() ||
+                    !History->TryGetStringField(TEXT("split_event_id"),SplitEvent) || SplitEvent!=Event.EventId.ToString())
+                    return Fail();
+            }
             Delivered.Add(Id);
         }
     }
@@ -651,7 +668,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
               Practitioner!=Reviewed.Context.PracticingManifestationId.ToString())) ||
             (!Receipt->HasField(TEXT("practicing_manifestation_id")) && Reviewed.Context.PracticingManifestationId.IsValid()))
         { Error=TEXT("Request ID belongs to a different practicing character."); return Fail(); }
-        if (!CheckPhysicalChangeReceipt(Previous,Receipt,Error)) return Fail();
+        if (!CheckPhysicalChangeReceipt(Store,Previous,Receipt,Error)) return Fail();
         const TArray<TSharedPtr<FJsonValue>>* Ids=nullptr;
         if (!Receipt->TryGetArrayField(TEXT("created_item_ids"),Ids)) { Error=TEXT("Stored object receipt is incomplete."); return Fail(); }
         int32 Ordinal=0;

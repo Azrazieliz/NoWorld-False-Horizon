@@ -570,7 +570,8 @@ bool FOGSQLiteWorldStore::ListWorldDirectorSchedulesByContent(
 
 bool FOGSQLiteWorldStore::UpsertContentUnlockState(
     const FOGContentUnlockStateRecord& Unlock,
-    FString& OutError)
+    FString& OutError,
+    const FOGDirectorLifecycleWriteAuthority* ReleaseAuthority)
 {
     OutError.Reset();
 
@@ -600,7 +601,7 @@ bool FOGSQLiteWorldStore::UpsertContentUnlockState(
         "(?2 = 'released' AND typeof(?3) = 'integer' AND typeof(?4) = 'integer' "
         "AND ?3 >= 0 AND ?4 >= ?3 "
         "AND EXISTS(SELECT 1 FROM content_unlock_state AS prior WHERE prior.content_id = ?1 "
-        "AND lower(prior.state) IN ('eligible','released'))) "
+        "AND (lower(prior.state) = 'released' OR (?6 = 1 AND lower(prior.state) = 'eligible')))) "
         "ON CONFLICT(content_id) DO UPDATE SET "
         "state = excluded.state, "
         "eligible_world_tick = COALESCE(content_unlock_state.eligible_world_tick, excluded.eligible_world_tick), "
@@ -652,6 +653,7 @@ bool FOGSQLiteWorldStore::UpsertContentUnlockState(
             Unlock.StateJson.IsEmpty()
                 ? TEXT("{}")
                 : Unlock.StateJson) &&
+        sqlite3_bind_int(Statement, 6, ReleaseAuthority && IsWriteTransactionActive() ? 1 : 0) == SQLITE_OK &&
         sqlite3_step(Statement) ==
             SQLITE_DONE;
 
