@@ -1,5 +1,6 @@
 #include "OGLegacyLuminousCombatState.h"
 #include "Combat/OGLuminousAlterV1Projection.h"
+#include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGCombatMath.h"
 #include "Random/OGDeterministicRng.h"
 #include "Serialization/JsonReader.h"
@@ -53,11 +54,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
     const bool bUlt=Action.SkillId==Ultimate;
     const bool bField=Action.SkillId==Approved.WorldFantasmId;
     if(!bA1&&!bA2&&!bA3&&!bUlt&&!bField)return true;
-    if(Source.SkillSet.ActiveSkills.Num()!=3 ||
-       Source.SkillSet.PassiveSkills.Num()!=6 ||
-       Source.SkillSet.UltimateSkill!=Ultimate ||
-       !Source.SkillSet.ActiveSkills.Contains(A2) ||
-       !Source.SkillSet.ActiveSkills.Contains(A3))
+    if(!FOGNativeCombatMechanisms::ContainsKit(Source.SkillSet,Approved.Skills))
     {
         OutError=TEXT("Exact approved Alter v1 combat kit not present in source unit.");
         return false;

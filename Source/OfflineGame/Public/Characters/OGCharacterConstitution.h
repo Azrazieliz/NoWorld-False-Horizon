@@ -14,7 +14,8 @@ UENUM(BlueprintType)
 enum class EOGConstitutionConditionKind : uint8
 {
     Identity, Version, Factor, Class, Skill, Form, Equipment, EffectiveRank,
-    RouteNode, Transcendence, WorldFantasm, WorldManifestation, EntityState, InjurySeverity, GrandMandate
+    RouteNode, Transcendence, WorldFantasm, WorldManifestation, EntityState, InjurySeverity, GrandMandate,
+    EquipmentAffinity, EquipmentProficiency
 };
 
 USTRUCT(BlueprintType)
@@ -38,6 +39,9 @@ struct OFFLINEGAME_API FOGConstitutionCondition
     /** Explicit interval for the existing injury severity record only. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumInjuryBps=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumInjuryBps=10000;
+    /** Authored affinity/proficiency threshold; no universal statistical multiplier. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 MinimumDevelopmentValue=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId DevelopmentStageId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bNegate=false;
 };
 
@@ -127,6 +131,7 @@ public:
 private:
     friend class UOGGameCoreSubsystem;
     friend class FOGStrategicRuleExecution;
+    friend class FOGCharacterAdvancementService;
     friend class FOGFoundationWorldSimulationRuntime;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FOGCommittedConstitutionWithoutActorTest;

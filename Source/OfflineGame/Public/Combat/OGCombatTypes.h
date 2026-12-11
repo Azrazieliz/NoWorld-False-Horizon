@@ -95,6 +95,10 @@ struct OFFLINEGAME_API FOGCombatUnitState
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FOGContentId IdentityId;
 
+    /** Canonical admission proof for compact learned/equipment kit integrations.
+     * Captured by GameCore, retained by its existing encounter checkpoint. */
+    UPROPERTY() FString EffectiveKitAuthorityJson;
+
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     int32 TeamIndex = 0;
 

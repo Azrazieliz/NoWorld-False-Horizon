@@ -8,11 +8,13 @@ bool OGNativePassivePredicates::IsSupported(FName Name)
 {
     return Name==TEXT("owner_is_source") || Name==TEXT("owner_is_target") ||
         Name==TEXT("source_is_enemy") || Name==TEXT("target_is_enemy") ||
+        Name==TEXT("source_is_ally") || Name==TEXT("target_is_ally") ||
         Name==TEXT("owner_hp_at_most_bps") || Name==TEXT("owner_hp_at_least_bps") ||
         Name==TEXT("skill_is") || Name==TEXT("owner_in_reserve") ||
         Name==TEXT("owner_has_effect") || Name==TEXT("owner_has_effect_family") ||
         Name==TEXT("source_has_effect") || Name==TEXT("target_has_effect") ||
-        Name==TEXT("team_identity_count_at_least");
+        Name==TEXT("team_identity_count_at_least") ||
+        Name==TEXT("owner_resource_at_least") || Name==TEXT("owner_resource_at_most");
 }
 bool FOGNativePassiveSpecification::MatchesSource(const FOGCombatUnitState& Unit) const
 {
@@ -37,7 +39,8 @@ bool FOGNativePassiveSpecification::Validate(FString& Error) const
             T.EventType==TEXT("OnDamageDealt") || T.EventType==TEXT("OnDamageReceived") ||
             T.EventType==TEXT("OnHealingApplied") || T.EventType==TEXT("OnActionResolved") || T.EventType==TEXT("OnOwnerActionEnd") ||
             T.EventType==TEXT("OnEffectApplied") || T.EventType==TEXT("OnEffectRemoved") ||
-            T.EventType==TEXT("OnEffectTicked") || T.EventType==TEXT("OnEffectResisted");
+            T.EventType==TEXT("OnEffectTicked") || T.EventType==TEXT("OnEffectResisted") ||
+            T.EventType==TEXT("OnResourceChanged") || T.EventType==TEXT("OnRuleResolved");
         if (!T.TriggerId.IsValid() || T.TriggerId.Value.StartsWith(TEXT("diagnostic:")) || Ids.Contains(T.TriggerId) || !Event || T.ActionIds.IsEmpty() ||
             Rule.MaximumActivationsPerRoot<1 || Rule.MaximumActivationsPerOwnerAction<0 || Rule.Priority<1 ||
             static_cast<uint8>(Rule.Target)>static_cast<uint8>(EOGNativeReactionTarget::LowestHealthAlly) ||
@@ -63,14 +66,16 @@ bool FOGNativePassiveSpecification::Validate(FString& Error) const
             const bool Effect=C.Predicate==TEXT("owner_has_effect") || C.Predicate==TEXT("owner_has_effect_family") ||
                 C.Predicate==TEXT("source_has_effect") || C.Predicate==TEXT("target_has_effect");
             const bool Composition = C.Predicate == TEXT("team_identity_count_at_least");
-            const bool Content=Effect || C.Predicate==TEXT("skill_is") || Composition;
+            const bool Resource=C.Predicate==TEXT("owner_resource_at_least") || C.Predicate==TEXT("owner_resource_at_most");
+            const bool Content=Effect || C.Predicate==TEXT("skill_is") || Composition || Resource;
             const bool OwnerOnly=C.Predicate==TEXT("owner_has_effect") || C.Predicate==TEXT("owner_has_effect_family");
             if (!OGNativePassivePredicates::IsSupported(C.Predicate) || !C.NameOperand.IsNone() ||
-                (!Hp && !Composition && C.IntegerOperand!=0) || (!Content && !C.ContentOperand.IsEmpty()) ||
+                (!Hp && !Composition && !Resource && C.IntegerOperand!=0) || (!Content && !C.ContentOperand.IsEmpty()) ||
+                (Resource && C.IntegerOperand<0) ||
                 (Hp && (C.IntegerOperand<0 || C.IntegerOperand>10000)) ||
                 (Composition && (C.IntegerOperand < 1 || C.IntegerOperand > FOGTurnTeamState::MaxRosterSize)) ||
                 (Content && !C.ContentOperand.IsValid()) ||
-                (T.EventType==TEXT("OnBattleStart") && !Hp && !OwnerOnly && !Composition && C.Predicate!=TEXT("owner_in_reserve")))
+                (T.EventType==TEXT("OnBattleStart") && !Hp && !OwnerOnly && !Composition && !Resource && C.Predicate!=TEXT("owner_in_reserve")))
             { Error=TEXT("Passive condition is unsupported, invalid or requires context absent from BattleStart."); return false; }
         }
     }

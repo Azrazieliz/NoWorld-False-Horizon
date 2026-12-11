@@ -197,14 +197,7 @@ bool FOGLuminousCanonicalAuthorityBinding::Bind(
     auto MatchesKit=[](const FOGResolvedSkillSet& Owned,
                        const FOGResolvedSkillSet& Approved)
     {
-        if(Owned.ActiveSkills.Num()!=3 || Owned.PassiveSkills.Num()!=6 ||
-           Owned.UltimateSkill!=Approved.UltimateSkill ||
-           Owned.HasDuplicateSkills())return false;
-        for(const FOGContentId& Skill:Approved.ActiveSkills)
-            if(!Owned.ActiveSkills.Contains(Skill))return false;
-        for(const FOGContentId& Skill:Approved.PassiveSkills)
-            if(!Owned.PassiveSkills.Contains(Skill))return false;
-        return true;
+        return FOGNativeCombatMechanisms::ContainsKit(Owned,Approved);
     };
     // Refuse fabricated Manifestation IDs before installing any battle gates.
     bool bFoundLuminous=false;

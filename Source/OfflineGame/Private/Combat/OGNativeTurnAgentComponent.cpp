@@ -8,6 +8,7 @@
 #include "Combat/OGNativeBattleCommands.h"
 #include "Combat/OGWorldAbilityExecutionComponent.h"
 #include "AIController.h"
+#include "Navigation/PathFollowingComponent.h"
 #include "Dom/JsonObject.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -267,11 +268,25 @@ bool UOGNativeTurnAgentComponent::StepOwnTurn(FString& Error)
     { Error=TEXT("Native encounter is reconnecting its actual bodies."); return false; }
     TSet<FName> RejectedRules;
     FString LastFailure;
-    for (int32 Attempt = 0; Attempt < ActivePolicy->Rules.Num(); ++Attempt)
+    TArray<FOGResolvedCombatAction> Proposals;
+    for (int32 Attempt=0;Attempt<ActivePolicy->Rules.Num();++Attempt)
     {
-        FOGResolvedCombatAction Proposal, Action; FName Rule;
-        if (!ActivePolicy->BuildDecision(Battle->GetState(), BoundUnitId, Phase, Proposal, Rule, Error, &RejectedRules)) break;
-        RejectedRules.Add(Rule);
+        FOGResolvedCombatAction Proposal; FName Rule;
+        if (!ActivePolicy->BuildDecision(Battle->GetState(),BoundUnitId,Phase,Proposal,Rule,Error,&RejectedRules)) break;
+        RejectedRules.Add(Rule); Proposals.Add(MoveTemp(Proposal));
+    }
+    FOGNativeBattleCommandSet Commands; FString FallbackError;
+    if (FOGNativeBattleCommands::BuildFor(Battle->GetState().Units[Acting],Commands,FallbackError))
+    {
+        TArray<FOGResolvedCombatAction> Fallback;
+        FOGNativeBattleCommands::RankLegalAutoActions(*Battle,Battle->GetState().Units[Acting],Commands,Fallback);
+        Proposals.Append(MoveTemp(Fallback));
+    }
+    TWeakObjectPtr<AActor> ApproachTarget; float ApproachRange=0.f;
+    for (auto Proposal:Proposals)
+    {
+        FOGResolvedCombatAction Action;
+        if (!Proposal.ActionId.IsValid()) Proposal.ActionId=FOGEntityId::NewId();
         if (WorldMode)
         {
             const auto* Unit=&Battle->GetState().Units[Acting];
@@ -289,18 +304,10 @@ bool UOGNativeTurnAgentComponent::StepOwnTurn(FString& Error)
                 if (!Execution->ReadAuthoredTargetApproach(*Timing,*Target,bNeedsApproach,AcceptanceRange,LastFailure)) continue;
                 if (bNeedsApproach)
                 {
-                    if (auto* Pawn=Cast<APawn>(GetOwner()))
-                    {
-                        if (!Pawn->GetController())
-                        { Pawn->AIControllerClass=AAIController::StaticClass(); Pawn->SpawnDefaultController(); }
-                        if (auto* AI=Cast<AAIController>(Pawn->GetController()))
-                        {
-                            if (ApproachController.Get()!=AI) StopAbilityApproach();
-                            ApproachController=AI;
-                            AI->MoveToActor(Target,AcceptanceRange,false,true,true,nullptr,true);
-                        }
-                    }
-                    Status=TEXT("Approaching the authored ability range."); return false;
+                    // Preserve authored/tactical priority for movement, but first
+                    // try the remaining actually executable attacks and support.
+                    if (!ApproachTarget.IsValid()) { ApproachTarget=Target; ApproachRange=AcceptanceRange; }
+                    continue;
                 }
                 StopAbilityApproach();
                 const auto Direction=Target->GetActorLocation()-GetOwner()->GetActorLocation();
@@ -366,6 +373,22 @@ bool UOGNativeTurnAgentComponent::StepOwnTurn(FString& Error)
         PendingTurnTargetBodies.Reset();
         Status.Reset(); FailedSequence = -1; ReadyAtSeconds = -1.0;
         return true;
+    }
+    if (WorldMode && ApproachTarget.IsValid())
+    {
+        if (auto* Pawn=Cast<APawn>(GetOwner()))
+        {
+            // Use this body's actual controller and movement implementation;
+            // no universal locomotion capability or replacement AI is invented.
+            if (auto* AI=Cast<AAIController>(Pawn->GetController()))
+            {
+                if (ApproachController.Get()!=AI) StopAbilityApproach();
+                ApproachController=AI;
+                const auto Request=AI->MoveToActor(ApproachTarget.Get(),ApproachRange,false,true,true,nullptr,true);
+                if (Request!=EPathFollowingRequestResult::Failed)
+                { Status=TEXT("Approaching the highest-priority reachable authored action."); return false; }
+            }
+        }
     }
     StopAbilityApproach();
     FailedSequence = Battle->GetLog().GetNextSequence(); FailedAbilityRevision=Battle->GetNativeAbilityRevision();

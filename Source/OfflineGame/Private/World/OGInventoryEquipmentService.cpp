@@ -261,6 +261,23 @@ bool FOGInventoryEquipmentService::ReadVerifiedProficiency(const FOGEntityId& Ow
     TSharedPtr<FJsonObject> State;
     if (!DecodePracticeObject(Out.StateJson,State))
     { Error=TEXT("Retained equipment proficiency state is invalid."); return false; }
+    if (State->HasField(TEXT("equipment_practice_receipt_id")))
+    {
+        FString Source; FGuid Guid;
+        if (!State->TryGetStringField(TEXT("equipment_practice_receipt_id"),Source) || !FGuid::Parse(Source,Guid) || !Guid.IsValid())
+        { Error=TEXT("Combat equipment practice has invalid causal identity."); return false; }
+        FOGWorldEvent Event; bool HasEvent=false; TSharedPtr<FJsonObject> Payload;
+        FString Proficiency,Value,Stage; int64 ExactValue=-1;
+        if (!Store.TryReadWorldEvent(FOGEntityId(Guid),HasEvent,Event,Error)) return false;
+        if (!HasEvent || Event.EventType!=TEXT("equipment.practice_applied") || Event.PrimaryEntity!=Owner ||
+            Event.WorldTick!=Out.UpdatedWorldTick || !DecodePracticeObject(Event.PayloadJson,Payload) ||
+            !Payload->TryGetStringField(TEXT("proficiency_id"),Proficiency) || FOGContentId(Proficiency)!=Id ||
+            !Payload->TryGetStringField(TEXT("proficiency_after_exact"),Value) || !LexTryParseString(ExactValue,*Value) ||
+            LexToString(ExactValue)!=Value || ExactValue!=Out.ProficiencyValue ||
+            !Payload->TryGetStringField(TEXT("proficiency_grade_id"),Stage) || FOGContentId(Stage)!=Out.GradeId)
+        { Error=TEXT("Combat equipment proficiency differs from its actual committed use."); return false; }
+        return true;
+    }
     // Old proficiency and independent authorized grants lack a PracticeReceiptKey.
     if (!State->HasField(PracticeReceiptKey)) return true;
     FString Source; FGuid Guid;
@@ -289,6 +306,10 @@ bool FOGInventoryEquipmentService::SetPracticeProficiency(FOGEquipmentProficienc
     if (!DecodePracticeObject(Record.StateJson,State))
     { Error=TEXT("Equipment proficiency state is invalid."); return false; }
     State->SetStringField(PracticeReceiptKey,Event.EventId.ToString());
+    FString PreviousCombatPractice;
+    if (State->TryGetStringField(TEXT("equipment_practice_receipt_id"),PreviousCombatPractice))
+        State->SetStringField(TEXT("prior_equipment_practice_receipt_id"),PreviousCombatPractice);
+    State->RemoveField(TEXT("equipment_practice_receipt_id"));
     if (!FJsonSerializer::Serialize(State.ToSharedRef(),TJsonWriterFactory<>::Create(&Record.StateJson))) return false;
     return SetProficiency(Record,Error);
 }

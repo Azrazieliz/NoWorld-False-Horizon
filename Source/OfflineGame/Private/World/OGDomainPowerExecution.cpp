@@ -4,6 +4,7 @@
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGRulerTurnCommand.h"
 #include "Effects/OGNativeCombatEffect.h"
+#include "Misc/SecureHash.h"
 #include "OGMilitaryLogisticsInternal.h"
 
 namespace { thread_local const IOGWorldStore* ResolvingDomainStore=nullptr; }
@@ -16,10 +17,17 @@ bool UOGDomainCombatPowerDefinition::ValidateDefinition_Implementation(FString& 
         !FOGStrategicRuleExecution::ValidatePredicate(RecipientRequirementsJson,Error)) return false;
     if (!PersonalWorldInteractionJson.IsEmpty() && !FOGStrategicRuleExecution::ValidatePredicate(PersonalWorldInteractionJson,Error)) return false;
     if (ConflictGroup.IsNone() || (OverlapPolicy!=TEXT("exclusive") && OverlapPolicy!=TEXT("additive")) ||
-        (StatEffects.IsEmpty() && GrantedCapabilities.IsEmpty() && RulerCommands.IsEmpty()))
+        (StatEffects.IsEmpty() && RuleEffects.IsEmpty() && GrantedCapabilities.IsEmpty() && RulerCommands.IsEmpty()))
     { Error=TEXT("Domain combat power requires executable effects/capabilities/commands and an authored overlap rule."); return false; }
     for (const auto& Ref:StatEffects) if (Ref.System!=TEXT("effect") || !Ref.Id.IsValid())
     { Error=TEXT("Domain stat effects must reference existing shared effect definitions."); return false; }
+    TSet<FOGContentId> SeenRules;
+    for (const auto& Ref:RuleEffects)
+    {
+        if (Ref.System!=TEXT("effect") || !Ref.Id.IsValid() || SeenRules.Contains(Ref.Id))
+        { Error=TEXT("Domain rule effects require distinct exact shared effect definitions."); return false; }
+        SeenRules.Add(Ref.Id);
+    }
     for (const auto& Ref:RulerCommands) if (Ref.System!=UOGRulerTurnCommand::SystemId() || !Ref.Id.IsValid())
     { Error=TEXT("Domain commands must reference the existing native Ruler command system."); return false; }
     for (const auto& Capability:GrantedCapabilities) if (Capability.IsNone())
@@ -27,7 +35,7 @@ bool UOGDomainCombatPowerDefinition::ValidateDefinition_Implementation(FString& 
     return true;
 }
 void UOGDomainCombatPowerDefinition::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
-{ Super::CollectRequiredDefinitions(Out); Out.Append(StatEffects); Out.Append(RulerCommands); }
+{ Super::CollectRequiredDefinitions(Out); Out.Append(StatEffects); Out.Append(RuleEffects); Out.Append(RulerCommands); }
 bool UOGDomainCombatPowerDefinition::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
 {
     for (const auto& Ref:StatEffects)
@@ -41,6 +49,14 @@ bool UOGDomainCombatPowerDefinition::ValidateResolvedReferences(const FOGDefinit
         const auto* Command=Cast<UOGRulerTurnCommand>(Resolve(Ref.System,Ref.Id));
         if (!Command || !Command->ValidateDefinition(Error) || !Command->bRequiresDomainAuthority)
         { if (Error.IsEmpty()) Error=TEXT("Domain command references must require actual Domain authority."); return false; }
+    }
+    for (const auto& Ref:RuleEffects)
+    {
+        const auto* Effect=Cast<UOGNativeCombatEffect>(Resolve(Ref.System,Ref.Id));
+        if (!Effect || !Effect->ValidateDefinition(Error) || !Effect->ValidateResolvedReferences(Resolve,Error) ||
+            Effect->Specification.Mechanic!=EOGNativeEffectMechanic::RuleModifier ||
+            !Effect->Specification.FreezeOtherTurnEffectIds.IsEmpty())
+        { if (Error.IsEmpty()) Error=TEXT("Domain ambient rules require sourced native rule clauses without status-clock side effects."); return false; }
     }
     return true;
 }
@@ -146,6 +162,24 @@ bool FOGDomainPowerExecution::ReadForEntity(IOGWorldStore& Store,const FOGEntity
                 const auto* Effect=CastChecked<UOGNativeCombatEffect>(Library->Resolve(Ref.System,Ref.Id));
                 Out.Modifiers.Append(Effect->Specification.Modifiers);
             }
+            TArray<TSharedPtr<FJsonValue>> RuleSources;
+            for (const auto& Ref:Grant.Definition->RuleEffects)
+            {
+                const auto* Effect=CastChecked<UOGNativeCombatEffect>(Library->Resolve(Ref.System,Ref.Id));
+                TSharedPtr<FJsonObject> RuleProvenance;
+                if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Effect,Host,RuleProvenance,Error)) return false;
+                RuleSources.Add(MakeShared<FJsonValueObject>(RuleProvenance));
+                FOGNativeContextualRule Rule;
+                Rule.SourceCoreId=Grant.Core; Rule.SourcePowerId=Grant.Definition->DefinitionId;
+                Rule.Definition=Effect->Specification;
+                const FString Key=Entity.ToString()+TEXT("|domain_rule|")+Grant.Core.ToString()+TEXT("|")+
+                    Rule.SourcePowerId.ToString()+TEXT("|")+Ref.Id.ToString();
+                FGuid Id; FGuid::ParseExact(FMD5::HashAnsiString(*Key),EGuidFormats::Digits,Id);
+                Rule.InstanceId=FOGEntityId(Id);
+                Rule.Definition.CollectMechanicalEffectReferences(Out.ConditionEffectIds);
+                Out.Rules.Add(MoveTemp(Rule));
+            }
+            Source->SetArrayField(TEXT("rule_effect_provenance"),MoveTemp(RuleSources));
             if (Grant.Controller==Entity) for (const auto& Ref:Grant.Definition->RulerCommands)
             {
                 if (const auto* Previous=Out.CommandCoreIds.Find(Ref.Id); Previous && *Previous!=Grant.Core)
@@ -171,6 +205,8 @@ bool FOGDomainPowerExecution::ApplyCombatProjection(IOGWorldStore& Store,FOGTurn
 {
     using namespace OGMilitaryLogistics;
     TMap<FOGEntityId,TArray<FOGNativeEffectModifier>> Projected;
+    TMap<FOGEntityId,TArray<FOGNativeContextualRule>> ProjectedRules;
+    TSet<FOGContentId> ConditionEffects;
     TArray<FOGEntityId> Recipients;
     for (const auto& Unit:Battle.GetState().Units) Recipients.AddUnique(Unit.UnitEntityId);
     if (AdditionalSource.IsValid()) Recipients.AddUnique(AdditionalSource);
@@ -180,6 +216,8 @@ bool FOGDomainPowerExecution::ApplyCombatProjection(IOGWorldStore& Store,FOGTurn
         FOGDomainCombatProjection Projection;
         if (!ReadForEntity(Store,Entity,WorldTick,Projection,Error,Host)) return false;
         if (!Projection.Modifiers.IsEmpty()) Projected.Add(Entity,MoveTemp(Projection.Modifiers));
+        if (!Projection.Rules.IsEmpty()) ProjectedRules.Add(Entity,MoveTemp(Projection.Rules));
+        for (const auto& Id:Projection.ConditionEffectIds) ConditionEffects.Add(Id);
         if (!Projection.SourceCoreIds.IsEmpty())
         {
             TSharedPtr<FJsonObject> Applied;
@@ -189,6 +227,8 @@ bool FOGDomainPowerExecution::ApplyCombatProjection(IOGWorldStore& Store,FOGTurn
     }
     auto Applied=MakeShared<FJsonObject>(); Applied->SetArrayField(TEXT("domain_projections"),MoveTemp(Evidence));
     Battle.DomainStatProjections=MoveTemp(Projected);
+    Battle.DomainRuleProjections=MoveTemp(ProjectedRules);
+    Battle.DomainConditionEffectIds=MoveTemp(ConditionEffects);
     Battle.DomainProjectionEvidenceJson=Json(Applied);
     return true;
 }

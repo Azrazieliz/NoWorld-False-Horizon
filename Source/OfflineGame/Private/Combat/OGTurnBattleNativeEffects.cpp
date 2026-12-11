@@ -219,6 +219,15 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
     { Error=TEXT("A millisecond-only status requires World execution."); return false; }
     auto* Target=FindMutableUnit(TargetId);
     if (!Target || !Target->IsAlive() || Target->Presence==EOGCombatPresence::Removed) return true;
+    bool Prevented=false; FOGEntityId RuleInstance;
+    if (!ResolveNativeEffectRules(Action,*Target,D,Prevented,RuleInstance,Error)) return false;
+    if (Prevented)
+    {
+        if (!RecordNativeRuleResolution(Action,TargetId,RuleInstance,D.Effect.EffectId,{},{},false,Error)) return false;
+        FOGNativeEffectInstance Resisted; Resisted.EffectId=D.Effect.EffectId;
+        RecordNativeEffect(EOGCombatLogEventType::EffectResisted,Action.SourceUnitId,TargetId,Action.SkillId,Resisted,TEXT("authored_authority_immunity"));
+        return true;
+    }
     if (!Action.ActionId.IsValid()) { Error=TEXT("Effect application requires the actual accepted action ID."); return false; }
     auto Same=[&](const FOGNativeEffectInstance& I)
     { return I.EffectId==D.Effect.EffectId && (!D.bPerSource || I.SourceUnitId==Action.SourceUnitId); };
@@ -319,20 +328,24 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
         &Action.ActionId,OperationIndex,Op.Stacks,PriorStacks);
     return true;
 }
-bool FOGTurnBattle::ExecuteNativeEffects(const FOGResolvedCombatAction& Action,bool BeforePackets,FOGDeterministicRng& Rng,FString& Error,uint8 Scope)
+bool FOGTurnBattle::ExecuteNativeEffectOperation(const FOGResolvedCombatAction& Action,
+    const FOGNativeAbilityEffectOperation& Op,int32 Index,const FOGEntityId& Recipient,
+    FOGDeterministicRng& Rng,FString& Error,bool bConditionEvaluated)
 {
     const auto* Source=FindUnit(Action.SourceUnitId);
-    const auto* Ability=Source?FindNativeAbility(*Source,Action.SkillId):nullptr;
-    if (!Ability) return true;
-    for (int32 Index=0;Index<Ability->Effects.Num();++Index)
+    if (!Source) { Error=TEXT("Native mechanical source disappeared."); return false; }
+    for (const FOGEntityId& TargetId:TArray<FOGEntityId>{Recipient})
     {
-        const auto& Op=Ability->Effects[Index]; if (Op.bBeforePackets!=BeforePackets ||
-            (Scope==1 && !Op.bToSource) || (Scope==2 && Op.bToSource)) continue;
-        const TArray<FOGEntityId> Targets=Op.bToSource?TArray<FOGEntityId>{Action.SourceUnitId}:Action.TargetUnitIds;
-        for (const auto& TargetId:Targets)
-        {
             auto* Target=FindMutableUnit(TargetId); if (!Target) { Error=TEXT("Effect target disappeared."); return false; }
-            if (Op.Operation==EOGNativeEffectOperation::CanonicalOperation)
+            bool Gate=true;
+            if (!bConditionEvaluated && !EvaluateNativeMechanicalCondition(Op.Condition,*Source,*Target,Gate,Error)) return false;
+            if (!Gate) continue;
+            if (Op.Operation==EOGNativeEffectOperation::ResourceChange || Op.Operation==EOGNativeEffectOperation::ResourceConversion)
+            {
+                if (!FOGCombatMath::RollBasisPoints(Op.ApplicationChanceBps,Rng)) continue;
+                if (!ExecuteNativeResourceOperation(Action,Op,Index,TargetId,Error)) return false;
+            }
+            else if (Op.Operation==EOGNativeEffectOperation::CanonicalOperation)
             {
                 // The authored action already proved target eligibility. Physical
                 // consequences after damage may persist on a defeated participant.
@@ -406,7 +419,23 @@ bool FOGTurnBattle::ExecuteNativeEffects(const FOGResolvedCombatAction& Action,b
                     RecordNativeEffect(EOGCombatLogEventType::EffectRemoved,Action.SourceUnitId,TargetId,Action.SkillId,Removed,TEXT("dispelled"));
                 }
             }
-        }
+    }
+    return true;
+}
+bool FOGTurnBattle::ExecuteNativeEffects(const FOGResolvedCombatAction& Action,bool BeforePackets,FOGDeterministicRng& Rng,FString& Error,uint8 Scope)
+{
+    const auto* Source=FindUnit(Action.SourceUnitId);
+    const auto* Ability=Source?FindNativeAbility(*Source,Action.SkillId):nullptr;
+    if (!Ability) return true;
+    const auto& Program=BeforePackets?Ability->BeforeEffectProgram:Ability->AfterEffectProgram;
+    if (!Program.IsEmpty()) return ExecuteNativeEffectProgram(Action,Program,BeforePackets,Scope,Rng,Error);
+    for (int32 Index=0;Index<Ability->Effects.Num();++Index)
+    {
+        const auto& Op=Ability->Effects[Index];
+        if (Op.bBeforePackets!=BeforePackets || (Scope==1 && !Op.bToSource) || (Scope==2 && Op.bToSource)) continue;
+        const TArray<FOGEntityId> Targets=Op.bToSource?TArray<FOGEntityId>{Action.SourceUnitId}:Action.TargetUnitIds;
+        for (const auto& TargetId:Targets)
+            if (!ExecuteNativeEffectOperation(Action,Op,Index,TargetId,Rng,Error)) return false;
     }
     return true;
 }

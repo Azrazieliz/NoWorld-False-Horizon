@@ -3,10 +3,11 @@
 #include "Core/OGEntityId.h"
 #include "Math/OGLargeNumber.h"
 #include "Effects/OGEffectDefinition.h"
+#include "Combat/OGNativeMechanicalCondition.h"
 #include "OGNativeEffectTypes.generated.h"
 
 UENUM(BlueprintType)
-enum class EOGNativeEffectMechanic : uint8 { StatModifier, Barrier, PeriodicDamage, PeriodicHealing, OverflowHp, OverhealBarrier };
+enum class EOGNativeEffectMechanic : uint8 { StatModifier, Barrier, PeriodicDamage, PeriodicHealing, OverflowHp, OverhealBarrier, RuleModifier };
 UENUM(BlueprintType)
 enum class EOGNativeEffectStacking : uint8 { Refresh, AddAndRefresh, Independent };
 UENUM(BlueprintType)
@@ -18,9 +19,31 @@ enum class EOGNativeEffectStat : uint8
     Hit, Dodge, BlockRate, BlockReduction, DefensePenetration, DamageDealt, DamageTaken, TrueDamageResistance
 };
 UENUM(BlueprintType)
-enum class EOGNativeEffectOperation : uint8 { Apply, DispelEffect, DispelFamily, CanonicalOperation };
+enum class EOGNativeEffectOperation : uint8 { Apply, DispelEffect, DispelFamily, CanonicalOperation, ResourceChange, ResourceConversion };
 UENUM(BlueprintType)
 enum class EOGNativeDispelSelection : uint8 { Any, Beneficial, Harmful };
+UENUM(BlueprintType)
+enum class EOGNativeRuleResponse : uint8 { PreventEffect, PreventDamage, MultiplyDamage, DamageBecomesHealing };
+UENUM(BlueprintType)
+enum class EOGNativeRuleDamageScope : uint8 { Physical, TrueDamage, AllExplicit };
+
+/** An authored conflict claim carried by a real active effect instance. Its
+ * priority is the effect's existing Authority/specificity/Rank priority. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGNativeEffectRule
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeRuleResponse Response=EOGNativeRuleResponse::PreventEffect;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGNativeMechanicalCondition Condition;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContentId> IncomingSkills;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContentId> IncomingEffects;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContentId> IncomingEffectFamilies;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bHarmfulEffectsOnly=true;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeRuleDamageScope DamageScope=EOGNativeRuleDamageScope::Physical;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber DamageMultiplier=FOGLargeNumber::FromInt64(1);
+    bool Validate(FString& Error) const;
+    bool operator==(const FOGNativeEffectRule& Other) const;
+};
 
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGNativeEffectModifier
@@ -61,6 +84,7 @@ struct OFFLINEGAME_API FOGNativeEffectDefinition
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContentId> FreezeOtherTurnEffectIds;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRefillBarrierOnRefresh=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeEffectModifier> Modifiers;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeEffectRule> Rules;
     /** Captured at application from effective source stats; periodic packets never reroll scaling. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber FlatMagnitude;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 AttackScalingBps=0;
@@ -70,13 +94,26 @@ struct OFFLINEGAME_API FOGNativeEffectDefinition
     bool Validate(FString& Error) const;
     bool operator==(const FOGNativeEffectDefinition& V) const;
     bool MatchesSynergyFamily(const FOGContentId& Family) const;
+    void CollectMechanicalEffectReferences(TArray<FOGContentId>& Out) const;
+    bool RequiresMechanicalCapabilities() const;
     bool HasMergedSourceStacks() const { return !bPerSource && Stacking==EOGNativeEffectStacking::AddAndRefresh; }
+};
+
+/** A current canonical Domain rule. The owning action rebuilds this projection;
+ * it is not a permanent status or an invented duration on the recipient. */
+struct OFFLINEGAME_API FOGNativeContextualRule
+{
+    FOGEntityId InstanceId;
+    FOGEntityId SourceCoreId;
+    FOGContentId SourcePowerId;
+    FOGNativeEffectDefinition Definition;
 };
 
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGNativeAbilityEffectOperation
 {
     GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGNativeMechanicalCondition Condition;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeEffectOperation Operation=EOGNativeEffectOperation::Apply;
     /** Effect ID, dispel family ID, or installed canonical operation ID. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId Id;
@@ -105,6 +142,15 @@ struct OFFLINEGAME_API FOGNativeAbilityEffectOperation
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId CanonicalEquipmentSlot;
     /** A genuinely empty authored slot is an explicit no-consequence outcome only when authored. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowEmptyEquipmentSlot=false;
+    /** Typed meter operation; Id is its exact admitted resource. No inferred mana/energy. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 ResourceAmount=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId DestinationResourceId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bResourceDestinationIsSource=false;
+    /** Exact integer conversion ratio. A nonintegral result rejects the action. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 ConversionNumerator=1;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 ConversionDenominator=1;
+    /** Explicit discard of generated excess; debit still pays the authored amount. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bDiscardResourceOverflow=false;
     bool Validate(FString& Error) const;
     bool operator==(const FOGNativeAbilityEffectOperation& V) const;
 };

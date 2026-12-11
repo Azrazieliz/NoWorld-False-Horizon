@@ -54,6 +54,11 @@ bool PartOrder(const TArray<FOGConstitutionPart>& Parts,TArray<int32>& Out,FStri
 }
 bool ValidCondition(const FOGConstitutionCondition& C,FString& Error)
 {
+    const bool Development=C.Kind==EOGConstitutionConditionKind::EquipmentAffinity ||
+        C.Kind==EOGConstitutionConditionKind::EquipmentProficiency;
+    if (C.MinimumDevelopmentValue<0 || (!C.DevelopmentStageId.IsEmpty() && !C.DevelopmentStageId.IsValid()) ||
+        (!Development && (C.MinimumDevelopmentValue!=0 || !C.DevelopmentStageId.IsEmpty())))
+        return Fail(Error,TEXT("Equipment development condition requires its authored threshold or stage."));
     const bool Factor=C.Kind==EOGConstitutionConditionKind::Factor;
     for (int32 V:{C.MinimumPurityBps,C.MinimumMaturityBps,C.MinimumCompletenessBps,C.MinimumExpressionBps})
         if (V < -1 || V>10000 || (!Factor && V!=-1))
@@ -70,7 +75,7 @@ bool ValidCondition(const FOGConstitutionCondition& C,FString& Error)
         return Fail(Error,TEXT("Entity-state selectors must specify only their exact state field."));
     if (Injury ? !C.Id.IsEmpty() : (!Entity && !C.Id.IsValid()))
         return Fail(Error,TEXT("Constitution source predicate requires its exact source identity."));
-    const bool Secondary=C.Kind==EOGConstitutionConditionKind::Equipment ||
+    const bool Secondary=C.Kind==EOGConstitutionConditionKind::Equipment || C.Kind==EOGConstitutionConditionKind::EquipmentAffinity ||
         C.Kind==EOGConstitutionConditionKind::WorldFantasm || C.Kind==EOGConstitutionConditionKind::RouteNode;
     if ((!C.SecondaryId.IsEmpty() && (!Secondary || !C.SecondaryId.IsValid())) ||
         (C.Kind==EOGConstitutionConditionKind::RouteNode && !C.SecondaryId.IsValid()))
@@ -197,6 +202,31 @@ bool ConditionMatches(const FOGConstitutionCondition& C,const FOGFoundationChara
             if (AsOfWorldTick.IsSet() &&
                 !FOGPhysicalItemStack::ReadAvailableAt(R.Item,AsOfWorldTick.GetValue(),Available,Error)) return false;
             Match |= Available;
+        }
+        break;
+    case EOGConstitutionConditionKind::EquipmentAffinity:
+        for (const auto& Equipped:P.Equipment)
+        {
+            if (Equipped.bBroken || Equipped.Item.DefinitionId!=C.Id || !Equipped.bHasAffinity ||
+                (!C.SecondaryId.IsEmpty() && Equipped.Binding.SlotId!=C.SecondaryId)) continue;
+            bool Available=true;
+            if (AsOfWorldTick.IsSet())
+            {
+                if (!FOGPhysicalItemStack::ReadAvailableAt(Equipped.Item,AsOfWorldTick.GetValue(),Available,Error)) return false;
+                if (Equipped.Affinity.UpdatedWorldTick>AsOfWorldTick.GetValue())
+                    return Fail(Error,TEXT("Equipment affinity cannot establish an earlier constitutional capability."));
+            }
+            Match|=Available && Equipped.Affinity.AffinityValue>=C.MinimumDevelopmentValue &&
+                (C.DevelopmentStageId.IsEmpty() || Equipped.Affinity.MilestoneId==C.DevelopmentStageId);
+        }
+        break;
+    case EOGConstitutionConditionKind::EquipmentProficiency:
+        if (const auto* Practice=P.Proficiencies.FindByPredicate([&](const auto& Row){return Row.ProficiencyId==C.Id;}))
+        {
+            if (AsOfWorldTick.IsSet() && Practice->UpdatedWorldTick>AsOfWorldTick.GetValue())
+                return Fail(Error,TEXT("Equipment proficiency cannot establish an earlier constitutional capability."));
+            Match=Practice->ProficiencyValue>=C.MinimumDevelopmentValue &&
+                (C.DevelopmentStageId.IsEmpty() || Practice->GradeId==C.DevelopmentStageId);
         }
         break;
     case EOGConstitutionConditionKind::EffectiveRank:

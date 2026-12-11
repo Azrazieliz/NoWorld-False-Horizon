@@ -23,6 +23,15 @@ bool FOGWorldAbilitySpecification::Validate(FString& Error) const
         static_cast<uint8>(CostTiming)>static_cast<uint8>(EOGWorldAbilityCostTiming::FirstContact) ||
         DurationMilliseconds<1 || CooldownMilliseconds<0 || Steps.IsEmpty() || Steps.Num()>4096)
     { Error=TEXT("World execution requires exact sourced timing, cost commitment and impact steps."); return false; }
+    if (bPartyAssist && (!bHasPartyEntryTransform || !PartyEntryTransform.IsValid()))
+    { Error=TEXT("A World QTE requires its actual authored relative body placement."); return false; }
+    TSet<FOGContentId> RequiredVersions;
+    for (const auto& Version:RequiredPresentPartyVersions)
+    {
+        if (!bPartyAssist || !Version.IsValid() || RequiredVersions.Contains(Version))
+        { Error=TEXT("Party QTE prerequisites require distinct exact authored Versions."); return false; }
+        RequiredVersions.Add(Version);
+    }
     for (const auto& Window:TraversalAndCancel.CancelWindows)
         if (!FMath::IsFinite(Window.OpensAtSeconds) || !FMath::IsFinite(Window.ClosesAtSeconds) ||
             Window.OpensAtSeconds<0 || Window.ClosesAtSeconds<Window.OpensAtSeconds ||

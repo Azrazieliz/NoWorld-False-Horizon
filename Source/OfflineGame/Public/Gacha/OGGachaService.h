@@ -5,6 +5,7 @@
 #include "Persistence/OGWorldStore.h"
 
 class FOGOptionalPackageHost;
+class UOGGachaExecutionDefinition;
 
 /** Exact existing account inputs; tickets retain authored priority. */
 struct OFFLINEGAME_API FOGGachaPaymentPreview
@@ -61,6 +62,11 @@ public:
     bool PullBatchReviewed(const FOGGachaBannerDefinition&,const FOGEntityId&,int64,int64,int32,
         const FString&,TArray<FOGGachaPullResult>&,FString&,const FOGContentId& BatchTicketId=FOGContentId(),
         const FOGContentId& DesignatedVersionId=FOGContentId());
+
+    /** Existing strategic/individual action owns the transaction and chooses an
+     * installed execution rule. Never grants free NPC copies or fabricated pity. */
+    bool ExecuteAuthored(const FOGContentId& RuleId,const FOGEntityId& Ruler,const FOGEntityId& SourceEvent,
+        const FOGEntityId& Request,int64 Tick,bool& bApplied,TArray<FOGGachaPullResult>& Out,FString& Error);
 
     static bool ValidateBanner(
         const FOGGachaBannerDefinition& Banner,

@@ -79,9 +79,11 @@ void CollectAssetReferences(UDataAsset* Asset,TArray<FOGDefinitionReference>& Ou
 {
     if (const auto* D=Cast<UOGReusableDefinition>(Asset)) D->CollectRequiredDefinitions(Out);
     if (const auto* Ability=Cast<UOGNativeCombatAbility>(Asset))
-        for (const auto& Op:Ability->Definition.Effects)
-            if (Op.Operation==EOGNativeEffectOperation::Apply)
-            { FOGDefinitionReference Ref; Ref.System=TEXT("effect"); Ref.Id=Op.Id; Out.Add(Ref); }
+    {
+        TArray<FOGContentId> Ids; Ability->Definition.CollectMechanicalEffectReferences(Ids);
+        for (const auto& Id:Ids)
+        { FOGDefinitionReference Ref; Ref.System=TEXT("effect"); Ref.Id=Id; Out.Add(Ref); }
+    }
 }
 bool ValidateAsset(const FOGDefinitionAssetEntry& E,UDataAsset* A,FString& Error)
 {
@@ -339,10 +341,12 @@ bool UOGDefinitionLibrary::BuildCandidate(const TArray<FInstalledBundle>& Bundle
         if (const auto* D=Cast<UOGReusableDefinition>(Pair.Value.Asset); D && !D->ValidateResolvedReferences(Resolve,Error)) return false;
     for (const auto& Pair:OutEntries)
         if (const auto* Ability=Cast<UOGNativeCombatAbility>(Pair.Value.Asset))
-            for (const auto& Op:Ability->Definition.Effects)
-                if (Op.Operation==EOGNativeEffectOperation::Apply &&
-                    !Cast<UOGNativeCombatEffect>(Resolve(TEXT("effect"),Op.Id)))
+        {
+            TArray<FOGContentId> Ids; Ability->Definition.CollectMechanicalEffectReferences(Ids);
+            for (const auto& Id:Ids)
+                if (!Cast<UOGNativeCombatEffect>(Resolve(TEXT("effect"),Id)))
                     return Fail(Error,TEXT("Shared ability effect reference has the wrong native definition class."));
+        }
     TArray<UOGSharedMotionLibrary*> MotionLibraries;
     for (const auto& Pair:OutEntries)
         if (auto* Motion=Cast<UOGSharedMotionLibrary>(Pair.Value.Asset)) MotionLibraries.Add(Motion);

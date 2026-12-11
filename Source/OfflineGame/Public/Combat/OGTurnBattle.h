@@ -11,6 +11,7 @@
 #include "Combat/OGNativeCombatPassive.h"
 #include "Combat/OGWorldAbilityDefinition.h"
 #include "Rules/OGRulePriority.h"
+#include "Combat/OGWorldEncounterFlow.h"
 #include "OGTurnBattle.generated.h"
 
 class UOGRulerTurnCommand;
@@ -97,10 +98,22 @@ struct OFFLINEGAME_API FOGTurnBattleState
     UPROPERTY(BlueprintReadOnly) TMap<FOGContentId, int64> RulerCommandReadyAt;
     UPROPERTY(BlueprintReadOnly) int64 ResolvedOrdinaryTurns = 0;
 
-    /** Shared outcome rule: reserves can sustain a Turn team, not a World field team. */
+    /** Immediate World party is canonical encounter state; the bodies are native projections. */
+    UPROPERTY(BlueprintReadOnly) FOGEntityId WorldPartyRulerId;
+    UPROPERTY(BlueprintReadOnly) FOGEntityId WorldPartyControlledId;
+    /** Exact encounter-authorized immediate return/delayed-death condition. */
+    UPROPERTY(BlueprintReadOnly) FOGContentId WorldPartyRulerContinuationEffect;
+    UPROPERTY(BlueprintReadOnly) bool bWorldPartyRulerDefeatTerminal=false;
+    UPROPERTY(BlueprintReadOnly) TArray<FOGEntityId> WorldPartyMembers;
+    /** A reserve member is present only for this exact accepted QTE cast. */
+    UPROPERTY(BlueprintReadOnly) TMap<FOGEntityId, FOGEntityId> WorldPartyAssistCasts;
+    UPROPERTY() TMap<FOGEntityId,FOGWorldWithdrawalRequest> WorldWithdrawalRequests;
+
+    /** Ordinary field reserves do not sustain World combat; immediate party members do. */
     bool KeepsTeamInContention(const FOGCombatUnitState& Unit) const
     {
-        return ExecutionMode==EOGCombatExecutionMode::World ? Unit.IsLivingFieldTarget()
+        return ExecutionMode==EOGCombatExecutionMode::World ? (!(bWorldPartyRulerDefeatTerminal && WorldPartyMembers.Contains(Unit.UnitEntityId)) && (Unit.IsLivingFieldTarget() ||
+            (WorldPartyMembers.Contains(Unit.UnitEntityId) && Unit.Presence!=EOGCombatPresence::Removed && Unit.IsAlive())))
             : (Unit.Presence!=EOGCombatPresence::Removed && Unit.IsAlive());
     }
 };
@@ -161,9 +174,11 @@ using FOGLuminousRegisteredContestEvidence = TFunction<
 class FOGTurnBattle;
 struct FOGLegacyLuminousCombatState;
 class IOGWorldStore;
+struct FOGNativeTacticalAssessment;
 struct FOGWorldEvent;
 /** Successful query distinguishes an absent capability from unavailable canonical authority. */
 using FOGCombatSourceCapabilityResolver=TFunction<bool(const FOGCombatUnitState&,const TArray<FName>&,bool&,FString&)>;
+using FOGCombatSkillAuthorityResolver=TFunction<bool(const FOGCombatUnitState&,const FOGContentId&,bool&,FString&)>;
 /** Canonical operation execution is bound only to the owner's active action transaction. */
 using FOGCombatCanonicalOperationExecutor=TFunction<bool(const FOGEntityId&,const FOGResolvedCombatAction&,
     const FOGCombatUnitState&,FOGCombatUnitState&,const FOGNativeAbilityEffectOperation&,int32,FOGEntityId&,FString&)>;
@@ -175,6 +190,7 @@ struct OFFLINEGAME_API FOGCombatRecoveryBindings
     FOGRankSuppressionResolver Rank;
     TFunction<bool(FOGTurnBattle&,FString&)> RebindSpecialized;
     FOGCombatSourceCapabilityResolver SourceCapabilities;
+    FOGCombatSkillAuthorityResolver SkillAuthority;
     FOGCombatCanonicalOperationExecutor CanonicalOperations;
 };
 
@@ -276,6 +292,7 @@ public:
     bool ConfigureNativeResource(const FOGEntityId& UnitId,const FOGCombatResourceSpecification& Specification,FString& Error);
     /** Installed read-only authority; executable callbacks are never loaded from a save. */
     void BindSourceCapabilities(FOGCombatSourceCapabilityResolver Resolver) { SourceCapabilities=MoveTemp(Resolver); }
+    void BindSkillAuthority(FOGCombatSkillAuthorityResolver Resolver) { SkillAuthority=MoveTemp(Resolver); }
     bool RegisterNativeAbility(const FOGNativeAbilityDefinition& Definition,FString& Error);
     bool HasNativeActionExecutor(const FOGCombatUnitState& Source,const FOGContentId& Skill,FString& Error) const;
     FName ResolveNativeAbilityMotion(const FOGCombatUnitState& Source,const FOGContentId& Skill) const;
@@ -290,6 +307,16 @@ public:
     bool ApplyWorldAbilityStep(const FOGEntityId& CastId,int32 StepIndex,const TArray<FOGEntityId>& Contacts,FString& Error);
     bool CancelWorldAbility(const FOGEntityId& CastId,FString& Error);
     bool AdvanceWorldCombatClock(int64 TargetMilliseconds,FString& Error);
+    bool ConfigureWorldParty(const FOGEntityId& Ruler,const TArray<FOGEntityId>& Members,
+        const FOGEntityId& Controlled,const FOGContentId& RulerContinuationEffect,FString& Error);
+    bool SwitchWorldParty(const FOGEntityId& Target,FString& Error);
+    bool CanBeginWorldPartyAssist(const FOGResolvedCombatAction& Action,FString& Error) const;
+    bool ValidateWorldPartyState(FString& Error) const;
+    bool RequestWorldWithdrawal(const FOGEntityId& Initiator,const FOGWorldDisengagementRule& Rule,FString& Error);
+    bool ObserveWorldWithdrawal(const FOGEntityId& Initiator,bool bPhysicalConditionsHold,FString& Error);
+    bool CancelWorldWithdrawal(const FOGEntityId& Initiator,FString& Error);
+    bool ValidateWorldWithdrawalState(FString& Error) const;
+
     bool ReadWorldCast(const FOGEntityId& CastId,FOGWorldAbilityCastView& Out) const;
     FOGEntityId GetUnitWorldCast(const FOGEntityId& UnitId) const;
     int64 GetWorldAbilityReadyAt(const FOGEntityId& UnitId,const FOGContentId& Skill) const;
@@ -304,6 +331,16 @@ public:
     // Current-state magnitude only; no prediction of later before-effects, RNG, or settlement.
     bool TryPreviewNativePacketMagnitude(const FOGNativeAbilityPacket& Packet,const FOGCombatUnitState& Source,
         const FOGCombatUnitState& Target,FOGLargeNumber& Amount) const;
+    /** Actual admitted encounter/canonical state, without mutation or RNG. */
+    bool EvaluateNativeMechanicalCondition(const FOGNativeMechanicalCondition& Condition,
+        const FOGCombatUnitState& Source,const FOGCombatUnitState& Target,bool& Pass,FString& Error) const;
+    bool AssessNativeTacticalAction(const FOGResolvedCombatAction& Action,FOGNativeTacticalAssessment& Out,FString& Error) const;
+    /** Shared typed rule conflict; native adapters may use the same Authority
+     * resolver with their actual damage category and authored incoming claim. */
+    bool ResolveNativeDamageRules(const FOGCombatUnitState& Source,const FOGCombatUnitState& Target,
+        const FOGContentId& Skill,EOGBaseDamageType Type,const FOGRulePriority& Incoming,
+        const FOGLargeNumber& Amount,FOGLargeNumber& Resolved,bool& ConvertsToHealing,
+        FOGEntityId& RuleInstance,FString& Error) const;
     const FOGNativeAbilityDefinition* ReadNativeAbilityDefinition(const FOGCombatUnitState& Source,const FOGContentId& Skill) const
     { return FindNativeAbility(Source,Skill); }
     bool HasNativeEffect(const FOGEntityId& UnitId,const FOGContentId& Id,bool Family=false) const;
@@ -451,6 +488,10 @@ private:
     bool ExecuteNativePacketSlices(const FOGResolvedCombatAction&,FOGCombatUnitState&,const TArray<FOGNativeAbilityPacketSlice>&,FOGDeterministicRng&,FString&);
     bool FinishWorldAbility(const FOGEntityId& CastId,FString& Error);
     bool CancelWorldAbilityMutating(const FOGEntityId& CastId,FString& Error);
+    bool PrepareWorldPartyAssist(const FOGResolvedCombatAction& Action,FString& Error);
+    bool RetireWorldPartyAssist(const FOGEntityId& Cast,FString& Error);
+    bool ResolveWorldPartyDefeatFallback(FString& Error);
+
     bool CompleteWorldOwnerAction(const FOGResolvedCombatAction& Root,FString& Error,bool bCompletedCast,
         TMap<FString,int32>* RootActivations=nullptr, const FOGContentId& AcceptedVersion=FOGContentId());
     void RecordNativeCompletedSkill(const FOGResolvedCombatAction& Action,int64 Sequence,const FOGContentId& AcceptedVersion);
@@ -458,6 +499,8 @@ private:
     /** Derived from canonical Domain authority at the owning action boundary, rebuilt on recovery. */
     friend class FOGDomainPowerExecution;
     TMap<FOGEntityId,TArray<FOGNativeEffectModifier>> DomainStatProjections;
+    TMap<FOGEntityId,TArray<FOGNativeContextualRule>> DomainRuleProjections;
+    TSet<FOGContentId> DomainConditionEffectIds;
     FString DomainProjectionEvidenceJson;
     static bool IsNativeEffectExclusivelyOwned(const FOGNativeEffectDefinition& Definition,
         const FOGNativeEffectInstance& Effect,const FOGEntityId& Owner);
@@ -495,10 +538,24 @@ private:
     /** Exact installed source paths for direct authored ability admissions. */
     TMap<FString,FString> NativeAbilityAssetPaths;
     FOGCombatSourceCapabilityResolver SourceCapabilities;
+    FOGCombatSkillAuthorityResolver SkillAuthority;
     FOGCombatCanonicalOperationExecutor CanonicalOperations;
     bool ResolveNativePacketDamageType(const FOGCombatUnitState& Source,const FOGNativeAbilityPacket& Packet,
         EOGBaseDamageType& Type,FString& Error) const;
     bool ValidateNativePacketCapabilities(const FOGCombatUnitState& Source,const FOGContentId& Skill,FString& Error) const;
+    bool ExecuteNativeEffectOperation(const FOGResolvedCombatAction& Action,
+        const FOGNativeAbilityEffectOperation& Operation,int32 Index,const FOGEntityId& Target,
+        FOGDeterministicRng& Rng,FString& Error,bool bConditionEvaluated=false);
+    bool ExecuteNativeEffectProgram(const FOGResolvedCombatAction& Action,
+        const TArray<FOGNativeCompositionNode>& Program,bool BeforePackets,uint8 Scope,
+        FOGDeterministicRng& Rng,FString& Error);
+    bool ExecuteNativeResourceOperation(const FOGResolvedCombatAction& Action,
+        const FOGNativeAbilityEffectOperation& Operation,int32 Index,const FOGEntityId& Target,FString& Error);
+    bool ResolveNativeEffectRules(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Target,
+        const FOGNativeEffectDefinition& Incoming,bool& Prevented,FOGEntityId& RuleInstance,FString& Error) const;
+    bool RecordNativeRuleResolution(const FOGResolvedCombatAction& Action,const FOGEntityId& Target,
+        const FOGEntityId& RuleInstance,const FOGContentId& IncomingEffect,const FOGLargeNumber& Before,
+        const FOGLargeNumber& After,bool Healing,FString& Error);
     bool QueryNativeSourceCapabilities(const FOGCombatUnitState& Source,const FOGContentId& Skill,bool& Allowed,FString& Error) const;
     TMap<FString,FOGCombatResourceSpecification> NativeResourceSpecifications;
     TMap<FOGEntityId,int64> NativeOwnerActions;

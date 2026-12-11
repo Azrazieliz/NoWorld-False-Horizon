@@ -1,4 +1,5 @@
 #include "Combat/OGWorldActionRuntime.h"
+#include "Combat/OGWorldPartyExecution.h"
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "Combat/OGActionCombatAdapter.h"
@@ -188,6 +189,14 @@ bool UOGWorldPartyRuntimeComponent::CanSwitchTo(int32 SlotIndex) const
 bool UOGWorldPartyRuntimeComponent::TrySwitchTo(int32 SlotIndex, bool bStateAllowsSwitch)
 {
     if (!bStateAllowsSwitch || !CanSwitchTo(SlotIndex)) return false;
+    if (BoundCore.IsValid() && BoundCore->GetOwnedLuminousTurnBattle() &&
+        BoundCore->GetOwnedLuminousTurnBattle()->GetState().ExecutionMode==EOGCombatExecutionMode::World &&
+        BoundCore->GetOwnedLuminousTurnBattle()->GetState().Status==EOGTurnBattleStatus::Running)
+    {
+        FString Error;
+        auto* Native=GetWorld()?GetWorld()->GetSubsystem<UOGWorldPartyExecutionSubsystem>():nullptr;
+        return Native && Native->SwitchTo(*this,SlotIndex,Error);
+    }
     const int32 Previous = ControlledSlot;
     if (Slots.IsValidIndex(Previous) && !Slots[Previous].bDefeated)
         Slots[Previous].Unit.Presence = EOGCombatPresence::Reserve;
@@ -200,12 +209,25 @@ bool UOGWorldPartyRuntimeComponent::TrySwitchTo(int32 SlotIndex, bool bStateAllo
 
 bool UOGWorldPartyRuntimeComponent::CanTriggerQte(int32 SlotIndex) const
 {
+    if (BoundCore.IsValid() && BoundCore->GetOwnedLuminousTurnBattle() &&
+        BoundCore->GetOwnedLuminousTurnBattle()->GetState().ExecutionMode==EOGCombatExecutionMode::World)
+    {
+        const auto* Native=GetWorld()?GetWorld()->GetSubsystem<UOGWorldPartyExecutionSubsystem>():nullptr;
+        return Native && Native->HasReadyAssist(*this,SlotIndex);
+    }
     return Slots.IsValidIndex(ControlledSlot) && Slots[ControlledSlot].Unit.IsAlive() &&
         CanSwitchTo(SlotIndex) && Slots[SlotIndex].bQteReady;
 }
 
 bool UOGWorldPartyRuntimeComponent::TryTriggerQte(int32 SlotIndex)
 {
+    if (BoundCore.IsValid() && BoundCore->GetOwnedLuminousTurnBattle() &&
+        BoundCore->GetOwnedLuminousTurnBattle()->GetState().ExecutionMode==EOGCombatExecutionMode::World)
+    {
+        FString Error;
+        auto* Native=GetWorld()?GetWorld()->GetSubsystem<UOGWorldPartyExecutionSubsystem>():nullptr;
+        return Native && Native->TriggerAssist(*this,SlotIndex,Error);
+    }
     if (!CanTriggerQte(SlotIndex)) return false;
     Slots[SlotIndex].bQteReady = false;
     OnQteRequested(ControlledSlot, SlotIndex);
@@ -446,7 +468,9 @@ bool UOGWorldPartyRuntimeComponent::ApplyCommittedBattleState(
     }
     if (!Changed) return true;
     const int32 Previous=ControlledSlot; int32 Next=Previous;
-    if (!Candidate.IsValidIndex(Next) || Candidate[Next].bDefeated || !Candidate[Next].bAvailable)
+    if (State.ExecutionMode==EOGCombatExecutionMode::World && !State.WorldPartyMembers.IsEmpty())
+        Next=Candidate.IndexOfByPredicate([&](const auto& Slot){return Slot.Unit.UnitEntityId==State.WorldPartyControlledId;});
+    if (!State.bWorldPartyRulerDefeatTerminal && (!Candidate.IsValidIndex(Next) || Candidate[Next].bDefeated || !Candidate[Next].bAvailable))
     {
         Next=INDEX_NONE;
         for (int32 I=0;I<Candidate.Num();++I)

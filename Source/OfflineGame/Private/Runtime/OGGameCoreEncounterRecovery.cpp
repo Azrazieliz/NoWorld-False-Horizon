@@ -11,6 +11,7 @@
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Combat/OGWorldAbilityExecutionComponent.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
+#include "Characters/OGCharacterEffectiveKit.h"
 #include "Dom/JsonObject.h"
 #include "Misc/Base64.h"
 #include "Misc/LexFromString.h"
@@ -42,7 +43,7 @@ bool IsEncounterCombatReceipt(FName EventType)
 {
     return ReceiptDeclaresCombatRoot(EventType) || EventType==TEXT("combat.encounter_started") ||
         EventType==TEXT("combat.world_mode_changed") || EventType==TEXT("combat.world_impact_resolved") ||
-        EventType==TEXT("combat.world_cast_cancelled") || EventType==TEXT("combat.world_clock_advanced");
+        EventType==TEXT("combat.world_cast_cancelled") || (EventType==TEXT("combat.world_clock_advanced") || EventType==TEXT("combat.world_party_configured") || EventType==TEXT("combat.world_party_switched") || EventType==TEXT("combat.world_withdrawal_changed"));
 }
 
 bool ReadVerifiedEncounterCheckpointReceipt(IOGWorldStore& Store,const FOGEntityId& Ruler,
@@ -659,6 +660,7 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
     if (!SameAdmission())
     { Error=TEXT("Canonical World changed while decoding native recovery callbacks."); return false; }
     Bindings.SourceCapabilities=MakeCanonicalCombatCapabilityResolver();
+    Bindings.SkillAuthority=MakeCanonicalCombatSkillResolver();
     Bindings.CanonicalOperations=MakeCanonicalCombatOperationExecutor();
     if (!Rank.IsEmpty()) Bindings.Rank=MoveTemp(RankResolver); // Keep the original typed profile when one was admitted.
     auto Candidate=MakeUnique<FOGTurnBattle>();
@@ -863,7 +865,9 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
             InstalledDefinitions->Resolve(TEXT("character"),Unit.SkillSet.CurrentForm)))
         {
             Kit=UOGCharacterGameplayDefinition::Find(Unit.IdentityId,Unit.SkillSet.CurrentForm,Error);
-            if (!Kit || !Kit->MatchesKit(Unit.SkillSet))
+            FOGCharacterEffectiveKitProjection Effective;
+            if (!Kit || !FOGCharacterEffectiveKit::ReadRetained(*WorldStore,Unit,AdmissionWorldTick,
+                GetOptionalPackageHost(),Effective,Error))
             { if (Error.IsEmpty()) Error=TEXT("Recovered participant's installed kit changed; checkpoint preserved."); return false; }
         }
         bool HasCopy=false; FOGCharacterManifestationRecord Copy;

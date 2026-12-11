@@ -141,8 +141,11 @@ bool FOGTurnBattle::RegisterNativeAbility(const FOGNativeAbilityDefinition& Defi
 {
     if (State.Status!=EOGTurnBattleStatus::Running) { Error=TEXT("Native abilities require a running battle."); return false; }
     if (!Definition.Validate(Error)) return false;
-    if (!Definition.RequiredSourceCapabilities.IsEmpty() && !SourceCapabilities)
+    if (Definition.RequiresMechanicalCapabilities() && !SourceCapabilities)
     { Error=TEXT("This ability requires installed canonical constitution authority."); return false; }
+    TArray<FOGContentId> MechanicalEffects; Definition.CollectMechanicalEffectReferences(MechanicalEffects);
+    for (const auto& Id:MechanicalEffects) if (!NativeEffectDefinitions.Contains(Id))
+    { Error=TEXT("Mechanical composition references an effect not admitted to this encounter: ")+Id.ToString(); return false; }
     if (!CanonicalOperations && Definition.Effects.ContainsByPredicate([](const auto& Op){return Op.Operation==EOGNativeEffectOperation::CanonicalOperation;}))
     { Error=TEXT("This ability requires the canonical action operation executor."); return false; }
     if (!State.Units.ContainsByPredicate([this,&Definition](const FOGCombatUnitState& U)
@@ -200,6 +203,12 @@ bool FOGTurnBattle::RegisterNativeAbility(const FOGNativeAbilityDefinition& Defi
 bool FOGTurnBattle::HasNativeActionExecutor(const FOGCombatUnitState& Source,const FOGContentId& Skill,FString& Error) const
 {
     Error.Reset();
+    if (SkillAuthority && !HasNativeReactionProof(Source,Skill))
+    {
+        bool Allowed=false;
+        if (!SkillAuthority(Source,Skill,Allowed,Error)) return false;
+        if (!Allowed) { Error=TEXT("The actual character no longer owns the required equipment or learned skill authority."); return false; }
+    }
     if (const auto* Mechanism=FOGNativeCombatMechanisms::Find(Source))
     {
         if (!Mechanism->ValidateKit(Source.SkillSet,Error)) return false;
@@ -288,6 +297,12 @@ bool FOGTurnBattle::ResolveNativePacketDamageType(const FOGCombatUnitState& Sour
 }
 bool FOGTurnBattle::ValidateNativePacketCapabilities(const FOGCombatUnitState& Source,const FOGContentId& Skill,FString& Error) const
 {
+    if (SkillAuthority && !HasNativeReactionProof(Source,Skill))
+    {
+        bool Owned=false;
+        if (!SkillAuthority(Source,Skill,Owned,Error)) return false;
+        if (!Owned) { Error=TEXT("This physical contact lost its actual granted skill authority."); return false; }
+    }
     bool Allowed=false;
     if (!QueryNativeSourceCapabilities(Source,Skill,Allowed,Error)) return false;
     if (!Allowed) { Error=TEXT("The source's canonical constitution no longer supplies the authored ability capability."); return false; }
@@ -298,6 +313,13 @@ bool FOGTurnBattle::ValidateNativeAbility(const FOGResolvedCombatAction& Action,
 {
     const auto* Definition=FindNativeAbility(Source,Action.SkillId);
     if (!Definition) return true;
+    if (SkillAuthority && !HasNativeReactionProof(Source,Action.SkillId))
+    {
+        bool Owned=false;
+        if (!SkillAuthority(Source,Action.SkillId,Owned,Error))
+        { if (AuthorityFailed) *AuthorityFailed=true; return false; }
+        if (!Owned) { Error=TEXT("The character no longer owns this admitted skill grant."); return false; }
+    }
     bool Allowed=false;
     if (!QueryNativeSourceCapabilities(Source,Action.SkillId,Allowed,Error))
     { if (AuthorityFailed) *AuthorityFailed=true; return false; }
@@ -520,6 +542,9 @@ bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Act
         // or departed target cannot receive later ordinary damage/healing.
         auto* Target=FindMutableUnit(Id);
         if (!Target || !IsNativeAbilityTarget(Action,Source,*Target,*Definition)) continue;
+        bool ConditionPass=false;
+        if (!EvaluateNativeMechanicalCondition(Packet.Condition,Source,*Target,ConditionPass,Error)) return false;
+        if (!ConditionPass) continue;
         FNativeWideRates AttackerRates;
         FOGCombatStats Attacker=GetNativeEffectiveStatsWithRates(Source.UnitEntityId,AttackerRates);
         OGCombatRateArithmetic::FBonuses WideBonuses;
@@ -552,7 +577,15 @@ bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Act
         const auto Damage=FOGCombatMath::ResolveDamage(Request,Attacker,Defender,Rng,WideBonuses);
         if (!Damage.bExactArithmeticValid)
         { Error=TEXT("Exact damage settlement is not representable."); return false; }
-        if (!Damage.TotalDamage.IsZero() && !ApplyDamageMutating(Source.UnitEntityId,Id,Damage.TotalDamage,Action.SkillId,Error)) return false;
+        FOGLargeNumber Consequence; bool Healing=false; FOGEntityId RuleInstance;
+        if (!ResolveNativeDamageRules(Source,*Target,Action.SkillId,Request.DamageType,Packet.RulePriority,
+            Damage.TotalDamage,Consequence,Healing,RuleInstance,Error)) return false;
+        if (RuleInstance.IsValid() && !RecordNativeRuleResolution(Action,Id,RuleInstance,{},Damage.TotalDamage,Consequence,Healing,Error)) return false;
+        if (!Consequence.IsZero())
+        {
+            if (Healing ? !ApplyHealingMutating(Source.UnitEntityId,Id,Consequence,Action.SkillId,Error) :
+                !ApplyDamageMutating(Source.UnitEntityId,Id,Consequence,Action.SkillId,Error)) return false;
+        }
     }
     }
     return true;

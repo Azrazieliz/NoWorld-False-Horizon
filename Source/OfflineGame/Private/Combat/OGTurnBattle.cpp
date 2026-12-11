@@ -73,12 +73,14 @@ bool FOGTurnBattle::Initialize(
     NativeOwnerActionEpochs.Reset(); NativeOwnerActivationCounts.Reset();
     NativePassiveRules.Reset(); NativePassiveActionOwners.Reset(); NativeReactionProof.Reset(); LastNativeReactions.Reset();
     NativeFallbackConditions=ConditionEvaluator;
-    SourceCapabilities=FOGCombatSourceCapabilityResolver(); CanonicalOperations=FOGCombatCanonicalOperationExecutor();
+    SourceCapabilities=FOGCombatSourceCapabilityResolver(); SkillAuthority=FOGCombatSkillAuthorityResolver(); CanonicalOperations=FOGCombatCanonicalOperationExecutor();
     // Opening resource truth comes only from admitted shared specifications, never caller snapshots.
     for (auto& Unit:State.Units) { Unit.BattleResources.Reset(); Unit.NativeEffects.Reset(); }
     NativeCompletedSkills.Reset(); NativeCompletionVersions.Reset(); NativePhaseStartSequence=0;
     NativeEffectDefinitions.Reset(); WorldAbilities.Reset(); WorldCasts.Reset(); WorldAbilityReadyAt.Reset(); WorldExecutionProof.Reset();
     DomainStatProjections.Reset();
+    DomainRuleProjections.Reset();
+    DomainConditionEffectIds.Reset();
     DomainProjectionEvidenceJson.Reset();
     State.WorldElapsedMilliseconds=0;
     NativeResourceSpecifications.Reset();
@@ -1135,7 +1137,9 @@ bool FOGTurnBattle::ResolvePendingReplacementsMutating(FString& OutError)
     if (State.ExecutionMode==EOGCombatExecutionMode::World)
     {
         for (const auto& Id:PendingDefeatedUnitIds) if (auto* Unit=FindMutableUnit(Id)) Unit->OccupiedLaneIndex=INDEX_NONE;
-        PendingDefeatedUnitIds.Reset(); EvaluateBattleCompletion(); return true;
+        PendingDefeatedUnitIds.Reset();
+        if (!ResolveWorldPartyDefeatFallback(OutError)) return false;
+        EvaluateBattleCompletion(); return true;
     }
     TArray<FOGEntityId> Pending =
         MoveTemp(PendingDefeatedUnitIds);
@@ -1645,6 +1649,7 @@ void FOGTurnBattle::EvaluateBattleCompletion()
         State.Status =
             EOGTurnBattleStatus::Completed;
 
+        State.WorldWithdrawalRequests.Reset();
         ClearNativeEncounterEffects();
         FOGCombatLogEvent Event;
         Event.Type =

@@ -35,5 +35,11 @@ public:
         FString& OutError) const;
 
 private:
+    friend class FOGCharacterAdvancementService;
+    // Only the canonical qualification resolver may evolve/integrate existing
+    // substance. It supplies its exact retained proof inside the same action.
+    bool ApplyQualifiedDevelopment(const FOGFactorInstanceRecord& Factor,
+        const TArray<FOGFactorLineageRecord>& Parents,const FOGEntityId& Qualification,
+        const FOGEntityId& ReceiptId,int64 WorldTick,FString& Error);
     IOGWorldStore& Store;
 };

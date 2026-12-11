@@ -1,4 +1,5 @@
 #include "World/OGStrategicOutcomeScope.h"
+#include "Gacha/OGGachaExecutionDefinition.h"
 
 #include "Dom/JsonObject.h"
 #include "Persistence/OGWorldStore.h"
@@ -314,6 +315,18 @@ struct FEffectScopeWalk
                 if (!Envelope(0,Destructive,Requested,Error)) return false;
                 const auto Target=ScopeBound(Payload,Effect.Kind==TEXT("resource_transfer")?TEXT("from"):Effect.Kind==TEXT("core_outcome")?TEXT("core_id"):TEXT("project_id"),Context);
                 if (!Add(Target,ParentRequested,Maximum,Protected,false,Error)) return false;
+            }
+            else if (Effect.Kind==TEXT("acquisition"))
+            {
+                FString Id; if (!Payload->TryGetStringField(TEXT("definition_id"),Id)) return false;
+                auto* Library=UOGDefinitionLibrary::Get(); const auto* Rule=Library?Cast<UOGGachaExecutionDefinition>(
+                    Library->Resolve(TEXT("gacha_execution"),FOGContentId(Id))):nullptr;
+                if (!Rule || !Rule->ValidateDefinition(Error))
+                { if (Error.IsEmpty()) Error=TEXT("Acquisition consequence requires the actual installed execution rule."); return false; }
+                auto Owner=ScopeBound(Payload,TEXT("ruler_id"),Context); if (!Owner.IsValid()) Owner=Context.ActorId;
+                // Currency/tickets are paid by the real owner. The enclosing
+                // authored event must budget its spending before offline dispatch.
+                if (!Envelope(0,true,Requested,Error) || !Add(Owner,ParentRequested,Maximum,Protected,false,Error)) return false;
             }
             else if (Effect.Kind==TEXT("memory_operation"))
             {

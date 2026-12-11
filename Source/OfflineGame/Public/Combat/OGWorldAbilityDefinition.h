@@ -50,6 +50,13 @@ struct OFFLINEGAME_API FOGWorldAbilitySpecification
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGWorldAbilityCostTiming CostTiming=EOGWorldAbilityCostTiming::Unspecified;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 DurationMilliseconds=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 CooldownMilliseconds=0;
+    /** This exact authored skill may be invoked as a reserve-member QTE. Its native
+     * readiness, resources, capabilities and targets remain the eligibility authority. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bPartyAssist=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bHasPartyEntryTransform=false;
+    /** Relative to the controlled member's current body, from this ability's source. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FTransform PartyEntryTransform;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContentId> RequiredPresentPartyVersions;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRefundCostsOnCancel=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bCancelledCastCountsAsOwnerAction=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGWorldActionState TraversalAndCancel;

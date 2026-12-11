@@ -2,6 +2,7 @@
 #include "CoreMinimal.h"
 #include "Combat/OGCombatMath.h"
 #include "Effects/OGNativeEffectTypes.h"
+#include "Combat/OGNativeMechanicalCondition.h"
 #include "Engine/DataAsset.h"
 #include "OGNativeCombatAbility.generated.h"
 
@@ -32,6 +33,10 @@ USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGNativeAbilityPacket
 {
     GENERATED_BODY()
+    /** Re-evaluated at each real repeat/contact after preceding consequences. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGNativeMechanicalCondition Condition;
+    /** Explicit ordinary/specialized packet Authority; an empty ID uses the owning skill's identity at ordinary priority. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGRulePriority RulePriority;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeAbilityEffect Effect=EOGNativeAbilityEffect::Damage;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeAbilityScale> Scaling;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber FlatAmount;
@@ -117,10 +122,15 @@ struct OFFLINEGAME_API FOGNativeAbilityDefinition
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeAbilityPacket> Packets;
     /** Ordered effects share the global library; no per-character effect assets. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeAbilityEffectOperation> Effects;
+    /** Optional topological operation trees; empty keeps the existing ordered effect list. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeCompositionNode> BeforeEffectProgram;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeCompositionNode> AfterEffectProgram;
     /** Signed action-value change to each eligible resolved Turn recipient. Zero leaves timing untouched. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 TurnActionValueDelta = 0;
     bool MatchesSource(const FOGContentId& Identity,const FOGContentId& Version) const;
     bool Validate(FString& Error) const;
+    void CollectMechanicalEffectReferences(TArray<FOGContentId>& Out) const;
+    bool RequiresMechanicalCapabilities() const;
     bool operator==(const FOGNativeAbilityDefinition& V) const;
 };
 

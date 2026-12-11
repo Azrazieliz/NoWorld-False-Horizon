@@ -25,6 +25,9 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString PersonalWorldInteractionJson;
     /** Existing shared effects supply the stat grammar and exact arithmetic. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> StatEffects;
+    /** Ambient Authority clauses use the shared typed rule executor. Their
+     * lifetime is the actual available Domain power and recipient relation. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> RuleEffects;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> GrantedCapabilities;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> RulerCommands;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ConflictGroup;
@@ -39,6 +42,8 @@ public:
 struct OFFLINEGAME_API FOGDomainCombatProjection
 {
     TArray<FOGNativeEffectModifier> Modifiers;
+    TArray<FOGNativeContextualRule> Rules;
+    TArray<FOGContentId> ConditionEffectIds;
     TArray<FName> Capabilities;
     TArray<FOGContentId> RulerCommandIds;
     TMap<FOGContentId,FOGEntityId> CommandCoreIds;

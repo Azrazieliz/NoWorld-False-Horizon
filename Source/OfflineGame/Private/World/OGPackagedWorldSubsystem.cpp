@@ -1,6 +1,7 @@
 #include "World/OGPackagedWorldSubsystem.h"
 #include "World/OGWorldRegionManifest.h"
 #include "World/OGWorldSimulationReceiver.h"
+#include "World/OGPersistentBodyHandoff.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
@@ -206,7 +207,11 @@ bool UOGPackagedWorldSubsystem::PrepareForBodyPresence(UOGWorldSimulationReceive
     if (IsValid(StreamingLevel) && Body->GetLevel()==StreamingLevel->GetLoadedLevel() &&
         (StreamingWorld.Get()!=World || OwnerId!=Session->BoundRulerId || LocationId!=Presence.LocationId ||
         PresenceEntityId!=Entity))
-    { Error=TEXT("This controlled body belongs to the departing level; an authored persistent-body handoff is required."); return false; }
+    {
+        auto* Handoff=Body->FindComponentByClass<UOGPersistentBodyHandoffComponent>();
+        if (!Handoff || !Handoff->PreserveForUnloadingLevel(*Receiver,PackageId,Lease,Error))
+        { if (Error.IsEmpty()) Error=TEXT("The controlled body's persistent lifetime adapter is unavailable."); return false; }
+    }
     return PrepareForPresence(Session->BoundRulerId,Entity,false,bHandled,Error);
 }
 

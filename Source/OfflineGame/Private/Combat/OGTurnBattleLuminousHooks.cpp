@@ -1,4 +1,7 @@
 #include "OGLegacyLuminousCombatState.h"
+#include "Combat/OGApprovedLuminousSourceKit.h"
+#include "Combat/OGLuminousAlterV1Projection.h"
+#include "Combat/OGNativeCombatMechanism.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonReader.h"
 
@@ -192,11 +195,24 @@ bool FOGTurnBattle::ExpandLuminousFieldTargets(const FOGResolvedCombatAction& Or
         FOGContentId(TEXT("combat:luminous_valentine.base.skill.scarlet_cadence")));
     const bool bAlter=Skills.ActiveSkills.Contains(
         FOGContentId(TEXT("combat:luminous_valentine.alter.active_1")));
-    if (bBase==bAlter || Skills.ActiveSkills.Num()!=3)
-        return true;
-    const bool bA2=Original.SkillId==Skills.ActiveSkills[1];
-    const bool bA3=Original.SkillId==Skills.ActiveSkills[2];
-    const bool bUlt=Original.SkillId==Skills.UltimateSkill;
+    if (bBase==bAlter) return true;
+    FOGResolvedSkillSet Approved;
+    if (bBase)
+    {
+        FOGApprovedLuminousSourceKitView Kit;
+        if (!FOGApprovedLuminousSourceKit::LoadBaseV6(Kit,OutError)) return false;
+        Approved=Kit.CoreSkills;
+    }
+    else
+    {
+        FOGLuminousAlterV1Projection Kit;
+        if (!FOGLuminousAlterV1Projection::LoadApprovedV1(Kit,OutError)) return false;
+        Approved=Kit.Skills;
+    }
+    if (!FOGNativeCombatMechanisms::ContainsKit(Skills,Approved)) return true;
+    const bool bA2=Original.SkillId==Approved.ActiveSkills[1];
+    const bool bA3=Original.SkillId==Approved.ActiveSkills[2];
+    const bool bUlt=Original.SkillId==Approved.UltimateSkill;
     if (!bA2 && !bA3 && !bUlt) return true;
 
     FString Branch,Mode;

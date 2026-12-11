@@ -58,7 +58,7 @@ void UOGGameCoreSubsystem::FlushCommittedWorldEvents()
     {
         if (WorldStrategicRuntime && (Event.EventType==TEXT("combat.turn_action_resolved") ||
             Event.EventType==TEXT("combat.ruler_command") || Event.EventType==TEXT("combat.world_impact_resolved") ||
-            Event.EventType==TEXT("combat.world_clock_advanced")))
+            (Event.EventType==TEXT("combat.world_clock_advanced") || Event.EventType==TEXT("combat.world_party_configured") || Event.EventType==TEXT("combat.world_party_switched") || Event.EventType==TEXT("combat.world_withdrawal_changed"))))
         {
             FString Error;
             if (!FOGFactionWarService(*WorldStore).ObservePhysicalCombatReceipt(Event.EventId,Event.WorldTick,Error))

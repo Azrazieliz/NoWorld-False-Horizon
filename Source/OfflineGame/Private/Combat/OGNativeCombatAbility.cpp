@@ -1,9 +1,47 @@
 #include "Combat/OGNativeCombatAbility.h"
 #include "Combat/OGNativeCombatMechanism.h"
 
+namespace
+{
+bool ValidateProgram(const TArray<FOGNativeCompositionNode>& Program,
+    const TArray<FOGNativeAbilityEffectOperation>& Effects,bool Before,FString& Error)
+{
+    if (Program.IsEmpty()) return true;
+    TArray<int32> Parents; Parents.Init(0,Program.Num());
+    TSet<int32> Operations;
+    for (int32 Index=0;Index<Program.Num();++Index)
+    {
+        const auto& N=Program[Index];
+        if (!N.Condition.Validate(Error) || static_cast<uint8>(N.Kind)>static_cast<uint8>(EOGNativeCompositionKind::Concurrent)) return false;
+        if (N.Kind==EOGNativeCompositionKind::Operation)
+        {
+            if (!N.Children.IsEmpty() || !Effects.IsValidIndex(N.OperationIndex) ||
+                Effects[N.OperationIndex].bBeforePackets!=Before || Operations.Contains(N.OperationIndex))
+            { Error=TEXT("Composed effect leaf requires one distinct operation in its actual execution phase."); return false; }
+            Operations.Add(N.OperationIndex);
+        }
+        else if (N.Children.IsEmpty() || N.OperationIndex!=INDEX_NONE)
+        { Error=TEXT("A composed mechanical block requires children and cannot impersonate an operation."); return false; }
+        for (const int32 Child:N.Children)
+        {
+            if (Child<0 || Child>=Index || ++Parents[Child]!=1)
+            { Error=TEXT("Effect composition must be a rooted acyclic ownership tree."); return false; }
+        }
+    }
+    for (int32 Index=0;Index<Program.Num()-1;++Index) if (Parents[Index]!=1)
+    { Error=TEXT("Effect composition contains an unreachable operation block."); return false; }
+    for (int32 Index=0;Index<Effects.Num();++Index)
+        if (Effects[Index].bBeforePackets==Before && !Operations.Contains(Index))
+        { Error=TEXT("Composed effect program omits an authored operation in its phase."); return false; }
+    return true;
+}
+}
+
 bool FOGNativeAbilityPacket::operator==(const FOGNativeAbilityPacket& V) const
 {
-    return Effect==V.Effect && Scaling==V.Scaling && FlatAmount==V.FlatAmount && DefenseReference==V.DefenseReference &&
+    return Condition==V.Condition && RulePriority.Authority==V.RulePriority.Authority && RulePriority.Specificity==V.RulePriority.Specificity &&
+        RulePriority.SourceRank==V.RulePriority.SourceRank && RulePriority.SourceRuleId==V.RulePriority.SourceRuleId &&
+        Effect==V.Effect && Scaling==V.Scaling && FlatAmount==V.FlatAmount && DefenseReference==V.DefenseReference &&
         FixedDefenseReference==V.FixedDefenseReference && NegativeDefenseBase==V.NegativeDefenseBase &&
         DamageType==V.DamageType && DamageConversionSourceEffectId==V.DamageConversionSourceEffectId &&
         ConvertedDamageType==V.ConvertedDamageType && Repeats==V.Repeats && bCanCrit==V.bCanCrit &&
@@ -30,7 +68,8 @@ bool FOGNativeAbilityDefinition::operator==(const FOGNativeAbilityDefinition& V)
         bNoResourceCost==V.bNoResourceCost && ResourceCosts==V.ResourceCosts &&
         SourceNonlethalHpCost==V.SourceNonlethalHpCost && SourceHpReadiness==V.SourceHpReadiness &&
         SourceHpThresholdBps==V.SourceHpThresholdBps && ResourceChanges==V.ResourceChanges && CooldownOwnerActions==V.CooldownOwnerActions && Targets==V.Targets &&
-        bIncludeSelf==V.bIncludeSelf && Packets==V.Packets && Effects==V.Effects && TurnActionValueDelta==V.TurnActionValueDelta;
+        bIncludeSelf==V.bIncludeSelf && Packets==V.Packets && Effects==V.Effects &&
+        BeforeEffectProgram==V.BeforeEffectProgram && AfterEffectProgram==V.AfterEffectProgram && TurnActionValueDelta==V.TurnActionValueDelta;
 }
 bool FOGNativeAbilityDefinition::MatchesSource(const FOGContentId& Identity,const FOGContentId& Version) const
 { return (IdentityId.IsEmpty() || IdentityId==Identity) && (VersionId.IsEmpty() || VersionId==Version); }
@@ -81,8 +120,13 @@ bool FOGNativeAbilityDefinition::Validate(FString& Error) const
         }
     }
     for (const auto& Effect:Effects) if (!Effect.Validate(Error)) return false;
+    if (!ValidateProgram(BeforeEffectProgram,Effects,true,Error) || !ValidateProgram(AfterEffectProgram,Effects,false,Error)) return false;
     for (const auto& Packet:Packets)
     {
+        if (!Packet.Condition.Validate(Error)) return false;
+        if ((Packet.RulePriority.SourceRuleId.IsEmpty() && (Packet.RulePriority.Authority!=0 || Packet.RulePriority.Specificity!=0 || Packet.RulePriority.SourceRank!=0)) ||
+            (!Packet.RulePriority.SourceRuleId.IsEmpty() && !Packet.RulePriority.SourceRuleId.IsValid()))
+        { Error=TEXT("Exceptional packet Authority requires an exact authored rule identity."); return false; }
         if (static_cast<uint8>(Packet.Effect)>static_cast<uint8>(EOGNativeAbilityEffect::Healing) ||
             static_cast<uint8>(Packet.DamageType)>static_cast<uint8>(EOGBaseDamageType::TrueDamage) ||
             static_cast<uint8>(Packet.DefenseReference)>static_cast<uint8>(EOGNativeDefenseReference::Fixed) ||
@@ -131,6 +175,32 @@ bool FOGNativeAbilityDefinition::Validate(FString& Error) const
         { Error=TEXT("Physical damage requires an explicit authored defense reference."); return false; }
     }
     return true;
+}
+void FOGNativeAbilityDefinition::CollectMechanicalEffectReferences(TArray<FOGContentId>& Out) const
+{
+    for (const auto& Packet:Packets)
+    {
+        Packet.Condition.CollectEffectReferences(Out);
+        if (Packet.DamageConversionSourceEffectId.IsValid()) Out.AddUnique(Packet.DamageConversionSourceEffectId);
+        for (const auto& Scale:Packet.Scaling) if (Scale.IsEffectStackScale()) Out.AddUnique(Scale.EffectStackTypeId);
+    }
+    for (const auto& Effect:Effects)
+    {
+        Effect.Condition.CollectEffectReferences(Out);
+        if (Effect.Operation==EOGNativeEffectOperation::Apply) Out.AddUnique(Effect.Id);
+    }
+    for (const auto* Program:{&BeforeEffectProgram,&AfterEffectProgram})
+        for (const auto& Node:*Program) Node.Condition.CollectEffectReferences(Out);
+    for (const auto& Ready:SourceEffectReadiness) Out.AddUnique(Ready.EffectId);
+}
+bool FOGNativeAbilityDefinition::RequiresMechanicalCapabilities() const
+{
+    if (!RequiredSourceCapabilities.IsEmpty()) return true;
+    for (const auto& Packet:Packets) if (Packet.Condition.RequiresCapabilities()) return true;
+    for (const auto& Effect:Effects) if (Effect.Condition.RequiresCapabilities()) return true;
+    for (const auto* Program:{&BeforeEffectProgram,&AfterEffectProgram})
+        for (const auto& Node:*Program) if (Node.Condition.RequiresCapabilities()) return true;
+    return false;
 }
 bool UOGNativeCombatAbility::ValidateInstalled(FString& Error) const
 {

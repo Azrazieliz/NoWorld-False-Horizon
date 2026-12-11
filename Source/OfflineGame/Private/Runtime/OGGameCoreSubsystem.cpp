@@ -21,6 +21,8 @@
 #include "Combat/OGCombatResourceDefinition.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
+#include "Characters/OGCharacterEffectiveKit.h"
+#include "World/OGEquipmentGameplayService.h"
 #include "Combat/OGNativeCombatAbility.h"
 #include "Effects/OGNativeCombatEffect.h"
 #include "Combat/OGRulerTurnCommand.h"
@@ -1383,16 +1385,8 @@ bool AdmitSharedNativeEffects(FOGTurnBattle& Battle,const FOGNativeAbilityDefini
         { if (Error.IsEmpty()) Error=TEXT("Missing installed shared effect: ")+Id.ToString(); return false; }
         return true;
     };
-    for (const auto& Packet:Ability.Packets)
-    {
-        if (!Packet.DamageConversionSourceEffectId.IsEmpty() && !Admit(Packet.DamageConversionSourceEffectId)) return false;
-        for (const auto& Scale:Packet.Scaling)
-            if (Scale.IsEffectStackScale() && !Admit(Scale.EffectStackTypeId)) return false;
-    }
-    for (const auto& Condition:Ability.SourceEffectReadiness)
-        if (!Admit(Condition.EffectId)) return false;
-    for (const auto& Operation:Ability.Effects)
-        if (Operation.Operation==EOGNativeEffectOperation::Apply && !Admit(Operation.Id)) return false;
+    TArray<FOGContentId> Effects; Ability.CollectMechanicalEffectReferences(Effects);
+    for (const auto& Effect:Effects) if (!Admit(Effect)) return false;
     return true;
 }
 }
@@ -1599,9 +1593,10 @@ bool UOGGameCoreSubsystem::ReadOwnedCharacterSkills(
         Record.AcquisitionWorldTick<0 || Record.AcquisitionWorldTick>Tick)
     { OutError=TEXT("Manifestation is not active and acquired by this Ruler at the current tick."); return false; }
     if (!FOGCharacterProgressionService::ValidateCurrentVersionAt(*Store,Record,Tick,OutError)) return false;
-    FOGResolvedSkillSet Candidate;
-    if (!UOGCharacterGameplayDefinition::ResolveInstalledKit(
-        Record.IdentityId,Record.ActiveVersionId,Candidate,OutError)) return false;
+    FOGCharacterEffectiveKitProjection Effective;
+    if (!FOGCharacterEffectiveKit::Resolve(*Store,ManifestationId,Record.IdentityId,Record.ActiveVersionId,
+        Tick,GetOptionalPackageHost(),Effective,OutError)) return false;
+    FOGResolvedSkillSet Candidate=MoveTemp(Effective.Skills);
     // A native kit callback/source load may have advanced the World or changed
     // the body's continuing Version. Do not publish a stale candidate packet.
     FOGCanonicalReadStamp After;
@@ -1669,10 +1664,18 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     const EOGCombatExecutionMode RequestedMode=InitialState.ExecutionMode;
     DevelopedState.ExecutionMode=RequestedMode;
     if (RequestedMode==EOGCombatExecutionMode::World && !ValidateOwnedWorldParticipants(DevelopedState,RulerId,OutError)) return false;
+    TMap<FOGEntityId,FOGCharacterEffectiveKitProjection> EffectiveKits;
     for (FOGCombatUnitState& Unit : DevelopedState.Units)
+    {
+        FOGCharacterEffectiveKitProjection Effective;
+        if (!FOGCharacterEffectiveKit::Resolve(*WorldStore,Unit.UnitEntityId,Unit.IdentityId,Unit.SkillSet.CurrentForm,
+            AdmissionWorldTick,GetOptionalPackageHost(),Effective,OutError)) return false;
+        Unit.SkillSet=Effective.Skills; Unit.EffectiveKitAuthorityJson=Effective.AuthorityJson;
+        EffectiveKits.Add(Unit.UnitEntityId,MoveTemp(Effective));
         if (!FOGOwnedEquipmentService(*WorldStore).ProjectCombatUnit(Unit, OutError) ||
             !FOGCharacterDevelopmentService(*WorldStore).ProjectCombatUnit(Unit, OutError, TOptional<int64>(AdmissionWorldTick)) ||
             !FOGCombatVitalityService(*WorldStore).Project(Unit,OutError)) return false;
+    }
     FString FormationError;
     if (!FOGTurnFormationPresets::ApplyToOpening(*WorldStore, RulerId, DevelopedState, FormationError))
         UE_LOG(LogOfflineGame, Warning, TEXT("Turn formation could not be loaded. %s"), *FormationError);
@@ -1698,6 +1701,7 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     if (!FOGDomainPowerExecution::ApplyCombatProjection(*WorldStore,*Candidate,AdmissionWorldTick,
         GetOptionalPackageHost(),OutError,RulerId)) return false;
     Candidate->BindSourceCapabilities(MakeCanonicalCombatCapabilityResolver());
+    Candidate->BindSkillAuthority(MakeCanonicalCombatSkillResolver());
     Candidate->CanonicalOperations=MakeCanonicalCombatOperationExecutor();
     Candidate->RequireNativeActionExecutors(true);
     if (!FOGNativeCombatMechanisms::BindAuthorities(*Candidate,*WorldStore,RulerId,
@@ -1708,7 +1712,8 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
             const auto* Kit=Cast<UOGCharacterGameplayDefinition>(Library->Resolve(TEXT("character"),Unit.SkillSet.CurrentForm));
             const auto* Mechanism=FOGNativeCombatMechanisms::Find(Unit);
             if (!Kit || (Mechanism && !Mechanism->ClaimsSkill)) continue;
-            if (Kit->IdentityId!=Unit.IdentityId || !Kit->MatchesKit(Unit.SkillSet))
+            if (Kit->IdentityId!=Unit.IdentityId ||
+                !FOGNativeCombatMechanisms::MatchesKit(EffectiveKits.FindChecked(Unit.UnitEntityId).Skills,Unit.SkillSet))
             { OutError=TEXT("A battle participant does not match its shared character definition."); return false; }
             for (const auto& Ref:Kit->BattleResources)
             {
@@ -1716,6 +1721,13 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
                 if (!Resource || !Candidate->ConfigureNativeResource(Unit.UnitEntityId,Resource->Specification,OutError)) return false;
             }
         }
+    if (Definitions)
+        for (const auto& Pair:EffectiveKits)
+            for (const auto& Ref:Pair.Value.Resources)
+            {
+                const auto* Resource=Cast<UOGCombatResourceDefinition>(Definitions->Resolve(Ref.System,Ref.Id));
+                if (!Resource || !Candidate->ConfigureNativeResource(Pair.Key,Resource->Specification,OutError)) return false;
+            }
     for (const auto& Id:Candidate->GetState().RulerCommandSlots)
     {
         if (Id.IsEmpty()) continue;
@@ -2035,6 +2047,8 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
         StagedProvenance!=EOGTurnCommandProvenance::Unknown ? StagedProvenance :
         EOGTurnCommandProvenance::OwnedWithoutInputProof;
     const FOGTurnBattleState Before=Candidate.GetState();
+    TSharedPtr<FJsonObject> EquipmentUse;
+    if (!FOGEquipmentGameplayService(*WorldStore,GetOptionalPackageHost()).CaptureUse(Before,EquipmentUse,OutError)) return RollbackAction();
     const int64 WorldTick = CanonicalClock ? CanonicalClock->GetCanonicalWorldTick() : -1;
     bool bOpeningSetupReferencesMatch=false;
     FString PackageClosure,SourceClosure;
@@ -2084,6 +2098,7 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
     if (!AttachCanonicalCombatEvidence(Candidate,FirstSequence,ActionEvent,OutError) ||
         !AttachAuthoredPhaseRequest(Candidate,FirstSequence,ActionEvent,OutError) ||
         !WorldStore->AppendWorldEvent(ActionEvent,OutError) ||
+        !FOGEquipmentGameplayService(*WorldStore,GetOptionalPackageHost()).CommitUse(EquipmentUse,ActionEvent,OutError) ||
         !FOGFactionWarService(*WorldStore).ObservePhysicalCombatReceipt(ActionEvent.EventId,WorldTick,OutError) ||
         !FOGCombatVitalityService(*WorldStore).Commit(Before,Candidate.GetState(),ActiveCombatRulerId,ActionEvent,OutError) ||
         !OGCombatIntentKnowledge::RecordObservedAction(*WorldStore, Before, ActiveCombatRulerId, CompleteAction, ActionEvent, OutError) ||

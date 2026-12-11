@@ -135,6 +135,11 @@ class OFFLINEGAME_API UOGWorldPartyRuntimeComponent : public UActorComponent
 
 public:
     UOGWorldPartyRuntimeComponent();
+    /** Optional source-authored switch presentation; missing motion is not fabricated. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName EntryMotionSemantic;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ExitMotionSemantic;
+    /** The exact member skill providing QTE behavior, not an additional active slot. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId AssistSkillId;
     bool RefreshDevelopmentStats(FString& Error);
     /** Projection of already committed native battle truth; never executes damage or grants revival. */
     bool ApplyCommittedBattleState(const FOGTurnBattleState& State,const FOGEntityId& Receipt,FString& Error);

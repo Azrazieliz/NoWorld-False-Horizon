@@ -7,6 +7,7 @@ class IOGWorldStore;
 class FArchive;
 struct FOGQueuedTriggeredAction;
 struct FOGNativePassiveTrigger;
+struct FOGNativeTacticalAssessment;
 
 /** A native reaction adapter must distinguish a factual unavailable action
  * from an authority/read failure; only the former permits an authored Skip. */
@@ -105,6 +106,9 @@ struct OFFLINEGAME_API FOGNativeCombatMechanism
     TFunction<void(FOGTurnBattle&,const FOGResolvedCombatAction&,const FOGCombatUnitState&,const FOGCombatUnitState&)> ObserveAction;
     TFunction<bool(const FOGTurnBattle&,const FOGEntityId&,int32&,int32&,int32&)> ReadCommandResources;
     TFunction<bool(const FOGTurnBattle&,const FOGEntityId&,int32&,int32&,int64&)> ReadExactCommandResources;
+    /** Optional exact mechanical forecast for specialized native actions. Never
+     * run Execute against a preview: canonical callbacks may write real state. */
+    TFunction<bool(const FOGTurnBattle&,const FOGResolvedCombatAction&,FOGNativeTacticalAssessment&,FString&)> AssessTactics;
 };
 
 class OFFLINEGAME_API FOGNativeCombatMechanisms

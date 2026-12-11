@@ -4,6 +4,7 @@
 #include "World/OGWorldExplorationService.h"
 #include "Narrative/OGNarrativeService.h"
 #include "Objects/OGObjectActionService.h"
+#include "Progression/OGCharacterAdvancementService.h"
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
 #include "Serialization/JsonSerializer.h"
@@ -42,6 +43,7 @@ bool FOGWorldStrategicRuntime::IngestCanonicalReceipts(int64 Tick,FString& Error
     if (BatchSize<=0) { Error=TEXT("Canonical receipt ingestion requires the existing clock's configured work budget."); return false; }
     FOGCharacterWorldStateService Individuals(Store); FOGIndividualAutonomyService Autonomy(Store);
     TMap<FName,bool> WatchedTypes;
+    TMap<FName,bool> AdvancementTypes;
     for (;;)
     {
         TArray<FOGWorldEvent> Events;
@@ -49,6 +51,29 @@ bool FOGWorldStrategicRuntime::IngestCanonicalReceipts(int64 Tick,FString& Error
         if (Events.IsEmpty()) break;
         for (const auto& Event:Events)
         {
+            bool Advancement=false;
+            if (const bool* Cached=AdvancementTypes.Find(Event.EventType)) Advancement=*Cached;
+            else
+            {
+                if (!FOGCharacterAdvancementService::WatchesEventType(Event.EventType,Advancement,Error)) return false;
+                AdvancementTypes.Add(Event.EventType,Advancement);
+            }
+            if (Advancement && Event.WorldTick>=0)
+            {
+                // Independent due phase: its actual qualification and loss
+                // envelope are assessed after earlier same-tick lifecycle work.
+                FOGStrategicScheduleSpec S; S.SubjectId=Event.EventId;
+                S.OwnerId=Event.PrimaryEntity.IsValid()?Event.PrimaryEntity:CursorId;
+                S.Kind=TEXT("character_advancement_receipt"); S.Tick=Tick;
+                S.Earliest=S.Latest=S.PreferredStart=S.PreferredEnd=FMath::Max(Tick,Event.WorldTick);
+                S.ContentId=FOGContentId(TEXT("world_runtime:advancement_receipt/")+Event.EventId.ToString());
+                auto P=MakeShared<FJsonObject>(); P->SetStringField(TEXT("source_event_id"),Event.EventId.ToString());
+                P->SetStringField(TEXT("source_event_type"),Event.EventType.ToString());
+                P->SetStringField(TEXT("source_world_tick_exact"),LexToString(Event.WorldTick));
+                P->SetStringField(TEXT("audit_reason"),TEXT("Resolve authored character development from the actual canonical receipt."));
+                S.ProvenanceJson=LivingJson(P); FOGWorldDirectorScheduleRecord Scheduled;
+                if (!Schedule(S,Scheduled,Error)) return false;
+            }
             bool Watches=false;
             if (const bool* Cached=WatchedTypes.Find(Event.EventType)) Watches=*Cached;
             else
@@ -103,6 +128,30 @@ bool FOGWorldStrategicRuntime::IngestCanonicalReceipts(int64 Tick,FString& Error
         if (Events.Num()<BatchSize) break;
     }
     return true;
+}
+
+bool FOGWorldStrategicRuntime::ObserveCharacterAdvancement(const FOGEntityId& SourceId,int64 Tick,
+    FString& Outcome,FString& Error)
+{
+    const auto Completion=LivingId(TEXT("character_advancement_observed:")+SourceId.ToString());
+    bool Found=false; FOGWorldEvent Previous,Source;
+    if (!Store.TryReadWorldEvent(Completion,Found,Previous,Error)) return false;
+    if (Found) { Outcome=Previous.PayloadJson; return true; }
+    if (!Store.TryReadWorldEvent(SourceId,Found,Source,Error) || !Found || Source.WorldTick>Tick) return false;
+    const FOGWorldStrategicEffectExecutor Effects=
+        [this](const auto& Batch,const auto& Context,const auto& Cause,bool& Succeeded,FString& Reason,FString& E)
+        { return ApplyEffects(Batch,Context,Cause,Succeeded,Reason,E); };
+    bool Applied=false; TSharedPtr<FJsonObject> Consequences;
+    if (!FOGCharacterAdvancementService(Store,Host).ObserveCanonicalEvent(SourceId,Tick,Effects,Error,&Applied,&Consequences)) return false;
+    auto Result=MakeShared<FJsonObject>(); Result->SetStringField(TEXT("source_event_id"),SourceId.ToString());
+    Result->SetBoolField(TEXT("effects_applied"),Applied); Result->SetStringField(TEXT("status"),TEXT("observed"));
+    const TArray<TSharedPtr<FJsonValue>>* Scopes=nullptr;
+    if (Consequences && Consequences->TryGetArrayField(TEXT("consequence_scopes"),Scopes))
+        Result->SetArrayField(TEXT("applied_consequence_scopes"),*Scopes);
+    FOGWorldEvent Receipt; Receipt.EventId=Completion; Receipt.EventType=TEXT("character.advancement_observation_completed");
+    Receipt.PrimaryEntity=Source.PrimaryEntity; Receipt.WorldTick=Tick; Receipt.RelatedEntities={SourceId};
+    Receipt.PayloadJson=LivingJson(Result); if (!Store.AppendWorldEvent(Receipt,Error)) return false;
+    Outcome=Receipt.PayloadJson; return true;
 }
 
 bool FOGWorldStrategicRuntime::ObserveCanonicalReceipt(const FOGEntityId& SourceId,int64 Tick,FString& Outcome,FString& Error)

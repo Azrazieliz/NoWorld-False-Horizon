@@ -22,7 +22,7 @@ bool Json(const FString& Text,TSharedPtr<FJsonObject>& Out)
 bool IsRewardCompletionType(FName Type)
 {
     return Type==TEXT("combat.turn_action_resolved") || Type==TEXT("combat.encounter_started") ||
-        Type==TEXT("combat.world_impact_resolved") || Type==TEXT("combat.world_clock_advanced") ||
+        Type==TEXT("combat.world_impact_resolved") || (Type==TEXT("combat.world_clock_advanced") || Type==TEXT("combat.world_party_configured") || Type==TEXT("combat.world_party_switched") || Type==TEXT("combat.world_withdrawal_changed")) ||
         Type==TEXT("combat.world_cast_cancelled") || Type==TEXT("combat.ruler_command");
 }
 bool RewardGuid(const FJsonObject& Object,const TCHAR* Field,FOGEntityId& Id)

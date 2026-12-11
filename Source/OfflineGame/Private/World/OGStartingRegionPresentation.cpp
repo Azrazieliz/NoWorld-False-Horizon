@@ -3692,11 +3692,7 @@ bool AOGWorldPrototypeCharacter::IsPartySlotDefeatedForHud(int32 SlotIndex) cons
 
 bool AOGWorldPrototypeCharacter::IsPartySlotQteReadyForHud(int32 SlotIndex) const
 {
-    return PartyRuntime &&
-        PartyRuntime->GetSlots().IsValidIndex(SlotIndex) &&
-        PartyRuntime->GetSlots()[SlotIndex].bQteReady &&
-        PartyRuntime->GetSlots()[SlotIndex].bAvailable &&
-        !PartyRuntime->GetSlots()[SlotIndex].bDefeated;
+    return PartyRuntime && PartyRuntime->CanTriggerQte(SlotIndex);
 }
 
 void AOGWorldPrototypeCharacter::TriggerPartySwitchFromHud(int32 SlotIndex)
@@ -3718,6 +3714,11 @@ void AOGWorldPrototypeCharacter::TriggerQteFromHud(int32 SlotIndex)
     FString Error;
     if (Combat && Combat->IsActive() && !Combat->CanAcceptQte(SlotIndex, Target, Error))
     { Combat->SetStatus(Error); return; }
+    const auto* Core=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    const auto* Battle=Core?Core->GetOwnedLuminousTurnBattle():nullptr;
+    if (Battle && Battle->GetState().ExecutionMode==EOGCombatExecutionMode::World &&
+        Battle->GetState().Status==EOGTurnBattleStatus::Running)
+    { PartyRuntime->TryTriggerQte(SlotIndex); return; }
     if (!PrepareActionCancel(EOGActionCancelDestination::Switch)) return;
     if (PartyRuntime->TryTriggerQte(SlotIndex) && Combat) Combat->OnQteAccepted(SlotIndex, Target);
 }
@@ -4255,6 +4256,11 @@ void AOGWorldPrototypeCharacter::RequestPartySwitch(
     if (!PartyRuntime || !PartyRuntime->CanSwitchTo(SlotIndex)) return;
     UOGDiagnosticCombatComponent* Combat = FindComponentByClass<UOGDiagnosticCombatComponent>();
     if (Combat && Combat->IsActive() && Combat->IsSuspended()) return;
+    const auto* Core=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    const auto* Battle=Core?Core->GetOwnedLuminousTurnBattle():nullptr;
+    if (Battle && Battle->GetState().ExecutionMode==EOGCombatExecutionMode::World &&
+        Battle->GetState().Status==EOGTurnBattleStatus::Running)
+    { PartyRuntime->TrySwitchTo(SlotIndex,true); return; }
     if (!PrepareActionCancel(EOGActionCancelDestination::Switch)) return;
     if (PartyRuntime->TrySwitchTo(SlotIndex, true) && Combat) Combat->OnPartyChanged();
 }

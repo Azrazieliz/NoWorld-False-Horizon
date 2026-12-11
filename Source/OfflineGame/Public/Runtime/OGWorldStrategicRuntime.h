@@ -16,7 +16,7 @@ enum class EOGWorldStrategicAction : uint8
     SaveTransportRoute, StartShipment, BeginCivilizationDevelopment,
     AcquireTerritory, SetCivilizationManager, RerouteShipment,
     BeginIndividualAutonomy, BeginKnowledgeProfile, CommunicateKnowledge, ApplyMemoryOperation,
-    BeginExploration, CancelObjectWork, CollectObjectWorkEscrow
+    BeginExploration, CancelObjectWork, CollectObjectWorkEscrow, CharacterAdvancement
 };
 
 /** Native intent; owner and observation time are supplied by the actual player session. */
@@ -75,6 +75,7 @@ private:
     bool RecoverRegistrations(FString& Error);
     bool IngestCanonicalReceipts(int64 Tick,FString& Error);
     bool ObserveCanonicalReceipt(const FOGEntityId& Source,int64 Tick,FString& Outcome,FString& Error);
+    bool ObserveCharacterAdvancement(const FOGEntityId& Source,int64 Tick,FString& Outcome,FString& Error);
     bool RegisterSchedule(const FOGWorldDirectorScheduleRecord& Schedule,FString& Error);
     IOGWorldStore& Store;
     FOGCanonicalClockRuntime& Clock;

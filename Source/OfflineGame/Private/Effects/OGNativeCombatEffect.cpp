@@ -8,6 +8,34 @@ namespace
 bool SamePriority(const FOGRulePriority& A,const FOGRulePriority& B)
 { return A.Authority==B.Authority && A.Specificity==B.Specificity && A.SourceRank==B.SourceRank && A.SourceRuleId==B.SourceRuleId; }
 }
+bool FOGNativeEffectRule::Validate(FString& Error) const
+{
+    if (!Condition.Validate(Error) || static_cast<uint8>(Response)>static_cast<uint8>(EOGNativeRuleResponse::DamageBecomesHealing) ||
+        static_cast<uint8>(DamageScope)>static_cast<uint8>(EOGNativeRuleDamageScope::AllExplicit) ||
+        !DamageMultiplier.HasValidExactEncoding() || DamageMultiplier.GetSign()<0)
+    { Error=TEXT("Mechanical rule requires a supported response, typed scope and exact authored multiplier."); return false; }
+    for (const auto* Ids:{&IncomingSkills,&IncomingEffects,&IncomingEffectFamilies})
+    {
+        TSet<FOGContentId> Seen;
+        for (const auto& Id:*Ids)
+        {
+            if (!Id.IsValid() || Seen.Contains(Id))
+            { Error=TEXT("Rule interaction scopes must contain distinct exact content identities."); return false; }
+            Seen.Add(Id);
+        }
+    }
+    const bool Effect=Response==EOGNativeRuleResponse::PreventEffect;
+    if ((!Effect && (!IncomingEffects.IsEmpty() || !IncomingEffectFamilies.IsEmpty())) ||
+        ((Effect || Response==EOGNativeRuleResponse::PreventDamage) && !(DamageMultiplier==FOGLargeNumber::FromInt64(1))))
+    { Error=TEXT("Effect immunity and typed damage responses cannot share unrelated parameter scopes."); return false; }
+    return true;
+}
+bool FOGNativeEffectRule::operator==(const FOGNativeEffectRule& V) const
+{
+    return Response==V.Response && Condition==V.Condition && IncomingSkills==V.IncomingSkills &&
+        IncomingEffects==V.IncomingEffects && IncomingEffectFamilies==V.IncomingEffectFamilies &&
+        bHarmfulEffectsOnly==V.bHarmfulEffectsOnly && DamageScope==V.DamageScope && DamageMultiplier==V.DamageMultiplier;
+}
 bool FOGNativeEffectDefinition::Validate(FString& Error) const
 {
     Error.Reset(); TArray<FString> Errors;
@@ -16,7 +44,7 @@ bool FOGNativeEffectDefinition::Validate(FString& Error) const
     if (!Effect.FamilyId.IsValid() || Effect.PotencyTier<0 || Effect.MaxStacks>OGStackedEffectArithmetic::MaximumStacksPerDefinition ||
         Effect.EffectId.Value.StartsWith(TEXT("diagnostic:")) ||
         OriginalSourceReference.TrimStartAndEnd().IsEmpty() ||
-        static_cast<uint8>(Mechanic)>static_cast<uint8>(EOGNativeEffectMechanic::OverhealBarrier) ||
+        static_cast<uint8>(Mechanic)>static_cast<uint8>(EOGNativeEffectMechanic::RuleModifier) ||
         static_cast<uint8>(Stacking)>static_cast<uint8>(EOGNativeEffectStacking::Independent) ||
         static_cast<uint8>(Clock)>static_cast<uint8>(EOGNativeEffectClock::TargetActions) ||
         WorldDurationMilliseconds<0 || WorldTickIntervalMilliseconds<0 ||
@@ -55,6 +83,15 @@ bool FOGNativeEffectDefinition::Validate(FString& Error) const
         { Error=TEXT("Native modifiers require distinct stats and explicit bounded flat/scaled contributions."); return false; }
         Seen.Add(M.Stat);
     }
+    for (const auto& Rule:Rules) if (!Rule.Validate(Error)) return false;
+    if (Mechanic==EOGNativeEffectMechanic::RuleModifier)
+    {
+        if (Rules.IsEmpty() || !Effect.RulePriority.SourceRuleId.IsValid() || !Modifiers.IsEmpty() ||
+            !FlatMagnitude.IsZero() || AttackScalingBps || DefenseScalingBps || MaxHpScalingBps)
+        { Error=TEXT("A rule effect requires sourced Authority claims and no implicit magnitude/stat payload."); return false; }
+        return true;
+    }
+    if (!Rules.IsEmpty()) { Error=TEXT("Only a rule-modifier effect may carry conflict responses."); return false; }
     if (Mechanic==EOGNativeEffectMechanic::StatModifier)
     {
         if (Modifiers.IsEmpty() || !FlatMagnitude.IsZero() || AttackScalingBps || DefenseScalingBps || MaxHpScalingBps)
@@ -70,6 +107,15 @@ bool FOGNativeEffectDefinition::MatchesSynergyFamily(const FOGContentId& Family)
 {
     return Family.IsValid() && (Family==Effect.FamilyId || SynergyFamilies.Contains(Family));
 }
+void FOGNativeEffectDefinition::CollectMechanicalEffectReferences(TArray<FOGContentId>& Out) const
+{
+    for (const auto& Id:FreezeOtherTurnEffectIds) Out.AddUnique(Id);
+    for (const auto& Rule:Rules) Rule.Condition.CollectEffectReferences(Out);
+}
+bool FOGNativeEffectDefinition::RequiresMechanicalCapabilities() const
+{
+    return Rules.ContainsByPredicate([](const auto& Rule){return Rule.Condition.RequiresCapabilities();});
+}
 bool FOGNativeEffectDefinition::operator==(const FOGNativeEffectDefinition& V) const
 {
     return Effect.EffectId==V.Effect.EffectId && Effect.FamilyId==V.Effect.FamilyId && SynergyFamilies==V.SynergyFamilies &&
@@ -81,11 +127,12 @@ bool FOGNativeEffectDefinition::operator==(const FOGNativeEffectDefinition& V) c
         WorldDurationMilliseconds==V.WorldDurationMilliseconds && WorldTickIntervalMilliseconds==V.WorldTickIntervalMilliseconds &&
         bPerSource==V.bPerSource && bBeneficial==V.bBeneficial && bDispellable==V.bDispellable &&
         bRemoveOnDefeat==V.bRemoveOnDefeat && bAdvanceInTurnReserve==V.bAdvanceInTurnReserve && bRefillBarrierOnRefresh==V.bRefillBarrierOnRefresh &&
-        FreezeOtherTurnEffectIds==V.FreezeOtherTurnEffectIds && Modifiers==V.Modifiers && FlatMagnitude==V.FlatMagnitude && AttackScalingBps==V.AttackScalingBps &&
+        FreezeOtherTurnEffectIds==V.FreezeOtherTurnEffectIds && Modifiers==V.Modifiers && Rules==V.Rules && FlatMagnitude==V.FlatMagnitude && AttackScalingBps==V.AttackScalingBps &&
         DefenseScalingBps==V.DefenseScalingBps && MaxHpScalingBps==V.MaxHpScalingBps;
 }
 bool FOGNativeAbilityEffectOperation::Validate(FString& Error) const
 {
+    if (!Condition.Validate(Error)) return false;
     const bool bDispel=Operation==EOGNativeEffectOperation::DispelEffect || Operation==EOGNativeEffectOperation::DispelFamily;
     const bool bHasDispelScope=MinimumDispelPotencyTier!=-1 || MaximumDispelPotencyTier!=-1 || !AllowedDispelMechanics.IsEmpty();
     if ((!bDispel && bHasDispelScope) || MinimumDispelPotencyTier< -1 || MaximumDispelPotencyTier< -1 ||
@@ -94,11 +141,11 @@ bool FOGNativeAbilityEffectOperation::Validate(FString& Error) const
     TSet<EOGNativeEffectMechanic> Mechanics;
     for (const auto Mechanic:AllowedDispelMechanics)
     {
-        if (static_cast<uint8>(Mechanic)>static_cast<uint8>(EOGNativeEffectMechanic::OverhealBarrier) || Mechanics.Contains(Mechanic))
+        if (static_cast<uint8>(Mechanic)>static_cast<uint8>(EOGNativeEffectMechanic::RuleModifier) || Mechanics.Contains(Mechanic))
         { Error=TEXT("Cleanse mechanism constraints require distinct existing mechanics."); return false; }
         Mechanics.Add(Mechanic);
     }
-    if (!Id.IsValid() || static_cast<uint8>(Operation)>static_cast<uint8>(EOGNativeEffectOperation::CanonicalOperation) ||
+    if (!Id.IsValid() || static_cast<uint8>(Operation)>static_cast<uint8>(EOGNativeEffectOperation::ResourceConversion) ||
         static_cast<uint8>(DispelSelection)>static_cast<uint8>(EOGNativeDispelSelection::Harmful) ||
         Stacks<1 || Stacks>10000 || ApplicationChanceBps<0 || ApplicationChanceBps>10000 ||
         MaximumRemovals<1 || (bDispel && !RemovalPriority.SourceRuleId.IsValid()))
@@ -108,6 +155,22 @@ bool FOGNativeAbilityEffectOperation::Validate(FString& Error) const
     if (!RankChannelBypassSourceReference.IsEmpty() &&
         (Operation!=EOGNativeEffectOperation::Apply || bToSource || RankChannelBypassSourceReference.TrimStartAndEnd().IsEmpty()))
     { Error=TEXT("Only a target effect application with explicit original authority may bypass its selected Rank channel."); return false; }
+    const bool Resource=Operation==EOGNativeEffectOperation::ResourceChange || Operation==EOGNativeEffectOperation::ResourceConversion;
+    if (Resource)
+    {
+        const bool Conversion=Operation==EOGNativeEffectOperation::ResourceConversion;
+        if (ResourceAmount==0 || ResourceAmount==MIN_int64 || (Conversion && ResourceAmount<0) ||
+            (Conversion ? !DestinationResourceId.IsValid() : !DestinationResourceId.IsEmpty()) ||
+            ConversionNumerator<1 || ConversionDenominator<1 ||
+            (!Conversion && (ConversionNumerator!=1 || ConversionDenominator!=1 || bResourceDestinationIsSource)) ||
+            CanonicalOperationVersion!=0 || !CanonicalState.IsNone() || CanonicalMagnitudeBps!=0 ||
+            !CanonicalEquipmentSlot.IsEmpty() || bAllowEmptyEquipmentSlot || Stacks!=1 || bOnlyOwnSource)
+        { Error=TEXT("Resource operations need exact admitted meters, integer amounts and an explicit conversion ratio."); return false; }
+        return true;
+    }
+    if (ResourceAmount!=0 || !DestinationResourceId.IsEmpty() || bResourceDestinationIsSource ||
+        ConversionNumerator!=1 || ConversionDenominator!=1 || bDiscardResourceOverflow)
+    { Error=TEXT("Only resource operations may declare resource transformation parameters."); return false; }
     if (Operation==EOGNativeEffectOperation::CanonicalOperation)
     {
         bool Harmful=false;
@@ -120,14 +183,17 @@ bool FOGNativeAbilityEffectOperation::Validate(FString& Error) const
 }
 bool FOGNativeAbilityEffectOperation::operator==(const FOGNativeAbilityEffectOperation& V) const
 {
-    return Operation==V.Operation && Id==V.Id && bToSource==V.bToSource && bBeforePackets==V.bBeforePackets &&
+    return Condition==V.Condition && Operation==V.Operation && Id==V.Id && bToSource==V.bToSource && bBeforePackets==V.bBeforePackets &&
         Stacks==V.Stacks && ApplicationChanceBps==V.ApplicationChanceBps && bUseControlRankChannel==V.bUseControlRankChannel && MaximumRemovals==V.MaximumRemovals &&
         RankChannelBypassSourceReference==V.RankChannelBypassSourceReference && bOnlyOwnSource==V.bOnlyOwnSource && DispelSelection==V.DispelSelection &&
         MinimumDispelPotencyTier==V.MinimumDispelPotencyTier && MaximumDispelPotencyTier==V.MaximumDispelPotencyTier &&
         AllowedDispelMechanics==V.AllowedDispelMechanics && SamePriority(RemovalPriority,V.RemovalPriority) &&
         CanonicalOperationVersion==V.CanonicalOperationVersion && CanonicalState==V.CanonicalState &&
         CanonicalMagnitudeBps==V.CanonicalMagnitudeBps && CanonicalEquipmentSlot==V.CanonicalEquipmentSlot &&
-        bAllowEmptyEquipmentSlot==V.bAllowEmptyEquipmentSlot;
+        bAllowEmptyEquipmentSlot==V.bAllowEmptyEquipmentSlot && ResourceAmount==V.ResourceAmount &&
+        DestinationResourceId==V.DestinationResourceId && bResourceDestinationIsSource==V.bResourceDestinationIsSource &&
+        ConversionNumerator==V.ConversionNumerator && ConversionDenominator==V.ConversionDenominator &&
+        bDiscardResourceOverflow==V.bDiscardResourceOverflow;
 }
 bool FOGNativeEffectInstance::operator==(const FOGNativeEffectInstance& V) const
 {
@@ -148,7 +214,8 @@ bool UOGNativeCombatEffect::ValidateDefinition_Implementation(FString& Error) co
 void UOGNativeCombatEffect::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
 {
     Super::CollectRequiredDefinitions(Out);
-    for (const auto& Id:Specification.FreezeOtherTurnEffectIds)
+    TArray<FOGContentId> Ids; Specification.CollectMechanicalEffectReferences(Ids);
+    for (const auto& Id:Ids)
     {
         FOGDefinitionReference Ref;
         Ref.System=TEXT("effect"); Ref.Id=Id; Out.Add(Ref);
@@ -156,11 +223,12 @@ void UOGNativeCombatEffect::CollectRequiredDefinitions(TArray<FOGDefinitionRefer
 }
 bool UOGNativeCombatEffect::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
 {
-    for (const auto& Id:Specification.FreezeOtherTurnEffectIds)
+    TArray<FOGContentId> Ids; Specification.CollectMechanicalEffectReferences(Ids);
+    for (const auto& Id:Ids)
     {
         const auto* Target=Cast<UOGNativeCombatEffect>(Resolve(TEXT("effect"),Id));
         if (!Target || Target->Specification.Effect.EffectId!=Id)
-        { Error=TEXT("Turn duration freezing references a missing or mismatched native effect."); return false; }
+        { Error=TEXT("Native mechanical effect references a missing or mismatched exact definition."); return false; }
     }
     return true;
 }

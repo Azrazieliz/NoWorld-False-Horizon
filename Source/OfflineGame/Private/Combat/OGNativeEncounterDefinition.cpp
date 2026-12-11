@@ -1,4 +1,5 @@
 #include "Combat/OGNativeEncounterDefinition.h"
+#include "Effects/OGNativeCombatEffect.h"
 #include "Combat/OGRulerTurnCommand.h"
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Interaction/OGInteractionParticipantComponent.h"
@@ -11,6 +12,9 @@
 #include "Characters/OGContentCharacterActors.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "Combat/OGNativeTurnAgentComponent.h"
+#include "Combat/OGWorldPartyExecution.h"
+#include "Combat/OGWorldActionRuntime.h"
+#include "Kismet/GameplayStatics.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Dom/JsonObject.h"
 #include "GameFramework/Pawn.h"
@@ -127,6 +131,13 @@ bool UOGNativeEncounterDefinition::ValidateDefinition_Implementation(FString& Er
         Error = TEXT("Ruler Commands require an opening or explicitly authored destination Turn phase.");
         return false;
     }
+    TSet<FOGContentId> RetreatIds;
+    for (const auto& Rule:WorldDisengagementRules)
+    {
+        if (!Rule.Validate(Error) || RetreatIds.Contains(Rule.RuleId))
+        { if (Error.IsEmpty()) Error=TEXT("Encounter retreat rules need distinct source identities."); return false; }
+        RetreatIds.Add(Rule.RuleId);
+    }
     TSet<FOGContentId> CommandIds;
     for (const auto& Command : RulerCommands)
     {
@@ -145,6 +156,12 @@ void UOGNativeEncounterDefinition::CollectRequiredDefinitions(TArray<FOGDefiniti
     Super::CollectRequiredDefinitions(Out);
     if (RankRules.Id.IsValid()) Out.Add(RankRules);
     Out.Append(RulerCommands);
+    TArray<FOGContentId> RetreatEffects;
+    for (const auto& Rule:WorldDisengagementRules) Rule.Condition.CollectEffectReferences(RetreatEffects);
+    for (const auto& Id:RetreatEffects)
+    { FOGDefinitionReference Ref; Ref.System=TEXT("effect"); Ref.Id=Id; Out.Add(Ref); }
+    if (WorldRulerDefeatContinuationEffect.IsValid())
+    { FOGDefinitionReference Ref; Ref.System=TEXT("effect"); Ref.Id=WorldRulerDefeatContinuationEffect; Out.Add(Ref); }
 }
 bool UOGNativeEncounterDefinition::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
 {
@@ -156,6 +173,12 @@ bool UOGNativeEncounterDefinition::ValidateResolvedReferences(const FOGDefinitio
             if (Error.IsEmpty()) Error = TEXT("An encounter command has no compatible native definition.");
             return false;
         }
+    }
+    if (!WorldRulerDefeatContinuationEffect.IsEmpty())
+    {
+        const auto* Effect=Cast<UOGNativeCombatEffect>(Resolve(TEXT("effect"),WorldRulerDefeatContinuationEffect));
+        if (!Effect || !Effect->ValidateDefinition(Error))
+        { if (Error.IsEmpty()) Error=TEXT("Protagonist continuation requires the exact installed native effect."); return false; }
     }
     if (RankRules.Id.IsEmpty()) return true;
     const auto* Rules=Cast<UOGEncounterRankDefinition>(Resolve(RankRules.System,RankRules.Id));
@@ -267,6 +290,15 @@ bool UOGNativeEncounterReceiver::StartEncounter(const TArray<FOGResolvedEncounte
     if (!Started) { Status=Error; return false; }
     const auto State=Core->GetOwnedLuminousTurnBattle()->GetState(); LastStartedBattle=State.BattleId;
     const int32 Missing=ReconnectParticipantBodies(GetWorld(),State);
+    if (State.ExecutionMode==EOGCombatExecutionMode::World)
+    {
+        auto* Player=UGameplayStatics::GetPlayerController(GetWorld(),0);
+        auto* Party=Player && Player->GetPawn()?Player->GetPawn()->FindComponentByClass<UOGWorldPartyRuntimeComponent>():nullptr;
+        if (Party && !Party->GetSlots().IsEmpty())
+            if (auto* Runtime=GetWorld()->GetSubsystem<UOGWorldPartyExecutionSubsystem>();
+                !Runtime || !Runtime->EnsureConfigured(*Party,Error))
+            { Status=TEXT("Encounter saved; immediate party awaits its actual bodies: ")+Error; return true; }
+    }
     Status=Missing
         ? FString::Printf(TEXT("Encounter saved; %d active participant bodies are not connected yet."),Missing)
         : TEXT("Encounter saved; actual participant bodies connected.");
@@ -410,8 +442,9 @@ bool UOGNativeEncounterReceiver::BuildWorldParticipants(const AActor& Interactor
                 if (!((Original && Original->IsBoundToOwnedLuminousCombatUnit(Session->BoundRulerId,ControlledId,Version)) ||
                       (Content && Content->IsBoundToOwnedCombatUnit(Session->BoundRulerId,ControlledId,Version))) ||
                     !Core->ReadOwnedCharacterSkills(ControlledId,Session->BoundRulerId,OwnedSkills,Error) ||
-                    !Kit->MatchesKit(OwnedSkills))
+                    OwnedSkills.CurrentForm!=Kit->DefinitionId)
                 { if (Error.IsEmpty()) Error=TEXT("The controlled body does not match the active owned combat Version."); return false; }
+                Unit.SkillSet=MoveTemp(OwnedSkills);
             }
         }
         else if (Unit.IsAlive())
@@ -456,7 +489,8 @@ int32 UOGNativeEncounterReceiver::ReconnectParticipantBodies(UWorld* World,const
 {
     TSet<FOGEntityId> Missing;
     for (const auto& Unit:State.Units)
-        if (Unit.CanAct()) Missing.Add(Unit.UnitEntityId);
+        if (Unit.CanAct() || (State.ExecutionMode==EOGCombatExecutionMode::World && Unit.IsAlive() &&
+            Unit.Presence==EOGCombatPresence::Reserve)) Missing.Add(Unit.UnitEntityId);
     if (!World || !World->IsGameWorld() || State.Status!=EOGTurnBattleStatus::Running)
         return Missing.Num();
 

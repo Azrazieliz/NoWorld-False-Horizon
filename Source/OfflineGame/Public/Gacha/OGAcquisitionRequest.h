@@ -1,0 +1,17 @@
+#pragma once
+
+#include "Gacha/OGGachaDefinitions.h"
+#include "Persistence/OGWorldStore.h"
+
+/** Durable confirmation of one authorized draw, separate from the per-copy
+ * acquisition records and ordinary banner pity. A retry returns the same copies. */
+class OFFLINEGAME_API FOGAcquisitionRequest
+{
+public:
+    static FOGEntityId Identity(const FOGContentId& Banner,const FOGEntityId& Ruler,int64 Seed,int32 Count,
+        const FString& Confirmation,const FOGContentId& Ticket,const FOGContentId& Designation);
+    static bool Read(IOGWorldStore& Store,const FOGEntityId& Request,const FOGEntityId& Ruler,
+        bool& Found,TArray<FOGGachaPullResult>& Out,FString& Error);
+    static bool Commit(IOGWorldStore& Store,const FOGEntityId& Request,const FOGEntityId& Ruler,
+        const FOGContentId& Banner,int64 Tick,const TArray<FOGGachaPullResult>& Results,FString& Error);
+};

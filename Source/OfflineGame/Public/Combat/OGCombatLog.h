@@ -22,7 +22,9 @@ enum class EOGCombatLogEventType : uint8
     EffectRemoved,
     EffectTicked,
     EffectResisted,
-    CanonicalOperationApplied
+    CanonicalOperationApplied,
+    ResourceChanged,
+    RuleResolved
 };
 
 USTRUCT(BlueprintType)

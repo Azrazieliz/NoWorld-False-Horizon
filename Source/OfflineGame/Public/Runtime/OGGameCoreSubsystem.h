@@ -208,6 +208,12 @@ public:
     bool CanSetOwnedCombatExecutionMode(const FOGContentId& PhaseEdgeId,FString& Error) const;
     bool CancelOwnedWorldAbility(const FOGEntityId& CastId,FString& Error);
     bool AdvanceOwnedWorldCombatTime(FString& Error);
+    bool ConfigureOwnedWorldParty(const TArray<FOGEntityId>& Members,const FOGEntityId& Controlled,FString& Error);
+    bool SwitchOwnedWorldParty(const FOGEntityId& Target,FString& Error);
+    UFUNCTION(BlueprintCallable,Category="OfflineGame|Combat|World")
+    bool RequestOwnedWorldWithdrawal(const FOGContentId& RuleId,FString& Error);
+    UFUNCTION(BlueprintCallable,Category="OfflineGame|Combat|World")
+    bool CancelOwnedWorldWithdrawal(FString& Error);
     const FOGNativeBattleOutcome& GetLastNativeBattleOutcome() const { return LastNativeBattleOutcome; }
     FOGEntityId GetLastNativeBattleReceipt() const { return LastNativeBattleReceipt; }
     bool IsNativeOpeningPresentationCurrent() const { return LastNativeOpeningReceipt.IsValid() && LastNativeOpeningReceipt==LastNativeBattleReceipt; }
@@ -367,6 +373,7 @@ private:
     TUniquePtr<FOGTurnBattle> OwnedLuminousTurnBattle;
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> ActiveEncounterDefinitionConsumers;
     FOGCombatSourceCapabilityResolver MakeCanonicalCombatCapabilityResolver();
+    FOGCombatSkillAuthorityResolver MakeCanonicalCombatSkillResolver();
     FOGCombatCanonicalOperationExecutor MakeCanonicalCombatOperationExecutor();
     bool AttachCanonicalCombatEvidence(const FOGTurnBattle& Candidate,int64 FirstSequence,FOGWorldEvent& Event,FString& Error) const;
     bool ValidateCanonicalEncounterParticipants(const FOGTurnBattleState& State,
@@ -425,6 +432,9 @@ private:
     bool SetOwnedCombatExecutionModeInternal(const FOGContentId& PhaseEdgeId,const FAuthoredPhaseRequest* Request,FString& Error);
     bool ValidateOwnedWorldParticipants(const FOGTurnBattleState& State,const FOGEntityId& Ruler,FString& Error) const;
     bool TickWorldCombat(float DeltaSeconds);
+    bool AdvanceWorldWithdrawals(FString& Error);
+    bool CommitWorldPartyPresenceTransfer(const FOGTurnBattleState& Before,
+        const FOGTurnBattleState& After,FString& Error);
     FString LastWorldCombatClockError;
     TSharedPtr<FOGWorldStoreCommittedEvents> ObservedWorldEventFeed;
     TMap<FOGEntityId,TSharedPtr<FOGWorldStoreCommittedEvents>> EntityEventFeeds;

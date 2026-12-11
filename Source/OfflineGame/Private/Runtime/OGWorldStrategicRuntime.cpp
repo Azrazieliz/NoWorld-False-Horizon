@@ -1,4 +1,5 @@
 #include "Runtime/OGWorldStrategicRuntime.h"
+#include "Progression/OGCharacterAdvancementService.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Dom/JsonObject.h"
 #include "Gacha/OGRulerGachaAccessService.h"
@@ -127,6 +128,8 @@ bool FOGWorldStrategicRuntime::Attach(FString& Error)
         { if (!FOGCharacterWorldStateService(Store).DescribeIndividualTransition(Subject,Tick,Actual,E,Host)) return false; }
         else if (Kind==TEXT("living_world_receipt"))
         { if (!FOGCharacterWorldStateService(Store).DescribeCanonicalEvent(Subject,Tick,Actual,E,Host)) return false; }
+        else if (Kind==TEXT("character_advancement_receipt"))
+        { if (!FOGCharacterAdvancementService(Store,Host).DescribeCanonicalEvent(Subject,Tick,Actual,E)) return false; }
         else if (Kind==TEXT("narrative_project"))
         { if (!FOGNarrativeService(Store).DescribeLifecycleConsequences(Subject,Tick,Actual,E)) return false; }
         else if (Kind==TEXT("object_work"))
@@ -488,6 +491,7 @@ bool FOGWorldStrategicRuntime::Resolve(IOGWorldStore& Incoming,const FOGWorldDir
         auto Result=MakeShared<FJsonObject>(); Result->SetBoolField(TEXT("effects_applied"),Applied); Outcome=Json(Result);
     }
     else if (Kind==TEXT("living_world_receipt")) Ok=ObserveCanonicalReceipt(Subject,Tick,Outcome,Error);
+    else if (Kind==TEXT("character_advancement_receipt")) Ok=ObserveCharacterAdvancement(Subject,Tick,Outcome,Error);
     else if (Kind==TEXT("narrative_project"))
         Ok=FOGNarrativeService(Store).AdvanceLifecycle(Subject,Tick,bOffline,Effects,&Clock,Next,Outcome,Error);
     else if (Kind==TEXT("object_work"))

@@ -117,9 +117,24 @@ struct FOGLegacyLuminousCombatMechanism
         {
             FOGResolvedSkillSet Expected;
             if (!UOGCharacterGameplayDefinition::ResolveInstalledKit(Identity,Version,Expected,Error)) return false;
-            if (!FOGNativeCombatMechanisms::MatchesKit(Actual,Expected))
+            if (!FOGNativeCombatMechanisms::ContainsKit(Actual,Expected))
             { Error=TEXT("Exact installed native mechanism kit differs."); return false; }
             return true;
+        };
+        M.ClaimsSkill=[bBase](const FOGContentId& Skill)
+        {
+            FString Error;
+            if (bBase)
+            {
+                FOGApprovedLuminousSourceKitView Kit;
+                return FOGApprovedLuminousSourceKit::LoadBaseV6(Kit,Error) &&
+                    (Kit.CoreSkills.ActiveSkills.Contains(Skill) || Kit.CoreSkills.PassiveSkills.Contains(Skill) ||
+                     Kit.CoreSkills.IsUltimate(Skill) || Skill==Kit.WorldFantasmId);
+            }
+            FOGLuminousAlterV1Projection Kit;
+            return FOGLuminousAlterV1Projection::LoadApprovedV1(Kit,Error) &&
+                (Kit.Skills.ActiveSkills.Contains(Skill) || Kit.Skills.PassiveSkills.Contains(Skill) ||
+                 Kit.Skills.IsUltimate(Skill) || Skill==Kit.WorldFantasmId);
         };
         M.SupportsAction=[bBase](const FOGCombatUnitState& Source,const FOGContentId& Skill,FString& Error)
         {

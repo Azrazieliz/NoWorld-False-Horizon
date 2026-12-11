@@ -3,6 +3,8 @@
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Combat/OGNativeCombatAbility.h"
 #include "Combat/OGNativeCombatMechanism.h"
+#include "Combat/OGNativeTacticalAssessment.h"
+#include "Misc/SecureHash.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -24,6 +26,16 @@ TMap<FOGContentId,FRegisteredNativeCommandProvider>& NativeProviders()
 bool SameKit(const FOGResolvedSkillSet& A,const FOGResolvedSkillSet& B)
 {
     return FOGNativeCombatMechanisms::MatchesKit(A,B);
+}
+bool HasBoundEffectiveKitWitness(const FOGCombatUnitState& Source)
+{
+    TSharedPtr<FJsonObject> Proof; FString Schema,Entity,Identity,Version;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Source.EffectiveKitAuthorityJson),Proof) || !Proof) return false;
+    return Proof->TryGetStringField(TEXT("schema"),Schema) && Schema==TEXT("noworld.effective_kit.v1") &&
+        Proof->TryGetStringField(TEXT("entity_id"),Entity) && Entity==Source.UnitEntityId.ToString() &&
+        Proof->TryGetStringField(TEXT("identity_id"),Identity) && Identity==Source.IdentityId.ToString() &&
+        Proof->TryGetStringField(TEXT("version_id"),Version) && Version==Source.SkillSet.CurrentForm.ToString() &&
+        !Source.SkillSet.HasDuplicateSkills();
 }
 bool AppendSharedCommands(const FOGCombatUnitState& Source,FOGNativeBattleCommandSet& Out,FString& Error)
 {
@@ -137,6 +149,7 @@ bool FOGNativeBattleCommands::BuildFor(const FOGCombatUnitState& Source,FOGNativ
         if (!Entry->Build(Source,Candidate,Error) ||
             !(bComposable ? FOGNativeCombatMechanisms::ContainsKit(Source.SkillSet,Candidate.ApprovedSkills) :
                 SameKit(Source.SkillSet,Candidate.ApprovedSkills)) ||
+            (bComposable && !SameKit(Source.SkillSet,Candidate.ApprovedSkills) && !HasBoundEffectiveKitWitness(Source)) ||
             (Mechanism && !Mechanism->ValidateKit(Source.SkillSet,Error)))
         {
             if (Error.IsEmpty()) Error=TEXT("The current Manifestation does not carry this approved native combat kit.");
@@ -161,7 +174,7 @@ bool FOGNativeBattleCommands::BuildFor(const FOGCombatUnitState& Source,FOGNativ
         Out=MoveTemp(Candidate); return true;
     }
     const auto* Definition=UOGCharacterGameplayDefinition::Find(Source.IdentityId,Source.SkillSet.CurrentForm,Error);
-    if (!Definition || !Definition->MatchesKit(Source.SkillSet))
+    if (!Definition || (!Definition->MatchesKit(Source.SkillSet) && !HasBoundEffectiveKitWitness(Source)))
     { if (Error.IsEmpty()) Error=TEXT("The current character does not carry its exact registered kit."); return false; }
     if (const auto* Mechanism=FOGNativeCombatMechanisms::Find(Source))
     {
@@ -169,7 +182,7 @@ bool FOGNativeBattleCommands::BuildFor(const FOGCombatUnitState& Source,FOGNativ
         if (Skills.ContainsByPredicate([&](const auto& Skill){return Mechanism->Claims(Skill);}))
         { Error=TEXT("An exclusive native skill requires its registered command provider."); return false; }
     }
-    FOGNativeBattleCommandSet Candidate; Candidate.ApprovedSkills=Definition->Skills;
+    FOGNativeBattleCommandSet Candidate; Candidate.ApprovedSkills=Source.SkillSet;
     if (!AppendSharedCommands(Source,Candidate,Error)) return false;
     Out=MoveTemp(Candidate); return true;
 
@@ -177,83 +190,6 @@ bool FOGNativeBattleCommands::BuildFor(const FOGCombatUnitState& Source,FOGNativ
 
 namespace
 {
-// Tactical desirability only: these ratios are never submitted as damage,
-// healing, costs, caps or other game rules. No preview consumes combat RNG.
-double AutoHealthRatio(const FOGLargeNumber& Value,const FOGLargeNumber& Max)
-{
-    if (Value.GetSign()<=0 || Max.GetSign()<=0) return 0.;
-    if (FOGLargeNumber::Compare(Value,Max)>=0) return 1.;
-    const int64 Difference=static_cast<int64>(Value.Exponent10)-Max.Exponent10;
-    if (Difference < -38) return 0.;
-    return FMath::Clamp(static_cast<double>(Value.Significand)/Max.Significand*
-        FMath::Pow(10.,static_cast<double>(Difference)),0.,1.);
-}
-
-double AutoActionUtility(const FOGTurnBattle& Battle,const FOGCombatUnitState& Source,
-    const FOGNativeBattleCommand& Command, const FOGResolvedCombatAction& Action,
-    EOGPlayerTurnPreset Preset)
-{
-    const double DamageBias = Preset == EOGPlayerTurnPreset::Pressure ? 2. : 1.;
-    const double RecoveryBias = Preset == EOGPlayerTurnPreset::Recovery ? 2. : 1.;
-    const auto* Definition=Battle.ReadNativeAbilityDefinition(Source,Command.SkillId);
-    double Score=0.;
-    if (Definition)
-    {
-        for (const auto& Id:Action.TargetUnitIds)
-        {
-            const auto* Target=Battle.GetState().Units.FindByPredicate(
-                [&Id](const auto& Unit){return Unit.UnitEntityId==Id;});
-            if (!Target) continue;
-            FOGLargeNumber Damage,Healing;
-            for (const auto& Packet:Definition->Packets)
-            {
-                FOGLargeNumber PerRepeat;
-                // Unresolved preview (e.g. a future before-effect) adds no
-                // invented estimate; only actual execution settles it.
-                if (!Battle.TryPreviewNativePacketMagnitude(Packet,Source,*Target,PerRepeat)) continue;
-                const auto Magnitude=FOGLargeNumber::Multiply(PerRepeat,FOGLargeNumber::FromInt64(Packet.Repeats));
-                auto& Total=Packet.Effect==EOGNativeAbilityEffect::Healing?Healing:Damage;
-                Total=FOGLargeNumber::Add(Total,Magnitude);
-            }
-            const auto TargetStats=Battle.GetNativeEffectiveStats(Id);
-            const double Hp=AutoHealthRatio(Target->CurrentHp,TargetStats.MaxHp);
-            if (Target->TeamIndex==Source.TeamIndex)
-                Score += FMath::Min(1.-Hp,AutoHealthRatio(Healing,TargetStats.MaxHp)) * (2.-Hp) * RecoveryBias;
-            else
-            {
-                const double Potential=AutoHealthRatio(Damage,TargetStats.MaxHp);
-                Score += FMath::Min(Hp, Potential) * DamageBias;
-                if (Hp > 0. && Potential >= Hp) Score += .5 * DamageBias;
-            }
-        }
-        // An authored non-packet support effect remains selectable; it never
-        // becomes a made-up damage or heal packet in the fallback planner.
-        if (!Definition->Effects.IsEmpty()) Score+=.01;
-        return Score;
-    }
-    // Existing special kit executors do not expose generic packet metadata.
-    // Rank their already validated command roles without copying their
-    // old numerical payloads into a second combat engine.
-    if (Command.bFantasm) return 2.;
-    const bool Preparation=Command.bPreparation;
-    for (const auto& Id:Action.TargetUnitIds)
-    {
-        const auto* Target=Battle.GetState().Units.FindByPredicate(
-            [&Id](const auto& Unit){return Unit.UnitEntityId==Id;});
-        if (!Target) continue;
-        const double Hp=AutoHealthRatio(Target->CurrentHp,Battle.GetNativeEffectiveStats(Id).MaxHp);
-        if (Target->TeamIndex==Source.TeamIndex)
-        {
-            if (!Target->IsAlive()) Score += 2. * RecoveryBias;
-            else if (Preparation) Score += .05 * (1.-Hp) * RecoveryBias;
-            else if (Command.bSelfTarget) Score += .05;
-            else Score += (1.-Hp) * (2.-Hp) * (Command.ActiveSlot==INDEX_NONE?1.5:1.) * RecoveryBias;
-        }
-        else Score += (1.+(1.-Hp)*.5) * (Command.ActiveSlot==INDEX_NONE?1.5:Command.ActiveSlot==0?.5:1.) * DamageBias;
-    }
-    return Score;
-}
-
 bool MatchesAutoFocus(EOGPlayerTurnFocus Focus, const FOGCombatUnitState& Source,
     const FOGCombatUnitState& Target)
 {
@@ -287,10 +223,12 @@ void FOGNativeBattleCommands::RankLegalAutoActions(const FOGTurnBattle& Battle,
 {
     Out.Reset();
     const auto& State=Battle.GetState();
-    const int32 Next=Battle.SelectNextActingUnitIndex();
-    if (State.Status!=EOGTurnBattleStatus::Running || State.ExecutionMode!=EOGCombatExecutionMode::Turn ||
-        !State.Units.IsValidIndex(Next) || State.Units[Next].UnitEntityId!=Source.UnitEntityId) return;
-    struct FCandidate { FOGResolvedCombatAction Action; int32 RuleIndex; double Score; FString Key; };
+    const bool World=State.ExecutionMode==EOGCombatExecutionMode::World;
+    const int32 Next=World?INDEX_NONE:Battle.SelectNextActingUnitIndex();
+    if (State.Status!=EOGTurnBattleStatus::Running || !Source.IsAlive() ||
+        (!World && (!State.Units.IsValidIndex(Next) || State.Units[Next].UnitEntityId!=Source.UnitEntityId)) ||
+        (World && Battle.GetUnitWorldCast(Source.UnitEntityId).IsValid())) return;
+    struct FCandidate { FOGResolvedCombatAction Action; int32 RuleIndex; FOGNativeTacticalAssessment Assessment; FString Key; };
     TArray<FCandidate> Ranked;
     const auto MaxHp = Battle.GetNativeEffectiveStats(Source.UnitEntityId).MaxHp;
     for (const auto& Command:Set.Commands)
@@ -300,11 +238,23 @@ void FOGNativeBattleCommands::RankLegalAutoActions(const FOGTurnBattle& Battle,
         for (const auto& Focus:State.Units)
         {
             if (Command.bSelfTarget && Focus.UnitEntityId!=Source.UnitEntityId) continue;
-            if (!Focus.IsLivingFieldTarget() &&
+            if (!Focus.IsLivingFieldTarget() && !(World && Focus.UnitEntityId==Source.UnitEntityId && Focus.IsAlive()) &&
                 !(Focus.TeamIndex==Source.TeamIndex && Focus.Presence==EOGCombatPresence::Defeated && !Focus.IsAlive())) continue;
             FOGResolvedCombatAction Proposed,Expanded;
             Command.BuildAction(Source,{Focus.UnitEntityId},Proposed);
-            if (!Battle.ValidateResolvedAction(Proposed,Expanded,Error)) continue;
+            const FString Key=Command.Id.ToString()+TEXT("|")+Focus.UnitEntityId.ToString();
+            const FString Witness=State.BattleId.ToString()+TEXT("|tactical|")+Source.UnitEntityId.ToString()+TEXT("|")+Key+
+                TEXT("|")+LexToString(Battle.GetLog().GetNextSequence());
+            FGuid Guid; FGuid::ParseExact(FMD5::HashAnsiString(*Witness),EGuidFormats::Digits,Guid);
+            Proposed.ActionId=FOGEntityId(Guid);
+            if (World)
+            {
+                // Physical range, residency, contacts and movement remain the
+                // native World receiver's authority after this legal choice.
+                if (!Battle.CanBeginWorldAbility(Proposed,Error)) continue;
+                Expanded=Proposed;
+            }
+            else if (!Battle.ValidateResolvedAction(Proposed,Expanded,Error)) continue;
             const int32 Match = Rules.IndexOfByPredicate([&](const FOGPlayerTurnRule& Rule)
             {
                 if (!Rule.Matches(Command) ||
@@ -316,14 +266,16 @@ void FOGNativeBattleCommands::RankLegalAutoActions(const FOGTurnBattle& Battle,
                         Rule.MaximumFocusHpPercent);
             });
             const int32 Priority = Match == INDEX_NONE ? MAX_int32 : Match;
-            const double Score = AutoActionUtility(Battle, Source, Command, Expanded, Preset);
-            Ranked.Add({MoveTemp(Expanded), Priority, Score, Command.Id.ToString()+TEXT("|")+Focus.UnitEntityId.ToString()});
+            FOGNativeTacticalAssessment Assessment;
+            if (!Battle.AssessNativeTacticalAction(Expanded,Assessment,Error)) continue;
+            Ranked.Add({MoveTemp(Expanded),Priority,MoveTemp(Assessment),Key});
         }
     }
-    Ranked.Sort([](const FCandidate& A,const FCandidate& B)
+    Ranked.Sort([Preset](const FCandidate& A,const FCandidate& B)
     {
         if (A.RuleIndex != B.RuleIndex) return A.RuleIndex < B.RuleIndex;
-        return A.Score==B.Score?A.Key<B.Key:A.Score>B.Score;
+        const int32 Order=FOGNativeTacticalAssessment::Compare(A.Assessment,B.Assessment,Preset);
+        return Order==0?A.Key<B.Key:Order>0;
     });
     for (auto& Candidate:Ranked) Out.Add(MoveTemp(Candidate.Action));
 }

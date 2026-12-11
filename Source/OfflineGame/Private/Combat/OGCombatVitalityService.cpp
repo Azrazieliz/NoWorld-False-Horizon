@@ -20,11 +20,11 @@ bool IsCombatReceipt(FName Type)
     return Type==TEXT("combat.encounter_started") || Type==TEXT("combat.turn_action_resolved") ||
         Type==TEXT("combat.world_mode_changed") || Type==TEXT("combat.world_cast_started") ||
         Type==TEXT("combat.world_impact_resolved") || Type==TEXT("combat.world_cast_cancelled") ||
-        Type==TEXT("combat.world_clock_advanced") || Type==TEXT("combat.ruler_command");
+        (Type==TEXT("combat.world_clock_advanced") || Type==TEXT("combat.world_party_configured") || Type==TEXT("combat.world_party_switched") || Type==TEXT("combat.world_withdrawal_changed")) || Type==TEXT("combat.ruler_command");
 }
 bool IsOwnedStatTransition(FName Type)
 {
-    return Type==TEXT("equipment_changed") || Type==TEXT("character.development_applied") ||
+    return Type==TEXT("equipment_changed") || Type==TEXT("character.development_applied") || Type==TEXT("character.advancement_applied") ||
         Type==TEXT("character.grand_convergence") || Type==TEXT("character.version_transition") || Type==TEXT("equipment.transferred") ||
         Type==TEXT("equipment.durability_changed") || Type==TEXT("object_action_applied");
 }
@@ -164,7 +164,7 @@ bool ValidateSavedReceipt(IOGWorldStore& Store,const FOGStoredCombatVitality& Sa
     const bool Allowed=Opening || Event.EventType==TEXT("combat.turn_action_resolved") ||
         Event.EventType==TEXT("combat.world_mode_changed") || Event.EventType==TEXT("combat.world_cast_started") ||
         Event.EventType==TEXT("combat.world_impact_resolved") || Event.EventType==TEXT("combat.world_cast_cancelled") ||
-        Event.EventType==TEXT("combat.world_clock_advanced") || Event.EventType==TEXT("combat.ruler_command");
+        (Event.EventType==TEXT("combat.world_clock_advanced") || Event.EventType==TEXT("combat.world_party_configured") || Event.EventType==TEXT("combat.world_party_switched") || Event.EventType==TEXT("combat.world_withdrawal_changed")) || Event.EventType==TEXT("combat.ruler_command");
     const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr; int32 Matches=0;
     FString Recipient;
     const bool Consumable=Event.EventType==TEXT("object_action_applied") &&
@@ -182,7 +182,16 @@ bool ValidateSavedReceipt(IOGWorldStore& Store,const FOGStoredCombatVitality& Sa
         (Event.EventType==TEXT("object_action_applied")?ObjectTransition:Event.PrimaryEntity==Saved.EntityId) &&
         Payload->TryGetStringField(TEXT("vitality_transition_schema"),TransitionSchema) &&
         TransitionSchema==TEXT("noworld.owned_vitality_transition.v1");
-    if ((Allowed || Consumable || OwnedTransition) && Payload->TryGetArrayField(Opening?TEXT("opening_units"):TEXT("unit_deltas"),Rows) && Rows)
+    bool QualifiedRecovery=false;
+    if (Event.EventType==TEXT("character.vitality_restored") && Event.PrimaryEntity==Saved.EntityId)
+    {
+        FOGEntityId Qualification; FOGWorldEvent Proof; bool ProofFound=false;
+        if (!GuidField(*Payload,TEXT("qualification_receipt_id"),Qualification) || !Event.RelatedEntities.Contains(Qualification) ||
+            !Store.TryReadWorldEvent(Qualification,ProofFound,Proof,Error)) return false;
+        QualifiedRecovery=ProofFound && Proof.EventType==TEXT("character.advancement_qualified") &&
+            Proof.PrimaryEntity==Saved.EntityId && Proof.WorldTick==Event.WorldTick;
+    }
+    if ((Allowed || Consumable || OwnedTransition || QualifiedRecovery) && Payload->TryGetArrayField(Opening?TEXT("opening_units"):TEXT("unit_deltas"),Rows) && Rows)
         for (const auto& Value:*Rows)
         {
             if (!Value || Value->Type!=EJson::Object) continue;
@@ -384,6 +393,66 @@ bool FOGCombatVitalityService::CommitConsumableRestoration(const FOGEntityId& Re
     FString Json;
     return EncodeVitality(Saved,Json,Error) &&
         Store.UpsertEntity(VitalityRowId(Recipient),TEXT("combat_vitality"),Receipt.WorldTick,Json,Error);
+}
+
+bool FOGCombatVitalityService::CommitQualifiedRecovery(const FOGEntityId& Entity,const FOGLargeNumber& Amount,
+    int32 MaximumHealthBps,bool PermitResurrection,const FOGEntityId& Qualification,const FOGEntityId& ReceiptId,
+    int64 Tick,FString& Error)
+{
+    if (!Store.IsWriteTransactionActive() || !Qualification.IsValid() || !ReceiptId.IsValid() || Tick<0 ||
+        !Amount.HasValidExactEncoding() || Amount.GetSign()<0 || MaximumHealthBps<0 || MaximumHealthBps>10000 ||
+        (MaximumHealthBps>0 && !Amount.IsZero()) || (MaximumHealthBps==0 && Amount.IsZero()))
+    { Error=TEXT("Authored recovery requires an exact qualified restoration in the issuing action transaction."); return false; }
+    bool Found=false; FOGWorldEvent Proof;
+    if (!Store.TryReadWorldEvent(Qualification,Found,Proof,Error)) return false;
+    if (!Found || Proof.EventType!=TEXT("character.advancement_qualified") || Proof.PrimaryEntity!=Entity || Proof.WorldTick!=Tick)
+    { Error=TEXT("Recovery has no matching resolved qualification for this individual's current life."); return false; }
+    FOGStoredCombatVitality Saved;
+    if (!Read(Entity,Found,Saved,Error)) return false;
+    if (!Found || Saved.WorldTick>Tick)
+    { Error=TEXT("Recovery cannot manufacture absent native vitality or restore another life epoch."); return false; }
+    if (Saved.CurrentHp.IsZero() && !PermitResurrection)
+    { Error=TEXT("This authored healing mechanism does not resurrect a defeated individual."); return false; }
+    if (!RequireOutsideCommittedEncounter(Entity,Error)) return false;
+    const auto Before=Saved.CurrentHp; const auto MaximumBefore=Saved.MaximumHpAtCommit;
+    FOGCharacterManifestationRecord Copy; bool HasCopy=false;
+    if (!Store.TryReadCharacterManifestation(Entity,HasCopy,Copy,Error)) return false;
+    if (HasCopy)
+    {
+        FOGContentId Identity,Version; FOGLargeNumber Maximum;
+        if (!ResolveOwnedMaximum(Entity,nullptr,Identity,Version,Maximum,Error,Tick)) return false;
+        if (Identity!=Saved.IdentityId || Version!=Saved.VersionId)
+        { Error=TEXT("Native recovery requires the actual continuing Version to reconcile its retained health first."); return false; }
+        Saved.MaximumHpAtCommit=Maximum;
+    }
+    if (FOGLargeNumber::Compare(Saved.CurrentHp,Saved.MaximumHpAtCommit)>0) Saved.CurrentHp=Saved.MaximumHpAtCommit;
+    FOGLargeNumber After;
+    if (MaximumHealthBps>0)
+    { if (!TryResolveRestoredHealth(Saved,MaximumHealthBps,After,Error)) return false; }
+    else
+    {
+        if (!FOGLargeNumber::TryAccumulate(Saved.CurrentHp,Amount,After))
+        { Error=TEXT("Authored recovery cannot retain its exact health consequence."); return false; }
+        if (FOGLargeNumber::Compare(After,Saved.MaximumHpAtCommit)>0) After=Saved.MaximumHpAtCommit;
+    }
+    if (After.GetSign()<=0) { Error=TEXT("The authored mechanism did not restore actual positive vitality."); return false; }
+    auto Payload=MakeShared<FJsonObject>(); Payload->SetStringField(TEXT("battle_id"),Saved.BattleId.ToString());
+    Payload->SetStringField(TEXT("life_id"),Saved.LifeId.ToString()); Payload->SetStringField(TEXT("qualification_receipt_id"),Qualification.ToString());
+    Payload->SetStringField(TEXT("source_event_id"),Qualification.ToString()); Payload->SetBoolField(TEXT("resurrection"),Before.IsZero());
+    Payload->SetStringField(TEXT("authored_amount_exact"),Amount.ToExactString()); Payload->SetNumberField(TEXT("authored_maximum_health_bps"),MaximumHealthBps);
+    auto Delta=MakeShared<FJsonObject>(); Delta->SetStringField(TEXT("unit_id"),Entity.ToString());
+    Delta->SetStringField(TEXT("identity_id"),Saved.IdentityId.ToString()); Delta->SetStringField(TEXT("version_after"),Saved.VersionId.ToString());
+    Delta->SetStringField(TEXT("hp_before"),Before.ToDebugString()); Delta->SetStringField(TEXT("hp_exact_before"),Before.ToExactString());
+    Delta->SetStringField(TEXT("hp_after"),After.ToDebugString()); Delta->SetStringField(TEXT("hp_exact_after"),After.ToExactString());
+    Delta->SetStringField(TEXT("max_hp_before"),MaximumBefore.ToDebugString()); Delta->SetStringField(TEXT("max_hp_exact_before"),MaximumBefore.ToExactString());
+    Delta->SetStringField(TEXT("max_hp_after"),Saved.MaximumHpAtCommit.ToDebugString()); Delta->SetStringField(TEXT("max_hp_exact_after"),Saved.MaximumHpAtCommit.ToExactString());
+    TArray<TSharedPtr<FJsonValue>> Rows; Rows.Add(MakeShared<FJsonValueObject>(Delta)); Payload->SetArrayField(TEXT("unit_deltas"),Rows);
+    FOGWorldEvent Event; Event.EventId=ReceiptId; Event.EventType=TEXT("character.vitality_restored");
+    Event.PrimaryEntity=Entity; Event.RelatedEntities={Entity,Qualification,Saved.BattleId}; Event.WorldTick=Tick; Event.bChronicleEligible=true;
+    if (!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Event.PayloadJson)) || !Store.AppendWorldEvent(Event,Error)) return false;
+    Saved.CurrentHp=After; Saved.ReceiptId=ReceiptId; Saved.WorldTick=Tick; Saved.ReceiptSchema=2;
+    FString Json;
+    return EncodeVitality(Saved,Json,Error) && Store.UpsertEntity(VitalityRowId(Entity),TEXT("combat_vitality"),Tick,Json,Error);
 }
 bool FOGCombatVitalityService::ResolveOwnedMaximum(const FOGEntityId& Entity,const FOGEquipmentCatalog* Catalog,
     FOGContentId& Identity,FOGContentId& Version,FOGLargeNumber& Maximum,FString& Error,int64 WorldTick) const
@@ -597,7 +666,7 @@ bool FOGCombatVitalityService::Commit(const FOGTurnBattleState& Before,const FOG
     const bool Allowed=Opening || Receipt.EventType==TEXT("combat.turn_action_resolved") ||
         Receipt.EventType==TEXT("combat.world_mode_changed") || Receipt.EventType==TEXT("combat.world_cast_started") ||
         Receipt.EventType==TEXT("combat.world_impact_resolved") || Receipt.EventType==TEXT("combat.world_cast_cancelled") ||
-        Receipt.EventType==TEXT("combat.world_clock_advanced") || Receipt.EventType==TEXT("combat.ruler_command");
+        (Receipt.EventType==TEXT("combat.world_clock_advanced") || Receipt.EventType==TEXT("combat.world_party_configured") || Receipt.EventType==TEXT("combat.world_party_switched") || Receipt.EventType==TEXT("combat.world_withdrawal_changed")) || Receipt.EventType==TEXT("combat.ruler_command");
     if (!Exists || !Allowed || Durable.EventType!=Receipt.EventType || Durable.PrimaryEntity!=Ruler ||
         Durable.WorldTick!=Receipt.WorldTick || Receipt.WorldTick<0 || Durable.PayloadJson!=Receipt.PayloadJson ||
         !Parse(Durable.PayloadJson,Proof) || !Proof->TryGetStringField(TEXT("battle_id"),Battle) || Battle!=After.BattleId.ToString())

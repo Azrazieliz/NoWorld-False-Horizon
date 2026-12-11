@@ -1,0 +1,225 @@
+#include "World/OGEquipmentGameplayService.h"
+#include "World/OGStrategicRuleExecution.h"
+#include "World/OGPhysicalItemStack.h"
+#include "World/OGItemDurabilityState.h"
+#include "Combat/OGTurnBattle.h"
+#include "Events/OGWorldEvent.h"
+#include "Dom/JsonObject.h"
+#include "Misc/SecureHash.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+
+namespace
+{
+FString Encode(const TSharedPtr<FJsonObject>& Object)
+{ FString Text; FJsonSerializer::Serialize(Object.ToSharedRef(),TJsonWriterFactory<>::Create(&Text)); return Text; }
+FOGEntityId Id(const FString& Key)
+{ FGuid G; FGuid::ParseExact(FMD5::HashAnsiString(*Key),EGuidFormats::Digits,G); return FOGEntityId(G); }
+bool Parse(const FString& Text,TSharedPtr<FJsonObject>& Object,FString& Error)
+{
+    if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text),Object) && Object) return true;
+    Error=TEXT("Equipment execution requires intact canonical object state."); return false;
+}
+FOGEntityId Field(const TSharedPtr<FJsonObject>& Object,const TCHAR* Key)
+{ FString Text; FGuid G; return Object->TryGetStringField(Key,Text) && FGuid::Parse(Text,G)?FOGEntityId(G):FOGEntityId(); }
+bool AddExact(int64 Before,int64 Gain,int64& After,FString& Error)
+{
+    if (Before<0 || Gain<0 || Before>MAX_int64-Gain)
+    { Error=TEXT("Equipment development cannot represent the exact authored quantity."); return false; }
+    After=Before+Gain; return true;
+}
+FOGContentId Grade(const TArray<FOGObjectPracticeGrade>& Grades,int64 Value,const FOGContentId& Previous)
+{
+    FOGContentId Result=Previous;
+    for (const auto& Entry:Grades) if (Value>=Entry.MinimumValue) Result=Entry.GradeId;
+    return Result;
+}
+bool Definitions(TArray<const UOGEquipmentBehaviorDefinition*>& Out,FString& Error)
+{
+    Out.Reset(); auto* Library=UOGDefinitionLibrary::Get(); if (!Library) return true;
+    TArray<UDataAsset*> Assets; Library->List(TEXT("equipment_behavior"),UOGEquipmentBehaviorDefinition::StaticClass(),Assets);
+    for (auto* Asset:Assets)
+    {
+        const auto* Definition=CastChecked<UOGEquipmentBehaviorDefinition>(Asset);
+        if (!Definition->ValidateDefinition(Error)) return false;
+        Out.Add(Definition);
+    }
+    Out.Sort([](const auto& A,const auto& B){return A.DefinitionId.ToString()<B.DefinitionId.ToString();});
+    return true;
+}
+}
+
+bool FOGEquipmentGameplayService::ResolveFunctions(const FOGFoundationCharacterPhysicalProjection& Character,
+    int64 Tick,TArray<FOGEquipmentFunctionGrant>& Out,FString& Error) const
+{
+    Out.Reset(); TArray<const UOGEquipmentBehaviorDefinition*> Authored;
+    if (Tick<0 || !Definitions(Authored,Error)) return false;
+    for (const auto& Equipped:Character.Equipment)
+    {
+        if (Equipped.bBroken) continue;
+        bool Available=false;
+        if (!FOGPhysicalItemStack::ReadAvailableAt(Equipped.Item,Tick,Available,Error)) return false;
+        if (!Available) { Error=TEXT("Equipment functions cannot precede their retained physical state."); return false; }
+        if (!FOGPhysicalItemStack::RequireExclusiveEquipmentClaim(Store,Equipped.Binding,Error)) return false;
+        for (const auto* Definition:Authored)
+        {
+            if (Definition->ObjectId!=Equipped.Item.DefinitionId) continue;
+            for (const auto& Function:Definition->Functions)
+            {
+                if ((!Function.RequiredRankId.IsEmpty() && Function.RequiredRankId!=Equipped.Item.CurrentRankId) ||
+                    (!Function.RequiredQualityId.IsEmpty() && Function.RequiredQualityId!=Equipped.Item.QualityId)) continue;
+                if (Function.MinimumAffinity>0 || !Function.RequiredAffinityMilestoneId.IsEmpty())
+                {
+                    if (!Equipped.bHasAffinity) continue;
+                    if (Equipped.Affinity.UpdatedWorldTick>Tick)
+                    { Error=TEXT("Equipment affinity cannot establish an earlier function."); return false; }
+                    if (Equipped.Affinity.AffinityValue<Function.MinimumAffinity ||
+                        (!Function.RequiredAffinityMilestoneId.IsEmpty() && Equipped.Affinity.MilestoneId!=Function.RequiredAffinityMilestoneId)) continue;
+                }
+                if (Function.ProficiencyId.IsValid())
+                {
+                    const auto* Practice=Character.Proficiencies.FindByPredicate([&](const auto& Row){return Row.ProficiencyId==Function.ProficiencyId;});
+                    if (!Practice) continue;
+                    if (Practice->UpdatedWorldTick>Tick) { Error=TEXT("Equipment proficiency cannot establish an earlier function."); return false; }
+                    if (Practice->ProficiencyValue<Function.MinimumProficiency ||
+                        (!Function.RequiredProficiencyGradeId.IsEmpty() && Practice->GradeId!=Function.RequiredProficiencyGradeId)) continue;
+                }
+                FOGStrategicRuleContext Context; Context.ActorId=Character.Context.EntityId;
+                Context.SubjectId=Character.Context.EntityId; Context.TargetId=Equipped.Item.ItemId;
+                Context.WorldTick=Tick; Context.PackageHost=Host;
+                if (Character.bHasPresence) Context.LocationId=Character.Presence.LocationId;
+                Context.Bindings.Add(TEXT("item"),Equipped.Item.ItemId);
+                bool Eligible=false;
+                if (!FOGStrategicRuleExecution::Evaluate(Store,Function.RequirementsJson,Context,Eligible,Error)) return false;
+                if (Eligible) { FOGEquipmentFunctionGrant Grant; Grant.ItemId=Equipped.Item.ItemId;
+                    Grant.BehaviorId=Definition->DefinitionId; Grant.Function=Function; Out.Add(MoveTemp(Grant)); }
+            }
+        }
+    }
+    return true;
+}
+
+bool FOGEquipmentGameplayService::CaptureUse(const FOGTurnBattleState& Before,
+    TSharedPtr<FJsonObject>& Out,FString& Error) const
+{
+    Out=MakeShared<FJsonObject>(); TArray<TSharedPtr<FJsonValue>> Rows;
+    if (!Store.IsWriteTransactionActive()) { Error=TEXT("Equipment use is captured by the owning action transaction."); return false; }
+    for (const auto& Unit:Before.Units)
+    {
+        TArray<FOGEquipmentBindingRecord> Bindings;
+        if (!Store.ListEquipmentBindings(Unit.UnitEntityId,Bindings,Error)) return false;
+        for (const auto& Binding:Bindings)
+        {
+            bool Found=false; FOGItemInstanceRecord Item; FOGItemDurabilityState Durability;
+            if (!Store.TryReadItemInstance(Binding.ItemId,Found,Item,Error) || !Found ||
+                !FOGItemDurabilityState::Read(Item.DurabilityStateJson,Durability,Error) ||
+                !FOGPhysicalItemStack::RequireExclusiveEquipmentClaim(Store,Binding,Error)) return false;
+            if (!Durability.IsUsable()) continue;
+            auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("wearer_id"),Unit.UnitEntityId.ToString());
+            Row->SetStringField(TEXT("item_id"),Item.ItemId.ToString()); Row->SetStringField(TEXT("object_id"),Item.DefinitionId.ToString());
+            Row->SetStringField(TEXT("slot_id"),Binding.SlotId.ToString()); Row->SetStringField(TEXT("rank_id"),Item.CurrentRankId.ToString());
+            Row->SetStringField(TEXT("quality_id"),Item.QualityId.ToString());
+            Rows.Add(MakeShared<FJsonValueObject>(Row));
+        }
+    }
+    Out->SetStringField(TEXT("battle_id"),Before.BattleId.ToString()); Out->SetArrayField(TEXT("items"),Rows); return true;
+}
+
+bool FOGEquipmentGameplayService::CommitUse(const TSharedPtr<FJsonObject>& Captured,
+    const FOGWorldEvent& Receipt,FString& Error)
+{
+    if (Receipt.EventType!=TEXT("combat.turn_action_resolved") && Receipt.EventType!=TEXT("combat.world_impact_resolved")) return true;
+    if (!Store.IsWriteTransactionActive() || !Captured || Receipt.WorldTick<0)
+    { Error=TEXT("Equipment practice requires the original combat transaction and physical use capture."); return false; }
+    bool Found=false; FOGWorldEvent Saved;
+    if (!Store.TryReadWorldEvent(Receipt.EventId,Found,Saved,Error) || !Found || Saved.PayloadJson!=Receipt.PayloadJson)
+    { if (Error.IsEmpty()) Error=TEXT("Equipment use has no committed action receipt."); return false; }
+    TSharedPtr<FJsonObject> Action;
+    if (!Parse(Receipt.PayloadJson,Action,Error)) return false;
+    FString Battle,ExpectedBattle,Skill;
+    if (!Action->TryGetStringField(TEXT("battle_id"),Battle) || !Captured->TryGetStringField(TEXT("battle_id"),ExpectedBattle) || Battle!=ExpectedBattle ||
+        !Action->TryGetStringField(TEXT("skill_id"),Skill))
+    { Error=TEXT("Equipment practice does not match the actual battle and skill."); return false; }
+    const auto Wearer=Field(Action,TEXT("source_unit_id"));
+    if (!Wearer.IsValid() || !FOGContentId(Skill).IsValid()) return true;
+    TArray<const UOGEquipmentBehaviorDefinition*> Authored;
+    if (!Definitions(Authored,Error)) return false;
+    const TArray<TSharedPtr<FJsonValue>>* Items=nullptr;
+    if (!Captured->TryGetArrayField(TEXT("items"),Items)) return false;
+    TSet<FString> CreditedProficiencies;
+    for (const auto& Value:*Items)
+    {
+        const auto Row=Value->AsObject(); if (!Row || Field(Row,TEXT("wearer_id"))!=Wearer) continue;
+        const auto ItemId=Field(Row,TEXT("item_id")); FString Object;
+        if (!ItemId.IsValid() || !Row->TryGetStringField(TEXT("object_id"),Object)) return false;
+        for (const auto* Definition:Authored)
+        {
+            if (Definition->ObjectId!=FOGContentId(Object)) continue;
+            for (const auto& Rule:Definition->PracticeRules)
+            {
+                if (!Rule.SourceEventTypes.Contains(Receipt.EventType) ||
+                    (!Rule.bAnyCompletedSkill && !Rule.SourceSkillIds.Contains(FOGContentId(Skill)))) continue;
+                const auto PracticeId=Id(TEXT("equipment_practice:")+Receipt.EventId.ToString()+TEXT(":")+ItemId.ToString()+TEXT(":")+
+                    Definition->DefinitionId.ToString()+TEXT(":")+Rule.RuleId.ToString());
+                FOGWorldEvent Existing;
+                if (!Store.TryReadWorldEvent(PracticeId,Found,Existing,Error)) return false;
+                if (Found) continue;
+                FOGStrategicRuleContext Context; Context.ActorId=Wearer; Context.SubjectId=Wearer;
+                Context.TargetId=ItemId; Context.WorldTick=Receipt.WorldTick; Context.PackageHost=Host;
+                Context.Facts=Action; Context.Bindings.Add(TEXT("item"),ItemId);
+                bool Eligible=false;
+                if (!FOGStrategicRuleExecution::Evaluate(Store,Rule.RequirementsJson,Context,Eligible,Error)) return false;
+                if (!Eligible) continue;
+                auto Payload=MakeShared<FJsonObject>(); Payload->SetStringField(TEXT("source_event_id"),Receipt.EventId.ToString());
+                Payload->SetStringField(TEXT("item_id"),ItemId.ToString()); Payload->SetStringField(TEXT("wearer_id"),Wearer.ToString());
+                Payload->SetStringField(TEXT("definition_id"),Definition->DefinitionId.ToString());
+                Payload->SetStringField(TEXT("rule_id"),Rule.RuleId.ToString()); Payload->SetObjectField(TEXT("physical_use"),Row);
+                TSharedPtr<FJsonObject> Provenance;
+                if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*const_cast<UOGEquipmentBehaviorDefinition*>(Definition),Host,Provenance,Error)) return false;
+                Payload->SetObjectField(TEXT("definition_provenance"),Provenance);
+                if (Rule.AffinityGain>0)
+                {
+                    FOGItemOwnerAffinityRecord Affinity;
+                    if (!Store.TryReadItemOwnerAffinity(ItemId,Wearer,Found,Affinity,Error)) return false;
+                    if (Found && Affinity.UpdatedWorldTick>Receipt.WorldTick) { Error=TEXT("Equipment use cannot overwrite later affinity."); return false; }
+                    Affinity.ItemId=ItemId; Affinity.OwnerEntityId=Wearer;
+                    Payload->SetStringField(TEXT("affinity_before_exact"),LexToString(Affinity.AffinityValue));
+                    if (!AddExact(Affinity.AffinityValue,Rule.AffinityGain,Affinity.AffinityValue,Error)) return false;
+                    Affinity.MilestoneId=Grade(Rule.AffinityMilestones,Affinity.AffinityValue,Affinity.MilestoneId);
+                    Affinity.UpdatedWorldTick=Receipt.WorldTick;
+                    TSharedPtr<FJsonObject> State; if (!Parse(Affinity.StateJson,State,Error)) return false;
+                    State->SetStringField(TEXT("equipment_practice_receipt_id"),PracticeId.ToString()); Affinity.StateJson=Encode(State);
+                    if (!Store.UpsertItemOwnerAffinity(Affinity,Error)) return false;
+                    Payload->SetStringField(TEXT("affinity_after_exact"),LexToString(Affinity.AffinityValue));
+                }
+                const FString PracticeKey=Definition->DefinitionId.ToString()+TEXT(":")+Rule.RuleId.ToString()+TEXT(":")+Rule.ProficiencyId.ToString();
+                if (Rule.ProficiencyGain>0 && !CreditedProficiencies.Contains(PracticeKey))
+                {
+                    FOGEquipmentProficiencyRecord Practice;
+                    if (!Store.TryReadEquipmentProficiency(Wearer,Rule.ProficiencyId,Found,Practice,Error)) return false;
+                    if (Found && Practice.UpdatedWorldTick>Receipt.WorldTick) { Error=TEXT("Equipment use cannot overwrite later proficiency."); return false; }
+                    Practice.OwnerEntityId=Wearer; Practice.ProficiencyId=Rule.ProficiencyId;
+                    Payload->SetStringField(TEXT("proficiency_before_exact"),LexToString(Practice.ProficiencyValue));
+                    if (!AddExact(Practice.ProficiencyValue,Rule.ProficiencyGain,Practice.ProficiencyValue,Error)) return false;
+                    Practice.GradeId=Grade(Rule.ProficiencyGrades,Practice.ProficiencyValue,Practice.GradeId);
+                    Practice.UpdatedWorldTick=Receipt.WorldTick;
+                    TSharedPtr<FJsonObject> State; if (!Parse(Practice.StateJson,State,Error)) return false;
+                    FString PreviousPractice;
+                    if (State->TryGetStringField(TEXT("practice_source_event_id"),PreviousPractice))
+                        State->SetStringField(TEXT("prior_practice_source_event_id"),PreviousPractice);
+                    State->RemoveField(TEXT("practice_source_event_id"));
+                    State->SetStringField(TEXT("equipment_practice_receipt_id"),PracticeId.ToString()); Practice.StateJson=Encode(State);
+                    if (!Store.UpsertEquipmentProficiency(Practice,Error)) return false;
+                    Payload->SetStringField(TEXT("proficiency_id"),Practice.ProficiencyId.ToString());
+                    Payload->SetStringField(TEXT("proficiency_after_exact"),LexToString(Practice.ProficiencyValue));
+                    Payload->SetStringField(TEXT("proficiency_grade_id"),Practice.GradeId.ToString());
+                    CreditedProficiencies.Add(PracticeKey);
+                }
+                FOGWorldEvent Result; Result.EventId=PracticeId; Result.EventType=TEXT("equipment.practice_applied");
+                Result.PrimaryEntity=Wearer; Result.WorldTick=Receipt.WorldTick; Result.RelatedEntities={ItemId,Receipt.EventId};
+                Result.PayloadJson=Encode(Payload); if (!Store.AppendWorldEvent(Result,Error)) return false;
+            }
+        }
+    }
+    return true;
+}

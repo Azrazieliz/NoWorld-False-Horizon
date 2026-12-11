@@ -15,6 +15,7 @@
 #include "Engine/World.h"
 #include "World/OGStartingRegionPresentation.h"
 #include "World/OGFactionWarService.h"
+#include "World/OGEquipmentGameplayService.h"
 
 bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     const FOGResolvedCombatAction* Cause,int32 StepIndex,bool PublishRoot,
@@ -29,12 +30,14 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     auto Fail=[&](){FString Ignored; WorldStore->RollbackTransaction(Ignored); return false;};
     if (!ReconcileOwnedActionBaseline(Candidate,Error)) return Fail();
     const auto Before=Candidate.GetState();
+    TSharedPtr<FJsonObject> EquipmentUse;
+    if (!FOGEquipmentGameplayService(*WorldStore,GetOptionalPackageHost()).CaptureUse(Before,EquipmentUse,Error)) return Fail();
     FOGCanonicalReadStamp Start;
     if (!WorldStore->TryGetActiveTransactionReadStamp(Start))
     { Error=TEXT("Cannot establish World action transaction authority."); return Fail(); }
     {
         TGuardValue<bool> Evaluation(bEvaluatingCanonicalCombatTransaction,true);
-        if (!Execute(Candidate,Error)) return Fail();
+        if (!Execute(Candidate,Error) || !CommitWorldPartyPresenceTransfer(Before,Candidate.GetState(),Error)) return Fail();
     }
     if (Operation==TEXT("combat.world_clock_advanced") &&
         Candidate.GetLog().GetNextSequence()==OwnedLuminousTurnBattle->GetLog().GetNextSequence() &&
@@ -58,6 +61,7 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     if (!AttachCanonicalCombatEvidence(Candidate,FirstSequence,Event,Error) ||
         (Operation!=TEXT("combat.world_mode_changed") && !AttachAuthoredPhaseRequest(Candidate,FirstSequence,Event,Error)) ||
         !WorldStore->AppendWorldEvent(Event,Error) ||
+        !FOGEquipmentGameplayService(*WorldStore,GetOptionalPackageHost()).CommitUse(EquipmentUse,Event,Error) ||
         ((Operation==TEXT("combat.world_impact_resolved") || Operation==TEXT("combat.world_clock_advanced")) &&
          !FOGFactionWarService(*WorldStore).ObservePhysicalCombatReceipt(Event.EventId,Event.WorldTick,Error)) ||
         !FOGCombatVitalityService(*WorldStore).Commit(Before,Candidate.GetState(),ActiveCombatRulerId,Event,Error) ||
@@ -441,7 +445,7 @@ bool UOGGameCoreSubsystem::TickWorldCombat(float)
             LastWorldCombatClockError=Error; return true;
         }
         DispatchCommittedAuthoredPhaseRequest();
-        if (!AdvanceOwnedWorldCombatTime(Error))
+        if (!AdvanceOwnedWorldCombatTime(Error) || !AdvanceWorldWithdrawals(Error))
         {
             if (Error!=LastWorldCombatClockError)
                 UE_LOG(LogTemp,Warning,TEXT("Native World combat waits for a valid clock/state: %s"),*Error);

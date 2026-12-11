@@ -21,7 +21,7 @@ namespace
 // v7 admits distinct temporary HP/overheal layers without changing nominal vitality.
 // v8 records explicitly scoped specialized passive-action bindings.
 // v9 uses the same payload but requires live-authored effect clock invariants.
-constexpr int32 CheckpointVersion=14;
+constexpr int32 CheckpointVersion=15;
 constexpr int32 NativeWorldCastAbilityKeyVersion=14;
 constexpr int32 NativeSkillVersionWitnessVersion=13;
 constexpr int32 NativeCombatPhaseBoundaryVersion=12;
@@ -30,7 +30,7 @@ constexpr int32 CrossSourceStackOwnershipVersion=10;
 constexpr int32 ExactEffectClockVersion=9;
 constexpr int32 ExactPassiveBindingVersion=9;
 constexpr int32 ExactWorldCastContactVersion=9;
-enum ECallbackRequirement : uint32 { IdentityCallback=1,ConditionCallback=2,RankCallback=4 };
+enum ECallbackRequirement : uint32 { IdentityCallback=1,ConditionCallback=2,RankCallback=4,SkillCallback=8 };
 constexpr int32 MaximumCheckpointBytes=16*1024*1024;
 }
 
@@ -49,6 +49,7 @@ public:
         if (B.IdentityContext.Override) Mask|=IdentityCallback;
         if (B.NativeFallbackConditions || B.TriggerRuntime.ConditionEvaluator) Mask|=ConditionCallback;
         if (B.RankSuppressionResolver) Mask|=RankCallback;
+        if (B.SkillAuthority) Mask|=SkillCallback;
         return Mask;
     }
     static bool Supported(const FOGTurnBattle& B,FString& Error)
@@ -519,7 +520,10 @@ public:
             for (const auto& Condition:Pair.Value.SourceEffectReadiness)
                 if (!B.NativeEffectDefinitions.Contains(Condition.EffectId))
                 { Error=TEXT("Encounter checkpoint ability is missing an admitted effect readiness definition."); return false; }
-            if (!Pair.Value.RequiredSourceCapabilities.IsEmpty() && !B.SourceCapabilities)
+            TArray<FOGContentId> MechanicalEffects; Pair.Value.CollectMechanicalEffectReferences(MechanicalEffects);
+            for (const auto& Id:MechanicalEffects) if (!B.NativeEffectDefinitions.Contains(Id))
+            { Error=TEXT("Recovered mechanical composition lost an admitted effect definition."); return false; }
+            if (Pair.Value.RequiresMechanicalCapabilities() && !B.SourceCapabilities)
             { Error=TEXT("Encounter recovery requires installed canonical constitution authority."); return false; }
             if (!B.CanonicalOperations && Pair.Value.Effects.ContainsByPredicate([](const auto& Op){return Op.Operation==EOGNativeEffectOperation::CanonicalOperation;}))
             { Error=TEXT("Encounter recovery requires installed canonical operation authority."); return false; }
@@ -527,7 +531,15 @@ public:
         for (const auto& Pair:B.NativeAbilityAssetPaths)
             if (!B.NativeAbilities.Contains(Pair.Key) || !FSoftObjectPath(Pair.Value).IsValid() ||
                 !Pair.Value.StartsWith(TEXT("/Game/"))) return Bad();
-        for (const auto& Pair:B.NativeEffectDefinitions) if (!Pair.Value.Validate(Error)) return false;
+        for (const auto& Pair:B.NativeEffectDefinitions)
+        {
+            if (!Pair.Value.Validate(Error)) return false;
+            TArray<FOGContentId> RequiredEffects; Pair.Value.CollectMechanicalEffectReferences(RequiredEffects);
+            for (const auto& Id:RequiredEffects) if (!B.NativeEffectDefinitions.Contains(Id))
+            { Error=TEXT("Recovered native effect lost its exact mechanical condition authority."); return false; }
+            if (Pair.Value.RequiresMechanicalCapabilities() && !B.SourceCapabilities)
+            { Error=TEXT("Recovered native rule requires canonical capability authority."); return false; }
+        }
         TMap<FOGContentId,TArray<const FOGWorldAbilitySpecification*>> WorldStagingBySkill;
         for (const auto& Pair:B.WorldAbilities)
         {
@@ -692,7 +704,7 @@ public:
         for (const auto& E:B.Log.Events)
         {
             if (E.Sequence<=Previous || E.Sequence>=B.Log.NextSequence ||
-                static_cast<uint8>(E.Type)>static_cast<uint8>(EOGCombatLogEventType::CanonicalOperationApplied)) return Bad();
+                static_cast<uint8>(E.Type)>static_cast<uint8>(EOGCombatLogEventType::RuleResolved)) return Bad();
             if (E.Type==EOGCombatLogEventType::BattleEnded) ++BattleEndReceipts;
             if (E.Type==EOGCombatLogEventType::CanonicalOperationApplied)
             {
@@ -781,6 +793,7 @@ public:
         }
         for (const auto& Witness:B.NativeCompletionVersions)
             if (!ClaimedSkillReceipts.Contains(Witness.Key) || !Witness.Value.IsValid()) return Bad();
+        if (!B.ValidateWorldPartyState(Error) || !B.ValidateWorldWithdrawalState(Error)) return false;
         if (!B.ValidateMechanismStateClosure(Error)) return false;
         for (const auto& Pair:B.MechanismStates)
             if (!Pair.Value.Value->Validate(B,Error)) return false;
@@ -827,7 +840,7 @@ bool FOGTurnBattle::RestoreNativeCheckpointWithBindings(const TArray<uint8>& Byt
     FMemoryReader Memory(Payload,true); FObjectAndNameAsStringProxyArchive Archive(Memory,false);
     FOGTurnBattle Candidate; uint32 Required=0;
     if (!FOGNativeCombatCheckpointCodec::Serialize(Candidate,Archive,Version,Required,Error) ||
-        Archive.IsError() || Memory.Tell()!=Memory.TotalSize() || (Required&~uint32(7))!=0)
+        Archive.IsError() || Memory.Tell()!=Memory.TotalSize() || (Required&~uint32(15))!=0)
     { if (Error.IsEmpty()) Error=TEXT("Native encounter checkpoint could not be decoded atomically."); return false; }
     FOGNativeCombatCheckpointCodec::MigrateLegacyCrossSourceStackOwnership(Candidate,Version);
     const bool SpecializedState=!FOGNativeCombatMechanisms::ActiveAuthorities(Candidate.State.Units).IsEmpty();
@@ -835,13 +848,14 @@ bool FOGTurnBattle::RestoreNativeCheckpointWithBindings(const TArray<uint8>& Byt
     if ((SpecializedState && !Bindings.RebindSpecialized) ||
         ((Required&IdentityCallback) && !Bindings.Identity.Override) ||
         ((Required&ConditionCallback) && !Bindings.Conditions) ||
-        ((Required&RankCallback) && !Bindings.Rank))
+        ((Required&RankCallback) && !Bindings.Rank) || ((Required&SkillCallback) && !Bindings.SkillAuthority))
     { Error=TEXT("Installed native recovery provider has not rebuilt all required callback authority."); return false; }
     Candidate.IdentityContext=MoveTemp(Bindings.Identity);
     Candidate.NativeFallbackConditions=Bindings.Conditions;
     Candidate.TriggerRuntime.SetConditionEvaluator(MoveTemp(Bindings.Conditions));
     Candidate.RankSuppressionResolver=MoveTemp(Bindings.Rank);
     Candidate.SourceCapabilities=MoveTemp(Bindings.SourceCapabilities);
+    Candidate.SkillAuthority=MoveTemp(Bindings.SkillAuthority);
     Candidate.CanonicalOperations=MoveTemp(Bindings.CanonicalOperations);
     if (Bindings.RebindSpecialized && !Bindings.RebindSpecialized(Candidate,Error)) return false;
     if ((FOGNativeCombatCheckpointCodec::Requirements(Candidate)&Required)!=Required)

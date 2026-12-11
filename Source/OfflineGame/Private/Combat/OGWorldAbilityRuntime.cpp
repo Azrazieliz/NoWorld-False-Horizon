@@ -182,6 +182,13 @@ bool FOGTurnBattle::SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString
         { Error=TEXT("Finish active World cooldowns before changing combat mode."); return false; }
     if (State.ExecutionMode==Mode) return true;
     const auto Previous=State.ExecutionMode; State.ExecutionMode=Mode;
+    if (Mode==EOGCombatExecutionMode::World && !State.WorldPartyMembers.IsEmpty())
+    {
+        for (const auto& Id:State.WorldPartyMembers)
+            if (auto* Member=FindMutableUnit(Id); Member && Member->IsAlive() && Member->Presence!=EOGCombatPresence::Removed)
+                Member->Presence=Id==State.WorldPartyControlledId?EOGCombatPresence::Active:EOGCombatPresence::Reserve;
+        if (!ResolveWorldPartyDefeatFallback(Error)) { State.ExecutionMode=Previous; return false; }
+    }
     if (Mode==EOGCombatExecutionMode::Turn && (!ValidateInitialState(Error) || !BindWorldTransitionTurnSlots(Error)))
     { State.ExecutionMode=Previous; return false; }
     for (auto& Unit:State.Units) for (auto& I:Unit.NativeEffects)
@@ -201,6 +208,8 @@ bool FOGTurnBattle::CanBeginWorldAbility(const FOGResolvedCombatAction& Root,FSt
 {
     Error.Reset(); const auto* Source=FindUnit(Root.SourceUnitId);
     const auto* Spec=Source?FindWorldAbility(*Source,Root.SkillId):nullptr;
+    if (Source && Source->Presence==EOGCombatPresence::Reserve && Spec && Spec->bPartyAssist)
+        return CanBeginWorldPartyAssist(Root,Error);
     if (State.Status!=EOGTurnBattleStatus::Running || State.ExecutionMode!=EOGCombatExecutionMode::World ||
         !Root.ActionId.IsValid() || WorldCasts.Contains(Root.ActionId) || !Source || !Source->CanAct() || !Spec ||
         !IsNativeAbilityAuthorized(*Source,Root.SkillId) || Root.InterruptPriority!=0 ||
@@ -220,6 +229,8 @@ bool FOGTurnBattle::BeginWorldAbility(const FOGResolvedCombatAction& Root,FStrin
     const auto* Spec=FindWorldAbility(*FindUnit(Root.SourceUnitId),Root.SkillId);
     FOGTurnBattle Candidate=*this; Candidate.LastNativeReactions.Reset();
     TGuardValue<bool> CandidateScope(Candidate.bCombatMutationCandidate,true);
+    if (const auto* Owner=Candidate.FindUnit(Root.SourceUnitId); Owner && Owner->Presence==EOGCombatPresence::Reserve)
+        if (!Candidate.PrepareWorldPartyAssist(Root,Error)) return false;
     if (!Candidate.BeginNativeOwnerAction(Root.SourceUnitId,Error)) return false;
     FWorldCast Cast; Cast.Root=Root; Cast.Specification=*Spec; Cast.StartedAt=State.WorldElapsedMilliseconds;
     const int64 SeedSequence=Log.GetNextSequence();
@@ -370,7 +381,8 @@ bool FOGTurnBattle::FinishWorldAbility(const FOGEntityId& Id,FString& Error)
         if (!HasCurrentWorldCastAbility(*Found,*CurrentSource,Error)) return false;
     }
     const auto Cast=*Found; WorldCasts.Remove(Id);
-    auto* Source=FindMutableUnit(Cast.Root.SourceUnitId); if (!Source || !Source->CanAct()) return ResolvePendingReplacementsMutating(Error);
+    auto* Source=FindMutableUnit(Cast.Root.SourceUnitId);
+    if (!Source || !Source->CanAct()) return RetireWorldPartyAssist(Id,Error) && ResolvePendingReplacementsMutating(Error);
     auto Root=Cast.Root; Root.TargetUnitIds=Cast.ContactTargets;
     if (Cast.bCostsPaid)
     {
@@ -378,7 +390,9 @@ bool FOGTurnBattle::FinishWorldAbility(const FOGEntityId& Id,FString& Error)
         if (!ExecuteNativeEffects(Root,false,Rng,Error) || !HasCurrentWorldCastAbility(Cast,*Source,Error) ||
             !GrantNativeAbilityResources(Root,*Source,Error)) return false;
     }
-    auto Activations=Cast.Activations; return CompleteWorldOwnerAction(Root,Error,true,&Activations,Cast.AcceptedVersion);
+    auto Activations=Cast.Activations;
+    return CompleteWorldOwnerAction(Root,Error,true,&Activations,Cast.AcceptedVersion) &&
+        RetireWorldPartyAssist(Id,Error) && ResolvePendingReplacementsMutating(Error);
 }
 bool FOGTurnBattle::CancelWorldAbilityMutating(const FOGEntityId& Id,FString& Error)
 {
@@ -402,6 +416,7 @@ bool FOGTurnBattle::CancelWorldAbilityMutating(const FOGEntityId& Id,FString& Er
             Resource->Value=Cost.Amount>Resource->Maximum-Resource->Value?Resource->Maximum:Resource->Value+Cost.Amount;
         }
     }
+    if (!RetireWorldPartyAssist(Id,Error)) return false;
     if (Cast.Specification.bCancelledCastCountsAsOwnerAction && Owner && Owner->CanAct())
     { auto Activations=Cast.Activations; return CompleteWorldOwnerAction(Cast.Root,Error,false,&Activations); }
     return ResolvePendingReplacementsMutating(Error);

@@ -1,4 +1,5 @@
 #include "Gacha/OGGachaService.h"
+#include "Gacha/OGAcquisitionRequest.h"
 #include "Gacha/OGRulerGachaAccessService.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "Misc/SecureHash.h"
@@ -133,11 +134,20 @@ bool FOGGachaService::PullBatchReviewed(const FOGGachaBannerDefinition& Banner,c
         if (!Rollback.IsEmpty()) Error+=TEXT(" | Rollback: ")+Rollback;
         return false;
     };
+    const auto Request=FOGAcquisitionRequest::Identity(Banner.BannerId,Ruler,Seed,Count,Token,BatchTicketId,DesignatedVersionId);
+    bool AlreadyCommitted=false;
+    if (!FOGAcquisitionRequest::Read(Store,Request,Ruler,AlreadyCommitted,Out,Error)) return Fail();
+    if (AlreadyCommitted)
+    {
+        if (!Store.CommitTransaction(Error)) return Fail();
+        return true;
+    }
     FOGGachaBatchPreview Current;
     if (!BuildBatchPreview(Banner,Ruler,Tick,Count,Current,Error,BatchTicketId,DesignatedVersionId)) return Fail();
     if (!Current.bCanPull || Current.ConfirmationToken!=Token)
     { Error=TEXT("Acquisition payment, pity, access or banner details changed. Review the current offer again."); return Fail(); }
     if (!PullBatchInternal(Banner,Ruler,Tick,Seed,Count,Out,Error,false,BatchTicketId,DesignatedVersionId)) return Fail();
+    if (!FOGAcquisitionRequest::Commit(Store,Request,Ruler,Banner.BannerId,Tick,Out,Error)) return Fail();
     if (!Store.CommitTransaction(Error)) return Fail();
     return true;
 }

@@ -1,4 +1,5 @@
 #include "Combat/OGWorldAbilityExecutionComponent.h"
+#include "Combat/OGWorldPartyExecution.h"
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Combat/OGNativeBattleCommands.h"
 #include "Combat/OGTurnBattle.h"
@@ -238,6 +239,8 @@ bool UOGWorldAbilityExecutionComponent::HasStartControl(const FOGEntityId& Sourc
     const bool Human=Pawn && Cast<APlayerController>(Pawn->GetController());
     auto* GI=GetWorld()?GetWorld()->GetGameInstance():nullptr;
     const auto* Session=GI?GI->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    const auto* Party=GetWorld()?GetWorld()->GetSubsystem<UOGWorldPartyExecutionSubsystem>():nullptr;
+    if (!FromAI && Party && Party->OwnsPendingAssist(GetOwner(),Source)) return true;
     return FromAI?!Human:(Human && Session && Core.IsValid() && Core->GetOwnedBattleRulerId()==Session->BoundRulerId &&
         (Source==Session->SelectedManifestationId || Source==Session->BoundRulerId));
 }

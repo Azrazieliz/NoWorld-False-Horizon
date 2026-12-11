@@ -17,6 +17,7 @@
 #include "Objects/OGObjectActionService.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "World/OGIndividualAutonomyService.h"
+#include "Gacha/OGGachaService.h"
 
 namespace
 {
@@ -93,7 +94,8 @@ bool ActualProducer(FName Type)
     static const TSet<FName> Types={TEXT("world.strategic_resolved"),TEXT("noworld.narrative.command_applied"),
         TEXT("individual.generated"),TEXT("individual.promoted"),TEXT("individual.state_changed"),TEXT("individual.died"),
         TEXT("individual.revived"),TEXT("individual.recruited"),TEXT("individual.released"),TEXT("individual.heroified"),
-        TEXT("relationship.resolved"),TEXT("individual.action_resolved"),TEXT("world.exploration_resolved"),TEXT("object_action_applied")};
+        TEXT("relationship.resolved"),TEXT("individual.action_resolved"),TEXT("world.exploration_resolved"),TEXT("object_action_applied"),
+        TEXT("character.advancement_applied")};
     return Types.Contains(Type);
 }
 }
@@ -227,6 +229,18 @@ bool FOGWorldStrategicRuntime::ApplyEffect(const FOGWorldStrategicEventEffect& E
                 Created.Add(Individual);
             }
         }
+        return true;
+    }
+    if (Effect.Kind==TEXT("acquisition"))
+    {
+        FString Rule; if (!P->TryGetStringField(TEXT("definition_id"),Rule) || !FOGContentId(Rule).IsValid())
+        { Error=TEXT("Acquisition consequence requires its exact installed execution definition."); return false; }
+        auto Ruler=Entity(P,TEXT("ruler_id"),C); if (!Ruler.IsValid()) Ruler=C.ActorId;
+        const auto Request=C.Bindings.FindRef(TEXT("effect")); bool Applied=false;
+        TArray<FOGGachaPullResult> Results;
+        if (!FOGGachaService(Store,Host).ExecuteAuthored(FOGContentId(Rule),Ruler,Cause,Request,C.WorldTick,Applied,Results,Error)) return false;
+        if (!Applied) { Error=TEXT("No configured acquisition is currently legal and affordable for the actual Ruler."); return false; }
+        for (const auto& Result:Results) Created.Add(Result.ManifestationId);
         return true;
     }
     if (Effect.Kind==TEXT("resource_transfer"))

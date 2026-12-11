@@ -109,6 +109,15 @@ bool FOGTurnBattle::EvaluateNativePassiveCondition(const FOGCombatTriggerBinding
     if (C.Predicate==TEXT("owner_is_target")) return E.TargetUnitId==B.OwnerUnitId;
     if (C.Predicate==TEXT("source_is_enemy")) return Source && Source->TeamIndex!=Owner->TeamIndex;
     if (C.Predicate==TEXT("target_is_enemy")) return Target && Target->TeamIndex!=Owner->TeamIndex;
+    if (C.Predicate==TEXT("source_is_ally")) return Source && Source->TeamIndex==Owner->TeamIndex;
+    if (C.Predicate==TEXT("target_is_ally")) return Target && Target->TeamIndex==Owner->TeamIndex;
+    if (C.Predicate==TEXT("owner_resource_at_least") || C.Predicate==TEXT("owner_resource_at_most"))
+    {
+        const auto* Meter=Owner->BattleResources.FindByPredicate([&](const auto& R){return R.ResourceId==C.ContentOperand;});
+        FString Error;
+        if (!Meter || !ValidateNativeResource(*Owner,*Meter,Error)) return C.bInvert;
+        return C.Predicate==TEXT("owner_resource_at_least")?Meter->Value>=C.IntegerOperand:Meter->Value<=C.IntegerOperand;
+    }
     if (C.Predicate==TEXT("owner_in_reserve")) return Owner->Presence==EOGCombatPresence::Reserve;
     if (C.Predicate == TEXT("team_identity_count_at_least"))
     {

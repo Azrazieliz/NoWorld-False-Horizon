@@ -2,6 +2,7 @@
 #include "Combat/OGNativeTurnAgentComponent.h"
 #include "Content/OGSystemBindingComponent.h"
 #include "World/OGTraversalFramework.h"
+#include "World/OGPersistentBodyHandoff.h"
 
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Animation/OGSharedAnimationRoutes.h"
@@ -22,6 +23,8 @@
 AOGContentPlayableCharacter::AOGContentPlayableCharacter()
 {
     PrimaryActorTick.bCanEverTick = true;
+    auto* PersistentBody=CreateDefaultSubobject<UOGPersistentBodyHandoffComponent>(TEXT("PersistentBodyHandoff"));
+    PersistentBody->bSupportsPersistentLifetime=true;
     Appearance = CreateDefaultSubobject<UOGCharacterAppearanceComponent>(TEXT("ContentAppearance"));
     CreateDefaultSubobject<UOGNativeTurnAgentComponent>(TEXT("SharedTurnAgent"));
     SystemBindings = CreateDefaultSubobject<UOGSystemBindingComponent>(TEXT("SharedSystemBindings"));

@@ -1,0 +1,268 @@
+#include "Combat/OGWorldPartyExecution.h"
+#include "Combat/OGWorldActionRuntime.h"
+#include "Combat/OGTurnBattle.h"
+#include "Combat/OGNativeBattleCommands.h"
+#include "Combat/OGCanonicalCombatActorBindingComponent.h"
+#include "Combat/OGWorldAbilityExecutionComponent.h"
+#include "Animation/OGSharedMotionControllerComponent.h"
+#include "Characters/OGCharacterAppearanceComponent.h"
+#include "Interaction/OGInteractionParticipantComponent.h"
+#include "Runtime/OGGameCoreSubsystem.h"
+#include "Runtime/OGGate12RulerSessionSubsystem.h"
+#include "World/OGStartingRegionPresentation.h"
+#include "World/OGWorldSimulationReceiver.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "AIController.h"
+#include "Kismet/GameplayStatics.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+
+namespace
+{
+UOGSharedMotionControllerComponent* PartyMotion(AActor* Body)
+{
+    if (!Body) return nullptr;
+    if (const auto* Appearance=Body->FindComponentByClass<UOGCharacterAppearanceComponent>())
+        return Appearance->GetMotionController();
+    return Body->FindComponentByClass<UOGSharedMotionControllerComponent>();
+}
+}
+
+void UOGWorldPartyExecutionSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+{ Super::Initialize(Collection); BindCore(); }
+void UOGWorldPartyExecutionSubsystem::Deinitialize()
+{ ReleaseRuntime(); Super::Deinitialize(); }
+TStatId UOGWorldPartyExecutionSubsystem::GetStatId() const
+{ RETURN_QUICK_DECLARE_CYCLE_STAT(UOGWorldPartyExecutionSubsystem,STATGROUP_Tickables); }
+void UOGWorldPartyExecutionSubsystem::BindCore()
+{
+    auto* Runtime=GetWorld() && GetWorld()->GetGameInstance()?GetWorld()->GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    if (Core.Get()==Runtime) return;
+    ReleaseRuntime(); Core=Runtime;
+    if (Runtime)
+    {
+        Runtime->OnNativeBattleStateCommitted.AddUObject(this,&ThisClass::OnCommitted);
+        Runtime->OnCanonicalRuntimeReleasing.AddUObject(this,&ThisClass::ReleaseRuntime);
+    }
+}
+void UOGWorldPartyExecutionSubsystem::ReleaseRuntime()
+{
+    if (Core.IsValid())
+    {
+        Core->OnNativeBattleStateCommitted.RemoveAll(this);
+        Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
+    }
+    // Release only presentation flags we own; this never restores vitality or
+    // resumes an abandoned AI order after canonical runtime release.
+    TArray<FOGEntityId> Ids; Parked.GetKeys(Ids);
+    for (const auto& Id:Ids) Restore(Id,Parked.FindChecked(Id).Body.Get());
+    Parked.Reset(); Core.Reset(); PendingAssistBody.Reset(); PendingAssistUnit={}; LastBattle={}; LastReceipt={};
+}
+
+bool UOGWorldPartyExecutionSubsystem::EnsureConfigured(UOGWorldPartyRuntimeComponent& Party,FString& Error)
+{
+    BindCore();
+    const auto* Battle=Core.IsValid()?Core->GetOwnedLuminousTurnBattle():nullptr;
+    if (!Battle || Battle->GetState().ExecutionMode!=EOGCombatExecutionMode::World ||
+        Battle->GetState().Status!=EOGTurnBattleStatus::Running)
+    { Error=TEXT("There is no active World encounter for this immediate party."); return false; }
+    if (!Battle->GetState().WorldPartyMembers.IsEmpty()) return Battle->ValidateWorldPartyState(Error);
+    const auto& Slots=Party.GetSlots();
+    if (!Slots.IsValidIndex(Party.GetControlledSlot()))
+    { Error=TEXT("The selected immediate World party has no controlled member."); return false; }
+    TArray<FOGEntityId> Members;
+    for (const auto& Slot:Slots) Members.Add(Slot.Unit.UnitEntityId);
+    return Core->ConfigureOwnedWorldParty(Members,Slots[Party.GetControlledSlot()].Unit.UnitEntityId,Error);
+}
+
+void UOGWorldPartyExecutionSubsystem::Park(const FOGEntityId& Id,APawn* Pawn,bool PlayExit)
+{
+    if (!IsValid(Pawn)) return;
+    auto* Existing=Parked.Find(Id);
+    if (Existing && Existing->Body.Get()!=Pawn) { Restore(Id,Existing->Body.Get()); Existing=nullptr; }
+    if (!Existing)
+    {
+        FParkedBody State; State.Body=Pawn; State.Hidden=Pawn->IsHidden(); State.Collision=Pawn->GetActorEnableCollision();
+        if (const auto* Character=Cast<ACharacter>(Pawn); Character && Character->GetCharacterMovement())
+        { State.MovementMode=Character->GetCharacterMovement()->MovementMode; State.CustomMovementMode=Character->GetCharacterMovement()->CustomMovementMode; }
+        auto* Motion=PartyMotion(Pawn); const auto* Party=Pawn->FindComponentByClass<UOGWorldPartyRuntimeComponent>();
+        if (PlayExit && Motion && Party && !Party->ExitMotionSemantic.IsNone() &&
+            Motion->CanPlayAction(Party->ExitMotionSemantic,TEXT("Combat"),false,1,NAME_None) &&
+            Motion->PlayAction(Party->ExitMotionSemantic,TEXT("Combat"),false,1,NAME_None))
+        { State.ExitMotion=Motion; State.ExitGeneration=Motion->GetPlaybackGeneration(); }
+        Parked.Add(Id,State); Existing=Parked.Find(Id);
+    }
+    if (auto* AI=Cast<AAIController>(Pawn->GetController())) AI->StopMovement();
+    if (Existing->ExitMotion.IsValid() && Existing->ExitMotion->IsPlayingAction() &&
+        Existing->ExitMotion->GetPlaybackGeneration()==Existing->ExitGeneration) return;
+    Existing->ExitMotion.Reset();
+    Pawn->SetActorHiddenInGame(true); Pawn->SetActorEnableCollision(false);
+    if (auto* Character=Cast<ACharacter>(Pawn); Character && Character->GetCharacterMovement())
+    { Character->GetCharacterMovement()->StopMovementImmediately(); Character->GetCharacterMovement()->DisableMovement(); }
+}
+void UOGWorldPartyExecutionSubsystem::Restore(const FOGEntityId& Id,APawn* Pawn)
+{
+    const auto* State=Parked.Find(Id);
+    if (State && IsValid(Pawn) && State->Body.Get()==Pawn)
+    {
+        if (State->ExitMotion.IsValid() && State->ExitMotion->GetPlaybackGeneration()==State->ExitGeneration)
+            State->ExitMotion->StopAction();
+        Pawn->SetActorHiddenInGame(State->Hidden); Pawn->SetActorEnableCollision(State->Collision);
+        if (auto* Character=Cast<ACharacter>(Pawn); Character && Character->GetCharacterMovement())
+            Character->GetCharacterMovement()->SetMovementMode(static_cast<EMovementMode>(State->MovementMode),State->CustomMovementMode);
+    }
+    Parked.Remove(Id);
+}
+
+bool UOGWorldPartyExecutionSubsystem::ApplyPhysicalParty(const FOGTurnBattleState& State,FString& Error)
+{
+    if (bProjecting || State.ExecutionMode!=EOGCombatExecutionMode::World || State.WorldPartyMembers.IsEmpty()) return true;
+    TGuardValue<bool> Guard(bProjecting,true);
+    auto* Player=UGameplayStatics::GetPlayerController(GetWorld(),0);
+    auto* Session=GetWorld()->GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>();
+    if (!Player || !Player->IsLocalController() || !Session || Session->BoundRulerId!=State.WorldPartyRulerId)
+    { Error=TEXT("Canonical party is waiting for its actual local controller."); return false; }
+    auto* Current=Player->GetPawn();
+    auto* Incoming=Cast<APawn>(UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(
+        GetWorld(),State.BattleId,State.WorldPartyControlledId));
+    if (State.WorldPartyControlledId.IsValid() && !Incoming)
+    { Error=TEXT("Canonical party control is waiting for the selected member's native body."); return false; }
+    if (Incoming && Incoming!=Current)
+    {
+        auto* CurrentParty=Current?Current->FindComponentByClass<UOGWorldPartyRuntimeComponent>():nullptr;
+        auto* IncomingParty=Incoming->FindComponentByClass<UOGWorldPartyRuntimeComponent>();
+        if (!IncomingParty || !CurrentParty)
+        { Error=TEXT("Both native party bodies require the shared party projection."); return false; }
+        TArray<FOGWorldPartySlot> Slots=CurrentParty->GetSlots();
+        const int32 Slot=Slots.IndexOfByPredicate([&](const auto& Row){return Row.Unit.UnitEntityId==State.WorldPartyControlledId;});
+        // Use the canonical unit, including a defeat fallback or an authored
+        // revival; a stale party projection cannot manufacture retained HP.
+        for (auto& Row:Slots)
+            if (const auto* Unit=State.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Row.Unit.UnitEntityId;}))
+            { Row.Unit=*Unit; Row.bDefeated=!Unit->IsAlive(); Row.bAvailable=Unit->IsAlive() && Unit->Presence!=EOGCombatPresence::Removed; }
+        if (!IncomingParty->RestorePresentationParty(Slots,Slot,Error)) return false;
+        const auto* Unit=State.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==State.WorldPartyControlledId;});
+        if (!Unit || !Unit->IsAlive()) { Error=TEXT("The canonical controlled member is no longer alive."); return false; }
+        // The switch's canonical Presence was committed with its receipt. A
+        // defeat fallback uses the actual outgoing body's frame as the same
+        // immediate-party materialization point, never a distant saved body.
+        FTransform Target=Current?Current->GetActorTransform():Incoming->GetActorTransform();
+        auto* Store=Core.IsValid()?Core->GetWorldStore():nullptr;
+        const auto* Receiver=Incoming->FindComponentByClass<UOGWorldSimulationReceiver>();
+        bool Found=false; FOGWorldPresenceRecord Presence; UOGWorldSimulationLocationComponent* Frame=nullptr;
+        if (!Store || !Receiver || !Store->TryReadWorldPresence(Unit->UnitEntityId,Found,Presence,Error) || !Found ||
+            !Receiver->ResolveUniqueLocationFrame(Presence.LocationId,Frame,Error))
+        { if (Error.IsEmpty()) Error=TEXT("Party control is waiting for its committed native location frame."); return false; }
+        Target.SetLocation(Frame->GetComponentTransform().TransformPosition(Presence.LocalPosition));
+        Restore(Unit->UnitEntityId,Incoming);
+        if (!Incoming->SetActorTransform(Target,false,nullptr,ETeleportType::TeleportPhysics))
+        { Error=TEXT("The incoming native party body could not take the actual switch transform."); return false; }
+        if (auto* AI=Cast<AAIController>(Incoming->GetController())) AI->StopMovement();
+        Session->SelectedManifestationId=Unit->UnitEntityId==Session->BoundRulerId?FOGEntityId():Unit->UnitEntityId;
+        Session->SelectedIdentityId=Unit->UnitEntityId==Session->BoundRulerId?FOGContentId():Unit->IdentityId;
+        Player->Possess(Incoming);
+        if (Player->GetPawn()!=Incoming)
+        { Error=TEXT("Canonical control is retained; native possession requires recovery."); return false; }
+        if (auto* Motion=PartyMotion(Incoming); Motion && !IncomingParty->EntryMotionSemantic.IsNone())
+            Motion->PlayAction(IncomingParty->EntryMotionSemantic,TEXT("Combat"),false,1,NAME_None);
+    }
+    for (const auto& Id:State.WorldPartyMembers)
+    {
+        auto* Body=Cast<APawn>(UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),State.BattleId,Id));
+        const auto* Unit=State.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Id;});
+        if (!Body || !Unit) continue;
+        if (Id==State.WorldPartyControlledId || State.WorldPartyAssistCasts.Contains(Id)) Restore(Id,Body);
+        else Park(Id,Body,Unit->IsAlive());
+        if (auto* Party=Body->FindComponentByClass<UOGWorldPartyRuntimeComponent>())
+            Party->ApplyCommittedBattleState(State,Core->GetLastNativeBattleReceipt(),Error);
+    }
+    return true;
+}
+void UOGWorldPartyExecutionSubsystem::OnCommitted(const FOGTurnBattleState& State,const FOGEntityId& Receipt)
+{
+    LastBattle=State.BattleId; LastReceipt=Receipt;
+    FString Error; if (!ApplyPhysicalParty(State,Error)) Status=Error; else Status.Reset();
+}
+void UOGWorldPartyExecutionSubsystem::Tick(float)
+{
+    BindCore();
+    const auto* Battle=Core.IsValid()?Core->GetOwnedLuminousTurnBattle():nullptr;
+    if (!Battle || Core->IsNativeEncounterAwaitingWorldRebind() ||
+        Battle->GetState().ExecutionMode!=EOGCombatExecutionMode::World) return;
+    if (Battle->GetState().WorldPartyMembers.IsEmpty() && Battle->GetState().Status==EOGTurnBattleStatus::Running)
+    {
+        auto* Player=UGameplayStatics::GetPlayerController(GetWorld(),0);
+        auto* Party=Player && Player->GetPawn()?Player->GetPawn()->FindComponentByClass<UOGWorldPartyRuntimeComponent>():nullptr;
+        FString Error;
+        if (Party && !Party->GetSlots().IsEmpty() && !EnsureConfigured(*Party,Error)) Status=Error;
+        return;
+    }
+    FString Error; if (!ApplyPhysicalParty(Battle->GetState(),Error)) Status=Error;
+}
+
+bool UOGWorldPartyExecutionSubsystem::SwitchTo(UOGWorldPartyRuntimeComponent& Party,int32 Slot,FString& Error)
+{
+    if (!EnsureConfigured(Party,Error) || !Party.GetSlots().IsValidIndex(Slot)) return false;
+    return Core->SwitchOwnedWorldParty(Party.GetSlots()[Slot].Unit.UnitEntityId,Error);
+}
+
+bool UOGWorldPartyExecutionSubsystem::BuildAssist(const UOGWorldPartyRuntimeComponent& Party,int32 Slot,
+    FOGResolvedCombatAction& Action,APawn*& Body,FString& Error) const
+{
+    Body=nullptr; Action={};
+    const auto* Battle=Core.IsValid()?Core->GetOwnedLuminousTurnBattle():nullptr;
+    if (!Battle || !Party.GetSlots().IsValidIndex(Slot) ||
+        Battle->GetState().Status!=EOGTurnBattleStatus::Running || Battle->GetState().ExecutionMode!=EOGCombatExecutionMode::World)
+    { Error=TEXT("No active World party QTE context."); return false; }
+    const auto Id=Party.GetSlots()[Slot].Unit.UnitEntityId;
+    Body=Cast<APawn>(UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),Battle->GetState().BattleId,Id));
+    const auto* Unit=Battle->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Id;});
+    const auto* Receiver=Body?Body->FindComponentByClass<UOGWorldPartyRuntimeComponent>():nullptr;
+    if (!Receiver || !Unit || !Receiver->AssistSkillId.IsValid())
+    { Error=TEXT("The actual reserve body has no exact authored assist skill."); return false; }
+    FOGNativeBattleCommandSet Commands;
+    if (!FOGNativeBattleCommands::BuildFor(*Unit,Commands,Error)) return false;
+    Commands.Commands.RemoveAll([&](const auto& Command){return Command.SkillId!=Receiver->AssistSkillId;});
+    TArray<FOGResolvedCombatAction> Legal;
+    FOGNativeBattleCommands::RankLegalAutoActions(*Battle,*Unit,Commands,Legal);
+    for (const auto& Candidate:Legal)
+        if (Battle->CanBeginWorldPartyAssist(Candidate,Error)) { Action=Candidate; return true; }
+    Error=TEXT("No authored QTE branch is legal under the current resources, prerequisites and targets."); return false;
+}
+bool UOGWorldPartyExecutionSubsystem::HasReadyAssist(const UOGWorldPartyRuntimeComponent& Party,int32 Slot) const
+{
+    FOGResolvedCombatAction Action; APawn* Body=nullptr; FString Error;
+    return BuildAssist(Party,Slot,Action,Body,Error);
+}
+bool UOGWorldPartyExecutionSubsystem::OwnsPendingAssist(const AActor* Body,const FOGEntityId& Source) const
+{ return Body && PendingAssistBody.Get()==Body && Source.IsValid() && PendingAssistUnit==Source; }
+bool UOGWorldPartyExecutionSubsystem::TriggerAssist(UOGWorldPartyRuntimeComponent& Party,int32 Slot,FString& Error)
+{
+    if (!EnsureConfigured(Party,Error) || PendingAssistBody.IsValid()) return false;
+    FOGResolvedCombatAction Action; APawn* Body=nullptr;
+    if (!BuildAssist(Party,Slot,Action,Body,Error)) return false;
+    auto* Runner=Body->FindComponentByClass<UOGWorldAbilityExecutionComponent>();
+    const auto* Battle=Core->GetOwnedLuminousTurnBattle();
+    const auto* Unit=Battle->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Action.SourceUnitId;});
+    const auto* Spec=Unit?Battle->FindWorldAbility(*Unit,Action.SkillId):nullptr;
+    auto* Controlled=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),Battle->GetState().BattleId,
+        Battle->GetState().WorldPartyControlledId);
+    auto* Player=UGameplayStatics::GetPlayerController(GetWorld(),0);
+    if (!Runner || !Spec || !Spec->bHasPartyEntryTransform || !Controlled || !Player || Player->GetPawn()!=Controlled)
+    { Error=TEXT("The QTE lacks its actual controller, World runner or authored placement."); return false; }
+    const FTransform Previous=Body->GetActorTransform();
+    const FTransform Entry=Spec->PartyEntryTransform*Controlled->GetActorTransform();
+    FVector Position=Entry.GetLocation(); FRotator Rotation=Entry.Rotator();
+    if (!GetWorld()->FindTeleportSpot(Body,Position,Rotation))
+    { Error=TEXT("The actual environment cannot accommodate this authored QTE entry."); return false; }
+    Restore(Action.SourceUnitId,Body);
+    if (!Body->SetActorLocationAndRotation(Position,Rotation,false,nullptr,ETeleportType::TeleportPhysics))
+    { Park(Action.SourceUnitId,Body,false); Error=TEXT("The QTE body could not enter its physical staging."); return false; }
+    TGuardValue<TWeakObjectPtr<AActor>> BodyProof(PendingAssistBody,TWeakObjectPtr<AActor>(Body));
+    TGuardValue<FOGEntityId> UnitProof(PendingAssistUnit,Action.SourceUnitId);
+    if (!Runner->BeginNativeAction(Action,false,Error))
+    { Body->SetActorTransform(Previous,false,nullptr,ETeleportType::TeleportPhysics); Park(Action.SourceUnitId,Body,false); return false; }
+    return true;
+}

@@ -797,7 +797,8 @@ bool FOGCombatActionJournal::BuildWorldRuntimeEvent(const FOGTurnBattleState& Be
     if (!Before.BattleId.IsValid() || Before.BattleId!=After.BattleId || !Ruler.IsValid() || Tick<0 ||
         (Operation!=TEXT("combat.world_mode_changed") && Operation!=TEXT("combat.world_cast_started") &&
          Operation!=TEXT("combat.world_impact_resolved") && Operation!=TEXT("combat.world_cast_cancelled") &&
-         Operation!=TEXT("combat.world_clock_advanced")))
+         Operation!=TEXT("combat.world_clock_advanced") && Operation!=TEXT("combat.world_party_configured") &&
+         Operation!=TEXT("combat.world_party_switched") && Operation!=TEXT("combat.world_withdrawal_changed")))
     { Error=TEXT("World combat receipt requires exact encounter, owner, clock and operation."); return false; }
     auto Payload=MakeShared<FJsonObject>(); Payload->SetStringField(TEXT("battle_id"),After.BattleId.ToString());
     Payload->SetNumberField(TEXT("mode_before"),static_cast<uint8>(Before.ExecutionMode));
@@ -863,6 +864,27 @@ bool FOGCombatActionJournal::BuildWorldRuntimeEvent(const FOGTurnBattleState& Be
         if (AddUnitDelta(*Previous,Unit,Deltas)) Related.AddUnique(Unit.UnitEntityId);
     }
     Payload->SetArrayField(TEXT("unit_deltas"),MoveTemp(Deltas));
+    if (!After.WorldPartyMembers.IsEmpty())
+    {
+        auto Party=MakeShared<FJsonObject>();
+        Party->SetStringField(TEXT("ruler_id"),After.WorldPartyRulerId.ToString());
+        Party->SetStringField(TEXT("controlled_before"),Before.WorldPartyControlledId.ToString());
+        Party->SetStringField(TEXT("controlled_after"),After.WorldPartyControlledId.ToString());
+        Party->SetBoolField(TEXT("protagonist_defeat_terminal"),After.bWorldPartyRulerDefeatTerminal);
+        TArray<TSharedPtr<FJsonValue>> Members,Assists;
+        for (const auto& Id:After.WorldPartyMembers)
+        { Members.Add(MakeShared<FJsonValueString>(Id.ToString())); Related.AddUnique(Id); }
+        TArray<FOGEntityId> AssistIds; After.WorldPartyAssistCasts.GetKeys(AssistIds);
+        AssistIds.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+        for (const auto& Id:AssistIds)
+        {
+            auto Assist=MakeShared<FJsonObject>(); Assist->SetStringField(TEXT("member_id"),Id.ToString());
+            Assist->SetStringField(TEXT("cast_id"),After.WorldPartyAssistCasts.FindChecked(Id).ToString());
+            Assists.Add(MakeShared<FJsonValueObject>(Assist));
+        }
+        Party->SetArrayField(TEXT("members"),MoveTemp(Members)); Party->SetArrayField(TEXT("assists"),MoveTemp(Assists));
+        Payload->SetObjectField(TEXT("world_party"),Party);
+    }
     for (const auto& Cast:ActiveCasts)
     {
         auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("cast_id"),Cast.CastId.ToString());
@@ -873,6 +895,20 @@ bool FOGCombatActionJournal::BuildWorldRuntimeEvent(const FOGTurnBattleState& Be
         Casts.Add(MakeShared<FJsonValueObject>(Row));
     }
     Payload->SetArrayField(TEXT("active_world_casts"),MoveTemp(Casts));
+    TArray<TSharedPtr<FJsonValue>> Withdrawals;
+    TArray<FOGEntityId> WithdrawalIds; After.WorldWithdrawalRequests.GetKeys(WithdrawalIds);
+    WithdrawalIds.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    for (const auto& Id:WithdrawalIds)
+    {
+        const auto& Request=After.WorldWithdrawalRequests.FindChecked(Id);
+        auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("initiator_id"),Id.ToString());
+        Row->SetStringField(TEXT("rule_id"),Request.Rule.RuleId.ToString());
+        Row->SetStringField(TEXT("eligible_since_ms_exact"),LexToString(Request.EligibleSinceMilliseconds));
+        TArray<TSharedPtr<FJsonValue>> Units;
+        for (const auto& Unit:Request.WithdrawingUnits) Units.Add(MakeShared<FJsonValueString>(Unit.ToString()));
+        Row->SetArrayField(TEXT("participants"),MoveTemp(Units)); Withdrawals.Add(MakeShared<FJsonValueObject>(Row));
+    }
+    Payload->SetArrayField(TEXT("pending_world_withdrawals"),MoveTemp(Withdrawals));
     if (!AddNativeReactions(Before,After,Reactions,Payload,Related,Error)) return false;
     Out.EventId=FOGEntityId::NewId(); Out.EventType=Operation; Out.PrimaryEntity=Ruler; Out.RelatedEntities=MoveTemp(Related);
     Out.WorldTick=Tick; Out.bChronicleEligible=After.Status==EOGTurnBattleStatus::Completed;

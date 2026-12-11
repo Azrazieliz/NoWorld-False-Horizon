@@ -1,6 +1,7 @@
 #include "OGLegacyLuminousCombatState.h"
 #include "Combat/OGApprovedLuminousSourceKit.h"
 #include "Combat/OGLuminousAlterV1Projection.h"
+#include "Combat/OGNativeCombatMechanism.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
@@ -78,9 +79,7 @@ bool FOGTurnBattle::PrevalidateLuminousActionWithoutSideEffects(
         return true;
     if (OwnerAction<0 || OwnerAction==MAX_int64)
         return FailPreflight(OutError,TEXT("Specialized own-action clock exhausted or invalid."));
-    if(Source.SkillSet.ActiveSkills.Num()!=3 ||
-       Source.SkillSet.PassiveSkills.Num()!=6 ||
-       Source.SkillSet.UltimateSkill!=ApprovedSkills.UltimateSkill)
+    if(!FOGNativeCombatMechanisms::ContainsKit(Source.SkillSet,ApprovedSkills))
         return FailPreflight(OutError,TEXT("Resolved Luminous character does not own the complete approved 3A+6P kit."));
     for(const FOGContentId& Id:ApprovedSkills.ActiveSkills)
         if(!Source.SkillSet.ActiveSkills.Contains(Id))

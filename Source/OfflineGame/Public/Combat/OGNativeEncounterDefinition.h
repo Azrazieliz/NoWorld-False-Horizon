@@ -89,6 +89,10 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGCombatExecutionMode Mode=EOGCombatExecutionMode::Turn;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGEncounterRolePlan> Roles;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGEncounterCombatPhaseEdge> CombatPhaseEdges;
+    /** If present on the defeated protagonist, this exact authored native effect
+     * permits companions to continue while the immediate return/death rule resolves. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId WorldRulerDefeatContinuationEffect;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldDisengagementRule> WorldDisengagementRules;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGDefinitionReference RankRules;
     /** Optional strategic commands granted by this encounter. Slot order is persistent. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> RulerCommands;

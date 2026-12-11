@@ -19,6 +19,7 @@
 #include "World/OGIndividualAutonomyService.h"
 #include "World/OGWorldExplorationService.h"
 #include "Objects/OGObjectActionService.h"
+#include "Progression/OGCharacterAdvancementService.h"
 
 namespace
 {
@@ -168,6 +169,40 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
             !Saved->TryGetStringField(TEXT("result_state_json"), Out.StateJson))
         { if (Error.IsEmpty()) Error = TEXT("This request identity already belongs to a different strategic intent."); return false; }
         Out.ReceiptId = ReceiptId; return true;
+    }
+    if (Command.Action==EOGWorldStrategicAction::CharacterAdvancement)
+    {
+        FOGCharacterAdvancementRequest Request; Request.ActorId=Ruler; Request.SubjectId=Command.SubjectId;
+        Request.DefinitionId=Command.DefinitionId; Request.RequestId=Command.RequestId;
+        if (!ReadIndividualCause(Store,Payload,Ruler,Command.SubjectId,Tick,Request.SourceEventId,Error)) return false;
+        const TSharedPtr<FJsonObject>* Inputs=nullptr;
+        if (Payload->TryGetObjectField(TEXT("selections"),Inputs))
+            for (const auto& Pair:(*Inputs)->Values)
+            {
+                FString Value; FGuid Id;
+                if (!Pair.Value || !Pair.Value->TryGetString(Value) || !FGuid::Parse(Value,Id) || !Id.IsValid())
+                { Error=TEXT("Development selections must identify actual canonical input instances."); return false; }
+                Request.Selections.Add(FName(*Pair.Key),FOGEntityId(Id));
+            }
+        const bool Ok=ExecuteGameplayAction([&](int64 Observed,const FOGWorldStrategicEffectExecutor& Effects,FString& Failure)
+        {
+            if (!RequireIndividual(Store,Ruler,Command.SubjectId,Observed,true,Failure)) return false;
+            bool Applied=false;
+            if (!FOGCharacterAdvancementService(Store,Host).Execute(Request,Observed,Effects,Applied,Failure)) return false;
+            Out.EntityId=Command.SubjectId; Out.ReceiptId=ReceiptId;
+            bool Exists=false; FName Kind; int64 Revision=0;
+            if (!Store.TryReadEntity(Out.EntityId,Exists,Kind,Out.StateJson,Revision,Failure)) return false;
+            auto Result=MakeShared<FJsonObject>(); Result->SetObjectField(TEXT("intent"),Intent);
+            Result->SetStringField(TEXT("request_fingerprint"),Fingerprint);
+            Result->SetStringField(TEXT("result_entity_id"),Out.EntityId.ToString());
+            Result->SetStringField(TEXT("next_due_world_tick_exact"),TEXT("-1"));
+            Result->SetStringField(TEXT("result_state_json"),Out.StateJson);
+            Result->SetBoolField(TEXT("development_applied"),Applied);
+            FOGWorldEvent Event; Event.EventId=ReceiptId; Event.EventType=TEXT("world.strategic_command_applied");
+            Event.PrimaryEntity=Ruler; Event.WorldTick=Observed; Event.RelatedEntities={Out.EntityId,Request.RequestId,Request.SourceEventId};
+            Event.PayloadJson=CommandJson(Result); return Store.AppendWorldEvent(Event,Failure);
+        },Error);
+        return Ok;
     }
     if (auto* Library = UOGDefinitionLibrary::Get()) Library->EnsureDiscovered();
     if (!Store.BeginTransaction(Error)) return false;

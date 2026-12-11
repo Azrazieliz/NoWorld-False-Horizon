@@ -1,5 +1,6 @@
 #include "OGLegacyLuminousCombatState.h"
 #include "Combat/OGApprovedLuminousSourceKit.h"
+#include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGCombatMath.h"
 #include "Random/OGDeterministicRng.h"
 #include "Serialization/JsonReader.h"
@@ -49,9 +50,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
     if (!bA1 && !bA2 && !bA3 && !bUlt && !bField)
         return true; // Other skill definitions use the existing content executor.
 
-    if (Source.SkillSet.ActiveSkills.Num()!=3 ||
-        Source.SkillSet.PassiveSkills.Num()!=6 ||
-        Source.SkillSet.UltimateSkill!=Kit.CoreSkills.UltimateSkill)
+    if (!FOGNativeCombatMechanisms::ContainsKit(Source.SkillSet,Kit.CoreSkills))
     {
         OutError=TEXT("Owned Luminous combat snapshot has no exact approved Base v6 kit.");
         return false;

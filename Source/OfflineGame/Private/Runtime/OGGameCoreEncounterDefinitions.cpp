@@ -1,6 +1,7 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
+#include "Characters/OGCharacterEffectiveKit.h"
 #include "Characters/OGCharacterConstitution.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "Combat/OGNativeEncounterDefinition.h"
@@ -15,6 +16,19 @@
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+
+FOGCombatSkillAuthorityResolver UOGGameCoreSubsystem::MakeCanonicalCombatSkillResolver()
+{
+    const TWeakObjectPtr<UOGGameCoreSubsystem> Owner(this); const IOGWorldStore* Expected=WorldStore.Get();
+    return [Owner,Expected](const FOGCombatUnitState& Unit,const FOGContentId& Skill,bool& Allowed,FString& Error)
+    {
+        Allowed=false; auto* Core=Owner.Get(); auto* Store=Core?Core->GetWorldStore():nullptr;
+        if (!IsInGameThread() || !Core || !Core->IsCoreReady() || !Store || Store!=Expected || !Store->IsOpen() ||
+            (Store->IsWriteTransactionActive() && !Core->bSubmittingNativeAction))
+        { Error=TEXT("Native skill authority requires the current canonical World or its owned combat transaction."); return false; }
+        return FOGCharacterEffectiveKit::CanExecute(*Store,Unit,Skill,Core->GetCanonicalWorldTick(),Core->GetOptionalPackageHost(),Allowed,Error);
+    };
+}
 
 FOGCombatSourceCapabilityResolver UOGGameCoreSubsystem::MakeCanonicalCombatCapabilityResolver()
 {
@@ -129,7 +143,7 @@ bool UOGGameCoreSubsystem::ReconcileOwnedActionBaseline(FOGTurnBattle& Candidate
         Previous.EventType==TEXT("combat.turn_action_resolved") || Previous.EventType==TEXT("combat.ruler_command") ||
         Previous.EventType==TEXT("combat.world_mode_changed") || Previous.EventType==TEXT("combat.world_cast_started") ||
         Previous.EventType==TEXT("combat.world_impact_resolved") || Previous.EventType==TEXT("combat.world_cast_cancelled") ||
-        Previous.EventType==TEXT("combat.world_clock_advanced");
+        (Previous.EventType==TEXT("combat.world_clock_advanced") || Previous.EventType==TEXT("combat.world_party_configured") || Previous.EventType==TEXT("combat.world_party_switched") || Previous.EventType==TEXT("combat.world_withdrawal_changed"));
     if (!Found || !Accepted || Previous.PrimaryEntity!=ActiveCombatRulerId ||
         Previous.WorldTick<0 || Previous.WorldTick>GetCanonicalWorldTick() ||
         !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Previous.PayloadJson),Payload) || !Payload ||
@@ -197,6 +211,13 @@ bool UOGGameCoreSubsystem::PinEncounterDefinitions(const FOGTurnBattle& Battle,
         // those are not silently converted into a fabricated data definition.
         if (auto* Kit=Resolve(TEXT("character"),Unit.SkillSet.CurrentForm))
             if (!PinAsset(TEXT("character"),Unit.SkillSet.CurrentForm,Kit)) return false;
+        if (WorldStore)
+        {
+            FOGCharacterEffectiveKitProjection Effective;
+            if (!FOGCharacterEffectiveKit::ReadRetained(*WorldStore,Unit,GetCanonicalWorldTick(),GetOptionalPackageHost(),Effective,Error)) return false;
+            for (const auto& Ref:Effective.Sources) if (!PinDeclared(Ref.System,Ref.Id)) return false;
+            for (const auto& Ref:Effective.Resources) if (!PinDeclared(Ref.System,Ref.Id)) return false;
+        }
         if (WorldStore)
         {
             bool Found=false; FName Kind; FString Json; int64 Revision=0;

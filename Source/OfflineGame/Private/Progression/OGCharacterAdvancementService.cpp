@@ -1,0 +1,468 @@
+#include "OGCharacterAdvancementInternal.h"
+#include "Progression/OGFactorService.h"
+#include "Progression/OGHigherOrderProgressionService.h"
+#include "Progression/OGPersonalWorldSynthesis.h"
+#include "Combat/OGNativeEncounterDefinition.h"
+#include "Characters/OGCharacterConstitution.h"
+#include "World/OGStrategicOutcomeScope.h"
+
+using namespace OGAdvancement;
+
+namespace
+{
+bool SkillInput(IOGWorldStore& Store,const TArray<FOGEntitySkillRecord>& Skills,const FOGContentId& Id,
+    int64 Tick,FString& Error)
+{
+    const auto* Skill=Skills.FindByPredicate([&](const auto& S){return S.SkillId==Id;});
+    if (!Skill || Skill->CurrentState==TEXT("lost") || Skill->CurrentState==TEXT("sealed"))
+    { Error=TEXT("Skill synthesis requires the actual retained, available input technique."); return false; }
+    bool Current=false;
+    if (!FOGCharacterProgressionService::ReadSkillStateAt(Store,*Skill,Skill->CurrentState,Tick,Current,Error)) return false;
+    if (!Current) { Error=TEXT("Skill synthesis input is unavailable at the current chronology."); return false; }
+    return true;
+}
+bool SelectFactor(const TArray<FOGFactorInstanceRecord>& Factors,const FOGContentId& FactorId,
+    const FOGContentId& Substance,const FOGEntityId& Selected,bool& Found,FOGFactorInstanceRecord& Out,FString& Error)
+{
+    Found=false;
+    for (const auto& Factor:Factors)
+    {
+        if (Factor.FactorId!=FactorId || (Selected.IsValid() && Factor.FactorInstanceId!=Selected)) continue;
+        TSharedPtr<FJsonObject> State;
+        if (!DevelopmentObject(Factor.StateJson,State,Error)) return false;
+        FString Existing; State->TryGetStringField(TEXT("substance_id"),Existing);
+        if (Substance.IsValid() && FOGContentId(Existing)!=Substance) continue;
+        if (Found) { Error=TEXT("This Factor operation needs an exact input selection because several actual constituents match."); return false; }
+        Found=true; Out=Factor;
+    }
+    if (Selected.IsValid() && !Found)
+    { Error=TEXT("The selected Factor does not belong to this individual or its authored substance."); return false; }
+    return true;
+}
+bool MarkerAlreadyApplied(IOGWorldStore& Store,const UOGCharacterAdvancementDefinition& Rule,
+    const FOGEntityId& Subject,const FOGEntityId& Root,bool& Applied,FOGEntityId& Marker,FString& Error)
+{
+    Marker=StableId(TEXT("character_advancement_application"),Rule.DefinitionId.ToString()+TEXT(":")+
+        Subject.ToString()+(Rule.bRepeatable?TEXT(":")+Root.ToString():FString()));
+    TSharedPtr<FJsonObject> State;
+    return Load(Store,Marker,TEXT("character_advancement_application"),Applied,State,Error);
+}
+bool ReadReplay(IOGWorldStore& Store,const FOGCharacterAdvancementRequest& Request,bool& Replayed,FString& Error)
+{
+    Replayed=false; bool Found=false; FOGWorldEvent Event;
+    if (!Store.TryReadWorldEvent(Request.RequestId,Found,Event,Error)) return false;
+    if (!Found) return true;
+    TSharedPtr<FJsonObject> State; const TSharedPtr<FJsonObject>* Recorded=nullptr;
+    if (Event.EventType!=TEXT("character.advancement_applied") || Event.PrimaryEntity!=Request.SubjectId ||
+        !Read(Event.PayloadJson,State,Error) || !State->TryGetObjectField(TEXT("request"),Recorded) ||
+        Write(*Recorded)!=Write(SerializeRequest(Request)))
+    { Error=TEXT("This development request ID already belongs to a different canonical action."); return false; }
+    Replayed=true; return true;
+}
+}
+
+bool FOGCharacterAdvancementService::Execute(const FOGCharacterAdvancementRequest& Request,int64 Tick,
+    const FOGWorldStrategicEffectExecutor& Effects,bool& Applied,FString& Error)
+{
+    Applied=false; Error.Reset();
+    if (!Request.ActorId.IsValid() || !Request.SubjectId.IsValid() || !Request.RequestId.IsValid() || Tick<0)
+    { Error=TEXT("Development requires actual actor, individual, action identity and canonical chronology."); return false; }
+    bool Replayed=false;
+    if (!ReadReplay(Store,Request,Replayed,Error)) return false;
+    if (Replayed) { Applied=true; return true; }
+    auto* Rule=Definition(Request.DefinitionId,Error); if (!Rule) return false;
+    TSharedPtr<FJsonObject> DefinitionProvenance;
+    if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Rule,Host,DefinitionProvenance,Error)) return false;
+    FTransaction Transaction(Store,Error); if (!Transaction) return false;
+    FOGWorldEvent Source; TSharedPtr<FJsonObject> SourcePayload;
+    FOGEntityId Root;
+    if (!ReadSource(Store,Request,Tick,Source,SourcePayload,Error) || !RootCause(Store,Source,Tick,Root,Error)) return false;
+    FOGEntityId Marker; bool AlreadyApplied=false;
+    if (!MarkerAlreadyApplied(Store,*Rule,Request.SubjectId,Root,AlreadyApplied,Marker,Error)) return false;
+    if (AlreadyApplied) return Transaction.Commit();
+    FOGCharacterAdvancementQualification Qualification;
+    if (!QualifyResolved(*Rule,Request,Tick,Qualification,Error)) return false;
+    if (!Qualification.bQualified) return Transaction.Commit();
+    // Out-of-encounter development does not silently rewrite an independently
+    // checkpointed native battle. Its queued source remains available on resume.
+    if (!FOGCombatVitalityService(Store).RequireOutsideCommittedEncounter(Request.SubjectId,Error)) return false;
+    if (!Spend(Store,Request.ActorId,Rule->Costs,Tick,Error)) return false;
+    TSharedPtr<FJsonObject> Evidence;
+    if (!Read(Qualification.EvidenceJson,Evidence,Error)) return false;
+    auto Qualified=SerializeRequest(Request); Qualified->SetObjectField(TEXT("qualification"),Evidence);
+    Qualified->SetObjectField(TEXT("definition_provenance"),DefinitionProvenance);
+    Qualified->SetStringField(TEXT("root_cause_event_id"),Root.ToString());
+    const auto QualificationId=StableId(TEXT("character_advancement_qualification"),Request.RequestId.ToString());
+    if (!Emit(Store,QualificationId,TEXT("character.advancement_qualified"),Request.SubjectId,Tick,Qualified,
+        {Request.ActorId,Request.SourceEventId,Root},Error)) return false;
+    auto Result=SerializeRequest(Request); Result->SetObjectField(TEXT("request"),SerializeRequest(Request));
+    Result->SetStringField(TEXT("root_cause_event_id"),Root.ToString());
+    Result->SetStringField(TEXT("qualification_receipt_id"),QualificationId.ToString());
+    Result->SetObjectField(TEXT("definition_provenance"),DefinitionProvenance);
+    TArray<TSharedPtr<FJsonValue>> Outcomes;
+    FOGCharacterProgressionService Progression(Store,Host);
+    for (int32 Index=0;Index<Rule->Operations.Num();++Index)
+    {
+        const auto& Op=Rule->Operations[Index]; auto Outcome=MakeShared<FJsonObject>();
+        Outcome->SetStringField(TEXT("id"),Op.Id.ToString()); Outcome->SetStringField(TEXT("state"),Op.ResultState.ToString());
+        const auto OperationReceipt=StableId(TEXT("character_advancement_operation"),Request.RequestId.ToString()+TEXT(":")+LexToString(Index));
+        if (Op.Kind==EOGCharacterAdvancementOperation::Skill)
+        {
+            TArray<FOGEntitySkillRecord> Skills;
+            if (!Store.ListEntitySkills(Request.SubjectId,Skills,Error)) return false;
+            const auto* Previous=Skills.FindByPredicate([&](const auto& S){return S.SkillId==Op.Id;});
+            if ((Op.bRequireExisting && !Previous) || (!Op.RequiredState.IsNone() && (!Previous || Previous->CurrentState!=Op.RequiredState)))
+            { Error=TEXT("The skill operation's actual source state does not match its authored transition."); return false; }
+            for (const auto& Input:Op.InputSkills) if (!SkillInput(Store,Skills,Input,Tick,Error)) return false;
+            FOGEntitySkillRecord Next=Previous?*Previous:FOGEntitySkillRecord();
+            Next.OwnerEntityId=Request.SubjectId; Next.SkillId=Op.Id;
+            if (!Previous) Next.LearnedWorldTick=Tick;
+            Next.CurrentState=Op.ResultState;
+            TSharedPtr<FJsonObject> State;
+            if (!MergeState(Previous?Previous->DevelopmentStateJson:FString(),Op.StatePatchJson,State,Error)) return false;
+            auto PracticeValues=Child(State,TEXT("practice"));
+            for (const auto& Grant:Op.PracticeGrants)
+            {
+                FOGLargeNumber Before,After;
+                if (!Practice(State,Grant.Key,Before,Error) || !FOGLargeNumber::TryAccumulate(Before,Grant.Value,After))
+                { if (Error.IsEmpty()) Error=TEXT("The actual practice increment cannot be retained exactly."); return false; }
+                PracticeValues->SetStringField(Grant.Key.ToString(),After.ToExactString());
+            }
+            if (Op.NativeDefinition.Id.IsValid())
+            {
+                auto Integration=MakeShared<FJsonObject>(); Integration->SetStringField(TEXT("role"),Op.NativeRole.ToString());
+                Integration->SetStringField(TEXT("definition_system"),Op.NativeDefinition.System.ToString());
+                Integration->SetStringField(TEXT("definition_id"),Op.NativeDefinition.Id.ToString());
+                Integration->SetNumberField(TEXT("minimum_version"),Op.NativeDefinition.MinimumVersion);
+                Integration->SetStringField(TEXT("required_skill_state"),Op.ResultState.ToString());
+                Integration->SetBoolField(TEXT("selected"),Op.bSelectForKit);
+                Integration->SetStringField(TEXT("source_definition_id"),Rule->DefinitionId.ToString());
+                Integration->SetStringField(TEXT("source_receipt_id"),Request.RequestId.ToString());
+                TArray<TSharedPtr<FJsonValue>> Resources;
+                for (const auto& Resource:Op.NativeResources)
+                {
+                    auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("system"),Resource.System.ToString());
+                    Row->SetStringField(TEXT("id"),Resource.Id.ToString()); Row->SetNumberField(TEXT("minimum_version"),Resource.MinimumVersion);
+                    Resources.Add(MakeShared<FJsonValueObject>(Row));
+                }
+                Integration->SetArrayField(TEXT("resources"),Resources);
+                if (Op.ReplacesSkillId.IsValid()) Integration->SetStringField(TEXT("replaces_skill_id"),Op.ReplacesSkillId.ToString());
+                State->SetObjectField(TEXT("native_integration"),Integration); Outcome->SetObjectField(TEXT("native_integration"),Integration);
+                State->SetBoolField(TEXT("native_integration_suspended"),false);
+            }
+            else if (Previous && Previous->CurrentState!=Op.ResultState)
+                State->SetBoolField(TEXT("native_integration_suspended"),true);
+            RecordProvenance(State,Rule->DefinitionId,Request.SourceEventId,Request.RequestId,Tick);
+            Next.DevelopmentStateJson=Write(State);
+            FOGSkillProvenanceRecord Proof; Proof.OwnerEntityId=Request.SubjectId; Proof.SkillId=Op.Id;
+            Proof.SourceKind=TEXT("canonical_development"); Proof.SourceContentOrEntityId=QualificationId.ToString(); Proof.SourceWorldTick=Tick;
+            TArray<FOGSkillProvenanceRecord> Provenance; Provenance.Add(Proof);
+            for (const auto& Input:Op.InputSkills)
+            {
+                auto InputProof=Proof; InputProof.SourceKind=TEXT("skill_synthesis");
+                InputProof.SourceContentOrEntityId=Input.ToString()+TEXT("@")+QualificationId.ToString(); Provenance.Add(InputProof);
+            }
+            if (!Progression.LearnSkill(Next,Provenance,Error)) return false;
+            Outcome->SetStringField(TEXT("kind"),TEXT("skill")); Outcome->SetStringField(TEXT("skill_id"),Op.Id.ToString());
+            Outcome->SetObjectField(TEXT("practice"),PracticeValues);
+        }
+        else if (Op.Kind==EOGCharacterAdvancementOperation::Factor)
+        {
+            TArray<FOGFactorInstanceRecord> Factors;
+            if (!Store.ListFactorInstancesByOwner(Request.SubjectId,Factors,Error)) return false;
+            FOGFactorInstanceRecord Next; bool Found=false;
+            const auto Selected=Op.InputSelection.IsNone()?FOGEntityId():Request.Selections.FindRef(Op.InputSelection);
+            if (!Op.InputSelection.IsNone() && !Selected.IsValid())
+            { Error=TEXT("This Factor operation requires its exact authored input selection."); return false; }
+            if (!SelectFactor(Factors,Op.Id,Op.SubstanceId,Selected,Found,Next,Error)) return false;
+            if (Op.bRequireExisting && !Found) { Error=TEXT("Factor development requires the actual existing constituent."); return false; }
+            if (!Found)
+            {
+                if (Op.ResultPurityBps<0 || Op.ResultMaturityBps<0 || Op.ResultCompletenessBps<0)
+                { Error=TEXT("New Factor substance requires its authored original purity, maturity and completeness."); return false; }
+                Next.FactorInstanceId=StableId(TEXT("qualified_factor"),OperationReceipt.ToString());
+                Next.OwnerEntityId=Request.SubjectId; Next.FactorId=Op.Id; Next.AcquiredWorldTick=Tick;
+                Next.SourceEntityId=Source.PrimaryEntity;
+            }
+            TSharedPtr<FJsonObject> State;
+            if (!MergeState(Next.StateJson,Op.StatePatchJson,State,Error)) return false;
+            State->SetStringField(TEXT("substance_id"),Op.SubstanceId.ToString());
+            PutInteger(State,TEXT("development_observed_world_tick_exact"),Tick);
+            RecordProvenance(State,Rule->DefinitionId,Request.SourceEventId,Request.RequestId,Tick);
+            if (Op.ResultPurityBps>=0) Next.PurityBps=Op.ResultPurityBps;
+            if (Op.ResultMaturityBps>=0) Next.MaturityBps=Op.ResultMaturityBps;
+            if (Op.ResultCompletenessBps>=0) Next.CompletenessBps=Op.ResultCompletenessBps;
+            if (Op.ResultExpressionBps>=0) Next.ExpressionWeightBps=Op.ResultExpressionBps;
+            TArray<FOGFactorLineageRecord> Parents;
+            for (const auto& ParentId:Op.ParentFactors)
+            {
+                bool ParentFound=false; FOGFactorInstanceRecord Parent;
+                if (!SelectFactor(Factors,ParentId,{},Request.Selections.FindRef(FName(*ParentId.ToString())),ParentFound,Parent,Error)) return false;
+                if (!ParentFound) { Error=TEXT("Factor fusion is missing an actual parent substance."); return false; }
+                FOGFactorLineageRecord Edge; Edge.ChildFactorInstanceId=Next.FactorInstanceId;
+                Edge.ParentFactorInstanceId=Parent.FactorInstanceId; Edge.RelationKind=Op.LineageRelation; Edge.Ordinal=Parents.Num(); Parents.Add(Edge);
+            }
+            Next.StateJson=Write(State);
+            if (!FOGFactorService(Store).ApplyQualifiedDevelopment(Next,Parents,QualificationId,OperationReceipt,Tick,Error)) return false;
+            Outcome->SetStringField(TEXT("kind"),TEXT("factor")); Outcome->SetStringField(TEXT("instance_id"),Next.FactorInstanceId.ToString());
+            Outcome->SetStringField(TEXT("substance_id"),Op.SubstanceId.ToString());
+        }
+        else if (Op.Kind==EOGCharacterAdvancementOperation::Class)
+        {
+            bool Found=false; FOGEntityClassRecord Next;
+            if (!Store.TryReadEntityClass(Request.SubjectId,Op.Id,Found,Next,Error)) return false;
+            if ((Op.bRequireExisting && !Found) || (!Op.RequiredState.IsNone() && (!Found || Next.AttainedTier!=Op.RequiredState)))
+            { Error=TEXT("Class development does not match its actual attained mastery."); return false; }
+            TSharedPtr<FJsonObject> State;
+            if (!MergeState(Next.StateJson,Op.StatePatchJson,State,Error)) return false;
+            RecordProvenance(State,Rule->DefinitionId,Request.SourceEventId,Request.RequestId,Tick);
+            Next.OwnerEntityId=Request.SubjectId; Next.ClassId=Op.Id;
+            if (!Found) Next.RecognizedWorldTick=Tick;
+            Next.UpdatedWorldTick=Tick; Next.AttainedTier=Op.ResultState;
+            if (!Op.ExpressionState.IsNone()) Next.CurrentExpressionState=Op.ExpressionState;
+            Next.StateJson=Write(State);
+            if (!FOGClassRecognitionService(Store).RecognizeClass(Next,Error)) return false;
+            Outcome->SetStringField(TEXT("kind"),TEXT("class")); Outcome->SetStringField(TEXT("expression"),Next.CurrentExpressionState.ToString());
+        }
+        else if (Op.Kind==EOGCharacterAdvancementOperation::GrandAppointment)
+        {
+            TSharedPtr<FJsonObject> Mandate;
+            if (!DevelopmentObject(Op.StatePatchJson,Mandate,Error)) return false;
+            RecordProvenance(Mandate,Rule->DefinitionId,Request.SourceEventId,Request.RequestId,Tick);
+            Mandate->SetStringField(TEXT("qualification_receipt_id"),QualificationId.ToString());
+            if (!FOGClassRecognitionService(Store).AppointGrandSeat(Op.Id,Request.SubjectId,Tick,Write(Mandate),Error)) return false;
+            Outcome->SetStringField(TEXT("kind"),TEXT("grand_appointment"));
+        }
+        else if (Op.Kind==EOGCharacterAdvancementOperation::GrandVacancy)
+        {
+            bool Found=false; FOGGrandClassSeatRecord Seat;
+            if (!Store.TryReadGrandClassSeat(Op.Id,Found,Seat,Error)) return false;
+            if (!Found || Seat.BearerEntityId!=Request.SubjectId)
+            { Error=TEXT("Grand vacancy must name the actual current bearer, not another candidate."); return false; }
+            if (!FOGClassRecognitionService(Store).VacateGrandSeat(Op.Id,Tick,Op.ResultState,Error)) return false;
+            Outcome->SetStringField(TEXT("kind"),TEXT("grand_vacancy"));
+        }
+        else if (Op.Kind==EOGCharacterAdvancementOperation::RankDevelopment || Op.Kind==EOGCharacterAdvancementOperation::RankBreakthrough ||
+            Op.Kind==EOGCharacterAdvancementOperation::EffectiveRank || Op.Kind==EOGCharacterAdvancementOperation::RestoreEffectiveRank)
+        {
+            bool Found=false; FOGEntityRankStateRecord Next;
+            if (!Store.TryReadEntityRankState(Request.SubjectId,Found,Next,Error)) return false;
+            if (Found && !FOGRankService::ValidateObservationTick(Next,Tick,Error)) return false;
+            if (!Found && Op.Kind!=EOGCharacterAdvancementOperation::RankDevelopment)
+            { Error=TEXT("A breakthrough or effective-rank change requires actual attained Rank."); return false; }
+            if (Op.SecondaryId.IsValid() && (!Found || Next.AttainedRankId!=Op.SecondaryId))
+            { Error=TEXT("This Rank transition has a different actual source Rank."); return false; }
+            if (Op.Kind==EOGCharacterAdvancementOperation::RestoreEffectiveRank)
+            { Next.EffectiveRankId={}; Next.EffectiveLevel=0; }
+            else
+            {
+                auto* Library=UOGDefinitionLibrary::Get();
+                auto* Ranks=Library?Cast<UOGEncounterRankDefinition>(Library->Resolve(Op.RankRules.System,Op.RankRules.Id)):nullptr;
+                if (!Ranks || !Ranks->ValidateDefinition(Error)) { if (Error.IsEmpty()) Error=TEXT("The shared authored Rank ordering is unavailable."); return false; }
+                const int32 ResultRank=Ranks->Rules.OrderedRanks.IndexOfByKey(Op.Id);
+                const int32 PreviousRank=Ranks->Rules.OrderedRanks.IndexOfByKey(Next.AttainedRankId);
+                if (ResultRank==INDEX_NONE || (Found && PreviousRank==INDEX_NONE))
+                { Error=TEXT("Rank progression cannot infer unknown identities from their names."); return false; }
+                if (Op.Kind==EOGCharacterAdvancementOperation::RankDevelopment && Found &&
+                    (ResultRank!=PreviousRank || Op.ResultLevel<Next.AttainedLevel))
+                { Error=TEXT("Same-Rank development cannot replace a breakthrough or erase attained development."); return false; }
+                if (Op.Kind==EOGCharacterAdvancementOperation::RankBreakthrough &&
+                    ((!Op.bExceptionalRankTransition && (Next.AttainedLevel!=100 || ResultRank!=PreviousRank+1)) || ResultRank<=PreviousRank))
+                { Error=TEXT("An ordinary Rank breakthrough requires Level 100 and the next authored qualitative Rank."); return false; }
+                if (Op.Kind==EOGCharacterAdvancementOperation::EffectiveRank)
+                { Next.EffectiveRankId=Op.Id; Next.EffectiveLevel=Op.ResultLevel; }
+                else
+                {
+                    Next.AttainedRankId=Op.Id; Next.AttainedLevel=Op.ResultLevel;
+                    const int32 Peak=Ranks->Rules.OrderedRanks.IndexOfByKey(Next.PeakRankId);
+                    if (!Found || Peak<ResultRank || (Peak==ResultRank && Next.PeakLevel<Op.ResultLevel))
+                    { Next.PeakRankId=Op.Id; Next.PeakLevel=Op.ResultLevel; }
+                }
+            }
+            TSharedPtr<FJsonObject> State;
+            if (!MergeState(Next.StateJson,Op.StatePatchJson,State,Error)) return false;
+            RecordProvenance(State,Rule->DefinitionId,Request.SourceEventId,Request.RequestId,Tick);
+            Next.EntityId=Request.SubjectId; Next.UpdatedWorldTick=Tick; Next.StateJson=Write(State);
+            if (!FOGRankService(Store).SetRankState(Next,Error)) return false;
+            bool HasCopy=false; FOGCharacterManifestationRecord Copy;
+            if (!Store.TryReadCharacterManifestation(Request.SubjectId,HasCopy,Copy,Error)) return false;
+            if (HasCopy && Copy.Level!=Next.AttainedLevel)
+            {
+                Copy.Level=Next.AttainedLevel;
+                if (!Store.UpsertCharacterManifestation(Copy,Tick,Error)) return false;
+            }
+            Outcome->SetStringField(TEXT("kind"),Op.Kind==EOGCharacterAdvancementOperation::RankBreakthrough?TEXT("rank_breakthrough"):TEXT("rank"));
+            Outcome->SetStringField(TEXT("attained_rank"),Next.AttainedRankId.ToString()); Outcome->SetNumberField(TEXT("attained_level"),Next.AttainedLevel);
+        }
+        else if (Op.Kind==EOGCharacterAdvancementOperation::Route)
+        {
+            TArray<FOGManifestationRouteNodeRecord> Nodes;
+            if (!Store.ListManifestationRouteNodes(Request.SubjectId,Nodes,Error)) return false;
+            const auto* Prior=Nodes.FindByPredicate([&](const auto& N){return N.RouteId==Op.Id && N.NodeId==Op.SecondaryId;});
+            if (!Op.RequiredState.IsNone() && (!Prior || Prior->State!=Op.RequiredState))
+            { Error=TEXT("This route transition requires its actual source node state."); return false; }
+            auto Next=Prior?*Prior:FOGManifestationRouteNodeRecord(); TSharedPtr<FJsonObject> State;
+            if (!MergeState(Next.StateJson,Op.StatePatchJson,State,Error)) return false;
+            RecordProvenance(State,Rule->DefinitionId,Request.SourceEventId,Request.RequestId,Tick);
+            Next.ManifestationId=Request.SubjectId; Next.RouteId=Op.Id; Next.NodeId=Op.SecondaryId; Next.State=Op.ResultState;
+            if (!Next.bHasEnteredWorldTick) { Next.bHasEnteredWorldTick=true; Next.EnteredWorldTick=Tick; }
+            if (Op.ResultState==TEXT("completed") && !Next.bHasCompletedWorldTick) { Next.bHasCompletedWorldTick=true; Next.CompletedWorldTick=Tick; }
+            Next.StateJson=Write(State);
+            if (!Progression.SetRouteNode(Next,Tick,Error)) return false;
+            Outcome->SetStringField(TEXT("kind"),TEXT("route")); Outcome->SetStringField(TEXT("node_id"),Op.SecondaryId.ToString());
+        }
+        else if (Op.Kind==EOGCharacterAdvancementOperation::Form)
+        {
+            TArray<FOGManifestationFormRecord> Forms;
+            if (!Store.ListManifestationForms(Request.SubjectId,Forms,Error)) return false;
+            const auto* Prior=Forms.FindByPredicate([&](const auto& F){return F.FormId==Op.Id;});
+            if (!Op.RequiredState.IsNone() && (!Prior || Prior->State!=Op.RequiredState))
+            { Error=TEXT("This form development requires its actual source form state."); return false; }
+            auto Next=Prior?*Prior:FOGManifestationFormRecord(); TSharedPtr<FJsonObject> State;
+            if (!MergeState(Next.StateJson,Op.StatePatchJson,State,Error)) return false;
+            RecordProvenance(State,Rule->DefinitionId,Request.SourceEventId,Request.RequestId,Tick);
+            Next.ManifestationId=Request.SubjectId; Next.FormId=Op.Id; Next.State=Op.ResultState;
+            if (!Prior) Next.UnlockedWorldTick=Tick;
+            Next.StateJson=Write(State);
+            if (!Progression.UnlockOrUpdateForm(Next,Tick,Error)) return false;
+            Outcome->SetStringField(TEXT("kind"),TEXT("form"));
+        }
+        else if (Op.Kind==EOGCharacterAdvancementOperation::Reinforcement)
+        {
+            bool Found=false; FOGManifestationReinforcementRecord Next;
+            if (!Store.TryReadManifestationReinforcement(Request.SubjectId,Found,Next,Error)) return false;
+            if (!Op.RequiredState.IsNone() && (!Found || Next.ReinforcementState!=Op.RequiredState))
+            { Error=TEXT("Reinforcement requires the actual previous character-specific endpoint."); return false; }
+            TSharedPtr<FJsonObject> State;
+            if (!MergeState(Next.StateJson,Op.StatePatchJson,State,Error)) return false;
+            RecordProvenance(State,Rule->DefinitionId,Request.SourceEventId,Request.RequestId,Tick);
+            Next.ManifestationId=Request.SubjectId; Next.ReinforcementState=Op.ResultState;
+            Next.bMaxReinforced=Op.bCompleteReinforcement; Next.UpdatedWorldTick=Tick; Next.StateJson=Write(State);
+            if (!Progression.SetReinforcement(Next,Error)) return false;
+            Outcome->SetStringField(TEXT("kind"),TEXT("reinforcement")); Outcome->SetBoolField(TEXT("complete"),Next.bMaxReinforced);
+        }
+        else if (Op.Kind==EOGCharacterAdvancementOperation::Transcendence)
+        {
+            FOGEntityTranscendenceStateRecord Next; Next.EntityId=Request.SubjectId; Next.GradeId=Op.Id;
+            Next.BreakthroughWorldTick=Tick; Next.QualificationSnapshotJson=Qualification.EvidenceJson;
+            auto Proof=MakeShared<FJsonObject>(); Proof->SetStringField(TEXT("qualification_receipt_id"),QualificationId.ToString());
+            Proof->SetStringField(TEXT("definition_id"),Rule->DefinitionId.ToString()); Proof->SetStringField(TEXT("source_event_id"),Request.SourceEventId.ToString());
+            Proof->SetObjectField(TEXT("definition_provenance"),DefinitionProvenance); Next.ProofProvenanceJson=Write(Proof);
+            Next.StateJson=Op.StatePatchJson;
+            if (!FOGHigherOrderProgressionService(Store,Host).CommitValidatedTranscendence(Next,Error)) return false;
+            Outcome->SetStringField(TEXT("kind"),TEXT("transcendence")); Outcome->SetStringField(TEXT("grade_id"),Op.Id.ToString());
+        }
+        else if (Op.Kind==EOGCharacterAdvancementOperation::WorldFantasm)
+        {
+            bool Found=false; FOGManifestationWorldFantasmStateRecord Next;
+            if (!Store.TryReadManifestationWorldFantasmState(Request.SubjectId,Found,Next,Error)) return false;
+            if (!Found) { Error=TEXT("World Fantasm expression evolves the actual MR acquisition; it cannot substitute for that acquisition."); return false; }
+            TSharedPtr<FJsonObject> State;
+            if (!MergeState(Next.EvolutionStateJson,Op.StatePatchJson,State,Error)) return false;
+            RecordProvenance(State,Rule->DefinitionId,Request.SourceEventId,Request.RequestId,Tick);
+            Next.GradeId=Op.Id; Next.ExpressionProfileId=Op.NativeDefinition.Id; Next.UpdatedWorldTick=Tick; Next.EvolutionStateJson=Write(State);
+            if (!FOGHigherOrderProgressionService(Store,Host).UnlockOrEvolveWorldFantasm(Next,Error)) return false;
+            Outcome->SetStringField(TEXT("kind"),TEXT("world_fantasm")); Outcome->SetStringField(TEXT("expression_profile_id"),Next.ExpressionProfileId.ToString());
+        }
+        else if (Op.Kind==EOGCharacterAdvancementOperation::PersonalWorld)
+        {
+            TSharedPtr<FJsonObject> Composition;
+            if (!FOGPersonalWorldSynthesisService::Apply(Store,Host,Request,Op.NativeDefinition.Id,
+                QualificationId,OperationReceipt,Tick,Composition,Error)) return false;
+            Outcome->SetStringField(TEXT("kind"),TEXT("personal_world")); Outcome->SetObjectField(TEXT("composition"),Composition);
+            // Later operations may immediately query the evolved constitution.
+            // Retain this actual composition before those consumers read it.
+            auto Receipt=SerializeRequest(Request); Receipt->SetStringField(TEXT("source_event_id"),QualificationId.ToString());
+            Receipt->SetStringField(TEXT("root_cause_event_id"),Root.ToString());
+            TArray<TSharedPtr<FJsonValue>> PersonalOperations; PersonalOperations.Add(MakeShared<FJsonValueObject>(Outcome));
+            Receipt->SetArrayField(TEXT("operations"),PersonalOperations);
+            if (!Emit(Store,OperationReceipt,TEXT("character.advancement_applied"),Request.SubjectId,Tick,Receipt,
+                {Request.ActorId,QualificationId,Root},Error)) return false;
+        }
+        else if (Op.Kind==EOGCharacterAdvancementOperation::Constitution)
+        {
+            FOGFoundationCharacterContext Context; Context.EntityId=Request.SubjectId;
+            FOGCommittedCharacterConstitution Before;
+            if (!FOGCharacterConstitutionQuery::ResolveInActionTransaction(Store,Context,Host,Before,Error,Tick)) return false;
+            if (!Before.bHasConstitution || Before.DefinitionId!=Op.NativeDefinition.Id)
+            { Error=TEXT("The mutation must operate on this individual's actual installed constitution."); return false; }
+            auto* Library=UOGDefinitionLibrary::Get();
+            auto* Constitution=Library?Cast<UOGCharacterConstitutionDefinition>(Library->Resolve(TEXT("constitution"),Before.DefinitionId)):nullptr;
+            if (!Constitution || !Constitution->ValidateDefinition(Error)) return false;
+            const TSet<FName> Reserved={TEXT("identity_id"),TEXT("character_identity_id"),TEXT("version_id"),TEXT("character_version_id"),
+                TEXT("active_version_id"),TEXT("owner_id"),TEXT("owning_ruler_id"),TEXT("manifestation_id"),TEXT("system_binding_id"),
+                TEXT("combat_reward_life_id"),TEXT("native_combat_vitality"),TEXT("injury_state"),TEXT("injury_severity_bps")};
+            for (const auto& Change:Op.ConstitutionStateChanges)
+            {
+                bool Declared=false;
+                for (const auto& Claim:Constitution->Claims)
+                    for (const auto& Condition:Claim.Conditions)
+                        Declared|=Condition.Kind==EOGConstitutionConditionKind::EntityState && Condition.EntityField==Change.Key &&
+                            Condition.ExpectedValue.Equals(Change.Value,ESearchCase::CaseSensitive);
+                if (Change.Key.IsNone() || Reserved.Contains(Change.Key) || !Declared)
+                { Error=TEXT("A physical mutation may only write exact state values declared by its existing constitution claims."); return false; }
+            }
+            bool Found=false; FName Kind; FString Json; int64 Revision=0;
+            if (!Store.TryReadEntity(Request.SubjectId,Found,Kind,Json,Revision,Error) || !Found) return false;
+            TSharedPtr<FJsonObject> Entity;
+            if (!DevelopmentObject(Json,Entity,Error)) return false;
+            auto Changes=MakeShared<FJsonObject>();
+            for (const auto& Change:Op.ConstitutionStateChanges)
+            { Entity->SetStringField(Change.Key.ToString(),Change.Value); Changes->SetStringField(Change.Key.ToString(),Change.Value); }
+            auto Physical=Child(Entity,TEXT("physical_development"));
+            RecordProvenance(Physical,Rule->DefinitionId,Request.SourceEventId,Request.RequestId,Tick);
+            PutInteger(Physical,TEXT("observed_world_tick_exact"),Tick);
+            if (!Store.UpsertEntity(Request.SubjectId,Kind,Tick,Write(Entity),Error)) return false;
+            FOGCommittedCharacterConstitution After;
+            if (!FOGCharacterConstitutionQuery::ResolveInActionTransaction(Store,Context,Host,After,Error,Tick) || !After.bHasConstitution) return false;
+            auto Project=[](const FOGCharacterConstitutionProjection& P)
+            {
+                auto O=MakeShared<FJsonObject>(); O->SetStringField(TEXT("body_plan_id"),P.BodyPlanId.ToString());
+                TArray<TSharedPtr<FJsonValue>> Parts,Capabilities;
+                for (const auto& Part:P.PresentParts) Parts.Add(MakeShared<FJsonValueString>(Part.ToString()));
+                for (FName Capability:P.Capabilities) Capabilities.Add(MakeShared<FJsonValueString>(Capability.ToString()));
+                O->SetArrayField(TEXT("parts"),Parts); O->SetArrayField(TEXT("capabilities"),Capabilities); return O;
+            };
+            Outcome->SetStringField(TEXT("kind"),TEXT("constitution")); Outcome->SetObjectField(TEXT("changes"),Changes);
+            Outcome->SetObjectField(TEXT("before"),Project(Before.Projection)); Outcome->SetObjectField(TEXT("after"),Project(After.Projection));
+        }
+        else if (Op.Kind==EOGCharacterAdvancementOperation::Recovery)
+        {
+            if ((!Op.HealthRestoration.IsZero() || Op.HealthRestorationBps>0) &&
+                !FOGCombatVitalityService(Store).CommitQualifiedRecovery(Request.SubjectId,Op.HealthRestoration,
+                    Op.HealthRestorationBps,Op.bPermitResurrection,QualificationId,OperationReceipt,Tick,Error)) return false;
+            if (Op.InjurySeverityBps>=0)
+            {
+                FOGFoundationCharacterContext Context; Context.EntityId=Request.SubjectId;
+                if (!FOGFoundationCharacterRuntime(Store,Host).SetInjury(Context,Op.InjuryState,Op.InjurySeverityBps,
+                    QualificationId,Tick,Error)) return false;
+            }
+            Outcome->SetStringField(TEXT("kind"),TEXT("recovery"));
+            Outcome->SetStringField(TEXT("health_restoration_exact"),Op.HealthRestoration.ToExactString());
+            Outcome->SetNumberField(TEXT("health_restoration_bps"),Op.HealthRestorationBps);
+            Outcome->SetStringField(TEXT("injury_state"),Op.InjuryState.ToString()); Outcome->SetNumberField(TEXT("injury_severity_bps"),Op.InjurySeverityBps);
+        }
+        else { Error=TEXT("This authored developmental operation has no canonical production consumer."); return false; }
+        Outcomes.Add(MakeShared<FJsonValueObject>(Outcome));
+    }
+    Result->SetArrayField(TEXT("operations"),Outcomes);
+    // The existing consequence executor requires the real producer receipt.
+    // It is still inside this action frame and disappears with every mutation
+    // if a subsequent authored effect fails.
+    if (!Emit(Store,Request.RequestId,TEXT("character.advancement_applied"),Request.SubjectId,Tick,Result,
+        {Request.ActorId,Request.SourceEventId,Root,QualificationId},Error)) return false;
+    // The effect batch sees post-development capabilities in the same canonical
+    // transaction; failed costs, effects or receipts roll every mutation back.
+    if (!Rule->Effects.IsEmpty())
+    {
+        if (!Effects) { Error=TEXT("Development has no canonical executor for its authored mechanical consequences."); return false; }
+        auto C=Context(Request,Tick,Result,Host); bool Succeeded=false; FString Reason;
+        C.Bindings.Add(TEXT("qualification"),QualificationId);
+        if (!Effects(Rule->Effects,C,Request.RequestId,Succeeded,Reason,Error)) return false;
+        if (!Succeeded) { Error=Reason.IsEmpty()?TEXT("The actual developmental consequence could not execute."):Reason; return false; }
+    }
+    auto Mark=MakeShared<FJsonObject>(); Mark->SetStringField(TEXT("receipt_id"),Request.RequestId.ToString());
+    Mark->SetStringField(TEXT("root_cause_event_id"),Root.ToString()); Mark->SetStringField(TEXT("definition_id"),Rule->DefinitionId.ToString());
+    if (!Save(Store,Marker,TEXT("character_advancement_application"),Tick,Mark,Error) || !Transaction.Commit()) return false;
+    Applied=true; return true;
+}
