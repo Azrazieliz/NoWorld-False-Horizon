@@ -3,6 +3,30 @@
 #include "Events/OGWorldEvent.h"
 #include "Misc/ScopeExit.h"
 
+namespace
+{
+bool CheckFactorOwnerLifecycle(IOGWorldStore& Store, const FOGEntityId& OwnerId,
+    int64 WorldTick, FString& Error)
+{
+    if (!OwnerId.IsValid() || WorldTick < 0)
+    {
+        Error = TEXT("Factor changes require a canonical owner and a nonnegative World tick.");
+        return false;
+    }
+    bool bHasManifestation = false;
+    FOGCharacterManifestationRecord Manifestation;
+    if (!Store.TryReadCharacterManifestation(OwnerId, bHasManifestation, Manifestation, Error))
+        return false;
+    if (bHasManifestation &&
+        (!Manifestation.IsLiveLifecycle() || Manifestation.AcquisitionWorldTick > WorldTick))
+    {
+        Error = TEXT("Factor changes cannot modify a retired or not-yet-acquired Manifestation.");
+        return false;
+    }
+    return true;
+}
+}
+
 bool FOGFactorService::AcquireFactor(
     FOGFactorInstanceRecord Factor,
     const TArray<FOGFactorLineageRecord>& ParentLineage,
@@ -68,7 +92,8 @@ bool FOGFactorService::AcquireFactor(
         return false;
     }
 
-    if (!Store.UpsertFactorInstance(
+    if (!CheckFactorOwnerLifecycle(Store, Factor.OwnerEntityId, Factor.AcquiredWorldTick, OutError) ||
+        !Store.UpsertFactorInstance(
             Factor,
             Factor.AcquiredWorldTick,
             OutError))
@@ -184,6 +209,9 @@ bool FOGFactorService::SetExpressionWeight(
             TEXT("Cannot update expression weight for an unknown Factor.");
         return false;
     }
+
+    if (!CheckFactorOwnerLifecycle(Store, Factor.OwnerEntityId, WorldTick, OutError))
+        return false;
 
     // The append-only ledger is the chronology of expression changes. Legacy
     // Factors without a recorded change retain their acquisition as the floor.

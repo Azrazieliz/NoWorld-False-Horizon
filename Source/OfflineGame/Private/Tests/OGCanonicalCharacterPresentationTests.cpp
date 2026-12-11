@@ -188,6 +188,12 @@ bool FOGCanonicalVisualMetadataTest::RunTest(const FString& Parameters)
     Factor.FactorId = FOGContentId(TEXT("test:factor.body"));
     Factor.ExpressionWeightBps = 6000;
     Factor.StateJson = TEXT("{\"body_influence\":\"authored\"}");
+    FOGFactorInstanceRecord OlderFactor = Factor;
+    OlderFactor.FactorInstanceId = FOGEntityId::NewId();
+    OlderFactor.SourceEntityId = F.Context.EntityId;
+    OlderFactor.StateJson = TEXT("{\"body_influence\":\"distinct_older_source\"}");
+    TestTrue(TEXT("Persist earlier Factor of same identity with distinct authored source effects"),
+        Runtime.AcquireFactor(F.Context, OlderFactor, {}, 1, F.Error));
     TestTrue(TEXT("Persist expressed factor"), Runtime.AcquireFactor(F.Context, Factor, {}, 2, F.Error));
     FOGEntityRankStateRecord Rank;
     Rank.AttainedRankId = Rank.PeakRankId = FOGContentId(TEXT("test:rank.developed"));
@@ -246,7 +252,7 @@ bool FOGCanonicalVisualMetadataTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("Actual Manifestation reaches resolver"), Current.bHasManifestation);
         TestEqual(TEXT("Actual active Version reaches resolver"), Current.Manifestation.ActiveVersionId.ToString(), FString(TEXT("test:version.exact")));
         TestEqual(TEXT("All persisted forms reach resolver"), Current.Forms.Num(), 2);
-        TestEqual(TEXT("Factors reach resolver"), Current.Factors.Num(), 1);
+        TestEqual(TEXT("Both distinct Factor instances reach resolver"), Current.Factors.Num(), 2);
         TestTrue(TEXT("Presentation reaches resolver"), Current.bHasPresentation);
         TestEqual(TEXT("Equipment reaches resolver"), Current.Equipment.Num(), 1);
         TestTrue(TEXT("Development reaches resolver"), Current.Manifestation.ProgressionStateJson.Contains(TEXT("development")));

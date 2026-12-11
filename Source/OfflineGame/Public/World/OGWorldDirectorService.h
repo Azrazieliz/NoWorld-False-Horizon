@@ -61,6 +61,9 @@ public:
         FOGWorldDirectorScheduleRecord& OutSchedule,
         FString& OutError);
 
+    /** Replay the original placement, not any later delay; legacy unversioned receipts are not exact proof. */
+    bool ReplayInitialScheduleStart(const FOGEntityId& ScheduleId, int64& OutScheduledStart, FString& OutError) const;
+
     bool DelayScheduleWithinAuthoredBound(
         const FOGEntityId& ScheduleId,
         int64 NewStartWorldTick,

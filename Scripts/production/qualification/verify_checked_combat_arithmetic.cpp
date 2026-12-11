@@ -3,6 +3,7 @@
 // Requires a compiler supporting __int128 for the independent clock oracle.
 #include "OGCheckedCombatClock.h"
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstdint>
 #include <iostream>
@@ -169,4 +170,37 @@ static void VerifySpecializedDeadlines()
     std::cout<<checks<<" specialized action deadline assertions passed\n";
 }
 
-int main() { VerifyClocks(); VerifyDecimal(); VerifyWorldTime(); VerifySpecializedDeadlines(); }
+#include "OGStackedEffectArithmetic.h"
+
+static void VerifyStackedEffectArithmetic()
+{
+    using I=std::int64_t;
+    using S=std::int32_t;
+    constexpr S Max=std::numeric_limits<S>::max(), Min=std::numeric_limits<S>::min();
+    constexpr I MaxMultiplier=4096LL*10000*1000000+10000;
+    constexpr I MaxFlat=4096LL*10000*-I(Min);
+    unsigned long long checks=0;
+    auto compare=[&](S Base,I Multiplier,I Flat)
+    {
+        const auto Factor=std::max<I>(0,Multiplier);
+        const auto Exact=static_cast<__int128>(Base)*Factor/10000+Flat;
+        const auto Projected=std::min<__int128>(Max,std::max<__int128>(0,Exact));
+        assert(OGStackedEffectArithmetic::ProjectRate(Base,Factor,Flat)==Projected);
+        ++checks;
+    };
+    for (S Base:{Min,-100,-1,0,1,100,Max})
+        for (I Factor:std::array<I,9>{-10000,0,9999,10000,10001,Max,I(Max)+1,3000010000LL,MaxMultiplier})
+            for (I Flat:std::array<I,7>{-MaxFlat,-I(Max),-1,0,1,Max,MaxFlat})
+                compare(Base,Factor,Flat);
+    std::mt19937_64 Rng(20261211);
+    for (unsigned i=0;i<100000;++i)
+    {
+        const auto Base=static_cast<S>(static_cast<I>(Rng() % (I(Max)-Min+1))+Min);
+        const auto Factor=static_cast<I>(Rng() % (MaxMultiplier+1));
+        const auto Flat=static_cast<I>(Rng() % (2*MaxFlat+1))-MaxFlat;
+        compare(Base,Factor,Flat);
+    }
+    std::cout << checks << " stacked effect projection comparisons passed\n";
+}
+
+int main() { VerifyClocks(); VerifyDecimal(); VerifyWorldTime(); VerifySpecializedDeadlines(); VerifyStackedEffectArithmetic(); }

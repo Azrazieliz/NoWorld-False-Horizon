@@ -1,5 +1,6 @@
 #include "Effects/OGNativeCombatEffect.h"
 #include "Effects/OGEffectValidator.h"
+#include "Math/OGStackedEffectArithmetic.h"
 #include "Combat/OGCanonicalCombatOperations.h"
 
 namespace
@@ -12,7 +13,7 @@ bool FOGNativeEffectDefinition::Validate(FString& Error) const
     Error.Reset(); TArray<FString> Errors;
     if (!FOGEffectValidator::Validate(Effect,Errors))
     { Error=FString::Join(Errors,TEXT("; ")); return false; }
-    if (!Effect.FamilyId.IsValid() || Effect.PotencyTier<0 || Effect.MaxStacks>10000 ||
+    if (!Effect.FamilyId.IsValid() || Effect.PotencyTier<0 || Effect.MaxStacks>OGStackedEffectArithmetic::MaximumStacksPerDefinition ||
         Effect.EffectId.Value.StartsWith(TEXT("diagnostic:")) ||
         OriginalSourceReference.TrimStartAndEnd().IsEmpty() ||
         static_cast<uint8>(Mechanic)>static_cast<uint8>(EOGNativeEffectMechanic::OverhealBarrier) ||
@@ -36,7 +37,7 @@ bool FOGNativeEffectDefinition::Validate(FString& Error) const
     {
         if (static_cast<uint8>(M.Stat)>static_cast<uint8>(EOGNativeEffectStat::TrueDamageResistance) ||
             Seen.Contains(M.Stat) || (M.Flat==0 && M.AdditiveMultiplierBps==0) ||
-            M.AdditiveMultiplierBps < -10000 || M.AdditiveMultiplierBps>1000000)
+            M.AdditiveMultiplierBps < -10000 || M.AdditiveMultiplierBps>OGStackedEffectArithmetic::MaximumAdditiveBpsPerStack)
         { Error=TEXT("Native modifiers require distinct stats and explicit bounded flat/scaled contributions."); return false; }
         Seen.Add(M.Stat);
     }

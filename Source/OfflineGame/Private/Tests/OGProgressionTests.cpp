@@ -354,6 +354,36 @@ bool FOGRankAndFactorPersistenceTest::RunTest(
         Lineage.Num(),
         2);
 
+    const FOGEntityId CopyId = FOGEntityId::NewId();
+    TestTrue(TEXT("Persist owned Factor lifecycle fixture"), PersistManifestation(
+        Store, CopyId, OwnerId, FOGContentId(TEXT("test:identity.factor_owner")),
+        FOGContentId(TEXT("test:version.factor_owner")), 1, FName(TEXT("MR")), Error));
+    FOGFactorInstanceRecord CopyFactor = Dragon;
+    CopyFactor.FactorInstanceId = FOGEntityId::NewId();
+    CopyFactor.OwnerEntityId = CopyId;
+    CopyFactor.AcquiredWorldTick = 10;
+    TestFalse(TEXT("Reject acquiring a Factor for a not-yet-acquired Manifestation"),
+        FactorService.AcquireFactor(CopyFactor, {}, Error));
+    CopyFactor.AcquiredWorldTick = 11;
+    TestTrue(TEXT("A live Manifestation may acquire a Factor at its acquisition tick"),
+        FactorService.AcquireFactor(CopyFactor, {}, Error));
+    TestTrue(TEXT("Retire the source Manifestation without removing its Factor history"),
+        Store.SetManifestationLifecycle(CopyId, FName(TEXT("converged")), Error));
+    TestFalse(TEXT("A retired source cannot change historical Factor expression"),
+        FactorService.SetExpressionWeight(CopyFactor.FactorInstanceId, 1000, 20, Error));
+    FOGFactorInstanceRecord LaterCopyFactor = CopyFactor;
+    LaterCopyFactor.FactorInstanceId = FOGEntityId::NewId();
+    LaterCopyFactor.AcquiredWorldTick = 20;
+    TestFalse(TEXT("A retired source cannot acquire another Factor"),
+        FactorService.AcquireFactor(LaterCopyFactor, {}, Error));
+    TArray<FOGFactorInstanceRecord> RetainedFactors;
+    TestTrue(TEXT("Retired source retains historical Factors"),
+        FactorService.ListOwnedFactors(CopyId, RetainedFactors, Error));
+    TestEqual(TEXT("No new Factor written to retired source"), RetainedFactors.Num(), 1);
+    if (!RetainedFactors.IsEmpty())
+        TestEqual(TEXT("Retired source keeps previous expression"),
+            RetainedFactors[0].ExpressionWeightBps, CopyFactor.ExpressionWeightBps);
+
     Store.Close();
     IFileManager::Get().DeleteDirectory(
         *Directory,
@@ -507,7 +537,15 @@ bool FOGClassCrownGrandSeatTest::RunTest(
 
     TestFalse(TEXT("Reject retroactive successor after vacancy"),
         Service.AppointGrandSeat(SwordClass, SecondBearer, 39, TEXT("{}"), Error));
-    TestFalse(TEXT("Raw vacancy must affect an existing seat"), Store.DeleteGrandClassSeat(SwordClass, Error));
+    TestFalse(TEXT("A canonical vacancy cannot be repeated on an empty seat"),
+        Service.VacateGrandSeat(SwordClass, 41, FName(TEXT("succession")), Error));
+    TArray<FOGWorldEvent> VacancyReceipts;
+    TestTrue(TEXT("Read retained vacancy history before succession"),
+        Store.ListWorldEvents(FOGEntityId(), FName(TEXT("class.grand_vacated")),
+            false, 10, VacancyReceipts, Error));
+    TestEqual(TEXT("Rejected vacancy cannot record a second receipt"), VacancyReceipts.Num(), 1);
+    if (!VacancyReceipts.IsEmpty())
+        TestEqual(TEXT("Vacancy keeps its actual causal tick"), VacancyReceipts[0].WorldTick, int64(40));
     TestTrue(
         TEXT("Second Crown may then occupy Grand seat"),
         Service.AppointGrandSeat(

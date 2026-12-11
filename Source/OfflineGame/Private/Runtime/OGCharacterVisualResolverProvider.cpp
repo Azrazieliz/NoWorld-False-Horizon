@@ -83,15 +83,6 @@ FObject ConditionSource(const FObject& Condition, const FOGFoundationCharacterPr
         for (const auto& Form : P.Forms)
             if (Form.FormId.ToString() == String(Condition, TEXT("form_id")) && Form.State == FName(TEXT("active")))
                 return Read(Form.StateJson);
-    if (Source == TEXT("factor"))
-    {
-        double Minimum = 0;
-        Condition->TryGetNumberField(TEXT("minimum_expression_bps"), Minimum);
-        if (!FMath::IsFinite(Minimum)) return nullptr;
-        for (const auto& Factor : P.Factors)
-            if (Factor.FactorId.ToString() == String(Condition, TEXT("factor_id")) && Factor.ExpressionWeightBps >= Minimum)
-                return Read(Factor.StateJson);
-    }
     if (Source.StartsWith(TEXT("equipment_")))
         for (const auto& Equipment : P.Equipment)
             if (Equipment.Binding.SlotId.ToString() == String(Condition, TEXT("slot_id")))
@@ -112,6 +103,44 @@ FObject ConditionSource(const FObject& Condition, const FOGFoundationCharacterPr
                 if (Source == TEXT("equipment_evolution")) return Read(Equipment.Item.EvolutionStateJson);
             }
     return nullptr;
+}
+bool MatchesConditionValue(const FObject& Condition, const TSharedPtr<FJsonValue>& Actual)
+{
+    if (!Actual) return false;
+    bool Compared = false;
+    if (const auto* Expected = Condition->Values.Find(TEXT("equals")))
+    { Compared = true; if (!Equal(Actual, *Expected)) return false; }
+    for (const auto* LimitKey : { TEXT("minimum"), TEXT("maximum") })
+    {
+        if (!Condition->HasField(LimitKey)) continue;
+        double Limit = 0;
+        if (!Condition->TryGetNumberField(LimitKey, Limit) || !FMath::IsFinite(Limit) ||
+            Actual->Type != EJson::Number || !FMath::IsFinite(Actual->AsNumber())) return false;
+        Compared = true;
+        if ((FCString::Strcmp(LimitKey, TEXT("minimum")) == 0 && Actual->AsNumber() < Limit) ||
+            (FCString::Strcmp(LimitKey, TEXT("maximum")) == 0 && Actual->AsNumber() > Limit)) return false;
+    }
+    return Compared;
+}
+bool MatchesCondition(const FObject& Condition, const FOGFoundationCharacterProjection& P)
+{
+    const FString Key = String(Condition, TEXT("key"));
+    if (String(Condition, TEXT("source")) != TEXT("factor"))
+        return MatchesConditionValue(Condition, At(ConditionSource(Condition, P), Key));
+
+    double Minimum = 0;
+    if ((Condition->HasField(TEXT("minimum_expression_bps")) &&
+        !Condition->TryGetNumberField(TEXT("minimum_expression_bps"), Minimum)) ||
+        !FMath::IsFinite(Minimum) || Minimum < 0 || Minimum > 10000) return false;
+    const FString FactorId = String(Condition, TEXT("factor_id"));
+    if (!FOGContentId(FactorId).IsValid()) return false;
+    // A broad Factor ID can be shared by multiple materially distinct causal
+    // instances. Apply the complete predicate to each eligible instance; do not
+    // let row ordering accidentally suppress a later instance's authored effect.
+    for (const auto& Factor : P.Factors)
+        if (Factor.FactorId.ToString() == FactorId && Factor.ExpressionWeightBps >= Minimum &&
+            MatchesConditionValue(Condition, At(Read(Factor.StateJson), Key))) return true;
+    return false;
 }
 TSet<FString> ActiveForms(const FOGFoundationCharacterProjection& P)
 {
@@ -163,22 +192,7 @@ bool Matches(const FObject& Selector, const FOGFoundationCharacterProjection& P)
     {
         if (!Value || Value->Type != EJson::Object) return false;
         const auto Condition = Value->AsObject();
-        const auto Actual = At(ConditionSource(Condition, P), String(Condition, TEXT("key")));
-        if (!Actual) return false;
-        bool Compared = false;
-        if (const auto* Expected = Condition->Values.Find(TEXT("equals")))
-        { Compared = true; if (!Equal(Actual, *Expected)) return false; }
-        for (const auto* LimitKey : { TEXT("minimum"), TEXT("maximum") })
-        {
-            if (!Condition->HasField(LimitKey)) continue;
-            double Limit = 0;
-            if (!Condition->TryGetNumberField(LimitKey, Limit) || !FMath::IsFinite(Limit) ||
-                Actual->Type != EJson::Number || !FMath::IsFinite(Actual->AsNumber())) return false;
-            Compared = true;
-            if ((FCString::Strcmp(LimitKey, TEXT("minimum")) == 0 && Actual->AsNumber() < Limit) ||
-                (FCString::Strcmp(LimitKey, TEXT("maximum")) == 0 && Actual->AsNumber() > Limit)) return false;
-        }
-        if (!Compared) return false;
+        if (!MatchesCondition(Condition, P)) return false;
     }
     return true;
 }

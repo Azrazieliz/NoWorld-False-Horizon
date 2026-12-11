@@ -50,5 +50,56 @@ class DirectorScheduleHistoryTests(unittest.TestCase):
         self.assertEqual(self.write(active),0)
         self.assertEqual(self.db.execute("SELECT * FROM world_director_schedule").fetchone(), complete)
 
+
+    def unlock_writer(self):
+        body = STORE.read_text(encoding="utf-8").split("bool FOGSQLiteWorldStore::UpsertContentUnlockState(", 1)[1]
+        literals = re.search(r"const char\* Sql =\s*(.*?);\s*\n", body, re.S).group(1)
+        sql = "".join(json.loads(x) for x in re.findall(r'"(?:[^"\\]|\\.)*"', literals))
+        def write(state, eligible=None, released=None):
+            self.db.execute(sql, ("core:sealed_event", state, eligible, released, "{}"))
+            return self.db.execute("SELECT changes()").fetchone()[0]
+        return write
+
+    def test_release_history_is_monotonic_and_exact(self):
+        write = self.unlock_writer()
+        self.assertEqual(write("sealed"), 1)
+        self.assertEqual(write("eligible", eligible=100), 1)
+        self.assertEqual(write("released", eligible=100, released=159), 1)
+        self.assertEqual(write("released", eligible=100, released=159), 1)
+        for args in (("sealed",), ("eligible", 100), ("released", 110, 159), ("released", 100, 160)):
+            with self.subTest(args=args):
+                self.assertEqual(write(*args), 0)
+        self.assertEqual(
+            self.db.execute("SELECT state,eligible_world_tick,released_world_tick FROM content_unlock_state").fetchone(),
+            ("released", 100, 159),
+        )
+
+    def test_unlock_states_require_correct_tick_evidence(self):
+        write = self.unlock_writer()
+        for args in (("unknown",), ("sealed", 100), ("eligible",), ("eligible", 100, 159), ("released", 100), ("released", 100, 99)):
+            with self.subTest(args=args):
+                self.assertEqual(write(*args), 0)
+        self.assertEqual(write("released", 100, 159), 0)
+        self.assertEqual(write("eligible", 100), 1)
+        self.assertEqual(write("sealed"), 0)
+        self.assertEqual(write("released", 100, 159), 1)
+
+
+    def test_existing_mixed_case_eligibility_stays_usable(self):
+        write = self.unlock_writer()
+        self.db.execute(
+            "INSERT INTO content_unlock_state VALUES ('core:sealed_event','Eligible',100,NULL,'{}')"
+        )
+        self.assertEqual(write("released", 100, 159), 1)
+        self.assertEqual(write("eligible", 100), 0)
+
+    def test_legacy_released_without_tick_is_not_backfilled_by_a_rerun(self):
+        write = self.unlock_writer()
+        self.db.execute(
+            "INSERT INTO content_unlock_state VALUES ('core:sealed_event','Released',100,NULL,'{}')"
+        )
+        self.assertEqual(write("released", 100, 159), 0)
+        self.assertEqual(self.db.execute("SELECT released_world_tick FROM content_unlock_state").fetchone(), (None,))
+
 if __name__ == "__main__":
     unittest.main()

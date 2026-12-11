@@ -52,13 +52,13 @@ struct FEffectFixture
         else D.FlatMagnitude=FOGLargeNumber::FromInt64(25);
         return D;
     }
-    bool Install(const FOGNativeEffectDefinition& D,bool Self=false)
+    bool Install(const FOGNativeEffectDefinition& D,bool Self=false,int32 Stacks=1)
     {
         if (!Battle.RegisterNativeEffect(D,Error)) return false;
         FOGNativeAbilityDefinition Ability; Ability.SkillId=EffectTestId(TEXT("effect")); Ability.bNoResourceCost=true;
         Ability.Targets=Self?EOGNativeAbilityTargets::Self:EOGNativeAbilityTargets::SingleEnemy;
         Ability.OriginalSourceReference=TEXT("native effect-only ability fixture");
-        FOGNativeAbilityEffectOperation Op; Op.Id=D.Effect.EffectId; Ability.Effects={Op};
+        FOGNativeAbilityEffectOperation Op; Op.Id=D.Effect.EffectId; Op.Stacks=Stacks; Ability.Effects={Op};
         return Battle.RegisterNativeAbility(Ability,Error);
     }
     bool Act(const FOGEntityId& Source,const FOGEntityId& Target,const TCHAR* Skill)
@@ -86,6 +86,69 @@ bool FOGNativeEffectModifierExpiryTest::RunTest(const FString&)
     TestFalse(TEXT("Expired instance removed"),F.Battle.HasNativeEffect(F.A,D.Effect.EffectId));
     if (!TestTrue(TEXT("Unmodified action"),F.Act(F.A,F.B,TEXT("basic")))) return false;
     TestTrue(TEXT("Actual damage uses modified then original stats"),F.Battle.GetState().Units[1].CurrentHp==FOGLargeNumber::FromInt64(500));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeEffectWideModifierTest,
+    "OfflineGame.Combat.SharedEffects.StackedModifierDoesNotNarrowBeforeApplying",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGNativeEffectWideModifierTest::RunTest(const FString&)
+{
+    FEffectFixture F; if (!F.Initialize()) return false;
+    auto D=F.Effect(EOGNativeEffectMechanic::StatModifier); D.bBeneficial=true;
+    D.Effect.MaxStacks=3000;
+    D.Modifiers[0].AdditiveMultiplierBps=1000000;
+    auto Speed=D.Modifiers[0]; Speed.Stat=EOGNativeEffectStat::Speed;
+    D.Modifiers.Add(Speed);
+    if (!F.Install(D,true,3000) || !F.Act(F.A,F.A,TEXT("effect"))) return false;
+    const auto Stats=F.Battle.GetNativeEffectiveStats(F.A);
+    TestTrue(TEXT("Magnitude uses the full admitted multiplier"),Stats.Attack==FOGLargeNumber::FromInt64(30000100));
+    TestEqual(TEXT("Rate output fits even when its multiplier does not fit int32"),Stats.Speed,30000100);
+    TestEqual(TEXT("Original speed remains unchanged"),F.Battle.GetState().Units[0].Stats.Speed,100);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeEffectCheckpointInstanceBoundTest,
+    "OfflineGame.Combat.SharedEffects.CheckpointCannotBypassLiveInstanceCapacity",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGNativeEffectCheckpointInstanceBoundTest::RunTest(const FString&)
+{
+    FEffectFixture F; if (!F.Initialize()) return false;
+    auto D=F.Effect(EOGNativeEffectMechanic::StatModifier); D.bBeneficial=true;
+    if (!F.Install(D,true) || !F.Act(F.A,F.A,TEXT("effect"))) return false;
+    // Simulate malformed persisted state without weakening live admission.
+    auto& Effects=const_cast<FOGTurnBattleState&>(F.Battle.GetState()).Units[0].NativeEffects;
+    auto Copy=Effects[0];
+    while (Effects.Num()<4097)
+    {
+        Copy.InstanceId=FOGEntityId::NewId();
+        Effects.Add(Copy);
+    }
+    TArray<uint8> Encoded;
+    TestFalse(TEXT("Shared checkpoint validator rejects unreachable instance count"),F.Battle.ExportNativeCheckpoint(Encoded,F.Error));
+    TestTrue(TEXT("No checkpoint bytes produced for invalid count"),Encoded.IsEmpty());
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeEffectCheckpointClockAuthorityTest,
+    "OfflineGame.Combat.SharedEffects.CheckpointRequiresExactClockAuthority",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGNativeEffectCheckpointClockAuthorityTest::RunTest(const FString&)
+{
+    FEffectFixture F; if (!F.Initialize()) return false;
+    auto D=F.Effect(EOGNativeEffectMechanic::StatModifier); D.bBeneficial=true;
+    if (!F.Install(D,true) || !F.Act(F.A,F.A,TEXT("effect"))) return false;
+    TArray<uint8> Encoded;
+    if (!TestTrue(TEXT("Valid active Turn effect survives checkpoint"),F.Battle.ExportNativeCheckpoint(Encoded,F.Error))) return false;
+    FOGTurnBattle Recovered;
+    TestTrue(TEXT("Checkpoint restores the scheduled effect"),Recovered.RestoreNativeCheckpoint(Encoded,{},F.Error));
+    auto& Effect=const_cast<FOGTurnBattleState&>(F.Battle.GetState()).Units[0].NativeEffects[0];
+    const auto Original=Effect;
+    Effect.ClockUnitId=F.B;
+    TestFalse(TEXT("Wrong durable clock owner rejected"),F.Battle.ExportNativeCheckpoint(Encoded,F.Error));
+    Effect=Original; Effect.RemainingActions=3;
+    TestFalse(TEXT("Duration longer than the authored lifetime rejected"),F.Battle.ExportNativeCheckpoint(Encoded,F.Error));
+    Effect=Original; Effect.NextWorldTickMilliseconds=1;
+    TestFalse(TEXT("World tick in Turn mode rejected"),F.Battle.ExportNativeCheckpoint(Encoded,F.Error));
+    Effect=Original; Effect.AppliedAtOwnerAction=MAX_int64;
+    TestFalse(TEXT("Impossible future application index rejected"),F.Battle.ExportNativeCheckpoint(Encoded,F.Error));
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeEffectBarrierTest,

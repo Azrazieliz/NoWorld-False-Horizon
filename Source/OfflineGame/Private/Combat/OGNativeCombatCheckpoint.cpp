@@ -1,3 +1,5 @@
+#include "Math/OGStackedEffectArithmetic.h"
+#include "Math/OGCheckedCombatClock.h"
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGRulerTurnCommand.h"
 #include "Combat/OGNativeCombatMechanism.h"
@@ -14,7 +16,9 @@ namespace
 // v1-v5 remain readable through the existing tagged-struct representation.
 // v7 admits distinct temporary HP/overheal layers without changing nominal vitality.
 // v8 records explicitly scoped specialized passive-action bindings.
-constexpr int32 CheckpointVersion=8;
+// v9 uses the same payload but requires live-authored effect clock invariants.
+constexpr int32 CheckpointVersion=9;
+constexpr int32 ExactEffectClockVersion=9;
 enum ECallbackRequirement : uint32 { IdentityCallback=1,ConditionCallback=2,RankCallback=4 };
 constexpr int32 MaximumCheckpointBytes=16*1024*1024;
 }
@@ -130,7 +134,41 @@ public:
         if (Version>=5) F.Map(B.NativeAbilityAssetPaths);
         return !Archive.IsError();
     }
-    static bool Validate(const FOGTurnBattle& B,FString& Error)
+    static bool HasExactEffectClock(const FOGTurnBattle& B,const FOGCombatUnitState& Target,
+        const FOGNativeEffectInstance& E,const FOGNativeEffectDefinition& D)
+    {
+        const auto ExpectedOwner=D.Clock==EOGNativeEffectClock::SourceActions?E.SourceUnitId:Target.UnitEntityId;
+        if (E.ClockUnitId!=ExpectedOwner || !B.FindUnit(E.SourceUnitId) ||
+            !OGCheckedCombatClock::IsNextActionReady(B.NativeOwnerActions.FindRef(ExpectedOwner),E.AppliedAtOwnerAction))
+            return false;
+        const auto Kind=D.Effect.Lifetime.Kind;
+        const bool bTurnLifetime=Kind==EOGEffectLifetimeKind::Turns;
+        if (B.State.ExecutionMode==EOGCombatExecutionMode::Turn)
+            return (bTurnLifetime?(E.RemainingActions>0 && E.RemainingActions<=D.Effect.Lifetime.Magnitude):
+                    (Kind==EOGEffectLifetimeKind::Encounter && E.RemainingActions==-1)) &&
+                E.ExpiresAtWorldMilliseconds==-1 && E.NextWorldTickMilliseconds==-1 && E.WorldTickIntervalMilliseconds==0;
+
+        const auto Now=B.State.WorldElapsedMilliseconds;
+        const auto Interval=D.WorldTickIntervalMilliseconds;
+        FString TimingError;
+        if (!B.ValidateNativeWorldEffectTiming(D,TimingError) || E.WorldTickIntervalMilliseconds!=Interval ||
+            E.RemainingActions!=(bTurnLifetime?D.Effect.Lifetime.Magnitude:-1))
+            return false;
+        const bool bFinite=Kind!=EOGEffectLifetimeKind::Encounter;
+        const auto Duration=Kind==EOGEffectLifetimeKind::RealTimeMilliseconds?
+            D.Effect.Lifetime.Magnitude:D.WorldDurationMilliseconds;
+        // A deadline exactly at Now can remain due when a catch-up budget
+        // ends or multiple effects share a timestamp; do not discard it.
+        if (bFinite?(E.ExpiresAtWorldMilliseconds<Now || E.ExpiresAtWorldMilliseconds-Now>Duration):
+                    E.ExpiresAtWorldMilliseconds!=-1)
+            return false;
+        if (Interval==0) return E.NextWorldTickMilliseconds==-1;
+        if (E.NextWorldTickMilliseconds==-1)
+            return bFinite && E.ExpiresAtWorldMilliseconds-Now<Interval;
+        return E.NextWorldTickMilliseconds>=Now && E.NextWorldTickMilliseconds-Now<=Interval &&
+            (!bFinite || E.NextWorldTickMilliseconds<=E.ExpiresAtWorldMilliseconds);
+    }
+    static bool Validate(const FOGTurnBattle& B,int32 Version,FString& Error)
     {
         const auto& S=B.State;
         auto Bad=[&](){Error=TEXT("Encounter checkpoint contains inconsistent native state."); return false;};
@@ -177,6 +215,8 @@ public:
                 if (ResourceKeys.Contains(Key) || !B.ValidateNativeResource(U,R,Error)) return Bad();
                 ResourceKeys.Add(Key);
             }
+            if (U.NativeEffects.Num()>OGStackedEffectArithmetic::MaximumInstancesPerTarget)
+                return Bad();
             TSet<FOGEntityId> EffectInstances;
             for (const auto& E:U.NativeEffects)
             {
@@ -186,6 +226,11 @@ public:
                     !E.MagnitudePerStack.HasValidExactEncoding() || E.MagnitudePerStack.GetSign()<0 ||
                     E.Stacks<1 || E.Stacks>D->Effect.MaxStacks) return Bad();
                 EffectInstances.Add(E.InstanceId);
+                if (Version>=ExactEffectClockVersion && !HasExactEffectClock(B,U,E,*D))
+                {
+                    Error=TEXT("Encounter checkpoint effect has no consistent authored clock and lifetime.");
+                    return false;
+                }
                 const bool Layer=D->Mechanic==EOGNativeEffectMechanic::Barrier ||
                     D->Mechanic==EOGNativeEffectMechanic::OverflowHp || D->Mechanic==EOGNativeEffectMechanic::OverhealBarrier;
                 if (!Layer && !E.BarrierRemaining.IsZero()) return Bad();
@@ -201,7 +246,7 @@ public:
                 }
                 if ((D->Mechanic==EOGNativeEffectMechanic::OverflowHp || D->Mechanic==EOGNativeEffectMechanic::OverhealBarrier) &&
                     (!U.IsAlive() || (S.ExecutionMode==EOGCombatExecutionMode::Turn && E.RemainingActions<=0) ||
-                        (S.ExecutionMode==EOGCombatExecutionMode::World && E.ExpiresAtWorldMilliseconds<=S.WorldElapsedMilliseconds)))
+                        (S.ExecutionMode==EOGCombatExecutionMode::World && E.ExpiresAtWorldMilliseconds<S.WorldElapsedMilliseconds)))
                     return Bad();
             }
         }
@@ -300,7 +345,7 @@ bool FOGTurnBattle::ExportNativeCheckpoint(TArray<uint8>& Out,FString& Error) co
 {
     Out.Reset(); Error.Reset();
     if (!FOGNativeCombatCheckpointCodec::Supported(*this,Error) ||
-        !FOGNativeCombatCheckpointCodec::Validate(*this,Error)) return false;
+        !FOGNativeCombatCheckpointCodec::Validate(*this,CheckpointVersion,Error)) return false;
     FOGTurnBattle Snapshot=*this;
     // Canonical history remains in SQLite. Keep bounded diagnostic history in the runtime image.
     FOGNativeCombatCheckpointCodec::TrimDiagnostics(Snapshot);
@@ -351,7 +396,7 @@ bool FOGTurnBattle::RestoreNativeCheckpointWithBindings(const TArray<uint8>& Byt
     if (Bindings.RebindSpecialized && !Bindings.RebindSpecialized(Candidate,Error)) return false;
     if ((FOGNativeCombatCheckpointCodec::Requirements(Candidate)&Required)!=Required)
     { Error=TEXT("Restored callback authority differs from the captured native contract."); return false; }
-    if (!FOGNativeCombatCheckpointCodec::Validate(Candidate,Error))
+    if (!FOGNativeCombatCheckpointCodec::Validate(Candidate,Version,Error))
     { if (Error.IsEmpty()) Error=TEXT("Native encounter checkpoint validation failed."); return false; }
     // No Initialize(), opening triggers, costs, resource grants or rewards run on restore.
     *this=MoveTemp(Candidate); return true;

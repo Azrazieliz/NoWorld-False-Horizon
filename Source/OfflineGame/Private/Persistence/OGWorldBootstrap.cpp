@@ -5,6 +5,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Persistence/OGSQLiteWorldStore.h"
+#include "Persistence/OGSQLiteMigrationLedger.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 #include "sqlite/sqlite3.h"
@@ -103,12 +104,9 @@ bool ReadSchemaVersionWithoutMutation(
     }
 
     sqlite3_stmt* VersionStatement = nullptr;
-    const char* VersionSql =
-        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations;";
-
     if (sqlite3_prepare_v2(
             Database,
-            VersionSql,
+            OGSQLiteMigrationLedger::ReadSql,
             -1,
             &VersionStatement,
             nullptr) != SQLITE_OK)
@@ -123,8 +121,10 @@ bool ReadSchemaVersionWithoutMutation(
     const int32 VersionStep = sqlite3_step(VersionStatement);
     if (VersionStep == SQLITE_ROW)
     {
-        OutSchemaVersion =
-            sqlite3_column_int(VersionStatement, 0);
+        if (!OGSQLiteMigrationLedger::TryReadVersion(VersionStatement, OutSchemaVersion))
+        {
+            OutError = TEXT("World migration ledger must contain contiguous exact integer versions starting at 1.");
+        }
     }
     else
     {

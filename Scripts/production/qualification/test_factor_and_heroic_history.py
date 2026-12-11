@@ -40,6 +40,18 @@ class ProgressionHistoryTests(unittest.TestCase):
         self.assertEqual(self.changes(write,updated),1)
         self.assertEqual(self.db.execute("SELECT acquired_world_tick,maturity_bps,expression_weight_bps FROM factor_instances").fetchone(),(10,8000,2000))
 
+    def test_class_writer_cannot_backdate_crown_eligibility(self):
+        write = sql("OGSQLiteWorldStore.Progression.cpp", "UpsertEntityClass")
+        self.assertEqual(self.changes(write, ("owner","sword","normal","expressible",10,10,"{}")), 1)
+        self.assertEqual(self.changes(write, ("owner","sword","crown","expressible",20,20,"{}")), 1)
+        self.assertEqual(self.changes(write, ("owner","sword","crown","expressible",5,15,"{}")), 0)
+        self.assertEqual(self.changes(write, ("owner","sword","normal","expressible",0,5,"{}")), 0)
+        self.assertEqual(self.db.execute("SELECT attained_tier,recognized_world_tick,updated_world_tick FROM entity_classes").fetchone(),
+                         ("crown",10,20))
+        seat = sql("OGSQLiteWorldStore.Progression.cpp", "UpsertGrandClassSeat")
+        self.assertEqual(self.changes(seat, ("sword","owner",15,"active","{}")), 0)
+        self.assertEqual(self.changes(seat, ("sword","owner",20,"active","{}")), 1)
+
     def test_raw_grand_seat_requires_crown_and_exact_appointment(self):
         write = sql("OGSQLiteWorldStore.Progression.cpp", "UpsertGrandClassSeat")
         seat = ("sword", "owner", 20, "active", "{}")

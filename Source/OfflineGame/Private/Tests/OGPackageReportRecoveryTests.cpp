@@ -768,6 +768,29 @@ bool FOGManualRecoveryExportImportTest::RunTest(
             Error));
     Store.Close();
 
+    const FString OriginalExportHash = FOGRecoveryCatalogService::HashFile(ExportPath);
+    TestTrue(TEXT("Reopen World to construct inconsistent export source"), Store.Open(DatabasePath, Error));
+    TestTrue(TEXT("Construct an orphan fact with raw SQLite"), Store.ExecuteSql(
+        TEXT("PRAGMA foreign_keys=OFF;")
+        TEXT("INSERT INTO knowledge_facts(owner_entity_id,fact_key,learned_world_tick,updated_world_tick) ")
+        TEXT("VALUES('missing-owner','export-failure-fixture',0,0);"), Error));
+    Store.Close();
+
+    FString RejectedBackupId;
+    TestFalse(TEXT("Report invalid source rather than overwriting a validated export"),
+        FOGRecoveryCatalogService::ExportWorldBackup(DatabasePath, ExportPath, CatalogPath,
+            TEXT("test:world.manual_recovery"), TEXT("test-build"), RejectedBackupId, Error));
+    TestTrue(TEXT("Invalid export reports the source validation failure"),
+        Error.Contains(TEXT("Foreign-key validation failed")));
+    TestTrue(TEXT("Invalid export receives no catalog identity"), RejectedBackupId.IsEmpty());
+    TestEqual(TEXT("Previous export file was not overwritten"),
+        FOGRecoveryCatalogService::HashFile(ExportPath), OriginalExportHash);
+
+    TestTrue(TEXT("Reopen World to remove fixture corruption"), Store.Open(DatabasePath, Error));
+    TestTrue(TEXT("Remove raw orphan fact"), Store.ExecuteSql(
+        TEXT("DELETE FROM knowledge_facts WHERE fact_key='export-failure-fixture';"), Error));
+    Store.Close();
+
     FString PreservedWorldPath;
     TestTrue(
         TEXT("Manual import validates/migrates source and preserves current canonical world"),

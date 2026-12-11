@@ -187,6 +187,13 @@ void TrackResult(FOGFoundationStrategicContext& Context, EOGFoundationStrategicA
 bool FOGFoundationStrategicRuntime::Execute(FOGFoundationStrategicContext& Context,
     const FOGFoundationStrategicCommand& C, FOGFoundationStrategicCommandResult& OutResult, FString& Error)
 {
+    return ExecuteInternal(Context, C, OutResult, Error, false);
+}
+
+bool FOGFoundationStrategicRuntime::ExecuteInternal(FOGFoundationStrategicContext& Context,
+    const FOGFoundationStrategicCommand& C, FOGFoundationStrategicCommandResult& OutResult, FString& Error,
+    bool bValidatedStrategicDeadline)
+{
     OutResult = FOGFoundationStrategicCommandResult();
     Error.Reset();
     if (!Store.IsOpen() || !Context.OwnerId.IsValid() || C.WorldTick < 0)
@@ -418,14 +425,15 @@ bool FOGFoundationStrategicRuntime::Execute(FOGFoundationStrategicContext& Conte
         break;
     case EOGFoundationStrategicAction::ScheduleContent:
     {
+        if (!bValidatedStrategicDeadline)
+            return Fail(Error, TEXT("Use the owning strategic deadline or approved Director pathway to schedule content."));
         FOGWorldDirectorScheduleRecord Schedule;
         bOk = FOGWorldDirectorService(Store).ScheduleEligibleContent(C.Schedule, Schedule, Error);
         Result.EntityId = Schedule.ScheduleId;
         break;
     }
     case EOGFoundationStrategicAction::ActivateContent:
-        bOk = FOGWorldDirectorService(Store).ActivateDueContent(C.SubjectId, C.WorldTick, Error);
-        break;
+        return Fail(Error, TEXT("Director activation belongs to the canonical clock and registered resolver."));
     case EOGFoundationStrategicAction::CompleteContent:
         if (!Context.bDiagnostic) return Fail(Error, TEXT("Content completion requires its authored resolver."));
         bOk = FOGWorldDirectorService(Store).CompleteSchedule(C.SubjectId, C.WorldTick, C.PayloadJson, Error);
@@ -939,7 +947,7 @@ bool FOGFoundationStrategicRuntime::ScheduleDueAction(FOGFoundationStrategicCont
     C.Schedule.EarliestStartWorldTick = DueTick; C.Schedule.LatestStartWorldTick = DueTick;
     C.Schedule.DecisionProvenanceJson = Serialize(Provenance);
     FOGFoundationStrategicCommandResult Result;
-    if (!Execute(Context, C, Result, Error)) return false;
+    if (!ExecuteInternal(Context, C, Result, Error, true)) return false;
     bool bFound = false;
     if (!Store.TryReadWorldDirectorSchedule(Result.EntityId, bFound, OutSchedule, Error)) return false;
     return bFound || Fail(Error, TEXT("The newly persisted Director schedule could not be read."));

@@ -118,8 +118,37 @@ bool FOGFoundationStrategicDueReplayTest::RunTest(const FString&)
     if (!Runtime.EnsureDiagnosticContext(Owner, 20, Context, Error)) return false;
     FOGFoundationStrategicCommandResult Result;
     if (!Runtime.ExecuteDiagnosticAction(Context, EOGFoundationStrategicAction::StartProject, 20, 4, Result, Error)) return false;
+    const FOGEntityId ProjectId = Result.EntityId;
+    FOGFoundationStrategicCommand DirectSchedule;
+    DirectSchedule.Action = EOGFoundationStrategicAction::ScheduleContent;
+    DirectSchedule.WorldTick = 20;
+    DirectSchedule.Schedule.ContentId = FOGContentId(TEXT("diagnostic:unowned_deadline"));
+    DirectSchedule.Schedule.EligibleSinceWorldTick = 20;
+    DirectSchedule.Schedule.EarliestStartWorldTick = 24;
+    DirectSchedule.Schedule.LatestStartWorldTick = 24;
+    DirectSchedule.Schedule.DecisionProvenanceJson =
+        TEXT("{\"audit_reason\":\"test\",\"world_state_inputs\":{},\"package_versions\":{}}");
+    TestFalse(TEXT("Generic strategic commands cannot schedule caller-supplied content"),
+        Runtime.Execute(Context, DirectSchedule, Result, Error));
+    TArray<FOGWorldDirectorScheduleRecord> RejectedSchedules;
+    TestTrue(TEXT("Rejected scheduling never persists a Director decision"),
+        Fixture.Store.ListWorldDirectorSchedulesByContent(DirectSchedule.Schedule.ContentId, RejectedSchedules, Error) &&
+        RejectedSchedules.IsEmpty());
+
     FOGWorldDirectorScheduleRecord Schedule;
-    TestTrue(TEXT("Real Project deadline scheduled through Director"), Runtime.ScheduleDueAction(Context, Result.EntityId, TEXT("project"), 20, 24, Schedule, Error));
+    if (!TestTrue(TEXT("Real Project deadline scheduled through typed Director path"),
+        Runtime.ScheduleDueAction(Context, ProjectId, TEXT("project"), 20, 24, Schedule, Error))) return false;
+    FOGFoundationStrategicCommand DirectActivation;
+    DirectActivation.Action = EOGFoundationStrategicAction::ActivateContent;
+    DirectActivation.SubjectId = Schedule.ScheduleId;
+    DirectActivation.WorldTick = 30;
+    TestFalse(TEXT("Generic strategic commands cannot activate a Director deadline ahead of its resolver"),
+        Runtime.Execute(Context, DirectActivation, Result, Error));
+    bool bStillScheduled = false;
+    FOGWorldDirectorScheduleRecord Pending;
+    TestTrue(TEXT("The rejected activation preserves the canonical due schedule"),
+        Fixture.Store.TryReadWorldDirectorSchedule(Schedule.ScheduleId, bStillScheduled, Pending, Error) &&
+        bStillScheduled && Pending.Status == FName(TEXT("scheduled")));
     TestTrue(TEXT("Director activates due content"), FOGWorldDirectorService(Fixture.Store).ActivateDueContent(Schedule.ScheduleId, 30, Error));
     bool bFound = false;
     const FOGEntityId PersistedScheduleId = Schedule.ScheduleId;

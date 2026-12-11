@@ -128,10 +128,8 @@ public:
         const FOGEntityId&, const FOGContentId&, bool&, FOGEntityClassRecord&, FString&) const override;
     virtual bool ListEntityClasses(
         const FOGEntityId&, TArray<FOGEntityClassRecord>&, FString&) const override;
-    virtual bool UpsertGrandClassSeat(const FOGGrandClassSeatRecord&, FString&) override;
     virtual bool TryReadGrandClassSeat(
         const FOGContentId&, bool&, FOGGrandClassSeatRecord&, FString&) const override;
-    virtual bool DeleteGrandClassSeat(const FOGContentId&, FString&) override;
 
     virtual bool UpsertEntitySkill(const FOGEntitySkillRecord&, FString&) override;
     virtual bool ListEntitySkills(
@@ -424,6 +422,9 @@ public:
     virtual const FString& GetDatabasePath() const override { return DatabasePath; }
 
 private:
+    virtual bool UpsertGrandClassSeat(const FOGGrandClassSeatRecord&, FString&) override;
+    virtual bool DeleteGrandClassSeat(const FOGContentId&, FString&) override;
+
     bool EnsureMigrationTable(FString&);
     bool ApplyMigrations(FString&);
     bool RecordMigration(int32, const TCHAR*, FString&);

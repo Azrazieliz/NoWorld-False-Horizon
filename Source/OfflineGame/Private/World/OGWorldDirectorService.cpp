@@ -7,6 +7,27 @@
 #include "Serialization/JsonWriter.h"
 #include "Misc/ScopeExit.h"
 
+namespace
+{
+constexpr const TCHAR* DirectorPlacementRules = TEXT("director.splitmix64_window.v1");
+
+int64 ResolveDirectorPlacementV1(int64 PreferredStart, int64 PreferredEnd, int64 Seed)
+{
+    const uint64 Span = static_cast<uint64>(PreferredEnd - PreferredStart);
+    FOGDeterministicRng Rng(static_cast<uint64>(Seed));
+    const uint64 Offset = Span == 0 ? 0 : Rng.NextUInt64() % (Span + 1ull);
+    return PreferredStart + static_cast<int64>(Offset);
+}
+
+bool ReadDirectorReceiptInteger(const FJsonObject& Receipt, const TCHAR* Field, int64& Value)
+{
+    FString Exact;
+    return Receipt.TryGetStringField(Field, Exact) && LexTryParseString(Value, *Exact) &&
+        Exact == LexToString(Value);
+}
+}
+
+
 bool FOGWorldDirectorService::ValidateJsonObject(
     const FString& Json,
     FString& OutError)
@@ -120,23 +141,8 @@ bool FOGWorldDirectorService::ScheduleEligibleContent(
         return false;
     }
 
-    const uint64 Span =
-        static_cast<uint64>(
-            PreferredEnd - PreferredStart);
-
-    FOGDeterministicRng Rng(
-        static_cast<uint64>(
-            Request.ResolutionSeed));
-
-    const uint64 Offset =
-        Span == 0
-            ? 0
-            : Rng.NextUInt64() %
-                (Span + 1ull);
-
     const int64 ScheduledStart =
-        PreferredStart +
-        static_cast<int64>(Offset);
+        ResolveDirectorPlacementV1(PreferredStart, PreferredEnd, Request.ResolutionSeed);
 
     FOGWorldDirectorScheduleRecord Schedule;
     Schedule.ScheduleId =
@@ -231,7 +237,7 @@ bool FOGWorldDirectorService::ScheduleEligibleContent(
     Event.bChronicleEligible =
         false;
     Event.PayloadJson = FString::Printf(
-        TEXT("{\"content\":\"%s\",\"template\":\"%s\",\"earliest_start\":%lld,\"preferred_start\":%lld,\"preferred_end\":%lld,\"scheduled_start\":%lld,\"latest_start\":%lld,\"seed\":%lld,\"provenance\":%s}"),
+        TEXT("{\"content\":\"%s\",\"template\":\"%s\",\"earliest_start\":%lld,\"preferred_start\":%lld,\"preferred_end\":%lld,\"scheduled_start\":%lld,\"latest_start\":%lld,\"seed\":%lld,\"rules_version\":\"%s\",\"decision_epoch_i64\":\"%lld\",\"earliest_start_i64\":\"%lld\",\"preferred_start_i64\":\"%lld\",\"preferred_end_i64\":\"%lld\",\"scheduled_start_i64\":\"%lld\",\"latest_start_i64\":\"%lld\",\"seed_i64\":\"%lld\",\"provenance\":%s}"),
         *Request.ContentId.ToString(),
         *Request.TemplateId.ToString(),
         static_cast<long long>(Request.EarliestStartWorldTick),
@@ -243,6 +249,14 @@ bool FOGWorldDirectorService::ScheduleEligibleContent(
             Request.LatestStartWorldTick),
         static_cast<long long>(
             Request.ResolutionSeed),
+        DirectorPlacementRules,
+        static_cast<long long>(Request.EligibleSinceWorldTick),
+        static_cast<long long>(Request.EarliestStartWorldTick),
+        static_cast<long long>(PreferredStart),
+        static_cast<long long>(PreferredEnd),
+        static_cast<long long>(ScheduledStart),
+        static_cast<long long>(Request.LatestStartWorldTick),
+        static_cast<long long>(Request.ResolutionSeed),
         *Request.DecisionProvenanceJson);
 
     if (!Store.AppendWorldEvent(
@@ -266,6 +280,54 @@ bool FOGWorldDirectorService::ScheduleEligibleContent(
 
     OutSchedule =
         Schedule;
+    return true;
+}
+
+bool FOGWorldDirectorService::ReplayInitialScheduleStart(
+    const FOGEntityId& ScheduleId,
+    int64& OutScheduledStart,
+    FString& OutError) const
+{
+    OutScheduledStart = 0;
+    OutError.Reset();
+    bool bFound = false;
+    FOGWorldDirectorScheduleRecord Schedule;
+    if (!Store.TryReadWorldDirectorSchedule(ScheduleId, bFound, Schedule, OutError)) return false;
+    TArray<FOGWorldEvent> Receipts;
+    if (!Store.ListWorldEvents(ScheduleId, TEXT("world_director.scheduled"), false, 2, Receipts, OutError)) return false;
+
+    TSharedPtr<FJsonObject> Receipt;
+    FString Rules, ContentId, TemplateId;
+    int64 Epoch = 0, Earliest = 0, PreferredStart = 0, PreferredEnd = 0, RecordedStart = 0, Latest = 0, Seed = 0;
+    if (!bFound || Receipts.Num() != 1 || Receipts[0].PrimaryEntity != ScheduleId ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Receipts[0].PayloadJson), Receipt) || !Receipt.IsValid() ||
+        !Receipt->TryGetStringField(TEXT("rules_version"), Rules) || Rules != DirectorPlacementRules ||
+        !Receipt->TryGetStringField(TEXT("content"), ContentId) || ContentId != Schedule.ContentId.ToString() ||
+        !Receipt->TryGetStringField(TEXT("template"), TemplateId) || TemplateId != Schedule.TemplateId.ToString() ||
+        !ReadDirectorReceiptInteger(*Receipt, TEXT("decision_epoch_i64"), Epoch) ||
+        !ReadDirectorReceiptInteger(*Receipt, TEXT("earliest_start_i64"), Earliest) ||
+        !ReadDirectorReceiptInteger(*Receipt, TEXT("preferred_start_i64"), PreferredStart) ||
+        !ReadDirectorReceiptInteger(*Receipt, TEXT("preferred_end_i64"), PreferredEnd) ||
+        !ReadDirectorReceiptInteger(*Receipt, TEXT("scheduled_start_i64"), RecordedStart) ||
+        !ReadDirectorReceiptInteger(*Receipt, TEXT("latest_start_i64"), Latest) ||
+        !ReadDirectorReceiptInteger(*Receipt, TEXT("seed_i64"), Seed) ||
+        Epoch < 0 || Epoch != Receipts[0].WorldTick || !Schedule.bHasEligibleSinceWorldTick ||
+        Epoch != Schedule.EligibleSinceWorldTick || Earliest < Epoch || PreferredStart < Earliest ||
+        PreferredEnd < PreferredStart || Latest < PreferredEnd || Seed != Schedule.ResolutionSeed ||
+        !Schedule.bHasLatestStartWorldTick || Latest != Schedule.LatestStartWorldTick ||
+        !Schedule.bHasScheduledStartWorldTick || Schedule.ScheduledStartWorldTick < RecordedStart)
+    {
+        OutError = TEXT("Director schedule has no unique, supported exact initial decision receipt.");
+        return false;
+    }
+
+    const int64 Replayed = ResolveDirectorPlacementV1(PreferredStart, PreferredEnd, Seed);
+    if (Replayed != RecordedStart)
+    {
+        OutError = TEXT("Director placement replay disagrees with the canonical receipt.");
+        return false;
+    }
+    OutScheduledStart = Replayed;
     return true;
 }
 

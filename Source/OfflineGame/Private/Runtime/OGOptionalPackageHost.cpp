@@ -133,7 +133,8 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
     Error.Reset();
     if (!IsInGameThread()) { Error = TEXT("Optional container operations require the game thread."); return false; }
     if (bMutatingResidency) { Error = TEXT("Optional residency mutation cannot reenter an active lifecycle operation."); return false; }
-    if (Store.IsWriteTransactionActive())
+    FOGCanonicalReadStamp VerifiedSource;
+    if (!Store.TryGetCanonicalReadStamp(VerifiedSource))
     { Error=TEXT("Optional publication and activation must own their outermost transaction."); return false; }
     TGuardValue<bool> Mutating(bMutatingResidency,true);
     TSet<FOGContentId> Visiting, Complete;
@@ -229,6 +230,11 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
             NewlyAdmitted.Add(Record.PackageId);
         }
     }
+    FOGCanonicalReadStamp AfterCallbacks;
+    // Resolver, mount and admission callbacks may reach runtime services. Never
+    // activate a newer canonical record using older verified container evidence.
+    if (!Store.TryGetCanonicalReadStamp(AfterCallbacks) || AfterCallbacks!=VerifiedSource)
+    { Error=TEXT("Canonical state changed during optional package verification and publication."); return Rollback(); }
     if (!Store.BeginTransaction(Error)) { return Rollback(); }
     FOGPackageManagerService Manager(Store);
     for (const auto& Record : Ordered)

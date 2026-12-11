@@ -32,11 +32,11 @@ bool FOGPhysicalItemStack::Read(IOGWorldStore& Store, const FOGItemInstanceRecor
 
 bool FOGPhysicalItemStack::Take(IOGWorldStore& Store, const FOGItemInstanceRecord& Item,
     const FOGEntityId& Recipient, int32 Units, const FOGEntityId& EventId, int64 Tick,
-    TArray<FOGEntityId>& Received, FString& Error)
+    TArray<FOGEntityId>& Received, FString& Error, const TCHAR* TransferHistoryKey)
 {
     Received.Reset();
     if (!Store.IsWriteTransactionActive() || Units <= 0 || !EventId.IsValid() ||
-        !Item.OwnerEntityId.IsValid() || Recipient == Item.OwnerEntityId)
+        !Item.OwnerEntityId.IsValid() || Recipient == Item.OwnerEntityId || !TransferHistoryKey || !*TransferHistoryKey)
     {
         Error = TEXT("A physical item change needs a current transaction and distinct owners.");
         return false;
@@ -69,7 +69,7 @@ bool FOGPhysicalItemStack::Take(IOGWorldStore& Store, const FOGItemInstanceRecor
     }
     const int64 Remaining = Placement.Amount - Units;
     const bool bTransfer = Recipient.IsValid();
-    History->SetStringField(TEXT("last_object_action_event"), EventId.ToString());
+    History->SetStringField(TransferHistoryKey, EventId.ToString());
     FOGItemInstanceRecord Source = Current;
     if (Remaining > 0)
     {

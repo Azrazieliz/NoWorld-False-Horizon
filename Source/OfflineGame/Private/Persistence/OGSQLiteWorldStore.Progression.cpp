@@ -971,7 +971,12 @@ bool FOGSQLiteWorldStore::UpsertEntityClass(
         "current_expression_state = excluded.current_expression_state, "
         "recognized_world_tick = entity_classes.recognized_world_tick, "
         "updated_world_tick = excluded.updated_world_tick, "
-        "state_json = excluded.state_json;";
+        "state_json = excluded.state_json "
+        "WHERE typeof(entity_classes.recognized_world_tick) = 'integer' "
+        "AND entity_classes.recognized_world_tick >= 0 "
+        "AND typeof(entity_classes.updated_world_tick) = 'integer' "
+        "AND entity_classes.updated_world_tick >= entity_classes.recognized_world_tick "
+        "AND excluded.updated_world_tick >= entity_classes.updated_world_tick;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -985,7 +990,7 @@ bool FOGSQLiteWorldStore::UpsertEntityClass(
         return false;
     }
 
-    const bool bSucceeded =
+    const bool bStepped =
         BindProgressionText(
             Statement,
             1,
@@ -1019,10 +1024,12 @@ bool FOGSQLiteWorldStore::UpsertEntityClass(
         sqlite3_step(Statement) ==
             SQLITE_DONE;
 
+    const bool bSucceeded = bStepped && sqlite3_changes(Database) == 1;
     if (!bSucceeded)
     {
-        OutError =
-            LastError(TEXT("Upsert Class state"));
+        OutError = bStepped
+            ? TEXT("Class state cannot precede retained Class chronology.")
+            : LastError(TEXT("Upsert Class state"));
     }
 
     sqlite3_finalize(Statement);

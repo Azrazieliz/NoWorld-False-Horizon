@@ -107,11 +107,42 @@ bool FOGPersistenceBackupRestoreTest::RunTest(const FString& Parameters)
 
     TestTrue(TEXT("Create backup"), Store.BackupTo(BackupPath, Error));
 
+    TestFalse(TEXT("Live world is not a backup destination"), Store.BackupTo(DatabasePath, Error));
+    TestFalse(TEXT("Live journal is not a backup destination"),
+        Store.BackupTo(DatabasePath + TEXT("-wal"), Error));
+
+    TestTrue(TEXT("Begin write before rejected backup"), Store.BeginTransaction(Error));
+    TestFalse(TEXT("A backup cannot overwrite a recovery file during a source write"),
+        Store.BackupTo(BackupPath, Error));
+    TestTrue(TEXT("Rollback rejected backup transaction"), Store.RollbackTransaction(Error));
+
+    TestTrue(TEXT("Clear WAL before opening a read snapshot"), Store.Checkpoint(Error));
+    sqlite3* Reader = nullptr;
+    FTCHARToUTF8 PathUtf8(*DatabasePath);
+    const int OpenReader = sqlite3_open_v2(PathUtf8.Get(), &Reader, SQLITE_OPEN_READONLY, nullptr);
+    if (TestEqual(TEXT("Open pinned read connection"), OpenReader, SQLITE_OK))
+    {
+        TestEqual(TEXT("Pin the current WAL snapshot"),
+            sqlite3_exec(Reader, "BEGIN; SELECT id FROM entities;", nullptr, nullptr, nullptr), SQLITE_OK);
+    }
+
     TestTrue(
         TEXT("Persist v2"),
         Store.UpsertEntity(EntityId, TEXT("test"), 0, TEXT("{\"value\":2}"), Error));
 
-    TestTrue(TEXT("Restore backup"), Store.RestoreFrom(BackupPath, Error));
+    if (OpenReader == SQLITE_OK)
+    {
+        TestFalse(TEXT("Pinned read prevents a successful WAL truncation"), Store.Checkpoint(Error));
+        TestEqual(TEXT("Release the pinned reader"),
+            sqlite3_exec(Reader, "ROLLBACK;", nullptr, nullptr, nullptr), SQLITE_OK);
+    }
+    if (Reader)
+    {
+        sqlite3_close_v2(Reader);
+    }
+    TestTrue(TEXT("WAL truncates after reader exits"), Store.Checkpoint(Error));
+
+    TestTrue(TEXT("Restore unchanged prior backup"), Store.RestoreFrom(BackupPath, Error));
 
     bool bFound = false;
     FName Kind = NAME_None;

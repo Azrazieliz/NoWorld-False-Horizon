@@ -2,6 +2,7 @@
 
 #include "Engine/GameInstance.h"
 #include "Narrative/OGNarrativeFingerprint.h"
+#include "Narrative/OGNarrativeChronicle.h"
 #include "Narrative/OGNarrativeJson.h"
 #include "Narrative/OGNarrativeSessionSubsystem.h"
 #include "Runtime/OGGameCoreSubsystem.h"
@@ -24,6 +25,35 @@ FName DiscoveryKey(const FOGContentId& EntryId)
     return FName(*(FString(DiscoveryKeyPrefix) + EntryId.Value));
 }
 
+bool HasNarrativeReceipt(IOGWorldStore& Store, const FOGKnowledgeFactRecord& Fact,
+    const FOGEntityId& Ruler, const FOGEntityId& Witness, const FOGEntityId& Counterpart,
+    bool& bVerified, FString& Error)
+{
+    using namespace OGNarrative;
+    bVerified = false;
+    if (!Fact.SourceEventId.IsValid() || Fact.LearnedWorldTick < 0 ||
+        Fact.UpdatedWorldTick < Fact.LearnedWorldTick ||
+        (Fact.bHasEvidenceWorldTick && Fact.EvidenceWorldTick != Fact.UpdatedWorldTick)) return true;
+
+    FOGWorldEvent Event;
+    bool bFound = false;
+    if (!Store.TryReadWorldEvent(Fact.SourceEventId,bFound,Event,Error)) return false;
+    if (!bFound || Event.EventId != Fact.SourceEventId || Event.EventType != NarrativeReceiptType ||
+        !Event.PrimaryEntity.IsValid() || (Ruler.IsValid() && Event.PrimaryEntity != Ruler) ||
+        Event.WorldTick != Fact.UpdatedWorldTick ||
+        (Witness.IsValid() && !Event.RelatedEntities.Contains(Witness)) ||
+        (Counterpart.IsValid() && Counterpart != Event.PrimaryEntity &&
+            !Event.RelatedEntities.Contains(Counterpart))) return true;
+
+    FObject Receipt;
+    FString ParseError, Schema, CommandHash, ConfirmationToken;
+    bVerified = ReadObject(Event.PayloadJson,Receipt,ParseError) &&
+        Receipt->TryGetStringField(TEXT("schema"),Schema) && Schema == NarrativeReceiptSchema &&
+        Receipt->TryGetStringField(TEXT("command_hash"),CommandHash) && !CommandHash.IsEmpty() &&
+        Receipt->TryGetStringField(TEXT("confirmation_token"),ConfirmationToken) && !ConfirmationToken.IsEmpty();
+    return true;
+}
+
 bool IsCodexCategory(FName Category)
 {
     static const TArray<FName> Categories = FOGUiViewModelService::BuildCodex({},FString(),NAME_None).Categories;
@@ -44,11 +74,16 @@ bool ReadWitnessedFact(IOGWorldStore& Store, const FOGEntityId& Witness, const F
     FObject Json;
     FString Schema;
     if (Out.OwnerEntityId != Witness || Out.SubjectEntityId != Counterpart || Out.FactKey != Key ||
+        Out.SourceEntityId != Counterpart ||
         !Out.SourceEventId.IsValid() || Out.BeliefState != TEXT("confirmed") ||
         Out.LearnedWorldTick < 0 || Out.UpdatedWorldTick < Out.LearnedWorldTick || Out.UpdatedWorldTick > Tick ||
         !ReadObject(Out.ValueJson,Json,Error) || !Json->TryGetStringField(TEXT("schema"),Schema) ||
         Schema != WitnessSchema || !Json->TryGetStringField(TEXT("value_id"),Value.Value) || !Value.IsValid())
         return Fail(Error,TEXT("resident knowledge"),TEXT("invalid saved observation or command tick"));
+    bool bVerified = false;
+    if (!HasNarrativeReceipt(Store,Out,FOGEntityId(),Witness,Counterpart,bVerified,Error)) return false;
+    if (!bVerified)
+        return Fail(Error,TEXT("resident knowledge"),TEXT("the claimed witness source is not its canonical narrative outcome"));
     return true;
 }
 
@@ -120,7 +155,14 @@ bool IsNarrativeDiscoveryId(const FOGContentId& Id)
 bool ReadDiscoveryFact(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGContentId& Id,
     bool& bFound, FOGKnowledgeFactRecord& Out, FString& Error)
 {
-    return Store.TryReadKnowledgeFact(Ruler,DiscoveryKey(Id),FOGEntityId(),bFound,Out,Error);
+    if (!Store.TryReadKnowledgeFact(Ruler,DiscoveryKey(Id),FOGEntityId(),bFound,Out,Error)) return false;
+    if (!bFound) return true;
+    if (Out.OwnerEntityId != Ruler || Out.FactKey != DiscoveryKey(Id) || Out.SubjectEntityId.IsValid())
+        return Fail(Error,TEXT("Codex"),TEXT("invalid saved discovery identity"));
+    bool bVerified = false;
+    if (!HasNarrativeReceipt(Store,Out,Ruler,FOGEntityId(),FOGEntityId(),bVerified,Error)) return false;
+    if (!bVerified) return Fail(Error,TEXT("Codex"),TEXT("the claimed discovery source is not its canonical narrative outcome"));
+    return true;
 }
 
 bool ValidateDiscoveries(const TArray<FOGNarrativeDiscovery>& Discoveries, const FString& At, FString& Error)
@@ -203,6 +245,11 @@ bool UOGNarrativeSessionSubsystem::ReadCodexDiscoveries(const FString& SearchTex
         if (!Fact.FactKey.ToString().StartsWith(DiscoveryKeyPrefix) || Fact.SubjectEntityId.IsValid() ||
             !Fact.SourceEventId.IsValid() || Fact.LearnedWorldTick > Now || Fact.UpdatedWorldTick > Now)
             continue;
+
+        bool bVerified = false;
+        if (!HasNarrativeReceipt(*Store,Fact,Ruler->BoundRulerId,FOGEntityId(),FOGEntityId(),bVerified,Error))
+            return false;
+        if (!bVerified) continue;
 
         FObject Value;
         FString ParseError, Schema, Id, Category;

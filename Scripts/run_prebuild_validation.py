@@ -141,6 +141,8 @@ def main():
         check('repository_contracts', py + [str(ROOT / 'Scripts/validate_repo.py')])
         check('authority_inventory', py + [str(ROOT / 'Scripts/validate_requirement_source_register.py')])
         check('content_kit_integrity', operation=lambda: f'{verify_kit(KIT)} checksums verified')
+        check('asterion_intake', py + [str(ROOT / 'Scripts/production/test_asterion_content_intake.py')])
+        check('asterion_character_import', py + [str(ROOT / 'Scripts/production/test_character_package_import.py')])
         check('content_lifecycle', py + ['-m', 'unittest', 'discover', '-s', 'tests', '-v'], cwd=KIT)
         check('cooked_registry', py + ['-m', 'unittest', 'discover', '-s', 'scripts',
               '-p', 'test_cooked_registry_contract.py', '-v'], cwd=KIT)

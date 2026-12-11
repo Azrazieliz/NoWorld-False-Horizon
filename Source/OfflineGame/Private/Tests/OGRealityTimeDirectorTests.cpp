@@ -788,6 +788,26 @@ bool FOGWorldDirectorDeterminismAndBoundsTest::RunTest(
         SchedulingEvents.Num()==1 && SchedulingEvents[0].PayloadJson.Contains(TEXT("\"preferred_start\":140")) &&
         SchedulingEvents[0].PayloadJson.Contains(TEXT("\"preferred_end\":145")));
 
+    FOGWorldDirectorScheduleRequest Wide = Request;
+    Wide.ContentId = FOGContentId(TEXT("test:event.wide_director"));
+    Wide.EligibleSinceWorldTick = 9007199254740993LL;
+    Wide.EarliestStartWorldTick = Wide.EligibleSinceWorldTick + 11;
+    Wide.PreferredStartWorldTick = Wide.EarliestStartWorldTick + 10;
+    Wide.PreferredEndWorldTick = Wide.EarliestStartWorldTick + 13;
+    Wide.LatestStartWorldTick = Wide.EarliestStartWorldTick + 19;
+    Wide.ResolutionSeed = -9007199254740993LL;
+    FOGWorldDirectorScheduleRecord WideSchedule;
+    if (!TestTrue(TEXT("Schedule wide Director seed and ticks"), Director.ScheduleEligibleContent(Wide, WideSchedule, Error))) return false;
+    int64 ReplayedStart = 0;
+    TestTrue(TEXT("Replay original placement from the exact versioned receipt"),
+        Director.ReplayInitialScheduleStart(WideSchedule.ScheduleId, ReplayedStart, Error));
+    TestEqual(TEXT("Wide seed and authored bounds survive parsed replay"), ReplayedStart, WideSchedule.ScheduledStartWorldTick);
+    TArray<FOGWorldEvent> WideEvents;
+    TestTrue(TEXT("Receipt keeps signed seed and decision epoch as exact JSON strings"),
+        Store.ListWorldEvents(WideSchedule.ScheduleId, TEXT("world_director.scheduled"), false, 1, WideEvents, Error) &&
+        WideEvents.Num() == 1 && WideEvents[0].PayloadJson.Contains(TEXT("\"seed_i64\":\"-9007199254740993\"")) &&
+        WideEvents[0].PayloadJson.Contains(TEXT("\"decision_epoch_i64\":\"9007199254740993\"")));
+
     TestFalse(
         TEXT("Director cannot delay beyond authored latest-start bound"),
         Director.DelayScheduleWithinAuthoredBound(
@@ -807,6 +827,11 @@ bool FOGWorldDirectorDeterminismAndBoundsTest::RunTest(
             ValidDirectorProvenance(
                 TEXT("bounded_surprise_delay")),
             Error));
+
+    int64 ReplayedBeforeDelay = 0;
+    TestTrue(TEXT("Later delay does not rewrite the initial decision receipt"),
+        Director.ReplayInitialScheduleStart(First.ScheduleId, ReplayedBeforeDelay, Error));
+    TestEqual(TEXT("Replay returns initial, not delayed, placement"), ReplayedBeforeDelay, First.ScheduledStartWorldTick);
 
     TestFalse(TEXT("Retroactive delay cannot precede the latest canonical decision"),
         Director.DelayScheduleWithinAuthoredBound(First.ScheduleId, Request.LatestStartWorldTick, 110,

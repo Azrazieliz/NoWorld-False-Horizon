@@ -5,6 +5,7 @@
 #include "Objects/OGObjectOfferDefinition.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "World/OGPhysicalItemStack.h"
 
 namespace
 {
@@ -109,46 +110,53 @@ bool FOGObjectActionService::RestockOffers(const UOGObjectOfferDefinition& Profi
         if (!Store.ListItemInstancesByOwner(Merchant,Stock,Error)) return Rollback();
         int32 OnHand=0;
         for (const auto& Item:Stock)
-            if (Item.OwnerEntityId==Merchant && Matches(Item,Rule)) ++OnHand;
+        {
+            if (Item.OwnerEntityId!=Merchant || !Matches(Item,Rule)) continue;
+            FOGContainerContentRecord Placement;
+            if (!FOGPhysicalItemStack::Read(Store,Item,Placement,Error)) return Rollback();
+            // The authored stock target is an int32 unit count, while a saved stack can be much larger.
+            OnHand+=static_cast<int32>(FMath::Min<int64>(Placement.Amount,Rule.MaximumOnHand-OnHand));
+            if (OnHand==Rule.MaximumOnHand) break;
+        }
         const int32 Limit=FMath::Min(Rule.MaximumPerDelivery,Rule.MaximumOnHand-OnHand);
         if (Limit<=0) continue;
 
         TArray<FOGItemInstanceRecord> Supply;
-        TArray<FOGEquipmentBindingRecord> Equipped;
-        if (!Store.ListItemInstancesByOwner(Rule.SupplierId,Supply,Error) ||
-            !Store.ListEquipmentBindings(Rule.SupplierId,Equipped,Error)) return Rollback();
+        if (!Store.ListItemInstancesByOwner(Rule.SupplierId,Supply,Error)) return Rollback();
         Supply.Sort([](const auto& A,const auto& B){return A.ItemId.ToString()<B.ItemId.ToString();});
         const FOGEntityId DeliveryId=FOGEntityId::NewId();
         TArray<TSharedPtr<FJsonValue>> Moved;
         TArray<FOGEntityId> Related={Rule.SupplierId,Rule.RouteId};
         auto& RouteLoad=UsedRouteLoad.FindOrAdd(Rule.RouteId);
-        for (auto& Item:Supply)
+        for (const auto& Item:Supply)
         {
             if (Moved.Num()>=Limit) break;
-            if (Item.OwnerEntityId!=Rule.SupplierId || !Matches(Item,Rule) ||
-                Equipped.ContainsByPredicate([&](const auto& Binding){return Binding.ItemId==Item.ItemId;})) continue;
-            const auto Load=FOGLargeNumber::Add(RouteLoad,Rule.RouteLoadPerItem);
-            if (FOGLargeNumber::Compare(Load,Route.Capacity)>0) break;
-            TArray<FOGContainerContentRecord> Placements;
-            if (!Store.ListContainerPlacementsForItem(Item.ItemId,Placements,Error)) return Rollback();
-            if (Placements.Num()>1 || (!Placements.IsEmpty() && Placements[0].Amount!=1)) continue;
-            if (!Placements.IsEmpty())
+            if (Item.OwnerEntityId!=Rule.SupplierId || !Matches(Item,Rule)) continue;
+            bool Equipped=false; FOGEquipmentBindingRecord Binding;
+            if (!Store.TryReadEquipmentBindingByItem(Item.ItemId,Equipped,Binding,Error)) return Rollback();
+            if (Equipped) continue;
+            FOGContainerContentRecord Placement;
+            if (!FOGPhysicalItemStack::Read(Store,Item,Placement,Error)) return Rollback();
+            const auto Available=FMath::Min<int64>(Placement.Amount,Limit-Moved.Num());
+            auto Load=RouteLoad;
+            int32 Units=0;
+            while (Units<Available)
             {
-                FOGInventoryContainerRecord Container;
-                if (!Store.TryReadInventoryContainer(Placements[0].ContainerId,Found,Container,Error)) return Rollback();
-                if (!Found || Container.OwnerEntityId!=Rule.SupplierId) continue;
+                const auto NextLoad=FOGLargeNumber::Add(Load,Rule.RouteLoadPerItem);
+                if (FOGLargeNumber::Compare(NextLoad,Route.Capacity)>0) break;
+                Load=NextLoad;
+                ++Units;
             }
-            TSharedPtr<FJsonObject> History;
-            if (!Parse(Item.HistoryStateJson,History))
-            { Error=TEXT("Supplier item history is invalid."); return Rollback(); }
-            History->SetStringField(TEXT("last_merchant_delivery"),DeliveryId.ToString());
-            if (!FJsonSerializer::Serialize(History.ToSharedRef(),TJsonWriterFactory<>::Create(&Item.HistoryStateJson)))
-            { Error=TEXT("Could not save merchant delivery provenance."); return Rollback(); }
-            Item.OwnerEntityId=Merchant;
-            if (!Store.DeleteContainerContentsForItem(Item.ItemId,Error) || !Store.UpsertItemInstance(Item,Tick,Error))
-                return Rollback();
+            if (Units==0) break;
+            TArray<FOGEntityId> Received;
+            if (!FOGPhysicalItemStack::Take(Store,Item,Merchant,Units,DeliveryId,Tick,Received,Error,
+                TEXT("last_merchant_delivery"))) return Rollback();
             RouteLoad=Load;
-            Related.Add(Item.ItemId); Moved.Add(MakeShared<FJsonValueString>(Item.ItemId.ToString()));
+            for (const auto& Id:Received)
+            {
+                Related.Add(Id);
+                Moved.Add(MakeShared<FJsonValueString>(Id.ToString()));
+            }
         }
         if (Moved.IsEmpty()) continue;
 

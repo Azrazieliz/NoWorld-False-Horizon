@@ -2,6 +2,8 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Persistence/OGSQLiteWorldStore.h"
+#include "Narrative/OGNarrativeChronicle.h"
+#include "Narrative/OGNarrativeKnowledge.h"
 #include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
@@ -287,6 +289,111 @@ bool FOGNarrativeAtomicFailureTest::RunTest(const FString&)
     TestTrue(TEXT("Same request can apply after rejected transaction"),
         Service.Apply(F.Catalog,Accept,Quote.ConfirmationToken,Request,1,Already,Error));
     TestFalse(TEXT("Rejected attempt did not leave a replay receipt"), Already);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNarrativeKnowledgeReceiptTest,
+    "OfflineGame.Narrative.Knowledge.ExactCanonicalOutcomeReceipt",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGNarrativeKnowledgeReceiptTest::RunTest(const FString&)
+{
+    using namespace OGNarrative;
+    FString Error;
+    FFixture F;
+    if (!F.Open(Error)) return false;
+    const auto& Ruler=F.Context.RulerId;
+    const auto& Witness=F.Context.SubjectId;
+    const FOGContentId Id(TEXT("test:observation.fixture"));
+    const FOGContentId Value(TEXT("test:observation_value.fixture"));
+    FOGWorldEvent Receipt;
+    Receipt.EventId=FOGEntityId::NewId();
+    Receipt.EventType=NarrativeReceiptType;
+    Receipt.PrimaryEntity=Ruler;
+    Receipt.RelatedEntities={Witness};
+    Receipt.WorldTick=5;
+    Receipt.PayloadJson=TEXT(R"JSON({"schema":"noworld.narrative_receipt.v1","command_hash":"fixture","confirmation_token":"fixture"})JSON");
+    FOGNarrativeSubjectFact Learned;
+    Learned.FactId=Id;
+    Learned.ValueId=Value;
+    if (!F.Store.BeginTransaction(Error) ||
+        !F.Store.AppendWorldEvent(Receipt,Error) ||
+        !RecordWitnessedFacts(F.Store,F.Context,{Learned},Receipt.EventId,5,Error) ||
+        !F.Store.CommitTransaction(Error)) return false;
+
+    bool Found=false;
+    FOGContentId Resolved;
+    FOGKnowledgeFactRecord Fact;
+    if (!TestTrue(TEXT("A real causal receipt is eligible"),
+        ReadWitnessedFact(F.Store,Witness,Ruler,Id,5,Found,Resolved,Fact,Error))) return false;
+    TestTrue(TEXT("The actual witnessed value is read"),Found && Resolved==Value);
+    auto Unrelated=Receipt;
+    Unrelated.EventId=FOGEntityId::NewId();
+    Unrelated.RelatedEntities.Reset();
+    if (!F.Store.AppendWorldEvent(Unrelated,Error)) return false;
+    Fact.SourceEventId=Unrelated.EventId;
+    if (!F.Store.UpsertKnowledgeFact(Fact,Error)) return false;
+    FOGKnowledgeFactRecord Other;
+    TestFalse(TEXT("An unrelated outcome at the same tick does not establish a witness"),
+        ReadWitnessedFact(F.Store,Witness,Ruler,Id,5,Found,Resolved,Other,Error));
+    auto Closure=Receipt;
+    Closure.EventId=FOGEntityId::NewId();
+    Closure.PayloadJson=TEXT(R"JSON({"schema":"noworld.narrative_receipt.v1","kind":"quest_failed"})JSON");
+    if (!F.Store.AppendWorldEvent(Closure,Error)) return false;
+    Fact.SourceEventId=Closure.EventId;
+    if (!F.Store.UpsertKnowledgeFact(Fact,Error)) return false;
+    TestFalse(TEXT("Quest lifecycle events cannot masquerade as learned outcomes"),
+        ReadWitnessedFact(F.Store,Witness,Ruler,Id,5,Found,Resolved,Other,Error));
+    Fact.SourceEventId=Receipt.EventId;
+    Fact.UpdatedWorldTick=6;
+    Fact.EvidenceWorldTick=6;
+    if (!F.Store.UpsertKnowledgeFact(Fact,Error)) return false;
+    TestFalse(TEXT("An older outcome cannot be retimestamped as recent knowledge"),
+        ReadWitnessedFact(F.Store,Witness,Ruler,Id,6,Found,Resolved,Other,Error));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNarrativeKnowledgeReassignedCounterpartTest,
+    "OfflineGame.Narrative.Knowledge.WitnessPersistsAcrossManifestationReassignment",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGNarrativeKnowledgeReassignedCounterpartTest::RunTest(const FString&)
+{
+    using namespace OGNarrative;
+    FString Error;
+    FFixture F;
+    if (!F.Open(Error)) return false;
+    FOGCharacterManifestationRecord Counterpart;
+    Counterpart.ManifestationId=FOGEntityId::NewId();
+    Counterpart.OwningRulerId=F.Context.RulerId;
+    Counterpart.IdentityId=FOGContentId(TEXT("test:identity.fixture"));
+    Counterpart.ActiveVersionId=FOGContentId(TEXT("test:version.fixture"));
+    Counterpart.CurrentRarity=TEXT("fixture");
+    F.Context.InteractorEntityId=Counterpart.ManifestationId;
+    if (!F.Store.UpsertCharacterManifestation(Counterpart,0,Error)) return false;
+
+    FOGWorldEvent Receipt;
+    Receipt.EventId=FOGEntityId::NewId();
+    Receipt.EventType=NarrativeReceiptType;
+    Receipt.PrimaryEntity=F.Context.RulerId;
+    Receipt.RelatedEntities={F.Context.SubjectId,Counterpart.ManifestationId};
+    Receipt.WorldTick=5;
+    Receipt.PayloadJson=TEXT(R"JSON({"schema":"noworld.narrative_receipt.v1","command_hash":"fixture","confirmation_token":"fixture"})JSON");
+    FOGNarrativeSubjectFact Learned;
+    Learned.FactId=FOGContentId(TEXT("test:observation.fixture"));
+    Learned.ValueId=FOGContentId(TEXT("test:observation_value.fixture"));
+    if (!F.Store.BeginTransaction(Error) ||
+        !F.Store.AppendWorldEvent(Receipt,Error) ||
+        !RecordWitnessedFacts(F.Store,F.Context,{Learned},Receipt.EventId,5,Error) ||
+        !F.Store.CommitTransaction(Error)) return false;
+
+    FOGNarrativeContext Reassigned=F.Context;
+    Reassigned.RulerId=FOGEntityId::NewId();
+    Counterpart.OwningRulerId=Reassigned.RulerId;
+    if (!F.Store.UpsertEntity(Reassigned.RulerId,TEXT("ruler"),6,TEXT("{}"),Error) ||
+        !F.Store.UpsertCharacterManifestation(Counterpart,6,Error)) return false;
+    FString Stamp;
+    TArray<FString> Missing;
+    TestTrue(TEXT("The resident can still read the same counterpart's old outcome from its original Ruler"),
+        ReviewSubjectFacts(F.Store,Reassigned,{Learned},6,Stamp,&Missing,Error));
+    TestTrue(TEXT("The witnessed value remains available and retains the original event"),
+        Missing.IsEmpty() && Stamp.Contains(Receipt.EventId.ToString()));
     return true;
 }
 #endif

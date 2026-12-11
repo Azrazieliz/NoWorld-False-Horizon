@@ -154,10 +154,8 @@ public:
         const FOGEntityId&, const FOGContentId&, bool&, FOGEntityClassRecord&, FString&) const = 0;
     virtual bool ListEntityClasses(
         const FOGEntityId&, TArray<FOGEntityClassRecord>&, FString&) const = 0;
-    virtual bool UpsertGrandClassSeat(const FOGGrandClassSeatRecord&, FString&) = 0;
     virtual bool TryReadGrandClassSeat(
         const FOGContentId&, bool&, FOGGrandClassSeatRecord&, FString&) const = 0;
-    virtual bool DeleteGrandClassSeat(const FOGContentId&, FString&) = 0;
 
     virtual bool UpsertEntitySkill(const FOGEntitySkillRecord&, FString&) = 0;
     virtual bool ListEntitySkills(
@@ -452,4 +450,11 @@ public:
     virtual bool Checkpoint(FString&) = 0;
 
     virtual const FString& GetDatabasePath() const = 0;
+
+private:
+    // Grand seat mutations belong to the lifecycle service, which checks
+    // retained chronology and commits each changed seat with its receipt.
+    friend class FOGClassRecognitionService;
+    virtual bool UpsertGrandClassSeat(const FOGGrandClassSeatRecord&, FString&) = 0;
+    virtual bool DeleteGrandClassSeat(const FOGContentId&, FString&) = 0;
 };

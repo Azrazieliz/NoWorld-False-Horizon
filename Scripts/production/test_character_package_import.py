@@ -110,16 +110,17 @@ class CharacterPackageTests(unittest.TestCase):
         proof["asterion_export"] = {"receipt_source_id": "proof", "namespace": "fixture",
                                     "revision": "fixture-revision", "resource": "fixture:color"}
         pin = {"namespace": "fixture", "revision": "fixture-revision"}
+        metadata = {"mime": "image/png", "filename": "color.png", "sha256": source["sha256"],
+                    "size": (self.root / source["path"]).stat().st_size}
         receipt = {"schema": "noworld.asterion.intake-receipt/1",
                    "state": "candidate-needs-independent-review", "published": False, "runtime_verified": False,
                    "runtime_identity": {"native_library_sha256": "1"*64, "trust_file_sha256": "2"*64},
                    "sources": [dict(pin, sha256="3"*64, closure={"complete": True,
                                "report": dict(pin, authority="authorized-for-observation")})],
-                   "artifacts": [dict(pin, resource="fixture:color", published=False, sha256=source["sha256"],
-                                      size=(self.root / source["path"]).stat().st_size)],
+                   "artifacts": [dict(pin, resource="fixture:color", published=False, **metadata)],
                    "semantic_records": [dict(pin, record={"id": "fixture:color", "type": "native:resource",
                        "payload": {"outputRights": {"modes": ["export"], "originRevision": pin["revision"]},
-                                   "consumption": []}})]}
+                                   "consumption": [], **metadata}})]}
 
         def write_receipt():
             data = json.dumps(receipt).encode("utf-8")
@@ -134,7 +135,13 @@ class CharacterPackageTests(unittest.TestCase):
         with self.assertRaisesRegex(self.mod.ValidationError, "direct export"):
             self.validate()
         receipt["artifacts"][0]["sha256"] = source["sha256"]
-        receipt["semantic_records"][0]["record"]["payload"]["outputRights"]["modes"] = ["local"]
+        resource = receipt["semantic_records"][0]["record"]["payload"]
+        resource["mime"] = "image/jpeg"
+        write_receipt()
+        with self.assertRaisesRegex(self.mod.ValidationError, "resource descriptor"):
+            self.validate()
+        resource["mime"] = metadata["mime"]
+        resource["outputRights"]["modes"] = ["local"]
         write_receipt()
         with self.assertRaisesRegex(self.mod.ValidationError, "permit export"):
             self.validate()

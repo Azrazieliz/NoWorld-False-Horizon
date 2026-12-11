@@ -775,8 +775,9 @@ bool FOGOptionalPackageLifecycleReentryTest::RunTest(const FString&)
     FOGOptionalPackageHost* ActiveHost=nullptr;
     TSet<FOGContentId> Published;
     bool bReentryRejected=true;
+    bool bInstallRevisionChanged=false;
     C.AdmitContent=[&](const FOGContentPackageRecord& P,const FOGOptionalPackageContainer&,
-        const TArray<FOGContentId>&,FString&)
+        const TArray<FOGContentId>&,FString& Error)
     {
         if (P.PackageId==A.PackageId)
         {
@@ -785,6 +786,13 @@ bool FOGOptionalPackageLifecycleReentryTest::RunTest(const FString&)
             bReentryRejected &= !Acquired && !Nested.IsValid() && Error.Contains(TEXT("reenter"));
             if (Acquired) ActiveHost->Release(Nested,Error);
             bReentryRejected &= !ActiveHost->UnmountAll(Error) && Error.Contains(TEXT("reenter"));
+        }
+        if (P.PackageId==B.PackageId)
+        {
+            auto Replacement=P;
+            ++Replacement.Version;
+            bInstallRevisionChanged=F.Store.UpsertContentPackageRecord(Replacement,Error);
+            if (!bInstallRevisionChanged) return false;
         }
         Published.Add(P.PackageId);
         return true;
@@ -818,6 +826,17 @@ bool FOGOptionalPackageLifecycleReentryTest::RunTest(const FString&)
     TestTrue(TEXT("Final withdrawal succeeds"),Host.UnmountAll(F.Error));
     TestTrue(TEXT("Callbacks remained nonreentrant"),bReentryRejected);
     TestTrue(TEXT("No publications or mounts remain"),Published.IsEmpty() && !Host.HasMountedContainers());
+
+    const bool bAcquiredChanged=Host.Acquire(B.PackageId,Lease,F.Error);
+    TestTrue(TEXT("Fixture changed the canonical package during publication"),bInstallRevisionChanged);
+    TestFalse(TEXT("Verified old mount cannot activate a different canonical revision"),bAcquiredChanged);
+    TestFalse(TEXT("Changed package grants no consumer lease"),Lease.IsValid());
+    TestTrue(TEXT("Rejected revision withdraws the prior publication and mount"),
+        Published.IsEmpty() && !Host.HasMountedContainers() && F.Mounted.IsEmpty());
+    FOGContentPackageRecord Current;
+    if (!F.Read(B.PackageId,Current)) return false;
+    TestEqual(TEXT("Canonical replacement remains installed"),Current.Version,B.Version+1);
+    TestFalse(TEXT("Canonical replacement was not verified and remains inactive"),Current.bActivated);
     return true;
 }
 

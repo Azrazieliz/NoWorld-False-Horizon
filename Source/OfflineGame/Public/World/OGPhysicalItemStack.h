@@ -14,5 +14,6 @@ public:
     /** Called inside the consuming action's WorldStore transaction. An empty recipient consumes the units. */
     static bool Take(IOGWorldStore& Store, const FOGItemInstanceRecord& Item,
         const FOGEntityId& Recipient, int32 Units, const FOGEntityId& EventId, int64 Tick,
-        TArray<FOGEntityId>& Received, FString& Error);
+        TArray<FOGEntityId>& Received, FString& Error,
+        const TCHAR* TransferHistoryKey = TEXT("last_object_action_event"));
 };

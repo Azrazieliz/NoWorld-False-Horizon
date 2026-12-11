@@ -146,9 +146,9 @@ def stage(plan, library, trust, output, *, chunk_bytes=65536, runtime_identity=N
                 scope = route(handle)
                 identity = (*key(handle), handle["id"])
                 if identity in seen:
-                    require("type" not in handle or seen[identity] == handle["type"],
+                    require("type" not in handle or seen[identity]["type"] == handle["type"],
                             "Conflicting retained object type")
-                    return
+                    return seen[identity]
                 result = session.request({"method": "nativeQuery", "operation": "get", "kind": "objects",
                                           "id": handle["id"], **scope})
                 require(key(result) == key(handle) and result.get("complete") is True
@@ -166,8 +166,9 @@ def stage(plan, library, trust, output, *, chunk_bytes=65536, runtime_identity=N
                 for consumed in consumption:
                     require(key(consumed) in selected and "export" in consumed.get("retention", []),
                             "Consumed dependency is unpinned or denies export")
-                seen[identity] = value["type"]
+                seen[identity] = value
                 records.append({"namespace": scope["namespace"], "revision": scope["revision"], "record": value})
+                return value
 
             def export(handle):
                 scope = route(handle)
@@ -176,16 +177,22 @@ def stage(plan, library, trust, output, *, chunk_bytes=65536, runtime_identity=N
                                          "object": handle["id"], **scope})
                 require(key(proof) == key(handle) and proof.get("published") is False
                         and proof.get("outputView") is scope["outputView"] and
-                        all(proof.get(field) == handle.get(field) for field in ("resource", "mime", "size", "sha256", "filename")),
+                        all(field in proof and field in handle and proof[field] == handle[field]
+                            for field in ("resource", "mime", "size", "sha256", "filename")),
                         "Actual native export descriptor differs")
                 size, expected = proof["size"], proof["sha256"]
                 require(type(size) is int and size >= 0 and isinstance(expected, str) and
                         re.fullmatch("[0-9a-f]{64}", expected) and isinstance(proof.get("mime"), str)
                         and proof["mime"].strip(), "Invalid native resource extent/digest")
+                resource = record(handle)
+                metadata = resource["payload"]
+                require(resource["type"] == "native:resource" and type(metadata.get("size")) is int and
+                        all(field in metadata and metadata[field] == proof[field]
+                            for field in ("mime", "size", "sha256", "filename")),
+                        "Retained semantic resource descriptor differs from native export")
                 identity = (*key(handle), handle["id"])
                 if identity in exported:
                     require(exported[identity] == proof, "Conflicting retained resource descriptor")
-                    record(handle)
                     return
                 suffix = {"model/gltf-binary": ".glb", "image/png": ".png", "image/jpeg": ".jpg",
                           "audio/wav": ".wav", "audio/flac": ".flac", "video/mp4": ".mp4"}.get(proof["mime"], ".bin")
@@ -209,7 +216,6 @@ def stage(plan, library, trust, output, *, chunk_bytes=65536, runtime_identity=N
                 require(hashed.hexdigest() == expected, "Exported bytes differ from native digest")
                 artifacts.append(dict(proof, file=name))
                 exported[identity] = proof
-                record(handle)
 
             def collect(result):
                 require(isinstance(result, dict) and result.get("published") is False,

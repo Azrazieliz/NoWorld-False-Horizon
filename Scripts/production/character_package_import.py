@@ -216,6 +216,11 @@ def _validate_asterion_export(binding, provenance, source, verified):
                    (row["namespace"], row["revision"], row["record"]["id"]) == (*wanted, binding["resource"])]
         _require(len(records) == 1 and records[0]["type"] == "native:resource", "Missing exact native semantic resource")
         payload = records[0]["payload"]
+        _require(isinstance(artifact.get("mime"), str) and artifact["mime"].strip() and
+                 type(payload.get("size")) is int and
+                 all(field in artifact and field in payload and artifact[field] == payload[field]
+                     for field in ("mime", "size", "sha256", "filename")),
+                 "Asterion semantic resource descriptor differs from the direct export")
         _require("export" in payload["outputRights"]["modes"] and
                  payload["outputRights"]["originRevision"] == wanted[1], "Asterion record does not permit export")
         _require(isinstance(payload["consumption"], list), "Missing native consumption lineage")

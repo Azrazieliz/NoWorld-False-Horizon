@@ -2,6 +2,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Objects/OGObjectActionService.h"
+#include "Objects/OGObjectOfferDefinition.h"
 #include "Combat/OGCombatRewardDefinition.h"
 #include "Combat/OGCombatActionJournal.h"
 #include "Persistence/OGSQLiteWorldStore.h"
@@ -126,6 +127,83 @@ bool FOGObjectActionExchangeTest::RunTest(const FString&)
     if (!Service.PublishOffer(*F.Trade,F.Merchant,F.Ruler,1,0,-1,OfferRequest,1,F.Error) ||
         !Service.Preview(*F.Trade,Context,1,Review,F.Error)) return false;
     TestFalse(TEXT("Publication retry does not reopen exhausted offer"),Review.bCanApply);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGMerchantRestockPhysicalUnitsTest,
+    "OfflineGame.Objects.MerchantRestock.PhysicalUnitCapacityAndConservation",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGMerchantRestockPhysicalUnitsTest::RunTest(const FString&)
+{
+    FObjectActionFixture F; if (!F.Open()) return false;
+    const auto Supplier=FOGEntityId::NewId();
+    FOGEntityId Supply;
+    if (!F.Store.UpsertEntity(Supplier,TEXT("npc"),0,TEXT("{}"),F.Error) ||
+        !FOGInventoryEquipmentService(F.Store).CreateItem(Supplier,F.Product->DefinitionId,
+            FOGContentId(),FOGContentId(),0,Supply,F.Error)) return false;
+    auto StoreStack=[&](const FOGEntityId& Owner,const FOGEntityId& Id,int64 Amount,FOGContainerContentRecord& Placement)
+    {
+        FOGInventoryContainerRecord Container;
+        Container.ContainerId=FOGEntityId::NewId();
+        Container.OwnerEntityId=Owner;
+        Container.ContainerTypeId=ObjectTestId(TEXT("box"));
+        Placement.ContainerId=Container.ContainerId;
+        Placement.ItemId=Id;
+        Placement.Amount=Amount;
+        return F.Store.UpsertInventoryContainer(Container,0,F.Error) &&
+            F.Store.UpsertContainerContent(Placement,F.Error);
+    };
+    FOGContainerContentRecord MerchantStack, SupplierStack;
+    if (!StoreStack(F.Merchant,F.Stock,3,MerchantStack)) return false;
+    FOGLogisticsRouteRecord Route;
+    Route.RouteId=FOGEntityId::NewId();
+    Route.OwnerEntityId=Supplier;
+    Route.OriginLocationId=Supplier;
+    Route.DestinationLocationId=F.Merchant;
+    Route.TransportCapabilityId=ObjectTestId(TEXT("road"));
+    Route.Capacity=FOGLargeNumber(1,0);
+    if (!F.Store.UpsertLogisticsRoute(Route,0,F.Error)) return false;
+
+    auto* Profile=NewObject<UOGObjectOfferDefinition>(GetTransientPackage());
+    Profile->DefinitionId=ObjectTestId(TEXT("offers"));
+    Profile->OriginalSourceReference=TEXT("isolated restock fixture");
+    auto& Offer=Profile->Offers.AddDefaulted_GetRef();
+    Offer.ActionId=F.Trade->DefinitionId;
+    Offer.PublicationId=ObjectTestId(TEXT("allocation"));
+    Offer.RemainingUses=-1;
+    auto& Rule=Profile->RestockRules.AddDefaulted_GetRef();
+    Rule.RestockId=ObjectTestId(TEXT("restock"));
+    Rule.OfferActionId=Offer.ActionId;
+    Rule.SupplierId=Supplier;
+    Rule.SupplierKind=TEXT("npc");
+    Rule.RouteId=Route.RouteId;
+    Rule.ObjectId=F.Product->DefinitionId;
+    Rule.MaximumOnHand=3;
+    Rule.MaximumPerDelivery=3;
+    Rule.DeliveryIntervalTicks=2;
+    Rule.RouteLoadPerItem=FOGLargeNumber(1,0);
+    FOGObjectActionService Service(F.Store);
+    TArray<FOGItemInstanceRecord> Stock;
+    if (!TestTrue(TEXT("A full merchant stack does not try to restock"),Service.RestockOffers(*Profile,F.Merchant,1,F.Error)) ||
+        !F.Store.ListItemInstancesByOwner(F.Merchant,Stock,F.Error)) return false;
+    if (!TestEqual(TEXT("Three units in one merchant row already meet the target"),Stock.Num(),1)) return false;
+
+    MerchantStack.Amount=1;
+    if (!F.Store.UpsertContainerContent(MerchantStack,F.Error) ||
+        !StoreStack(Supplier,Supply,5,SupplierStack) ||
+        !TestTrue(TEXT("Restock from a supplier stack through the live route"),Service.RestockOffers(*Profile,F.Merchant,2,F.Error)) ||
+        !F.Store.ListItemInstancesByOwner(F.Merchant,Stock,F.Error)) return false;
+    if (!TestEqual(TEXT("The route has capacity for just one transferred unit"),Stock.Num(),2)) return false;
+    const auto* Delivered=Stock.FindByPredicate([&](const auto& Item){return Item.ItemId!=F.Stock;});
+    if (!TestNotNull(TEXT("The merchant receives a real split item"),Delivered)) return false;
+    TestTrue(TEXT("The split unit retains delivery and source provenance"),
+        Delivered->HistoryStateJson.Contains(TEXT("last_merchant_delivery")) &&
+        Delivered->HistoryStateJson.Contains(Supply.ToString()));
+    TArray<FOGContainerContentRecord> Remaining;
+    if (!F.Store.ListContainerPlacementsForItem(Supply,Remaining,F.Error) || Remaining.Num()!=1) return false;
+    TestEqual(TEXT("The supplier retains exactly four units"),Remaining[0].Amount,int64(4));
+    if (!Service.RestockOffers(*Profile,F.Merchant,2,F.Error) ||
+        !F.Store.ListItemInstancesByOwner(F.Merchant,Stock,F.Error)) return false;
+    TestEqual(TEXT("Retry does not move more stock"),Stock.Num(),2);
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGObjectActionExchangeDefinitionTest,

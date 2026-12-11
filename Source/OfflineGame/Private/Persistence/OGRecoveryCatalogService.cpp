@@ -386,6 +386,14 @@ bool FOGRecoveryCatalogService::ExportWorldBackup(
         return false;
     }
 
+    FString ApplicationReport;
+    if (!Store.RunApplicationValidation(ApplicationReport, OutError))
+    {
+        OutError = FString::Printf(TEXT("Canonical World is not valid for export: %s"), *OutError);
+        Store.Close();
+        return false;
+    }
+
     if (!Store.BackupTo(
             DestinationBackupPath,
             OutError))
@@ -394,6 +402,18 @@ bool FOGRecoveryCatalogService::ExportWorldBackup(
         return false;
     }
     Store.Close();
+
+    // Validate the actual recovery image, not just its hash. Checkpoint before
+    // hashing so the catalog matches the self-contained file exported by SAF.
+    FOGSQLiteWorldStore VerificationStore;
+    if (!VerificationStore.Open(DestinationBackupPath, OutError) ||
+        !VerificationStore.RunApplicationValidation(ApplicationReport, OutError) ||
+        !VerificationStore.Checkpoint(OutError))
+    {
+        OutError = FString::Printf(TEXT("Manual export recovery image was not validated: %s"), *OutError);
+        return false;
+    }
+    VerificationStore.Close();
 
     const FString Hash =
         HashFile(DestinationBackupPath);

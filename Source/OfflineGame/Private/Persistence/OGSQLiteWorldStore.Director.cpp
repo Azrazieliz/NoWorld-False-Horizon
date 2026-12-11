@@ -550,16 +550,26 @@ bool FOGSQLiteWorldStore::UpsertContentUnlockState(
     const char* Sql =
         "INSERT INTO content_unlock_state("
         "content_id, state, eligible_world_tick, released_world_tick, state_json"
-        ") VALUES(?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5 WHERE "
+        "(?2 = 'sealed' AND ?3 IS NULL AND ?4 IS NULL) OR "
+        "(?2 = 'eligible' AND typeof(?3) = 'integer' AND ?3 >= 0 AND ?4 IS NULL) OR "
+        "(?2 = 'released' AND typeof(?3) = 'integer' AND typeof(?4) = 'integer' "
+        "AND ?3 >= 0 AND ?4 >= ?3 "
+        "AND EXISTS(SELECT 1 FROM content_unlock_state AS prior WHERE prior.content_id = ?1 "
+        "AND lower(prior.state) IN ('eligible','released'))) "
         "ON CONFLICT(content_id) DO UPDATE SET "
         "state = excluded.state, "
         "eligible_world_tick = COALESCE(content_unlock_state.eligible_world_tick, excluded.eligible_world_tick), "
         "released_world_tick = COALESCE(content_unlock_state.released_world_tick, excluded.released_world_tick), "
         "state_json = excluded.state_json "
-        "WHERE COALESCE(content_unlock_state.eligible_world_tick, excluded.eligible_world_tick) IS NULL "
-        "OR COALESCE(content_unlock_state.released_world_tick, excluded.released_world_tick) IS NULL "
-        "OR COALESCE(content_unlock_state.eligible_world_tick, excluded.eligible_world_tick) "
-        "<= COALESCE(content_unlock_state.released_world_tick, excluded.released_world_tick);";
+        "WHERE (lower(content_unlock_state.state) = excluded.state "
+        "OR (lower(content_unlock_state.state) = 'sealed' AND excluded.state = 'eligible') "
+        "OR (lower(content_unlock_state.state) = 'eligible' AND excluded.state = 'released')) "
+        "AND (content_unlock_state.eligible_world_tick IS NULL "
+        "OR content_unlock_state.eligible_world_tick IS excluded.eligible_world_tick) "
+        "AND (lower(content_unlock_state.state) != 'released' OR content_unlock_state.released_world_tick IS NOT NULL) "
+        "AND (content_unlock_state.released_world_tick IS NULL "
+        "OR content_unlock_state.released_world_tick IS excluded.released_world_tick);";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -581,7 +591,7 @@ bool FOGSQLiteWorldStore::UpsertContentUnlockState(
         BindDirectorText(
             Statement,
             2,
-            Unlock.State.ToString()) &&
+            Unlock.State.ToString().ToLower()) &&
         BindOptionalDirectorTick(
             Statement,
             3,
@@ -605,7 +615,7 @@ bool FOGSQLiteWorldStore::UpsertContentUnlockState(
     if (!bUpdated)
     {
         OutError =
-            bSucceeded ? TEXT("Content eligibility cannot postdate its first release.") :
+            bSucceeded ? TEXT("Content unlock transition or first eligibility/release evidence is invalid.") :
                 LastError(TEXT("Upsert content unlock state"));
     }
 

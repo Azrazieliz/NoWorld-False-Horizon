@@ -172,5 +172,8 @@ public:
         FOGWorldDirectorScheduleRecord& OutSchedule, FString& OutError);
 
 private:
+    bool ExecuteInternal(FOGFoundationStrategicContext& Context,
+        const FOGFoundationStrategicCommand& Command, FOGFoundationStrategicCommandResult& OutResult,
+        FString& OutError, bool bValidatedStrategicDeadline);
     IOGWorldStore& Store;
 };

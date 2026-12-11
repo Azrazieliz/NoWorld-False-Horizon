@@ -1,6 +1,7 @@
 #include "Combat/OGCanonicalCombatOperations.h"
 #include "Combat/OGTurnBattle.h"
 #include "Math/OGCheckedCombatClock.h"
+#include "Math/OGStackedEffectArithmetic.h"
 #include "Random/OGDeterministicRng.h"
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
@@ -13,8 +14,6 @@ bool Times(const FOGLargeNumber& Value,int32 Count,FOGLargeNumber& Out,FString& 
     if (Count>=0 && FOGLargeNumber::TryMultiplyByInt64Exact(Value,Count,Out)) return true;
     Error=TEXT("Exact stacked effect amount cannot be represented."); return false;
 }
-int32 ClampedInt(int64 Value)
-{ return static_cast<int32>(FMath::Clamp<int64>(Value,0,MAX_int32)); }
 FOGEntityId EffectInstanceId(const FOGEntityId& Battle,const FOGEntityId& Action,const FOGEntityId& Target,int32 Index)
 {
     const FString Key=Battle.ToString()+TEXT("|effect|")+Action.ToString()+TEXT("|")+Target.ToString()+FString::FromInt(Index);
@@ -51,7 +50,7 @@ FOGCombatStats FOGTurnBattle::GetNativeEffectiveStats(const FOGEntityId& UnitId)
     }
     for (const auto& Pair:Contributions)
     {
-        const int32 Multiplier=ClampedInt(10000+Pair.Value.Multiplier);
+        const int64 Multiplier=FMath::Max<int64>(0,10000+Pair.Value.Multiplier);
         const auto Large=[&](const FOGLargeNumber& Base)
         {
             const auto V=FOGLargeNumber::Add(FOGLargeNumber::ScaleByBasisPoints(Base,Multiplier),
@@ -59,7 +58,7 @@ FOGCombatStats FOGTurnBattle::GetNativeEffectiveStats(const FOGEntityId& UnitId)
             return V.GetSign()<0?FOGLargeNumber():V;
         };
         const auto Integer=[&](int32 Base)
-        { return ClampedInt(static_cast<int64>(Base)*Multiplier/10000+Pair.Value.Flat); };
+        { return OGStackedEffectArithmetic::ProjectRate(Base,Multiplier,Pair.Value.Flat); };
         switch (Pair.Key)
         {
         case EOGNativeEffectStat::Attack: Result.Attack=Large(Result.Attack); break;
@@ -221,7 +220,7 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
     }
     if (New)
     {
-        if (Target->NativeEffects.Num()>=4096) { Error=TEXT("Native effect instance capacity exceeded; action rolled back."); return false; }
+        if (Target->NativeEffects.Num()>=OGStackedEffectArithmetic::MaximumInstancesPerTarget) { Error=TEXT("Native effect instance capacity exceeded; action rolled back."); return false; }
         Target->NativeEffects.Add(I);
     }
     else *Existing=I;

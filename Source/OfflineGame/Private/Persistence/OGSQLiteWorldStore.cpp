@@ -8,6 +8,7 @@
 #include "Serialization/JsonSerializer.h"
 #include "sqlite/sqlite3.h"
 #include "Persistence/OGSQLiteExactInteger.h"
+#include "Persistence/OGSQLiteMigrationLedger.h"
 
 namespace
 {
@@ -860,8 +861,8 @@ int32 FOGSQLiteWorldStore::GetSchemaVersion(FString& OutError) const
     }
 
     sqlite3_stmt* Statement = nullptr;
-    const char* Sql = "SELECT COALESCE(MAX(version), 0) FROM schema_migrations;";
-    if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
+    if (sqlite3_prepare_v2(Database, OGSQLiteMigrationLedger::ReadSql,
+            -1, &Statement, nullptr) != SQLITE_OK)
     {
         OutError = LastError(TEXT("Prepare schema version query"));
         return INDEX_NONE;
@@ -870,7 +871,10 @@ int32 FOGSQLiteWorldStore::GetSchemaVersion(FString& OutError) const
     int32 Version = INDEX_NONE;
     if (sqlite3_step(Statement) == SQLITE_ROW)
     {
-        Version = sqlite3_column_int(Statement, 0);
+        if (!OGSQLiteMigrationLedger::TryReadVersion(Statement, Version))
+        {
+            OutError = TEXT("World migration ledger must contain contiguous exact integer versions starting at 1.");
+        }
     }
     else
     {
@@ -1077,6 +1081,13 @@ bool FOGSQLiteWorldStore::ApplyMigrations(FString& OutError)
     int32 CurrentVersion = GetSchemaVersion(OutError);
     if (CurrentVersion == INDEX_NONE)
     {
+        return false;
+    }
+    if (CurrentVersion > LatestSchemaVersion())
+    {
+        OutError = FString::Printf(
+            TEXT("World schema %d is newer than this build supports (%d)."),
+            CurrentVersion, LatestSchemaVersion());
         return false;
     }
 
@@ -1691,13 +1702,38 @@ bool FOGSQLiteWorldStore::BackupTo(const FString& AbsoluteBackupPath, FString& O
         return false;
     }
 
-    const FString ParentDirectory = FPaths::GetPath(AbsoluteBackupPath);
-    if (!ParentDirectory.IsEmpty())
+    if (bTransactionActive || !sqlite3_get_autocommit(Database))
     {
-        IFileManager::Get().MakeDirectory(*ParentDirectory, true);
+        OutError = TEXT("Cannot back up an active world-store write transaction.");
+        return false;
     }
 
-    IFileManager::Get().Delete(*AbsoluteBackupPath, false, true, true);
+    if (AbsoluteBackupPath.IsEmpty())
+    {
+        OutError = TEXT("World backup path is empty.");
+        return false;
+    }
+    for (const TCHAR* Suffix : {TEXT(""), TEXT("-wal"), TEXT("-shm"), TEXT("-journal")})
+    {
+        if (FPaths::IsSamePath(AbsoluteBackupPath, DatabasePath + Suffix))
+        {
+            OutError = TEXT("World backup path overlaps the canonical database or a SQLite sidecar.");
+            return false;
+        }
+    }
+
+    const FString ParentDirectory = FPaths::GetPath(AbsoluteBackupPath);
+    IFileManager& Files = IFileManager::Get();
+    if (!ParentDirectory.IsEmpty() &&
+        !Files.MakeDirectory(*ParentDirectory, true) &&
+        !Files.DirectoryExists(*ParentDirectory))
+    {
+        OutError = TEXT("Could not create world backup directory.");
+        return false;
+    }
+
+    // SQLite owns the destination write transaction. Never unlink the previous
+    // recovery image first; an unsuccessful copy must not erase it.
 
     sqlite3* BackupDatabase = nullptr;
     FTCHARToUTF8 BackupPathUtf8(*AbsoluteBackupPath);
@@ -1726,7 +1762,7 @@ bool FOGSQLiteWorldStore::BackupTo(const FString& AbsoluteBackupPath, FString& O
     const int32 StepResult = sqlite3_backup_step(Backup, -1);
     const int32 FinishResult = sqlite3_backup_finish(Backup);
     const bool bSucceeded =
-        (StepResult == SQLITE_DONE || StepResult == SQLITE_OK) &&
+        StepResult == SQLITE_DONE &&
         FinishResult == SQLITE_OK;
 
     if (!bSucceeded)
@@ -1850,7 +1886,26 @@ bool FOGSQLiteWorldStore::RunIntegrityCheck(FString& OutReport, FString& OutErro
 
 bool FOGSQLiteWorldStore::Checkpoint(FString& OutError)
 {
-    return ExecuteSql(TEXT("PRAGMA wal_checkpoint(TRUNCATE);"), OutError);
+    OutError.Reset();
+    if (!Database || bTransactionActive || !sqlite3_get_autocommit(Database))
+    {
+        OutError = TEXT("World checkpoint requires an open store outside a write transaction.");
+        return false;
+    }
+
+    // The SQL pragma can return SQLITE_OK with a result row saying it was
+    // blocked. Call the C API so a failed TRUNCATE cannot be reported as safe.
+    const int32 Result = sqlite3_wal_checkpoint_v2(
+        Database, "main", SQLITE_CHECKPOINT_TRUNCATE, nullptr, nullptr);
+    if (Result != SQLITE_OK)
+    {
+        OutError = FString::Printf(
+            TEXT("World WAL checkpoint failed (%d): %s."),
+            Result, *LastError(TEXT("Checkpoint main database")));
+        return false;
+    }
+
+    return true;
 }
 
 FString FOGSQLiteWorldStore::LastError(const TCHAR* Context) const

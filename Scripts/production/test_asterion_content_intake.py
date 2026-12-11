@@ -36,7 +36,9 @@ class FakeLibrary:
                         report=dict(pin, authority="authorized-for-observation"))
         if method == "derivativeInvoke":
             handle = dict(pin, id="root:out", resource="root:out", mime="image/png", size=len(self.raw),
-                          sha256=self.sha, outputView=False)
+                          sha256=self.sha, filename="native.png", outputView=False)
+            if self.flaw == "filename-absent":
+                del handle["filename"]
             if self.flaw == "stale":
                 pin["revision"] = "r2"
             objects = [dict(self.pin, id="root:out", object="root:out", type="native:resource", outputView=False)]
@@ -61,13 +63,17 @@ class FakeLibrary:
             if self.flaw == "denied":
                 raise ValueError("Native export denied")
             return dict(pin, resource="root:out", mime="image/png", size=len(self.raw),
-                        sha256=self.sha, published=False, outputView=self.flaw == "wrong-view")
+                        sha256=self.sha, published=False, outputView=self.flaw == "wrong-view",
+                        **({} if self.flaw == "filename-absent" else {"filename": "native.png"}))
         if method == "nativeQuery":
             rights = {"modes": ["local"] if self.flaw == "rights" else ["local", "export"], "originRevision": "r1"}
             consumption = [] if self.flaw != "unbound" else [{"namespace": "unknown", "revision": "r3", "retention": ["export"]}]
+            metadata = ({"mime": "image/png", "size": len(self.raw),
+                         "sha256": "0"*64 if self.flaw == "record-descriptor" else self.sha,
+                         "filename": "native.png"} if q["id"] == "root:out" else {})
             return dict(pin, complete=True, records=[{"id": q["id"],
                 "type": "native:resource" if q["id"] == "root:out" else "native:concept",
-                "payload": {"outputRights": rights, "consumption": consumption}}])
+                "payload": {"outputRights": rights, "consumption": consumption, **metadata}}])
         if method == "nativeResourceRead":
             raw = self.raw if self.flaw != "corrupt" else b"x" * len(self.raw)
             if self.flaw == "mutation":
@@ -130,6 +136,16 @@ class IntakeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.run_stage(flaw)
                 self.assertFalse(self.out.exists())
+
+    def test_export_requires_agreement_with_retained_resource(self):
+        with self.assertRaisesRegex(ValueError, "descriptor"):
+            self.run_stage("record-descriptor")
+        self.assertFalse(self.out.exists())
+
+    def test_export_requires_complete_descriptor(self):
+        with self.assertRaisesRegex(ValueError, "descriptor"):
+            self.run_stage("filename-absent")
+        self.assertFalse(self.out.exists())
 
     def test_no_overwrite_and_pre_execution_digest(self):
         self.out.mkdir()
