@@ -376,6 +376,8 @@ bool FOGFoundationStrategicRuntime::ExecuteInternal(FOGFoundationStrategicContex
     }
     case EOGFoundationStrategicAction::FuseCores:
     {
+        if (!Context.bDiagnostic)
+            return Fail(Error, TEXT("Production Core fusion requires an outcome from an installed Concept Synthesis rule."));
         FOGDomainCoreRecord A, B; bool bA = false, bB = false;
         if (!Store.TryReadDomainCore(C.Fusion.AbsorberCoreId, bA, A, Error) ||
             !Store.TryReadDomainCore(C.Fusion.AbsorbedCoreId, bB, B, Error)) return false;

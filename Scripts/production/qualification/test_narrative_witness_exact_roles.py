@@ -15,7 +15,9 @@ class NarrativeWitnessExactRoles(unittest.TestCase):
 
     def test_retained_typed_receipt_cannot_be_substituted_for_reverse_roles(self):
         src = (ROOT / "OGNarrativeKnowledge.cpp").read_text(encoding="utf-8")
-        for marker in ('Witnessed->HasField(TEXT("witness_id")) || Witnessed->HasField(TEXT("counterpart_id"))',
+        self.assertIn('Schema == NarrativeCommandReceiptSchema || Witnessed->HasField(TEXT("witness_id")) || Witnessed->HasField(TEXT("counterpart_id"))', " ".join(src.split()))
+        for marker in ('Witnessed->TryGetStringField(TEXT("witness_id"),SourceWitness) &&',
+                       'Witnessed->TryGetStringField(TEXT("counterpart_id"),SourceCounterpart) &&',
                        "SourceWitness == Witness.ToString()", "SourceCounterpart == Counterpart.ToString()",
                        "!bRolesMatch"):
             self.assertIn(marker, src)

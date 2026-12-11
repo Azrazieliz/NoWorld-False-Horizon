@@ -225,6 +225,14 @@ bool FOGRecoveryCatalogExactMutationTest::RunTest(const FString&)
     if (!FOGRecoveryCatalogService::LoadEntries(CatalogPath,Entries,Error)) return false;
     TestTrue(TEXT("Update only changes the exact-case historical backup"),
         Entries.Num()==2 && Entries[0].BackupPathOrUri==TEXT("updated.db") && Entries[1].BackupPathOrUri==TEXT("other.db"));
+    FOGBackupCatalogEntry Rebound = Update;
+    Rebound.BackupPathOrUri = TEXT("different.db");
+    Rebound.ContentHash = TEXT("different-hash");
+    TestFalse(TEXT("A digest-bound ID cannot name different bytes or path"),
+        FOGRecoveryCatalogService::AddOrUpdateEntry(CatalogPath,Rebound,Error));
+    Update.ValidationState = TEXT("validated");
+    TestTrue(TEXT("Qualification can advance without relabeling the artifact"),
+        FOGRecoveryCatalogService::AddOrUpdateEntry(CatalogPath,Update,Error));
     if (!FOGRecoveryCatalogService::RemoveEntriesByBackupIds(CatalogPath,{TEXT("Legacy-ID")},Error) ||
         !FOGRecoveryCatalogService::LoadEntries(CatalogPath,Entries,Error)) return false;
     TestTrue(TEXT("Pruning preserves the distinct lowercase artifact"),

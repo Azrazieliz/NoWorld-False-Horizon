@@ -114,42 +114,65 @@ bool IsCanonicalProtagonist(IOGWorldStore& Store,const FOGEntityId& Entity,FStri
     return false;
 }
 
-// Both ordinary higher-order acquisitions require Current Rarity MR. An
-// authored development receipt can prove that the *current* MR was not true
-// at the caller's earlier tick. Do not invent a promotion for older saves
-// or directly obtained MR copies without a retained transition receipt.
+// Direct MR draws are dated by canonical copy acquisition. For continuing
+// copies, only an exact retained development/Grand promotion can refute
+// earlier Current MR. Do not invent dates for old records without proof.
 bool CheckAuthoredMRChronology(IOGWorldStore& Store, const FOGCharacterManifestationRecord& Copy,
     int64 Tick, FString& Error)
 {
-    const FName AppliedDevelopment(TEXT("character.development_applied"));
-    FOGWorldEventCursor Before;
-    for (;;)
+    const FName Grand(TEXT("character.grand_convergence"));
+    const FName Types[]={FName(TEXT("character.development_applied")),Grand};
+    for (const FName Type:Types)
     {
-        TArray<FOGWorldEvent> Events;
-        FOGWorldEventCursor Next;
-        if (!Store.ListWorldEventsPage(Copy.ManifestationId, AppliedDevelopment, false, 128,
-                Before, Events, Next, Error)) return false;
-        for (const FOGWorldEvent& Event : Events)
+        if (Type==Grand && Copy.LifecycleState!=TEXT("grand")) continue;
+        FOGWorldEventCursor Before;
+        for (;;)
         {
-            if (Event.WorldTick <= Tick) return true;
-            if (Event.PrimaryEntity != Copy.ManifestationId) continue;
-            TSharedPtr<FJsonObject> Payload;
-            FString Owner, Previous, Result;
-            if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Payload) && Payload &&
-                Payload->TryGetStringField(TEXT("ruler_id"),Owner) && Owner == Copy.OwningRulerId.ToString() &&
-                Payload->TryGetStringField(TEXT("previous_rarity"),Previous) && !Previous.IsEmpty() &&
-                FName(*Previous) != TEXT("MR") &&
-                Payload->TryGetStringField(TEXT("result_rarity"),Result) && FName(*Result) == TEXT("MR"))
+            TArray<FOGWorldEvent> Events;
+            FOGWorldEventCursor Next;
+            if (!Store.ListWorldEventsPage(Copy.ManifestationId,Type,false,128,Before,Events,Next,Error)) return false;
+            bool ReachedTick=false;
+            for (const FOGWorldEvent& Event : Events)
             {
-                Error = TEXT("Higher-order acquisition cannot precede the committed promotion to Current Rarity MR.");
+                if (Event.WorldTick <= Tick) { ReachedTick=true; break; }
+                if (Event.PrimaryEntity != Copy.ManifestationId) continue;
+                TSharedPtr<FJsonObject> Payload;
+                FString Owner, Previous, Result;
+                if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Payload) || !Payload ||
+                    !Payload->TryGetStringField(TEXT("ruler_id"),Owner) || Owner!=Copy.OwningRulerId.ToString() ||
+                    !Payload->TryGetStringField(TEXT("previous_rarity"),Previous) || Previous.IsEmpty() ||
+                    FName(*Previous)==TEXT("MR") ||
+                    !Payload->TryGetStringField(TEXT("result_rarity"),Result) || FName(*Result)!=TEXT("MR"))
+                    continue;
+
+                if (Type==Grand)
+                {
+                    FString Root,Rule;
+                    FGuid RootId;
+                    if (!Payload->TryGetStringField(TEXT("convergence_id"),Root) ||
+                        !FGuid::Parse(Root,RootId) || !RootId.IsValid() ||
+                        !Payload->TryGetStringField(TEXT("rule"),Rule) || !FOGContentId(Rule).IsValid() ||
+                        !Event.RelatedEntities.Contains(Copy.OwningRulerId) ||
+                        !Event.RelatedEntities.Contains(FOGEntityId(RootId)))
+                    { Error=TEXT("Grand MR promotion history has inconsistent canonical provenance."); return false; }
+                    TArray<FOGCharacterConvergenceRecord> History;
+                    if (!Store.ListCharacterConvergencesByIdentity(Copy.IdentityId,History,Error)) return false;
+                    if (!History.ContainsByPredicate([&](const auto& Row)
+                        { return Row.ConvergenceId==FOGEntityId(RootId) &&
+                            Row.ResultManifestationId==Copy.ManifestationId &&
+                            Row.RuleId==FOGContentId(Rule) && Row.WorldTick==Event.WorldTick; }))
+                    { Error=TEXT("Grand MR promotion history has no matching Convergence root."); return false; }
+                }
+                Error=TEXT("Higher-order acquisition cannot precede the committed promotion to Current Rarity MR.");
                 return false;
             }
+            if (ReachedTick || !Next.EventId.IsValid()) break;
+            if (Next.EventId == Before.EventId)
+            { Error = TEXT("Current Rarity evidence pagination failed to advance."); return false; }
+            Before = Next;
         }
-        if (!Next.EventId.IsValid()) return true;
-        if (Next.EventId == Before.EventId)
-        { Error = TEXT("Current Rarity evidence pagination failed to advance."); return false; }
-        Before = Next;
     }
+    return true;
 }
 
 // This is the persistence boundary for an already qualified breakthrough.

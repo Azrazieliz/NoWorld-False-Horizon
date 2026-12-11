@@ -301,9 +301,16 @@ def validate_plan(path, mode='fixture', *, return_plan=False):
                                       digest(registry_file),registry_file.stat().st_size,input_receipt)
         else: require(p.get('fixture') is True,'fixture mode cannot validate a real package as fixture')
         descriptors=read_pinned_json(safe_file(root,p['definitions']),p.get('definitions_sha256'),'definition descriptor hash mismatch')
-        require(set(bundles)=={b.get('asset') for b in array(descriptors.get('bundles'),'bundle descriptors')},'bundle descriptor coverage mismatch')
+        bundle_rows=[obj(row,'bundle descriptor') for row in array(descriptors.get('bundles'),'bundle descriptors')]
+        descriptor_paths=[]
+        for row in bundle_rows:
+            asset=row.get('asset')
+            require(isinstance(asset,str),'invalid bundle descriptor asset')
+            object_package(asset)
+            descriptor_paths.append(asset)
+        require(set(bundles)==set(no_dupes(descriptor_paths,'bundle descriptor asset')),'bundle descriptor coverage mismatch')
         refs=native_refs[pid]=set()
-        for b in descriptors['bundles']:
+        for b in bundle_rows:
             bid=b.get('bundle_id');require(cid(bid) and integer(b.get('version')) and bid not in b_versions,'invalid/colliding bundle ID')
             b_versions[bid]=b['version'];b_owner[bid]=pid;b_edges[bid]=edge_list(b.get('dependencies',[]),'bundle_id',lambda r:r.get('bundle_id') if cid(r.get('bundle_id')) else None,'bundle')
             for d in array(b.get('assets'),'definition assets'):

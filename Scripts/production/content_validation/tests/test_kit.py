@@ -23,6 +23,12 @@ class FixtureTest(unittest.TestCase):
         for p in self.root.glob('*.json'):
             if p.name not in ('base_inventory.json','world_seed_spec.json'):
                 with self.subTest(p=p.name):self.assertEqual(validate_plan(p)['status'],'OFFLINE_FIXTURE_PREFLIGHT_PASS')
+    def test_one_native_bundle_asset_cannot_claim_two_bundle_identities(self):
+        index=next(i for i,row in enumerate(self.plan['packages']) if row['package_id']==CHAR)
+        self.change_file(index,'definitions',lambda row:row['bundles'].append(
+            {'asset':row['bundles'][0]['asset'],'bundle_id':'kit:bundle.phantom','version':1,'dependencies':[],'assets':[]}))
+        self.reject('duplicate bundle descriptor asset')
+
     def test_provenance_matches_exact_published_definition_without_forcing_world_registry(self):
         index=next(i for i,row in enumerate(self.plan['packages']) if row['package_id']==CHAR)
         self.change_file(index,'provenance',

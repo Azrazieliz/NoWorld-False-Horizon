@@ -1629,7 +1629,7 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
         FOGKnowledgeFactRecord Previous;
         FOGContentId OldValue;
         bool bAlreadyKnown=false;
-        if (!ReadWitnessedFact(Store,C.SubjectId,Counterpart,Fact.FactId,Tick,bAlreadyKnown,OldValue,Previous,Error))
+        if (!ReadWitnessedFact(Store,C.SubjectId,Counterpart,Fact.FactId,Tick,bAlreadyKnown,OldValue,Previous,Error,EWitnessFactAccess::CheckWrite))
             return false;
         if (bAlreadyKnown && OldValue == Fact.ValueId) continue;
         ChangedWitnessedFacts.Add(Fact);

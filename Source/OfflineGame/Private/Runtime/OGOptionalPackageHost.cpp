@@ -264,6 +264,18 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
     if (!Store.TryGetCanonicalReadStamp(AfterCallbacks) || AfterCallbacks!=VerifiedSource)
     { Error=TEXT("Canonical state changed during optional package verification and publication."); return Rollback(); }
     if (!Store.BeginTransaction(Error)) { return Rollback(); }
+    FOGCanonicalReadStamp LockedSource;
+    if (!Store.TryGetActiveTransactionReadStamp(LockedSource) ||
+        LockedSource.DatabaseEpoch!=VerifiedSource.DatabaseEpoch ||
+        LockedSource.DataVersion!=VerifiedSource.DataVersion ||
+        LockedSource.LocalChanges!=VerifiedSource.LocalChanges)
+    {
+        Error=TEXT("Canonical state changed before optional package activation acquired its write lock.");
+        FString RollbackError;
+        Store.RollbackTransaction(RollbackError);
+        if (!RollbackError.IsEmpty()) Error+=TEXT(" Store rollback: ")+RollbackError;
+        return Rollback();
+    }
     FOGPackageManagerService Manager(Store);
     for (const auto& Record : Ordered)
     {

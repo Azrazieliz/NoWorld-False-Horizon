@@ -321,6 +321,33 @@ bool ReadCanonicalEncounterOpening(IOGWorldStore& Store,const FOGEntityId& Ruler
     return true;
 }
 }
+bool UOGGameCoreSubsystem::VerifyAuthoredPhaseSponsorFrontier(const FAuthoredPhaseRequest& Request,FString& Error) const
+{
+    if (!WorldStore || !WorldStore->IsWriteTransactionActive() || !ActiveCombatRulerId.IsValid())
+    { Error=TEXT("Authored phase sponsorship requires the canonical write frontier."); return false; }
+    bool Found=false;
+    FName Kind;
+    FString Json;
+    int64 Revision=0;
+    if (!WorldStore->TryReadEntity(FOGCombatActionJournal::EncounterRecoveryRecordId(ActiveCombatRulerId),
+        Found,Kind,Json,Revision,Error)) return false;
+    TSharedPtr<FJsonObject> Record;
+    FString Schema,State;
+    FOGEntityId Owner,Battle,Receipt;
+    // Both supported and provider-required live encounters have the same
+    // canonical frontier record. A stale local subsystem cannot claim or
+    // commit a phase over a newer encounter receipt, even with its old image.
+    if (!Found || Kind!=TEXT("native_encounter_recovery") ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Record) || !Record ||
+        !Record->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.native_encounter_recovery.v1") ||
+        !Record->TryGetStringField(TEXT("state"),State) || (State!=TEXT("available") && State!=TEXT("provider_required")) ||
+        !ReadEncounterRecoveryId(*Record,TEXT("ruler_id"),Owner) || Owner!=ActiveCombatRulerId ||
+        !ReadEncounterRecoveryId(*Record,TEXT("battle_id"),Battle) || Battle!=Request.Battle ||
+        !ReadEncounterRecoveryId(*Record,TEXT("receipt_id"),Receipt) || Receipt!=Request.Receipt)
+    { Error=TEXT("Canonical encounter advanced past the authored phase sponsor."); return false; }
+    return true;
+}
+
 bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate,const FOGEntityId& Ruler,
     const FOGWorldEvent& Receipt,const FOGResolvedCombatAction* Root,bool Opening,FString& Error,
     const TArray<TUniquePtr<FOGDefinitionConsumerLease>>* OpeningConsumers)

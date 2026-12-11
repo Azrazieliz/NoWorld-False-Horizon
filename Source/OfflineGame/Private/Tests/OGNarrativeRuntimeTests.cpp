@@ -600,6 +600,12 @@ bool FOGNarrativeKnowledgeReceiptTest::RunTest(const FString&)
     if (!TestTrue(TEXT("A real causal receipt is eligible"),
         ReadWitnessedFact(F.Store,Witness,Ruler,Id,5,Found,Resolved,Fact,Error))) return false;
     TestTrue(TEXT("The actual witnessed value is read"),Found && Resolved==Value);
+    FOGKnowledgeFactRecord AsOf;
+    TestTrue(TEXT("A later witnessed fact is unavailable, rather than a failure, in earlier conditions"),
+        ReadWitnessedFact(F.Store,Witness,Ruler,Id,4,Found,Resolved,AsOf,Error) &&
+        !Found && !Resolved.IsValid() && !AsOf.SourceEventId.IsValid());
+    TestFalse(TEXT("The same later fact prevents writing from the earlier tick"),
+        ReadWitnessedFact(F.Store,Witness,Ruler,Id,4,Found,Resolved,AsOf,Error,EWitnessFactAccess::CheckWrite));
     auto Unrelated=Receipt;
     Unrelated.EventId=FOGEntityId::NewId();
     Unrelated.RelatedEntities.Reset();
@@ -616,6 +622,14 @@ bool FOGNarrativeKnowledgeReceiptTest::RunTest(const FString&)
     Fact.SourceEventId=Closure.EventId;
     if (!F.Store.UpsertKnowledgeFact(Fact,Error)) return false;
     TestFalse(TEXT("Quest lifecycle events cannot masquerade as learned outcomes"),
+        ReadWitnessedFact(F.Store,Witness,Ruler,Id,5,Found,Resolved,Other,Error));
+    auto MissingRoles=Receipt;
+    MissingRoles.EventId=FOGEntityId::NewId();
+    MissingRoles.PayloadJson=TEXT(R"JSON({"schema":"noworld.narrative_receipt.v3","command_hash":"fixture","confirmation_token":"fixture","witnessed_facts":[{"fact_id":"test:observation.fixture","value_id":"test:observation_value.fixture"}]})JSON");
+    if (!F.Store.AppendWorldEvent(MissingRoles,Error)) return false;
+    Fact.SourceEventId=MissingRoles.EventId;
+    if (!F.Store.UpsertKnowledgeFact(Fact,Error)) return false;
+    TestFalse(TEXT("Current witness effects cannot borrow unordered event participants"),
         ReadWitnessedFact(F.Store,Witness,Ruler,Id,5,Found,Resolved,Other,Error));
     Fact.SourceEventId=Receipt.EventId;
     Fact.UpdatedWorldTick=6;

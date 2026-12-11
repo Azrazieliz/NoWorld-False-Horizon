@@ -21,7 +21,8 @@ namespace
 // v7 admits distinct temporary HP/overheal layers without changing nominal vitality.
 // v8 records explicitly scoped specialized passive-action bindings.
 // v9 uses the same payload but requires live-authored effect clock invariants.
-constexpr int32 CheckpointVersion=13;
+constexpr int32 CheckpointVersion=14;
+constexpr int32 NativeWorldCastAbilityKeyVersion=14;
 constexpr int32 NativeSkillVersionWitnessVersion=13;
 constexpr int32 NativeCombatPhaseBoundaryVersion=12;
 constexpr int32 NativePriorSkillHistoryVersion=11;
@@ -79,6 +80,7 @@ public:
             F.Set(V.CompletedSteps); F.Map(V.Activations); F.Field(V.bCostsPaid); F.Field(V.bHadContact);
             F.Set(V.BeforeEffectTargets); F.Array(V.ContactTargets);
             if (Version>=NativeSkillVersionWitnessVersion) F.Field(V.AcceptedVersion);
+            if (Version>=NativeWorldCastAbilityKeyVersion) F.Field(V.AcceptedAbilityKey);
         });
         F.Map(B.LastEffectiveHpDamage);
         F.Array(B.Log.Events); F.Field(B.Log.NextSequence);
@@ -543,11 +545,15 @@ public:
         {
             const auto& C=Pair.Value; const auto* Owner=B.FindUnit(C.Root.SourceUnitId);
             if (S.ExecutionMode!=EOGCombatExecutionMode::World || !Pair.Key.IsValid() || Pair.Key!=C.Root.ActionId ||
-                !Owner || Casters.Contains(Owner->UnitEntityId) || !C.Specification.Matches(*Owner) ||
+                !Owner || Casters.Contains(Owner->UnitEntityId) ||
                 C.Root.SkillId!=C.Specification.SkillId || C.StartedAt<0 || C.StartedAt>S.WorldElapsedMilliseconds ||
                 C.Specification.DurationMilliseconds>MAX_int64-C.StartedAt || !C.Specification.Validate(Error)) return Bad();
-            const auto* Staging=B.FindWorldAbility(*Owner,C.Root.SkillId);
-            const auto* Ability=B.FindNativeAbility(*Owner,C.Root.SkillId);
+            auto StagingOwner=*Owner;
+            if (!C.AcceptedAbilityKey.IsEmpty()) StagingOwner.SkillSet.CurrentForm=C.AcceptedVersion;
+            if (!C.Specification.Matches(StagingOwner)) return Bad();
+            const auto* Staging=B.FindWorldAbility(StagingOwner,C.Root.SkillId);
+            const auto* Ability=C.AcceptedAbilityKey.IsEmpty()?B.FindNativeAbility(*Owner,C.Root.SkillId):
+                B.FindAcceptedWorldCastAbility(C,*Owner);
             if (!Staging || !Ability ||
                 !FOGWorldAbilitySpecification::StaticStruct()->CompareScriptStruct(Staging,&C.Specification,0) ||
                 !Staging->ValidatePackets(*Ability,Error))
@@ -575,6 +581,11 @@ public:
                     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(E.PayloadJson),Payload) || !Payload ||
                         !Payload->TryGetBoolField(TEXT("world_cast"),bWorldCast) || !bWorldCast) continue;
                     RetainedStart=Index;
+                    FString AcceptedAbilityKey;
+                    if ((Payload->HasField(TEXT("accepted_native_ability_key")) || !C.AcceptedAbilityKey.IsEmpty()) &&
+                        (!Payload->TryGetStringField(TEXT("accepted_native_ability_key"),AcceptedAbilityKey) ||
+                         AcceptedAbilityKey.IsEmpty() || AcceptedAbilityKey!=C.AcceptedAbilityKey))
+                    { Error=TEXT("Held World cast differs from its accepted native ability definition."); return false; }
                     if (E.AcceptedSkillVersionId!=C.AcceptedVersion)
                     { Error=TEXT("Held World cast differs from its accepted source Version."); return false; }
                     if (Payload->HasField(TEXT("seed_sequence_exact")) || Payload->HasField(TEXT("action_id")))

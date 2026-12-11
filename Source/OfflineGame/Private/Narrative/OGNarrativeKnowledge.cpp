@@ -84,7 +84,10 @@ bool HasNarrativeReceipt(IOGWorldStore& Store, const FOGKnowledgeFactRecord& Fac
         if (Id.Equals(FactId->Value,ESearchCase::CaseSensitive))
         {
             bool bRolesMatch=true;
-            if (Witnessed->HasField(TEXT("witness_id")) || Witnessed->HasField(TEXT("counterpart_id")))
+            // v3 always stores the ordered participants. Merely appearing in
+            // the enclosing event is not proof of who learned about whom.
+            if (Schema == NarrativeCommandReceiptSchema || Witnessed->HasField(TEXT("witness_id")) ||
+                Witnessed->HasField(TEXT("counterpart_id")))
             {
                 FString SourceWitness, SourceCounterpart;
                 bRolesMatch=Witnessed->TryGetStringField(TEXT("witness_id"),SourceWitness) &&
@@ -136,7 +139,7 @@ namespace OGNarrative
 {
 bool ReadWitnessedFact(IOGWorldStore& Store, const FOGEntityId& Witness, const FOGEntityId& Counterpart,
     const FOGContentId& Id, int64 Tick, bool& bFound, FOGContentId& Value,
-    FOGKnowledgeFactRecord& Out, FString& Error)
+    FOGKnowledgeFactRecord& Out, FString& Error, EWitnessFactAccess Access)
 {
     Value = FOGContentId();
     const FName Key = WitnessKey(Id);
@@ -147,10 +150,21 @@ bool ReadWitnessedFact(IOGWorldStore& Store, const FOGEntityId& Witness, const F
     if (Out.OwnerEntityId != Witness || Out.SubjectEntityId != Counterpart || Out.FactKey != Key ||
         Out.SourceEntityId != Counterpart ||
         !Out.SourceEventId.IsValid() || Out.BeliefState != TEXT("confirmed") ||
-        Out.LearnedWorldTick < 0 || Out.UpdatedWorldTick < Out.LearnedWorldTick || Out.UpdatedWorldTick > Tick ||
+        Out.LearnedWorldTick < 0 || Out.UpdatedWorldTick < Out.LearnedWorldTick ||
         !ReadObject(Out.ValueJson,Json,Error) || !Json->TryGetStringField(TEXT("schema"),Schema) ||
         Schema != WitnessSchema || !Json->TryGetStringField(TEXT("value_id"),Value.Value) || !Value.IsValid())
         return Fail(Error,TEXT("resident knowledge"),TEXT("invalid saved observation or command tick"));
+    if (Out.UpdatedWorldTick > Tick)
+    {
+        if (Access == EWitnessFactAccess::CheckWrite)
+            return Fail(Error,TEXT("resident knowledge"),TEXT("an earlier observation cannot replace later retained knowledge"));
+        // This is the latest retained projection, not an earlier value.
+        // Unavailability as of this tick must neither reveal it nor break the read.
+        bFound = false;
+        Value = FOGContentId();
+        Out = FOGKnowledgeFactRecord();
+        return true;
+    }
     bool bVerified = false;
     if (!HasNarrativeReceipt(Store,Out,FOGEntityId(),Witness,Counterpart,bVerified,Error,&Id,&Value)) return false;
     if (!bVerified)
@@ -170,7 +184,8 @@ bool ReviewSubjectFacts(IOGWorldStore& Store, const FOGNarrativeContext& Context
         FOGKnowledgeFactRecord Row;
         FOGContentId Value;
         bool bFound = false;
-        if (!ReadWitnessedFact(Store,Context.SubjectId,Counterpart,Fact.FactId,Tick,bFound,Value,Row,Error))
+        if (!ReadWitnessedFact(Store,Context.SubjectId,Counterpart,Fact.FactId,Tick,bFound,Value,Row,Error,
+                MissingRequired ? EWitnessFactAccess::AsOfRead : EWitnessFactAccess::CheckWrite))
             return false;
         Part(Stamp,Fact.FactId.Value);
         Part(Stamp,Value.Value);
@@ -194,7 +209,7 @@ bool RecordWitnessedFacts(IOGWorldStore& Store, const FOGNarrativeContext& Conte
         FOGKnowledgeFactRecord Row;
         FOGContentId OldValue;
         bool bFound = false;
-        if (!ReadWitnessedFact(Store,Context.SubjectId,Counterpart,Fact.FactId,Tick,bFound,OldValue,Row,Error))
+        if (!ReadWitnessedFact(Store,Context.SubjectId,Counterpart,Fact.FactId,Tick,bFound,OldValue,Row,Error,EWitnessFactAccess::CheckWrite))
             return false;
         if (bFound && OldValue == Fact.ValueId) continue;
 

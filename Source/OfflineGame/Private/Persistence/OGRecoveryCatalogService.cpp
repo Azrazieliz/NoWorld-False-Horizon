@@ -341,6 +341,20 @@ bool FOGRecoveryCatalogService::AddOrUpdateEntry(
     {
         if (Existing.BackupId.Equals(Entry.BackupId,ESearchCase::CaseSensitive))
         {
+            // Once an ID has a recorded digest, changing its path or
+            // original metadata would relabel a different recovery artifact.
+            // Legacy rows without a digest can still be completed through
+            // the existing update path; qualification may advance in place.
+            if (!Existing.ContentHash.IsEmpty() &&
+                (!Existing.BackupPathOrUri.Equals(Entry.BackupPathOrUri, ESearchCase::CaseSensitive) ||
+                 !Existing.ContentHash.Equals(Entry.ContentHash, ESearchCase::IgnoreCase) ||
+                 (Existing.SchemaVersion > 0 && Existing.SchemaVersion != Entry.SchemaVersion) ||
+                 (!Existing.WorldIdentity.IsEmpty() &&
+                  !Existing.WorldIdentity.Equals(Entry.WorldIdentity, ESearchCase::CaseSensitive))))
+            {
+                OutError = TEXT("An existing backup ID owns different recovery evidence; its catalog entry was preserved.");
+                return false;
+            }
             Existing =
                 Entry;
             bReplaced =
@@ -404,6 +418,31 @@ bool FOGRecoveryCatalogService::RemoveEntriesByBackupIds(
         Entries,
         PreviousBytes,
         OutError);
+}
+
+bool FOGRecoveryCatalogService::HasPriorWorldRecoveryEvidence(const FString& WorldDirectory)
+{
+    if (WorldDirectory.IsEmpty()) return false;
+    IFileManager& Files = IFileManager::Get();
+    const FString CatalogPath = FPaths::Combine(WorldDirectory, TEXT("RecoveryCatalog.json"));
+    const FString RollbackCatalog = RecoveryCatalogRollbackPath(CatalogPath);
+    if (Files.FileExists(*CatalogPath) || Files.DirectoryExists(*CatalogPath) ||
+        Files.FileExists(*RollbackCatalog) || Files.DirectoryExists(*RollbackCatalog))
+    {
+        return true;
+    }
+
+    // An unconfirmed external picker candidate in /Import is not prior
+    // canonical history. Only inspect the existing protected World producers.
+    for (const TCHAR* Directory : {TEXT("Snapshots"), TEXT("ManualBackups"), TEXT("MigrationRecovery"),
+            TEXT("ImportRecovery"), TEXT("ExportStaging"), TEXT("AutoRecoveryStaging")})
+    {
+        TArray<FString> Images;
+        Files.FindFilesRecursive(Images, *FPaths::Combine(WorldDirectory, Directory),
+            TEXT("*.db"), true, false);
+        if (!Images.IsEmpty()) return true;
+    }
+    return false;
 }
 
 FString FOGRecoveryCatalogService::HashFile(
@@ -1322,9 +1361,11 @@ bool FOGRecoveryCatalogService::ClearWorld(
     const FString& CatalogPath,
     const FString& BackupDirectory,
     bool bDeleteBackups,
-    FString& OutError)
+    FString& OutError,
+    bool* OutPriorWorldRetired)
 {
     OutError.Reset();
+    if (OutPriorWorldRetired) *OutPriorWorldRetired = false;
 
     if (WorldDatabasePath.IsEmpty())
     {
@@ -1354,11 +1395,14 @@ bool FOGRecoveryCatalogService::ClearWorld(
 
     // If the original database could not be retired, its SQLite sidecars may
     // still carry committed history. Never remove them or the recovery backups.
-    if (Files.FileExists(*WorldDatabasePath) && !Files.Delete(*WorldDatabasePath, true, true, true))
+    const bool bHadWorld = Files.FileExists(*WorldDatabasePath);
+    if (bHadWorld && !Files.Delete(*WorldDatabasePath, true, true, true))
     {
         OutError = TEXT("The prior World database could not be cleared; its sidecars and backups were preserved.");
         return false;
     }
+
+    if (OutPriorWorldRetired) *OutPriorWorldRetired = bHadWorld;
 
     for (int32 Index = 1; Index < UE_ARRAY_COUNT(ImportDatabaseSuffixes); ++Index)
     {

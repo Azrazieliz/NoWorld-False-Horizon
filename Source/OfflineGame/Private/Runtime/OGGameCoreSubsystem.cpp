@@ -140,6 +140,14 @@ void UOGGameCoreSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     }
 
     const bool bExistingDatabase = BootstrapResult.bExistingDatabase;
+    if (!bExistingDatabase && FOGRecoveryCatalogService::HasPriorWorldRecoveryEvidence(DatabaseDirectory))
+    {
+        UE_LOG(LogOfflineGame, Error,
+            TEXT("The canonical World file is missing but protected recovery evidence remains. Recover or import before resuming."));
+        bCoreReady = false;
+        return;
+    }
+
     WorldStore = MakeUnique<FOGSQLiteWorldStore>();
     const bool bOpened = bExistingDatabase
         ? WorldStore->OpenExisting(DatabasePath, Error)
@@ -1065,9 +1073,11 @@ bool UOGGameCoreSubsystem::ImportCanonicalWorldBackup(
 
 bool UOGGameCoreSubsystem::ClearCanonicalWorld(
     bool bDeleteBackups,
-    FString& OutError)
+    FString& OutError,
+    bool* OutPriorWorldRetired)
 {
     OutError.Reset();
+    if (OutPriorWorldRetired) *OutPriorWorldRetired = false;
 
     if (!WorldStore || !WorldStore->IsOpen())
     {
@@ -1127,7 +1137,8 @@ bool UOGGameCoreSubsystem::ClearCanonicalWorld(
             CatalogPath,
             BackupDirectory,
             bDeleteBackups,
-            OutError))
+            OutError,
+            OutPriorWorldRetired))
     {
         if (FOGRecoveryCatalogService::HasInterruptedWorldImport(DatabasePath)) return false;
         WorldStore = MakeUnique<FOGSQLiteWorldStore>();

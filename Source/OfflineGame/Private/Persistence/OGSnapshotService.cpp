@@ -165,6 +165,7 @@ bool FOGSnapshotService::CreateRotatingSnapshot(
     }
 
     TArray<FString> SnapshotFiles;
+    TMap<FString, FString> QualifiedHashes;
     const FString CurrentSnapshotFile = FPaths::GetCleanFilename(OutSnapshotPath);
     if (!RecoveryCatalogPath.IsEmpty())
     {
@@ -198,11 +199,14 @@ bool FOGSnapshotService::CreateRotatingSnapshot(
                 !Entry.BackupId.Equals(FPaths::GetBaseFilename(FileName), ESearchCase::CaseSensitive) ||
                 !EntryPath.Equals(ExpectedPath, ESearchCase::CaseSensitive) ||
                 CatalogPathReferences.FindRef(EntryPath) != 1 ||
-                !Files.FileExists(*ExpectedPath))
+                Entry.ValidationState != TEXT("validated") ||
+                Entry.ContentHash.IsEmpty() || !Files.FileExists(*ExpectedPath) ||
+                FOGRecoveryCatalogService::HashFile(ExpectedPath) != Entry.ContentHash)
             {
                 continue;
             }
             SnapshotFiles.Add(FileName);
+            QualifiedHashes.Add(FileName, Entry.ContentHash);
         }
         if (SnapshotFiles.IsEmpty() || !SnapshotFiles[0].Equals(CurrentSnapshotFile, ESearchCase::CaseSensitive))
         {
@@ -248,6 +252,19 @@ bool FOGSnapshotService::CreateRotatingSnapshot(
             FPaths::Combine(
                 SnapshotDirectory,
                 SnapshotFiles[Index]);
+
+        if (!RecoveryCatalogPath.IsEmpty())
+        {
+            // Path ownership alone is not authority over a later, different
+            // file. Unverified bytes must neither evict good backups nor be deleted.
+            const FString* ExpectedHash = QualifiedHashes.Find(SnapshotFiles[Index]);
+            if (!ExpectedHash || FOGRecoveryCatalogService::HashFile(ObsoletePath) != *ExpectedHash)
+            {
+                if (RotationError.IsEmpty())
+                    RotationError = FString::Printf(TEXT("An older snapshot changed during rotation and was preserved: %s"), *ObsoletePath);
+                continue;
+            }
+        }
 
         if (!Files.Delete(
                 *ObsoletePath,

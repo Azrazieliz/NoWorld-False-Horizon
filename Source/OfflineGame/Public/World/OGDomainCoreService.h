@@ -42,12 +42,6 @@ public:
         int64 WorldTick,
         FString& OutError);
 
-    bool FuseCores(
-        const FOGDomainCoreFusionRequest& Request,
-        int64 WorldTick,
-        FOGDomainCoreFusionRecord& OutFusion,
-        FString& OutError);
-
     /**
      * Re-evaluates the metaphysical heart from persisted Core state. The caller
      * supplies only whether the authored/high-order ruin threshold has been
@@ -77,6 +71,20 @@ public:
         FString& OutError);
 
 private:
+    // The strategic fixture path supplies a precomputed outcome. Keep this
+    // mutation private until an installed synthesis resolver can own it.
+    friend class FOGFoundationStrategicRuntime;
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FOGDomainCoreFusionLineageTest;
+    friend class FOGDomainCoreWideFusionOrdinalTest;
+#endif
+
+    bool FuseCores(
+        const FOGDomainCoreFusionRequest& Request,
+        int64 WorldTick,
+        FOGDomainCoreFusionRecord& OutFusion,
+        FString& OutError);
+
     bool EnsureConceptProjection(
         const FOGDomainCoreRecord& Core,
         TArray<FOGDomainCoreConceptRecord>& OutConcepts,

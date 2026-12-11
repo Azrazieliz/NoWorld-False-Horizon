@@ -2,6 +2,7 @@
 #include "Narrative/OGNarrativeKnowledge.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "World/OGItemDurabilityState.h"
+#include "World/OGInventoryEquipmentService.h"
 #include "Objects/OGObjectOfferDefinition.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "World/OGOwnedEquipmentService.h"
@@ -648,7 +649,7 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
             Out.MissingRequirements.Add(TEXT("The practicing character needs the actual required tool."));
         else
         {
-            if (!Store.TryReadEquipmentProficiency(Copy.ManifestationId,D.Practice.ProficiencyId,Found,Out.PracticeBefore,Error))
+            if (!FOGInventoryEquipmentService(Store).ReadVerifiedProficiency(Copy.ManifestationId,D.Practice.ProficiencyId,Found,Out.PracticeBefore,Error))
                 return false;
             if (!Found)
             {
@@ -893,7 +894,6 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
         Offer->SetStringField(TEXT("availability_event_id"),RequestId.ToString());
         if (!Store.UpsertEntity(Fresh.OfferId,TEXT("object_action_offer"),Tick,Write(Offer.ToSharedRef()),Error)) return Fail();
     }
-    if (Fresh.bGrantsPractice && !Store.UpsertEquipmentProficiency(Fresh.PracticeAfter,Error)) return Fail();
     auto Receipt=MakeShared<FJsonObject>();
     if (Fresh.Context.CraftingManifestationId.IsValid())
     {
@@ -987,6 +987,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
     if (!(EquipmentTransition.Origin?
             Vitality.AppendOwnedStatTransitionReceipt(EquipmentTransition,nullptr,Event,Error):
             Store.AppendWorldEvent(Event,Error)) ||
+        (Fresh.bGrantsPractice && !FOGInventoryEquipmentService(Store).SetPracticeProficiency(Fresh.PracticeAfter,Event.EventId,Error)) ||
         (Fresh.bRestoresHealth && !FOGCombatVitalityService(Store).CommitConsumableRestoration(
             Fresh.Context.HealthRecipientId,D.RestoreHealthBps,Event,Error)) ||
         !Store.CommitTransaction(Error)) return Fail();

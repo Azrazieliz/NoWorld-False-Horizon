@@ -55,49 +55,74 @@ bool UOGNarrativeSessionSubsystem::ReadMemoryPage(const FOGWorldEventCursor& Bef
     }
 
     constexpr int32 PageSize = 12;
-    TArray<FOGWorldEvent> Events;
-    if (!Store->ListWorldEventsPage(Ruler->BoundRulerId,NarrativeReceiptType,true,PageSize + 1,
-        Before,Events,Next,Error)) return false;
-
+    constexpr int32 ReadBatch = 64;
     const int64 Now = Core->GetCanonicalWorldTick();
-    for (int32 Index = 0; Index < FMath::Min(Events.Num(),PageSize); ++Index)
+    if (Now < 0)
     {
-        const FOGWorldEvent& Event = Events[Index];
-        // Personal decisions belong only to the Ruler who committed the receipt.
-        if (Event.PrimaryEntity != Ruler->BoundRulerId || Event.WorldTick > Now) continue;
-
-        FObject Receipt;
-        FString ParseError, Schema, Kind;
-        if (!ReadObject(Event.PayloadJson, Receipt, ParseError) ||
-            !Receipt->TryGetStringField(TEXT("schema"), Schema) || !IsNarrativeReceiptSchema(Schema) ||
-            !Receipt->TryGetStringField(TEXT("kind"), Kind)) continue;
-
-        const TCHAR* Action = GetMemoryAction(Kind);
-        if (!Action) continue;
-
-        FOGNarrativeMemoryEntry Entry;
-        Entry.WorldTick = Event.WorldTick;
-        Entry.Summary = Action;
-        FString DisplayName;
-        if (Receipt->TryGetStringField(TEXT("display_name"), DisplayName) && !DisplayName.IsEmpty())
-            Entry.Summary += FString(TEXT(" / ")) + DisplayName;
-
-        FString ChoiceText;
-        if (Kind == LexToString(static_cast<int32>(EOGNarrativeCommand::ChooseDialogue)) &&
-            Receipt->TryGetStringField(TEXT("choice_text"), ChoiceText) && !ChoiceText.IsEmpty())
-            Entry.Summary += FString(TEXT(" / ")) + ChoiceText;
-
-        const FArray* BranchChanges = nullptr;
-        if (Receipt->TryGetArrayField(TEXT("branch_changes"), BranchChanges) &&
-            BranchChanges && !BranchChanges->IsEmpty())
-            Entry.Summary += TEXT(" / Story branch recorded");
-
-        Out.Add(MoveTemp(Entry));
+        Error = TEXT("Canonical narrative history time is unavailable.");
+        return false;
     }
-    if (Events.Num() > PageSize)
+    TArray<FOGNarrativeMemoryEntry> Visible;
+    FOGWorldEventCursor Scan = Before, LastVisible;
+    while (true)
     {
-        Next.EventId = Events[PageSize - 1].EventId;
-        Next.WorldTick = Events[PageSize - 1].WorldTick;
+        TArray<FOGWorldEvent> Events;
+        FOGWorldEventCursor BackendNext;
+        if (!Store->ListWorldEventsPage(Ruler->BoundRulerId,NarrativeReceiptType,true,ReadBatch,
+            Scan,Events,BackendNext,Error)) return false;
+        for (const FOGWorldEvent& Event : Events)
+        {
+            // A related event or a receipt from a later world tick does not
+            // belong in this Ruler's personal story at the current time.
+            if (Event.PrimaryEntity != Ruler->BoundRulerId || !Event.EventId.IsValid() ||
+                Event.WorldTick < 0 || Event.WorldTick > Now) continue;
+
+            FObject Receipt;
+            FString ParseError, Schema, Kind;
+            if (!ReadObject(Event.PayloadJson, Receipt, ParseError) ||
+                !Receipt->TryGetStringField(TEXT("schema"), Schema) || !IsNarrativeReceiptSchema(Schema) ||
+                !Receipt->TryGetStringField(TEXT("kind"), Kind)) continue;
+
+            const TCHAR* Action = GetMemoryAction(Kind);
+            if (!Action) continue;
+
+            FOGNarrativeMemoryEntry Entry;
+            Entry.WorldTick = Event.WorldTick;
+            Entry.Summary = Action;
+            FString DisplayName;
+            if (Receipt->TryGetStringField(TEXT("display_name"), DisplayName) && !DisplayName.IsEmpty())
+                Entry.Summary += FString(TEXT(" / ")) + DisplayName;
+
+            FString ChoiceText;
+            if (Kind == LexToString(static_cast<int32>(EOGNarrativeCommand::ChooseDialogue)) &&
+                Receipt->TryGetStringField(TEXT("choice_text"), ChoiceText) && !ChoiceText.IsEmpty())
+                Entry.Summary += FString(TEXT(" / ")) + ChoiceText;
+
+            const FArray* BranchChanges = nullptr;
+            if (Receipt->TryGetArrayField(TEXT("branch_changes"), BranchChanges) &&
+                BranchChanges && !BranchChanges->IsEmpty())
+                Entry.Summary += TEXT(" / Story branch recorded");
+
+            // Continue only if a further *visible* receipt exists. Its own
+            // row belongs to the next page, not this page's continuation key.
+            if (Visible.Num() == PageSize)
+            {
+                Next = LastVisible;
+                Out = MoveTemp(Visible);
+                return true;
+            }
+            Visible.Add(MoveTemp(Entry));
+            LastVisible = {Event.WorldTick, Event.EventId};
+        }
+        if (!BackendNext.EventId.IsValid()) break;
+        if (Scan.EventId.IsValid() && (BackendNext.WorldTick > Scan.WorldTick ||
+            (BackendNext.WorldTick == Scan.WorldTick && BackendNext.EventId.ToString() >= Scan.EventId.ToString())))
+        {
+            Error = TEXT("Canonical narrative history did not advance its page cursor.");
+            return false;
+        }
+        Scan = BackendNext;
     }
+    Out = MoveTemp(Visible);
     return true;
 }

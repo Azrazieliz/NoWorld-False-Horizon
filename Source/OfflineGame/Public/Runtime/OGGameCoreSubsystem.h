@@ -111,7 +111,8 @@ public:
 
     bool ClearCanonicalWorld(
         bool bDeleteBackups,
-        FString& OutError);
+        FString& OutError,
+        bool* OutPriorWorldRetired = nullptr);
 
     UFUNCTION(BlueprintPure, Category = "OfflineGame|Performance")
     FOGPerformanceTelemetrySnapshot GetPerformanceTelemetry() const
@@ -407,6 +408,7 @@ private:
     bool ReadAuthoredPhaseRequest(const FOGTurnBattle& Battle,const FOGWorldEvent& Event,
         TOptional<FAuthoredPhaseRequest>& Request,FString& Error) const;
     static FOGEntityId AuthoredPhaseClaimId(const FOGEntityId& Sponsor);
+    bool VerifyAuthoredPhaseSponsorFrontier(const FAuthoredPhaseRequest& Request,FString& Error) const;
     bool TryClaimAuthoredPhaseRequest(const FAuthoredPhaseRequest& Request,FString& Error);
     void QueueCommittedAuthoredPhaseRequest(const FOGWorldEvent& Event);
     void DispatchCommittedAuthoredPhaseRequest();

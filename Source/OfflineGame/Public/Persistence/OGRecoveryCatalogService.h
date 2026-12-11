@@ -41,7 +41,8 @@ public:
         const FString& CatalogPath,
         const FString& BackupDirectory,
         bool bDeleteBackups,
-        FString& OutError);
+        FString& OutError,
+        bool* OutPriorWorldRetired = nullptr);
 
     /**
      * Export the canonical world database through SQLite's online-backup path,
@@ -86,6 +87,9 @@ public:
         bool* OutCanonicalWorldSafeToOpen = nullptr,
         const FString& ExpectedSourceHash = FString(),
         TFunction<bool(bool&, FString&)> BeforeCanonicalReplacement = {});
+
+    /** Read-only evidence that a missing primary is not a pristine first launch. */
+    static bool HasPriorWorldRecoveryEvidence(const FString& WorldDirectory);
 
     static FString HashFile(
         const FString& FilePath);

@@ -8,6 +8,7 @@
 #include "Progression/OGCharacterVersionTransitionDefinition.h"
 #include "Runtime/OGFoundationCharacterRuntime.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
+#include "Characters/OGCharacterConstitution.h"
 #include "Characters/OGCharacterSourceDefinition.h"
 #include "Runtime/OGGate12LocalRulerBootstrap.h"
 #include "UObject/Package.h"
@@ -590,6 +591,29 @@ bool FOGClassCrownGrandSeatTest::RunTest(
         SecondClasses.Num(),
         1);
 
+    TStrongObjectPtr<UOGCharacterConstitutionDefinition> Office(NewObject<UOGCharacterConstitutionDefinition>());
+    Office->DefinitionId=FOGContentId(TEXT("test:constitution.grand_mandate"));
+    Office->BodyPlanId=FOGContentId(TEXT("test:body.grand_mandate"));
+    Office->OriginalSourceReference=TEXT("isolated requirement for one authored mandate capability");
+    FOGConstitutionPart Part;
+    Part.PartId=FOGContentId(TEXT("test:part.grand_mandate"));
+    Office->Parts.Add(Part);
+    FOGConstitutionClaim Claim;
+    Claim.Priority.SourceRuleId=FOGContentId(TEXT("test:claim.dimensions.office"));
+    Claim.Capability=TEXT("Test.GrandMandateCapability");
+    FOGConstitutionCondition Condition;
+    Condition.Kind=EOGConstitutionConditionKind::GrandMandate; Condition.Id=SwordClass;
+    Claim.Conditions.Add(Condition); Office->Claims.Add(Claim);
+    const auto ReadCapability=[&](const FOGEntityId& Character,int64 At,bool Expected)
+    {
+        FOGFoundationCharacterPhysicalProjection Body;
+        Body.Context.EntityId=Character; Body.EntityStateJson=TEXT("{}");
+        FOGCharacterConstitutionProjection Projection;
+        return Office->Evaluate(Body,Projection,Error,nullptr,TOptional<int64>(At),&Store) &&
+            Projection.Capabilities.Contains(Claim.Capability)==Expected;
+    };
+    TestTrue(TEXT("Crown alone never confers authored Grand office power"),ReadCapability(FirstBearer,20,false));
+
     TestFalse(TEXT("Reject appointment predating attained Crown"),
         Service.AppointGrandSeat(SwordClass, FirstBearer, 9, TEXT("{}"), Error));
 
@@ -602,6 +626,8 @@ bool FOGClassCrownGrandSeatTest::RunTest(
             TEXT("{\"mandate\":\"defensive_order\"}"),
             Error));
 
+    TestTrue(TEXT("Only the exact receipt-backed Grand bearer has the authored capability"),
+        ReadCapability(FirstBearer,30,true) && ReadCapability(SecondBearer,30,false));
     TestFalse(
         TEXT("Second bearer cannot occupy the same active Grand seat"),
         Service.AppointGrandSeat(
@@ -628,6 +654,8 @@ bool FOGClassCrownGrandSeatTest::RunTest(
             FName(TEXT("succession")),
             Error));
 
+    TestTrue(TEXT("Explicit vacancy removes only mandate capability from former bearer"),
+        ReadCapability(FirstBearer,40,false));
     TestFalse(TEXT("Reject retroactive successor after vacancy"),
         Service.AppointGrandSeat(SwordClass, SecondBearer, 39, TEXT("{}"), Error));
     TestFalse(TEXT("A canonical vacancy cannot be repeated on an empty seat"),
@@ -638,7 +666,20 @@ bool FOGClassCrownGrandSeatTest::RunTest(
             false, 10, VacancyReceipts, Error));
     TestEqual(TEXT("Rejected vacancy cannot record a second receipt"), VacancyReceipts.Num(), 1);
     if (!VacancyReceipts.IsEmpty())
+    {
         TestEqual(TEXT("Vacancy keeps its actual causal tick"), VacancyReceipts[0].WorldTick, int64(40));
+        TestTrue(TEXT("Vacancy retains the final mandate it actually removed"),
+            VacancyReceipts[0].PrimaryEntity==FirstBearer &&
+            VacancyReceipts[0].PayloadJson.Contains(TEXT("previous_mandate_state_json")) &&
+            VacancyReceipts[0].PayloadJson.Contains(TEXT("revised")));
+    }
+    TArray<FOGWorldEvent> Revisions;
+    TestTrue(TEXT("Mandate revision preserves both actual prior and new descriptions"),
+        Store.ListWorldEvents(FirstBearer,TEXT("class.grand_mandate_updated"),false,10,Revisions,Error) &&
+        Revisions.Num()==1 && Revisions[0].WorldTick==35 &&
+        Revisions[0].PayloadJson.Contains(TEXT("appointment_world_tick_exact")) &&
+        Revisions[0].PayloadJson.Contains(TEXT("defensive_order")) &&
+        Revisions[0].PayloadJson.Contains(TEXT("revised")));
     TestTrue(
         TEXT("Second Crown may then occupy Grand seat"),
         Service.AppointGrandSeat(

@@ -51,6 +51,11 @@ public:
         const FOGEquipmentSlotValidator& SlotValidator,
         FString& OutError);
 
+    /** Checks explicitly linked authored practice without re-evaluating old packages. */
+    bool ReadVerifiedProficiency(const FOGEntityId& Owner, const FOGContentId& Id,
+        bool& bFound, FOGEquipmentProficiencyRecord& Out, FString& Error) const;
+    bool SetPracticeProficiency(FOGEquipmentProficiencyRecord Record, const FOGEntityId& ReceiptId, FString& Error);
+
     bool SetProficiency(
         const FOGEquipmentProficiencyRecord& Proficiency,
         FString& OutError);

@@ -186,6 +186,89 @@ bool FOGInventoryEquipmentService::EquipItem(
         OutError);
 }
 
+namespace
+{
+constexpr TCHAR PracticeReceiptKey[] = TEXT("practice_source_event_id");
+
+bool DecodePracticeObject(const FString& Text, TSharedPtr<FJsonObject>& Object)
+{
+    return FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text),Object) && Object.IsValid();
+}
+
+bool ExactPracticeBalance(const TSharedPtr<FJsonObject>& Receipt, const TCHAR* Field, int64& Value)
+{
+    FString Exact;
+    return Receipt->HasTypedField<EJson::String>(Field) && Receipt->TryGetStringField(Field,Exact) &&
+        LexTryParseString(Value,*Exact) && Exact == LexToString(Value) && Value >= 0;
+}
+
+bool VerifyPracticeReceipt(const FOGEquipmentProficiencyRecord& Record, const FOGWorldEvent& Event, FString& Error)
+{
+    TSharedPtr<FJsonObject> Receipt;
+    FString Ruler, Owner, Id, Tool, Grade;
+    FGuid ToolGuid;
+    int64 Before=0, After=0;
+    if (!Event.EventId.IsValid() || Event.EventType != TEXT("object_action_applied") ||
+        !Event.PrimaryEntity.IsValid() || Event.WorldTick < 0 || Event.WorldTick != Record.UpdatedWorldTick ||
+        !Event.RelatedEntities.Contains(Record.OwnerEntityId) || !DecodePracticeObject(Event.PayloadJson,Receipt) ||
+        !Receipt->TryGetStringField(TEXT("ruler_id"),Ruler) || Ruler != Event.PrimaryEntity.ToString() ||
+        !Receipt->TryGetStringField(TEXT("practicing_manifestation_id"),Owner) || Owner != Record.OwnerEntityId.ToString() ||
+        !Receipt->TryGetStringField(TEXT("proficiency_id"),Id) || Id != Record.ProficiencyId.ToString() ||
+        !Receipt->TryGetStringField(TEXT("practice_tool_id"),Tool) || !FGuid::Parse(Tool,ToolGuid) || !ToolGuid.IsValid() ||
+        !Receipt->TryGetStringField(TEXT("practice_grade_after"),Grade) || Grade != Record.GradeId.ToString() ||
+        !ExactPracticeBalance(Receipt,TEXT("practice_value_before_exact"),Before) ||
+        !ExactPracticeBalance(Receipt,TEXT("practice_value_after_exact"),After) ||
+        After <= Before || After != Record.ProficiencyValue)
+    { Error=TEXT("Retained equipment practice does not match its canonical action outcome."); return false; }
+    const FOGEntityId ToolId(ToolGuid);
+    if (!Event.RelatedEntities.Contains(ToolId))
+    { Error=TEXT("Retained practice action does not identify its actual tool."); return false; }
+    return true;
+}
+}
+
+bool FOGInventoryEquipmentService::ReadVerifiedProficiency(const FOGEntityId& Owner, const FOGContentId& Id,
+    bool& bFound, FOGEquipmentProficiencyRecord& Out, FString& Error) const
+{
+    if (!Store.TryReadEquipmentProficiency(Owner,Id,bFound,Out,Error)) return false;
+    if (!bFound) return true;
+    if (Out.OwnerEntityId != Owner || Out.ProficiencyId != Id)
+    { Error=TEXT("Retained equipment proficiency has mismatched ownership."); return false; }
+    TSharedPtr<FJsonObject> State;
+    if (!DecodePracticeObject(Out.StateJson,State))
+    { Error=TEXT("Retained equipment proficiency state is invalid."); return false; }
+    // Old proficiency and independent authorized grants lack a PracticeReceiptKey.
+    if (!State->HasField(PracticeReceiptKey)) return true;
+    FString Source; FGuid Guid;
+    if (!State->HasTypedField<EJson::String>(PracticeReceiptKey) || !State->TryGetStringField(PracticeReceiptKey,Source) ||
+        !FGuid::Parse(Source,Guid) || !Guid.IsValid())
+    { Error=TEXT("Retained equipment practice has invalid source identity."); return false; }
+    const FOGEntityId ReceiptId(Guid);
+    FOGWorldEvent Event; bool bHasEvent=false;
+    if (!Store.TryReadWorldEvent(ReceiptId,bHasEvent,Event,Error)) return false;
+    if (!bHasEvent || Event.EventId != ReceiptId)
+    { Error=TEXT("Retained equipment practice has no canonical action outcome."); return false; }
+    return VerifyPracticeReceipt(Out,Event,Error);
+}
+
+bool FOGInventoryEquipmentService::SetPracticeProficiency(FOGEquipmentProficiencyRecord Record,
+    const FOGWorldEvent& Event, FString& Error)
+{
+    if (!Store.IsWriteTransactionActive())
+    { Error=TEXT("Equipment practice must commit with its action."); return false; }
+    FOGWorldEvent Event; bool bFound=false;
+    if (!Store.TryReadWorldEvent(ReceiptId,bFound,Event,Error)) return false;
+    if (!bFound || Event.EventId != ReceiptId)
+    { Error=TEXT("Equipment practice requires the stored action outcome."); return false; }
+    if (!VerifyPracticeReceipt(Record,Event,Error)) return false;
+    TSharedPtr<FJsonObject> State;
+    if (!DecodePracticeObject(Record.StateJson,State))
+    { Error=TEXT("Equipment proficiency state is invalid."); return false; }
+    State->SetStringField(PracticeReceiptKey,Event.EventId.ToString());
+    if (!FJsonSerializer::Serialize(State.ToSharedRef(),TJsonWriterFactory<>::Create(&Record.StateJson))) return false;
+    return SetProficiency(Record,Error);
+}
+
 bool FOGInventoryEquipmentService::SetProficiency(
     const FOGEquipmentProficiencyRecord& Proficiency,
     FString& OutError)

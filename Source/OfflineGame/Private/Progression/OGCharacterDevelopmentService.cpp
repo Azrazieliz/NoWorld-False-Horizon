@@ -1,3 +1,4 @@
+#include "World/OGInventoryEquipmentService.h"
 #include "Progression/OGCharacterDevelopmentService.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "Progression/OGRankService.h"
@@ -326,7 +327,7 @@ bool PreviewProgressionRequirements(IOGWorldStore& Store, const FOGCharacterMani
     {
         bool bFound = false;
         FOGEquipmentProficiencyRecord Proficiency;
-        if (!Store.TryReadEquipmentProficiency(Copy,Need.ProficiencyId,bFound,Proficiency,Error)) return false;
+        if (!FOGInventoryEquipmentService(Store).ReadVerifiedProficiency(Copy,Need.ProficiencyId,bFound,Proficiency,Error)) return false;
         if (!bFound || Proficiency.OwnerEntityId != Copy || Proficiency.ProficiencyId != Need.ProficiencyId ||
             Proficiency.GradeId != Need.GradeId)
             Out.MissingRequirements.Add(Need.DisplayName);

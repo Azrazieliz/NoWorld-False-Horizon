@@ -28,6 +28,11 @@ public:
         const FString& MandateStateJson,
         FString& OutError);
 
+    /** Read actual currently granted office authority, not Crown mastery.
+     * This observes a seat without vacating, transferring or appointing it. */
+    static bool ReadActiveMandateAt(const IOGWorldStore& Store,const FOGContentId& ClassId,
+        const FOGEntityId& Bearer,int64 Tick,bool& bMatches,FString& Error);
+
     bool VacateGrandSeat(
         const FOGContentId& ClassId,
         int64 WorldTick,

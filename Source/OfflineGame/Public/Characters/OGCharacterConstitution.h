@@ -14,7 +14,7 @@ UENUM(BlueprintType)
 enum class EOGConstitutionConditionKind : uint8
 {
     Identity, Version, Factor, Class, Skill, Form, Equipment, EffectiveRank,
-    RouteNode, Transcendence, WorldFantasm, WorldManifestation, EntityState, InjurySeverity
+    RouteNode, Transcendence, WorldFantasm, WorldManifestation, EntityState, InjurySeverity, GrandMandate
 };
 
 USTRUCT(BlueprintType)

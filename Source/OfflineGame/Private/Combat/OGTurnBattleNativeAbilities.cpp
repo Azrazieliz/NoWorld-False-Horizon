@@ -57,6 +57,42 @@ const FOGNativeAbilityDefinition* FOGTurnBattle::FindNativeAbility(const FOGComb
         if (const auto* Found=NativeAbilities.Find(Key)) return Found;
     return nullptr;
 }
+FString FOGTurnBattle::NativeAbilityStorageKey(const FOGNativeAbilityDefinition& Definition)
+{
+    return AbilityKey(Definition.IdentityId,Definition.VersionId,Definition.SkillId);
+}
+const FOGNativeAbilityDefinition* FOGTurnBattle::FindAcceptedWorldCastAbility(
+    const FWorldCast& Cast,const FOGCombatUnitState& Owner) const
+{
+    if (!Cast.AcceptedAbilityKey.IsEmpty())
+    {
+        const auto* Definition=NativeAbilities.Find(Cast.AcceptedAbilityKey);
+        return Definition && Definition->SkillId==Cast.Root.SkillId &&
+            Definition->MatchesSource(Owner.IdentityId,Cast.AcceptedVersion) ? Definition : nullptr;
+    }
+    // Older casts contain no selected definition key. Only an unambiguous
+    // immutable scope is evidence; the current form alone is not history.
+    const auto HistoricalVersion=Cast.AcceptedVersion.IsValid()?Cast.AcceptedVersion:Cast.Specification.VersionId;
+    const FOGNativeAbilityDefinition* Unique=nullptr;
+    for (const auto& Pair:NativeAbilities)
+    {
+        const auto& Definition=Pair.Value;
+        if (Definition.SkillId!=Cast.Root.SkillId ||
+            (Definition.IdentityId.IsValid() && Definition.IdentityId!=Owner.IdentityId) ||
+            (HistoricalVersion.IsValid() && Definition.VersionId.IsValid() && Definition.VersionId!=HistoricalVersion))
+            continue;
+        if (Unique) return nullptr;
+        Unique=&Definition;
+    }
+    return Unique && (HistoricalVersion.IsValid() || !Unique->VersionId.IsValid()) ? Unique : nullptr;
+}
+bool FOGTurnBattle::HasCurrentWorldCastAbility(const FWorldCast& Cast,const FOGCombatUnitState& Owner,FString& Error) const
+{
+    const auto* Accepted=FindAcceptedWorldCastAbility(Cast,Owner);
+    if (Accepted && FindNativeAbility(Owner,Cast.Root.SkillId)==Accepted) return true;
+    Error=TEXT("Held World cast cannot use a different or unproven same-ID ability definition.");
+    return false;
+}
 FName FOGTurnBattle::ResolveNativeAbilityMotion(const FOGCombatUnitState& Source,const FOGContentId& Skill) const
 {
     if (State.ExecutionMode==EOGCombatExecutionMode::World)
@@ -224,12 +260,18 @@ bool FOGTurnBattle::ExpandNativeAbilityTargets(const FOGResolvedCombatAction& Or
 }
 bool FOGTurnBattle::QueryNativeSourceCapabilities(const FOGCombatUnitState& Source,const FOGContentId& Skill,bool& Allowed,FString& Error) const
 {
-    Allowed=false;
     const auto* Definition=FindNativeAbility(Source,Skill);
-    if (!Definition || Definition->RequiredSourceCapabilities.IsEmpty()) { Allowed=true; return true; }
+    if (!Definition) { Allowed=true; return true; }
+    return QueryNativeCapabilities(Source,Definition->RequiredSourceCapabilities,Allowed,Error);
+}
+bool FOGTurnBattle::QueryNativeCapabilities(const FOGCombatUnitState& Source,const TArray<FName>& Required,
+    bool& Allowed,FString& Error) const
+{
+    Allowed=false;
+    if (Required.IsEmpty()) { Allowed=true; return true; }
     if (!SourceCapabilities)
     { Error=TEXT("Canonical ability constitution authority is unavailable."); return false; }
-    if (!SourceCapabilities(Source,Definition->RequiredSourceCapabilities,Allowed,Error))
+    if (!SourceCapabilities(Source,Required,Allowed,Error))
     { if (Error.IsEmpty()) Error=TEXT("Canonical ability constitution could not be evaluated."); return false; }
     return true;
 }

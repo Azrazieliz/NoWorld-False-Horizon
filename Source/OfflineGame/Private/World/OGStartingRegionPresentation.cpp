@@ -10891,11 +10891,17 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                     GameInstance->GetSubsystem<UOGGameCoreSubsystem>())
             {
                 FString Error;
-                if (Core->ClearCanonicalWorld(false, Error))
+                bool bPriorWorldRetired = false;
+                if (Core->ClearCanonicalWorld(false, Error, &bPriorWorldRetired))
                 {
                     FoundationStatusMessage =
                         TEXT("World cleared safely; recovery copy preserved.");
                     ReloadConfiguredApplicationCarrier(this);
+                }
+                else if (bPriorWorldRetired)
+                {
+                    FoundationStatusMessage = FString::Printf(
+                        TEXT("The prior World was cleared, but a new World could not start safely. Recovery copy preserved. %s"), *Error);
                 }
                 else
                 {

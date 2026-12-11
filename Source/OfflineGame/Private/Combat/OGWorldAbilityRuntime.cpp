@@ -226,11 +226,15 @@ bool FOGTurnBattle::BeginWorldAbility(const FOGResolvedCombatAction& Root,FStrin
     Cast.Seed=BuildWorldCastSeed(State.BattleId,Root.SourceUnitId,Root.SkillId,SeedSequence);
     auto* Owner=Candidate.FindMutableUnit(Root.SourceUnitId);
     Cast.AcceptedVersion=Owner->SkillSet.CurrentForm;
+    const auto* Ability=Candidate.FindNativeAbility(*Owner,Root.SkillId);
+    if (!Ability) { Error=TEXT("Accepted World cast has no exact native definition."); return false; }
+    Cast.AcceptedAbilityKey=NativeAbilityStorageKey(*Ability);
     if (Spec->CostTiming==EOGWorldAbilityCostTiming::AcceptedStart)
     {
         FOGDeterministicRng Rng(Cast.Seed);
         if (!Candidate.SpendNativeAbilityCosts(Root,*Owner,Error) ||
             !Candidate.ExecuteNativeEffects(Root,true,Rng,Error,1) ||
+            !Candidate.HasCurrentWorldCastAbility(Cast,*Owner,Error) ||
             !Candidate.ValidateNativePacketCapabilities(*Owner,Root.SkillId,Error)) return false;
         Cast.bCostsPaid=true;
     }
@@ -242,6 +246,7 @@ bool FOGTurnBattle::BeginWorldAbility(const FOGResolvedCombatAction& Root,FStrin
     Receipt->SetBoolField(TEXT("world_cast"),true);
     Receipt->SetStringField(TEXT("action_id"),Root.ActionId.ToString());
     Receipt->SetStringField(TEXT("seed_sequence_exact"),LexToString(SeedSequence));
+    Receipt->SetStringField(TEXT("accepted_native_ability_key"),Cast.AcceptedAbilityKey);
     if (!FJsonSerializer::Serialize(Receipt,TJsonWriterFactory<>::Create(&Event.PayloadJson)))
     { Error=TEXT("Cannot write the accepted World cast seed witness."); return false; }
     Candidate.Log.Append(MoveTemp(Event));
@@ -283,7 +288,8 @@ bool FOGTurnBattle::ApplyWorldAbilityStep(const FOGEntityId& Id,int32 StepIndex,
         { Error=TEXT("World impact contains an ineligible or undeclared physical target."); return false; }
         Action.TargetUnitIds=MoveTemp(ValidatedContacts);
         Candidate.WorldExecutionProof=Action;
-        if (!Candidate.ValidateNativeAbility(Action,*Source,Error)) return false;
+        if (!Candidate.HasCurrentWorldCastAbility(Cast,*Source,Error) ||
+            !Candidate.ValidateNativeAbility(Action,*Source,Error)) return false;
         FOGDeterministicRng Rng(Cast.Seed^(static_cast<uint64>(StepIndex+1)*0x9e3779b97f4a7c15ull));
         if (!Cast.bCostsPaid)
         {
@@ -297,8 +303,10 @@ bool FOGTurnBattle::ApplyWorldAbilityStep(const FOGEntityId& Id,int32 StepIndex,
             Cast.ContactTargets.AddUnique(Target);
             if (!Cast.BeforeEffectTargets.Contains(Target)) { Cast.BeforeEffectTargets.Add(Target); BeforeTargets.TargetUnitIds.Add(Target); }
         }
-        if (!BeforeTargets.TargetUnitIds.IsEmpty() && !Candidate.ExecuteNativeEffects(BeforeTargets,true,Rng,Error,2)) return false;
-        if (!Candidate.ValidateNativePacketCapabilities(*Source,Action.SkillId,Error) ||
+        if (!Candidate.HasCurrentWorldCastAbility(Cast,*Source,Error) ||
+            (!BeforeTargets.TargetUnitIds.IsEmpty() && !Candidate.ExecuteNativeEffects(BeforeTargets,true,Rng,Error,2))) return false;
+        if (!Candidate.HasCurrentWorldCastAbility(Cast,*Source,Error) ||
+            !Candidate.ValidateNativePacketCapabilities(*Source,Action.SkillId,Error) ||
             !Candidate.ExecuteNativePacketSlices(Action,*Source,Step.Packets,Rng,Error)) return false;
         Cast.bHadContact=true;
         Candidate.WorldExecutionProof.Reset();
@@ -352,11 +360,14 @@ bool FOGTurnBattle::FinishWorldAbility(const FOGEntityId& Id,FString& Error)
     const auto* CurrentSource=FindUnit(Found->Root.SourceUnitId);
     if (CurrentSource && CurrentSource->CanAct())
     {
+        const auto* Accepted=FindAcceptedWorldCastAbility(*Found,*CurrentSource);
+        if (!Accepted) { Error=TEXT("Held World cast has no proven native definition."); return false; }
         bool Allowed=false;
-        if (!QueryNativeSourceCapabilities(*CurrentSource,Found->Root.SkillId,Allowed,Error)) return false;
+        if (!QueryNativeCapabilities(*CurrentSource,Accepted->RequiredSourceCapabilities,Allowed,Error)) return false;
         // A proven physical capability loss uses the existing authored cancellation contract.
         // Unavailable canonical authority, by contrast, must not commit a cancellation or grant.
         if (!Allowed) return CancelWorldAbilityMutating(Id,Error);
+        if (!HasCurrentWorldCastAbility(*Found,*CurrentSource,Error)) return false;
     }
     const auto Cast=*Found; WorldCasts.Remove(Id);
     auto* Source=FindMutableUnit(Cast.Root.SourceUnitId); if (!Source || !Source->CanAct()) return ResolvePendingReplacementsMutating(Error);
@@ -364,7 +375,8 @@ bool FOGTurnBattle::FinishWorldAbility(const FOGEntityId& Id,FString& Error)
     if (Cast.bCostsPaid)
     {
         FOGDeterministicRng Rng(Cast.Seed^0xd1b54a32d192ed03ull);
-        if (!ExecuteNativeEffects(Root,false,Rng,Error) || !GrantNativeAbilityResources(Root,*Source,Error)) return false;
+        if (!ExecuteNativeEffects(Root,false,Rng,Error) || !HasCurrentWorldCastAbility(Cast,*Source,Error) ||
+            !GrantNativeAbilityResources(Root,*Source,Error)) return false;
     }
     auto Activations=Cast.Activations; return CompleteWorldOwnerAction(Root,Error,true,&Activations,Cast.AcceptedVersion);
 }
@@ -380,7 +392,7 @@ bool FOGTurnBattle::CancelWorldAbilityMutating(const FOGEntityId& Id,FString& Er
     if (Cast.bCostsPaid && Cast.Specification.bRefundCostsOnCancel)
     {
         if (!Owner) { Error=TEXT("Cancelled cast lost its admitted resource owner."); return false; }
-        const auto* Ability=FindNativeAbility(*Owner,Cast.Root.SkillId);
+        const auto* Ability=FindAcceptedWorldCastAbility(Cast,*Owner);
         if (!Ability) { Error=TEXT("Cancelled cast lost its admitted resource contract."); return false; }
         for (const auto& Cost:Ability->ResourceCosts)
         {
@@ -422,8 +434,9 @@ bool FOGTurnBattle::AdvanceWorldCombatClock(int64 Target,FString& Error)
             const auto& Cast=Candidate.WorldCasts.FindChecked(Id);
             const auto* Owner=Candidate.FindUnit(Cast.Root.SourceUnitId);
             bool Allowed=true;
-            if (Owner && Owner->CanAct() &&
-                !Candidate.QueryNativeSourceCapabilities(*Owner,Cast.Root.SkillId,Allowed,Error)) return false;
+            if (Owner && Owner->CanAct())
+                if (const auto* Accepted=Candidate.FindAcceptedWorldCastAbility(Cast,*Owner))
+                    if (!Candidate.QueryNativeCapabilities(*Owner,Accepted->RequiredSourceCapabilities,Allowed,Error)) return false;
             if (!Allowed) RevokedCasts.Add(Id);
             // A proven loss interrupts an in-flight cast even when not all contacts arrived.
             // Unknown authority aborts this candidate instead of inventing completion or cancellation.

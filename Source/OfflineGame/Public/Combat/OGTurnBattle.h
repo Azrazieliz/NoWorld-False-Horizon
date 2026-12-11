@@ -426,6 +426,7 @@ private:
     {
         FOGResolvedCombatAction Root;
         FOGContentId AcceptedVersion;
+        FString AcceptedAbilityKey;
         FOGWorldAbilitySpecification Specification;
         int64 StartedAt=0;
         uint64 Seed=0;
@@ -436,6 +437,10 @@ private:
         TSet<FOGEntityId> BeforeEffectTargets;
         TArray<FOGEntityId> ContactTargets;
     };
+    static FString NativeAbilityStorageKey(const FOGNativeAbilityDefinition& Definition);
+    const FOGNativeAbilityDefinition* FindAcceptedWorldCastAbility(const FWorldCast& Cast,const FOGCombatUnitState& Owner) const;
+    bool HasCurrentWorldCastAbility(const FWorldCast& Cast,const FOGCombatUnitState& Owner,FString& Error) const;
+    bool QueryNativeCapabilities(const FOGCombatUnitState& Source,const TArray<FName>& Required,bool& Allowed,FString& Error) const;
     TMap<FOGContentId,FOGWorldAbilitySpecification> WorldAbilities;
     TMap<FOGEntityId,FWorldCast> WorldCasts;
     TMap<FString,int64> WorldAbilityReadyAt;

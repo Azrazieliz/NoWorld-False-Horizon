@@ -184,6 +184,7 @@ bool UOGGameCoreSubsystem::TryClaimAuthoredPhaseRequest(const FAuthoredPhaseRequ
     TGuardValue<bool> Guard(bSubmittingNativeAction,true);
     if (!WorldStore->BeginTransaction(Error)) return false;
     auto Rollback=[&](){FString Ignored; WorldStore->RollbackTransaction(Ignored); return false;};
+    if (!VerifyAuthoredPhaseSponsorFrontier(Request,Error)) return Rollback();
     bool bFound=false;
     FOGWorldEvent Sponsor;
     TOptional<FAuthoredPhaseRequest> Exact;
@@ -268,6 +269,7 @@ bool UOGGameCoreSubsystem::SetOwnedCombatExecutionModeInternal(const FOGContentI
         [&](FOGTurnBattle& Candidate,FString& E)
         {
             EOGCombatExecutionMode Target;
+            if (Request && !VerifyAuthoredPhaseSponsorFrontier(*Request,E)) return false;
             if (!StillAuthorized(Candidate))
             { E=TEXT("Authored phase request changed inside the canonical transaction."); return false; }
             if (!ResolveOwnedCombatPhaseEdge(Candidate,PhaseEdgeId,Target,E,&PhaseWitness)) return false;

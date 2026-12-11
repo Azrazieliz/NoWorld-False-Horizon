@@ -6,6 +6,7 @@
 #include "Rules/OGRuleResolver.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "Progression/OGRankService.h"
+#include "Progression/OGClassRecognitionService.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -154,6 +155,12 @@ bool ConditionMatches(const FOGConstitutionCondition& C,const FOGFoundationChara
             }
             Match=C.State.IsNone() || Class->CurrentExpressionState==C.State;
         }
+        break;
+    case EOGConstitutionConditionKind::GrandMandate:
+        if (!AsOfStore || !AsOfWorldTick.IsSet())
+            return Fail(Error,TEXT("Grand mandate affordance requires scoped canonical source evidence."));
+        if (!FOGClassRecognitionService::ReadActiveMandateAt(*AsOfStore,C.Id,P.Context.EntityId,
+                AsOfWorldTick.GetValue(),Match,Error)) return false;
         break;
     case EOGConstitutionConditionKind::Skill:
         if (const auto* Skill=P.Skills.FindByPredicate([&](const auto& R){return R.SkillId==C.Id;}))
