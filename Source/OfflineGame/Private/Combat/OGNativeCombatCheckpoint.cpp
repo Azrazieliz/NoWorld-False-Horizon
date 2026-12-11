@@ -256,6 +256,41 @@ public:
         }
         return Accounted==E.Stacks;
     }
+    static bool HasAdmittedCooldownOwner(const FOGTurnBattle& B,const FString& Key,int64 Deadline,bool bWorld)
+    {
+        FString OwnerText,SkillText;
+        FGuid Guid;
+        if (!Key.Split(TEXT("|"),&OwnerText,&SkillText) || !FGuid::Parse(OwnerText,Guid) || !Guid.IsValid()) return false;
+        const FOGEntityId UnitId(Guid);
+        const FOGContentId Skill(MoveTemp(SkillText));
+        if (UnitId.ToString()!=OwnerText || !Skill.IsValid() || !B.FindUnit(UnitId)) return false;
+        const auto* Unit=B.FindUnit(UnitId);
+
+        // A cooldown can outlive a Form, so match the actual Unit and
+        // installed source Identity without requiring its current Version.
+        if (bWorld)
+        {
+            for (const auto& Entry:B.WorldAbilities)
+            {
+                const auto& Spec=Entry.Value;
+                if (Spec.SkillId==Skill && (Spec.IdentityId.IsEmpty() || Spec.IdentityId==Unit->IdentityId) &&
+                    Spec.CooldownMilliseconds>=0 && Deadline>=Spec.CooldownMilliseconds &&
+                    Deadline-Spec.CooldownMilliseconds<=B.State.WorldElapsedMilliseconds)
+                    return true; // An accepted start/rearm cannot lie after the World cursor.
+            }
+            return false;
+        }
+        const int64 Completed=B.NativeOwnerActions.FindRef(UnitId);
+        for (const auto& Entry:B.NativeAbilities)
+        {
+            const auto& Ability=Entry.Value;
+            if (Ability.SkillId==Skill && (Ability.IdentityId.IsEmpty() || Ability.IdentityId==Unit->IdentityId) &&
+                Ability.CooldownOwnerActions>0 && Deadline>0 &&
+                (Deadline<=Completed || Deadline-Completed<=static_cast<int64>(Ability.CooldownOwnerActions)+1))
+                return true; // Actual writers reserve N intervening actions, then the next index.
+        }
+        return false;
+    }
     static bool Validate(const FOGTurnBattle& B,int32 Version,FString& Error)
     {
         const auto& S=B.State;
@@ -375,9 +410,11 @@ public:
         for (const auto& Pair:B.NativeOwnerActionEpochs)
             if (!Units.Contains(Pair.Key) || Pair.Value<0) return Bad();
         for (const auto& Pair:B.NativeAbilityReadyActions)
-            if (Pair.Value<0) return Bad();
+            if (Pair.Value<0 || (Version>=NativeCombatPhaseBoundaryVersion && !HasAdmittedCooldownOwner(B,Pair.Key,Pair.Value,false)))
+            { Error=TEXT("Encounter checkpoint own-action cooldown has no admitted owner, skill or deadline."); return false; }
         for (const auto& Pair:B.WorldAbilityReadyAt)
-            if (Pair.Value<0) return Bad();
+            if (Pair.Value<0 || (Version>=NativeCombatPhaseBoundaryVersion && !HasAdmittedCooldownOwner(B,Pair.Key,Pair.Value,true)))
+            { Error=TEXT("Encounter checkpoint World cooldown has no admitted owner, skill or deadline."); return false; }
         TSet<FOGEntityId> Formed;
         for (const auto& Team:S.Teams)
         {

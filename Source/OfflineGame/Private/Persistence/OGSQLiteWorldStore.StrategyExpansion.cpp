@@ -1054,10 +1054,20 @@ bool FOGSQLiteWorldStore::UpsertWarObjective(
         "INSERT INTO war_objectives("
         "war_entity_id, front_entity_id, objective_content_id, target_entity_id, "
         "priority, status, state_json"
-        ") VALUES(?, ?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 "
+        "WHERE EXISTS (SELECT 1 FROM wars w WHERE w.war_entity_id = ?1 "
+        "AND (w.status = 0 OR EXISTS (SELECT 1 FROM war_objectives o "
+        "WHERE o.war_entity_id = ?1 AND o.front_entity_id = ?2 AND o.objective_content_id = ?3 "
+        "AND o.target_entity_id IS ?4 AND o.priority = ?5 AND o.status = ?6 "
+        "AND o.state_json = ?7))) "
         "ON CONFLICT(war_entity_id, front_entity_id, objective_content_id) DO UPDATE SET "
         "target_entity_id = excluded.target_entity_id, priority = excluded.priority, "
-        "status = excluded.status, state_json = excluded.state_json;";
+        "status = excluded.status, state_json = excluded.state_json "
+        "WHERE EXISTS (SELECT 1 FROM wars w WHERE w.war_entity_id = ?1 AND w.status = 0) "
+        "OR (war_objectives.target_entity_id IS excluded.target_entity_id "
+        "AND war_objectives.priority = excluded.priority "
+        "AND war_objectives.status = excluded.status "
+        "AND war_objectives.state_json = excluded.state_json);";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -1112,8 +1122,11 @@ bool FOGSQLiteWorldStore::UpsertWarObjective(
             LastError(TEXT("Upsert War objective"));
     }
 
+    const bool bAccepted = bSucceeded && sqlite3_changes(Database) == 1;
+    if (bSucceeded && !bAccepted)
+        OutError = TEXT("A settled War cannot add or rewrite an objective.");
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    return bAccepted;
 }
 
 bool FOGSQLiteWorldStore::ListWarObjectives(
