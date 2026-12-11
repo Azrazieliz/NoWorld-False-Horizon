@@ -483,6 +483,47 @@ bool FOGNativePlayerAutoRankingTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Never chooses an out-of-turn action"),Ranked.IsEmpty());
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativePlayerAutoExactHpTest,
+    "OfflineGame.Combat.PlayerAuto.ExactAuthoredHealthThreshold",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGNativePlayerAutoExactHpTest::RunTest(const FString&)
+{
+    auto Source=NativeTestUnit(0,TEXT("test:auto_exact.actor"));
+    Source.SkillSet.ActiveSkills={FOGContentId(TEXT("test:auto_exact.weak")),FOGContentId(TEXT("test:auto_exact.strong"))};
+    auto Enemy=NativeTestUnit(1,TEXT("test:auto_exact.enemy"));
+    auto Weak=NativeStrike(Source); Weak.Packets[0].Repeats=1;
+    auto Strong=Weak; Strong.SkillId=Source.SkillSet.ActiveSkills[1];
+    Strong.Packets[0].Scaling[0].MultiplierBps=30000;
+    FOGNativeBattleCommandSet Set;
+    for (const auto& Skill:Source.SkillSet.ActiveSkills)
+    { FOGNativeBattleCommand Cmd; Cmd.Id=FName(*Skill.ToString()); Cmd.SkillId=Skill; Set.Commands.Add(Cmd); }
+    FOGPlayerTurnRule Rule; Rule.Skill=Weak.SkillId; Rule.Command=Set.Commands[0].Id;
+    for (const bool FocusThreshold:{false,true})
+    {
+        Rule.MaximumOwnHpPercent=FocusThreshold?100:33;
+        Rule.MaximumFocusHpPercent=FocusThreshold?33:100;
+        Rule.Focus=FocusThreshold?EOGPlayerTurnFocus::Opponent:EOGPlayerTurnFocus::Any;
+        for (const bool Above:{true,false})
+        {
+            auto Owner=Source; auto Target=Enemy; auto& Unit=FocusThreshold?Target:Owner;
+            Unit.Stats.MaxHp=FOGLargeNumber(123456789,1);
+            Unit.CurrentHp=FOGLargeNumber(Above?407407404:407407403,0);
+            FOGTurnBattle Battle; FString Error;
+            if (!Battle.Initialize(NativeInitial(Owner,{Target}),Error) || !Battle.RegisterNativeAbility(Weak,Error) ||
+                !Battle.RegisterNativeAbility(Strong,Error)) return false;
+            TArray<FOGResolvedCombatAction> Ranked;
+            FOGNativeBattleCommands::RankLegalAutoActions(Battle,Owner,Set,Ranked,{Rule});
+            if (!TestEqual(TEXT("Both approved commands remain legal"),Ranked.Num(),2)) return false;
+            TestTrue(TEXT("Only the actual 33 percent threshold grants policy priority"),
+                Ranked[0].SkillId==(Above?Strong.SkillId:Weak.SkillId));
+        }
+    }
+    int32 Order=2;
+    TestTrue(TEXT("Exact equality remains eligible"),
+        FOGLargeNumber::TryCompareIntegerScaled(FOGLargeNumber::FromInt64(33),100,
+            FOGLargeNumber::FromInt64(100),33,Order) && Order==0);
+    return true;
+}
 namespace
 {
 class FIndependentMechanismState final : public FOGNativeCombatExtensionState

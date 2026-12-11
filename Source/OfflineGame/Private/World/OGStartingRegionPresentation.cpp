@@ -119,6 +119,24 @@ void ReloadConfiguredApplicationCarrier(const UObject* Context)
     UGameplayStatics::OpenLevel(Context,FName(*Package));
 }
 
+FString BackupCatalogHitBoxToken(const FString& BackupId)
+{
+    // FName can be case-insensitive and omit display casing. Encode every
+    // exact UTF-8 byte in lowercase before crossing the hitbox boundary.
+    FTCHARToUTF8 Utf8(*BackupId);
+    if (Utf8.Length() == 0 || Utf8.Length() > 256) return FString();
+    constexpr TCHAR Hex[] = TEXT("0123456789abcdef");
+    FString Token;
+    Token.Reserve(Utf8.Length() * 2);
+    for (int32 Index = 0; Index < Utf8.Length(); ++Index)
+    {
+        const uint8 Byte = static_cast<uint8>(Utf8.Get()[Index]);
+        Token.AppendChar(Hex[Byte >> 4]);
+        Token.AppendChar(Hex[Byte & 15]);
+    }
+    return Token;
+}
+
 bool AreFoundationDebugFixturesEnabled()
 {
 #if UE_BUILD_SHIPPING
@@ -8479,6 +8497,7 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                     0.43f * Scale,
                     false);
 
+                const FString BackupToken = BackupCatalogHitBoxToken(Backup.BackupId);
                 const float ActionW = 104.0f * Scale;
                 const float ActionH = 30.0f * Scale;
                 const float ActionY = RecordY + 36.0f * Scale;
@@ -8494,17 +8513,20 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                     nullptr,
                     0.43f * Scale,
                     false);
-                AddFoundationHitBox(
-                    FVector2D(ExportX, ActionY),
-                    FVector2D(ActionW, ActionH),
-                    FName(*FString::Printf(
-                        TEXT("OG.Recovery.Export.%d"),
-                        Index)),
-                    true,
-                    124);
+                if (!BackupToken.IsEmpty())
+                {
+                    AddFoundationHitBox(
+                        FVector2D(ExportX, ActionY),
+                        FVector2D(ActionW, ActionH),
+                        FName(*FString::Printf(
+                            TEXT("OG.Recovery.Export.%s"),
+                            *BackupToken)),
+                        true,
+                        124);
+                }
 
                 DrawRect(
-                    PendingBackupRestoreIndex == Index
+                    PendingBackupRestoreId.Equals(Backup.BackupId, ESearchCase::CaseSensitive)
                         ? FLinearColor(0.30f, 0.10f, 0.10f, 0.98f)
                         : Button,
                     RestoreX,
@@ -8512,7 +8534,7 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                     ActionW,
                     ActionH);
                 DrawFoundationText(
-                    PendingBackupRestoreIndex == Index
+                    PendingBackupRestoreId.Equals(Backup.BackupId, ESearchCase::CaseSensitive)
                         ? TEXT("Confirm")
                         : TEXT("Restore"),
                     MainText,
@@ -8521,14 +8543,17 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                     nullptr,
                     0.43f * Scale,
                     false);
-                AddFoundationHitBox(
-                    FVector2D(RestoreX, ActionY),
-                    FVector2D(ActionW, ActionH),
-                    FName(*FString::Printf(
-                        TEXT("OG.Recovery.Restore.%d"),
-                        Index)),
-                    true,
-                    124);
+                if (!BackupToken.IsEmpty())
+                {
+                    AddFoundationHitBox(
+                        FVector2D(RestoreX, ActionY),
+                        FVector2D(ActionW, ActionH),
+                        FName(*FString::Printf(
+                            TEXT("OG.Recovery.Restore.%s"),
+                            *BackupToken)),
+                        true,
+                        124);
+                }
 
                 RecordY += RowH + 8.0f * Scale;
             }
@@ -10918,89 +10943,93 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         const bool bRestore = Click.StartsWith(RestorePrefix);
         if (bExport || bRestore)
         {
-            const FString IndexText =
-                Click.Mid(
-                    bExport
-                        ? ExportPrefix.Len()
-                        : RestorePrefix.Len());
-            const int32 Index = FCString::Atoi(*IndexText);
-            const FString CatalogPath =
-                FPaths::Combine(
-                    FPaths::ProjectSavedDir(),
-                    TEXT("OfflineGame"),
-                    TEXT("RecoveryCatalog.json"));
+            const FString BackupToken = Click.Mid(bExport ? ExportPrefix.Len() : RestorePrefix.Len());
+            if (BackupToken.IsEmpty() || BackupToken.Len() > 512) return;
+            const FString CatalogPath = FPaths::Combine(
+                FPaths::ProjectSavedDir(), TEXT("OfflineGame"), TEXT("RecoveryCatalog.json"));
             TArray<FOGBackupCatalogEntry> Entries;
             FString Error;
-            if (!FOGRecoveryCatalogService::LoadEntries(
-                    CatalogPath,
-                    Entries,
-                    Error) ||
-                !Entries.IsValidIndex(Index))
+            if (!FOGRecoveryCatalogService::LoadEntries(CatalogPath, Entries, Error))
             {
-                FoundationStatusMessage =
-                    Error.IsEmpty()
-                        ? TEXT("Selected backup is no longer available.")
-                        : Error;
+                FoundationStatusMessage = Error;
                 return;
             }
 
-            const FOGBackupCatalogEntry& Entry = Entries[Index];
+            const FOGBackupCatalogEntry* Entry = nullptr;
+            for (const FOGBackupCatalogEntry& Candidate : Entries)
+            {
+                if (!BackupCatalogHitBoxToken(Candidate.BackupId).Equals(
+                        BackupToken, ESearchCase::CaseSensitive)) continue;
+                if (Entry)
+                {
+                    FoundationStatusMessage = TEXT("The selected backup identity is ambiguous.");
+                    return;
+                }
+                Entry = &Candidate;
+            }
+            if (!Entry || Entry->ContentHash.IsEmpty() ||
+                !IFileManager::Get().FileExists(*Entry->BackupPathOrUri))
+            {
+                FoundationStatusMessage = TEXT("Selected backup is missing or has no recorded content hash.");
+                return;
+            }
+
             if (bExport)
             {
-                const FString SuggestedName =
-                    FString::Printf(
-                        TEXT("OfflineGame_Backup_%d.db"),
-                        Index + 1);
-                if (!FOGAndroidBackupDocumentBridge::LaunchExport(
-                        Entry.BackupPathOrUri,
-                        SuggestedName,
-                        Error))
+                if (FOGRecoveryCatalogService::HashFile(Entry->BackupPathOrUri) != Entry->ContentHash)
                 {
-                    FoundationStatusMessage =
-                        FString::Printf(
-                            TEXT("Backup export failed: %s"),
-                            *Error);
+                    FoundationStatusMessage = TEXT("The selected backup file no longer matches its catalog record.");
+                    return;
+                }
+                const FString SuggestedName = FPaths::GetCleanFilename(Entry->BackupPathOrUri);
+                if (!FOGAndroidBackupDocumentBridge::LaunchExport(
+                        Entry->BackupPathOrUri, SuggestedName, Error))
+                {
+                    FoundationStatusMessage = FString::Printf(TEXT("Backup export failed: %s"), *Error);
                 }
                 else
                 {
-                    FoundationStatusMessage =
-                        TEXT("Choose an external backup location in Android Files.");
+                    FoundationStatusMessage = TEXT("Choose an external backup location in Android Files.");
                 }
                 return;
             }
 
-            if (PendingBackupRestoreIndex != Index)
+            if (Entry->ValidationState != TEXT("validated"))
             {
-                PendingBackupRestoreIndex = Index;
-                FoundationStatusMessage =
-                    TEXT("Restore will replace the current world. Tap Confirm again.");
+                FoundationStatusMessage = TEXT("This backup was not validated for restore.");
                 return;
             }
 
-            if (UGameInstance* GameInstance = GetGameInstance())
+            const FString& BackupId = Entry->BackupId;
+            if (!PendingBackupRestoreId.Equals(BackupId, ESearchCase::CaseSensitive) ||
+                !PendingBackupRestorePath.Equals(Entry->BackupPathOrUri, ESearchCase::CaseSensitive) ||
+                PendingBackupRestoreHash != Entry->ContentHash)
             {
-                if (UOGGameCoreSubsystem* Core =
-                        GameInstance->GetSubsystem<UOGGameCoreSubsystem>())
-                {
-                    FString PreservedPath;
-                    if (Core->ImportCanonicalWorldBackup(
-                            Entry.BackupPathOrUri,
-                            PreservedPath,
-                            Error))
-                    {
-                        PendingBackupRestoreIndex = INDEX_NONE;
-                        FoundationStatusMessage =
-                            TEXT("Backup validated and restored.");
-                        ReloadConfiguredApplicationCarrier(this);
-                    }
-                    else
-                    {
-                        FoundationStatusMessage =
-                            FString::Printf(
-                                TEXT("Restore failed: %s"),
-                                *Error);
-                    }
-                }
+                PendingBackupRestoreId = BackupId;
+                PendingBackupRestorePath = Entry->BackupPathOrUri;
+                PendingBackupRestoreHash = Entry->ContentHash;
+                FoundationStatusMessage = TEXT("Restore will replace the current world. Tap Confirm again.");
+                return;
+            }
+
+            // Consume this exact confirmation, not a row number in a changing catalog.
+            const FString ConfirmedPath = MoveTemp(PendingBackupRestorePath);
+            const FString ConfirmedHash = MoveTemp(PendingBackupRestoreHash);
+            PendingBackupRestoreId.Reset();
+            PendingBackupRestorePath.Reset();
+            PendingBackupRestoreHash.Reset();
+            UGameInstance* Game = GetGameInstance();
+            auto* Core = Game ? Game->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
+            FString PreservedPath;
+            if (Core && Core->ImportCanonicalWorldBackup(ConfirmedPath, PreservedPath, Error, ConfirmedHash))
+            {
+                FoundationStatusMessage = TEXT("Backup validated and restored.");
+                ReloadConfiguredApplicationCarrier(this);
+            }
+            else
+            {
+                FoundationStatusMessage = Error.IsEmpty() ? TEXT("World restore is unavailable.") :
+                    FString::Printf(TEXT("Restore failed: %s"), *Error);
             }
             return;
         }

@@ -896,7 +896,8 @@ bool UOGGameCoreSubsystem::ExportCanonicalWorldBackup(
 bool UOGGameCoreSubsystem::ImportCanonicalWorldBackup(
     const FString& SourceBackupPath,
     FString& OutPreservedWorldPath,
-    FString& OutError)
+    FString& OutError,
+    const FString& ExpectedSourceHash)
 {
     OutPreservedWorldPath.Reset();
     OutError.Reset();
@@ -949,7 +950,8 @@ bool UOGGameCoreSubsystem::ImportCanonicalWorldBackup(
             OutPreservedWorldPath,
             OutError,
             !bReadableLiveWorld,
-            &bCanonicalWorldSafeToOpen);
+            &bCanonicalWorldSafeToOpen,
+            ExpectedSourceHash);
 
     if (!bCanonicalWorldSafeToOpen)
     {

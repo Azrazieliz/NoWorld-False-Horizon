@@ -645,7 +645,8 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
     FString& OutPreservedWorldPath,
     FString& OutError,
     bool bPreserveUnreadableWorld,
-    bool* OutCanonicalWorldSafeToOpen)
+    bool* OutCanonicalWorldSafeToOpen,
+    const FString& ExpectedSourceHash)
 {
     OutPreservedWorldPath.Reset();
     OutError.Reset();
@@ -752,6 +753,12 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         };
 
     const FString RequestedSourceHash = HashFile(SourceBackupPath);
+    if (!ExpectedSourceHash.IsEmpty() && RequestedSourceHash != ExpectedSourceHash)
+    {
+        CleanupStaging();
+        OutError = TEXT("The backup bytes no longer match the confirmed catalog entry. No World was replaced.");
+        return false;
+    }
     if (RequestedSourceHash.IsEmpty() || Files.Copy(
             *StagingDatabasePath,
             *SourceBackupPath,

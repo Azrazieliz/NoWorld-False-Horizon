@@ -99,7 +99,8 @@ public:
     bool ImportCanonicalWorldBackup(
         const FString& SourceBackupPath,
         FString& OutPreservedWorldPath,
-        FString& OutError);
+        FString& OutError,
+        const FString& ExpectedSourceHash = FString());
 
     bool ClearCanonicalWorld(
         bool bDeleteBackups,

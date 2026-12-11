@@ -281,8 +281,12 @@ bool MatchesAutoFocus(EOGPlayerTurnFocus Focus, const FOGCombatUnitState& Source
 
 bool WithinAutoHealth(const FOGLargeNumber& Current, const FOGLargeNumber& Maximum, int32 Percent)
 {
-    return Percent == 100 || (Maximum.GetSign() > 0 &&
-        FOGLargeNumber::Compare(Current, FOGLargeNumber::ScaleByBasisPoints(Maximum, Percent * 100)) <= 0);
+    if (Percent==100) return true; // Existing unrestricted policy sentinel.
+    if (Maximum.GetSign()<=0) return false;
+    // Cross-multiply without projecting the authored boundary to nine
+    // significant digits. Equality remains eligible.
+    int32 Order=0;
+    return FOGLargeNumber::TryCompareIntegerScaled(Current,100,Maximum,Percent,Order) && Order<=0;
 }
 }
 

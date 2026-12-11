@@ -80,7 +80,8 @@ public:
         FString& OutPreservedWorldPath,
         FString& OutError,
         bool bPreserveUnreadableWorld = false,
-        bool* OutCanonicalWorldSafeToOpen = nullptr);
+        bool* OutCanonicalWorldSafeToOpen = nullptr,
+        const FString& ExpectedSourceHash = FString());
 
     static FString HashFile(
         const FString& FilePath);

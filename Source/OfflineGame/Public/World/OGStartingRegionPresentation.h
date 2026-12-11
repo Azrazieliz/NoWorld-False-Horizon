@@ -1325,7 +1325,9 @@ private:
     int32 SettingsRowPage = 0;
     int32 SettingsLastRowPage = 0;
     int32 SelectedTerritoryIndex = INDEX_NONE;
-    int32 PendingBackupRestoreIndex = INDEX_NONE;
+    FString PendingBackupRestoreId;
+    FString PendingBackupRestorePath;
+    FString PendingBackupRestoreHash;
     bool bPendingImportedBackupRestore = false;
     int32 ExpandedTargetStatusIndex = INDEX_NONE;
     TArray<FOGPackageStorageEntryViewModel> CachedPackageEntries;

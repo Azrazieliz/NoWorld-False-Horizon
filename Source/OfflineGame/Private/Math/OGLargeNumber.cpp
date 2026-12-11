@@ -427,6 +427,14 @@ bool FOGLargeNumber::TryMultiplyByInt64Exact(const FOGLargeNumber& Value,int64 M
     if (Multiplier<0 && !TrySubtract(FOGLargeNumber(),Result,Result)) return false;
     Out=MoveTemp(Result); return true;
 }
+bool FOGLargeNumber::TryCompareIntegerScaled(const FOGLargeNumber& A,int64 AScale,
+    const FOGLargeNumber& B,int64 BScale,int32& Out)
+{
+    FOGLargeNumber ScaledA,ScaledB;
+    if (!TryMultiplyByInt64Exact(A,AScale,ScaledA) || !TryMultiplyByInt64Exact(B,BScale,ScaledB)) return false;
+    Out=Compare(ScaledA,ScaledB);
+    return true;
+}
 bool FOGLargeNumber::TryToInt32Exact(int32& Out) const
 {
     if (!HasValidExactEncoding()) return false;
