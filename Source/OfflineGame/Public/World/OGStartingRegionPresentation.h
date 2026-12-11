@@ -1337,6 +1337,7 @@ private:
     FString PendingBackupRestoreId;
     FString PendingBackupRestorePath;
     FString PendingBackupRestoreHash;
+    FString PickedImportPath;
     FString PendingPickedImportHash;
     int32 ExpandedTargetStatusIndex = INDEX_NONE;
     TArray<FOGPackageStorageEntryViewModel> CachedPackageEntries;

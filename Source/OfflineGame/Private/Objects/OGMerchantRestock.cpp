@@ -169,12 +169,15 @@ bool FOGObjectActionService::RestockOffers(const UOGObjectOfferDefinition& Profi
         TArray<FOGItemInstanceRecord> Stock;
         if (!Store.ListItemInstancesByOwner(Merchant,Stock,Error)) return Rollback();
         int32 OnHand=0;
+        bool bCurrentStockProven=true;
         for (const auto& Item:Stock)
         {
             if (Item.OwnerEntityId!=Merchant || !Matches(Item,Rule)) continue;
             bool bAvailable=false;
             if (!FOGPhysicalItemStack::ReadAvailableAt(Item,Tick,bAvailable,Error)) return Rollback();
-            if (!bAvailable) continue;
+            // This later saved custody is not proof the merchant had no
+            // stock earlier; don't convert ambiguity into a real delivery.
+            if (!bAvailable) { bCurrentStockProven=false; break; }
             // Equipped property is not saleable stock, as in the actual exchange.
             bool Equipped=false; FOGEquipmentBindingRecord Binding;
             if (!Store.TryReadEquipmentBindingByItem(Item.ItemId,Equipped,Binding,Error)) return Rollback();
@@ -185,6 +188,7 @@ bool FOGObjectActionService::RestockOffers(const UOGObjectOfferDefinition& Profi
             OnHand+=static_cast<int32>(FMath::Min<int64>(Placement.Amount,Rule.MaximumOnHand-OnHand));
             if (OnHand==Rule.MaximumOnHand) break;
         }
+        if (!bCurrentStockProven) continue;
         const int32 Limit=FMath::Min(Rule.MaximumPerDelivery,Rule.MaximumOnHand-OnHand);
         if (Limit<=0) continue;
 

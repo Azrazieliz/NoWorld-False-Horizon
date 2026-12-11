@@ -271,6 +271,12 @@ bool FOGMerchantRestockPhysicalUnitsTest::RunTest(const FString&)
         !Service.RestockOffers(*Profile,F.Merchant,8,F.Error) ||
         !F.Store.ListContainerPlacementsForItem(Supply,Remaining,F.Error) || Remaining.Num()!=1) return false;
     TestEqual(TEXT("Withdrawn allocation cannot move supplier stock for the replacement"),Remaining[0].Amount,int64(3));
+    FOGEntityId LaterStock;
+    if (!FOGInventoryEquipmentService(F.Store).CreateItem(F.Merchant,F.Product->DefinitionId,
+            FOGContentId(),FOGContentId(),10,LaterStock,F.Error) ||
+        !Service.RestockOffers(*NewProfile,F.Merchant,8,F.Error) ||
+        !F.Store.ListContainerPlacementsForItem(Supply,Remaining,F.Error) || Remaining.Num()!=1) return false;
+    TestEqual(TEXT("Later merchant stock cannot be interpreted as a known earlier shortage"),Remaining[0].Amount,int64(3));
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGObjectActionExchangeDefinitionTest,

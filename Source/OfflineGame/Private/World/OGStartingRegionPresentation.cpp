@@ -10968,21 +10968,19 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 
     if (BoxName == FName(TEXT("OG.Recovery.PickImport")))
     {
+        PickedImportPath.Reset();
         PendingPickedImportHash.Reset();
         const FString Destination =
             FPaths::Combine(
                 FPaths::ProjectSavedDir(),
                 TEXT("OfflineGame"),
                 TEXT("Import"),
-                TEXT("selected_import.db"));
+                FGuid::NewGuid().ToString(EGuidFormats::Digits) + TEXT(".db"));
         IFileManager::Get().MakeDirectory(
             *FPaths::GetPath(Destination),
             true);
-        IFileManager::Get().Delete(
-            *Destination,
-            false,
-            true,
-            true);
+        // The catalog retains exact imported source bytes. Never reuse or
+        // discard an earlier pick's path when opening a new picker.
 
         FString Error;
         if (!FOGAndroidBackupDocumentBridge::LaunchImport(
@@ -10996,6 +10994,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         }
         else
         {
+            PickedImportPath = Destination;
             FoundationStatusMessage =
                 TEXT("Choose a world backup in Android Files.");
         }
@@ -11004,21 +11003,23 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 
     if (BoxName == FName(TEXT("OG.Recovery.RestorePickedImport")))
     {
+#if PLATFORM_ANDROID
+        const FString Candidate = PickedImportPath;
+        FString TransferDetail;
+        if (Candidate.IsEmpty() ||
+            FOGAndroidBackupDocumentBridge::GetTransferState(TransferDetail) != TEXT("imported"))
+        {
+            PendingPickedImportHash.Reset();
+            FoundationStatusMessage = TEXT("Choose and import a backup document before confirming restore.");
+            return;
+        }
+#else
         const FString Candidate =
             FPaths::Combine(
                 FPaths::ProjectSavedDir(),
                 TEXT("OfflineGame"),
                 TEXT("Import"),
                 TEXT("selected_import.db"));
-
-#if PLATFORM_ANDROID
-        FString TransferDetail;
-        if (FOGAndroidBackupDocumentBridge::GetTransferState(TransferDetail) != TEXT("imported"))
-        {
-            PendingPickedImportHash.Reset();
-            FoundationStatusMessage = TEXT("Choose and import a backup document before confirming restore.");
-            return;
-        }
 #endif
         const FString CandidateHash = FOGRecoveryCatalogService::HashFile(Candidate);
         if (CandidateHash.IsEmpty())
