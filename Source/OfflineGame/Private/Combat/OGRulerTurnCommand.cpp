@@ -247,10 +247,12 @@ bool FOGTurnBattle::ApplyRulerCommand(const FOGEntityId& Ruler,
         return false;
     }
     Log.Append(MoveTemp(Event));
+    // Defeat and subsequent entry belong to this same accepted command.
+    TMap<FString,int32> RootActivations;
     FlushTriggerRuntimeQueueToBattleQueue();
-    if (!ResolveNativeReactions(Error) || !ResolvePendingReplacementsMutating(Error)) return false;
+    if (!ResolveNativeReactions(Error,&RootActivations) || !ResolvePendingReplacementsMutating(Error)) return false;
     FlushTriggerRuntimeQueueToBattleQueue();
-    if (!ResolveNativeReactions(Error)) return false;
+    if (!ResolveNativeReactions(Error,&RootActivations)) return false;
     State.RulerCommandUses.Add(Definition.DefinitionId,NextUses);
     if (Definition.RechargeTurns > 0)
         State.RulerCommandReadyAt.Add(Definition.DefinitionId,NextReadyAt);

@@ -107,15 +107,23 @@ class OwnedPresentationExpiryTests(unittest.TestCase):
         ordinary = (ROOT / "Source/OfflineGame/Private/Characters/OGContentCharacterActors.cpp").read_text()
         self.assertIn("StopOwnedPresentationAction(FallbackFlightPlaybackGeneration.GetValue())", ordinary)
         luminous = (ROOT / "Source/OfflineGame/Private/Koikatsu/OGLuminousV3PlayableCharacter.cpp").read_text()
-        owned, stop = luminous.split("::OwnsGate09EmotePlayback(", 1)[1].split(
-            "::InterruptGate09AuthoredEmote(", 1)
-        self.assertIn("EmoteControllerGenerationAtStart", owned)
-        self.assertIn("NativeClipGeneration != EmoteNativeClipGeneration", owned)
+        owned, stop = luminous.split("::OwnsPresentationPlayback(", 1)[1].split(
+            "::StopPresentationPlayback(", 1)
+        self.assertIn("Playback.ControllerGeneration", owned)
+        self.assertIn("NativeClipGeneration != Playback.NativeGeneration", owned)
         self.assertIn("Instance->GetCurrentAsset() == CurrentNativeClip.Get()", owned)
         stop = stop.split("::PlayResolvedTraversal(", 1)[0]
-        self.assertIn("if (!bStillOwnsPlayback) return;", stop)
-        self.assertIn("StopOwnedPresentationAction(EmoteControllerGenerationAtStart)", stop)
+        self.assertIn("if (!OwnsPresentationPlayback(Playback)) return;", stop)
+        self.assertIn("StopOwnedPresentationAction(Playback.ControllerGeneration)", stop)
+        self.assertIn("StopPresentationPlayback(EmotePlayback)", stop)
         self.assertNotIn("->StopAction()", stop)
+        tick = luminous.split("::Tick(", 1)[1].split("if (bRunNonPersistentWardrobeQACycle", 1)[0]
+        shared = tick.split("if (bSharedActionPlaying)", 1)[1]
+        self.assertIn("OwnsPresentationPlayback(SharedGameplayPlayback)", shared)
+        self.assertIn("StopPresentationPlayback(SharedGameplayPlayback)", shared)
+        self.assertNotIn("->StopAction()", shared)
+        traversal = luminous.split("::UpdateNativeMotionFromTraversal(", 1)[1]
+        self.assertIn("GetActiveCombatReceipt().IsValid() || SharedMotionController->IsSceneTimeLocked()", traversal)
 
 
 if __name__ == "__main__":

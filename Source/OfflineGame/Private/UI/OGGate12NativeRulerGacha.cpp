@@ -324,25 +324,12 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
     {
         const auto* Visual=VisualCatalog?VisualCatalog->FindExact(Identity,Version):nullptr;
         if (!Visual) return nullptr;
-        const auto& Source=Profile.bSfwPresentation?Visual->ApprovedSfwArtwork2D:Visual->OriginalArtwork2D;
-        if (Source.IsNull()) return nullptr;
-        const FSoftObjectPath TexturePath=Source.ToSoftObjectPath();
+        auto* GI=GetGameInstance();
+        auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
         TUniquePtr<FOGDefinitionConsumerLease> ArtworkLease;
-        if (auto* Library=UOGDefinitionLibrary::Get())
-            if (auto* Published=Cast<UOGGate12CharacterVisualCatalog>(
-                    Library->Resolve(TEXT("character_visual"),Version)))
-            {
-                auto* GI=GetGameInstance();
-                auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
-                if (!Core || Published->Entries.Num()!=1 || &Published->Entries[0]!=Visual ||
-                    Visual->IdentityId!=Identity || Visual->VersionId!=Version) return nullptr;
-                FString Error;
-                ArtworkLease=Library->AcquireConsumer(TEXT("character_visual"),Version,Published,
-                    Core->GetOptionalPackageHost(),Error);
-                if (!ArtworkLease || !ArtworkLease->ValidateAsset(TexturePath,Error)) return nullptr;
-            }
-        auto* Texture=Source.LoadSynchronous();
-        if (!Texture || FSoftObjectPath(Texture)!=TexturePath) return nullptr;
+        auto* Texture=UOGGate12CharacterVisualCatalog::LoadExactArtwork(*Visual,Identity,Version,
+            Profile.bSfwPresentation,Core?Core->GetOptionalPackageHost():nullptr,ArtworkLease);
+        if (!Texture) return nullptr;
         auto* Image=WidgetTree->ConstructWidget<UImage>(); Image->SetBrushFromTexture(Texture,true);
         if (ArtworkLease)
         {

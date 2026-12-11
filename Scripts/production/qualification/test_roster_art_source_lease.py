@@ -11,7 +11,7 @@ class RosterArtSourceLeaseTests(unittest.TestCase):
         self.assertIn("&Published->Entries[0]!=&Entry", helper)
         self.assertLess(helper.index("Lease->ValidateAsset(TexturePath"), helper.index("Artwork.LoadSynchronous()"))
         widget = (UI / "OGGate12NativeRulerWidget.cpp").read_text()
-        self.assertEqual(widget.count("::LoadExactArtwork("), 2)
+        self.assertEqual(widget.count("::LoadExactArtwork("), 3)
         roster, detail = widget.split("::ReleaseRosterPreviewStages(", 1)[1].split("::ReleasePreviewStage(", 1)
         self.assertLess(roster.index("SetBrush(FSlateBrush())"), roster.index("RosterArtworkLeases.Reset()"))
         self.assertLess(detail.index("SetBrush(FSlateBrush())"), detail.index("DetailArtworkLease.Reset()"))

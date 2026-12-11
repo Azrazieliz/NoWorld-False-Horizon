@@ -21,6 +21,17 @@ class ProjectAssignmentAcquisitionTests(unittest.TestCase):
         learners = SRC.split("bool ReadTrainingLearners(", 1)[1].split("bool ApplyTraining(", 1)[0]
         self.assertIn("Learner.AcquisitionWorldTick < 0 || Learner.AcquisitionWorldTick > Tick", learners)
 
+    def test_native_assignment_carries_selected_site_and_exact_issued_order(self):
+        writer = SRC.split("bool FOGProjectService::SetOwnedPhaseAssignment(", 1)[1]
+        proof = writer.index("ListOwnedProjects(Owner, ExpectedIssuedLocation, Issued, Error, ProjectId)")
+        self.assertIn("Project.LocationId != ExpectedIssuedLocation", writer)
+        self.assertLess(writer.index("BeginTransaction("), proof)
+        self.assertLess(proof, writer.index("AssignProjectRole(Assignment, Error)"))
+        native = ROOT / "Source/OfflineGame/Private/UI/OGGate12NativeRulerProjects.cpp"
+        slot = native.read_text().split(".SetOwnedPhaseAssignment(", 1)[1].split("ProjectOrderFeedback", 1)[0]
+        self.assertIn("Holding->RootLocationId", slot)
+
+
 
 if __name__ == "__main__":
     unittest.main()

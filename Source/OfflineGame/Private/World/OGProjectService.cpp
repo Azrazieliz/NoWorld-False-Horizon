@@ -899,7 +899,8 @@ bool FOGProjectService::IsActiveAssignment(const FOGProjectAssignmentRecord& Ass
 }
 
 bool FOGProjectService::SetOwnedPhaseAssignment(const FOGEntityId& Owner, const FOGEntityId& ProjectId,
-    const FOGContentId& Role, const FOGEntityId& Assignee, bool bAssigned, int64 Tick, FString& Error)
+    const FOGContentId& Role, const FOGEntityId& Assignee, bool bAssigned, int64 Tick, FString& Error,
+    const FOGEntityId& ExpectedIssuedLocation)
 {
     Error.Reset();
     if (!Owner.IsValid() || !ProjectId.IsValid() || !Role.IsValid() || !Assignee.IsValid() || Tick < 0)
@@ -922,6 +923,16 @@ bool FOGProjectService::SetOwnedPhaseAssignment(const FOGEntityId& Owner, const 
     {
         Error = TEXT("This is not an active owned Project.");
         return Rollback();
+    }
+    if (ExpectedIssuedLocation.IsValid())
+    {
+        TArray<FOGProjectRecord> Issued;
+        if (Project.LocationId != ExpectedIssuedLocation ||
+            !ListOwnedProjects(Owner, ExpectedIssuedLocation, Issued, Error, ProjectId) || Issued.Num() != 1)
+        {
+            if (Error.IsEmpty()) Error = TEXT("The selected order was not issued at this holding.");
+            return Rollback();
+        }
     }
     TArray<FOGTerritoryClaimRecord> Claims;
     if (!Store.ListActiveClaimsForLocation(Project.LocationId, Claims, Error, Tick)) return Rollback();

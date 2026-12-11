@@ -798,6 +798,9 @@ UAnimSequence* AOGLuminousV3PlayableCharacter::ResolveSharedMotion(
 bool AOGLuminousV3PlayableCharacter::PlaySharedGameplayAction(
     FName GameplayAction, bool bAuthorizedAdultContext, int32 ParticipantCount)
 {
+    if (bNativeOwnedCharacterBound &&
+        !IsBoundToOwnedLuminousCombatUnit(BoundOwnedRuler,BoundOwnedManifestation,BoundOwnedVersion))
+        return false;
     const FOGSharedMotionEntry* Entry = nullptr;
     const FString ActionName = GameplayAction.ToString();
     // The caller's semantic action, not the character Version, determines
@@ -822,6 +825,7 @@ bool AOGLuminousV3PlayableCharacter::PlaySharedGameplayAction(
         ActiveMotionLeaderIndex = INDEX_NONE;
         bCompatibleNativeMotion = true;
         bSharedActionPlaying = true;
+        SharedGameplayPlayback=CapturePresentationPlayback(true);
         // The shared controller has its own authored motion lifecycle.
         // Never invent a clip duration when it plays a reference packet.
         SharedActionEndTime = 0.f;
@@ -839,6 +843,7 @@ bool AOGLuminousV3PlayableCharacter::PlaySharedGameplayAction(
     if (!Clip || !Entry || !SetLuminousNativeMotionClip(Clip, Entry->bLoop))
         return false;
     bSharedActionPlaying = true;
+    SharedGameplayPlayback=CapturePresentationPlayback(false);
     SharedActionEndTime = GetWorld()->GetTimeSeconds() +
         FMath::Max(0.02f, Clip->GetPlayLength() / FMath::Max(0.01f, Entry->PlayRate));
     UE_LOG(LogTemp, Display,
@@ -897,6 +902,7 @@ bool AOGLuminousV3PlayableCharacter::PreviewNativeQAMotionById(FName MotionId)
         if (!Clip || !SetLuminousNativeMotionClip(Clip, Candidate.bLoop))
             return false; // Every actual rendered native part must pass rig topology.
         bSharedActionPlaying = true;
+        SharedGameplayPlayback=CapturePresentationPlayback(false);
         SharedActionEndTime = GetWorld()
             ? GetWorld()->GetTimeSeconds() + Clip->GetPlayLength() : 0.f;
         UE_LOG(LogTemp, Display,
@@ -1005,21 +1011,22 @@ bool AOGLuminousV3PlayableCharacter::PlayGate09AuthoredEmote(
 void AOGLuminousV3PlayableCharacter::RecordGate09EmotePlayback(bool bShared, float EndTime)
 {
     bGate09EmotePlaying = true;
-    bEmoteUsesSharedController = bShared;
-    EmoteNativeClipGeneration = NativeClipGeneration;
-    EmoteControllerGenerationAtStart = SharedMotionController ? SharedMotionController->GetPlaybackGeneration() : 0;
+    EmotePlayback=CapturePresentationPlayback(bShared);
     Gate09EmoteEndTime = EndTime;
 }
 
-bool AOGLuminousV3PlayableCharacter::OwnsGate09EmotePlayback() const
+AOGLuminousV3PlayableCharacter::FOwnedPresentationPlayback AOGLuminousV3PlayableCharacter::CapturePresentationPlayback(bool bShared) const
 {
-    if (!bGate09EmotePlaying ||
-        (SharedMotionController ? SharedMotionController->GetPlaybackGeneration() : 0) !=
-            EmoteControllerGenerationAtStart)
-        return false;
-    if (bEmoteUsesSharedController)
+    return {NativeClipGeneration, SharedMotionController ? SharedMotionController->GetPlaybackGeneration() : 0, bShared};
+}
+
+bool AOGLuminousV3PlayableCharacter::OwnsPresentationPlayback(const FOwnedPresentationPlayback& Playback) const
+{
+    if ((SharedMotionController ? SharedMotionController->GetPlaybackGeneration() : 0) !=
+        Playback.ControllerGeneration) return false;
+    if (Playback.bSharedController)
         return SharedMotionController && SharedMotionController->IsPlayingAction();
-    if (NativeClipGeneration != EmoteNativeClipGeneration || !CurrentNativeClip ||
+    if (NativeClipGeneration != Playback.NativeGeneration || !CurrentNativeClip ||
         !RuntimeParts.IsValidIndex(ActiveMotionLeaderIndex))
         return false;
     const auto* Leader = RuntimeParts[ActiveMotionLeaderIndex].Get();
@@ -1028,19 +1035,23 @@ bool AOGLuminousV3PlayableCharacter::OwnsGate09EmotePlayback() const
         (!SharedMotionController || !SharedMotionController->IsPlayingAction());
 }
 
-void AOGLuminousV3PlayableCharacter::InterruptGate09AuthoredEmote()
+void AOGLuminousV3PlayableCharacter::StopPresentationPlayback(const FOwnedPresentationPlayback& Playback)
 {
-    if (!bGate09EmotePlaying) return;
-    const bool bStillOwnsPlayback = OwnsGate09EmotePlayback();
-    bGate09EmotePlaying = false;
-    Gate09EmoteEndTime = 0.f;
-    if (!bStillOwnsPlayback) return; // A later source owns motion and its state.
-    if (bEmoteUsesSharedController)
-        SharedMotionController->StopOwnedPresentationAction(EmoteControllerGenerationAtStart);
+    if (!OwnsPresentationPlayback(Playback)) return; // A later source owns motion and its state.
+    if (Playback.bSharedController)
+        SharedMotionController->StopOwnedPresentationAction(Playback.ControllerGeneration);
     else
         RuntimeParts[ActiveMotionLeaderIndex]->Stop();
     CurrentNativeClip = nullptr;
     CurrentMotionPhase = EOGLuminousV3MotionPhase::Idle;
+}
+
+void AOGLuminousV3PlayableCharacter::InterruptGate09AuthoredEmote()
+{
+    if (!bGate09EmotePlaying) return;
+    bGate09EmotePlaying = false;
+    Gate09EmoteEndTime = 0.f;
+    StopPresentationPlayback(EmotePlayback);
 }
 bool AOGLuminousV3PlayableCharacter::PlayResolvedTraversal(
     EOGLuminousV3MotionPhase Phase, UAnimSequence* Clip, bool bLoop)
@@ -1147,6 +1158,9 @@ void AOGLuminousV3PlayableCharacter::UpdateNativeMotionFromTraversal()
     if (const auto* Pending =
             FindComponentByClass<UOGTurnContactActionComponent>();
         Pending && Pending->IsAwaitingAuthoredContact())
+        return;
+    if (SharedMotionController && SharedMotionController->IsPlayingAction() &&
+        (SharedMotionController->GetActiveCombatReceipt().IsValid() || SharedMotionController->IsSceneTimeLocked()))
         return;
     const UCharacterMovementComponent* Movement = GetCharacterMovement();
     EOGLuminousV3MotionPhase Desired = EOGLuminousV3MotionPhase::Idle;
@@ -1453,16 +1467,12 @@ void AOGLuminousV3PlayableCharacter::Tick(float DeltaSeconds)
     }
     if (bSharedActionPlaying)
     {
-        if (Now < SharedActionEndTime ||
-            (SharedActionEndTime <= 0.f && SharedMotionController &&
-             SharedMotionController->IsPlayingAction()))
-            return; // Shared source lifecycle, not guessed Version-specific timing.
+        if (OwnsPresentationPlayback(SharedGameplayPlayback) &&
+            (Now < SharedActionEndTime || SharedActionEndTime <= 0.f))
+            return; // Preserve this source's lifetime, not a later action.
         bSharedActionPlaying = false;
         SharedActionEndTime = 0.f;
-        if (SharedMotionController && SharedMotionController->IsPlayingAction())
-            SharedMotionController->StopAction();
-        CurrentNativeClip = nullptr;
-        CurrentMotionPhase = EOGLuminousV3MotionPhase::Idle;
+        StopPresentationPlayback(SharedGameplayPlayback);
     }
     if (bRunNonPersistentWardrobeQACycle && QACycleStep < 3 &&
         Now >= QANextCycleSeconds)

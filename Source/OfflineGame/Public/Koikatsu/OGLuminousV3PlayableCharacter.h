@@ -286,10 +286,18 @@ private:
     bool bGate09EmotePlaying = false;
     float Gate09EmoteEndTime = 0.f;
     uint64 NativeClipGeneration = 0;
-    uint64 EmoteNativeClipGeneration = 0;
-    uint64 EmoteControllerGenerationAtStart = 0;
-    bool bEmoteUsesSharedController = false;
-    bool OwnsGate09EmotePlayback() const;
+    struct FOwnedPresentationPlayback
+    {
+        uint64 NativeGeneration = 0;
+        uint64 ControllerGeneration = 0;
+        bool bSharedController = false;
+    };
+    FOwnedPresentationPlayback EmotePlayback;
+    FOwnedPresentationPlayback SharedGameplayPlayback;
+    FOwnedPresentationPlayback CapturePresentationPlayback(bool bShared) const;
+    bool OwnsPresentationPlayback(const FOwnedPresentationPlayback& Playback) const;
+    void StopPresentationPlayback(const FOwnedPresentationPlayback& Playback);
+    bool OwnsGate09EmotePlayback() const { return bGate09EmotePlaying && OwnsPresentationPlayback(EmotePlayback); }
     void RecordGate09EmotePlayback(bool bShared, float EndTime);
     float SharedActionEndTime = 0.f;
     bool bSharedActionPlaying = false;

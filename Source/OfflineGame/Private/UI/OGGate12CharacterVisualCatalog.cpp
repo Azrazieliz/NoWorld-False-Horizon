@@ -1,6 +1,7 @@
 #include "UI/OGGate12CharacterVisualCatalog.h"
 
 #include "Engine/Texture2D.h"
+#include "UObject/Package.h"
 #include "ImageUtils.h"
 #include "Misc/Paths.h"
 #include "Misc/FileHelper.h"
@@ -182,6 +183,15 @@ UTexture2D* UOGGate12CharacterVisualCatalog::LoadExactArtwork(const FOGGate12Cha
             Lease=Library->AcquireConsumer(TEXT("character_visual"),Version,Published,Host,Error);
             if (!Lease || !Lease->ValidateAsset(TexturePath,Error)) return nullptr;
         }
+    if (!Lease)
+    {
+        // Legacy imports are already-created transient textures, not packages
+        // to resolve. All synchronous loads must prove base ownership instead.
+        if (auto* Local=Artwork.Get(); Local && Local->GetOutermost()==GetTransientPackage() &&
+            FSoftObjectPath(Local)==TexturePath) return Local;
+        FString Error;
+        if (!FOGDefinitionConsumerLease::ForBase(Host,TexturePath,Error)) return nullptr;
+    }
     auto* Texture=Artwork.LoadSynchronous();
     if (!Texture || FSoftObjectPath(Texture)!=TexturePath) return nullptr;
     OutLease=MoveTemp(Lease);

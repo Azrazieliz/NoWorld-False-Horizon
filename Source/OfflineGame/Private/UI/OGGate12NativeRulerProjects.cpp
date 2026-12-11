@@ -374,7 +374,8 @@ void UOGGate12NativeRulerWidget::HandleTerritoryProjectAction(const FString& Act
             Error = TEXT("The chosen Project role or Manifestation changed.");
         else if (CanIssueProject(Runtime, Context.OwnerId, *Holding, Error) &&
             FOGProjectService(*Runtime.Store).SetOwnedPhaseAssignment(Context.OwnerId, FOGEntityId(ProjectGuid),
-                FOGContentId(RoleString), FOGEntityId(AssigneeGuid), bAssign, Runtime.Tick, Error))
+                FOGContentId(RoleString), FOGEntityId(AssigneeGuid), bAssign, Runtime.Tick, Error,
+                Holding->RootLocationId))
             ProjectOrderFeedback = bAssign ? TEXT("Manifestation assigned.") : TEXT("Manifestation assignment removed.");
     }
     else if (Action == TEXT("project-orders/cancel"))

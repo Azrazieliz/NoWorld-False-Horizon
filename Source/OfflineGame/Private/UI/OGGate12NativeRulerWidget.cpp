@@ -445,27 +445,11 @@ void UOGGate12NativeRulerWidget::RefreshFrozenScene(
             // Fail closed: unknown privacy profile never exposes adult art.
             Profile.bSfwPresentation = true;
         }
-        const TSoftObjectPtr<UTexture2D>& Artwork =
-            Profile.bSfwPresentation ? Approved->ApprovedSfwArtwork2D
-                                     : Approved->OriginalArtwork2D;
-        if (Artwork.IsNull()) continue;
-        const FSoftObjectPath TexturePath=Artwork.ToSoftObjectPath();
+        const auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
         TUniquePtr<FOGDefinitionConsumerLease> Lease;
-        if (auto* Library=UOGDefinitionLibrary::Get())
-            if (auto* Published=Cast<UOGGate12CharacterVisualCatalog>(
-                    Library->Resolve(TEXT("character_visual"),Owned->ActiveVersionId)))
-            {
-                const auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
-                if (!Core || Published->Entries.Num()!=1 || &Published->Entries[0]!=Approved ||
-                    Approved->IdentityId!=Identity.IdentityId || Approved->VersionId!=Owned->ActiveVersionId)
-                    continue;
-                FString Error;
-                Lease=Library->AcquireConsumer(TEXT("character_visual"),Owned->ActiveVersionId,
-                    Published,Core->GetOptionalPackageHost(),Error);
-                if (!Lease || !Lease->ValidateAsset(TexturePath,Error)) continue;
-            }
-        UTexture2D* Texture=Artwork.LoadSynchronous();
-        if (!Texture || FSoftObjectPath(Texture)!=TexturePath) continue;
+        auto* Texture=UOGGate12CharacterVisualCatalog::LoadExactArtwork(*Approved,Identity.IdentityId,
+            Owned->ActiveVersionId,Profile.bSfwPresentation,Core?Core->GetOptionalPackageHost():nullptr,Lease);
+        if (!Texture) continue;
         if (Lease) FrozenSceneArtworkLease=MakeShareable(Lease.Release());
 
         // Art is purely visual and non-interactive; the approved 5-destination
