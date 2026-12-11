@@ -1302,9 +1302,15 @@ bool FOGSQLiteWorldStore::ApplyMigrations(FString& OutError)
 
 bool FOGSQLiteWorldStore::BeginTransaction(FString& OutError)
 {
+    if (!Database || bTransactionActive != (sqlite3_get_autocommit(Database) == 0))
+    {
+        OutError = TEXT("Cannot begin a world transaction with missing or inconsistent SQLite ownership.");
+        return false;
+    }
     if (bTransactionActive)
     {
-        if (TransactionDepth <= 0 || TransactionDepth == MAX_int32 || TransactionFrameIds.Num()!=TransactionDepth)
+        if (TransactionDepth <= 0 || TransactionDepth == MAX_int32 ||
+            TransactionFrameIds.Num() != TransactionDepth || EventSavepoints.Num() != TransactionDepth)
         {
             OutError = TEXT("World-store transaction depth is invalid.");
             return false;
@@ -1331,6 +1337,12 @@ bool FOGSQLiteWorldStore::CommitTransaction(FString& OutError)
         OutError = TEXT("No active world-store transaction to commit.");
         return false;
     }
+    if (!Database || sqlite3_get_autocommit(Database) ||
+        TransactionFrameIds.Num() != TransactionDepth || EventSavepoints.Num() != TransactionDepth)
+    {
+        OutError = TEXT("World transaction was aborted or lost its SQLite scope before commit.");
+        return false;
+    }
     if (TransactionDepth > 1)
     {
         const FString Sql = FString::Printf(TEXT("RELEASE SAVEPOINT og_world_tx_%d;"), TransactionDepth);
@@ -1349,22 +1361,35 @@ bool FOGSQLiteWorldStore::CommitTransaction(FString& OutError)
 
 bool FOGSQLiteWorldStore::RollbackTransaction(FString& OutError)
 {
-    if (!bTransactionActive)
+    // SQLITE_FULL, I/O errors or ON CONFLICT ROLLBACK can unwind every
+    // SQLite scope at once. Never leave the logical frames/receipts behind.
+    if (!bTransactionActive || (Database && sqlite3_get_autocommit(Database)))
     {
         OutError.Reset();
+        if (bTransactionActive) ++TransactionReadEpoch;
+        bTransactionActive = false;
         TransactionDepth = 0; PendingCommittedEvents.Reset(); EventSavepoints.Reset(); TransactionFrameIds.Reset();
         return true;
     }
     if (TransactionDepth > 1)
     {
-        // ROLLBACK TO keeps the savepoint open; release closes exactly this scope.
-        const FString Sql = FString::Printf(
-            TEXT("ROLLBACK TO SAVEPOINT og_world_tx_%d; RELEASE SAVEPOINT og_world_tx_%d;"),
-            TransactionDepth, TransactionDepth);
-        if (!ExecuteSql(Sql, OutError)) return false;
-        if (!EventSavepoints.IsEmpty()) PendingCommittedEvents.SetNum(EventSavepoints.Pop());
-        --TransactionDepth; ++TransactionReadEpoch;
-        TransactionFrameIds.Pop();
+        if (EventSavepoints.Num() != TransactionDepth || TransactionFrameIds.Num() != TransactionDepth)
+        {
+            OutError = TEXT("World transaction savepoint stack is inconsistent before rollback.");
+            return false;
+        }
+        // ROLLBACK TO leaves the savepoint open. Discard its receipts as
+        // soon as SQLite rewinds, even if the following release fails.
+        const FString RollbackSql = FString::Printf(
+            TEXT("ROLLBACK TO SAVEPOINT og_world_tx_%d;"), TransactionDepth);
+        if (!ExecuteSql(RollbackSql, OutError)) return false;
+        PendingCommittedEvents.SetNum(EventSavepoints.Last());
+        ++TransactionReadEpoch;
+        const FString ReleaseSql = FString::Printf(
+            TEXT("RELEASE SAVEPOINT og_world_tx_%d;"), TransactionDepth);
+        if (!ExecuteSql(ReleaseSql, OutError)) return false;
+        EventSavepoints.Pop(); TransactionFrameIds.Pop();
+        --TransactionDepth;
         return true;
     }
     if (!ExecuteSql(TEXT("ROLLBACK;"), OutError)) return false;
@@ -1481,6 +1506,12 @@ bool FOGSQLiteWorldStore::TryReadEntity(
 
 bool FOGSQLiteWorldStore::AppendWorldEvent(const FOGWorldEvent& Event, FString& OutError)
 {
+    if (!Database || bTransactionActive != (sqlite3_get_autocommit(Database) == 0))
+    {
+        OutError = TEXT("Cannot append a world event outside its recorded SQLite transaction scope.");
+        return false;
+    }
+
     if (!Event.EventId.IsValid() || Event.EventType.IsNone())
     {
         OutError = TEXT("World event requires a valid event ID and event type.");

@@ -19,7 +19,7 @@ struct FCommittedEventFixture
     FOGWorldEvent Event()
     {
         FOGWorldEvent E; E.EventId=FOGEntityId::NewId(); E.EventType=TEXT("test.actual_committed_event");
-        E.PrimaryEntity=FOGEntityId::NewId(); E.PayloadJson=TEXT("{}"); return E;
+        E.PayloadJson=TEXT("{}"); return E;
     }
 };
 }
@@ -61,6 +61,28 @@ bool FOGCommittedEventRollbackTest::RunTest(const FString&)
     TestEqual(TEXT("Successful autocommit emits its actual event"),Count,1);
     TestFalse(TEXT("A duplicate event is rejected"),F.Store.AppendWorldEvent(A,F.Error));
     TestEqual(TEXT("Rejected append emits no extra feedback"),Count,1);
+
+    const auto Aborted=F.Event(), AfterAbort=F.Event();
+    if (!F.Store.BeginTransaction(F.Error) || !F.Store.BeginTransaction(F.Error) ||
+        !F.Store.AppendWorldEvent(Aborted,F.Error)) return false;
+    const auto AbortSql=FString::Printf(
+        TEXT("INSERT OR ROLLBACK INTO world_events(event_id,event_type,world_tick) VALUES('%s','test.abort',0);"),
+        *Aborted.EventId.ToString());
+    TestFalse(TEXT("SQLite conflict aborts both scopes"),F.Store.ExecuteSql(AbortSql,F.Error));
+    TestFalse(TEXT("An aborted parent cannot open a new child"),F.Store.BeginTransaction(F.Error));
+    TestFalse(TEXT("An aborted child cannot commit"),F.Store.CommitTransaction(F.Error));
+    TestFalse(TEXT("An event cannot escape the aborted scope"),F.Store.AppendWorldEvent(AfterAbort,F.Error));
+    TestTrue(TEXT("Rollback acknowledges SQLite already removed every scope"),F.Store.RollbackTransaction(F.Error));
+    TestFalse(TEXT("No phantom transaction remains"),F.Store.IsWriteTransactionActive());
+    TestEqual(TEXT("No abandoned receipts reach the feed"),Count,1);
+
+    if (!F.Store.BeginTransaction(F.Error) || !F.Store.AppendWorldEvent(AfterAbort,F.Error) ||
+        !F.Store.CommitTransaction(F.Error)) return false;
+    TestEqual(TEXT("Only the new successful commit reaches the feed"),Count,2);
+    bool bFound=false;
+    FOGWorldEvent ReadEvent;
+    TestTrue(TEXT("Read aborted event identity"),F.Store.TryReadWorldEvent(Aborted.EventId,bFound,ReadEvent,F.Error));
+    TestFalse(TEXT("Aborted event was never persisted"),bFound);
     Feed->Remove(Handle); return true;
 }
 #endif

@@ -14,9 +14,20 @@ def compare_plans(before,after,changed,mode='fixture'):
         x,y=p[changed],q[changed];require(y['version']>x['version'],'update must increase package revision (rollback separate)');require(x['sha256']!=y['sha256'],'revision changed without artifact change')
         _,loc_a=manifest(read_json(safe_file(before.parent,x['manifest'])));_,loc_b=manifest(read_json(safe_file(after.parent,y['manifest'])))
         require(set(loc_a)<=set(loc_b),'existing canonical location ID removed; explicit state migration required')
-        def keys(root,item):
-            d=read_json(safe_file(root,item['definitions']));return {(row['system'],row['id']) for bundle in d['bundles'] for row in bundle['assets']}
-        require(keys(before.parent,x)<=keys(after.parent,y),'existing definition ID removed; explicit state migration required')
+        def definitions(root,item):
+            d=read_json(safe_file(root,item['definitions']))
+            return {(row['system'],row['id']):row.get('fields',{}) for bundle in d['bundles'] for row in bundle['assets']}
+        old,new=definitions(before.parent,x),definitions(after.parent,y)
+        require(old.keys()<=new.keys(),'existing definition ID removed; explicit state migration required')
+        for (system,ident),fields in old.items():
+            replacement=new[system,ident]
+            if system=='character_visual':
+                fields,replacement=fields['entries'][0],replacement['entries'][0]
+            elif system!='appearance':
+                continue
+            key=fields.get('wardrobe_state_json_field')
+            require(not key or replacement.get('wardrobe_state_json_field')==key,
+                    f'existing wardrobe state selector changed for {ident}; explicit state migration required')
         require(x['dependencies']==y['dependencies'],'dependency edges changed; explicit native edge migration required')
     return {'status':'INDEPENDENT_UPDATE_PLAN_PASS','changed_package':changed,'operation':'update' if changed in p else 'addition','untouched_packages':sorted(set(q)-{changed}),'base_apk_sha256':b['release']['apk_sha256'],'native_verified':False}
 

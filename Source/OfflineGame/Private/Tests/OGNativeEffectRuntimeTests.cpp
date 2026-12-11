@@ -230,4 +230,30 @@ bool FOGNativeEffectDispelAndReceiptTest::RunTest(const FString&)
     TestFalse(TEXT("An admitted effect cannot change to weaken dispel protection"),F.Battle.RegisterNativeEffect(D,F.Error));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeEffectDispelChanceTest,
+    "OfflineGame.Combat.SharedEffects.DispelHonorsAuthoredApplicationChance",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGNativeEffectDispelChanceTest::RunTest(const FString&)
+{
+    for (const auto Operation:{EOGNativeEffectOperation::DispelEffect,EOGNativeEffectOperation::DispelFamily})
+    {
+        for (const int32 Chance:{0,10000})
+        {
+            FEffectFixture F; if (!F.Initialize()) return false;
+            const auto Definition=F.Effect(EOGNativeEffectMechanic::StatModifier);
+            if (!F.Install(Definition) || !F.Act(F.A,F.B,TEXT("effect"))) return false;
+            FOGNativeAbilityDefinition Dispel; Dispel.SkillId=EffectTestId(TEXT("dispel")); Dispel.bNoResourceCost=true;
+            Dispel.OriginalSourceReference=TEXT("native authored dispel chance fixture");
+            FOGNativeAbilityEffectOperation Op; Op.Operation=Operation;
+            Op.Id=Operation==EOGNativeEffectOperation::DispelEffect?Definition.Effect.EffectId:Definition.Effect.FamilyId;
+            Op.RemovalPriority.SourceRuleId=EffectTestId(TEXT("remover")); Op.RemovalPriority.Authority=1;
+            Op.ApplicationChanceBps=Chance; Dispel.Effects={Op};
+            if (!F.Battle.RegisterNativeAbility(Dispel,F.Error) || !F.Act(F.A,F.B,TEXT("dispel"))) return false;
+            TestEqual(TEXT("An admitted source-defined probability controls the eligible dispel"),
+                F.Battle.HasNativeEffect(F.B,Definition.Effect.EffectId),Chance==0);
+        }
+    }
+    return true;
+}
+
 #endif

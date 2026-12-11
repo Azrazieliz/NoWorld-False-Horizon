@@ -487,7 +487,10 @@ bool FOGSQLiteWorldStore::UpsertDomainCore(
         "max_durability_sig = excluded.max_durability_sig, "
         "max_durability_exp = excluded.max_durability_exp, "
         "durability_exact = excluded.durability_exact, "
-        "max_durability_exact = excluded.max_durability_exact;";
+        "max_durability_exact = excluded.max_durability_exact "
+        "WHERE domain_cores.territory_entity_id IS excluded.territory_entity_id OR NOT EXISTS("
+        "SELECT 1 FROM territory_domain_state WHERE active_core_entity_id = domain_cores.core_entity_id"
+        ");";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -543,16 +546,13 @@ bool FOGSQLiteWorldStore::UpsertDomainCore(
         BindTerritoryText(Statement, 9, CurrentText) &&
         BindTerritoryText(Statement, 10, MaximumText);
 
-    const bool bSucceeded =
-        bBound &&
-        sqlite3_step(Statement) ==
-            SQLITE_DONE;
-
-    const FString SqlError =
-        bSucceeded
-            ? FString()
-            : LastError(
-                TEXT("Upsert Domain Core"));
+    const bool bExecuted = bBound && sqlite3_step(Statement) == SQLITE_DONE;
+    const bool bSucceeded = bExecuted && sqlite3_changes(Database) == 1;
+    const FString SqlError = bSucceeded
+        ? FString()
+        : bExecuted
+            ? TEXT("An active Domain heart cannot change its Core's Territory.")
+            : LastError(TEXT("Upsert Domain Core"));
 
     sqlite3_finalize(Statement);
 

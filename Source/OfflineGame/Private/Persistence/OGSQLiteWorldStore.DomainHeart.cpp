@@ -242,7 +242,9 @@ bool FOGSQLiteWorldStore::UpsertTerritoryDomainState(
         "territory_entity_id, active_core_entity_id, domain_state, "
         "heart_lost_world_tick, ruin_started_world_tick, "
         "reconstitution_project_entity_id, state_json"
-        ") VALUES(?, ?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE ?2 IS NULL OR EXISTS("
+        "SELECT 1 FROM domain_cores WHERE core_entity_id = ?2 AND territory_entity_id = ?1 AND lifecycle = 1"
+        ") "
         "ON CONFLICT(territory_entity_id) DO UPDATE SET "
         "active_core_entity_id = excluded.active_core_entity_id, "
         "domain_state = excluded.domain_state, "
@@ -297,14 +299,13 @@ bool FOGSQLiteWorldStore::UpsertTerritoryDomainState(
                 ? TEXT("{}")
                 : State.StateJson);
 
-    const bool bSucceeded =
-        bBound &&
-        sqlite3_step(Statement) ==
-            SQLITE_DONE;
+    const bool bExecuted = bBound && sqlite3_step(Statement) == SQLITE_DONE;
+    const bool bSucceeded = bExecuted && sqlite3_changes(Database) == 1;
     if (!bSucceeded)
     {
-        OutError =
-            LastError(TEXT("Upsert Territory Domain-heart state"));
+        OutError = bExecuted
+            ? TEXT("An active Domain heart requires an awakened Core from the same Territory.")
+            : LastError(TEXT("Upsert Territory Domain-heart state"));
     }
 
     sqlite3_finalize(Statement);

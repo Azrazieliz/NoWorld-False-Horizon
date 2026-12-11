@@ -1846,7 +1846,10 @@ bool FOGSQLiteWorldStore::UpsertManifestationRouteNode(
         "INSERT INTO manifestation_route_nodes("
         "manifestation_entity_id, route_content_id, node_content_id, state, "
         "entered_world_tick, completed_world_tick, state_json"
-        ") VALUES(?, ?, ?, ?, ?, ?, ?) "
+        ") SELECT ?, ?, ?, ?, ?, ?, ? "
+        "WHERE EXISTS (SELECT 1 FROM character_manifestations m "
+        "WHERE m.manifestation_entity_id = ?1 "
+        "AND lower(m.lifecycle_state) IN ('active', 'grand')) "
         "ON CONFLICT(manifestation_entity_id, route_content_id, node_content_id) "
         "DO UPDATE SET state = excluded.state, "
         "entered_world_tick = COALESCE(manifestation_route_nodes.entered_world_tick, excluded.entered_world_tick), "
@@ -1865,7 +1868,7 @@ bool FOGSQLiteWorldStore::UpsertManifestationRouteNode(
         return false;
     }
 
-    const bool bSucceeded =
+    const bool bStepped =
         BindProgressionText(
             Statement,
             1,
@@ -1901,10 +1904,12 @@ bool FOGSQLiteWorldStore::UpsertManifestationRouteNode(
         sqlite3_step(Statement) ==
             SQLITE_DONE;
 
+    const bool bSucceeded = bStepped && sqlite3_changes(Database) == 1;
     if (!bSucceeded)
     {
-        OutError =
-            LastError(TEXT("Upsert route node"));
+        OutError = bStepped
+            ? TEXT("Progression cannot modify the retained history of a non-live Manifestation.")
+            : LastError(TEXT("Upsert route node"));
     }
 
     sqlite3_finalize(Statement);
@@ -2057,7 +2062,10 @@ bool FOGSQLiteWorldStore::UpsertManifestationForm(
     const char* Sql =
         "INSERT INTO manifestation_forms("
         "manifestation_entity_id, form_content_id, state, unlocked_world_tick, state_json"
-        ") VALUES(?, ?, ?, ?, ?) "
+        ") SELECT ?, ?, ?, ?, ? "
+        "WHERE EXISTS (SELECT 1 FROM character_manifestations m "
+        "WHERE m.manifestation_entity_id = ?1 "
+        "AND lower(m.lifecycle_state) IN ('active', 'grand')) "
         "ON CONFLICT(manifestation_entity_id, form_content_id) DO UPDATE SET "
         "state = excluded.state, "
         "unlocked_world_tick = manifestation_forms.unlocked_world_tick, "
@@ -2075,7 +2083,7 @@ bool FOGSQLiteWorldStore::UpsertManifestationForm(
         return false;
     }
 
-    const bool bSucceeded =
+    const bool bStepped =
         BindProgressionText(
             Statement,
             1,
@@ -2101,10 +2109,12 @@ bool FOGSQLiteWorldStore::UpsertManifestationForm(
         sqlite3_step(Statement) ==
             SQLITE_DONE;
 
+    const bool bSucceeded = bStepped && sqlite3_changes(Database) == 1;
     if (!bSucceeded)
     {
-        OutError =
-            LastError(TEXT("Upsert form"));
+        OutError = bStepped
+            ? TEXT("Progression cannot modify the retained history of a non-live Manifestation.")
+            : LastError(TEXT("Upsert form"));
     }
 
     sqlite3_finalize(Statement);
@@ -2229,12 +2239,18 @@ bool FOGSQLiteWorldStore::UpsertManifestationReinforcement(
         "INSERT INTO manifestation_reinforcement("
         "manifestation_entity_id, reinforcement_state, max_reinforced, "
         "updated_world_tick, state_json"
-        ") VALUES(?, ?, ?, ?, ?) "
+        ") SELECT ?, ?, ?, ?, ? "
+        "WHERE EXISTS (SELECT 1 FROM character_manifestations m "
+        "WHERE m.manifestation_entity_id = ?1 "
+        "AND lower(m.lifecycle_state) IN ('active', 'grand')) "
         "ON CONFLICT(manifestation_entity_id) DO UPDATE SET "
         "reinforcement_state = excluded.reinforcement_state, "
         "max_reinforced = excluded.max_reinforced, "
         "updated_world_tick = excluded.updated_world_tick, "
-        "state_json = excluded.state_json;";
+        "state_json = excluded.state_json "
+        "WHERE typeof(manifestation_reinforcement.updated_world_tick) = 'integer' "
+        "AND manifestation_reinforcement.updated_world_tick >= 0 "
+        "AND excluded.updated_world_tick >= manifestation_reinforcement.updated_world_tick;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -2248,7 +2264,7 @@ bool FOGSQLiteWorldStore::UpsertManifestationReinforcement(
         return false;
     }
 
-    const bool bSucceeded =
+    const bool bStepped =
         BindProgressionText(
             Statement,
             1,
@@ -2276,10 +2292,12 @@ bool FOGSQLiteWorldStore::UpsertManifestationReinforcement(
         sqlite3_step(Statement) ==
             SQLITE_DONE;
 
+    const bool bSucceeded = bStepped && sqlite3_changes(Database) == 1;
     if (!bSucceeded)
     {
-        OutError =
-            LastError(TEXT("Upsert reinforcement"));
+        OutError = bStepped
+            ? TEXT("Reinforcement requires a live Manifestation and may not predate retained progress.")
+            : LastError(TEXT("Upsert reinforcement"));
     }
 
     sqlite3_finalize(Statement);

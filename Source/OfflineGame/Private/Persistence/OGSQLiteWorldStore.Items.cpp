@@ -924,7 +924,14 @@ bool FOGSQLiteWorldStore::UpsertContainerContent(
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
         "INSERT INTO container_contents(container_entity_id, item_entity_id, amount) "
-        "VALUES(?, ?, ?) "
+        "SELECT ?1, ?2, ?3 WHERE EXISTS ("
+        "SELECT 1 FROM inventory_containers AS container "
+        "JOIN item_instances AS item ON item.item_entity_id = ?2 AND item.owner_entity_id = container.owner_entity_id "
+        "WHERE container.container_entity_id = ?1"
+        ") AND NOT EXISTS ("
+        "SELECT 1 FROM container_contents AS prior "
+        "WHERE prior.item_entity_id = ?2 AND prior.container_entity_id <> ?1"
+        ") "
         "ON CONFLICT(container_entity_id, item_entity_id) DO UPDATE SET amount = excluded.amount;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
@@ -939,12 +946,15 @@ bool FOGSQLiteWorldStore::UpsertContainerContent(
         sqlite3_bind_int64(Statement, 3, Content.Amount) == SQLITE_OK &&
         sqlite3_step(Statement) == SQLITE_DONE;
 
-    if (!bSucceeded)
+    const bool bPlaced = bSucceeded && sqlite3_changes(Database) == 1;
+    if (!bPlaced)
     {
-        OutError = LastError(TEXT("Upsert container content"));
+        OutError = bSucceeded
+            ? TEXT("Physical placement requires the same owner and no other stored location.")
+            : LastError(TEXT("Upsert container content"));
     }
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    return bPlaced;
 }
 
 bool FOGSQLiteWorldStore::ListContainerContents(

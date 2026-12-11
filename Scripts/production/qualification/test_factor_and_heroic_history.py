@@ -109,5 +109,41 @@ class ProgressionHistoryTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT source_world_entity_id,identity_content_id,death_event_id,created_world_tick,pattern_content_id FROM heroic_records").fetchone(),("owner","identity","death",25,"newpattern"))
         self.assertEqual(self.db.execute("SELECT event_type,world_tick FROM world_events WHERE event_id='death'").fetchone(),("character.death",20))
 
+    def test_retired_manifestation_freezes_routes_forms_and_reinforcement(self):
+        self.db.execute("INSERT INTO character_manifestations "
+                        "(manifestation_entity_id,owning_ruler_entity_id,identity_content_id,active_version_content_id) "
+                        "VALUES('factor','owner','identity','version')")
+        fixtures = (
+            ("UpsertManifestationRouteNode", "manifestation_route_nodes",
+             ("factor","route","node","completed",20,21,"{}"),
+             ("factor","route","node","inactive",20,None,"{}")),
+            ("UpsertManifestationForm", "manifestation_forms",
+             ("factor","form","unlocked",20,"{}"), ("factor","form","active",20,"{}")),
+            ("UpsertManifestationReinforcement", "manifestation_reinforcement",
+             ("factor","max_reinforced",1,22,"{}"), ("factor","reopened",0,23,"{}")),
+        )
+        for operation, _, admit, _ in fixtures:
+            self.assertEqual(self.changes(sql("OGSQLiteWorldStore.Progression.cpp", operation), admit), 1)
+        self.db.execute("UPDATE character_manifestations SET lifecycle_state='grand'")
+        for operation, _, admit, _ in fixtures:
+            self.assertEqual(self.changes(sql("OGSQLiteWorldStore.Progression.cpp", operation), admit), 1)
+        self.db.execute("UPDATE character_manifestations SET lifecycle_state='converged'")
+        for operation, table, _, change in fixtures:
+            before = self.db.execute("SELECT * FROM " + table).fetchall()
+            self.assertEqual(self.changes(sql("OGSQLiteWorldStore.Progression.cpp", operation), change), 0)
+            self.assertEqual(self.db.execute("SELECT * FROM " + table).fetchall(), before)
+
+    def test_reinforcement_cannot_backdate_a_retained_mastery_state(self):
+        self.db.execute("INSERT INTO character_manifestations "
+                        "(manifestation_entity_id,owning_ruler_entity_id,identity_content_id,active_version_content_id) "
+                        "VALUES('factor','owner','identity','version')")
+        write = sql("OGSQLiteWorldStore.Progression.cpp", "UpsertManifestationReinforcement")
+        self.assertEqual(self.changes(write, ("factor","ordinary",0,20,"{}")), 1)
+        self.assertEqual(self.changes(write, ("factor","max_reinforced",1,35,"{}")), 1)
+        self.assertEqual(self.changes(write, ("factor","max_reinforced",1,25,"{}")), 0)
+        self.assertEqual(self.db.execute("SELECT max_reinforced,updated_world_tick FROM manifestation_reinforcement").fetchone(),
+                         (1,35))
+        self.assertEqual(self.changes(write, ("factor","reopened",0,40,"{}")), 1)
+
 if __name__ == "__main__":
     unittest.main()

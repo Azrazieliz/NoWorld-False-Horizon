@@ -115,6 +115,65 @@ bool FOGTerritoryWriterNestedAtomicityTest::RunTest(const FString&)
     return true;
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FOGDomainHeartTerritoryAuthorityTest,
+    "OfflineGame.WorldState.DomainCore.ActiveHeartKeepsItsOwnTerritory",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FOGDomainHeartTerritoryAuthorityTest::RunTest(const FString&)
+{
+    const FString Directory = MakeTerritoryTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory, true);
+    FOGSQLiteWorldStore Store;
+    FString Error;
+    if (!TestTrue(TEXT("Open canonical store"), Store.Open(FPaths::Combine(Directory, TEXT("hearts.db")), Error)))
+        return false;
+    const auto Ruler = FOGEntityId::NewId(), FirstLocation = FOGEntityId::NewId(), NextLocation = FOGEntityId::NewId();
+    if (!TestTrue(TEXT("Prepare Territory roots"),
+        PrepareRulerAndLocation(Store, Ruler, FirstLocation, Error) &&
+        PrepareRulerAndLocation(Store, Ruler, NextLocation, Error))) return false;
+    FOGTerritoryRecord First;
+    First.TerritoryId = FOGEntityId::NewId();
+    First.RulerId = Ruler;
+    First.RootLocationId = FirstLocation;
+    First.ControlState = TEXT("controlled");
+    auto Next = First;
+    Next.TerritoryId = FOGEntityId::NewId();
+    Next.RootLocationId = NextLocation;
+    if (!TestTrue(TEXT("Persist both Territories"),
+        Store.UpsertTerritory(First, 1, Error) && Store.UpsertTerritory(Next, 1, Error))) return false;
+    FOGDomainCoreRecord Core;
+    Core.CoreId = FOGEntityId::NewId();
+    Core.TerritoryId = First.TerritoryId;
+    Core.ControllerRulerId = Ruler;
+    Core.Lifecycle = EOGDomainCoreLifecycle::Awakened;
+    Core.CurrentDurability = Core.MaxDurability = FOGLargeNumber::FromInt64(50);
+    if (!TestTrue(TEXT("Activate the Core in its own Territory"),
+        Store.UpsertDomainCore(Core, 2, Error) &&
+        FOGDomainCoreService(Store).ActivateAwakenedCoreAsHeart(Core.CoreId, 2, Error))) return false;
+
+    FOGTerritoryDomainStateRecord Foreign;
+    Foreign.TerritoryId = Next.TerritoryId;
+    Foreign.ActiveCoreId = Core.CoreId;
+    Foreign.DomainState = TEXT("functional");
+    TestFalse(TEXT("Reject a cross-Territory heart link"), Store.UpsertTerritoryDomainState(Foreign, Error));
+    Core.TerritoryId = Next.TerritoryId;
+    TestFalse(TEXT("Reject relocating a Core while linked as an active heart"), Store.UpsertDomainCore(Core, 3, Error));
+
+    bool bFound = false;
+    FOGTerritoryDomainStateRecord Persisted;
+    TestTrue(TEXT("Original Territory still owns its active heart"),
+        Store.TryReadTerritoryDomainState(First.TerritoryId, bFound, Persisted, Error) &&
+        bFound && Persisted.ActiveCoreId == Core.CoreId);
+    FOGDomainCoreRecord SavedCore;
+    TestTrue(TEXT("Core remains bound to its Territory"),
+        Store.TryReadDomainCore(Core.CoreId, bFound, SavedCore, Error) && bFound && SavedCore.TerritoryId == First.TerritoryId);
+    Store.Close();
+    IFileManager::Get().DeleteDirectory(*Directory, false, true);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FOGDomainCoreCaptureBreakTest,
     "OfflineGame.WorldState.DomainCore.CaptureRequiresIntactCore",

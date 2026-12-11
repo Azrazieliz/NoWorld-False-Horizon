@@ -27,6 +27,24 @@ class FixtureTest(unittest.TestCase):
         self.assertEqual(compare_plans(self.root/'baseline.json',self.root/'character_only.json',CHAR)['operation'],'addition');self.assertEqual(compare_plans(self.root/'character_only.json',self.path,WORLD)['operation'],'addition')
     def test_update_character_and_territory_independently(self):
         for kind,pid in [('character',CHAR),('territory',WORLD)]:self.assertEqual(compare_plans(self.path,self.root/(kind+'_v2.json'),pid)['operation'],'update')
+    def test_update_preserves_saved_character_wardrobe_selector(self):
+        target=self.root/'character_v2.json'
+        update=read_json(target)
+        item=next(p for p in update['packages'] if p['package_id']==CHAR)
+        path=self.root/item['definitions']
+        document=read_json(path)
+        for bundle in document['bundles']:
+            for row in bundle['assets']:
+                if row['system']=='character_visual':
+                    row['fields']['entries'][0]['wardrobe_state_json_field']='new_wardrobe'
+                if row['system']=='appearance':
+                    row['fields']['wardrobe_state_json_field']='new_wardrobe'
+        self.write(path,document)
+        item['definitions_sha256']=digest(path)
+        self.write(target,update)
+        self.assertEqual(validate_plan(target)['status'],'OFFLINE_FIXTURE_PREFLIGHT_PASS')
+        with self.assertRaisesRegex(Rejected,'wardrobe state selector'):
+            compare_plans(self.path,target,CHAR)
     def test_reject_two_changes(self):
         with self.assertRaisesRegex(Rejected,'unrelated'):compare_plans(self.path,self.root/'both_v2.json',CHAR)
     def test_fixture_cannot_pass_real_mode(self):

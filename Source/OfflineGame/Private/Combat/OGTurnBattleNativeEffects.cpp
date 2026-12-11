@@ -292,6 +292,10 @@ bool FOGTurnBattle::ExecuteNativeEffects(const FOGResolvedCombatAction& Action,b
                         FOGRulePriority::Compare(Op.RemovalPriority,D->Effect.RulePriority)<0) continue;
                     Eligible.Add(I.InstanceId);
                 }
+                // Chance applies to the authored operation on this target,
+                // not to each removable instance. No eligible effect means
+                // no roll; the default guaranteed operation consumes no RNG.
+                if (Eligible.IsEmpty() || !FOGCombatMath::RollBasisPoints(Op.ApplicationChanceBps,Rng)) continue;
                 Eligible.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
                 for (int32 R=0;R<FMath::Min(Op.MaximumRemovals,Eligible.Num());++R)
                 {

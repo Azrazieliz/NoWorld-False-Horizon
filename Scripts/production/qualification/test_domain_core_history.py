@@ -168,5 +168,35 @@ class DomainCoreHistoryMigrationTests(unittest.TestCase):
                                          "WHERE core_entity_id='active-core'").fetchall(), [("core:original", 4)])
 
 
+
+    def test_domain_heart_cannot_link_foreign_or_relocate_active_core(self):
+        self.migrate()
+
+        def extract(file, name):
+            source = STORE.with_name(file).read_text(encoding="utf-8").split(
+                f"bool FOGSQLiteWorldStore::{name}(", 1)[1]
+            code = re.search(r"const char\* Sql =\s*(.*?);\s*\n", source, re.S).group(1)
+            return "".join(json.loads(x) for x in re.findall(r'"(?:[^"\\]|\\.)*"', code))
+
+        heart = extract("OGSQLiteWorldStore.DomainHeart.cpp", "UpsertTerritoryDomainState")
+        core = extract("OGSQLiteWorldStore.Territory.cpp", "UpsertDomainCore")
+
+        def write_heart(territory, target):
+            return self.db.execute(heart, (territory, target, "functional", None, None, None, "{}")).rowcount
+
+        self.assertEqual(write_heart("territory-a", "active-core"), 0)
+        self.assertEqual(write_heart("territory-a", "historic-core"), 0)
+        self.assertEqual(write_heart("territory-b", "active-core"), 1)
+        parameters = ("active-core", "territory-a", "ruler", 1, 200000000, 0,
+                      200000000, 0, "200000000e0", "200000000e0")
+        self.assertEqual(self.db.execute(core, parameters).rowcount, 0)
+        self.assertEqual(self.db.execute(core, (parameters[0], "territory-b", *parameters[2:])).rowcount, 1)
+        self.assertEqual(self.db.execute("SELECT territory_entity_id, active_core_entity_id "
+                                         "FROM territory_domain_state ORDER BY territory_entity_id").fetchall(),
+                         [("territory-b", "active-core")])
+        self.assertEqual(self.db.execute("SELECT territory_entity_id FROM domain_cores "
+                                         "WHERE core_entity_id='active-core'").fetchone(), ("territory-b",))
+
+
 if __name__ == "__main__":
     unittest.main()
