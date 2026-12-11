@@ -317,6 +317,16 @@ bool FOGDomainCoreFusionLineageTest::RunTest(
         Synthesized);
 
     FOGDomainCoreFusionRecord Fusion;
+    for (const FOGContentId& RetainedId : {CoreA.Aspects[0].AspectId, CoreB.Aspects[0].AspectId})
+    {
+        auto Invalid = Request;
+        Invalid.SynthesizedConcepts[0].ConceptId = RetainedId;
+        TestFalse(TEXT("Reject additive synthesis that would overwrite either retained Concept"),
+            Service.FuseCores(Invalid, 20, Fusion, Error));
+        TArray<FOGDomainCoreFusionRecord> CommittedFusions;
+        TestTrue(TEXT("Rejected synthesis creates no fusion history"),
+            Store.ListDomainCoreFusionsForResult(CoreAId, CommittedFusions, Error) && CommittedFusions.IsEmpty());
+    }
     TestTrue(
         TEXT("Fuse Core A absorbing Core B"),
         Service.FuseCores(

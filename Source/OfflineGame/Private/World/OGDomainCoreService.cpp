@@ -762,6 +762,22 @@ bool FOGDomainCoreService::FuseCores(
             Concept.ConceptId.ToString());
     }
 
+    // The synthesis request is additive. A transformation of an existing
+    // Concept is a distinct authored operation, not a provenance overwrite.
+    TSet<FString> RetainedConceptIds = ResultConceptIds;
+    for (const FOGDomainCoreConceptRecord& SourceConcept : AbsorbedConcepts)
+        RetainedConceptIds.Add(SourceConcept.ConceptId.ToString());
+    for (const FOGDomainCoreSynthesisConcept& Synthesized : Request.SynthesizedConcepts)
+    {
+        if (RetainedConceptIds.Contains(Synthesized.ConceptId.ToString()))
+        {
+            OutError = TEXT("An additive fusion Concept cannot overwrite either source Core's Concepts.");
+            FString RollbackError;
+            if (!Store.RollbackTransaction(RollbackError)) OutError += TEXT(" | Rollback: ") + RollbackError;
+            return false;
+        }
+    }
+
     // Preserve distinct Concepts from the absorbed Core. Identical Concept IDs
     // are not additively stacked; their source identity remains reconstructible
     // through the source Core and persistent fusion lineage.

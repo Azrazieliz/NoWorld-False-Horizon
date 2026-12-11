@@ -1,4 +1,5 @@
 #include "UI/OGUiViewModelService.h"
+#include "Math/OGDisplayDecimalPower.h"
 
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
@@ -47,7 +48,7 @@ FString TrimFixedTwo(FString Value)
     return Value;
 }
 
-FString SuffixForGroup(int32 Group)
+FString SuffixForGroup(int64 Group)
 {
     static const TCHAR* Suffixes[] =
     {
@@ -78,13 +79,13 @@ FString SuffixForGroup(int32 Group)
     if (Group >= 0 &&
         Group < UE_ARRAY_COUNT(Suffixes))
     {
-        return FString(Suffixes[Group]);
+        return FString(Suffixes[static_cast<int32>(Group)]);
     }
 
     // Scalable suffix namespace, deliberately not scientific notation.
     return FString::Printf(
-        TEXT("X%d"),
-        Group);
+        TEXT("X%lld"),
+        static_cast<long long>(Group));
 }
 
 bool IsCandidateLater(
@@ -128,11 +129,9 @@ FString FOGUiNumberFormatter::Format(
 
     const int32 Digits =
         DecimalDigits(Value.Significand);
-    const int32 TotalPower =
-        (Digits - 1) +
-        Value.Exponent10;
+    const auto Placement=OGDisplayDecimalPower::Resolve(Digits,Value.Exponent10);
 
-    if (TotalPower < 3)
+    if (Placement.Group == 0)
     {
         if (Value.Exponent10 >= 0 &&
             Value.Exponent10 <= 9)
@@ -171,10 +170,7 @@ FString FOGUiNumberFormatter::Format(
                 SmallValue));
     }
 
-    const int32 Group =
-        FMath::Max(
-            1,
-            TotalPower / 3);
+    const int64 Group=Placement.Group;
 
     if (bCombatCompact &&
         Group > 999)
@@ -182,15 +178,9 @@ FString FOGUiNumberFormatter::Format(
         return TEXT("Exceed");
     }
 
-    const int32 SuffixPower =
-        Group * 3;
     const double Scaled =
         static_cast<double>(Value.Significand) *
-        FMath::Pow(
-            10.0,
-            static_cast<double>(
-                Value.Exponent10 -
-                SuffixPower));
+        FMath::Pow(10.0,static_cast<double>(Placement.ScaledExponent));
 
     FString Result =
         FString::Printf(

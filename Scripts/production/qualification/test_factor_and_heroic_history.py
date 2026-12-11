@@ -159,5 +159,17 @@ class ProgressionHistoryTests(unittest.TestCase):
                          ("promoted",20,"named-reason"))
         self.assertEqual(self.changes(write, ("owner","later",21,None,"{}")), 1)
 
+    def test_heroic_record_death_cannot_predate_source(self):
+        write = sql("OGSQLiteWorldStore.CharacterKnowledge.cpp", "UpsertHeroicRecord")
+        self.db.execute("UPDATE entities SET created_world_tick=10 WHERE id='owner'")
+        self.db.executemany("INSERT INTO world_events(event_id,event_type,world_tick,primary_entity_id) VALUES(?,?,?,?)",
+            [("too-early","character.death",9,"owner"),("death","character.death",20,"owner")])
+        original = ("record","owner","identity","death",25,"pattern","locked","{}")
+        self.assertEqual(self.changes(write, (*original[:3], "too-early", *original[4:])), 0)
+        self.assertEqual(self.changes(write, original), 1)
+        self.assertEqual(self.db.execute("SELECT death_event_id,gacha_access_state FROM heroic_records").fetchone(),
+                         ("death","locked"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1161,4 +1161,23 @@ bool FOGRecordsAndGachaHistoryProjectionTest::RunTest(
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGUiNumberFormatterExponentBoundaryTest,
+    "OfflineGame.UI.Numbers.DisplaySupportsExactExponentBoundary",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGUiNumberFormatterExponentBoundaryTest::RunTest(const FString&)
+{
+    const FOGLargeNumber Largest(100000000,MAX_int32);
+    TestEqual(TEXT("Largest supported exponent uses the wide suffix group"),
+        FOGUiNumberFormatter::Format(Largest,true,false),FString(TEXT("1X715827885")));
+    TestEqual(TEXT("Negative values preserve sign at the largest supported exponent"),
+        FOGUiNumberFormatter::Format(FOGLargeNumber(-100000000,MAX_int32),true,false),FString(TEXT("-1X715827885")));
+    TestEqual(TEXT("Compact combat output follows the existing Exceed rule"),
+        FOGUiNumberFormatter::Format(Largest,true,true),FString(TEXT("Exceed")));
+    TestEqual(TEXT("Knowledge still gates even the largest value"),
+        FOGUiNumberFormatter::Format(Largest,false,false),FString(TEXT("Unknown")));
+    TestEqual(TEXT("Ordinary suffixes stay unchanged"),
+        FOGUiNumberFormatter::Format(FOGLargeNumber(100000000,1),true,false),FString(TEXT("1B")));
+    return true;
+}
+
 #endif

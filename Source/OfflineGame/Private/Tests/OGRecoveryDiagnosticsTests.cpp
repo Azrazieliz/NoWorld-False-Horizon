@@ -69,6 +69,46 @@ bool ExecuteRawDatabaseSql(
     sqlite3_close_v2(Database);
     return Result == SQLITE_OK;
 }
+
+// Recovery fixtures below start with a populated current database, then restore
+// its historical layout. Undo 0017's core-table rebuild and 0016's guards before
+// changing the ledger; otherwise later constraints leak into a legacy fixture.
+const char LegacyDomainAndAuthorityFixtureSql[] =
+    "DROP TRIGGER IF EXISTS retain_gacha_unlock_history;"
+    "DROP TRIGGER IF EXISTS retain_sovereignty_peak;"
+    "DROP TRIGGER IF EXISTS retain_war_front_origin;"
+    "DROP TRIGGER IF EXISTS validate_war_objective_front_insert;"
+    "DROP TRIGGER IF EXISTS validate_war_objective_front_update;"
+    "DROP TRIGGER IF EXISTS validate_war_order_front_insert;"
+    "DROP TRIGGER IF EXISTS validate_war_order_front_update;"
+    "DROP INDEX IF EXISTS idx_world_events_gacha_unlock_receipt;"
+    "DROP TRIGGER IF EXISTS validate_terminal_domain_core_update;"
+    "DROP TRIGGER IF EXISTS validate_terminal_domain_core_delete;"
+    "CREATE TABLE domain_cores_legacy_fixture ("
+    "core_entity_id TEXT PRIMARY KEY,"
+    "territory_entity_id TEXT NOT NULL UNIQUE,"
+    "controller_ruler_entity_id TEXT,"
+    "lifecycle INTEGER NOT NULL,"
+    "durability_sig INTEGER NOT NULL DEFAULT 0,"
+    "durability_exp INTEGER NOT NULL DEFAULT 0,"
+    "max_durability_sig INTEGER NOT NULL DEFAULT 0,"
+    "max_durability_exp INTEGER NOT NULL DEFAULT 0,"
+    "FOREIGN KEY(core_entity_id) REFERENCES entities(id),"
+    "FOREIGN KEY(territory_entity_id) REFERENCES territories(territory_entity_id),"
+    "FOREIGN KEY(controller_ruler_entity_id) REFERENCES entities(id));"
+    "INSERT INTO domain_cores_legacy_fixture SELECT core_entity_id, territory_entity_id,"
+    "controller_ruler_entity_id, lifecycle, durability_sig, durability_exp,"
+    "max_durability_sig, max_durability_exp FROM domain_cores;"
+    "DROP TABLE domain_cores;"
+    "ALTER TABLE domain_cores_legacy_fixture RENAME TO domain_cores;";
+
+bool ExecuteLegacyRecoveryFixtureSql(
+    const FString& DatabasePath, const char* Sql, FString& OutError)
+{
+    const FString FixtureSql = FString(TEXT("PRAGMA foreign_keys=OFF;BEGIN;")) +
+        UTF8_TO_TCHAR(LegacyDomainAndAuthorityFixtureSql) + UTF8_TO_TCHAR(Sql) + TEXT("COMMIT;");
+    return ExecuteRawDatabaseSql(DatabasePath, TCHAR_TO_UTF8(*FixtureSql), OutError);
+}
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -207,7 +247,7 @@ bool FOGMigrationSafeBootstrapPromotionTest::RunTest(const FString& Parameters)
 
     TestTrue(
         TEXT("Downgrade fixture to schema 8"),
-        ExecuteRawDatabaseSql(
+        ExecuteLegacyRecoveryFixtureSql(
             DatabasePath,
             "DROP TABLE IF EXISTS manifestation_context_selection;"
             "DROP TABLE IF EXISTS manifestation_management_metadata;"
@@ -220,8 +260,6 @@ bool FOGMigrationSafeBootstrapPromotionTest::RunTest(const FString& Parameters)
             "ALTER TABLE content_packages DROP COLUMN storage_class;"
             "ALTER TABLE content_packages DROP COLUMN install_uri;"
             "ALTER TABLE content_packages DROP COLUMN category;"
-            "ALTER TABLE domain_cores DROP COLUMN durability_exact;"
-            "ALTER TABLE domain_cores DROP COLUMN max_durability_exact;"
             "DELETE FROM schema_migrations WHERE version >= 15;"
             "DELETE FROM schema_migrations WHERE version = 14;"
             "DROP TABLE IF EXISTS heroic_records;"
@@ -306,7 +344,7 @@ bool FOGMigrationSafeBootstrapPromotionTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Source schema recorded"),
         Result.SourceSchemaVersion, 8);
     TestEqual(TEXT("Target schema recorded"),
-        Result.TargetSchemaVersion, 15);
+        Result.TargetSchemaVersion, FOGSQLiteWorldStore::LatestSchemaVersion());
     TestTrue(TEXT("Untouched recovery database retained"),
         IFileManager::Get().FileExists(
             *Result.RecoveryDatabasePath));
@@ -388,11 +426,15 @@ bool FOGMigrationSafeBootstrapFailureTest::RunTest(const FString& Parameters)
     // working-copy validation must fail while the authoritative DB is untouched.
     TestTrue(
         TEXT("Create deterministic migration-failure fixture"),
-        ExecuteRawDatabaseSql(
+        ExecuteLegacyRecoveryFixtureSql(
             DatabasePath,
             "ALTER TABLE reports DROP COLUMN category;"
-            "ALTER TABLE domain_cores DROP COLUMN durability_exact;"
-            "ALTER TABLE domain_cores DROP COLUMN max_durability_exact;"
+            "ALTER TABLE content_packages DROP COLUMN compatibility_json;"
+            "ALTER TABLE content_packages DROP COLUMN download_state;"
+            "ALTER TABLE content_packages DROP COLUMN sealed_state;"
+            "ALTER TABLE content_packages DROP COLUMN storage_class;"
+            "ALTER TABLE content_packages DROP COLUMN install_uri;"
+            "ALTER TABLE content_packages DROP COLUMN category;"
             "DELETE FROM schema_migrations WHERE version >= 15;"
             "DELETE FROM schema_migrations WHERE version = 14;",
             Error));
@@ -410,8 +452,9 @@ bool FOGMigrationSafeBootstrapFailureTest::RunTest(const FString& Parameters)
             DatabasePath,
             Result,
             Error));
-    TestTrue(TEXT("Bootstrap reports migration failure"),
-        Error.Contains(TEXT("Working-copy migration failed")));
+    TestTrue(TEXT("Bootstrap reaches the broken reports table's migration validation"),
+        Error.Contains(TEXT("Working-copy migration failed")) &&
+        Error.Contains(TEXT("migration-0014 validation query")));
     TestTrue(TEXT("Pre-migration recovery is retained"),
         IFileManager::Get().FileExists(
             *Result.RecoveryDatabasePath));
@@ -539,7 +582,7 @@ bool FOGManifestation0007LegacyFanOutTest::RunTest(const FString& Parameters)
 
     TestTrue(
         TEXT("Convert fixture to legacy schema 6 with duplicate counter"),
-        ExecuteRawDatabaseSql(
+        ExecuteLegacyRecoveryFixtureSql(
             DatabasePath,
             "UPDATE character_manifestations SET duplicate_acquisition_count = 1;"
             "DROP TABLE IF EXISTS manifestation_context_selection;"
@@ -553,8 +596,6 @@ bool FOGManifestation0007LegacyFanOutTest::RunTest(const FString& Parameters)
             "ALTER TABLE content_packages DROP COLUMN storage_class;"
             "ALTER TABLE content_packages DROP COLUMN install_uri;"
             "ALTER TABLE content_packages DROP COLUMN category;"
-            "ALTER TABLE domain_cores DROP COLUMN durability_exact;"
-            "ALTER TABLE domain_cores DROP COLUMN max_durability_exact;"
             "DELETE FROM schema_migrations WHERE version >= 15;"
             "DELETE FROM schema_migrations WHERE version = 14;"
             "DROP TABLE IF EXISTS heroic_records;"
@@ -860,7 +901,7 @@ bool FOGTerritory0008LegacyProjectionMigrationTest::RunTest(
 
     TestTrue(
         TEXT("Convert fixture to valid schema 7"),
-        ExecuteRawDatabaseSql(
+        ExecuteLegacyRecoveryFixtureSql(
             DatabasePath,
             "DROP TABLE IF EXISTS manifestation_context_selection;"
             "DROP TABLE IF EXISTS manifestation_management_metadata;"
@@ -873,8 +914,6 @@ bool FOGTerritory0008LegacyProjectionMigrationTest::RunTest(
             "ALTER TABLE content_packages DROP COLUMN storage_class;"
             "ALTER TABLE content_packages DROP COLUMN install_uri;"
             "ALTER TABLE content_packages DROP COLUMN category;"
-            "ALTER TABLE domain_cores DROP COLUMN durability_exact;"
-            "ALTER TABLE domain_cores DROP COLUMN max_durability_exact;"
             "DELETE FROM schema_migrations WHERE version >= 15;"
             "DELETE FROM schema_migrations WHERE version = 14;"
             "DROP TABLE IF EXISTS heroic_records;"
@@ -1281,7 +1320,7 @@ bool FOGDomainHeart0009LegacyProjectionMigrationTest::RunTest(
 
     TestTrue(
         TEXT("Convert fixture to valid schema 8"),
-        ExecuteRawDatabaseSql(
+        ExecuteLegacyRecoveryFixtureSql(
             DatabasePath,
             "DROP TABLE IF EXISTS manifestation_context_selection;"
             "DROP TABLE IF EXISTS manifestation_management_metadata;"
@@ -1294,8 +1333,6 @@ bool FOGDomainHeart0009LegacyProjectionMigrationTest::RunTest(
             "ALTER TABLE content_packages DROP COLUMN storage_class;"
             "ALTER TABLE content_packages DROP COLUMN install_uri;"
             "ALTER TABLE content_packages DROP COLUMN category;"
-            "ALTER TABLE domain_cores DROP COLUMN durability_exact;"
-            "ALTER TABLE domain_cores DROP COLUMN max_durability_exact;"
             "DELETE FROM schema_migrations WHERE version >= 15;"
             "DELETE FROM schema_migrations WHERE version = 14;"
             "DROP TABLE IF EXISTS heroic_records;"
@@ -1564,7 +1601,7 @@ bool FOGProgression0010LegacyProjectionMigrationTest::RunTest(
 
     TestTrue(
         TEXT("Convert fixture to valid schema 9"),
-        ExecuteRawDatabaseSql(
+        ExecuteLegacyRecoveryFixtureSql(
             DatabasePath,
             "DROP TABLE IF EXISTS manifestation_context_selection;"
             "DROP TABLE IF EXISTS manifestation_management_metadata;"
@@ -1577,8 +1614,6 @@ bool FOGProgression0010LegacyProjectionMigrationTest::RunTest(
             "ALTER TABLE content_packages DROP COLUMN storage_class;"
             "ALTER TABLE content_packages DROP COLUMN install_uri;"
             "ALTER TABLE content_packages DROP COLUMN category;"
-            "ALTER TABLE domain_cores DROP COLUMN durability_exact;"
-            "ALTER TABLE domain_cores DROP COLUMN max_durability_exact;"
             "DELETE FROM schema_migrations WHERE version >= 15;"
             "DELETE FROM schema_migrations WHERE version = 14;"
             "DROP TABLE IF EXISTS heroic_records;"
@@ -1780,7 +1815,7 @@ bool FOGRealityTime0011NonFabricatingMigrationTest::RunTest(
 
     TestTrue(
         TEXT("Convert fixture to valid schema 10"),
-        ExecuteRawDatabaseSql(
+        ExecuteLegacyRecoveryFixtureSql(
             DatabasePath,
             "DROP TABLE IF EXISTS manifestation_context_selection;"
             "DROP TABLE IF EXISTS manifestation_management_metadata;"
@@ -1793,8 +1828,6 @@ bool FOGRealityTime0011NonFabricatingMigrationTest::RunTest(
             "ALTER TABLE content_packages DROP COLUMN storage_class;"
             "ALTER TABLE content_packages DROP COLUMN install_uri;"
             "ALTER TABLE content_packages DROP COLUMN category;"
-            "ALTER TABLE domain_cores DROP COLUMN durability_exact;"
-            "ALTER TABLE domain_cores DROP COLUMN max_durability_exact;"
             "DELETE FROM schema_migrations WHERE version >= 15;"
             "DELETE FROM schema_migrations WHERE version = 14;"
             "DROP TABLE IF EXISTS heroic_records;"
@@ -2103,7 +2136,7 @@ bool FOGStrategy0012LegacyProjectionMigrationTest::RunTest(
 
     TestTrue(
         TEXT("Convert fixture to valid schema 11"),
-        ExecuteRawDatabaseSql(
+        ExecuteLegacyRecoveryFixtureSql(
             DatabasePath,
             "DROP TABLE IF EXISTS manifestation_context_selection;"
             "DROP TABLE IF EXISTS manifestation_management_metadata;"
@@ -2116,8 +2149,6 @@ bool FOGStrategy0012LegacyProjectionMigrationTest::RunTest(
             "ALTER TABLE content_packages DROP COLUMN storage_class;"
             "ALTER TABLE content_packages DROP COLUMN install_uri;"
             "ALTER TABLE content_packages DROP COLUMN category;"
-            "ALTER TABLE domain_cores DROP COLUMN durability_exact;"
-            "ALTER TABLE domain_cores DROP COLUMN max_durability_exact;"
             "DELETE FROM schema_migrations WHERE version >= 15;"
             "DELETE FROM schema_migrations WHERE version = 14;"
             "DROP TABLE IF EXISTS heroic_records;"
@@ -2343,7 +2374,7 @@ bool FOGItemsKnowledge0013NonFabricatingMigrationTest::RunTest(
 
     TestTrue(
         TEXT("Convert fixture to valid schema 12"),
-        ExecuteRawDatabaseSql(
+        ExecuteLegacyRecoveryFixtureSql(
             DatabasePath,
             "DROP TABLE IF EXISTS manifestation_context_selection;"
             "DROP TABLE IF EXISTS manifestation_management_metadata;"
@@ -2356,8 +2387,6 @@ bool FOGItemsKnowledge0013NonFabricatingMigrationTest::RunTest(
             "ALTER TABLE content_packages DROP COLUMN storage_class;"
             "ALTER TABLE content_packages DROP COLUMN install_uri;"
             "ALTER TABLE content_packages DROP COLUMN category;"
-            "ALTER TABLE domain_cores DROP COLUMN durability_exact;"
-            "ALTER TABLE domain_cores DROP COLUMN max_durability_exact;"
             "DELETE FROM schema_migrations WHERE version >= 15;"
             "DELETE FROM schema_migrations WHERE version = 14;"
             "DROP TABLE IF EXISTS heroic_records;"
@@ -2577,7 +2606,7 @@ bool FOGPackagesReports0014NonFabricatingMigrationTest::RunTest(
 
     TestTrue(
         TEXT("Convert fixture to valid schema 13"),
-        ExecuteRawDatabaseSql(
+        ExecuteLegacyRecoveryFixtureSql(
             DatabasePath,
             "DROP TABLE IF EXISTS manifestation_context_selection;"
             "DROP TABLE IF EXISTS manifestation_management_metadata;"
@@ -2590,8 +2619,6 @@ bool FOGPackagesReports0014NonFabricatingMigrationTest::RunTest(
             "ALTER TABLE content_packages DROP COLUMN storage_class;"
             "ALTER TABLE content_packages DROP COLUMN install_uri;"
             "ALTER TABLE content_packages DROP COLUMN category;"
-            "ALTER TABLE domain_cores DROP COLUMN durability_exact;"
-            "ALTER TABLE domain_cores DROP COLUMN max_durability_exact;"
             "DELETE FROM schema_migrations WHERE version >= 15;"
             "DELETE FROM schema_migrations WHERE version = 14;",
             Error));
@@ -2604,7 +2631,7 @@ bool FOGPackagesReports0014NonFabricatingMigrationTest::RunTest(
             Error);
     TestTrue(
         FString::Printf(
-            TEXT("Safe bootstrap migrates schema 13 through 15: %s"),
+            TEXT("Safe bootstrap migrates schema 13 through current schema: %s"),
             *Error),
         bPreparedSchema13);
     TestEqual(

@@ -701,9 +701,12 @@ bool FOGSQLiteWorldStore::UpsertHeroicRecord(
         "record_entity_id, source_world_entity_id, identity_content_id, death_event_id, "
         "created_world_tick, pattern_content_id, gacha_access_state, state_json"
         ") SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 "
-        "WHERE EXISTS (SELECT 1 FROM world_events e WHERE e.event_id = ?4 "
-        "AND lower(e.event_type) = 'character.death' AND e.primary_entity_id = ?2 "
-        "AND typeof(e.world_tick) = 'integer' AND e.world_tick >= 0 AND e.world_tick <= ?5) "
+        "WHERE EXISTS (SELECT 1 FROM world_events e "
+        "JOIN entities source ON source.id = e.primary_entity_id "
+        "WHERE e.event_id = ?4 AND lower(e.event_type) = 'character.death' AND source.id = ?2 "
+        "AND typeof(source.created_world_tick) = 'integer' AND source.created_world_tick >= 0 "
+        "AND typeof(e.world_tick) = 'integer' AND e.world_tick >= source.created_world_tick "
+        "AND e.world_tick <= ?5) "
         "ON CONFLICT(record_entity_id) DO UPDATE SET "
         "pattern_content_id = excluded.pattern_content_id, "
         "gacha_access_state = excluded.gacha_access_state, state_json = excluded.state_json "
@@ -730,7 +733,7 @@ bool FOGSQLiteWorldStore::UpsertHeroicRecord(
 
     const bool bSucceeded = bStepped && sqlite3_changes(Database) == 1;
     const FString SqlError = bSucceeded ? FString() :
-        (bStepped ? TEXT("Heroic Record requires the source character's canonical death and immutable origin.") :
+        (bStepped ? TEXT("Heroic Records require chronological canonical death and immutable origin.") :
             LastError(TEXT("Upsert Heroic Record")));
     sqlite3_finalize(Statement);
 

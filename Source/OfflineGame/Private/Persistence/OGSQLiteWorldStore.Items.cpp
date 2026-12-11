@@ -35,6 +35,19 @@ bool BindOptionalItemEntity(sqlite3_stmt* Statement, int32 Index, const FOGEntit
         : sqlite3_bind_null(Statement, Index) == SQLITE_OK;
 }
 
+bool ReadCustodyConflict(sqlite3* Database, const char* Sql,
+    const FOGEntityId& Subject, const FOGEntityId& ProposedOwner, bool& bConflict)
+{
+    sqlite3_stmt* Statement = nullptr;
+    if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
+        return false;
+    const bool bRead = BindItemText(Statement, 1, Subject.ToString()) &&
+        BindOptionalItemEntity(Statement, 2, ProposedOwner) && sqlite3_step(Statement) == SQLITE_ROW;
+    bConflict = bRead && sqlite3_column_int(Statement, 0) != 0;
+    sqlite3_finalize(Statement);
+    return bRead;
+}
+
 bool BindOptionalItemContent(sqlite3_stmt* Statement, int32 Index, const FOGContentId& Id)
 {
     return Id.IsEmpty()
@@ -75,6 +88,19 @@ bool FOGSQLiteWorldStore::UpsertItemInstance(
         }
         return false;
     };
+
+    // Changes of ownership must use the existing transfer path to detach
+    // authoritative storage and equipment before rewriting the owner.
+    const char* CustodySql =
+        "SELECT EXISTS(SELECT 1 FROM item_instances AS item "
+        "WHERE item.item_entity_id = ?1 AND item.owner_entity_id IS NOT ?2 "
+        "AND (EXISTS(SELECT 1 FROM container_contents AS stored WHERE stored.item_entity_id = ?1) "
+        "OR EXISTS(SELECT 1 FROM equipment_bindings AS equipped WHERE equipped.item_entity_id = ?1)));";
+    bool bCustodyConflict = false;
+    if (!ReadCustodyConflict(Database, CustodySql, Item.ItemId, Item.OwnerEntityId, bCustodyConflict))
+        return Fail(LastError(TEXT("Read physical item custody")));
+    if (bCustodyConflict)
+        return Fail(TEXT("Detach the item from storage and equipment before changing its owner."));
 
     FString Error;
     if (!UpsertEntity(
@@ -720,6 +746,16 @@ bool FOGSQLiteWorldStore::UpsertInventoryContainer(
         }
         return false;
     };
+
+    const char* CustodySql =
+        "SELECT EXISTS(SELECT 1 FROM inventory_containers AS storage "
+        "WHERE storage.container_entity_id = ?1 AND storage.owner_entity_id IS NOT ?2 "
+        "AND EXISTS(SELECT 1 FROM container_contents AS stored WHERE stored.container_entity_id = ?1));";
+    bool bCustodyConflict = false;
+    if (!ReadCustodyConflict(Database, CustodySql, Container.ContainerId, Container.OwnerEntityId, bCustodyConflict))
+        return Fail(LastError(TEXT("Read physical compartment custody")));
+    if (bCustodyConflict)
+        return Fail(TEXT("Empty the physical compartment before changing its owner."));
 
     FString Error;
     if (!UpsertEntity(

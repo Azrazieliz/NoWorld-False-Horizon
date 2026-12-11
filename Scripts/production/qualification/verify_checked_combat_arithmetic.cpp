@@ -2,6 +2,7 @@
 // g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -I Source/OfflineGame/Public/Math Scripts/production/qualification/verify_checked_combat_arithmetic.cpp -o /tmp/noworld-arithmetic && /tmp/noworld-arithmetic
 // Requires a compiler supporting __int128 for the independent clock oracle.
 #include "OGCheckedCombatClock.h"
+#include "OGDisplayDecimalPower.h"
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -9,6 +10,17 @@
 #include <iostream>
 #include <random>
 #include <limits>
+
+// Format projection is part of the production UI path, unlike debug notation.
+constexpr auto LargestDisplayPower=OGDisplayDecimalPower::Resolve(9,std::numeric_limits<std::int32_t>::max());
+static_assert(LargestDisplayPower.Order==2147483655LL && LargestDisplayPower.Group==715827885 &&
+    LargestDisplayPower.ScaledExponent==-8);
+constexpr auto DisplayPowerRemainder=OGDisplayDecimalPower::Resolve(9,std::numeric_limits<std::int32_t>::max()-1);
+static_assert(DisplayPowerRemainder.Order==2147483654LL && DisplayPowerRemainder.Group==715827884 &&
+    DisplayPowerRemainder.ScaledExponent==-6);
+constexpr auto SmallestDisplayPower=OGDisplayDecimalPower::Resolve(9,std::numeric_limits<std::int32_t>::min());
+static_assert(SmallestDisplayPower.Group==0 && SmallestDisplayPower.ScaledExponent==std::numeric_limits<std::int32_t>::min());
+static_assert(OGDisplayDecimalPower::Resolve(9,1).Group==3 && OGDisplayDecimalPower::Resolve(9,1).ScaledExponent==-8);
 
 static void VerifyClocks() {
     using I=std::int64_t;
