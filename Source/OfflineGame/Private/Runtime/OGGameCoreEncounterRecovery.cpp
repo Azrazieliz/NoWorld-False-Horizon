@@ -62,6 +62,40 @@ bool ReadVerifiedEncounterCheckpointReceipt(IOGWorldStore& Store,const FOGEntity
     return true;
 }
 
+bool VerifyCommittedWorldCastProjection(const FOGTurnBattle& Battle,const FOGWorldEvent& Committed,FString& Error)
+{
+    if (!Committed.EventType.ToString().StartsWith(TEXT("combat.world_"))) return true;
+    const auto Invalid=[&](){Error=TEXT("Recovered World casts differ from the committed encounter receipt."); return false;};
+    TSharedPtr<FJsonObject> Payload;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Committed.PayloadJson),Payload) || !Payload) return Invalid();
+    if (!Payload->HasField(TEXT("active_world_casts"))) return true;
+    TArray<FOGWorldAbilityCastView> Active;
+    Battle.GetWorldCasts(Active);
+    const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+    if (!Payload->TryGetArrayField(TEXT("active_world_casts"),Rows) || !Rows || Rows->Num()!=Active.Num()) return Invalid();
+    TSet<FOGEntityId> Seen;
+    for (const auto& Value:*Rows)
+    {
+        const auto Row=Value && Value->Type==EJson::Object?Value->AsObject():TSharedPtr<FJsonObject>();
+        FOGEntityId CastId,Source;
+        FString Skill,Started,Ends;
+        double Steps=-1;
+        bool Paid=false;
+        FOGWorldAbilityCastView View;
+        if (!Row || !ReadEncounterRecoveryId(*Row,TEXT("cast_id"),CastId) || Seen.Contains(CastId) ||
+            !Battle.ReadWorldCast(CastId,View) || !ReadEncounterRecoveryId(*Row,TEXT("source_unit_id"),Source) ||
+            Source!=View.SourceUnitId || !Row->TryGetStringField(TEXT("skill_id"),Skill) || Skill!=View.SkillId.ToString() ||
+            !Row->TryGetStringField(TEXT("started_ms_exact"),Started) || Started!=LexToString(View.StartedAtMilliseconds) ||
+            !Row->TryGetStringField(TEXT("ends_ms_exact"),Ends) || Ends!=LexToString(View.EndsAtMilliseconds) ||
+            !Row->HasTypedField<EJson::Number>(TEXT("completed_steps")) ||
+            !Row->TryGetNumberField(TEXT("completed_steps"),Steps) || Steps!=View.CompletedSteps ||
+            !Row->HasTypedField<EJson::Boolean>(TEXT("costs_paid")) ||
+            !Row->TryGetBoolField(TEXT("costs_paid"),Paid) || Paid!=View.bCostsPaid) return Invalid();
+        Seen.Add(CastId);
+    }
+    return true;
+}
+
 bool ValidateCommittedActionHistory(IOGWorldStore& Store,const FOGEntityId& Ruler,
     const FOGEntityId& Battle,const FOGWorldEvent& Latest,const TSet<FOGEntityId>& Saved,FString& Error)
 {
@@ -737,6 +771,7 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
         Seen.Add(FOGEntityId(Id));
     }
     if (HasOpeningLink && !ValidateCommittedActionHistory(*WorldStore,Ruler,BattleId,Committed,Seen,Error)) return false;
+    if (!VerifyCommittedWorldCastProjection(*Candidate,Committed,Error)) return false;
     if (Candidate->GetState().ExecutionMode==EOGCombatExecutionMode::World &&
         !ValidateOwnedWorldParticipants(Candidate->GetState(),Ruler,Error)) return false;
     FString Presentation; TArray<uint8> Geometry; FOGWorldEncounterPresentationCheckpoint Physical;

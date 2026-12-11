@@ -236,12 +236,39 @@ bool LoadDialogue(IOGWorldStore& Store, const FOGNarrativeContext& Context, cons
     if (!Context.SubjectId.IsValid()) return Fail(Error,TEXT("dialogue"),TEXT("canonical subject entity is required"));
     if (!Load(Store,Context.RulerId,TEXT("dialogue"),Id,Context.SubjectId,Out.bExists,P,Root,Error)) return false;
     if (!Out.bExists) return true;
-    if (!Fields(Root,{TEXT("schema"),TEXT("content_id"),TEXT("definition_hash"),TEXT("subject_id"),TEXT("node_id"),TEXT("completed")},TEXT("dialogue state"),Error) ||
+    if (!Fields(Root,{TEXT("schema"),TEXT("content_id"),TEXT("definition_hash"),TEXT("subject_id"),TEXT("node_id"),TEXT("completed"),TEXT("transition_event_id")},TEXT("dialogue state"),Error) ||
         !SavedIdentity(Root,Id,Subject,Definition,Error) || Subject != Context.SubjectId || !Root->HasField(TEXT("completed")) ||
         !Boolean(Root,TEXT("completed"),Out.bCompleted,TEXT("dialogue state"),Error) ||
         !OGNarrative::Id(Root,TEXT("node_id"),Out.NodeId,TEXT("dialogue state"),Error)) return Fail(Error,TEXT("dialogue state"),TEXT("invalid saved dialogue fields"));
     if (P.Status != (Out.bCompleted ? EOGProjectStatus::Completed : EOGProjectStatus::Active))
         return Fail(Error,TEXT("dialogue state"),TEXT("saved completion/status mismatch"));
+    if (Root->HasField(TEXT("transition_event_id")))
+    {
+        FString IdText; FGuid Guid;
+        if (!Root->TryGetStringField(TEXT("transition_event_id"),IdText) ||
+            !FGuid::ParseExact(IdText,EGuidFormats::DigitsWithHyphens,Guid) || !Guid.IsValid())
+            return Fail(Error,TEXT("dialogue state"),TEXT("invalid saved transition identity"));
+        const FOGEntityId TransitionId(Guid);
+        bool Found=false;
+        FOGWorldEvent Receipt;
+        if (!Store.TryReadWorldEvent(TransitionId,Found,Receipt,Error)) return false;
+        FObject Evidence;
+        FString Schema, Kind, Content, Node, Hash, Token;
+        bool Terminal=false;
+        const FString StartKind=LexToString(static_cast<int32>(EOGNarrativeCommand::StartDialogue));
+        const FString ChoiceKind=LexToString(static_cast<int32>(EOGNarrativeCommand::ChooseDialogue));
+        if (!Found || Receipt.EventId!=TransitionId || Receipt.EventType!=NarrativeReceiptType ||
+            Receipt.PrimaryEntity!=Context.RulerId || !Receipt.RelatedEntities.Contains(Subject) ||
+            Receipt.WorldTick!=P.ResolveWorldTick || !ReadObject(Receipt.PayloadJson,Evidence,Error) ||
+            !Evidence->TryGetStringField(TEXT("schema"),Schema) || !IsNarrativeReceiptSchema(Schema) ||
+            !Evidence->TryGetStringField(TEXT("kind"),Kind) || (Kind!=StartKind && Kind!=ChoiceKind) ||
+            !Evidence->TryGetStringField(TEXT("content_id"),Content) || Content!=Id.ToString() ||
+            !Evidence->TryGetStringField(TEXT("dialogue_result_node_id"),Node) || Node!=Out.NodeId.ToString() ||
+            !Evidence->TryGetBoolField(TEXT("dialogue_result_terminal"),Terminal) || Terminal!=Out.bCompleted ||
+            !Evidence->TryGetStringField(TEXT("command_hash"),Hash) || Hash.IsEmpty() ||
+            !Evidence->TryGetStringField(TEXT("confirmation_token"),Token) || Token.IsEmpty())
+            return Fail(Error,TEXT("dialogue state"),TEXT("saved dialogue does not match its committed transition"));
+    }
     Out.UpdatedWorldTick = P.ResolveWorldTick; return true;
 }
 const FOGContentId BranchContent(TEXT("noworld:narrative.branches"));
@@ -1231,6 +1258,7 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
     {
         auto Root = Base(D->DialogueId,C.SubjectId,DefinitionHash(*D),Quote.Dialogue.bCompleted);
         Root->SetStringField(TEXT("node_id"),Quote.Dialogue.NodeId.Value);
+        Root->SetStringField(TEXT("transition_event_id"),RequestId.ToString());
         if (!Save(Store,C,TEXT("dialogue"),D->DialogueId,C.SubjectId,Root,Tick,Quote.Dialogue.bCompleted,Quote.Dialogue.bCompleted ? 10000 : 0,Error)) return false;
     }
     FArray BranchChanges;
@@ -1281,6 +1309,11 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
     Receipt->SetStringField(TEXT("kind"),LexToString(static_cast<int32>(Command.Kind)));
     if (Command.Kind==EOGNarrativeCommand::CompleteQuest)
         Receipt->SetStringField(TEXT("completed_quest_subject_id"),Quote.Quest.SubjectId.ToString());
+    if (D)
+    {
+        Receipt->SetStringField(TEXT("dialogue_result_node_id"),Quote.Dialogue.NodeId.ToString());
+        Receipt->SetBoolField(TEXT("dialogue_result_terminal"),Quote.Dialogue.bCompleted);
+    }
     FArray Changes;
     for (const auto& R : Quote.Resources)
     {
