@@ -73,7 +73,8 @@ bool FOGTurnBattle::Initialize(
     NativeOwnerActionEpochs.Reset(); NativeOwnerActivationCounts.Reset();
     NativePassiveRules.Reset(); NativePassiveActionOwners.Reset(); NativeReactionProof.Reset(); LastNativeReactions.Reset();
     NativeFallbackConditions=ConditionEvaluator;
-    SourceCapabilities=FOGCombatSourceCapabilityResolver(); SkillAuthority=FOGCombatSkillAuthorityResolver(); CanonicalOperations=FOGCombatCanonicalOperationExecutor();
+    SourceCapabilities=FOGCombatSourceCapabilityResolver(); SkillAuthority=FOGCombatSkillAuthorityResolver();
+    CanonicalConditions=FOGCombatCanonicalConditionResolver(); CanonicalOperations=FOGCombatCanonicalOperationExecutor();
     // Opening resource truth comes only from admitted shared specifications, never caller snapshots.
     for (auto& Unit:State.Units) { Unit.BattleResources.Reset(); Unit.NativeEffects.Reset(); }
     NativeCompletedSkills.Reset(); NativeCompletionVersions.Reset(); NativePhaseStartSequence=0;
@@ -81,6 +82,7 @@ bool FOGTurnBattle::Initialize(
     DomainStatProjections.Reset();
     DomainRuleProjections.Reset();
     DomainConditionEffectIds.Reset();
+    NativeRuleBudgets.Reset(); NativeDamageRuleContext.Reset(); NativeDamageRecipientPath.Reset();
     DomainProjectionEvidenceJson.Reset();
     State.WorldElapsedMilliseconds=0;
     NativeResourceSpecifications.Reset();
@@ -141,7 +143,7 @@ bool FOGTurnBattle::Initialize(
     return ValidateCombatSequenceAdmission(OutError);
 }
 
-bool FOGTurnBattle::ValidateInitialState(FString& OutError) const
+bool FOGTurnBattle::ValidateInitialState(FString& OutError,bool ValidateOccupiedLanes) const
 {
     if (!State.BattleId.IsValid())
     {
@@ -233,7 +235,7 @@ bool FOGTurnBattle::ValidateInitialState(FString& OutError) const
             return false;
         }
 
-        TSet<int32> LaneIndices;
+        TSet<int32> LaneIndices,OccupiedLanes;
 
         for (const FOGTurnSuccessionLane& Lane : Team.Lanes)
         {
@@ -287,12 +289,19 @@ bool FOGTurnBattle::ValidateInitialState(FString& OutError) const
                     Unit->IsAlive())
                 {
                     ++ActiveInOriginLane;
+                    if (ValidateOccupiedLanes)
+                    {
+                        if (!HasAuthoredTurnLane(Team.TeamIndex,Unit->OccupiedLaneIndex) ||
+                            OccupiedLanes.Contains(Unit->OccupiedLaneIndex))
+                        { OutError=TEXT("The returning Turn phase has a missing or multiply occupied authored lane."); return false; }
+                        OccupiedLanes.Add(Unit->OccupiedLaneIndex);
+                    }
                 }
 
                 FormationIds.Add(UnitId);
             }
 
-            if (ActiveInOriginLane > 1)
+            if (!ValidateOccupiedLanes && ActiveInOriginLane > 1)
             {
                 OutError = TEXT("Initial formation may not start with multiple active units from the same origin succession lane.");
                 return false;
@@ -833,8 +842,38 @@ bool FOGTurnBattle::ApplyDamageMutating(
     // Ordinary protection absorbs first; extra authored HP is then lost
     // before nominal HP. Unlike barriers, overflow is actual HP damage.
     const FOGLargeNumber AfterBarriers=EffectiveAmount;
+    const bool bHasTypedDamage=NativeDamageRuleContext.IsSet() && NativeDamageRuleContext->TargetId==TargetUnitId &&
+        NativeDamageRuleContext->Action.SourceUnitId==SourceUnitId && NativeDamageRuleContext->Action.SkillId==SkillId;
+    if (bHasTypedDamage)
+    {
+        // A nested redirect restores this context before returning.
+        const auto Context=NativeDamageRuleContext.GetValue();
+        if (!ApplyNativeDamageRedirection(Context.Action,Context.Source,TargetUnitId,Context.Type,Context.Priority,EffectiveAmount,
+            EOGNativeDamageSplitStage::AfterBarriers,bPeriodicContribution,Context.bAuthoredHpLoss,OutError)) return false;
+    }
     FOGLargeNumber OverflowLoss;
     if (!ConsumeNativeVitalityLayers(TargetUnitId,true,EffectiveAmount,OverflowLoss,OutError)) return false;
+    if (bHasTypedDamage)
+    {
+        const auto Context=NativeDamageRuleContext.GetValue();
+        if (!ApplyNativeDamageRedirection(Context.Action,Context.Source,TargetUnitId,Context.Type,Context.Priority,EffectiveAmount,
+            EOGNativeDamageSplitStage::NominalHp,bPeriodicContribution,Context.bAuthoredHpLoss,OutError)) return false;
+    }
+    // Survival claims operate on the remaining nominal HP consequence. A
+    // barrier or temporary HP layer that already prevented it spends no
+    // survival allowance, and the protection never restores missing HP.
+    if (bHasTypedDamage && EffectiveAmount.GetSign()>0)
+    {
+        const auto& Context=NativeDamageRuleContext.GetValue();
+        FOGLargeNumber Protected; bool Healing=false; FOGEntityId Instance; int32 RuleIndex=INDEX_NONE;
+        if (!ResolveNativeDamageRules(Context.Source,*Target,SkillId,Context.Type,Context.Priority,EffectiveAmount,
+            Protected,Healing,Instance,OutError,Context.bAuthoredHpLoss,&RuleIndex,true)) return false;
+        if (Instance.IsValid())
+        {
+            if (!RecordNativeRuleResolution(Context.Action,TargetUnitId,Instance,{},EffectiveAmount,Protected,false,OutError,RuleIndex)) return false;
+            EffectiveAmount=MoveTemp(Protected);
+        }
+    }
     const FOGLargeNumber NormalLoss=FOGLargeNumber::Compare(EffectiveAmount,Target->CurrentHp)<0
         ?EffectiveAmount:Target->CurrentHp;
     FOGLargeNumber ActualLoss;
@@ -860,6 +899,7 @@ bool FOGTurnBattle::ApplyDamageMutating(
     DamageReceipt->SetStringField(TEXT("actual_hp_loss_exact"),ActualLoss.ToExactString());
     DamageReceipt->SetStringField(TEXT("nominal_hp_loss_exact"),NormalLoss.ToExactString());
     DamageReceipt->SetStringField(TEXT("overflow_hp_loss_exact"),OverflowLoss.ToExactString());
+    DamageReceipt->SetStringField(TEXT("barrier_absorbed_exact"),Absorbed.ToExactString());
     DamageReceipt->SetBoolField(TEXT("periodic_contribution"),bPeriodicContribution);
     if (!Absorbed.IsZero())
     {
@@ -920,6 +960,8 @@ bool FOGTurnBattle::ApplyDamageMutating(
         QueueTriggerEvent(TEXT("OnDamageDealt"),SourceUnitId,TargetUnitId,SkillId,DamageSequence);
         QueueTriggerEvent(TEXT("OnDamageReceived"),SourceUnitId,TargetUnitId,SkillId,DamageSequence);
     }
+    if (Absorbed.GetSign()>0)
+        QueueTriggerEvent(TEXT("OnBarrierAbsorbed"),SourceUnitId,TargetUnitId,SkillId,DamageSequence);
     if (OutExactHpLoss) *OutExactHpLoss=ActualLoss;
     return true;
 }
@@ -1031,6 +1073,8 @@ bool FOGTurnBattle::ApplyHealingMutating(
     Log.Append(MoveTemp(Healing));
     if (ActuallyRestored.GetSign()>0)
         QueueTriggerEvent(TEXT("OnHealingApplied"),SourceUnitId,TargetUnitId,SkillId,HealingSequence);
+    if (BarrierGranted.GetSign()>0)
+        QueueTriggerEvent(TEXT("OnOverhealBarrierGranted"),SourceUnitId,TargetUnitId,SkillId,HealingSequence);
 
     if (OutExactHpRestored) *OutExactHpRestored=ActuallyRestored;
     return true;

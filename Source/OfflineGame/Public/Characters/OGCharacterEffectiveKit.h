@@ -4,6 +4,7 @@
 #include "Content/OGDefinitionLibrary.h"
 #include "Skills/OGResolvedSkillSet.h"
 #include "Core/OGEntityId.h"
+#include "Progression/OGCharacterSkillSynthesisService.h"
 
 class IOGWorldStore;
 class FOGOptionalPackageHost;
@@ -16,6 +17,9 @@ struct OFFLINEGAME_API FOGCharacterEffectiveKitProjection
     TArray<FOGDefinitionReference> Resources;
     /** Extra commands retain the item that actually grants them, if any. */
     TMap<FOGContentId,TArray<FOGEntityId>> EquipmentSources;
+    /** Materialized solely from canonical invention receipts and exact authored
+     * grammar/input sources. These are never installed as global library assets. */
+    TArray<FOGSynthesizedSkillProjection> Synthesized;
     FString AuthorityJson;
 };
 

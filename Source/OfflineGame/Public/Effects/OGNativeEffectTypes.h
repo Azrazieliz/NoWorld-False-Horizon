@@ -4,6 +4,7 @@
 #include "Math/OGLargeNumber.h"
 #include "Effects/OGEffectDefinition.h"
 #include "Combat/OGNativeMechanicalCondition.h"
+#include "Combat/OGNativeReactionEvidence.h"
 #include "OGNativeEffectTypes.generated.h"
 
 UENUM(BlueprintType)
@@ -19,13 +20,21 @@ enum class EOGNativeEffectStat : uint8
     Hit, Dodge, BlockRate, BlockReduction, DefensePenetration, DamageDealt, DamageTaken, TrueDamageResistance
 };
 UENUM(BlueprintType)
-enum class EOGNativeEffectOperation : uint8 { Apply, DispelEffect, DispelFamily, CanonicalOperation, ResourceChange, ResourceConversion };
+enum class EOGNativeEffectOperation : uint8 { Apply, DispelEffect, DispelFamily, CanonicalOperation, ResourceChange, ResourceConversion, ReplaceEffect, PropagateEffect };
+UENUM(BlueprintType)
+enum class EOGNativeEffectMagnitudeInheritance : uint8 { Unspecified, AuthoredDefinition, SourceSnapshot };
+UENUM(BlueprintType)
+enum class EOGNativeEffectLifetimeInheritance : uint8 { Unspecified, AuthoredDefinition, SourceRemainingCapped };
 UENUM(BlueprintType)
 enum class EOGNativeDispelSelection : uint8 { Any, Beneficial, Harmful };
 UENUM(BlueprintType)
-enum class EOGNativeRuleResponse : uint8 { PreventEffect, PreventDamage, MultiplyDamage, DamageBecomesHealing };
+enum class EOGNativeRuleResponse : uint8 { PreventEffect, PreventDamage, MultiplyDamage, DamageBecomesHealing, CapDamage, PreserveNominalHp, RedirectDamage };
 UENUM(BlueprintType)
 enum class EOGNativeRuleDamageScope : uint8 { Physical, TrueDamage, AllExplicit, AuthoredHpLoss };
+UENUM(BlueprintType)
+enum class EOGNativeRuleBudgetScope : uint8 { Recipient, Source, Instance };
+UENUM(BlueprintType)
+enum class EOGNativeDamageSplitStage : uint8 { Unspecified, BeforeBarriers, AfterBarriers, NominalHp };
 
 /** An authored conflict claim carried by a real active effect instance. Its
  * priority is the effect's existing Authority/specificity/Rank priority. */
@@ -41,8 +50,42 @@ struct OFFLINEGAME_API FOGNativeEffectRule
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bHarmfulEffectsOnly=true;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeRuleDamageScope DamageScope=EOGNativeRuleDamageScope::Physical;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber DamageMultiplier=FOGLargeNumber::FromInt64(1);
+    /** A packet cap is applied before barriers. A survival floor is applied
+     * only to remaining nominal HP loss after barriers and temporary HP. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 DamageCapMaxHpBps=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber NominalHpFloor;
+    /** Zero means no limit in that dimension. A shared authored BudgetId
+     * survives effect expiry/reapplication until this encounter ends. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId BudgetId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeRuleBudgetScope BudgetScope=EOGNativeRuleBudgetScope::Recipient;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeEffectClock BudgetClock=EOGNativeEffectClock::SourceActions;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 MaximumUsesPerEncounter=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 MaximumUsesPerOwnerAction=0;
+    /** Redirect to the effect's actual source participant (the actual
+     * controller for a contextual Domain rule). No body/contact is spawned.
+     * The recipient uses its ordinary incoming-rule/barrier/HP settlement;
+     * damage is not hit/crit/DEF-rolled a second time. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeDamageSplitStage RedirectStage=EOGNativeDamageSplitStage::Unspecified;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 RedirectBps=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber RedirectAmount;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRedirectRequiresSameTeam=true;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRedirectRecipientMustAct=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowReserveRedirectRecipient=false;
+    /** Here Source is the protected unit and Target is the real recipient. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGNativeMechanicalCondition RedirectRecipientCondition;
     bool Validate(FString& Error) const;
     bool operator==(const FOGNativeEffectRule& Other) const;
+};
+
+/** Durable use of an authored rule, independent of temporary effect presence. */
+struct OFFLINEGAME_API FOGNativeRuleBudgetState
+{
+    FOGEntityId SourceId,RecipientId,InstanceId,ClockUnitId;
+    FOGContentId EffectId;
+    int32 RuleIndex=INDEX_NONE;
+    FOGNativeEffectRule Terms;
+    int64 Epoch=0;
+    int64 EncounterUses=0,EpochUses=0;
 };
 
 USTRUCT(BlueprintType)
@@ -90,6 +133,11 @@ struct OFFLINEGAME_API FOGNativeEffectDefinition
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 AttackScalingBps=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 DefenseScalingBps=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaxHpScalingBps=0;
+    /** Optional exact causal receipt input, captured once at the real
+     * reaction application. A propagated source snapshot retains its
+     * captured amount without requiring a second triggering event. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeReactionMagnitude ReactionMagnitude=EOGNativeReactionMagnitude::Unspecified;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 ReactionScalingBps=0;
     /** Periodic damage is an explicitly authored HP-loss packet, rank-scaled, then barriers. */
     bool Validate(FString& Error) const;
     bool operator==(const FOGNativeEffectDefinition& V) const;
@@ -105,6 +153,7 @@ struct OFFLINEGAME_API FOGNativeContextualRule
 {
     FOGEntityId InstanceId;
     FOGEntityId SourceCoreId;
+    FOGEntityId SourceUnitId;
     FOGContentId SourcePowerId;
     FOGNativeEffectDefinition Definition;
 };
@@ -151,6 +200,19 @@ struct OFFLINEGAME_API FOGNativeAbilityEffectOperation
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 ConversionDenominator=1;
     /** Explicit discard of generated excess; debit still pays the authored amount. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bDiscardResourceOverflow=false;
+    /** Replacement consumes matching instances on the recipient after the new
+     * effect actually applies. Propagation reads the caster's matching status
+     * and leaves it intact; the caster cannot propagate to itself. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId SourceEffectId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeEffectMagnitudeInheritance MagnitudeInheritance=EOGNativeEffectMagnitudeInheritance::Unspecified;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeEffectLifetimeInheritance LifetimeInheritance=EOGNativeEffectLifetimeInheritance::Unspecified;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bCopySourceStacks=false;
+    /** Carries an actual remaining vitality layer, bounded by the destination's
+     * authored capacity; it cannot turn spent layer balance into fresh healing. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bCopyRemainingLayerBalance=false;
+    bool IsComposedApplication() const
+    { return Operation==EOGNativeEffectOperation::ReplaceEffect || Operation==EOGNativeEffectOperation::PropagateEffect; }
+    bool IsEffectApplication() const { return Operation==EOGNativeEffectOperation::Apply || IsComposedApplication(); }
     bool Validate(FString& Error) const;
     bool operator==(const FOGNativeAbilityEffectOperation& V) const;
 };
@@ -182,6 +244,9 @@ struct OFFLINEGAME_API FOGNativeEffectInstance
     UPROPERTY(BlueprintReadOnly) FOGContentId EffectId;
     UPROPERTY(BlueprintReadOnly) FOGEntityId SourceUnitId;
     UPROPERTY(BlueprintReadOnly) FOGContentId SourceSkillId;
+    UPROPERTY(BlueprintReadOnly) FOGEntityId CompositionParentInstanceId;
+    UPROPERTY(BlueprintReadOnly) FOGEntityId CompositionParentHolderId;
+    UPROPERTY(BlueprintReadOnly) FOGContentId CompositionParentEffectId;
     UPROPERTY(BlueprintReadOnly) FOGEntityId ClockUnitId;
     UPROPERTY(BlueprintReadOnly) int32 Stacks=1;
     /** Ordered original ownership for exact merged source scopes. */

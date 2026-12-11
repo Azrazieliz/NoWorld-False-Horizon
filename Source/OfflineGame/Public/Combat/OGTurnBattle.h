@@ -16,6 +16,7 @@
 
 class UOGRulerTurnCommand;
 class UOGGameCoreSubsystem;
+struct FOGPlayerTurnRule;
 
 UENUM(BlueprintType)
 enum class EOGTurnBattleStatus : uint8
@@ -179,6 +180,8 @@ struct FOGWorldEvent;
 /** Successful query distinguishes an absent capability from unavailable canonical authority. */
 using FOGCombatSourceCapabilityResolver=TFunction<bool(const FOGCombatUnitState&,const TArray<FName>&,bool&,FString&)>;
 using FOGCombatSkillAuthorityResolver=TFunction<bool(const FOGCombatUnitState&,const FOGContentId&,bool&,FString&)>;
+using FOGCombatCanonicalConditionResolver=TFunction<bool(const FOGCombatUnitState&,const FOGCombatUnitState&,
+    EOGNativeConditionSubject,const FString&,bool&,FString&)>;
 /** Canonical operation execution is bound only to the owner's active action transaction. */
 using FOGCombatCanonicalOperationExecutor=TFunction<bool(const FOGEntityId&,const FOGResolvedCombatAction&,
     const FOGCombatUnitState&,FOGCombatUnitState&,const FOGNativeAbilityEffectOperation&,int32,FOGEntityId&,FString&)>;
@@ -191,6 +194,7 @@ struct OFFLINEGAME_API FOGCombatRecoveryBindings
     TFunction<bool(FOGTurnBattle&,FString&)> RebindSpecialized;
     FOGCombatSourceCapabilityResolver SourceCapabilities;
     FOGCombatSkillAuthorityResolver SkillAuthority;
+    FOGCombatCanonicalConditionResolver CanonicalConditions;
     FOGCombatCanonicalOperationExecutor CanonicalOperations;
 };
 
@@ -293,6 +297,7 @@ public:
     /** Installed read-only authority; executable callbacks are never loaded from a save. */
     void BindSourceCapabilities(FOGCombatSourceCapabilityResolver Resolver) { SourceCapabilities=MoveTemp(Resolver); }
     void BindSkillAuthority(FOGCombatSkillAuthorityResolver Resolver) { SkillAuthority=MoveTemp(Resolver); }
+    void BindCanonicalConditions(FOGCombatCanonicalConditionResolver Resolver) { CanonicalConditions=MoveTemp(Resolver); }
     bool RegisterNativeAbility(const FOGNativeAbilityDefinition& Definition,FString& Error);
     bool HasNativeActionExecutor(const FOGCombatUnitState& Source,const FOGContentId& Skill,FString& Error) const;
     FName ResolveNativeAbilityMotion(const FOGCombatUnitState& Source,const FOGContentId& Skill) const;
@@ -335,12 +340,14 @@ public:
     bool EvaluateNativeMechanicalCondition(const FOGNativeMechanicalCondition& Condition,
         const FOGCombatUnitState& Source,const FOGCombatUnitState& Target,bool& Pass,FString& Error) const;
     bool AssessNativeTacticalAction(const FOGResolvedCombatAction& Action,FOGNativeTacticalAssessment& Out,FString& Error) const;
+    bool EvaluateNativeTacticalRuleConditions(const FOGPlayerTurnRule& Rule,const FOGCombatUnitState& Source,
+        const FOGCombatUnitState& Focus,bool& Match,FString& Error) const;
     /** Shared typed rule conflict; native adapters may use the same Authority
      * resolver with their actual damage category and authored incoming claim. */
     bool ResolveNativeDamageRules(const FOGCombatUnitState& Source,const FOGCombatUnitState& Target,
         const FOGContentId& Skill,EOGBaseDamageType Type,const FOGRulePriority& Incoming,
         const FOGLargeNumber& Amount,FOGLargeNumber& Resolved,bool& ConvertsToHealing,
-        FOGEntityId& RuleInstance,FString& Error,bool bAuthoredHpLoss=false) const;
+        FOGEntityId& RuleInstance,FString& Error,bool bAuthoredHpLoss=false,int32* RuleIndex=nullptr,bool bSurvivalStage=false) const;
     const FOGNativeAbilityDefinition* ReadNativeAbilityDefinition(const FOGCombatUnitState& Source,const FOGContentId& Skill) const
     { return FindNativeAbility(Source,Skill); }
     bool HasNativeEffect(const FOGEntityId& UnitId,const FOGContentId& Id,bool Family=false) const;
@@ -434,6 +441,7 @@ private:
     static uint64 BuildWorldCastSeed(const FOGEntityId& Battle,const FOGEntityId& Unit,const FOGContentId& Skill,int64 Sequence);
     bool BindWorldTransitionTurnSlots(FString& Error);
     bool SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString& Error);
+    bool CancelWorldWithdrawalMutating(const FOGEntityId& Initiator,FString& Error);
     struct FNativePassiveRule { FOGEntityId OwnerUnitId; FOGContentId PassiveSkillId; FOGNativePassiveTrigger Rule; };
     TMap<FString,FNativePassiveRule> NativePassiveRules;
     struct FNativeOwnerActivation { int64 Epoch=-1; int32 Count=0; };
@@ -506,7 +514,10 @@ private:
         const FOGNativeEffectInstance& Effect,const FOGEntityId& Owner);
     bool ExecuteNativeEffects(const FOGResolvedCombatAction& Action,bool BeforePackets,FOGDeterministicRng& Rng,FString& Error,uint8 Scope=0);
     bool ApplyNativeEffect(const FOGNativeEffectDefinition& Definition,const FOGNativeAbilityEffectOperation& Operation,
-        const FOGResolvedCombatAction& Action,const FOGEntityId& TargetId,int32 OperationIndex,FString& Error);
+        const FOGResolvedCombatAction& Action,const FOGEntityId& TargetId,int32 OperationIndex,FString& Error,
+        const FOGNativeEffectInstance* Inherited=nullptr,const FOGEntityId& InheritedHolder={},bool* bApplied=nullptr);
+    bool ExecuteNativeEffectComposition(const FOGResolvedCombatAction& Action,const FOGNativeAbilityEffectOperation& Operation,
+        int32 Index,const FOGEntityId& Target,FOGDeterministicRng& Rng,FString& Error);
     bool ProcessNativeEffectOwnerAction(const FOGEntityId& Owner,FString& Error);
     int64 GetNextNativeWorldEffectTime() const;
     bool ProcessNativeWorldEffectClock(int64 Target,FString& Error);
@@ -515,7 +526,8 @@ private:
     void ClearNativeEncounterEffects();
     void RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntityId& Source,const FOGEntityId& Target,
         const FOGContentId& Skill,const FOGNativeEffectInstance& Instance,const TCHAR* Reason,
-        const FOGEntityId* ApplicationAction=nullptr,int32 OperationIndex=INDEX_NONE,int32 RequestedStacks=0,int32 PriorStacks=0);
+        const FOGEntityId* ApplicationAction=nullptr,int32 OperationIndex=INDEX_NONE,int32 RequestedStacks=0,int32 PriorStacks=0,
+        const FOGNativeEffectInstance* CompositionSource=nullptr);
     bool AbsorbNativeBarriers(const FOGEntityId& Target,FOGLargeNumber& Amount,FOGLargeNumber& Absorbed,FString& Error);
     bool ConsumeNativeVitalityLayers(const FOGEntityId& Target,bool bOverflow,FOGLargeNumber& Amount,
         FOGLargeNumber& Consumed,FString& Error);
@@ -524,7 +536,17 @@ private:
     struct FNativeWideRates { int64 Speed=0,DamageDealt=0,DamageTaken=0,Hit=0,Dodge=0,DefensePenetration=0; };
     bool ResolveNativePacketMagnitude(const FOGNativeAbilityPacket& Packet,const FOGCombatStats& Attacker,
         const FOGCombatUnitState* Source,const FOGCombatUnitState& Target,FOGCombatStats& Defender,
-        FNativeWideRates& DefenderRates,FOGLargeNumber& Amount,FString& Error) const;
+        FNativeWideRates& DefenderRates,FOGLargeNumber& Amount,FString& Error,const FOGContentId& Skill=FOGContentId()) const;
+    bool ResolveNativeReactionMagnitude(const FOGCombatUnitState& Source,const FOGContentId& Skill,
+        EOGNativeReactionMagnitude Kind,FOGLargeNumber& Amount,FString& Error) const;
+    bool CollectNativeReactionInputs(const FOGNativeAbilityDefinition& Definition,
+        TArray<EOGNativeReactionMagnitude>& Inputs,FString& Error) const;
+    bool ValidateNativeReactionInputDefinitions(const FOGCombatUnitState& Source,
+        const FOGNativeAbilityDefinition& Definition,FString& Error) const;
+    bool ValidateNativeReactionInputs(const FOGCombatUnitState& Source,const FOGNativeAbilityDefinition& Definition,
+        FString& Error,bool* AuthorityFailed) const;
+    bool ResolveNativeEffectMagnitude(const FOGNativeEffectDefinition& Definition,const FOGResolvedCombatAction& Action,
+        FOGLargeNumber& Amount,FString& Error) const;
     FOGCombatStats GetNativeEffectiveStatsWithRates(const FOGEntityId& UnitId,FNativeWideRates& Rates) const;
     FOGCombatStats ProjectNativeStatsWithRates(const FOGCombatUnitState& Unit,
         const TArray<FOGNativeEffectModifier>* ContextualModifiers,FNativeWideRates& Rates) const;
@@ -539,6 +561,7 @@ private:
     TMap<FString,FString> NativeAbilityAssetPaths;
     FOGCombatSourceCapabilityResolver SourceCapabilities;
     FOGCombatSkillAuthorityResolver SkillAuthority;
+    FOGCombatCanonicalConditionResolver CanonicalConditions;
     FOGCombatCanonicalOperationExecutor CanonicalOperations;
     bool ResolveNativePacketDamageType(const FOGCombatUnitState& Source,const FOGNativeAbilityPacket& Packet,
         EOGBaseDamageType& Type,FString& Error) const;
@@ -552,7 +575,35 @@ private:
     bool ExecuteNativeResourceOperation(const FOGResolvedCombatAction& Action,
         const FOGNativeAbilityEffectOperation& Operation,int32 Index,const FOGEntityId& Target,FString& Error);
     bool ResolveNativeEffectRules(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Target,
-        const FOGNativeEffectDefinition& Incoming,bool& Prevented,FOGEntityId& RuleInstance,FString& Error) const;
+        const FOGNativeEffectDefinition& Incoming,bool& Prevented,FOGEntityId& RuleInstance,FString& Error,int32* RuleIndex=nullptr) const;
+    bool ReadNativeRuleBudget(const FOGEntityId& Target,const FOGEntityId& Instance,int32 RuleIndex,
+        FOGNativeRuleBudgetState& Budget,FString& Key,bool& Available,FString& Error) const;
+    bool ConsumeNativeRuleBudget(const FOGEntityId& Target,const FOGEntityId& Instance,int32 RuleIndex,FString& Error);
+    static FString NativeRuleBudgetKey(const FOGNativeRuleBudgetState& Budget);
+    TMap<FString,FOGNativeRuleBudgetState> NativeRuleBudgets;
+    struct FNativeDamageRuleContext
+    {
+        FOGResolvedCombatAction Action;
+        FOGCombatUnitState Source;
+        FOGEntityId TargetId;
+        EOGBaseDamageType Type=EOGBaseDamageType::Physical;
+        FOGRulePriority Priority;
+        bool bAuthoredHpLoss=false;
+    };
+    TOptional<FNativeDamageRuleContext> NativeDamageRuleContext;
+    TArray<FOGEntityId> NativeDamageRecipientPath;
+    struct FNativeDamageRedirect
+    {
+        FOGEntityId RecipientId,RuleInstanceId;
+        int32 RuleIndex=INDEX_NONE;
+        FOGLargeNumber Basis,Retained,Shared;
+    };
+    bool ResolveNativeDamageRedirection(const FOGCombatUnitState& Source,const FOGCombatUnitState& Target,
+        const FOGContentId& Skill,EOGBaseDamageType Type,const FOGRulePriority& Priority,const FOGLargeNumber& Amount,
+        EOGNativeDamageSplitStage Stage,bool bAuthoredHpLoss,FNativeDamageRedirect& Out,FString& Error) const;
+    bool ApplyNativeDamageRedirection(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,
+        const FOGEntityId& Target,EOGBaseDamageType Type,const FOGRulePriority& Priority,FOGLargeNumber& Amount,
+        EOGNativeDamageSplitStage Stage,bool bPeriodic,bool bAuthoredHpLoss,FString& Error);
     bool AssessNativeTacticalDefinition(const FOGResolvedCombatAction& Action,const FOGNativeAbilityDefinition& Definition,
         FOGNativeTacticalAssessment& Out,FString& Error) const;
     bool ApplyNativeDamageWithRules(const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,
@@ -561,7 +612,9 @@ private:
         const FOGContentId& IncomingEffect=FOGContentId());
     bool RecordNativeRuleResolution(const FOGResolvedCombatAction& Action,const FOGEntityId& Target,
         const FOGEntityId& RuleInstance,const FOGContentId& IncomingEffect,const FOGLargeNumber& Before,
-        const FOGLargeNumber& After,bool Healing,FString& Error);
+        const FOGLargeNumber& After,bool Healing,FString& Error,int32 RuleIndex,
+        const FOGEntityId& RedirectRecipient=FOGEntityId(),const FOGLargeNumber& Redirected=FOGLargeNumber(),
+        EOGNativeDamageSplitStage RedirectStage=EOGNativeDamageSplitStage::Unspecified);
     bool QueryNativeSourceCapabilities(const FOGCombatUnitState& Source,const FOGContentId& Skill,bool& Allowed,FString& Error) const;
     TMap<FString,FOGCombatResourceSpecification> NativeResourceSpecifications;
     TMap<FOGEntityId,int64> NativeOwnerActions;
@@ -696,7 +749,7 @@ private:
 
     void FlushTriggerRuntimeQueueToBattleQueue();
     void EvaluateBattleCompletion();
-    bool ValidateInitialState(FString& OutError) const;
+    bool ValidateInitialState(FString& OutError,bool ValidateOccupiedLanes=false) const;
 
     FOGTurnBattleState State;
     FOGCombatLog Log;

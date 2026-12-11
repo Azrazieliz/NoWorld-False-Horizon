@@ -3,6 +3,7 @@
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
+#include "Effects/OGNativeCombatEffect.h"
 
 bool OGNativePassivePredicates::IsSupported(FName Name)
 {
@@ -14,6 +15,10 @@ bool OGNativePassivePredicates::IsSupported(FName Name)
         Name==TEXT("owner_has_effect") || Name==TEXT("owner_has_effect_family") ||
         Name==TEXT("source_has_effect") || Name==TEXT("target_has_effect") ||
         Name==TEXT("team_identity_count_at_least") ||
+        Name==TEXT("rule_owner_is_owner") || Name==TEXT("redirect_recipient_is_owner") ||
+        Name==TEXT("rule_effect_is") || Name==TEXT("rule_budget_is") ||
+        Name==TEXT("event_magnitude_at_least") || Name==TEXT("event_magnitude_at_most") ||
+        Name==TEXT("event_magnitude_at_least_owner_max_hp_bps") || Name==TEXT("event_magnitude_at_most_owner_max_hp_bps") ||
         Name==TEXT("owner_resource_at_least") || Name==TEXT("owner_resource_at_most");
 }
 bool FOGNativePassiveSpecification::MatchesSource(const FOGCombatUnitState& Unit) const
@@ -37,13 +42,15 @@ bool FOGNativePassiveSpecification::Validate(FString& Error) const
         const bool Event=T.EventType==TEXT("OnBattleStart") || T.EventType==TEXT("OnDefeat") ||
             T.EventType==TEXT("OnEntry") || T.EventType==TEXT("OnEnterReserve") ||
             T.EventType==TEXT("OnDamageDealt") || T.EventType==TEXT("OnDamageReceived") ||
+            T.EventType==TEXT("OnBarrierAbsorbed") || T.EventType==TEXT("OnOverhealBarrierGranted") ||
             T.EventType==TEXT("OnHealingApplied") || T.EventType==TEXT("OnActionResolved") || T.EventType==TEXT("OnOwnerActionEnd") ||
             T.EventType==TEXT("OnEffectApplied") || T.EventType==TEXT("OnEffectRemoved") ||
             T.EventType==TEXT("OnEffectTicked") || T.EventType==TEXT("OnEffectResisted") ||
-            T.EventType==TEXT("OnResourceChanged") || T.EventType==TEXT("OnRuleResolved");
+            T.EventType==TEXT("OnResourceChanged") || T.EventType==TEXT("OnRuleResolved") || T.EventType==TEXT("OnDamageRedirected");
         if (!T.TriggerId.IsValid() || T.TriggerId.Value.StartsWith(TEXT("diagnostic:")) || Ids.Contains(T.TriggerId) || !Event || T.ActionIds.IsEmpty() ||
             Rule.MaximumActivationsPerRoot<1 || Rule.MaximumActivationsPerOwnerAction<0 || Rule.Priority<1 ||
-            static_cast<uint8>(Rule.Target)>static_cast<uint8>(EOGNativeReactionTarget::LowestHealthAlly) ||
+            static_cast<uint8>(Rule.Target)>static_cast<uint8>(EOGNativeReactionTarget::RedirectRecipient) ||
+            (Rule.Target==EOGNativeReactionTarget::RedirectRecipient && T.EventType!=TEXT("OnDamageRedirected")) ||
             Rule.Unavailable==EOGNativeReactionUnavailable::Unspecified ||
             static_cast<uint8>(Rule.Unavailable)>static_cast<uint8>(EOGNativeReactionUnavailable::RejectRootAction))
         { Error=TEXT("Passive trigger requires a supported event, distinct ID, actions, explicit finite activation limit and unavailable policy."); return false; }
@@ -67,10 +74,16 @@ bool FOGNativePassiveSpecification::Validate(FString& Error) const
                 C.Predicate==TEXT("source_has_effect") || C.Predicate==TEXT("target_has_effect");
             const bool Composition = C.Predicate == TEXT("team_identity_count_at_least");
             const bool Resource=C.Predicate==TEXT("owner_resource_at_least") || C.Predicate==TEXT("owner_resource_at_most");
-            const bool Content=Effect || C.Predicate==TEXT("skill_is") || Composition || Resource;
+            const bool Receipt=C.Predicate==TEXT("event_magnitude_at_least") || C.Predicate==TEXT("event_magnitude_at_most") ||
+                C.Predicate==TEXT("event_magnitude_at_least_owner_max_hp_bps") || C.Predicate==TEXT("event_magnitude_at_most_owner_max_hp_bps");
+            EOGNativeReactionMagnitude Magnitude=EOGNativeReactionMagnitude::Unspecified;
+            const bool Content=Effect || C.Predicate==TEXT("skill_is") || Composition || Resource ||
+                C.Predicate==TEXT("rule_effect_is") || C.Predicate==TEXT("rule_budget_is");
             const bool OwnerOnly=C.Predicate==TEXT("owner_has_effect") || C.Predicate==TEXT("owner_has_effect_family");
-            if (!OGNativePassivePredicates::IsSupported(C.Predicate) || !C.NameOperand.IsNone() ||
-                (!Hp && !Composition && !Resource && C.IntegerOperand!=0) || (!Content && !C.ContentOperand.IsEmpty()) ||
+            if (!OGNativePassivePredicates::IsSupported(C.Predicate) || (Receipt?
+                    (!OGNativeReactionEvidence::FromName(C.NameOperand,Magnitude) ||
+                     !OGNativeReactionEvidence::Supports(Magnitude,T.EventType) || C.IntegerOperand<0):!C.NameOperand.IsNone()) ||
+                (!Hp && !Composition && !Resource && !Receipt && C.IntegerOperand!=0) || (!Content && !C.ContentOperand.IsEmpty()) ||
                 (Resource && C.IntegerOperand<0) ||
                 (Hp && (C.IntegerOperand<0 || C.IntegerOperand>10000)) ||
                 (Composition && (C.IntegerOperand < 1 || C.IntegerOperand > FOGTurnTeamState::MaxRosterSize)) ||
@@ -112,8 +125,26 @@ bool UOGNativeCombatPassive::ValidateResolvedReferences(const FOGDefinitionResol
             if (!M || !M->AdmitsReaction(Id) || M->Claims(Specification.PassiveSkillId))
             { Error=TEXT("A specialized reaction requires its exact installed character kit and admitted native adapter."); return false; }
         }
-        else if (!Cast<UOGNativeCombatAbility>(Resolve(TEXT("ability"),Id)))
-        { Error=TEXT("Every shared passive action must resolve to an installed native ability definition."); return false; }
+        else
+        {
+            const auto* Ability=Cast<UOGNativeCombatAbility>(Resolve(TEXT("ability"),Id));
+            if (!Ability)
+            { Error=TEXT("Every shared passive action must resolve to an installed native ability definition."); return false; }
+            for (const auto& Packet:Ability->Definition.Packets) for (const auto& Scale:Packet.Scaling)
+                if (Scale.IsReactionScale() && !OGNativeReactionEvidence::Supports(Scale.ReactionMagnitude,Rule.Trigger.EventType))
+                { Error=TEXT("A shared reaction packet requires a quantity absent from its authored trigger event."); return false; }
+            for (const auto& Operation:Ability->Definition.Effects)
+            {
+                if (!Operation.IsEffectApplication() || (Operation.IsComposedApplication() &&
+                    Operation.MagnitudeInheritance==EOGNativeEffectMagnitudeInheritance::SourceSnapshot)) continue;
+                const auto* Effect=Cast<UOGNativeCombatEffect>(Resolve(TEXT("effect"),Operation.Id));
+                if (!Effect)
+                { Error=TEXT("A shared reaction effect requires its actual installed mechanical definition."); return false; }
+                if (Effect->Specification.ReactionScalingBps>0 &&
+                    !OGNativeReactionEvidence::Supports(Effect->Specification.ReactionMagnitude,Rule.Trigger.EventType))
+                { Error=TEXT("A shared reaction effect requires a quantity absent from its authored trigger event."); return false; }
+            }
+        }
     }
     return true;
 }

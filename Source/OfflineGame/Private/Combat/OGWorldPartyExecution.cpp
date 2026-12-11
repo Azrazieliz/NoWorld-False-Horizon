@@ -118,16 +118,36 @@ void UOGWorldPartyExecutionSubsystem::Restore(const FOGEntityId& Id,APawn* Pawn)
 
 bool UOGWorldPartyExecutionSubsystem::ApplyPhysicalParty(const FOGTurnBattleState& State,FString& Error)
 {
-    if (bProjecting || State.ExecutionMode!=EOGCombatExecutionMode::World || State.WorldPartyMembers.IsEmpty()) return true;
+    if (bProjecting) return true;
     TGuardValue<bool> Guard(bProjecting,true);
+    if (State.ExecutionMode!=EOGCombatExecutionMode::World)
+    {
+        // The committed Turn formation now owns field/reserve presentation.
+        // Release only flags retained by the World party; do not reposition,
+        // recreate, heal or independently promote any real participant.
+        TArray<FOGEntityId> Ids; Parked.GetKeys(Ids);
+        for (const auto& Id:Ids) Restore(Id,Parked.FindChecked(Id).Body.Get());
+        return true;
+    }
+    if (State.WorldPartyMembers.IsEmpty()) return true;
     auto* Player=UGameplayStatics::GetPlayerController(GetWorld(),0);
     auto* Session=GetWorld()->GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>();
     if (!Player || !Player->IsLocalController() || !Session || Session->BoundRulerId!=State.WorldPartyRulerId)
     { Error=TEXT("Canonical party is waiting for its actual local controller."); return false; }
     auto* Current=Player->GetPawn();
+    FOGEntityId PhysicalControl=State.WorldPartyControlledId;
+    if (!PhysicalControl.IsValid() && !State.bWorldPartyRulerDefeatTerminal && Current)
+    {
+        const auto* Binding=Current->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>();
+        const auto Id=Binding?Binding->GetBoundUnitId():FOGEntityId();
+        const auto* Unit=State.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Id;});
+        if (Binding && Binding->IsCurrentPhysicalBodyFor(State.BattleId,Id) &&
+            State.WorldPartyMembers.Contains(Id) && Unit && Unit->IsAlive() && Unit->Presence==EOGCombatPresence::Removed)
+            PhysicalControl=Id; // The same actually withdrawn body returns to exploration.
+    }
     auto* Incoming=Cast<APawn>(UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(
-        GetWorld(),State.BattleId,State.WorldPartyControlledId));
-    if (State.WorldPartyControlledId.IsValid() && !Incoming)
+        GetWorld(),State.BattleId,PhysicalControl));
+    if (PhysicalControl.IsValid() && !Incoming)
     { Error=TEXT("Canonical party control is waiting for the selected member's native body."); return false; }
     if (Incoming && Incoming!=Current)
     {
@@ -173,7 +193,7 @@ bool UOGWorldPartyExecutionSubsystem::ApplyPhysicalParty(const FOGTurnBattleStat
         auto* Body=Cast<APawn>(UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),State.BattleId,Id));
         const auto* Unit=State.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Id;});
         if (!Body || !Unit) continue;
-        if (Id==State.WorldPartyControlledId || State.WorldPartyAssistCasts.Contains(Id)) Restore(Id,Body);
+        if (!Unit->IsAlive() || Id==PhysicalControl || State.WorldPartyAssistCasts.Contains(Id)) Restore(Id,Body);
         else Park(Id,Body,Unit->IsAlive());
         if (auto* Party=Body->FindComponentByClass<UOGWorldPartyRuntimeComponent>())
             Party->ApplyCommittedBattleState(State,Core->GetLastNativeBattleReceipt(),Error);
@@ -189,8 +209,12 @@ void UOGWorldPartyExecutionSubsystem::Tick(float)
 {
     BindCore();
     const auto* Battle=Core.IsValid()?Core->GetOwnedLuminousTurnBattle():nullptr;
-    if (!Battle || Core->IsNativeEncounterAwaitingWorldRebind() ||
-        Battle->GetState().ExecutionMode!=EOGCombatExecutionMode::World) return;
+    if (!Battle || Core->IsNativeEncounterAwaitingWorldRebind()) return;
+    if (Battle->GetState().ExecutionMode!=EOGCombatExecutionMode::World)
+    {
+        FString Error; if (!ApplyPhysicalParty(Battle->GetState(),Error)) Status=Error;
+        return;
+    }
     if (Battle->GetState().WorldPartyMembers.IsEmpty() && Battle->GetState().Status==EOGTurnBattleStatus::Running)
     {
         auto* Player=UGameplayStatics::GetPlayerController(GetWorld(),0);

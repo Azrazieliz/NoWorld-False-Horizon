@@ -3,6 +3,7 @@
 #include "Combat/OGCombatMath.h"
 #include "Effects/OGNativeEffectTypes.h"
 #include "Combat/OGNativeMechanicalCondition.h"
+#include "Combat/OGNativeReactionEvidence.h"
 #include "Engine/DataAsset.h"
 #include "OGNativeCombatAbility.generated.h"
 
@@ -11,7 +12,7 @@ enum class EOGNativeAbilityTargets : uint8 { SingleEnemy, SingleAlly, Self, AllE
 UENUM(BlueprintType)
 enum class EOGNativeAbilityEffect : uint8 { Damage, Healing };
 UENUM(BlueprintType)
-enum class EOGNativeScaleStat : uint8 { Attack, MaxHp, Defense, TargetMissingNominalHp, TargetCurrentNominalHp, TargetAttack, TargetDefense, SourceExactEffectStacks, TargetExactEffectStacks };
+enum class EOGNativeScaleStat : uint8 { Attack, MaxHp, Defense, TargetMissingNominalHp, TargetCurrentNominalHp, TargetAttack, TargetDefense, SourceExactEffectStacks, TargetExactEffectStacks, TriggerReceiptMagnitude };
 UENUM(BlueprintType)
 enum class EOGNativeDefenseReference : uint8 { Unspecified, Attack, MaxHp, Defense, Fixed };
 
@@ -23,10 +24,13 @@ struct OFFLINEGAME_API FOGNativeAbilityScale
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MultiplierBps=0;
     /** Exact effect identity for Source/TargetExactEffectStacks; never inferred from a family. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId EffectStackTypeId;
+    /** Requires the exact native reaction proof; ordinary commands cannot supply an event or override its value. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeReactionMagnitude ReactionMagnitude=EOGNativeReactionMagnitude::Unspecified;
     bool IsEffectStackScale() const
     { return Stat==EOGNativeScaleStat::SourceExactEffectStacks || Stat==EOGNativeScaleStat::TargetExactEffectStacks; }
+    bool IsReactionScale() const { return Stat==EOGNativeScaleStat::TriggerReceiptMagnitude; }
     bool operator==(const FOGNativeAbilityScale& V) const
-    { return Stat==V.Stat && MultiplierBps==V.MultiplierBps && EffectStackTypeId==V.EffectStackTypeId; }
+    { return Stat==V.Stat && MultiplierBps==V.MultiplierBps && EffectStackTypeId==V.EffectStackTypeId && ReactionMagnitude==V.ReactionMagnitude; }
 };
 /** An authored ordinary packet; no guessed scale/reference, status or resurrection. */
 USTRUCT(BlueprintType)

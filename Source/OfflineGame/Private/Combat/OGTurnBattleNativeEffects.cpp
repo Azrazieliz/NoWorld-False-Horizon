@@ -14,9 +14,10 @@ bool Times(const FOGLargeNumber& Value,int32 Count,FOGLargeNumber& Out,FString& 
     if (Count>=0 && FOGLargeNumber::TryMultiplyByInt64Exact(Value,Count,Out)) return true;
     Error=TEXT("Exact stacked effect amount cannot be represented."); return false;
 }
-FOGEntityId EffectInstanceId(const FOGEntityId& Battle,const FOGEntityId& Action,const FOGEntityId& Target,int32 Index)
+FOGEntityId EffectInstanceId(const FOGEntityId& Battle,const FOGEntityId& Action,const FOGEntityId& Target,int32 Index,const FOGEntityId& Parent={})
 {
-    const FString Key=Battle.ToString()+TEXT("|effect|")+Action.ToString()+TEXT("|")+Target.ToString()+FString::FromInt(Index);
+    FString Key=Battle.ToString()+TEXT("|effect|")+Action.ToString()+TEXT("|")+Target.ToString()+FString::FromInt(Index);
+    if (Parent.IsValid()) Key+=TEXT("|composition|")+Parent.ToString();
     FGuid Id; FGuid::ParseExact(FMD5::HashAnsiString(*Key),EGuidFormats::Digits,Id); return FOGEntityId(Id);
 }
 }
@@ -172,7 +173,8 @@ FString FOGTurnBattle::DescribeNativeEffects(const FOGEntityId& UnitId) const
 }
 void FOGTurnBattle::RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntityId& Source,
     const FOGEntityId& Target,const FOGContentId& Skill,const FOGNativeEffectInstance& Instance,const TCHAR* Reason,
-    const FOGEntityId* ApplicationAction,int32 OperationIndex,int32 RequestedStacks,int32 PriorStacks)
+    const FOGEntityId* ApplicationAction,int32 OperationIndex,int32 RequestedStacks,int32 PriorStacks,
+    const FOGNativeEffectInstance* CompositionSource)
 {
     if (!TryAdvanceNativeAbilityRevision())
     {
@@ -198,6 +200,21 @@ void FOGTurnBattle::RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntit
     Json->SetStringField(TEXT("next_world_tick_ms_exact"),LexToString(Instance.NextWorldTickMilliseconds));
     Json->SetStringField(TEXT("barrier_remaining"),Instance.BarrierRemaining.ToDebugString());
     Json->SetStringField(TEXT("layer_balance_exact"),Instance.BarrierRemaining.ToExactString());
+    if (CompositionSource)
+    {
+        auto Parent=MakeShared<FJsonObject>();
+        Parent->SetStringField(TEXT("instance_id"),CompositionSource->InstanceId.ToString());
+        Parent->SetStringField(TEXT("holder_id"),Instance.CompositionParentHolderId.ToString());
+        Parent->SetStringField(TEXT("effect_id"),CompositionSource->EffectId.ToString());
+        Parent->SetStringField(TEXT("original_source_id"),CompositionSource->SourceUnitId.ToString());
+        Parent->SetStringField(TEXT("original_skill_id"),CompositionSource->SourceSkillId.ToString());
+        Parent->SetNumberField(TEXT("stacks"),CompositionSource->Stacks);
+        Parent->SetStringField(TEXT("magnitude_per_stack_exact"),CompositionSource->MagnitudePerStack.ToExactString());
+        Parent->SetStringField(TEXT("remaining_layer_exact"),CompositionSource->BarrierRemaining.ToExactString());
+        Parent->SetStringField(TEXT("remaining_actions_exact"),LexToString(CompositionSource->RemainingActions));
+        Parent->SetStringField(TEXT("expires_world_ms_exact"),LexToString(CompositionSource->ExpiresAtWorldMilliseconds));
+        Json->SetObjectField(TEXT("composition_source"),Parent);
+    }
     if (const auto* D=NativeEffectDefinitions.Find(Instance.EffectId))
         Json->SetStringField(TEXT("layer_kind"),D->Mechanic==EOGNativeEffectMechanic::OverflowHp?TEXT("overflow_hp"):
             D->Mechanic==EOGNativeEffectMechanic::OverhealBarrier?TEXT("overheal_barrier"):TEXT("ordinary_effect"));
@@ -212,30 +229,36 @@ void FOGTurnBattle::RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntit
     if (State.Status==EOGTurnBattleStatus::Running) QueueTriggerEvent(Trigger,Source,Target,Skill,Sequence);
 }
 bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const FOGNativeAbilityEffectOperation& Op,
-    const FOGResolvedCombatAction& Action,const FOGEntityId& TargetId,int32 OperationIndex,FString& Error)
+    const FOGResolvedCombatAction& Action,const FOGEntityId& TargetId,int32 OperationIndex,FString& Error,
+    const FOGNativeEffectInstance* Inherited,const FOGEntityId& InheritedHolder,bool* bApplied)
 {
+    if (bApplied) *bApplied=false;
     if (State.ExecutionMode==EOGCombatExecutionMode::World && !ValidateNativeWorldEffectTiming(D,Error)) return false;
     if (State.ExecutionMode==EOGCombatExecutionMode::Turn && D.Effect.Lifetime.Kind==EOGEffectLifetimeKind::RealTimeMilliseconds)
     { Error=TEXT("A millisecond-only status requires World execution."); return false; }
     auto* Target=FindMutableUnit(TargetId);
     if (!Target || !Target->IsAlive() || Target->Presence==EOGCombatPresence::Removed) return true;
-    bool Prevented=false; FOGEntityId RuleInstance;
-    if (!ResolveNativeEffectRules(Action,*Target,D,Prevented,RuleInstance,Error)) return false;
+    bool Prevented=false; FOGEntityId RuleInstance; int32 RuleIndex=INDEX_NONE;
+    if (!ResolveNativeEffectRules(Action,*Target,D,Prevented,RuleInstance,Error,&RuleIndex)) return false;
     if (Prevented)
     {
-        if (!RecordNativeRuleResolution(Action,TargetId,RuleInstance,D.Effect.EffectId,{},{},false,Error)) return false;
+        if (!RecordNativeRuleResolution(Action,TargetId,RuleInstance,D.Effect.EffectId,{},{},false,Error,RuleIndex)) return false;
         FOGNativeEffectInstance Resisted; Resisted.EffectId=D.Effect.EffectId;
         RecordNativeEffect(EOGCombatLogEventType::EffectResisted,Action.SourceUnitId,TargetId,Action.SkillId,Resisted,TEXT("authored_authority_immunity"));
         return true;
     }
     if (!Action.ActionId.IsValid()) { Error=TEXT("Effect application requires the actual accepted action ID."); return false; }
+    const bool Replacing=Inherited && Op.Operation==EOGNativeEffectOperation::ReplaceEffect;
     auto Same=[&](const FOGNativeEffectInstance& I)
-    { return I.EffectId==D.Effect.EffectId && (!D.bPerSource || I.SourceUnitId==Action.SourceUnitId); };
+    { return (!Replacing || I.InstanceId!=Inherited->InstanceId) && I.EffectId==D.Effect.EffectId && (!D.bPerSource || I.SourceUnitId==Action.SourceUnitId); };
     FOGNativeEffectInstance* Existing=D.Stacking==EOGNativeEffectStacking::Independent?nullptr:Target->NativeEffects.FindByPredicate(Same);
     const bool New=Existing==nullptr;
     const int32 PriorStacks=New?0:Existing->Stacks;
     FOGNativeEffectInstance I=Existing?*Existing:FOGNativeEffectInstance();
-    I.InstanceId=Existing?Existing->InstanceId:EffectInstanceId(State.BattleId,Action.ActionId,TargetId,OperationIndex);
+    I.InstanceId=Existing?Existing->InstanceId:EffectInstanceId(State.BattleId,Action.ActionId,TargetId,OperationIndex,Inherited?Inherited->InstanceId:FOGEntityId());
+    I.CompositionParentInstanceId=Inherited?Inherited->InstanceId:FOGEntityId();
+    I.CompositionParentHolderId=Inherited?InheritedHolder:FOGEntityId();
+    I.CompositionParentEffectId=Inherited?Inherited->EffectId:FOGContentId();
     I.EffectId=D.Effect.EffectId; I.SourceUnitId=Action.SourceUnitId; I.SourceSkillId=Action.SkillId;
     I.ClockUnitId=D.Clock==EOGNativeEffectClock::SourceActions?Action.SourceUnitId:TargetId;
     I.AppliedAtOwnerAction=NativeOwnerActions.FindRef(I.ClockUnitId);
@@ -264,20 +287,29 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
     }
     else I.Stacks=FMath::Min(D.Effect.MaxStacks,Op.Stacks+
         ((!New && D.Stacking==EOGNativeEffectStacking::AddAndRefresh)?I.Stacks:0));
-    const auto Stats=GetNativeEffectiveStats(Action.SourceUnitId);
-    I.MagnitudePerStack=D.FlatMagnitude;
-    const int32 NonzeroScales=(D.AttackScalingBps!=0)+(D.DefenseScalingBps!=0)+(D.MaxHpScalingBps!=0);
-    const FOGLargeNumber* IdentityScale=D.AttackScalingBps==10000 ? &Stats.Attack :
-        D.DefenseScalingBps==10000 ? &Stats.Defense : D.MaxHpScalingBps==10000 ? &Stats.MaxHp : nullptr;
-    // A flat or sole 100% contribution is the exact settled per-stack
-    // quantity. Keep the existing staged arithmetic for composite formulas.
-    if (NonzeroScales==1 && D.FlatMagnitude.IsZero() && IdentityScale)
-        I.MagnitudePerStack=*IdentityScale;
-    else if (NonzeroScales>0)
+    if (Inherited && Op.MagnitudeInheritance==EOGNativeEffectMagnitudeInheritance::SourceSnapshot)
+        I.MagnitudePerStack=Inherited->MagnitudePerStack;
+    else if (!ResolveNativeEffectMagnitude(D,Action,I.MagnitudePerStack,Error)) return false;
+    if (Inherited && Op.LifetimeInheritance==EOGNativeEffectLifetimeInheritance::SourceRemainingCapped)
     {
-        I.MagnitudePerStack=FOGLargeNumber::Add(I.MagnitudePerStack,FOGLargeNumber::ScaleByBasisPoints(Stats.Attack,D.AttackScalingBps));
-        I.MagnitudePerStack=FOGLargeNumber::Add(I.MagnitudePerStack,FOGLargeNumber::ScaleByBasisPoints(Stats.Defense,D.DefenseScalingBps));
-        I.MagnitudePerStack=FOGLargeNumber::Add(I.MagnitudePerStack,FOGLargeNumber::ScaleByBasisPoints(Stats.MaxHp,D.MaxHpScalingBps));
+        const auto* Original=NativeEffectDefinitions.Find(Inherited->EffectId);
+        if (!Original || Original->Effect.Lifetime.Kind!=D.Effect.Lifetime.Kind || Original->Clock!=D.Clock)
+        { Error=TEXT("Remaining effect lifetime requires compatible authored clock domains; no conversion is inferred."); return false; }
+        if (World)
+        {
+            if (I.ExpiresAtWorldMilliseconds>=0)
+            {
+                if (Inherited->ExpiresAtWorldMilliseconds<State.WorldElapsedMilliseconds)
+                { Error=TEXT("An expired source effect cannot propagate a remaining lifetime."); return false; }
+                I.ExpiresAtWorldMilliseconds=FMath::Min(I.ExpiresAtWorldMilliseconds,Inherited->ExpiresAtWorldMilliseconds);
+                if (I.NextWorldTickMilliseconds>I.ExpiresAtWorldMilliseconds) I.NextWorldTickMilliseconds=-1;
+            }
+        }
+        else if (I.RemainingActions>0)
+        {
+            if (Inherited->RemainingActions<=0) { Error=TEXT("The source effect has no remaining owner-action lifetime."); return false; }
+            I.RemainingActions=FMath::Min(I.RemainingActions,Inherited->RemainingActions);
+        }
     }
     if (!I.MagnitudePerStack.HasValidExactEncoding() || I.MagnitudePerStack.GetSign()<0)
     { Error=TEXT("Resolved native effect magnitude is invalid."); return false; }
@@ -306,6 +338,25 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
         { Error=TEXT("Exceptional vitality capacity is invalid."); return false; }
         if (FOGLargeNumber::Compare(I.BarrierRemaining,Cap)>0) I.BarrierRemaining=Cap;
     }
+    if (Inherited && Op.bCopyRemainingLayerBalance)
+    {
+        const auto* Original=NativeEffectDefinitions.Find(Inherited->EffectId);
+        if (!Original || Original->Mechanic!=D.Mechanic ||
+            (D.Mechanic!=EOGNativeEffectMechanic::Barrier && D.Mechanic!=EOGNativeEffectMechanic::OverflowHp && D.Mechanic!=EOGNativeEffectMechanic::OverhealBarrier))
+        { Error=TEXT("A retained vitality layer requires the same explicit source and destination layer mechanic."); return false; }
+        FOGLargeNumber Balance=Inherited->BarrierRemaining,Cap;
+        if (!New && !D.bRefillBarrierOnRefresh)
+        {
+            if (D.Stacking==EOGNativeEffectStacking::AddAndRefresh && I.Stacks>PriorStacks)
+            {
+                if (!FOGLargeNumber::TryAccumulate(Existing->BarrierRemaining,Balance,Balance))
+                { Error=TEXT("Inherited vitality layer accumulation cannot be represented exactly."); return false; }
+            }
+            else Balance=Existing->BarrierRemaining;
+        }
+        if (!Times(I.MagnitudePerStack,I.Stacks,Cap,Error)) return false;
+        I.BarrierRemaining=FOGLargeNumber::Compare(Balance,Cap)<0?Balance:Cap;
+    }
     if (D.HasMergedSourceStacks())
     {
         const int32 Added=I.Stacks-PriorStacks;
@@ -320,12 +371,14 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
     }
     if (New)
     {
-        if (Target->NativeEffects.Num()>=OGStackedEffectArithmetic::MaximumInstancesPerTarget) { Error=TEXT("Native effect instance capacity exceeded; action rolled back."); return false; }
+        const bool ReleasesExisting=Replacing && Target->NativeEffects.ContainsByPredicate([&](const auto& Effect){return Effect.InstanceId==Inherited->InstanceId;});
+        if (Target->NativeEffects.Num()-(ReleasesExisting?1:0)>=OGStackedEffectArithmetic::MaximumInstancesPerTarget) { Error=TEXT("Native effect instance capacity exceeded; action rolled back."); return false; }
         Target->NativeEffects.Add(I);
     }
     else *Existing=I;
     RecordNativeEffect(EOGCombatLogEventType::EffectApplied,Action.SourceUnitId,TargetId,Action.SkillId,I,New?TEXT("applied"):TEXT("refreshed"),
-        &Action.ActionId,OperationIndex,Op.Stacks,PriorStacks);
+        &Action.ActionId,OperationIndex,Op.Stacks,PriorStacks,Inherited);
+    if (bApplied) *bApplied=true;
     return true;
 }
 bool FOGTurnBattle::ExecuteNativeEffectOperation(const FOGResolvedCombatAction& Action,
@@ -340,7 +393,11 @@ bool FOGTurnBattle::ExecuteNativeEffectOperation(const FOGResolvedCombatAction& 
             bool Gate=true;
             if (!bConditionEvaluated && !EvaluateNativeMechanicalCondition(Op.Condition,*Source,*Target,Gate,Error)) return false;
             if (!Gate) continue;
-            if (Op.Operation==EOGNativeEffectOperation::ResourceChange || Op.Operation==EOGNativeEffectOperation::ResourceConversion)
+            if (Op.IsComposedApplication())
+            {
+                if (!ExecuteNativeEffectComposition(Action,Op,Index,TargetId,Rng,Error)) return false;
+            }
+            else if (Op.Operation==EOGNativeEffectOperation::ResourceChange || Op.Operation==EOGNativeEffectOperation::ResourceConversion)
             {
                 if (!FOGCombatMath::RollBasisPoints(Op.ApplicationChanceBps,Rng)) continue;
                 if (!ExecuteNativeResourceOperation(Action,Op,Index,TargetId,Error)) return false;

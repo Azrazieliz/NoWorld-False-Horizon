@@ -4,6 +4,7 @@
 #include "Content/OGContentId.h"
 #include "Combat/OGNativeMechanicalCondition.h"
 #include "Engine/EngineTypes.h"
+#include "Components/ActorComponent.h"
 #include "OGWorldEncounterFlow.generated.h"
 
 UENUM(BlueprintType)
@@ -35,4 +36,15 @@ struct OFFLINEGAME_API FOGWorldWithdrawalRequest
     UPROPERTY() TArray<FOGEntityId> WithdrawingUnits;
     /** -1 means the physical conditions have not continuously held. */
     UPROPERTY() int64 EligibleSinceMilliseconds=-1;
+};
+
+
+/** A genuine placed destination for authored autonomous withdrawal movement. */
+UCLASS(ClassGroup=(OfflineGame),meta=(BlueprintSpawnableComponent))
+class OFFLINEGAME_API UOGWorldRetreatAnchorComponent : public UActorComponent
+{
+    GENERATED_BODY()
+public:
+    UPROPERTY(EditInstanceOnly,BlueprintReadOnly) FOGEntityId LocationId;
+    UPROPERTY(EditInstanceOnly,BlueprintReadOnly) FName DestinationTag;
 };

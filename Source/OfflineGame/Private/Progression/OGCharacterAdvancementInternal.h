@@ -61,7 +61,11 @@ inline TSharedPtr<FJsonObject> SerializeRequest(const FOGCharacterAdvancementReq
     auto Inputs=MakeShared<FJsonObject>(); TArray<FName> Names; R.Selections.GenerateKeyArray(Names);
     Names.Sort([](FName A,FName B){return A.ToString()<B.ToString();});
     for (FName Name:Names) Inputs->SetStringField(Name.ToString(),R.Selections.FindChecked(Name).ToString());
-    P->SetObjectField(TEXT("selections"),Inputs); return P;
+    P->SetObjectField(TEXT("selections"),Inputs);
+    auto SkillInputs=MakeShared<FJsonObject>(); Names.Reset(); R.SkillInputs.GenerateKeyArray(Names);
+    Names.Sort([](FName A,FName B){return A.ToString()<B.ToString();});
+    for (FName Name:Names) SkillInputs->SetStringField(Name.ToString(),R.SkillInputs.FindChecked(Name).ToString());
+    P->SetObjectField(TEXT("skill_inputs"),SkillInputs); return P;
 }
 inline bool CurrentIndividual(IOGWorldStore& Store,const FOGCharacterAdvancementRequest& R,int64 Tick,
     FName& Kind,FString& Error)
@@ -125,4 +129,14 @@ inline UOGCharacterAdvancementDefinition* Definition(const FOGContentId& Id,FStr
     { if (Error.IsEmpty()) Error=TEXT("The exact authored character advancement is not installed."); return nullptr; }
     return D;
 }
+struct FResolvedFactorSource
+{
+    FOGFactorInstanceRecord Factor;
+    FName RelationKind;
+    TSharedPtr<FJsonObject> Evidence;
+};
+bool ResolveFactorSources(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
+    const FOGCharacterAdvancementRequest& Request,const FOGWorldEvent& Source,const TSharedPtr<FJsonObject>& Payload,
+    const FOGCharacterAdvancementOperation& Operation,bool& Satisfied,
+    TArray<FResolvedFactorSource>& Out,FString& Reason,FString& Error);
 }

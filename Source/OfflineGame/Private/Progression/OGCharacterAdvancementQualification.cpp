@@ -1,4 +1,6 @@
 #include "OGCharacterAdvancementInternal.h"
+#include "Progression/OGFactorService.h"
+#include "Progression/OGCharacterSkillSynthesisService.h"
 
 using namespace OGAdvancement;
 
@@ -108,19 +110,43 @@ bool FOGCharacterAdvancementService::QualifyResolved(const UOGCharacterAdvanceme
             Proof->SetStringField(TEXT("source_entity_id"),Factor.SourceEntityId.ToString());
             Proof->SetNumberField(TEXT("purity_bps"),Factor.PurityBps); Proof->SetNumberField(TEXT("maturity_bps"),Factor.MaturityBps);
             Proof->SetNumberField(TEXT("completeness_bps"),Factor.CompletenessBps); PutInteger(Proof,TEXT("observed_world_tick"),Observed);
-            TArray<FOGFactorLineageRecord> Lineage;
-            if (!Store.ListFactorLineageForChild(Factor.FactorInstanceId,Lineage,Error)) return false;
+            TArray<FOGFactorCausalContribution> Lineage;
+            if (!FOGFactorService(Store).ReadCausalLineage(Factor.FactorInstanceId,Tick,Lineage,Error)) return false;
             TArray<TSharedPtr<FJsonValue>> Parents;
             for (const auto& Parent:Lineage)
             {
                 auto Entry=MakeShared<FJsonObject>(); Entry->SetStringField(TEXT("instance_id"),Parent.ParentFactorInstanceId.ToString());
-                Entry->SetStringField(TEXT("relation"),Parent.RelationKind.ToString()); Parents.Add(MakeShared<FJsonValueObject>(Entry));
+                Entry->SetStringField(TEXT("relation"),Parent.RelationKind.ToString()); Entry->SetBoolField(TEXT("ancestral"),Parent.bAncestral);
+                PutInteger(Entry,TEXT("integration_world_tick"),Parent.IntegrationWorldTick);
+                if (Parent.ReceiptId.IsValid()) Entry->SetStringField(TEXT("receipt_id"),Parent.ReceiptId.ToString());
+                if (Parent.SourceEventId.IsValid()) Entry->SetStringField(TEXT("source_event_id"),Parent.SourceEventId.ToString());
+                Parents.Add(MakeShared<FJsonValueObject>(Entry));
             }
             Proof->SetArrayField(TEXT("parents"),Parents); FactorProofs.Add(MakeShared<FJsonValueObject>(Proof)); Found=true; break;
         }
         if (!Found) return Missing(TEXT("The required Factor substance, maturity or completeness is absent."));
     }
     Evidence->SetArrayField(TEXT("factors"),FactorProofs);
+    TArray<TSharedPtr<FJsonValue>> FactorSources;
+    for (const auto& Operation:Rule.Operations)
+    {
+        if (Operation.Kind!=EOGCharacterAdvancementOperation::Factor || Operation.SourceFactors.IsEmpty()) continue;
+        bool Satisfied=false; FString Reason; TArray<FResolvedFactorSource> Sources;
+        if (!ResolveFactorSources(Store,Host,Request,Source,Payload,Operation,Satisfied,Sources,Reason,Error)) return false;
+        if (!Satisfied) return Missing(Reason);
+        for (const auto& Resolved:Sources) FactorSources.Add(MakeShared<FJsonValueObject>(Resolved.Evidence));
+    }
+    Evidence->SetArrayField(TEXT("factor_sources"),FactorSources);
+    TArray<TSharedPtr<FJsonValue>> Inventions;
+    for (const auto& Operation:Rule.Operations)
+    {
+        if (Operation.Kind!=EOGCharacterAdvancementOperation::SkillInvention) continue;
+        bool Qualified=false; FString Reason; TSharedPtr<FJsonObject> Proof;
+        if (!FOGCharacterSkillSynthesisService::Qualify(Store,Host,Request,Operation,Tick,Qualified,Proof,Reason,Error)) return false;
+        if (!Qualified) return Missing(Reason);
+        Inventions.Add(MakeShared<FJsonValueObject>(Proof));
+    }
+    Evidence->SetArrayField(TEXT("skill_inventions"),Inventions);
     TArray<TSharedPtr<FJsonValue>> ClassProofs;
     for (const auto& Requirement:Rule.RequiredClasses)
     {

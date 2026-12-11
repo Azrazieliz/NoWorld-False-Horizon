@@ -66,7 +66,7 @@ bool FOGTurnBattle::ConfigureWorldParty(const FOGEntityId& Ruler,const TArray<FO
             return ValidateWorldPartyState(Error);
         Error=TEXT("Change a running immediate party through its existing switch/lifecycle authority."); return false;
     }
-    FOGTurnBattle Candidate=*this;
+    FOGTurnBattle Candidate=*this; Candidate.LastNativeReactions.Reset();
     TGuardValue<bool> Scope(Candidate.bCombatMutationCandidate,true);
     Candidate.State.WorldPartyRulerId=Ruler; Candidate.State.WorldPartyMembers=Members;
     Candidate.State.WorldPartyControlledId=Controlled;

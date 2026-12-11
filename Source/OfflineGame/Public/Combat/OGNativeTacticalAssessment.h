@@ -24,6 +24,7 @@ struct OFFLINEGAME_API FOGNativeTacticalAssessment
     FOGNativeTacticalFraction UsefulDamage;
     FOGNativeTacticalFraction UsefulHealing;
     FOGNativeTacticalFraction UsefulProtection;
+    FOGNativeTacticalFraction FriendlyDamageRisk;
     FOGNativeTacticalFraction ResourceCost;
     FOGNativeTacticalFraction HpCost;
     int64 RecoveryDelay=0;

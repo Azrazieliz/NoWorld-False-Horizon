@@ -2,6 +2,7 @@
 
 #include "Content/OGContentId.h"
 #include "Core/OGEntityId.h"
+#include "Combat/OGNativeMechanicalCondition.h"
 
 struct FOGNativeBattleCommand;
 
@@ -21,6 +22,28 @@ enum class EOGPlayerTurnFocus : uint8
     DefeatedAlly
 };
 
+enum class EOGPlayerTurnParticipantSet : uint8
+{
+    LivingField,
+    LivingReserves,
+    DefeatWindow,
+    AllPresent
+};
+
+/** Count actual participants satisfying a shared mechanical condition. The
+ * condition's Source is the deciding unit and Target is each counted unit. */
+struct OFFLINEGAME_API FOGPlayerTurnGroupCondition
+{
+    EOGPlayerTurnFocus Relation=EOGPlayerTurnFocus::Ally;
+    EOGPlayerTurnParticipantSet Participants=EOGPlayerTurnParticipantSet::LivingField;
+    FOGNativeMechanicalCondition Condition;
+    int32 Minimum=1;
+    int32 Maximum=-1;
+    bool Validate(FString& Error) const;
+    bool operator==(const FOGPlayerTurnGroupCondition& Other) const
+    { return Relation==Other.Relation && Participants==Other.Participants && Condition==Other.Condition && Minimum==Other.Minimum && Maximum==Other.Maximum; }
+};
+
 /** A player preference matched against the complete existing command, including its branch. */
 struct OFFLINEGAME_API FOGPlayerTurnRule
 {
@@ -30,13 +53,23 @@ struct OFFLINEGAME_API FOGPlayerTurnRule
     int32 MaximumOwnHpPercent = 100;
     EOGPlayerTurnFocus Focus = EOGPlayerTurnFocus::Any;
     int32 MaximumFocusHpPercent = 100;
+    FOGNativeMechanicalCondition Condition;
+    TArray<FOGPlayerTurnGroupCondition> GroupConditions;
+    /** Existing allied World casts directed at this focus. These are actual
+     * commitments, never predicted contacts, damage or guaranteed healing. */
+    FOGContentId CommittedSkill;
+    int32 MinimumOtherAllyCommitments=0;
+    int32 MaximumOtherAllyCommitments=-1;
 
     bool Matches(const FOGNativeBattleCommand& Candidate) const;
+    bool ValidateConditions(FString& Error) const;
     bool operator==(const FOGPlayerTurnRule& Other) const
     {
         return Skill == Other.Skill && Command == Other.Command && Label == Other.Label &&
             MaximumOwnHpPercent == Other.MaximumOwnHpPercent && Focus == Other.Focus &&
-            MaximumFocusHpPercent == Other.MaximumFocusHpPercent;
+            MaximumFocusHpPercent == Other.MaximumFocusHpPercent && Condition==Other.Condition && GroupConditions==Other.GroupConditions &&
+            CommittedSkill==Other.CommittedSkill && MinimumOtherAllyCommitments==Other.MinimumOtherAllyCommitments &&
+            MaximumOtherAllyCommitments==Other.MaximumOtherAllyCommitments;
     }
 };
 

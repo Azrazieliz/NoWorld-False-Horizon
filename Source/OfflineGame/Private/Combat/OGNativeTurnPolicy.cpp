@@ -61,13 +61,14 @@ bool UOGNativeTurnPolicy::Validate(FString& Error) const
         CanonicalVersionField.IsNone() || CanonicalLifeField.IsNone() || RequiredLifeValue.IsEmpty() ||
         CanonicalIdentityField == CanonicalVersionField || CanonicalIdentityField == CanonicalLifeField ||
         CanonicalVersionField == CanonicalLifeField || !FMath::IsFinite(DecisionDelaySeconds) ||
-        DecisionDelaySeconds < 0.f || Rules.IsEmpty() || Rules.Num() > 256)
+        DecisionDelaySeconds < 0.f || (Rules.IsEmpty() && WorldWithdrawalRules.IsEmpty()) || Rules.Num() > 256)
     { Error = TEXT("Turn policy requires exact source identity/kit, canonical identity/life fields and authored rules."); return false; }
     TSet<FName> Ids;
     for (const FOGNativeTurnRule& Rule : Rules)
     {
         TSharedPtr<FJsonObject> Resolution;
         if (Rule.RuleId.IsNone() || Ids.Contains(Rule.RuleId) || !Rule.SkillId.IsValid() ||
+            !Rule.Condition.Validate(Error) ||
             static_cast<uint8>(Rule.Targets) > static_cast<uint8>(EOGNativeTurnTarget::DefeatedAlly) ||
             Rule.MinimumOwnHealthBps < 0 || Rule.MaximumOwnHealthBps > 10000 ||
             Rule.MinimumOwnHealthBps > Rule.MaximumOwnHealthBps ||
@@ -75,6 +76,14 @@ bool UOGNativeTurnPolicy::Validate(FString& Error) const
             !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Rule.ResolutionJson), Resolution) || !Resolution ||
             (!Rule.RequiredPhase.IsNone() && CanonicalPhaseField.IsNone()))
         { Error = TEXT("Invalid or duplicate authored AI rule, health window, phase or command context."); return false; }
+        Ids.Add(Rule.RuleId);
+    }
+    for (const auto& Rule:WorldWithdrawalRules)
+    {
+        if (Rule.RuleId.IsNone() || Ids.Contains(Rule.RuleId) || !Rule.EncounterRuleId.IsValid() ||
+            !Rule.Condition.Validate(Error) || !FMath::IsFinite(Rule.NavigationAcceptanceRadiusCentimeters) ||
+            Rule.NavigationAcceptanceRadiusCentimeters<0 || (!Rule.RequiredPhase.IsNone() && CanonicalPhaseField.IsNone()))
+        { if (Error.IsEmpty()) Error=TEXT("An autonomous World retreat needs a distinct exact rule, physical destination and source condition."); return false; }
         Ids.Add(Rule.RuleId);
     }
     return true;

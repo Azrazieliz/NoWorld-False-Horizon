@@ -2,6 +2,8 @@
 #include "Progression/OGFactorService.h"
 #include "Progression/OGHigherOrderProgressionService.h"
 #include "Progression/OGPersonalWorldSynthesis.h"
+#include "Progression/OGCharacterSkillSynthesisService.h"
+#include "Characters/OGCharacterEffectiveKit.h"
 #include "Combat/OGNativeEncounterDefinition.h"
 #include "Characters/OGCharacterConstitution.h"
 #include "World/OGStrategicOutcomeScope.h"
@@ -136,6 +138,7 @@ bool FOGCharacterAdvancementService::Execute(const FOGCharacterAdvancementReques
                 Integration->SetNumberField(TEXT("minimum_version"),Op.NativeDefinition.MinimumVersion);
                 Integration->SetStringField(TEXT("required_skill_state"),Op.ResultState.ToString());
                 Integration->SetBoolField(TEXT("selected"),Op.bSelectForKit);
+                Integration->SetBoolField(TEXT("owner_selection_allowed"),Op.bAllowOwnerSelection);
                 Integration->SetStringField(TEXT("source_definition_id"),Rule->DefinitionId.ToString());
                 Integration->SetStringField(TEXT("source_receipt_id"),Request.RequestId.ToString());
                 TArray<TSharedPtr<FJsonValue>> Resources;
@@ -148,6 +151,7 @@ bool FOGCharacterAdvancementService::Execute(const FOGCharacterAdvancementReques
                 Integration->SetArrayField(TEXT("resources"),Resources);
                 if (Op.ReplacesSkillId.IsValid()) Integration->SetStringField(TEXT("replaces_skill_id"),Op.ReplacesSkillId.ToString());
                 State->SetObjectField(TEXT("native_integration"),Integration); Outcome->SetObjectField(TEXT("native_integration"),Integration);
+                State->RemoveField(TEXT("native_selection"));
                 State->SetBoolField(TEXT("native_integration_suspended"),false);
             }
             else if (Previous && Previous->CurrentState!=Op.ResultState)
@@ -166,8 +170,30 @@ bool FOGCharacterAdvancementService::Execute(const FOGCharacterAdvancementReques
             Outcome->SetStringField(TEXT("kind"),TEXT("skill")); Outcome->SetStringField(TEXT("skill_id"),Op.Id.ToString());
             Outcome->SetObjectField(TEXT("practice"),PracticeValues);
         }
+        else if (Op.Kind==EOGCharacterAdvancementOperation::SkillInvention)
+        {
+            FOGContentId SkillId; TSharedPtr<FJsonObject> Proof;
+            if (!FOGCharacterSkillSynthesisService::Apply(Store,Host,Request,Op,QualificationId,OperationReceipt,Tick,SkillId,Proof,Error)) return false;
+            Outcome->SetStringField(TEXT("kind"),TEXT("skill_invention")); Outcome->SetStringField(TEXT("skill_id"),SkillId.ToString());
+            Outcome->SetObjectField(TEXT("invention"),Proof);
+            auto Receipt=SerializeRequest(Request); Receipt->SetStringField(TEXT("source_event_id"),QualificationId.ToString());
+            Receipt->SetStringField(TEXT("root_cause_event_id"),Root.ToString());
+            TArray<TSharedPtr<FJsonValue>> Operations; Operations.Add(MakeShared<FJsonValueObject>(Outcome)); Receipt->SetArrayField(TEXT("operations"),Operations);
+            if (!Emit(Store,OperationReceipt,TEXT("character.advancement_applied"),Request.SubjectId,Tick,Receipt,
+                {Request.ActorId,Request.SourceEventId,QualificationId,Root},Error)) return false;
+            if (Op.bSelectForKit)
+            {
+                bool HasCopy=false; FOGCharacterManifestationRecord Copy;
+                if (!Store.TryReadCharacterManifestation(Request.SubjectId,HasCopy,Copy,Error)) return false;
+                FOGCharacterEffectiveKitProjection Kit;
+                if (HasCopy && !FOGCharacterEffectiveKit::Resolve(Store,Request.SubjectId,Copy.IdentityId,Copy.ActiveVersionId,Tick,Host,Kit,Error)) return false;
+            }
+        }
         else if (Op.Kind==EOGCharacterAdvancementOperation::Factor)
         {
+            bool SourcesSatisfied=false; FString SourceReason; TArray<FResolvedFactorSource> Donors;
+            if (!ResolveFactorSources(Store,Host,Request,Source,SourcePayload,Op,SourcesSatisfied,Donors,SourceReason,Error)) return false;
+            if (!SourcesSatisfied) { Error=SourceReason; return false; }
             TArray<FOGFactorInstanceRecord> Factors;
             if (!Store.ListFactorInstancesByOwner(Request.SubjectId,Factors,Error)) return false;
             FOGFactorInstanceRecord Next; bool Found=false;
@@ -182,26 +208,50 @@ bool FOGCharacterAdvancementService::Execute(const FOGCharacterAdvancementReques
                 { Error=TEXT("New Factor substance requires its authored original purity, maturity and completeness."); return false; }
                 Next.FactorInstanceId=StableId(TEXT("qualified_factor"),OperationReceipt.ToString());
                 Next.OwnerEntityId=Request.SubjectId; Next.FactorId=Op.Id; Next.AcquiredWorldTick=Tick;
-                Next.SourceEntityId=Source.PrimaryEntity;
+                Next.SourceEntityId=Donors.IsEmpty()?Source.PrimaryEntity:Donors[0].Factor.OwnerEntityId;
             }
             TSharedPtr<FJsonObject> State;
             if (!MergeState(Next.StateJson,Op.StatePatchJson,State,Error)) return false;
             State->SetStringField(TEXT("substance_id"),Op.SubstanceId.ToString());
+            State->SetStringField(TEXT("development_receipt_id"),OperationReceipt.ToString());
             PutInteger(State,TEXT("development_observed_world_tick_exact"),Tick);
             RecordProvenance(State,Rule->DefinitionId,Request.SourceEventId,Request.RequestId,Tick);
             if (Op.ResultPurityBps>=0) Next.PurityBps=Op.ResultPurityBps;
             if (Op.ResultMaturityBps>=0) Next.MaturityBps=Op.ResultMaturityBps;
             if (Op.ResultCompletenessBps>=0) Next.CompletenessBps=Op.ResultCompletenessBps;
             if (Op.ResultExpressionBps>=0) Next.ExpressionWeightBps=Op.ResultExpressionBps;
-            TArray<FOGFactorLineageRecord> Parents;
+            TArray<FOGFactorLineageRecord> Parents; TSet<FOGEntityId> UniqueParents;
+            TArray<TSharedPtr<FJsonValue>> Contributions; const TArray<TSharedPtr<FJsonValue>>* PreviousContributions=nullptr;
+            if (State->TryGetArrayField(TEXT("factor_lineage_contributions"),PreviousContributions)) Contributions=*PreviousContributions;
+            const auto AddParent=[&](const FOGFactorInstanceRecord& Parent,FName Relation,const TSharedPtr<FJsonObject>& Snapshot)
+            {
+                if (Parent.FactorInstanceId==Next.FactorInstanceId || UniqueParents.Contains(Parent.FactorInstanceId))
+                { Error=TEXT("Factor incorporation cannot count itself or one donor constituent twice."); return false; }
+                UniqueParents.Add(Parent.FactorInstanceId);
+                FOGFactorLineageRecord Edge; Edge.ChildFactorInstanceId=Next.FactorInstanceId;
+                Edge.ParentFactorInstanceId=Parent.FactorInstanceId; Edge.RelationKind=Relation; Edge.Ordinal=Parents.Num(); Parents.Add(Edge);
+                auto Contribution=MakeShared<FJsonObject>(); Contribution->SetStringField(TEXT("parent_factor_instance_id"),Parent.FactorInstanceId.ToString());
+                Contribution->SetStringField(TEXT("parent_owner_id"),Parent.OwnerEntityId.ToString()); Contribution->SetStringField(TEXT("parent_factor_id"),Parent.FactorId.ToString());
+                Contribution->SetStringField(TEXT("relation_kind"),Relation.ToString()); Contribution->SetBoolField(TEXT("ancestral"),!Found);
+                PutInteger(Contribution,TEXT("integration_world_tick"),Tick);
+                Contribution->SetStringField(TEXT("source_event_id"),Request.SourceEventId.ToString());
+                Contribution->SetStringField(TEXT("qualification_receipt_id"),QualificationId.ToString());
+                Contribution->SetStringField(TEXT("receipt_id"),OperationReceipt.ToString()); Contribution->SetObjectField(TEXT("source_snapshot"),Snapshot);
+                Contributions.Add(MakeShared<FJsonValueObject>(Contribution)); return true;
+            };
             for (const auto& ParentId:Op.ParentFactors)
             {
                 bool ParentFound=false; FOGFactorInstanceRecord Parent;
                 if (!SelectFactor(Factors,ParentId,{},Request.Selections.FindRef(FName(*ParentId.ToString())),ParentFound,Parent,Error)) return false;
                 if (!ParentFound) { Error=TEXT("Factor fusion is missing an actual parent substance."); return false; }
-                FOGFactorLineageRecord Edge; Edge.ChildFactorInstanceId=Next.FactorInstanceId;
-                Edge.ParentFactorInstanceId=Parent.FactorInstanceId; Edge.RelationKind=Op.LineageRelation; Edge.Ordinal=Parents.Num(); Parents.Add(Edge);
+                auto Snapshot=MakeShared<FJsonObject>(); Snapshot->SetStringField(TEXT("parent_factor_instance_id"),Parent.FactorInstanceId.ToString());
+                Snapshot->SetNumberField(TEXT("purity_bps"),Parent.PurityBps); Snapshot->SetNumberField(TEXT("maturity_bps"),Parent.MaturityBps);
+                Snapshot->SetNumberField(TEXT("completeness_bps"),Parent.CompletenessBps); PutInteger(Snapshot,TEXT("acquired_world_tick"),Parent.AcquiredWorldTick);
+                if (!AddParent(Parent,Op.LineageRelation,Snapshot)) return false;
             }
+            for (const auto& Donor:Donors)
+                if (!AddParent(Donor.Factor,Donor.RelationKind,Donor.Evidence)) return false;
+            State->SetArrayField(TEXT("factor_lineage_contributions"),Contributions);
             Next.StateJson=Write(State);
             if (!FOGFactorService(Store).ApplyQualifiedDevelopment(Next,Parents,QualificationId,OperationReceipt,Tick,Error)) return false;
             Outcome->SetStringField(TEXT("kind"),TEXT("factor")); Outcome->SetStringField(TEXT("instance_id"),Next.FactorInstanceId.ToString());

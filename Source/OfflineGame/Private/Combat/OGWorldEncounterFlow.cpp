@@ -76,7 +76,7 @@ bool FOGTurnBattle::RequestWorldWithdrawal(const FOGEntityId& Initiator,const FO
     for (const auto& Existing:State.WorldWithdrawalRequests)
         for (const auto& Id:Request.WithdrawingUnits) if (Existing.Value.WithdrawingUnits.Contains(Id))
         { Error=TEXT("An independent withdrawal already owns one of these participants."); return false; }
-    FOGTurnBattle Candidate=*this;
+    FOGTurnBattle Candidate=*this; Candidate.LastNativeReactions.Reset();
     Candidate.State.WorldWithdrawalRequests.Add(Initiator,Request);
     if (!WithdrawalReceipt(Candidate.Log,Request,TEXT("requested"),State.WorldElapsedMilliseconds,Error)) return false;
     return CommitCombatCandidate(MoveTemp(Candidate),Error);
@@ -84,11 +84,15 @@ bool FOGTurnBattle::RequestWorldWithdrawal(const FOGEntityId& Initiator,const FO
 bool FOGTurnBattle::CancelWorldWithdrawal(const FOGEntityId& Initiator,FString& Error)
 {
     if (!CanBeginRootCombatMutation(Error)) return false;
-    const auto* Existing=State.WorldWithdrawalRequests.Find(Initiator); if (!Existing) return true;
-    FOGTurnBattle Candidate=*this;
-    if (!WithdrawalReceipt(Candidate.Log,*Existing,TEXT("cancelled"),State.WorldElapsedMilliseconds,Error)) return false;
-    Candidate.State.WorldWithdrawalRequests.Remove(Initiator);
+    FOGTurnBattle Candidate=*this; Candidate.LastNativeReactions.Reset();
+    if (!Candidate.CancelWorldWithdrawalMutating(Initiator,Error)) return false;
     return CommitCombatCandidate(MoveTemp(Candidate),Error);
+}
+bool FOGTurnBattle::CancelWorldWithdrawalMutating(const FOGEntityId& Initiator,FString& Error)
+{
+    const auto* Existing=State.WorldWithdrawalRequests.Find(Initiator); if (!Existing) return true;
+    if (!WithdrawalReceipt(Log,*Existing,TEXT("cancelled"),State.WorldElapsedMilliseconds,Error)) return false;
+    State.WorldWithdrawalRequests.Remove(Initiator); return true;
 }
 bool FOGTurnBattle::ObserveWorldWithdrawal(const FOGEntityId& Initiator,bool bPhysicalConditionsHold,FString& Error)
 {

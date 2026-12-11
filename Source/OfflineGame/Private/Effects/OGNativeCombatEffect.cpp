@@ -10,7 +10,8 @@ bool SamePriority(const FOGRulePriority& A,const FOGRulePriority& B)
 }
 bool FOGNativeEffectRule::Validate(FString& Error) const
 {
-    if (!Condition.Validate(Error) || static_cast<uint8>(Response)>static_cast<uint8>(EOGNativeRuleResponse::DamageBecomesHealing) ||
+    if (!Condition.Validate(Error) || !RedirectRecipientCondition.Validate(Error) ||
+        static_cast<uint8>(Response)>static_cast<uint8>(EOGNativeRuleResponse::RedirectDamage) ||
         static_cast<uint8>(DamageScope)>static_cast<uint8>(EOGNativeRuleDamageScope::AuthoredHpLoss) ||
         !DamageMultiplier.HasValidExactEncoding() || DamageMultiplier.GetSign()<0)
     { Error=TEXT("Mechanical rule requires a supported response, typed scope and exact authored multiplier."); return false; }
@@ -25,8 +26,27 @@ bool FOGNativeEffectRule::Validate(FString& Error) const
         }
     }
     const bool Effect=Response==EOGNativeRuleResponse::PreventEffect;
+    const bool Cap=Response==EOGNativeRuleResponse::CapDamage;
+    const bool Survival=Response==EOGNativeRuleResponse::PreserveNominalHp;
+    const bool Redirect=Response==EOGNativeRuleResponse::RedirectDamage;
+    if (!RedirectAmount.HasValidExactEncoding() || RedirectAmount.GetSign()<0 || RedirectBps<0 || RedirectBps>10000 ||
+        static_cast<uint8>(RedirectStage)>static_cast<uint8>(EOGNativeDamageSplitStage::NominalHp) ||
+        (Redirect?(RedirectStage==EOGNativeDamageSplitStage::Unspecified || (RedirectBps>0)==(RedirectAmount.GetSign()>0)):
+            (RedirectStage!=EOGNativeDamageSplitStage::Unspecified || RedirectBps!=0 || !RedirectAmount.IsZero() ||
+             !RedirectRecipientCondition.Nodes.IsEmpty() || !bRedirectRequiresSameTeam || bRedirectRecipientMustAct || bAllowReserveRedirectRecipient)))
+    { Error=TEXT("Damage redirection requires an explicit settlement stage and exactly one authored fraction or amount."); return false; }
+    const bool Limited=MaximumUsesPerEncounter>0 || MaximumUsesPerOwnerAction>0;
+    if ((Cap?DamageCapMaxHpBps<=0:DamageCapMaxHpBps!=0) || !NominalHpFloor.HasValidExactEncoding() ||
+        (Survival?NominalHpFloor.GetSign()<=0:!NominalHpFloor.IsZero()) || MaximumUsesPerEncounter<0 || MaximumUsesPerOwnerAction<0 ||
+        (Limited?!BudgetId.IsValid():!BudgetId.IsEmpty()) ||
+        (BudgetScope==EOGNativeRuleBudgetScope::Source && MaximumUsesPerOwnerAction>0 && BudgetClock==EOGNativeEffectClock::TargetActions) ||
+        static_cast<uint8>(BudgetScope)>static_cast<uint8>(EOGNativeRuleBudgetScope::Instance) ||
+        static_cast<uint8>(BudgetClock)>static_cast<uint8>(EOGNativeEffectClock::TargetActions))
+    { Error=TEXT("A native packet cap, survival floor and use budget require exact authored terms in their own response scope."); return false; }
+    if (Response==EOGNativeRuleResponse::MultiplyDamage && DamageMultiplier==FOGLargeNumber::FromInt64(1))
+    { Error=TEXT("A damage multiplier claim must author an actual change."); return false; }
     if ((!Effect && (!IncomingEffects.IsEmpty() || !IncomingEffectFamilies.IsEmpty())) ||
-        ((Effect || Response==EOGNativeRuleResponse::PreventDamage) && !(DamageMultiplier==FOGLargeNumber::FromInt64(1))))
+        ((Effect || Cap || Survival || Redirect || Response==EOGNativeRuleResponse::PreventDamage) && !(DamageMultiplier==FOGLargeNumber::FromInt64(1))))
     { Error=TEXT("Effect immunity and typed damage responses cannot share unrelated parameter scopes."); return false; }
     return true;
 }
@@ -34,7 +54,13 @@ bool FOGNativeEffectRule::operator==(const FOGNativeEffectRule& V) const
 {
     return Response==V.Response && Condition==V.Condition && IncomingSkills==V.IncomingSkills &&
         IncomingEffects==V.IncomingEffects && IncomingEffectFamilies==V.IncomingEffectFamilies &&
-        bHarmfulEffectsOnly==V.bHarmfulEffectsOnly && DamageScope==V.DamageScope && DamageMultiplier==V.DamageMultiplier;
+        bHarmfulEffectsOnly==V.bHarmfulEffectsOnly && DamageScope==V.DamageScope && DamageMultiplier==V.DamageMultiplier &&
+        DamageCapMaxHpBps==V.DamageCapMaxHpBps && NominalHpFloor==V.NominalHpFloor && BudgetId==V.BudgetId &&
+        BudgetScope==V.BudgetScope && BudgetClock==V.BudgetClock && MaximumUsesPerEncounter==V.MaximumUsesPerEncounter &&
+        MaximumUsesPerOwnerAction==V.MaximumUsesPerOwnerAction && RedirectStage==V.RedirectStage && RedirectBps==V.RedirectBps &&
+        RedirectAmount==V.RedirectAmount && bRedirectRequiresSameTeam==V.bRedirectRequiresSameTeam &&
+        bRedirectRecipientMustAct==V.bRedirectRecipientMustAct && bAllowReserveRedirectRecipient==V.bAllowReserveRedirectRecipient &&
+        RedirectRecipientCondition==V.RedirectRecipientCondition;
 }
 bool FOGNativeEffectDefinition::Validate(FString& Error) const
 {
@@ -84,22 +110,25 @@ bool FOGNativeEffectDefinition::Validate(FString& Error) const
         Seen.Add(M.Stat);
     }
     for (const auto& Rule:Rules) if (!Rule.Validate(Error)) return false;
+    if (ReactionScalingBps<0 || static_cast<uint8>(ReactionMagnitude)>static_cast<uint8>(EOGNativeReactionMagnitude::RedirectedDamage) ||
+        (ReactionScalingBps>0)==(ReactionMagnitude==EOGNativeReactionMagnitude::Unspecified))
+    { Error=TEXT("A causal effect magnitude requires one explicit reaction quantity and positive authored scale."); return false; }
     if (Mechanic==EOGNativeEffectMechanic::RuleModifier)
     {
         if (Rules.IsEmpty() || !Effect.RulePriority.SourceRuleId.IsValid() || !Modifiers.IsEmpty() ||
-            !FlatMagnitude.IsZero() || AttackScalingBps || DefenseScalingBps || MaxHpScalingBps)
+            !FlatMagnitude.IsZero() || AttackScalingBps || DefenseScalingBps || MaxHpScalingBps || ReactionScalingBps)
         { Error=TEXT("A rule effect requires sourced Authority claims and no implicit magnitude/stat payload."); return false; }
         return true;
     }
     if (!Rules.IsEmpty()) { Error=TEXT("Only a rule-modifier effect may carry conflict responses."); return false; }
     if (Mechanic==EOGNativeEffectMechanic::StatModifier)
     {
-        if (Modifiers.IsEmpty() || !FlatMagnitude.IsZero() || AttackScalingBps || DefenseScalingBps || MaxHpScalingBps)
+        if (Modifiers.IsEmpty() || !FlatMagnitude.IsZero() || AttackScalingBps || DefenseScalingBps || MaxHpScalingBps || ReactionScalingBps)
         { Error=TEXT("A stat modifier requires stat contributions and no periodic/barrier magnitude."); return false; }
     }
     else if (!Modifiers.IsEmpty() || FlatMagnitude.GetSign()<0 ||
         AttackScalingBps<0 || DefenseScalingBps<0 || MaxHpScalingBps<0 ||
-        (FlatMagnitude.IsZero() && !AttackScalingBps && !DefenseScalingBps && !MaxHpScalingBps))
+        (FlatMagnitude.IsZero() && !AttackScalingBps && !DefenseScalingBps && !MaxHpScalingBps && !ReactionScalingBps))
     { Error=TEXT("A barrier or periodic effect requires a positive explicit magnitude and no stat modifiers."); return false; }
     return true;
 }
@@ -110,11 +139,13 @@ bool FOGNativeEffectDefinition::MatchesSynergyFamily(const FOGContentId& Family)
 void FOGNativeEffectDefinition::CollectMechanicalEffectReferences(TArray<FOGContentId>& Out) const
 {
     for (const auto& Id:FreezeOtherTurnEffectIds) Out.AddUnique(Id);
-    for (const auto& Rule:Rules) Rule.Condition.CollectEffectReferences(Out);
+    for (const auto& Rule:Rules)
+    { Rule.Condition.CollectEffectReferences(Out); Rule.RedirectRecipientCondition.CollectEffectReferences(Out); }
 }
 bool FOGNativeEffectDefinition::RequiresMechanicalCapabilities() const
 {
-    return Rules.ContainsByPredicate([](const auto& Rule){return Rule.Condition.RequiresCapabilities();});
+    return Rules.ContainsByPredicate([](const auto& Rule)
+    { return Rule.Condition.RequiresCapabilities() || Rule.RedirectRecipientCondition.RequiresCapabilities(); });
 }
 bool FOGNativeEffectDefinition::operator==(const FOGNativeEffectDefinition& V) const
 {
@@ -128,14 +159,16 @@ bool FOGNativeEffectDefinition::operator==(const FOGNativeEffectDefinition& V) c
         bPerSource==V.bPerSource && bBeneficial==V.bBeneficial && bDispellable==V.bDispellable &&
         bRemoveOnDefeat==V.bRemoveOnDefeat && bAdvanceInTurnReserve==V.bAdvanceInTurnReserve && bRefillBarrierOnRefresh==V.bRefillBarrierOnRefresh &&
         FreezeOtherTurnEffectIds==V.FreezeOtherTurnEffectIds && Modifiers==V.Modifiers && Rules==V.Rules && FlatMagnitude==V.FlatMagnitude && AttackScalingBps==V.AttackScalingBps &&
-        DefenseScalingBps==V.DefenseScalingBps && MaxHpScalingBps==V.MaxHpScalingBps;
+        DefenseScalingBps==V.DefenseScalingBps && MaxHpScalingBps==V.MaxHpScalingBps &&
+        ReactionMagnitude==V.ReactionMagnitude && ReactionScalingBps==V.ReactionScalingBps;
 }
 bool FOGNativeAbilityEffectOperation::Validate(FString& Error) const
 {
     if (!Condition.Validate(Error)) return false;
     const bool bDispel=Operation==EOGNativeEffectOperation::DispelEffect || Operation==EOGNativeEffectOperation::DispelFamily;
+    const bool bComposed=IsComposedApplication();
     const bool bHasDispelScope=MinimumDispelPotencyTier!=-1 || MaximumDispelPotencyTier!=-1 || !AllowedDispelMechanics.IsEmpty();
-    if ((!bDispel && bHasDispelScope) || MinimumDispelPotencyTier< -1 || MaximumDispelPotencyTier< -1 ||
+    if ((!bDispel && !bComposed && bHasDispelScope) || MinimumDispelPotencyTier< -1 || MaximumDispelPotencyTier< -1 ||
         (MinimumDispelPotencyTier>=0 && MaximumDispelPotencyTier>=0 && MaximumDispelPotencyTier<MinimumDispelPotencyTier))
     { Error=TEXT("Only authored cleanse operations may constrain effect grade or mechanic."); return false; }
     TSet<EOGNativeEffectMechanic> Mechanics;
@@ -145,16 +178,28 @@ bool FOGNativeAbilityEffectOperation::Validate(FString& Error) const
         { Error=TEXT("Cleanse mechanism constraints require distinct existing mechanics."); return false; }
         Mechanics.Add(Mechanic);
     }
-    if (!Id.IsValid() || static_cast<uint8>(Operation)>static_cast<uint8>(EOGNativeEffectOperation::ResourceConversion) ||
+    if (!Id.IsValid() || static_cast<uint8>(Operation)>static_cast<uint8>(EOGNativeEffectOperation::PropagateEffect) ||
         static_cast<uint8>(DispelSelection)>static_cast<uint8>(EOGNativeDispelSelection::Harmful) ||
         Stacks<1 || Stacks>10000 || ApplicationChanceBps<0 || ApplicationChanceBps>10000 ||
-        MaximumRemovals<1 || (bDispel && !RemovalPriority.SourceRuleId.IsValid()))
+        MaximumRemovals<1 || ((bDispel || Operation==EOGNativeEffectOperation::ReplaceEffect) && !RemovalPriority.SourceRuleId.IsValid()))
     { Error=TEXT("Effect operations require a real ID, explicit stack/chance/removal bounds and sourced removal priority."); return false; }
-    if (bUseControlRankChannel && (Operation!=EOGNativeEffectOperation::Apply || bToSource))
+    if (bUseControlRankChannel && (!IsEffectApplication() || bToSource))
     { Error=TEXT("Only authored control effects applied to a target may select the control Rank channel."); return false; }
     if (!RankChannelBypassSourceReference.IsEmpty() &&
-        (Operation!=EOGNativeEffectOperation::Apply || bToSource || RankChannelBypassSourceReference.TrimStartAndEnd().IsEmpty()))
+        (!IsEffectApplication() || bToSource || RankChannelBypassSourceReference.TrimStartAndEnd().IsEmpty()))
     { Error=TEXT("Only a target effect application with explicit original authority may bypass its selected Rank channel."); return false; }
+    if (bComposed)
+    {
+        if (!SourceEffectId.IsValid() || MagnitudeInheritance==EOGNativeEffectMagnitudeInheritance::Unspecified ||
+            static_cast<uint8>(MagnitudeInheritance)>static_cast<uint8>(EOGNativeEffectMagnitudeInheritance::SourceSnapshot) ||
+            LifetimeInheritance==EOGNativeEffectLifetimeInheritance::Unspecified ||
+            static_cast<uint8>(LifetimeInheritance)>static_cast<uint8>(EOGNativeEffectLifetimeInheritance::SourceRemainingCapped) ||
+            (Operation==EOGNativeEffectOperation::PropagateEffect && bToSource))
+        { Error=TEXT("Effect composition requires an exact source status and explicit magnitude/lifetime policies."); return false; }
+    }
+    else if (!SourceEffectId.IsEmpty() || MagnitudeInheritance!=EOGNativeEffectMagnitudeInheritance::Unspecified ||
+        LifetimeInheritance!=EOGNativeEffectLifetimeInheritance::Unspecified || bCopySourceStacks || bCopyRemainingLayerBalance)
+    { Error=TEXT("Only actual replacement or propagation may inherit a source instance."); return false; }
     const bool Resource=Operation==EOGNativeEffectOperation::ResourceChange || Operation==EOGNativeEffectOperation::ResourceConversion;
     if (Resource)
     {
@@ -193,11 +238,15 @@ bool FOGNativeAbilityEffectOperation::operator==(const FOGNativeAbilityEffectOpe
         bAllowEmptyEquipmentSlot==V.bAllowEmptyEquipmentSlot && ResourceAmount==V.ResourceAmount &&
         DestinationResourceId==V.DestinationResourceId && bResourceDestinationIsSource==V.bResourceDestinationIsSource &&
         ConversionNumerator==V.ConversionNumerator && ConversionDenominator==V.ConversionDenominator &&
-        bDiscardResourceOverflow==V.bDiscardResourceOverflow;
+        bDiscardResourceOverflow==V.bDiscardResourceOverflow && SourceEffectId==V.SourceEffectId &&
+        MagnitudeInheritance==V.MagnitudeInheritance && LifetimeInheritance==V.LifetimeInheritance &&
+        bCopySourceStacks==V.bCopySourceStacks && bCopyRemainingLayerBalance==V.bCopyRemainingLayerBalance;
 }
 bool FOGNativeEffectInstance::operator==(const FOGNativeEffectInstance& V) const
 {
     return InstanceId==V.InstanceId && EffectId==V.EffectId && SourceUnitId==V.SourceUnitId &&
+        CompositionParentInstanceId==V.CompositionParentInstanceId && CompositionParentHolderId==V.CompositionParentHolderId &&
+        CompositionParentEffectId==V.CompositionParentEffectId &&
         SourceSkillId==V.SourceSkillId && ClockUnitId==V.ClockUnitId && Stacks==V.Stacks &&
         StackContributions==V.StackContributions && LegacyUnattributedStacks==V.LegacyUnattributedStacks &&
         RemainingActions==V.RemainingActions && AppliedAtOwnerAction==V.AppliedAtOwnerAction &&

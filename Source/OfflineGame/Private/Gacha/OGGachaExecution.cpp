@@ -19,7 +19,7 @@ bool FOGGachaService::ExecuteAuthored(const FOGContentId& RuleId,const FOGEntity
     auto* Library=UOGDefinitionLibrary::Get();
     auto* Rule=Library?Cast<UOGGachaExecutionDefinition>(Library->Resolve(TEXT("gacha_execution"),RuleId)):nullptr;
     if (!Rule || !Rule->ValidateDefinition(Error)) { if (Error.IsEmpty()) Error=TEXT("The acquisition execution rule is not installed."); return false; }
-    auto RuleLease=Library->AcquireConsumer(TEXT("gacha_execution"),RuleId,Rule,PackageHost,Error);
+    auto RuleLease=Library->AcquireConsumerInternal(TEXT("gacha_execution"),RuleId,Rule,PackageHost,Error,false,true);
     if (!RuleLease) return false;
     bool Found=false; FOGWorldEvent Source;
     if (!Store.TryReadWorldEvent(SourceEvent,Found,Source,Error)) return false;
@@ -27,7 +27,7 @@ bool FOGGachaService::ExecuteAuthored(const FOGContentId& RuleId,const FOGEntity
         (Source.PrimaryEntity!=Ruler && !Source.RelatedEntities.Contains(Ruler)))
     { Error=TEXT("The acquisition rule has no actual accepted source involving this Ruler."); return false; }
     bool Replayed=false;
-    if (!FOGAcquisitionRequest::Read(Store,Request,Ruler,Replayed,Out,Error)) return false;
+    if (!FOGAcquisitionRequest::Read(Store,Request,Ruler,Replayed,Out,Error,RuleId,SourceEvent)) return false;
     if (Replayed) { Applied=true; return true; }
     FOGStrategicRuleContext Context; Context.ActorId=Context.SubjectId=Ruler; Context.WorldTick=Tick; Context.PackageHost=PackageHost;
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Source.PayloadJson),Context.Facts) || !Context.Facts)
@@ -36,7 +36,8 @@ bool FOGGachaService::ExecuteAuthored(const FOGContentId& RuleId,const FOGEntity
     if (!FOGStrategicRuleExecution::Evaluate(Store,Rule->RequirementsJson,Context,Eligible,Error)) return false;
     if (!Eligible) return true;
     TArray<FOGGachaBannerDefinition> Banners;
-    if (!FOGInstalledGachaBannerLibrary::Collect(Tick,Banners,Error,nullptr,PackageHost)) return false;
+    TMap<FOGContentId,TUniquePtr<FOGDefinitionConsumerLease>> BannerSources;
+    if (!FOGInstalledGachaBannerLibrary::CollectForAction(Store,Tick,Banners,Error,PackageHost,BannerSources)) return false;
     const FOGGachaBannerDefinition* Selected=nullptr;
     for (const auto& BannerId:Rule->BannerPriority)
     {
@@ -61,8 +62,6 @@ bool FOGGachaService::ExecuteAuthored(const FOGContentId& RuleId,const FOGEntity
         if (Budget) { Selected=Banner; break; }
     }
     if (!Selected) return true;
-    TUniquePtr<FOGDefinitionConsumerLease> BannerLease;
-    if (!FOGInstalledGachaBannerLibrary::AcquireDrawSource(*Selected,Tick,PackageHost,BannerLease,Error)) return false;
     if (!Store.BeginTransaction(Error)) return false;
     bool Committed=false; ON_SCOPE_EXIT { if (!Committed) { FString Ignored; Store.RollbackTransaction(Ignored); Out.Reset(); } };
     // Seed is derived from the durable authored request, never wall time or an
@@ -70,7 +69,7 @@ bool FOGGachaService::ExecuteAuthored(const FOGContentId& RuleId,const FOGEntity
     const uint64 SeedBits=(static_cast<uint64>(Request.Value.A)<<32)|Request.Value.B;
     const int64 Seed=static_cast<int64>(SeedBits & static_cast<uint64>(MAX_int64));
     if (!PullBatchInternal(*Selected,Ruler,Tick,Seed,Rule->PullCount,Out,Error,false,Rule->BatchTicketId,Rule->DesignatedVersionId) ||
-        !FOGAcquisitionRequest::Commit(Store,Request,Ruler,Selected->BannerId,Tick,Out,Error)) return false;
+        !FOGAcquisitionRequest::Commit(Store,Request,Ruler,Selected->BannerId,Tick,Out,Error,RuleId,SourceEvent)) return false;
     auto Payload=MakeShared<FJsonObject>(); Payload->SetStringField(TEXT("source_event_id"),SourceEvent.ToString());
     Payload->SetStringField(TEXT("acquisition_receipt_id"),Request.ToString()); Payload->SetStringField(TEXT("definition_id"),RuleId.ToString());
     TSharedPtr<FJsonObject> Provenance;

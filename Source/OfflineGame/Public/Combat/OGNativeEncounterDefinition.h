@@ -127,6 +127,12 @@ class OFFLINEGAME_API UOGWorldEncounterRosterComponent : public UActorComponent
 public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Encounter") FText InteractionPrompt;
     UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Encounter") TArray<FOGWorldEncounterMember> Members;
+    /** Authored physical ingress, independent of presentation hostility labels. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Encounter|Aggression") bool bAllowPhysicalAggression=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Encounter|Aggression") float AggressionRangeCentimeters=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Encounter|Aggression") bool bRequireAggressionLineOfSight=true;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Encounter|Aggression") TEnumAsByte<ECollisionChannel> AggressionVisibilityChannel=ECC_Visibility;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Encounter|Aggression",meta=(MultiLine=true)) FString AggressionConditionJson=TEXT("{\"constant\":true}");
 };
 
 /** A reusable World receiver. Authored script callers may still supply resolved participants. */
@@ -148,6 +154,11 @@ public:
     FText GetWorldInteractionPrompt() const;
     FText GetWorldInteractionFeedback() const;
     bool StartFromWorldInteraction(AActor& Interactor,FString& Error);
+    static UOGNativeEncounterReceiver* FindPhysicalAggressionTarget(AActor* Interactor,AActor* Focus=nullptr);
+    bool CanStartPhysicalAggression(AActor& Interactor,FString& Error) const;
+    /** Command ID is exact; ActiveSlot is used only when no explicit command was supplied. */
+    UFUNCTION(BlueprintCallable,Category="Encounter|Physical")
+    bool StartFromPhysicalAction(AActor* Interactor,FName CommandId,int32 ActiveSlot,FString& Error);
 
     /** Reconnect existing active participant actors and return the number still missing. */
     static int32 ReconnectParticipantBodies(UWorld* World,const FOGTurnBattleState& State);

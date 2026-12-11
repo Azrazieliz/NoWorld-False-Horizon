@@ -4,6 +4,20 @@
 #include "Persistence/OGWorldStore.h"
 #include "Progression/OGProgressionRecords.h"
 
+/** Read-only causal projection. An ancestral constituent predates formation;
+ * later incorporation contributes at its own exact receipt-backed chronology. */
+struct OFFLINEGAME_API FOGFactorCausalContribution
+{
+    FOGEntityId ParentFactorInstanceId,ParentOwnerEntityId;
+    FOGContentId ParentFactorId;
+    FName RelationKind;
+    bool bAncestral=false;
+    bool bHasCommittedObservation=false;
+    int64 IntegrationWorldTick=0;
+    FOGEntityId SourceEventId,QualificationReceiptId,ReceiptId;
+    FString SourceSnapshotJson=TEXT("{}");
+};
+
 /**
  * Factor persistence/orchestration.
  *
@@ -33,6 +47,11 @@ public:
         const FOGEntityId& OwnerEntityId,
         TArray<FOGFactorInstanceRecord>& OutFactors,
         FString& OutError) const;
+
+    /** Complete retained causal inputs, including later sources that cannot
+     * truthfully be inserted as ancestors of an already existing constituent. */
+    bool ReadCausalLineage(const FOGEntityId& FactorInstanceId,int64 WorldTick,
+        TArray<FOGFactorCausalContribution>& Out,FString& OutError) const;
 
 private:
     friend class FOGCharacterAdvancementService;

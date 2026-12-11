@@ -2,6 +2,7 @@
 #include "Persistence/OGWorldStore.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "Progression/OGClassRecognitionService.h"
+#include "Progression/OGFactorService.h"
 #include "World/OGInventoryEquipmentService.h"
 #include "World/OGPhysicalItemStack.h"
 #include "World/OGItemDurabilityState.h"
@@ -105,6 +106,34 @@ bool FOGCharacterRuleFacts::Read(IOGWorldStore& Store,const FString& Source,cons
                 if (!Store.ListWorldEvents(Factor.FactorInstanceId,TEXT("factor.expression_changed"),false,1,Events,Error)) return false;
                 if (!Events.IsEmpty() && !Current(Events[0].WorldTick,Tick,Error)) return false;
                 Value=Exact(Factor.ExpressionWeightBps);
+            }
+            else if (Field==TEXT("causal_lineage"))
+            {
+                TArray<FOGFactorCausalContribution> Contributions;
+                if (!FOGFactorService(Store).ReadCausalLineage(Factor.FactorInstanceId,Tick,Contributions,Error)) return false;
+                TArray<TSharedPtr<FJsonValue>> Rows;
+                for (const auto& Contribution:Contributions)
+                {
+                    auto Row=MakeShared<FJsonObject>();
+                    Row->SetStringField(TEXT("factor_instance_id"),Contribution.ParentFactorInstanceId.ToString());
+                    Row->SetStringField(TEXT("owner_id"),Contribution.ParentOwnerEntityId.ToString());
+                    Row->SetStringField(TEXT("factor_id"),Contribution.ParentFactorId.ToString());
+                    Row->SetStringField(TEXT("relation"),Contribution.RelationKind.ToString());
+                    Row->SetBoolField(TEXT("ancestral"),Contribution.bAncestral);
+                    Row->SetBoolField(TEXT("has_committed_observation"),Contribution.bHasCommittedObservation);
+                    Row->SetStringField(TEXT("integration_world_tick_exact"),LexToString(Contribution.IntegrationWorldTick));
+                    if (Contribution.bHasCommittedObservation)
+                    {
+                        Row->SetStringField(TEXT("source_event_id"),Contribution.SourceEventId.ToString());
+                        Row->SetStringField(TEXT("qualification_receipt_id"),Contribution.QualificationReceiptId.ToString());
+                        Row->SetStringField(TEXT("receipt_id"),Contribution.ReceiptId.ToString());
+                        TSharedPtr<FJsonObject> Snapshot;
+                        if (!Object(Contribution.SourceSnapshotJson,Snapshot,Error)) return false;
+                        Row->SetObjectField(TEXT("source_snapshot"),Snapshot);
+                    }
+                    if (auto Selected=PathValue(Row,Path)) Rows.Add(Selected);
+                }
+                Value=MakeShared<FJsonValueArray>(Rows);
             }
             else if (Field==TEXT("state")) Value=PathValue(State,Path);
             else { Error=TEXT("Unknown Factor predicate field."); return false; }

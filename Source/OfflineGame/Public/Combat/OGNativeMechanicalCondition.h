@@ -8,7 +8,7 @@ UENUM(BlueprintType)
 enum class EOGNativeConditionKind : uint8
 {
     All, Any, Not, Alive, Active, SameUnit, SameTeam, NominalHp, NominalHpRatio,
-    Resource, ExactEffectStacks, Capability, CompletedSkill, TurnMode, WorldMode
+    Resource, ExactEffectStacks, Capability, CompletedSkill, TurnMode, WorldMode, CanonicalRequirement
 };
 UENUM(BlueprintType)
 enum class EOGNativeConditionSubject : uint8 { Source, Target };
@@ -31,6 +31,9 @@ struct OFFLINEGAME_API FOGNativeConditionNode
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 IntegerAmount=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId ContentId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Capability;
+    /** The shared typed strategic predicate grammar, evaluated read-only by the
+     * owning World. Actor=source, target=recipient, subject=this node's holder. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString CanonicalPredicateJson;
     bool operator==(const FOGNativeConditionNode& Other) const;
 };
 

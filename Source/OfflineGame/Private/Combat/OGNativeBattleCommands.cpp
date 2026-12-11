@@ -37,6 +37,36 @@ bool HasBoundEffectiveKitWitness(const FOGCombatUnitState& Source)
         Proof->TryGetStringField(TEXT("version_id"),Version) && Version==Source.SkillSet.CurrentForm.ToString() &&
         !Source.SkillSet.HasDuplicateSkills();
 }
+bool ReadInventedCommand(const FOGCombatUnitState& Source,const FOGContentId& Skill,
+    FOGNativeBattleCommand& Out,FString& Error)
+{
+    TSharedPtr<FJsonObject> Proof; const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+    if (!HasBoundEffectiveKitWitness(Source) ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Source.EffectiveKitAuthorityJson),Proof) || !Proof ||
+        !Proof->TryGetArrayField(TEXT("synthesis_sources"),Rows)) return false;
+    bool Found=false;
+    for (const auto& Value:*Rows)
+    {
+        const auto Row=Value && Value->Type==EJson::Object?Value->AsObject():TSharedPtr<FJsonObject>(); FString Id;
+        if (!Row || !Row->TryGetStringField(TEXT("skill_id"),Id)) return false;
+        if (FOGContentId(Id)!=Skill) continue;
+        const TSharedPtr<FJsonObject>* Command=nullptr; FString Receipt,Role,Motion; FGuid Guid; double Targets=-1;
+        if (Found || !Row->TryGetStringField(TEXT("receipt_id"),Receipt) || !FGuid::Parse(Receipt,Guid) || !Guid.IsValid() ||
+            !Row->TryGetObjectField(TEXT("command"),Command) || !(*Command)->TryGetStringField(TEXT("role"),Role) ||
+            (Role==TEXT("active")?!Source.SkillSet.ActiveSkills.Contains(Skill):
+                Role==TEXT("ultimate")?!Source.SkillSet.IsUltimate(Skill):true) ||
+            !(*Command)->TryGetStringField(TEXT("label"),Out.Label) || !(*Command)->TryGetStringField(TEXT("hint"),Out.Hint) ||
+            !(*Command)->TryGetStringField(TEXT("motion"),Motion) || !(*Command)->TryGetNumberField(TEXT("targets"),Targets) ||
+            Targets<0 || Targets>static_cast<int32>(EOGNativeAbilityTargets::AllAllies) || Targets!=static_cast<int32>(Targets))
+        { Error=TEXT("Invented command metadata does not match its retained per-individual kit."); return false; }
+        if (Out.Label.IsEmpty()) Out.Label=Skill.ToString();
+        Out.AuthoredMotion=FName(*Motion); Out.bSelfTarget=Targets==static_cast<int32>(EOGNativeAbilityTargets::Self);
+        Found=true;
+    }
+    // This is presentation only. Admission and every execution use the verified
+    // canonical synthesis receipt and the battle's materialized typed ability.
+    return Found;
+}
 bool AppendSharedCommands(const FOGCombatUnitState& Source,FOGNativeBattleCommandSet& Out,FString& Error)
 {
     auto* Library=UOGDefinitionLibrary::Get();
@@ -46,15 +76,18 @@ bool AppendSharedCommands(const FOGCombatUnitState& Source,FOGNativeBattleComman
     {
         if (FOGNativeCombatMechanisms::FindForSkill(Source,Skills[Index])) continue;
         const auto* Ability=Library?Cast<UOGNativeCombatAbility>(Library->Resolve(TEXT("ability"),Skills[Index])):nullptr;
-        if (!Ability || !Ability->ValidateInstalled(Error) ||
-            !Ability->Definition.MatchesSource(Source.IdentityId,Source.SkillSet.CurrentForm))
-        { if (Error.IsEmpty()) Error=TEXT("A kit command has no compatible registered skill definition."); return false; }
         FOGNativeBattleCommand C; C.Id=FName(*Skills[Index].ToString()); C.SkillId=Skills[Index];
         if (Out.Commands.ContainsByPredicate([&](const auto& Existing){return Existing.Id==C.Id;}))
         { Error=TEXT("Native and shared command identities collide."); return false; }
-        C.Label=Ability->DisplayName.IsEmpty()?Skills[Index].ToString():Ability->DisplayName.ToString();
-        C.Hint=Ability->Description.ToString(); C.AuthoredMotion=Ability->Definition.MotionSemantic;
-        C.bSelfTarget=Ability->Definition.Targets==EOGNativeAbilityTargets::Self;
+        if (Ability)
+        {
+            if (!Ability->ValidateInstalled(Error) || !Ability->Definition.MatchesSource(Source.IdentityId,Source.SkillSet.CurrentForm)) return false;
+            C.Label=Ability->DisplayName.IsEmpty()?Skills[Index].ToString():Ability->DisplayName.ToString();
+            C.Hint=Ability->Description.ToString(); C.AuthoredMotion=Ability->Definition.MotionSemantic;
+            C.bSelfTarget=Ability->Definition.Targets==EOGNativeAbilityTargets::Self;
+        }
+        else if (!ReadInventedCommand(Source,Skills[Index],C,Error))
+        { if (Error.IsEmpty()) Error=TEXT("A kit command has no compatible installed or receipt-derived skill definition."); return false; }
         C.ActiveSlot=Index<Source.SkillSet.ActiveSkills.Num()?Index:INDEX_NONE;
         Out.Commands.Add(MoveTemp(C));
     }
@@ -255,16 +288,20 @@ void FOGNativeBattleCommands::RankLegalAutoActions(const FOGTurnBattle& Battle,
                 Expanded=Proposed;
             }
             else if (!Battle.ValidateResolvedAction(Proposed,Expanded,Error)) continue;
+            bool PolicyReadFailed=false;
             const int32 Match = Rules.IndexOfByPredicate([&](const FOGPlayerTurnRule& Rule)
             {
                 if (!Rule.Matches(Command) ||
                     !WithinAutoHealth(Source.CurrentHp, MaxHp, Rule.MaximumOwnHpPercent)) return false;
-                if (Rule.Focus == EOGPlayerTurnFocus::Any && Rule.MaximumFocusHpPercent == 100) return true;
-                return Expanded.TargetUnitIds.Contains(Focus.UnitEntityId) &&
-                    MatchesAutoFocus(Rule.Focus, Source, Focus) &&
-                    WithinAutoHealth(Focus.CurrentHp, Battle.GetNativeEffectiveStats(Focus.UnitEntityId).MaxHp,
-                        Rule.MaximumFocusHpPercent);
+                if (!(Rule.Focus==EOGPlayerTurnFocus::Any && Rule.MaximumFocusHpPercent==100) &&
+                    (!Expanded.TargetUnitIds.Contains(Focus.UnitEntityId) || !MatchesAutoFocus(Rule.Focus,Source,Focus) ||
+                     !WithinAutoHealth(Focus.CurrentHp,Battle.GetNativeEffectiveStats(Focus.UnitEntityId).MaxHp,Rule.MaximumFocusHpPercent))) return false;
+                bool Eligible=false;
+                if (!Battle.EvaluateNativeTacticalRuleConditions(Rule,Source,Focus,Eligible,Error))
+                { PolicyReadFailed=true; return false; }
+                return Eligible;
             });
+            if (PolicyReadFailed) continue;
             const int32 Priority = Match == INDEX_NONE ? MAX_int32 : Match;
             FOGNativeTacticalAssessment Assessment;
             if (!Battle.AssessNativeTacticalAction(Expanded,Assessment,Error)) continue;

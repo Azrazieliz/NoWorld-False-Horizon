@@ -174,7 +174,7 @@ bool FOGTurnBattle::RegisterNativeAbility(const FOGNativeAbilityDefinition& Defi
         if (!NativeEffectDefinitions.Contains(Condition.EffectId))
         { Error=TEXT("Ability readiness references an effect not admitted to this encounter."); return false; }
     for (const auto& Operation:Definition.Effects)
-        if (Operation.Operation==EOGNativeEffectOperation::Apply)
+        if (Operation.IsEffectApplication())
         {
             const auto* Effect=NativeEffectDefinitions.Find(Operation.Id);
             if (!Effect)
@@ -183,7 +183,24 @@ bool FOGTurnBattle::RegisterNativeAbility(const FOGNativeAbilityDefinition& Defi
             { Error=TEXT("A beneficial application cannot select the harmful control Rank channel."); return false; }
             if (Effect->bBeneficial && !Operation.RankChannelBypassSourceReference.IsEmpty())
             { Error=TEXT("A beneficial application cannot declare a harmful Rank bypass."); return false; }
+            if (Operation.IsComposedApplication())
+            {
+                const auto* Original=NativeEffectDefinitions.Find(Operation.SourceEffectId);
+                if (!Original)
+                { Error=TEXT("Effect composition requires its exact admitted source definition."); return false; }
+                if (Operation.LifetimeInheritance==EOGNativeEffectLifetimeInheritance::SourceRemainingCapped &&
+                    (Original->Effect.Lifetime.Kind!=Effect->Effect.Lifetime.Kind || Original->Clock!=Effect->Clock))
+                { Error=TEXT("A composed remaining lifetime cannot cross authored clock domains."); return false; }
+                const bool Layer=Effect->Mechanic==EOGNativeEffectMechanic::Barrier ||
+                    Effect->Mechanic==EOGNativeEffectMechanic::OverhealBarrier || Effect->Mechanic==EOGNativeEffectMechanic::OverflowHp;
+                if (Operation.bCopyRemainingLayerBalance && (!Layer || Original->Mechanic!=Effect->Mechanic))
+                { Error=TEXT("A composed vitality balance requires the same actual source and destination layer kind."); return false; }
+            }
         }
+    for (const auto& Unit:State.Units)
+        if (Definition.MatchesSource(Unit.IdentityId,Unit.SkillSet.CurrentForm) &&
+            !FOGNativeCombatMechanisms::FindForSkill(Unit,Definition.SkillId) && CanAdmitNativeAbility(Unit,Definition.SkillId) &&
+            !ValidateNativeReactionInputDefinitions(Unit,Definition,Error)) return false;
     const FString Key=AbilityKey(Definition.IdentityId,Definition.VersionId,Definition.SkillId);
     if (const auto* Existing=NativeAbilities.Find(Key))
     {
@@ -313,6 +330,7 @@ bool FOGTurnBattle::ValidateNativeAbility(const FOGResolvedCombatAction& Action,
 {
     const auto* Definition=FindNativeAbility(Source,Action.SkillId);
     if (!Definition) return true;
+    if (!ValidateNativeReactionInputs(Source,*Definition,Error,AuthorityFailed)) return false;
     if (SkillAuthority && !HasNativeReactionProof(Source,Action.SkillId))
     {
         bool Owned=false;
@@ -470,7 +488,7 @@ bool FOGTurnBattle::GrantNativeAbilityResources(const FOGResolvedCombatAction& A
 }
 bool FOGTurnBattle::ResolveNativePacketMagnitude(const FOGNativeAbilityPacket& Packet,const FOGCombatStats& Attacker,
     const FOGCombatUnitState* Source,const FOGCombatUnitState& Target,FOGCombatStats& Defender,
-    FNativeWideRates& DefenderRates,FOGLargeNumber& Amount,FString& Error) const
+    FNativeWideRates& DefenderRates,FOGLargeNumber& Amount,FString& Error,const FOGContentId& Skill) const
 {
     const bool HasTargetAttackTerm=Packet.Scaling.ContainsByPredicate([](const auto& Term)
     { return Term.Stat==EOGNativeScaleStat::TargetAttack; });
@@ -501,6 +519,10 @@ bool FOGTurnBattle::ResolveNativePacketMagnitude(const FOGNativeAbilityPacket& P
                 Count+=I.Stacks;
             }
             Stat=FOGLargeNumber::FromInt64(Count);
+        }
+        else if (Term.IsReactionScale())
+        {
+            if (!Source || !ResolveNativeReactionMagnitude(*Source,Skill,Term.ReactionMagnitude,Stat,Error)) return false;
         }
         else if (!ResolvePacketScaleStat(Attacker,Defender,Target,Term.Stat,Stat,Error)) return false;
         // A sole 100% term with no flat contribution is the resolved
@@ -556,7 +578,7 @@ bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Act
         FNativeWideRates DefenderRates;
         FOGCombatStats Defender;
         FOGLargeNumber Amount;
-        if (!ResolveNativePacketMagnitude(Packet,Attacker,&Source,*Target,Defender,DefenderRates,Amount,Error)) return false;
+        if (!ResolveNativePacketMagnitude(Packet,Attacker,&Source,*Target,Defender,DefenderRates,Amount,Error,Action.SkillId)) return false;
         if (Packet.Effect==EOGNativeAbilityEffect::Healing)
         {
             if (!ApplyHealingMutating(Source.UnitEntityId,Id,Amount,Action.SkillId,Error)) return false;

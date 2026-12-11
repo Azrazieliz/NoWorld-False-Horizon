@@ -661,6 +661,7 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
     { Error=TEXT("Canonical World changed while decoding native recovery callbacks."); return false; }
     Bindings.SourceCapabilities=MakeCanonicalCombatCapabilityResolver();
     Bindings.SkillAuthority=MakeCanonicalCombatSkillResolver();
+    Bindings.CanonicalConditions=MakeCanonicalCombatConditionResolver();
     Bindings.CanonicalOperations=MakeCanonicalCombatOperationExecutor();
     if (!Rank.IsEmpty()) Bindings.Rank=MoveTemp(RankResolver); // Keep the original typed profile when one was admitted.
     auto Candidate=MakeUnique<FOGTurnBattle>();

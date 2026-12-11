@@ -694,6 +694,8 @@ bool FOGObjectActionService::WatchesEventType(FName Type)
         Name.StartsWith(TEXT("project.")) || Name.StartsWith(TEXT("territory.")) || Name.StartsWith(TEXT("geography.")) ||
         Name.StartsWith(TEXT("logistics.")) || Name.StartsWith(TEXT("world.location")) || Name.StartsWith(TEXT("world.presence")) ||
         Name.StartsWith(TEXT("combat.")) || Name.StartsWith(TEXT("combat_")) || Name.StartsWith(TEXT("character.")) ||
+        Name.StartsWith(TEXT("factor.")) || Name.StartsWith(TEXT("class.")) || Name.StartsWith(TEXT("skill.")) ||
+        Name.StartsWith(TEXT("equipment.")) || Name.StartsWith(TEXT("proficiency.")) ||
         Name==TEXT("object_action_applied") || Name.StartsWith(TEXT("world.strategic_")) || Name==TEXT("noworld.narrative.command_applied");
 }
 bool FOGObjectActionService::ObserveReceipt(const FOGEntityId& ReceiptId,int64 Tick,FString& Error)

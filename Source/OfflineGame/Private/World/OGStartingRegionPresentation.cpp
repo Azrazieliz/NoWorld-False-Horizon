@@ -4034,6 +4034,18 @@ void AOGWorldPrototypeCharacter::PrimaryAttackPressed()
         }
     }
 
+    if (auto* Actual=FindComponentByClass<UOGInteractionParticipantComponent>();
+        Actual && Actual->GetBoundCanonicalEntityId().IsValid())
+    {
+        auto* Focus=HardLockedTarget.IsValid()?HardLockedTarget.Get():nullptr;
+        auto* Encounter=UOGNativeEncounterReceiver::FindPhysicalAggressionTarget(this,Focus);
+        FString Error;
+        if (!Encounter || !Encounter->StartFromPhysicalAction(this,NAME_None,0,Error))
+            UE_LOG(LogOfflineGame,Warning,TEXT("Native physical engagement waits: %s"),
+                *(!Error.IsEmpty()?Error:TEXT("No actual authored target is currently available.")));
+        return;
+    }
+
     FOGWorldActionState AttackState;
     AttackState.ActionId = FName(TEXT("foundation.primary_attack"));
     FOGActionCancelWindow CancelWindow;
@@ -4147,6 +4159,17 @@ bool AOGWorldPrototypeCharacter::CanContinueActionInTraversalMode(
 void AOGWorldPrototypeCharacter::RequestSkillSlot(
     int32 SkillSlot)
 {
+    if (!HasNativeOwnedLuminousEncounter())
+        if (auto* Actual=FindComponentByClass<UOGInteractionParticipantComponent>();
+            Actual && Actual->GetBoundCanonicalEntityId().IsValid())
+        {
+            auto* Encounter=UOGNativeEncounterReceiver::FindPhysicalAggressionTarget(this,
+                HardLockedTarget.IsValid()?HardLockedTarget.Get():nullptr);
+            FString Error;
+            if (!Encounter || !Encounter->StartFromPhysicalAction(this,NAME_None,SkillSlot+1,Error))
+                UE_LOG(LogOfflineGame,Warning,TEXT("Native physical skill engagement waits: %s"),*Error);
+            return;
+        }
     if (!PrepareActionCancel(
             EOGActionCancelDestination::Skill))
     {

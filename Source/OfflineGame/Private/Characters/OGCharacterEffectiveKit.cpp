@@ -11,6 +11,10 @@
 #include "Combat/OGCombatResourceDefinition.h"
 #include "Dom/JsonObject.h"
 #include "JsonObjectConverter.h"
+#include "Misc/Base64.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
+#include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
@@ -22,20 +26,48 @@ struct FPending
 {
     FName Role,SourceSystem=TEXT("character_advancement"); FOGDefinitionReference Skill; FOGContentId Replace,Source; FOGEntityId Item;
     TArray<FOGDefinitionReference> Resources;
+    int32 SynthesisIndex=INDEX_NONE;
 };
 FString Json(const TSharedPtr<FJsonObject>& Object)
 { FString Text; FJsonSerializer::Serialize(Object.ToSharedRef(),TJsonWriterFactory<>::Create(&Text)); return Text; }
 FOGEntityId EntityField(const TSharedPtr<FJsonObject>& Object,const TCHAR* Key)
 { FString Text; FGuid Guid; return Object->TryGetStringField(Key,Text) && FGuid::Parse(Text,Guid)?FOGEntityId(Guid):FOGEntityId(); }
+bool WriteSnapshot(const TSharedPtr<FJsonObject>& Object,const TCHAR* Field,UScriptStruct* Type,const void* Value,FString& Error)
+{
+    TArray<uint8> Bytes; FMemoryWriter Memory(Bytes,true); FObjectAndNameAsStringProxyArchive Archive(Memory,false);
+    Type->SerializeItem(Archive,const_cast<void*>(Value),nullptr);
+    if (Archive.IsError()) { Error=TEXT("The exact admitted skill/equipment witness could not be retained."); return false; }
+    Object->SetStringField(Field,FBase64::Encode(Bytes)); return true;
+}
+bool ReadSnapshot(const TSharedPtr<FJsonObject>& Object,const TCHAR* Field,UScriptStruct* Type,void* Value,FString& Error)
+{
+    FString Encoded; TArray<uint8> Bytes;
+    if (!Object->TryGetStringField(Field,Encoded) || !FBase64::Decode(Encoded,Bytes))
+    { Error=TEXT("An exact admitted skill/equipment witness is missing or malformed."); return false; }
+    FMemoryReader Memory(Bytes,true); FObjectAndNameAsStringProxyArchive Archive(Memory,false);
+    Type->SerializeItem(Archive,Value,nullptr);
+    if (Archive.IsError() || Memory.Tell()!=Memory.TotalSize())
+    { Error=TEXT("An exact admitted skill/equipment witness has an unsupported payload."); return false; }
+    return true;
+}
 bool Grant(FOGCharacterEffectiveKitProjection& Out,const FOGContentId& Identity,FName Role,
-    const FOGDefinitionReference& Ref,const FOGContentId& Replace,FString& Error)
+    const FOGDefinitionReference& Ref,const FOGContentId& Replace,FString& Error,
+    const FOGSynthesizedSkillProjection* Synthesized=nullptr)
 {
     auto* Library=UOGDefinitionLibrary::Get(); const auto* Mechanism=FOGNativeCombatMechanisms::Find(Identity,Out.Skills.CurrentForm);
     if (Role!=TEXT("active") && Role!=TEXT("passive") && Role!=TEXT("ultimate"))
     { Error=TEXT("An integrated native skill requires its exact authored kit role."); return false; }
     if (Mechanism && (!Mechanism->ClaimsSkill || Mechanism->Claims(Ref.Id) || (!Replace.IsEmpty() && Mechanism->Claims(Replace))))
     { Error=TEXT("An earned integration cannot replace or borrow exclusive native mechanism authority."); return false; }
-    if (Role==TEXT("passive"))
+    if (Synthesized)
+    {
+        if (Role==TEXT("passive") || Synthesized->Role!=Role || Ref.System!=TEXT("ability") ||
+            Ref.Id!=Synthesized->Ability.SkillId || !Synthesized->Ability.Validate(Error) ||
+            !Synthesized->Ability.MatchesSource(Identity,Out.Skills.CurrentForm) ||
+            (Library && Library->Resolve(TEXT("ability"),Ref.Id)))
+        { if (Error.IsEmpty()) Error=TEXT("An invented technique lacks its exact derived authority or collides with an installed skill."); return false; }
+    }
+    else if (Role==TEXT("passive"))
     {
         const auto* Passive=Library?Cast<UOGNativeCombatPassive>(Library->Resolve(Ref.System,Ref.Id)):nullptr;
         FOGCombatUnitState Source; Source.IdentityId=Identity; Source.SkillSet=Out.Skills;
@@ -68,7 +100,8 @@ bool Grant(FOGCharacterEffectiveKitProjection& Out,const FOGContentId& Identity,
     else if (Role==TEXT("passive")) Out.Skills.PassiveSkills.Add(Ref.Id);
     else { auto Ultimates=Out.Skills.GetUltimateSkills(); Ultimates.Add(Ref.Id);
         Out.Skills.UltimateSkills=Ultimates; Out.Skills.UltimateSkill=Ultimates[0]; }
-    Out.Sources.Add(Ref); return true;
+    if (!Synthesized) Out.Sources.Add(Ref);
+    return true;
 }
 bool Compose(const FOGContentId& Identity,TArray<FPending> Pending,FOGCharacterEffectiveKitProjection& Out,FString& Error)
 {
@@ -80,7 +113,8 @@ bool Compose(const FOGContentId& Identity,TArray<FPending> Pending,FOGCharacterE
             const auto P=Pending[Index];
             if (!P.Replace.IsEmpty() && P.Replace!=P.Skill.Id && !Contains(Out.Skills,P.Replace) && !Contains(Out.Skills,P.Skill.Id)) { ++Index; continue; }
             const bool IndependentlyGranted=Contains(Out.Skills,P.Skill.Id) && !Out.EquipmentSources.Contains(P.Skill.Id);
-            if (!Grant(Out,Identity,P.Role,P.Skill,P.Replace,Error)) return false;
+            const auto* Derived=Out.Synthesized.IsValidIndex(P.SynthesisIndex)?&Out.Synthesized[P.SynthesisIndex]:nullptr;
+            if (!Grant(Out,Identity,P.Role,P.Skill,P.Replace,Error,Derived)) return false;
             FOGDefinitionReference Source; Source.System=P.Item.IsValid()?FName(TEXT("equipment_behavior")):P.SourceSystem;
             Source.Id=P.Source; Out.Sources.Add(Source); Out.Resources.Append(P.Resources);
             if (P.Item.IsValid() && !IndependentlyGranted) Out.EquipmentSources.FindOrAdd(P.Skill.Id).AddUnique(P.Item);
@@ -106,6 +140,25 @@ FPending Equipped(const FOGEquipmentFunctionGrant& Function)
     P.Skill=Function.Function.Skill; P.Replace=Function.Function.ReplacesSkillId; P.Source=Function.BehaviorId;
     P.Item=Function.ItemId; P.Resources=Function.Function.Resources; return P;
 }
+FPending Invented(FOGSynthesizedSkillProjection Projection,FOGCharacterEffectiveKitProjection& Out)
+{
+    FPending P; P.Role=Projection.Role; P.Skill.System=TEXT("ability"); P.Skill.Id=Projection.Ability.SkillId;
+    P.Replace=Projection.ReplacesSkillId;
+    P.Source=Projection.Grammar.Id; P.SourceSystem=Projection.Grammar.System; P.Resources=Projection.Resources;
+    Out.Sources.Append(Projection.Sources); Out.Sources.Add(Projection.Grammar);
+    P.SynthesisIndex=Out.Synthesized.Add(MoveTemp(Projection)); return P;
+}
+TSharedPtr<FJsonObject> SynthesisProof(const FOGSynthesizedSkillProjection& Projection)
+{
+    auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("skill_id"),Projection.Ability.SkillId.ToString());
+    Row->SetStringField(TEXT("receipt_id"),Projection.ReceiptId.ToString());
+    auto Command=MakeShared<FJsonObject>(); Command->SetStringField(TEXT("role"),Projection.Role.ToString());
+    Command->SetStringField(TEXT("label"),Projection.DisplayName.ToString());
+    Command->SetStringField(TEXT("hint"),Projection.Description.ToString());
+    Command->SetStringField(TEXT("motion"),Projection.Ability.MotionSemantic.ToString());
+    Command->SetNumberField(TEXT("targets"),static_cast<int32>(Projection.Ability.Targets));
+    Row->SetObjectField(TEXT("command"),Command); return Row;
+}
 }
 
 bool FOGCharacterEffectiveKit::Resolve(IOGWorldStore& Store,const FOGEntityId& Entity,const FOGContentId& Identity,
@@ -123,15 +176,25 @@ bool FOGCharacterEffectiveKit::Resolve(IOGWorldStore& Store,const FOGEntityId& E
     auto Authority=MakeShared<FJsonObject>(); Authority->SetStringField(TEXT("schema"),TEXT("noworld.effective_kit.v1"));
     Authority->SetStringField(TEXT("entity_id"),Entity.ToString()); Authority->SetStringField(TEXT("identity_id"),Identity.ToString());
     Authority->SetStringField(TEXT("version_id"),Version.ToString()); Authority->SetStringField(TEXT("world_tick_exact"),LexToString(Tick));
-    TArray<TSharedPtr<FJsonValue>> LearnedSources,EquipmentSources,PersonalSources;
+    TArray<TSharedPtr<FJsonValue>> LearnedSources,EquipmentSources,PersonalSources,SynthesisSources;
     for (const auto& Skill:Physical.Skills)
     {
+        if (FOGCharacterSkillSynthesisService::IsSynthesisRecord(Skill))
+        {
+            FOGSynthesizedSkillProjection Projection;
+            if (!FOGCharacterSkillSynthesisService::ReadRecord(Store,Skill,Tick,Host,Projection,Error)) return false;
+            if (!Projection.bSelected) continue;
+            auto Proof=SynthesisProof(Projection);
+            if (!WriteSnapshot(Proof,TEXT("record_base64"),FOGEntitySkillRecord::StaticStruct(),&Skill,Error)) return false;
+            SynthesisSources.Add(MakeShared<FJsonValueObject>(Proof));
+            Pending.Add(Invented(MoveTemp(Projection),Out)); continue;
+        }
         FOGNativeLearnedSkillIntegration Integration;
         if (!FOGCharacterAdvancementService::ReadNativeSkillIntegration(Store,Skill,Tick,Integration,Error)) return false;
         if (!Integration.bSelected) continue;
         Pending.Add(Learned(Integration));
         auto Record=MakeShared<FJsonObject>();
-        if (!FJsonObjectConverter::UStructToJsonObject(FOGEntitySkillRecord::StaticStruct(),&Skill,Record.ToSharedRef(),0,0)) return false;
+        if (!WriteSnapshot(Record,TEXT("record_base64"),FOGEntitySkillRecord::StaticStruct(),&Skill,Error)) return false;
         LearnedSources.Add(MakeShared<FJsonValueObject>(Record));
     }
     TArray<FOGNativeLearnedSkillIntegration> Personal; TArray<FName> PersonalCapabilities;
@@ -154,14 +217,14 @@ bool FOGCharacterEffectiveKit::Resolve(IOGWorldStore& Store,const FOGEntityId& E
         Pending.Add(Equipped(Function));
         auto Record=MakeShared<FJsonObject>(); Record->SetStringField(TEXT("item_id"),Function.ItemId.ToString());
         Record->SetStringField(TEXT("behavior_id"),Function.BehaviorId.ToString());
-        auto FunctionJson=MakeShared<FJsonObject>();
-        if (!FJsonObjectConverter::UStructToJsonObject(FOGEquipmentFunction::StaticStruct(),&Function.Function,FunctionJson.ToSharedRef(),0,0)) return false;
-        Record->SetObjectField(TEXT("function"),FunctionJson); EquipmentSources.Add(MakeShared<FJsonValueObject>(Record));
+        if (!WriteSnapshot(Record,TEXT("function_base64"),FOGEquipmentFunction::StaticStruct(),&Function.Function,Error)) return false;
+        EquipmentSources.Add(MakeShared<FJsonValueObject>(Record));
     }
     // Resolve real authored synthesis chains, independent of content load order.
     // A cycle or two incompatible replacements cannot silently pick a winner.
     Authority->SetArrayField(TEXT("learned_sources"),LearnedSources); Authority->SetArrayField(TEXT("equipment_sources"),EquipmentSources);
     Authority->SetArrayField(TEXT("personal_world_sources"),PersonalSources);
+    Authority->SetArrayField(TEXT("synthesis_sources"),SynthesisSources);
     Out.AuthorityJson=Json(Authority);
     return Compose(Identity,MoveTemp(Pending),Out,Error);
 }
@@ -185,11 +248,43 @@ bool FOGCharacterEffectiveKit::ReadRetained(IOGWorldStore& Store,const FOGCombat
     const TArray<TSharedPtr<FJsonValue>> *Skills=nullptr,*Equipment=nullptr;
     if (!Proof->TryGetArrayField(TEXT("learned_sources"),Skills) || !Proof->TryGetArrayField(TEXT("equipment_sources"),Equipment)) return false;
     TArray<FPending> Pending;
+    const TArray<TSharedPtr<FJsonValue>>* Syntheses=nullptr;
+    if (Proof->TryGetArrayField(TEXT("synthesis_sources"),Syntheses))
+    {
+        TSet<FOGContentId> Seen;
+        for (const auto& Value:*Syntheses)
+        {
+            FString Id; const auto Row=Value && Value->Type==EJson::Object?Value->AsObject():TSharedPtr<FJsonObject>();
+            if (!Row || !Row->TryGetStringField(TEXT("skill_id"),Id) || !FOGContentId(Id).IsValid() || Seen.Contains(FOGContentId(Id)))
+            { Error=TEXT("Retained invention grants have missing or repeated skill identities."); return false; }
+            FOGSynthesizedSkillProjection Projection;
+            FOGEntitySkillRecord Skill;
+            if (!ReadSnapshot(Row,TEXT("record_base64"),FOGEntitySkillRecord::StaticStruct(),&Skill,Error) ||
+                Skill.OwnerEntityId!=Unit.UnitEntityId || Skill.SkillId!=FOGContentId(Id) ||
+                !FOGCharacterSkillSynthesisService::ReadRecord(Store,Skill,Observed,Host,Projection,Error) || !Projection.bSelected ||
+                Projection.ReceiptId!=EntityField(Row,TEXT("receipt_id")))
+            { if (Error.IsEmpty()) Error=TEXT("Retained invention has lost its original learning or selected-grant receipt."); return false; }
+            // Validate mechanical command routing. Localized display strings
+            // are presentation and cannot invalidate a genuine admission.
+            const TSharedPtr<FJsonObject>* Command=nullptr; FString A,B;
+            const auto Expected=SynthesisProof(Projection);
+            const TSharedPtr<FJsonObject>* ExpectedCommand=nullptr;
+            if (!Row->TryGetObjectField(TEXT("command"),Command) || !Expected->TryGetObjectField(TEXT("command"),ExpectedCommand)) return false;
+            for (const TCHAR* Field:{TEXT("role"),TEXT("motion")})
+                if (!(*Command)->TryGetStringField(Field,A) || !(*ExpectedCommand)->TryGetStringField(Field,B) || A!=B)
+                { Error=TEXT("Retained invention command metadata differs from its original grammar."); return false; }
+            double Targets=-1;
+            if (!(*Command)->TryGetNumberField(TEXT("targets"),Targets) || Targets!=static_cast<int32>(Projection.Ability.Targets)) return false;
+            Seen.Add(FOGContentId(Id)); Pending.Add(Invented(MoveTemp(Projection),Out));
+        }
+    }
     for (const auto& Value:*Skills)
     {
         FOGEntitySkillRecord Skill; FOGNativeLearnedSkillIntegration Integration;
-        if (!Value || Value->Type!=EJson::Object ||
-            !FJsonObjectConverter::JsonObjectToUStruct(Value->AsObject().ToSharedRef(),FOGEntitySkillRecord::StaticStruct(),&Skill,0,0) ||
+        const auto Row=Value && Value->Type==EJson::Object?Value->AsObject():TSharedPtr<FJsonObject>();
+        if (!Row || !(Row->HasField(TEXT("record_base64"))?
+            ReadSnapshot(Row,TEXT("record_base64"),FOGEntitySkillRecord::StaticStruct(),&Skill,Error):
+            FJsonObjectConverter::JsonObjectToUStruct(Row.ToSharedRef(),FOGEntitySkillRecord::StaticStruct(),&Skill,0,0)) ||
             Skill.OwnerEntityId!=Unit.UnitEntityId || !FOGCharacterAdvancementService::ReadNativeSkillIntegration(Store,Skill,Observed,Integration,Error) || !Integration.bSelected)
         { if (Error.IsEmpty()) Error=TEXT("Retained learned integration lacks its original causal learning proof."); return false; }
         Pending.Add(Learned(Integration));
@@ -210,7 +305,10 @@ bool FOGCharacterEffectiveKit::ReadRetained(IOGWorldStore& Store,const FOGCombat
         if (!Value || Value->Type!=EJson::Object) return false;
         auto Row=Value->AsObject(); FString Behavior; const TSharedPtr<FJsonObject>* FunctionJson=nullptr;
         FOGEquipmentFunctionGrant Function; Function.ItemId=EntityField(Row,TEXT("item_id"));
-        if (!Row->TryGetStringField(TEXT("behavior_id"),Behavior) || !Row->TryGetObjectField(TEXT("function"),FunctionJson) ||
+        if (!Row->TryGetStringField(TEXT("behavior_id"),Behavior)) return false;
+        if (Row->HasField(TEXT("function_base64")))
+        { if (!ReadSnapshot(Row,TEXT("function_base64"),FOGEquipmentFunction::StaticStruct(),&Function.Function,Error)) return false; }
+        else if (!Row->TryGetObjectField(TEXT("function"),FunctionJson) ||
             !FJsonObjectConverter::JsonObjectToUStruct((*FunctionJson).ToSharedRef(),FOGEquipmentFunction::StaticStruct(),&Function.Function,0,0)) return false;
         Function.BehaviorId=FOGContentId(Behavior);
         const auto* Definition=Library?Cast<UOGEquipmentBehaviorDefinition>(Library->Resolve(TEXT("equipment_behavior"),Function.BehaviorId)):nullptr;

@@ -94,7 +94,11 @@ UOGNativeTurnAgentComponent::UOGNativeTurnAgentComponent()
 void UOGNativeTurnAgentComponent::BeginPlay()
 {
     Super::BeginPlay();
-    if (Core.IsValid()) Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
+    if (Core.IsValid())
+    {
+        Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
+        Core->OnNativeBattleStateCommitted.RemoveAll(this);
+    }
     Core = GetWorld() && GetWorld()->GetGameInstance()
         ? GetWorld()->GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
     if (Core.IsValid()) Core->OnCanonicalRuntimeReleasing.AddUObject(this, &ThisClass::HandleRuntimeReleasing);
@@ -186,6 +190,7 @@ bool UOGNativeTurnAgentComponent::ConfigureBattleUnit(const FOGEntityId& BattleI
     ActivePolicyLease=MoveTemp(CandidatePolicyLease);
     BoundBattleId = BattleId; BoundUnitId = UnitId;
     Core->OnCanonicalRuntimeReleasing.AddUObject(this, &ThisClass::HandleRuntimeReleasing);
+    Core->OnNativeBattleStateCommitted.AddUObject(this,&ThisClass::HandleBattleCommitted);
     RetryDecision();
     Status.Reset();
     return true;
@@ -203,6 +208,7 @@ void UOGNativeTurnAgentComponent::RetryDecision()
 
 void UOGNativeTurnAgentComponent::ReleaseBattleUnit()
 {
+    if (Core.IsValid()) Core->OnNativeBattleStateCommitted.RemoveAll(this);
     BoundBattleId = BoundUnitId = FOGEntityId();
     ActivePolicy = nullptr; ActivePolicyLease.Reset(); Body.Reset(); RetryDecision();
     bAutoBindingEnabled = false;
@@ -266,6 +272,12 @@ bool UOGNativeTurnAgentComponent::StepOwnTurn(FString& Error)
     { FailedSequence = Sequence; FailedAbilityRevision=Battle->GetNativeAbilityRevision(); Status = Error; return false; }
     if (Core->IsNativeEncounterAwaitingWorldRebind())
     { Error=TEXT("Native encounter is reconnecting its actual bodies."); return false; }
+    if (WorldMode)
+    {
+        bool Withdrawing=false;
+        if (!StepWorldWithdrawal(Phase,Withdrawing,Error)) { Status=Error; return false; }
+        if (Withdrawing) return true;
+    }
     TSet<FName> RejectedRules;
     FString LastFailure;
     TArray<FOGResolvedCombatAction> Proposals;
@@ -273,7 +285,18 @@ bool UOGNativeTurnAgentComponent::StepOwnTurn(FString& Error)
     {
         FOGResolvedCombatAction Proposal; FName Rule;
         if (!ActivePolicy->BuildDecision(Battle->GetState(),BoundUnitId,Phase,Proposal,Rule,Error,&RejectedRules)) break;
-        RejectedRules.Add(Rule); Proposals.Add(MoveTemp(Proposal));
+        RejectedRules.Add(Rule);
+        const auto* Authored=ActivePolicy->Rules.FindByPredicate([&](const auto& R){return R.RuleId==Rule;});
+        bool Applicable=Authored!=nullptr;
+        for (const auto& Id:Proposal.TargetUnitIds)
+        {
+            const auto* Target=Battle->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Id;});
+            bool Pass=false;
+            if (!Authored || !Target || !Battle->EvaluateNativeMechanicalCondition(Authored->Condition,
+                Battle->GetState().Units[Acting],*Target,Pass,LastFailure) || !Pass)
+            { Applicable=false; break; }
+        }
+        if (Applicable) Proposals.Add(MoveTemp(Proposal));
     }
     FOGNativeBattleCommandSet Commands; FString FallbackError;
     if (FOGNativeBattleCommands::BuildFor(Battle->GetState().Units[Acting],Commands,FallbackError))
@@ -382,10 +405,7 @@ bool UOGNativeTurnAgentComponent::StepOwnTurn(FString& Error)
             // no universal locomotion capability or replacement AI is invented.
             if (auto* AI=Cast<AAIController>(Pawn->GetController()))
             {
-                if (ApproachController.Get()!=AI) StopAbilityApproach();
-                ApproachController=AI;
-                const auto Request=AI->MoveToActor(ApproachTarget.Get(),ApproachRange,false,true,true,nullptr,true);
-                if (Request!=EPathFollowingRequestResult::Failed)
+                if (MoveAbilityApproach(*AI,*ApproachTarget.Get(),ApproachRange,true))
                 { Status=TEXT("Approaching the highest-priority reachable authored action."); return false; }
             }
         }
@@ -451,8 +471,36 @@ void UOGNativeTurnAgentComponent::TickComponent(float DeltaTime, ELevelTick Tick
 
 void UOGNativeTurnAgentComponent::StopAbilityApproach()
 {
-    if (ApproachController.IsValid()) ApproachController->StopMovement();
-    ApproachController.Reset();
+    auto* Controller=ApproachController.Get();
+    const auto* Path=Controller?Controller->GetPathFollowingComponent():nullptr;
+    if (Path && ApproachRequestId && static_cast<uint32>(Path->GetCurrentRequestId())==ApproachRequestId &&
+        Path->GetStatus()!=EPathFollowingStatus::Idle) Controller->StopMovement();
+    ApproachController.Reset(); ApproachDestination.Reset(); ApproachRequestId=0;
+}
+bool UOGNativeTurnAgentComponent::MoveAbilityApproach(AAIController& Controller,AActor& Destination,
+    float AcceptanceRadius,bool AllowPartialPath)
+{
+    auto* Path=Controller.GetPathFollowingComponent();
+    if (!Path || !FMath::IsFinite(AcceptanceRadius) || AcceptanceRadius<0) return false;
+    const bool OwnsPath=ApproachController.Get()==&Controller && ApproachRequestId &&
+        static_cast<uint32>(Path->GetCurrentRequestId())==ApproachRequestId;
+    if (OwnsPath && Path->GetStatus()!=EPathFollowingStatus::Idle && ApproachDestination.Get()==&Destination &&
+        ApproachAcceptanceRadius==AcceptanceRadius && bApproachAllowsPartialPath==AllowPartialPath) return true;
+    // An interaction or another controller operation may have replaced our
+    // exact request; neither stop it nor take it over as a combat approach.
+    if (!OwnsPath && Path->GetStatus()!=EPathFollowingStatus::Idle) return false;
+    StopAbilityApproach();
+    FAIMoveRequest Request; Request.SetGoalActor(&Destination);
+    Request.SetAcceptanceRadius(AcceptanceRadius); Request.SetUsePathfinding(true);
+    Request.SetReachTestIncludesAgentRadius(false); Request.SetReachTestIncludesGoalRadius(false);
+    Request.SetAllowPartialPath(AllowPartialPath); Request.SetProjectGoalLocation(false);
+    const auto Result=Controller.MoveTo(Request);
+    if (Result.Code==EPathFollowingRequestResult::Failed) return false;
+    ApproachController=&Controller; ApproachDestination=&Destination;
+    ApproachAcceptanceRadius=AcceptanceRadius; bApproachAllowsPartialPath=AllowPartialPath;
+    if (Result.Code==EPathFollowingRequestResult::RequestSuccessful)
+        ApproachRequestId=static_cast<uint32>(Result.MoveId);
+    return true;
 }
 bool UOGNativeTurnAgentComponent::ObserveHumanControl()
 {
@@ -466,6 +514,13 @@ bool UOGNativeTurnAgentComponent::ObserveHumanControl()
         PendingTurnTargetBodies.Reset();
     }
     return Cast<APlayerController>(Controller)!=nullptr;
+}
+void UOGNativeTurnAgentComponent::HandleBattleCommitted(const FOGTurnBattleState& State,const FOGEntityId&)
+{
+    if (State.BattleId!=BoundBattleId) return;
+    const auto* Unit=State.Units.FindByPredicate([&](const auto& Row){return Row.UnitEntityId==BoundUnitId;});
+    if (State.Status!=EOGTurnBattleStatus::Running || !Unit || !Unit->CanAct())
+    { StopAbilityApproach(); ReadyAtSeconds=-1; }
 }
 void UOGNativeTurnAgentComponent::HandleRuntimeReleasing()
 {

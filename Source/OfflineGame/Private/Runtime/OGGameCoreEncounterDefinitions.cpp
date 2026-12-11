@@ -13,9 +13,40 @@
 #include "Combat/OGCombatResourceDefinition.h"
 #include "Effects/OGNativeCombatEffect.h"
 #include "World/OGDomainPowerExecution.h"
+#include "World/OGStrategicRuleExecution.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+
+FOGCombatCanonicalConditionResolver UOGGameCoreSubsystem::MakeCanonicalCombatConditionResolver()
+{
+    const TWeakObjectPtr<UOGGameCoreSubsystem> Owner(this); const IOGWorldStore* Expected=WorldStore.Get();
+    return [Owner,Expected](const FOGCombatUnitState& Source,const FOGCombatUnitState& Target,
+        EOGNativeConditionSubject Subject,const FString& Predicate,bool& Allowed,FString& Error)
+    {
+        Allowed=false; auto* Core=Owner.Get(); auto* Store=Core?Core->GetWorldStore():nullptr;
+        if (!IsInGameThread() || !Core || !Core->IsCoreReady() || !Store || Store!=Expected || !Store->IsOpen() ||
+            (Store->IsWriteTransactionActive() && (!Core->bSubmittingNativeAction || !Core->bEvaluatingCanonicalCombatTransaction)))
+        { Error=TEXT("Mechanical context must be read from its owning canonical World or action transaction."); return false; }
+        FOGStrategicRuleContext Context; Context.ActorId=Source.UnitEntityId; Context.TargetId=Target.UnitEntityId;
+        Context.SubjectId=Subject==EOGNativeConditionSubject::Source?Source.UnitEntityId:Target.UnitEntityId;
+        Context.WorldTick=Core->GetCanonicalWorldTick(); Context.PackageHost=Core->GetOptionalPackageHost();
+        Context.Bindings.Add(TEXT("source"),Source.UnitEntityId); Context.Bindings.Add(TEXT("recipient"),Target.UnitEntityId);
+        Context.Facts=MakeShared<FJsonObject>();
+        Context.Facts->SetStringField(TEXT("source_hp_exact"),Source.CurrentHp.ToExactString());
+        Context.Facts->SetStringField(TEXT("target_hp_exact"),Target.CurrentHp.ToExactString());
+        Context.Facts->SetBoolField(TEXT("same_team"),Source.TeamIndex==Target.TeamIndex);
+        bool Found=false; FOGWorldPresenceRecord Presence;
+        if (!Store->TryReadWorldPresence(Context.SubjectId,Found,Presence,Error)) return false;
+        if (Found && Presence.UpdatedWorldTick<=Context.WorldTick)
+        {
+            Context.LocationId=Presence.LocationId; FOGLocationRecord Location;
+            if (!Store->TryReadLocation(Presence.LocationId,Found,Location,Error)) return false;
+            if (Found && Location.CreatedWorldTick<=Context.WorldTick) Context.TerritoryId=Location.TerritoryId;
+        }
+        return FOGStrategicRuleExecution::Evaluate(*Store,Predicate,Context,Allowed,Error);
+    };
+}
 
 FOGCombatSkillAuthorityResolver UOGGameCoreSubsystem::MakeCanonicalCombatSkillResolver()
 {
@@ -183,6 +214,7 @@ bool UOGGameCoreSubsystem::PinEncounterDefinitions(const FOGTurnBattle& Battle,
         return Id.IsEmpty() || PinAsset(System,Id,Resolve(System,Id));
     };
     const auto& State=Battle.GetState();
+    TMap<FOGContentId,FOGSynthesizedSkillProjection> Synthesized;
     if (!PinDeclared(TEXT("encounter"),State.EncounterDefinitionId)) return false;
     const auto* Plan=State.EncounterDefinitionId.IsValid()?
         Cast<UOGNativeEncounterDefinition>(Resolve(TEXT("encounter"),State.EncounterDefinitionId)):nullptr;
@@ -217,6 +249,12 @@ bool UOGGameCoreSubsystem::PinEncounterDefinitions(const FOGTurnBattle& Battle,
             if (!FOGCharacterEffectiveKit::ReadRetained(*WorldStore,Unit,GetCanonicalWorldTick(),GetOptionalPackageHost(),Effective,Error)) return false;
             for (const auto& Ref:Effective.Sources) if (!PinDeclared(Ref.System,Ref.Id)) return false;
             for (const auto& Ref:Effective.Resources) if (!PinDeclared(Ref.System,Ref.Id)) return false;
+            for (const auto& Derived:Effective.Synthesized)
+            {
+                if (Synthesized.Contains(Derived.Ability.SkillId))
+                { Error=TEXT("Independent encounter participants cannot share an invented skill's per-owner identity."); return false; }
+                Synthesized.Add(Derived.Ability.SkillId,Derived);
+            }
         }
         if (WorldStore)
         {
@@ -267,6 +305,12 @@ bool UOGGameCoreSubsystem::PinEncounterDefinitions(const FOGTurnBattle& Battle,
     }
     for (const auto& Pair:Battle.NativeAbilities)
     {
+        if (const auto* Derived=Synthesized.Find(Pair.Value.SkillId))
+        {
+            if (!(Derived->Ability==Pair.Value) || Battle.NativeAbilityAssetPaths.Contains(Pair.Key))
+            { Error=TEXT("Accepted invented mechanics differ from their immutable grammar and earned-input proof."); return false; }
+            continue; // Its exact grammar, inputs, resources and effects are pinned above.
+        }
         auto* Asset=Cast<UOGNativeCombatAbility>(Resolve(TEXT("ability"),Pair.Value.SkillId));
         const auto* Direct=Battle.NativeAbilityAssetPaths.Find(Pair.Key);
         bool bDirect=false;
@@ -291,6 +335,13 @@ bool UOGGameCoreSubsystem::PinEncounterDefinitions(const FOGTurnBattle& Battle,
     }
     for (const auto& Pair:Battle.WorldAbilities)
     {
+        if (const auto* Derived=Synthesized.Find(Pair.Value.SkillId))
+        {
+            if (Pair.Key!=Derived->Ability.SkillId || !Derived->bHasWorldAbility ||
+                !FOGWorldAbilitySpecification::StaticStruct()->CompareScriptStruct(&Pair.Value,&Derived->WorldAbility,0))
+            { Error=TEXT("Accepted invented World action differs from its authored timing and geometry grammar."); return false; }
+            continue;
+        }
         auto* Asset=Cast<UOGWorldAbilityDefinition>(Resolve(TEXT("world_ability"),Pair.Key));
         if (!Asset || !FOGWorldAbilitySpecification::StaticStruct()->CompareScriptStruct(
                 &Pair.Value,&Asset->Specification,0))

@@ -89,6 +89,11 @@ bool FOGTurnBattle::EvaluateNativeMechanicalCondition(const FOGNativeMechanicalC
         }
         case EOGNativeConditionKind::TurnMode: Value=State.ExecutionMode==EOGCombatExecutionMode::Turn; break;
         case EOGNativeConditionKind::WorldMode: Value=State.ExecutionMode==EOGCombatExecutionMode::World; break;
+        case EOGNativeConditionKind::CanonicalRequirement:
+            if (!CanonicalConditions)
+            { Error=TEXT("This mechanical condition requires the owning World's canonical read authority."); return false; }
+            if (!CanonicalConditions(Source,Target,Node.Subject,Node.CanonicalPredicateJson,Value,Error)) return false;
+            break;
         }
         Values.Add(Value);
     }

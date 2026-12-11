@@ -469,7 +469,16 @@ bool UOGWorldPartyRuntimeComponent::ApplyCommittedBattleState(
     if (!Changed) return true;
     const int32 Previous=ControlledSlot; int32 Next=Previous;
     if (State.ExecutionMode==EOGCombatExecutionMode::World && !State.WorldPartyMembers.IsEmpty())
-        Next=Candidate.IndexOfByPredicate([&](const auto& Slot){return Slot.Unit.UnitEntityId==State.WorldPartyControlledId;});
+    {
+        if (State.WorldPartyControlledId.IsValid() || State.bWorldPartyRulerDefeatTerminal)
+            Next=Candidate.IndexOfByPredicate([&](const auto& Slot){return Slot.Unit.UnitEntityId==State.WorldPartyControlledId;});
+        else if (Candidate.IsValidIndex(Previous))
+        {
+            const auto* Withdrawn=State.Units.FindByPredicate([&](const auto& U)
+            {return U.UnitEntityId==Candidate[Previous].Unit.UnitEntityId;});
+            if (!Withdrawn || !Withdrawn->IsAlive() || Withdrawn->Presence!=EOGCombatPresence::Removed) Next=INDEX_NONE;
+        }
+    }
     if (!State.bWorldPartyRulerDefeatTerminal && (!Candidate.IsValidIndex(Next) || Candidate[Next].bDefeated || !Candidate[Next].bAvailable))
     {
         Next=INDEX_NONE;

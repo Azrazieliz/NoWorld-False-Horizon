@@ -67,6 +67,14 @@ bool Plans(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGEntityId& 
                     { Error=TEXT("Canonical developmental input selection is malformed."); return false; }
                     Plan.Request.Selections.Add(FName(*Pair.Key),Selected);
                 }
+            const TSharedPtr<FJsonObject>* SkillInputs=nullptr;
+            if (Source->TryGetObjectField(TEXT("advancement_skill_inputs"),SkillInputs))
+                for (const auto& Pair:(*SkillInputs)->Values)
+                {
+                    if (FName(*Pair.Key).IsNone() || !Pair.Value || Pair.Value->Type!=EJson::String || !FOGContentId(Pair.Value->AsString()).IsValid())
+                    { Error=TEXT("Canonical skill invention input selection is malformed."); return false; }
+                    Plan.Request.SkillInputs.Add(FName(*Pair.Key),FOGContentId(Pair.Value->AsString()));
+                }
             FOGCharacterAdvancementQualification Q;
             if (!FOGCharacterAdvancementService(Store,Host).Qualify(Plan.Request,Tick,Q,Error)) return false;
             if (Q.bQualified) Out.Add(MoveTemp(Plan));
@@ -234,7 +242,7 @@ bool FOGCharacterAdvancementService::ReadNativeSkillIntegration(const IOGWorldSt
     { Error=TEXT("Learned native integration has no exact authored skill state and selection."); return false; }
     bool Current=false;
     if (!FOGCharacterProgressionService::ReadSkillStateAt(Store,Skill,FName(*Required),Tick,Current,Error)) return false;
-    if (!Current || !Selected) return true;
+    if (!Current) return true;
     FString Receipt,Definition,System,Role,Source,Replacement;
     if (!(*Integration)->TryGetStringField(TEXT("source_receipt_id"),Receipt) || !FGuid::Parse(Receipt,Out.SourceReceiptId.Value) ||
         !(*Integration)->TryGetStringField(TEXT("source_definition_id"),Source) ||
@@ -275,6 +283,47 @@ bool FOGCharacterAdvancementService::ReadNativeSkillIntegration(const IOGWorldSt
         { Attested=true; break; }
     }
     if (!Attested) { Error=TEXT("The learned skill's current native choice differs from its immutable development receipt."); return false; }
+    auto* SourceRule=OGAdvancement::Definition(Out.SourceDefinitionId,Error);
+    const FOGCharacterAdvancementOperation* Grant=SourceRule?SourceRule->Operations.FindByPredicate([&](const auto& Op)
+    {
+        return Op.Kind==EOGCharacterAdvancementOperation::Skill && Op.Id==Skill.SkillId && Op.ResultState==FName(*Required) &&
+            Op.NativeDefinition.System==Out.Definition.System && Op.NativeDefinition.Id==Out.Definition.Id &&
+            Op.NativeDefinition.MinimumVersion==Out.Definition.MinimumVersion && Op.NativeRole==Out.Role &&
+            Op.ReplacesSkillId==Out.ReplacesSkillId;
+    }):nullptr;
+    if (!Grant) { if (Error.IsEmpty()) Error=TEXT("The learned native grant no longer resolves its actual installed authoring source."); return false; }
+    bool SelectionAllowed=Grant->bAllowOwnerSelection;
+    (*Integration)->TryGetBoolField(TEXT("owner_selection_allowed"),SelectionAllowed);
+    Out.bOwnerSelectable=SelectionAllowed && Grant->bAllowOwnerSelection;
+    const TSharedPtr<FJsonObject>* Selection=nullptr;
+    if (State->TryGetObjectField(TEXT("native_selection"),Selection))
+    {
+        FOGEntityId SelectionId,LearningId; int64 SelectedAt=-1;
+        if (!Id(*Selection,TEXT("selection_receipt_id"),SelectionId) || !Id(*Selection,TEXT("learning_receipt_id"),LearningId) ||
+            LearningId!=Out.SourceReceiptId || !Integer(*Selection,TEXT("world_tick"),SelectedAt) || SelectedAt<ReceiptEvent.WorldTick ||
+            SelectedAt>Tick || !(*Selection)->TryGetBoolField(TEXT("selected"),Selected))
+        { Error=TEXT("The selected learned technique lacks its separate exact learning and selection chronology."); return false; }
+        bool SelectionFound=false; FOGWorldEvent SelectionEvent; TSharedPtr<FJsonObject> SelectionPayload;
+        const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+        if (!Store.TryReadWorldEvent(SelectionId,SelectionFound,SelectionEvent,Error)) return false;
+        if (!SelectionFound || SelectionEvent.EventType!=TEXT("character.skill_selection_changed") ||
+            SelectionEvent.PrimaryEntity!=Skill.OwnerEntityId || SelectionEvent.WorldTick!=SelectedAt ||
+            !SelectionEvent.RelatedEntities.Contains(LearningId) || !Read(SelectionEvent.PayloadJson,SelectionPayload,Error) ||
+            !SelectionPayload->TryGetArrayField(TEXT("selections"),Rows))
+        { Error=TEXT("The selected learned technique has no actual canonical selection receipt."); return false; }
+        bool Matches=false;
+        for (const auto& Row:*Rows)
+        {
+            auto Entry=Row && Row->Type==EJson::Object?Row->AsObject():nullptr;
+            FString SkillId; const TSharedPtr<FJsonObject>* Recorded=nullptr;
+            if (Entry && Entry->TryGetStringField(TEXT("skill_id"),SkillId) && FOGContentId(SkillId)==Skill.SkillId &&
+                Entry->TryGetObjectField(TEXT("selection"),Recorded) && Write(*Recorded)==Write(*Selection))
+            { Matches=true; break; }
+        }
+        if (!Matches) { Error=TEXT("The learned skill selection differs from its immutable command result."); return false; }
+    }
+    else if (State->HasField(TEXT("native_selection")))
+    { Error=TEXT("The learned skill selection is not a canonical selection object."); return false; }
     const TArray<TSharedPtr<FJsonValue>>* Resources=nullptr;
     if ((*Integration)->TryGetArrayField(TEXT("resources"),Resources))
         for (const auto& Value:*Resources)
@@ -288,5 +337,5 @@ bool FOGCharacterAdvancementService::ReadNativeSkillIntegration(const IOGWorldSt
             FOGDefinitionReference Ref; Ref.System=FName(*ResourceSystem); Ref.Id=FOGContentId(ResourceId); Ref.MinimumVersion=Version;
             Out.Resources.Add(Ref);
         }
-    Out.bSelected=true; return true;
+    Out.bSelected=Selected; return true;
 }

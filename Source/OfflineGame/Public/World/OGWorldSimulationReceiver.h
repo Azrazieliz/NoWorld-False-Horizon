@@ -108,6 +108,8 @@ public:
     /** Read-only exact coordinate frame for shared World placement handoffs. */
     bool ResolveUniqueLocationFrame(const FOGEntityId& Location,
         UOGWorldSimulationLocationComponent*& Found, FString& Error) const;
+    static bool ResolvePhysicalLocationFrame(const AActor& Body,const FOGEntityId& Location,
+        UOGWorldSimulationLocationComponent*& Found,FString& Error);
     bool IsControlledPresence() const { return Prepared && Prepared->bControlledPresence; }
     /** Save before changing possession or staging a body. This never restores,
      * activates an AI schedule, or adopts a newer canonical read fence. */

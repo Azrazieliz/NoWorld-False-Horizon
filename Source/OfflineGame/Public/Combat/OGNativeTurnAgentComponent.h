@@ -35,11 +35,29 @@ struct OFFLINEGAME_API FOGNativeTurnRule
     UPROPERTY(EditAnywhere, BlueprintReadOnly) EOGNativeTurnTarget Targets = EOGNativeTurnTarget::FirstEnemy;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bIncludeSelf = false;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FName RequiredPhase;
+    /** Shared real-state predicate evaluated against the actual selected recipients. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGNativeMechanicalCondition Condition;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bUseOwnHealthWindow = false;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0", ClampMax="10000")) int32 MinimumOwnHealthBps = 0;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0", ClampMax="10000")) int32 MaximumOwnHealthBps = 10000;
     /** Authored command context, e.g. an exact Ultimate branch; never damage calculated by AI. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FString ResolutionJson = TEXT("{}");
+};
+
+/** An authored individual retreat decision using the encounter's physical rule.
+ * It grants no command over allies and creates no destination or movement capability. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGNativeWorldWithdrawalRule
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName RuleId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 Priority=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId EncounterRuleId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName RequiredPhase;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGNativeMechanicalCondition Condition;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRequireEveryOpponent=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName DestinationTag;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float NavigationAcceptanceRadiusCentimeters=0;
 };
 
 /** Source-authored decisions for one exact NPC Identity/kit. No default attacks or damage. */
@@ -59,6 +77,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FName CanonicalPhaseField;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(ClampMin="0")) float DecisionDelaySeconds = 0.f;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGNativeTurnRule> Rules;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGNativeWorldWithdrawalRule> WorldWithdrawalRules;
 
     /** Returns the exact policy and source ownership; keep the lease while using it. */
     static UOGNativeTurnPolicy* ResolveOwnedSource(const TSoftObjectPtr<UOGNativeTurnPolicy>& Explicit,
@@ -112,12 +131,22 @@ private:
     int64 ObservedSequence = -1;
     TWeakObjectPtr<AController> ObservedController;
     TWeakObjectPtr<AAIController> ApproachController;
+    TWeakObjectPtr<AActor> ApproachDestination;
+    uint32 ApproachRequestId=0;
+    float ApproachAcceptanceRadius=0;
+    bool bApproachAllowsPartialPath=false;
     void StopAbilityApproach();
+    bool MoveAbilityApproach(AAIController& Controller,AActor& Destination,float AcceptanceRadius,bool AllowPartialPath);
     friend struct FOGNativeCombatExecutionTestAccess;
     bool ObserveHumanControl();
     bool IsTurnDecisionBlocked(const FOGTurnBattle& Battle) const;
+    friend class UOGGameCoreSubsystem;
+    bool BuildWorldWithdrawalDecision(const FOGTurnBattle&,FName Phase,
+        const FOGNativeWorldWithdrawalRule*& Out,FString& Error) const;
+    bool StepWorldWithdrawal(FName Phase,bool& Handled,FString& Error);
     bool bSubmitting = false;
     bool bAutoBindingEnabled = true;
     bool ReadCanonicalPhase(const FOGCombatUnitState& Unit, FName& OutPhase, FString& Error) const;
+    void HandleBattleCommitted(const FOGTurnBattleState& State,const FOGEntityId& Receipt);
     void HandleRuntimeReleasing();
 };

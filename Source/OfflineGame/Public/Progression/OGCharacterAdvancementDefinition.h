@@ -27,6 +27,24 @@ struct OFFLINEGAME_API FOGAdvancementFactorRequirement
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumCompletenessBps=-1;
 };
 
+/** An actual donor/constituent identified by the accepted source receipt.
+ * Paths address that immutable payload, never free command-provided facts. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGAdvancementFactorSource
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString OwnerPath;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString InstancePath;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId FactorId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId SubstanceId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName RelationKind;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumPurityBps=-1;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumMaturityBps=-1;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumCompletenessBps=-1;
+    /** Uses canonical source facts and factor_source_owner / factor_source_instance bindings. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString EligibilityJson;
+};
+
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGAdvancementClassRequirement
 {
@@ -55,7 +73,7 @@ enum class EOGCharacterAdvancementOperation : uint8
 {
     Skill, Factor, Class, GrandAppointment, GrandVacancy, RankDevelopment,
     RankBreakthrough, EffectiveRank, RestoreEffectiveRank, Route, Form,
-    Reinforcement, Transcendence, WorldFantasm, PersonalWorld, Constitution, Recovery
+    Reinforcement, Transcendence, WorldFantasm, PersonalWorld, Constitution, Recovery, SkillInvention
 };
 
 /** Operands are installed content. Runtime commands select the actual subject,
@@ -81,6 +99,9 @@ struct OFFLINEGAME_API FOGCharacterAdvancementOperation
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> NativeResources;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName NativeRole;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bSelectForKit=false;
+    /** A learned integration may be selected independently of acquiring it.
+     * Content can retain a compulsory or otherwise fixed native expression. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowOwnerSelection=true;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId ReplacesSkillId;
 
     /** Factor substance is independently identified. Equivalent re-acquisition
@@ -88,6 +109,7 @@ struct OFFLINEGAME_API FOGCharacterAdvancementOperation
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId SubstanceId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName InputSelection;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContentId> ParentFactors;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGAdvancementFactorSource> SourceFactors;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName LineageRelation=TEXT("synthesis");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 ResultPurityBps=-1;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 ResultMaturityBps=-1;

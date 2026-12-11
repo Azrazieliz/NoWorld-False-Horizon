@@ -1,6 +1,9 @@
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Misc/SecureHash.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 FString FOGTurnBattle::NativePassiveKey(const FOGEntityId& Owner,const FOGContentId& Id)
 { return Owner.ToString()+TEXT("|")+Id.ToString(); }
@@ -104,6 +107,22 @@ bool FOGTurnBattle::EvaluateNativePassiveCondition(const FOGCombatTriggerBinding
         return AtMost ? Order<=0 : Order>=0;
     }
     if (!Owner) return false;
+    const bool ReceiptAtLeast=C.Predicate==TEXT("event_magnitude_at_least") || C.Predicate==TEXT("event_magnitude_at_least_owner_max_hp_bps");
+    const bool ReceiptAtMost=C.Predicate==TEXT("event_magnitude_at_most") || C.Predicate==TEXT("event_magnitude_at_most_owner_max_hp_bps");
+    if (ReceiptAtLeast || ReceiptAtMost)
+    {
+        const auto* Event=Log.GetEvents().FindByPredicate([&](const auto& Entry){return Entry.Sequence==E.SourceSequence;});
+        EOGNativeReactionMagnitude Kind; FOGLargeNumber Actual; FString Error; int32 Order=0;
+        const bool Relative=C.Predicate==TEXT("event_magnitude_at_least_owner_max_hp_bps") ||
+            C.Predicate==TEXT("event_magnitude_at_most_owner_max_hp_bps");
+        if (!Event || Event->SourceUnitId!=E.SourceUnitId || Event->TargetUnitId!=E.TargetUnitId || Event->SkillId!=E.SkillId ||
+            C.IntegerOperand<0 || !OGNativeReactionEvidence::FromName(C.NameOperand,Kind) ||
+            !OGNativeReactionEvidence::Read(*Event,E.EventType,Kind,Actual,Error) ||
+            (Relative && Owner->Stats.MaxHp.GetSign()<=0) ||
+            !FOGLargeNumber::TryCompareIntegerScaled(Actual,Relative?10000:1,
+                Relative?Owner->Stats.MaxHp:FOGLargeNumber::FromInt64(1),C.IntegerOperand,Order)) return C.bInvert;
+        return ReceiptAtMost?Order<=0:Order>=0;
+    }
     const auto* Source=FindUnit(E.SourceUnitId); const auto* Target=FindUnit(E.TargetUnitId);
     if (C.Predicate==TEXT("owner_is_source")) return E.SourceUnitId==B.OwnerUnitId;
     if (C.Predicate==TEXT("owner_is_target")) return E.TargetUnitId==B.OwnerUnitId;
@@ -111,6 +130,20 @@ bool FOGTurnBattle::EvaluateNativePassiveCondition(const FOGCombatTriggerBinding
     if (C.Predicate==TEXT("target_is_enemy")) return Target && Target->TeamIndex!=Owner->TeamIndex;
     if (C.Predicate==TEXT("source_is_ally")) return Source && Source->TeamIndex==Owner->TeamIndex;
     if (C.Predicate==TEXT("target_is_ally")) return Target && Target->TeamIndex==Owner->TeamIndex;
+    if (C.Predicate==TEXT("rule_owner_is_owner") || C.Predicate==TEXT("redirect_recipient_is_owner") ||
+        C.Predicate==TEXT("rule_effect_is") || C.Predicate==TEXT("rule_budget_is"))
+    {
+        const auto* Event=Log.GetEvents().FindByPredicate([&](const auto& Entry)
+        { return Entry.Sequence==E.SourceSequence && Entry.Type==EOGCombatLogEventType::RuleResolved; });
+        TSharedPtr<FJsonObject> Data; FString Actual;
+        const TCHAR* Field=C.Predicate==TEXT("rule_owner_is_owner")?TEXT("rule_owner"):
+            C.Predicate==TEXT("redirect_recipient_is_owner")?TEXT("redirect_recipient"):
+            C.Predicate==TEXT("rule_effect_is")?TEXT("rule_effect"):TEXT("rule_budget");
+        if (!Event || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event->PayloadJson),Data) ||
+            !Data || !Data->TryGetStringField(Field,Actual)) return C.bInvert;
+        const bool OwnerOperand=C.Predicate==TEXT("rule_owner_is_owner") || C.Predicate==TEXT("redirect_recipient_is_owner");
+        return Actual==(OwnerOperand?B.OwnerUnitId.ToString():C.ContentOperand.ToString());
+    }
     if (C.Predicate==TEXT("owner_resource_at_least") || C.Predicate==TEXT("owner_resource_at_most"))
     {
         const auto* Meter=Owner->BattleResources.FindByPredicate([&](const auto& R){return R.ResourceId==C.ContentOperand;});
@@ -181,6 +214,19 @@ bool FOGTurnBattle::SelectNativeReactionTarget(const FOGQueuedTriggeredAction& Q
         Action.TargetUnitIds.Add(Q.OwnerUnitId);
     else if (Selection==EOGNativeReactionTarget::EventSource) Action.TargetUnitIds.Add(Q.EventSourceUnitId);
     else if (Selection==EOGNativeReactionTarget::EventTarget) Action.TargetUnitIds.Add(Q.EventTargetUnitId);
+    else if (Selection==EOGNativeReactionTarget::RedirectRecipient)
+    {
+        const auto* Event=Log.GetEvents().FindByPredicate([&](const auto& Entry)
+        { return Entry.Sequence==Q.SourceSequence && Entry.Type==EOGCombatLogEventType::RuleResolved; });
+        TSharedPtr<FJsonObject> Data; FString Id; FGuid Guid;
+        if (Q.EventType!=TEXT("OnDamageRedirected") || !Event ||
+            Event->SourceUnitId!=Q.EventSourceUnitId || Event->TargetUnitId!=Q.EventTargetUnitId || Event->SkillId!=Q.EventSkillId ||
+            !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event->PayloadJson),Data) || !Data ||
+            !Data->TryGetStringField(TEXT("redirect_recipient"),Id) || !FGuid::ParseExact(Id,EGuidFormats::DigitsWithHyphensLower,Guid) ||
+            !Guid.IsValid() || FOGEntityId(Guid).ToString()!=Id)
+        { AuthorityFailed=true; Error=TEXT("The reaction lost the actual recipient retained by its damage-sharing event."); return false; }
+        Action.TargetUnitIds.Add(FOGEntityId(Guid));
+    }
     else
     {
         const bool Allies=Selection==EOGNativeReactionTarget::LowestHealthAlly;

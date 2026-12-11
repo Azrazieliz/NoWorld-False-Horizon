@@ -4,6 +4,8 @@
 #include "Gacha/OGApprovedGachaBannerCatalog.h"
 #include "OGSharedGachaBannerDefinition.generated.h"
 
+class IOGWorldStore;
+
 /** Reusable acquisition definition; ownership/payment/pity remain in the existing Gacha service. */
 UCLASS(BlueprintType)
 class OFFLINEGAME_API UOGSharedGachaBannerDefinition : public UOGReusableDefinition
@@ -32,7 +34,12 @@ public:
     static bool AcquireDrawSource(const FOGGachaBannerDefinition& Banner,int64 Tick,
         FOGOptionalPackageHost* Host,TUniquePtr<FOGDefinitionConsumerLease>& Out,FString& Error);
 private:
+    friend class FOGGachaService;
+    /** Acquisition inside a canonical strategic action retains the published
+     * package closure in that same transaction; it never mutates residency. */
+    static bool CollectForAction(IOGWorldStore& Store,int64 Tick,TArray<FOGGachaBannerDefinition>& Out,FString& Error,
+        FOGOptionalPackageHost* Host,TMap<FOGContentId,TUniquePtr<FOGDefinitionConsumerLease>>& Sources);
     static bool CollectWithSources(int64 Tick,TArray<FOGGachaBannerDefinition>& Out,FString& Error,
         int64* NextBoundary,FOGOptionalPackageHost* Host,
-        TMap<FOGContentId,TUniquePtr<FOGDefinitionConsumerLease>>* ActiveSources);
+        TMap<FOGContentId,TUniquePtr<FOGDefinitionConsumerLease>>* ActiveSources,bool bActionTransaction=false);
 };

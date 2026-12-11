@@ -171,6 +171,7 @@ bool FOGDomainPowerExecution::ReadForEntity(IOGWorldStore& Store,const FOGEntity
                 RuleSources.Add(MakeShared<FJsonValueObject>(RuleProvenance));
                 FOGNativeContextualRule Rule;
                 Rule.SourceCoreId=Grant.Core; Rule.SourcePowerId=Grant.Definition->DefinitionId;
+                Rule.SourceUnitId=Grant.Controller;
                 Rule.Definition=Effect->Specification;
                 const FString Key=Entity.ToString()+TEXT("|domain_rule|")+Grant.Core.ToString()+TEXT("|")+
                     Rule.SourcePowerId.ToString()+TEXT("|")+Ref.Id.ToString();

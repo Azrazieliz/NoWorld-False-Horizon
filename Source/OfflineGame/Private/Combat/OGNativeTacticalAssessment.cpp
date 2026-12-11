@@ -49,6 +49,7 @@ int32 FOGNativeTacticalAssessment::Compare(const FOGNativeTacticalAssessment& A,
     int32 Order=CompareCount(A.AlliesSavedFromObservedThreat,B.AlliesSavedFromObservedThreat);
     if (Order) return Order;
     Order=CompareCount(A.RevivedAllies,B.RevivedAllies); if (Order) return Order;
+    Order=FOGNativeTacticalFraction::Compare(B.FriendlyDamageRisk,A.FriendlyDamageRisk); if (Order) return Order;
     if (Preset!=EOGPlayerTurnPreset::Recovery)
     { Order=CompareCount(A.CurrentlyLethalTargets,B.CurrentlyLethalTargets); if (Order) return Order; }
     const auto Recovery=[&]()
@@ -111,6 +112,13 @@ bool FOGTurnBattle::AssessNativeTacticalDefinition(const FOGResolvedCombatAction
     for (const auto& Id:Action.TargetUnitIds)
     {
         const auto* Target=FindUnit(Id); if (!Target) return false;
+        const auto HasSurvival=[](const FOGNativeEffectDefinition& D)
+        { return D.Rules.ContainsByPredicate([](const auto& Rule)
+            { return Rule.Response==EOGNativeRuleResponse::PreserveNominalHp || Rule.Response==EOGNativeRuleResponse::RedirectDamage; }); };
+        for (const auto& Effect:Target->NativeEffects)
+            if (const auto* D=NativeEffectDefinitions.Find(Effect.EffectId); D && HasSurvival(*D)) Out.bHasUnresolvedMechanics=true;
+        if (const auto* Rules=DomainRuleProjections.Find(Id))
+            for (const auto& Rule:*Rules) if (HasSurvival(Rule.Definition)) Out.bHasUnresolvedMechanics=true;
         FOGLargeNumber LowerDamage,UpperDamage,Healing,Protection;
         for (const auto& Packet:Definition->Packets)
         {
@@ -130,7 +138,7 @@ bool FOGTurnBattle::AssessNativeTacticalDefinition(const FOGResolvedCombatAction
                 if (Family->ModifyIncomingDamage) Out.bHasUnresolvedMechanics=true;
             }
             FOGLargeNumber Amount;
-            if (!ResolveNativePacketMagnitude(Packet,Attacker,Source,*Target,Defender,TargetRates,Amount,Error)) return false;
+            if (!ResolveNativePacketMagnitude(Packet,Attacker,Source,*Target,Defender,TargetRates,Amount,Error,Action.SkillId)) return false;
             if (Packet.Effect==EOGNativeAbilityEffect::Healing)
             {
                 for (const auto* Family:FOGNativeCombatMechanisms::ActiveAuthorities(State.Units))
@@ -171,6 +179,29 @@ bool FOGTurnBattle::AssessNativeTacticalDefinition(const FOGResolvedCombatAction
                     !ResolveNativeDamageRules(*Source,*Target,Action.SkillId,Request.DamageType,Packet.RulePriority,
                         OneRepeat,AfterRules,BecomesHealing,RuleInstance,Error)) return false;
                 if (RuleInstance.IsValid()) Out.bHasUnresolvedMechanics=true;
+                if (!BecomesHealing)
+                {
+                    FNativeDamageRedirect Redirect;
+                    if (!ResolveNativeDamageRedirection(*Source,*Target,Action.SkillId,Request.DamageType,Packet.RulePriority,
+                        AfterRules,EOGNativeDamageSplitStage::BeforeBarriers,false,Redirect,Error)) return false;
+                    if (Redirect.RecipientId.IsValid())
+                    {
+                        Out.bHasUnresolvedMechanics=true; AfterRules=Redirect.Retained;
+                        if (Upper)
+                        {
+                            const auto* Recipient=FindUnit(Redirect.RecipientId);
+                            FOGLargeNumber Repeated;
+                            if (!Recipient || !FOGLargeNumber::TryMultiplyByInt64Exact(Redirect.Shared,Packet.Repeats,Repeated)) return false;
+                            if (Recipient->TeamIndex==Source->TeamIndex)
+                            { if (!Out.FriendlyDamageRisk.Consider(Repeated,Recipient->Stats.MaxHp)) return false; }
+                            else
+                            {
+                                if (!Out.UsefulDamage.Consider(Minimum(Repeated,Recipient->CurrentHp),Recipient->CurrentHp)) return false;
+                                Useful.Add(Recipient->UnitEntityId);
+                            }
+                        }
+                    }
+                }
                 return FOGLargeNumber::TryMultiplyByInt64Exact(AfterRules,Packet.Repeats,Result);
             };
             FOGLargeNumber Lower,Upper; bool LowerHeals=false,UpperHeals=false;
@@ -200,6 +231,7 @@ bool FOGTurnBattle::AssessNativeTacticalDefinition(const FOGResolvedCombatAction
         }
         else
         {
+            if (!Out.FriendlyDamageRisk.Consider(UpperDamage,Target->Stats.MaxHp)) return false;
             FOGLargeNumber Missing;
             if (!FOGLargeNumber::TrySubtract(Target->Stats.MaxHp,Target->CurrentHp,Missing) || Missing.GetSign()<0) return false;
             const auto Restored=Minimum(Healing,Missing);
@@ -238,13 +270,10 @@ bool FOGTurnBattle::AssessNativeTacticalDefinition(const FOGResolvedCombatAction
                 if (D->Mechanic==EOGNativeEffectMechanic::Barrier && Ally &&
                     (!HasNativeEffect(Id,Op.Id) || D->bRefillBarrierOnRefresh || D->Stacking==EOGNativeEffectStacking::Independent))
                 {
-                    const auto Stats=GetNativeEffectiveStats(Source->UnitEntityId);
-                    auto Value=D->FlatMagnitude;
-                    Value=FOGLargeNumber::Add(Value,FOGLargeNumber::ScaleByBasisPoints(Stats.Attack,D->AttackScalingBps));
-                    Value=FOGLargeNumber::Add(Value,FOGLargeNumber::ScaleByBasisPoints(Stats.Defense,D->DefenseScalingBps));
-                    Value=FOGLargeNumber::Add(Value,FOGLargeNumber::ScaleByBasisPoints(Stats.MaxHp,D->MaxHpScalingBps));
-                    FOGLargeNumber Granted;
-                    if (!FOGLargeNumber::TryMultiplyByInt64Exact(Value,Op.Stacks,Granted) || !Out.UsefulProtection.Consider(Granted,Target->Stats.MaxHp)) return false;
+                    FOGLargeNumber Value,Granted;
+                    if (!ResolveNativeEffectMagnitude(*D,Action,Value,Error) ||
+                        !FOGLargeNumber::TryMultiplyByInt64Exact(Value,Op.Stacks,Granted) ||
+                        !Out.UsefulProtection.Consider(Granted,Target->Stats.MaxHp)) return false;
                 }
             }
             else if (Op.Operation==EOGNativeEffectOperation::DispelEffect || Op.Operation==EOGNativeEffectOperation::DispelFamily)

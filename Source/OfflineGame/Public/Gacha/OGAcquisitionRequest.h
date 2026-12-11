@@ -11,7 +11,9 @@ public:
     static FOGEntityId Identity(const FOGContentId& Banner,const FOGEntityId& Ruler,int64 Seed,int32 Count,
         const FString& Confirmation,const FOGContentId& Ticket,const FOGContentId& Designation);
     static bool Read(IOGWorldStore& Store,const FOGEntityId& Request,const FOGEntityId& Ruler,
-        bool& Found,TArray<FOGGachaPullResult>& Out,FString& Error);
+        bool& Found,TArray<FOGGachaPullResult>& Out,FString& Error,
+        const FOGContentId& ExecutionRule=FOGContentId(),const FOGEntityId& SourceEvent=FOGEntityId());
     static bool Commit(IOGWorldStore& Store,const FOGEntityId& Request,const FOGEntityId& Ruler,
-        const FOGContentId& Banner,int64 Tick,const TArray<FOGGachaPullResult>& Results,FString& Error);
+        const FOGContentId& Banner,int64 Tick,const TArray<FOGGachaPullResult>& Results,FString& Error,
+        const FOGContentId& ExecutionRule=FOGContentId(),const FOGEntityId& SourceEvent=FOGEntityId());
 };

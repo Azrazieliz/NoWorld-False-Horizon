@@ -140,6 +140,27 @@ bool FOGTurnBattle::BindWorldTransitionTurnSlots(FString& Error)
     }
     for (const auto& Assignment:Assignments)
         State.Units[Assignment.Key].OccupiedLaneIndex=Assignment.Value;
+    // World party reserves become eligible for their authored Turn lanes.
+    // Keep occupied slots, and use the same timed entry and native passives as
+    // ordinary succession instead of resetting vitality or action value.
+    for (const auto& Team:State.Teams)
+    {
+        TArray<int32> Lanes;
+        for (const auto& Lane:Team.Lanes) Lanes.Add(Lane.LaneIndex);
+        Lanes.Sort();
+        for (const int32 Index:Lanes)
+        {
+            if (IsBattlefieldLaneOccupied(Team.TeamIndex,Index)) continue;
+            const auto* Lane=Team.Lanes.FindByPredicate([&](const auto& L){return L.LaneIndex==Index;});
+            for (const auto& Id:Lane->OrderedUnitIds)
+            {
+                auto* Reserve=FindMutableUnit(Id);
+                if (!Reserve || !Reserve->IsAlive() || Reserve->Presence!=EOGCombatPresence::Reserve) continue;
+                if (!PromoteIntoLane(*Reserve,Index,TEXT("world_phase_entry"),Error)) return false;
+                break;
+            }
+        }
+    }
     return true;
 }
 bool FOGTurnBattle::SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString& Error)
@@ -181,6 +202,13 @@ bool FOGTurnBattle::SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString
         for (const auto& Pair:WorldAbilityReadyAt) if (Pair.Value>State.WorldElapsedMilliseconds)
         { Error=TEXT("Finish active World cooldowns before changing combat mode."); return false; }
     if (State.ExecutionMode==Mode) return true;
+    LastNativeReactions.Reset();
+    if (Mode==EOGCombatExecutionMode::Turn)
+    {
+        TArray<FOGEntityId> Requests; State.WorldWithdrawalRequests.GetKeys(Requests);
+        Requests.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+        for (const auto& Id:Requests) if (!CancelWorldWithdrawalMutating(Id,Error)) return false;
+    }
     const auto Previous=State.ExecutionMode; State.ExecutionMode=Mode;
     if (Mode==EOGCombatExecutionMode::World && !State.WorldPartyMembers.IsEmpty())
     {
@@ -189,7 +217,7 @@ bool FOGTurnBattle::SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString
                 Member->Presence=Id==State.WorldPartyControlledId?EOGCombatPresence::Active:EOGCombatPresence::Reserve;
         if (!ResolveWorldPartyDefeatFallback(Error)) { State.ExecutionMode=Previous; return false; }
     }
-    if (Mode==EOGCombatExecutionMode::Turn && (!ValidateInitialState(Error) || !BindWorldTransitionTurnSlots(Error)))
+    if (Mode==EOGCombatExecutionMode::Turn && (!BindWorldTransitionTurnSlots(Error) || !ValidateInitialState(Error,true)))
     { State.ExecutionMode=Previous; return false; }
     for (auto& Unit:State.Units) for (auto& I:Unit.NativeEffects)
     {
@@ -201,8 +229,13 @@ bool FOGTurnBattle::SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString
         I.NextWorldTickMilliseconds=Interval>0?State.WorldElapsedMilliseconds+Interval:-1;
     }
     if (!TryAdvanceNativeAbilityRevision()) { Error=TEXT("Native ability revision exhausted."); return false; }
+    if (Mode==EOGCombatExecutionMode::Turn)
+    {
+        FlushTriggerRuntimeQueueToBattleQueue();
+        if (!ResolveNativeReactions(Error) || !ResolvePendingReplacementsMutating(Error) || !ResolveNativeReactions(Error)) return false;
+    }
     NativePhaseStartSequence=Log.GetNextSequence();
-    LastNativeReactions.Reset(); return true;
+    return true;
 }
 bool FOGTurnBattle::CanBeginWorldAbility(const FOGResolvedCombatAction& Root,FString& Error) const
 {

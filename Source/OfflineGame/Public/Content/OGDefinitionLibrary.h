@@ -160,6 +160,8 @@ private:
     friend class FOGCharacterConstitutionQuery;
     friend class FOGStrategicRuleExecution;
     friend class FOGHigherOrderProgressionService;
+    friend class FOGGachaService;
+    friend class FOGInstalledGachaBannerLibrary;
     friend class FOGDefinitionConsumerLease;
     bool RetainDefinitionClosure(const TArray<FString>& Roots,FOGDefinitionConsumerLease& Consumer,FString& Error);
     bool RetainDefinitionKeys(const TArray<FString>& Keys,FString& Error);

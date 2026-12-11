@@ -3,6 +3,7 @@
 #include "Characters/OGCharacterSourceDefinition.h"
 #include "World/OGHeroicPatternDefinition.h"
 #include "UI/OGGate12CharacterVisualCatalog.h"
+#include "Persistence/OGWorldStore.h"
 
 namespace
 {
@@ -84,7 +85,7 @@ bool FOGInstalledGachaBannerLibrary::Collect(int64 Tick, TArray<FOGGachaBannerDe
 }
 bool FOGInstalledGachaBannerLibrary::CollectWithSources(int64 Tick,TArray<FOGGachaBannerDefinition>& Out,
     FString& Error,int64* OutNextBoundaryWorldTick,FOGOptionalPackageHost* Host,
-    TMap<FOGContentId,TUniquePtr<FOGDefinitionConsumerLease>>* ActiveSources)
+    TMap<FOGContentId,TUniquePtr<FOGDefinitionConsumerLease>>* ActiveSources,bool bActionTransaction)
 {
     if (OutNextBoundaryWorldTick) *OutNextBoundaryWorldTick = -1;
     Out.Reset(); Error.Reset();
@@ -99,9 +100,11 @@ bool FOGInstalledGachaBannerLibrary::CollectWithSources(int64 Tick,TArray<FOGGac
         for (auto* Asset:Shared)
         {
             FString SourceError;
-            auto Source=Library->AcquireAssetConsumer(Asset,Host,SourceError);
-            if (!Source) continue; // An unavailable package is not a visible schedule or competing authority.
             const auto* Definition=CastChecked<UOGSharedGachaBannerDefinition>(Asset);
+            auto Source=bActionTransaction?
+                Library->AcquireConsumerInternal(TEXT("gacha"),Definition->DefinitionId,Asset,Host,SourceError,false,true):
+                Library->AcquireAssetConsumer(Asset,Host,SourceError);
+            if (!Source) continue; // An unavailable package is not a visible schedule or competing authority.
             if (!Definition->ValidateDefinition(Error)) return false;
             Schedules.Add(Definition->Schedule);
             if (IsScheduleActive(Definition->Schedule,Tick))
@@ -132,6 +135,14 @@ bool FOGInstalledGachaBannerLibrary::CollectWithSources(int64 Tick,TArray<FOGGac
     }
     if (ActiveSources) *ActiveSources=MoveTemp(LiveSources);
     return true;
+}
+bool FOGInstalledGachaBannerLibrary::CollectForAction(IOGWorldStore& Store,int64 Tick,
+    TArray<FOGGachaBannerDefinition>& Out,FString& Error,FOGOptionalPackageHost* Host,
+    TMap<FOGContentId,TUniquePtr<FOGDefinitionConsumerLease>>& Sources)
+{
+    if (!Store.IsWriteTransactionActive())
+    { Error=TEXT("Authored acquisition source selection requires its owning gameplay transaction."); return false; }
+    return CollectWithSources(Tick,Out,Error,nullptr,Host,&Sources,true);
 }
 bool FOGInstalledGachaBannerLibrary::FilterSchedules(const TArray<FOGInstalledScheduledGachaBanner>& Schedules,
     int64 Tick,TArray<FOGGachaBannerDefinition>& Out,FString& Error)

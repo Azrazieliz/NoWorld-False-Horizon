@@ -66,6 +66,8 @@ struct OFFLINEGAME_API FOGNativeCombatEventProvenance
  * here, but World Mode actors and Ruler Mode widgets must not become sources of
  * authoritative state.
  */
+class UOGNativeTurnAgentComponent;
+
 UCLASS()
 class OFFLINEGAME_API UOGGameCoreSubsystem : public UGameInstanceSubsystem
 {
@@ -214,6 +216,8 @@ public:
     bool RequestOwnedWorldWithdrawal(const FOGContentId& RuleId,FString& Error);
     UFUNCTION(BlueprintCallable,Category="OfflineGame|Combat|World")
     bool CancelOwnedWorldWithdrawal(FString& Error);
+    bool RequestNativeWorldWithdrawal(UOGNativeTurnAgentComponent& Agent,FName PolicyRule,FString& Error);
+    bool CancelNativeWorldWithdrawal(UOGNativeTurnAgentComponent& Agent,FString& Error);
     const FOGNativeBattleOutcome& GetLastNativeBattleOutcome() const { return LastNativeBattleOutcome; }
     FOGEntityId GetLastNativeBattleReceipt() const { return LastNativeBattleReceipt; }
     bool IsNativeOpeningPresentationCurrent() const { return LastNativeOpeningReceipt.IsValid() && LastNativeOpeningReceipt==LastNativeBattleReceipt; }
@@ -374,6 +378,7 @@ private:
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> ActiveEncounterDefinitionConsumers;
     FOGCombatSourceCapabilityResolver MakeCanonicalCombatCapabilityResolver();
     FOGCombatSkillAuthorityResolver MakeCanonicalCombatSkillResolver();
+    FOGCombatCanonicalConditionResolver MakeCanonicalCombatConditionResolver();
     FOGCombatCanonicalOperationExecutor MakeCanonicalCombatOperationExecutor();
     bool AttachCanonicalCombatEvidence(const FOGTurnBattle& Candidate,int64 FirstSequence,FOGWorldEvent& Event,FString& Error) const;
     bool ValidateCanonicalEncounterParticipants(const FOGTurnBattleState& State,
@@ -434,6 +439,8 @@ private:
     bool TickWorldCombat(float DeltaSeconds);
     bool AdvanceWorldWithdrawals(FString& Error);
     bool CommitWorldPartyPresenceTransfer(const FOGTurnBattleState& Before,
+        const FOGTurnBattleState& After,FString& Error);
+    bool CommitWorldCombatDeparturePresence(const FOGTurnBattleState& Before,
         const FOGTurnBattleState& After,FString& Error);
     FString LastWorldCombatClockError;
     TSharedPtr<FOGWorldStoreCommittedEvents> ObservedWorldEventFeed;

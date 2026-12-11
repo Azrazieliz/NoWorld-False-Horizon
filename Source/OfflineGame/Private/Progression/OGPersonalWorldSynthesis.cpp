@@ -1,6 +1,7 @@
 #include "Progression/OGPersonalWorldSynthesis.h"
 #include "Progression/OGHigherOrderProgressionService.h"
 #include "Progression/OGWorldFantasmExpressionDefinition.h"
+#include "Progression/OGFactorService.h"
 #include "OGCharacterAdvancementInternal.h"
 #include "World/OGSharedWorldStateService.h"
 
@@ -72,6 +73,20 @@ bool BuildPersonalFacts(IOGWorldStore& Store,const FOGEntityId& Subject,int64 Ti
         Value->SetStringField(TEXT("instance_id"),Factor.FactorInstanceId.ToString()); Value->SetStringField(TEXT("factor_id"),Factor.FactorId.ToString());
         Value->SetNumberField(TEXT("purity_bps"),Factor.PurityBps); Value->SetNumberField(TEXT("maturity_bps"),Factor.MaturityBps);
         Value->SetNumberField(TEXT("completeness_bps"),Factor.CompletenessBps); Value->SetNumberField(TEXT("expression_bps"),Factor.ExpressionWeightBps);
+        TArray<FOGFactorCausalContribution> Lineage;
+        if (!FOGFactorService(Store).ReadCausalLineage(Factor.FactorInstanceId,Tick,Lineage,Error)) return false;
+        TArray<TSharedPtr<FJsonValue>> Contributions;
+        for (const auto& Parent:Lineage)
+        {
+            auto Entry=MakeShared<FJsonObject>(); Entry->SetStringField(TEXT("instance_id"),Parent.ParentFactorInstanceId.ToString());
+            Entry->SetStringField(TEXT("owner_id"),Parent.ParentOwnerEntityId.ToString()); Entry->SetStringField(TEXT("factor_id"),Parent.ParentFactorId.ToString());
+            Entry->SetStringField(TEXT("relation"),Parent.RelationKind.ToString()); Entry->SetBoolField(TEXT("ancestral"),Parent.bAncestral);
+            Entry->SetBoolField(TEXT("committed_observation"),Parent.bHasCommittedObservation); PutInteger(Entry,TEXT("integration_world_tick"),Parent.IntegrationWorldTick);
+            if (Parent.ReceiptId.IsValid()) Entry->SetStringField(TEXT("receipt_id"),Parent.ReceiptId.ToString());
+            if (Parent.SourceEventId.IsValid()) Entry->SetStringField(TEXT("source_event_id"),Parent.SourceEventId.ToString());
+            Contributions.Add(MakeShared<FJsonValueObject>(Entry));
+        }
+        Value->SetArrayField(TEXT("causal_lineage"),Contributions);
         FactorValues->SetObjectField(Factor.FactorInstanceId.ToString(),Value); FactorIds.Add(MakeShared<FJsonValueString>(Factor.FactorId.ToString()));
     }
     Self->SetObjectField(TEXT("factor_instances"),FactorValues); Self->SetArrayField(TEXT("factors"),FactorIds);

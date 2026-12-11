@@ -5,6 +5,7 @@
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "JsonObjectConverter.h"
 
 namespace
 {
@@ -19,6 +20,21 @@ bool ReadInteger(const FJsonObject& Object, const TCHAR* Field, int32 Minimum, i
         return false;
     Out = static_cast<int32>(Number);
     return true;
+}
+
+bool DecodeCondition(const FJsonObject& Parent,const TCHAR* Field,FOGNativeMechanicalCondition& Out)
+{
+    const TSharedPtr<FJsonObject>* Object=nullptr; FString Error;
+    return Parent.TryGetObjectField(Field,Object) && Object && Object->IsValid() &&
+        FJsonObjectConverter::JsonObjectToUStruct(Object->ToSharedRef(),FOGNativeMechanicalCondition::StaticStruct(),&Out,0,0) &&
+        Out.Validate(Error);
+}
+TSharedPtr<FJsonValue> EncodeCondition(const FOGNativeMechanicalCondition& Condition)
+{
+    auto Object=MakeShared<FJsonObject>();
+    if (!FJsonObjectConverter::UStructToJsonObject(FOGNativeMechanicalCondition::StaticStruct(),&Condition,Object,0,0))
+        return MakeShared<FJsonValueNull>();
+    return MakeShared<FJsonValueObject>(Object);
 }
 
 bool DecodeRules(const FJsonObject& Object, const TCHAR* Field, bool bLegacy, TArray<FOGPlayerTurnRule>& Out)
@@ -46,6 +62,30 @@ bool DecodeRules(const FJsonObject& Object, const TCHAR* Field, bool bLegacy, TA
                 return false;
             Rule.Focus = static_cast<EOGPlayerTurnFocus>(Focus);
         }
+        if ((*RuleObject)->HasField(TEXT("condition")) && !DecodeCondition(**RuleObject,TEXT("condition"),Rule.Condition)) return false;
+        if ((*RuleObject)->HasField(TEXT("group_conditions")))
+        {
+            const TArray<TSharedPtr<FJsonValue>>* Groups=nullptr;
+            if (!(*RuleObject)->TryGetArrayField(TEXT("group_conditions"),Groups)) return false;
+            for (const auto& Value:*Groups)
+            {
+                const auto Group=Value->AsObject(); FOGPlayerTurnGroupCondition Parsed; int32 Relation=0,Participants=0;
+                if (!Group || !ReadInteger(*Group,TEXT("relation"),0,static_cast<int32>(EOGPlayerTurnFocus::DefeatedAlly),Relation) ||
+                    !ReadInteger(*Group,TEXT("participants"),0,static_cast<int32>(EOGPlayerTurnParticipantSet::AllPresent),Participants) ||
+                    !ReadInteger(*Group,TEXT("minimum"),0,MAX_int32,Parsed.Minimum) ||
+                    !ReadInteger(*Group,TEXT("maximum"),-1,MAX_int32,Parsed.Maximum) ||
+                    !DecodeCondition(*Group,TEXT("condition"),Parsed.Condition)) return false;
+                Parsed.Relation=static_cast<EOGPlayerTurnFocus>(Relation); Parsed.Participants=static_cast<EOGPlayerTurnParticipantSet>(Participants);
+                Rule.GroupConditions.Add(MoveTemp(Parsed));
+            }
+        }
+        if ((*RuleObject)->HasField(TEXT("committed_skill")) && !(*RuleObject)->TryGetStringField(TEXT("committed_skill"),Rule.CommittedSkill.Value)) return false;
+        if ((*RuleObject)->HasField(TEXT("minimum_other_ally_commitments")) &&
+            !ReadInteger(**RuleObject,TEXT("minimum_other_ally_commitments"),0,MAX_int32,Rule.MinimumOtherAllyCommitments)) return false;
+        if ((*RuleObject)->HasField(TEXT("maximum_other_ally_commitments")) &&
+            !ReadInteger(**RuleObject,TEXT("maximum_other_ally_commitments"),-1,MAX_int32,Rule.MaximumOtherAllyCommitments)) return false;
+        FString ConditionError;
+        if (!Rule.ValidateConditions(ConditionError)) return false;
         Out.Add(MoveTemp(Rule));
     }
     return true;
@@ -127,6 +167,20 @@ TArray<TSharedPtr<FJsonValue>> EncodeRules(const TArray<FOGPlayerTurnRule>& Rule
         Object->SetNumberField(TEXT("max_own_hp_percent"), Rule.MaximumOwnHpPercent);
         Object->SetNumberField(TEXT("focus"), static_cast<int32>(Rule.Focus));
         Object->SetNumberField(TEXT("max_focus_hp_percent"), Rule.MaximumFocusHpPercent);
+        Object->SetField(TEXT("condition"),EncodeCondition(Rule.Condition));
+        TArray<TSharedPtr<FJsonValue>> Groups;
+        for (const auto& Group:Rule.GroupConditions)
+        {
+            auto Row=MakeShared<FJsonObject>();
+            Row->SetNumberField(TEXT("relation"),static_cast<int32>(Group.Relation));
+            Row->SetNumberField(TEXT("participants"),static_cast<int32>(Group.Participants));
+            Row->SetNumberField(TEXT("minimum"),Group.Minimum); Row->SetNumberField(TEXT("maximum"),Group.Maximum);
+            Row->SetField(TEXT("condition"),EncodeCondition(Group.Condition)); Groups.Add(MakeShared<FJsonValueObject>(Row));
+        }
+        Object->SetArrayField(TEXT("group_conditions"),MoveTemp(Groups));
+        Object->SetStringField(TEXT("committed_skill"),Rule.CommittedSkill.ToString());
+        Object->SetNumberField(TEXT("minimum_other_ally_commitments"),Rule.MinimumOtherAllyCommitments);
+        Object->SetNumberField(TEXT("maximum_other_ally_commitments"),Rule.MaximumOtherAllyCommitments);
         Items.Add(MakeShared<FJsonValueObject>(Object));
     }
     return Items;

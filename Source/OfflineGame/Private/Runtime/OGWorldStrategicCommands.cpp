@@ -20,6 +20,7 @@
 #include "World/OGWorldExplorationService.h"
 #include "Objects/OGObjectActionService.h"
 #include "Progression/OGCharacterAdvancementService.h"
+#include "Progression/OGCharacterSkillSelectionService.h"
 
 namespace
 {
@@ -170,6 +171,38 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
         { if (Error.IsEmpty()) Error = TEXT("This request identity already belongs to a different strategic intent."); return false; }
         Out.ReceiptId = ReceiptId; return true;
     }
+    if (Command.Action==EOGWorldStrategicAction::CharacterSkillSelection)
+    {
+        FOGCharacterSkillSelectionRequest Request; Request.ActorId=Ruler; Request.SubjectId=Command.SubjectId;
+        Request.RequestId=Command.RequestId; const TSharedPtr<FJsonObject>* Selections=nullptr;
+        if (!Payload->TryGetObjectField(TEXT("selections"),Selections))
+        { Error=TEXT("A skill selection command requires the actual learned skill IDs and selected states."); return false; }
+        for (const auto& Pair:(*Selections)->Values)
+        {
+            bool Selected=false;
+            if (!Pair.Value || !Pair.Value->TryGetBool(Selected) || !FOGContentId(Pair.Key).IsValid())
+            { Error=TEXT("Learned skill selections map exact content IDs to boolean states."); return false; }
+            Request.Selections.Add(FOGContentId(Pair.Key),Selected);
+        }
+        return ExecuteGameplayAction([&](int64 Observed,const FOGWorldStrategicEffectExecutor&,FString& Failure)
+        {
+            if (!RequireIndividual(Store,Ruler,Request.SubjectId,Observed,true,Failure)) return false;
+            bool Applied=false;
+            if (!FOGCharacterSkillSelectionService(Store,Host).Execute(Request,Observed,Applied,Failure)) return false;
+            bool Exists=false; FOGWorldEvent Selection;
+            if (!Store.TryReadWorldEvent(Request.RequestId,Exists,Selection,Failure) || !Exists) return false;
+            Out.EntityId=Request.SubjectId; Out.ReceiptId=ReceiptId; Out.StateJson=Selection.PayloadJson;
+            auto Result=MakeShared<FJsonObject>(); Result->SetObjectField(TEXT("intent"),Intent);
+            Result->SetStringField(TEXT("request_fingerprint"),Fingerprint);
+            Result->SetStringField(TEXT("result_entity_id"),Out.EntityId.ToString());
+            Result->SetStringField(TEXT("next_due_world_tick_exact"),TEXT("-1"));
+            Result->SetStringField(TEXT("result_state_json"),Out.StateJson);
+            Result->SetBoolField(TEXT("skill_selection_applied"),Applied);
+            FOGWorldEvent Event; Event.EventId=ReceiptId; Event.EventType=TEXT("world.strategic_command_applied");
+            Event.PrimaryEntity=Ruler; Event.WorldTick=Observed; Event.RelatedEntities={Out.EntityId,Request.RequestId};
+            Event.PayloadJson=CommandJson(Result); return Store.AppendWorldEvent(Event,Failure);
+        },Error);
+    }
     if (Command.Action==EOGWorldStrategicAction::CharacterAdvancement)
     {
         FOGCharacterAdvancementRequest Request; Request.ActorId=Ruler; Request.SubjectId=Command.SubjectId;
@@ -184,6 +217,19 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
                 { Error=TEXT("Development selections must identify actual canonical input instances."); return false; }
                 Request.Selections.Add(FName(*Pair.Key),FOGEntityId(Id));
             }
+        if (Payload->HasField(TEXT("skill_inputs")))
+        {
+            if (!Payload->TryGetObjectField(TEXT("skill_inputs"),Inputs))
+            { Error=TEXT("Skill invention inputs must map authored slot names to exact technique or primitive IDs."); return false; }
+            for (const auto& Pair:(*Inputs)->Values)
+            {
+                FString Value;
+                if (Pair.Key.IsEmpty() || !Pair.Value || !Pair.Value->TryGetString(Value) || !FOGContentId(Value).IsValid() ||
+                    Request.SkillInputs.Contains(FName(*Pair.Key)))
+                { Error=TEXT("Skill invention accepts unique authored slots and valid content IDs only."); return false; }
+                Request.SkillInputs.Add(FName(*Pair.Key),FOGContentId(Value));
+            }
+        }
         const bool Ok=ExecuteGameplayAction([&](int64 Observed,const FOGWorldStrategicEffectExecutor& Effects,FString& Failure)
         {
             if (!RequireIndividual(Store,Ruler,Command.SubjectId,Observed,true,Failure)) return false;

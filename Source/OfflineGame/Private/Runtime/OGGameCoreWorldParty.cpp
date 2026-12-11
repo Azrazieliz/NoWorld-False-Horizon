@@ -86,9 +86,8 @@ bool UOGGameCoreSubsystem::CommitWorldPartyPresenceTransfer(const FOGTurnBattleS
     bool Found=false; FOGWorldPresenceRecord Presence;
     if (!WorldStore->TryReadWorldPresence(SourceId,Found,Presence,Error) || !Found)
     { if (Error.IsEmpty()) Error=TEXT("The outgoing party body has no canonical World presence."); return false; }
-    const auto* Receiver=Source->FindComponentByClass<UOGWorldSimulationReceiver>();
     UOGWorldSimulationLocationComponent* Frame=nullptr;
-    if (!Receiver || !Receiver->ResolveUniqueLocationFrame(Presence.LocationId,Frame,Error)) return false;
+    if (!UOGWorldSimulationReceiver::ResolvePhysicalLocationFrame(*Source,Presence.LocationId,Frame,Error)) return false;
     Presence.LocalPosition=Frame->GetComponentTransform().InverseTransformPosition(Source->GetActorLocation());
     Presence.UpdatedWorldTick=GetCanonicalWorldTick();
     if (Presence.LocalPosition.ContainsNaN() || !WorldStore->UpsertWorldPresence(Presence,Error)) return false;
@@ -96,6 +95,35 @@ bool UOGGameCoreSubsystem::CommitWorldPartyPresenceTransfer(const FOGTurnBattleS
     {
         Presence.EntityId=After.WorldPartyControlledId;
         if (!WorldStore->UpsertWorldPresence(Presence,Error)) return false;
+    }
+    return true;
+}
+
+bool UOGGameCoreSubsystem::CommitWorldCombatDeparturePresence(const FOGTurnBattleState& Before,
+    const FOGTurnBattleState& After,FString& Error)
+{
+    if (Before.ExecutionMode!=EOGCombatExecutionMode::World || Before.Status!=EOGTurnBattleStatus::Running) return true;
+    if (!WorldStore || !WorldStore->IsWriteTransactionActive())
+    { Error=TEXT("A physical combat departure requires its canonical action transaction."); return false; }
+    for (const auto& Previous:Before.Units)
+    {
+        // Parked reserves and previously departed/dead rows have no newly
+        // exiting physical position to donate to this transaction.
+        if (!Previous.IsLivingFieldTarget()) continue;
+        const auto* Current=After.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Previous.UnitEntityId;});
+        if (After.Status==EOGTurnBattleStatus::Running && Current && Current->IsAlive() &&
+            Current->Presence!=EOGCombatPresence::Removed) continue;
+        auto* Body=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),Before.BattleId,Previous.UnitEntityId);
+        if (!Body || Body->GetActorLocation().ContainsNaN())
+        { Error=TEXT("An outgoing physical combatant cannot retain its position without the actual bound body."); return false; }
+        bool Found=false; FOGWorldPresenceRecord Presence;
+        if (!WorldStore->TryReadWorldPresence(Previous.UnitEntityId,Found,Presence,Error) || !Found)
+        { if (Error.IsEmpty()) Error=TEXT("An outgoing combatant has no canonical World presence."); return false; }
+        UOGWorldSimulationLocationComponent* Frame=nullptr;
+        if (!UOGWorldSimulationReceiver::ResolvePhysicalLocationFrame(*Body,Presence.LocationId,Frame,Error)) return false;
+        Presence.LocalPosition=Frame->GetComponentTransform().InverseTransformPosition(Body->GetActorLocation());
+        Presence.UpdatedWorldTick=GetCanonicalWorldTick();
+        if (Presence.LocalPosition.ContainsNaN() || !WorldStore->UpsertWorldPresence(Presence,Error)) return false;
     }
     return true;
 }

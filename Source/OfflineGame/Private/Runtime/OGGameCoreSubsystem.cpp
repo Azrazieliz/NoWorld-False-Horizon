@@ -1706,6 +1706,7 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
         GetOptionalPackageHost(),OutError,RulerId)) return false;
     Candidate->BindSourceCapabilities(MakeCanonicalCombatCapabilityResolver());
     Candidate->BindSkillAuthority(MakeCanonicalCombatSkillResolver());
+    Candidate->BindCanonicalConditions(MakeCanonicalCombatConditionResolver());
     Candidate->CanonicalOperations=MakeCanonicalCombatOperationExecutor();
     Candidate->RequireNativeActionExecutors(true);
     if (!FOGNativeCombatMechanisms::BindAuthorities(*Candidate,*WorldStore,RulerId,
@@ -1801,6 +1802,13 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
                 (!D->ValidateDefinition(OutError) || !Candidate->RegisterWorldAbility(D->Specification,OutError,D->DefinitionId))) return false;
         }
     }
+    for (const auto& Pair:EffectiveKits)
+        for (const auto& Derived:Pair.Value.Synthesized)
+        {
+            if (!AdmitSharedNativeEffects(*Candidate,Derived.Ability,OutError) ||
+                !Candidate->RegisterNativeAbility(Derived.Ability,OutError) ||
+                (Derived.bHasWorldAbility && !Candidate->RegisterWorldAbility(Derived.WorldAbility,OutError,Derived.Ability.SkillId))) return false;
+        }
     if (RequestedMode!=EOGCombatExecutionMode::Turn && !Candidate->SetExecutionMode(RequestedMode,OutError)) return false;
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> CandidateConsumers;
     if (!PinEncounterDefinitions(*Candidate,CandidateConsumers,OutError)) return false;

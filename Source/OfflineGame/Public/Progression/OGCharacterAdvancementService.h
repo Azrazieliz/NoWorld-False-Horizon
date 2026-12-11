@@ -12,6 +12,8 @@ struct OFFLINEGAME_API FOGCharacterAdvancementRequest
     FOGContentId DefinitionId;
     /** Exact owned input instances when content requires an explicit selection. */
     TMap<FName,FOGEntityId> Selections;
+    /** A finite installed synthesis grammar determines all executable meaning. */
+    TMap<FName,FOGContentId> SkillInputs;
 };
 
 struct OFFLINEGAME_API FOGCharacterAdvancementQualification
@@ -24,6 +26,7 @@ struct OFFLINEGAME_API FOGCharacterAdvancementQualification
 struct OFFLINEGAME_API FOGNativeLearnedSkillIntegration
 {
     bool bSelected=false;
+    bool bOwnerSelectable=false;
     FName Role;
     FOGDefinitionReference Definition;
     TArray<FOGDefinitionReference> Resources;
@@ -51,8 +54,9 @@ public:
     bool DescribeCanonicalEvent(const FOGEntityId& SourceEvent,int64 Tick,
         TSharedPtr<FJsonObject>& Out,FString& Error) const;
     static bool WatchesEventType(FName EventType,bool& bWatches,FString& Error);
-    /** Native kit consumers use the exact retained skill receipt, not free JSON
-     * or all learned techniques as an automatically equipped active kit. */
+    /** Native kit consumers use the immutable learning receipt and any separate
+     * proven selection. Available unselected skills retain their source metadata
+     * for the owner-directed selector; unavailable skills yield no grant. */
     static bool ReadNativeSkillIntegration(const IOGWorldStore& Store,const FOGEntitySkillRecord& Skill,
         int64 Tick,FOGNativeLearnedSkillIntegration& Out,FString& Error);
 private:

@@ -35,7 +35,8 @@ bool HasExistingBodyActivity(APawn* Pawn, UOGGameCoreSubsystem* Core, const FOGE
     const FOGTurnBattle* Battle = Core->GetOwnedLuminousTurnBattle();
     return Battle && Battle->GetState().Status == EOGTurnBattleStatus::Running &&
         Battle->GetState().Units.ContainsByPredicate(
-            [&Entity](const FOGCombatUnitState& Unit) { return Unit.UnitEntityId == Entity; });
+            [&Entity](const FOGCombatUnitState& Unit)
+            { return Unit.UnitEntityId == Entity && Unit.Presence != EOGCombatPresence::Removed; });
 }
 bool SamePosition(const FOGWorldPresenceRecord& A, const FOGWorldPresenceRecord& B)
 {
@@ -232,10 +233,19 @@ void UOGWorldSimulationReceiver::ActivateDefinition_Implementation()
 bool UOGWorldSimulationReceiver::ResolveUniqueLocationFrame(const FOGEntityId& Location,
     UOGWorldSimulationLocationComponent*& Found, FString& Error) const
 {
+    Found=nullptr;
+    if (!GetOwner()) return FailBody(Error,TEXT("The physical body has no existing World owner."));
+    return ResolvePhysicalLocationFrame(*GetOwner(),Location,Found,Error);
+}
+bool UOGWorldSimulationReceiver::ResolvePhysicalLocationFrame(const AActor& Body,const FOGEntityId& Location,
+    UOGWorldSimulationLocationComponent*& Found,FString& Error)
+{
     Found = nullptr;
-    for (TActorIterator<AActor> It(GetWorld()); It; ++It)
+    if (!Body.GetWorld() || !Location.IsValid())
+        return FailBody(Error,TEXT("A physical body and canonical Location are required for its coordinate frame."));
+    for (TActorIterator<AActor> It(Body.GetWorld()); It; ++It)
     {
-        if (*It == GetOwner()) continue;
+        if (*It == &Body || It->IsActorBeingDestroyed()) continue;
         TArray<UOGWorldSimulationLocationComponent*> Frames; It->GetComponents(Frames);
         for (auto* Frame : Frames)
             if (Frame->IsRegistered() && Frame->LocationId == Location)
@@ -460,6 +470,13 @@ void UOGWorldSimulationReceiver::Refresh()
         !Store || !Store->IsOpen() || Store->IsWriteTransactionActive() ||
         !Pawn || Pawn->IsPlayerControlled() || !Registry || !Registry->Owns(BoundContext.EntityId, this))
     { StopOwnedMove(); Status = TEXT("Current canonical AI body authority is unavailable."); return; }
+    // Combat and interaction own the existing body flags and native pose. Do not
+    // hide or restore a body before checking their ownership of it.
+    if (HasExistingBodyActivity(Pawn,Core,BoundContext.EntityId))
+    {
+        StopOwnedMove(); bHasAccepted=false; bRestoreRequired=true;
+        Status=TEXT("The actual encounter or interaction currently owns this physical body."); return;
+    }
     const int64 Tick = Core->GetCanonicalWorldTick();
     FOGFoundationWorldBodyState Current; FString Error;
     if (!FOGFoundationWorldSimulationRuntime(*Store, Core->GetOptionalPackageHost()).Read(*Prepared, BoundContext.EntityId, Tick, Current, Error) ||
@@ -703,9 +720,14 @@ void UOGWorldSimulationReceiver::HandleInteractionSignificance(bool, bool)
 }
 void UOGWorldSimulationReceiver::HandleBattleCommitted(const FOGTurnBattleState& State, const FOGEntityId&)
 {
-    if (IsControlledPresence() && State.Units.ContainsByPredicate(
-        [this](const FOGCombatUnitState& Unit) { return Unit.UnitEntityId == BoundContext.EntityId; }))
-        InvalidateControlledPresence();
+    const auto* Unit=State.Units.FindByPredicate(
+        [this](const FOGCombatUnitState& Row){return Row.UnitEntityId==BoundContext.EntityId;});
+    if (!Unit) return;
+    if (IsControlledPresence()) InvalidateControlledPresence();
+    else if (State.Status!=EOGTurnBattleStatus::Running || Unit->Presence==EOGCombatPresence::Removed)
+    {
+        StopOwnedMove(); bHasAccepted=false; bRestoreRequired=true;
+    }
 }
 void UOGWorldSimulationReceiver::HandleControllerChanged(APawn* Pawn, AController* OldController, AController* NewController)
 {

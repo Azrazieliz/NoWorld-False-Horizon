@@ -16,6 +16,7 @@
 #include "World/OGStartingRegionPresentation.h"
 #include "World/OGFactionWarService.h"
 #include "World/OGEquipmentGameplayService.h"
+#include "World/OGCharacterWorldStateService.h"
 
 bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     const FOGResolvedCombatAction* Cause,int32 StepIndex,bool PublishRoot,
@@ -37,7 +38,8 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     { Error=TEXT("Cannot establish World action transaction authority."); return Fail(); }
     {
         TGuardValue<bool> Evaluation(bEvaluatingCanonicalCombatTransaction,true);
-        if (!Execute(Candidate,Error) || !CommitWorldPartyPresenceTransfer(Before,Candidate.GetState(),Error)) return Fail();
+        if (!Execute(Candidate,Error) || !CommitWorldPartyPresenceTransfer(Before,Candidate.GetState(),Error) ||
+            !CommitWorldCombatDeparturePresence(Before,Candidate.GetState(),Error)) return Fail();
     }
     if (Operation==TEXT("combat.world_clock_advanced") &&
         Candidate.GetLog().GetNextSequence()==OwnedLuminousTurnBattle->GetLog().GetNextSequence() &&
@@ -460,18 +462,23 @@ bool UOGGameCoreSubsystem::ValidateOwnedWorldParticipants(const FOGTurnBattleSta
 {
     if (!WorldStore || !WorldStore->IsOpen() || !Ruler.IsValid())
     { Error=TEXT("World party validation requires its stored Ruler."); return false; }
-    int32 OwnedActive=0;
-    for (const auto& Unit:State.Units) if (Unit.CanAct())
+    if (State.WorldPartyMembers.IsEmpty()) return true;
+    if (State.WorldPartyMembers.Num()>3 || State.WorldPartyMembers[0]!=Ruler)
+    { Error=TEXT("The immediate World party requires its protagonist and at most two companions."); return false; }
+    const auto* Protagonist=State.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Ruler;});
+    TSet<FOGEntityId> Seen;
+    for (const auto& Id:State.WorldPartyMembers)
     {
-        bool Owned=Unit.UnitEntityId==Ruler;
-        if (!Owned)
-        {
-            if (!FOGSovereigntyService(*WorldStore).CanCommandManifestation(Ruler,Unit.UnitEntityId,
-                GetCanonicalWorldTick(),NAME_None,Owned,Error)) return false;
-        }
-        if (Owned) ++OwnedActive;
+        const auto* Unit=State.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Id;});
+        if (!Id.IsValid() || Seen.Contains(Id) || !Unit || !Protagonist || Unit->TeamIndex!=Protagonist->TeamIndex)
+        { Error=TEXT("The immediate World party has a missing, repeated or opposing member."); return false; }
+        Seen.Add(Id); bool Commandable=Id==Ruler;
+        if (!Commandable && !FOGCharacterWorldStateService(*WorldStore).CanCommandIndividual(
+            Ruler,Id,GetCanonicalWorldTick(),NAME_None,Commandable,Error)) return false;
+        if (!Commandable) { Error=TEXT("An immediate companion no longer belongs to this Ruler's command authority."); return false; }
     }
-    if (OwnedActive>3) { Error=TEXT("World Mode requires the protagonist and at most two companions."); return false; }
+    // Independent allies keep their own actual controllers; the immediate
+    // party limit does not cap a source-authored army or companion population.
     return true;
 }
 bool UOGGameCoreSubsystem::ResolveOwnedCombatPhaseEdge(const FOGTurnBattle& Battle,const FOGContentId& PhaseEdgeId,

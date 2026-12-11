@@ -135,17 +135,23 @@ bool FOGNativeAbilityDefinition::Validate(FString& Error) const
         { Error=TEXT("Native packet kind, repeat count or scaling is invalid."); return false; }
         TSet<EOGNativeScaleStat> Stats;
         TSet<FOGContentId> SourceStackEffects,TargetStackEffects;
+        TSet<EOGNativeReactionMagnitude> ReactionMagnitudes;
         for (const auto& Scale:Packet.Scaling)
         {
             const bool bEffectStacks=Scale.IsEffectStackScale();
+            const bool bReaction=Scale.IsReactionScale();
             auto& SeenEffects=Scale.Stat==EOGNativeScaleStat::SourceExactEffectStacks?SourceStackEffects:TargetStackEffects;
-            if (static_cast<uint8>(Scale.Stat)>static_cast<uint8>(EOGNativeScaleStat::TargetExactEffectStacks) ||
+            if (static_cast<uint8>(Scale.Stat)>static_cast<uint8>(EOGNativeScaleStat::TriggerReceiptMagnitude) ||
                 (Scale.Stat==EOGNativeScaleStat::TargetCurrentNominalHp && Packet.Effect!=EOGNativeAbilityEffect::Healing) ||
+                static_cast<uint8>(Scale.ReactionMagnitude)>static_cast<uint8>(EOGNativeReactionMagnitude::RedirectedDamage) ||
+                (bReaction?(Scale.ReactionMagnitude==EOGNativeReactionMagnitude::Unspecified || ReactionMagnitudes.Contains(Scale.ReactionMagnitude)):
+                    Scale.ReactionMagnitude!=EOGNativeReactionMagnitude::Unspecified) ||
                 Scale.MultiplierBps<=0 || (bEffectStacks?
                     (!Scale.EffectStackTypeId.IsValid() || SeenEffects.Contains(Scale.EffectStackTypeId)):
-                    (!Scale.EffectStackTypeId.IsEmpty() || Stats.Contains(Scale.Stat))))
-            { Error=TEXT("Native scaling needs explicit distinct weighted stats or exact status counts."); return false; }
+                    (!Scale.EffectStackTypeId.IsEmpty() || (!bReaction && Stats.Contains(Scale.Stat)))))
+            { Error=TEXT("Native scaling needs explicit distinct weighted stats, exact status counts or supported causal receipt quantities."); return false; }
             if (bEffectStacks) SeenEffects.Add(Scale.EffectStackTypeId);
+            else if (bReaction) ReactionMagnitudes.Add(Scale.ReactionMagnitude);
             else Stats.Add(Scale.Stat);
         }
         if (Packet.Effect==EOGNativeAbilityEffect::Healing &&
@@ -187,7 +193,8 @@ void FOGNativeAbilityDefinition::CollectMechanicalEffectReferences(TArray<FOGCon
     for (const auto& Effect:Effects)
     {
         Effect.Condition.CollectEffectReferences(Out);
-        if (Effect.Operation==EOGNativeEffectOperation::Apply) Out.AddUnique(Effect.Id);
+        if (Effect.IsEffectApplication()) Out.AddUnique(Effect.Id);
+        if (Effect.IsComposedApplication()) Out.AddUnique(Effect.SourceEffectId);
     }
     for (const auto* Program:{&BeforeEffectProgram,&AfterEffectProgram})
         for (const auto& Node:*Program) Node.Condition.CollectEffectReferences(Out);

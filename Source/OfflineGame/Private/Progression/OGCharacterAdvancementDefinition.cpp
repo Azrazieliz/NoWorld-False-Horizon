@@ -41,6 +41,11 @@ bool MeaningfulFoundation(const TSharedPtr<FJsonObject>& Node)
 bool Quality(int32 V) { return V>=-1 && V<=10000; }
 bool Reference(const FOGDefinitionReference& R)
 { return R.Id.IsValid() && !R.System.IsNone() && R.MinimumVersion>0; }
+bool PayloadPath(const FString& Path)
+{
+    TArray<FString> Parts; Path.ParseIntoArray(Parts,TEXT("."),false);
+    return !Parts.IsEmpty() && !Parts.ContainsByPredicate([](const auto& Part){return Part.TrimStartAndEnd().IsEmpty();});
+}
 bool ExactMap(const TMap<FName,FOGLargeNumber>& Map,FString& Error)
 {
     for (const auto& P:Map)
@@ -89,15 +94,16 @@ bool UOGCharacterAdvancementDefinition::ValidateDefinition_Implementation(FStrin
     {
         const FString Key=LexToString(static_cast<uint8>(Op.Kind))+TEXT(":")+Op.Id.ToString()+TEXT(":")+Op.SecondaryId.ToString();
         TSharedPtr<FJsonObject> Patch;
-        if (static_cast<uint8>(Op.Kind)>static_cast<uint8>(EOGCharacterAdvancementOperation::Recovery) ||
+        if (static_cast<uint8>(Op.Kind)>static_cast<uint8>(EOGCharacterAdvancementOperation::SkillInvention) ||
             Targets.Contains(Key) || (bAutomatic && Op.bPlayerDirected) || !Object(Op.StatePatchJson,Patch,Error))
         { if (Error.IsEmpty()) Error=TEXT("Development operations must be unambiguous; player-directed commitments cannot run automatically."); return false; }
         Targets.Add(Key);
         // These are written by the resolver from actual receipts and cannot be
         // replaced by an authored JSON patch masquerading as persisted proof.
-        for (const TCHAR* Reserved:{TEXT("practice"),TEXT("native_integration"),TEXT("native_integration_suspended"),TEXT("development_provenance"),TEXT("qualification"),
+        for (const TCHAR* Reserved:{TEXT("practice"),TEXT("native_integration"),TEXT("native_selection"),TEXT("skill_invention"),TEXT("native_integration_suspended"),TEXT("development_provenance"),TEXT("qualification"),
             TEXT("qualification_receipt_id"),TEXT("native_contributions"),TEXT("composition_receipt_id"),TEXT("synthesis_definition_id"),
-            TEXT("expression_definition_id"),TEXT("expression_definition_system"),TEXT("definition_provenance"),TEXT("personal_world_id")})
+            TEXT("expression_definition_id"),TEXT("expression_definition_system"),TEXT("definition_provenance"),TEXT("personal_world_id"),
+            TEXT("factor_lineage_contributions"),TEXT("development_receipt_id"),TEXT("development_observed_world_tick_exact")})
             if (Patch->HasField(Reserved)) { Error=TEXT("Development state patches cannot overwrite canonical evidence or integration authority."); return false; }
         if (Op.Kind!=EOGCharacterAdvancementOperation::RestoreEffectiveRank &&
             Op.Kind!=EOGCharacterAdvancementOperation::Reinforcement && !Op.Id.IsValid())
@@ -114,7 +120,8 @@ bool UOGCharacterAdvancementDefinition::ValidateDefinition_Implementation(FStrin
                 Inputs.Add(Input);
             }
             if (!Op.NativeDefinition.Id.IsEmpty() && (!Reference(Op.NativeDefinition) ||
-                (Op.NativeRole!=TEXT("active") && Op.NativeRole!=TEXT("passive") && Op.NativeRole!=TEXT("ultimate"))))
+                (Op.NativeRole==TEXT("passive")?Op.NativeDefinition.System!=TEXT("passive"):
+                    ((Op.NativeRole!=TEXT("active") && Op.NativeRole!=TEXT("ultimate")) || Op.NativeDefinition.System!=TEXT("ability")))))
             { Error=TEXT("A learned kit integration requires an installed native definition and an explicit kit role."); return false; }
             if ((Op.bSelectForKit || Op.ReplacesSkillId.IsValid()) && !Reference(Op.NativeDefinition))
             { Error=TEXT("A kit choice must retain its actual native definition."); return false; }
@@ -134,6 +141,17 @@ bool UOGCharacterAdvancementDefinition::ValidateDefinition_Implementation(FStrin
                 if (!Parent.IsValid() || Parent==Op.Id || Parents.Contains(Parent))
                 { Error=TEXT("Factor synthesis requires distinct retained parent constituents."); return false; }
                 Parents.Add(Parent);
+            }
+            TSet<FString> SourcePaths;
+            for (const auto& Source:Op.SourceFactors)
+            {
+                const FString Path=Source.OwnerPath+TEXT("|")+Source.InstancePath;
+                if (!PayloadPath(Source.OwnerPath) || !PayloadPath(Source.InstancePath) || SourcePaths.Contains(Path) ||
+                    !Source.FactorId.IsValid() || (!Source.SubstanceId.IsEmpty() && !Source.SubstanceId.IsValid()) ||
+                    Source.RelationKind.IsNone() || !Quality(Source.MinimumPurityBps) || !Quality(Source.MinimumMaturityBps) ||
+                    !Quality(Source.MinimumCompletenessBps) || !FOGStrategicRuleExecution::ValidatePredicate(Source.EligibilityJson,Error))
+                { if (Error.IsEmpty()) Error=TEXT("Factor donor inputs require exact canonical receipt paths, constituent identities and authored causal conditions."); return false; }
+                SourcePaths.Add(Path);
             }
         }
         else if (Op.Kind==EOGCharacterAdvancementOperation::RankDevelopment ||
@@ -157,6 +175,9 @@ bool UOGCharacterAdvancementDefinition::ValidateDefinition_Implementation(FStrin
         if (Op.Kind==EOGCharacterAdvancementOperation::WorldFantasm &&
             (!Reference(Op.NativeDefinition) || Op.NativeDefinition.System!=TEXT("world_fantasm_expression")))
         { Error=TEXT("World Fantasm expression requires a published native execution profile."); return false; }
+        if (Op.Kind==EOGCharacterAdvancementOperation::SkillInvention &&
+            (!Reference(Op.NativeDefinition) || Op.NativeDefinition.System!=TEXT("skill_synthesis") || Op.ResultState.IsNone()))
+        { Error=TEXT("Original skill invention requires its installed bounded synthesis grammar and resulting learned state."); return false; }
         if (Op.Kind==EOGCharacterAdvancementOperation::PersonalWorld &&
             (!Reference(Op.NativeDefinition) || Op.NativeDefinition.System!=TEXT("personal_world_synthesis")))
         { Error=TEXT("Personal World evolution requires an installed low-level history-driven synthesis grammar."); return false; }
