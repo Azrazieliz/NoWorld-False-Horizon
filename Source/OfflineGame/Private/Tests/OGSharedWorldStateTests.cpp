@@ -139,6 +139,19 @@ bool FOGSharedWorldStateCrossModeTest::RunTest(
                 102,
                 Error));
 
+        bool bFactFound = false;
+        FOGKnowledgeFactRecord Fact;
+        if (!TestTrue(TEXT("A weaker observation cannot retimestamp the prior stronger fact"),
+            Store.TryReadKnowledgeFact(RulerId, FOGSharedWorldStateService::LocationKnowledgeFactKey(),
+                RuinLocationId, bFactFound, Fact, Error) && bFactFound && Fact.UpdatedWorldTick == 101))
+            return false;
+        TestFalse(TEXT("A promotion cannot predate the current stronger observation"),
+            WorldMode.RecordLocationDiscovery(RulerId, RuinLocationId,
+                EOGLocationKnowledgeLevel::Observed, 100, Error));
+        TestFalse(TEXT("Unknown is absence of discovery, not a stored level"),
+            WorldMode.RecordLocationDiscovery(RulerId, RuinLocationId,
+                EOGLocationKnowledgeLevel::Unknown, 102, Error));
+
         TestTrue(
             TEXT("Direct observation upgrades knowledge"),
             WorldMode.RecordLocationDiscovery(
@@ -218,6 +231,21 @@ bool FOGSharedWorldStateCrossModeTest::RunTest(
         TestTrue(
             TEXT("Ruler knows the discovered ruin"),
             bKnown);
+
+        bool bFactFound = false;
+        FOGKnowledgeFactRecord Fact;
+        if (!Store.TryReadKnowledgeFact(RulerId, FOGSharedWorldStateService::LocationKnowledgeFactKey(),
+            RuinLocationId, bFactFound, Fact, Error) || !bFactFound) return false;
+        TestTrue(TEXT("First acquisition and actual later promotion survive reopen"),
+            Fact.LearnedWorldTick == 101 && Fact.UpdatedWorldTick == 103);
+        const FOGKnowledgeFactRecord Original = Fact;
+        Fact.ValueJson = TEXT("{\"level\":2.5}");
+        if (!Store.UpsertKnowledgeFact(Fact, Error)) return false;
+        bool bMalformedKnown = false;
+        EOGLocationKnowledgeLevel MalformedLevel = EOGLocationKnowledgeLevel::Unknown;
+        TestFalse(TEXT("A fractional stored level is never promoted into approved knowledge"),
+            RulerMode.TryReadLocationKnowledge(RulerId, RuinLocationId, bMalformedKnown, MalformedLevel, Error));
+        if (!Store.UpsertKnowledgeFact(Original, Error)) return false;
 
         TestEqual(
             TEXT("Highest acquired knowledge is retained"),

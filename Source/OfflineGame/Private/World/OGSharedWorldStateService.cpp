@@ -4,6 +4,41 @@
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 
+namespace
+{
+bool IsDiscoveryLevel(EOGLocationKnowledgeLevel Level)
+{
+    return Level >= EOGLocationKnowledgeLevel::Rumored &&
+        Level <= EOGLocationKnowledgeLevel::Explored;
+}
+
+bool ParseDiscoveryLevel(const FOGKnowledgeFactRecord& Fact,
+    EOGLocationKnowledgeLevel& Out, FString& Error)
+{
+    if (Fact.LearnedWorldTick < 0 || Fact.UpdatedWorldTick < Fact.LearnedWorldTick)
+    {
+        Error = TEXT("Location knowledge chronology is invalid.");
+        return false;
+    }
+
+    TSharedPtr<FJsonObject> Json;
+    const TSharedPtr<FJsonValue>* Value = nullptr;
+    double Number = 0.0;
+    if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Fact.ValueJson), Json) && Json.IsValid())
+        Value = Json->Values.Find(TEXT("level"));
+    if (!Value || !Value->IsValid() || (*Value)->Type != EJson::Number || !(*Value)->TryGetNumber(Number) ||
+        !FMath::IsFinite(Number) || Number < static_cast<int32>(EOGLocationKnowledgeLevel::Rumored) ||
+        Number > static_cast<int32>(EOGLocationKnowledgeLevel::Explored) ||
+        Number != static_cast<int32>(Number))
+    {
+        Error = TEXT("Location knowledge level must be an exact supported integer.");
+        return false;
+    }
+    Out = static_cast<EOGLocationKnowledgeLevel>(static_cast<int32>(Number));
+    return true;
+}
+}
+
 FName FOGSharedWorldStateService::LocationKnowledgeFactKey()
 {
     static const FName Key(TEXT("world.location_knowledge"));
@@ -19,10 +54,10 @@ bool FOGSharedWorldStateService::RecordLocationDiscovery(
 {
     OutError.Reset();
 
-    if (!KnowledgeOwnerId.IsValid() ||
-        !LocationId.IsValid())
+    if (!KnowledgeOwnerId.IsValid() || !LocationId.IsValid() ||
+        WorldTick < 0 || !IsDiscoveryLevel(Level))
     {
-        OutError = TEXT("Location discovery requires valid owner and location IDs.");
+        OutError = TEXT("Location discovery requires valid IDs, chronology and a supported discovery level.");
         return false;
     }
 
@@ -39,35 +74,17 @@ bool FOGSharedWorldStateService::RecordLocationDiscovery(
         return false;
     }
 
-    EOGLocationKnowledgeLevel EffectiveLevel = Level;
-
     if (bExisting)
     {
-        TSharedPtr<FJsonObject> ExistingJson;
-        const TSharedRef<TJsonReader<>> Reader =
-            TJsonReaderFactory<>::Create(
-                Existing.ValueJson);
-
-        if (FJsonSerializer::Deserialize(
-                Reader,
-                ExistingJson) &&
-            ExistingJson.IsValid())
+        EOGLocationKnowledgeLevel PriorLevel;
+        if (!ParseDiscoveryLevel(Existing, PriorLevel, OutError)) return false;
+        // A weaker or repeated observation is not new evidence of the higher
+        // learned level. Preserve the prior observation and its age/source.
+        if (Level <= PriorLevel) return true;
+        if (WorldTick < Existing.UpdatedWorldTick)
         {
-            double ExistingLevelNumber = 0.0;
-            if (ExistingJson->TryGetNumberField(
-                    TEXT("level"),
-                    ExistingLevelNumber))
-            {
-                const int32 ExistingLevel =
-                    FMath::RoundToInt(
-                        ExistingLevelNumber);
-
-                EffectiveLevel =
-                    static_cast<EOGLocationKnowledgeLevel>(
-                        FMath::Max(
-                            ExistingLevel,
-                            static_cast<int32>(Level)));
-            }
+            OutError = TEXT("A location knowledge promotion cannot predate the current observation.");
+            return false;
         }
     }
 
@@ -75,7 +92,7 @@ bool FOGSharedWorldStateService::RecordLocationDiscovery(
         MakeShared<FJsonObject>();
     Json->SetNumberField(
         TEXT("level"),
-        static_cast<int32>(EffectiveLevel));
+        static_cast<int32>(Level));
 
     FString ValueJson;
     const TSharedRef<TJsonWriter<>> Writer =
@@ -134,48 +151,7 @@ bool FOGSharedWorldStateService::TryReadLocationKnowledge(
         return true;
     }
 
-    TSharedPtr<FJsonObject> Json;
-    const TSharedRef<TJsonReader<>> Reader =
-        TJsonReaderFactory<>::Create(
-            Fact.ValueJson);
-
-    if (!FJsonSerializer::Deserialize(
-            Reader,
-            Json) ||
-        !Json.IsValid())
-    {
-        OutError = TEXT("Location knowledge JSON is invalid.");
-        return false;
-    }
-
-    double LevelNumber = 0.0;
-    if (!Json->TryGetNumberField(
-            TEXT("level"),
-            LevelNumber))
-    {
-        OutError = TEXT("Location knowledge level is missing.");
-        return false;
-    }
-
-    const int32 Level =
-        FMath::RoundToInt(
-            LevelNumber);
-
-    if (Level <
-            static_cast<int32>(
-                EOGLocationKnowledgeLevel::Rumored) ||
-        Level >
-            static_cast<int32>(
-                EOGLocationKnowledgeLevel::Explored))
-    {
-        OutError = TEXT("Location knowledge level is invalid.");
-        return false;
-    }
-
-    OutLevel =
-        static_cast<EOGLocationKnowledgeLevel>(
-            Level);
-    return true;
+    return ParseDiscoveryLevel(Fact, OutLevel, OutError);
 }
 
 bool FOGSharedWorldStateService::UpdatePhysicalPresence(
