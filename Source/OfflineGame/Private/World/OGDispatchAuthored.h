@@ -13,5 +13,6 @@ bool CheckQualification(IOGWorldStore& Store,const UOGGatheringDispatchDefinitio
 bool Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& Order,const FOGDispatchResolutionContext& Policy,
     const FOGEntityId& HoldingOrigin,const FOGEntityId& ReceiptId,int64 Tick,bool bOffline,bool bHoldingAccess,
     const TArray<FOGEntityId>& UnavailableParticipants,
-    FOGDispatchResolutionResult& Result,TOptional<EOGLocationKnowledgeLevel>& OutLocationDiscovery,FString& Error);
+    FOGDispatchResolutionResult& Result,TOptional<EOGLocationKnowledgeLevel>& OutLocationDiscovery,
+    TOptional<FOGKnowledgeFactRecord>& OutKnowledgeFact,FString& Error);
 }

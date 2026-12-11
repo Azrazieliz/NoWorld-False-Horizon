@@ -746,15 +746,24 @@ bool FOGDispatchKnowledgeAdmissionTest::RunTest(const FString&)
         Objective.StateJson=TEXT(R"JSON({"name":"Survey","target_event":"None","requires_access":true,"allow_prior":false})JSON");
         const auto ReceiptId=FOGEntityId::NewId();
         TOptional<EOGLocationKnowledgeLevel> Discovery;
-        if (!OGDispatchAuthored::Evaluate(Store,Order,Policy,HoldingOrigin,ReceiptId,10,false,true,{},Result,Discovery,Error)) return false;
-        if (!Discovery.IsSet()) return true;
+        TOptional<FOGKnowledgeFactRecord> Knowledge;
+        if (!OGDispatchAuthored::Evaluate(Store,Order,Policy,HoldingOrigin,ReceiptId,10,false,true,{},Result,Discovery,Knowledge,Error)) return false;
+        if (!Discovery.IsSet() && !Knowledge.IsSet()) return true;
+        if (Knowledge.IsSet())
+        {
+            FOGKnowledgeFactRecord Prior;
+            bool Found=false;
+            if (!Store.TryReadKnowledgeFact(Order.OwnerEntityId,Knowledge.GetValue().FactKey,Order.TargetEntityId,Found,Prior,Error) ||
+                !TestFalse(TEXT("Evaluation alone cannot publish its knowledge consequence"),Found)) return false;
+        }
         FOGWorldEvent Receipt;
         Receipt.EventId=ReceiptId; Receipt.EventType=TEXT("dispatch.authored_resolved");
         Receipt.PrimaryEntity=Order.OwnerEntityId; Receipt.RelatedEntities={Order.TargetEntityId};
         Receipt.WorldTick=10; Receipt.PayloadJson=Result.ResultJson;
         return Store.AppendWorldEvent(Receipt,Error) &&
-            FOGSharedWorldStateService(Store).RecordLocationDiscovery(Order.OwnerEntityId,Order.TargetEntityId,
-                Discovery.GetValue(),10,Error,ReceiptId);
+            (!Knowledge.IsSet() || Store.UpsertKnowledgeFact(Knowledge.GetValue(),Error)) &&
+            (!Discovery.IsSet() || FOGSharedWorldStateService(Store).RecordLocationDiscovery(Order.OwnerEntityId,Order.TargetEntityId,
+                Discovery.GetValue(),10,Error,ReceiptId));
     };
 
     FOGDispatchResolutionResult Result;
@@ -772,6 +781,19 @@ bool FOGDispatchKnowledgeAdmissionTest::RunTest(const FString&)
         Evaluate(false,0,TEXT("None"),TEXT("None"),-1,Result) && Result.bSucceeded);
     TestTrue(TEXT("An exact actual location revelation remains admitted"),
         Evaluate(true,2,TEXT("None"),TEXT("None"),-1,Result) && Result.bSucceeded);
+    TestTrue(TEXT("An exact actual general report can publish its staged fact with the receipt"),
+        Evaluate(false,0,TEXT("test.news"),TEXT("estimated"),7500,Result) && Result.bSucceeded);
+    bool bReportFactFound=false;
+    FOGKnowledgeFactRecord ReportFact;
+    TestTrue(TEXT("The published fact retains its actual immutable report"),
+        Store.TryReadKnowledgeFact(Order.OwnerEntityId,TEXT("test.news"),Order.TargetEntityId,
+            bReportFactFound,ReportFact,Error) && bReportFactFound && ReportFact.SourceEventId.IsValid());
+    bool bReportFound=false;
+    FOGWorldEvent ReportEvidence;
+    TestTrue(TEXT("Actual report evidence names the exact typed observed fact"),
+        Store.TryReadWorldEvent(ReportFact.SourceEventId,bReportFound,ReportEvidence,Error) && bReportFound &&
+            ReportEvidence.RelatedEntities.Contains(Order.TargetEntityId) &&
+            ReportEvidence.PayloadJson.Contains(TEXT("\"recorded_fact\"")));
     bool bKnown=false;
     EOGLocationKnowledgeLevel Level=EOGLocationKnowledgeLevel::Unknown;
     TestTrue(TEXT("The actual exact level was persisted"),

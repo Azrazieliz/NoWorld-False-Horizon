@@ -282,9 +282,11 @@ bool OGDispatchAuthored::CheckQualification(IOGWorldStore& Store,const UOGGather
 bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& Order,
     const FOGDispatchResolutionContext& Policy,const FOGEntityId& HoldingOrigin,const FOGEntityId& ReceiptId,int64 Tick,bool bOffline,
     bool bHoldingAccess,const TArray<FOGEntityId>& UnavailableParticipants,
-    FOGDispatchResolutionResult& Result,TOptional<EOGLocationKnowledgeLevel>& OutLocationDiscovery,FString& Error)
+    FOGDispatchResolutionResult& Result,TOptional<EOGLocationKnowledgeLevel>& OutLocationDiscovery,
+    TOptional<FOGKnowledgeFactRecord>& OutKnowledgeFact,FString& Error)
 {
     OutLocationDiscovery.Reset();
+    OutKnowledgeFact.Reset();
     TSharedPtr<FJsonObject> Envelope,Plan;
     FString PlanText,DefinitionId,Skill,SkillState,Summary;
     FOGEntityId Origin,Target;
@@ -431,8 +433,18 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
             Fact.SourceEventId=ReceiptId;
             Fact.bHasEvidenceWorldTick=true;
             Fact.EvidenceWorldTick=Tick;
-            if (!Store.UpsertKnowledgeFact(Fact,Error)) return false;
+            auto Evidence=MakeShared<FJsonObject>();
+            Evidence->SetStringField(TEXT("key"),Fact.FactKey.ToString());
+            Evidence->SetStringField(TEXT("subject_id"),Fact.SubjectEntityId.ToString());
+            Evidence->SetStringField(TEXT("source_id"),Fact.SourceEntityId.ToString());
+            Evidence->SetStringField(TEXT("belief_state"),Fact.BeliefState.ToString());
+            Evidence->SetNumberField(TEXT("confidence_bps"),Fact.ConfidenceBps);
+            Evidence->SetStringField(TEXT("value_json"),Fact.ValueJson);
             Outcome->SetStringField(TEXT("recorded_fact_key"),FactKey);
+            Outcome->SetObjectField(TEXT("recorded_fact"),Evidence);
+            // The outer canonical settlement owns publication of both the
+            // actual event and its joined fact. Evaluation cannot publish it.
+            OutKnowledgeFact = MoveTemp(Fact);
             Summary+=TEXT(" ")+KnowledgeSummary;
         }
     }
