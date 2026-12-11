@@ -117,8 +117,9 @@ bool ReadReceipt(const FString& Root, const FOGContentPackageRecord& Package,
     const FString Filename = ReceiptFile(Root, Package);
     if (!SafePath(Filename, Root, Error)) return false;
     if (!FFileHelper::LoadFileToString(Json, *Filename) ||
+        !UOGDefinitionLibrary::ValidateUnambiguousJson(Json,Error) ||
         !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Receipt) || !Receipt)
-    { Error = TEXT("No native installation receipt exists for this optional package."); return false; }
+    { if (Error.IsEmpty()) Error=TEXT("No native installation receipt exists for this optional package."); return false; }
     FString Id, Hash, Manifest, Path, ManagedRoot;
     double Version = 0., ReceiptVersion = 0., Order = -1.;
     if (!Receipt->TryGetNumberField(TEXT("receipt_version"), ReceiptVersion) || ReceiptVersion != 1 ||
@@ -240,6 +241,7 @@ bool ReadRetainedRevisionCandidates(const FString& Root,const FOGContentPackageR
     Candidates.Reset();
     const FString Filename=ReceiptFile(Root,Package);
     if (!SafePath(Filename,Root,Error) || !FFileHelper::LoadFileToString(Raw,*Filename) ||
+        !UOGDefinitionLibrary::ValidateUnambiguousJson(Raw,Error) ||
         !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Raw),Stored) || !Stored)
     { if (Error.IsEmpty()) Error=TEXT("Retained native revision receipt is unavailable."); return false; }
     // A prior DB path is only a preference. Resolve/ReadReceipt must still
@@ -649,7 +651,8 @@ bool FOGLocallyInstalledPackageProvider::Resolve(const FOGContentPackageRecord& 
     { Error = TEXT("External optional content supports .pak only; IoStore .utoc/.ucas is unsupported."); return false; }
     TSharedPtr<FJsonObject> Receipt;
     FString Json;
-    if (!ReadReceipt(Root, Package, Receipt, Json, Error)) return false;
+    if (!ReadReceipt(Root, Package, Receipt, Json, Error) ||
+        !UOGDefinitionLibrary::ValidateUnambiguousJson(Package.ManifestJson,Error)) return false;
     TArray<FSoftObjectPath> Bundles;
     TArray<FOGPackagedWorldRegion> Regions;
     if (!ParseBundlePaths(Package.ManifestJson,Bundles,Error) ||
@@ -1024,6 +1027,7 @@ bool FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(IOGWorldStore& 
         !Expected.PackageId.IsValid() || Expected.Version<1 || !IsSha256(Expected.Sha256) ||
         Expected.MountOrder<0 || Expected.MountOrder>100 || Residency.Contains(Expected.PackageId))
     { Error=TEXT("Retained revision selection requires an inactive package and an exact trusted identity."); return false; }
+    if (!UOGDefinitionLibrary::ValidateUnambiguousJson(Expected.ManifestJson,Error)) return false;
     bool Found=false;
     FOGContentPackageRecord Previous;
     if (!Store.TryReadContentPackageRecord(Expected.PackageId,Found,Previous,Error)) return false;
@@ -1111,6 +1115,7 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
         !IsSha256(Expected.Sha256) || Expected.MountOrder < 0 || Expected.MountOrder > 100 ||
         SourcePak.IsEmpty() || FPaths::IsRelative(SourcePak) || FPaths::GetExtension(SourcePak).ToLower() != TEXT("pak"))
     { Error = TEXT("Native optional installation requires ID/version/SHA256, an absolute .pak source and mount order 0..100."); return false; }
+    if (!UOGDefinitionLibrary::ValidateUnambiguousJson(Expected.ManifestJson,Error)) return false;
     TSharedPtr<FJsonObject> Manifest;
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Expected.ManifestJson), Manifest) || !Manifest)
     { Error = TEXT("Trusted optional installation manifest is invalid."); return false; }

@@ -8,6 +8,8 @@
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "World/OGStartingRegionPresentation.h"
 #include "World/OGWorldModeInterfaces.h"
+#include "World/OGWorldSimulationReceiver.h"
+#include "UObject/StrongObjectPtr.h"
 
 bool UOGObjectOfferDefinition::ValidateDefinition_Implementation(FString& Error) const
 {
@@ -174,10 +176,20 @@ bool UOGObjectOfferDefinitionReceiver::ReadActiveWorldOfferLease(
 {
     OutLease.Invalidate();
     const AActor* Source = GetOwner();
-    if (!IsInGameThread() || !IsRegistered() || !IsValid(Source) || Source->IsActorBeingDestroyed() ||
+    if (!IsInGameThread() || !IsRegistered() || !IsValid(Source) || Source->IsActorBeingDestroyed() || Source->IsHidden() ||
         !bOffersPublished || !ActiveWorldOfferLease.IsValid() || !IsValid(Prepared.Get()) ||
         BoundDefinition.Get() != Prepared.Get() || !Counterparty.IsValid() || BoundContext.EntityId != Counterparty)
         return false;
+    // A configured resident can leave, become absent or lose its exact
+    // body while the offer component remains alive and allocated.
+    if (const auto* Body = Source->FindComponentByClass<UOGWorldSimulationReceiver>();
+        Body && !Body->IsControlledPresence())
+    {
+        FOGWorldPresenceRecord Resident;
+        FString Error;
+        if (!Body->TryReadResidentNpcPresence(Resident,Error) || Resident.EntityId != Counterparty)
+            return false;
+    }
     OutLease = ActiveWorldOfferLease;
     return true;
 }
@@ -206,13 +218,18 @@ bool UOGObjectOfferDefinitionReceiver::OpenFromWorldInteraction(
     auto* Game=GetWorld()?GetWorld()->GetGameInstance():nullptr;
     auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
     auto* Store=Core?Core->GetWorldStore():nullptr;
-    const bool Ready=Store && FOGObjectActionService(*Store).RestockOffers(*Prepared,BoundContext.EntityId,
-        Core->GetCanonicalWorldTick(),Error);
-    if (!Ready || !Hud || !Hud->ShowNativeObjectOffers(BoundContext.EntityId, this, Error))
+    const FOGEntityId Counterparty=BoundContext.EntityId;
+    FGuid Lease,AfterRestock;
+    const bool Admitted=ReadActiveWorldOfferLease(Counterparty,Lease);
+    const TStrongObjectPtr<UOGObjectOfferDefinition> ExactProfile(Admitted?Prepared.Get():nullptr);
+    const bool Ready=Store && ExactProfile.IsValid() && FOGObjectActionService(*Store).RestockOffers(*ExactProfile.Get(),
+        Counterparty,Core->GetCanonicalWorldTick(),Error);
+    if (!Ready || !ReadActiveWorldOfferLease(Counterparty,AfterRestock) || AfterRestock!=Lease ||
+        !IsValid(Hud) || !Hud->ShowNativeObjectOffers(Counterparty, this, Error))
     {
         if (Error.IsEmpty()) Error = TEXT("The native offers screen is unavailable.");
         WorldInteractionError = Error;
-        WorldFeedbackUntil = GetWorld()->GetTimeSeconds() + 5.0;
+        if (const auto* World=GetWorld()) WorldFeedbackUntil = World->GetTimeSeconds() + 5.0;
         return false;
     }
     WorldInteractionError.Reset();

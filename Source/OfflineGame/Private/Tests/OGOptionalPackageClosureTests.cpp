@@ -412,6 +412,14 @@ bool FOGOptionalNativeReceiptTest::RunTest(const FString&)
     Expected.PackageId = FOGContentId(TEXT("diagnostic:optional.native_receipt")); Expected.Version = 3;
     Expected.ManifestJson = TEXT("{\"purpose\":\"native-receipt-fixture\"}");
     if (!FOGLocallyInstalledPackageProvider::HashFileSha256(Source, Expected.Sha256, F.Error)) return false;
+    auto Ambiguous=Expected;
+    Ambiguous.ManifestJson=TEXT("{\"dependencies\":[],\"dependencies\":[{}]}");
+    FString AmbiguousUri;
+    TestFalse(TEXT("Duplicate authored manifest fields are rejected before installation"),
+        Provider.InstallVerifiedPak(F.Store,Ambiguous,Source,AmbiguousUri,F.Error));
+    TestTrue(TEXT("Ambiguous trusted input exposes no selected URI"),AmbiguousUri.IsEmpty());
+    TestTrue(TEXT("Duplicate field diagnostic, not another qualification failure"),
+        F.Error.Contains(TEXT("Duplicate definition JSON key")));
     FString Uri;
     TestTrue(TEXT("Native installer verifies and registers real pak"), Provider.InstallVerifiedPak(F.Store, Expected, Source, Uri, F.Error));
     FOGContentPackageRecord Record;

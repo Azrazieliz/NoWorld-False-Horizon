@@ -162,8 +162,17 @@ bool UOGGameCoreSubsystem::PinEncounterDefinitions(const FOGTurnBattle& Battle,
     };
     const auto& State=Battle.GetState();
     if (!PinDeclared(TEXT("encounter"),State.EncounterDefinitionId)) return false;
+    const auto* Plan=State.EncounterDefinitionId.IsValid()?
+        Cast<UOGNativeEncounterDefinition>(Resolve(TEXT("encounter"),State.EncounterDefinitionId)):nullptr;
     for (const auto& Id:State.RulerCommandSlots)
+    {
+        // The opening writer permits only this plan's authored commands.
+        // Match that authority even in a World phase where the slots are dormant.
+        if (State.EncounterDefinitionId.IsValid() && !Id.IsEmpty() &&
+            (!Plan || !Plan->RulerCommands.ContainsByPredicate([&](const auto& Ref){return Ref.Id==Id;})))
+        { Error=TEXT("Encounter command slots differ from the original encounter plan."); return false; }
         if (!PinDeclared(UOGRulerTurnCommand::SystemId(),Id)) return false;
+    }
     for (const auto& Unit:State.Units)
     {
         // Registered character kits must retain their exact dependency closure.

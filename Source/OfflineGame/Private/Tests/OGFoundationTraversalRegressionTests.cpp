@@ -179,6 +179,28 @@ bool FOGClimbLedgeAndBlockedTop::RunTest(const FString& Parameters)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGFlightPresentationNeedsPhysicalAuthority,
+    "OfflineGame.Foundation.Traversal.FlightPresentationNeedsPhysicalAuthority",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FOGFlightPresentationNeedsPhysicalAuthority::RunTest(const FString& Parameters)
+{
+    FFoundationTestWorld TestWorld;
+    auto* Character = TestWorld.Character();
+    if (!TestNotNull(TEXT("Character spawned"), Character)) return false;
+    Character->GetCharacterMovement()->SetMovementMode(MOVE_Flying);
+    TestFalse(TEXT("Physics recovery movement alone is not authored flight"),
+        Character->HasAuthoredFlightPresentation());
+    Character->GetTraversalCapabilities()->GrantCapability(FOGTraversalCapabilityIds::Flight);
+    if (!TestTrue(TEXT("Start an actual authorized flight"), Character->BeginFlight())) return false;
+    TestTrue(TEXT("Real flight permits the source flight motion"),
+        Character->HasAuthoredFlightPresentation());
+    Character->GetTraversalCapabilities()->RevokeCapability(FOGTraversalCapabilityIds::Flight);
+    TestFalse(TEXT("A still-latched native mode cannot play flight after capability withdrawal"),
+        Character->HasAuthoredFlightPresentation());
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGLatchedModeRequiresLiveCommandCapability,
     "OfflineGame.Foundation.Traversal.LatchedModeRequiresLiveCommandCapability",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

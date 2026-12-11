@@ -47,5 +47,20 @@ class ExceptionalOwnedBodyCustodyTests(unittest.TestCase):
         self.assertGreater(bind.rindex("ReadLiveOwnedBody"), bind.index("BindActualNativeParticipant"))
 
 
+class FlightPresentationAuthorityTests(unittest.TestCase):
+    def test_both_character_adapters_require_real_flight_not_stock_physics_mode(self):
+        world = (ROOT / "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp").read_text()
+        proof = world.split("::HasAuthoredFlightPresentation(", 1)[1].split("::BeginFlight(", 1)[0]
+        self.assertIn("Movement->IsFlying()", proof)
+        self.assertIn("TraversalCapabilities->GetTraversalMode() == EOGTraversalMode::Flying", proof)
+        self.assertIn("TraversalCapabilities->CanCommandCurrentMode()", proof)
+        ordinary = (ROOT / "Source/OfflineGame/Private/Characters/OGContentCharacterActors.cpp").read_text()
+        exceptional = (ROOT / "Source/OfflineGame/Private/Koikatsu/OGLuminousV3PlayableCharacter.cpp").read_text()
+        self.assertIn("if (HasAuthoredFlightPresentation()) Action", ordinary)
+        traversal = exceptional.split("::UpdateNativeMotionFromTraversal(", 1)[1]
+        self.assertIn("if (HasAuthoredFlightPresentation())", traversal)
+        self.assertIn("Climbing/recovery cannot trigger the exact takeoff.", traversal)
+
+
 if __name__ == "__main__":
     unittest.main()

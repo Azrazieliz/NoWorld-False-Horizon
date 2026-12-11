@@ -69,6 +69,7 @@ private:
     FOGContentId BoundIdentity;
     FOGContentId BoundVersion;
     FName FailedTraversalAction = NAME_None;
+    TOptional<uint64> FallbackFlightPlaybackGeneration;
     FOGEntityId LastPresentedActionId;
     void ClearOwnedWorldBinding();
     void HandleResolvedCombatAction(const FOGResolvedCombatAction& Action);

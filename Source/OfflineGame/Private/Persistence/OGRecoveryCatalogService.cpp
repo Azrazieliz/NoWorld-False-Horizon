@@ -411,7 +411,7 @@ FString FOGRecoveryCatalogService::HashFile(
     const FMD5Hash Hash =
         FMD5Hash::HashFile(
             *FilePath);
-    return LexToString(Hash);
+    return Hash.IsValid() ? LexToString(Hash) : FString();
 }
 
 

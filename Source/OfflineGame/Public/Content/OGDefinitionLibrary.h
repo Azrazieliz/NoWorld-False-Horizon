@@ -133,6 +133,8 @@ public:
         const TArray<UOGDefinitionBundle*>& Bundles,FString& Error);
     bool RemovePackageBundles(const FOGContentId& PackageId,FString& Error);
     static bool IsOptionalBundlePath(const FString& Path);
+    /** Stream native JSON before DOM parsing so duplicate fields cannot collapse. */
+    static bool ValidateUnambiguousJson(const FString& Json,FString& Error);
     UFUNCTION(BlueprintCallable,Category="Definitions") UDataAsset* Resolve(FName System,const FOGContentId& Id);
     void List(FName System,UClass* RequiredClass,TArray<UDataAsset*>& Out);
     /** Resolve ownership from the published entry, not caller package metadata. */

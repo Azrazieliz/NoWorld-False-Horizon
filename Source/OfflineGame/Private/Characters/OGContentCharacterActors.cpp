@@ -178,6 +178,7 @@ void AOGContentPlayableCharacter::Tick(float DeltaSeconds)
     {
         LastMotionController = TraversalMotion;
         FailedTraversalAction = NAME_None;
+        FallbackFlightPlaybackGeneration.Reset();
     }
     if (TraversalMotion->IsPlayingAction() &&
         !TraversalMotion->CurrentAction.ToString().StartsWith(TEXT("Traversal."))) return;
@@ -185,7 +186,16 @@ void AOGContentPlayableCharacter::Tick(float DeltaSeconds)
     const float Speed = GetVelocity().Size2D();
     FName Action(TEXT("Traversal.Idle"));
     if (Movement && Movement->IsSwimming()) Action = Speed > 1.f ? TEXT("Traversal.Swim") : TEXT("Traversal.SwimIdle");
-    else if (Movement && Movement->IsFlying()) Action = GetVelocity().Size() > 1.f ? TEXT("Traversal.Fly") : TEXT("Traversal.FlightHover");
+    else if (HasAuthoredFlightPresentation()) Action = GetVelocity().Size() > 1.f ? TEXT("Traversal.Fly") : TEXT("Traversal.FlightHover");
+    else if (Movement && Movement->IsFlying())
+    {
+        // This is a climb or recovery hold, not an authored flight action.
+        // Never stop motion dispatched by another owner.
+        if (FallbackFlightPlaybackGeneration.IsSet())
+            TraversalMotion->StopOwnedPresentationAction(FallbackFlightPlaybackGeneration.GetValue());
+        FallbackFlightPlaybackGeneration.Reset();
+        return;
+    }
     else if (Movement && Movement->IsFalling()) Action = GetVelocity().Z > 0.f ? TEXT("Traversal.Jump") : TEXT("Traversal.Fall");
     else if (Speed > 1.f) Action = RunAnimationSpeedCmPerSecond > 0.f && Speed >= RunAnimationSpeedCmPerSecond
         ? TEXT("Traversal.Run") : TEXT("Traversal.Walk");
@@ -193,7 +203,12 @@ void AOGContentPlayableCharacter::Tick(float DeltaSeconds)
     {
         FString Error;
         if (Appearance->PlaySemanticAction(Action, TEXT("Traversal"), false, 1, NAME_None, Error))
+        {
             FailedTraversalAction = NAME_None;
+            FallbackFlightPlaybackGeneration.Reset();
+            if (Action == TEXT("Traversal.Fly") || Action == TEXT("Traversal.FlightHover"))
+                FallbackFlightPlaybackGeneration = TraversalMotion->GetPlaybackGeneration();
+        }
         else
         {
             FailedTraversalAction = Action;

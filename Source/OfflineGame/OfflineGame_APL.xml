@@ -129,37 +129,59 @@ private boolean OGCopyFileToUri(String sourcePath, Uri destination)
 
 private boolean OGCopyUriToFile(Uri source, String destinationPath)
 {
+    File staged = null;
     try
     {
-        File destination = new File(destinationPath);
-        File parent = destination.getParentFile();
-        if (parent != null)
+        if (destinationPath.isEmpty())
         {
-            parent.mkdirs();
-        }
-
-        InputStream input = getContentResolver().openInputStream(source);
-        if (input == null)
-        {
+            OGBackupTransferDetail = "Import staging destination is missing.";
             return false;
         }
-        OutputStream output = new FileOutputStream(destination, false);
-
-        byte[] buffer = new byte[1024 * 1024];
-        int read;
-        while ((read = input.read(buffer)) > 0)
+        File destination = new File(destinationPath).getAbsoluteFile();
+        File parent = destination.getParentFile();
+        if (parent == null || (!parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()))
         {
-            output.write(buffer, 0, read);
+            OGBackupTransferDetail = "Could not create the import staging directory.";
+            return false;
         }
-        output.flush();
-        output.close();
-        input.close();
+
+        // Do not expose a partial document at the path that native restore reads.
+        staged = File.createTempFile("og-import-", ".pending", parent);
+        try (InputStream input = getContentResolver().openInputStream(source))
+        {
+            if (input == null)
+            {
+                OGBackupTransferDetail = "The selected backup could not be opened.";
+                return false;
+            }
+            try (FileOutputStream output = new FileOutputStream(staged))
+            {
+                byte[] buffer = new byte[1024 * 1024];
+                int read;
+                while ((read = input.read(buffer)) != -1)
+                {
+                    if (read > 0) output.write(buffer, 0, read);
+                }
+                output.flush();
+                output.getFD().sync();
+            }
+        }
+        // Android's native rename is a same-directory publication, not a byte copy.
+        android.system.Os.rename(staged.getAbsolutePath(), destination.getAbsolutePath());
+        staged = null;
         return true;
     }
     catch (Exception e)
     {
         OGBackupTransferDetail = e.toString();
         return false;
+    }
+    finally
+    {
+        if (staged != null)
+        {
+            staged.delete();
+        }
     }
 }
         ]]></insert>

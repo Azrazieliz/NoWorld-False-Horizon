@@ -26,26 +26,6 @@ namespace
 {
 FString Key(FName System,const FOGContentId& Id) { return System.ToString().ToLower()+TEXT("|")+Id.ToString(); }
 bool Fail(FString& Error,const FString& Text) { Error=Text; return false; }
-bool CheckJson(const FString& Json,FString& Error)
-{
-    struct FFrame { bool Object=false; TSet<FString> Keys; };
-    TArray<FFrame> Stack; auto Reader=TJsonReaderFactory<>::Create(Json); EJsonNotation Token;
-    while (Reader->ReadNext(Token))
-    {
-        if (Token==EJsonNotation::Error) return Fail(Error,Reader->GetErrorMessage());
-        if (Token==EJsonNotation::ObjectEnd || Token==EJsonNotation::ArrayEnd)
-        { if (Stack.IsEmpty()) return Fail(Error,TEXT("Invalid definition JSON nesting.")); Stack.Pop(); continue; }
-        if (!Stack.IsEmpty() && Stack.Last().Object)
-        {
-            const FString Name=Reader->GetIdentifier();
-            if (Stack.Last().Keys.Contains(Name)) return Fail(Error,TEXT("Duplicate definition JSON key: ")+Name);
-            Stack.Last().Keys.Add(Name);
-        }
-        if (Token==EJsonNotation::ObjectStart || Token==EJsonNotation::ArrayStart)
-        { FFrame F; F.Object=Token==EJsonNotation::ObjectStart; Stack.Add(MoveTemp(F)); }
-    }
-    return Stack.IsEmpty() && Reader->GetErrorMessage().IsEmpty();
-}
 void Space(const FString& S,int32& I) { while (I<S.Len() && FChar::IsWhitespace(S[I])) ++I; }
 bool SkipValue(const FString& S,int32& I)
 {
@@ -65,7 +45,7 @@ bool SkipValue(const FString& S,int32& I)
 bool RawArrays(const FString& Json,const TArray<FString>& Fields,const TArray<FString>& MetadataFields,
     FString& Schema,TMap<FString,FString>& Arrays,TMap<FString,FString>& Metadata,FString& Error)
 {
-    if (!CheckJson(Json,Error)) return false;
+    if (!UOGDefinitionLibrary::ValidateUnambiguousJson(Json,Error)) return false;
     TSharedPtr<FJsonObject> Root;
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Root) || !Root ||
         !Root->TryGetStringField(TEXT("schema"),Schema)) return Fail(Error,TEXT("Definition catalog requires a schema."));
@@ -178,6 +158,27 @@ void UOGDefinitionLibrary::Deinitialize()
     OnDefinitionsChanged.Clear(); Entries.Reset(); CatalogFragments.Reset(); RetainedAssets.Reset(); ActiveBundles.Reset();
     CatalogAdapters.Reset(); Installed.Reset(); Super::Deinitialize();
 }
+bool UOGDefinitionLibrary::ValidateUnambiguousJson(const FString& Json,FString& Error)
+{
+    struct FFrame { bool Object=false; TSet<FString> Keys; };
+    TArray<FFrame> Stack; auto Reader=TJsonReaderFactory<>::Create(Json); EJsonNotation Token;
+    while (Reader->ReadNext(Token))
+    {
+        if (Token==EJsonNotation::Error) return Fail(Error,Reader->GetErrorMessage());
+        if (Token==EJsonNotation::ObjectEnd || Token==EJsonNotation::ArrayEnd)
+        { if (Stack.IsEmpty()) return Fail(Error,TEXT("Invalid definition JSON nesting.")); Stack.Pop(); continue; }
+        if (!Stack.IsEmpty() && Stack.Last().Object)
+        {
+            const FString Name=Reader->GetIdentifier();
+            if (Stack.Last().Keys.Contains(Name)) return Fail(Error,TEXT("Duplicate definition JSON key: ")+Name);
+            Stack.Last().Keys.Add(Name);
+        }
+        if (Token==EJsonNotation::ObjectStart || Token==EJsonNotation::ArrayStart)
+        { FFrame F; F.Object=Token==EJsonNotation::ObjectStart; Stack.Add(MoveTemp(F)); }
+    }
+    return Stack.IsEmpty() && Reader->GetErrorMessage().IsEmpty();
+}
+
 bool UOGDefinitionLibrary::RegisterCatalogSystem(FName System,const FString& Path,const FString& Empty,
     const TArray<FString>& Arrays,FOGDefinitionCatalogValidator Validator,FString& Error,const TArray<FString>& Metadata)
 {

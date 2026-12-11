@@ -560,7 +560,7 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
                 !Payload->TryGetNumberField(TEXT("mode_before"),BeforeMode) ||
                 !Payload->TryGetNumberField(TEXT("mode_after"),AfterMode) ||
                 PreviousPhase<0 || Completion<PreviousPhase || Completion>=NextPhase ||
-                Candidate->NativePhaseStartSequence!=NextPhase)
+                Candidate->NativePhaseStartSequence!=NextPhase || Candidate->GetLog().GetNextSequence()!=NextPhase)
                 return InvalidPhase();
             const FOGContentId EdgeId(EdgeText),SkillId(SkillText);
             const auto& State=Candidate->GetState();
@@ -574,6 +574,12 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
                 !(Edge->CompletedSkillId==SkillId) || Edge->BossIdentityId!=Boss->IdentityId ||
                 Edge->BossVersionId!=Boss->SkillSet.CurrentForm || Edge->To!=State.ExecutionMode ||
                 BeforeMode!=static_cast<uint8>(Edge->From) || AfterMode!=static_cast<uint8>(Edge->To))
+                return InvalidPhase();
+            // The live edge cannot choose between two copies with the exact
+            // authored Identity and Version, even if only one has a receipt.
+            if (State.Units.ContainsByPredicate([&](const auto& Other)
+                { return Other.UnitEntityId!=BossId && Other.IdentityId==Edge->BossIdentityId &&
+                         Other.SkillSet.CurrentForm==Edge->BossVersionId; }))
                 return InvalidPhase();
         }
     }

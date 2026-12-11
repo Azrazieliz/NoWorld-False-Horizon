@@ -1102,8 +1102,10 @@ void AOGLuminousV3PlayableCharacter::UpdateNativeMotionFromTraversal()
         return;
     const UCharacterMovementComponent* Movement = GetCharacterMovement();
     EOGLuminousV3MotionPhase Desired = EOGLuminousV3MotionPhase::Idle;
-    if (Movement && Movement->IsFlying())
+    if (HasAuthoredFlightPresentation())
         Desired = EOGLuminousV3MotionPhase::Flying;
+    else if (Movement && Movement->IsFlying())
+        Desired = EOGLuminousV3MotionPhase::Idle; // Climbing/recovery cannot trigger the exact takeoff.
     else if (Movement && Movement->IsSwimming())
         Desired = EOGLuminousV3MotionPhase::Swimming;
     else if (Movement && Movement->IsFalling())

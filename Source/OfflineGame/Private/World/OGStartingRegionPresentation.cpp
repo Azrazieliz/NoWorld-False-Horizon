@@ -4668,6 +4668,14 @@ void AOGWorldPrototypeCharacter::EndClimb()
         EOGTraversalMode::Ground);
 }
 
+bool AOGWorldPrototypeCharacter::HasAuthoredFlightPresentation() const
+{
+    const auto* Movement = GetCharacterMovement();
+    return Movement && Movement->IsFlying() && TraversalCapabilities &&
+        TraversalCapabilities->GetTraversalMode() == EOGTraversalMode::Flying &&
+        TraversalCapabilities->CanCommandCurrentMode();
+}
+
 bool AOGWorldPrototypeCharacter::BeginFlight()
 {
     if (!TraversalCapabilities ||
@@ -8566,7 +8574,7 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                 FName(TEXT("OG.Recovery.PickImport")),
                 true);
             RecoveryAction(
-                bPendingImportedBackupRestore
+                !PendingPickedImportHash.IsEmpty()
                     ? TEXT("Confirm restore selected import")
                     : TEXT("Validate and restore selected import"),
                 FName(TEXT("OG.Recovery.RestorePickedImport")),
@@ -10867,7 +10875,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 
     if (BoxName == TEXT("OG.Recovery.BackToOpening"))
     {
-        bPendingImportedBackupRestore = false;
+        PendingPickedImportHash.Reset();
         OpeningPage = TEXT("main");
         SetFoundationSurface(TEXT("opening"));
         return;
@@ -10962,7 +10970,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 
     if (BoxName == FName(TEXT("OG.Recovery.PickImport")))
     {
-        bPendingImportedBackupRestore = false;
+        PendingPickedImportHash.Reset();
         const FString Destination =
             FPaths::Combine(
                 FPaths::ProjectSavedDir(),
@@ -11009,26 +11017,29 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         FString TransferDetail;
         if (FOGAndroidBackupDocumentBridge::GetTransferState(TransferDetail) != TEXT("imported"))
         {
-            bPendingImportedBackupRestore = false;
+            PendingPickedImportHash.Reset();
             FoundationStatusMessage = TEXT("Choose and import a backup document before confirming restore.");
             return;
         }
 #endif
-        if (!IFileManager::Get().FileExists(*Candidate))
+        const FString CandidateHash = FOGRecoveryCatalogService::HashFile(Candidate);
+        if (CandidateHash.IsEmpty())
         {
-            bPendingImportedBackupRestore = false;
+            PendingPickedImportHash.Reset();
             FoundationStatusMessage = TEXT("The selected backup is no longer available.");
             return;
         }
 
-        if (!bPendingImportedBackupRestore)
+        if (PendingPickedImportHash != CandidateHash)
         {
-            bPendingImportedBackupRestore = true;
+            PendingPickedImportHash = CandidateHash;
             FoundationStatusMessage =
                 TEXT("Restore will replace the current world. Tap Confirm restore selected import.");
             return;
         }
 
+        const FString ConfirmedHash = MoveTemp(PendingPickedImportHash);
+        PendingPickedImportHash.Reset();
         if (UGameInstance* GameInstance = GetGameInstance())
         {
             if (UOGGameCoreSubsystem* Core =
@@ -11039,16 +11050,15 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                 if (Core->ImportCanonicalWorldBackup(
                         Candidate,
                         PreservedPath,
-                        Error))
+                        Error,
+                        ConfirmedHash))
                 {
-                    bPendingImportedBackupRestore = false;
                     FoundationStatusMessage =
                         TEXT("Imported backup validated and restored.");
                     ReloadConfiguredApplicationCarrier(this);
                 }
                 else
                 {
-                    bPendingImportedBackupRestore = false;
                     FoundationStatusMessage =
                         FString::Printf(
                             TEXT("Import restore failed: %s"),

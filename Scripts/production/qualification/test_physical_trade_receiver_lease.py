@@ -12,7 +12,8 @@ class PhysicalTradeReceiverLeaseTests(unittest.TestCase):
         self.assertIn("ActiveWorldOfferLease = FGuid::NewGuid()", src)
         self.assertIn("BoundContext.EntityId != Counterparty", src)
         self.assertIn("BoundDefinition.Get() != Prepared.Get()", src)
-        self.assertIn("ShowNativeObjectOffers(BoundContext.EntityId, this, Error)", src)
+        self.assertIn("ShowNativeObjectOffers(Counterparty, this, Error)", src)
+        self.assertIn("const FOGEntityId Counterparty=BoundContext.EntityId;", src)
         hud = (ROOT / "World/OGWorldObjectOfferInteraction.cpp").read_text()
         self.assertIn("OpenWorldObjectActions(Counterparty, Receiver, OutError)", hud)
 

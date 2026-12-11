@@ -592,6 +592,8 @@ public:
 
     UFUNCTION(BlueprintPure, Category = "OfflineGame|Traversal")
     UOGTraversalCapabilityComponent* GetTraversalCapabilities() const { return TraversalCapabilities; }
+    /** Presentation must not confuse stock MOVE_Flying (also used by climbing/recovery) with actual flight. */
+    bool HasAuthoredFlightPresentation() const;
 
     UFUNCTION(BlueprintCallable, Category = "OfflineGame|Traversal")
     bool TryBeginClimb();
@@ -1335,7 +1337,7 @@ private:
     FString PendingBackupRestoreId;
     FString PendingBackupRestorePath;
     FString PendingBackupRestoreHash;
-    bool bPendingImportedBackupRestore = false;
+    FString PendingPickedImportHash;
     int32 ExpandedTargetStatusIndex = INDEX_NONE;
     TArray<FOGPackageStorageEntryViewModel> CachedPackageEntries;
     bool bReviewedGachaDrawInFlight = false;

@@ -218,6 +218,10 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
         { Out.MissingRequirements.Add(TEXT("No valid canonical offer is available from this counterparty.")); }
         else
         {
+            int64 AvailabilityTick=0;
+            if (Offer->HasField(TEXT("availability_tick_exact")) &&
+                (!Integer(Offer,TEXT("availability_tick_exact"),AvailabilityTick) || AvailabilityTick<0 || AvailabilityTick>Tick))
+            { Error=TEXT("The retained offer availability cannot prove this World tick."); return false; }
             bool Proven=false;
             if (!FindOfferPublication(Store,Out.OfferId,Offer,Action,Counterparty,Allowed,Opens,Closes,Remaining,Tick,Proven,Error)) return false;
             if (!Proven)
@@ -651,6 +655,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
         TSharedPtr<FJsonObject> Offer;
         if (!Object(Fresh.OfferStateJson,Offer)) { Error=TEXT("Canonical offer snapshot is invalid."); return Fail(); }
         if (Fresh.OfferRemaining>0) Offer->SetStringField(TEXT("remaining_uses_exact"),LexToString(Fresh.OfferRemaining-1));
+        Offer->SetStringField(TEXT("availability_tick_exact"),LexToString(Tick));
         if (!Store.UpsertEntity(Fresh.OfferId,TEXT("object_action_offer"),Tick,Write(Offer.ToSharedRef()),Error)) return Fail();
     }
     if (Fresh.bGrantsPractice && !Store.UpsertEquipmentProficiency(Fresh.PracticeAfter,Error)) return Fail();
@@ -802,7 +807,33 @@ bool FOGObjectActionService::PublishOfferInTransaction(const UOGObjectActionDefi
         { Error=TEXT("Offer request ID belongs to a different event."); return false; }
         return true; // Never replenish already-consumed stock on publication retries.
     }
+    bool CurrentFound=false;
+    FName CurrentKind; FString CurrentState; int64 CurrentRevision=0;
+    if (!Store.TryReadEntity(Id,CurrentFound,CurrentKind,CurrentState,CurrentRevision,Error)) return false;
+    if (CurrentFound)
+    {
+        TSharedPtr<FJsonObject> Current;
+        if (CurrentKind!=TEXT("object_action_offer") || !Object(CurrentState,Current))
+        { Error=TEXT("Cannot replace an unrelated or invalid canonical merchant allocation."); return false; }
+        int64 AvailableSince=0;
+        if (Current->HasField(TEXT("availability_tick_exact")) &&
+            (!Integer(Current,TEXT("availability_tick_exact"),AvailableSince) || AvailableSince<0 || AvailableSince>Tick))
+        { Error=TEXT("A new merchant allocation cannot precede retained availability."); return false; }
+        if (Current->HasField(TEXT("publication_event_id")))
+        {
+            FString Source; FGuid SourceId;
+            FOGWorldEvent CurrentPublication; bool HasPublication=false;
+            if (!Current->TryGetStringField(TEXT("publication_event_id"),Source) ||
+                !FGuid::Parse(Source,SourceId) || !SourceId.IsValid())
+            { Error=TEXT("Current merchant allocation has invalid publication identity."); return false; }
+            if (!Store.TryReadWorldEvent(FOGEntityId(SourceId),HasPublication,CurrentPublication,Error)) return false;
+            if (!HasPublication || CurrentPublication.EventType!=OfferEvent || CurrentPublication.PrimaryEntity!=Id ||
+                CurrentPublication.WorldTick<0 || CurrentPublication.WorldTick>Tick)
+            { Error=TEXT("A new merchant allocation requires valid prior publication chronology."); return false; }
+        }
+    }
     Offer->SetStringField(TEXT("publication_event_id"),RequestId.ToString());
+    Offer->SetStringField(TEXT("availability_tick_exact"),LexToString(Tick));
     if (!Store.UpsertEntity(Id,TEXT("object_action_offer"),Tick,Write(Offer),Error)) return false;
     FOGWorldEvent Event; Event.EventId=RequestId; Event.EventType=OfferEvent; Event.PrimaryEntity=Id;
     Event.RelatedEntities={Counterparty}; if (AllowedRuler.IsValid()) Event.RelatedEntities.Add(AllowedRuler);
