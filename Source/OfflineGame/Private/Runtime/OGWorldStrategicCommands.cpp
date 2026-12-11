@@ -15,6 +15,8 @@
 #include "World/OGSovereigntyService.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "World/OGTerritoryControlService.h"
+#include "World/OGCharacterWorldStateService.h"
+#include "World/OGIndividualAutonomyService.h"
 
 namespace
 {
@@ -113,6 +115,27 @@ bool RequireTerritory(IOGWorldStore& Store, const FOGEntityId& Ruler,
     if (!FOGTerritoryControlService(Store).EvaluateEffectiveControl(Territory, Tick, Control, Error)) return false;
     if (Control.EffectiveRulerIds.Contains(Ruler)) return true;
     Error = TEXT("Territorial development requires actual current control of the selected holding."); return false;
+}
+bool RequireIndividual(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& Individual,
+    int64 Tick,bool Management,FString& Error)
+{
+    bool Allowed=false; FOGCharacterWorldStateService Service(Store);
+    if (!(Management?Service.CanManageIndividual(Ruler,Individual,Tick,NAME_None,Allowed,Error):
+        Service.CanCommandIndividual(Ruler,Individual,Tick,NAME_None,Allowed,Error))) return false;
+    if (!Allowed) { Error=TEXT("The Living World command requires this Ruler's actual contract Authority over the individual."); return false; }
+    return true;
+}
+bool ReadIndividualCause(IOGWorldStore& Store,const TSharedPtr<FJsonObject>& Payload,const FOGEntityId& Ruler,
+    const FOGEntityId& Individual,int64 Tick,FOGEntityId& Source,FString& Error)
+{
+    if (!CommandId(Payload,TEXT("source_event_id"),Source,Error) || !Source.IsValid())
+    { Error=TEXT("This individual operation requires its actual source event receipt."); return false; }
+    bool Found=false; FOGWorldEvent Event;
+    if (!Store.TryReadWorldEvent(Source,Found,Event,Error)) return false;
+    if (!Found || Event.WorldTick<0 || Event.WorldTick>Tick ||
+        (Event.PrimaryEntity!=Ruler && Event.PrimaryEntity!=Individual && !Event.RelatedEntities.Contains(Ruler) && !Event.RelatedEntities.Contains(Individual)))
+    { Error=TEXT("The selected event does not establish a canonical cause involving the acting individual or Ruler."); return false; }
+    return true;
 }
 }
 
@@ -322,6 +345,55 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
             Tick, Out.NextDueWorldTick, Error)) return false;
         Out.EntityId = Command.SubjectId;
         break;
+    case EOGWorldStrategicAction::BeginIndividualAutonomy:
+    {
+        if (!RequireIndividual(Store,Ruler,Command.SubjectId,Tick,false,Error)) return false;
+        FOGEntityId Cause; if (!ReadIndividualCause(Store,Payload,Ruler,Command.SubjectId,Tick,Cause,Error)) return false;
+        const TSharedPtr<FJsonObject>* Authored=nullptr; auto Bindings=MakeShared<FJsonObject>();
+        if (Payload->TryGetObjectField(TEXT("bindings"),Authored))
+            for (const auto& Binding:(*Authored)->Values)
+            {
+                FString Value; FOGEntityId Entity;
+                if (!Binding.Value || !Binding.Value->TryGetString(Value) || !FGuid::Parse(Value,Entity.Value) || !Entity.IsValid())
+                { Error=TEXT("Individual objectives require actual canonical entity bindings."); return false; }
+                bool Exists=false; FName Kind; FString State; int64 Revision=0;
+                if (!Store.TryReadEntity(Entity,Exists,Kind,State,Revision,Error)) return false;
+                if (!Exists) { Error=TEXT("An individual objective binding refers to an absent entity."); return false; }
+                Bindings->SetStringField(Binding.Key,Entity.ToString());
+            }
+        if (!FOGIndividualAutonomyService(Store).BeginProfile(Command.SubjectId,Ruler,Command.DefinitionId,
+            CommandJson(Bindings),Cause,Tick,Out.EntityId,Error,Host)) return false;
+        break;
+    }
+    case EOGWorldStrategicAction::BeginKnowledgeProfile:
+        if (!RequireIndividual(Store,Ruler,Command.SubjectId,Tick,false,Error) ||
+            !FOGCharacterWorldStateService(Store).BeginKnowledgeProfile(Command.SubjectId,Command.DefinitionId,Tick,Out.EntityId,Error,Host)) return false;
+        break;
+    case EOGWorldStrategicAction::CommunicateKnowledge:
+    {
+        if (!RequireIndividual(Store,Ruler,Command.SubjectId,Tick,false,Error)) return false;
+        FOGKnowledgeCommunicationRequest Request; Request.RequestId=Command.RequestId;
+        Request.SenderId=Command.SubjectId; Request.RecipientId=Command.TargetId; Request.DefinitionId=Command.DefinitionId;
+        FString Fact;
+        if (!Payload->TryGetStringField(TEXT("fact_key"),Fact) || Fact.IsEmpty() ||
+            !CommandId(Payload,TEXT("subject_id"),Request.SubjectId,Error) ||
+            !CommandId(Payload,TEXT("interpreter_id"),Request.InterpreterId,Error) ||
+            !CommandId(Payload,TEXT("delivery_receipt_id"),Request.DeliveryReceiptId,Error) ||
+            !CommandId(Payload,TEXT("carrier_id"),Request.CarrierEntityId,Error)) return false;
+        Request.FactKey=FName(*Fact);
+        if (!FOGCharacterWorldStateService(Store).CommunicateKnowledge(Request,Tick,Out.EntityId,Out.NextDueWorldTick,Error,Host)) return false;
+        break;
+    }
+    case EOGWorldStrategicAction::ApplyMemoryOperation:
+    {
+        if (!RequireIndividual(Store,Ruler,Command.SubjectId,Tick,true,Error)) return false;
+        FOGEntityId Cause;
+        if (!ReadIndividualCause(Store,Payload,Ruler,Command.SubjectId,Tick,Cause,Error) ||
+            !FOGCharacterWorldStateService(Store).ApplyMemoryOperation(Command.SubjectId,Command.Participants,
+                Command.DefinitionId,Cause,Command.RequestId,Tick,Out.EntityId,Error,Host)) return false;
+        if (!Out.EntityId.IsValid()) Out.EntityId=Command.SubjectId;
+        break;
+    }
     default:
         Error = TEXT("The requested strategic action has no canonical execution service."); return false;
     }

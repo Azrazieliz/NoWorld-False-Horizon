@@ -57,7 +57,7 @@ public:
     bool ReadSubjectDialogues(TArray<FOGNarrativeDialogueMenuEntry>& Out, FString& Error) const;
     bool ReadConversation(const FOGContentId& DialogueId, FOGNarrativeConversationView& Out, FString& Error) const;
     bool ReviewQuest(const FOGContentId& QuestId, EOGNarrativeCommand Kind,
-        FOGNarrativePreview& Out, FString& Error);
+        FOGNarrativePreview& Out, FString& Error,const FOGContentId& OutcomeId = {});
     bool ReviewDialogue(const FOGContentId& DialogueId, const FOGContentId& ChoiceId,
         FOGNarrativePreview& Out, FString& Error);
     bool ConfirmReview(const FString& Token, const FOGEntityId& RequestId, FString& Error);

@@ -1,4 +1,6 @@
 #include "World/OGCharacterWorldStateService.h"
+#include "World/OGHeroicPatternDefinition.h"
+#include "OGSovereigntyJson.h"
 
 bool FOGCharacterWorldStateService::RecordKnowledge(
     const FOGKnowledgeFactRecord& Fact,
@@ -119,7 +121,25 @@ bool FOGCharacterWorldStateService::CreateHeroicRecord(
     }
 
     FOGHeroicRecord Record;
-    Record.RecordId = FOGEntityId::NewId();
+    FOGWorldIndividualView Individual;
+    if (!ReadIndividual(SourceWorldEntityId,WorldTick,Individual,OutError)) return false;
+    if (Individual.LifeState!=TEXT("dead") || Individual.DeathEventId!=DeathEventId)
+    { OutError=TEXT("Heroic recording requires the original individual's actual retained death."); return false; }
+    auto* Library=UOGDefinitionLibrary::Get(); const auto* Pattern=Library?Cast<UOGHeroicPatternDefinition>(Library->Resolve(UOGHeroicPatternDefinition::SystemId(),PatternId)):nullptr;
+    if (!Pattern || Pattern->IdentityId!=IdentityId ||
+        !Pattern->ValidateResolvedReferences([&](FName System,const FOGContentId& Id){return Library->Resolve(System,Id);},OutError))
+    { if (OutError.IsEmpty()) OutError=TEXT("Heroic recording requires its actual sourced Identity Pattern."); return false; }
+    bool DeathFound=false; FOGWorldEvent Death;
+    if (!Store.TryReadWorldEvent(DeathEventId,DeathFound,Death,OutError)) return false;
+    if (!DeathFound || Death.EventType!=TEXT("individual.died") || Death.PrimaryEntity!=SourceWorldEntityId || Death.WorldTick>WorldTick)
+    { OutError=TEXT("Heroic recording requires the individual's canonical death receipt."); return false; }
+    TArray<FOGHeroicRecord> Existing;
+    if (!Store.ListHeroicRecordsByIdentity(IdentityId,Existing,OutError)) return false;
+    for (const auto& Previous:Existing)
+        if (Previous.SourceWorldEntityId==SourceWorldEntityId && Previous.DeathEventId==DeathEventId && Previous.PatternId==PatternId)
+        { OutRecordId=Previous.RecordId; return true; }
+    Record.RecordId = OGSovereigntyJson::StableId(TEXT("heroic_record"),SourceWorldEntityId.ToString()+TEXT(":")+DeathEventId.ToString()+
+        TEXT(":")+IdentityId.ToString()+TEXT(":")+PatternId.ToString());
     Record.SourceWorldEntityId = SourceWorldEntityId;
     Record.IdentityId = IdentityId;
     Record.DeathEventId = DeathEventId;

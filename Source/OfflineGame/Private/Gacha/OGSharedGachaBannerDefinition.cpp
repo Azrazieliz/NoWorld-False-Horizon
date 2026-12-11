@@ -1,6 +1,7 @@
 #include "Gacha/OGSharedGachaBannerDefinition.h"
 #include "Gacha/OGGachaService.h"
 #include "Characters/OGCharacterSourceDefinition.h"
+#include "World/OGHeroicPatternDefinition.h"
 #include "UI/OGGate12CharacterVisualCatalog.h"
 
 namespace
@@ -36,9 +37,14 @@ bool UOGSharedGachaBannerDefinition::ValidateDefinition_Implementation(FString& 
 void UOGSharedGachaBannerDefinition::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
 {
     Super::CollectRequiredDefinitions(Out);
-    TSet<FOGContentId> Seen;
+    TSet<FOGContentId> Seen,Patterns;
     for (const auto* Entry:SourceEntries(Schedule.Banner))
     {
+        if (Entry->HeroicPatternId.IsValid() && !Patterns.Contains(Entry->HeroicPatternId))
+        {
+            Patterns.Add(Entry->HeroicPatternId); FOGDefinitionReference Pattern;
+            Pattern.System=UOGHeroicPatternDefinition::SystemId(); Pattern.Id=Entry->HeroicPatternId; Out.Add(Pattern);
+        }
         if (Seen.Contains(Entry->VersionId)) continue;
         Seen.Add(Entry->VersionId);
         FOGDefinitionReference Ref; Ref.System=TEXT("character_version"); Ref.Id=Entry->VersionId;
@@ -50,6 +56,13 @@ bool UOGSharedGachaBannerDefinition::ValidateResolvedReferences(const FOGDefinit
     if (!ValidateDefinition(Error) || !Resolve) return false;
     for (const auto* Entry:SourceEntries(Schedule.Banner))
     {
+        if (Entry->HeroicPatternId.IsValid())
+        {
+            const auto* Pattern=Cast<UOGHeroicPatternDefinition>(Resolve(UOGHeroicPatternDefinition::SystemId(),Entry->HeroicPatternId));
+            if (!Pattern || Pattern->IdentityId!=Entry->IdentityId || !Pattern->PublishedVersionIds.Contains(Entry->VersionId) ||
+                !Pattern->ValidateResolvedReferences(Resolve,Error))
+            { if (Error.IsEmpty()) Error=TEXT("Heroic banner entry must match its actual released Identity Pattern."); return false; }
+        }
         const auto* Source=Cast<UOGCharacterVersionAsset>(Resolve(TEXT("character_version"),Entry->VersionId));
         if (!Source || Source->Version.VersionId!=Entry->VersionId || Source->Version.IdentityId!=Entry->IdentityId ||
             !Source->GameplayKit.Id.IsValid() || !Source->VisualCatalog.Id.IsValid() ||

@@ -13,6 +13,8 @@
 #include "World/OGSharedWorldStateService.h"
 #include "World/OGTerritoryControlService.h"
 #include "World/OGTerritoryProjectDefinition.h"
+#include "World/OGCharacterWorldStateService.h"
+#include "World/OGIndividualAutonomyService.h"
 
 namespace
 {
@@ -61,6 +63,22 @@ bool Costs(const TSharedPtr<FJsonObject>& P,const TCHAR* K,TArray<FOGProjectReso
     }
     return true;
 }
+FOGEntityId Stable(const FString& Key)
+{ FGuid Guid; FGuid::ParseExact(FMD5::HashAnsiString(*Key),EGuidFormats::Digits,Guid); return FOGEntityId(Guid); }
+FName ReceiptKind(FName Kind)
+{
+    if (Kind==TEXT("individual_origin")) return TEXT("individual_origins");
+    return Kind==TEXT("territorial_outcomes") || Kind==TEXT("facility_outcomes") || Kind==TEXT("geography_outcomes") ||
+        Kind==TEXT("individual_origins")?Kind:NAME_None;
+}
+bool ActualProducer(FName Type)
+{
+    static const TSet<FName> Types={TEXT("world.strategic_resolved"),TEXT("noworld.narrative.command_applied"),
+        TEXT("individual.generated"),TEXT("individual.promoted"),TEXT("individual.state_changed"),TEXT("individual.died"),
+        TEXT("individual.revived"),TEXT("individual.recruited"),TEXT("individual.released"),TEXT("individual.heroified"),
+        TEXT("relationship.resolved"),TEXT("individual.action_resolved")};
+    return Types.Contains(Type);
+}
 }
 
 bool FOGWorldStrategicRuntime::ApplyEffects(const TArray<FOGWorldStrategicEventEffect>& Effects,
@@ -71,42 +89,107 @@ bool FOGWorldStrategicRuntime::ApplyEffects(const TArray<FOGWorldStrategicEventE
     if (!Clock.IsResolvingGameplayAction() || !Store.TryGetActiveTransactionReadStamp(Stamp) || Stamp.TransactionDepth<2)
     { Error=TEXT("Strategic effect batches require the event phase savepoint below the clock transaction."); return false; }
     auto PendingBefore=Clock.PendingGameplayDueActions;
-    TSet<FName> AppliedReceiptKinds;
+    struct FAppliedBatch { FOGEntityId RequestId; TArray<FOGEntityId> Created; };
+    TMap<FName,FAppliedBatch> AppliedReceiptKinds;
+    FOGStrategicRuleContext BatchContext=Context;
+    int32 OriginOffset=0;
     for (int32 Index=0;Index<Effects.Num();++Index)
     {
         const auto& Effect=Effects[Index];
-        if (Effect.Kind==TEXT("territorial_outcomes") || Effect.Kind==TEXT("facility_outcomes") || Effect.Kind==TEXT("geography_outcomes"))
-        { if (AppliedReceiptKinds.Contains(Effect.Kind)) continue; AppliedReceiptKinds.Add(Effect.Kind); }
-        FOGStrategicRuleContext C=Context;
-        FGuid Request;
-        FGuid::ParseExact(FMD5::HashAnsiString(*(Cause.ToString()+TEXT(":effect:")+LexToString(Index))),EGuidFormats::Digits,Request);
-        C.Bindings.Add(TEXT("effect"),FOGEntityId(Request));
+        const auto EffectId=Stable(Cause.ToString()+TEXT(":effect:")+LexToString(Index));
+        FOGEntityId Request=Stable(EffectId.ToString()+TEXT(":request"));
+        FOGStrategicRuleContext C=BatchContext; C.Bindings.Add(TEXT("effect"),Request);
+        TArray<FOGEntityId> Created;
+        bool Found=false; FOGWorldEvent Previous;
+        if (!Store.TryReadWorldEvent(EffectId,Found,Previous,Error)) return false;
+        const FName BatchKind=ReceiptKind(Effect.Kind);
+        int32 OriginCount=0;
+        if (BatchKind==TEXT("individual_origins"))
+        {
+            TSharedPtr<FJsonObject> Payload; if (!Parse(Effect.PayloadJson,Payload,Error)) return false;
+            const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+            if (Effect.Kind==TEXT("individual_origin")) OriginCount=1;
+            else if (Payload->TryGetArrayField(TEXT("outcomes"),Rows)) OriginCount=Rows->Num();
+            else { Error=TEXT("Individual origin effects require their authored outcome rows."); return false; }
+        }
+        if (Found)
+        {
+            TSharedPtr<FJsonObject> Saved; FString SavedCause,SavedKind,SavedPayload; int64 SavedIndex=-1;
+            if (Previous.EventType!=TEXT("world.strategic_effect_resolved") || Previous.PrimaryEntity!=C.ActorId || Previous.WorldTick!=C.WorldTick ||
+                !Parse(Previous.PayloadJson,Saved,Error) || !Saved->TryGetStringField(TEXT("cause_event_id"),SavedCause) || SavedCause!=Cause.ToString() ||
+                !Saved->TryGetStringField(TEXT("effect_kind"),SavedKind) || SavedKind!=Effect.Kind.ToString() ||
+                !Saved->TryGetStringField(TEXT("authored_payload"),SavedPayload) || SavedPayload!=Effect.PayloadJson ||
+                !Exact(Saved,TEXT("effect_index_exact"),SavedIndex,Error) || SavedIndex!=Index ||
+                !Entities(Saved,TEXT("created_entity_ids"),C,Created,Error))
+            { if (Error.IsEmpty()) Error=TEXT("The effect result identity belongs to a different canonical operation."); return false; }
+            Request=Entity(Saved,TEXT("request_id"),C);
+            if (!Request.IsValid()) { Error=TEXT("The effect result has no canonical request identity."); return false; }
+        }
+        else
+        {
         FString EffectError;
-        if (!ApplyEffect(Effect,C,Cause,EffectError))
+        const FAppliedBatch* Applied=BatchKind.IsNone()?nullptr:AppliedReceiptKinds.Find(BatchKind);
+        if (Applied) { Request=Applied->RequestId; Created=Applied->Created; }
+        else if (!ApplyEffect(Effect,C,Cause,Created,EffectError))
         {
             Clock.PendingGameplayDueActions=MoveTemp(PendingBefore);
             FailureReason=FString::Printf(TEXT("%s: %s"),*Effect.Kind.ToString(),
                 EffectError.IsEmpty()?TEXT("The canonical gameplay prerequisites could not be satisfied."):*EffectError);
             return true;
         }
+        if (BatchKind==TEXT("individual_origins"))
+        {
+            if (OriginOffset>Created.Num() || OriginCount>Created.Num()-OriginOffset)
+            { Error=TEXT("Individual effect results differ from the actual source origin ordinals."); return false; }
+            if (!Applied) AppliedReceiptKinds.Add(BatchKind,{Request,Created});
+            TArray<FOGEntityId> Selected;
+            for (int32 OriginIndex=0;OriginIndex<OriginCount;++OriginIndex) Selected.Add(Created[OriginOffset+OriginIndex]);
+            Created=MoveTemp(Selected);
+        }
+        auto Payload=MakeShared<FJsonObject>(); Payload->SetStringField(TEXT("cause_event_id"),Cause.ToString());
+        Payload->SetStringField(TEXT("effect_index_exact"),LexToString(Index)); Payload->SetStringField(TEXT("effect_kind"),Effect.Kind.ToString());
+        Payload->SetStringField(TEXT("request_id"),Request.ToString()); Payload->SetStringField(TEXT("authored_payload"),Effect.PayloadJson);
+        TArray<TSharedPtr<FJsonValue>> Entities;
+        for (const auto& Entity:Created) Entities.Add(MakeShared<FJsonValueString>(Entity.ToString()));
+        Payload->SetArrayField(TEXT("created_entity_ids"),Entities);
+        FOGWorldEvent Result; Result.EventId=EffectId; Result.EventType=TEXT("world.strategic_effect_resolved");
+        Result.PrimaryEntity=C.ActorId; Result.WorldTick=C.WorldTick; Result.RelatedEntities.Add(Cause);
+        if (C.ActorId.IsValid()) Result.RelatedEntities.AddUnique(C.ActorId);
+        for (const auto& Entity:Created) Result.RelatedEntities.AddUnique(Entity);
+        Result.PayloadJson=Json(Payload);
+        if (!Store.AppendWorldEvent(Result,Error)) return false;
+        }
+        if (!BatchKind.IsNone() && BatchKind!=TEXT("individual_origins")) AppliedReceiptKinds.Add(BatchKind,{Request,Created});
+        OriginOffset+=OriginCount;
+        const FString Prefix=TEXT("effect_")+LexToString(Index);
+        BatchContext.Bindings.Add(FName(*Prefix),EffectId);
+        BatchContext.Bindings.Add(FName(*(Prefix+TEXT("_receipt"))),EffectId);
+        if (!Created.IsEmpty()) BatchContext.Bindings.Add(FName(*(Prefix+TEXT("_result"))),Created[0]);
+        for (int32 ResultIndex=0;ResultIndex<Created.Num();++ResultIndex)
+        {
+            BatchContext.Bindings.Add(FName(*(Prefix+TEXT("_result_")+LexToString(ResultIndex))),Created[ResultIndex]);
+            BatchContext.Bindings.Add(FName(*(Prefix+TEXT("_entity_")+LexToString(ResultIndex))),Created[ResultIndex]);
+        }
     }
     Succeeded=true; return true;
 }
 
 bool FOGWorldStrategicRuntime::ApplyEffect(const FOGWorldStrategicEventEffect& Effect,
-    const FOGStrategicRuleContext& C,const FOGEntityId& Cause,FString& Error)
+    const FOGStrategicRuleContext& C,const FOGEntityId& Cause,TArray<FOGEntityId>& Created,FString& Error)
 {
+    Created.Reset();
     if (!Clock.IsResolvingGameplayAction() || !Store.IsWriteTransactionActive() || C.WorldTick!=Clock.GetGameplayObservationTick())
     { Error=TEXT("Strategic effects require their exact canonical gameplay transaction."); return false; }
     bool Found=false; FOGWorldEvent Event;
-    if (!Store.TryReadWorldEvent(Cause,Found,Event,Error) || !Found || Event.EventType!=TEXT("world.strategic_resolved") || Event.WorldTick!=C.WorldTick)
+    if (!Store.TryReadWorldEvent(Cause,Found,Event,Error) || !Found ||
+        !ActualProducer(Event.EventType) || Event.WorldTick!=C.WorldTick)
     { if (Error.IsEmpty()) Error=TEXT("Strategic effect has no canonical authored phase receipt."); return false; }
     TSharedPtr<FJsonObject> P; if (!Parse(Effect.PayloadJson,P,Error)) return false;
-    if (Effect.Kind==TEXT("territorial_outcomes") || Effect.Kind==TEXT("facility_outcomes") || Effect.Kind==TEXT("geography_outcomes"))
+    if (!ReceiptKind(Effect.Kind).IsNone())
     {
         TSharedPtr<FJsonObject> Receipt; if (!Parse(Event.PayloadJson,Receipt,Error)) return false;
         const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
-        if (!Receipt->TryGetArrayField(Effect.Kind.ToString(),Rows)) { Error=TEXT("Strategic phase did not retain its resolved consequence operands."); return false; }
+        if (!Receipt->TryGetArrayField(ReceiptKind(Effect.Kind).ToString(),Rows)) { Error=TEXT("Strategic phase did not retain its resolved consequence operands."); return false; }
         for (int32 I=0;I<Rows->Num();++I)
         {
             if (Effect.Kind==TEXT("territorial_outcomes"))
@@ -114,10 +197,18 @@ bool FOGWorldStrategicRuntime::ApplyEffect(const FOGWorldStrategicEventEffect& E
                 FOGTerritoryClaimRecord Claim;
                 if (!FOGTerritoryControlService(Store).ApplyResolvedOutcome(Cause,I,C.WorldTick,
                     FOGStrategicRuleExecution::CalendarResolver(Clock.GetPolicy().MakeCalendarElapsedResolver()),Claim,Error)) return false;
+                if (Claim.ClaimId.IsValid()) Created.AddUnique(Claim.ClaimId);
             }
             else if (Effect.Kind==TEXT("facility_outcomes"))
             { FOGEntityId ReceiptId; if (!FOGProjectService(Store).ApplyFacilityOutcome(Cause,I,C.WorldTick,ReceiptId,Error)) return false; }
-            else if (!FOGRealityGraphService(Store).ApplyGeographyOutcome(Cause,I,C.WorldTick,Error)) return false;
+            else if (Effect.Kind==TEXT("geography_outcomes"))
+            { if (!FOGRealityGraphService(Store).ApplyGeographyOutcome(Cause,I,C.WorldTick,Error)) return false; }
+            else
+            {
+                FOGEntityId Individual;
+                if (!FOGCharacterWorldStateService(Store).GenerateIndividual(Cause,I,C.WorldTick,Individual,Error,Host)) return false;
+                Created.Add(Individual);
+            }
         }
         return true;
     }
@@ -149,7 +240,8 @@ bool FOGWorldStrategicRuntime::ApplyEffect(const FOGWorldStrategicEventEffect& E
         const auto* D=Library?Cast<UOGTerritoryProjectDefinition>(Library->Resolve(UOGTerritoryProjectDefinition::DefinitionSystem(),FOGContentId(Definition))):nullptr;
         if (!D) { Error=TEXT("Strategic construction requires its exact installed Project definition."); return false; }
         FOGEntityId Project,Schedule; FOGFoundationStrategicRuntime Runtime(Store);
-        return D->Issue(Store,Runtime,C.ActorId,Entity(P,TEXT("territory_id"),C),C.WorldTick,Project,Schedule,Error,&Clock);
+        if (!D->Issue(Store,Runtime,C.ActorId,Entity(P,TEXT("territory_id"),C),C.WorldTick,Project,Schedule,Error,&Clock)) return false;
+        Created.Add(Project); return true;
     }
     if (Effect.Kind==TEXT("project_interrupt"))
     {
@@ -167,7 +259,8 @@ bool FOGWorldStrategicRuntime::ApplyEffect(const FOGWorldStrategicEventEffect& E
         if (!Entities(P,TEXT("army_ids"),C,Request.ArmyIds,Error) || !Entities(P,TEXT("opposing_army_ids"),C,Request.OpposingArmyIds,Error) ||
             !Entities(P,TEXT("facility_ids"),C,Request.FacilityIds,Error)) return false;
         FOGEntityId Operation; int64 Due=-1;
-        return FOGFactionWarService(Store).StartMilitaryOperation(Request,C.WorldTick,Operation,Due,Error);
+        if (!FOGFactionWarService(Store).StartMilitaryOperation(Request,C.WorldTick,Operation,Due,Error)) return false;
+        Created.Add(Operation); return true;
     }
     if (Effect.Kind==TEXT("shipment"))
     {
@@ -176,7 +269,8 @@ bool FOGWorldStrategicRuntime::ApplyEffect(const FOGWorldStrategicEventEffect& E
         Request.MovingArmyId=Entity(P,TEXT("moving_army_id"),C); Request.ReinforceArmyId=Entity(P,TEXT("reinforce_army_id"),C);
         if (!Entities(P,TEXT("route_ids"),C,Request.RouteIds,Error) || !Costs(P,TEXT("cargo"),Request.Cargo,Error)) return false;
         FOGEntityId Shipment; int64 Due=-1;
-        return FOGCivilizationLogisticsService(Store).StartShipment(Request,C.WorldTick,Shipment,Due,Error);
+        if (!FOGCivilizationLogisticsService(Store).StartShipment(Request,C.WorldTick,Shipment,Due,Error)) return false;
+        Created.Add(Shipment); return true;
     }
     if (Effect.Kind==TEXT("dispatch"))
     {
@@ -193,7 +287,16 @@ bool FOGWorldStrategicRuntime::ApplyEffect(const FOGWorldStrategicEventEffect& E
         { if (!Service.PreviewParty(*D,C.ActorId,Territory,Participants,C.WorldTick,Quote,Error)) return false; }
         else if (!Service.SelectParty(*D,C.ActorId,Territory,C.WorldTick,Quote,Error)) return false;
         if (!Quote.bCanStart) { Error=Quote.Reason; return false; }
-        return Service.Start(Quote,C.Bindings.FindRef(TEXT("effect")),Clock,Error);
+        const auto Request=C.Bindings.FindRef(TEXT("effect"));
+        if (!Service.Start(Quote,Request,Clock,Error)) return false;
+        FOGWorldEvent Started; TSharedPtr<FJsonObject> Receipt;
+        if (!Store.TryReadWorldEvent(Request,Found,Started,Error) || !Found || Started.PrimaryEntity!=C.ActorId ||
+            Started.WorldTick!=C.WorldTick || !Parse(Started.PayloadJson,Receipt,Error)) return false;
+        const auto Dispatch=Entity(Receipt,TEXT("dispatch_id"),C);
+        FOGDispatchRecord Issued;
+        if (!Dispatch.IsValid() || !Store.TryReadDispatch(Dispatch,Found,Issued,Error) || !Found || Issued.OwnerEntityId!=C.ActorId)
+        { Error=TEXT("Dispatch creation did not produce its actual canonical order receipt."); return false; }
+        Created.Add(Dispatch); return true;
     }
     if (Effect.Kind==TEXT("faction_relation"))
     {
@@ -208,9 +311,79 @@ bool FOGWorldStrategicRuntime::ApplyEffect(const FOGWorldStrategicEventEffect& E
         if (Relation==TEXT("war"))
         {
             FString Objective; if (!P->TryGetStringField(TEXT("objective"),Objective)) return false;
-            FOGEntityId War; return Service.DeclareWar(A,B,FName(*Objective),Entity(P,TEXT("target_id"),C),C.WorldTick,War,Error);
+            FOGEntityId War;
+            if (!Service.DeclareWar(A,B,FName(*Objective),Entity(P,TEXT("target_id"),C),C.WorldTick,War,Error)) return false;
+            Created.Add(War); return true;
         }
         Error=TEXT("The authored geopolitical response is unsupported."); return false;
+    }
+    if (Effect.Kind==TEXT("individual_rule") || Effect.Kind==TEXT("relationship_rule"))
+    {
+        FString Rule; if (!P->TryGetStringField(TEXT("rule_id"),Rule) || !FOGContentId(Rule).IsValid()) return false;
+        const FOGWorldStrategicEffectExecutor Executor=[this](const auto& Effects,const auto& Context,const auto& Source,bool& Applied,FString& Reason,FString& Failure)
+        { return ApplyEffects(Effects,Context,Source,Applied,Reason,Failure); };
+        bool Applied=false; FOGCharacterWorldStateService Service(Store);
+        const bool Ok=Effect.Kind==TEXT("individual_rule")?
+            Service.ApplyIndividualRule(Entity(P,TEXT("entity_id"),C),FOGContentId(Rule),Cause,C.Bindings.FindRef(TEXT("effect")),C.WorldTick,Executor,Applied,Error,Host):
+            Service.ApplyRelationshipRule(FOGContentId(Rule),Cause,C.Bindings.FindRef(TEXT("effect")),C.WorldTick,Executor,Applied,Error,Host);
+        if (!Ok) return false;
+        if (!Applied) { Error=TEXT("The actual individual or relationship circumstances did not satisfy the authored rule."); return false; }
+        return true;
+    }
+    if (Effect.Kind==TEXT("individual_autonomy"))
+    {
+        FString Definition; if (!P->TryGetStringField(TEXT("definition_id"),Definition) || !FOGContentId(Definition).IsValid()) return false;
+        auto Bindings=MakeShared<FJsonObject>(); const TSharedPtr<FJsonObject>* Authored=nullptr;
+        if (P->TryGetObjectField(TEXT("bindings"),Authored))
+            for (const auto& Binding:(*Authored)->Values)
+            {
+                FString Value; if (!Binding.Value || !Binding.Value->TryGetString(Value)) return false;
+                const auto Bound=FOGStrategicRuleExecution::ResolveEntity(Value.StartsWith(TEXT("$"))?Value.Mid(1):Value,C);
+                if (!Bound.IsValid()) { Error=TEXT("Individual autonomy has an unresolved canonical binding."); return false; }
+                Bindings->SetStringField(Binding.Key,Bound.ToString());
+            }
+        FOGEntityId Runtime;
+        if (!FOGIndividualAutonomyService(Store).BeginProfile(Entity(P,TEXT("individual_id"),C),C.ActorId,FOGContentId(Definition),
+            Json(Bindings),Cause,C.WorldTick,Runtime,Error,Host)) return false;
+        Created.Add(Runtime); return true;
+    }
+    if (Effect.Kind==TEXT("knowledge_profile"))
+    {
+        FString Definition; if (!P->TryGetStringField(TEXT("definition_id"),Definition) || !FOGContentId(Definition).IsValid()) return false;
+        FOGEntityId Runtime;
+        if (!FOGCharacterWorldStateService(Store).BeginKnowledgeProfile(Entity(P,TEXT("owner_id"),C),FOGContentId(Definition),C.WorldTick,Runtime,Error,Host)) return false;
+        Created.Add(Runtime); return true;
+    }
+    if (Effect.Kind==TEXT("knowledge_observe"))
+    {
+        FString Definition; if (!P->TryGetStringField(TEXT("definition_id"),Definition) || !FOGContentId(Definition).IsValid()) return false;
+        auto Source=Entity(P,TEXT("source_event_id"),C); if (!Source.IsValid()) Source=Cause;
+        bool Changed=false;
+        return FOGCharacterWorldStateService(Store).ObserveKnowledge(Entity(P,TEXT("observer_id"),C),FOGContentId(Definition),Source,C.WorldTick,Changed,Error,Host);
+    }
+    if (Effect.Kind==TEXT("knowledge_communicate"))
+    {
+        FString Definition,Fact; FOGKnowledgeCommunicationRequest Request;
+        if (!P->TryGetStringField(TEXT("definition_id"),Definition) || !FOGContentId(Definition).IsValid() ||
+            !P->TryGetStringField(TEXT("fact_key"),Fact) || Fact.IsEmpty()) return false;
+        Request.DefinitionId=FOGContentId(Definition); Request.FactKey=FName(*Fact); Request.RequestId=C.Bindings.FindRef(TEXT("effect"));
+        Request.SenderId=Entity(P,TEXT("sender_id"),C); Request.RecipientId=Entity(P,TEXT("recipient_id"),C);
+        Request.SubjectId=Entity(P,TEXT("subject_id"),C); Request.InterpreterId=Entity(P,TEXT("interpreter_id"),C);
+        Request.DeliveryReceiptId=Entity(P,TEXT("delivery_receipt_id"),C);
+        Request.CarrierEntityId=Entity(P,TEXT("carrier_id"),C);
+        FOGEntityId Transmission; int64 Due=MAX_int64;
+        if (!FOGCharacterWorldStateService(Store).CommunicateKnowledge(Request,C.WorldTick,Transmission,Due,Error,Host)) return false;
+        Created.Add(Transmission); return true;
+    }
+    if (Effect.Kind==TEXT("memory_operation"))
+    {
+        FString Definition; if (!P->TryGetStringField(TEXT("definition_id"),Definition) || !FOGContentId(Definition).IsValid()) return false;
+        TArray<FOGEntityId> Memories; if (!Entities(P,TEXT("memory_ids"),C,Memories,Error)) return false;
+        auto Source=Entity(P,TEXT("source_event_id"),C); if (!Source.IsValid()) Source=Cause;
+        FOGEntityId Memory;
+        if (!FOGCharacterWorldStateService(Store).ApplyMemoryOperation(Entity(P,TEXT("owner_id"),C),Memories,FOGContentId(Definition),Source,
+            C.Bindings.FindRef(TEXT("effect")),C.WorldTick,Memory,Error,Host)) return false;
+        if (Memory.IsValid()) Created.Add(Memory); return true;
     }
     if (Effect.Kind==TEXT("knowledge"))
     {
@@ -222,8 +395,24 @@ bool FOGWorldStrategicRuntime::ApplyEffect(const FOGWorldStrategicEventEffect& E
         if (!P->TryGetObjectField(TEXT("value"),Value)) return false;
         Fact.FactKey=FName(*Key); Fact.BeliefState=FName(*Belief); Fact.ConfidenceBps=static_cast<int32>(Confidence); Fact.ValueJson=Json(*Value);
         Fact.LearnedWorldTick=Fact.UpdatedWorldTick=Fact.EvidenceWorldTick=C.WorldTick; Fact.bHasEvidenceWorldTick=true;
-        Fact.SourceEntityId=Event.PrimaryEntity; Fact.SourceEventId=Cause;
-        return Store.UpsertKnowledgeFact(Fact,Error);
+        Fact.SourceEntityId=Event.PrimaryEntity; Fact.SourceEventId=C.Bindings.FindRef(TEXT("effect"));
+        FString Language; if (P->TryGetStringField(TEXT("language_id"),Language)) Fact.LanguageContextId=FOGContentId(Language);
+        auto Projection=MakeShared<FJsonObject>(); Projection->SetStringField(TEXT("owner_id"),Fact.OwnerEntityId.ToString());
+        Projection->SetStringField(TEXT("subject_id"),Fact.SubjectEntityId.ToString()); Projection->SetStringField(TEXT("fact_key"),Fact.FactKey.ToString());
+        Projection->SetStringField(TEXT("value_json"),Fact.ValueJson); Projection->SetStringField(TEXT("belief_state"),Fact.BeliefState.ToString());
+        Projection->SetNumberField(TEXT("confidence_bps"),Fact.ConfidenceBps); Projection->SetStringField(TEXT("source_entity_id"),Fact.SourceEntityId.ToString());
+        Projection->SetStringField(TEXT("learned_tick"),LexToString(Fact.LearnedWorldTick));
+        Projection->SetStringField(TEXT("updated_tick"),LexToString(Fact.UpdatedWorldTick));
+        Projection->SetStringField(TEXT("evidence_tick"),LexToString(Fact.EvidenceWorldTick)); Projection->SetBoolField(TEXT("accessible"),true);
+        Projection->SetStringField(TEXT("language_id"),Fact.LanguageContextId.ToString());
+        auto Proof=MakeShared<FJsonObject>(); Proof->SetObjectField(TEXT("knowledge_fact"),Projection);
+        Proof->SetStringField(TEXT("cause_event_id"),Cause.ToString()); Proof->SetStringField(TEXT("observed_event_id"),Cause.ToString());
+        FOGWorldEvent Assertion; Assertion.EventId=Fact.SourceEventId; Assertion.EventType=TEXT("knowledge.assertion_resolved");
+        Assertion.PrimaryEntity=Fact.OwnerEntityId; Assertion.WorldTick=C.WorldTick; Assertion.RelatedEntities.Add(Cause);
+        if (Fact.SubjectEntityId.IsValid()) Assertion.RelatedEntities.AddUnique(Fact.SubjectEntityId);
+        if (Fact.SourceEntityId.IsValid()) Assertion.RelatedEntities.AddUnique(Fact.SourceEntityId);
+        Assertion.PayloadJson=Json(Proof);
+        return Store.AppendWorldEvent(Assertion,Error) && Store.UpsertKnowledgeFact(Fact,Error);
     }
     if (Effect.Kind==TEXT("world_state"))
     {

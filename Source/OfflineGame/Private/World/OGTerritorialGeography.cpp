@@ -15,6 +15,16 @@ bool Provenance(IOGWorldStore& Store,const FOGEntityId& Id,int64 Tick,FOGWorldEv
     { Error=TEXT("Geographical change requires an already resolved canonical event."); return false; }
     return true;
 }
+bool GeographyProducer(FName Type)
+{
+    return Type==TEXT("war.engagement_resolved") || Type==TEXT("dispatch.resolved") ||
+        Type==TEXT("dispatch.authored_resolved") || Type==TEXT("dispatch.gathering_resolved") ||
+        Type==TEXT("project.completed") || Type==TEXT("project.phase_resolved") || Type==TEXT("world.strategic_resolved") ||
+        Type==TEXT("noworld.narrative.command_applied") || Type==TEXT("individual.action_resolved") ||
+        Type==TEXT("individual.promoted") || Type==TEXT("individual.state_changed") || Type==TEXT("individual.died") ||
+        Type==TEXT("individual.revived") || Type==TEXT("individual.recruited") || Type==TEXT("individual.released") ||
+        Type==TEXT("individual.heroified") || Type==TEXT("relationship.resolved");
+}
 }
 
 bool FOGRealityGraphService::BindLocationRealityTime(const FOGEntityId& LocationId,const FOGEntityId& RealityId,
@@ -191,6 +201,8 @@ bool FOGRealityGraphService::ApplyGeographyOutcome(const FOGEntityId& SourceEven
     FTransaction Transaction(Store,OutError); if (!Transaction) return false;
     FOGWorldEvent Source;
     if (!Provenance(Store,SourceEventId,WorldTick,Source,OutError)) return false;
+    if (!GeographyProducer(Source.EventType))
+    { OutError=TEXT("Geographical consequences require an actual applied gameplay receipt."); return false; }
     TSharedPtr<FJsonObject> SourceJson;
     if (!Read(Source.PayloadJson,SourceJson,OutError)) return false;
     const TArray<TSharedPtr<FJsonValue>>* Outcomes=nullptr;

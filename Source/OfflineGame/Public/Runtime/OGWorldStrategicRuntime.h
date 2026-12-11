@@ -14,7 +14,8 @@ enum class EOGWorldStrategicAction : uint8
     CrystallizeCore, CoreOperation, FuseCores, SetMainTerritory, SetDelegation,
     ConstituteArmy, DeclareWar, LeaveWar, CreateFront, MilitaryOperation,
     SaveTransportRoute, StartShipment, BeginCivilizationDevelopment,
-    AcquireTerritory, SetCivilizationManager, RerouteShipment
+    AcquireTerritory, SetCivilizationManager, RerouteShipment,
+    BeginIndividualAutonomy, BeginKnowledgeProfile, CommunicateKnowledge, ApplyMemoryOperation
 };
 
 /** Native intent; owner and observation time are supplied by the actual player session. */
@@ -58,6 +59,8 @@ public:
     bool Refresh(FString& Error);
     bool Execute(const FOGEntityId& Ruler,const FOGWorldStrategicCommand& Command,
         FOGWorldStrategicCommandResult& Out,FString& Error);
+    /** Existing gameplay services may share one active native command and its clock registrations. */
+    bool ExecuteGameplayAction(const TFunction<bool(int64,const FOGWorldStrategicEffectExecutor&,FString&)>& Action,FString& Error);
     static FName ResolverKey() { return TEXT("world.strategic_execution.v1"); }
 private:
     bool Synchronize(int64 Tick,bool bOffline,FString& Error);
@@ -65,10 +68,12 @@ private:
     bool Resolve(IOGWorldStore&,const FOGWorldDirectorScheduleRecord&,int64 ObservedTick,
         bool bOffline,FString& Outcome,FString& Error);
     bool ApplyEffect(const FOGWorldStrategicEventEffect& Effect,const FOGStrategicRuleContext& Context,
-        const FOGEntityId& Cause,FString& Error);
+        const FOGEntityId& Cause,TArray<FOGEntityId>& OutCreatedEntities,FString& Error);
     bool ApplyEffects(const TArray<FOGWorldStrategicEventEffect>& Effects,const FOGStrategicRuleContext& Context,
         const FOGEntityId& Cause,bool& Succeeded,FString& FailureReason,FString& Error);
     bool RecoverRegistrations(FString& Error);
+    bool IngestCanonicalReceipts(int64 Tick,FString& Error);
+    bool ObserveCanonicalReceipt(const FOGEntityId& Source,int64 Tick,FString& Outcome,FString& Error);
     bool RegisterSchedule(const FOGWorldDirectorScheduleRecord& Schedule,FString& Error);
     IOGWorldStore& Store;
     FOGCanonicalClockRuntime& Clock;

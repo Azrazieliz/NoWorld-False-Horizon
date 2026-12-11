@@ -1,0 +1,1072 @@
+#include "World/OGCharacterWorldStateService.h"
+#include "World/OGSharedWorldStateService.h"
+#include "Dom/JsonObject.h"
+#include "Misc/ScopeExit.h"
+#include "Misc/SecureHash.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+
+namespace OGKnowledge
+{
+FString Json(const TSharedPtr<FJsonObject>& Object)
+{ FString Text; FJsonSerializer::Serialize(Object.ToSharedRef(),TJsonWriterFactory<>::Create(&Text)); return Text; }
+bool Parse(const FString& Text,TSharedPtr<FJsonObject>& Out,FString& Error)
+{
+    if (!UOGDefinitionLibrary::ValidateUnambiguousJson(Text,Error) ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text),Out) || !Out)
+    { if (Error.IsEmpty()) Error=TEXT("Knowledge execution requires an unambiguous semantic object."); return false; }
+    return true;
+}
+void Integer(const TSharedPtr<FJsonObject>& O,const TCHAR* K,int64 V) { O->SetStringField(K,LexToString(V)); }
+bool Integer(const TSharedPtr<FJsonObject>& O,const TCHAR* K,int64& V,FString& Error)
+{
+    FString Text;
+    if (O && O->TryGetStringField(K,Text) && LexTryParseString(V,*Text) && Text==LexToString(V)) return true;
+    Error=FString::Printf(TEXT("Knowledge lifecycle lost exact integer %s."),K); return false;
+}
+FOGEntityId Id(const TSharedPtr<FJsonObject>& O,const TCHAR* K)
+{ FString Text; FGuid G; return O && O->TryGetStringField(K,Text) && FGuid::Parse(Text,G)?FOGEntityId(G):FOGEntityId(); }
+FString Hash(const FString& Text)
+{
+    FTCHARToUTF8 Bytes(*Text); FMD5 H; H.Update(reinterpret_cast<const uint8*>(Bytes.Get()),Bytes.Length());
+    uint8 Digest[16]; H.Final(Digest); return BytesToHex(Digest,16);
+}
+FOGEntityId Stable(const FString& Text)
+{ FGuid G; FGuid::ParseExact(Hash(Text),EGuidFormats::Digits,G); return FOGEntityId(G); }
+FString Signature(const TSharedPtr<FJsonValue>& Value)
+{
+    if (!Value || Value->Type==EJson::Null) return TEXT("null;");
+    if (Value->Type==EJson::String) { const auto S=Value->AsString(); return TEXT("s")+LexToString(S.Len())+TEXT(":")+S; }
+    if (Value->Type==EJson::Number) return TEXT("n")+LexToString(Value->AsNumber())+TEXT(";");
+    if (Value->Type==EJson::Boolean) return Value->AsBool()?TEXT("true;"):TEXT("false;");
+    FString Result;
+    if (Value->Type==EJson::Array)
+    { Result=TEXT("["); for (const auto& Item:Value->AsArray()) Result+=Signature(Item); return Result+TEXT("]"); }
+    auto O=Value->AsObject(); TArray<FString> Keys; O->Values.GetKeys(Keys); Keys.Sort();
+    Result=TEXT("{");
+    for (const auto& K:Keys) Result+=LexToString(K.Len())+TEXT(":")+K+Signature(O->Values.FindChecked(K));
+    return Result+TEXT("}");
+}
+TSharedPtr<FJsonValue> Path(const TSharedPtr<FJsonObject>& O,const FString& At)
+{
+    if (At.IsEmpty()) return MakeShared<FJsonValueObject>(O);
+    TArray<FString> Parts; At.ParseIntoArray(Parts,TEXT("."),false);
+    TSharedPtr<FJsonValue> Value=MakeShared<FJsonValueObject>(O);
+    for (const auto& Part:Parts)
+    {
+        if (!Value || Value->Type!=EJson::Object) return {};
+        const auto* Found=Value->AsObject()->Values.Find(Part); if (!Found) return {}; Value=*Found;
+    }
+    return Value;
+}
+bool Read(IOGWorldStore& Store,const FOGEntityId& Entity,FName Required,bool& Found,TSharedPtr<FJsonObject>& Out,FString& Error)
+{
+    FName Kind; FString State; int64 Revision=0;
+    if (!Store.TryReadEntity(Entity,Found,Kind,State,Revision,Error)) return false;
+    if (!Found) { Out=MakeShared<FJsonObject>(); return true; }
+    if (Kind!=Required) { Error=TEXT("Knowledge lifecycle identity belongs to another canonical kind."); return false; }
+    return Parse(State,Out,Error);
+}
+bool Exists(IOGWorldStore& Store,const FOGEntityId& Entity,FString& Error)
+{
+    bool Found=false; FName Kind; FString State; int64 Revision=0;
+    if (!Entity.IsValid() || !Store.TryReadEntity(Entity,Found,Kind,State,Revision,Error) || !Found)
+    { if (Error.IsEmpty()) Error=TEXT("Knowledge requires an actual persistent participant."); return false; }
+    return true;
+}
+class Transaction
+{
+public:
+    Transaction(IOGWorldStore& S,FString& E):Store(S),Error(E) { Open=Store.BeginTransaction(Error); }
+    ~Transaction() { if (Open) { FString Ignored; Store.RollbackTransaction(Ignored); } }
+    explicit operator bool() const { return Open; }
+    bool Commit() { if (!Open || !Store.CommitTransaction(Error)) return false; Open=false; return true; }
+private:
+    IOGWorldStore& Store; FString& Error; bool Open=false;
+};
+template<class T> T* Definition(const FOGContentId& Id,FString& Error)
+{
+    auto* Library=UOGDefinitionLibrary::Get(); auto* D=Library?Cast<T>(Library->Resolve(T::SystemId(),Id)):nullptr;
+    if (!D || !D->ValidateDefinition(Error))
+    { if (Error.IsEmpty()) Error=TEXT("The exact authored knowledge mechanism is not installed."); return nullptr; }
+    return D;
+}
+bool Source(IOGWorldStore& Store,const FOGEntityId& Id,int64 Tick,FOGWorldEvent& Event,FString& Error)
+{
+    bool Found=false;
+    if (Tick<0 || !Store.TryReadWorldEvent(Id,Found,Event,Error) || !Found || Event.WorldTick>Tick)
+    { if (Error.IsEmpty()) Error=TEXT("Knowledge needs an actual nonfuture canonical source receipt."); return false; }
+    return true;
+}
+bool Emit(IOGWorldStore& Store,const FOGEntityId& EventId,FName Type,const FOGEntityId& Owner,
+    const FOGEntityId& Subject,int64 Tick,const TSharedPtr<FJsonObject>& Payload,FString& Error)
+{
+    FOGWorldEvent Event; Event.EventId=EventId; Event.EventType=Type; Event.PrimaryEntity=Owner;
+    if (Subject.IsValid()) Event.RelatedEntities.Add(Subject);
+    Event.WorldTick=Tick; Event.PayloadJson=Json(Payload);
+    Event.bChronicleEligible=Type==TEXT("knowledge.belief_resolved") || Type==TEXT("memory.operation_resolved") ||
+        Type==TEXT("knowledge.communication_received") || Type==TEXT("knowledge.communication_interrupted") ||
+        Type==TEXT("knowledge.communication_uncomprehended");
+    return Store.AppendWorldEvent(Event,Error);
+}
+bool Bps(int32 Value) { return Value>=0 && Value<=10000; }
+void Reference(TArray<FOGDefinitionReference>& Out,FName System,const FOGContentId& Id)
+{ if (Id.IsValid()) { FOGDefinitionReference Ref; Ref.System=System; Ref.Id=Id; Out.Add(Ref); } }
+bool Policy(IOGWorldStore& Store,const FOGContentId& Id,FOGOptionalPackageHost* Host,TSharedPtr<FJsonObject>& Out,FString& Error)
+{
+    const auto* D=Definition<UOGKnowledgeBeliefPolicyDefinition>(Id,Error); if (!D) return false;
+    Out=MakeShared<FJsonObject>(); Out->SetStringField(TEXT("definition_id"),Id.ToString());
+    Out->SetNumberField(TEXT("selection"),static_cast<uint8>(D->Selection));
+    Out->SetNumberField(TEXT("conflict"),static_cast<uint8>(D->Conflict));
+    Out->SetNumberField(TEXT("minimum_confidence"),D->MinimumEvidenceConfidenceBps);
+    Out->SetNumberField(TEXT("disputed_confidence"),D->DisputedConfidenceBps);
+    Out->SetStringField(TEXT("disputed_belief"),D->DisputedBeliefState.ToString());
+    Out->SetStringField(TEXT("outdated_belief"),D->OutdatedBeliefState.ToString());
+    Out->SetBoolField(TEXT("prefer_current"),D->bPreferCurrentEvidence);
+    TSharedPtr<FJsonObject> Provenance;
+    if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*const_cast<UOGKnowledgeBeliefPolicyDefinition*>(D),Host,Provenance,Error)) return false;
+    Out->SetObjectField(TEXT("provenance"),Provenance); return true;
+}
+bool Context(IOGWorldStore& Store,const FOGEntityId& Actor,const FOGEntityId& Subject,
+    int64 Tick,const TSharedPtr<FJsonObject>& Facts,FOGStrategicRuleContext& C,FString& Error)
+{
+    C={}; C.ActorId=Actor; C.SubjectId=Subject; C.TargetId=Subject; C.WorldTick=Tick;
+    C.Facts=Facts; C.Evidence=MakeShared<FJsonObject>();
+    bool Found=false; FOGWorldPresenceRecord Presence;
+    if (!Store.TryReadWorldPresence(Actor,Found,Presence,Error)) return false;
+    if (Found && Presence.UpdatedWorldTick<=Tick) C.LocationId=Presence.LocationId;
+    return true;
+}
+bool SameLocation(IOGWorldStore& Store,const FOGEntityId& A,const FOGEntityId& B,int64 Tick,bool& Same,FString& Error)
+{
+    bool FA=false,FB=false; FOGWorldPresenceRecord PA,PB;
+    if (!Store.TryReadWorldPresence(A,FA,PA,Error) || !Store.TryReadWorldPresence(B,FB,PB,Error)) return false;
+    Same=FA && FB && PA.UpdatedWorldTick<=Tick && PB.UpdatedWorldTick<=Tick && PA.LocationId==PB.LocationId;
+    return true;
+}
+bool Proficiency(IOGWorldStore& Store,const FOGEntityId& Entity,const FOGContentId& Language,
+    bool Written,int32 Minimum,int64 Tick,bool& Known,FString& Error)
+{
+    Known=false; TArray<FOGEntityLanguageRecord> Rows;
+    if (!Store.ListEntityLanguages(Entity,Rows,Error)) return false;
+    for (const auto& Row:Rows) if (Row.LanguageId==Language && Row.bHasObservedWorldTick && Row.ObservedWorldTick<=Tick)
+        Known=(Written?Row.WrittenProficiencyBps:Row.SpokenProficiencyBps)>=Minimum;
+    return true;
+}
+bool Comprehension(IOGWorldStore& Store,const TSharedPtr<FJsonObject>& State,const FOGStrategicRuleContext& C,
+    bool& Understood,FString& Error)
+{
+    Understood=true; if (!State->GetBoolField(TEXT("requires_language"))) return true;
+    bool Bypass=false;
+    if (!FOGStrategicRuleExecution::Evaluate(Store,State->GetStringField(TEXT("translation_predicate")),C,Bypass,Error)) return false;
+    if (Bypass) return true;
+    const FOGContentId SourceLanguage(State->GetStringField(TEXT("source_language")));
+    const FOGContentId RecipientLanguage(State->GetStringField(TEXT("recipient_language")));
+    const bool Written=State->GetBoolField(TEXT("written"));
+    const int32 SpeakerMinimum=static_cast<int32>(State->GetNumberField(TEXT("speaker_proficiency")));
+    const int32 ListenerMinimum=static_cast<int32>(State->GetNumberField(TEXT("recipient_proficiency")));
+    bool Speaker=false,Listener=false,Materialized=false;
+    State->TryGetBoolField(TEXT("message_materialized"),Materialized);
+    if (Materialized) State->TryGetBoolField(TEXT("encoded_at_send"),Speaker);
+    else if (!Proficiency(Store,C.ActorId,SourceLanguage,Written,SpeakerMinimum,C.WorldTick,Speaker,Error)) return false;
+    if (!Proficiency(Store,C.TargetId,RecipientLanguage,Written,ListenerMinimum,C.WorldTick,Listener,Error)) return false;
+    Understood=Speaker && Listener && SourceLanguage==RecipientLanguage;
+    const auto Interpreter=C.Bindings.FindRef(TEXT("interpreter"));
+    if (!Understood && Speaker && Listener && Interpreter.IsValid())
+    {
+        bool AtSender=Materialized && Written,AtRecipient=false,SourceKnown=false,TargetKnown=false;
+        if ((!AtSender && !SameLocation(Store,Interpreter,C.ActorId,C.WorldTick,AtSender,Error)) ||
+            !SameLocation(Store,Interpreter,C.TargetId,C.WorldTick,AtRecipient,Error) ||
+            !Proficiency(Store,Interpreter,SourceLanguage,Written,SpeakerMinimum,C.WorldTick,SourceKnown,Error) ||
+            !Proficiency(Store,Interpreter,RecipientLanguage,Written,ListenerMinimum,C.WorldTick,TargetKnown,Error)) return false;
+        Understood=AtSender && AtRecipient && SourceKnown && TargetKnown;
+    }
+    return true;
+}
+TSharedPtr<FJsonObject> FactPayload(const FOGKnowledgeFactRecord& Fact,bool Accessible)
+{
+    auto O=MakeShared<FJsonObject>(); O->SetStringField(TEXT("owner_id"),Fact.OwnerEntityId.ToString());
+    O->SetStringField(TEXT("subject_id"),Fact.SubjectEntityId.ToString()); O->SetStringField(TEXT("fact_key"),Fact.FactKey.ToString());
+    O->SetStringField(TEXT("value_json"),Fact.ValueJson); O->SetStringField(TEXT("belief_state"),Fact.BeliefState.ToString());
+    O->SetNumberField(TEXT("confidence_bps"),Fact.ConfidenceBps); O->SetStringField(TEXT("source_entity_id"),Fact.SourceEntityId.ToString());
+    Integer(O,TEXT("learned_tick"),Fact.LearnedWorldTick); Integer(O,TEXT("updated_tick"),Fact.UpdatedWorldTick);
+    Integer(O,TEXT("evidence_tick"),Fact.EvidenceWorldTick); O->SetStringField(TEXT("language_id"),Fact.LanguageContextId.ToString());
+    O->SetBoolField(TEXT("accessible"),Accessible); return O;
+}
+bool MemoryAccessible(IOGWorldStore& Store,const FOGEntityId& MemoryId,int64 Tick,bool& Accessible,FString& Error)
+{
+    Accessible=true; if (!MemoryId.IsValid()) return true;
+    bool Found=false; FOGSemanticMemoryRecord Memory;
+    if (!Store.TryReadSemanticMemory(MemoryId,Found,Memory,Error)) return false;
+    if (!Found) { Accessible=false; return true; }
+    TSharedPtr<FJsonObject> State; if (!Parse(Memory.StateJson,State,Error)) return false;
+    FString Access; State->TryGetStringField(TEXT("access_state"),Access);
+    Accessible=Access!=TEXT("sealed") && Access!=TEXT("destroyed") && Access!=TEXT("revised");
+    int64 Changed=0;
+    if (State->HasField(TEXT("updated_tick")))
+    { if (!Integer(State,TEXT("updated_tick"),Changed,Error)) return false; if (Changed>Tick) Accessible=false; }
+    return true;
+}
+bool AddClaim(IOGWorldStore& Store,const FOGEntityId& Owner,const FOGEntityId& Subject,FName Key,
+    const FOGEntityId& SourceEntity,const FOGEntityId& SourceEvent,const FOGEntityId& RootSource,const FOGContentId& Rule,
+    const TSharedPtr<FJsonObject>& Value,FName Belief,int32 Confidence,int32 Priority,int64 Lifetime,
+    const TSharedPtr<FJsonObject>& BeliefPolicy,const FOGContentId& MemoryType,int32 Salience,
+    const FOGContentId& Language,int64 Tick,bool& Changed,FString& Error)
+{
+    Changed=false;
+    const auto BeliefId=Stable(TEXT("knowledge_belief:")+Owner.ToString()+TEXT(":")+Key.ToString()+TEXT(":")+Subject.ToString());
+    const auto ClaimId=Stable(TEXT("knowledge_claim:")+BeliefId.ToString()+TEXT(":")+RootSource.ToString()+TEXT(":")+Rule.ToString()+TEXT(":")+Signature(MakeShared<FJsonValueObject>(Value)));
+    bool Found=false; TSharedPtr<FJsonObject> Existing;
+    if (!Read(Store,ClaimId,TEXT("knowledge_claim"),Found,Existing,Error)) return false;
+    if (Found) return true; // Repeated reports of one source never create independent evidence.
+    FOGWorldEvent RootReceipt;
+    if (!Source(Store,RootSource,Tick,RootReceipt,Error)) return false;
+    const int64 EvidenceTick=RootReceipt.WorldTick;
+    if (Lifetime<0 || (Lifetime>0 && Lifetime>MAX_int64-EvidenceTick)) { Error=TEXT("Knowledge evidence age exceeds canonical time."); return false; }
+    auto Claim=MakeShared<FJsonObject>(); Claim->SetStringField(TEXT("owner_id"),Owner.ToString());
+    Claim->SetStringField(TEXT("subject_id"),Subject.ToString()); Claim->SetStringField(TEXT("fact_key"),Key.ToString());
+    Claim->SetObjectField(TEXT("value"),Value); Claim->SetStringField(TEXT("value_key"),Hash(Signature(MakeShared<FJsonValueObject>(Value))));
+    Claim->SetStringField(TEXT("belief_state"),Belief.ToString()); Claim->SetNumberField(TEXT("confidence"),Confidence);
+    Claim->SetNumberField(TEXT("priority"),Priority); Claim->SetStringField(TEXT("source_entity_id"),SourceEntity.ToString());
+    Claim->SetStringField(TEXT("source_event_id"),SourceEvent.ToString()); Claim->SetStringField(TEXT("root_source_event_id"),RootSource.ToString());
+    Claim->SetStringField(TEXT("rule_id"),Rule.ToString()); Claim->SetStringField(TEXT("language_id"),Language.ToString());
+    Integer(Claim,TEXT("learned_tick"),Tick); Integer(Claim,TEXT("evidence_tick"),EvidenceTick);
+    Integer(Claim,TEXT("expires_tick"),Lifetime>0?EvidenceTick+Lifetime:-1);
+    if (MemoryType.IsValid())
+    {
+        FOGSemanticMemoryRecord Memory; Memory.MemoryId=Stable(TEXT("knowledge_memory:")+ClaimId.ToString());
+        Memory.OwnerEntityId=Owner; Memory.SubjectEntityId=Subject; Memory.SourceEventId=SourceEvent;
+        Memory.MemoryTypeId=MemoryType; Memory.SalienceBps=Salience;
+        auto Meaning=MakeShared<FJsonObject>(); Meaning->SetStringField(TEXT("claim_id"),ClaimId.ToString());
+        Meaning->SetStringField(TEXT("belief_id"),BeliefId.ToString()); Meaning->SetStringField(TEXT("fact_key"),Key.ToString());
+        Meaning->SetObjectField(TEXT("semantic_value"),Value); Meaning->SetStringField(TEXT("access_state"),TEXT("accessible"));
+        Integer(Meaning,TEXT("updated_tick"),Tick); Memory.StateJson=Json(Meaning);
+        if (!Store.UpsertSemanticMemory(Memory,Tick,Error)) return false;
+        Claim->SetStringField(TEXT("memory_id"),Memory.MemoryId.ToString());
+    }
+    if (!Store.UpsertEntity(ClaimId,TEXT("knowledge_claim"),Tick,Json(Claim),Error)) return false;
+    TSharedPtr<FJsonObject> Index;
+    if (!Read(Store,BeliefId,TEXT("knowledge_belief"),Found,Index,Error)) return false;
+    TArray<TSharedPtr<FJsonValue>> Claims; const TArray<TSharedPtr<FJsonValue>>* Previous=nullptr;
+    if (Index->TryGetArrayField(TEXT("claims"),Previous)) Claims=*Previous;
+    Claims.Add(MakeShared<FJsonValueString>(ClaimId.ToString())); Index->SetArrayField(TEXT("claims"),Claims);
+    Index->SetStringField(TEXT("owner_id"),Owner.ToString()); Index->SetStringField(TEXT("subject_id"),Subject.ToString());
+    Index->SetStringField(TEXT("fact_key"),Key.ToString()); Index->SetObjectField(TEXT("policy"),BeliefPolicy);
+    if (!Found) { Integer(Index,TEXT("created_tick"),Tick); Integer(Index,TEXT("sequence"),0); }
+    if (!Store.UpsertEntity(BeliefId,TEXT("knowledge_belief"),Tick,Json(Index),Error)) return false;
+    int64 Next=-1;
+    if (!FOGCharacterWorldStateService(Store).AdvanceKnowledgeBelief(BeliefId,Tick,Next,Error)) return false;
+    Changed=true; return true;
+}
+}
+
+using namespace OGKnowledge;
+
+bool UOGKnowledgeBeliefPolicyDefinition::ValidateDefinition_Implementation(FString& Error) const
+{
+    if (!Super::ValidateDefinition_Implementation(Error)) return false;
+    if (System!=SystemId() || OriginalSourceReference.IsEmpty() || !Bps(MinimumEvidenceConfidenceBps) ||
+        !Bps(DisputedConfidenceBps) || DisputedBeliefState.IsNone() || OutdatedBeliefState.IsNone())
+    { Error=TEXT("Belief reconciliation requires sourced explicit evidence and uncertainty policy."); return false; }
+    return true;
+}
+bool UOGKnowledgeObservationDefinition::ValidateDefinition_Implementation(FString& Error) const
+{
+    if (!Super::ValidateDefinition_Implementation(Error)) return false;
+    TSharedPtr<FJsonObject> Perceived;
+    if (System!=SystemId() || OriginalSourceReference.IsEmpty() || SourceEventTypes.IsEmpty() ||
+        SourceEventTypes.Contains(NAME_None) || FactKey.IsNone() || !BeliefPolicyId.IsValid() || BeliefState.IsNone() ||
+        !Bps(ConfidenceBps) || !Bps(MemorySalienceBps) || CurrentEvidenceWorldTicks<0 ||
+        !FOGStrategicRuleExecution::ValidatePredicate(PerceptionEligibilityJson,Error) ||
+        (bUseAuthoredPerception && !Parse(PerceivedValueJson,Perceived,Error)))
+    { if (Error.IsEmpty()) Error=TEXT("Observation needs actual event kinds, perception conditions and an authored epistemic result."); return false; }
+    return true;
+}
+void UOGKnowledgeObservationDefinition::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
+{ Super::CollectRequiredDefinitions(Out); Reference(Out,UOGKnowledgeBeliefPolicyDefinition::SystemId(),BeliefPolicyId); }
+bool UOGKnowledgeCommunicationDefinition::ValidateDefinition_Implementation(FString& Error) const
+{
+    if (!Super::ValidateDefinition_Implementation(Error)) return false;
+    TSharedPtr<FJsonObject> Distortion;
+    if (System!=SystemId() || OriginalSourceReference.IsEmpty() || Channel.IsNone() || DeliveryWorldTicks<0 || DeliveryDeadlineWorldTicks<0 ||
+        !RecipientBeliefPolicyId.IsValid() || ReceivedBeliefState.IsNone() || !Bps(ReceivedConfidenceBps) ||
+        !Bps(MemorySalienceBps) || CurrentEvidenceWorldTicks<0 || !Bps(MinimumSpeakerProficiencyBps) || !Bps(MinimumRecipientProficiencyBps) ||
+        (bRequiresLanguage && (!SourceLanguageId.IsValid() || !RecipientLanguageId.IsValid())) ||
+        !FOGStrategicRuleExecution::ValidatePredicate(EligibilityJson,Error) ||
+        !FOGStrategicRuleExecution::ValidatePredicate(DeliveryEligibilityJson,Error) ||
+        !FOGStrategicRuleExecution::ValidatePredicate(InterruptionEligibilityJson,Error) ||
+        !FOGStrategicRuleExecution::ValidatePredicate(TranslationEligibilityJson,Error) ||
+        (bAuthorDistortedAssertion && !Parse(DistortedAssertionJson,Distortion,Error)))
+    { if (Error.IsEmpty()) Error=TEXT("Communication requires an authored channel, real language law, timing and received-belief policy."); return false; }
+    for (const auto& Cost:Costs) if (!Cost.ResourceId.IsValid() || Cost.Amount<0)
+    { Error=TEXT("Communication resource requirements are invalid."); return false; }
+    return true;
+}
+void UOGKnowledgeCommunicationDefinition::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
+{ Super::CollectRequiredDefinitions(Out); Reference(Out,UOGKnowledgeBeliefPolicyDefinition::SystemId(),RecipientBeliefPolicyId); }
+bool UOGSemanticMemoryOperationDefinition::ValidateDefinition_Implementation(FString& Error) const
+{
+    if (!Super::ValidateDefinition_Implementation(Error)) return false;
+    TSharedPtr<FJsonObject> Meaning;
+    if (System!=SystemId() || OriginalSourceReference.IsEmpty() || !Bps(OutputSalienceBps) ||
+        (Operation!=EOGMemoryOperation::Consolidate && SourceEventTypes.IsEmpty()) ||
+        ((Operation==EOGMemoryOperation::Consolidate || Operation==EOGMemoryOperation::Revise) && !OutputMemoryTypeId.IsValid()) ||
+        !FOGStrategicRuleExecution::ValidatePredicate(EligibilityJson,Error) || !Parse(SemanticStateJson,Meaning,Error))
+    { if (Error.IsEmpty()) Error=TEXT("Memory change requires a sourced meaningful mechanism and semantic result."); return false; }
+    return true;
+}
+bool UOGKnowledgeProfileDefinition::ValidateDefinition_Implementation(FString& Error) const
+{
+    if (!Super::ValidateDefinition_Implementation(Error)) return false;
+    if (System!=SystemId() || OriginalSourceReference.IsEmpty() || ReviewWorldTicks<0 || (ObservationRules.IsEmpty() && ConsolidationRules.IsEmpty()))
+    { Error=TEXT("An individual knowledge profile must provide meaningful sourced observation or consolidation rules."); return false; }
+    for (const auto& Id:ObservationRules) if (!Id.IsValid()) return false;
+    for (const auto& Id:ConsolidationRules) if (!Id.IsValid()) return false;
+    return true;
+}
+void UOGKnowledgeProfileDefinition::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
+{
+    Super::CollectRequiredDefinitions(Out);
+    for (const auto& Id:ObservationRules) Reference(Out,UOGKnowledgeObservationDefinition::SystemId(),Id);
+    for (const auto& Id:ConsolidationRules) Reference(Out,UOGSemanticMemoryOperationDefinition::SystemId(),Id);
+}
+bool UOGKnowledgeProfileDefinition::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
+{
+    bool HasTrigger=ReviewWorldTicks>0 || !ObservationRules.IsEmpty();
+    for (const auto& Id:ConsolidationRules)
+    {
+        const auto* Rule=Cast<UOGSemanticMemoryOperationDefinition>(Resolve(UOGSemanticMemoryOperationDefinition::SystemId(),Id));
+        if (!Rule || Rule->Operation!=EOGMemoryOperation::Consolidate)
+        { Error=TEXT("Automatic knowledge review must reference actual semantic consolidation rules."); return false; }
+        HasTrigger|=!Rule->SourceEventTypes.IsEmpty();
+    }
+    if (!HasTrigger) { Error=TEXT("An active knowledge profile needs an authored observation, causal event or review deadline."); return false; }
+    return true;
+}
+
+bool FOGCharacterWorldStateService::AdvanceKnowledgeBelief(const FOGEntityId& BeliefId,int64 Tick,int64& Next,FString& Error)
+{
+    Next=-1; Transaction Tx(Store,Error); if (!Tx) return false;
+    bool Found=false; TSharedPtr<FJsonObject> Index;
+    if (!Read(Store,BeliefId,TEXT("knowledge_belief"),Found,Index,Error) || !Found) return false;
+    const auto Owner=Id(Index,TEXT("owner_id")),Subject=Id(Index,TEXT("subject_id"));
+    const FName Key(*Index->GetStringField(TEXT("fact_key")));
+    const auto Policy=Index->GetObjectField(TEXT("policy"));
+    struct Evidence { FOGEntityId Id; TSharedPtr<FJsonObject> State; int64 Learned=0; bool Current=true; };
+    TArray<Evidence> Eligible; bool AnyCurrent=false;
+    for (const auto& Value:Index->GetArrayField(TEXT("claims")))
+    {
+        FGuid G; if (!FGuid::Parse(Value->AsString(),G)) return false;
+        Evidence E; E.Id=FOGEntityId(G);
+        if (!Read(Store,E.Id,TEXT("knowledge_claim"),Found,E.State,Error) || !Found ||
+            !Integer(E.State,TEXT("learned_tick"),E.Learned,Error)) return false;
+        if (E.Learned>Tick) continue;
+        bool Accessible=false;
+        if (!MemoryAccessible(Store,Id(E.State,TEXT("memory_id")),Tick,Accessible,Error)) return false;
+        if (!Accessible || E.State->GetNumberField(TEXT("confidence"))<Policy->GetNumberField(TEXT("minimum_confidence"))) continue;
+        int64 Expires=-1; if (!Integer(E.State,TEXT("expires_tick"),Expires,Error)) return false;
+        E.Current=Expires<0 || Tick<Expires; AnyCurrent|=E.Current;
+        if (Expires>Tick) Next=Next<0?Expires:FMath::Min(Next,Expires);
+        Eligible.Add(MoveTemp(E));
+    }
+    if (AnyCurrent && Policy->GetBoolField(TEXT("prefer_current"))) Eligible.RemoveAll([](const auto& E){return !E.Current;});
+    const auto Selection=static_cast<EOGBeliefSelection>(static_cast<uint8>(Policy->GetNumberField(TEXT("selection"))));
+    Eligible.Sort([&](const Evidence& A,const Evidence& B)
+    {
+        if (Selection==EOGBeliefSelection::EvidencePriority && A.State->GetNumberField(TEXT("priority"))!=B.State->GetNumberField(TEXT("priority")))
+            return A.State->GetNumberField(TEXT("priority"))>B.State->GetNumberField(TEXT("priority"));
+        if (Selection==EOGBeliefSelection::HighestConfidence && A.State->GetNumberField(TEXT("confidence"))!=B.State->GetNumberField(TEXT("confidence")))
+            return A.State->GetNumberField(TEXT("confidence"))>B.State->GetNumberField(TEXT("confidence"));
+        if (A.Learned!=B.Learned) return A.Learned>B.Learned;
+        return A.Id.ToString()<B.Id.ToString();
+    });
+    bool PreviousFound=false; FOGKnowledgeFactRecord Previous;
+    if (!Store.TryReadKnowledgeFact(Owner,Key,Subject,PreviousFound,Previous,Error)) return false;
+    if (PreviousFound && Previous.UpdatedWorldTick>Tick) { Error=TEXT("Belief reconciliation cannot replace a later retained observation."); return false; }
+    TSet<FString> Meanings;
+    for (const auto& E:Eligible) Meanings.Add(E.State->GetStringField(TEXT("value_key")));
+    FOGKnowledgeFactRecord Fact=Previous; Fact.OwnerEntityId=Owner; Fact.SubjectEntityId=Subject; Fact.FactKey=Key;
+    Fact.LearnedWorldTick=PreviousFound?Previous.LearnedWorldTick:Tick; Fact.UpdatedWorldTick=Tick;
+    Fact.bHasEvidenceWorldTick=true; Fact.EvidenceWorldTick=Tick;
+    const Evidence* Chosen=Eligible.IsEmpty()?nullptr:&Eligible[0];
+    bool Accessible=Chosen!=nullptr;
+    const auto Conflict=static_cast<EOGBeliefConflict>(static_cast<uint8>(Policy->GetNumberField(TEXT("conflict"))));
+    if (Meanings.Num()>1 && Conflict==EOGBeliefConflict::RetainPreviousBelief && PreviousFound)
+    {
+        for (const auto& E:Eligible)
+            if (Json(E.State->GetObjectField(TEXT("value")))==Previous.ValueJson) { Chosen=&E; break; }
+    }
+    if (Chosen)
+    {
+        Fact.ValueJson=Json(Chosen->State->GetObjectField(TEXT("value"))); Fact.SourceEntityId=Id(Chosen->State,TEXT("source_entity_id"));
+        Fact.LanguageContextId=FOGContentId(Chosen->State->GetStringField(TEXT("language_id")));
+        Fact.BeliefState=FName(*Chosen->State->GetStringField(TEXT("belief_state")));
+        Fact.ConfidenceBps=static_cast<int32>(Chosen->State->GetNumberField(TEXT("confidence")));
+        if (!Integer(Chosen->State,TEXT("evidence_tick"),Fact.EvidenceWorldTick,Error)) return false;
+        if (!Chosen->Current) Fact.BeliefState=FName(*Policy->GetStringField(TEXT("outdated_belief")));
+        if (Meanings.Num()>1 && Conflict==EOGBeliefConflict::MarkDisputed)
+        { Fact.BeliefState=FName(*Policy->GetStringField(TEXT("disputed_belief"))); Fact.ConfidenceBps=static_cast<int32>(Policy->GetNumberField(TEXT("disputed_confidence"))); }
+    }
+    else
+    {
+        if (!PreviousFound) { Integer(Index,TEXT("next_due_tick"),Next); return Store.UpsertEntity(BeliefId,TEXT("knowledge_belief"),Tick,Json(Index),Error) && Tx.Commit(); }
+        Fact.BeliefState=TEXT("unavailable"); Fact.ConfidenceBps=0;
+    }
+    const auto Selected=Chosen?Chosen->Id:FOGEntityId();
+    if (!PreviousFound || Fact.ValueJson!=Previous.ValueJson || Fact.BeliefState!=Previous.BeliefState ||
+        Fact.ConfidenceBps!=Previous.ConfidenceBps || Id(Index,TEXT("selected_claim_id"))!=Selected)
+    {
+        int64 Sequence=0; if (!Integer(Index,TEXT("sequence"),Sequence,Error) || Sequence==MAX_int64) return false;
+        Fact.SourceEventId=Stable(BeliefId.ToString()+TEXT(":resolution:")+LexToString(Sequence));
+        auto Payload=MakeShared<FJsonObject>(); Payload->SetObjectField(TEXT("knowledge_fact"),FactPayload(Fact,Accessible));
+        Payload->SetStringField(TEXT("belief_id"),BeliefId.ToString()); Payload->SetStringField(TEXT("selected_claim_id"),Selected.ToString());
+        if (Chosen) Payload->SetStringField(TEXT("root_source_event_id"),Chosen->State->GetStringField(TEXT("root_source_event_id")));
+        Payload->SetNumberField(TEXT("distinct_received_meanings"),Meanings.Num()); Payload->SetObjectField(TEXT("policy"),Policy);
+        Payload->SetArrayField(TEXT("evidence_claims"),Index->GetArrayField(TEXT("claims")));
+        if (!Emit(Store,Fact.SourceEventId,TEXT("knowledge.belief_resolved"),Owner,Subject,Tick,Payload,Error) ||
+            !Store.UpsertKnowledgeFact(Fact,Error)) return false;
+        Integer(Index,TEXT("sequence"),Sequence+1); Index->SetStringField(TEXT("selected_claim_id"),Selected.ToString());
+    }
+    Integer(Index,TEXT("next_due_tick"),Next); Integer(Index,TEXT("updated_tick"),Tick);
+    return Store.UpsertEntity(BeliefId,TEXT("knowledge_belief"),Tick,Json(Index),Error) && Tx.Commit();
+}
+
+bool FOGCharacterWorldStateService::ObserveKnowledge(const FOGEntityId& Observer,const FOGContentId& DefinitionId,
+    const FOGEntityId& SourceId,int64 Tick,bool& Changed,FString& Error,FOGOptionalPackageHost* Host)
+{
+    Changed=false; Transaction Tx(Store,Error); if (!Tx || !Exists(Store,Observer,Error)) return false;
+    auto* D=Definition<UOGKnowledgeObservationDefinition>(DefinitionId,Error); FOGWorldEvent Event;
+    if (!D || !Source(Store,SourceId,Tick,Event,Error)) return false;
+    if (!D->SourceEventTypes.Contains(Event.EventType)) return Tx.Commit();
+    TSharedPtr<FJsonObject> SourceValue; if (!Parse(Event.PayloadJson,SourceValue,Error)) return false;
+    FOGEntityId Subject=Event.PrimaryEntity;
+    if (!D->SubjectField.IsEmpty())
+    {
+        const auto V=Path(SourceValue,D->SubjectField); FGuid G;
+        if (!V || V->Type!=EJson::String || !FGuid::Parse(V->AsString(),G)) return Tx.Commit();
+        Subject=FOGEntityId(G);
+    }
+    if (Subject.IsValid() && !Exists(Store,Subject,Error)) return false;
+    if (D->bRequireDirectWitness && Event.PrimaryEntity!=Observer && !Event.RelatedEntities.Contains(Observer)) return Tx.Commit();
+    if (!D->WitnessEntityPath.IsEmpty())
+    {
+        const auto Witnesses=Path(SourceValue,D->WitnessEntityPath);
+        auto Matches=[&](const TSharedPtr<FJsonValue>& Value)
+        {
+            FString Text;
+            if (Value && Value->TryGetString(Text)) return Text==Observer.ToString();
+            return Value && Value->Type==EJson::Object && Id(Value->AsObject(),TEXT("entity_id"))==Observer;
+        };
+        bool Witnessed=Matches(Witnesses);
+        if (Witnesses && Witnesses->Type==EJson::Array)
+            for (const auto& Witness:Witnesses->AsArray()) Witnessed|=Matches(Witness);
+        if (!Witnessed) return Tx.Commit();
+    }
+    auto Facts=MakeShared<FJsonObject>(); Facts->SetObjectField(TEXT("source_event"),SourceValue);
+    Facts->SetStringField(TEXT("event_type"),Event.EventType.ToString());
+    FOGStrategicRuleContext C; if (!Context(Store,Observer,Subject,Tick,Facts,C,Error)) return false; C.PackageHost=Host;
+    C.Bindings.Add(TEXT("source"),Event.PrimaryEntity); C.Bindings.Add(TEXT("receipt"),SourceId);
+    bool Perceived=false;
+    if (!FOGStrategicRuleExecution::Evaluate(Store,D->PerceptionEligibilityJson,C,Perceived,Error)) return false;
+    if (!Perceived) return Tx.Commit();
+    TSharedPtr<FJsonObject> Value,PolicyState;
+    if (D->bUseAuthoredPerception) { if (!Parse(D->PerceivedValueJson,Value,Error)) return false; }
+    else
+    {
+        const auto V=Path(SourceValue,D->SourceValuePath); if (!V) return Tx.Commit();
+        if (V->Type==EJson::Object) Value=V->AsObject();
+        else { Value=MakeShared<FJsonObject>(); Value->SetField(TEXT("value"),V); }
+    }
+    if (!Policy(Store,D->BeliefPolicyId,Host,PolicyState,Error)) return false;
+    FOGEntityId Root=Id(SourceValue,TEXT("root_source_event_id")); if (!Root.IsValid()) Root=SourceId;
+    FOGWorldEvent RootReceipt; if (!Source(Store,Root,Tick,RootReceipt,Error)) return false;
+    if (!AddClaim(Store,Observer,Subject,D->FactKey,Event.PrimaryEntity,SourceId,Root,DefinitionId,Value,
+        D->BeliefState,D->ConfidenceBps,D->EvidencePriority,D->CurrentEvidenceWorldTicks,PolicyState,
+        D->MemoryTypeId,D->MemorySalienceBps,FOGContentId(),Tick,Changed,Error)) return false;
+    return Tx.Commit();
+}
+
+bool FOGCharacterWorldStateService::BeginKnowledgeProfile(const FOGEntityId& Owner,const FOGContentId& DefinitionId,
+    int64 Tick,FOGEntityId& OutRuntime,FString& Error,FOGOptionalPackageHost* Host)
+{
+    OutRuntime={}; Transaction Tx(Store,Error);
+    auto* D=Definition<UOGKnowledgeProfileDefinition>(DefinitionId,Error);
+    if (!Tx || !D || Tick<0 || !Exists(Store,Owner,Error)) return false;
+    OutRuntime=Stable(TEXT("knowledge_profile:")+Owner.ToString()+TEXT(":")+DefinitionId.ToString());
+    bool Found=false; TSharedPtr<FJsonObject> State;
+    if (!Read(Store,OutRuntime,TEXT("knowledge_runtime"),Found,State,Error)) return false;
+    if (Found) return Tx.Commit();
+    if (D->ReviewWorldTicks>MAX_int64-Tick) { Error=TEXT("Knowledge review exceeds canonical time."); return false; }
+    State=MakeShared<FJsonObject>(); State->SetStringField(TEXT("owner_id"),Owner.ToString());
+    State->SetStringField(TEXT("definition_id"),DefinitionId.ToString());
+    State->SetStringField(TEXT("status"),TEXT("active")); Integer(State,TEXT("created_tick"),Tick);
+    Integer(State,TEXT("review_interval"),D->ReviewWorldTicks);
+    Integer(State,TEXT("next_due_tick"),D->ReviewWorldTicks>0?Tick+D->ReviewWorldTicks:-1);
+    Integer(State,TEXT("sequence"),0);
+    TArray<TSharedPtr<FJsonValue>> Observations,Consolidation;
+    for (const auto& Rule:D->ObservationRules) Observations.Add(MakeShared<FJsonValueString>(Rule.ToString()));
+    for (const auto& Rule:D->ConsolidationRules) Consolidation.Add(MakeShared<FJsonValueString>(Rule.ToString()));
+    State->SetArrayField(TEXT("observation_rules"),Observations); State->SetArrayField(TEXT("consolidation_rules"),Consolidation);
+    TSharedPtr<FJsonObject> Provenance;
+    if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*D,Host,Provenance,Error)) return false;
+    State->SetObjectField(TEXT("provenance"),Provenance);
+    if (!Store.UpsertEntity(OutRuntime,TEXT("knowledge_runtime"),Tick,Json(State),Error) ||
+        !Emit(Store,Stable(TEXT("knowledge_profile_started:")+OutRuntime.ToString()),TEXT("knowledge.profile_started"),
+            Owner,OutRuntime,Tick,State,Error)) return false;
+    return Tx.Commit();
+}
+
+bool FOGCharacterWorldStateService::WatchesKnowledgeEventType(FName EventType,bool& Watches,FString& Error) const
+{
+    Watches=false; TArray<FOGEntityId> Profiles,Transmissions;
+    if (!Store.ListEntityIdsByKind(TEXT("knowledge_runtime"),Profiles,Error) ||
+        !Store.ListEntityIdsByKind(TEXT("knowledge_transmission"),Transmissions,Error)) return false;
+    for (const auto& Runtime:Profiles)
+    {
+        bool Found=false; TSharedPtr<FJsonObject> State;
+        if (!Read(Store,Runtime,TEXT("knowledge_runtime"),Found,State,Error)) return false;
+        if (!Found || State->GetStringField(TEXT("status"))!=TEXT("active")) continue;
+        for (const auto& Rule:State->GetArrayField(TEXT("observation_rules")))
+        {
+            const auto* D=Definition<UOGKnowledgeObservationDefinition>(FOGContentId(Rule->AsString()),Error);
+            if (!D) return false;
+            if (D->SourceEventTypes.Contains(EventType)) { Watches=true; return true; }
+        }
+        for (const auto& Rule:State->GetArrayField(TEXT("consolidation_rules")))
+        {
+            const auto* D=Definition<UOGSemanticMemoryOperationDefinition>(FOGContentId(Rule->AsString()),Error);
+            if (!D) return false;
+            if (D->SourceEventTypes.Contains(EventType)) { Watches=true; return true; }
+        }
+    }
+    for (const auto& Transmission:Transmissions)
+    {
+        bool Found=false; TSharedPtr<FJsonObject> State;
+        if (!Read(Store,Transmission,TEXT("knowledge_transmission"),Found,State,Error)) return false;
+        if (!Found) continue;
+        const FString Status=State->GetStringField(TEXT("status"));
+        if (Status!=TEXT("awaiting_delivery") && Status!=TEXT("in_transit")) continue;
+        if (State->GetStringField(TEXT("delivery_receipt_type"))==EventType.ToString()) { Watches=true; return true; }
+        const TArray<TSharedPtr<FJsonValue>>* Failures=nullptr;
+        if (State->TryGetArrayField(TEXT("interruption_event_types"),Failures))
+            for (const auto& Failure:*Failures) if (Failure->AsString()==EventType.ToString()) { Watches=true; return true; }
+    }
+    return true;
+}
+
+bool FOGCharacterWorldStateService::ObserveKnowledgeEvent(const FOGEntityId& SourceId,int64 Tick,FString& Error,
+    FOGOptionalPackageHost* Host)
+{
+    Transaction Tx(Store,Error); FOGWorldEvent Event;
+    if (!Tx || !Source(Store,SourceId,Tick,Event,Error)) return false;
+    TArray<FOGEntityId> Profiles,Transmissions;
+    if (!Store.ListEntityIdsByKind(TEXT("knowledge_runtime"),Profiles,Error) ||
+        !Store.ListEntityIdsByKind(TEXT("knowledge_transmission"),Transmissions,Error)) return false;
+    for (const auto& Runtime:Profiles)
+    {
+        bool Found=false; TSharedPtr<FJsonObject> State; int64 Created=0;
+        if (!Read(Store,Runtime,TEXT("knowledge_runtime"),Found,State,Error)) return false;
+        if (!Found || State->GetStringField(TEXT("status"))!=TEXT("active")) continue;
+        if (!Integer(State,TEXT("created_tick"),Created,Error)) return false;
+        if (Event.WorldTick<Created) continue;
+        bool NewEvidence=false;
+        const auto Owner=Id(State,TEXT("owner_id"));
+        for (const auto& Rule:State->GetArrayField(TEXT("observation_rules")))
+        {
+            bool Changed=false;
+            if (!ObserveKnowledge(Owner,FOGContentId(Rule->AsString()),SourceId,Tick,Changed,Error,Host)) return false;
+            NewEvidence|=Changed;
+        }
+        for (const auto& Rule:State->GetArrayField(TEXT("consolidation_rules")))
+        {
+            const auto* D=Definition<UOGSemanticMemoryOperationDefinition>(FOGContentId(Rule->AsString()),Error);
+            if (!D) return false;
+            NewEvidence|=D->SourceEventTypes.Contains(Event.EventType) &&
+                (Event.PrimaryEntity==Owner || Event.RelatedEntities.Contains(Owner));
+        }
+        if (NewEvidence && !State->GetArrayField(TEXT("consolidation_rules")).IsEmpty())
+        {
+            int64 Sequence=0; if (!Integer(State,TEXT("sequence"),Sequence,Error) || Sequence==MAX_int64) return false;
+            Integer(State,TEXT("sequence"),Sequence+1); Integer(State,TEXT("next_due_tick"),Tick);
+            State->SetStringField(TEXT("review_source_event_id"),SourceId.ToString());
+            if (!Store.UpsertEntity(Runtime,TEXT("knowledge_runtime"),Tick,Json(State),Error)) return false;
+        }
+    }
+    for (const auto& Transmission:Transmissions)
+    {
+        bool Found=false; TSharedPtr<FJsonObject> State; int64 Sent=0,Due=0,Sequence=0;
+        if (!Read(Store,Transmission,TEXT("knowledge_transmission"),Found,State,Error)) return false;
+        if (!Found) continue;
+        const FString Status=State->GetStringField(TEXT("status"));
+        if (Status!=TEXT("awaiting_delivery") && Status!=TEXT("in_transit")) continue;
+        if (!Integer(State,TEXT("created_tick"),Sent,Error) || !Integer(State,TEXT("earliest_delivery_tick"),Due,Error) ||
+            !Integer(State,TEXT("sequence"),Sequence,Error)) return false;
+        const auto Carrier=Id(State,TEXT("carrier_id"));
+        const bool Carries=Event.PrimaryEntity==Transmission || Event.RelatedEntities.Contains(Transmission) ||
+            (Carrier.IsValid() && (Event.PrimaryEntity==Carrier || Event.RelatedEntities.Contains(Carrier)));
+        const auto Recipient=Id(State,TEXT("recipient_id"));
+        const auto Sender=Id(State,TEXT("owner_id"));
+        bool FailureKind=false; const TArray<TSharedPtr<FJsonValue>>* Failures=nullptr;
+        if (State->TryGetArrayField(TEXT("interruption_event_types"),Failures))
+            for (const auto& Failure:*Failures) FailureKind|=Failure->AsString()==Event.EventType.ToString();
+        if (FailureKind && Event.WorldTick>=Sent && (Carries || Event.PrimaryEntity==Recipient ||
+            Event.RelatedEntities.Contains(Recipient) || Event.PrimaryEntity==Sender || Event.RelatedEntities.Contains(Sender)))
+        {
+            TSharedPtr<FJsonObject> SourceState; if (!Parse(Event.PayloadJson,SourceState,Error)) return false;
+            auto Facts=MakeShared<FJsonObject>(); Facts->SetObjectField(TEXT("message"),State); Facts->SetObjectField(TEXT("source_event"),SourceState);
+            FOGStrategicRuleContext C; if (!Context(Store,Sender,Id(State,TEXT("subject_id")),Tick,Facts,C,Error)) return false;
+            C.TargetId=Recipient; C.PackageHost=Host;
+            C.Bindings.Add(TEXT("carrier"),Carrier); C.Bindings.Add(TEXT("recipient"),Recipient); C.Bindings.Add(TEXT("receipt"),SourceId);
+            bool Interrupted=false;
+            if (!FOGStrategicRuleExecution::Evaluate(Store,State->GetStringField(TEXT("interruption_predicate")),C,Interrupted,Error)) return false;
+            if (Interrupted)
+            {
+                State->SetStringField(TEXT("status"),TEXT("interrupted")); State->SetStringField(TEXT("interruption_receipt_id"),SourceId.ToString());
+                State->SetStringField(TEXT("transmission_id"),Transmission.ToString());
+                Integer(State,TEXT("next_due_tick"),-1); Integer(State,TEXT("sequence"),Sequence+1); Integer(State,TEXT("updated_tick"),Tick);
+                if (!Store.UpsertEntity(Transmission,TEXT("knowledge_transmission"),Tick,Json(State),Error) ||
+                    !Emit(Store,Stable(TEXT("knowledge_interrupted:")+Transmission.ToString()),TEXT("knowledge.communication_interrupted"),
+                        Sender,Recipient,Tick,State,Error)) return false;
+                continue;
+            }
+        }
+        if (Status!=TEXT("awaiting_delivery") || State->GetStringField(TEXT("delivery_receipt_type"))!=Event.EventType.ToString()) continue;
+        if (!Carries || Event.WorldTick<Sent || (Event.PrimaryEntity!=Recipient && !Event.RelatedEntities.Contains(Recipient))) continue;
+        State->SetStringField(TEXT("delivery_receipt_id"),SourceId.ToString());
+        Integer(State,TEXT("actual_delivery_tick"),Event.WorldTick);
+        State->SetStringField(TEXT("status"),TEXT("in_transit")); Integer(State,TEXT("next_due_tick"),FMath::Max(Tick,Due));
+        Integer(State,TEXT("sequence"),Sequence+1);
+        if (!Store.UpsertEntity(Transmission,TEXT("knowledge_transmission"),Tick,Json(State),Error)) return false;
+    }
+    return Tx.Commit();
+}
+
+bool FOGCharacterWorldStateService::CommunicateKnowledge(const FOGKnowledgeCommunicationRequest& R,int64 Tick,
+    FOGEntityId& OutTransmission,int64& Next,FString& Error,FOGOptionalPackageHost* Host)
+{
+    OutTransmission={}; Next=-1; Transaction Tx(Store,Error);
+    auto* D=Definition<UOGKnowledgeCommunicationDefinition>(R.DefinitionId,Error);
+    if (!Tx || !D || Tick<0 || !R.RequestId.IsValid() || R.FactKey.IsNone() ||
+        !Exists(Store,R.SenderId,Error) || !Exists(Store,R.RecipientId,Error) ||
+        (R.SubjectId.IsValid() && !Exists(Store,R.SubjectId,Error))) return false;
+    const FString Fingerprint=Hash(R.SenderId.ToString()+TEXT(":")+R.RecipientId.ToString()+TEXT(":")+R.SubjectId.ToString()+
+        TEXT(":")+R.FactKey.ToString()+TEXT(":")+R.DefinitionId.ToString()+TEXT(":")+R.InterpreterId.ToString()+
+        TEXT(":")+R.CarrierEntityId.ToString()+TEXT(":")+R.DeliveryReceiptId.ToString());
+    OutTransmission=Stable(TEXT("knowledge_transmission:")+R.RequestId.ToString());
+    bool Found=false; TSharedPtr<FJsonObject> State;
+    if (!Read(Store,OutTransmission,TEXT("knowledge_transmission"),Found,State,Error)) return false;
+    if (Found)
+    {
+        if (State->GetStringField(TEXT("request_fingerprint"))!=Fingerprint)
+        { Error=TEXT("Communication request identity already belongs to a different actual message."); return false; }
+        return Integer(State,TEXT("next_due_tick"),Next,Error) && Tx.Commit();
+    }
+    FOGKnowledgeFactRecord Fact; bool Visible=false;
+    if (!Store.TryReadKnowledgeFact(R.SenderId,R.FactKey,R.SubjectId,Found,Fact,Error) || !Found ||
+        !FOGSharedWorldStateService(Store).VerifyKnowledgeEvidence(Fact,Tick,Visible,Error) || !Visible)
+    { if (Error.IsEmpty()) Error=TEXT("The speaker cannot communicate a belief they do not actually possess."); return false; }
+    auto Facts=MakeShared<FJsonObject>(); Facts->SetObjectField(TEXT("sender_belief"),FactPayload(Fact,true));
+    FOGStrategicRuleContext C; if (!Context(Store,R.SenderId,R.SubjectId,Tick,Facts,C,Error)) return false;
+    C.TargetId=R.RecipientId; C.PackageHost=Host;
+    C.Bindings.Add(TEXT("recipient"),R.RecipientId); C.Bindings.Add(TEXT("interpreter"),R.InterpreterId);
+    C.Bindings.Add(TEXT("carrier"),R.CarrierEntityId);
+    bool Allowed=false,CoLocated=false;
+    if (!FOGStrategicRuleExecution::Evaluate(Store,D->EligibilityJson,C,Allowed,Error) ||
+        !SameLocation(Store,R.SenderId,R.RecipientId,Tick,CoLocated,Error)) return false;
+    if (!Allowed || (D->bRequireSameLocation && !CoLocated))
+    { Error=TEXT("The actual participants and communication channel do not satisfy the authored conditions."); return false; }
+    if (R.CarrierEntityId.IsValid() && !Exists(Store,R.CarrierEntityId,Error)) return false;
+    if (D->DeliveryWorldTicks>MAX_int64-Tick || D->CurrentEvidenceWorldTicks>MAX_int64-Tick ||
+        D->DeliveryDeadlineWorldTicks>MAX_int64-Tick)
+    { Error=TEXT("Communication exceeds canonical time."); return false; }
+    State=MakeShared<FJsonObject>(); State->SetStringField(TEXT("request_fingerprint"),Fingerprint);
+    State->SetStringField(TEXT("owner_id"),R.SenderId.ToString()); State->SetStringField(TEXT("recipient_id"),R.RecipientId.ToString());
+    State->SetStringField(TEXT("subject_id"),R.SubjectId.ToString()); State->SetStringField(TEXT("fact_key"),R.FactKey.ToString());
+    State->SetStringField(TEXT("definition_id"),R.DefinitionId.ToString()); State->SetStringField(TEXT("channel"),D->Channel.ToString());
+    State->SetStringField(TEXT("interpreter_id"),R.InterpreterId.ToString()); State->SetStringField(TEXT("carrier_id"),R.CarrierEntityId.ToString());
+    State->SetStringField(TEXT("delivery_receipt_type"),D->RequiredDeliveryReceiptType.ToString());
+    State->SetStringField(TEXT("delivery_receipt_id"),R.DeliveryReceiptId.ToString());
+    State->SetStringField(TEXT("delivery_predicate"),D->DeliveryEligibilityJson);
+    State->SetStringField(TEXT("interruption_predicate"),D->InterruptionEligibilityJson);
+    TArray<TSharedPtr<FJsonValue>> Failures;
+    for (const auto& Type:D->InterruptionEventTypes) Failures.Add(MakeShared<FJsonValueString>(Type.ToString()));
+    State->SetArrayField(TEXT("interruption_event_types"),Failures);
+    Integer(State,TEXT("delivery_deadline_tick"),D->DeliveryDeadlineWorldTicks>0?Tick+D->DeliveryDeadlineWorldTicks:-1);
+    State->SetBoolField(TEXT("same_location"),D->bRequireSameLocation);
+    State->SetBoolField(TEXT("requires_language"),D->bRequiresLanguage); State->SetBoolField(TEXT("written"),D->bWritten);
+    State->SetStringField(TEXT("source_language"),D->SourceLanguageId.ToString()); State->SetStringField(TEXT("recipient_language"),D->RecipientLanguageId.ToString());
+    State->SetNumberField(TEXT("speaker_proficiency"),D->MinimumSpeakerProficiencyBps);
+    State->SetNumberField(TEXT("recipient_proficiency"),D->MinimumRecipientProficiencyBps);
+    State->SetStringField(TEXT("translation_predicate"),D->TranslationEligibilityJson);
+    State->SetStringField(TEXT("received_belief"),D->ReceivedBeliefState.ToString());
+    State->SetNumberField(TEXT("received_confidence"),D->ReceivedConfidenceBps); State->SetNumberField(TEXT("priority"),D->EvidencePriority);
+    State->SetStringField(TEXT("memory_type"),D->MemoryTypeId.ToString()); State->SetNumberField(TEXT("memory_salience"),D->MemorySalienceBps);
+    Integer(State,TEXT("evidence_lifetime"),D->CurrentEvidenceWorldTicks); Integer(State,TEXT("created_tick"),Tick);
+    Integer(State,TEXT("sequence"),0); Integer(State,TEXT("earliest_delivery_tick"),Tick+D->DeliveryWorldTicks);
+    TSharedPtr<FJsonObject> Value,PolicyState,Provenance;
+    if (!Parse(D->bAuthorDistortedAssertion?D->DistortedAssertionJson:Fact.ValueJson,Value,Error) ||
+        !Policy(Store,D->RecipientBeliefPolicyId,Host,PolicyState,Error) ||
+        !FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*D,Host,Provenance,Error)) return false;
+    State->SetObjectField(TEXT("assertion"),Value); State->SetObjectField(TEXT("belief_policy"),PolicyState);
+    State->SetObjectField(TEXT("sender_belief"),FactPayload(Fact,true)); State->SetObjectField(TEXT("provenance"),Provenance);
+    FOGEntityId Root=Fact.SourceEventId; FOGWorldEvent FactReceipt;
+    if (Fact.SourceEventId.IsValid())
+    {
+        if (!Source(Store,Fact.SourceEventId,Tick,FactReceipt,Error)) return false;
+        TSharedPtr<FJsonObject> Proof; if (!Parse(FactReceipt.PayloadJson,Proof,Error)) return false;
+        const auto Earlier=Id(Proof,TEXT("root_source_event_id")); if (Earlier.IsValid()) Root=Earlier;
+    }
+    const auto SentReceipt=Stable(TEXT("knowledge_sent:")+OutTransmission.ToString());
+    if (!Root.IsValid() || D->bAuthorDistortedAssertion) Root=SentReceipt;
+    State->SetStringField(TEXT("root_source_event_id"),Root.ToString());
+    bool Understood=false;
+    if (!Comprehension(Store,State,C,Understood,Error)) return false;
+    State->SetBoolField(TEXT("understood_at_send"),Understood);
+    bool Encoded=!D->bRequiresLanguage,Translated=false;
+    if (D->bRequiresLanguage &&
+        (!Proficiency(Store,R.SenderId,D->SourceLanguageId,D->bWritten,D->MinimumSpeakerProficiencyBps,Tick,Encoded,Error) ||
+         !FOGStrategicRuleExecution::Evaluate(Store,D->TranslationEligibilityJson,C,Translated,Error))) return false;
+    State->SetBoolField(TEXT("encoded_at_send"),Encoded || Translated);
+    State->SetBoolField(TEXT("message_materialized"),true);
+    TMap<FOGContentId,int64> Costs;
+    for (const auto& Cost:D->Costs)
+    {
+        int64& Total=Costs.FindOrAdd(Cost.ResourceId);
+        if (Cost.Amount>MAX_int64-Total) { Error=TEXT("Communication resource cost overflow."); return false; }
+        Total+=Cost.Amount;
+    }
+    for (const auto& Cost:Costs)
+    {
+        int64 Stock=0; if (!Store.TryReadResourceBalance(R.SenderId,Cost.Key,Found,Stock,Error,Tick)) return false;
+        if (!Found || Stock<Cost.Value) { Error=TEXT("The actual communication mechanism lacks its required resources."); return false; }
+        if (!Store.SetResourceBalance(R.SenderId,Cost.Key,Stock-Cost.Value,Error,Tick)) return false;
+    }
+    if (R.DeliveryReceiptId.IsValid())
+    {
+        FOGWorldEvent Delivery; if (!Source(Store,R.DeliveryReceiptId,Tick,Delivery,Error)) return false;
+        if (!D->RequiredDeliveryReceiptType.IsNone() && (Delivery.WorldTick!=Tick || Delivery.EventType!=D->RequiredDeliveryReceiptType ||
+            (Delivery.PrimaryEntity!=R.RecipientId && !Delivery.RelatedEntities.Contains(R.RecipientId)) ||
+            (Delivery.PrimaryEntity!=R.SenderId && !Delivery.RelatedEntities.Contains(R.SenderId) &&
+             (!R.CarrierEntityId.IsValid() || (Delivery.PrimaryEntity!=R.CarrierEntityId && !Delivery.RelatedEntities.Contains(R.CarrierEntityId))))))
+        { Error=TEXT("Communication delivery proof does not bind the actual channel and recipient."); return false; }
+        Integer(State,TEXT("actual_delivery_tick"),Delivery.WorldTick);
+    }
+    const bool Waiting=!D->RequiredDeliveryReceiptType.IsNone() && !R.DeliveryReceiptId.IsValid();
+    State->SetStringField(TEXT("status"),Waiting?TEXT("awaiting_delivery"):TEXT("in_transit"));
+    Next=Waiting?(D->DeliveryDeadlineWorldTicks>0?Tick+D->DeliveryDeadlineWorldTicks:-1):Tick+D->DeliveryWorldTicks;
+    if (!Waiting && D->DeliveryDeadlineWorldTicks>0) Next=FMath::Min(Next,Tick+D->DeliveryDeadlineWorldTicks);
+    Integer(State,TEXT("next_due_tick"),Next);
+    if (!Store.UpsertEntity(OutTransmission,TEXT("knowledge_transmission"),Tick,Json(State),Error) ||
+        !Emit(Store,SentReceipt,TEXT("knowledge.communication_started"),R.SenderId,R.RecipientId,Tick,State,Error)) return false;
+    return Tx.Commit();
+}
+
+bool FOGCharacterWorldStateService::AdvanceKnowledgeTransmission(const FOGEntityId& Transmission,int64 Tick,
+    int64& Next,FString& Outcome,FString& Error)
+{
+    Next=-1; Outcome=TEXT("{\"effects_applied\":false}"); Transaction Tx(Store,Error);
+    bool Found=false; TSharedPtr<FJsonObject> State; int64 Due=0,Sequence=0;
+    if (!Tx || !Read(Store,Transmission,TEXT("knowledge_transmission"),Found,State,Error) || !Found ||
+        !Integer(State,TEXT("next_due_tick"),Due,Error) || !Integer(State,TEXT("sequence"),Sequence,Error)) return false;
+    const FString Status=State->GetStringField(TEXT("status"));
+    if ((Status!=TEXT("in_transit") && Status!=TEXT("awaiting_delivery")) || Due<0) return Tx.Commit();
+    if (Tick<Due) { Next=Due; return Tx.Commit(); }
+    const auto Sender=Id(State,TEXT("owner_id")),Recipient=Id(State,TEXT("recipient_id")),Subject=Id(State,TEXT("subject_id"));
+    int64 Deadline=-1,Earliest=0;
+    if (!Integer(State,TEXT("delivery_deadline_tick"),Deadline,Error) || !Integer(State,TEXT("earliest_delivery_tick"),Earliest,Error)) return false;
+    int64 ActualDelivery=Earliest;
+    if (State->HasField(TEXT("actual_delivery_tick")) && !Integer(State,TEXT("actual_delivery_tick"),ActualDelivery,Error)) return false;
+    const bool MissedDeadline=Deadline>=0 && Tick>=Deadline &&
+        (Status==TEXT("awaiting_delivery") || Earliest>Deadline || ActualDelivery>Deadline);
+    auto Facts=MakeShared<FJsonObject>(); Facts->SetObjectField(TEXT("message"),State);
+    FOGStrategicRuleContext C; if (!Context(Store,Sender,Subject,Tick,Facts,C,Error)) return false; C.TargetId=Recipient;
+    C.Bindings.Add(TEXT("recipient"),Recipient); C.Bindings.Add(TEXT("carrier"),Id(State,TEXT("carrier_id")));
+    C.Bindings.Add(TEXT("interpreter"),Id(State,TEXT("interpreter_id"))); C.Bindings.Add(TEXT("transmission"),Transmission);
+    const auto DeliveryId=Id(State,TEXT("delivery_receipt_id"));
+    if (DeliveryId.IsValid())
+    {
+        FOGWorldEvent Delivery; TSharedPtr<FJsonObject> Proof;
+        if (!Source(Store,DeliveryId,Tick,Delivery,Error) || !Parse(Delivery.PayloadJson,Proof,Error)) return false;
+        Facts->SetObjectField(TEXT("delivery"),Proof); C.Bindings.Add(TEXT("delivery_receipt"),DeliveryId);
+    }
+    bool Eligible=false,CoLocated=false,Understood=false;
+    if (!FOGStrategicRuleExecution::Evaluate(Store,State->GetStringField(TEXT("delivery_predicate")),C,Eligible,Error) ||
+        !SameLocation(Store,Sender,Recipient,Tick,CoLocated,Error) || !Comprehension(Store,State,C,Understood,Error)) return false;
+    const bool Delivered=!MissedDeadline && Status==TEXT("in_transit") && Tick>=Earliest &&
+        Eligible && (!State->GetBoolField(TEXT("same_location")) || CoLocated);
+    const bool Received=Delivered && Understood;
+    auto Receipt=MakeShared<FJsonObject>(); Receipt->SetStringField(TEXT("transmission_id"),Transmission.ToString());
+    Receipt->SetStringField(TEXT("sender_id"),Sender.ToString()); Receipt->SetStringField(TEXT("recipient_id"),Recipient.ToString());
+    Receipt->SetStringField(TEXT("subject_id"),Subject.ToString()); Receipt->SetStringField(TEXT("fact_key"),State->GetStringField(TEXT("fact_key")));
+    Receipt->SetStringField(TEXT("root_source_event_id"),State->GetStringField(TEXT("root_source_event_id")));
+    Receipt->SetObjectField(TEXT("assertion"),State->GetObjectField(TEXT("assertion")));
+    Receipt->SetObjectField(TEXT("provenance"),State->GetObjectField(TEXT("provenance")));
+    Receipt->SetStringField(TEXT("status"),Received?TEXT("received"):Delivered?TEXT("uncomprehended"):TEXT("interrupted"));
+    Receipt->SetBoolField(TEXT("delivered"),Delivered); Receipt->SetBoolField(TEXT("understood"),Understood);
+    Receipt->SetBoolField(TEXT("deadline_missed"),MissedDeadline);
+    Receipt->SetBoolField(TEXT("effects_applied"),Received); Integer(Receipt,TEXT("resolved_tick"),Tick);
+    const auto ReceiptId=Stable(TEXT("knowledge_delivery:")+Transmission.ToString()+TEXT(":")+LexToString(Sequence));
+    if (!Emit(Store,ReceiptId,Received?FName(TEXT("knowledge.communication_received")):
+        Delivered?FName(TEXT("knowledge.communication_uncomprehended")):FName(TEXT("knowledge.communication_interrupted")),
+        Recipient,Sender,Tick,Receipt,Error)) return false;
+    if (Received)
+    {
+        int64 Lifetime=0; if (!Integer(State,TEXT("evidence_lifetime"),Lifetime,Error)) return false;
+        bool Changed=false;
+        if (!AddClaim(Store,Recipient,Subject,FName(*State->GetStringField(TEXT("fact_key"))),Sender,ReceiptId,
+            Id(State,TEXT("root_source_event_id")),FOGContentId(State->GetStringField(TEXT("definition_id"))),
+            State->GetObjectField(TEXT("assertion")),FName(*State->GetStringField(TEXT("received_belief"))),
+            static_cast<int32>(State->GetNumberField(TEXT("received_confidence"))),
+            static_cast<int32>(State->GetNumberField(TEXT("priority"))),Lifetime,State->GetObjectField(TEXT("belief_policy")),
+            FOGContentId(State->GetStringField(TEXT("memory_type"))),static_cast<int32>(State->GetNumberField(TEXT("memory_salience"))),
+            FOGContentId(State->GetStringField(TEXT("recipient_language"))),Tick,Changed,Error)) return false;
+        Receipt->SetBoolField(TEXT("belief_changed"),Changed);
+    }
+    State->SetStringField(TEXT("status"),Receipt->GetStringField(TEXT("status")));
+    State->SetStringField(TEXT("resolved_receipt_id"),ReceiptId.ToString());
+    Integer(State,TEXT("next_due_tick"),-1); Integer(State,TEXT("updated_tick"),Tick); Integer(State,TEXT("sequence"),Sequence+1);
+    if (!Store.UpsertEntity(Transmission,TEXT("knowledge_transmission"),Tick,Json(State),Error)) return false;
+    Outcome=Json(Receipt); return Tx.Commit();
+}
+
+bool FOGCharacterWorldStateService::VerifyKnowledgeReceipt(IOGWorldStore& Store,const FOGKnowledgeFactRecord& Fact,
+    int64 Tick,bool& Visible,FString& Error)
+{
+    Visible=false;
+    if (!Fact.SourceEventId.IsValid() || Fact.LearnedWorldTick<0 || Fact.UpdatedWorldTick>Tick ||
+        Fact.LearnedWorldTick>Fact.UpdatedWorldTick || !Fact.bHasEvidenceWorldTick ||
+        Fact.EvidenceWorldTick<0 || Fact.EvidenceWorldTick>Fact.UpdatedWorldTick) return true;
+    bool Found=false; FOGWorldEvent Event;
+    if (!Store.TryReadWorldEvent(Fact.SourceEventId,Found,Event,Error)) return false;
+    const bool Native=Event.EventType==TEXT("interaction.action_completed");
+    if (!Found || (!Native && Event.EventType!=TEXT("knowledge.belief_resolved") && Event.EventType!=TEXT("knowledge.assertion_resolved")) ||
+        (Event.PrimaryEntity!=Fact.OwnerEntityId && (!Native || !Event.RelatedEntities.Contains(Fact.OwnerEntityId))) ||
+        (Fact.SubjectEntityId.IsValid() && !Event.RelatedEntities.Contains(Fact.SubjectEntityId)) ||
+        Event.WorldTick!=Fact.UpdatedWorldTick) return true;
+    TSharedPtr<FJsonObject> Payload; if (!Parse(Event.PayloadJson,Payload,Error)) return false;
+    TArray<TSharedPtr<FJsonValue>> Rows;
+    if (Native)
+    { const TArray<TSharedPtr<FJsonValue>>* Proofs=nullptr; if (!Payload->TryGetArrayField(TEXT("knowledge_facts"),Proofs)) return true; Rows=*Proofs; }
+    else
+    { const TSharedPtr<FJsonObject>* Proof=nullptr; if (!Payload->TryGetObjectField(TEXT("knowledge_fact"),Proof)) return true; Rows.Add(MakeShared<FJsonValueObject>(*Proof)); }
+    int32 Matches=0;
+    for (const auto& Row:Rows)
+    {
+        if (!Row || Row->Type!=EJson::Object) return true;
+        const auto Proof=Row->AsObject();
+        if (Id(Proof,TEXT("owner_id"))!=Fact.OwnerEntityId || Id(Proof,TEXT("subject_id"))!=Fact.SubjectEntityId ||
+            Proof->GetStringField(TEXT("fact_key"))!=Fact.FactKey.ToString()) continue;
+        int64 Learned=0,Updated=0,Evidence=0; bool Accessible=false;
+        if (!Integer(Proof,TEXT("learned_tick"),Learned,Error) || !Integer(Proof,TEXT("updated_tick"),Updated,Error) ||
+            !Integer(Proof,TEXT("evidence_tick"),Evidence,Error)) return false;
+        Proof->TryGetBoolField(TEXT("accessible"),Accessible);
+        if (!Accessible || Id(Proof,TEXT("source_entity_id"))!=Fact.SourceEntityId ||
+            Proof->GetStringField(TEXT("value_json"))!=Fact.ValueJson || Proof->GetStringField(TEXT("belief_state"))!=Fact.BeliefState.ToString() ||
+            Proof->GetNumberField(TEXT("confidence_bps"))!=Fact.ConfidenceBps || Learned!=Fact.LearnedWorldTick ||
+            Updated!=Fact.UpdatedWorldTick || Evidence!=Fact.EvidenceWorldTick ||
+            Proof->GetStringField(TEXT("language_id"))!=Fact.LanguageContextId.ToString()) return true;
+        ++Matches;
+    }
+    Visible=Matches==1;
+    return true;
+}
+
+bool FOGCharacterWorldStateService::ReadAccessibleMemories(IOGWorldStore& Store,const FOGEntityId& Owner,
+    int64 Tick,TArray<FOGSemanticMemoryRecord>& Out,FString& Error)
+{
+    Out.Reset(); TArray<FOGSemanticMemoryRecord> Rows;
+    if (!Store.ListSemanticMemoriesByOwner(Owner,Rows,Error)) return false;
+    for (const auto& Row:Rows)
+    {
+        bool Accessible=false; if (!MemoryAccessible(Store,Row.MemoryId,Tick,Accessible,Error)) return false;
+        if (!Accessible) continue;
+        if (Row.SourceEventId.IsValid())
+        {
+            bool Found=false; FOGWorldEvent SourceEvent;
+            if (!Store.TryReadWorldEvent(Row.SourceEventId,Found,SourceEvent,Error)) return false;
+            if (!Found || SourceEvent.WorldTick>Tick) continue;
+        }
+        TSharedPtr<FJsonObject> State; if (!Parse(Row.StateJson,State,Error)) return false;
+        FString Access; State->TryGetStringField(TEXT("access_state"),Access);
+        if (Access!=TEXT("consolidated")) Out.Add(Row);
+    }
+    return true;
+}
+
+bool FOGCharacterWorldStateService::ApplyMemoryOperation(const FOGEntityId& Owner,const TArray<FOGEntityId>& Memories,
+    const FOGContentId& DefinitionId,const FOGEntityId& SourceId,const FOGEntityId& Request,int64 Tick,
+    FOGEntityId& OutMemory,FString& Error,FOGOptionalPackageHost* Host)
+{
+    OutMemory={}; Transaction Tx(Store,Error);
+    auto* D=Definition<UOGSemanticMemoryOperationDefinition>(DefinitionId,Error); FOGWorldEvent Event;
+    if (!Tx || !D || !Request.IsValid() || Memories.IsEmpty() || !Exists(Store,Owner,Error) ||
+        !Source(Store,SourceId,Tick,Event,Error)) return false;
+    if (!D->SourceEventTypes.IsEmpty() && !D->SourceEventTypes.Contains(Event.EventType))
+    { Error=TEXT("This actual event cannot cause the authored memory operation."); return false; }
+    const auto ReceiptId=Stable(TEXT("memory_operation:")+Request.ToString());
+    bool Found=false; FOGWorldEvent Existing;
+    if (!Store.TryReadWorldEvent(ReceiptId,Found,Existing,Error)) return false;
+    TArray<FOGEntityId> Inputs=Memories; Inputs.Sort([](const FOGEntityId& A,const FOGEntityId& B){return A.ToString()<B.ToString();});
+    FString Fingerprint=Owner.ToString()+TEXT(":")+DefinitionId.ToString()+TEXT(":")+SourceId.ToString();
+    for (const auto& Input:Inputs) Fingerprint+=TEXT(":")+Input.ToString();
+    Fingerprint=Hash(Fingerprint);
+    if (Found)
+    {
+        TSharedPtr<FJsonObject> Previous; if (!Parse(Existing.PayloadJson,Previous,Error)) return false;
+        if (Existing.EventType!=TEXT("memory.operation_resolved") || Previous->GetStringField(TEXT("request_fingerprint"))!=Fingerprint)
+        { Error=TEXT("Memory operation request is already bound to another causal transition."); return false; }
+        OutMemory=Id(Previous,TEXT("output_memory_id")); return Tx.Commit();
+    }
+    TArray<FOGSemanticMemoryRecord> Rows; TArray<TSharedPtr<FJsonValue>> InputStates;
+    TSet<FOGEntityId> Seen; TSet<FOGEntityId> Beliefs;
+    for (const auto& Input:Inputs)
+    {
+        if (Seen.Contains(Input)) continue; Seen.Add(Input);
+        FOGSemanticMemoryRecord Row; TSharedPtr<FJsonObject> State;
+        if (!Store.TryReadSemanticMemory(Input,Found,Row,Error) || !Found || Row.OwnerEntityId!=Owner ||
+            (!D->InputMemoryTypes.IsEmpty() && !D->InputMemoryTypes.Contains(Row.MemoryTypeId)) ||
+            !Parse(Row.StateJson,State,Error))
+        { if (Error.IsEmpty()) Error=TEXT("The memory mechanic does not own all required existing semantic memories."); return false; }
+        if (Row.SourceEventId.IsValid()) { FOGWorldEvent MemorySource; if (!Source(Store,Row.SourceEventId,Tick,MemorySource,Error)) return false; }
+        FString Access; State->TryGetStringField(TEXT("access_state"),Access);
+        if (Access==TEXT("destroyed") && D->Operation!=EOGMemoryOperation::Destroy)
+        { Error=TEXT("Destroyed semantic knowledge cannot be restored by a seal-release mechanism."); return false; }
+        if (D->Operation==EOGMemoryOperation::Restore && Access!=TEXT("sealed"))
+        { Error=TEXT("Memory restoration requires an actual existing seal."); return false; }
+        auto InputState=MakeShared<FJsonObject>(); InputState->SetStringField(TEXT("memory_id"),Input.ToString());
+        InputState->SetObjectField(TEXT("semantic_state"),State); InputStates.Add(MakeShared<FJsonValueObject>(InputState));
+        const auto Belief=Id(State,TEXT("belief_id")); if (Belief.IsValid()) Beliefs.Add(Belief);
+        Rows.Add(Row);
+    }
+    auto Facts=MakeShared<FJsonObject>(); Facts->SetArrayField(TEXT("memories"),InputStates);
+    TSharedPtr<FJsonObject> SourceState; if (!Parse(Event.PayloadJson,SourceState,Error)) return false;
+    Facts->SetObjectField(TEXT("source_event"),SourceState);
+    FOGStrategicRuleContext C; if (!Context(Store,Owner,Event.PrimaryEntity,Tick,Facts,C,Error)) return false; C.PackageHost=Host;
+    C.Bindings.Add(TEXT("receipt"),SourceId); C.Bindings.Add(TEXT("source"),Event.PrimaryEntity);
+    bool Eligible=false; if (!FOGStrategicRuleExecution::Evaluate(Store,D->EligibilityJson,C,Eligible,Error)) return false;
+    if (!Eligible) { Error=TEXT("The real memory-changing circumstances do not satisfy the authored mechanism."); return false; }
+    TSharedPtr<FJsonObject> Semantic,Provenance;
+    if (!Parse(D->SemanticStateJson,Semantic,Error) ||
+        !FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*D,Host,Provenance,Error)) return false;
+    auto Receipt=MakeShared<FJsonObject>(); Receipt->SetStringField(TEXT("request_fingerprint"),Fingerprint);
+    Receipt->SetStringField(TEXT("owner_id"),Owner.ToString()); Receipt->SetStringField(TEXT("source_event_id"),SourceId.ToString());
+    Receipt->SetStringField(TEXT("definition_id"),DefinitionId.ToString()); Receipt->SetNumberField(TEXT("operation"),static_cast<uint8>(D->Operation));
+    Receipt->SetArrayField(TEXT("input_memories"),InputStates); Receipt->SetObjectField(TEXT("semantic_result"),Semantic);
+    Receipt->SetObjectField(TEXT("provenance"),Provenance); Integer(Receipt,TEXT("resolved_tick"),Tick);
+    if (D->Operation==EOGMemoryOperation::Consolidate || D->Operation==EOGMemoryOperation::Revise)
+        OutMemory=Stable(TEXT("memory_output:")+ReceiptId.ToString());
+    Receipt->SetStringField(TEXT("output_memory_id"),OutMemory.ToString());
+    if (!Emit(Store,ReceiptId,TEXT("memory.operation_resolved"),Owner,OutMemory,Tick,Receipt,Error)) return false;
+    for (auto& Row:Rows)
+    {
+        TSharedPtr<FJsonObject> State; if (!Parse(Row.StateJson,State,Error)) return false;
+        FString PreviousAccess=TEXT("accessible"); State->TryGetStringField(TEXT("access_state"),PreviousAccess);
+        const FString Access=D->Operation==EOGMemoryOperation::Seal?TEXT("sealed"):
+            D->Operation==EOGMemoryOperation::Destroy?TEXT("destroyed"):
+            D->Operation==EOGMemoryOperation::Revise?TEXT("revised"):
+            D->Operation==EOGMemoryOperation::Restore?TEXT("accessible"):
+            D->bConsolidateInputProjection?TEXT("consolidated"):PreviousAccess;
+        State->SetStringField(TEXT("access_state"),Access); State->SetStringField(TEXT("last_operation_receipt"),ReceiptId.ToString());
+        Integer(State,TEXT("updated_tick"),Tick); Row.StateJson=Json(State);
+        if (!Store.UpsertSemanticMemory(Row,Tick,Error)) return false;
+    }
+    if (OutMemory.IsValid())
+    {
+        FOGSemanticMemoryRecord Output; Output.MemoryId=OutMemory; Output.OwnerEntityId=Owner;
+        Output.SubjectEntityId=Rows[0].SubjectEntityId; Output.MemoryTypeId=D->OutputMemoryTypeId;
+        Output.SourceEventId=ReceiptId; Output.SalienceBps=D->OutputSalienceBps;
+        auto State=MakeShared<FJsonObject>(); State->SetObjectField(TEXT("semantic_value"),Semantic);
+        TArray<TSharedPtr<FJsonValue>> References;
+        for (const auto& Row:Rows) References.Add(MakeShared<FJsonValueString>(Row.MemoryId.ToString()));
+        State->SetArrayField(TEXT("semantic_sources"),References); State->SetStringField(TEXT("access_state"),TEXT("accessible"));
+        State->SetStringField(TEXT("consolidation_rule"),DefinitionId.ToString()); Integer(State,TEXT("updated_tick"),Tick);
+        Output.StateJson=Json(State); if (!Store.UpsertSemanticMemory(Output,Tick,Error)) return false;
+    }
+    // Removing access changes the individual's available beliefs; it never erases their historical sources.
+    for (const auto& Belief:Beliefs) { int64 Due=-1; if (!AdvanceKnowledgeBelief(Belief,Tick,Due,Error)) return false; }
+    if (D->Operation==EOGMemoryOperation::Revise)
+    {
+        for (const auto& Item:InputStates)
+        {
+            const auto Old=Item->AsObject()->GetObjectField(TEXT("semantic_state")); const auto BeliefId=Id(Old,TEXT("belief_id"));
+            const auto ClaimId=Id(Old,TEXT("claim_id")); if (!BeliefId.IsValid() || !ClaimId.IsValid()) continue;
+            TSharedPtr<FJsonObject> Belief,Claim;
+            if (!Read(Store,BeliefId,TEXT("knowledge_belief"),Found,Belief,Error) || !Found ||
+                !Read(Store,ClaimId,TEXT("knowledge_claim"),Found,Claim,Error) || !Found) return false;
+            bool Changed=false;
+            if (!AddClaim(Store,Owner,Id(Claim,TEXT("subject_id")),FName(*Claim->GetStringField(TEXT("fact_key"))),
+                Event.PrimaryEntity,ReceiptId,ReceiptId,DefinitionId,Semantic,FName(*Claim->GetStringField(TEXT("belief_state"))),
+                static_cast<int32>(Claim->GetNumberField(TEXT("confidence"))),static_cast<int32>(Claim->GetNumberField(TEXT("priority"))),
+                0,Belief->GetObjectField(TEXT("policy")),D->OutputMemoryTypeId,D->OutputSalienceBps,
+                FOGContentId(Claim->GetStringField(TEXT("language_id"))),Tick,Changed,Error)) return false;
+        }
+    }
+    return Tx.Commit();
+}
+
+bool FOGCharacterWorldStateService::AdvanceKnowledgeProfile(const FOGEntityId& Runtime,int64 Tick,int64& Next,
+    FString& Error,FOGOptionalPackageHost* Host)
+{
+    Next=-1; Transaction Tx(Store,Error); bool Found=false; TSharedPtr<FJsonObject> State;
+    int64 Due=0,Interval=0,Sequence=0;
+    if (!Tx || !Read(Store,Runtime,TEXT("knowledge_runtime"),Found,State,Error) || !Found ||
+        !Integer(State,TEXT("next_due_tick"),Due,Error) || !Integer(State,TEXT("review_interval"),Interval,Error) ||
+        !Integer(State,TEXT("sequence"),Sequence,Error)) return false;
+    if (State->GetStringField(TEXT("status"))!=TEXT("active") || Due<0) return Tx.Commit();
+    if (Tick<Due) { Next=Due; return Tx.Commit(); }
+    const auto Owner=Id(State,TEXT("owner_id"));
+    const auto ReviewId=Stable(TEXT("knowledge_review:")+Runtime.ToString()+TEXT(":")+LexToString(Sequence));
+    auto Review=MakeShared<FJsonObject>(); Review->SetStringField(TEXT("profile_id"),Runtime.ToString());
+    Integer(Review,TEXT("sequence"),Sequence); Integer(Review,TEXT("review_tick"),Tick);
+    if (!Emit(Store,ReviewId,TEXT("knowledge.reviewed"),Owner,Runtime,Tick,Review,Error)) return false;
+    for (const auto& Rule:State->GetArrayField(TEXT("consolidation_rules")))
+    {
+        auto* D=Definition<UOGSemanticMemoryOperationDefinition>(FOGContentId(Rule->AsString()),Error);
+        if (!D || D->Operation!=EOGMemoryOperation::Consolidate)
+        { if (Error.IsEmpty()) Error=TEXT("Knowledge profiles cannot invent passive forgetting or other memory mutations."); return false; }
+        TArray<FOGSemanticMemoryRecord> Memories; if (!ReadAccessibleMemories(Store,Owner,Tick,Memories,Error)) return false;
+        TArray<FOGEntityId> Inputs; bool NewMeaning=false;
+        for (const auto& Memory:Memories)
+        {
+            if (!D->InputMemoryTypes.IsEmpty() && !D->InputMemoryTypes.Contains(Memory.MemoryTypeId)) continue;
+            TSharedPtr<FJsonObject> Meaning; if (!Parse(Memory.StateJson,Meaning,Error)) return false;
+            FString PreviousRule; Meaning->TryGetStringField(TEXT("consolidation_rule"),PreviousRule);
+            NewMeaning|=PreviousRule!=D->DefinitionId.ToString(); Inputs.Add(Memory.MemoryId);
+        }
+        if (Inputs.IsEmpty() || !NewMeaning) continue;
+        // A nonmatching authored consolidation is an ordinary absence of a meaningful memory transition.
+        auto Facts=MakeShared<FJsonObject>(); TArray<TSharedPtr<FJsonValue>> Values;
+        for (const auto& Memory:Memories)
+        {
+            if (!Inputs.Contains(Memory.MemoryId)) continue;
+            TSharedPtr<FJsonObject> Meaning; if (!Parse(Memory.StateJson,Meaning,Error)) return false;
+            auto Entry=MakeShared<FJsonObject>(); Entry->SetStringField(TEXT("memory_id"),Memory.MemoryId.ToString());
+            Entry->SetObjectField(TEXT("semantic_state"),Meaning); Values.Add(MakeShared<FJsonValueObject>(Entry));
+        }
+        FOGEntityId SemanticSource=ReviewId; FOGWorldEvent CausalEvent;
+        TSharedPtr<FJsonObject> SourceState=Review;
+        const auto RetainedSource=Id(State,TEXT("review_source_event_id"));
+        if (RetainedSource.IsValid())
+        {
+            if (!Source(Store,RetainedSource,Tick,CausalEvent,Error)) return false;
+            if (D->SourceEventTypes.IsEmpty() || D->SourceEventTypes.Contains(CausalEvent.EventType))
+            { SemanticSource=RetainedSource; if (!Parse(CausalEvent.PayloadJson,SourceState,Error)) return false; }
+        }
+        const FName SourceType=SemanticSource==ReviewId?FName(TEXT("knowledge.reviewed")):CausalEvent.EventType;
+        Facts->SetArrayField(TEXT("memories"),Values); Facts->SetObjectField(TEXT("source_event"),SourceState);
+        FOGStrategicRuleContext C;
+        if (!Context(Store,Owner,SemanticSource==ReviewId?Owner:CausalEvent.PrimaryEntity,Tick,Facts,C,Error)) return false;
+        C.PackageHost=Host; C.Bindings.Add(TEXT("receipt"),SemanticSource);
+        C.Bindings.Add(TEXT("source"),SemanticSource==ReviewId?Owner:CausalEvent.PrimaryEntity);
+        bool Eligible=false; if (!FOGStrategicRuleExecution::Evaluate(Store,D->EligibilityJson,C,Eligible,Error)) return false;
+        if (!Eligible || (!D->SourceEventTypes.IsEmpty() && !D->SourceEventTypes.Contains(SourceType))) continue;
+        FOGEntityId Output;
+        if (!ApplyMemoryOperation(Owner,Inputs,D->DefinitionId,SemanticSource,Stable(ReviewId.ToString()+TEXT(":")+D->DefinitionId.ToString()),
+            Tick,Output,Error,Host)) return false;
+    }
+    if (Interval>0 && Interval>MAX_int64-Tick) { Error=TEXT("Knowledge review exceeds canonical time."); return false; }
+    Next=Interval>0?Tick+Interval:-1; Integer(State,TEXT("next_due_tick"),Next); Integer(State,TEXT("sequence"),Sequence+1);
+    State->RemoveField(TEXT("review_source_event_id"));
+    Integer(State,TEXT("updated_tick"),Tick);
+    return Store.UpsertEntity(Runtime,TEXT("knowledge_runtime"),Tick,Json(State),Error) && Tx.Commit();
+}

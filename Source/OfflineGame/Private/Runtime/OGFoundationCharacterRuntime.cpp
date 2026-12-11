@@ -15,6 +15,7 @@
 #include "World/OGCharacterWorldStateService.h"
 #include "World/OGSharedWorldStateService.h"
 #include "World/OGSovereigntyService.h"
+#include "World/OGCharacterWorldStateService.h"
 
 namespace
 {
@@ -121,11 +122,18 @@ bool FOGFoundationCharacterRuntime::ProjectPhysicalState(const FOGFoundationChar
     if (CopyFound && Context.OwnerEntityId.IsValid() && Context.OwnerEntityId!=Copy.OwningRulerId)
     {
         bool Commandable=false;
-        if (!FOGSovereigntyService(Store).CanCommandManifestation(Context.OwnerEntityId,Context.EntityId,MAX_int64,NAME_None,Commandable,Error)) return false;
+        if (!FOGCharacterWorldStateService(Store).CanManageIndividual(Context.OwnerEntityId,Context.EntityId,MAX_int64,NAME_None,Commandable,Error)) return false;
         if (!Commandable) { Error=TEXT("The selected character is outside this Ruler's current contract Authority."); return false; }
         // Projection retains actual ownership for equipment, currencies and
         // provenance; strategic command does not transfer the contract.
         Canonical.OwnerEntityId=Copy.OwningRulerId;
+    }
+    else if (!CopyFound && Context.OwnerEntityId.IsValid() && Context.OwnerEntityId!=Context.EntityId)
+    {
+        bool Controlled=false;
+        if (!FOGCharacterWorldStateService(Store).CanManageIndividual(Context.OwnerEntityId,Context.EntityId,MAX_int64,NAME_None,Controlled,Error)) return false;
+        if (!Controlled) { Error=TEXT("The unique World individual is outside this Ruler's actual contract Authority."); return false; }
+        Canonical.OwnerEntityId=Context.EntityId;
     }
     if (!Resolve(Canonical, P.Context, 0, Error)) return false;
     bool Found = false;
@@ -184,7 +192,27 @@ bool FOGFoundationCharacterRuntime::Project(const FOGFoundationCharacterContext&
         !Store.TryReadCharacterAdultRuntimeState(P.Context.EntityId,P.bHasAdultContext,P.AdultContext,Error) ||
         !Store.TryReadNpcPromotionState(P.Context.EntityId,P.bHasNpcPromotion,P.NpcPromotion,Error) ||
         !Store.ListKnowledgeFactsByOwner(P.Context.EntityId,P.Knowledge,Error) ||
-        !Store.ListSemanticMemoriesByOwner(P.Context.EntityId,P.Memories,Error)) return false;
+        !FOGCharacterWorldStateService::ReadAccessibleMemories(Store,P.Context.EntityId,MAX_int64,P.Memories,Error)) return false;
+    TArray<FOGKnowledgeFactRecord> AvailableKnowledge;
+    for (const auto& Fact:P.Knowledge)
+    {
+        bool Visible=Fact.BeliefState!=TEXT("unavailable");
+        if (Visible && Fact.SourceEventId.IsValid())
+        {
+            bool FoundSource=false; FOGWorldEvent Source;
+            if (!Store.TryReadWorldEvent(Fact.SourceEventId,FoundSource,Source,Error)) return false;
+            bool ExactKnowledge=FoundSource && (Source.EventType==TEXT("knowledge.belief_resolved") ||
+                Source.EventType==TEXT("knowledge.assertion_resolved"));
+            if (FoundSource && Source.EventType==TEXT("interaction.action_completed"))
+            {
+                TSharedPtr<FJsonObject> Proof; if (!ReadObject(Source.PayloadJson,Proof,Error)) return false;
+                ExactKnowledge=Proof->HasField(TEXT("knowledge_facts"));
+            }
+            if (ExactKnowledge && !FOGSharedWorldStateService(Store).VerifyKnowledgeEvidence(Fact,MAX_int64,Visible,Error)) return false;
+        }
+        if (Visible) AvailableKnowledge.Add(Fact);
+    }
+    P.Knowledge=MoveTemp(AvailableKnowledge);
     for (const FOGEntitySkillRecord& Skill : P.Skills)
     {
         TArray<FOGSkillProvenanceRecord> Sources;

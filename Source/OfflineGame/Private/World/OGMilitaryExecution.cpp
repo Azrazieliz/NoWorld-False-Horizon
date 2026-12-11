@@ -6,6 +6,9 @@
 #include "Combat/OGCombatActionJournal.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "World/OGSovereigntyService.h"
+#include "World/OGStrategicOutcomeScope.h"
+#include "World/OGGatheringDispatch.h"
+#include "World/OGCharacterWorldStateService.h"
 #include "OGMilitaryLogisticsInternal.h"
 #include "JsonObjectConverter.h"
 #include "Misc/ScopeExit.h"
@@ -47,6 +50,8 @@ bool UOGMilitaryOperationDefinition::ValidateDefinition_Implementation(FString& 
         { Error=TEXT("Military phase requires a unique identity, positive authored duration and outcomes."); return false; }
         Phases.Add(Phase.PhaseId);
         if (!FOGStrategicRuleExecution::ValidatePredicate(Phase.RequirementsJson,Error) || !ValidCosts(Phase.Costs,Error)) return false;
+        if (Phase.RequestedIrreversibleLossBps==0 && Phase.Costs.ContainsByPredicate([](const auto& Cost){return Cost.Amount>0;}))
+        { Error=TEXT("Autonomous phase consumption requires an explicit authored offline consequence scope."); return false; }
         for (const auto& Outcome:Phase.Outcomes)
         {
             if (Outcome.Outcome.IsNone() || (Outcome.NextPhase!=INDEX_NONE && !Plan.Phases.IsValidIndex(Outcome.NextPhase)) ||
@@ -56,7 +61,10 @@ bool UOGMilitaryOperationDefinition::ValidateDefinition_Implementation(FString& 
             for (const auto& Comparison:Outcome.Comparisons) if (!ValidateComparison(Comparison,Error)) return false;
             for (const auto& Change:Outcome.ArmyConsequences)
             {
-                if ((Change.CasualtyBps>0 || Change.AdditionalCasualties>0 || Change.State==TEXT("destroyed")) && Phase.RequestedIrreversibleLossBps==0)
+                if ((Change.CasualtyBps>0 || Change.AdditionalCasualties>0 || Change.State==TEXT("destroyed") ||
+                    Change.State==TEXT("captured") || Change.State==TEXT("missing") ||
+                    Change.ConsumedResources.ContainsByPredicate([](const auto& Cost){return Cost.Amount>0;}) ||
+                    Change.Capabilities.ContainsByPredicate([](const auto& Capability){return Capability.RetainedBps<10000;})) && Phase.RequestedIrreversibleLossBps==0)
                 { Error=TEXT("Destructive military phases require an authored offline consequence scope."); return false; }
                 if (Change.CasualtyBps<0 || Change.CasualtyBps>10000 || Change.AdditionalCasualties<0 || !ValidCosts(Change.ConsumedResources,Error))
                 { Error=TEXT("Military casualties/resource consequences are invalid."); return false; }
@@ -67,7 +75,8 @@ bool UOGMilitaryOperationDefinition::ValidateDefinition_Implementation(FString& 
             }
             for (const auto& Control:Outcome.TerritorialConsequences)
             {
-                if ((Control.Operation==TEXT("neutralize") || Control.bDisplaceOpposingClaims) && Phase.RequestedIrreversibleLossBps==0)
+                if ((Control.Operation==TEXT("neutralize") || Control.Operation==TEXT("displace") || Control.Operation==TEXT("transfer") ||
+                    Control.Operation==TEXT("contest") || Control.bDisplaceOpposingClaims || Control.bCaptureActiveCore) && Phase.RequestedIrreversibleLossBps==0)
                 { Error=TEXT("Territorial displacement/loss requires an authored offline consequence scope."); return false; }
                 if (Control.Operation.IsNone() || Control.Mechanism.IsNone() || Control.ControlStrengthBps<0 || Control.ControlStrengthBps>10000 ||
                     !FOGStrategicRuleExecution::ValidatePredicate(Control.ControlRequirementsJson,Error))
@@ -80,7 +89,7 @@ bool UOGMilitaryOperationDefinition::ValidateDefinition_Implementation(FString& 
                     !Facility.Damage.HasValidExactEncoding() || Facility.Damage.GetSign()<0 ||
                     !FOGStrategicRuleExecution::ValidatePredicate(Facility.RequirementsJson,Error))
                 { if (Error.IsEmpty()) Error=TEXT("Military facility consequence is invalid."); return false; }
-                if ((Facility.Operation==TEXT("destroy") || Facility.Operation==TEXT("damage")) && Phase.RequestedIrreversibleLossBps==0)
+                if (Facility.Operation!=TEXT("release_suppression") && Phase.RequestedIrreversibleLossBps==0)
                 { Error=TEXT("Facility destruction/damage requires an authored offline consequence scope."); return false; }
             }
             for (const auto& Named:Outcome.NamedConsequences)
@@ -118,6 +127,23 @@ bool UOGArmyConstitutionDefinition::ValidateDefinition_Implementation(FString& E
 
 namespace
 {
+bool ForcesOnWarSides(const FOGWarRecord& War,const TArray<FOGArmyRecord>& Own,const TArray<FOGArmyRecord>& Opposing)
+{
+    TOptional<int32> Side;
+    for (const auto& Army:Own)
+    {
+        const auto* Participant=War.Participants.FindByPredicate([&](const auto& P){return P.FactionId==Army.FactionId;});
+        if (!Participant || (Side.IsSet() && Side.GetValue()!=Participant->SideIndex)) return false;
+        Side=Participant->SideIndex;
+    }
+    if (!Side.IsSet()) return false;
+    for (const auto& Army:Opposing)
+    {
+        const auto* Participant=War.Participants.FindByPredicate([&](const auto& P){return P.FactionId==Army.FactionId;});
+        if (!Participant || Participant->SideIndex==Side.GetValue()) return false;
+    }
+    return true;
+}
 bool ReadWarSide(IOGWorldStore& Store,const FOGEntityId& WarId,const TArray<FOGArmyRecord>& Own,
     const TArray<FOGArmyRecord>& Opposing,FOGWarRecord& War,FString& Error)
 {
@@ -271,6 +297,35 @@ bool CommandStart(IOGWorldStore& Store,const FOGMilitaryOperationPlan& Plan,cons
     for (auto& Army:Own) { Army.State=TEXT("deployed"); if (!Store.UpsertArmy(Army,At,Error)) return false; }
     return true;
 }
+bool SelectMilitaryOutcome(IOGWorldStore& Store,const FOGMilitaryOperationPlan& Plan,
+    const FOGMilitaryOperationPhase& Phase,const TSharedPtr<FJsonObject>& State,const FOGEntityId& Operation,
+    const TArray<FOGArmyRecord>& Own,const TArray<FOGArmyRecord>& Opposing,int64 At,bool Offline,
+    FOGStrategicRuleContext& Context,const FOGMilitaryOutcomeRule*& Selected,FString& Error)
+{
+    Selected=nullptr; Context=MilitaryContext(State,Operation,Own,Opposing,At);
+    Context.Facts->SetBoolField(TEXT("offline"),Offline);
+    bool PhaseEligible=false;
+    if (!Condition(Store,Phase.RequirementsJson,Context,PhaseEligible,Error)) return false;
+    Context.Facts->SetBoolField(TEXT("phase_requirements_satisfied"),PhaseEligible);
+    for (const auto& Candidate:Phase.Outcomes)
+    {
+        bool Eligible=false;
+        if (!Condition(Store,Candidate.RequirementsJson,Context,Eligible,Error)) return false;
+        if (Eligible && !CompareCapabilities(Store,Own,Opposing,Plan.NamedContributions,Context,Candidate.Comparisons,Eligible,Error)) return false;
+        if (!Eligible) continue;
+        TMap<FOGEntityId,TArray<FOGProjectResourceCost>> Costs;
+        for (const auto& Change:Candidate.ArmyConsequences)
+            for (const auto& Army:(Change.bOpposingSide ? Opposing : Own)) Costs.FindOrAdd(Army.ArmyId).Append(Change.ConsumedResources);
+        for (const auto& Pair:Costs)
+        {
+            bool Available=false;
+            if (!CanConsume(Store,Pair.Key,Pair.Value,At,Available,Error)) return false;
+            Eligible&=Available;
+        }
+        if (Eligible) { Selected=&Candidate; break; }
+    }
+    return true;
+}
 }
 
 bool FOGFactionWarService::ConstituteArmy(const FOGEntityId& IssuerId,const FOGEntityId& FactionId,
@@ -297,25 +352,33 @@ bool FOGFactionWarService::ConstituteArmy(const FOGEntityId& IssuerId,const FOGE
     bool Allowed=false;
     if (!Condition(Store,Definition->RequirementsJson,Context,Allowed,Error) || !Allowed)
     { if (Error.IsEmpty()) Error=TEXT("The actual army formation requirements are not satisfied."); return false; }
-    TSet<FOGEntityId> UniqueCommanders;
+    TSet<FOGEntityId> UniqueCommanders,AssignedParticipants;
+    if (!Commanders.IsEmpty() && !FOGGatheringDispatch::ReadAssignedParticipants(Store,AssignedParticipants,Error)) return false;
     for (const auto& Commander:Commanders)
     {
         FOGWorldPresenceRecord Presence;
         if (!Store.TryReadWorldPresence(Commander,Found,Presence,Error)) return false;
-        if (!Found || Presence.LocationId!=LocationId || Presence.UpdatedWorldTick>WorldTick || UniqueCommanders.Contains(Commander))
+        bool ProjectCommitted=false;
+        if (!FOGProjectService::IsAssigneeCommitted(Store,Commander,WorldTick,MAX_int64,{},ProjectCommitted,Error)) return false;
+        if (!Found || Presence.LocationId!=LocationId || Presence.UpdatedWorldTick>WorldTick || UniqueCommanders.Contains(Commander) || AssignedParticipants.Contains(Commander))
         { Error=TEXT("Named formation participants require distinct actual presence at the formation location."); return false; }
+        if (ProjectCommitted) { Error=TEXT("Named Army command conflicts with an actual exclusive Project assignment."); return false; }
         UniqueCommanders.Add(Commander);
         bool IsManifestation=false,MayCommand=false; FOGCharacterManifestationRecord Manifestation;
         if (!Store.TryReadCharacterManifestation(Commander,IsManifestation,Manifestation,Error)) return false;
-        if (IsManifestation)
+        FOGWorldIndividualView Individual;
+        if (!FOGCharacterWorldStateService(Store).ReadIndividual(Commander,WorldTick,Individual,Error) ||
+            !FOGCharacterWorldStateService(Store).CanCommandIndividual(IssuerId,Commander,WorldTick,TEXT("military"),MayCommand,Error)) return false;
+        if (!Individual.bAvailable) { Error=TEXT("An unavailable individual cannot accept an Army command."); return false; }
+        if (IsManifestation || Individual.ContractRulerId.IsValid())
         {
-            if (!FOGSovereigntyService(Store).CanCommandManifestation(IssuerId,Commander,WorldTick,TEXT("military"),MayCommand,Error)) return false;
-            if (!MayCommand) { Error=TEXT("Army constitution cannot assign a Manifestation outside actual sovereign command rights."); return false; }
+            if (!MayCommand) { Error=TEXT("Army constitution cannot assign an individual outside actual sovereign command rights."); return false; }
         }
         auto NamedContext=Context; NamedContext.TargetId=Commander;
         NamedContext.Bindings.Add(TEXT("commander"),Commander); NamedContext.Facts=MakeShared<FJsonObject>();
         NamedContext.Facts->Values=Context.Facts->Values;
         NamedContext.Facts->SetBoolField(TEXT("commander_is_manifestation"),IsManifestation);
+        NamedContext.Facts->SetBoolField(TEXT("commander_is_unique_individual"),Individual.bUniqueWorldIndividual);
         NamedContext.Facts->SetBoolField(TEXT("commander_under_actual_command"),MayCommand);
         if (Definition->CommanderRequirementsJson.IsEmpty())
         { Error=TEXT("Named Army assignments require an authored canonical participant authorization rule."); return false; }
@@ -450,10 +513,125 @@ bool FOGFactionWarService::RefreshMilitaryDeadline(const FOGEntityId& OperationI
     return Store.UpsertEntity(OperationId,TEXT("military_operation"),Created,Json(State),Error);
 }
 
+bool FOGFactionWarService::DescribeMilitaryConsequences(const FOGEntityId& OperationId,int64 WorldTick,bool bOffline,
+    TSharedPtr<FJsonObject>& Out,FString& Error)
+{
+    Out=ConsequenceAssessment({},0,0,false);
+    TSharedPtr<FJsonObject> State; int64 Created=0,Due=-1;
+    if (!Read(Store,OperationId,TEXT("military_operation"),State,Created,Error) || !Tick(State,TEXT("next_due_tick"),Due,Error)) return false;
+    const auto Status=State->GetStringField(TEXT("status"));
+    if (Due<0 || WorldTick<Due || (Status!=TEXT("active") && Status!=TEXT("awaiting_outcome") &&
+        Status!=TEXT("awaiting_phase") && Status!=TEXT("awaiting_command"))) return true;
+    FOGMilitaryOperationPlan Plan;
+    if (!FJsonObjectConverter::JsonObjectStringToUStruct(State->GetStringField(TEXT("plan_json")),&Plan,0,0)) return false;
+    const int32 Index=static_cast<int32>(State->GetNumberField(TEXT("phase_index")));
+    if (!Plan.Phases.IsValidIndex(Index)) { Error=TEXT("Military assessment has lost its authored phase."); return false; }
+    const auto& Phase=Plan.Phases[Index];
+    TArray<FOGEntityId> OwnIds,OpponentIds; TArray<FOGArmyRecord> Own,Opposing;
+    if (!Ids(State,TEXT("army_ids"),OwnIds,Error) || !Ids(State,TEXT("opposing_army_ids"),OpponentIds,Error) ||
+        !ReadArmies(Store,OwnIds,Own,Error) || !ReadArmies(Store,OpponentIds,Opposing,Error)) return false;
+    bool Found=false; FOGWarRecord War;
+    if (!Store.TryReadWar(Id(State,TEXT("war_id")),Found,War,Error) || !Found) return false;
+    if (War.Status!=EOGWarStatus::Active || !ForcesOnWarSides(War,Own,Opposing)) return true;
+    auto Context=MilitaryContext(State,OperationId,Own,Opposing,WorldTick); Context.Facts->SetBoolField(TEXT("offline"),bOffline);
+    TSet<FOGEntityId> Scopes;
+    if (Status==TEXT("awaiting_phase") || Status==TEXT("awaiting_command"))
+    {
+        bool Eligible=true,Resources=false;
+        if (Status==TEXT("awaiting_command"))
+        {
+            bool Authority=false,Available=false;
+            if (!Condition(Store,Plan.CommandRequirementsJson,Context,Authority,Error) || !ForcesAvailable(Store,OperationId,Own,Available,Error)) return false;
+            Context.Facts->SetBoolField(TEXT("command_requirements_satisfied"),Authority);
+            Context.Facts->SetBoolField(TEXT("forces_available"),Available);
+            Eligible=Authority && Available;
+            if (!Plan.CommandDecisions.IsEmpty())
+            {
+                bool Execute=false;
+                for (const auto& Decision:Plan.CommandDecisions)
+                {
+                    bool Match=false;
+                    if (!Condition(Store,Decision.RequirementsJson,Context,Match,Error)) return false;
+                    if (Match && !CompareCapabilities(Store,Own,Opposing,Plan.NamedContributions,Context,Decision.Comparisons,Match,Error)) return false;
+                    if (Match) { Execute=Decision.Response==TEXT("execute"); break; }
+                }
+                Eligible&=Execute;
+            }
+        }
+        bool Prerequisite=false;
+        if (!Condition(Store,Phase.RequirementsJson,Context,Prerequisite,Error) ||
+            !CanConsume(Store,Context.ActorId,Phase.Costs,WorldTick,Resources,Error)) return false;
+        if (Eligible && Prerequisite && Resources && Phase.Costs.ContainsByPredicate([](const auto& Cost){return Cost.Amount>0;})) Scopes.Add(Context.ActorId);
+        Out=ConsequenceAssessment(Scopes,Phase.RequestedIrreversibleLossBps,Plan.MaximumOfflineNewLossBps,Phase.bProtectedCollapse);
+        return true;
+    }
+    const FOGMilitaryOutcomeRule* Selected=nullptr;
+    if (!SelectMilitaryOutcome(Store,Plan,Phase,State,OperationId,Own,Opposing,WorldTick,bOffline,Context,Selected,Error)) return false;
+    if (!Selected) return true;
+    for (const auto& Change:Selected->ArmyConsequences)
+    {
+        for (const auto& Army:(Change.bOpposingSide ? Opposing : Own))
+        {
+            bool Loss=Fraction(Army.Headcount,Change.CasualtyBps)>0 || (Army.Headcount>0 && Change.AdditionalCasualties>0) ||
+                (Army.State!=Change.State && (Change.State==TEXT("destroyed") || Change.State==TEXT("captured") || Change.State==TEXT("missing"))) ||
+                Change.ConsumedResources.ContainsByPredicate([](const auto& Cost){return Cost.Amount>0;});
+            if (!Change.Capabilities.IsEmpty())
+            {
+                TArray<FOGArmyCapabilityRecord> Capabilities;
+                if (!Store.ListArmyCapabilities(Army.ArmyId,Capabilities,Error)) return false;
+                for (const auto& Update:Change.Capabilities)
+                    if (const auto* Current=Capabilities.FindByPredicate([&](const auto& C){return C.CapabilityId==Update.CapabilityId;}))
+                        Loss|=Update.RetainedBps<10000 && Current->Magnitude.GetSign()>0;
+            }
+            if (Loss) { FOGEntityId Owner; if (!ArmyConsequenceOwner(Store,Army,Owner,Error)) return false; Scopes.Add(Owner); }
+        }
+    }
+    TArray<TSharedPtr<FJsonValue>> Bound;
+    for (const auto& Control:Selected->TerritorialConsequences)
+    {
+        const bool Destructive=Control.bDisplaceOpposingClaims || Control.bCaptureActiveCore || Control.Operation==TEXT("displace") ||
+            Control.Operation==TEXT("transfer") || Control.Operation==TEXT("neutralize") || Control.Operation==TEXT("contest");
+        if (!Destructive || !Context.TerritoryId.IsValid()) continue;
+        bool Eligible=false;
+        if (!Condition(Store,Control.ControlRequirementsJson,Context,Eligible,Error)) return false;
+        if (Eligible) { auto Row=MakeShared<FJsonObject>(); Put(Row,TEXT("territory_id"),Context.TerritoryId); Bound.Add(MakeShared<FJsonValueObject>(Row)); }
+    }
+    TArray<FOGEntityId> Facilities;
+    if (!Ids(State,TEXT("facility_ids"),Facilities,Error)) return false;
+    for (const auto& Facility:Facilities) for (const auto& Change:Selected->FacilityConsequences)
+    {
+        if (Change.Operation==TEXT("release_suppression") || (Change.Operation==TEXT("damage") && Change.Damage.IsZero())) continue;
+        auto Specific=Context; Specific.TargetId=Facility; Specific.Bindings.Add(TEXT("facility"),Facility);
+        bool Eligible=false;
+        if (!Condition(Store,Change.RequirementsJson,Specific,Eligible,Error)) return false;
+        if (Eligible) { auto Row=MakeShared<FJsonObject>(); Put(Row,TEXT("facility_id"),Facility); Bound.Add(MakeShared<FJsonValueObject>(Row)); }
+    }
+    if (!FOGStrategicOutcomeScope::CollectSovereigns(Store,Bound,WorldTick,Scopes,Error)) return false;
+    for (const auto& Change:Selected->NamedConsequences) if (Change.InjurySeverityBps>0)
+        for (const auto& Army:(Change.bOpposingSide ? Opposing : Own)) for (const auto& Commander:Army.CommanderEntityIds)
+        {
+            auto Specific=Context; Specific.ActorId=Commander; Specific.SubjectId=Army.ArmyId; Specific.Bindings.Add(TEXT("army"),Army.ArmyId);
+            bool Eligible=false;
+            if (!Condition(Store,Change.RequirementsJson,Specific,Eligible,Error)) return false;
+            if (!Eligible) continue;
+            FOGCharacterManifestationRecord Copy;
+            if (!Store.TryReadCharacterManifestation(Commander,Found,Copy,Error)) return false;
+            FOGEntityId Owner;
+            if (Found) Owner=Copy.OwningRulerId;
+            else if (!ArmyConsequenceOwner(Store,Army,Owner,Error)) return false;
+            if (Owner.IsValid()) Scopes.Add(Owner);
+        }
+    const int32 Next=Selected->NextPhase==INDEX_NONE ? Index+1 : Selected->NextPhase;
+    if (!Selected->bEndOperation && !Selected->bResolveWar && Plan.Phases.IsValidIndex(Next) &&
+        Plan.Phases[Next].Costs.ContainsByPredicate([](const auto& Cost){return Cost.Amount>0;})) Scopes.Add(Context.ActorId);
+    Out=ConsequenceAssessment(Scopes,Phase.RequestedIrreversibleLossBps,Plan.MaximumOfflineNewLossBps,Phase.bProtectedCollapse);
+    Out->SetStringField(TEXT("outcome"),Selected->Outcome.ToString()); return true;
+}
+
 bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& OperationId,int64 WorldTick,bool bOffline,
     int64& OutNextDueWorldTick,FString& OutOutcomeJson,FString& Error)
 {
-    OutNextDueWorldTick=INDEX_NONE; OutOutcomeJson=TEXT("{}"); Error.Reset();
+    OutNextDueWorldTick=INDEX_NONE; OutOutcomeJson=TEXT("{\"effects_applied\":false}"); Error.Reset();
     if (!Store.BeginTransaction(Error)) return false;
     bool Committed=false; ON_SCOPE_EXIT { if (!Committed) { FString RollbackError; Store.RollbackTransaction(RollbackError); } };
     TSharedPtr<FJsonObject> State; int64 Created=0,Updated=0,Due=0,PhaseStartTick=0,Sequence=0;
@@ -465,6 +643,9 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
     if (Status!=TEXT("active") && Status!=TEXT("awaiting_command") && Status!=TEXT("awaiting_phase") && Status!=TEXT("awaiting_outcome"))
     {
         State->TryGetStringField(TEXT("last_outcome_json"),OutOutcomeJson);
+        TSharedPtr<FJsonObject> Previous;
+        if (!Parse(OutOutcomeJson,Previous,Error)) return false;
+        Previous->SetBoolField(TEXT("effects_applied"),false); OutOutcomeJson=Json(Previous);
         if (!Store.CommitTransaction(Error)) return false; Committed=true; return true;
     }
     if (WorldTick<Due) { OutNextDueWorldTick=Due; if (!Store.CommitTransaction(Error)) return false; Committed=true; return true; }
@@ -480,10 +661,14 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
     FOGWarRecord War; bool Found=false;
     if (!Store.TryReadWar(Id(State,TEXT("war_id")),Found,War,Error)) return false;
     if (!Found) { Error=TEXT("Military operation's persistent War is absent."); return false; }
-    if (War.Status!=EOGWarStatus::Active)
+    if (War.Status!=EOGWarStatus::Active || !ForcesOnWarSides(War,Own,Opposing))
     {
         State->SetStringField(TEXT("status"),TEXT("interrupted")); PutTick(State,TEXT("next_due_tick"),INDEX_NONE);
         auto Outcome=MakeShared<FJsonObject>(); Outcome->SetStringField(TEXT("outcome"),TEXT("war_already_resolved"));
+        if (War.Status==EOGWarStatus::Active) Outcome->SetStringField(TEXT("outcome"),TEXT("war_participation_changed"));
+        Outcome->SetBoolField(TEXT("effects_applied"),false);
+        for (auto& Army:Own) if (Army.State==TEXT("deployed"))
+        { Army.State=TEXT("ready"); if (!Store.UpsertArmy(Army,WorldTick,Error)) return false; }
         Put(Outcome,TEXT("operation_id"),OperationId); OutOutcomeJson=Json(Outcome); State->SetStringField(TEXT("last_outcome_json"),OutOutcomeJson);
         FOGEntityId EventId;
         if (!Write(Store,OperationId,TEXT("military_operation"),State,Created,WorldTick,Error) ||
@@ -503,6 +688,7 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
         const auto Current=State->GetStringField(TEXT("status"));
         auto Payload=MakeShared<FJsonObject>(); Put(Payload,TEXT("operation_id"),OperationId);
         Payload->SetStringField(TEXT("outcome"),Current); Payload->SetStringField(TEXT("phase_id"),Phase.PhaseId.ToString());
+        Payload->SetBoolField(TEXT("effects_applied"),Current==TEXT("active") && Phase.Costs.ContainsByPredicate([](const auto& Cost){return Cost.Amount>0;}));
         FString Reason; if (State->TryGetStringField(TEXT("waiting_reason"),Reason)) Payload->SetStringField(TEXT("reason"),Reason);
         OutOutcomeJson=Json(Payload); State->SetStringField(TEXT("last_outcome_json"),OutOutcomeJson);
         const FName OrderState=Current==TEXT("active") ? FName(TEXT("executing")) : Current==TEXT("refused") ? FName(TEXT("refused")) : FName(TEXT("delayed"));
@@ -524,26 +710,16 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
         if (!Write(Store,OperationId,TEXT("military_operation"),State,Created,WorldTick,Error) || !Store.CommitTransaction(Error)) return false;
         OutNextDueWorldTick=ReprojectedDue; Committed=true; return true;
     }
-    auto Context=MilitaryContext(State,OperationId,Own,Opposing,WorldTick);
-    Context.Facts->SetBoolField(TEXT("offline"),bOffline);
-    bool PhaseEligible=false;
-    if (!Condition(Store,Phase.RequirementsJson,Context,PhaseEligible,Error)) return false;
-    Context.Facts->SetBoolField(TEXT("phase_requirements_satisfied"),PhaseEligible);
+    FOGStrategicRuleContext Context;
     const FOGMilitaryOutcomeRule* Selected=nullptr;
-    for (const auto& Candidate:Phase.Outcomes)
-    {
-        bool Eligible=false;
-        if (!Condition(Store,Candidate.RequirementsJson,Context,Eligible,Error)) return false;
-        if (!Eligible) continue;
-        if (!CompareCapabilities(Store,Own,Opposing,Plan.NamedContributions,Context,Candidate.Comparisons,Eligible,Error)) return false;
-        if (Eligible) { Selected=&Candidate; break; }
-    }
+    if (!SelectMilitaryOutcome(Store,Plan,Phase,State,OperationId,Own,Opposing,WorldTick,bOffline,Context,Selected,Error)) return false;
     if (!Selected)
     {
         if (!SuspendMilitary(Store,State,TEXT("awaiting_outcome"),TEXT("No authored outcome currently matches actual capabilities and circumstances."),
             WorldTick,Phase.ReevaluationDelayTicks,Phase.bLocalDuration,OutNextDueWorldTick,Error)) return false;
         auto Waiting=MakeShared<FJsonObject>(); Put(Waiting,TEXT("operation_id"),OperationId);
         Waiting->SetStringField(TEXT("outcome"),TEXT("unresolved")); Waiting->SetObjectField(TEXT("facts"),Context.Facts);
+        Waiting->SetBoolField(TEXT("effects_applied"),false);
         OutOutcomeJson=Json(Waiting); State->SetStringField(TEXT("last_outcome_json"),OutOutcomeJson);
         FOGEntityId EventId;
         if (!Write(Store,OperationId,TEXT("military_operation"),State,Created,WorldTick,Error) ||
@@ -559,13 +735,19 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
     Payload->SetStringField(TEXT("phase_id"),Phase.PhaseId.ToString()); Payload->SetStringField(TEXT("outcome"),Selected->Outcome.ToString());
     PutTick(Payload,TEXT("sequence"),Sequence); Payload->SetBoolField(TEXT("offline"),bOffline);
     TArray<TSharedPtr<FJsonValue>> MilitaryChanges;
+    bool EffectsApplied=false;
     for (const auto& Change:Selected->ArmyConsequences)
     {
         auto& Side=Change.bOpposingSide ? Opposing : Own;
         for (auto& Army:Side)
         {
+            const auto BeforeHeadcount=Army.Headcount; const auto BeforeState=Army.State;
             TSharedPtr<FJsonObject> Evidence;
             if (!ChangeArmy(Store,Army,Change,WorldTick,Evidence,Error)) return false;
+            EffectsApplied|=Army.Headcount<BeforeHeadcount ||
+                (Army.State!=BeforeState && (Army.State==TEXT("destroyed") || Army.State==TEXT("captured") || Army.State==TEXT("missing"))) ||
+                Change.ConsumedResources.ContainsByPredicate([](const auto& Cost){return Cost.Amount>0;}) ||
+                Change.Capabilities.ContainsByPredicate([](const auto& Capability){return Capability.RetainedBps<10000;});
             MilitaryChanges.Add(MakeShared<FJsonValueObject>(Evidence));
         }
     }
@@ -647,6 +829,7 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
             if (!Eligible) continue;
             FOGFoundationCharacterContext Character; Character.EntityId=Commander;
             if (!FOGFoundationCharacterRuntime(Store).SetInjury(Character,Named.InjuryState,Named.InjurySeverityBps,EventId,WorldTick,Error)) return false;
+            EffectsApplied|=Named.InjurySeverityBps>0;
             Applied.Add(Commander);
         }
     }
@@ -679,7 +862,7 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
         ObjectiveState->SetStringField(TEXT("outcome"),Selected->Outcome.ToString()); Objective->StateJson=Json(ObjectiveState);
         if (!SetWarObjective(*Objective,Error)) return false;
     }
-    Put(Payload,TEXT("event_id"),EventId); OutOutcomeJson=Json(Payload);
+    Put(Payload,TEXT("event_id"),EventId);
     const int32 Next=Selected->NextPhase==INDEX_NONE ? PhaseIndex+1 : Selected->NextPhase;
     if (Selected->bEndOperation || Selected->bResolveWar || !Plan.Phases.IsValidIndex(Next))
     {
@@ -687,6 +870,10 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
         for (auto& Army:Own) if (Army.State==TEXT("deployed")) { Army.State=TEXT("ready"); if (!Store.UpsertArmy(Army,WorldTick,Error)) return false; }
     }
     else if (!PhaseStart(Store,Plan,State,OperationId,Own,Opposing,Next,WorldTick,OutNextDueWorldTick,Error)) return false;
+    EffectsApplied|=!Territorial.IsEmpty() || !Facilities.IsEmpty();
+    if (Plan.Phases.IsValidIndex(Next) && State->GetStringField(TEXT("status"))==TEXT("active"))
+        EffectsApplied|=Plan.Phases[Next].Costs.ContainsByPredicate([](const auto& Cost){return Cost.Amount>0;});
+    Payload->SetBoolField(TEXT("effects_applied"),EffectsApplied); OutOutcomeJson=Json(Payload);
     if (Sequence==MAX_int64) { Error=TEXT("Military operation history sequence is exhausted."); return false; }
     PutTick(State,TEXT("sequence"),Sequence+1); State->SetStringField(TEXT("last_outcome_json"),OutOutcomeJson);
     State->RemoveField(TEXT("physical_resolution_pending"));

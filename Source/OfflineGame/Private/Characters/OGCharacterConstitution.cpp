@@ -458,7 +458,9 @@ bool FOGCharacterConstitutionQuery::ResolveScoped(IOGWorldStore& Store,
             Profile.Get(),Host,Error,false,bActionTransaction);
         if (!ProfileLease) return false;
         Candidate.Consumers.Add(MoveTemp(ProfileLease));
-        for (const auto& Entry:Profile->Bindings)
+        TArray<FOGSystemBindingEntry> SelectedBindings;
+        if (!UOGSystemBindingComponent::ResolveCanonicalBindings(Store,Physical.Context.EntityId,Physical.EntityStateJson,SelectedBindings,Error)) return false;
+        for (const auto& Entry:SelectedBindings)
         {
             if (Entry.Definition.System!=TEXT("constitution")) continue;
             if (Candidate.bHasConstitution || !Entry.ReceiverClass ||

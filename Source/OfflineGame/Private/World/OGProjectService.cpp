@@ -16,6 +16,8 @@
 #include "World/OGStrategicOutcomeScope.h"
 #include "World/OGDispatchService.h"
 #include "World/OGSovereigntyService.h"
+#include "World/OGCharacterWorldStateService.h"
+#include "World/OGGatheringDispatch.h"
 
 namespace
 {
@@ -236,7 +238,7 @@ bool ReadProjectPhysicalAssignee(IOGWorldStore& Store, const FOGEntityId& Assign
     FString State;
     int64 Revision = 0;
     if (!Store.TryReadEntity(Assignee, bFound, Kind, State, Revision, Error)) return false;
-    bMatches = bFound && Kind == TEXT("character_manifestation");
+    bMatches = bFound && (Kind == TEXT("character_manifestation") || Kind==TEXT("npc"));
     return true;
 }
 
@@ -289,16 +291,23 @@ bool ReadTrainingLearners(IOGWorldStore& Store, const FOGProjectRecord& Project,
         FOGCharacterManifestationRecord Learner;
         bool bFound = false;
         if (!Store.TryReadCharacterManifestation(Assignment.AssigneeEntityId, bFound, Learner, Error)) return false;
-        if (!bFound || Learner.ManifestationId != Assignment.AssigneeEntityId) continue;
+        const bool Manifestation=bFound && Learner.ManifestationId==Assignment.AssigneeEntityId;
         bool Commandable = false;
-        if (!FOGSovereigntyService(Store).CanCommandManifestation(Project.OwnerEntityId, Learner.ManifestationId,
+        if (!FOGSovereigntyService(Store).CanCommandManifestation(Project.OwnerEntityId, Assignment.AssigneeEntityId,
             Phase.ResolveWorldTick, NAME_None, Commandable, Error)) return false;
         if (!Commandable) continue;
         bool bPhysical = false;
         if (!ReadProjectPhysicalAssignee(Store, Assignment.AssigneeEntityId, bPhysical, Error)) return false;
         if (!bPhysical) continue;
         TOptional<bool> LiveAtDeadline;
-        if (!ReadProjectAssigneeAtDeadline(Store, Learner, Phase.ResolveWorldTick, LiveAtDeadline, Error)) return false;
+        if (Manifestation)
+        { if (!ReadProjectAssigneeAtDeadline(Store, Learner, Phase.ResolveWorldTick, LiveAtDeadline, Error)) return false; }
+        else
+        {
+            FOGWorldIndividualView Individual;
+            if (!FOGCharacterWorldStateService(Store).ReadIndividual(Assignment.AssigneeEntityId,Phase.ResolveWorldTick,Individual,Error)) return false;
+            LiveAtDeadline=Individual.bUniqueWorldIndividual && Individual.bAvailable;
+        }
         if (!LiveAtDeadline.IsSet())
         { Error = TEXT("Training cannot infer the learner's state before a later or unproved retirement."); return false; }
         if (!LiveAtDeadline.GetValue()) continue;
@@ -309,18 +318,18 @@ bool ReadTrainingLearners(IOGWorldStore& Store, const FOGProjectRecord& Project,
             !State->TryGetBoolField(TEXT("assigned"), bAssigned) || !bAssigned ||
             !ReadAssignmentChangeTick(*State, bHasTick, Tick) || !bHasTick ||
             Tick < Project.StartWorldTick || Tick >= Phase.ResolveWorldTick ||
-            Learner.AcquisitionWorldTick < 0 || Learner.AcquisitionWorldTick > Tick ||
+            (Manifestation && (Learner.AcquisitionWorldTick < 0 || Learner.AcquisitionWorldTick > Tick)) ||
             Phase.ResolveWorldTick - FMath::Max(Tick, Phase.StartWorldTick) < Training.MinimumAssignmentWorldTicks)
         {
             Unmet = TEXT("Training requires a learner with a proven, sufficiently long assignment before its deadline.");
             return true;
         }
         TArray<FOGEntitySkillRecord> Skills;
-        if (!Store.ListEntitySkills(Learner.ManifestationId, Skills, Error)) return false;
+        if (!Store.ListEntitySkills(Assignment.AssigneeEntityId, Skills, Error)) return false;
         for (const auto& Required : Training.RequiredLearnerSkills)
         {
             const auto* Skill = Skills.FindByPredicate([&](const auto& Row)
-                { return Row.OwnerEntityId == Learner.ManifestationId && Row.SkillId == Required; });
+                { return Row.OwnerEntityId == Assignment.AssigneeEntityId && Row.SkillId == Required; });
             bool bQualified = false;
             if (Skill && !FOGCharacterProgressionService(Store).ReadSkillStateAt(
                     *Skill, TEXT("learned"), Phase.ResolveWorldTick, bQualified, Error)) return false;
@@ -336,7 +345,7 @@ bool ReadTrainingLearners(IOGWorldStore& Store, const FOGProjectRecord& Project,
             Error = TEXT("Training cannot establish retroactive learning after a later canonical acquisition.");
             return false;
         }
-        Learners.AddUnique(Learner.ManifestationId);
+        Learners.AddUnique(Assignment.AssigneeEntityId);
     }
     if (Learners.IsEmpty()) Unmet = TEXT("Training requires a current, owned learner assignment.");
     return true;
@@ -921,18 +930,24 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
             bool bFound = false;
             if (!Store.TryReadCharacterManifestation(Assignment.AssigneeEntityId, bFound, Assigned, Error)) return false;
             bool Commandable = false;
-            if (bFound && !FOGSovereigntyService(Store).CanCommandManifestation(Project.OwnerEntityId,
+            if (!FOGSovereigntyService(Store).CanCommandManifestation(Project.OwnerEntityId,
                 Assignment.AssigneeEntityId, Phase.ResolveWorldTick, NAME_None, Commandable, Error)) return false;
-            if (bFound && Assigned.ManifestationId == Assignment.AssigneeEntityId &&
-                Commandable &&
+            if (Commandable && (!bFound || (Assigned.ManifestationId == Assignment.AssigneeEntityId &&
                 Assigned.AcquisitionWorldTick >= 0 &&
-                Assigned.AcquisitionWorldTick <= (bHasAssignmentTick ? AssignmentTick : Phase.ResolveWorldTick))
+                Assigned.AcquisitionWorldTick <= (bHasAssignmentTick ? AssignmentTick : Phase.ResolveWorldTick))))
             {
                 bool bPhysical = false;
                 if (!ReadProjectPhysicalAssignee(Store, Assignment.AssigneeEntityId, bPhysical, Error)) return false;
                 if (!bPhysical) continue;
                 TOptional<bool> LiveAtDeadline;
-                if (!ReadProjectAssigneeAtDeadline(Store, Assigned, Phase.ResolveWorldTick, LiveAtDeadline, Error)) return false;
+                if (bFound)
+                { if (!ReadProjectAssigneeAtDeadline(Store, Assigned, Phase.ResolveWorldTick, LiveAtDeadline, Error)) return false; }
+                else
+                {
+                    FOGWorldIndividualView Individual;
+                    if (!FOGCharacterWorldStateService(Store).ReadIndividual(Assignment.AssigneeEntityId,Phase.ResolveWorldTick,Individual,Error)) return false;
+                    LiveAtDeadline=Individual.bUniqueWorldIndividual && Individual.bAvailable;
+                }
                 if (!LiveAtDeadline.IsSet()) UnknownRoles.Add(Assignment.RoleId);
                 else if (LiveAtDeadline.GetValue()) FilledRoles.Add(Assignment.RoleId);
             }
@@ -943,7 +958,7 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
             if (!FilledRoles.Contains(Role))
             {
                 if (UnknownRoles.Contains(Role)) { bUnprovedRole = true; continue; }
-                Unmet = TEXT("Requires a current Manifestation assignment for ") + Role.ToString();
+                Unmet = TEXT("Requires a current available character assignment for ") + Role.ToString();
                 break;
             }
         if (Unmet.IsEmpty() && bUnprovedRole)
@@ -1528,7 +1543,7 @@ bool FOGProjectService::SetOwnedPhaseAssignment(const FOGEntityId& Owner, const 
     Error.Reset();
     if (!Owner.IsValid() || !ProjectId.IsValid() || !Role.IsValid() || !Assignee.IsValid() || Tick < 0)
     {
-        Error = TEXT("Project assignment requires a real order, role and Manifestation.");
+        Error = TEXT("Project assignment requires a real order, role and character.");
         return false;
     }
     if (!Store.BeginTransaction(Error)) return false;
@@ -1575,15 +1590,15 @@ bool FOGProjectService::SetOwnedPhaseAssignment(const FOGEntityId& Owner, const 
     FOGCharacterManifestationRecord Copy;
     if (!Store.TryReadCharacterManifestation(Assignee, bFound, Copy, Error)) return Rollback();
     bool bPhysical = false;
-    if (bAssigned && !ReadProjectPhysicalAssignee(Store, Assignee, bPhysical, Error)) return Rollback();
+    if (!ReadProjectPhysicalAssignee(Store, Assignee, bPhysical, Error)) return Rollback();
     bool Commandable = !bAssigned; // The issuing owner may release an obsolete duty.
-    if (bFound && bAssigned && !FOGSovereigntyService(Store).CanCommandManifestation(Owner,Assignee,
+    if (bAssigned && !FOGSovereigntyService(Store).CanCommandManifestation(Owner,Assignee,
         Tick,NAME_None,Commandable,Error)) return Rollback();
-    if (!bFound || Copy.ManifestationId != Assignee || !Commandable ||
+    if (!Commandable || (!bFound && !bPhysical) ||
         (bAssigned && !bPhysical) ||
-        (bAssigned && (!Copy.IsLiveLifecycle() || Copy.AcquisitionWorldTick < 0 || Copy.AcquisitionWorldTick > Tick)))
+        (bFound && (Copy.ManifestationId!=Assignee || (bAssigned && (!Copy.IsLiveLifecycle() || Copy.AcquisitionWorldTick < 0 || Copy.AcquisitionWorldTick > Tick)))))
     {
-        Error = TEXT("Select a real active Manifestation under this Ruler's actual contract Authority.");
+        Error = TEXT("Select an available actual character under this Ruler's contract Authority.");
         return Rollback();
     }
 
@@ -1601,6 +1616,9 @@ bool FOGProjectService::SetOwnedPhaseAssignment(const FOGEntityId& Owner, const 
             bool Busy = false;
             if (!IsAssigneeCommitted(Store, Assignee, FMath::Max(Tick, Phase.StartWorldTick),
                 Phase.ResolveWorldTick, ProjectId, Busy, Error)) return Rollback();
+            TSet<FOGEntityId> Reserved;
+            if (!FOGGatheringDispatch::ReadAssignedParticipants(Store,Reserved,Error)) return Rollback();
+            Busy|=Reserved.Contains(Assignee);
             TArray<FOGEntityId> Dispatches;
             if (!Store.ListDispatchIds(FOGEntityId(), false, Dispatches, Error)) return Rollback();
             for (const auto& DispatchId : Dispatches)

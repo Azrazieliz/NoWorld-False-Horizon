@@ -474,6 +474,13 @@ public:
     virtual bool ListWorldEvents(
         const FOGEntityId&, FName, bool, int32,
         TArray<FOGWorldEvent>&, FString&) const = 0;
+    /** Receipt ingestion follows append order, including late historical receipts.
+     * The persisted cursor is an event identity, never an implementation row number. */
+    virtual bool ListWorldEventsAfterEvent(const FOGEntityId& After,int32 Limit,
+        TArray<FOGWorldEvent>& Out,FString& Error) const
+    {
+        Out.Reset(); Error=TEXT("This World store does not support durable canonical receipt ingestion."); return false;
+    }
     /** Optional bounded keyset paging for gameplay evidence beyond the newest window. */
     virtual bool ListWorldEventsPage(const FOGEntityId& Entity, FName Type, bool bChronicleOnly,
         int32 Limit, const FOGWorldEventCursor& Before, TArray<FOGWorldEvent>& Out,

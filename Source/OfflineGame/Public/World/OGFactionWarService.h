@@ -6,6 +6,8 @@
 #include "World/OGStrategyExpansionRecords.h"
 #include "World/OGMilitaryExecutionDefinition.h"
 
+class FJsonObject;
+
 class OFFLINEGAME_API FOGFactionWarService
 {
 public:
@@ -125,6 +127,8 @@ public:
         FOGEntityId& OutOperationId,int64& OutDueWorldTick,FString& OutError);
     bool ObservePhysicalCombatReceipt(const FOGEntityId& ReceiptId,int64 WorldTick,FString& OutError);
     bool RefreshMilitaryDeadline(const FOGEntityId& OperationId,int64 WorldTick,FString& OutError);
+    bool DescribeMilitaryConsequences(const FOGEntityId& OperationId,int64 WorldTick,bool bOffline,
+        TSharedPtr<FJsonObject>& Out,FString& OutError);
     /** Invoked by the existing canonical Director/clock. Negative NextDue means terminal. */
     bool AdvanceMilitaryOperation(const FOGEntityId& OperationId,int64 WorldTick,bool bOffline,
         int64& OutNextDueWorldTick,FString& OutOutcomeJson,FString& OutError);

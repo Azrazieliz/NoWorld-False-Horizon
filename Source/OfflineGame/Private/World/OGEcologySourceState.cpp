@@ -1,6 +1,7 @@
 #include "World/OGEcologySourceState.h"
 #include "World/OGEcologyHarvest.h"
 #include "World/OGSharedWorldStateService.h"
+#include "World/OGSovereigntyService.h"
 
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
@@ -215,7 +216,7 @@ bool FOGEcologySourceState::WriteObservedSurvey(IOGWorldStore& Store, const FStr
     FString OwnerState;
     int64 OwnerRevision = 0;
     if (!Store.TryReadEntity(Ruler, bOwnerFound, OwnerKind, OwnerState, OwnerRevision, Error)) return Rollback();
-    if (!bOwnerFound || OwnerKind != TEXT("ruler"))
+    if (!bOwnerFound || OwnerState.Contains(TEXT("\"diagnosticFixture\"")))
     {
         Error = TEXT("Survey knowledge needs its actual canonical Ruler.");
         return Rollback();
@@ -225,7 +226,9 @@ bool FOGEcologySourceState::WriteObservedSurvey(IOGWorldStore& Store, const FStr
         bool bObserverFound = false;
         FOGCharacterManifestationRecord Copy;
         if (!Store.TryReadCharacterManifestation(Observer, bObserverFound, Copy, Error)) return Rollback();
-        if (!bObserverFound || Copy.ManifestationId != Observer || Copy.OwningRulerId != Ruler ||
+        bool Commandable=false;
+        if (!FOGSovereigntyService(Store).CanCommandManifestation(Ruler,Observer,Tick,NAME_None,Commandable,Error)) return Rollback();
+        if (!bObserverFound || Copy.ManifestationId != Observer || !Commandable ||
             !Copy.IsLiveLifecycle() || Copy.AcquisitionWorldTick < 0 || Copy.AcquisitionWorldTick > Tick)
         {
             Error = TEXT("Survey requires a live owned observer already acquired at this World tick.");

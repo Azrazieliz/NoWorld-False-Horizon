@@ -103,6 +103,7 @@ public:
     ~FTransaction() { if (bOpen) { FString Ignored; Store.RollbackTransaction(Ignored); } }
     explicit operator bool() const { return bOpen; }
     bool Commit() { if (!bOpen || !Store.CommitTransaction(Error)) return false; bOpen=false; return true; }
+    bool Rollback() { if (!bOpen || !Store.RollbackTransaction(Error)) return false; bOpen=false; return true; }
 private:
     IOGWorldStore& Store; FString& Error; bool bOpen=false;
 };

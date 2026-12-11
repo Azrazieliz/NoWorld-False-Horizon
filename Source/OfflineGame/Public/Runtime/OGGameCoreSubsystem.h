@@ -251,6 +251,10 @@ public:
     {
         return bCoreReady ? StrategicRuntime.Get() : nullptr;
     }
+    FOGWorldStrategicRuntime* GetWorldStrategicRuntime() const
+    {
+        return bCoreReady ? WorldStrategicRuntime.Get() : nullptr;
+    }
 
     /** Strategic intent is issued by the bound stored Ruler at the live clock boundary. */
     UFUNCTION(BlueprintCallable, Category = "OfflineGame|World|Strategy")

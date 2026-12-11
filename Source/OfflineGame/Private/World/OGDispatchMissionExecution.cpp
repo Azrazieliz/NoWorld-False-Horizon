@@ -358,8 +358,7 @@ bool FOGDispatchService::AdvanceMission(const FOGEntityId& DispatchId, int64 Tic
                 bool Commandable = false;
                 if (!FOGSovereigntyService(Store).CanCommandManifestation(Dispatch.OwnerEntityId,Participant,
                     Tick,NAME_None,Commandable,Error)) return false;
-                Available &= HasCopy && Commandable && Copy.IsLiveLifecycle() &&
-                    Copy.AcquisitionWorldTick <= Tick;
+                Available &= Commandable && (!HasCopy || (Copy.IsLiveLifecycle() && Copy.AcquisitionWorldTick <= Tick));
             }
             TSharedPtr<FJsonObject> ObjectivePlan;
             if (!MissionObject(Objective->StateJson, ObjectivePlan)) return false;

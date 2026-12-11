@@ -2,6 +2,7 @@
 #include "Progression/OGCharacterProgressionService.h"
 #include "Persistence/OGWorldStore.h"
 #include "World/OGWorldSimulationReceiver.h"
+#include "World/OGIndividualAutonomyService.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
@@ -252,7 +253,7 @@ namespace
 
 FOGSystemicInteractionRuntime::FOGSystemicInteractionRuntime(IOGWorldStore& InStore, const FOGEntityId& InRuler,
     FOGOptionalPackageHost* OptionalPackageHost)
-    : Store(InStore), RulerId(InRuler), Characters(InStore), OptionalAssets(InStore, OptionalPackageHost) {}
+    : Store(InStore), RulerId(InRuler), Characters(InStore), OptionalAssets(InStore, OptionalPackageHost), BoundPackageHost(OptionalPackageHost) {}
 FOGSystemicInteractionRuntime::~FOGSystemicInteractionRuntime()
 {
     if (bActive) { FString Ignored; Exit(FName(TEXT("runtime_teardown")), LastWorldTick, Ignored); }
@@ -1068,6 +1069,36 @@ bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 
         Bindings.Add(MakeShared<FJsonValueObject>(Binding));
     }
     Payload->SetArrayField(TEXT("participants"), Bindings);
+    TArray<FOGKnowledgeFactRecord> PreparedKnowledge;
+    TArray<TSharedPtr<FJsonValue>> KnowledgeProofs;
+    if (Consequences)
+        for (auto Record:Consequences->Knowledge)
+        {
+            bool PreviouslyLearned=false; FOGKnowledgeFactRecord Previous;
+            if (!Store.TryReadKnowledgeFact(Record.OwnerEntityId,Record.FactKey,Record.SubjectEntityId,
+                PreviouslyLearned,Previous,Error)) return Abort();
+            Record.LearnedWorldTick=PreviouslyLearned?Previous.LearnedWorldTick:Event.WorldTick;
+            Record.UpdatedWorldTick=Event.WorldTick; Record.SourceEventId=Event.EventId;
+            Record.bHasEvidenceWorldTick=true; Record.EvidenceWorldTick=Event.WorldTick;
+            PreparedKnowledge.Add(Record);
+            auto Proof=MakeShared<FJsonObject>();
+            Proof->SetStringField(TEXT("owner_id"),Record.OwnerEntityId.ToString());
+            Proof->SetStringField(TEXT("fact_key"),Record.FactKey.ToString());
+            Proof->SetStringField(TEXT("subject_id"),Record.SubjectEntityId.ToString());
+            Proof->SetStringField(TEXT("value_json"),Record.ValueJson);
+            Proof->SetStringField(TEXT("belief_state"),Record.BeliefState.ToString());
+            Proof->SetNumberField(TEXT("confidence_bps"),Record.ConfidenceBps);
+            Proof->SetStringField(TEXT("source_entity_id"),Record.SourceEntityId.ToString());
+            Proof->SetStringField(TEXT("learned_tick"),LexToString(Record.LearnedWorldTick));
+            Proof->SetStringField(TEXT("updated_tick"),LexToString(Record.UpdatedWorldTick));
+            Proof->SetStringField(TEXT("evidence_tick"),LexToString(Record.EvidenceWorldTick));
+            Proof->SetStringField(TEXT("language_id"),Record.LanguageContextId.ToString());
+            Proof->SetBoolField(TEXT("accessible"),true);
+            KnowledgeProofs.Add(MakeShared<FJsonValueObject>(Proof));
+            Event.RelatedEntities.AddUnique(Record.OwnerEntityId);
+            if (Record.SubjectEntityId.IsValid()) Event.RelatedEntities.AddUnique(Record.SubjectEntityId);
+        }
+    if (!KnowledgeProofs.IsEmpty()) Payload->SetArrayField(TEXT("knowledge_facts"),KnowledgeProofs);
     // Privacy and installed asset availability deliberately never enter canonical payload.
     if (!FJsonSerializer::Serialize(Payload, TJsonWriterFactory<>::Create(&Event.PayloadJson)))
     { Error = TEXT("Unable to serialize interaction event."); return Abort(); }
@@ -1077,19 +1108,8 @@ bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 
     if (Consequences)
     {
         if (!ApplyStatePatches(*Consequences, Tick, Error)) return Abort();
-        for (auto Record : Consequences->Knowledge)
+        for (const auto& Record : PreparedKnowledge)
         {
-            bool PreviouslyLearned=false;
-            FOGKnowledgeFactRecord Previous;
-            if (!Store.TryReadKnowledgeFact(Record.OwnerEntityId,Record.FactKey,Record.SubjectEntityId,
-                    PreviouslyLearned,Previous,Error)) return Abort();
-            // The authored consequence describes what is learned, not when
-            // this particular World action happened. Preserve first contact.
-            Record.LearnedWorldTick = PreviouslyLearned ? Previous.LearnedWorldTick : Event.WorldTick;
-            Record.UpdatedWorldTick = Event.WorldTick;
-            Record.SourceEventId = Event.EventId;
-            Record.bHasEvidenceWorldTick = true;
-            Record.EvidenceWorldTick = Event.WorldTick;
             if (!Store.UpsertKnowledgeFact(Record, Error)) return Abort();
         }
         for (auto Record : Consequences->Memories)
@@ -1109,6 +1129,7 @@ bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 
             if (!Store.UpsertWorldPresence(Record, Error)) return Abort();
         }
     }
+    if (!FOGIndividualAutonomyService(Store).ObserveReceipt(Event.EventId,Tick,Error,BoundPackageHost)) return Abort();
     if (!Store.CommitTransaction(Error)) return Abort();
     return true;
 }

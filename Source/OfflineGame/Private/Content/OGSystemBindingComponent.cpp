@@ -47,6 +47,41 @@ void DestroyReceiver(UOGDefinitionReceiverComponent* Receiver)
     if (auto* Owner=Receiver->GetOwner()) Owner->RemoveInstanceComponent(Receiver);
     Receiver->DestroyComponent();
 }
+bool ValidateSelectedBindings(const TArray<FOGSystemBindingEntry>& Bindings,const FOGDefinitionResolver& Resolve,FString& Error)
+{
+    TSet<FName> ReplacedParts;
+    for (const auto& Binding:Bindings)
+    {
+        auto* Asset=Resolve(Binding.Definition.System,Binding.Definition.Id);
+        if (!Asset || !Binding.ReceiverClass)
+            return FailBinding(Error,TEXT("Selected native component is unavailable."));
+        if (Binding.ReceiverClass->IsChildOf(UOGStaticMeshDefinitionReceiver::StaticClass()))
+        {
+            const auto* Mesh=Cast<UOGStaticMeshSystemDefinition>(Asset);
+            if (!Mesh) return FailBinding(Error,TEXT("Native mesh receivers require a native mesh definition."));
+            for (FName Part:Mesh->ReplaceComponentNames)
+            {
+                if (ReplacedParts.Contains(Part)) return FailBinding(Error,TEXT("Selected components cannot replace the same actor part."));
+                ReplacedParts.Add(Part);
+            }
+        }
+        if (Binding.ReceiverClass->IsChildOf(UOGCharacterConstitutionReceiver::StaticClass()) && !Cast<UOGCharacterConstitutionDefinition>(Asset))
+            return FailBinding(Error,TEXT("Native constitution receivers require the shared constitution definition."));
+        if (Binding.ReceiverClass->IsChildOf(UOGWorldSimulationReceiver::StaticClass()) && !Cast<UOGWorldSimulationDefinition>(Asset))
+            return FailBinding(Error,TEXT("Native World simulation receivers require a shared World simulation definition."));
+        if (Binding.ReceiverClass->IsChildOf(UOGScoreDefinitionReceiver::StaticClass()) && !Cast<UOGAdaptiveScoreDefinition>(Asset))
+            return FailBinding(Error,TEXT("Native score receivers require an adaptive score definition."));
+    }
+    return true;
+}
+FString SelectionKey(const TArray<FOGSystemBindingEntry>& Bindings)
+{
+    FString Key;
+    for (const auto& Binding:Bindings)
+        Key+=Binding.Slot.ToString()+TEXT(":")+Binding.Definition.System.ToString()+TEXT(":")+Binding.Definition.Id.ToString()+
+            TEXT(":")+LexToString(Binding.Definition.MinimumVersion)+TEXT(";");
+    return Key;
+}
 }
 UOGDefinitionReceiverComponent::UOGDefinitionReceiverComponent()
 { PrimaryComponentTick.bCanEverTick=false; bAutoActivate=false; }
@@ -75,35 +110,42 @@ bool UOGSystemBindingDefinition::ValidateDefinition_Implementation(FString& Erro
             Channels.Add(Channel);
         }
     }
+    TSet<FName> VariantSlots;
+    for (const auto& Variant:Variants)
+    {
+        const auto* Binding=Bindings.FindByPredicate([&](const auto& Entry){return Entry.Slot==Variant.Slot;});
+        if (!Binding || VariantSlots.Contains(Variant.Slot) || Variant.Alternatives.IsEmpty())
+            return FailBinding(Error,TEXT("Binding alternatives require a distinct existing receiver slot."));
+        VariantSlots.Add(Variant.Slot); TSet<FOGContentId> Choices;
+        for (const auto& Alternative:Variant.Alternatives)
+        {
+            if (Alternative.System!=Binding->Definition.System || !Alternative.Id.IsValid() || Alternative.MinimumVersion<1 || Choices.Contains(Alternative.Id))
+                return FailBinding(Error,TEXT("Binding alternatives must remain compatible with their installed native receiver."));
+            Choices.Add(Alternative.Id);
+        }
+    }
     return true;
 }
 bool UOGSystemBindingDefinition::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
 {
-    TSet<FName> ReplacedParts;
-    for (const auto& B:Bindings)
+    if (!ValidateSelectedBindings(Bindings,Resolve,Error)) return false;
+    for (const auto& Variant:Variants)
     {
-        auto* Asset=Resolve(B.Definition.System,B.Definition.Id);
-        if (B.ReceiverClass->IsChildOf(UOGStaticMeshDefinitionReceiver::StaticClass()))
+        const auto* Original=Bindings.FindByPredicate([&](const auto& Entry){return Entry.Slot==Variant.Slot;});
+        if (!Original) return false;
+        for (const auto& Alternative:Variant.Alternatives)
         {
-            const auto* Mesh=Cast<UOGStaticMeshSystemDefinition>(Asset);
-            if (!Mesh) return FailBinding(Error,TEXT("Native mesh receivers require a native mesh definition."));
-            for (FName Part:Mesh->ReplaceComponentNames)
-            {
-                if (ReplacedParts.Contains(Part)) return FailBinding(Error,TEXT("Two mesh receivers cannot replace the same actor part."));
-                ReplacedParts.Add(Part);
-            }
+            auto Selected=*Original; Selected.Definition=Alternative;
+            if (!ValidateSelectedBindings({Selected},Resolve,Error)) return false;
         }
-        if (B.ReceiverClass->IsChildOf(UOGCharacterConstitutionReceiver::StaticClass()) && !Cast<UOGCharacterConstitutionDefinition>(Asset))
-            return FailBinding(Error,TEXT("Native constitution receivers require the shared constitution definition class."));
-        if (B.ReceiverClass->IsChildOf(UOGWorldSimulationReceiver::StaticClass()) && !Cast<UOGWorldSimulationDefinition>(Asset))
-            return FailBinding(Error,TEXT("Native World simulation receivers require a shared World simulation definition."));
-        if (B.ReceiverClass->IsChildOf(UOGScoreDefinitionReceiver::StaticClass()) && !Cast<UOGAdaptiveScoreDefinition>(Asset))
-            return FailBinding(Error,TEXT("Native score receivers require an adaptive score definition."));
     }
     return true;
 }
 void UOGSystemBindingDefinition::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
-{ Super::CollectRequiredDefinitions(Out); for (const auto& B:Bindings) Out.Add(B.Definition); }
+{
+    Super::CollectRequiredDefinitions(Out); for (const auto& B:Bindings) Out.Add(B.Definition);
+    for (const auto& Variant:Variants) Out.Append(Variant.Alternatives);
+}
 UOGSystemBindingComponent::UOGSystemBindingComponent()
 {
     PrimaryComponentTick.bCanEverTick=true;
@@ -142,7 +184,7 @@ void UOGSystemBindingComponent::ReleaseActiveReceivers()
 {
     auto Released=MoveTemp(ActiveReceivers); ActiveReceivers.Reset();
     auto ReleasedLease=MoveTemp(ActiveDefinitionLease);
-    BoundProfile=FOGContentId(); BoundLibraryRevision=-1; BoundEntityKind=NAME_None;
+    BoundProfile=FOGContentId(); BoundLibraryRevision=-1; BoundEntityKind=NAME_None; BoundSelectionKey.Reset();
     for (int32 I=Released.Num()-1;I>=0;--I) DestroyReceiver(Released[I]);
     ReleasedLease.Reset();
 }
@@ -248,6 +290,38 @@ bool UOGSystemBindingComponent::ResolveCanonicalProfile(IOGWorldStore& Store,con
     if (bOutSourceAvailable) *bOutSourceAvailable=true;
     return true;
 }
+bool UOGSystemBindingComponent::ResolveCanonicalBindings(IOGWorldStore& Store,const FOGEntityId& Entity,
+    const FString& State,TArray<FOGSystemBindingEntry>& Out,FString& Error)
+{
+    Out.Reset(); FOGContentId ProfileId; bool Available=false;
+    if (!ResolveCanonicalProfile(Store,Entity,State,ProfileId,Error,&Available)) return false;
+    if (!Available) return FailBinding(Error,TEXT("Canonical component source is unavailable."));
+    if (!ProfileId.IsValid()) return true;
+    auto* Library=UOGDefinitionLibrary::Get(); const auto* Profile=Library?Cast<UOGSystemBindingDefinition>(Library->Resolve(TEXT("binding"),ProfileId)):nullptr;
+    if (!Profile || !Profile->ValidateDefinition(Error)) return false;
+    Out=Profile->Bindings; TSharedPtr<FJsonObject> Json;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(State),Json) || !Json) return false;
+    const TSharedPtr<FJsonObject>* Overrides=nullptr;
+    if (Json->HasField(TEXT("system_binding_overrides")) && !Json->TryGetObjectField(TEXT("system_binding_overrides"),Overrides))
+        return FailBinding(Error,TEXT("Canonical modular component selections require explicit binding slots."));
+    if (Overrides) for (const auto& Pair:(*Overrides)->Values)
+    {
+        const auto Choice=Pair.Value->AsObject(); FString System,Id; double Version=0;
+        if (!Choice || !Choice->TryGetStringField(TEXT("system"),System) || !Choice->TryGetStringField(TEXT("id"),Id) ||
+            !Choice->TryGetNumberField(TEXT("minimum_version"),Version) || Version<1 || Version>MAX_int32 || FMath::FloorToDouble(Version)!=Version)
+            return FailBinding(Error,TEXT("Canonical modular selection has invalid definition evidence."));
+        const FName Slot(*Pair.Key); auto* Binding=Out.FindByPredicate([&](const auto& Entry){return Entry.Slot==Slot;});
+        const auto* Variant=Profile->Variants.FindByPredicate([&](const auto& Entry){return Entry.Slot==Slot;});
+        if (!Binding || Binding->Definition.System!=FName(*System))
+            return FailBinding(Error,TEXT("Canonical modular selection cannot change a native slot's subsystem."));
+        FOGDefinitionReference Selected; Selected.System=FName(*System); Selected.Id=FOGContentId(Id); Selected.MinimumVersion=static_cast<int32>(Version);
+        const auto Matches=[&](const FOGDefinitionReference& Ref){return Ref.System==Selected.System && Ref.Id==Selected.Id && Ref.MinimumVersion==Selected.MinimumVersion;};
+        if (!Matches(Binding->Definition) && (!Variant || !Variant->Alternatives.ContainsByPredicate(Matches)))
+            return FailBinding(Error,TEXT("Canonical modular selection is not an authored alternative of its installed profile."));
+        Binding->Definition=Selected;
+    }
+    return ValidateSelectedBindings(Out,[&](FName System,const FOGContentId& Id){return Library->Resolve(System,Id);},Error);
+}
 bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FString& Error)
 {
     Error.Reset();
@@ -303,16 +377,19 @@ bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FS
         { RetainWorldBodyFlags(); ReleaseActiveReceivers(); }
         if (Error.IsEmpty()) Error=TEXT("Canonical binding profile is not installed."); return false;
     }
-    const bool bConstitution=Profile->Bindings.ContainsByPredicate([](const auto& Entry){
+    TArray<FOGSystemBindingEntry> Bindings;
+    if (!ResolveCanonicalBindings(*Store,Entity,State,Bindings,Error)) return false;
+    const FString Selected=SelectionKey(Bindings);
+    const bool bConstitution=Bindings.ContainsByPredicate([](const auto& Entry){
         return Entry.ReceiverClass && Entry.ReceiverClass->IsChildOf(UOGCharacterConstitutionReceiver::StaticClass()); });
     if (bConstitution && Traversal) Traversal->RequireCanonicalConstitution();
     Context.DefinitionLibraryRevision=Library->GetRevision();
     if (CanonicalEntityId==Entity && BoundCore.Get()==Core && BoundEntityKind==Context.EntityKind &&
-        BoundProfile==ProfileId && BoundLibraryRevision==Context.DefinitionLibraryRevision) return true;
+        BoundProfile==ProfileId && BoundSelectionKey==Selected && BoundLibraryRevision==Context.DefinitionLibraryRevision) return true;
     auto CandidateLease=Library->AcquireConsumer(TEXT("binding"),ProfileId,Profile.Get(),Core->GetOptionalPackageHost(),Error);
     if (!CandidateLease) return false;
     TArray<TStrongObjectPtr<UOGDefinitionReceiverComponent>> Staged;
-    for (const auto& B:Profile->Bindings)
+    for (const auto& B:Bindings)
     {
         auto* Definition=Library->Resolve(B.Definition.System,B.Definition.Id);
         const bool bAuthorized=Definition && B.ReceiverClass &&
@@ -368,7 +445,7 @@ bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FS
     if (bHoldingWorldBody && NextBody)
         NextBody->AdoptOriginalBodyFlags(bWorldBodyHidden,bWorldBodyCollision);
     else RestoreWorldBodyFlags();
-    CanonicalEntityId=Entity; BoundProfile=ProfileId; BoundEntityKind=Context.EntityKind; BoundLibraryRevision=Library->GetRevision();
+    CanonicalEntityId=Entity; BoundProfile=ProfileId; BoundSelectionKey=Selected; BoundEntityKind=Context.EntityKind; BoundLibraryRevision=Library->GetRevision();
     for (int32 I=0;I<Staged.Num();++I)
     {
         auto* Component=Staged[I].Get(); ActiveReceivers.Add(Component);

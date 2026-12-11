@@ -7,6 +7,7 @@
 
 class UOGCivilizationDevelopmentDefinition;
 class FOGCanonicalClockRuntime;
+class FJsonObject;
 
 using FOGLogisticsCapabilityValidator =
     TFunction<bool(
@@ -62,6 +63,8 @@ public:
     bool AdvanceShipment(const FOGEntityId& ShipmentId,int64 WorldTick,bool bOffline,
         int64& OutNextDueWorldTick,FString& OutOutcomeJson,FString& OutError);
     bool RefreshShipmentDeadline(const FOGEntityId& ShipmentId,int64 WorldTick,FString& OutError);
+    bool DescribeShipmentConsequences(const FOGEntityId& ShipmentId,int64 WorldTick,bool bOffline,
+        TSharedPtr<FJsonObject>& Out,FString& OutError);
     bool RerouteShipment(const FOGEntityId& ShipmentId,const FOGEntityId& Owner,
         const TArray<FOGEntityId>& Routes,const FOGEntityId& DestinationOwner,int64 WorldTick,
         int64& OutNextDueWorldTick,FString& OutError);

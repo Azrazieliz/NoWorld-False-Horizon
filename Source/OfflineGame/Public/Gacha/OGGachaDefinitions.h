@@ -17,6 +17,11 @@ struct OFFLINEGAME_API FOGGachaPoolEntry
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FOGContentId VersionId;
 
+    /** Optional release gate backed by a canonical dead World individual's
+     * Heroic Record. Acquiring a copy never resurrects that original life. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly)
+    FOGContentId HeroicPatternId;
+
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FName Rarity = NAME_None;
 

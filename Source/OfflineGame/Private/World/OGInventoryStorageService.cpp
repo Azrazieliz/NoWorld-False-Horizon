@@ -6,6 +6,7 @@
 #include "Persistence/OGWorldStore.h"
 #include "World/OGPhysicalItemStack.h"
 #include "World/OGSovereigntyService.h"
+#include "World/OGCharacterWorldStateService.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
@@ -27,18 +28,14 @@ bool ReadOwnedItem(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntity
 {
     bool Found=false; FName Kind; FString Json; int64 Revision=0;
     if (!Ruler.IsValid() || !ItemId.IsValid() || !Store.TryReadEntity(Ruler,Found,Kind,Json,Revision,Error) ||
-        !Found || Kind!=TEXT("ruler") || Json.Contains(TEXT("\"diagnosticFixture\"")) ||
+        !Found || Json.Contains(TEXT("\"diagnosticFixture\"")) ||
         !Store.TryReadItemInstance(ItemId,Found,Item,Error) || !Found || !Item.OwnerEntityId.IsValid())
     { if (Error.IsEmpty()) Error=TEXT("Storage requires a stored Ruler and owned item."); return false; }
     if (Item.OwnerEntityId==Ruler) return true;
-    FOGCharacterManifestationRecord Owner;
-    if (!Store.TryReadCharacterManifestation(Item.OwnerEntityId,Found,Owner,Error)) return false;
     bool Commandable=false;
-    if (Found && !FOGSovereigntyService(Store).CanCommandManifestation(Ruler,Item.OwnerEntityId,
+    if (!FOGCharacterWorldStateService(Store).CanManageIndividual(Ruler,Item.OwnerEntityId,
         AsOfWorldTick.IsSet()?AsOfWorldTick.GetValue():MAX_int64,NAME_None,Commandable,Error)) return false;
-    if (Found && Owner.ManifestationId==Item.OwnerEntityId && Commandable &&
-        Owner.IsLiveLifecycle() && Owner.AcquisitionWorldTick>=0 &&
-        (!AsOfWorldTick.IsSet() || Owner.AcquisitionWorldTick<=AsOfWorldTick.GetValue())) return true;
+    if (Commandable) return true;
     Error=TEXT("Only the Ruler's inventory and active owned characters may use this storage."); return false;
 }
 
@@ -273,14 +270,9 @@ bool FOGInventoryStorageService::AcquireStowedItem(const FOGEntityId& Ruler, con
     // receiving body must already belong to this Ruler at the acquisition.
     if (Owner!=Ruler)
     {
-        bool Found=false;
-        FOGCharacterManifestationRecord Recipient;
-        if (!Store.TryReadCharacterManifestation(Owner,Found,Recipient,Error)) return false;
         bool Commandable=false;
-        if (!FOGSovereigntyService(Store).CanCommandManifestation(Ruler,Owner,WorldTick,NAME_None,Commandable,Error)) return false;
-        if (!Found || Recipient.ManifestationId!=Owner || !Commandable ||
-            !Recipient.IsLiveLifecycle() || Recipient.AcquisitionWorldTick<0 ||
-            Recipient.AcquisitionWorldTick>WorldTick)
+        if (!FOGCharacterWorldStateService(Store).CanManageIndividual(Ruler,Owner,WorldTick,NAME_None,Commandable,Error)) return false;
+        if (!Commandable)
         {
             Error=TEXT("Physical acquisition requires the exact active recipient already acquired at this tick.");
             return false;

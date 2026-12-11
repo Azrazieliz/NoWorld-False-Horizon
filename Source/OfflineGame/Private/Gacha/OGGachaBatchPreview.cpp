@@ -1,5 +1,6 @@
 #include "Gacha/OGGachaService.h"
 #include "Gacha/OGRulerGachaAccessService.h"
+#include "World/OGCharacterWorldStateService.h"
 #include "Misc/SecureHash.h"
 #include "UObject/Class.h"
 
@@ -12,17 +13,19 @@ bool FOGGachaService::PreviewBatch(const FOGGachaBannerDefinition& Banner,const 
     { Error=TEXT("Review committed acquisition state outside another write transaction."); return false; }
     return BuildBatchPreview(Banner,Ruler,Tick,Count,Out,Error,BatchTicketId,DesignatedVersionId);
 }
-bool FOGGachaService::BuildBatchPreview(const FOGGachaBannerDefinition& Banner,const FOGEntityId& Ruler,
+bool FOGGachaService::BuildBatchPreview(const FOGGachaBannerDefinition& SourceBanner,const FOGEntityId& Ruler,
     int64 Tick,int32 Count,FOGGachaBatchPreview& Out,FString& Error,const FOGContentId& BatchTicketId,
     const FOGContentId& DesignatedVersionId) const
 {
     Out=FOGGachaBatchPreview(); Error.Reset();
-    if (!Store.IsOpen() || !Ruler.IsValid() || Tick<0 || Count<1 || Count>10 || !ValidateBanner(Banner,Error))
+    if (!Store.IsOpen() || !Ruler.IsValid() || Tick<0 || Count<1 || Count>10 || !ValidateBanner(SourceBanner,Error))
     { if (Error.IsEmpty()) Error=TEXT("A valid acquisition owner, banner, clock and batch size are required."); return false; }
     bool Found=false; FName Kind; FString State; int64 Revision=0;
     if (!Store.TryReadEntity(Ruler,Found,Kind,State,Revision,Error)) return false;
-    if (!Found || Kind!=TEXT("ruler"))
+    if (!Found || (Kind!=TEXT("ruler") && Kind!=TEXT("character_manifestation") && Kind!=TEXT("npc")))
     { Error=TEXT("Acquisition review requires the actual canonical Ruler."); return false; }
+    FOGGachaBannerDefinition Banner;
+    if (!ResolveEligibleBanner(SourceBanner,Ruler,Tick,Banner,Error)) return false;
     Out.RulerId=Ruler; Out.BannerId=Banner.BannerId; Out.Count=Count;
     if (!FOGRulerGachaAccessService(Store).CanUseGacha(Ruler,Tick,Out.bAccessUnlocked,Error)) return false;
     if (!Out.bAccessUnlocked) Out.MissingRequirements.Add(TEXT("Acquisition access is not unlocked."));

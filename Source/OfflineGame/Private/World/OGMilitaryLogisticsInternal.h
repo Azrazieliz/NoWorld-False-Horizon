@@ -167,6 +167,28 @@ inline bool Emit(IOGWorldStore& Store,FName Type,const FOGEntityId& Primary,int6
     if (!Store.AppendWorldEvent(Event,Error)) return false;
     EventId=Event.EventId; return true;
 }
+inline TSharedPtr<FJsonObject> ConsequenceAssessment(const TSet<FOGEntityId>& Scopes,
+    int32 Requested,int32 Maximum,bool Protected)
+{
+    auto Result=MakeShared<FJsonObject>(); TArray<TSharedPtr<FJsonValue>> Rows;
+    TArray<FOGEntityId> Ordered=Scopes.Array();
+    Ordered.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    for (const auto& Scope:Ordered)
+    {
+        auto Row=MakeShared<FJsonObject>(); Put(Row,TEXT("scope_id"),Scope);
+        Row->SetNumberField(TEXT("requested_loss_bps"),Requested); Row->SetNumberField(TEXT("maximum_loss_bps"),Maximum);
+        Row->SetBoolField(TEXT("protected_collapse"),Protected); Row->SetBoolField(TEXT("causally_locked"),false);
+        Rows.Add(MakeShared<FJsonValueObject>(Row));
+    }
+    Result->SetArrayField(TEXT("consequence_scopes"),MoveTemp(Rows)); return Result;
+}
+inline bool ArmyConsequenceOwner(IOGWorldStore& Store,const FOGArmyRecord& Army,FOGEntityId& Owner,FString& Error)
+{
+    bool Found=false; FOGFactionRecord Faction;
+    if (!Store.TryReadFaction(Army.FactionId,Found,Faction,Error)) return false;
+    if (!Found) { Error=TEXT("Army consequence has lost its canonical faction."); return false; }
+    Owner=Faction.LeaderRulerId.IsValid() ? Faction.LeaderRulerId : Faction.FactionId; return true;
+}
 /** Projects the existing clock through actual local mappings; never creates time. */
 bool Deadline(IOGWorldStore& Store,const FOGEntityId& Location,int64 Start,int64 Duration,
     bool bLocal,int64& Out,FString& Error);

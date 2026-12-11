@@ -2,6 +2,7 @@
 #include "World/OGTerritoryControlService.h"
 #include "World/OGRealityGraphService.h"
 #include "World/OGStrategicRuleExecution.h"
+#include "World/OGCharacterWorldStateService.h"
 #include "Runtime/OGReportService.h"
 #include "Runtime/OGCanonicalClockRuntime.h"
 #include "OGSovereigntyJson.h"
@@ -468,20 +469,10 @@ bool FOGSovereigntyService::CanCommandManifestation(const FOGEntityId& ActingRul
     bOutAllowed=false;
     if (!ActingRulerId.IsValid() || !ManifestationId.IsValid() || WorldTick<0)
     { OutError=TEXT("Contract command requires actual acting and controlled identities."); return false; }
-    bool Found=false; FOGCharacterManifestationRecord Copy;
-    if (!Store.TryReadCharacterManifestation(ManifestationId,Found,Copy,OutError)) return false;
-    if (!Found)
-    {
-        if (ActingRulerId!=ManifestationId) return true;
-        FName Kind; FString State; int64 Revision=0;
-        if (!Store.TryReadEntity(ActingRulerId,Found,Kind,State,Revision,OutError)) return false;
-        bOutAllowed=Found && !State.Contains(TEXT("\"diagnosticFixture\"")); return true;
-    }
-    if (Copy.ManifestationId!=ManifestationId || !Copy.IsLiveLifecycle() || Copy.AcquisitionWorldTick<0 || Copy.AcquisitionWorldTick>WorldTick) return true;
-    if (Copy.OwningRulerId==ActingRulerId) { bOutAllowed=true; return true; }
-    TArray<FOGEntityId> Rulers;
-    if (!ListContractRulers(ActingRulerId,WorldTick,Permission,Rulers,OutError)) return false;
-    bOutAllowed=Rulers.Contains(Copy.OwningRulerId); return true;
+    bool Found=false; FName Kind; FString State; int64 Revision=0;
+    if (!Store.TryReadEntity(ManifestationId,Found,Kind,State,Revision,OutError)) return false;
+    if (!Found || (Kind!=TEXT("ruler") && Kind!=TEXT("character_manifestation") && Kind!=TEXT("npc"))) return true;
+    return FOGCharacterWorldStateService(Store).CanCommandIndividual(ActingRulerId,ManifestationId,WorldTick,Permission,bOutAllowed,OutError);
 }
 
 bool FOGSovereigntyService::ReadKnownSovereignty(const FOGEntityId& Observer,const FOGEntityId& Ruler,int64 WorldTick,

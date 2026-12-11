@@ -7,6 +7,7 @@
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 #include "Gacha/OGRulerGachaAccessService.h"
+#include "World/OGCharacterWorldStateService.h"
 #include "Random/OGDeterministicRng.h"
 
 namespace
@@ -188,7 +189,8 @@ bool FOGGachaService::ValidateBanner(
         for (const auto& Entry:Ticket.Entries)
         {
             if (!Entry.IdentityId.IsValid() || !Entry.VersionId.IsValid() || Versions.Contains(Entry.VersionId) ||
-                Entry.Rarity!=Ticket.GuaranteedRarity || Entry.Weight<=0 || Weight>MAX_int32-Entry.Weight)
+                Entry.Rarity!=Ticket.GuaranteedRarity || Entry.Weight<=0 || Weight>MAX_int32-Entry.Weight ||
+                (!Entry.HeroicPatternId.IsEmpty() && !Entry.HeroicPatternId.IsValid()))
             { OutError=TEXT("Guaranteed pool entries must be distinct, eligible for the exact rarity, and have valid weights."); return false; }
             Weight+=Entry.Weight;
             Versions.Add(Entry.VersionId);
@@ -208,7 +210,8 @@ bool FOGGachaService::ValidateBanner(
         for (const FOGGachaPoolEntry& Choice : Ticket.Choices)
         {
             if (!Choice.IdentityId.IsValid() || !Choice.VersionId.IsValid() ||
-                Choice.Rarity.IsNone() || Versions.Contains(Choice.VersionId))
+                Choice.Rarity.IsNone() || Versions.Contains(Choice.VersionId) ||
+                (!Choice.HeroicPatternId.IsEmpty() && !Choice.HeroicPatternId.IsValid()))
             {
                 OutError = TEXT("Selector choices require distinct Versions with an Identity and rarity.");
                 return false;
@@ -227,7 +230,7 @@ bool FOGGachaService::ValidateBanner(
         if (!Entry.IdentityId.IsValid() ||
             !Entry.VersionId.IsValid() ||
             Entry.Rarity.IsNone() ||
-            Entry.Weight <= 0)
+            Entry.Weight <= 0 || (!Entry.HeroicPatternId.IsEmpty() && !Entry.HeroicPatternId.IsValid()))
         {
             OutError = TEXT("Gacha pool entry has invalid content IDs, rarity, or weight.");
             return false;
@@ -290,7 +293,7 @@ bool FOGGachaService::PullBatch(const FOGGachaBannerDefinition& Banner,
     TArray<FOGGachaPullResult>& OutResults, FString& OutError)
 { return PullBatchInternal(Banner,RulerId,WorldTick,Seed,Count,OutResults,OutError,true); }
 
-bool FOGGachaService::PullBatchInternal(const FOGGachaBannerDefinition& Banner,
+bool FOGGachaService::PullBatchInternal(const FOGGachaBannerDefinition& SourceBanner,
     const FOGEntityId& RulerId,int64 WorldTick,int64 Seed,int32 Count,
     TArray<FOGGachaPullResult>& OutResults,FString& OutError,bool bOwnTransaction,const FOGContentId& BatchTicketId,
     const FOGContentId& DesignatedVersionId)
@@ -302,11 +305,13 @@ bool FOGGachaService::PullBatchInternal(const FOGGachaBannerDefinition& Banner,
         OutError = TEXT("A batch requires between one and ten pulls.");
         return false;
     }
-    if (!ValidateBanner(Banner, OutError) || !RulerId.IsValid())
+    if (!ValidateBanner(SourceBanner, OutError) || !RulerId.IsValid())
     {
         if (OutError.IsEmpty()) OutError = TEXT("Gacha requires a valid owning Ruler ID.");
         return false;
     }
+    FOGGachaBannerDefinition Banner;
+    if (!ResolveEligibleBanner(SourceBanner,RulerId,WorldTick,Banner,OutError)) return false;
     FName ReplacementRarity;
     if (Count == 10 && !ResolveTenPullReplacementRarity(Banner, ReplacementRarity, OutError))
         return false;
@@ -388,7 +393,7 @@ bool FOGGachaService::Pull(const FOGGachaBannerDefinition& Banner,
 }
 
 bool FOGGachaService::PullInternal(
-    const FOGGachaBannerDefinition& Banner,
+    const FOGGachaBannerDefinition& SourceBanner,
     const FOGEntityId& RulerId,
     int64 WorldTick,
     int64 Seed,
@@ -401,7 +406,7 @@ bool FOGGachaService::PullInternal(
     OutResult = FOGGachaPullResult();
     OutError.Reset();
 
-    if (!ValidateBanner(Banner, OutError))
+    if (!ValidateBanner(SourceBanner, OutError))
     {
         return false;
     }
@@ -435,6 +440,8 @@ bool FOGGachaService::PullInternal(
     FString RulerStateJson;
     int64 RulerRevision = 0;
     FString Error;
+    FOGGachaBannerDefinition Banner;
+    if (!ResolveEligibleBanner(SourceBanner,RulerId,WorldTick,Banner,Error)) return Fail(Error);
 
     if (!Store.TryReadEntity(
             RulerId,
@@ -447,9 +454,16 @@ bool FOGGachaService::PullInternal(
         return Fail(Error);
     }
 
-    if (!bRulerFound || RulerKind != TEXT("ruler"))
+    if (!bRulerFound || RulerStateJson.Contains(TEXT("\"diagnosticFixture\"")))
     {
         return Fail(TEXT("Gacha pull owner does not exist in authoritative state."));
+    }
+    if (RulerKind==TEXT("character_manifestation"))
+    {
+        bool Found=false; FOGCharacterManifestationRecord Sovereign;
+        if (!Store.TryReadCharacterManifestation(RulerId,Found,Sovereign,Error)) return Fail(Error);
+        if (!Found || !Sovereign.IsLiveLifecycle() || Sovereign.AcquisitionWorldTick>WorldTick)
+            return Fail(TEXT("The subordinate Ruler is not a live acquired sovereign at this tick."));
     }
 
     FOGRulerGachaAccessService AccessService(Store);
@@ -606,6 +620,15 @@ bool FOGGachaService::PullInternal(
         bTopRarity = true;
     }
 
+    FOGHeroicRecord HeroicSource;
+    if (Selected->HeroicPatternId.IsValid())
+    {
+        bool Allowed=false;
+        if (!FOGCharacterWorldStateService(Store).ResolveHeroicPatternAccess(RulerId,Selected->HeroicPatternId,
+            Selected->IdentityId,Selected->VersionId,WorldTick,Allowed,HeroicSource,Error,PackageHost)) return Fail(Error);
+        if (!Allowed) return Fail(TEXT("The selected Heroic Pattern is not currently released for this Ruler."));
+    }
+
     TArray<FOGCharacterManifestationRecord> ExistingManifestations;
     if (!Store.ListCharacterManifestationsByOwnerAndIdentity(
             RulerId,
@@ -741,6 +764,15 @@ bool FOGGachaService::PullInternal(
     Payload->SetStringField(TEXT("payment_batch_id"),PaymentBatchId.IsValid()?PaymentBatchId.ToString():FString());
     Payload->SetBoolField(TEXT("advances_banner_pity"),!bPreserveBannerPity);
     Payload->SetBoolField(TEXT("designated"),Designation!=nullptr);
+    if (HeroicSource.RecordId.IsValid())
+    {
+        Payload->SetStringField(TEXT("heroic_pattern_id"),Selected->HeroicPatternId.ToString());
+        Payload->SetStringField(TEXT("heroic_record_id"),HeroicSource.RecordId.ToString());
+        Payload->SetStringField(TEXT("source_world_individual_id"),HeroicSource.SourceWorldEntityId.ToString());
+        Payload->SetStringField(TEXT("source_death_event_id"),HeroicSource.DeathEventId.ToString());
+        Event.RelatedEntities.AddUnique(HeroicSource.RecordId); Event.RelatedEntities.AddUnique(HeroicSource.SourceWorldEntityId);
+        Event.RelatedEntities.AddUnique(HeroicSource.DeathEventId); Event.bChronicleEligible=true;
+    }
     // Keep the existing JSON number schema without conversion through double.
     Payload->SetField(TEXT("seed"),MakeShared<FJsonValueNumberString>(LexToString(Seed)));
     Payload->SetField(TEXT("rng_draws"),MakeShared<FJsonValueNumberString>(LexToString(Rng.GetDrawCount())));

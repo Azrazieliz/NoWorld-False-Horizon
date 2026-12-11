@@ -134,6 +134,7 @@ private:
     bool bHasOpenCatchupInterval = false;
     bool bDrainingDueActions = false;
     bool bResolvingGameplayAction = false;
+    bool bActiveGameplayTransaction = false;
     int64 GameplayObservationTick = -1;
     TOptional<int64> GameplayCatchupInterval;
 };

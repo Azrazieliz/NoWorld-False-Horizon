@@ -3,6 +3,7 @@
 #include "Dom/JsonObject.h"
 #include "Gacha/OGRulerGachaAccessService.h"
 #include "Misc/SecureHash.h"
+#include "Misc/ScopeExit.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 #include "World/OGCivilizationLogisticsService.h"
@@ -14,6 +15,9 @@
 #include "World/OGSovereigntyService.h"
 #include "World/OGTerritoryControlService.h"
 #include "World/OGWorldDirectorService.h"
+#include "World/OGCharacterWorldStateService.h"
+#include "World/OGIndividualAutonomyService.h"
+#include "Narrative/OGNarrativeService.h"
 
 namespace
 {
@@ -48,6 +52,33 @@ int32 ScopeNumber(const TSharedPtr<FJsonObject>& O,const TCHAR* K)
     return 0;
 }
 bool Pending(const FOGWorldDirectorScheduleRecord& S) { return S.Status==TEXT("scheduled") || S.Status==TEXT("active"); }
+bool SequencedKind(const FString& Kind)
+{
+    return Kind==TEXT("military_operation") || Kind==TEXT("logistics_shipment") ||
+        Kind==TEXT("individual_autonomy") || Kind==TEXT("individual_transition") ||
+        Kind==TEXT("knowledge_runtime") || Kind==TEXT("knowledge_belief") ||
+        Kind==TEXT("knowledge_transmission") || Kind==TEXT("narrative_project");
+}
+bool LifecycleDeadline(IOGWorldStore& Store,const FString& Kind,const FOGEntityId& Subject,
+    int64& Due,int64& Sequence,FString& Error)
+{
+    TSharedPtr<FJsonObject> State; Due=-1; Sequence=0;
+    if (Kind==TEXT("narrative_project"))
+    {
+        bool Found=false; FOGProjectRecord Project; TSharedPtr<FJsonObject> Root;
+        if (!Store.TryReadProject(Subject,Found,Project,Error) || !Found || !Parse(Project.PayloadJson,Root,Error)) return false;
+        const TSharedPtr<FJsonObject>* Execution=nullptr;
+        if (!Root->TryGetObjectField(TEXT("narrative_execution"),Execution)) return false;
+        State=*Execution;
+        if (!Exact(State,TEXT("next_due_world_tick_exact"),Due) || !Exact(State,TEXT("attempt_ordinal_exact"),Sequence)) return false;
+    }
+    else
+    {
+        if (!Entity(Store,Subject,FName(*Kind),State,Error) || !Exact(State,TEXT("next_due_tick"),Due)) return false;
+        if (State->HasField(TEXT("sequence")) && !Exact(State,TEXT("sequence"),Sequence)) return false;
+    }
+    return true;
+}
 }
 
 FOGWorldStrategicRuntime::~FOGWorldStrategicRuntime()
@@ -59,29 +90,45 @@ bool FOGWorldStrategicRuntime::Attach(FString& Error)
     Clock.RegisterResolver(ResolverKey(),[this](IOGWorldStore& S,const FOGWorldDirectorScheduleRecord& Schedule,int64 Tick,bool Offline,FString& Outcome,FString& E)
         { return Resolve(S,Schedule,Tick,Offline,Outcome,E); });
     Clock.OnStrategicBoundary=[this](int64 Tick,bool Offline,FString& E)
-        { FOGStrategicDefinitionScope Scope(Store,Host); return Synchronize(Tick,Offline,E); };
+        { FOGStrategicDefinitionScope Scope(Store,Host,Offline); return Synchronize(Tick,Offline,E); };
     Clock.OnStrategicConsequenceAssessment=[this](const FOGWorldDirectorScheduleRecord& Schedule,int64 Tick,
         FOGCanonicalDueActionRegistration& A,TSharedPtr<FJsonObject>& Provenance,FString& E)
     {
         if (A.ResolverKey!=ResolverKey()) return true;
         FString Kind; Provenance->TryGetStringField(TEXT("action_kind"),Kind);
-        if (Kind==TEXT("military_operation") || Kind==TEXT("logistics_shipment"))
+        TSharedPtr<FJsonObject> Actual;
+        if (SequencedKind(Kind))
         {
-            TSharedPtr<FJsonObject> State;
-            if (!Entity(Store,Id(Provenance,TEXT("subject_id")),FName(*Kind),State,E)) return false;
             int64 CurrentDue=-1;
-            if (!Exact(State,TEXT("next_due_tick"),CurrentDue)) { E=TEXT("Strategic operation lost its exact pending deadline."); return false; }
-            if (CurrentDue!=Schedule.ScheduledStartWorldTick)
+            int64 CurrentSequence=0,IssuedSequence=0;
+            if (!LifecycleDeadline(Store,Kind,Id(Provenance,TEXT("subject_id")),CurrentDue,CurrentSequence,E)) return false;
+            const bool HasSequence=Exact(Provenance,TEXT("operation_sequence"),IssuedSequence);
+            if (CurrentDue!=Schedule.ScheduledStartWorldTick || (HasSequence && CurrentSequence!=IssuedSequence))
             {
                 A.RequestedLossBps=A.MaximumLossBps=0; A.bProtectedCollapse=A.bCausallyLocked=false;
                 Provenance->SetArrayField(TEXT("consequence_scopes"),{});
+                return true;
             }
-            return true;
         }
-        if (Kind!=TEXT("director_event")) return true;
-        FOGStrategicDefinitionScope Scope(Store,Host);
-        TSharedPtr<FJsonObject> Actual;
-        if (!FOGWorldDirectorService(Store).DescribeStrategicEventConsequences(Id(Provenance,TEXT("subject_id")),Tick,Actual,E)) return false;
+        FOGStrategicDefinitionScope Scope(Store,Host,true);
+        const auto Subject=Id(Provenance,TEXT("subject_id"));
+        if (Kind==TEXT("military_operation"))
+        { if (!FOGFactionWarService(Store).DescribeMilitaryConsequences(Subject,Tick,true,Actual,E)) return false; }
+        else if (Kind==TEXT("logistics_shipment"))
+        { if (!FOGCivilizationLogisticsService(Store).DescribeShipmentConsequences(Subject,Tick,true,Actual,E)) return false; }
+        else if (Kind==TEXT("individual_autonomy"))
+        { if (!FOGIndividualAutonomyService(Store).DescribeConsequences(Subject,Tick,true,Actual,E,Host)) return false; }
+        else if (Kind==TEXT("individual_transition"))
+        { if (!FOGCharacterWorldStateService(Store).DescribeIndividualTransition(Subject,Tick,Actual,E,Host)) return false; }
+        else if (Kind==TEXT("living_world_receipt"))
+        { if (!FOGCharacterWorldStateService(Store).DescribeCanonicalEvent(Subject,Tick,Actual,E,Host)) return false; }
+        else if (Kind==TEXT("narrative_project"))
+        { if (!FOGNarrativeService(Store).DescribeLifecycleConsequences(Subject,Tick,Actual,E)) return false; }
+        else if (Kind==TEXT("director_event"))
+        {
+            if (!FOGWorldDirectorService(Store).DescribeStrategicEventConsequences(Subject,Tick,Actual,E)) return false;
+        }
+        else return true;
         const auto& Rows=Actual->GetArrayField(TEXT("consequence_scopes"));
         Provenance->SetArrayField(TEXT("consequence_scopes"),Rows);
         Provenance->SetObjectField(TEXT("due_consequence_assessment"),Actual);
@@ -113,6 +160,38 @@ bool FOGWorldStrategicRuntime::Refresh(FString& Error)
     if (!Synchronize(Clock.GetCanonicalWorldTick(),Clock.bHasOpenCatchupInterval,Error) || !Clock.CommitTransactionWithDueActions(RootRegistrations,Error))
     { FString Ignored; Store.RollbackTransaction(Ignored); RootRegistrations.Reset(); return false; }
     RootRegistrations.Reset(); return true;
+}
+
+bool FOGWorldStrategicRuntime::ExecuteGameplayAction(
+    const TFunction<bool(int64,const FOGWorldStrategicEffectExecutor&,FString&)>& Action,FString& Error)
+{
+    const int64 Tick=Clock.GetCanonicalWorldTick();
+    if (!bAttached || !Action || Tick<0 || Store.IsWriteTransactionActive() || Clock.bDrainingDueActions || Clock.IsResolvingGameplayAction())
+    { Error=TEXT("An active gameplay command must own its exact canonical root boundary."); return false; }
+    if (auto* Library=UOGDefinitionLibrary::Get()) Library->EnsureDiscovered();
+    if (!Store.BeginTransaction(Error)) return false;
+    bool Committed=false; auto PreviousPending=Clock.PendingGameplayDueActions;
+    ON_SCOPE_EXIT
+    {
+        Clock.PendingGameplayDueActions=MoveTemp(PreviousPending);
+        if (!Committed)
+        {
+            FString RollbackError;
+            while (Store.IsWriteTransactionActive()) if (!Store.RollbackTransaction(RollbackError)) break;
+        }
+    };
+    TGuardValue<bool> Active(Clock.bActiveGameplayTransaction,true);
+    TGuardValue<bool> Resolving(Clock.bResolvingGameplayAction,true);
+    TGuardValue<int64> Observation(Clock.GameplayObservationTick,Tick);
+    TGuardValue<TOptional<int64>> Catchup(Clock.GameplayCatchupInterval,TOptional<int64>());
+    Clock.PendingGameplayDueActions=Clock.DueActions;
+    FOGStrategicDefinitionScope Definitions(Store,Host);
+    const FOGWorldStrategicEffectExecutor Effects=
+        [this](const auto& Batch,const auto& Context,const auto& Cause,bool& Succeeded,FString& Reason,FString& E)
+        { return ApplyEffects(Batch,Context,Cause,Succeeded,Reason,E); };
+    if (!Action(Tick,Effects,Error) || !Synchronize(Tick,false,Error)) return false;
+    if (!Clock.CommitTransactionWithDueActions(TArray<FOGCanonicalDueActionRegistration>(),Error)) return false;
+    Committed=true; return true;
 }
 
 bool FOGWorldStrategicRuntime::RegisterSchedule(const FOGWorldDirectorScheduleRecord& Schedule,FString& Error)
@@ -189,6 +268,7 @@ bool FOGWorldStrategicRuntime::Schedule(const FOGStrategicScheduleSpec& S,FOGWor
 bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Error)
 {
     if (Tick<0 || !Store.IsWriteTransactionActive()) return false;
+    if (!IngestCanonicalReceipts(Tick,Error)) return false;
     bool HistoricalWork=false;
     auto Enqueue=[&](FName Kind,const FOGEntityId& Subject,FOGEntityId Owner,int64 Due,const TSharedPtr<FJsonObject>& State)
     {
@@ -202,6 +282,14 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
         // A saved declaration alone is never evidence that a new threat preceded logout.
         S.bCausallyLocked=false;
         auto P=MakeShared<FJsonObject>(); P->SetObjectField(TEXT("world_state_inputs"),State); P->SetStringField(TEXT("audit_reason"),TEXT("Recover or advance the existing canonical strategic lifecycle."));
+        if (SequencedKind(Kind.ToString()))
+        {
+            int64 Sequence=0;
+            if (State->HasField(TEXT("sequence")) && !Exact(State,TEXT("sequence"),Sequence))
+            { Error=TEXT("Canonical gameplay lifecycle lost its retained phase sequence."); return false; }
+            P->SetStringField(TEXT("operation_sequence"),LexToString(Sequence));
+            S.ContentId=FOGContentId(TEXT("world_runtime:due/")+Kind.ToString()+TEXT("/")+Subject.ToString()+TEXT("/")+LexToString(Sequence)+TEXT("/")+LexToString(Due));
+        }
         const TSharedPtr<FJsonObject>* Sources=nullptr;
         if (State->TryGetObjectField(TEXT("provenance"),Sources)) P->SetObjectField(TEXT("source_provenance"),*Sources);
         const TArray<TSharedPtr<FJsonValue>>* Consequences=nullptr;
@@ -217,6 +305,8 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
         {
             if (Kind==TEXT("military_operation") && !FOGFactionWarService(Store).RefreshMilitaryDeadline(Subject,Tick,Error)) return false;
             if (Kind==TEXT("logistics_shipment") && !FOGCivilizationLogisticsService(Store).RefreshShipmentDeadline(Subject,Tick,Error)) return false;
+            if (Kind==TEXT("individual_autonomy") && !FOGIndividualAutonomyService(Store).RefreshDeadline(Subject,Tick,Error)) return false;
+            if (Kind==TEXT("individual_transition") && !FOGCharacterWorldStateService(Store).RefreshIndividualDeadline(Subject,Tick,Error)) return false;
             TSharedPtr<FJsonObject> EntityState; if (!Entity(Store,Subject,Kind,EntityState,Error)) return false;
             TSharedPtr<FJsonObject> State=EntityState;
             if (ObjectField)
@@ -236,7 +326,27 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
         !Scan(TEXT("logistics_shipment"),nullptr,TEXT("next_due_tick")) ||
         !Scan(TEXT("production_facility"),TEXT("operating_state"),TEXT("next_due_world_tick_exact")) ||
         !Scan(TEXT("dispatch"),TEXT("mission_execution"),TEXT("next_due_world_tick_exact")) ||
+        !Scan(TEXT("individual_autonomy"),nullptr,TEXT("next_due_tick")) ||
+        !Scan(TEXT("individual_transition"),nullptr,TEXT("next_due_tick")) ||
+        !Scan(TEXT("knowledge_runtime"),nullptr,TEXT("next_due_tick")) ||
+        !Scan(TEXT("knowledge_belief"),nullptr,TEXT("next_due_tick")) ||
+        !Scan(TEXT("knowledge_transmission"),nullptr,TEXT("next_due_tick")) ||
         !Scan(TEXT("ruler_gacha_clock"),nullptr,TEXT("next_due_tick"))) return false;
+    TArray<FOGEntityId> Projects;
+    if (!Store.ListEntityIdsByKind(TEXT("project"),Projects,Error)) return false;
+    for (const auto& ProjectId:Projects)
+    {
+        bool Found=false; FOGProjectRecord Project; TSharedPtr<FJsonObject> Root;
+        if (!Store.TryReadProject(ProjectId,Found,Project,Error) || !Found || !Parse(Project.PayloadJson,Root,Error)) return false;
+        const TSharedPtr<FJsonObject>* Execution=nullptr; int64 Due=-1,Sequence=0;
+        if (!Root->TryGetObjectField(TEXT("narrative_execution"),Execution)) continue;
+        if (!Exact(*Execution,TEXT("next_due_world_tick_exact"),Due) || !Exact(*Execution,TEXT("attempt_ordinal_exact"),Sequence)) return false;
+        if (Due<0 || Due==MAX_int64) continue;
+        TSharedPtr<FJsonObject> Assessment;
+        if (!FOGNarrativeService(Store).DescribeLifecycleConsequences(ProjectId,FMath::Min(Tick,Due),Assessment,Error)) return false;
+        Assessment->SetStringField(TEXT("sequence"),LexToString(Sequence));
+        if (!Enqueue(TEXT("narrative_project"),ProjectId,Project.OwnerEntityId,Due,Assessment)) return false;
+    }
     TArray<FOGEntityId> Civilizations;
     if (!Store.ListCivilizationIds(Civilizations,Error)) return false;
     for (const auto& Civilization:Civilizations)
@@ -315,16 +425,18 @@ bool FOGWorldStrategicRuntime::Resolve(IOGWorldStore& Incoming,const FOGWorldDir
 {
     if (&Incoming!=&Store || !Clock.IsResolvingGameplayAction() || !Store.IsWriteTransactionActive())
     { Error=TEXT("World strategy settlement requires its exact canonical clock transaction."); return false; }
-    FOGStrategicDefinitionScope Scope(Store,Host);
+    FOGStrategicDefinitionScope Scope(Store,Host,bOffline);
     TSharedPtr<FJsonObject> P; if (!Parse(Schedule.DecisionProvenanceJson,P,Error)) return false;
     FString Kind; P->TryGetStringField(TEXT("action_kind"),Kind); const auto Subject=Id(P,TEXT("subject_id"));
     const int64 Tick=Clock.GetGameplayObservationTick();
     if (!RegisterSchedule(Schedule,Error)) return false;
-    if (Kind==TEXT("military_operation") || Kind==TEXT("logistics_shipment"))
+    if (SequencedKind(Kind))
     {
-        TSharedPtr<FJsonObject> State; int64 CurrentDue=-1;
-        if (!Entity(Store,Subject,FName(*Kind),State,Error) || !Exact(State,TEXT("next_due_tick"),CurrentDue)) return false;
-        if (CurrentDue!=Schedule.ScheduledStartWorldTick)
+        int64 CurrentDue=-1;
+        int64 CurrentSequence=0,IssuedSequence=0;
+        if (!LifecycleDeadline(Store,Kind,Subject,CurrentDue,CurrentSequence,Error)) return false;
+        const bool HasSequence=Exact(P,TEXT("operation_sequence"),IssuedSequence);
+        if (CurrentDue!=Schedule.ScheduledStartWorldTick || (HasSequence && CurrentSequence!=IssuedSequence))
         {
             auto Result=MakeShared<FJsonObject>(); Result->SetStringField(TEXT("status"),TEXT("superseded"));
             Result->SetStringField(TEXT("subject_id"),Subject.ToString());
@@ -335,11 +447,27 @@ bool FOGWorldStrategicRuntime::Resolve(IOGWorldStore& Incoming,const FOGWorldDir
         }
     }
     int64 Next=-1; bool Ok=false;
+    const FOGWorldStrategicEffectExecutor Effects=
+        [this](const auto& Batch,const auto& Context,const auto& Cause,bool& Succeeded,FString& Reason,FString& E)
+        { return ApplyEffects(Batch,Context,Cause,Succeeded,Reason,E); };
     if (Kind==TEXT("military_operation")) Ok=FOGFactionWarService(Store).AdvanceMilitaryOperation(Subject,Tick,bOffline,Next,Outcome,Error);
     else if (Kind==TEXT("logistics_shipment")) Ok=FOGCivilizationLogisticsService(Store).AdvanceShipment(Subject,Tick,bOffline,Next,Outcome,Error);
     else if (Kind==TEXT("civilization")) Ok=FOGCivilizationLogisticsService(Store).AdvanceCivilization(Subject,Tick,Next,Error,&Clock);
     else if (Kind==TEXT("production_facility")) Ok=FOGProjectService(Store).AdvanceOperationalFacility(Subject,Tick,Next,Error);
     else if (Kind==TEXT("dispatch")) Ok=FOGDispatchService(Store).AdvanceMission(Subject,Tick,Next,Error);
+    else if (Kind==TEXT("individual_autonomy"))
+        Ok=FOGIndividualAutonomyService(Store).Advance(Subject,Tick,bOffline,Effects,Next,Outcome,Error,Host);
+    else if (Kind==TEXT("individual_transition"))
+    {
+        bool Applied=false; Ok=FOGCharacterWorldStateService(Store).AdvanceIndividual(Subject,Tick,Effects,Error,Host,&Applied);
+        auto Result=MakeShared<FJsonObject>(); Result->SetBoolField(TEXT("effects_applied"),Applied); Outcome=Json(Result);
+    }
+    else if (Kind==TEXT("living_world_receipt")) Ok=ObserveCanonicalReceipt(Subject,Tick,Outcome,Error);
+    else if (Kind==TEXT("narrative_project"))
+        Ok=FOGNarrativeService(Store).AdvanceLifecycle(Subject,Tick,bOffline,Effects,&Clock,Next,Outcome,Error);
+    else if (Kind==TEXT("knowledge_runtime")) Ok=FOGCharacterWorldStateService(Store).AdvanceKnowledgeProfile(Subject,Tick,Next,Error,Host);
+    else if (Kind==TEXT("knowledge_belief")) Ok=FOGCharacterWorldStateService(Store).AdvanceKnowledgeBelief(Subject,Tick,Next,Error);
+    else if (Kind==TEXT("knowledge_transmission")) Ok=FOGCharacterWorldStateService(Store).AdvanceKnowledgeTransmission(Subject,Tick,Next,Outcome,Error);
     else if (Kind==TEXT("domain_advance")) Ok=FOGDomainCoreService(Store).AdvanceCore(Subject,Tick,Error,Host);
     else if (Kind==TEXT("reclamation"))
     {

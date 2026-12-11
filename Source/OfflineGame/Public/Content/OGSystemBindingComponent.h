@@ -54,6 +54,14 @@ struct OFFLINEGAME_API FOGSystemBindingEntry
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGDefinitionReference Definition;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TSubclassOf<UOGDefinitionReceiverComponent> ReceiverClass;
 };
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGSystemBindingVariants
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Slot;
+    /** Authored alternatives share the slot's native receiver and channels. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> Alternatives;
+};
 /** Reusable composition: new objects choose a profile; they do not get a new subsystem implementation. */
 UCLASS(BlueprintType)
 class OFFLINEGAME_API UOGSystemBindingDefinition : public UOGReusableDefinition
@@ -62,6 +70,7 @@ class OFFLINEGAME_API UOGSystemBindingDefinition : public UOGReusableDefinition
 public:
     UOGSystemBindingDefinition();
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSystemBindingEntry> Bindings;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSystemBindingVariants> Variants;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
     virtual void CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const override;
     virtual bool ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const override;
@@ -83,6 +92,10 @@ public:
     /** Resolve canonical explicit composition first, then an exact registered Version's authored default. */
     static bool ResolveCanonicalProfile(IOGWorldStore& Store,const FOGEntityId& Entity,
         const FString& State,FOGContentId& Out,FString& Error,bool* bOutSourceAvailable=nullptr);
+    /** Materialize only the canonical choices permitted by the same installed
+     * profile. Native bodies and strategic capabilities consume this result. */
+    static bool ResolveCanonicalBindings(IOGWorldStore& Store,const FOGEntityId& Entity,
+        const FString& State,TArray<FOGSystemBindingEntry>& Out,FString& Error);
     void RequestCanonicalRefresh() { QueueRefresh(); }
 protected:
     virtual void BeginPlay() override;
@@ -102,6 +115,7 @@ private:
     bool bRefreshRequested=false;
     uint64 BindingGeneration=0;
     FOGContentId BoundProfile;
+    FString BoundSelectionKey;
     int64 BoundLibraryRevision=-1;
     bool bBinding=false;
     bool bAwaitingCanonicalRuntime=false;

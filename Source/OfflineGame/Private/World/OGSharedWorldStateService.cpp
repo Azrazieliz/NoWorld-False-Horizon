@@ -1,4 +1,6 @@
 #include "World/OGSharedWorldStateService.h"
+#include "World/OGCharacterWorldStateService.h"
+#include "Narrative/OGNarrativeService.h"
 
 #include "Dom/JsonObject.h"
 #include "Events/OGWorldEvent.h"
@@ -112,6 +114,16 @@ bool FOGSharedWorldStateService::VerifyKnowledgeEvidence(const FOGKnowledgeFactR
         Fact.UpdatedWorldTick>AsOfWorldTick || (Fact.bHasEvidenceWorldTick &&
         (Fact.EvidenceWorldTick<0 || Fact.EvidenceWorldTick>Fact.UpdatedWorldTick)))
         return true;
+    if (Fact.SourceEventId.IsValid())
+    {
+        bool Found=false; FOGWorldEvent Source;
+        if (!Store.TryReadWorldEvent(Fact.SourceEventId,Found,Source,Error)) return false;
+        if (Found && (Source.EventType==TEXT("knowledge.belief_resolved") || Source.EventType==TEXT("knowledge.assertion_resolved") ||
+            Source.EventType==TEXT("interaction.action_completed")))
+            return FOGCharacterWorldStateService::VerifyKnowledgeReceipt(Store,Fact,AsOfWorldTick,Visible,Error);
+        if (Found && Source.EventType==TEXT("noworld.narrative.command_applied"))
+            return FOGNarrativeService::VerifyNarrativeKnowledgeFact(Store,Fact,AsOfWorldTick,Visible,Error);
+    }
     if (Fact.FactKey==FOGSharedWorldStateService::LocationKnowledgeFactKey())
     {
         EOGLocationKnowledgeLevel Level=EOGLocationKnowledgeLevel::Unknown;
@@ -274,6 +286,15 @@ bool FOGSharedWorldStateService::TryReadLocationKnowledge(
     // fact claims a discovery receipt, read the exact same proof as its writer.
     if (Fact.SourceEventId.IsValid())
     {
+        bool Found=false; FOGWorldEvent Receipt;
+        if (!Store.TryReadWorldEvent(Fact.SourceEventId,Found,Receipt,OutError)) return false;
+        if (Found && (Receipt.EventType==TEXT("knowledge.belief_resolved") || Receipt.EventType==TEXT("knowledge.assertion_resolved") ||
+            Receipt.EventType==TEXT("interaction.action_completed")))
+        {
+            if (!FOGCharacterWorldStateService::VerifyKnowledgeReceipt(Store,Fact,AsOfWorldTick,bOutKnown,OutError)) return false;
+            if (bOutKnown) OutLevel=Level;
+            return true;
+        }
         if (!Fact.bHasEvidenceWorldTick || Fact.EvidenceWorldTick != Fact.UpdatedWorldTick)
         {
             bOutKnown = false;

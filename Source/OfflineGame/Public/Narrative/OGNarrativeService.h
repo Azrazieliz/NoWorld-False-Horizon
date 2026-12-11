@@ -2,6 +2,9 @@
 
 #include "CoreMinimal.h"
 #include "Persistence/OGWorldStore.h"
+#include "World/OGWorldStrategicEventDefinition.h"
+
+class FOGCanonicalClockRuntime;
 
 struct OFFLINEGAME_API FOGNarrativeContext
 {
@@ -54,6 +57,8 @@ struct OFFLINEGAME_API FOGNarrativeLanguageCondition
 
 struct OFFLINEGAME_API FOGNarrativeConditions
 {
+    /** Authored canonical capabilities, relationships, circumstances and world rules. */
+    FString PredicateJson;
     TArray<FOGContentId> CompletedQuests;
     TArray<FOGNarrativeEventRule> RequiredEvents;
     TArray<FOGNarrativeEventRule> ExcludedEvents;
@@ -97,6 +102,10 @@ struct OFFLINEGAME_API FOGNarrativeEffects
     TArray<FOGNarrativeDiscovery> Discoveries;
     TArray<FOGNarrativeSubjectFact> WitnessedFacts;
     TArray<FOGNarrativeLanguageTeaching> LanguageTeaching;
+    TArray<FOGWorldStrategicEventEffect> GameplayEffects;
+    int32 RequestedIrreversibleLossBps = 0;
+    int32 MaximumOfflineLossBps = 0;
+    bool bProtectedCatastrophicOutcome = false;
 };
 
 struct OFFLINEGAME_API FOGNarrativeObjective
@@ -106,6 +115,22 @@ struct OFFLINEGAME_API FOGNarrativeObjective
     FOGNarrativeEventRule Event;
     int32 RequiredCount = 1;
     bool bAllowHistoricalEvents = false;
+    bool bOptional = false;
+    TArray<FOGContentId> RequiredEarlierObjectives;
+    /** Evaluated against canonical state and the actual candidate event payload. */
+    FString EligibilityJson;
+};
+
+struct OFFLINEGAME_API FOGNarrativeQuestOutcome
+{
+    FOGContentId OutcomeId;
+    FName Status = TEXT("completed"); // completed, failed, resolved_by_world
+    FString Summary;
+    int32 Priority = 0;
+    bool bAutomatic = false;
+    bool bRequireMandatoryObjectives = true;
+    FOGNarrativeConditions Conditions;
+    FOGNarrativeEffects Effects;
 };
 
 struct OFFLINEGAME_API FOGNarrativeQuestGuidance
@@ -131,6 +156,14 @@ struct OFFLINEGAME_API FOGNarrativeQuestDefinition
     /** This closure was resolved by the World rather than failed by the player. */
     bool bWorldResolvesOnExpiration = false;
     FOGNarrativeQuestGuidance Guidance;
+    bool bAutomaticProgress = false;
+    bool bAutomaticCompletion = false;
+    int64 AutomaticReviewWorldTicks = 0;
+    int64 DeadlineWorldTicks = 0;
+    FOGContentId DeadlineOutcomeId;
+    TArray<FOGNarrativeQuestOutcome> Outcomes;
+    bool bAllowAbandon = false;
+    FOGNarrativeEffects AbandonEffects;
 };
 
 struct OFFLINEGAME_API FOGNarrativeChoiceDefinition
@@ -140,6 +173,8 @@ struct OFFLINEGAME_API FOGNarrativeChoiceDefinition
     FOGContentId NextNodeId;
     FOGNarrativeConditions Conditions;
     FOGNarrativeEffects Effects;
+    FString AutonomousWhenJson;
+    int32 AutonomousPriority = 0;
 };
 
 struct OFFLINEGAME_API FOGNarrativeNodeDefinition
@@ -148,6 +183,9 @@ struct OFFLINEGAME_API FOGNarrativeNodeDefinition
     FString Text;
     bool bTerminal = false;
     TArray<FOGNarrativeChoiceDefinition> Choices;
+    bool bSubjectDecides = false;
+    int64 DecisionDelayWorldTicks = 0;
+    int64 RetryDecisionWorldTicks = 0;
 };
 
 struct OFFLINEGAME_API FOGNarrativeDialogueDefinition
@@ -158,6 +196,9 @@ struct OFFLINEGAME_API FOGNarrativeDialogueDefinition
     FOGNarrativeConditions Conditions;
     FOGContentId EntryNodeId;
     TArray<FOGNarrativeNodeDefinition> Nodes;
+    FString InterruptedWhenJson;
+    FOGNarrativeEffects InterruptionEffects;
+    int64 AutomaticReviewWorldTicks = 0;
 };
 
 struct OFFLINEGAME_API FOGNarrativeCatalog
@@ -172,7 +213,8 @@ struct OFFLINEGAME_API FOGNarrativeCatalog
 
 enum class EOGNarrativeCommand : uint8
 {
-    AcceptQuest, AdvanceQuest, CompleteQuest, StartDialogue, ChooseDialogue
+    AcceptQuest, AdvanceQuest, CompleteQuest, StartDialogue, ChooseDialogue,
+    ResolveQuestOutcome, AbandonQuest, ResolveDialogueDecision, InterruptDialogue
 };
 
 struct OFFLINEGAME_API FOGNarrativeCommand
@@ -192,6 +234,9 @@ struct OFFLINEGAME_API FOGNarrativeQuestState
     bool bCompleted = false;
     bool bFailed = false;
     bool bResolvedByWorld = false;
+    bool bAbandoned = false;
+    FOGContentId OutcomeId;
+    FName OutcomeState;
     FOGEntityId SubjectId;
     /** Exact accepted command receipt; older quests can lack this witness. */
     FOGEntityId AcceptanceEventId;
@@ -207,6 +252,7 @@ struct OFFLINEGAME_API FOGNarrativeDialogueState
 {
     bool bExists = false;
     bool bCompleted = false;
+    bool bInterrupted = false;
     FOGContentId NodeId;
     int64 UpdatedWorldTick = 0;
 };
@@ -264,6 +310,9 @@ class OFFLINEGAME_API FOGNarrativeService
 public:
     explicit FOGNarrativeService(IOGWorldStore& InStore) : Store(InStore) {}
 
+    static bool VerifyNarrativeKnowledgeFact(IOGWorldStore& Store,const FOGKnowledgeFactRecord& Fact,
+        int64 Tick,bool& bVisible,FString& Error);
+
     /** Same exact evidence rule for candidate discovery and canonical settlement. */
     static bool MatchesQuestObjectiveEvidence(const FOGWorldEvent& Event, const FOGNarrativeObjective& Objective,
         const FOGEntityId& Ruler, const FOGNarrativeQuestState& State, int64 AsOf);
@@ -271,7 +320,18 @@ public:
         int64 WorldTick, FOGNarrativePreview& Out, FString& Error) const;
     bool Apply(const FOGNarrativeCatalog& Catalog, const FOGNarrativeCommand& Command,
         const FString& ConfirmationToken, const FOGEntityId& RequestId, int64 WorldTick,
-        bool& bAlreadyApplied, FString& Error);
+        bool& bAlreadyApplied, FString& Error,
+        const FOGWorldStrategicEffectExecutor& Effects = {}, FOGCanonicalClockRuntime* Clock = nullptr,
+        bool* bGameplayBlocked = nullptr);
+    /** Existing narrative Project rows supply lifecycle identity and exact
+     * authored boundaries to the one World Director and canonical clock. */
+    bool AdvanceLifecycle(const FOGEntityId& ProjectId,int64 Tick,bool bOffline,
+        const FOGWorldStrategicEffectExecutor& Effects,FOGCanonicalClockRuntime* Clock,
+        int64& OutNextDue,FString& OutcomeJson,FString& Error);
+    bool DescribeLifecycleConsequences(const FOGEntityId& ProjectId,int64 Tick,
+        TSharedPtr<FJsonObject>& Out,FString& Error) const;
+    static bool WatchesEventType(FName EventType,bool& bWatches,FString& Error);
+    bool ObserveReceipt(const FOGEntityId& SourceEventId,int64 Tick,FString& Error);
     bool ReadQuest(const FOGEntityId& RulerId, const FOGContentId& QuestId,
         FOGNarrativeQuestState& Out, FString& Error) const;
     bool ReadQuestGuidance(const FOGNarrativeQuestDefinition& Quest,const FOGEntityId& Ruler,
@@ -286,7 +346,8 @@ public:
         const FString& ReviewToken, int64 WorldTick, FString& Error);
     /** Materialize an authored closing event once, without applying quest completion effects. */
     bool ReconcileQuestLifecycle(const FOGNarrativeQuestDefinition& Quest, const FOGEntityId& Ruler,
-        int64 WorldTick, FOGNarrativeQuestState& Out, bool& bMissed, FString& Error);
+        int64 WorldTick, FOGNarrativeQuestState& Out, bool& bMissed, FString& Error,
+        FOGCanonicalClockRuntime* Clock = nullptr);
     bool ReadQuestExpiration(const FOGNarrativeQuestDefinition& Quest, const FOGEntityId& Ruler,
         const FOGEntityId& Subject, int64 WorldTick, bool& bExpired, FString& Error) const;
     bool ReadDialogue(const FOGNarrativeContext& Context, const FOGContentId& DialogueId,
@@ -298,5 +359,7 @@ public:
         FOGNarrativeConversationView& Out, FString& Error) const;
 
 private:
+    bool ConfigureLifecycle(const FOGNarrativeCatalog& Catalog,const FOGNarrativeCommand& Command,
+        const FOGEntityId& Receipt,int64 Tick,int64 Sequence,FString& Error);
     IOGWorldStore& Store;
 };

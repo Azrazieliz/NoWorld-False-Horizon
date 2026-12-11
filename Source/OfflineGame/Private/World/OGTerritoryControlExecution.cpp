@@ -17,7 +17,10 @@ bool ControlProducer(FName Type)
         Type==TEXT("project.completed") || Type==TEXT("project.phase_resolved") ||
         Type==TEXT("diplomacy.resolved") || Type==TEXT("world.strategic_resolved") ||
         Type==TEXT("sovereignty.succession_resolved") || Type==TEXT("sovereignty.appointment_resolved") ||
-        Type==TEXT("territory.acquisition_resolved");
+        Type==TEXT("territory.acquisition_resolved") || Type==TEXT("noworld.narrative.command_applied") ||
+        Type==TEXT("individual.action_resolved") || Type==TEXT("individual.promoted") || Type==TEXT("individual.state_changed") ||
+        Type==TEXT("individual.died") || Type==TEXT("individual.revived") || Type==TEXT("individual.recruited") ||
+        Type==TEXT("individual.released") || Type==TEXT("individual.heroified") || Type==TEXT("relationship.resolved");
 }
 }
 

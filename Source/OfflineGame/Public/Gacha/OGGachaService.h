@@ -72,6 +72,8 @@ public:
         int32 PullOrdinalSinceTop);
 
 private:
+    bool ResolveEligibleBanner(const FOGGachaBannerDefinition& Source,const FOGEntityId& Ruler,int64 Tick,
+        FOGGachaBannerDefinition& Out,FString& Error) const;
     static bool ResolveTenPullReplacementRarity(const FOGGachaBannerDefinition& Banner,
         FName& OutRarity, FString& OutError);
     bool BuildBatchPreview(const FOGGachaBannerDefinition&,const FOGEntityId&,int64,int32,

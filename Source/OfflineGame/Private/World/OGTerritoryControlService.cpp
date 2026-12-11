@@ -4,6 +4,7 @@
 #include "Events/OGWorldEvent.h"
 #include "Misc/ScopeExit.h"
 #include "OGSovereigntyJson.h"
+#include "World/OGSovereigntyService.h"
 
 namespace
 {
@@ -656,11 +657,12 @@ bool FOGTerritoryControlService::AnchorManifestation(
         return false;
     }
 
-    if (Manifestation.OwningRulerId !=
-            RulerId)
+    bool Commandable=false;
+    if (!FOGSovereigntyService(Store).CanCommandManifestation(RulerId,ManifestationId,WorldTick,NAME_None,Commandable,OutError)) return false;
+    if (!Commandable)
     {
         OutError =
-            TEXT("Manifestation can only be anchored by its owning Ruler.");
+            TEXT("Manifestation anchoring requires its actual owner or current superior contract Authority.");
         return false;
     }
 

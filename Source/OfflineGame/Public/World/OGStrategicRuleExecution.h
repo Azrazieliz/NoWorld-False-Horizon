@@ -13,11 +13,12 @@ class UOGReusableDefinition;
 class OFFLINEGAME_API FOGStrategicDefinitionScope
 {
 public:
-    FOGStrategicDefinitionScope(IOGWorldStore& Store,FOGOptionalPackageHost* Host);
+    FOGStrategicDefinitionScope(IOGWorldStore& Store,FOGOptionalPackageHost* Host,TOptional<bool> bOffline={});
     ~FOGStrategicDefinitionScope();
 private:
     IOGWorldStore* PreviousStore=nullptr;
     FOGOptionalPackageHost* PreviousHost=nullptr;
+    bool bPreviousOffline=false;
 };
 
 /** Values selected by a gameplay service, never authority supplied by UI labels. */
@@ -41,6 +42,7 @@ public:
     static bool Evaluate(IOGWorldStore& Store,const TSharedPtr<FJsonObject>& Predicate,
         const FOGStrategicRuleContext& Context,bool& bSatisfied,FString& Error);
     static bool ValidatePredicate(const FString& PredicateJson,FString& Error);
+    static bool IsOfflineResolution(const IOGWorldStore& Store);
     static FOGEntityId ResolveEntity(const FString& Binding,const FOGStrategicRuleContext& Context);
     /** Exact installed calendar identity, with an explicit existing-clock fallback. */
     static FOGCalendarElapsedResolver CalendarResolver(const FOGCalendarElapsedResolver& Fallback={});

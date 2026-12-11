@@ -2,6 +2,7 @@
 
 #include "Events/OGWorldEvent.h"
 #include "Misc/ScopeExit.h"
+#include "OGMilitaryLogisticsInternal.h"
 
 void FOGFactionWarService::CanonicalizeAlliancePair(
     FOGEntityId& InOutA,
@@ -411,6 +412,24 @@ bool FOGFactionWarService::ResolveWar(
     {
         if (Order.OutcomeState!=TEXT("pending") && Order.OutcomeState!=TEXT("executing") && Order.OutcomeState!=TEXT("delayed")) continue;
         if (!RecordWarOrderOutcome(Order.OrderId,TEXT("war_resolved"),War.ResolutionJson,WorldTick,OutError)) return false;
+    }
+    TArray<FOGEntityId> Operations;
+    if (!Store.ListEntityIdsByKind(TEXT("military_operation"),Operations,OutError)) return false;
+    for (const auto& Operation:Operations)
+    {
+        TSharedPtr<FJsonObject> State; int64 Created=0;
+        if (!OGMilitaryLogistics::Read(Store,Operation,TEXT("military_operation"),State,Created,OutError)) return false;
+        if (OGMilitaryLogistics::Id(State,TEXT("war_id"))!=WarId) continue;
+        const auto Status=State->GetStringField(TEXT("status"));
+        if (Status!=TEXT("active") && Status!=TEXT("awaiting_phase") && Status!=TEXT("awaiting_outcome") && Status!=TEXT("awaiting_command")) continue;
+        TArray<FOGEntityId> ArmyIds; TArray<FOGArmyRecord> Armies;
+        if (!OGMilitaryLogistics::Ids(State,TEXT("army_ids"),ArmyIds,OutError) || !OGMilitaryLogistics::ReadArmies(Store,ArmyIds,Armies,OutError)) return false;
+        for (auto& Army:Armies) if (Army.State==TEXT("deployed"))
+        { Army.State=TEXT("ready"); if (!Store.UpsertArmy(Army,WorldTick,OutError)) return false; }
+        State->SetStringField(TEXT("status"),TEXT("interrupted"));
+        OGMilitaryLogistics::PutTick(State,TEXT("next_due_tick"),INDEX_NONE);
+        State->SetStringField(TEXT("last_outcome_json"),War.ResolutionJson);
+        if (!OGMilitaryLogistics::Write(Store,Operation,TEXT("military_operation"),State,Created,WorldTick,OutError)) return false;
     }
 
     if (!Store.UpsertWar(

@@ -474,7 +474,7 @@ bool FOGCanonicalClockRuntime::StageDueAction(TArray<FDueAction>& Candidate,cons
     Action.ScheduleId=ScheduleId; Action.ResolverKey=Key; Action.ScopeId=ScopeId;
     Action.RequestedLossBps=Loss; Action.MaximumLossBps=MaxLoss;
     Action.bCausallyLocked=bLocked; Action.bProtectedCollapse=bProtected;
-    if (Schedule.ScheduledStartWorldTick<=State.CurrentWorldTick)
+    if (!bActiveGameplayTransaction && Schedule.ScheduledStartWorldTick<=State.CurrentWorldTick)
     {
         if (bResolvingGameplayAction && GameplayCatchupInterval.IsSet()) Action.OfflineCatchupInterval=GameplayCatchupInterval;
         else if (bHasOpenCatchupInterval) Action.OfflineCatchupInterval=LastCatchupIntervalSequence;
@@ -539,7 +539,7 @@ bool FOGCanonicalClockRuntime::CommitTransactionWithDueActions(
     FOGCanonicalReadStamp Stamp;
     if (bDrainingDueActions || !Store.TryGetActiveTransactionReadStamp(Stamp) || Stamp.TransactionDepth!=1)
     { Error=TEXT("Strategic schedule publication requires the originating root World transaction."); return false; }
-    auto Candidate=DueActions;
+    auto Candidate=bActiveGameplayTransaction?PendingGameplayDueActions:DueActions;
     for (const auto& A:Actions)
         if (!StageDueAction(Candidate,A.ScheduleId,A.ResolverKey,A.ScopeId,A.RequestedLossBps,
                 A.MaximumLossBps,A.bCausallyLocked,A.bProtectedCollapse,Error)) return false;
@@ -549,7 +549,7 @@ bool FOGCanonicalClockRuntime::CommitTransactionWithDueActions(
 
 bool FOGCanonicalClockRuntime::StageGameplayDueAction(const FOGCanonicalDueActionRegistration& A,FString& Error)
 {
-    if (!bDrainingDueActions || !bResolvingGameplayAction || !Store.IsWriteTransactionActive())
+    if ((!bDrainingDueActions && !bActiveGameplayTransaction) || !bResolvingGameplayAction || !Store.IsWriteTransactionActive())
     { Error=TEXT("A successor deadline must belong to the active canonical gameplay transaction."); return false; }
     return StageDueAction(PendingGameplayDueActions,A.ScheduleId,A.ResolverKey,A.ScopeId,
         A.RequestedLossBps,A.MaximumLossBps,A.bCausallyLocked,A.bProtectedCollapse,Error);
@@ -559,7 +559,7 @@ bool FOGCanonicalClockRuntime::CommitNestedTransactionWithDueActions(const TArra
     FName Key,const FOGEntityId& Scope,FString& Error)
 {
     FOGCanonicalReadStamp Stamp;
-    if (!bDrainingDueActions || !bResolvingGameplayAction ||
+    if ((!bDrainingDueActions && !bActiveGameplayTransaction) || !bResolvingGameplayAction ||
         !Store.TryGetActiveTransactionReadStamp(Stamp) || Stamp.TransactionDepth<2)
     { Error=TEXT("A nested strategic issuer must own a savepoint below the clock transaction."); return false; }
     auto Candidate=PendingGameplayDueActions;
@@ -573,7 +573,7 @@ bool FOGCanonicalClockRuntime::CommitNestedTransactionWithDueActions(
     const TArray<FOGCanonicalDueActionRegistration>& Actions,FString& Error)
 {
     FOGCanonicalReadStamp Stamp;
-    if (!bDrainingDueActions || !bResolvingGameplayAction ||
+    if ((!bDrainingDueActions && !bActiveGameplayTransaction) || !bResolvingGameplayAction ||
         !Store.TryGetActiveTransactionReadStamp(Stamp) || Stamp.TransactionDepth<2)
     { Error=TEXT("Nested strategic deadlines require their gameplay issuer savepoint."); return false; }
     auto Candidate=PendingGameplayDueActions;
@@ -848,6 +848,32 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
             bool EffectsApplied=true;
             if (Resolved->HasField(TEXT("effects_applied")) && !Resolved->TryGetBoolField(TEXT("effects_applied"),EffectsApplied))
             { OutError=TEXT("Resolved gameplay must report its actual consequence status."); return Rollback(); }
+            const TArray<TSharedPtr<FJsonValue>>* ActualScopes=nullptr;
+            TMap<FOGEntityId,TPair<int32,bool>> AppliedScopes;
+            if (Resolved->TryGetArrayField(TEXT("applied_consequence_scopes"),ActualScopes))
+            {
+                for (const auto& Value:*ActualScopes)
+                {
+                    if (!Value || Value->Type!=EJson::Object)
+                    { OutError=TEXT("Actual consequence settlement requires exact scope objects."); return Rollback(); }
+                    const auto Object=Value->AsObject(); FOGEntityId ScopeId;
+                    double Loss=0; FString ExactLoss; int64 IntegerLoss=0; bool Protected=false;
+                    if (!ReadId(Object,TEXT("scope_id"),ScopeId,OutError)) return Rollback();
+                    if (Object->TryGetStringField(TEXT("requested_loss_bps"),ExactLoss) &&
+                        LexTryParseString(IntegerLoss,*ExactLoss) && ExactLoss==LexToString(IntegerLoss)) Loss=static_cast<double>(IntegerLoss);
+                    else if (!Object->TryGetNumberField(TEXT("requested_loss_bps"),Loss))
+                    { OutError=TEXT("Applied consequence loss must retain its authored exact weight."); return Rollback(); }
+                    if (!FMath::IsFinite(Loss) || Loss<0 || Loss>10000 || FMath::FloorToDouble(Loss)!=Loss ||
+                        !Object->TryGetBoolField(TEXT("protected_collapse"),Protected) || AppliedScopes.Contains(ScopeId))
+                    { OutError=TEXT("Applied consequence scope has invalid or duplicate actual losses."); return Rollback(); }
+                    const auto* Approved=ApprovedAssessments.FindByPredicate([&](const auto& A){return A.ScopeEntityId==ScopeId;});
+                    if ((Loss>0 || Protected) && (!EffectsApplied || !Approved ||
+                        Loss>Approved->RequestedNewIrreversibleLossBps ||
+                        (Protected && !Approved->bWouldCauseProtectedCatastrophicCollapse)))
+                    { OutError=TEXT("A resolved consequence was outside its actual prior offline assessment."); return Rollback(); }
+                    AppliedScopes.Add(ScopeId,TPair<int32,bool>(static_cast<int32>(Loss),Protected));
+                }
+            }
             for (auto Assessment:ApprovedAssessments)
             {
                 bool BoundaryFound=false; FOGOfflineSimulationStateRecord Boundary;
@@ -859,9 +885,16 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
                     Assessment.RequestedNewIrreversibleLossBps=0;
                     Assessment.bWouldCauseProtectedCatastrophicCollapse=false;
                 }
+                else if (ActualScopes)
+                {
+                    const auto* Applied=AppliedScopes.Find(Assessment.ScopeEntityId);
+                    Assessment.RequestedNewIrreversibleLossBps=Applied?Applied->Key:0;
+                    Assessment.bWouldCauseProtectedCatastrophicCollapse=Applied && Applied->Value;
+                }
                 TSharedPtr<FJsonObject> Decision;
                 if (!ParseObject(Assessment.DecisionStateJson,Decision,OutError)) return Rollback();
                 Decision->SetBoolField(TEXT("effects_applied"),EffectsApplied);
+                if (ActualScopes) Decision->SetArrayField(TEXT("applied_consequence_scopes"),*ActualScopes);
                 Assessment.DecisionStateJson=Serialize(Decision);
                 FOGOfflineCatchupGovernorResult Applied;
                 if (!Director.EvaluateOfflineCatchupGovernor(Assessment,Applied,OutError) || !Applied.bApproved)

@@ -135,6 +135,34 @@ bool ReadDiscoveryPayload(const FOGKnowledgeFactRecord& Fact, const FOGEntityId&
 }
 }
 
+bool FOGNarrativeService::VerifyNarrativeKnowledgeFact(IOGWorldStore& Store,const FOGKnowledgeFactRecord& Fact,
+    int64 Tick,bool& Visible,FString& Error)
+{
+    using namespace OGNarrative;
+    Visible=false;
+    if (Tick<0 || !Fact.OwnerEntityId.IsValid() || !Fact.SourceEventId.IsValid() ||
+        Fact.LearnedWorldTick<0 || Fact.UpdatedWorldTick<Fact.LearnedWorldTick || Fact.UpdatedWorldTick>Tick ||
+        !Fact.LanguageContextId.IsEmpty()) return true;
+    const FString Key=Fact.FactKey.ToString();
+    if (Key.StartsWith(DiscoveryKeyPrefix))
+    {
+        FOGNarrativeDiscovery Discovery;
+        if (!ReadDiscoveryPayload(Fact,Fact.OwnerEntityId,Discovery)) return true;
+        const FString Proof=DiscoveryFingerprint(Discovery,Fact.SourceEntityId);
+        return HasNarrativeReceipt(Store,Fact,Fact.OwnerEntityId,{}, {},Visible,Error,nullptr,nullptr,&Proof);
+    }
+    const FString WitnessPrefix=TEXT("noworld.narrative.witness.");
+    if (!Key.StartsWith(WitnessPrefix)) return true;
+    const FOGContentId Id(Key.Mid(WitnessPrefix.Len()));
+    if (!Id.IsValid() || Fact.SourceEntityId!=Fact.SubjectEntityId || !Fact.SubjectEntityId.IsValid() ||
+        Fact.BeliefState!=TEXT("confirmed") || Fact.ConfidenceBps!=10000) return true;
+    FObject Payload; FString Schema; FOGContentId Value;
+    if (!ReadObject(Fact.ValueJson,Payload,Error)) return false;
+    if (!Payload->TryGetStringField(TEXT("schema"),Schema) || Schema!=WitnessSchema ||
+        !Payload->TryGetStringField(TEXT("value_id"),Value.Value) || !Value.IsValid()) return true;
+    return HasNarrativeReceipt(Store,Fact,{},Fact.OwnerEntityId,Fact.SubjectEntityId,Visible,Error,&Id,&Value);
+}
+
 namespace OGNarrative
 {
 bool ReadWitnessedFact(IOGWorldStore& Store, const FOGEntityId& Witness, const FOGEntityId& Counterpart,

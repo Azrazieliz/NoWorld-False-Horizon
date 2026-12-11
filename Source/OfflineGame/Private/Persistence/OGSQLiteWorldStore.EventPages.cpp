@@ -15,6 +15,43 @@ FString EventPageColumnText(sqlite3_stmt* Statement, int32 Column)
 }
 }
 
+bool FOGSQLiteWorldStore::ListWorldEventsAfterEvent(const FOGEntityId& After,int32 Limit,
+    TArray<FOGWorldEvent>& Out,FString& Error) const
+{
+    Out.Reset(); Error.Reset();
+    if (!Database || Limit<=0) { Error=TEXT("Canonical receipt ingestion requires a store and a positive work batch."); return false; }
+    if (After.IsValid())
+    {
+        bool Found=false; FOGWorldEvent Anchor;
+        if (!TryReadWorldEvent(After,Found,Anchor,Error)) return false;
+        if (!Found) { Error=TEXT("The retained canonical receipt cursor no longer exists."); return false; }
+    }
+    const FString Sql=TEXT("SELECT event_id,event_type,world_tick,primary_entity_id,related_entities_json,payload_json,chronicle_eligible FROM world_events ")+
+        (After.IsValid()?FString(TEXT("WHERE rowid>(SELECT rowid FROM world_events WHERE event_id=?) ")):FString())+
+        TEXT("ORDER BY rowid ASC LIMIT ?;");
+    sqlite3_stmt* Statement=nullptr; FTCHARToUTF8 Query(*Sql);
+    if (sqlite3_prepare_v2(Database,Query.Get(),-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare canonical receipt ingestion")); return false; }
+    auto Fail=[&]() { Error=LastError(TEXT("Read canonical receipt ingestion")); sqlite3_finalize(Statement); Out.Reset(); return false; };
+    int32 Parameter=1;
+    if (After.IsValid() && !EventPageBindText(Statement,Parameter++,After.ToString())) return Fail();
+    if (sqlite3_bind_int(Statement,Parameter,Limit)!=SQLITE_OK) return Fail();
+    for (;;)
+    {
+        const int32 Result=sqlite3_step(Statement);
+        if (Result==SQLITE_DONE) break;
+        if (Result!=SQLITE_ROW) return Fail();
+        FGuid Guid;
+        if (!FGuid::Parse(EventPageColumnText(Statement,0),Guid) || !Guid.IsValid())
+        { sqlite3_finalize(Statement); Out.Reset(); Error=TEXT("Canonical receipt history contains an invalid identity."); return false; }
+        FOGWorldEvent Event;
+        if (!DecodeWorldEventRow(Statement,FOGEntityId(Guid),1,Event,Error))
+        { sqlite3_finalize(Statement); Out.Reset(); return false; }
+        Out.Add(MoveTemp(Event));
+    }
+    sqlite3_finalize(Statement); return true;
+}
+
 bool FOGSQLiteWorldStore::ListWorldEventsPage(const FOGEntityId& Entity, FName Type,
     bool bChronicleOnly, int32 Limit, const FOGWorldEventCursor& Before,
     TArray<FOGWorldEvent>& Out, FOGWorldEventCursor& Next, FString& Error) const

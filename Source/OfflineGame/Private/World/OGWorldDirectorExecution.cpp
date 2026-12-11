@@ -72,19 +72,30 @@ bool ContextFor(IOGWorldStore& Store,const FOGEntityId& Scope,int64 Tick,FOGStra
     return true;
 }
 bool ReceiptEffects(FName Kind)
-{ return Kind==TEXT("territorial_outcomes") || Kind==TEXT("facility_outcomes") || Kind==TEXT("geography_outcomes"); }
+{ return Kind==TEXT("territorial_outcomes") || Kind==TEXT("facility_outcomes") || Kind==TEXT("geography_outcomes") || Kind==TEXT("individual_origins") || Kind==TEXT("individual_origin"); }
+FString ReceiptField(FName Kind)
+{ return Kind==TEXT("individual_origin")?FString(TEXT("individual_origins")):Kind.ToString(); }
 bool EffectRows(const FOGWorldStrategicEventEffect& Effect,const FOGStrategicRuleContext& C,
     TArray<TSharedPtr<FJsonValue>>& Out,FString& Error)
 {
     TSharedPtr<FJsonObject> P; if (!Read(Effect.PayloadJson,P,Error)) return false;
-    const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
-    if (!P->TryGetArrayField(TEXT("outcomes"),Rows))
+    const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr; TArray<TSharedPtr<FJsonValue>> One;
+    if (Effect.Kind==TEXT("individual_origin")) { One.Add(MakeShared<FJsonValueObject>(P)); Rows=&One; }
+    else if (!P->TryGetArrayField(TEXT("outcomes"),Rows))
     { Error=TEXT("Receipt-backed strategic effects require their authored outcome array."); return false; }
     FString Text; FJsonSerializer::Serialize(*Rows,TJsonWriterFactory<>::Create(&Text));
     return FOGStrategicOutcomeScope::ResolveArray(Text,C,Out,Error);
 }
+TSharedPtr<FJsonObject> PhaseSourceProjection(const FOGWorldStrategicEventPhase& Phase,const FOGStrategicRuleContext& C)
+{
+    auto Source=MakeShared<FJsonObject>(); Source->SetStringField(TEXT("phase_id"),Phase.PhaseId.ToString());
+    Source->SetStringField(TEXT("summary"),Phase.Summary.ToString()); Source->SetStringField(TEXT("actor_id"),C.ActorId.ToString());
+    Source->SetStringField(TEXT("subject_id"),C.SubjectId.ToString()); Source->SetStringField(TEXT("target_id"),C.TargetId.ToString());
+    Source->SetStringField(TEXT("location_id"),C.LocationId.ToString()); Source->SetObjectField(TEXT("world_state_inputs"),C.Evidence?C.Evidence:MakeShared<FJsonObject>());
+    return Source;
+}
 bool PhaseConsequences(IOGWorldStore& Store,const FOGWorldStrategicEventPhase& Phase,
-    const FOGStrategicRuleContext& C,int64 LockedAt,const TSharedPtr<FJsonObject>& Provenance,FString& Error)
+    const FOGStrategicRuleContext& C,const FOGEntityId& Instance,int64 LockedAt,const TSharedPtr<FJsonObject>& Provenance,FString& Error)
 {
     TSet<FOGEntityId> Affected;
     if (Phase.RequestedIrreversibleLossBps>0 || Phase.bProtectedCatastrophicCollapse) Affected.Add(C.ActorId);
@@ -131,6 +142,18 @@ bool PhaseConsequences(IOGWorldStore& Store,const FOGWorldStrategicEventPhase& P
         Row->SetBoolField(TEXT("causally_locked"),LockedAt>=0 && Found && LockedAt<=Boundary.LastActiveWorldTick);
         Rows.Add(MakeShared<FJsonValueObject>(Row));
     }
+    auto Source=PhaseSourceProjection(Phase,C);
+    for (const auto& Effect:Phase.Effects)
+        if (ReceiptEffects(Effect.Kind))
+        {
+            TArray<TSharedPtr<FJsonValue>> Values,Combined;
+            if (!EffectRows(Effect,C,Values,Error)) return false;
+            const TArray<TSharedPtr<FJsonValue>>* Previous=nullptr;
+            if (Source->TryGetArrayField(ReceiptField(Effect.Kind),Previous)) Combined=*Previous;
+            Combined.Append(Values); Source->SetArrayField(ReceiptField(Effect.Kind),Combined);
+        }
+    if (!FOGStrategicOutcomeScope::CollectEffectConsequences(Store,Phase.Effects,C,Instance,Source,
+        Phase.RequestedIrreversibleLossBps,Phase.MaximumOfflineLossBps,Phase.bProtectedCatastrophicCollapse,Rows,Error,C.PackageHost)) return false;
     Provenance->SetArrayField(TEXT("consequence_scopes"),Rows);
     return true;
 }
@@ -184,7 +207,7 @@ bool SchedulePhase(IOGWorldStore& Store,const FOGEntityId& Instance,const TShare
     Provenance->SetObjectField(TEXT("package_versions"),*Versions);
     Provenance->SetObjectField(TEXT("source_provenance"),*Sources);
     if (LockedAt>=0) SetInteger(Provenance,TEXT("causally_locked_at_world_tick"),LockedAt);
-    if (!PhaseConsequences(Store,Phase,C,Locked?LockedAt:-1,Provenance,Error)) return false;
+    if (!PhaseConsequences(Store,Phase,C,Instance,Locked?LockedAt:-1,Provenance,Error)) return false;
     S.ProvenanceJson=Write(Provenance);
     FOGWorldDirectorScheduleRecord Scheduled;
     if (!Sink(S,Scheduled,Error)) return false;
@@ -217,7 +240,8 @@ bool UOGWorldStrategicEventDefinition::ValidateDefinition_Implementation(FString
         Names.Add(Phase.PhaseId);
         for (const auto& Effect:Phase.Effects)
         {
-            const TSet<FName> Allowed={TEXT("resource_transfer"),TEXT("territorial_outcomes"),TEXT("facility_outcomes"),TEXT("geography_outcomes"),TEXT("core_outcome"),TEXT("project"),TEXT("project_interrupt"),TEXT("military_operation"),TEXT("shipment"),TEXT("dispatch"),TEXT("faction_relation"),TEXT("knowledge"),TEXT("world_state")};
+            const TSet<FName> Allowed={TEXT("resource_transfer"),TEXT("territorial_outcomes"),TEXT("facility_outcomes"),TEXT("geography_outcomes"),TEXT("core_outcome"),TEXT("project"),TEXT("project_interrupt"),TEXT("military_operation"),TEXT("shipment"),TEXT("dispatch"),TEXT("faction_relation"),TEXT("knowledge"),TEXT("world_state"),
+                TEXT("individual_origin"),TEXT("individual_origins"),TEXT("individual_rule"),TEXT("relationship_rule"),TEXT("individual_autonomy"),TEXT("knowledge_observe"),TEXT("knowledge_profile"),TEXT("knowledge_communicate"),TEXT("memory_operation")};
             TSharedPtr<FJsonObject> Payload;
             if (!Allowed.Contains(Effect.Kind) || !Read(Effect.PayloadJson,Payload,Error))
             { if (Error.IsEmpty()) Error=TEXT("World event effect has no canonical gameplay executor."); return false; }
@@ -346,7 +370,7 @@ bool FOGWorldDirectorService::DiscoverStrategicEvents(int64 Tick,FOGOptionalPack
                     if (D->Phases[0].DelayWorldTicks==0) SetInteger(Provenance,TEXT("causally_locked_at_world_tick"),Tick);
                 }
             }
-            if (D->Phases[0].DelayWorldTicks==0 && !PhaseConsequences(Store,D->Phases[0],C,LockedAt,Provenance,Error)) return false;
+            if (D->Phases[0].DelayWorldTicks==0 && !PhaseConsequences(Store,D->Phases[0],C,InstanceId,LockedAt,Provenance,Error)) return false;
             S.ProvenanceJson=Write(Provenance);
             FOGWorldDirectorScheduleRecord Schedule;
             if (!Sink(S,Schedule,Error)) return false;
@@ -389,7 +413,7 @@ bool FOGWorldDirectorService::DescribeStrategicEventConsequences(const FOGEntity
         if (!Locked || CauseContext.Evidence->Values.IsEmpty()) LockedAt=-1;
         else Out->SetObjectField(TEXT("causal_evidence"),CauseContext.Evidence);
     }
-    return PhaseConsequences(Store,Phase,C,LockedAt,Out,Error);
+    return PhaseConsequences(Store,Phase,C,InstanceId,LockedAt,Out,Error);
 }
 
 bool FOGWorldDirectorService::AdvanceStrategicEvent(const FOGEntityId& InstanceId,int64 Tick,bool bOffline,
@@ -435,7 +459,7 @@ bool FOGWorldDirectorService::AdvanceStrategicEvent(const FOGEntityId& InstanceI
         FOGWorldEvent Event; Event.EventId=Stable(InstanceId.ToString()+TEXT(":phase:")+LexToString(Index)+TEXT(":attempt:")+LexToString(Attempt));
         Event.EventType=TEXT("world.strategic_resolved"); Event.WorldTick=Tick; Event.PrimaryEntity=InstanceId;
         Event.RelatedEntities={C.ActorId,C.SubjectId}; Event.bChronicleEligible=true;
-        auto Payload=MakeShared<FJsonObject>(); Payload->SetStringField(TEXT("phase_id"),Phase.PhaseId.ToString());
+        auto Payload=PhaseSourceProjection(Phase,C); Payload->SetStringField(TEXT("phase_id"),Phase.PhaseId.ToString());
         Payload->SetStringField(TEXT("summary"),Phase.Summary.ToString()); Payload->SetBoolField(TEXT("eligible"),Eligible); Payload->SetBoolField(TEXT("offline"),bOffline);
         Payload->SetObjectField(TEXT("world_state_inputs"),C.Evidence); Payload->SetObjectField(TEXT("definition_provenance"),State->GetObjectField(TEXT("provenance")));
         SetInteger(Payload,TEXT("attempt_ordinal"),Attempt);
@@ -455,8 +479,8 @@ bool FOGWorldDirectorService::AdvanceStrategicEvent(const FOGEntityId& InstanceI
                 if (!EffectRows(Effect,C,Resolved,Error)) return false;
                 const TArray<TSharedPtr<FJsonValue>>* Existing=nullptr;
                 TArray<TSharedPtr<FJsonValue>> Combined;
-                if (Payload->TryGetArrayField(Effect.Kind.ToString(),Existing)) Combined=*Existing;
-                Combined.Append(Resolved); Payload->SetArrayField(Effect.Kind.ToString(),Combined);
+                if (Payload->TryGetArrayField(ReceiptField(Effect.Kind),Existing)) Combined=*Existing;
+                Combined.Append(Resolved); Payload->SetArrayField(ReceiptField(Effect.Kind),Combined);
             }
         }
         Event.PayloadJson=Write(Payload);
@@ -479,7 +503,7 @@ bool FOGWorldDirectorService::AdvanceStrategicEvent(const FOGEntityId& InstanceI
             PhaseTransactionOpen=false;
             // The producer and every partial effect were rolled back together.
             // This distinct receipt can never authorize unapplied consequences.
-            for (const auto& Effect:Phase.Effects) if (ReceiptEffects(Effect.Kind)) Payload->RemoveField(Effect.Kind.ToString());
+            for (const auto& Effect:Phase.Effects) if (ReceiptEffects(Effect.Kind)) Payload->RemoveField(ReceiptField(Effect.Kind));
             const bool Retry=Phase.bWaitForEffects;
             Event.EventType=Retry?TEXT("world.strategic_blocked"):TEXT("world.strategic_failed");
             if (FailureReason.IsEmpty()) FailureReason=TEXT("The phase's actual gameplay prerequisites could not be fulfilled.");

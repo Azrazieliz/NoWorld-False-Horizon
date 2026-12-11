@@ -24,6 +24,10 @@ const TCHAR* GetMemoryAction(const FString& Kind)
     case static_cast<int32>(EOGNarrativeCommand::CompleteQuest): return TEXT("Quest completed");
     case static_cast<int32>(EOGNarrativeCommand::StartDialogue): return TEXT("Conversation started");
     case static_cast<int32>(EOGNarrativeCommand::ChooseDialogue): return TEXT("Dialogue choice made");
+    case static_cast<int32>(EOGNarrativeCommand::ResolveQuestOutcome): return TEXT("Quest outcome resolved");
+    case static_cast<int32>(EOGNarrativeCommand::AbandonQuest): return TEXT("Quest abandoned");
+    case static_cast<int32>(EOGNarrativeCommand::ResolveDialogueDecision): return TEXT("Participant decision resolved");
+    case static_cast<int32>(EOGNarrativeCommand::InterruptDialogue): return TEXT("Conversation interrupted");
     default: return nullptr;
     }
 }
@@ -94,9 +98,13 @@ bool UOGNarrativeSessionSubsystem::ReadMemoryPage(const FOGWorldEventCursor& Bef
                 Entry.Summary += FString(TEXT(" / ")) + DisplayName;
 
             FString ChoiceText;
-            if (Kind == LexToString(static_cast<int32>(EOGNarrativeCommand::ChooseDialogue)) &&
+            if ((Kind == LexToString(static_cast<int32>(EOGNarrativeCommand::ChooseDialogue)) ||
+                Kind==LexToString(static_cast<int32>(EOGNarrativeCommand::ResolveDialogueDecision))) &&
                 Receipt->TryGetStringField(TEXT("choice_text"), ChoiceText) && !ChoiceText.IsEmpty())
                 Entry.Summary += FString(TEXT(" / ")) + ChoiceText;
+            FString OutcomeSummary;
+            if (Receipt->TryGetStringField(TEXT("outcome_summary"),OutcomeSummary) && !OutcomeSummary.IsEmpty())
+                Entry.Summary+=FString(TEXT(" / "))+OutcomeSummary;
 
             const FArray* BranchChanges = nullptr;
             if (Receipt->TryGetArrayField(TEXT("branch_changes"), BranchChanges) &&

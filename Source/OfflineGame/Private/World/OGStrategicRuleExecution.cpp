@@ -8,11 +8,14 @@
 #include "World/OGFixedDayCalendarDefinition.h"
 #include "World/OGTerritoryControlService.h"
 #include "World/OGProjectService.h"
+#include "World/OGSharedWorldStateService.h"
+#include "World/OGCharacterWorldStateService.h"
 
 namespace
 {
 IOGWorldStore* ScopedStrategicStore=nullptr;
 FOGOptionalPackageHost* ScopedStrategicHost=nullptr;
+bool bScopedStrategicOffline=false;
 bool ParseRule(const FString& Json,TSharedPtr<FJsonObject>& Out,FString& Error)
 {
     if (!UOGDefinitionLibrary::ValidateUnambiguousJson(Json,Error)) return false;
@@ -111,7 +114,7 @@ bool ValidateNode(const TSharedPtr<FJsonObject>& P,FString& Error)
     }
     FString Source,Op;
     if (!P->TryGetStringField(TEXT("source"),Source)) { Error=TEXT("Predicate source must be named."); return false; }
-    const TSet<FString> Sources={TEXT("fact"),TEXT("resource"),TEXT("control"),TEXT("entity"),TEXT("capability"),TEXT("rank"),TEXT("presence"),TEXT("tick"),TEXT("core"),TEXT("concept"),TEXT("project"),TEXT("knowledge"),TEXT("receipt"),TEXT("facility")};
+    const TSet<FString> Sources={TEXT("fact"),TEXT("resource"),TEXT("control"),TEXT("entity"),TEXT("capability"),TEXT("rank"),TEXT("presence"),TEXT("tick"),TEXT("core"),TEXT("concept"),TEXT("project"),TEXT("knowledge"),TEXT("receipt"),TEXT("facility"),TEXT("individual"),TEXT("relationship"),TEXT("memory"),TEXT("language")};
     if (!Sources.Contains(Source)) { Error=TEXT("Strategic predicate uses an unsupported canonical source."); return false; }
     if (Source==TEXT("control") || Source==TEXT("presence") || Source==TEXT("facility")) return true;
     if (!P->TryGetStringField(TEXT("op"),Op) || (Op!=TEXT("eq") && Op!=TEXT("ne") && Op!=TEXT("gt") && Op!=TEXT("gte") && Op!=TEXT("lt") && Op!=TEXT("lte") && Op!=TEXT("exists") && Op!=TEXT("contains")))
@@ -132,11 +135,16 @@ FOGEntityId FOGStrategicRuleExecution::ResolveEntity(const FString& Binding,cons
     if (const auto* Id=C.Bindings.Find(FName(*Binding))) return *Id;
     FGuid G; return FGuid::Parse(Binding,G)?FOGEntityId(G):FOGEntityId();
 }
-FOGStrategicDefinitionScope::FOGStrategicDefinitionScope(IOGWorldStore& Store,FOGOptionalPackageHost* Host)
-    :PreviousStore(ScopedStrategicStore),PreviousHost(ScopedStrategicHost)
-{ ScopedStrategicStore=&Store; ScopedStrategicHost=Host; }
+FOGStrategicDefinitionScope::FOGStrategicDefinitionScope(IOGWorldStore& Store,FOGOptionalPackageHost* Host,TOptional<bool> bOffline)
+    :PreviousStore(ScopedStrategicStore),PreviousHost(ScopedStrategicHost),bPreviousOffline(bScopedStrategicOffline)
+{
+    bScopedStrategicOffline=bOffline.IsSet()?bOffline.GetValue():(PreviousStore==&Store && bPreviousOffline);
+    ScopedStrategicStore=&Store; ScopedStrategicHost=Host;
+}
 FOGStrategicDefinitionScope::~FOGStrategicDefinitionScope()
-{ ScopedStrategicStore=PreviousStore; ScopedStrategicHost=PreviousHost; }
+{ ScopedStrategicStore=PreviousStore; ScopedStrategicHost=PreviousHost; bScopedStrategicOffline=bPreviousOffline; }
+bool FOGStrategicRuleExecution::IsOfflineResolution(const IOGWorldStore& Store)
+{ return ScopedStrategicStore==&Store && bScopedStrategicOffline; }
 bool FOGStrategicRuleExecution::ValidatePredicate(const FString& Json,FString& Error)
 { Error.Reset(); TSharedPtr<FJsonObject> P; return ParseRule(Json,P,Error) && ValidateNode(P,Error); }
 bool FOGStrategicRuleExecution::Evaluate(IOGWorldStore& Store,const FString& Json,
@@ -293,12 +301,60 @@ bool FOGStrategicRuleExecution::Evaluate(IOGWorldStore& Store,const TSharedPtr<F
         FString Subject; P->TryGetStringField(TEXT("subject"),Subject);
         bool Found=false; FOGKnowledgeFactRecord Fact;
         if (!Store.TryReadKnowledgeFact(Entity,FName(*Id),ResolveEntity(Subject.IsEmpty()?TEXT("target"):Subject,C),Found,Fact,Error)) return false;
-        if (Found && Fact.UpdatedWorldTick<=C.WorldTick)
+        bool Visible=false;
+        if (Found && !FOGSharedWorldStateService(Store).VerifyKnowledgeEvidence(Fact,C.WorldTick,Visible,Error)) return false;
+        if (Visible)
         {
             if (Field==TEXT("confidence")) Actual=Exact(Fact.ConfidenceBps);
             else if (Field==TEXT("belief")) Actual=MakeShared<FJsonValueString>(Fact.BeliefState.ToString());
             else { TSharedPtr<FJsonObject> Object; if (!ParseRule(Fact.ValueJson,Object,Error)) return false; Actual=AtPath(Object,Path); }
         }
+    }
+    else if (Source==TEXT("individual"))
+    {
+        TSharedPtr<FJsonObject> Facts;
+        if (!FOGCharacterWorldStateService(Store).BuildIndividualFacts(Entity,C.WorldTick,Facts,Error)) return false;
+        Actual=AtPath(Facts,Path);
+    }
+    else if (Source==TEXT("relationship"))
+    {
+        FString Other; if (!P->TryGetStringField(TEXT("subject"),Other)) P->TryGetStringField(TEXT("other"),Other);
+        bool Symmetric=false,Found=false;
+        P->TryGetBoolField(TEXT("symmetric"),Symmetric);
+        FString State;
+        if (!FOGCharacterWorldStateService(Store).ReadRelationship(Entity,ResolveEntity(Other.IsEmpty()?TEXT("target"):Other,C),
+            FOGContentId(Id),Symmetric,C.WorldTick,Found,State,Error)) return false;
+        if (Found) { TSharedPtr<FJsonObject> Relationship; if (!ParseRule(State,Relationship,Error)) return false; Actual=AtPath(Relationship,Path); }
+    }
+    else if (Source==TEXT("language"))
+    {
+        TArray<FOGEntityLanguageRecord> Languages; if (!Store.ListEntityLanguages(Entity,Languages,Error)) return false;
+        for (const auto& Language:Languages)
+        {
+            if (Language.LanguageId!=FOGContentId(Id) || !Language.bHasObservedWorldTick || Language.ObservedWorldTick>C.WorldTick) continue;
+            if (Field==TEXT("spoken")) Actual=Exact(Language.SpokenProficiencyBps);
+            else if (Field==TEXT("written")) Actual=Exact(Language.WrittenProficiencyBps);
+            else Actual=MakeShared<FJsonValueString>(Language.LanguageId.ToString());
+            break;
+        }
+    }
+    else if (Source==TEXT("memory"))
+    {
+        TArray<FOGSemanticMemoryRecord> Memories;
+        if (!FOGCharacterWorldStateService::ReadAccessibleMemories(Store,Entity,C.WorldTick,Memories,Error)) return false;
+        FString Subject; P->TryGetStringField(TEXT("subject"),Subject);
+        const auto MemorySubject=ResolveEntity(Subject,C);
+        TArray<TSharedPtr<FJsonValue>> Values;
+        for (const auto& Memory:Memories)
+        {
+            if ((!Id.IsEmpty() && Memory.MemoryTypeId!=FOGContentId(Id)) ||
+                (!Subject.IsEmpty() && Memory.SubjectEntityId!=MemorySubject)) continue;
+            TSharedPtr<FJsonObject> State; if (!ParseRule(Memory.StateJson,State,Error)) return false;
+            if (Field==TEXT("salience")) Values.Add(Exact(Memory.SalienceBps));
+            else if (auto Value=AtPath(State,Path)) Values.Add(Value);
+        }
+        if (Field==TEXT("count")) Actual=Exact(Values.Num());
+        else if (!Values.IsEmpty()) Actual=MakeShared<FJsonValueArray>(Values);
     }
     else if (Source==TEXT("receipt"))
     {

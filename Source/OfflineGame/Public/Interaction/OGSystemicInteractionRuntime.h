@@ -183,7 +183,8 @@ public:
     bool SetOptionalPackageHost(FOGOptionalPackageHost* Host, FString& Error)
     {
         if (bActive) { Error = TEXT("Exit interaction before replacing its optional package host."); return false; }
-        return OptionalAssets.SetContainerHost(Host, Error);
+        if (!OptionalAssets.SetContainerHost(Host, Error)) return false;
+        BoundPackageHost=Host; return true;
     }
     bool Enter(const FOGInteractionEntry&, const FOGInteractionActionGraph&, int64 WorldTick, FString&);
     bool SelectAction(FName NodeId, FString&);
@@ -233,6 +234,7 @@ private:
     FOGEntityId SessionId;
     FOGFoundationCharacterRuntime Characters;
     FOGOptionalAssetRuntime OptionalAssets;
+    FOGOptionalPackageHost* BoundPackageHost=nullptr;
     TMap<FString, TWeakObjectPtr<UObject>> SessionAssets;
     FOGInteractionEntry Entry;
     FOGInteractionActionGraph Graph;

@@ -107,6 +107,10 @@ struct OFFLINEGAME_API FOGDomainOperationRule
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> Powers;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 LocalCooldownTicks=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAutonomous=false;
+    /** Optional canonical target search (for example a completed exceptional
+     * reconstitution Project). Eligibility is checked against each real entity. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName AutonomousTargetEntityKind;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString AutonomousTargetEligibilityJson;
 };
 
 UCLASS(BlueprintType)

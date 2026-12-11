@@ -6,12 +6,61 @@
 #include "Narrative/OGNarrativeKnowledge.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "World/OGStrategicRuleExecution.h"
+#include "World/OGStrategicOutcomeScope.h"
+#include "World/OGSovereigntyService.h"
+#include "World/OGTerritoryControlService.h"
+#include "World/OGCharacterWorldStateService.h"
+#include "Runtime/OGCanonicalClockRuntime.h"
+#include "Runtime/OGReportService.h"
 
 namespace
 {
 using namespace OGNarrative;
 const TCHAR* StateSchema = TEXT("noworld.narrative_state.v1");
 using FLocks = TMap<FOGContentId,FOGContentId>;
+bool QuestCommand(EOGNarrativeCommand Kind)
+{ return Kind==EOGNarrativeCommand::AcceptQuest || Kind==EOGNarrativeCommand::AdvanceQuest || Kind==EOGNarrativeCommand::CompleteQuest || Kind==EOGNarrativeCommand::ResolveQuestOutcome || Kind==EOGNarrativeCommand::AbandonQuest; }
+bool ChoiceCommand(EOGNarrativeCommand Kind)
+{ return Kind==EOGNarrativeCommand::ChooseDialogue || Kind==EOGNarrativeCommand::ResolveDialogueDecision || Kind==EOGNarrativeCommand::ResolveQuestOutcome; }
+FOGStrategicRuleContext NarrativeRuleContext(const FOGNarrativeContext& C,int64 Tick,const FObject& Facts={})
+{
+    FOGStrategicRuleContext Context; Context.ActorId=C.InteractorEntityId.IsValid()?C.InteractorEntityId:C.RulerId;
+    Context.SubjectId=C.SubjectId; Context.TargetId=C.RulerId; Context.LocationId=C.LocationId; Context.WorldTick=Tick;
+    Context.Bindings.Add(TEXT("ruler"),C.RulerId); Context.Bindings.Add(TEXT("interactor"),Context.ActorId);
+    Context.Facts=Facts?Facts:MakeShared<FJsonObject>(); Context.Evidence=MakeShared<FJsonObject>(); return Context;
+}
+bool NarrativePredicate(IOGWorldStore& Store,const FString& Predicate,const FOGNarrativeContext& C,int64 Tick,
+    const FObject& Facts,bool& Satisfied,FString& Stamp,FString& Error,bool SubjectDecides=false)
+{
+    Satisfied=true; if (Predicate.IsEmpty()) return true;
+    auto Context=NarrativeRuleContext(C,Tick,Facts); if (SubjectDecides) Context.ActorId=C.SubjectId;
+    if (!FOGStrategicRuleExecution::Evaluate(Store,Predicate,Context,Satisfied,Error)) return false;
+    Part(Stamp,Predicate); Part(Stamp,LexToString(Satisfied)); Part(Stamp,Write(Context.Evidence)); return true;
+}
+FObject QuestFacts(const FOGNarrativeQuestDefinition& Q,const FOGNarrativeQuestState& State,int64 Tick)
+{
+    auto Facts=MakeShared<FJsonObject>(),Quest=MakeShared<FJsonObject>(),Counts=MakeShared<FJsonObject>(),Completed=MakeShared<FJsonObject>();
+    for (const auto& Objective:Q.Objectives)
+    {
+        const int32 Count=State.CreditedEvents.FindRef(Objective.ObjectiveId).Num();
+        Counts->SetNumberField(Objective.ObjectiveId.ToString(),Count);
+        Completed->SetBoolField(Objective.ObjectiveId.ToString(),Count>=Objective.RequiredCount);
+    }
+    Quest->SetObjectField(TEXT("objective_counts"),Counts); Quest->SetObjectField(TEXT("objectives_completed"),Completed);
+    Quest->SetStringField(TEXT("started_world_tick_exact"),LexToString(State.StartedWorldTick));
+    const bool Deadline=Q.DeadlineWorldTicks>0 && State.bExists && Q.DeadlineWorldTicks<=MAX_int64-State.StartedWorldTick && Tick>=State.StartedWorldTick+Q.DeadlineWorldTicks;
+    Quest->SetBoolField(TEXT("deadline_passed"),Deadline); Facts->SetObjectField(TEXT("quest"),Quest); return Facts;
+}
+bool ObjectivePrerequisites(const FOGNarrativeQuestDefinition& Q,const FOGNarrativeObjective& Objective,const FOGNarrativeQuestState& State)
+{
+    for (const auto& Need:Objective.RequiredEarlierObjectives)
+    {
+        const auto* Required=Q.Objectives.FindByPredicate([&](const auto& O){return O.ObjectiveId==Need;});
+        if (!Required || State.CreditedEvents.FindRef(Need).Num()<Required->RequiredCount) return false;
+    }
+    return true;
+}
 
 FOGEntityId ProjectId(const FOGEntityId& Ruler, const TCHAR* Kind, const FOGContentId& Content,
     const FOGEntityId& Subject = FOGEntityId())
@@ -38,8 +87,16 @@ void StampProject(FString& Stamp, bool Found, const FOGProjectRecord& P)
 {
     Part(Stamp,LexToString(Found));
     if (Found)
+    {
+        // Scheduling metadata does not change the reviewed quest/dialogue state.
+        // In particular a prepared autonomous decision must retain its token
+        // while the same clock registers its consequence assessment.
+        FString Payload=P.PayloadJson; FObject State;
+        if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Payload),State) && State && State->HasField(TEXT("narrative_execution")))
+        { State->RemoveField(TEXT("narrative_execution")); Payload=Write(State); }
         for (const auto& S : {P.ProjectId.ToString(),P.OwnerEntityId.ToString(),P.LocationId.ToString(),P.ProjectTypeId.Value,
-            LexToString(static_cast<int32>(P.Status)),LexToString(P.StartWorldTick),LexToString(P.ResolveWorldTick),LexToString(P.ProgressBps),P.PayloadJson}) Part(Stamp,S);
+            LexToString(static_cast<int32>(P.Status)),LexToString(P.StartWorldTick),LexToString(P.ResolveWorldTick),LexToString(P.ProgressBps),Payload}) Part(Stamp,S);
+    }
 }
 bool Load(IOGWorldStore& Store, const FOGEntityId& Ruler, const TCHAR* Kind, const FOGContentId& Content,
     const FOGEntityId& Subject, bool& Found, FOGProjectRecord& P, FObject& Root, FString& Error)
@@ -208,7 +265,9 @@ bool VerifyQuestCreditReceipt(IOGWorldStore& Store,const FOGEntityId& Ruler,cons
     if (!Store.TryReadWorldEvent(CreditId,Found,Receipt,Error)) return false;
     FObject Evidence;
     FString Schema, Kind, Content, Subject, CreditHash, Hash, Token;
-    const auto ExpectedKind=State.bCompleted ? EOGNarrativeCommand::CompleteQuest : EOGNarrativeCommand::AdvanceQuest;
+    const auto ExpectedKind=State.bAbandoned ? EOGNarrativeCommand::AbandonQuest :
+        State.OutcomeId.IsValid() ? EOGNarrativeCommand::ResolveQuestOutcome :
+        State.bCompleted ? EOGNarrativeCommand::CompleteQuest : EOGNarrativeCommand::AdvanceQuest;
     if (!Found || Receipt.EventId!=CreditId || Receipt.EventType!=NarrativeReceiptType ||
         Receipt.PrimaryEntity!=Ruler || Receipt.WorldTick<P.StartWorldTick || Receipt.WorldTick>P.ResolveWorldTick ||
         (!State.bFailed && !State.bResolvedByWorld && Receipt.WorldTick!=P.ResolveWorldTick) ||
@@ -229,7 +288,8 @@ bool LoadQuest(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGContentI
     Out = FOGNarrativeQuestState(); FObject Root;
     if (!Load(Store,Ruler,TEXT("quest"),Id,FOGEntityId(),Out.bExists,P,Root,Error)) return false;
     if (!Out.bExists) return true;
-    if (!Fields(Root,{TEXT("schema"),TEXT("content_id"),TEXT("definition_hash"),TEXT("subject_id"),TEXT("completed"),TEXT("objectives"),TEXT("acceptance_baseline"),TEXT("acceptance_event_id"),TEXT("completion_event_id"),TEXT("quest_credit_event_id"),TEXT("closure_event_id")},TEXT("quest state"),Error) ||
+    if (!Fields(Root,{TEXT("schema"),TEXT("content_id"),TEXT("definition_hash"),TEXT("subject_id"),TEXT("completed"),TEXT("objectives"),TEXT("acceptance_baseline"),TEXT("acceptance_event_id"),TEXT("completion_event_id"),TEXT("quest_credit_event_id"),TEXT("closure_event_id"),
+        TEXT("outcome_id"),TEXT("outcome_state"),TEXT("outcome_event_id"),TEXT("narrative_execution")},TEXT("quest state"),Error) ||
         !SavedIdentity(Root,Id,Out.SubjectId,Definition,Error) || !Root->HasField(TEXT("completed")) ||
         !Boolean(Root,TEXT("completed"),Out.bCompleted,TEXT("quest state"),Error)) return Fail(Error,TEXT("quest state"),TEXT("invalid saved quest fields"));
     FString AcceptedBaselineHash;
@@ -286,7 +346,28 @@ bool LoadQuest(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGContentI
         return Fail(Error,TEXT("quest acceptance"),TEXT("same-tick exclusions differ from the committed acceptance baseline"));
     Out.bFailed = P.Status == EOGProjectStatus::Failed;
     Out.bResolvedByWorld = P.Status == EOGProjectStatus::Cancelled;
-    if (Out.bFailed || Out.bResolvedByWorld)
+    FString OutcomeId,OutcomeState;
+    Root->TryGetStringField(TEXT("outcome_id"),OutcomeId); Out.OutcomeId=FOGContentId(OutcomeId);
+    Root->TryGetStringField(TEXT("outcome_state"),OutcomeState); Out.OutcomeState=FName(*OutcomeState);
+    Out.bAbandoned=OutcomeState==TEXT("abandoned");
+    if (Root->HasField(TEXT("outcome_event_id")))
+    {
+        FString IdText; FOGEntityId IdValue; bool Found=false; FOGWorldEvent Receipt; FObject Proof;
+        FString Kind,Content,SavedOutcome,SavedStatus;
+        if (!Root->TryGetStringField(TEXT("outcome_event_id"),IdText) || !FGuid::Parse(IdText,IdValue.Value) || !IdValue.IsValid() ||
+            !Store.TryReadWorldEvent(IdValue,Found,Receipt,Error) || !Found || Receipt.EventType!=NarrativeReceiptType ||
+            Receipt.PrimaryEntity!=Ruler || Receipt.WorldTick!=P.ResolveWorldTick || !ReadObject(Receipt.PayloadJson,Proof,Error) ||
+            !Proof->TryGetStringField(TEXT("kind"),Kind) ||
+            (Kind!=LexToString(static_cast<int32>(EOGNarrativeCommand::ResolveQuestOutcome)) && Kind!=LexToString(static_cast<int32>(EOGNarrativeCommand::AbandonQuest))) ||
+            !Proof->TryGetStringField(TEXT("content_id"),Content) || Content!=Id.ToString() ||
+            !Proof->TryGetStringField(TEXT("quest_outcome_id"),SavedOutcome) || SavedOutcome!=OutcomeId ||
+            !Proof->TryGetStringField(TEXT("quest_outcome_state"),SavedStatus) || SavedStatus!=OutcomeState ||
+            (OutcomeState!=TEXT("completed") && OutcomeState!=TEXT("failed") && OutcomeState!=TEXT("resolved_by_world") && OutcomeState!=TEXT("abandoned")) ||
+            Out.bCompleted!=(OutcomeState==TEXT("completed")) ||
+            P.Status!=(OutcomeState==TEXT("completed")?EOGProjectStatus::Completed:OutcomeState==TEXT("failed")?EOGProjectStatus::Failed:EOGProjectStatus::Cancelled))
+            return Fail(Error,TEXT("quest outcome"),TEXT("saved terminal state lacks its actual applied outcome receipt"));
+    }
+    else if (Out.bFailed || Out.bResolvedByWorld)
     {
         if (Out.bCompleted)
             return Fail(Error,TEXT("quest state"),TEXT("player completion cannot also be a World closure"));
@@ -336,11 +417,12 @@ bool LoadDialogue(IOGWorldStore& Store, const FOGNarrativeContext& Context, cons
     if (!Context.SubjectId.IsValid()) return Fail(Error,TEXT("dialogue"),TEXT("canonical subject entity is required"));
     if (!Load(Store,Context.RulerId,TEXT("dialogue"),Id,Context.SubjectId,Out.bExists,P,Root,Error)) return false;
     if (!Out.bExists) return true;
-    if (!Fields(Root,{TEXT("schema"),TEXT("content_id"),TEXT("definition_hash"),TEXT("subject_id"),TEXT("node_id"),TEXT("completed"),TEXT("transition_event_id")},TEXT("dialogue state"),Error) ||
+    if (!Fields(Root,{TEXT("schema"),TEXT("content_id"),TEXT("definition_hash"),TEXT("subject_id"),TEXT("node_id"),TEXT("completed"),TEXT("transition_event_id"),TEXT("interrupted"),TEXT("narrative_execution")},TEXT("dialogue state"),Error) ||
         !SavedIdentity(Root,Id,Subject,Definition,Error) || Subject != Context.SubjectId || !Root->HasField(TEXT("completed")) ||
         !Boolean(Root,TEXT("completed"),Out.bCompleted,TEXT("dialogue state"),Error) ||
         !OGNarrative::Id(Root,TEXT("node_id"),Out.NodeId,TEXT("dialogue state"),Error)) return Fail(Error,TEXT("dialogue state"),TEXT("invalid saved dialogue fields"));
-    if (P.Status != (Out.bCompleted ? EOGProjectStatus::Completed : EOGProjectStatus::Active))
+    if (!Boolean(Root,TEXT("interrupted"),Out.bInterrupted,TEXT("dialogue state"),Error)) return false;
+    if (P.Status != (Out.bInterrupted ? EOGProjectStatus::Failed : Out.bCompleted ? EOGProjectStatus::Completed : EOGProjectStatus::Active))
         return Fail(Error,TEXT("dialogue state"),TEXT("saved completion/status mismatch"));
     if (Root->HasField(TEXT("transition_event_id")))
     {
@@ -354,17 +436,20 @@ bool LoadDialogue(IOGWorldStore& Store, const FOGNarrativeContext& Context, cons
         if (!Store.TryReadWorldEvent(TransitionId,Found,Receipt,Error)) return false;
         FObject Evidence;
         FString Schema, Kind, Content, Node, Hash, Token;
-        bool Terminal=false;
+        bool Terminal=false,Interrupted=false;
         const FString StartKind=LexToString(static_cast<int32>(EOGNarrativeCommand::StartDialogue));
         const FString ChoiceKind=LexToString(static_cast<int32>(EOGNarrativeCommand::ChooseDialogue));
         if (!Found || Receipt.EventId!=TransitionId || Receipt.EventType!=NarrativeReceiptType ||
             Receipt.PrimaryEntity!=Context.RulerId || !Receipt.RelatedEntities.Contains(Subject) ||
             Receipt.WorldTick!=P.ResolveWorldTick || !ReadObject(Receipt.PayloadJson,Evidence,Error) ||
             !Evidence->TryGetStringField(TEXT("schema"),Schema) || !IsNarrativeReceiptSchema(Schema) ||
-            !Evidence->TryGetStringField(TEXT("kind"),Kind) || (Kind!=StartKind && Kind!=ChoiceKind) ||
+            !Evidence->TryGetStringField(TEXT("kind"),Kind) || (Kind!=StartKind && Kind!=ChoiceKind &&
+                Kind!=LexToString(static_cast<int32>(EOGNarrativeCommand::ResolveDialogueDecision)) && Kind!=LexToString(static_cast<int32>(EOGNarrativeCommand::InterruptDialogue))) ||
             !Evidence->TryGetStringField(TEXT("content_id"),Content) || Content!=Id.ToString() ||
             !Evidence->TryGetStringField(TEXT("dialogue_result_node_id"),Node) || Node!=Out.NodeId.ToString() ||
             !Evidence->TryGetBoolField(TEXT("dialogue_result_terminal"),Terminal) || Terminal!=Out.bCompleted ||
+            (Evidence->HasField(TEXT("dialogue_interrupted")) && (!Evidence->TryGetBoolField(TEXT("dialogue_interrupted"),Interrupted) || Interrupted!=Out.bInterrupted)) ||
+            (Out.bInterrupted && Kind!=LexToString(static_cast<int32>(EOGNarrativeCommand::InterruptDialogue))) ||
             !Evidence->TryGetStringField(TEXT("command_hash"),Hash) || Hash.IsEmpty() ||
             !Evidence->TryGetStringField(TEXT("confirmation_token"),Token) || Token.IsEmpty())
             return Fail(Error,TEXT("dialogue state"),TEXT("saved dialogue does not match its committed transition"));
@@ -500,7 +585,7 @@ bool Presence(IOGWorldStore& Store, const FOGEntityId& Id, const FOGEntityId& Lo
     return true;
 }
 bool ContextCheck(IOGWorldStore& Store, const FOGNarrativeContext& C, bool Local, int64 Tick,
-    FString& Stamp, TArray<FString>& Missing, FString& Error)
+    FString& Stamp, TArray<FString>& Missing, FString& Error,bool RequireLiveInteractor=true)
 {
     FName Kind; FString State;
     if (!Entity(Store,C.RulerId,TEXT("Ruler"),Kind,State,Stamp,Missing,Error)) return false;
@@ -512,15 +597,24 @@ bool ContextCheck(IOGWorldStore& Store, const FOGNarrativeContext& C, bool Local
         if (RulerState->HasField(TEXT("diagnosticFixture"))) Missing.Add(TEXT("Diagnostic fixtures cannot own canonical narrative rewards or quests."));
     }
     const auto Interactor = C.InteractorEntityId.IsValid() ? C.InteractorEntityId : C.RulerId;
-    if (Interactor != C.RulerId)
+    if (Interactor != C.RulerId && RequireLiveInteractor)
     {
         bool Found = false; FOGCharacterManifestationRecord M;
         if (!Store.TryReadCharacterManifestation(Interactor,Found,M,Error)) return false;
         for (const auto& S : {Interactor.ToString(),LexToString(Found),M.OwningRulerId.ToString(),M.IdentityId.Value,M.ActiveVersionId.Value,M.LifecycleState.ToString()}) Part(Stamp,S);
-        if (!Found || M.ManifestationId != Interactor || M.OwningRulerId != C.RulerId || !M.IsLiveLifecycle() ||
-            M.AcquisitionWorldTick < 0 || M.AcquisitionWorldTick > Tick ||
-            M.IdentityId.Value.StartsWith(TEXT("diagnostic:")) || M.ActiveVersionId.Value.StartsWith(TEXT("diagnostic:")))
-            Missing.Add(TEXT("Interactor must be an active manifestation owned by this ruler."));
+        bool Commandable=false;
+        if (!FOGSovereigntyService(Store).CanCommandManifestation(C.RulerId,Interactor,Tick,NAME_None,Commandable,Error)) return false;
+        bool Individual=Commandable;
+        if (Found)
+            Individual&=M.ManifestationId==Interactor && M.IsLiveLifecycle() && M.AcquisitionWorldTick>=0 && M.AcquisitionWorldTick<=Tick &&
+                !M.IdentityId.Value.StartsWith(TEXT("diagnostic:")) && !M.ActiveVersionId.Value.StartsWith(TEXT("diagnostic:"));
+        else if (Commandable)
+        {
+            FOGWorldIndividualView View;
+            if (!FOGCharacterWorldStateService(Store).ReadIndividual(Interactor,Tick,View,Error)) return false;
+            Individual=View.bUniqueWorldIndividual && View.bAvailable; Part(Stamp,View.LifecycleJson);
+        }
+        if (!Individual) Missing.Add(TEXT("Interactor must be an available character under this Ruler's actual contract Authority."));
         if (!Entity(Store,Interactor,TEXT("Interactor"),Kind,State,Stamp,Missing,Error)) return false;
     }
     if (!Local) return true; // Journal reads/writes never manufacture observation.
@@ -534,7 +628,7 @@ bool ContextCheck(IOGWorldStore& Store, const FOGNarrativeContext& C, bool Local
     return Presence(Store,Interactor,C.LocationId,Tick,Stamp,Missing,Error);
 }
 bool SubjectCheck(IOGWorldStore& Store, const FOGNarrativeSubjectRule& Rule, const FOGNarrativeContext& C,
-    bool Local, int64 Tick, FString& Stamp, TArray<FString>& Missing, FString& Error)
+    bool Local, int64 Tick, FString& Stamp, TArray<FString>& Missing, FString& Error,bool CheckCurrentState=true)
 {
     if (Rule.ActorId.IsEmpty() && Rule.IdentityId.IsEmpty()) return true;
     FName Kind; FString Json;
@@ -551,6 +645,13 @@ bool SubjectCheck(IOGWorldStore& Store, const FOGNarrativeSubjectRule& Rule, con
         const auto* V = State->Values.Find(TEXT("narrative_actor_id"));
         if (!V || !V->IsValid() || (*V)->Type != EJson::String || !(*V)->TryGetString(Actor) ||
             !Actor.Equals(Rule.ActorId.Value,ESearchCase::CaseSensitive)) Missing.Add(TEXT("Subject's canonical actor identity does not match."));
+        if (CheckCurrentState && Kind==TEXT("npc"))
+        {
+            FOGWorldIndividualView View;
+            if (!FOGCharacterWorldStateService(Store).ReadIndividual(C.SubjectId,Tick,View,Error)) return false;
+            Part(Stamp,View.LifecycleJson);
+            if (!View.bAvailable) Missing.Add(TEXT("The actual resident is unavailable for this interaction."));
+        }
     }
     else
     {
@@ -558,10 +659,10 @@ bool SubjectCheck(IOGWorldStore& Store, const FOGNarrativeSubjectRule& Rule, con
         if (!Store.TryReadCharacterManifestation(C.SubjectId,Found,M,Error)) return false;
         for (const auto& S : {LexToString(Found),M.IdentityId.Value,M.ActiveVersionId.Value,M.LifecycleState.ToString(),M.OwningRulerId.ToString()}) Part(Stamp,S);
         if (!Found || M.ManifestationId != C.SubjectId || M.IdentityId != Rule.IdentityId ||
-            M.LifecycleState != Rule.LifecycleState || M.AcquisitionWorldTick < 0 || M.AcquisitionWorldTick > Tick)
+            (CheckCurrentState && M.LifecycleState != Rule.LifecycleState) || M.AcquisitionWorldTick < 0 || M.AcquisitionWorldTick > Tick)
             Missing.Add(TEXT("Subject's canonical identity, lifecycle or acquisition does not meet this scene's authored context."));
     }
-    for (const auto& Predicate : Rule.StateEquals)
+    if (CheckCurrentState) for (const auto& Predicate : Rule.StateEquals)
     {
         FString Actual; const auto* V = State->Values.Find(*Predicate.Key);
         if (!V || !V->IsValid() || (*V)->Type != EJson::String || !(*V)->TryGetString(Actual) ||
@@ -730,8 +831,11 @@ bool VerifyLanguageTeachingEvidence(IOGWorldStore& Store, const FOGEntityLanguag
 }
 
 bool Conditions(IOGWorldStore& Store, const FOGNarrativeConditions& C, const FOGNarrativeContext& Context,
-    const FLocks& Locks, int64 Tick, FString& Stamp, TArray<FString>& Missing, FString& Error)
+    const FLocks& Locks, int64 Tick, FString& Stamp, TArray<FString>& Missing, FString& Error,const FObject& Facts={})
 {
+    bool Canonical=true;
+    if (!NarrativePredicate(Store,C.PredicateJson,Context,Tick,Facts,Canonical,Stamp,Error)) return false;
+    if (!Canonical) Missing.Add(TEXT("The authored canonical circumstances are not satisfied."));
     if (!ReviewSubjectFacts(Store,Context,C.RequiredSubjectFacts,Tick,Stamp,&Missing,Error)) return false;
     if (!C.RequiredLanguages.IsEmpty())
     {
@@ -1151,7 +1255,8 @@ bool FindFirstQuestClosure(IOGWorldStore& Store, const FOGNarrativeEventRule& Ru
 }
 
 bool FOGNarrativeService::ReconcileQuestLifecycle(const FOGNarrativeQuestDefinition& Quest,
-    const FOGEntityId& Ruler, int64 Tick, FOGNarrativeQuestState& Out, bool& bMissed, FString& Error)
+    const FOGEntityId& Ruler, int64 Tick, FOGNarrativeQuestState& Out, bool& bMissed, FString& Error,
+    FOGCanonicalClockRuntime* Clock)
 {
     Error.Reset();
     bMissed = false;
@@ -1160,7 +1265,7 @@ bool FOGNarrativeService::ReconcileQuestLifecycle(const FOGNarrativeQuestDefinit
     FOGProjectRecord Project;
     FString Hash;
     if (!LoadQuest(Store, Ruler, Quest.QuestId, Out, Project, Hash, Error)) return false;
-    if ((Out.bFailed || Out.bResolvedByWorld) && Hash==DefinitionHash(Quest))
+    if ((Out.bFailed || Out.bResolvedByWorld) && !Out.OutcomeId.IsValid() && !Out.bAbandoned && Hash==DefinitionHash(Quest))
     {
         if (Out.bResolvedByWorld!=Quest.bWorldResolvesOnExpiration)
             return Fail(Error,TEXT("quest lifecycle"),TEXT("saved outcome does not match the installed closure rule"));
@@ -1213,7 +1318,7 @@ bool FOGNarrativeService::ReconcileQuestLifecycle(const FOGNarrativeQuestDefinit
     if (!FindFirstQuestClosure(Store, Quest.ExpirationEvent, Ruler, Subject, Project.StartWorldTick, Tick,
             Cause, Error)) return false;
     if (!Cause.EventId.IsValid()) return true;
-    if (Store.IsWriteTransactionActive())
+    if (Store.IsWriteTransactionActive() && (!Clock || !Clock->IsResolvingGameplayAction() || Clock->GetGameplayObservationTick()!=Tick))
     {
         // Do not publish a closure receipt from a UI rebuild during another command.
         Out.bResolvedByWorld=Quest.bWorldResolvesOnExpiration;
@@ -1299,10 +1404,12 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
 {
     Out = FOGNarrativePreview(); Error.Reset();
     const auto& C = Command.Context;
-    const bool IsQuest = Command.Kind == EOGNarrativeCommand::AcceptQuest || Command.Kind == EOGNarrativeCommand::AdvanceQuest || Command.Kind == EOGNarrativeCommand::CompleteQuest;
-    const bool IsDialogue = Command.Kind == EOGNarrativeCommand::StartDialogue || Command.Kind == EOGNarrativeCommand::ChooseDialogue;
+    const bool IsQuest = QuestCommand(Command.Kind);
+    const bool IsDialogue = Command.Kind == EOGNarrativeCommand::StartDialogue || Command.Kind == EOGNarrativeCommand::ChooseDialogue ||
+        Command.Kind==EOGNarrativeCommand::ResolveDialogueDecision || Command.Kind==EOGNarrativeCommand::InterruptDialogue;
+    const bool Closing = Command.Kind==EOGNarrativeCommand::ResolveQuestOutcome || Command.Kind==EOGNarrativeCommand::AbandonQuest || Command.Kind==EOGNarrativeCommand::InterruptDialogue;
     if (!Store.IsOpen() || !C.RulerId.IsValid() || !Command.ContentId.IsValid() || Tick < 0 || (!IsQuest && !IsDialogue) ||
-        (Command.Kind == EOGNarrativeCommand::ChooseDialogue ? !Command.ChoiceId.IsValid() : !Command.ChoiceId.IsEmpty()) ||
+        (ChoiceCommand(Command.Kind) ? !Command.ChoiceId.IsValid() : !Command.ChoiceId.IsEmpty()) ||
         (Command.Kind == EOGNarrativeCommand::AdvanceQuest ? Command.EvidenceEventIds.IsEmpty() : !Command.EvidenceEventIds.IsEmpty()) ||
         Command.EvidenceEventIds.Num() > 256) return Fail(Error,TEXT("command"),TEXT("invalid narrative command, IDs, evidence batch or tick"));
     TSet<FOGEntityId> EvidenceIds;
@@ -1322,10 +1429,10 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
     FOGNarrativeEffects NoEffects; const FOGNarrativeEffects* Effects = &NoEffects;
     const auto& SubjectRule = Q ? Q->Subject : D->Subject;
     const bool HasSubject = !SubjectRule.ActorId.IsEmpty() || !SubjectRule.IdentityId.IsEmpty();
-    const bool Local = IsDialogue || Command.Kind == EOGNarrativeCommand::AcceptQuest ||
+    const bool Local = (IsDialogue && !Closing) || Command.Kind == EOGNarrativeCommand::AcceptQuest ||
         (Command.Kind == EOGNarrativeCommand::CompleteQuest && HasSubject && !Q->bAllowRemoteCompletion);
-    if (!ContextCheck(Store,C,Local,Tick,Stamp,Out.MissingRequirements,Error) ||
-        !SubjectCheck(Store,SubjectRule,C,Local && HasSubject,Tick,Stamp,Out.MissingRequirements,Error)) return false;
+    if (!ContextCheck(Store,C,Local,Tick,Stamp,Out.MissingRequirements,Error,!Closing) ||
+        !SubjectCheck(Store,SubjectRule,C,Local && HasSubject,Tick,Stamp,Out.MissingRequirements,Error,!Closing)) return false;
 
     if (Q)
     {
@@ -1347,7 +1454,7 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
         if (Out.Quest.bFailed || Out.Quest.bResolvedByWorld)
             Out.MissingRequirements.Add(Out.Quest.bResolvedByWorld ?
                 TEXT("This situation has already been resolved in the World.") : TEXT("This quest has failed."));
-        else if (!Out.Quest.bCompleted && !Q->ExpirationEvent.EventType.IsNone())
+        else if (!Closing && !Out.Quest.bCompleted && !Q->ExpirationEvent.EventType.IsNone())
         {
             FOGWorldEvent Expiration;
             const FOGEntityId Subject = Out.Quest.bExists ? Out.Quest.SubjectId : C.SubjectId;
@@ -1388,18 +1495,39 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
                     for (const auto& O : Q->Objectives)
                     {
                         auto& Credits = Out.Quest.CreditedEvents.FindOrAdd(O.ObjectiveId);
-                        if (MatchesQuestObjectiveEvidence(E,O,C.RulerId,Out.Quest,Tick) &&
+                        if (!ObjectivePrerequisites(*Q,O,Out.Quest)) continue;
+                        auto Facts=QuestFacts(*Q,Out.Quest,Tick); FObject EventPayload;
+                        if (!ReadObject(E.PayloadJson,EventPayload,Error)) return false;
+                        Facts->SetObjectField(TEXT("event"),EventPayload); bool Eligible=true;
+                        if (!NarrativePredicate(Store,O.EligibilityJson,C,Tick,Facts,Eligible,Stamp,Error)) return false;
+                        if (Eligible && MatchesQuestObjectiveEvidence(E,O,C.RulerId,Out.Quest,Tick) &&
                             Credits.Num() < O.RequiredCount && !Credits.Contains(E.EventId)) { Credits.Add(E.EventId); ++Added; }
                     }
                 }
                 if (Added == 0) Out.MissingRequirements.Add(TEXT("No new canonical objective evidence matched this accepted quest."));
             }
+            else if (Command.Kind==EOGNarrativeCommand::AbandonQuest)
+            {
+                if (!Q->bAllowAbandon) Out.MissingRequirements.Add(TEXT("This authored quest does not permit abandonment."));
+                Effects=&Q->AbandonEffects; Out.Quest.bAbandoned=true; Out.Quest.bResolvedByWorld=true;
+                Out.Quest.OutcomeState=TEXT("abandoned");
+            }
             else
             {
+                const FOGNarrativeQuestOutcome* Selected=nullptr;
+                if (Command.Kind==EOGNarrativeCommand::ResolveQuestOutcome)
+                {
+                    Selected=Q->Outcomes.FindByPredicate([&](const auto& O){return O.OutcomeId==Command.ChoiceId;});
+                    if (!Selected) return Fail(Error,Q->QuestId.Value,TEXT("unknown authored quest outcome"));
+                    if (Command.ChoiceId==Q->DeadlineOutcomeId && (Q->DeadlineWorldTicks>MAX_int64-Out.Quest.StartedWorldTick ||
+                        Tick<Out.Quest.StartedWorldTick+Q->DeadlineWorldTicks))
+                        Out.MissingRequirements.Add(TEXT("This quest's authored deadline has not elapsed."));
+                }
                 for (const auto& O : Q->Objectives)
                 {
                     const auto* Credits = Out.Quest.CreditedEvents.Find(O.ObjectiveId);
-                    if (!Credits || Credits->Num() < O.RequiredCount) Out.MissingRequirements.Add(TEXT("Incomplete objective: ") + O.DisplayName);
+                    if (!O.bOptional && (!Selected || Selected->bRequireMandatoryObjectives) &&
+                        (!Credits || Credits->Num() < O.RequiredCount)) Out.MissingRequirements.Add(TEXT("Incomplete objective: ") + O.DisplayName);
                     if (!Credits) continue;
                     // Recovered project credit IDs are pointers, not authority to
                     // pay. Check the original predicate against retained events.
@@ -1414,8 +1542,13 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
                         StampEvent(Stamp,Event);
                     }
                 }
-                if (!Conditions(Store,Q->Conditions,C,Locks,Tick,Stamp,Out.MissingRequirements,Error)) return false;
-                Effects = &Q->CompletionEffects; Out.Quest.bCompleted = true;
+                if (!Conditions(Store,Selected?Selected->Conditions:Q->Conditions,C,Locks,Tick,Stamp,Out.MissingRequirements,Error,QuestFacts(*Q,Out.Quest,Tick))) return false;
+                Effects=Selected?&Selected->Effects:&Q->CompletionEffects;
+                Out.Quest.bCompleted=!Selected || Selected->Status==TEXT("completed");
+                Out.Quest.bFailed=Selected && Selected->Status==TEXT("failed");
+                Out.Quest.bResolvedByWorld=Selected && Selected->Status==TEXT("resolved_by_world");
+                if (Selected) { Out.Quest.OutcomeId=Selected->OutcomeId; Out.Quest.OutcomeState=Selected->Status; }
+                else Out.Quest.OutcomeState=TEXT("completed");
             }
         }
         Out.Quest.UpdatedWorldTick = Tick;
@@ -1427,7 +1560,8 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
         StampProject(Stamp,Out.Dialogue.bExists,Project);
         if (Out.Dialogue.bExists && SavedHash != Hash) return Fail(Error,D->DialogueId.Value,TEXT("authored dialogue changed after start; explicit save/content migration required"));
         if (Out.Dialogue.bExists && Tick < Out.Dialogue.UpdatedWorldTick) return Fail(Error,D->DialogueId.Value,TEXT("command precedes saved conversation history"));
-        if (!Conditions(Store,D->Conditions,C,Locks,Tick,Stamp,Out.MissingRequirements,Error)) return false;
+        if (!Closing && !Conditions(Store,D->Conditions,C,Locks,Tick,Stamp,Out.MissingRequirements,Error)) return false;
+        if (Out.Dialogue.bInterrupted) Out.MissingRequirements.Add(TEXT("This conversation has already been interrupted."));
         if (Command.Kind == EOGNarrativeCommand::StartDialogue)
         {
             if (Out.Dialogue.bExists) Out.MissingRequirements.Add(TEXT("This subject-bound conversation was already started and cannot restart."));
@@ -1439,6 +1573,15 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
                 Out.Dialogue.bCompleted = Entry->bTerminal;
             }
         }
+        else if (Command.Kind==EOGNarrativeCommand::InterruptDialogue)
+        {
+            bool Interrupted=false;
+            if (!Out.Dialogue.bExists || Out.Dialogue.bCompleted || D->InterruptedWhenJson.IsEmpty())
+                Out.MissingRequirements.Add(TEXT("No authored active conversation interruption applies."));
+            else if (!NarrativePredicate(Store,D->InterruptedWhenJson,C,Tick,{},Interrupted,Stamp,Error)) return false;
+            if (!Interrupted) Out.MissingRequirements.Add(TEXT("The conversation's actual interruption condition has not occurred."));
+            Effects=&D->InterruptionEffects; Out.Dialogue.bInterrupted=true;
+        }
         else
         {
             if (!Out.Dialogue.bExists || Out.Dialogue.bCompleted) Out.MissingRequirements.Add(TEXT("An active conversation at this subject is required."));
@@ -1448,6 +1591,16 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
             if (!Choice) Out.MissingRequirements.Add(TEXT("This authored choice is not available at the current node."));
             else
             {
+                if (Node->bSubjectDecides != (Command.Kind==EOGNarrativeCommand::ResolveDialogueDecision))
+                    Out.MissingRequirements.Add(TEXT("This narrative decision belongs to a different participant."));
+                if (Node->bSubjectDecides)
+                {
+                    if (Node->DecisionDelayWorldTicks>MAX_int64-Out.Dialogue.UpdatedWorldTick || Tick<Out.Dialogue.UpdatedWorldTick+Node->DecisionDelayWorldTicks)
+                        Out.MissingRequirements.Add(TEXT("The participant's authored decision time has not elapsed."));
+                    bool DecisionEligible=false;
+                    if (!NarrativePredicate(Store,Choice->AutonomousWhenJson,C,Tick,{},DecisionEligible,Stamp,Error,true)) return false;
+                    if (!DecisionEligible) Out.MissingRequirements.Add(TEXT("The participant's actual decision conditions do not select this choice."));
+                }
                 if (!Conditions(Store,Choice->Conditions,C,Locks,Tick,Stamp,Out.MissingRequirements,Error)) return false;
                 Effects = &Choice->Effects; Out.Dialogue.NodeId = Choice->NextNodeId;
                 const auto* Next = D->Nodes.FindByPredicate([&](const auto& N){return N.NodeId == Choice->NextNodeId;});
@@ -1464,8 +1617,10 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
 }
 
 bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNarrativeCommand& Command,
-    const FString& Token, const FOGEntityId& RequestId, int64 Tick, bool& Already, FString& Error)
+    const FString& Token, const FOGEntityId& RequestId, int64 Tick, bool& Already, FString& Error,
+    const FOGWorldStrategicEffectExecutor& Gameplay,FOGCanonicalClockRuntime* Clock,bool* GameplayBlocked)
 {
+    if (GameplayBlocked) *GameplayBlocked=false;
     Already = false; Error.Reset();
     if (!Store.IsOpen() || !RequestId.IsValid() || !Command.Context.RulerId.IsValid() || Token.IsEmpty() || Tick < 0)
         return Fail(Error,TEXT("narrative"),TEXT("reviewed request ID, confirmation token and valid ruler/tick required"));
@@ -1499,7 +1654,7 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
     if (!Quote.bCanApply || Quote.ConfirmationToken != Token)
         return Fail(Error,TEXT("narrative"),Quote.bCanApply ? TEXT("canonical state, resources or authored content changed; review again") : FString::Join(Quote.MissingRequirements,TEXT("\n")));
     const auto& C = Command.Context;
-    const bool IsQuest = Command.Kind == EOGNarrativeCommand::AcceptQuest || Command.Kind == EOGNarrativeCommand::AdvanceQuest || Command.Kind == EOGNarrativeCommand::CompleteQuest;
+    const bool IsQuest = QuestCommand(Command.Kind);
     const auto* Q = IsQuest ? Catalog.Quests.FindByPredicate([&](const auto& V){return V.QuestId == Command.ContentId;}) : nullptr;
     const auto* D = IsQuest ? nullptr : Catalog.Dialogues.FindByPredicate([&](const auto& V){return V.DialogueId == Command.ContentId;});
     if ((IsQuest && !Q) || (!IsQuest && !D)) return Fail(Error,TEXT("narrative"),TEXT("validated definition disappeared"));
@@ -1507,13 +1662,38 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
     const FOGNarrativeChoiceDefinition* AppliedChoice = nullptr;
     if (Command.Kind == EOGNarrativeCommand::AcceptQuest) Effects = &Q->AcceptEffects;
     else if (Command.Kind == EOGNarrativeCommand::CompleteQuest) Effects = &Q->CompletionEffects;
-    else if (Command.Kind == EOGNarrativeCommand::ChooseDialogue)
+    else if (Command.Kind==EOGNarrativeCommand::ResolveQuestOutcome)
+    {
+        const auto* Outcome=Q->Outcomes.FindByPredicate([&](const auto& O){return O.OutcomeId==Command.ChoiceId;});
+        if (!Outcome) return Fail(Error,TEXT("quest outcome"),TEXT("validated outcome disappeared")); Effects=&Outcome->Effects;
+    }
+    else if (Command.Kind==EOGNarrativeCommand::AbandonQuest) Effects=&Q->AbandonEffects;
+    else if (Command.Kind==EOGNarrativeCommand::InterruptDialogue) Effects=&D->InterruptionEffects;
+    else if (Command.Kind == EOGNarrativeCommand::ChooseDialogue || Command.Kind==EOGNarrativeCommand::ResolveDialogueDecision)
     {
         for (const auto& N : D->Nodes)
             for (const auto& Choice : N.Choices)
                 if (Choice.ChoiceId == Command.ChoiceId) AppliedChoice = &Choice;
         if (!AppliedChoice) return Fail(Error,TEXT("dialogue"),TEXT("validated choice disappeared"));
         Effects = &AppliedChoice->Effects;
+    }
+    if (!Effects->GameplayEffects.IsEmpty() && (!Gameplay || !Clock || !Clock->IsResolvingGameplayAction() || Clock->GetGameplayObservationTick()!=Tick))
+        return Fail(Error,TEXT("narrative effects"),TEXT("canonical gameplay effects require the exact owning World clock transaction"));
+    int64 ExecutionSequence=0; FOGProjectRecord PreviousProject; bool PreviousFound=false;
+    if (!Store.TryReadProject(ProjectId(C.RulerId,IsQuest?TEXT("quest"):TEXT("dialogue"),Command.ContentId,
+        IsQuest?FOGEntityId():C.SubjectId),PreviousFound,PreviousProject,Error)) return false;
+    if (PreviousFound)
+    {
+        FObject PreviousRoot; const FObject* PreviousExecution=nullptr;
+        if (!ReadObject(PreviousProject.PayloadJson,PreviousRoot,Error)) return false;
+        if (PreviousRoot->TryGetObjectField(TEXT("narrative_execution"),PreviousExecution))
+        {
+            FString Sequence;
+            if (!(*PreviousExecution)->TryGetStringField(TEXT("attempt_ordinal_exact"),Sequence) ||
+                !Decimal(Sequence,ExecutionSequence) || ExecutionSequence==MAX_int64)
+                return Fail(Error,TEXT("narrative execution"),TEXT("invalid retained command sequence"));
+            ++ExecutionSequence;
+        }
     }
     // Validate all quoted arithmetic before writing any balance; a late error
     // (including event receipt collision) rolls back every project and resource.
@@ -1540,17 +1720,37 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
         if (Accepted.IsValid()) Root->SetStringField(TEXT("acceptance_event_id"),Accepted.ToString());
         if (Command.Kind==EOGNarrativeCommand::CompleteQuest)
             Root->SetStringField(TEXT("completion_event_id"),RequestId.ToString());
-        if (Command.Kind==EOGNarrativeCommand::AdvanceQuest || Command.Kind==EOGNarrativeCommand::CompleteQuest)
+        if (Command.Kind==EOGNarrativeCommand::ResolveQuestOutcome || Command.Kind==EOGNarrativeCommand::AbandonQuest)
+        {
+            Root->SetStringField(TEXT("outcome_event_id"),RequestId.ToString()); Root->SetStringField(TEXT("outcome_id"),State.OutcomeId.ToString());
+            Root->SetStringField(TEXT("outcome_state"),State.OutcomeState.ToString());
+        }
+        if (Command.Kind==EOGNarrativeCommand::AdvanceQuest || Command.Kind==EOGNarrativeCommand::CompleteQuest ||
+            Command.Kind==EOGNarrativeCommand::ResolveQuestOutcome || Command.Kind==EOGNarrativeCommand::AbandonQuest)
             Root->SetStringField(TEXT("quest_credit_event_id"),RequestId.ToString());
         const int32 Progress = State.bCompleted ? 10000 : static_cast<int32>(Completed * 10000 / Required);
         if (!Save(Store,C,TEXT("quest"),Q->QuestId,FOGEntityId(),Root,Tick,State.bCompleted,Progress,Error)) return false;
+        if (State.bFailed || State.bResolvedByWorld)
+        {
+            bool Found=false; FOGProjectRecord Terminal;
+            if (!Store.TryReadProject(ProjectId(C.RulerId,TEXT("quest"),Q->QuestId),Found,Terminal,Error) || !Found) return false;
+            Terminal.Status=State.bFailed?EOGProjectStatus::Failed:EOGProjectStatus::Cancelled;
+            if (!Store.UpsertProject(Terminal,Terminal.StartWorldTick,Error)) return false;
+        }
     }
     else
     {
         auto Root = Base(D->DialogueId,C.SubjectId,DefinitionHash(*D),Quote.Dialogue.bCompleted);
         Root->SetStringField(TEXT("node_id"),Quote.Dialogue.NodeId.Value);
         Root->SetStringField(TEXT("transition_event_id"),RequestId.ToString());
+        if (Quote.Dialogue.bInterrupted) Root->SetBoolField(TEXT("interrupted"),true);
         if (!Save(Store,C,TEXT("dialogue"),D->DialogueId,C.SubjectId,Root,Tick,Quote.Dialogue.bCompleted,Quote.Dialogue.bCompleted ? 10000 : 0,Error)) return false;
+        if (Quote.Dialogue.bInterrupted)
+        {
+            bool Found=false; FOGProjectRecord Terminal;
+            if (!Store.TryReadProject(ProjectId(C.RulerId,TEXT("dialogue"),D->DialogueId,C.SubjectId),Found,Terminal,Error) || !Found) return false;
+            Terminal.Status=EOGProjectStatus::Failed; if (!Store.UpsertProject(Terminal,Terminal.StartWorldTick,Error)) return false;
+        }
     }
     FArray BranchChanges;
     if (!Effects->BranchLocks.IsEmpty())
@@ -1598,16 +1798,26 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
     Receipt->SetStringField(TEXT("command_hash"),CommandHash(Command)); Receipt->SetStringField(TEXT("confirmation_token"),Token);
     Receipt->SetStringField(TEXT("content_id"),Command.ContentId.Value); Receipt->SetStringField(TEXT("choice_id"),Command.ChoiceId.Value);
     Receipt->SetStringField(TEXT("kind"),LexToString(static_cast<int32>(Command.Kind)));
+    if (Command.Kind==EOGNarrativeCommand::ResolveQuestOutcome || Command.Kind==EOGNarrativeCommand::AbandonQuest)
+    {
+        Receipt->SetStringField(TEXT("quest_outcome_id"),Quote.Quest.OutcomeId.ToString());
+        Receipt->SetStringField(TEXT("quest_outcome_state"),Quote.Quest.OutcomeState.ToString());
+        if (Q && Command.Kind==EOGNarrativeCommand::ResolveQuestOutcome)
+            if (const auto* Outcome=Q->Outcomes.FindByPredicate([&](const auto& O){return O.OutcomeId==Command.ChoiceId;}))
+                Receipt->SetStringField(TEXT("outcome_summary"),Outcome->Summary);
+    }
     if (Command.Kind==EOGNarrativeCommand::CompleteQuest)
         Receipt->SetStringField(TEXT("completed_quest_subject_id"),Quote.Quest.SubjectId.ToString());
     if (D)
     {
         Receipt->SetStringField(TEXT("dialogue_result_node_id"),Quote.Dialogue.NodeId.ToString());
         Receipt->SetBoolField(TEXT("dialogue_result_terminal"),Quote.Dialogue.bCompleted);
+        Receipt->SetBoolField(TEXT("dialogue_interrupted"),Quote.Dialogue.bInterrupted);
     }
     if (Command.Kind==EOGNarrativeCommand::AcceptQuest)
         Receipt->SetStringField(TEXT("acceptance_baseline_hash"),AcceptanceBaselineFingerprint(Quote.Quest));
-    if (Command.Kind==EOGNarrativeCommand::AdvanceQuest || Command.Kind==EOGNarrativeCommand::CompleteQuest)
+    if (Command.Kind==EOGNarrativeCommand::AdvanceQuest || Command.Kind==EOGNarrativeCommand::CompleteQuest ||
+        Command.Kind==EOGNarrativeCommand::ResolveQuestOutcome || Command.Kind==EOGNarrativeCommand::AbandonQuest)
     {
         Receipt->SetStringField(TEXT("quest_credit_subject_id"),Quote.Quest.SubjectId.ToString());
         Receipt->SetStringField(TEXT("quest_credit_hash"),QuestCreditFingerprint(Quote.Quest));
@@ -1641,8 +1851,8 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
         WitnessedFacts.Add(MakeShared<FJsonValueObject>(Witnessed));
     }
     Receipt->SetArrayField(TEXT("witnessed_facts"),MoveTemp(WitnessedFacts));
-    const bool bRemoteTurnInAllowed = Q && Command.Kind == EOGNarrativeCommand::CompleteQuest &&
-        Q->bAllowRemoteCompletion;
+    const bool bRemoteTurnInAllowed = Q && ((Command.Kind == EOGNarrativeCommand::CompleteQuest &&
+        Q->bAllowRemoteCompletion) || Command.Kind==EOGNarrativeCommand::ResolveQuestOutcome || Command.Kind==EOGNarrativeCommand::AbandonQuest);
     const FOGEntityId Source = Q ? (bRemoteTurnInAllowed ? FOGEntityId() : Quote.Quest.SubjectId) : C.SubjectId;
     // Attest only discoveries and author-confirmed improvements that
     // actually commit. Repeats and weaker reports do not rewrite history.
@@ -1674,11 +1884,59 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
     }
     if (!BranchChanges.IsEmpty())
         Receipt->SetArrayField(TEXT("branch_changes"), MoveTemp(BranchChanges));
+    auto ExecutionContext=MakeShared<FJsonObject>();
+    ExecutionContext->SetStringField(TEXT("ruler_id"),C.RulerId.ToString());
+    ExecutionContext->SetStringField(TEXT("interactor_id"),C.InteractorEntityId.ToString());
+    ExecutionContext->SetStringField(TEXT("subject_id"),C.SubjectId.ToString());
+    ExecutionContext->SetStringField(TEXT("location_id"),C.LocationId.ToString());
+    Receipt->SetObjectField(TEXT("execution_context"),ExecutionContext);
+    Receipt->SetStringField(TEXT("definition_hash"),Q?DefinitionHash(*Q):DefinitionHash(*D));
+    auto EffectContext=NarrativeRuleContext(C,Tick,Q?QuestFacts(*Q,Quote.Quest,Tick):FObject());
+    if (Command.Kind==EOGNarrativeCommand::ResolveDialogueDecision) EffectContext.ActorId=C.SubjectId;
+    Receipt->SetStringField(TEXT("actor_id"),EffectContext.ActorId.ToString()); Receipt->SetStringField(TEXT("subject_id"),EffectContext.SubjectId.ToString());
+    Receipt->SetStringField(TEXT("target_id"),EffectContext.TargetId.ToString()); Receipt->SetStringField(TEXT("location_id"),EffectContext.LocationId.ToString());
+    if (C.LocationId.IsValid() && !FOGTerritoryControlService(Store).FindUniqueEffectiveTerritoryAtLocation(
+        C.LocationId,C.RulerId,Tick,EffectContext.TerritoryId,Error)) return false;
+    FArray AppliedEffects;
+    for (const auto& Effect:Effects->GameplayEffects)
+    {
+        FObject Payload;
+        if (!ReadObject(Effect.PayloadJson,Payload,Error)) return false;
+        auto EffectRow=MakeShared<FJsonObject>(); EffectRow->SetStringField(TEXT("kind"),Effect.Kind.ToString());
+        EffectRow->SetObjectField(TEXT("payload"),Payload); AppliedEffects.Add(MakeShared<FJsonValueObject>(EffectRow));
+        if (Effect.Kind==TEXT("territorial_outcomes") || Effect.Kind==TEXT("facility_outcomes") || Effect.Kind==TEXT("geography_outcomes") ||
+            Effect.Kind==TEXT("individual_origins") || Effect.Kind==TEXT("individual_origin"))
+        {
+            const FArray* Authored=nullptr; FArray Resolved,Combined,One;
+            const FString Field=Effect.Kind==TEXT("individual_origin")?FString(TEXT("individual_origins")):Effect.Kind.ToString();
+            if (Effect.Kind==TEXT("individual_origin")) { One.Add(MakeShared<FJsonValueObject>(Payload)); Authored=&One; }
+            else if (!Payload->TryGetArrayField(TEXT("outcomes"),Authored))
+                return Fail(Error,TEXT("narrative effects"),TEXT("receipt consequences require their authored outcome array"));
+            FString Text; FJsonSerializer::Serialize(*Authored,TJsonWriterFactory<>::Create(&Text));
+            if (!FOGStrategicOutcomeScope::ResolveArray(Text,EffectContext,Resolved,Error)) return false;
+            const FArray* Previous=nullptr;
+            if (Receipt->TryGetArrayField(Field,Previous)) Combined=*Previous;
+            Combined.Append(Resolved); Receipt->SetArrayField(Field,Combined);
+        }
+    }
+    Receipt->SetArrayField(TEXT("gameplay_effects"),AppliedEffects);
+    Receipt->SetBoolField(TEXT("effects_applied"),true);
     FOGWorldEvent Event; Event.EventId = RequestId; Event.EventType = NarrativeReceiptType; Event.PrimaryEntity = C.RulerId;
     if (C.SubjectId.IsValid()) Event.RelatedEntities.Add(C.SubjectId);
     if (C.InteractorEntityId.IsValid() && C.InteractorEntityId != C.RulerId) Event.RelatedEntities.AddUnique(C.InteractorEntityId);
     Event.WorldTick = Tick; Event.PayloadJson = Write(Receipt); Event.bChronicleEligible = true;
     if (!Store.AppendWorldEvent(Event,Error)) return false;
+    if (!Effects->GameplayEffects.IsEmpty())
+    {
+        bool Succeeded=false; FString Reason;
+        if (!Gameplay(Effects->GameplayEffects,EffectContext,RequestId,Succeeded,Reason,Error)) return false;
+        if (!Succeeded)
+        {
+            if (GameplayBlocked) *GameplayBlocked=true;
+            Error=Reason.IsEmpty()?TEXT("The authored narrative consequence could not occur in the canonical World state."):Reason;
+            return false;
+        }
+    }
     for (auto Teaching:Quote.LanguageTeaching)
     {
         FObject State;
@@ -1688,7 +1946,23 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
         if (!Store.UpsertEntityLanguage(Teaching,Error)) return false;
     }
     if (!RecordDiscoveries(Store,EffectiveDiscoveries,C.RulerId,Source,RequestId,Tick,Error) ||
-        !RecordWitnessedFacts(Store,C,ChangedWitnessedFacts,RequestId,Tick,Error)) return false;
+        !RecordWitnessedFacts(Store,C,ChangedWitnessedFacts,RequestId,Tick,Error) ||
+        !ConfigureLifecycle(Catalog,Command,RequestId,Tick,ExecutionSequence,Error)) return false;
+    if (Command.Kind==EOGNarrativeCommand::ResolveQuestOutcome || Command.Kind==EOGNarrativeCommand::AbandonQuest ||
+        Command.Kind==EOGNarrativeCommand::CompleteQuest || Command.Kind==EOGNarrativeCommand::ResolveDialogueDecision ||
+        Command.Kind==EOGNarrativeCommand::InterruptDialogue)
+    {
+        auto Report=MakeShared<FJsonObject>(); Report->SetStringField(TEXT("content_id"),Command.ContentId.ToString());
+        Report->SetStringField(TEXT("display_name"),Quote.DisplayName);
+        Report->SetStringField(TEXT("source_event_id"),RequestId.ToString());
+        Report->SetStringField(TEXT("outcome"),Q?Quote.Quest.OutcomeState.ToString():Quote.Dialogue.bInterrupted?TEXT("interrupted"):Quote.Dialogue.NodeId.ToString());
+        if (Q && Command.Kind==EOGNarrativeCommand::ResolveQuestOutcome)
+            if (const auto* Outcome=Q->Outcomes.FindByPredicate([&](const auto& O){return O.OutcomeId==Command.ChoiceId;}))
+                Report->SetStringField(TEXT("summary"),Outcome->Summary);
+        FOGEntityId ReportId;
+        if (!FOGReportService(Store).CreateReport(C.RulerId,RequestId,TEXT("narrative"),
+            Effects->bProtectedCatastrophicOutcome?FOGReportService::UrgentPriority:0,Tick,Write(Report),ReportId,Error)) return false;
+    }
     return Transaction.Commit();
 }
 
@@ -1758,7 +2032,7 @@ bool FOGNarrativeService::GetConversation(const FOGNarrativeCatalog& Catalog, co
     if (!ReviewDialogueVisibility(Store,*D,C,Tick,Out.State,N,Missing,Error)) return false;
     if (!Missing.IsEmpty()) return Fail(Error,TEXT("dialogue"),FString::Join(Missing,TEXT("\n")));
     Out.DisplayName = D->DisplayName; Out.Text = N->Text;
-    if (!Out.State.bExists || Out.State.bCompleted) return true; // Reading never starts or advances a scene.
+    if (!Out.State.bExists || Out.State.bCompleted || Out.State.bInterrupted || N->bSubjectDecides) return true;
     for (const auto& Choice : N->Choices)
     {
         FOGNarrativeCommand Command; Command.Context = C; Command.Kind = EOGNarrativeCommand::ChooseDialogue;

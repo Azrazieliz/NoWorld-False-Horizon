@@ -109,6 +109,10 @@ bool UOGDomainProfileDefinition::ValidateDefinition_Implementation(FString& Erro
         Ids.Add(Op.OperationId);
         if (!FOGStrategicRuleExecution::ValidatePredicate(Op.EligibilityJson,Error) || !ValidateCosts(Op.ActorCosts,Error) ||
             !Concepts(Op.Concepts,Error) || !JsonObject(Op.StateChangesJson,Error) || !JsonObject(Op.OverdrawStateJson,Error)) return false;
+        if (!Op.AutonomousTargetEntityKind.IsNone() &&
+            !FOGStrategicRuleExecution::ValidatePredicate(Op.AutonomousTargetEligibilityJson,Error)) return false;
+        if (Op.bAutonomous && Op.Kind==EOGDomainOperationKind::Reconstitute && Op.AutonomousTargetEntityKind.IsNone())
+        { Error=TEXT("Autonomous reconstitution must select its actual exceptional Project."); return false; }
         for (const auto& Power:Op.Powers)
             if (Power.System.IsNone() || !Power.Id.IsValid() || Power.MinimumVersion<=0)
             { Error=TEXT("Domain powers require actual shared mechanical definitions."); return false; }

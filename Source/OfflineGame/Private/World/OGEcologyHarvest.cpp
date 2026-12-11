@@ -1,6 +1,7 @@
 #include "World/OGEcologyHarvest.h"
 #include "World/OGItemDurabilityState.h"
 #include "World/OGPhysicalItemStack.h"
+#include "World/OGSovereigntyService.h"
 
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
@@ -162,7 +163,9 @@ UOGGameCoreSubsystem* UOGEcologyHarvestComponent::ResolveWorldAuthority(
         FOGCharacterManifestationRecord Record;
         bool bFound = false;
         if (!Store->TryReadCharacterManifestation(ControlledUnit, bFound, Record, Error)) return nullptr;
-        if (!bFound || Record.ManifestationId != ControlledUnit || Record.OwningRulerId != Ruler ||
+        bool Commandable=false;
+        if (!FOGSovereigntyService(*Store).CanCommandManifestation(Ruler,ControlledUnit,Core->GetCanonicalWorldTick(),NAME_None,Commandable,Error)) return nullptr;
+        if (!bFound || Record.ManifestationId != ControlledUnit || !Commandable ||
             !Record.IsLiveLifecycle() || Record.AcquisitionWorldTick < 0 ||
             Record.AcquisitionWorldTick > Core->GetCanonicalWorldTick())
         {

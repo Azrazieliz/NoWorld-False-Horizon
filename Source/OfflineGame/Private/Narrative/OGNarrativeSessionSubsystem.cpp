@@ -12,6 +12,7 @@
 #include "Misc/CoreDelegates.h"
 #include "UI/OGGate12OwnedWorldCharacterBinding.h"
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "Runtime/OGWorldStrategicRuntime.h"
 #include "Runtime/OGCanonicalCharacterPresentation.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "World/OGWorldSimulationReceiver.h"
@@ -343,7 +344,8 @@ bool UOGNarrativeSessionSubsystem::PrepareQuestCommand(IOGWorldStore& Store,
 {
     const FOGNarrativeQuestDefinition* Definition = Catalog.Quests.FindByPredicate(
         [&QuestId](const FOGNarrativeQuestDefinition& Q) { return Q.QuestId == QuestId; });
-    if (!Definition || (Kind != EOGNarrativeCommand::AcceptQuest && Kind != EOGNarrativeCommand::AdvanceQuest && Kind != EOGNarrativeCommand::CompleteQuest))
+    if (!Definition || (Kind != EOGNarrativeCommand::AcceptQuest && Kind != EOGNarrativeCommand::AdvanceQuest && Kind != EOGNarrativeCommand::CompleteQuest &&
+        Kind!=EOGNarrativeCommand::ResolveQuestOutcome && Kind!=EOGNarrativeCommand::AbandonQuest))
     { Error = TEXT("Select an installed quest command."); return false; }
     FOGNarrativeQuestState State;
     if (!FOGNarrativeService(Store).ReadQuest(Context.RulerId, QuestId, State, Error)) return false;
@@ -410,7 +412,7 @@ bool UOGNarrativeSessionSubsystem::PrepareQuestCommand(IOGWorldStore& Store,
 }
 
 bool UOGNarrativeSessionSubsystem::ReviewQuest(const FOGContentId& QuestId, EOGNarrativeCommand Kind,
-    FOGNarrativePreview& Out, FString& Error)
+    FOGNarrativePreview& Out, FString& Error,const FOGContentId& OutcomeId)
 {
     ClearReview();
     UOGGameCoreSubsystem* Core = nullptr;
@@ -419,8 +421,17 @@ bool UOGNarrativeSessionSubsystem::ReviewQuest(const FOGContentId& QuestId, EOGN
     FOGNarrativeContext Context;
     FOGNarrativeCommand Command;
     if (!ResolveRuntime(Core, Store, Catalog, Context, Kind == EOGNarrativeCommand::AcceptQuest, Error) ||
-        !PrepareQuestCommand(*Store, Catalog, Context, QuestId, Kind, Command, Error) ||
-        !FOGNarrativeService(*Store).Preview(Catalog, Command, Core->GetCanonicalWorldTick(), Out, Error)) return false;
+        !PrepareQuestCommand(*Store, Catalog, Context, QuestId, Kind, Command, Error)) return false;
+    if (Kind==EOGNarrativeCommand::ResolveQuestOutcome)
+    {
+        const auto* Definition=Catalog.Quests.FindByPredicate([&](const auto& Q){return Q.QuestId==QuestId;});
+        const auto* Outcome=Definition?Definition->Outcomes.FindByPredicate([&](const auto& O){return O.OutcomeId==OutcomeId;}):nullptr;
+        if (!Outcome || Outcome->bAutomatic || OutcomeId==Definition->DeadlineOutcomeId)
+        { Error=TEXT("Select an authored player quest outcome; World decisions follow their canonical execution."); return false; }
+        Command.ChoiceId=OutcomeId;
+    }
+    else if (!OutcomeId.IsEmpty()) { Error=TEXT("This quest command does not accept an outcome selection."); return false; }
+    if (!FOGNarrativeService(*Store).Preview(Catalog, Command, Core->GetCanonicalWorldTick(), Out, Error)) return false;
     if (Out.bCanApply)
     {
         const FOGNarrativeQuestDefinition* Definition = Catalog.Quests.FindByPredicate(
@@ -477,8 +488,13 @@ bool UOGNarrativeSessionSubsystem::ConfirmReview(const FString& Token, const FOG
         Context.SubjectId != ReviewedCommand.Context.SubjectId || Context.LocationId != ReviewedCommand.Context.LocationId))
     { Error = TEXT("The narrative subject or location changed. Review the choice again."); ClearReview(); return false; }
     bool bAlreadyApplied = false;
-    if (!FOGNarrativeService(*Store).Apply(Catalog, ReviewedCommand, Token, RequestId,
-        Core->GetCanonicalWorldTick(), bAlreadyApplied, Error)) return false;
+    auto* Runtime=Core->GetWorldStrategicRuntime();
+    if (!Runtime) { Error=TEXT("The canonical narrative gameplay runtime is unavailable."); return false; }
+    if (!Runtime->ExecuteGameplayAction([&](int64 Tick,const FOGWorldStrategicEffectExecutor& Effects,FString& Failure)
+    {
+        return FOGNarrativeService(*Store).Apply(Catalog,ReviewedCommand,Token,RequestId,Tick,
+            bAlreadyApplied,Failure,Effects,Core->GetCanonicalClockRuntime());
+    },Error)) return false;
     ClearReview();
     return true;
 }

@@ -426,7 +426,9 @@ bool FOGCombatRewardService::ApplyCommittedVictory(const FOGTurnBattleState& Sta
                 if (!Profile || !Profile->ValidateDefinition(Error))
                 { if (Error.IsEmpty()) Error=TEXT("Enemy system profile is unavailable."); return false; }
                 FOGContentId ProfileReward;
-                for (const auto& Binding:Profile->Bindings) if (Binding.Definition.System==TEXT("combat_reward"))
+                TArray<FOGSystemBindingEntry> SelectedBindings;
+                if (!UOGSystemBindingComponent::ResolveCanonicalBindings(Store,Unit->UnitEntityId,StateJson,SelectedBindings,Error)) return false;
+                for (const auto& Binding:SelectedBindings) if (Binding.Definition.System==TEXT("combat_reward"))
                 {
                     if (ProfileReward.IsValid()) { Error=TEXT("Enemy profile declares conflicting reward sources."); return false; }
                     ProfileReward=Binding.Definition.Id;

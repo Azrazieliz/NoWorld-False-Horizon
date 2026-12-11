@@ -46,6 +46,7 @@ void EventPayload(FString& S,const FOGNarrativeEventRule& Event)
 }
 void Conditions(FString& S, const FOGNarrativeConditions& C)
 {
+    if (!C.PredicateJson.IsEmpty()) { Part(S,TEXT("canonical_predicate.v1")); Part(S,C.PredicateJson); }
     SubjectFacts(S,TEXT("required_subject_facts.v1"),C.RequiredSubjectFacts);
     if (!C.RequiredLanguages.IsEmpty())
     {
@@ -92,6 +93,12 @@ void Conditions(FString& S, const FOGNarrativeConditions& C)
 }
 void Effects(FString& S, const FOGNarrativeEffects& E)
 {
+    if (!E.GameplayEffects.IsEmpty() || E.RequestedIrreversibleLossBps!=0 || E.MaximumOfflineLossBps!=0 || E.bProtectedCatastrophicOutcome)
+    {
+        Part(S,TEXT("canonical_gameplay_effects.v1")); Part(S,LexToString(E.GameplayEffects.Num()));
+        for (const auto& Effect:E.GameplayEffects) { Part(S,Effect.Kind.ToString()); Part(S,Effect.PayloadJson); }
+        Part(S,LexToString(E.RequestedIrreversibleLossBps)); Part(S,LexToString(E.MaximumOfflineLossBps)); Part(S,LexToString(E.bProtectedCatastrophicOutcome));
+    }
     SubjectFacts(S,TEXT("witnessed_facts.v1"),E.WitnessedFacts);
     if (!E.LanguageTeaching.IsEmpty())
     {
@@ -130,6 +137,19 @@ FString DefinitionHash(const FOGNarrativeQuestDefinition& Q)
     FString S; AppendNarrativeFingerprintPart(S,TEXT("quest.v1"));
     for (const auto& V : {Q.QuestId.Value,Q.DisplayName,Q.Description,LexToString(Q.bAllowRemoteCompletion)}) AppendNarrativeFingerprintPart(S,V);
     Subject(S,Q.Subject); Conditions(S,Q.Conditions); Effects(S,Q.AcceptEffects); Effects(S,Q.CompletionEffects);
+    if (Q.bAutomaticProgress || Q.bAutomaticCompletion || Q.AutomaticReviewWorldTicks!=0 || Q.DeadlineWorldTicks!=0 ||
+        !Q.Outcomes.IsEmpty() || Q.bAllowAbandon)
+    {
+        Part(S,TEXT("quest_execution.v1")); Part(S,LexToString(Q.bAutomaticProgress)); Part(S,LexToString(Q.bAutomaticCompletion));
+        Part(S,LexToString(Q.AutomaticReviewWorldTicks)); Part(S,LexToString(Q.DeadlineWorldTicks)); Part(S,Q.DeadlineOutcomeId.ToString());
+        Part(S,LexToString(Q.bAllowAbandon)); Effects(S,Q.AbandonEffects); Part(S,LexToString(Q.Outcomes.Num()));
+        for (const auto& Outcome:Q.Outcomes)
+        {
+            Part(S,Outcome.OutcomeId.ToString()); Part(S,Outcome.Status.ToString()); Part(S,Outcome.Summary);
+            Part(S,LexToString(Outcome.Priority)); Part(S,LexToString(Outcome.bAutomatic)); Part(S,LexToString(Outcome.bRequireMandatoryObjectives));
+            Conditions(S,Outcome.Conditions); Effects(S,Outcome.Effects);
+        }
+    }
     if (!Q.ExpirationEvent.EventType.IsNone())
     {
         Part(S,TEXT("expires_on.v1"));
@@ -151,6 +171,11 @@ FString DefinitionHash(const FOGNarrativeQuestDefinition& Q)
         for (const auto& V : {O.ObjectiveId.Value,O.DisplayName,O.Event.EventType.ToString(),
             LexToString(O.Event.bSubjectIsRuler),LexToString(O.RequiredCount),LexToString(O.bAllowHistoricalEvents)}) AppendNarrativeFingerprintPart(S,V);
         EventPayload(S,O.Event);
+        if (O.bOptional || !O.RequiredEarlierObjectives.IsEmpty() || !O.EligibilityJson.IsEmpty())
+        {
+            Part(S,TEXT("objective_execution.v1")); Part(S,LexToString(O.bOptional)); Part(S,O.EligibilityJson);
+            Part(S,LexToString(O.RequiredEarlierObjectives.Num())); for (const auto& Prior:O.RequiredEarlierObjectives) Part(S,Prior.ToString());
+        }
     }
     return Digest(S);
 }
@@ -158,12 +183,20 @@ FString DefinitionHash(const FOGNarrativeDialogueDefinition& D)
 {
     FString S; AppendNarrativeFingerprintPart(S,TEXT("dialogue.v1")); AppendNarrativeFingerprintPart(S,D.DialogueId.Value); AppendNarrativeFingerprintPart(S,D.DisplayName); Subject(S,D.Subject);
     Conditions(S,D.Conditions); AppendNarrativeFingerprintPart(S,D.EntryNodeId.Value); AppendNarrativeFingerprintPart(S,LexToString(D.Nodes.Num()));
+    if (!D.InterruptedWhenJson.IsEmpty() || D.AutomaticReviewWorldTicks!=0)
+    {
+        Part(S,TEXT("dialogue_execution.v1")); Part(S,D.InterruptedWhenJson); Part(S,LexToString(D.AutomaticReviewWorldTicks)); Effects(S,D.InterruptionEffects);
+    }
     for (const auto& N : D.Nodes)
     {
         AppendNarrativeFingerprintPart(S,N.NodeId.Value); AppendNarrativeFingerprintPart(S,N.Text); AppendNarrativeFingerprintPart(S,LexToString(N.bTerminal)); AppendNarrativeFingerprintPart(S,LexToString(N.Choices.Num()));
+        if (N.bSubjectDecides)
+        { Part(S,TEXT("subject_decision.v1")); Part(S,LexToString(N.DecisionDelayWorldTicks)); Part(S,LexToString(N.RetryDecisionWorldTicks)); }
         for (const auto& C : N.Choices)
         {
             AppendNarrativeFingerprintPart(S,C.ChoiceId.Value); AppendNarrativeFingerprintPart(S,C.Text); AppendNarrativeFingerprintPart(S,C.NextNodeId.Value); Conditions(S,C.Conditions); Effects(S,C.Effects);
+            if (!C.AutonomousWhenJson.IsEmpty())
+            { Part(S,TEXT("autonomous_choice.v1")); Part(S,C.AutonomousWhenJson); Part(S,LexToString(C.AutonomousPriority)); }
         }
     }
     return Digest(S);

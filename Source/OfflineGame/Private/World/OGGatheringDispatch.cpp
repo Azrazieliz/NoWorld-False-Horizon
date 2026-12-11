@@ -16,6 +16,7 @@
 #include "World/OGInventoryStorageService.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "World/OGSovereigntyService.h"
+#include "World/OGCharacterWorldStateService.h"
 
 namespace
 {
@@ -151,11 +152,7 @@ bool ReadStock(IOGWorldStore& Store,const FOGEntityId& Owner,const FOGContentId&
 bool IsActiveOwned(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& Participant,int64 Tick,bool& Owned,FString& Error)
 {
     Owned=false;
-    FOGCharacterManifestationRecord Copy; bool Found=false;
-    if (!Store.TryReadCharacterManifestation(Participant,Found,Copy,Error)) return false;
-    if (!(Found && Copy.ManifestationId==Participant &&
-        Copy.IsLiveLifecycle() && Copy.AcquisitionWorldTick>=0 && Copy.AcquisitionWorldTick<=Tick))
-        return true;
+    bool Found=false;
     bool Commandable=false;
     if (!FOGSovereigntyService(Store).CanCommandManifestation(Ruler,Participant,Tick,NAME_None,Commandable,Error)) return false;
     if (!Commandable) return true;
@@ -166,7 +163,7 @@ bool IsActiveOwned(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntity
     // A surviving ownership row is not a deployable body if its canonical
     // entity no longer represents that Manifestation. Keep it unavailable
     // rather than blocking authored disposition of the complete Dispatch.
-    Owned=Found && Kind==TEXT("character_manifestation");
+    Owned=Found && (Kind==TEXT("character_manifestation") || Kind==TEXT("npc"));
     return true;
 }
 
@@ -516,6 +513,26 @@ bool FOGGatheringDispatch::ReadAssignedParticipants(IOGWorldStore& Store,TSet<FO
             for (const auto& Participant:Order.ParticipantEntityIds) Assigned.Add(Participant);
         }
     }
+    TArray<FOGEntityId> Armies;
+    if (!Store.ListEntityIdsByKind(TEXT("army"),Armies,Error)) return false;
+    for (const auto& ArmyId : Armies)
+    {
+        bool Found=false; FOGArmyRecord Army;
+        if (!Store.TryReadArmy(ArmyId,Found,Army,Error)) return false;
+        if (!Found || Army.Headcount<=0 || Army.State==TEXT("destroyed") || Army.State==TEXT("captured") ||
+            Army.State==TEXT("missing") || Army.State==TEXT("reinforced")) continue;
+        for (const auto& Commander : Army.CommanderEntityIds) Assigned.Add(Commander);
+    }
+    TArray<FOGEntityId> Autonomous;
+    if (!Store.ListEntityIdsByKind(TEXT("individual_autonomy"),Autonomous,Error)) return false;
+    for (const auto& RuntimeId:Autonomous)
+    {
+        bool Found=false; FName Kind; FString Json; int64 Revision=0; TSharedPtr<FJsonObject> State;
+        if (!Store.TryReadEntity(RuntimeId,Found,Kind,Json,Revision,Error)) return false;
+        if (!Found || !Parse(Json,State)) continue;
+        bool Reserves=false; FOGEntityId Actor;
+        if (State->TryGetBoolField(TEXT("reserves_actor"),Reserves) && Reserves && GuidField(*State,TEXT("actor_id"),Actor)) Assigned.Add(Actor);
+    }
     Out=MoveTemp(Assigned);
     return true;
 }
@@ -715,7 +732,7 @@ bool FOGGatheringDispatch::SelectParty(const UOGGatheringDispatchDefinition& Def
     if (!Ruler.IsValid() || !Territory.IsValid() || Tick < 0 || !Definition.ValidateDefinition(Error) ||
         Definition.DurationTicks > MAX_int64 - Tick ||
         Definition.ParticipantRecoveryWorldTicks > MAX_int64 - Tick - Definition.DurationTicks) return false;
-    TArray<FOGCharacterManifestationRecord> Roster; TSet<FOGEntityId> Assigned;
+    TArray<FOGEntityId> Roster; TSet<FOGEntityId> Assigned;
     TArray<FOGEntityId> ContractRulers;
     if (!FOGSovereigntyService(Store).ListContractRulers(Ruler, Tick, NAME_None, ContractRulers, Error) ||
         !ReadAssignedParticipants(Store, Assigned, Error)) return false;
@@ -723,13 +740,15 @@ bool FOGGatheringDispatch::SelectParty(const UOGGatheringDispatchDefinition& Def
     {
         TArray<FOGCharacterManifestationRecord> ContractRoster;
         if (!Store.ListCharacterManifestationsByOwner(ContractRuler, ContractRoster, Error)) return false;
-        Roster.Append(ContractRoster);
+        for (const auto& Copy:ContractRoster) Roster.AddUnique(Copy.ManifestationId);
     }
-    Roster.Sort([](const auto& A, const auto& B) { return A.ManifestationId.ToString() < B.ManifestationId.ToString(); });
+    TArray<FOGWorldIndividualView> Individuals;
+    if (!FOGCharacterWorldStateService(Store).ListContractIndividuals(Ruler,Tick,Individuals,Error)) return false;
+    for (const auto& Individual:Individuals) if (Individual.bAvailable) Roster.AddUnique(Individual.EntityId);
+    Roster.Sort([](const auto& A, const auto& B) { return A.ToString() < B.ToString(); });
     TArray<FOGEntityId> Available;
-    for (const auto& Copy : Roster)
+    for (const auto& Participant : Roster)
     {
-        const auto Participant = Copy.ManifestationId;
         bool Owned = false, Committed = false, Found = false;
         if (Assigned.Contains(Participant)) continue;
         if (!IsActiveOwned(Store, Ruler, Participant, Tick, Owned, Error)) return false;

@@ -18,6 +18,8 @@ bool UOGTransportDefinition::ValidateDefinition_Implementation(FString& Error) c
         (!Plan.ProviderCapacityCapability.IsValid() && Plan.FixedCapacity.IsZero()) || Plan.KnownRiskBps<0 || Plan.KnownRiskBps>10000 ||
         Plan.RequestedIrreversibleLossBps<0 || Plan.RequestedIrreversibleLossBps>10000 || Plan.MaximumOfflineNewLossBps<0 || Plan.MaximumOfflineNewLossBps>10000)
     { Error=TEXT("Transport requires authored duration, load measures and causal outcomes."); return false; }
+    if (Plan.RequestedIrreversibleLossBps==0 && Plan.DepartureCosts.ContainsByPredicate([](const auto& Cost){return Cost.Amount>0;}))
+    { Error=TEXT("Autonomous transport consumption requires an authored offline consequence scope."); return false; }
     TSet<FOGContentId> Resources;
     for (const auto& Load:Plan.ResourceLoads)
     {
@@ -33,7 +35,8 @@ bool UOGTransportDefinition::ValidateDefinition_Implementation(FString& Error) c
             ((Outcome.Outcome==TEXT("delayed") || Outcome.Outcome==TEXT("interrupted")) && Outcome.DelayTicks<=0) ||
             (Outcome.Outcome==TEXT("captured") && Outcome.CaptureOwnerBinding.IsNone()))
         { Error=TEXT("Transport consequence is invalid or lacks its authored cause/delay."); return false; }
-        if ((Outcome.CargoLossBps>0 || Outcome.MilitaryLossBps>0 || Outcome.Outcome==TEXT("lost") || Outcome.Outcome==TEXT("captured")) &&
+        if ((Outcome.CargoLossBps>0 || Outcome.MilitaryLossBps>0 || Outcome.Outcome==TEXT("lost") || Outcome.Outcome==TEXT("captured") ||
+            Outcome.MilitaryCapabilityChanges.ContainsByPredicate([](const auto& Capability){return Capability.RetainedBps<10000;})) &&
             Plan.RequestedIrreversibleLossBps==0)
         { Error=TEXT("Destructive transport outcomes require an authored offline consequence scope."); return false; }
         if (!FOGStrategicRuleExecution::ValidatePredicate(Outcome.RequirementsJson,Error)) return false;
@@ -246,6 +249,8 @@ bool EnterLeg(IOGWorldStore& Store,const FOGEntityId& Shipment,const TSharedPtr<
     UOGTransportDefinition* Definition=nullptr;
     if (!ResolveTransport(Route,Definition,Error)) return false;
     auto Context=TransportContext(Route,Id(State,TEXT("owner_id")),Id(State,TEXT("provider_id")),Shipment,At);
+    Context.Bindings.Add(TEXT("army"),Id(State,TEXT("moving_army_id")));
+    Context.Facts->SetBoolField(TEXT("provider_is_moving_army"),Id(State,TEXT("provider_id"))==Id(State,TEXT("moving_army_id")));
     Context.Bindings.Add(TEXT("source_owner"),Id(State,TEXT("source_owner_id")));
     Context.Bindings.Add(TEXT("destination_owner"),Id(State,TEXT("destination_owner_id")));
     bool Allowed=false;
@@ -369,6 +374,78 @@ bool TransferArmy(IOGWorldStore& Store,const FOGEntityId& MovingArmy,const FOGEn
         if (!Store.UpsertArmy(Recipient,At,Error)) return false;
     }
     return Store.UpsertArmy(Army,At,Error);
+}
+bool SelectTransportOutcome(IOGWorldStore& Store,const TSharedPtr<FJsonObject>& State,const FOGTransportPlan& Plan,
+    const FOGLogisticsRouteRecord& Route,const FOGEntityId& ShipmentId,int64 WorldTick,bool bOffline,
+    FOGStrategicRuleContext& Context,bool& Accessible,const FOGTransportOutcomeRule*& Selected,FString& Error)
+{
+    bool Found=false;
+    const auto Status=State->GetStringField(TEXT("status"));
+    Context=TransportContext(Route,Id(State,TEXT("owner_id")),Id(State,TEXT("provider_id")),ShipmentId,WorldTick);
+    Context.Bindings.Add(TEXT("army"),Id(State,TEXT("moving_army_id")));
+    Context.Bindings.Add(TEXT("destination_owner"),Id(State,TEXT("destination_owner_id")));
+    Context.Bindings.Add(TEXT("source_owner"),Id(State,TEXT("source_owner_id")));
+    Context.Facts->SetBoolField(TEXT("provider_is_moving_army"),Id(State,TEXT("provider_id"))==Id(State,TEXT("moving_army_id")));
+    Accessible=false;
+    if (!RouteRequirements(Store,Route,Plan,Context,Accessible,Error)) return false;
+    bool DestinationPresent=false;
+    if (!StockpileAt(Store,Id(State,TEXT("destination_owner_id")),Id(State,TEXT("destination_id")),WorldTick,DestinationPresent,Error)) return false;
+    Accessible&=DestinationPresent;
+    FOGLargeNumber PhysicalCapacity,Reserved;
+    if (!ProviderCapacity(Store,Plan,Id(State,TEXT("provider_id")),WorldTick,PhysicalCapacity,Error) ||
+        !FOGLargeNumber::TryParseExactString(State->GetStringField(TEXT("reserved_load")),Reserved)) return false;
+    Accessible&=FOGLargeNumber::Compare(Reserved,PhysicalCapacity)<=0;
+    Context.Facts->SetBoolField(TEXT("transport_available"),Accessible);
+    Context.Facts->SetBoolField(TEXT("offline"),bOffline);
+    Context.Facts->SetStringField(TEXT("shipment_status"),Status);
+    TSharedPtr<FJsonObject> RouteState;
+    if (!Parse(Route.StateJson,RouteState,Error)) return false;
+    TArray<FOGEntityId> InterceptorIds;
+    if (RouteState->HasField(TEXT("interceptor_army_ids")) && !Ids(RouteState,TEXT("interceptor_army_ids"),InterceptorIds,Error)) return false;
+    TArray<FOGArmyRecord> Interceptors,Escort;
+    if (!ReadArmies(Store,InterceptorIds,Interceptors,Error)) return false;
+    // Interdiction facts refer to actual forces. A road blockade does not block flight or teleportation without authored counters.
+    for (int32 Index=Interceptors.Num()-1;Index>=0;--Index)
+    {
+        const auto& Army=Interceptors[Index];
+        bool CanIntercept=Army.Headcount>0 && Army.State!=TEXT("destroyed") && Army.State!=TEXT("captured");
+        if (CanIntercept && !Plan.InterceptorRequirementsJson.IsEmpty())
+        {
+            auto InterceptorContext=Context; InterceptorContext.ActorId=Army.ArmyId;
+            InterceptorContext.Bindings.Add(TEXT("interceptor"),Army.ArmyId);
+            if (!Condition(Store,Plan.InterceptorRequirementsJson,InterceptorContext,CanIntercept,Error)) return false;
+        }
+        else if (CanIntercept) CanIntercept=Army.LocationId==Route.OriginLocationId || Army.LocationId==Route.DestinationLocationId;
+        if (!CanIntercept) Interceptors.RemoveAt(Index);
+    }
+    if (!Interceptors.IsEmpty())
+    {
+        Context.Bindings.Add(TEXT("interceptor"),Interceptors[0].ArmyId);
+        Context.Bindings.Add(TEXT("interceptor_faction"),Interceptors[0].FactionId);
+        FOGFactionRecord Faction;
+        if (!Store.TryReadFaction(Interceptors[0].FactionId,Found,Faction,Error)) return false;
+        if (Found) Context.Bindings.Add(TEXT("interceptor_ruler"),Faction.LeaderRulerId);
+    }
+    const auto MovingArmy=Id(State,TEXT("moving_army_id"));
+    if (MovingArmy.IsValid()) { if (!ReadArmies(Store,{MovingArmy},Escort,Error)) return false; }
+    else
+    {
+        FOGArmyRecord Provider;
+        if (!Store.TryReadArmy(Context.ActorId,Found,Provider,Error)) return false;
+        if (Found) Escort.Add(Provider);
+    }
+    Context.Facts->SetNumberField(TEXT("interceptor_count"),Interceptors.Num());
+    Selected=nullptr;
+    for (const auto& Candidate:Plan.Outcomes)
+    {
+        bool Eligible=false;
+        if (!Condition(Store,Candidate.RequirementsJson,Context,Eligible,Error)) return false;
+        if (!Eligible) continue;
+        if (Candidate.Outcome==TEXT("delivered") && !Accessible) continue;
+        if (!CompareCapabilities(Store,Escort,Interceptors,{},Context,Candidate.InterceptionComparisons,Eligible,Error)) return false;
+        if (Eligible) { Selected=&Candidate; break; }
+    }
+    return true;
 }
 }
 
@@ -504,10 +581,88 @@ bool FOGCivilizationLogisticsService::RefreshShipmentDeadline(const FOGEntityId&
     return Store.UpsertEntity(ShipmentId,TEXT("logistics_shipment"),Created,Json(State),Error);
 }
 
+bool FOGCivilizationLogisticsService::DescribeShipmentConsequences(const FOGEntityId& ShipmentId,int64 WorldTick,bool bOffline,
+    TSharedPtr<FJsonObject>& Out,FString& Error)
+{
+    Out=ConsequenceAssessment({},0,0,false);
+    TSharedPtr<FJsonObject> State; int64 Created=0,Due=-1;
+    if (!Read(Store,ShipmentId,TEXT("logistics_shipment"),State,Created,Error) || !Tick(State,TEXT("next_due_tick"),Due,Error)) return false;
+    const auto Status=State->GetStringField(TEXT("status"));
+    if (Due<0 || WorldTick<Due || (Status!=TEXT("active") && Status!=TEXT("interrupted") && Status!=TEXT("awaiting_route") && Status!=TEXT("awaiting_outcome"))) return true;
+    bool Found=false; FOGLogisticsRouteRecord Route;
+    if (!Store.TryReadLogisticsRoute(Id(State,TEXT("current_route_id")),Found,Route,Error) || !Found) return false;
+    FOGTransportPlan Plan;
+    TSet<FOGEntityId> Scopes;
+    if (Status==TEXT("awaiting_route"))
+    {
+        UOGTransportDefinition* Definition=nullptr;
+        if (!ResolveTransport(Route,Definition,Error)) return false;
+        Plan=Definition->Plan;
+        auto Context=TransportContext(Route,Id(State,TEXT("owner_id")),Id(State,TEXT("provider_id")),ShipmentId,WorldTick);
+        Context.Bindings.Add(TEXT("army"),Id(State,TEXT("moving_army_id")));
+        Context.Bindings.Add(TEXT("source_owner"),Id(State,TEXT("source_owner_id")));
+        Context.Bindings.Add(TEXT("destination_owner"),Id(State,TEXT("destination_owner_id")));
+        Context.Facts->SetBoolField(TEXT("provider_is_moving_army"),Id(State,TEXT("provider_id"))==Id(State,TEXT("moving_army_id")));
+        bool Allowed=false,Resources=false,Capacity=false;
+        if (!RouteRequirements(Store,Route,Plan,Context,Allowed,Error) ||
+            !CanConsume(Store,Id(State,TEXT("owner_id")),Plan.DepartureCosts,WorldTick,Resources,Error)) return false;
+        TArray<FOGProjectResourceCost> Cargo;
+        if (!ReadCargo(State,Cargo,Error)) return false;
+        int64 Headcount=0;
+        const auto ArmyId=Id(State,TEXT("moving_army_id"));
+        if (ArmyId.IsValid())
+        { FOGArmyRecord Army; if (!Store.TryReadArmy(ArmyId,Found,Army,Error) || !Found) return false; Headcount=Army.Headcount; Allowed&=Army.LocationId==Route.OriginLocationId; }
+        FOGLargeNumber Load;
+        if (!CargoLoad(Plan,Cargo,Headcount,Load,Error) ||
+            !ReserveCapacity(Store,Route,Plan,Id(State,TEXT("provider_id")),ShipmentId,Load,WorldTick,Capacity,Error)) return false;
+        if (Allowed && Resources && Capacity && Plan.DepartureCosts.ContainsByPredicate([](const auto& Cost){return Cost.Amount>0;}))
+            Scopes.Add(Id(State,TEXT("owner_id")));
+        Out=ConsequenceAssessment(Scopes,Plan.RequestedIrreversibleLossBps,Plan.MaximumOfflineNewLossBps,Plan.bProtectedCollapse);
+        return true;
+    }
+    if (!FJsonObjectConverter::JsonObjectStringToUStruct(State->GetStringField(TEXT("plan_json")),&Plan,0,0)) return false;
+    FOGStrategicRuleContext Context; bool Accessible=false; const FOGTransportOutcomeRule* Selected=nullptr;
+    if (!SelectTransportOutcome(Store,State,Plan,Route,ShipmentId,WorldTick,bOffline,Context,Accessible,Selected,Error)) return false;
+    if (!Selected) return true;
+    TArray<FOGProjectResourceCost> Cargo;
+    if (!ReadCargo(State,Cargo,Error)) return false;
+    if (Cargo.ContainsByPredicate([&](const auto& Item)
+        {return Fraction(Item.Amount,Selected->CargoLossBps)>0 || (Item.Amount>0 && (Selected->Outcome==TEXT("lost") || Selected->Outcome==TEXT("captured")));}))
+        Scopes.Add(Id(State,TEXT("owner_id")));
+    const auto ArmyId=Id(State,TEXT("moving_army_id"));
+    if (ArmyId.IsValid())
+    {
+        FOGArmyRecord Army;
+        if (!Store.TryReadArmy(ArmyId,Found,Army,Error) || !Found) return false;
+        bool Loss=Fraction(Army.Headcount,Selected->MilitaryLossBps)>0 ||
+            (Army.Headcount>0 && (Selected->Outcome==TEXT("lost") || Selected->Outcome==TEXT("captured")));
+        TArray<FOGArmyCapabilityRecord> Capabilities;
+        if (!Selected->MilitaryCapabilityChanges.IsEmpty() && !Store.ListArmyCapabilities(ArmyId,Capabilities,Error)) return false;
+        for (const auto& Change:Selected->MilitaryCapabilityChanges)
+            if (const auto* Current=Capabilities.FindByPredicate([&](const auto& C){return C.CapabilityId==Change.CapabilityId;}))
+                Loss|=Change.RetainedBps<10000 && Current->Magnitude.GetSign()>0;
+        if (Loss) { FOGEntityId Owner; if (!ArmyConsequenceOwner(Store,Army,Owner,Error)) return false; Scopes.Add(Owner); }
+    }
+    if (Selected->Outcome==TEXT("delivered"))
+    {
+        TArray<FOGEntityId> Routes;
+        if (!Ids(State,TEXT("route_ids"),Routes,Error)) return false;
+        const int32 Next=static_cast<int32>(State->GetNumberField(TEXT("leg_index")))+1;
+        if (Routes.IsValidIndex(Next))
+        {
+            FOGLogisticsRouteRecord NextRoute; UOGTransportDefinition* Definition=nullptr;
+            if (!Store.TryReadLogisticsRoute(Routes[Next],Found,NextRoute,Error) || !Found || !ResolveTransport(NextRoute,Definition,Error)) return false;
+            if (Definition->Plan.DepartureCosts.ContainsByPredicate([](const auto& Cost){return Cost.Amount>0;})) Scopes.Add(Id(State,TEXT("owner_id")));
+        }
+    }
+    Out=ConsequenceAssessment(Scopes,Plan.RequestedIrreversibleLossBps,Plan.MaximumOfflineNewLossBps,Plan.bProtectedCollapse);
+    Out->SetStringField(TEXT("outcome"),Selected->Outcome.ToString()); return true;
+}
+
 bool FOGCivilizationLogisticsService::AdvanceShipment(const FOGEntityId& ShipmentId,int64 WorldTick,bool bOffline,
     int64& OutNextDueWorldTick,FString& OutOutcomeJson,FString& Error)
 {
-    OutNextDueWorldTick=INDEX_NONE; OutOutcomeJson=TEXT("{}"); Error.Reset();
+    OutNextDueWorldTick=INDEX_NONE; OutOutcomeJson=TEXT("{\"effects_applied\":false}"); Error.Reset();
     if (!Store.BeginTransaction(Error)) return false;
     bool Committed=false; ON_SCOPE_EXIT { if (!Committed) { FString RollbackError; Store.RollbackTransaction(RollbackError); } };
     TSharedPtr<FJsonObject> State; int64 Created=0,Updated=0,Due=0,Started=0,Sequence=0;
@@ -518,6 +673,9 @@ bool FOGCivilizationLogisticsService::AdvanceShipment(const FOGEntityId& Shipmen
     if (Status!=TEXT("active") && Status!=TEXT("interrupted") && Status!=TEXT("awaiting_route") && Status!=TEXT("awaiting_outcome"))
     {
         State->TryGetStringField(TEXT("last_outcome_json"),OutOutcomeJson);
+        TSharedPtr<FJsonObject> Previous;
+        if (!Parse(OutOutcomeJson,Previous,Error)) return false;
+        Previous->SetBoolField(TEXT("effects_applied"),false); OutOutcomeJson=Json(Previous);
         if (!Store.CommitTransaction(Error)) return false; Committed=true; return true;
     }
     if (WorldTick<Due) { OutNextDueWorldTick=Due; if (!Store.CommitTransaction(Error)) return false; Committed=true; return true; }
@@ -527,6 +685,14 @@ bool FOGCivilizationLogisticsService::AdvanceShipment(const FOGEntityId& Shipmen
         if (!EnterLeg(Store,ShipmentId,State,Leg,WorldTick,OutNextDueWorldTick,Error,true)) return false;
         auto Payload=MakeShared<FJsonObject>(); Put(Payload,TEXT("shipment_id"),ShipmentId);
         Payload->SetStringField(TEXT("outcome"),State->GetStringField(TEXT("status"))==TEXT("active") ? TEXT("resumed") : TEXT("awaiting_route"));
+        FOGTransportPlan CurrentPlan;
+        bool EffectsApplied=false;
+        if (State->GetStringField(TEXT("status"))==TEXT("active"))
+        {
+            if (!FJsonObjectConverter::JsonObjectStringToUStruct(State->GetStringField(TEXT("plan_json")),&CurrentPlan,0,0)) return false;
+            EffectsApplied=CurrentPlan.DepartureCosts.ContainsByPredicate([](const auto& Cost){return Cost.Amount>0;});
+        }
+        Payload->SetBoolField(TEXT("effects_applied"),EffectsApplied);
         FOGEntityId EventId; OutOutcomeJson=Json(Payload);
         if (!Emit(Store,TEXT("logistics.route_wait"),ShipmentId,WorldTick,Payload,{Id(State,TEXT("owner_id"))},EventId,Error) ||
             !Write(Store,ShipmentId,TEXT("logistics_shipment"),State,Created,WorldTick,Error) || !Store.CommitTransaction(Error)) return false;
@@ -551,69 +717,10 @@ bool FOGCivilizationLogisticsService::AdvanceShipment(const FOGEntityId& Shipmen
             Committed=true; return true;
         }
     }
-    auto Context=TransportContext(Route,Id(State,TEXT("owner_id")),Id(State,TEXT("provider_id")),ShipmentId,WorldTick);
-    Context.Bindings.Add(TEXT("army"),Id(State,TEXT("moving_army_id")));
-    Context.Bindings.Add(TEXT("destination_owner"),Id(State,TEXT("destination_owner_id")));
-    Context.Bindings.Add(TEXT("source_owner"),Id(State,TEXT("source_owner_id")));
-    bool Accessible=false;
-    if (!RouteRequirements(Store,Route,Plan,Context,Accessible,Error)) return false;
-    bool DestinationPresent=false;
-    if (!StockpileAt(Store,Id(State,TEXT("destination_owner_id")),Id(State,TEXT("destination_id")),WorldTick,DestinationPresent,Error)) return false;
-    Accessible&=DestinationPresent;
-    FOGLargeNumber PhysicalCapacity,Reserved;
-    if (!ProviderCapacity(Store,Plan,Id(State,TEXT("provider_id")),WorldTick,PhysicalCapacity,Error) ||
-        !FOGLargeNumber::TryParseExactString(State->GetStringField(TEXT("reserved_load")),Reserved)) return false;
-    Accessible&=FOGLargeNumber::Compare(Reserved,PhysicalCapacity)<=0;
-    Context.Facts->SetBoolField(TEXT("transport_available"),Accessible);
-    Context.Facts->SetBoolField(TEXT("offline"),bOffline);
-    Context.Facts->SetStringField(TEXT("shipment_status"),Status);
-    TSharedPtr<FJsonObject> RouteState;
-    if (!Parse(Route.StateJson,RouteState,Error)) return false;
-    TArray<FOGEntityId> InterceptorIds;
-    if (RouteState->HasField(TEXT("interceptor_army_ids")) && !Ids(RouteState,TEXT("interceptor_army_ids"),InterceptorIds,Error)) return false;
-    TArray<FOGArmyRecord> Interceptors,Escort;
-    if (!ReadArmies(Store,InterceptorIds,Interceptors,Error)) return false;
-    // Interdiction facts refer to actual forces. A road blockade does not block flight or teleportation without authored counters.
-    for (int32 Index=Interceptors.Num()-1;Index>=0;--Index)
-    {
-        const auto& Army=Interceptors[Index];
-        bool CanIntercept=Army.Headcount>0 && Army.State!=TEXT("destroyed") && Army.State!=TEXT("captured");
-        if (CanIntercept && !Plan.InterceptorRequirementsJson.IsEmpty())
-        {
-            auto InterceptorContext=Context; InterceptorContext.ActorId=Army.ArmyId;
-            InterceptorContext.Bindings.Add(TEXT("interceptor"),Army.ArmyId);
-            if (!Condition(Store,Plan.InterceptorRequirementsJson,InterceptorContext,CanIntercept,Error)) return false;
-        }
-        else if (CanIntercept) CanIntercept=Army.LocationId==Route.OriginLocationId || Army.LocationId==Route.DestinationLocationId;
-        if (!CanIntercept) Interceptors.RemoveAt(Index);
-    }
-    if (!Interceptors.IsEmpty())
-    {
-        Context.Bindings.Add(TEXT("interceptor"),Interceptors[0].ArmyId);
-        Context.Bindings.Add(TEXT("interceptor_faction"),Interceptors[0].FactionId);
-        FOGFactionRecord Faction;
-        if (!Store.TryReadFaction(Interceptors[0].FactionId,Found,Faction,Error)) return false;
-        if (Found) Context.Bindings.Add(TEXT("interceptor_ruler"),Faction.LeaderRulerId);
-    }
-    const auto MovingArmy=Id(State,TEXT("moving_army_id"));
-    if (MovingArmy.IsValid()) { if (!ReadArmies(Store,{MovingArmy},Escort,Error)) return false; }
-    else
-    {
-        FOGArmyRecord Provider;
-        if (!Store.TryReadArmy(Context.ActorId,Found,Provider,Error)) return false;
-        if (Found) Escort.Add(Provider);
-    }
-    Context.Facts->SetNumberField(TEXT("interceptor_count"),Interceptors.Num());
+    FOGStrategicRuleContext Context; bool Accessible=false;
     const FOGTransportOutcomeRule* Selected=nullptr;
-    for (const auto& Candidate:Plan.Outcomes)
-    {
-        bool Eligible=false;
-        if (!Condition(Store,Candidate.RequirementsJson,Context,Eligible,Error)) return false;
-        if (!Eligible) continue;
-        if (Candidate.Outcome==TEXT("delivered") && !Accessible) continue;
-        if (!CompareCapabilities(Store,Escort,Interceptors,{},Context,Candidate.InterceptionComparisons,Eligible,Error)) return false;
-        if (Eligible) { Selected=&Candidate; break; }
-    }
+    if (!SelectTransportOutcome(Store,State,Plan,Route,ShipmentId,WorldTick,bOffline,Context,Accessible,Selected,Error)) return false;
+    const auto MovingArmy=Id(State,TEXT("moving_army_id"));
     if (!Selected)
     {
         State->SetStringField(TEXT("status"),TEXT("awaiting_outcome"));
@@ -625,6 +732,7 @@ bool FOGCivilizationLogisticsService::AdvanceShipment(const FOGEntityId& Shipmen
         PutTick(State,TEXT("next_due_tick"),OutNextDueWorldTick);
         auto Payload=MakeShared<FJsonObject>(); Put(Payload,TEXT("shipment_id"),ShipmentId);
         Payload->SetStringField(TEXT("outcome"),TEXT("unresolved")); Payload->SetObjectField(TEXT("facts"),Context.Facts);
+        Payload->SetBoolField(TEXT("effects_applied"),false);
         FOGEntityId EventId; OutOutcomeJson=Json(Payload); State->SetStringField(TEXT("last_outcome_json"),OutOutcomeJson);
         if (!Emit(Store,TEXT("logistics.unresolved"),ShipmentId,WorldTick,Payload,{Route.RouteId},EventId,Error) ||
             !Write(Store,ShipmentId,TEXT("logistics_shipment"),State,Created,WorldTick,Error) || !Store.CommitTransaction(Error)) return false;
@@ -636,9 +744,11 @@ bool FOGCivilizationLogisticsService::AdvanceShipment(const FOGEntityId& Shipmen
     PutTick(Payload,TEXT("sequence"),Sequence); Payload->SetStringField(TEXT("outcome"),Selected->Outcome.ToString());
     Payload->SetBoolField(TEXT("offline"),bOffline); PutCargo(Payload,Cargo);
     TArray<TSharedPtr<FJsonValue>> Losses;
+    bool EffectsApplied=false;
     for (auto& Item:Cargo)
     {
         const int64 Lost=Fraction(Item.Amount,Selected->CargoLossBps); Item.Amount-=Lost;
+        EffectsApplied|=Lost>0 || (Item.Amount>0 && (Selected->Outcome==TEXT("lost") || Selected->Outcome==TEXT("captured")));
         auto Loss=MakeShared<FJsonObject>(); Loss->SetStringField(TEXT("resource_id"),Item.ResourceId.ToString()); PutTick(Loss,TEXT("amount"),Lost);
         Losses.Add(MakeShared<FJsonValueObject>(Loss));
     }
@@ -647,12 +757,16 @@ bool FOGCivilizationLogisticsService::AdvanceShipment(const FOGEntityId& Shipmen
     {
         FOGArmyRecord Army;
         if (!Store.TryReadArmy(MovingArmy,Found,Army,Error) || !Found) return false;
+        const auto BeforeHeadcount=Army.Headcount; const auto BeforeState=Army.State;
         FOGMilitaryArmyConsequence Change; Change.CasualtyBps=Selected->MilitaryLossBps;
         Change.Capabilities=Selected->MilitaryCapabilityChanges;
         if (Selected->Outcome==TEXT("lost")) Change.State=TEXT("missing");
         if (Selected->Outcome==TEXT("captured")) Change.State=TEXT("captured");
         TSharedPtr<FJsonObject> Evidence;
         if (!ChangeArmy(Store,Army,Change,WorldTick,Evidence,Error)) return false;
+        EffectsApplied|=Army.Headcount<BeforeHeadcount ||
+            (Army.State!=BeforeState && (Army.State==TEXT("missing") || Army.State==TEXT("captured") || Army.State==TEXT("destroyed"))) ||
+            Change.Capabilities.ContainsByPredicate([](const auto& C){return C.RetainedBps<10000;});
         Payload->SetObjectField(TEXT("military_consequence"),Evidence);
     }
     PutCargo(State,Cargo);
@@ -699,6 +813,12 @@ bool FOGCivilizationLogisticsService::AdvanceShipment(const FOGEntityId& Shipmen
             }
             State->SetStringField(TEXT("status"),TEXT("active"));
             if (!EnterLeg(Store,ShipmentId,State,Leg+1,WorldTick,OutNextDueWorldTick,Error,true)) return false;
+            if (State->GetStringField(TEXT("status"))==TEXT("active"))
+            {
+                FOGTransportPlan NextPlan;
+                if (!FJsonObjectConverter::JsonObjectStringToUStruct(State->GetStringField(TEXT("plan_json")),&NextPlan,0,0)) return false;
+                EffectsApplied|=NextPlan.DepartureCosts.ContainsByPredicate([](const auto& Cost){return Cost.Amount>0;});
+            }
         }
     }
     else
@@ -719,6 +839,7 @@ bool FOGCivilizationLogisticsService::AdvanceShipment(const FOGEntityId& Shipmen
     }
     if (Sequence==MAX_int64) { Error=TEXT("Transport historical sequence is exhausted."); return false; }
     PutTick(State,TEXT("sequence"),Sequence+1);
+    Payload->SetBoolField(TEXT("effects_applied"),EffectsApplied);
     OutOutcomeJson=Json(Payload); State->SetStringField(TEXT("last_outcome_json"),OutOutcomeJson);
     FOGEntityId EventId;
     TArray<FOGEntityId> Related={Route.RouteId,Id(State,TEXT("owner_id")),Route.OriginLocationId,Route.DestinationLocationId};

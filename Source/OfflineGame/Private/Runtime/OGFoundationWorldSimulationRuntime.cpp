@@ -5,6 +5,7 @@
 #include "World/OGSharedWorldStateService.h"
 #include "World/OGWorldDirectorService.h"
 #include "World/OGTerritoryControlService.h"
+#include "World/OGSovereigntyService.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -347,11 +348,17 @@ bool FOGFoundationWorldSimulationRuntime::CheckpointControlled(const UOGWorldSim
         if (AnchorTerritory.IsValid())
         {
             TArray<FOGCharacterManifestationRecord> Copies;
-            if (!Store.ListCharacterManifestationsByOwner(Current.LocalRulerId, Copies, Error))
-                return false;
+            TArray<FOGEntityId> ContractRulers;
+            if (!FOGSovereigntyService(Store).ListContractRulers(Current.LocalRulerId,Tick,NAME_None,ContractRulers,Error)) return false;
+            for (const auto& ContractRuler:ContractRulers)
+            {
+                TArray<FOGCharacterManifestationRecord> Contracts;
+                if (!Store.ListCharacterManifestationsByOwner(ContractRuler,Contracts,Error)) return false;
+                Copies.Append(Contracts);
+            }
             for (const auto& Copy : Copies)
             {
-                if (Copy.OwningRulerId != Current.LocalRulerId || !Copy.IsLiveLifecycle() ||
+                if (!Copy.IsLiveLifecycle() ||
                     Copy.AcquisitionWorldTick < 0 || Copy.AcquisitionWorldTick > Tick ||
                     Copy.WorldModeAnchorTerritoryId.IsValid()) continue;
                 if (!Store.SetManifestationAnchor(Copy.ManifestationId, AnchorTerritory, Tick, Error))

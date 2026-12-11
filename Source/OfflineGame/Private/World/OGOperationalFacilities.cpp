@@ -291,7 +291,12 @@ bool FOGProjectService::ApplyFacilityOutcome(const FOGEntityId& CauseEventId, in
     if (!Found || Cause.WorldTick != Tick ||
         (Cause.EventType != TEXT("world.strategic_resolved") && Cause.EventType != TEXT("war.engagement_resolved") &&
          Cause.EventType != TEXT("dispatch.authored_resolved") && Cause.EventType != TEXT("project.completed") &&
-         Cause.EventType != TEXT("combat.resolved")) || !FacilityObject(Cause.PayloadJson, Payload) ||
+         Cause.EventType != TEXT("combat.resolved") && Cause.EventType != TEXT("noworld.narrative.command_applied") &&
+         Cause.EventType != TEXT("individual.generated") && Cause.EventType != TEXT("individual.promoted") &&
+         Cause.EventType != TEXT("individual.state_changed") && Cause.EventType != TEXT("individual.died") &&
+         Cause.EventType != TEXT("individual.revived") && Cause.EventType != TEXT("individual.recruited") &&
+         Cause.EventType != TEXT("individual.released") && Cause.EventType != TEXT("individual.heroified") &&
+         Cause.EventType != TEXT("relationship.resolved") && Cause.EventType != TEXT("individual.action_resolved")) || !FacilityObject(Cause.PayloadJson, Payload) ||
         !Payload->TryGetArrayField(TEXT("facility_outcomes"), Outcomes) || !Outcomes || !Outcomes->IsValidIndex(OutcomeOrdinal))
         return FacilityError(Error, TEXT("Facility mutation requires an actual producer's exact canonical consequence."));
     const auto Outcome = (*Outcomes)[OutcomeOrdinal]->AsObject();

@@ -19,6 +19,7 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "World/OGStartingRegionPresentation.h"
+#include "World/OGIndividualAutonomyService.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/OGSharedMotionControllerComponent.h"
@@ -396,6 +397,35 @@ bool UOGFoundationInteractionHost::BeginContext(FName Context,
     return true;
 }
 
+bool UOGFoundationInteractionHost::BeginIndividualAction(const FOGEntityId& Individual,FString& Error)
+{
+    if (!Initialize() || IsActive())
+    { Error=IsActive()?TEXT("Finish the active interaction before joining another individual action."):Status; return false; }
+    FOGIndividualInteractionRequest Request;
+    if (!FOGIndividualAutonomyService(*BoundStore).ReadInteractionRequest(Individual,BoundRulerId,
+        Core->GetCanonicalWorldTick(),Request,Error,Core->GetOptionalPackageHost())) { Status=Error; return false; }
+    auto* Library=UOGDefinitionLibrary::Get();
+    auto* Definition=Library?Cast<UOGInteractionDefinition>(Library->Resolve(TEXT("interaction"),Request.GraphId)):nullptr;
+    if (!Definition) { Status=Error=TEXT("The individual's original native action graph is unavailable."); return false; }
+    TArray<FOGInteractionParticipant> Participants;
+    for (const auto& Role:Request.Roles)
+    {
+        if (Role.Key==TEXT("player")) continue;
+        const auto* Actual=AvailableParticipants.FindByPredicate([&](const auto& P)
+            { return P.Character.EntityId==Role.Value && P.Actor.IsValid(); });
+        const auto* Binding=Actual?Actual->Actor->FindComponentByClass<UOGInteractionParticipantComponent>():nullptr;
+        FOGInteractionParticipant Participant;
+        if (!Binding || !Binding->BuildParticipant(Role.Key,Participant,Error) || Participant.Character.EntityId!=Role.Value)
+        { if (Error.IsEmpty()) Error=TEXT("A required contextual participant has no current unambiguous native body."); Status=Error; return false; }
+        Participant.bExplicitSourceRole=true; Participants.Add(MoveTemp(Participant));
+    }
+    const auto PreviousDefinition=SelectedDefinition; const auto PreviousGraph=SelectedGraphId;
+    SelectedDefinition=Definition; SelectedGraphId=Request.GraphId;
+    if (!BeginContext(TEXT("npc"),Participants,Request.CauseEventId))
+    { Error=Status; SelectedDefinition=PreviousDefinition; SelectedGraphId=PreviousGraph; return false; }
+    return true;
+}
+
 FOGEntityId UOGFoundationInteractionHost::GetAcceptedContextEvent(bool bCompletedBattle) const
 {
     if (Core.IsValid() && BoundStore)
@@ -533,6 +563,13 @@ TArray<FOGFoundationInteractionRow> UOGFoundationInteractionHost::GetRows() cons
                 FString(Selected ? TEXT("Remove / ") : TEXT("Include / ")) + Name, bReady});
             if (bReady && P.Actor.IsValid())
             {
+                FOGIndividualInteractionRequest Request; FString Error;
+                if (FOGIndividualAutonomyService(*BoundStore).ReadInteractionRequest(P.Character.EntityId,BoundRulerId,
+                    Core->GetCanonicalWorldTick(),Request,Error,Core->GetOptionalPackageHost()))
+                    Rows.Add({FName(*(TEXT("individual_action.")+P.Character.EntityId.ToString())),TEXT("Join action / ")+Name,true});
+            }
+            if (bReady && P.Actor.IsValid())
+            {
                 auto* Game=GetWorld()?GetWorld()->GetGameInstance():nullptr;
                 auto* Session=Game?Game->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
                 auto* Receiver=P.Actor->FindComponentByClass<UOGObjectOfferDefinitionReceiver>();
@@ -590,6 +627,14 @@ bool UOGFoundationInteractionHost::ActivateRow(FName Id)
     const auto* Row = Rows.FindByPredicate([Id](const auto& Value) { return Value.Id == Id; });
     if (!Row || !Row->bEnabled) { Status = TEXT("This control is unavailable in the current state."); return false; }
     const FString Key = Id.ToString();
+    if (Key.StartsWith(TEXT("individual_action.")))
+    {
+        const auto* Participant=AvailableParticipants.FindByPredicate([&](const auto& P)
+            { return P.Actor.IsValid() && Key==TEXT("individual_action.")+P.Character.EntityId.ToString(); });
+        if (!Participant) { Status=TEXT("The requesting individual is no longer physically available."); return false; }
+        FString Error; const auto Individual=Participant->Character.EntityId;
+        return BeginIndividualAction(Individual,Error);
+    }
     if (Key.StartsWith(TEXT("object_offers.")))
     {
         const auto* Participant=AvailableParticipants.FindByPredicate([&](const auto& P)

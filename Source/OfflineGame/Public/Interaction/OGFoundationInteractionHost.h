@@ -49,6 +49,9 @@ public:
     bool ActivateRow(FName Id);
     bool BeginContext(FName Context, const TArray<FOGInteractionParticipant>& Participants = {},
         const FOGEntityId& ContextEventId = FOGEntityId());
+    /** Admit the individual's actual pending action through the existing native graph. */
+    UFUNCTION(BlueprintCallable,Category="Interaction")
+    bool BeginIndividualAction(const FOGEntityId& Individual,FString& Error);
     bool EnterAuthored(const FOGInteractionEntry&, const FOGInteractionActionGraph&);
     void SetSelectedParticipants(const TArray<FOGInteractionParticipant>& Participants);
     void Cancel(FName Reason = FName(TEXT("player_exit")));

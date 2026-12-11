@@ -81,6 +81,44 @@ bool NextHeartRuinEvaluation(IOGWorldStore& Store,const FOGTerritoryRecord& Terr
     Out=Due; return true;
 }
 
+bool OperationDeadline(IOGWorldStore& Store,const FOGTerritoryRecord& Territory,int64 CreatedWorld,
+    const TSharedPtr<FJsonObject>& Runtime,const FOGDomainOperationRule& Op,bool IncludeEvaluation,
+    TOptional<int64>& Out,FString& Error)
+{
+    Out.Reset(); int64 LastWorld=CreatedWorld; const TSharedPtr<FJsonObject>* Prior=nullptr;
+    const bool HasPrior=Child(Runtime,TEXT("operations"))->TryGetObjectField(Op.OperationId.ToString(),Prior);
+    if (!IncludeEvaluation && (!HasPrior || !(*Prior)->HasField(TEXT("last_world_tick")))) return true;
+    if (HasPrior)
+    {
+        int64 Executed=CreatedWorld,Evaluated=CreatedWorld;
+        if (!Integer(*Prior,TEXT("last_world_tick"),Executed,CreatedWorld) ||
+            (IncludeEvaluation && !Integer(*Prior,TEXT("last_evaluated_world_tick"),Evaluated,CreatedWorld))) return false;
+        LastWorld=FMath::Max(Executed,Evaluated);
+    }
+    FOGEntityId Reality,Time; FOGLocalTimeProjection Start;
+    if (!FOGRealityGraphService(Store).ResolveLocationRealityTime(Territory.RootLocationId,LastWorld,Reality,Time,Error) ||
+        !FOGWorldTimeService(Store).ProjectCanonicalTick(Time,LastWorld,Start,Error)) return false;
+    if (Start.LocalTick>MAX_int64-Op.LocalCooldownTicks)
+    { Error=TEXT("The next Core operation exceeds exact local chronology."); return false; }
+    int64 Due=0;
+    if (!CanonicalLocalDeadline(Store,Time,LastWorld,Start.LocalTick+Op.LocalCooldownTicks,Due,Error)) return false;
+    Out=Due; return true;
+}
+
+bool AddProjectTargetFacts(IOGWorldStore& Store,const FOGEntityId& Target,
+    const TSharedPtr<FJsonObject>& Facts,FOGProjectRecord& OutProject,bool& Found,FString& Error)
+{
+    Found=false; Facts->RemoveField(TEXT("target_project"));
+    if (!Target.IsValid()) return true;
+    if (!Store.TryReadProject(Target,Found,OutProject,Error)) return false;
+    if (!Found) return true;
+    auto Project=MakeShared<FJsonObject>(); Project->SetStringField(TEXT("project_id"),Target.ToString());
+    Project->SetStringField(TEXT("owner_id"),OutProject.OwnerEntityId.ToString()); Project->SetStringField(TEXT("location_id"),OutProject.LocationId.ToString());
+    Project->SetBoolField(TEXT("completed"),OutProject.Status==EOGProjectStatus::Completed);
+    PutInteger(Project,TEXT("resolve_world_tick"),OutProject.ResolveWorldTick);
+    Facts->SetObjectField(TEXT("target_project"),Project); return true;
+}
+
 bool BuildCoreFacts(IOGWorldStore& Store,const FOGDomainCoreRecord& Core,const FOGTerritoryRecord& Territory,
     const TSharedPtr<FJsonObject>& Runtime,int64 Tick,TSharedPtr<FJsonObject>& Facts,FString& Error)
 {
@@ -336,7 +374,7 @@ bool FOGDomainCoreService::ExecuteOperationInternal(const FOGEntityId& RulerId,c
     { OutError=TEXT("An absorbed Core is retained history and cannot execute independent powers."); return false; }
     if (Core.Lifecycle==EOGDomainCoreLifecycle::Broken && Op->Kind!=EOGDomainOperationKind::Reconstitute)
     { OutError=TEXT("A Broken heart requires its exceptional reconstitution operation."); return false; }
-    if (!bAutonomous)
+    if (!bAutonomous || Op->Kind==EOGDomainOperationKind::Capture || Op->Kind==EOGDomainOperationKind::Reconstitute)
     {
         bool Authorized=false;
         if (Op->Kind==EOGDomainOperationKind::Capture || Op->Kind==EOGDomainOperationKind::Reconstitute)
@@ -347,17 +385,15 @@ bool FOGDomainCoreService::ExecuteOperationInternal(const FOGEntityId& RulerId,c
         if (!Authorized) { OutError=TEXT("The Domain command lacks effective or delegated sovereign Authority."); return false; }
     }
     int64 Local=0; if (!LocalTick(Store,Territory,WorldTick,Local,OutError)) return false;
-    auto Operations=Child(Runtime,TEXT("operations")); const TSharedPtr<FJsonObject>* Prior=nullptr;
-    if (Operations->TryGetObjectField(OperationId.ToString(),Prior))
-    {
-        int64 Last=0;
-        if (!Integer(*Prior,TEXT("last_local_tick"),Last) || Local<Last ||
-            static_cast<uint64>(Local)-static_cast<uint64>(Last)<static_cast<uint64>(Op->LocalCooldownTicks))
-        { OutError=TEXT("The Domain operation has not completed its authored local recovery interval."); return false; }
-    }
+    auto Operations=Child(Runtime,TEXT("operations")); TOptional<int64> Ready;
+    if (!OperationDeadline(Store,Territory,Core.CreatedWorldTick,Runtime,*Op,false,Ready,OutError)) return false;
+    if (Ready.IsSet() && Ready.GetValue()>WorldTick)
+    { OutError=TEXT("The Domain operation has not completed its authored local recovery interval."); return false; }
     FOGStrategicRuleContext Context; Context.ActorId=RulerId.IsValid()?RulerId:CoreId; Context.SubjectId=CoreId; Context.TargetId=TargetId;
     Context.TerritoryId=Core.TerritoryId; Context.LocationId=Territory.RootLocationId; Context.WorldTick=WorldTick; Context.PackageHost=Host;
     if (!BuildCoreFacts(Store,Core,Territory,Runtime,WorldTick,Context.Facts,OutError)) return false;
+    bool HasTargetProject=false; FOGProjectRecord TargetProject;
+    if (!AddProjectTargetFacts(Store,TargetId,Context.Facts,TargetProject,HasTargetProject,OutError)) return false;
     bool Eligible=false;
     if (!FOGStrategicRuleExecution::Evaluate(Store,Op->EligibilityJson,Context,Eligible,OutError)) return false;
     if (!Eligible) { OutError=TEXT("The Domain operation's authored capability, condition or infrastructure requirements are not satisfied."); return false; }
@@ -514,6 +550,7 @@ bool FOGDomainCoreService::ResolveFusion(const FOGEntityId& RulerId,const FOGEnt
     if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Rule,Host,RuleProvenance,OutError)) return false;
     Payload->SetObjectField(TEXT("definition_provenance"),RuleProvenance);
     FOGDomainCoreRecord Absorber,Absorbed; FOGTerritoryRecord Territory; TSharedPtr<FJsonObject> Runtime; UOGDomainProfileDefinition* Profile=nullptr;
+    if (!RefreshOperationalState(AbsorberId,WorldTick,OutError,Host) || !RefreshOperationalState(AbsorbedId,WorldTick,OutError,Host)) return false;
     if (!ReadCore(Store,AbsorberId,WorldTick,Absorber,Territory,Runtime,Profile,OutError)) return false;
     bool Found=false;
     if (!Store.TryReadDomainCore(AbsorbedId,Found,Absorbed,OutError) || !Found) { if (OutError.IsEmpty()) OutError=TEXT("The absorbed Core does not exist."); return false; }
@@ -561,6 +598,7 @@ bool FOGDomainCoreService::ResolveFusion(const FOGEntityId& RulerId,const FOGEnt
         }
     }
     if (!FuseCores(Request,WorldTick,OutFusion,OutError) || !Store.TryReadDomainCore(AbsorberId,Found,Absorber,OutError) ||
+        !RefreshOperationalState(AbsorbedId,WorldTick,OutError,Host) ||
         !ApplyConcepts(Store,Absorber,Rule->ResultConcepts,RuleId,WorldTick,OutError) || !MergeConditions(Rule->InstabilityStateJson,Runtime,OutError) ||
         !Store.UpsertDomainCore(Absorber,WorldTick,OutError) || !Accrue(Store,Absorber,Territory,*Profile,Runtime,WorldTick,Host,OutError) ||
         !Emit(Store,RequestId,TEXT("domain_core.synthesis_resolved"),AbsorberId,WorldTick,Payload,{AbsorbedId,OutFusion.FusionId,RulerId},OutError)) return false;
@@ -664,28 +702,46 @@ bool FOGDomainCoreService::AdvanceCore(const FOGEntityId& CoreId,int64 WorldTick
             if (!Emit(Store,ReceiptId,TEXT("domain.heart_ruined"),Core.TerritoryId,WorldTick,Payload,{CoreId},OutError)) return false;
         }
     }
-    int64 Local=0,CreatedLocal=0;
-    if (!LocalTick(Store,Territory,WorldTick,Local,OutError) || !Integer(Runtime,TEXT("created_local_tick"),CreatedLocal)) return false;
+    int64 Local=0;
+    if (!LocalTick(Store,Territory,WorldTick,Local,OutError)) return false;
     for (const auto& Op:Profile->Operations)
     {
         if (!Op.bAutonomous || Core.Lifecycle==EOGDomainCoreLifecycle::Absorbed ||
             (Core.Lifecycle==EOGDomainCoreLifecycle::Broken && Op.Kind!=EOGDomainOperationKind::Reconstitute)) continue;
-        auto Operations=Child(Runtime,TEXT("operations")); const TSharedPtr<FJsonObject>* Prior=nullptr;
-        int64 Last=CreatedLocal;
-        if (Operations->TryGetObjectField(Op.OperationId.ToString(),Prior))
+        TOptional<int64> Due;
+        if (!OperationDeadline(Store,Territory,Core.CreatedWorldTick,Runtime,Op,true,Due,OutError)) return false;
+        if (!Due.IsSet() || Due.GetValue()>WorldTick) continue;
+        auto Operations=Child(Runtime,TEXT("operations"));
+        Context.ActorId=Core.ControllerRulerId.IsValid()?Core.ControllerRulerId:CoreId;
+        Context.TargetId={};
+        if (!BuildCoreFacts(Store,Core,Territory,Runtime,WorldTick,Context.Facts,OutError)) return false;
+        bool HasTarget=Op.AutonomousTargetEntityKind.IsNone();
+        if (!HasTarget)
         {
-            if (!Integer(*Prior,TEXT("last_evaluated_local_tick"),Last,CreatedLocal)) return false;
-            int64 Executed=CreatedLocal; if (!Integer(*Prior,TEXT("last_local_tick"),Executed,CreatedLocal)) return false;
-            Last=FMath::Max(Last,Executed);
+            TArray<FOGEntityId> Candidates;
+            if (!Store.ListEntityIdsByKind(Op.AutonomousTargetEntityKind,Candidates,OutError)) return false;
+            Candidates.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+            for (const auto& Candidate:Candidates)
+            {
+                Context.TargetId=Candidate; bool HasProject=false; FOGProjectRecord Project;
+                if (!AddProjectTargetFacts(Store,Candidate,Context.Facts,Project,HasProject,OutError)) return false;
+                if (Op.Kind==EOGDomainOperationKind::Reconstitute)
+                {
+                    if (!HasProject || Project.Status!=EOGProjectStatus::Completed || Project.ResolveWorldTick>WorldTick ||
+                        Project.LocationId!=Territory.RootLocationId) continue;
+                    Context.ActorId=Project.OwnerEntityId;
+                }
+                bool Matches=false;
+                if (!FOGStrategicRuleExecution::Evaluate(Store,Op.AutonomousTargetEligibilityJson,Context,Matches,OutError)) return false;
+                if (Matches) { HasTarget=true; break; }
+            }
         }
-        if (Local<Last || static_cast<uint64>(Local)-static_cast<uint64>(Last)<static_cast<uint64>(Op.LocalCooldownTicks)) continue;
         bool Eligible=false;
-        if (!BuildCoreFacts(Store,Core,Territory,Runtime,WorldTick,Context.Facts,OutError) ||
-            !FOGStrategicRuleExecution::Evaluate(Store,Op.EligibilityJson,Context,Eligible,OutError)) return false;
+        if (HasTarget && !FOGStrategicRuleExecution::Evaluate(Store,Op.EligibilityJson,Context,Eligible,OutError)) return false;
         if (Eligible)
         {
             const auto Request=StableId(TEXT("domain_autonomous_operation"),CoreId.ToString()+Op.OperationId.ToString()+FString::Printf(TEXT(":%lld"),(long long)WorldTick));
-            if (!ExecuteOperationInternal(Core.ControllerRulerId,CoreId,Op.OperationId,FOGEntityId(),Request,WorldTick,true,OutError,Host)) return false;
+            if (!ExecuteOperationInternal(Context.ActorId,CoreId,Op.OperationId,Context.TargetId,Request,WorldTick,true,OutError,Host)) return false;
             if (!ReadCore(Store,CoreId,WorldTick,Core,Territory,Runtime,Profile,OutError)) return false;
             Operations=Child(Runtime,TEXT("operations"));
         }
@@ -702,40 +758,13 @@ bool FOGDomainCoreService::NextAdvanceDeadline(const FOGEntityId& CoreId,int64 W
     OutDeadline.Reset(); FOGDomainCoreRecord Core; FOGTerritoryRecord Territory; TSharedPtr<FJsonObject> Runtime; UOGDomainProfileDefinition* Profile=nullptr;
     if (!ReadCore(Store,CoreId,WorldTick,Core,Territory,Runtime,Profile,OutError)) return false;
     if (!NextHeartRuinEvaluation(Store,Territory,*Profile,Runtime,WorldTick,OutDeadline,OutError)) return false;
-    if (Core.Lifecycle==EOGDomainCoreLifecycle::Absorbed || Core.Lifecycle==EOGDomainCoreLifecycle::Broken) return true;
-    int64 Created=0; if (!Integer(Runtime,TEXT("created_local_tick"),Created)) return false;
-    FOGEntityId Reality,Time; if (!FOGRealityGraphService(Store).ResolveLocationRealityTime(Territory.RootLocationId,WorldTick,Reality,Time,OutError)) return false;
+    if (Core.Lifecycle==EOGDomainCoreLifecycle::Absorbed) return true;
     for (const auto& Op:Profile->Operations)
     {
-        if (!Op.bAutonomous) continue;
-        int64 Last=Created,LastWorld=Core.CreatedWorldTick; const TSharedPtr<FJsonObject>* Prior=nullptr;
-        if (Child(Runtime,TEXT("operations"))->TryGetObjectField(Op.OperationId.ToString(),Prior))
-        {
-            int64 Evaluated=Created,Executed=Created;
-            if (!Integer(*Prior,TEXT("last_evaluated_local_tick"),Evaluated,Created) || !Integer(*Prior,TEXT("last_local_tick"),Executed,Created)) return false;
-            Last=FMath::Max(Evaluated,Executed);
-            int64 EvaluatedWorld=Core.CreatedWorldTick,ExecutedWorld=Core.CreatedWorldTick;
-            if (!Integer(*Prior,TEXT("last_evaluated_world_tick"),EvaluatedWorld,Core.CreatedWorldTick) ||
-                !Integer(*Prior,TEXT("last_world_tick"),ExecutedWorld,Core.CreatedWorldTick)) return false;
-            LastWorld=FMath::Max(EvaluatedWorld,ExecutedWorld);
-        }
-        if (Last>MAX_int64-Op.LocalCooldownTicks) { OutError=TEXT("The next authored Core recurrence exceeds local chronology storage."); return false; }
-        const int64 LocalDue=Last+Op.LocalCooldownTicks; int64 Low=LastWorld,High=LastWorld,Step=1;
-        FOGLocalTimeProjection Projection;
-        if (!FOGWorldTimeService(Store).ProjectCanonicalTick(Time,High,Projection,OutError)) return false;
-        while (Projection.LocalTick<LocalDue)
-        {
-            if (High==MAX_int64) { OutError=TEXT("The next Core operation has no representable canonical deadline."); return false; }
-            Low=High; High=Step>MAX_int64-High?MAX_int64:High+Step; Step=Step>MAX_int64/2?MAX_int64:Step*2;
-            if (!FOGWorldTimeService(Store).ProjectCanonicalTick(Time,High,Projection,OutError)) return false;
-        }
-        while (High-Low>1)
-        {
-            const int64 Middle=Low+(High-Low)/2;
-            if (!FOGWorldTimeService(Store).ProjectCanonicalTick(Time,Middle,Projection,OutError)) return false;
-            if (Projection.LocalTick>=LocalDue) High=Middle; else Low=Middle;
-        }
-        if (!OutDeadline.IsSet() || High<OutDeadline.GetValue()) OutDeadline=High;
+        if (!Op.bAutonomous || (Core.Lifecycle==EOGDomainCoreLifecycle::Broken && Op.Kind!=EOGDomainOperationKind::Reconstitute)) continue;
+        TOptional<int64> Due;
+        if (!OperationDeadline(Store,Territory,Core.CreatedWorldTick,Runtime,Op,true,Due,OutError)) return false;
+        if (Due.IsSet() && (!OutDeadline.IsSet() || Due.GetValue()<OutDeadline.GetValue())) OutDeadline=Due;
     }
     bool Generating=false; Runtime->TryGetBoolField(TEXT("generation_eligible"),Generating);
     if (Generating && Profile->ReserveIntervalLocalTicks>0)
@@ -745,21 +774,10 @@ bool FOGDomainCoreService::NextAdvanceDeadline(const FOGEntityId& CoreId,int64 W
             !Integer(Runtime,TEXT("reserve_remainder"),Carry) || Carry<0 || Carry>=Profile->ReserveIntervalLocalTicks) return false;
         const int64 Remaining=Profile->ReserveIntervalLocalTicks-Carry;
         if (LastLocal>MAX_int64-Remaining) { OutError=TEXT("The next Reserve interval exceeds local chronology storage."); return false; }
-        const int64 LocalDue=LastLocal+Remaining; int64 Low=LastWorld,High=LastWorld,Step=1;
-        FOGLocalTimeProjection Projection;
-        if (!FOGWorldTimeService(Store).ProjectCanonicalTick(Time,High,Projection,OutError)) return false;
-        while (Projection.LocalTick<LocalDue)
-        {
-            if (High==MAX_int64) { OutError=TEXT("The next Reserve interval has no representable canonical deadline."); return false; }
-            Low=High; High=Step>MAX_int64-High?MAX_int64:High+Step; Step=Step>MAX_int64/2?MAX_int64:Step*2;
-            if (!FOGWorldTimeService(Store).ProjectCanonicalTick(Time,High,Projection,OutError)) return false;
-        }
-        while (High-Low>1)
-        {
-            const int64 Middle=Low+(High-Low)/2;
-            if (!FOGWorldTimeService(Store).ProjectCanonicalTick(Time,Middle,Projection,OutError)) return false;
-            if (Projection.LocalTick>=LocalDue) High=Middle; else Low=Middle;
-        }
+        const int64 LocalDue=LastLocal+Remaining; int64 High=0; FOGEntityId Reality,Time;
+        if (!Id(Runtime,TEXT("time_domain_id"),Time,false)) return false;
+        if (!Time.IsValid() && !FOGRealityGraphService(Store).ResolveLocationRealityTime(Territory.RootLocationId,LastWorld,Reality,Time,OutError)) return false;
+        if (!CanonicalLocalDeadline(Store,Time,LastWorld,LocalDue,High,OutError)) return false;
         if (!OutDeadline.IsSet() || High<OutDeadline.GetValue()) OutDeadline=High;
     }
     return true;
