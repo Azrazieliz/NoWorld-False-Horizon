@@ -771,6 +771,8 @@ bool FOGDefinitionConsumerLeaseTest::RunTest(const FString&)
     Bundle->Assets.Add(ScoreB);
 
     auto C=F.Callbacks();
+    C.StillPhysicallyMounted=[&](const FOGContentId&,const FString& Filename)
+    { return F.Mounted.Contains(Filename); };
     C.AdmitContent=[&](const FOGContentPackageRecord& P,const FOGOptionalPackageContainer&,
         const TArray<FOGContentId>& Allowed,FString& Error)
     {
@@ -790,6 +792,15 @@ bool FOGDefinitionConsumerLeaseTest::RunTest(const FString&)
     if (!TestTrue(TEXT("Publish fixture through host"),Host.Acquire(Root.PackageId,Initial,F.Error))) return false;
     ON_SCOPE_EXIT { FString Error; Host.UnmountAll(Error); };
     TestTrue(TEXT("Release initial publication lease"),Host.Release(Initial,F.Error));
+    F.Mounted.Remove(Dep.InstallUri);
+    TestFalse(TEXT("Registered definition cannot borrow a vanished dependency mount"),
+        Library->AcquireConsumer(TEXT("mesh"),Entry.Id,Definition.Get(),&Host,F.Error).IsValid());
+    FGuid LostMountLease;
+    TestFalse(TEXT("Regular acquisition cannot silently reuse a vanished mount"),
+        Host.Acquire(Root.PackageId,LostMountLease,F.Error));
+    TestFalse(TEXT("Missing mount grants no native lease"),LostMountLease.IsValid());
+    F.Mounted.Add(Dep.InstallUri);
+
     TestFalse(TEXT("Registered optional definition cannot become a hostless base consumer"),
         Library->AcquireConsumer(TEXT("mesh"),Entry.Id,Definition.Get(),nullptr,F.Error,true).IsValid());
     TestFalse(TEXT("Unregistered optional namespace is not a base fallback (including case aliases)"),

@@ -66,6 +66,15 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+    friend class UOGGameCoreSubsystem;
+    bool OwnsResolvedPhysicalSettlement(const FOGEntityId& Encounter,const FOGResolvedCombatAction& Action) const
+    {
+        return bStaged && bResolving && !bStagedRulerCommand && BattleId==Encounter &&
+            StagedAction.ActionId==Action.ActionId && StagedAction.SourceUnitId==Action.SourceUnitId &&
+            StagedAction.SkillId==Action.SkillId && ResolvedPhysicalSettlement==&Action;
+    }
+    const FOGResolvedCombatAction* ResolvedPhysicalSettlement=nullptr;
+
     UFUNCTION()
     void HandleSourceContact(FName GameplayAction, FName MotionId);
     void HandleSourceMotionFinished(

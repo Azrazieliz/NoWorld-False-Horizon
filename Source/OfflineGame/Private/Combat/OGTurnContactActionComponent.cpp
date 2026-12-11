@@ -516,7 +516,8 @@ void UOGTurnContactActionComponent::ResolveSourceMotionEvent(
     const FOGEntityId Scope = BattleId;
     UOGSharedMotionControllerComponent* Motion = BoundMotion.Get();
     const auto ViewedOn = CinematicViewer;
-    const bool bCommitted = Core->ApplyOwnedLuminousTurnAction(Expanded, Error);
+    TGuardValue<const FOGResolvedCombatAction*> SettlementWitness(ResolvedPhysicalSettlement,&Expanded);
+    const bool bCommitted = Core->ApplyOwnedTurnActionTransaction(Expanded,this,Error);
     if (!bCommitted)
     {
         UE_LOG(LogTemp, Warning,

@@ -14,7 +14,7 @@ class TurnContactMotionAuthorityTests(unittest.TestCase):
         commit = source.split("UOGTurnContactActionComponent::ResolveSourceMotionEvent", 1)[1].split(
             "UOGTurnContactActionComponent::HandleSourceMotionFinished", 1)[0]
         self.assertLess(commit.index("ExactTurnMotion(*Battle,*Source,Expanded)!=SourceSemantic"),
-                        commit.index("ApplyOwnedLuminousTurnAction"))
+                        commit.index("ApplyOwnedTurnActionTransaction"))
 
     def test_source_marker_must_have_a_live_generation_witness(self):
         motion = (SRC / "Private/Animation/OGSharedMotionControllerComponent.cpp").read_text()

@@ -661,25 +661,44 @@ bool FOGProjectService::ListOwnedProjects(const FOGEntityId& Owner, const FOGEnt
     TArray<FOGProjectRecord>& Out, FString& Error) const
 {
     Out.Reset();
+    const FName ProjectStarted(TEXT("foundation.strategy.project_started"));
     FOGWorldEventCursor Before;
     TSet<FOGEntityId> Seen;
     do
     {
         TArray<FOGWorldEvent> Events;
         FOGWorldEventCursor Next;
-        if (!Store.ListWorldEventsPage(Owner, TEXT("foundation.strategy.project_started"), true, 64, Before, Events, Next, Error))
+        if (!Store.ListWorldEventsPage(Owner, ProjectStarted, true, 64, Before, Events, Next, Error))
             return false;
         for (const FOGWorldEvent& Event : Events)
         {
-            if (Event.PrimaryEntity != Owner || Event.RelatedEntities.IsEmpty()) continue;
+            if (!Event.EventId.IsValid() || Event.WorldTick < 0 || Event.EventType != ProjectStarted ||
+                Event.PrimaryEntity != Owner || Event.RelatedEntities.Num() != 1) continue;
             const FOGEntityId& Id = Event.RelatedEntities[0];
             if (!Id.IsValid() || Seen.Contains(Id)) continue;
-            Seen.Add(Id);
+            TSharedPtr<FJsonObject> Receipt;
+            const TSharedPtr<FJsonObject>* Outcome = nullptr;
+            FString Action, Subject;
+            if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson), Receipt) || !Receipt ||
+                !Receipt->TryGetStringField(TEXT("action"), Action) || Action != ProjectStarted.ToString() ||
+                !Receipt->TryGetStringField(TEXT("subject_id"), Subject) || Subject != Id.ToString() ||
+                !Receipt->TryGetObjectField(TEXT("outcome"), Outcome) || !Outcome || !Outcome->IsValid()) continue;
             FOGProjectRecord Project;
             bool bFound = false;
             if (!Store.TryReadProject(Id, bFound, Project, Error)) return false;
-            if (bFound && Project.OwnerEntityId == Owner && (!Location.IsValid() || Project.LocationId == Location))
-                Out.Add(MoveTemp(Project));
+            if (!bFound || Project.ProjectId != Id || Project.OwnerEntityId != Owner ||
+                Event.WorldTick != Project.StartWorldTick ||
+                (Location.IsValid() && Project.LocationId != Location)) continue;
+            // Do not let a malformed newer record shadow a genuine start.
+            Seen.Add(Id);
+            Out.Add(MoveTemp(Project));
+        }
+        if (Before.EventId.IsValid() && Next.EventId.IsValid() &&
+            (Next.WorldTick > Before.WorldTick ||
+             (Next.WorldTick == Before.WorldTick && Next.EventId.ToString() >= Before.EventId.ToString())))
+        {
+            Error = TEXT("Event owner Project history did not advance.");
+            return false;
         }
         Before = Next;
     } while (Before.EventId.IsValid());

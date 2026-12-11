@@ -160,6 +160,9 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
         }
         if (const FMounted* Existing = Mounted.Find(Record.PackageId))
         {
+            if (Existing->Container.Format!=TEXT("embedded") && Callbacks.StillPhysicallyMounted &&
+                !Callbacks.StillPhysicallyMounted(Record.PackageId,Existing->Container.Filename))
+            { Error=TEXT("Verified package mount is no longer present in the engine."); return false; }
             if (Existing->Record.Version != Record.Version || Existing->Record.ContentHash != Record.ContentHash ||
                 Existing->Record.ManifestJson != Record.ManifestJson ||
                 Existing->Record.InstallUri != Record.InstallUri ||
@@ -288,6 +291,9 @@ bool FOGOptionalPackageHost::AcquirePublishedConsumerInternal(const FOGContentId
             Existing->Record.ManifestJson!=Record.ManifestJson || Existing->Record.InstallUri!=Record.InstallUri ||
             (Existing->Container.Format!=TEXT("embedded") && !Existing->bContentAdmitted))
         { Error=TEXT("Published consumer does not have the exact active verified snapshot."); return false; }
+        if (Existing->Container.Format!=TEXT("embedded") && Callbacks.StillPhysicallyMounted &&
+            !Callbacks.StillPhysicallyMounted(Record.PackageId,Existing->Container.Filename))
+        { Error=TEXT("Published consumer requires its existing physical engine mount."); return false; }
         TArray<FOGPackageDependencyRecord> Edges;
         if (!Store.ListPackageDependencies(Record.PackageId,Edges,Error)) return false;
         if (Edges.Num()!=Existing->Dependencies.Num())

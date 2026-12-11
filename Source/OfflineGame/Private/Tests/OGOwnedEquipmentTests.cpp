@@ -28,11 +28,12 @@ struct FOwnedEquipmentFixture
     FOGEntityId Item, OtherItem;
     FOGContentId Slot = FOGContentId(TEXT("test:equipment.slot"));
     FOGEquipmentCatalog Catalog;
-    bool Open()
+    bool Open(int64 AcquisitionTick = 0)
     {
         IFileManager::Get().MakeDirectory(*Directory, true);
         Copy.ManifestationId = FOGEntityId::NewId();
         Copy.OwningRulerId = Ruler;
+        Copy.AcquisitionWorldTick = AcquisitionTick;
         Copy.IdentityId = FOGContentId(TEXT("test:equipment.identity"));
         Copy.ActiveVersionId = FOGContentId(TEXT("test:equipment.version"));
         FOGAuthoredEquipmentSlot S;
@@ -51,7 +52,7 @@ struct FOwnedEquipmentFixture
         Catalog.Rules.Add(R);
         return Store.Open(Database, Error) &&
             Store.UpsertEntity(Ruler, TEXT("ruler"), 0, TEXT("{}"), Error) &&
-            Store.UpsertCharacterManifestation(Copy, 0, Error) &&
+            Store.UpsertCharacterManifestation(Copy, AcquisitionTick, Error) &&
             FOGInventoryEquipmentService(Store).CreateItem(Ruler, D.DefinitionId,
                 FOGContentId(), FOGContentId(), 1, Item, Error) &&
             FOGInventoryEquipmentService(Store).CreateItem(Ruler, D.DefinitionId,
@@ -108,6 +109,32 @@ bool FOGOwnedEquipmentAdmissionTest::RunTest(const FString&)
     TestTrue(TEXT("Ownership changes after review"), F.Store.UpsertItemInstance(Changed, 3, F.Error));
     TestFalse(TEXT("Cannot confirm a transferred-away item"),
         Service.Apply(P, F.Catalog, FOGEntityId::NewId(), 4, bAlready, F.Error));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGOwnedEquipmentAcquisitionChronologyTest,
+    "OfflineGame.Inventory.EquipmentConfirmationRequiresAcquiredManifestation",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOGOwnedEquipmentAcquisitionChronologyTest::RunTest(const FString&)
+{
+    FOwnedEquipmentFixture F;
+    if (!F.Open(8)) { AddError(F.Error); return false; }
+    FOGOwnedEquipmentService Service(F.Store);
+    FOGOwnedEquipmentPreview Review;
+    if (!F.Preview(F.Item, false, Review)) { AddError(F.Error); return false; }
+    const FOGEntityId Request = FOGEntityId::NewId();
+    bool Already = false, Found = false;
+    TestFalse(TEXT("Present reviewed item does not authorize equipment before acquisition"),
+        Service.Apply(Review, F.Catalog, Request, 7, Already, F.Error));
+    FOGEquipmentBindingRecord Binding;
+    if (!F.ReadBinding(Found, Binding)) { AddError(F.Error); return false; }
+    TestFalse(TEXT("Rejected operation does not mutate custody"), Found);
+    FOGWorldEvent Receipt;
+    if (!F.Store.TryReadWorldEvent(Request, Found, Receipt, F.Error)) { AddError(F.Error); return false; }
+    TestFalse(TEXT("Rejected operation does not reserve the request or write a receipt"), Found);
+    TestTrue(TEXT("Confirm the same review exactly at acquisition"),
+        Service.Apply(Review, F.Catalog, Request, 8, Already, F.Error));
+    TestFalse(TEXT("Successful at acquisition is the first actual mutation"), Already);
     return true;
 }
 

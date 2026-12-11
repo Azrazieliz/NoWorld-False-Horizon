@@ -273,6 +273,8 @@ private:
     bool ApplyOwnedWorldAbilityStep(const UOGWorldAbilityExecutionComponent& Runner,const FOGEntityId& CastId,
         int32 Step,const TArray<FOGEntityId>& Contacts,FString& Error);
     friend class UOGTurnContactActionComponent;
+    bool ApplyOwnedTurnActionTransaction(const FOGResolvedCombatAction& Action,
+        const UOGTurnContactActionComponent* Contact,FString& OutError);
     bool CommitRulerTurnCommand(const FOGEntityId& Participant, const FOGEntityId& Focus, const FOGContentId& Id,
         const UOGTurnContactActionComponent* Contact, const FOGResolvedCombatAction* Proof, FString& Error);
     bool ReadRulerFieldSource(AActor*& OutBody, FOGCombatUnitState& Out, FString& Error) const;

@@ -694,6 +694,12 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
         Residency.Add(Id, MoveTemp(Entry));
     };
     Result.DidUnmount = [this](const FOGContentId& Id) { Residency.Remove(Id); };
+    Result.StillPhysicallyMounted=[this](const FOGContentId& Id,const FString& Filename)
+    {
+        const auto* Existing=Residency.Find(Id);
+        return Existing && (*Existing)->Pak && FPaths::IsSamePath((*Existing)->Filename,Filename) &&
+            IsMountedNativePakPath(Filename);
+    };
     Result.ValidateAssetAccess=[this](const TArray<FOGContentId>& Allowed,const FSoftObjectPath& Path,FString& Error)
     {
         if (!Path.IsValid() || !FPackageName::IsValidLongPackageName(Path.GetLongPackageName()))

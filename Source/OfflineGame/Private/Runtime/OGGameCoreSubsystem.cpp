@@ -1598,6 +1598,12 @@ bool UOGGameCoreSubsystem::ConfigureOwnedNativeAbilities(const FOGEntityId& Unit
 bool UOGGameCoreSubsystem::ApplyOwnedLuminousTurnAction(
     const FOGResolvedCombatAction& Action,FString& OutError)
 {
+    return ApplyOwnedTurnActionTransaction(Action,nullptr,OutError);
+}
+
+bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedCombatAction& Action,
+    const UOGTurnContactActionComponent* Contact,FString& OutError)
+{
     if (!IsInGameThread() || bSubmittingNativeAction) { OutError=TEXT("Native combat actions cannot reenter an active transaction."); return false; }
     TGuardValue<bool> Submitting(bSubmittingNativeAction,true);
     if(!bCoreReady || bReleasingCanonicalRuntime ||
@@ -1614,6 +1620,22 @@ bool UOGGameCoreSubsystem::ApplyOwnedLuminousTurnAction(
     { OutError=TEXT("World commands execute through their native cast/contact pipeline."); return false; }
     if (IsNativeTurnInspectionPaused() || IsRulerTurnCommandStaged())
     { OutError = TEXT("Wait for the current Turn interaction to finish."); return false; }
+    UWorld* World=GetWorld();
+    const auto* Presentation=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGPresentationModeSubsystem>():nullptr;
+    const auto Encounter=OwnedLuminousTurnBattle->GetState().BattleId;
+    const bool bWorldPresentation=World && World->IsGameWorld() && Presentation &&
+        Presentation->GetMode()==EOGPresentationMode::World;
+    const auto* SourceBody=World && World->IsGameWorld()?
+        UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(World,Encounter,Action.SourceUnitId):nullptr;
+    if (SourceBody || bWorldPresentation || Contact)
+    {
+        // The compatibility command may still submit a non-embodied
+        // strategic action, but it does not prove a rendered Turn contact,
+        // even when a participant is temporarily not streamed.
+        if (!Contact || !SourceBody || Contact->GetOwner()!=SourceBody || Contact->GetWorld()!=World ||
+            !Contact->OwnsResolvedPhysicalSettlement(Encounter,Action))
+        { OutError=TEXT("Embodied Turn action requires its exact source motion contact."); return false; }
+    }
     FOGTurnBattle Candidate = *OwnedLuminousTurnBattle;
     if (!WorldStore->BeginTransaction(OutError)) return false;
     auto RollbackAction=[&](){FString Ignored; WorldStore->RollbackTransaction(Ignored); return false;};
@@ -1622,8 +1644,13 @@ bool UOGGameCoreSubsystem::ApplyOwnedLuminousTurnAction(
     FOGResolvedCombatAction CompleteAction;
     {
         TGuardValue<bool> Evaluation(bEvaluatingCanonicalCombatTransaction,true);
-        if (!Candidate.ValidateResolvedAction(Action,CompleteAction,OutError) ||
-            !Candidate.ApplyResolvedAction(CompleteAction,OutError)) return RollbackAction();
+        if (!Candidate.ValidateResolvedAction(Action,CompleteAction,OutError)) return RollbackAction();
+        if (Contact && CompleteAction.TargetUnitIds!=Action.TargetUnitIds)
+        {
+            OutError=TEXT("Canonical Turn recipients changed after physical contact.");
+            return RollbackAction();
+        }
+        if (!Candidate.ApplyResolvedAction(CompleteAction,OutError,Contact!=nullptr)) return RollbackAction();
     }
     const int64 WorldTick = CanonicalClock
         ? CanonicalClock->GetCanonicalWorldTick()

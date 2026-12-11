@@ -39,6 +39,8 @@ struct OFFLINEGAME_API FOGOptionalPackageHostCallbacks
     /** Production residency observers retain the actual engine pak so external IO references are visible. */
     TFunction<void(const FOGContentId&, const FOGOptionalPackageContainer&, IPakFile*)> DidMount;
     TFunction<void(const FOGContentId&)> DidUnmount;
+    /** A production borrow must still refer to the engine mount present after admission. */
+    TFunction<bool(const FOGContentId&,const FString&)> StillPhysicallyMounted;
     /** Publish only manifest-declared definitions after verified physical mounting. */
     TFunction<bool(const FOGContentPackageRecord&,const FOGOptionalPackageContainer&,
         const TArray<FOGContentId>&,FString&)> AdmitContent;

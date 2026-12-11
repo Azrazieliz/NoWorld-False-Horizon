@@ -628,7 +628,7 @@ bool FOGTurnBattle::ChangePresence(const FOGEntityId& UnitId,EOGCombatPresence N
 
 bool FOGTurnBattle::ApplyResolvedAction(
     const FOGResolvedCombatAction& Action,
-    FString& OutError)
+    FString& OutError,bool bRequireExactTargets)
 {
     // Existing FOGTurnBattle copy semantics are used by the deterministic
     // diagnostic encounter and replay path. Execute on a detached snapshot,
@@ -639,6 +639,8 @@ bool FOGTurnBattle::ApplyResolvedAction(
     FOGResolvedCombatAction CompleteAction;
     if(!ValidateResolvedAction(Action,CompleteAction,OutError))
         return false;
+    if (bRequireExactTargets && CompleteAction.TargetUnitIds!=Action.TargetUnitIds)
+    { OutError=TEXT("Resolved combat recipients no longer match their proof."); return false; }
     FOGTurnBattle Candidate=*this;
     TGuardValue<bool> CandidateScope(Candidate.bCombatMutationCandidate,true);
     Candidate.LastNativeReactions.Reset();

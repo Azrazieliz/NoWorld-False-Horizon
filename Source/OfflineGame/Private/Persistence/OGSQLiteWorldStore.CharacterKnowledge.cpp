@@ -202,24 +202,30 @@ bool FOGSQLiteWorldStore::UpsertSemanticMemory(
         return false;
     }
 
-    const bool bOwnTransaction = !bTransactionActive;
-    if (bOwnTransaction && !BeginTransaction(OutError))
+    // Keep the generic entity and the typed owned memory atomic, even when
+    // this write is one consequence inside a larger canonical transaction.
+    if (!BeginTransaction(OutError))
     {
         return false;
     }
 
-    auto Fail = [this, bOwnTransaction, &OutError](const FString& Error)
+    auto Fail = [this, &OutError](const FString& Error)
     {
         OutError = Error;
-        if (bOwnTransaction)
-        {
-            FString RollbackError;
-            RollbackTransaction(RollbackError);
-        }
+        FString RollbackError;
+        if (!RollbackTransaction(RollbackError))
+            OutError += TEXT(" | Rollback error: ") + RollbackError;
         return false;
     };
 
-    FString Error;
+    FString Error, ExistingState;
+    bool bExisting = false;
+    FName ExistingKind;
+    int64 ExistingRevision = 0;
+    if (!TryReadEntity(Memory.MemoryId, bExisting, ExistingKind, ExistingState, ExistingRevision, Error))
+        return Fail(Error);
+    if (bExisting && ExistingKind != TEXT("semantic_memory"))
+        return Fail(TEXT("Semantic memory cannot replace an entity of another canonical kind."));
     if (!UpsertEntity(
             Memory.MemoryId,
             FName(TEXT("semantic_memory")),
@@ -237,9 +243,10 @@ bool FOGSQLiteWorldStore::UpsertSemanticMemory(
         "memory_type_content_id, salience_bps, state_json"
         ") VALUES(?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(memory_entity_id) DO UPDATE SET "
-        "owner_entity_id = excluded.owner_entity_id, subject_entity_id = excluded.subject_entity_id, "
+        "subject_entity_id = excluded.subject_entity_id, "
         "source_event_id = excluded.source_event_id, memory_type_content_id = excluded.memory_type_content_id, "
-        "salience_bps = excluded.salience_bps, state_json = excluded.state_json;";
+        "salience_bps = excluded.salience_bps, state_json = excluded.state_json "
+        "WHERE semantic_memories.owner_entity_id = excluded.owner_entity_id;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -257,6 +264,7 @@ bool FOGSQLiteWorldStore::UpsertSemanticMemory(
         sqlite3_step(Statement) == SQLITE_DONE;
 
     const FString SqlError = bSucceeded ? FString() : LastError(TEXT("Upsert semantic memory"));
+    const bool bApplied = bSucceeded && sqlite3_changes(Database) == 1;
     sqlite3_finalize(Statement);
 
     if (!bSucceeded)
@@ -264,12 +272,10 @@ bool FOGSQLiteWorldStore::UpsertSemanticMemory(
         return Fail(SqlError);
     }
 
-    if (bOwnTransaction && !CommitTransaction(OutError))
-    {
-        FString RollbackError;
-        RollbackTransaction(RollbackError);
-        return false;
-    }
+    if (!bApplied)
+        return Fail(TEXT("Semantic memory cannot be reassigned to another owner."));
+    if (!CommitTransaction(OutError))
+        return Fail(FString(OutError));
     return true;
 }
 

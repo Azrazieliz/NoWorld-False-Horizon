@@ -352,6 +352,11 @@ bool FOGOwnedEquipmentService::Apply(const FOGOwnedEquipmentPreview& Reviewed,
             FString::Join(Fresh.MissingRequirements, TEXT("\n"));
         return Fail();
     }
+    if (Fresh.Target.AcquisitionWorldTick < 0 || Fresh.Target.AcquisitionWorldTick > Tick)
+    {
+        Error = TEXT("Equipment changes require the selected Manifestation to have been acquired at this tick.");
+        return Fail();
+    }
     FOGOwnedVitalityTransition Vitality;
     if (!FOGCombatVitalityService(Store).CaptureOwnedStatTransition(Fresh.Target.ManifestationId,&Catalog,Vitality,Error))
         return Fail();

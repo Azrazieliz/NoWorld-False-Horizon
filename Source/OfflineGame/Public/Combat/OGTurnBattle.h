@@ -299,7 +299,7 @@ public:
 
     bool ApplyResolvedAction(
         const FOGResolvedCombatAction& Action,
-        FString& OutError);
+        FString& OutError,bool bRequireExactTargets=false);
 
     bool ApplyDamage(
         const FOGEntityId& SourceUnitId,
