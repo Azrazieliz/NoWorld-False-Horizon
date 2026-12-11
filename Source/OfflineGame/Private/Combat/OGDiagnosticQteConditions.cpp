@@ -47,6 +47,11 @@ void FOGDiagnosticQteConditions::ConfirmSkillHit(const FOGEntityId& Source,
     Event.TargetUnitId = Target;
     Event.SkillId = Skill;
     Triggers.QueueForEvent(Event);
+    if (Triggers.HasSequenceFailure())
+    {
+        UE_LOG(LogTemp,Error,TEXT("Diagnostic combat trigger sequence exhausted; QTE was not queued."));
+        return;
+    }
     ResolveReadyActions(Now);
 }
 
@@ -59,6 +64,11 @@ void FOGDiagnosticQteConditions::ConfirmPerfectDodge(const FOGEntityId& Source, 
     Event.EventType = TEXT("OnPerfectDodge");
     Event.SourceUnitId = Source;
     Triggers.QueueForEvent(Event);
+    if (Triggers.HasSequenceFailure())
+    {
+        UE_LOG(LogTemp,Error,TEXT("Diagnostic combat trigger sequence exhausted; QTE was not queued."));
+        return;
+    }
     ResolveReadyActions(Now);
 }
 

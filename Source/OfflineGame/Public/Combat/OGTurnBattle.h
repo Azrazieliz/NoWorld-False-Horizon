@@ -358,6 +358,16 @@ public:
 
 private:
     friend class FOGNativeCombatCheckpointCodec;
+#if WITH_DEV_AUTOMATION_TESTS
+    friend struct FOGCombatSequenceBoundaryFixture;
+#endif
+    bool ValidateCombatSequenceAdmission(FString& Error) const;
+    bool CommitCombatCandidate(FOGTurnBattle&& Candidate,FString& Error);
+    bool ApplyDamageMutating(const FOGEntityId& SourceUnitId,const FOGEntityId& TargetUnitId,
+        const FOGLargeNumber& Amount,const FOGContentId& SkillId,FString& OutError,bool bPeriodicContribution=false);
+    bool ApplyHealingMutating(const FOGEntityId& SourceUnitId,const FOGEntityId& TargetUnitId,
+        const FOGLargeNumber& Amount,const FOGContentId& SkillId,FString& OutError);
+    bool ChangePresenceMutating(const FOGEntityId& UnitId,EOGCombatPresence NewPresence,FString& OutError);
     friend class UOGGameCoreSubsystem;
     bool ApplyRulerCommand(const FOGEntityId& Ruler, const UOGRulerTurnCommand& Definition,
         const TArray<FOGEntityId>& Targets, const FOGCombatUnitState* PowerSource, FString& Error);

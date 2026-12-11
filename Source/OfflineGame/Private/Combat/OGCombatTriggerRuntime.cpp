@@ -1,4 +1,5 @@
 #include "Combat/OGCombatTriggerRuntime.h"
+#include "Math/OGCheckedCombatClock.h"
 
 void FOGCombatTriggerRuntime::SetBindings(
     TArray<FOGCombatTriggerBinding> InBindings)
@@ -28,11 +29,13 @@ void FOGCombatTriggerRuntime::SetBindings(
 void FOGCombatTriggerRuntime::QueueForEvent(
     const FOGCombatTriggerContext& Context,const FOGCombatConditionEvaluator* Override)
 {
-    if (Context.EventType.IsNone())
+    if (Context.EventType.IsNone() || bSequenceFailure)
     {
         return;
     }
 
+    const int64 InitialSequence=NextQueueSequence;
+    const int32 InitialSize=QueuedActions.Num();
     for (const FOGCombatTriggerBinding& Binding : Bindings)
     {
         if ((Context.bReactionOrigin && !Binding.bAllowReactionOrigin) ||
@@ -50,7 +53,13 @@ void FOGCombatTriggerRuntime::QueueForEvent(
             }
 
             FOGQueuedTriggeredAction Queued;
-            Queued.QueueSequence = NextQueueSequence++;
+            if (!OGCheckedCombatClock::TryReserveSequence(NextQueueSequence,Queued.QueueSequence))
+            {
+                bSequenceFailure=true;
+                NextQueueSequence=InitialSequence;
+                QueuedActions.SetNum(InitialSize,EAllowShrinking::No);
+                return;
+            }
             Queued.OwnerUnitId = Binding.OwnerUnitId;
             Queued.TriggerId = Binding.Trigger.TriggerId;
             Queued.ActionId = ActionId;
@@ -77,6 +86,7 @@ void FOGCombatTriggerRuntime::Reset()
     QueuedActions.Reset();
     ConditionEvaluator = nullptr;
     NextQueueSequence = 0;
+    bSequenceFailure = false;
 }
 
 bool FOGCombatTriggerRuntime::ConditionsPass(

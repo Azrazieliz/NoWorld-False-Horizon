@@ -319,7 +319,7 @@ bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Act
         if (Amount.GetSign()<0) { Error=TEXT("Authored scaling resolved to negative magnitude."); return false; }
         if (Packet.Effect==EOGNativeAbilityEffect::Healing)
         {
-            if (!ApplyHealing(Source.UnitEntityId,Id,Amount,Action.SkillId,Error)) return false;
+            if (!ApplyHealingMutating(Source.UnitEntityId,Id,Amount,Action.SkillId,Error)) return false;
             continue;
         }
         FOGDamageRequest Request; Request.BaseDamage=Amount; Request.DamageType=Packet.DamageType;
@@ -331,7 +331,7 @@ bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Act
         Request.bAllowHitOverflowReplication=Packet.bAllowHitOverflow;
         if (!ResolveRankSuppressionMultiplier(Source.UnitEntityId,Id,OGRankSuppressionChannels::Damage(),Request.RankSuppressionMultiplierBps,Error)) return false;
         const auto Damage=FOGCombatMath::ResolveDamage(Request,Attacker,GetNativeEffectiveStats(Id),Rng);
-        if (!Damage.TotalDamage.IsZero() && !ApplyDamage(Source.UnitEntityId,Id,Damage.TotalDamage,Action.SkillId,Error)) return false;
+        if (!Damage.TotalDamage.IsZero() && !ApplyDamageMutating(Source.UnitEntityId,Id,Damage.TotalDamage,Action.SkillId,Error)) return false;
     }
     }
     return true;

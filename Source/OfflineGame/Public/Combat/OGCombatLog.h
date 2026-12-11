@@ -78,6 +78,8 @@ class OFFLINEGAME_API FOGCombatLog
 {
 public:
     void Append(FOGCombatLogEvent Event);
+    bool HasSequenceFailure() const { return bSequenceFailure; }
+    bool CanAppend() const { return !bSequenceFailure && NextSequence>=0 && NextSequence<MAX_int64; }
     bool RecordDamage(const FOGEntityId& Source, const FOGLargeNumber& Actual, bool bPeriodic);
     bool RecordHealing(const FOGEntityId& Source, const FOGLargeNumber& Actual);
 
@@ -97,13 +99,18 @@ public:
         Contributions.Reset();
         bRecapPartial = false;
         NextSequence = 0;
+        bSequenceFailure = false;
     }
 
 private:
     friend class FOGNativeCombatCheckpointCodec;
+#if WITH_DEV_AUTOMATION_TESTS
+    friend struct FOGCombatSequenceBoundaryFixture;
+#endif
     TArray<FOGCombatLogEvent> Events;
     TMap<FOGEntityId, FOGCombatContributionTotals> Contributions;
     bool bRecapPartial = false;
     void RecoverLegacyContributions();
     int64 NextSequence = 0;
+    bool bSequenceFailure = false;
 };

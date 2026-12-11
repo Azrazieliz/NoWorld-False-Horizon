@@ -132,7 +132,7 @@ bool FOGTurnBattle::Initialize(
 
     FlushTriggerRuntimeQueueToBattleQueue();
     EvaluateBattleCompletion();
-    return true;
+    return ValidateCombatSequenceAdmission(OutError);
 }
 
 bool FOGTurnBattle::ValidateInitialState(FString& OutError) const
@@ -557,6 +557,40 @@ bool FOGTurnBattle::ReadMechanismCommandResources(const FOGEntityId& UnitId,int3
     OwnerActions=Legacy; return true;
 }
 
+bool FOGTurnBattle::ValidateCombatSequenceAdmission(FString& Error) const
+{
+    if (!Log.HasSequenceFailure() && !TriggerRuntime.HasSequenceFailure()) return true;
+    Error=Log.HasSequenceFailure()?TEXT("Combat journal sequence exhausted; no battle mutation was committed."):
+        TEXT("Combat trigger sequence exhausted; no battle mutation was committed.");
+    return false;
+}
+bool FOGTurnBattle::CommitCombatCandidate(FOGTurnBattle&& Candidate,FString& Error)
+{
+    if (!Candidate.ValidateCombatSequenceAdmission(Error)) return false;
+    *this=MoveTemp(Candidate);
+    return true;
+}
+bool FOGTurnBattle::ApplyDamage(const FOGEntityId& SourceUnitId,const FOGEntityId& TargetUnitId,
+    const FOGLargeNumber& Amount,const FOGContentId& SkillId,FString& OutError,bool bPeriodicContribution)
+{
+    FOGTurnBattle Candidate=*this;
+    if (!Candidate.ApplyDamageMutating(SourceUnitId,TargetUnitId,Amount,SkillId,OutError,bPeriodicContribution)) return false;
+    return CommitCombatCandidate(MoveTemp(Candidate),OutError);
+}
+bool FOGTurnBattle::ApplyHealing(const FOGEntityId& SourceUnitId,const FOGEntityId& TargetUnitId,
+    const FOGLargeNumber& Amount,const FOGContentId& SkillId,FString& OutError)
+{
+    FOGTurnBattle Candidate=*this;
+    if (!Candidate.ApplyHealingMutating(SourceUnitId,TargetUnitId,Amount,SkillId,OutError)) return false;
+    return CommitCombatCandidate(MoveTemp(Candidate),OutError);
+}
+bool FOGTurnBattle::ChangePresence(const FOGEntityId& UnitId,EOGCombatPresence NewPresence,FString& OutError)
+{
+    FOGTurnBattle Candidate=*this;
+    if (!Candidate.ChangePresenceMutating(UnitId,NewPresence,OutError)) return false;
+    return CommitCombatCandidate(MoveTemp(Candidate),OutError);
+}
+
 bool FOGTurnBattle::ApplyResolvedAction(
     const FOGResolvedCombatAction& Action,
     FString& OutError)
@@ -579,7 +613,7 @@ bool FOGTurnBattle::ApplyResolvedAction(
             :MoveTemp(CandidateError);
         return false;
     }
-    *this=MoveTemp(Candidate);
+    if (!CommitCombatCandidate(MoveTemp(Candidate),OutError)) return false;
     OutError.Reset();
     return true;
 }
@@ -605,6 +639,7 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
         TEXT("{\"interrupt_priority\":%d}"),
         Action.InterruptPriority);
     Log.Append(MoveTemp(Declared));
+    if (!ValidateCombatSequenceAdmission(OutError)) return false;
 
     TOptional<int64> StandardNext;
     TArray<FOGCombatTimelineChange> TimelineChanges;
@@ -687,6 +722,7 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
     if (!bInterrupt) QueueTriggerEvent(TEXT("OnOwnerActionEnd"),Action.SourceUnitId,Action.SourceUnitId,Action.SkillId,ResolvedSequence);
 
     FlushTriggerRuntimeQueueToBattleQueue();
+    if (!ValidateCombatSequenceAdmission(OutError)) return false;
 
     if (OutstandingTriggeredActionSequences.IsEmpty())
     {
@@ -696,7 +732,7 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
     return true;
 }
 
-bool FOGTurnBattle::ApplyDamage(
+bool FOGTurnBattle::ApplyDamageMutating(
     const FOGEntityId& SourceUnitId,
     const FOGEntityId& TargetUnitId,
     const FOGLargeNumber& Amount,
@@ -836,7 +872,7 @@ bool FOGTurnBattle::ApplyDamage(
     return true;
 }
 
-bool FOGTurnBattle::ApplyHealing(
+bool FOGTurnBattle::ApplyHealingMutating(
     const FOGEntityId& SourceUnitId,
     const FOGEntityId& TargetUnitId,
     const FOGLargeNumber& Amount,
@@ -924,7 +960,7 @@ bool FOGTurnBattle::ApplyHealing(
     return true;
 }
 
-bool FOGTurnBattle::ChangePresence(
+bool FOGTurnBattle::ChangePresenceMutating(
     const FOGEntityId& UnitId,
     EOGCombatPresence NewPresence,
     FString& OutError)
@@ -993,13 +1029,13 @@ bool FOGTurnBattle::ResolvePendingReplacements(FString& OutError)
 {
     FOGTurnBattle Candidate=*this;
     if (!Candidate.ResolvePendingReplacementsMutating(OutError)) return false;
-    *this=MoveTemp(Candidate);
-    return true;
+    return CommitCombatCandidate(MoveTemp(Candidate),OutError);
 }
 
 bool FOGTurnBattle::ResolvePendingReplacementsMutating(FString& OutError)
 {
     OutError.Reset();
+    if (!ValidateCombatSequenceAdmission(OutError)) return false;
 
     if (!OutstandingTriggeredActionSequences.IsEmpty())
     {
@@ -1098,6 +1134,7 @@ bool FOGTurnBattle::ResolvePendingReplacementsMutating(FString& OutError)
     }
 
     FlushTriggerRuntimeQueueToBattleQueue();
+    if (!ValidateCombatSequenceAdmission(OutError)) return false;
 
     if (OutstandingTriggeredActionSequences.IsEmpty())
     {
@@ -1150,8 +1187,7 @@ bool FOGTurnBattle::CompleteTriggeredAction(int64 QueueSequence,FString& OutErro
 {
     FOGTurnBattle Candidate=*this;
     if (!Candidate.CompleteTriggeredActionMutating(QueueSequence,OutError)) return false;
-    *this=MoveTemp(Candidate);
-    return true;
+    return CommitCombatCandidate(MoveTemp(Candidate),OutError);
 }
 
 bool FOGTurnBattle::CompleteTriggeredActionMutating(int64 QueueSequence,FString& OutError)
@@ -1170,6 +1206,7 @@ bool FOGTurnBattle::CompleteTriggeredActionMutating(int64 QueueSequence,FString&
 
     // Triggered effects may themselves have generated new events.
     FlushTriggerRuntimeQueueToBattleQueue();
+    if (!ValidateCombatSequenceAdmission(OutError)) return false;
 
     if (OutstandingTriggeredActionSequences.IsEmpty())
     {
@@ -1419,6 +1456,7 @@ void FOGTurnBattle::QueueTriggerEvent(
     const FOGContentId& SkillId,
     int64 SourceSequence)
 {
+    if (Log.HasSequenceFailure() || TriggerRuntime.HasSequenceFailure()) return;
     FOGCombatTriggerContext Context;
     Context.EventType = EventType;
     Context.SourceUnitId =
@@ -1438,15 +1476,13 @@ void FOGTurnBattle::QueueTriggerEvent(
 
 void FOGTurnBattle::FlushTriggerRuntimeQueueToBattleQueue()
 {
+    if (Log.HasSequenceFailure() || TriggerRuntime.HasSequenceFailure()) return;
     TArray<FOGQueuedTriggeredAction> NewlyQueued =
         TriggerRuntime.DrainQueuedActions();
 
     for (FOGQueuedTriggeredAction& Queued :
          NewlyQueued)
     {
-        OutstandingTriggeredActionSequences.Add(
-            Queued.QueueSequence);
-
         FOGCombatLogEvent LogEvent;
         LogEvent.Type =
             EOGCombatLogEventType::TriggeredActionQueued;
@@ -1461,7 +1497,8 @@ void FOGTurnBattle::FlushTriggerRuntimeQueueToBattleQueue()
                 *Queued.TriggerId.ToString(),
                 Queued.SourceSequence);
         Log.Append(MoveTemp(LogEvent));
-
+        if (Log.HasSequenceFailure()) return;
+        OutstandingTriggeredActionSequences.Add(Queued.QueueSequence);
         PendingTriggeredActions.Add(
             MoveTemp(Queued));
     }

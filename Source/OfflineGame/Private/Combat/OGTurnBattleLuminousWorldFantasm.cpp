@@ -308,6 +308,10 @@ bool FOGTurnBattle::TryResolveLuminousRegisteredFieldContest(
         OutError=TEXT("Cannot contest with insufficient personal field resource.");
         return false;
     }
+    // Exactly one result receipt is required before external effect removal
+    // or committing the owner's field costs. An exhausted journal admits neither.
+    if (!Log.CanAppend())
+    { OutError=TEXT("Combat journal sequence exhausted before the field contest."); return false; }
     const bool bPriorityWins=FOGRulePriority::Compare(
         Contest.AttackingPriority,Contest.DefendingPriority)>0;
     // The actual registered mechanic owns mutation. No generic, unconditional

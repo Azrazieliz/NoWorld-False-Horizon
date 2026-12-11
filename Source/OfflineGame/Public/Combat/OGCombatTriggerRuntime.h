@@ -84,11 +84,15 @@ public:
     }
 
     void QueueForEvent(const FOGCombatTriggerContext& Context,const FOGCombatConditionEvaluator* Override=nullptr);
+    bool HasSequenceFailure() const { return bSequenceFailure; }
     TArray<FOGQueuedTriggeredAction> DrainQueuedActions();
     void Reset();
 
 private:
     friend class FOGNativeCombatCheckpointCodec;
+#if WITH_DEV_AUTOMATION_TESTS
+    friend struct FOGCombatSequenceBoundaryFixture;
+#endif
     bool ConditionsPass(
         const FOGCombatTriggerBinding& Binding,
         const FOGCombatTriggerContext& Context,const FOGCombatConditionEvaluator* Override) const;
@@ -97,6 +101,7 @@ private:
     TArray<FOGQueuedTriggeredAction> QueuedActions;
     FOGCombatConditionEvaluator ConditionEvaluator;
     int64 NextQueueSequence = 0;
+    bool bSequenceFailure = false;
 };
 
 namespace OGCombatEventNames

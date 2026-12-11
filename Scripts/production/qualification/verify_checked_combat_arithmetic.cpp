@@ -203,4 +203,22 @@ static void VerifyStackedEffectArithmetic()
     std::cout << checks << " stacked effect projection comparisons passed\n";
 }
 
-int main() { VerifyClocks(); VerifyDecimal(); VerifyWorldTime(); VerifySpecializedDeadlines(); VerifyStackedEffectArithmetic(); }
+static void VerifySequenceReservation()
+{
+    using I=std::int64_t;
+    constexpr I Max=std::numeric_limits<I>::max();
+    for (I Start:std::array<I,7>{std::numeric_limits<I>::min(),-1,0,1,Max-2,Max-1,Max})
+    {
+        I Cursor=Start, Assigned=-11;
+        for (int Step=0; Step<4; ++Step)
+        {
+            const I Before=Cursor, Previous=Assigned;
+            const bool Valid=Before>=0 && Before<Max;
+            assert(OGCheckedCombatClock::TryReserveSequence(Cursor,Assigned)==Valid);
+            assert(Valid?(Assigned==Before && Cursor==Before+1):(Assigned==Previous && Cursor==Before));
+        }
+    }
+    std::cout << "28 durable combat sequence reservations passed\n";
+}
+
+int main() { VerifyClocks(); VerifyDecimal(); VerifyWorldTime(); VerifySpecializedDeadlines(); VerifyStackedEffectArithmetic(); VerifySequenceReservation(); }

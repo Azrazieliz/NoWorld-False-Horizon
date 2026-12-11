@@ -21,5 +21,5 @@ bool FOGTurnBattle::ApplyAuthorizedRevivalHealing(
         return false;
     }
     TGuardValue<bool> Restoration(bAuthorizedRevivalHealInProgress,true);
-    return ApplyHealing(SourceId,DefeatedTargetId,Amount,ResurrectionSkill,OutError);
+    return ApplyHealingMutating(SourceId,DefeatedTargetId,Amount,ResurrectionSkill,OutError);
 }

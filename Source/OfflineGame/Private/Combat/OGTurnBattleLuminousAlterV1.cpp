@@ -225,7 +225,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
             Heal=FOGLargeNumber::ScaleByBasisPoints(Heal,7000);
         if(Heal.IsZero())return true;
         const FOGLargeNumber BeforeHeal=Source.CurrentHp;
-        if(!ApplyHealing(Source.UnitEntityId,Source.UnitEntityId,
+        if(!ApplyHealingMutating(Source.UnitEntityId,Source.UnitEntityId,
                         Heal,Action.SkillId,OutError))return false;
         FOGLargeNumber Actual;
         if (!FOGLargeNumber::TrySubtract(Source.CurrentHp,BeforeHeal,Actual) ||
@@ -270,7 +270,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
         if(!Tick.IsZero())
         {
             const FOGLargeNumber Before=T->CurrentHp;
-            if(!ApplyDamage(Source.UnitEntityId,T->UnitEntityId,
+            if(!ApplyDamageMutating(Source.UnitEntityId,T->UnitEntityId,
                 Tick,Action.SkillId,OutError))return false;
             const FOGLargeNumber Actual=GetLastEffectiveHpDamage(T->UnitEntityId);
             if(Actual.IsZero())continue;
@@ -347,7 +347,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
             Req,Attacker,GetNativeEffectiveStats(T->UnitEntityId),Rng);
         if(D.TotalDamage.IsZero())return true;
         const FOGLargeNumber Before=T->CurrentHp;
-        if(!ApplyDamage(Source.UnitEntityId,Id,D.TotalDamage,
+        if(!ApplyDamageMutating(Source.UnitEntityId,Id,D.TotalDamage,
                         Action.SkillId,OutError))return false;
         const FOGLargeNumber Actual=GetLastEffectiveHpDamage(Id);
         if(!Actual.IsZero())
@@ -542,7 +542,7 @@ void FOGTurnBattle::TryResolveApprovedLuminousAlterRevival(
        !ApplyAuthorizedRevivalHealing(UnitId,UnitId,Restore,
             FOGContentId(TEXT("combat:luminous_valentine.alter.passive_5")),Error))
         return;
-    if(!ChangePresence(UnitId,EOGCombatPresence::Active,Error))return;
+    if(!ChangePresenceMutating(UnitId,EOGCombatPresence::Active,Error))return;
     R->RedTithe-=75;
     R->bSelfRevived=true;
     R->DeathPriceExpiresOwnerAction=FOGOwnerActionDeadline::After(R->OwnerActions,1);

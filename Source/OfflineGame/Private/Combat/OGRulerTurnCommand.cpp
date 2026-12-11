@@ -124,7 +124,7 @@ bool FOGTurnBattle::ApplyRulerCommand(const FOGEntityId& Ruler,
             if (!Unit || !Unit->IsAlive() || Unit->Presence == EOGCombatPresence::Removed ||
                 FOGLargeNumber::Compare(Unit->CurrentHp, Unit->Stats.MaxHp) >= 0) continue;
             const auto Before = Unit->CurrentHp;
-            if (!ApplyHealing(Ruler, Target, FOGLargeNumber::ScaleByBasisPoints(Unit->Stats.MaxHp, Definition.RestorationBps),
+            if (!ApplyHealingMutating(Ruler, Target, FOGLargeNumber::ScaleByBasisPoints(Unit->Stats.MaxHp, Definition.RestorationBps),
                 Definition.DefinitionId, Error)) return false;
             bRestored |= FOGLargeNumber::Compare(Unit->CurrentHp, Before) > 0;
         }
@@ -155,7 +155,7 @@ bool FOGTurnBattle::ApplyRulerCommand(const FOGEntityId& Ruler,
                 return false;
             }
             const FOGEntityId Withdrawn = Occupant->UnitEntityId;
-            if (!ChangePresence(Withdrawn, EOGCombatPresence::Reserve, Error)) return false;
+            if (!ChangePresenceMutating(Withdrawn, EOGCombatPresence::Reserve, Error)) return false;
             QueueTriggerEvent(OGCombatEventNames::ReserveEntry(), Withdrawn, Withdrawn, Definition.DefinitionId,
                 Log.GetNextSequence() - 1);
         }
@@ -241,7 +241,7 @@ bool FOGTurnBattle::ApplyRulerFieldAttack(const UOGRulerTurnCommand& Definition,
             if (!FOGCombatRankHooks::ResolveChannelMultiplier(PowerSource, *Target, OGRankSuppressionChannels::Damage(),
                 RankSuppressionResolver, Request.RankSuppressionMultiplierBps, Error)) return false;
             const auto Hit = FOGCombatMath::ResolveDamage(Request, Attacker, GetNativeEffectiveStats(Id), Rng);
-            if (!Hit.TotalDamage.IsZero() && !ApplyDamage(PowerSource.UnitEntityId, Id, Hit.TotalDamage,
+            if (!Hit.TotalDamage.IsZero() && !ApplyDamageMutating(PowerSource.UnitEntityId, Id, Hit.TotalDamage,
                 Definition.DefinitionId, Error)) return false;
         }
     }

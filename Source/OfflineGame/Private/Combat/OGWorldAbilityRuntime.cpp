@@ -82,7 +82,7 @@ bool FOGTurnBattle::SetExecutionMode(EOGCombatExecutionMode Mode,FString& Error)
 {
     FOGTurnBattle Candidate=*this;
     if (!Candidate.SetExecutionModeMutating(Mode,Error)) return false;
-    *this=MoveTemp(Candidate); return true;
+    return CommitCombatCandidate(MoveTemp(Candidate),Error);
 }
 bool FOGTurnBattle::SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString& Error)
 {
@@ -147,6 +147,8 @@ bool FOGTurnBattle::CanBeginWorldAbility(const FOGResolvedCombatAction& Root,FSt
 bool FOGTurnBattle::BeginWorldAbility(const FOGResolvedCombatAction& Root,FString& Error)
 {
     if (!CanBeginWorldAbility(Root,Error)) return false;
+    if (!Log.CanAppend())
+    { Error=TEXT("Combat journal sequence exhausted before the World cast."); return false; }
     const auto* Spec=FindWorldAbility(*FindUnit(Root.SourceUnitId),Root.SkillId);
     FOGTurnBattle Candidate=*this; Candidate.LastNativeReactions.Reset();
     if (!Candidate.BeginNativeOwnerAction(Root.SourceUnitId,Error)) return false;
@@ -166,7 +168,7 @@ bool FOGTurnBattle::BeginWorldAbility(const FOGResolvedCombatAction& Root,FStrin
     FOGCombatLogEvent Event; Event.Type=EOGCombatLogEventType::ActionDeclared; Event.SourceUnitId=Root.SourceUnitId;
     Event.SkillId=Root.SkillId; Event.PayloadJson=TEXT("{\"world_cast\":true}"); Candidate.Log.Append(MoveTemp(Event));
     if (!Candidate.ResolveNativeReactions(Error,&Candidate.WorldCasts.FindChecked(Root.ActionId).Activations)) return false;
-    *this=MoveTemp(Candidate); return true;
+    return CommitCombatCandidate(MoveTemp(Candidate),Error);
 }
 bool FOGTurnBattle::ApplyWorldAbilityStep(const FOGEntityId& Id,int32 StepIndex,const TArray<FOGEntityId>& Contacts,FString& Error)
 {
@@ -223,11 +225,11 @@ bool FOGTurnBattle::ApplyWorldAbilityStep(const FOGEntityId& Id,int32 StepIndex,
         Candidate.State.WorldElapsedMilliseconds>=Cast.StartedAt+Cast.Specification.DurationMilliseconds)
     {
         if (!Candidate.FinishWorldAbility(Id,Error)) return false;
-        *this=MoveTemp(Candidate); return true;
+        return CommitCombatCandidate(MoveTemp(Candidate),Error);
     }
     Candidate.FlushTriggerRuntimeQueueToBattleQueue();
     if (!Candidate.ResolveNativeReactions(Error,&Cast.Activations)) return false;
-    *this=MoveTemp(Candidate); return true;
+    return CommitCombatCandidate(MoveTemp(Candidate),Error);
 }
 bool FOGTurnBattle::CompleteWorldOwnerAction(const FOGResolvedCombatAction& Root,FString& Error,TMap<FString,int32>* RootActivations)
 {
@@ -295,7 +297,7 @@ bool FOGTurnBattle::CancelWorldAbility(const FOGEntityId& Id,FString& Error)
 {
     FOGTurnBattle Candidate=*this; Candidate.LastNativeReactions.Reset();
     if (!Candidate.CancelWorldAbilityMutating(Id,Error)) return false;
-    *this=MoveTemp(Candidate); return true;
+    return CommitCombatCandidate(MoveTemp(Candidate),Error);
 }
 bool FOGTurnBattle::AdvanceWorldCombatClock(int64 Target,FString& Error)
 {
@@ -349,7 +351,7 @@ bool FOGTurnBattle::AdvanceWorldCombatClock(int64 Target,FString& Error)
         }
     }
     if (Candidate.Log.GetNextSequence()==Log.GetNextSequence()) Candidate.LastNativeReactions=LastNativeReactions;
-    *this=MoveTemp(Candidate); return true;
+    return CommitCombatCandidate(MoveTemp(Candidate),Error);
 }
 
 bool FOGTurnBattle::IsWorldDamagingStep(const FOGCombatUnitState& Unit,const FOGContentId& Skill,int32 Step) const

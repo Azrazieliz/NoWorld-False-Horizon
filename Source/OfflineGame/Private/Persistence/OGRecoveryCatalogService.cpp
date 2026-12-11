@@ -751,7 +751,8 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
                 true);
         };
 
-    if (Files.Copy(
+    const FString RequestedSourceHash = HashFile(SourceBackupPath);
+    if (RequestedSourceHash.IsEmpty() || Files.Copy(
             *StagingDatabasePath,
             *SourceBackupPath,
             true,
@@ -760,6 +761,16 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         CleanupStaging();
         OutError =
             TEXT("Failed to copy import source into isolated staging.");
+        return false;
+    }
+
+    // The catalog points at the original backup, not its migrated working
+    // image. Bind the receipt to the exact original bytes that entered staging.
+    const FString StagedOriginalHash = HashFile(StagingDatabasePath);
+    if (StagedOriginalHash.IsEmpty() || StagedOriginalHash != RequestedSourceHash)
+    {
+        CleanupStaging();
+        OutError = TEXT("The import source changed while it was being copied. No World was replaced.");
         return false;
     }
 
@@ -1036,16 +1047,20 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         WorldIdentity;
     ImportedEntry.CreatedUtc =
         FDateTime::UtcNow().ToIso8601();
-    ImportedEntry.ContentHash =
-        HashFile(
-            SourceBackupPath);
+    ImportedEntry.ContentHash = StagedOriginalHash;
     ImportedEntry.SourceBuildVersion =
         SourceBuildVersion;
     ImportedEntry.ValidationState =
         FName(TEXT("validated"));
 
-    if (ImportedEntry.ContentHash.IsEmpty() ||
-        !AddOrUpdateEntry(
+    if (!Files.FileExists(*SourceBackupPath) ||
+        HashFile(SourceBackupPath) != StagedOriginalHash)
+    {
+        CleanupStaging();
+        OutError = TEXT("The verified import source changed before publication; World recovery is required.");
+        return false;
+    }
+    if (!AddOrUpdateEntry(
             CatalogPath,
             ImportedEntry,
             OutError))

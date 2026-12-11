@@ -256,6 +256,8 @@ bool FOGTurnBattle::ExecuteNativeEffects(const FOGResolvedCombatAction& Action,b
                     RecordNativeEffect(EOGCombatLogEventType::EffectResisted,Action.SourceUnitId,TargetId,Action.SkillId,I,TEXT("canonical_operation_resisted"));
                     continue;
                 }
+                if (!Log.CanAppend())
+                { Error=TEXT("Combat journal sequence exhausted before the canonical operation."); return false; }
                 FOGEntityId Receipt;
                 if (!CanonicalOperations || !CanonicalOperations(State.BattleId,Action,*Source,*Target,Op,Index,Receipt,Error) || !Receipt.IsValid())
                 { if (Error.IsEmpty()) Error=TEXT("Canonical operation has no actual transactional receipt."); return false; }
@@ -424,9 +426,9 @@ bool FOGTurnBattle::ProcessNativeEffectOwnerAction(const FOGEntityId& Owner,FStr
                 int32 Rank=10000;
                 if (!ResolveRankSuppressionMultiplier(Instance.SourceUnitId,Entry.Target,OGRankSuppressionChannels::Damage(),Rank,Error)) return false;
                 if (Rank!=10000) Amount=FOGLargeNumber::ScaleByBasisPoints(Amount,Rank);
-                if (!ApplyDamage(Instance.SourceUnitId,Entry.Target,Amount,Instance.SourceSkillId,Error,true)) return false;
+                if (!ApplyDamageMutating(Instance.SourceUnitId,Entry.Target,Amount,Instance.SourceSkillId,Error,true)) return false;
             }
-            else if (!ApplyHealing(Instance.SourceUnitId,Entry.Target,Amount,Instance.SourceSkillId,Error)) return false;
+            else if (!ApplyHealingMutating(Instance.SourceUnitId,Entry.Target,Amount,Instance.SourceSkillId,Error)) return false;
             RecordNativeEffect(EOGCombatLogEventType::EffectTicked,Instance.SourceUnitId,Entry.Target,Instance.SourceSkillId,Instance,TEXT("owner_action_end"));
         }
         // Defeat/revival may have removed this exact instance. Never retain an invalid array pointer.

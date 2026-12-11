@@ -1,4 +1,5 @@
 #include "Combat/OGCombatLog.h"
+#include "Math/OGCheckedCombatClock.h"
 
 #include "Dom/JsonObject.h"
 #include "Misc/LexFromString.h"
@@ -7,7 +8,8 @@
 
 void FOGCombatLog::Append(FOGCombatLogEvent Event)
 {
-    Event.Sequence = NextSequence++;
+    if (bSequenceFailure || !OGCheckedCombatClock::TryReserveSequence(NextSequence,Event.Sequence))
+    { bSequenceFailure=true; return; }
     Events.Add(MoveTemp(Event));
 }
 

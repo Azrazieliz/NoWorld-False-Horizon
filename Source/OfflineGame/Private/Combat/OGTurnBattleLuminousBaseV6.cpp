@@ -275,7 +275,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
         if (!PositiveMissing(Source,Missing,OutError)) return false;
         const FOGLargeNumber Restore=FOGLargeNumber::ScaleByBasisPoints(Missing,400);
         if(!Restore.IsZero() &&
-           !ApplyHealing(Source.UnitEntityId,Source.UnitEntityId,
+           !ApplyHealingMutating(Source.UnitEntityId,Source.UnitEntityId,
                          Restore,Action.SkillId,OutError))
             return false;
     }
@@ -330,7 +330,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
         const FOGLargeNumber Bleed=FOGLargeNumber::ScaleByBasisPoints(
             GetNativeEffectiveStats(Source.UnitEntityId).Attack,1800*Entry.Value);
         if(!Bleed.IsZero() &&
-           !ApplyDamage(Source.UnitEntityId,T->UnitEntityId,
+           !ApplyDamageMutating(Source.UnitEntityId,T->UnitEntityId,
                Bleed,Action.SkillId,OutError)) return false;
         const FOGLargeNumber Actual=GetLastEffectiveHpDamage(T->UnitEntityId);
         const FOGLargeNumber Siphon=FOGLargeNumber::ScaleByBasisPoints(Actual,1200);
@@ -338,7 +338,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
         if (!PositiveMissing(Source,Missing,OutError)) return false;
         const FOGLargeNumber Limited=MinNumber(Siphon,Missing);
         if(!Limited.IsZero() &&
-           !ApplyHealing(Source.UnitEntityId,Source.UnitEntityId,
+           !ApplyHealingMutating(Source.UnitEntityId,Source.UnitEntityId,
                          Limited,Action.SkillId,OutError))return false;
         if(StateOfOwner.LastBleedReserveOwnerAction!=CurrentOwnerAction &&
            !Actual.IsZero())
@@ -422,7 +422,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
             Request,EffectiveAttacker,GetNativeEffectiveStats(Target->UnitEntityId),Rng);
         if(Damage.TotalDamage.IsZero())return true;
         const FOGLargeNumber Before=Target->CurrentHp;
-        if(!ApplyDamage(Source.UnitEntityId,TargetId,
+        if(!ApplyDamageMutating(Source.UnitEntityId,TargetId,
                         Damage.TotalDamage,Action.SkillId,OutError))
             return false;
         const FOGLargeNumber Actual=GetLastEffectiveHpDamage(TargetId);
@@ -585,7 +585,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
                     Heal,10000+RecipientHeal):Heal;
             const FOGLargeNumber BeforeHealing=T->CurrentHp;
             if(!Heal.IsZero() &&
-               !ApplyHealing(Source.UnitEntityId,Id,Heal,Action.SkillId,OutError))
+               !ApplyHealingMutating(Source.UnitEntityId,Id,Heal,Action.SkillId,OutError))
                 return false;
             FOGLargeNumber RealRestored;
             if (!FOGLargeNumber::TrySubtract(T->CurrentHp,BeforeHealing,RealRestored))
@@ -667,7 +667,7 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
         if (!PositiveMissing(Source,Missing,OutError)) return false;
         const FOGLargeNumber Heal=MinNumber(MinNumber(ActionLifesteal,Cap),Missing);
         if(!Heal.IsZero() &&
-           !ApplyHealing(Source.UnitEntityId,Source.UnitEntityId,
+           !ApplyHealingMutating(Source.UnitEntityId,Source.UnitEntityId,
                          Heal,Action.SkillId,OutError))return false;
     }
     return true;
@@ -692,7 +692,7 @@ void FOGTurnBattle::TryResolveApprovedLuminousBaseRevival(
             FOGContentId(TEXT("combat:luminous_valentine.base.skill.crimson_reconstitution")),
             Error))
         return;
-    if(!ChangePresence(UnitId,EOGCombatPresence::Active,Error))
+    if(!ChangePresenceMutating(UnitId,EOGCombatPresence::Active,Error))
         return;
     Runtime->ScarletReserve-=40;
     Runtime->bRevivalUsed=true;
@@ -737,7 +737,7 @@ void FOGTurnBattle::TryResolveApprovedLuminousAllyCovenant(
                     ? FOGContentId(TEXT("combat:luminous_valentine.base.ultimate.twin_principles"))
                     : FOGContentId(TEXT("combat:luminous_valentine.base.skill.crimson_benediction")),
                 Error))return;
-        if(!ChangePresence(TargetUnitId,EOGCombatPresence::Active,Error))
+        if(!ChangePresenceMutating(TargetUnitId,EOGCombatPresence::Active,Error))
             return;
         S->bAllyRevivalSpent=true;
         S->PreparedCovenantTarget=FOGEntityId();

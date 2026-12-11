@@ -3,6 +3,21 @@
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGCombatActionJournal.h"
 
+struct FOGCombatSequenceBoundaryFixture
+{
+    static void SetCursors(FOGTurnBattle& Battle,int64 Log,int64 Triggers)
+    {
+        Battle.Log.NextSequence=Log;
+        Battle.TriggerRuntime.NextQueueSequence=Triggers;
+    }
+    static void SetBindings(FOGTurnBattle& Battle,TArray<FOGCombatTriggerBinding> Bindings)
+    { Battle.TriggerRuntime.SetBindings(MoveTemp(Bindings)); }
+    static int64 TriggerCursor(const FOGTurnBattle& Battle)
+    { return Battle.TriggerRuntime.NextQueueSequence; }
+    static int32 QueuedCount(const FOGTurnBattle& Battle)
+    { return Battle.TriggerRuntime.QueuedActions.Num(); }
+};
+
 namespace
 {
 FOGContentId EffectTestId(const TCHAR* S) { return FOGContentId(FString(TEXT("test:effects."))+S); }
@@ -253,6 +268,55 @@ bool FOGNativeEffectDispelChanceTest::RunTest(const FString&)
                 F.Battle.HasNativeEffect(F.B,Definition.Effect.EffectId),Chance==0);
         }
     }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCombatSequenceMutationTest,
+    "OfflineGame.Combat.Recovery.SequenceExhaustionRollsBackBattleMutations",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGCombatSequenceMutationTest::RunTest(const FString&)
+{
+    FEffectFixture F; if (!F.Initialize()) return false;
+    const auto Amount=FOGLargeNumber::FromInt64(10);
+    const auto Action=EffectTestId(TEXT("basic"));
+    FOGCombatSequenceBoundaryFixture::SetCursors(F.Battle,MAX_int64-1,0);
+    TestFalse(TEXT("Insufficient journal ordinals reject the entire Turn root"),F.Act(F.A,F.B,TEXT("basic")));
+    TestTrue(TEXT("Turn failure leaves exact HP"),F.Battle.GetState().Units[1].CurrentHp==FOGLargeNumber::FromInt64(1000));
+    TestEqual(TEXT("Turn failure leaves the last available journal cursor"),F.Battle.GetLog().GetNextSequence(),int64(MAX_int64-1));
+    if (!TestTrue(TEXT("One affordable damage receipt can still commit"),
+        F.Battle.ApplyDamage(F.A,F.B,Amount,Action,F.Error))) return false;
+    TestEqual(TEXT("Final journalable ordinal has a valid checkpoint cursor"),F.Battle.GetLog().GetNextSequence(),int64(MAX_int64));
+    TArray<uint8> Bytes;
+    if (!TestTrue(TEXT("Endpoint checkpoint is valid"),F.Battle.ExportNativeCheckpoint(Bytes,F.Error))) return false;
+    FOGTurnBattle Recovered;
+    if (!TestTrue(TEXT("Endpoint checkpoint restores without rollover"),Recovered.RestoreNativeCheckpoint(Bytes,{},F.Error))) return false;
+    TestFalse(TEXT("Direct healing cannot change HP without its receipt"),Recovered.ApplyHealing(F.A,F.B,Amount,Action,F.Error));
+    TestFalse(TEXT("Direct damage cannot change HP without its receipt"),Recovered.ApplyDamage(F.A,F.B,Amount,Action,F.Error));
+    TestFalse(TEXT("Direct presence cannot change without its receipt"),Recovered.ChangePresence(F.B,EOGCombatPresence::Reserve,F.Error));
+    TestTrue(TEXT("Exact HP unchanged on direct rejections"),Recovered.GetState().Units[1].CurrentHp==FOGLargeNumber::FromInt64(990));
+    TestTrue(TEXT("Presence unchanged on direct rejection"),Recovered.GetState().Units[1].Presence==EOGCombatPresence::Active);
+    TestEqual(TEXT("Endpoint never wraps"),Recovered.GetLog().GetNextSequence(),int64(MAX_int64));
+
+    FEffectFixture Pending; if (!Pending.Initialize()) return false;
+    FOGCombatSequenceBoundaryFixture::SetCursors(Pending.Battle,10,MAX_int64-1);
+    FOGCombatTriggerBinding Binding; Binding.OwnerUnitId=Pending.B;
+    Binding.Trigger.TriggerId=EffectTestId(TEXT("boundary_trigger")); Binding.Trigger.EventType=TEXT("OnDamageReceived");
+    Binding.Trigger.ActionIds={EffectTestId(TEXT("reaction_a")),EffectTestId(TEXT("reaction_b"))};
+    FOGCombatSequenceBoundaryFixture::SetBindings(Pending.Battle,{Binding});
+    TestFalse(TEXT("An unjournalable causal queue rolls back direct damage"),
+        Pending.Battle.ApplyDamage(Pending.A,Pending.B,Amount,Action,Pending.Error));
+    TestTrue(TEXT("Failed queue reservation does not publish HP or journal"),
+        Pending.Battle.GetState().Units[1].CurrentHp==FOGLargeNumber::FromInt64(1000) && Pending.Battle.GetLog().GetNextSequence()==10);
+    TestEqual(TEXT("Failed queue does not consume any ordinal"),
+        FOGCombatSequenceBoundaryFixture::TriggerCursor(Pending.Battle),int64(MAX_int64-1));
+    TestEqual(TEXT("Failed queue does not expose a partial batch"),FOGCombatSequenceBoundaryFixture::QueuedCount(Pending.Battle),0);
+    Binding.Trigger.ActionIds.SetNum(1);
+    FOGCombatSequenceBoundaryFixture::SetBindings(Pending.Battle,{Binding});
+    TestTrue(TEXT("A subsequent event can still consume the available exact ordinal"),
+        Pending.Battle.ApplyDamage(Pending.A,Pending.B,Amount,Action,Pending.Error));
+    TestEqual(TEXT("Queue cursor reaches but does not wrap at the endpoint"),
+        FOGCombatSequenceBoundaryFixture::TriggerCursor(Pending.Battle),int64(MAX_int64));
+    TestEqual(TEXT("Exactly one successful causal trigger remains queued"),FOGCombatSequenceBoundaryFixture::QueuedCount(Pending.Battle),1);
     return true;
 }
 

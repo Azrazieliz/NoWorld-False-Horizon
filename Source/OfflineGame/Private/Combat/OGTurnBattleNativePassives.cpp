@@ -193,7 +193,7 @@ bool FOGTurnBattle::ResolveNativeOpeningReactions(FString& Error)
     }
     FOGTurnBattle Candidate=*this; Candidate.LastNativeReactions.Reset();
     if (!Candidate.ResolveNativeReactions(Error)) return false;
-    *this=MoveTemp(Candidate); return true;
+    return CommitCombatCandidate(MoveTemp(Candidate),Error);
 }
 bool FOGTurnBattle::ResolveNativeReactions(FString& Error,TMap<FString,int32>* RootActivations)
 {
@@ -202,6 +202,7 @@ bool FOGTurnBattle::ResolveNativeReactions(FString& Error,TMap<FString,int32>* R
     TSet<FString> AcceptedGroups,RejectedGroups;
     while (true)
     {
+        if (!ValidateCombatSequenceAdmission(Error)) return false;
         int32 Index=INDEX_NONE; int32 BestPriority=MIN_int32;
         for (int32 I=0;I<PendingTriggeredActions.Num();++I)
         {

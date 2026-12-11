@@ -14,6 +14,18 @@ constexpr bool TryAdd(T Base,T Delta,T& Out)
     return true;
 }
 
+// Cursor identifies the next unused ordinal; write neither output unless the
+// ordinal can be allocated together with its representable successor.
+template<typename T>
+constexpr bool TryReserveSequence(T& Cursor,T& Assigned)
+{
+    T Next=0;
+    if (!TryAdd(Cursor,T(1),Next)) return false;
+    Assigned=Cursor;
+    Cursor=Next;
+    return true;
+}
+
 // Shift a nonnegative Turn timestamp without losing a positive delay to
 // saturation. Advancement to an earlier time still stops at the current
 // clock by the existing authored timeline rule, including MIN_int64 deltas.

@@ -43,6 +43,7 @@ public:
     }
     static bool Supported(const FOGTurnBattle& B,FString& Error)
     {
+        if (!B.ValidateCombatSequenceAdmission(Error)) return false;
         if (B.NativeReactionProof.IsSet() || B.WorldExecutionProof.IsSet() || B.bAuthorizedRevivalHealInProgress ||
             !B.PendingTriggeredActions.IsEmpty() || !B.OutstandingTriggeredActionSequences.IsEmpty() ||
             !B.PendingDefeatedUnitIds.IsEmpty() || !B.TriggerRuntime.QueuedActions.IsEmpty())
