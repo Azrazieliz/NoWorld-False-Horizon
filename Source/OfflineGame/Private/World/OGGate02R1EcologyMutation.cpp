@@ -479,7 +479,7 @@ bool AOGStartingRegionGenerator::TryResolveGate02SourceScatterHit(
 }
 
 bool AOGStartingRegionGenerator::CommitEcologyHarvest(const FString& Source,const UOGEcologyHarvestDefinition& Rule,
-    const FOGEntityId& Ruler,const FOGEntityId& Unit,const FOGEntityId& Request,FString& Error)
+    const FOGEntityId& Ruler,const FOGEntityId& Unit,const FOGEntityId& Request,const FOGEcologyPhysicalContactAuthority&, FString& Error)
 {
     if (Rule.RewardItem.IsValid())
     {

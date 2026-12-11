@@ -1,5 +1,6 @@
 #include "Progression/OGGrandConvergenceService.h"
 #include "Combat/OGCombatVitalityService.h"
+#include "World/OGOwnedEquipmentService.h"
 #include "Progression/OGGrandConvergenceDefinition.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
@@ -365,9 +366,17 @@ bool FOGGrandConvergenceService::PerformResolved(
     // An existing Grand may already own durable combat vitality. Resolve its
     // old and synthesized capacities in this exact transaction, without
     // manufacturing a new life or automatically restoring wounds.
+    FOGEquipmentCatalog EquipmentCatalog;
+    bool HasManagedEquipment=false;
+    // A continuing Grand may change Version without an existing vitality
+    // row. The next body still has to be able to retain its current kit.
+    if (bResultFound && ExistingResult.ActiveVersionId!=ResultManifestation.ActiveVersionId &&
+        !FOGCharacterProgressionService::ValidateRetainedVersionEquipment(
+            Store,ResultManifestation,WorldTick,EquipmentCatalog,HasManagedEquipment,OutError)) return false;
+    const auto* MechanicalCatalog=HasManagedEquipment?&EquipmentCatalog:nullptr;
     FOGOwnedVitalityTransition Vitality;
     if (bResultFound && !FOGCombatVitalityService(Store).CaptureOwnedStatTransition(
-            ResultManifestation.ManifestationId,nullptr,Vitality,OutError)) return false;
+            ResultManifestation.ManifestationId,MechanicalCatalog,Vitality,OutError)) return false;
     ResultManifestation.LifecycleState=FName(TEXT("grand"));
 
     if (!Store.UpsertManifestationWithVersionEvidence(
@@ -582,7 +591,7 @@ bool FOGGrandConvergenceService::PerformResolved(
         SourceManifestationIds.Num());
 
     if (bResultFound
-        ? !FOGCombatVitalityService(Store).AppendOwnedStatTransitionReceipt(Vitality,nullptr,Event,OutError)
+        ? !FOGCombatVitalityService(Store).AppendOwnedStatTransitionReceipt(Vitality,MechanicalCatalog,Event,OutError)
         : !Store.AppendWorldEvent(Event,OutError))
     {
         return false;

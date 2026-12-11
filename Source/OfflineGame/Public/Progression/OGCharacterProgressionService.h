@@ -5,6 +5,7 @@
 #include "Progression/OGProgressionRecords.h"
 
 class UOGCharacterVersionTransitionDefinition;
+struct FOGEquipmentCatalog;
 
 /**
  * Queryable Manifestation development state.
@@ -45,11 +46,15 @@ public:
         const FOGManifestationReinforcementRecord& Reinforcement,
         FString& OutError);
 
-    /** Published, acquired continuing-state transition; owner and copy are mandatory. */
     /** A current acquired body must not lend a newer Version to an earlier action. */
     static bool ValidateCurrentVersionAt(const IOGWorldStore& Store,const FOGCharacterManifestationRecord& Copy,
         int64 Tick,FString& Error);
 
+    /** Shared by actual authored Version writers before they retain a physical kit. */
+    static bool ValidateRetainedVersionEquipment(IOGWorldStore& Store,const FOGCharacterManifestationRecord& Next,
+        int64 WorldTick,FOGEquipmentCatalog& Catalog,bool& HasManagedEquipment,FString& Error);
+
+    /** Published, acquired continuing-state transition; owner and copy are mandatory. */
     bool TransitionVersion(const FOGEntityId& Owner,const FOGEntityId& Copy,
         const FOGContentId& RuleId,int64 WorldTick,FString& Error);
 

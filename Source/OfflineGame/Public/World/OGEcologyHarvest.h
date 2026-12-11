@@ -65,8 +65,6 @@ class OFFLINEGAME_API UOGEcologyHarvestComponent final : public UActorComponent
 
 public:
     UOGEcologyHarvestComponent();
-    /** Returns true when this hit belongs to an admitted harvest interaction. */
-    bool TryHarvest(const FHitResult& Hit);
     bool TryHarvestFromView();
     FString ReadPrompt();
     FString ReadFeedback() const;
@@ -77,6 +75,8 @@ protected:
         FActorComponentTickFunction* ThisTickFunction) override;
 
 private:
+    /** Only the local view trace may initiate a physical harvest. */
+    bool TryHarvest(const FHitResult& Hit);
     bool TraceAim(FHitResult& Out) const;
     UOGEcologyHarvestDefinition* FindDefinition(const FHitResult& Hit) const;
     UOGGameCoreSubsystem* ResolveWorldAuthority(FOGEntityId& Ruler, FOGEntityId& Unit, FString& Error) const;

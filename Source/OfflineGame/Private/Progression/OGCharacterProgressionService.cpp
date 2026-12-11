@@ -237,6 +237,37 @@ bool FOGCharacterProgressionService::TransitionVersion(const FOGEntityId& Owner,
     if (!Lease) return false;
     return TransitionResolved(Owner,Copy,*Rule,WorldTick,Error);
 }
+bool FOGCharacterProgressionService::ValidateRetainedVersionEquipment(IOGWorldStore& Store,
+    const FOGCharacterManifestationRecord& Next,int64 WorldTick,FOGEquipmentCatalog& Catalog,
+    bool& HasManagedEquipment,FString& Error)
+{
+    HasManagedEquipment=false;
+    TArray<FOGEquipmentBindingRecord> Bindings;
+    if (!Store.ListEquipmentBindings(Next.ManifestationId,Bindings,Error)) return false;
+    for (const auto& Binding : Bindings)
+        if (!FOGPhysicalItemStack::RequireExclusiveEquipmentClaim(Store,Binding,Error)) return false;
+    if (!Bindings.IsEmpty())
+    {
+        if (!FOGEquipmentCatalog::LoadInstalled(Catalog,Error,false)) return false;
+        for (const auto& B:Bindings)
+        {
+            FOGItemInstanceRecord Item;
+            TArray<FOGItemModifierRecord> Modifiers;
+            if (!Store.TryReadItemInstance(B.ItemId,Found,Item,Error) ||
+                !Store.ListItemModifiers(B.ItemId,Modifiers,Error)) return false;
+            if (!Found || (Item.OwnerEntityId!=Next.OwningRulerId && Item.OwnerEntityId!=Next.ManifestationId) ||
+                !Catalog.FindRule(Next,B.SlotId,Item) || !Modifiers.IsEmpty())
+            { Error=TEXT("Transition requires an authored compatible mechanical rule for every retained equipped item."); return false; }
+            bool Available=false;
+            if (!FOGPhysicalItemStack::ReadAvailableAt(Item,WorldTick,Available,Error)) return false;
+            if (!Available)
+            { Error=TEXT("Version transition cannot carry equipment from after the transition."); return false; }
+        }
+    }
+    HasManagedEquipment=!Bindings.IsEmpty();
+    return true;
+}
+
 bool FOGCharacterProgressionService::TransitionResolved(const FOGEntityId& Owner,const FOGEntityId& Copy,
     const UOGCharacterVersionTransitionDefinition& Rule,int64 WorldTick,FString& Error)
 {
@@ -288,31 +319,10 @@ bool FOGCharacterProgressionService::TransitionResolved(const FOGEntityId& Owner
         { Error=TEXT("The acquired form does not express this exact target Version."); return false; }
     }
     FOGCharacterManifestationRecord Next=M; Next.ActiveVersionId=Rule.ToVersionId;
-    TArray<FOGEquipmentBindingRecord> Bindings;
-    if (!Store.ListEquipmentBindings(Copy,Bindings,Error)) return false;
-    for (const auto& Binding : Bindings)
-        if (!FOGPhysicalItemStack::RequireExclusiveEquipmentClaim(Store,Binding,Error)) return false;
     FOGEquipmentCatalog Catalog;
-    const FOGEquipmentCatalog* MechanicalCatalog=nullptr;
-    if (!Bindings.IsEmpty())
-    {
-        if (!FOGEquipmentCatalog::LoadInstalled(Catalog,Error,false)) return false;
-        MechanicalCatalog=&Catalog;
-        for (const auto& B:Bindings)
-        {
-            FOGItemInstanceRecord Item;
-            TArray<FOGItemModifierRecord> Modifiers;
-            if (!Store.TryReadItemInstance(B.ItemId,Found,Item,Error) ||
-                !Store.ListItemModifiers(B.ItemId,Modifiers,Error)) return false;
-            if (!Found || (Item.OwnerEntityId!=Owner && Item.OwnerEntityId!=Copy) ||
-                !Catalog.FindRule(Next,B.SlotId,Item) || !Modifiers.IsEmpty())
-            { Error=TEXT("Transition requires an authored compatible mechanical rule for every retained equipped item."); return false; }
-            bool Available=false;
-            if (!FOGPhysicalItemStack::ReadAvailableAt(Item,WorldTick,Available,Error)) return false;
-            if (!Available)
-            { Error=TEXT("Version transition cannot carry equipment from after the transition."); return false; }
-        }
-    }
+    bool HasManagedEquipment=false;
+    if (!ValidateRetainedVersionEquipment(Store,Next,WorldTick,Catalog,HasManagedEquipment,Error)) return false;
+    const auto* MechanicalCatalog=HasManagedEquipment?&Catalog:nullptr;
     FOGCombatVitalityService Vitality(Store); FOGOwnedVitalityTransition Before;
     if (!Vitality.CaptureOwnedStatTransition(Copy,MechanicalCatalog,Before,Error) ||
         !Store.UpsertManifestationWithVersionEvidence(Next,WorldTick,Error)) return false;

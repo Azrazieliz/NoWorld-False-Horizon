@@ -113,7 +113,7 @@ public:
     bool ResolveEcologyHit(const FHitResult& Hit,FString& OutSource,FString& Error) const override
     { return TryResolveGate02SourceScatterHit(Hit,OutSource,Error); }
     bool CommitEcologyHarvest(const FString& Source,const UOGEcologyHarvestDefinition& Rule,
-        const FOGEntityId& Ruler,const FOGEntityId& Unit,const FOGEntityId& Request,FString& Error) override;
+        const FOGEntityId& Ruler,const FOGEntityId& Unit,const FOGEntityId& Request,const FOGEcologyPhysicalContactAuthority&, FString& Error) override;
     bool IsWorldContentReadyForEntry() const override { return IsR1SourceReadyForEntry(); }
     bool CoversWorldPosition(const FVector& Position) const override
     { return bGate02R1RegionSource && IsInsidePlayableBoundary_Implementation(Position); }
@@ -140,22 +140,6 @@ public:
     bool PersistGate02SourceScatterRemoval(
         const FString& Gate02StableScatterId,
         FString& OutError);
-
-    /** An already authorized physical harvest: consume exactly one original
-     * source and credit the caller's authored resource in ONE WorldStore
-     * transaction. The caller must have verified live hit, tool, expertise,
-     * resource definition and exact quantity; no rewards are inferred here.
-     * Stable RequestId supplies durable exact-replay protection. */
-    bool CommitAuthorizedGate02SourceHarvest(
-        const FString& Gate02StableScatterId,
-        const FOGEntityId& RulerId,
-        const FOGContentId& AuthoredResourceId,
-        int64 AuthoredAmount,
-        const FOGEntityId& RequestId,
-        FString& OutError);
-
-    bool CommitAuthorizedGate02ItemHarvest(const FString& Source, const FOGEntityId& Ruler,
-        const FOGEcologyItemYield& Yield, int64 Amount, const FOGEntityId& Request, FString& Error);
 
     /** Resolve an ACTUAL terrain ecology instance hit to its authored stable
      * population ID. Does not award loot or authorize a destructive harvest;
@@ -239,6 +223,22 @@ protected:
     TObjectPtr<UHierarchicalInstancedStaticMeshComponent> AccentInstances;
 
 private:
+    /** An already authorized physical harvest: consume exactly one original
+     * source and credit the caller's authored resource in ONE WorldStore
+     * transaction. The caller must have verified live hit, tool, expertise,
+     * resource definition and exact quantity; no rewards are inferred here.
+     * Stable RequestId supplies durable exact-replay protection. */
+    bool CommitAuthorizedGate02SourceHarvest(
+        const FString& Gate02StableScatterId,
+        const FOGEntityId& RulerId,
+        const FOGContentId& AuthoredResourceId,
+        int64 AuthoredAmount,
+        const FOGEntityId& RequestId,
+        FString& OutError);
+
+    bool CommitAuthorizedGate02ItemHarvest(const FString& Source, const FOGEntityId& Ruler,
+        const FOGEcologyItemYield& Yield, int64 Amount, const FOGEntityId& Request, FString& Error);
+
     struct FRegionLayout
     {
         FVector2D SettlementCenter = FVector2D::ZeroVector;

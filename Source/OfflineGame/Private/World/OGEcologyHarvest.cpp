@@ -31,12 +31,6 @@ UOGSharedMotionControllerComponent* FindMotionController(AActor& Actor)
     return Actor.FindComponentByClass<UOGSharedMotionControllerComponent>();
 }
 
-bool SettleHarvest(IOGEcologySourceProvider& Provider,const UOGEcologyHarvestDefinition& Definition,
-    const FOGEntityId& Ruler,const FOGEntityId& Unit,const FString& Source,const FOGEntityId& Request,FString& Error)
-{
-    return Provider.CommitEcologyHarvest(Source,Definition,Ruler,Unit,Request,Error);
-}
-
 void ReadSockets(AActor& Actor, FName Socket, TMap<TWeakObjectPtr<USkeletalMeshComponent>, FVector>& Out)
 {
     Out.Reset();
@@ -326,8 +320,10 @@ bool UOGEcologyHarvestComponent::TryHarvest(const FHitResult& Hit)
     const auto RequestId = FOGEntityId::NewId();
     if (Definition->bDirectCollection)
     {
-        if (SettleHarvest(*Generator, *Definition, Ruler, Unit, Source, RequestId, Feedback))
-            Feedback = TEXT("Harvested ") + Definition->DisplayName.ToString();
+        const FString DisplayName = Definition->DisplayName.ToString();
+        const FOGEcologyPhysicalContactAuthority Contact;
+        if (Generator->CommitEcologyHarvest(Source, *Definition, Ruler, Unit, RequestId, Contact, Feedback))
+            Feedback = TEXT("Harvested ") + DisplayName;
         return true;
     }
 
@@ -398,9 +394,15 @@ void UOGEcologyHarvestComponent::OnSourceContact(FName Action, FName MotionId)
         }
     }
     FeedbackUntil = GetWorld()->GetRealTimeSeconds() + 3.;
-    if (bContact && SettleHarvest(*Generator, *Definition, Owner, Unit, PendingSource, Request, Feedback))
-        Feedback = TEXT("Harvested ") + Definition->DisplayName.ToString();
-    else if (Feedback.IsEmpty())
+    bool bSettled = false;
+    if (bContact)
+    {
+        const FString DisplayName = Definition->DisplayName.ToString();
+        const FOGEcologyPhysicalContactAuthority Contact;
+        bSettled = Generator->CommitEcologyHarvest(PendingSource, *Definition, Owner, Unit, Request, Contact, Feedback);
+        if (bSettled) Feedback = TEXT("Harvested ") + DisplayName;
+    }
+    if (!bSettled && Feedback.IsEmpty())
         Feedback = bAuthorized ? TEXT("The tool did not contact the selected source.") : TEXT("The harvest authorization changed.");
     ClearPending();
 }

@@ -140,7 +140,7 @@ bool AOGPackagedEcologySource::ResolveEcologyHit(const FHitResult& Hit,FString& 
 }
 
 bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const UOGEcologyHarvestDefinition& Rule,
-    const FOGEntityId& Ruler,const FOGEntityId& Unit,const FOGEntityId& Request,FString& Error)
+    const FOGEntityId& Ruler,const FOGEntityId& Unit,const FOGEntityId& Request,const FOGEcologyPhysicalContactAuthority&, FString& Error)
 {
     Error.Reset();
     auto* World=GetWorld();

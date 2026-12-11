@@ -25,7 +25,7 @@ public:
     virtual bool ResolveEcologyHit(const FHitResult& Hit,FString& OutSource,FString& Error) const override;
     virtual FString GetEcologyRuleId() const override { return HarvestDefinitionId.ToString(); }
     virtual bool CommitEcologyHarvest(const FString& Source,const UOGEcologyHarvestDefinition& Rule,
-        const FOGEntityId& Ruler,const FOGEntityId& Unit,const FOGEntityId& Request,FString& Error) override;
+        const FOGEntityId& Ruler,const FOGEntityId& Unit,const FOGEntityId& Request,const FOGEcologyPhysicalContactAuthority&, FString& Error) override;
     virtual void BeginPlay() override;
     virtual void Tick(float DeltaSeconds) override;
 
