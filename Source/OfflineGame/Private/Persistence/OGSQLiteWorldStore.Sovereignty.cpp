@@ -267,11 +267,18 @@ bool ReadEarliestLegacyGachaTick(
 
 bool FOGSQLiteWorldStore::UpsertLocationTerritory(
     const FOGLocationTerritoryRecord& Relation,
-    FString& OutError)
+    FString& OutError, TOptional<int64> WorldTick)
+{
+    return WriteLocationTerritoryCoverage(Relation, WorldTick, 2, OutError);
+}
+
+bool FOGSQLiteWorldStore::WriteLocationTerritoryCoverage(const FOGLocationTerritoryRecord& Relation,
+    TOptional<int64> WorldTick, int32 Origin, FString& OutError)
 {
     OutError.Reset();
 
-    if (!Relation.LocationId.IsValid() ||
+    if ((WorldTick.IsSet() && WorldTick.GetValue() < 0) ||
+        !Relation.LocationId.IsValid() ||
         !Relation.TerritoryId.IsValid() ||
         Relation.RelationKind.IsNone() ||
         Relation.CoverageBps < 0 ||
@@ -285,11 +292,37 @@ bool FOGSQLiteWorldStore::UpsertLocationTerritory(
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
         "INSERT INTO location_territories("
-        "location_entity_id, territory_entity_id, relation_kind, coverage_bps"
-        ") VALUES(?, ?, ?, ?) "
+        "location_entity_id, territory_entity_id, relation_kind, coverage_bps, coverage_observed_world_tick, coverage_origin"
+        ") SELECT ?1, ?2, ?3, ?4, ?5, ?6 "
+        "WHERE (?5 IS NULL AND EXISTS (SELECT 1 FROM location_territories current "
+        "WHERE current.location_entity_id = ?1 AND current.territory_entity_id = ?2 "
+        "AND current.relation_kind = ?3 AND current.coverage_bps = ?4)) "
+        "OR (?5 IS NOT NULL AND EXISTS (SELECT 1 FROM entities l JOIN entities t ON t.id = ?2 "
+        "WHERE l.id = ?1 "
+        "AND typeof(l.created_world_tick) = 'integer' AND l.created_world_tick BETWEEN 0 AND ?5 "
+        "AND typeof(t.created_world_tick) = 'integer' AND t.created_world_tick BETWEEN 0 AND ?5)) "
         "ON CONFLICT(location_entity_id, territory_entity_id) DO UPDATE SET "
         "relation_kind = excluded.relation_kind, "
-        "coverage_bps = excluded.coverage_bps;";
+        "coverage_bps = excluded.coverage_bps, "
+        "coverage_observed_world_tick = CASE "
+        "WHEN location_territories.coverage_observed_world_tick IS NULL "
+        "OR (?5 IS NOT NULL AND ?6 = 2 AND location_territories.coverage_origin <> 2) "
+        "THEN excluded.coverage_observed_world_tick "
+        "WHEN location_territories.relation_kind = excluded.relation_kind "
+        "AND location_territories.coverage_bps = excluded.coverage_bps "
+        "THEN location_territories.coverage_observed_world_tick ELSE excluded.coverage_observed_world_tick END, "
+        "coverage_legacy_precedes_history = CASE "
+        "WHEN location_territories.coverage_observed_world_tick IS NULL "
+        "AND excluded.coverage_observed_world_tick IS NOT NULL "
+        "THEN 1 ELSE location_territories.coverage_legacy_precedes_history END, "
+        "coverage_origin = CASE WHEN ?5 IS NOT NULL AND ?6 = 2 THEN 2 ELSE location_territories.coverage_origin END "
+        "WHERE (?6 = 2 OR location_territories.coverage_origin = 1) "
+        "AND ((location_territories.relation_kind = excluded.relation_kind "
+        "AND (?5 IS NULL OR ?6 = location_territories.coverage_origin) "
+        "AND location_territories.coverage_bps = excluded.coverage_bps) "
+        "OR (excluded.coverage_observed_world_tick IS NOT NULL AND "
+        "(location_territories.coverage_observed_world_tick IS NULL OR "
+        "excluded.coverage_observed_world_tick >= location_territories.coverage_observed_world_tick)));";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -319,7 +352,9 @@ bool FOGSQLiteWorldStore::UpsertLocationTerritory(
         sqlite3_bind_int(
             Statement,
             4,
-            Relation.CoverageBps) == SQLITE_OK;
+            Relation.CoverageBps) == SQLITE_OK &&
+        BindOptionalSovereigntyTick(Statement, 5, WorldTick.IsSet(), WorldTick.Get(0)) &&
+        sqlite3_bind_int(Statement, 6, Origin) == SQLITE_OK;
 
     const bool bSucceeded =
         bBound &&
@@ -331,8 +366,69 @@ bool FOGSQLiteWorldStore::UpsertLocationTerritory(
             LastError(TEXT("Upsert Location/Territory relation"));
     }
 
+    const bool bAccepted = bSucceeded && sqlite3_changes(Database) == 1;
+    if (bSucceeded && !bAccepted)
+        OutError = TEXT("Location/Territory coverage requires a current known tick for a real change.");
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    return bAccepted;
+}
+
+bool FOGSQLiteWorldStore::ReadLocationTerritoryCoverageOrigin(const FOGLocationTerritoryRecord& Relation,
+    bool& bFound, int32& Origin, TOptional<int64>& WorldTick, FString& OutError) const
+{
+    bFound = false;
+    Origin = 0;
+    WorldTick.Reset();
+    sqlite3_stmt* Statement = nullptr;
+    if (sqlite3_prepare_v2(Database, "SELECT coverage_origin,coverage_observed_world_tick "
+        "FROM location_territories WHERE location_entity_id=? AND territory_entity_id=?;",
+        -1, &Statement, nullptr) != SQLITE_OK)
+    {
+        OutError = LastError(TEXT("Read Location/Territory coverage origin"));
+        return false;
+    }
+    const bool bBound = BindSovereigntyText(Statement, 1, Relation.LocationId.ToString()) &&
+        BindSovereigntyText(Statement, 2, Relation.TerritoryId.ToString());
+    const int32 Result = bBound ? sqlite3_step(Statement) : SQLITE_ERROR;
+    if (Result == SQLITE_ROW && OGSQLiteExactInteger::InRange(Statement, 0, 0, 2) &&
+        (sqlite3_column_type(Statement, 1) == SQLITE_NULL || OGSQLiteExactInteger::InRange(Statement, 1, 0, MAX_int64)))
+    {
+        Origin = sqlite3_column_int(Statement, 0);
+        if (sqlite3_column_type(Statement, 1) != SQLITE_NULL)
+            WorldTick = sqlite3_column_int64(Statement, 1);
+        bFound = true;
+    }
+    sqlite3_finalize(Statement);
+    if (Result == SQLITE_DONE || bFound) return true;
+    OutError = TEXT("Location/Territory coverage origin or observation is not readable.");
+    return false;
+}
+
+bool FOGSQLiteWorldStore::ValidateLocationTerritoryCoverage0020(FString& OutError) const
+{
+    const char* Sql =
+        "SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN "
+        "('record_location_territory_coverage_insert','record_location_territory_coverage_update'))=2 "
+        "AND NOT EXISTS (SELECT 1 FROM location_territories lt "
+        "WHERE (lt.coverage_observed_world_tick IS NULL AND lt.coverage_legacy_precedes_history<>0) "
+        "OR (lt.coverage_observed_world_tick IS NOT NULL AND NOT EXISTS ("
+        "SELECT 1 FROM location_territory_coverage_history h "
+        "WHERE h.location_entity_id=lt.location_entity_id AND h.territory_entity_id=lt.territory_entity_id "
+        "AND h.effective_world_tick=lt.coverage_observed_world_tick AND h.relation_kind=lt.relation_kind "
+        "AND h.coverage_bps=lt.coverage_bps))) "
+        "AND NOT EXISTS (SELECT 1 FROM location_territory_coverage_history h JOIN location_territories lt "
+        "ON lt.location_entity_id=h.location_entity_id AND lt.territory_entity_id=h.territory_entity_id "
+        "WHERE lt.coverage_observed_world_tick IS NULL OR h.effective_world_tick>lt.coverage_observed_world_tick);";
+    sqlite3_stmt* Statement = nullptr;
+    if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
+    {
+        OutError = LastError(TEXT("Validate Location/Territory coverage history"));
+        return false;
+    }
+    const bool bValid = sqlite3_step(Statement) == SQLITE_ROW && sqlite3_column_int(Statement, 0) == 1;
+    sqlite3_finalize(Statement);
+    if (!bValid) OutError = TEXT("Location/Territory coverage history does not match the retained latest state.");
+    return bValid;
 }
 
 bool FOGSQLiteWorldStore::UpsertTerritoryClaim(
@@ -904,7 +1000,11 @@ bool FOGSQLiteWorldStore::ListActiveClaimsForLocation(
             "JOIN entities ruler ON ruler.id = tc.ruler_entity_id "
             // Retained zero-coverage links prove no physical claim here.
             // These are exact existence floors, not historical geographic revision snapshots.
-            "WHERE lt.location_entity_id = ?1 AND lt.coverage_bps > 0 "
+            "WHERE lt.location_entity_id = ?1 "
+            "AND COALESCE((SELECT h.coverage_bps FROM location_territory_coverage_history h "
+            "WHERE h.location_entity_id=lt.location_entity_id AND h.territory_entity_id=lt.territory_entity_id "
+            "AND h.effective_world_tick<=CAST(?2 AS INTEGER) ORDER BY h.effective_world_tick DESC LIMIT 1), "
+            "CASE WHEN lt.coverage_observed_world_tick IS NULL THEN lt.coverage_bps ELSE 0 END) > 0 "
             "AND tc.control_state NOT IN ('lost','expired','withdrawn') "
             "AND typeof(place.created_world_tick) = 'integer' "
             "AND place.created_world_tick BETWEEN 0 AND CAST(?2 AS INTEGER) "
@@ -921,6 +1021,26 @@ bool FOGSQLiteWorldStore::ListActiveClaimsForLocation(
             Ids,
             OutError))
     {
+        return false;
+    }
+
+    // Before the first dated change to an imported untimed association,
+    // a missing snapshot is not proof of no coverage (notably for rivals).
+    TArray<FOGEntityId> Unknown;
+    if (!ReadClaimIds(Database,
+            "SELECT lt.territory_entity_id FROM location_territories lt "
+            "JOIN entities territory ON territory.id=lt.territory_entity_id "
+            "WHERE lt.location_entity_id=?1 AND lt.coverage_legacy_precedes_history=1 "
+            "AND typeof(territory.created_world_tick)='integer' "
+            "AND territory.created_world_tick BETWEEN 0 AND CAST(?2 AS INTEGER) "
+            "AND NOT EXISTS (SELECT 1 FROM location_territory_coverage_history h "
+            "WHERE h.location_entity_id=lt.location_entity_id AND h.territory_entity_id=lt.territory_entity_id "
+            "AND h.effective_world_tick<=CAST(?2 AS INTEGER)) LIMIT 1;",
+            {LocationId.ToString(), LexToString(AsOfWorldTick)}, Unknown, OutError))
+        return false;
+    if (!Unknown.IsEmpty())
+    {
+        OutError = TEXT("Location control before its first retained coverage observation is unproven.");
         return false;
     }
 

@@ -618,6 +618,39 @@ static const TCHAR* Migration0019Sql =
     TEXT("ALTER TABLE resource_balances ADD COLUMN updated_world_tick INTEGER ")
     TEXT("CHECK(updated_world_tick IS NULL OR (typeof(updated_world_tick) = 'integer' AND updated_world_tick >= 0));");
 
+static const TCHAR* Migration0020Sql =
+    TEXT("ALTER TABLE location_territories ADD COLUMN coverage_observed_world_tick INTEGER ")
+    TEXT("CHECK(coverage_observed_world_tick IS NULL OR (typeof(coverage_observed_world_tick)='integer' AND coverage_observed_world_tick>=0)); ")
+    TEXT("ALTER TABLE location_territories ADD COLUMN coverage_legacy_precedes_history INTEGER NOT NULL DEFAULT 0 ")
+    TEXT("CHECK(coverage_legacy_precedes_history IN (0,1)); ")
+    TEXT("ALTER TABLE location_territories ADD COLUMN coverage_origin INTEGER NOT NULL DEFAULT 0 ")
+    TEXT("CHECK(coverage_origin IN (0,1,2)); ")
+    TEXT("CREATE TABLE location_territory_coverage_history ( ")
+    TEXT("location_entity_id TEXT NOT NULL, ")
+    TEXT("territory_entity_id TEXT NOT NULL, ")
+    TEXT("effective_world_tick INTEGER NOT NULL CHECK(typeof(effective_world_tick)='integer' AND effective_world_tick>=0), ")
+    TEXT("relation_kind TEXT NOT NULL, ")
+    TEXT("coverage_bps INTEGER NOT NULL CHECK(typeof(coverage_bps)='integer' AND coverage_bps BETWEEN 0 AND 10000), ")
+    TEXT("PRIMARY KEY(location_entity_id,territory_entity_id,effective_world_tick), ")
+    TEXT("FOREIGN KEY(location_entity_id,territory_entity_id) REFERENCES location_territories(location_entity_id,territory_entity_id) ")
+    TEXT("); ")
+    TEXT("CREATE TRIGGER record_location_territory_coverage_insert AFTER INSERT ON location_territories ")
+    TEXT("WHEN NEW.coverage_observed_world_tick IS NOT NULL ")
+    TEXT("BEGIN ")
+    TEXT("INSERT INTO location_territory_coverage_history ")
+    TEXT("VALUES(NEW.location_entity_id,NEW.territory_entity_id,NEW.coverage_observed_world_tick,NEW.relation_kind,NEW.coverage_bps); ")
+    TEXT("END; ")
+    TEXT("CREATE TRIGGER record_location_territory_coverage_update AFTER UPDATE ON location_territories ")
+    TEXT("WHEN NEW.coverage_observed_world_tick IS NOT NULL AND ( ")
+    TEXT("NEW.coverage_observed_world_tick IS NOT OLD.coverage_observed_world_tick OR ")
+    TEXT("NEW.relation_kind IS NOT OLD.relation_kind OR NEW.coverage_bps IS NOT OLD.coverage_bps) ")
+    TEXT("BEGIN ")
+    TEXT("INSERT INTO location_territory_coverage_history ")
+    TEXT("VALUES(NEW.location_entity_id,NEW.territory_entity_id,NEW.coverage_observed_world_tick,NEW.relation_kind,NEW.coverage_bps) ")
+    TEXT("ON CONFLICT(location_entity_id,territory_entity_id,effective_world_tick) DO UPDATE SET ")
+    TEXT("relation_kind=excluded.relation_kind,coverage_bps=excluded.coverage_bps; ")
+    TEXT("END; ");
+
 static const FOGMigrationDefinition Migrations[] =
 {
     {1, TEXT("bootstrap"), Migration0001Sql, {}, {}},
@@ -775,6 +808,8 @@ static const FOGMigrationDefinition Migrations[] =
     },
     {19, TEXT("exact_resource_wallet_timeline"), Migration0019Sql, {},
         [](FOGSQLiteWorldStore& Store, FString& Error) { return Store.ValidateResourceWalletTimeline0019(Error); }},
+    {20, TEXT("location_territory_coverage_history"), Migration0020Sql, {},
+        [](FOGSQLiteWorldStore& Store, FString& Error) { return Store.ValidateLocationTerritoryCoverage0020(Error); }},
 };
 
 FString RelatedEntitiesToJson(const TArray<FOGEntityId>& EntityIds)
@@ -1208,7 +1243,8 @@ bool FOGSQLiteWorldStore::RunApplicationValidation(
         !ValidateCanonicalAuthorityMigration0016(OutError) ||
         !ValidateDomainCoreHistoryMigration0017(OutError) ||
         !ValidateTimeDomainMappingMigration0018(OutError) ||
-        !ValidateResourceWalletTimeline0019(OutError))
+        !ValidateResourceWalletTimeline0019(OutError) ||
+        !ValidateLocationTerritoryCoverage0020(OutError))
     {
         return false;
     }
@@ -1222,7 +1258,7 @@ bool FOGSQLiteWorldStore::RunApplicationValidation(
     }
 
     OutReport = FString::Printf(
-        TEXT("schema=%d; migrations=%d; foreign_keys=ok; semantic_validators=0007-0019:ok; integrity=%s"),
+        TEXT("schema=%d; migrations=%d; foreign_keys=ok; semantic_validators=0007-0020:ok; integrity=%s"),
         SchemaVersion,
         MigrationCount,
         *IntegrityReport);

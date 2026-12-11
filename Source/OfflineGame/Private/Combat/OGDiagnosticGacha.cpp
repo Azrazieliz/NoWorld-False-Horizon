@@ -91,7 +91,7 @@ bool OGDiagnosticGacha::EnsureScopedFixture(IOGWorldStore& Store, int64 Canonica
             !Store.UpsertLocation(Location, CanonicalWorldTick, Error) ||
             !Store.UpsertTerritory(Territory, CanonicalWorldTick, Error) ||
             !FOGDomainCoreService(Store).RefreshDomainHeartConsequences(TerritoryId, CanonicalWorldTick, false, TerritoryDomainState, Error) ||
-            !Store.UpsertLocationTerritory(Membership, Error) ||
+            !Store.UpsertLocationTerritory(Membership, Error, CanonicalWorldTick) ||
             !Store.UpsertTerritoryClaim(Claim, 0, Error) || !Store.UpsertTimeDomain(Domain, 0, Error)) return Fail();
         for (int32 Kit = 1; Kit <= 2; ++Kit)
         {

@@ -260,7 +260,7 @@ bool FOGWorldControlledReturnAnchoringTest::RunTest(const FString&)
         Claim.TerritoryId = Id; Claim.RulerId = Ruler; Claim.ControlState = TEXT("effective");
         Claim.ClaimStartWorldTick = Claim.UpdatedWorldTick = 3;
         return F.Store.UpsertTerritory(Territory, 0, F.Error) &&
-            F.Store.UpsertLocationTerritory(Membership, F.Error) &&
+            F.Store.UpsertLocationTerritory(Membership, F.Error, 0) &&
             F.Store.UpsertTerritoryClaim(Claim, 3, F.Error);
     };
     if (!SeedTerritory(TerritoryA) || !SeedTerritory(TerritoryB))
@@ -273,7 +273,7 @@ bool FOGWorldControlledReturnAnchoringTest::RunTest(const FString&)
     Exclusive.LocationId = SecondLocation; Exclusive.TerritoryId = TerritoryA;
     Presence.LocationId = SecondLocation; Presence.UpdatedWorldTick = 4;
     FOGEntityId HistoricalAnchor;
-    if (!F.Store.UpsertLocationTerritory(Exclusive, F.Error) ||
+    if (!F.Store.UpsertLocationTerritory(Exclusive, F.Error, 4) ||
         !F.Store.UpsertWorldPresence(Presence, F.Error) ||
         !FOGTerritoryControlService(F.Store).AnchorManifestationForWorldMode(Ruler, ExistingId, 4, HistoricalAnchor, F.Error) ||
         HistoricalAnchor != TerritoryB ||

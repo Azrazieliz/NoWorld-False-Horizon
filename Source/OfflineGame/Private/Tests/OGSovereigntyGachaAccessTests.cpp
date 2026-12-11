@@ -694,7 +694,7 @@ bool FOGGachaAccessGateAndManifestationAnchorTest::RunTest(
     if (!Store.UpsertWorldPresence(Presence, Error)) return false;
     TestFalse(TEXT("Unmapped physical Location cannot anchor to a preferred remote Territory"),
         Control.AnchorManifestationAtWorldLocation(RulerId, Pull.ManifestationId, PhysicalLocationId, 4, AnchoredTerritoryId, Error));
-    if (!Store.UpsertLocationTerritory(Membership, Error)) return false;
+    if (!Store.UpsertLocationTerritory(Membership, Error, 4)) return false;
     TestFalse(TEXT("Stale presence cannot establish a first anchor"),
         Control.AnchorManifestationAtWorldLocation(RulerId, Pull.ManifestationId, PhysicalLocationId, 5, AnchoredTerritoryId, Error));
     TestTrue(TEXT("Current physical membership establishes first anchor even when another holding is preferred"),

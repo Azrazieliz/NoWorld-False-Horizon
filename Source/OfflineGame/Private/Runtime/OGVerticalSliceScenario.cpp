@@ -707,7 +707,7 @@ bool FOGVerticalSliceScenarioHarness::RunFresh(
         10000;
     if (!Store.UpsertLocationTerritory(
             LocationTerritory,
-            OutError))
+            OutError, 0))
     {
         return false;
     }

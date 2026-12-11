@@ -689,9 +689,9 @@ bool FOGFoundationStrategicRuntime::EnsureDiagnosticContext(const FOGEntityId& S
     Territory.RootLocationId = C.LocationId; Territory.Population = 12;
     if (!Store.UpsertTerritory(Territory, Tick, Error)) return false;
     FOGLocationTerritoryRecord Membership; Membership.TerritoryId = C.TerritoryId; Membership.LocationId = C.LocationId;
-    if (!Store.UpsertLocationTerritory(Membership, Error)) return false;
+    if (!Store.UpsertLocationTerritory(Membership, Error, Tick)) return false;
     Membership.LocationId = C.DestinationLocationId;
-    if (!Store.UpsertLocationTerritory(Membership, Error)) return false;
+    if (!Store.UpsertLocationTerritory(Membership, Error, Tick)) return false;
     FOGTerritoryClaimRecord Claim; Claim.ClaimId = C.ClaimId; Claim.TerritoryId = C.TerritoryId; Claim.RulerId = C.OwnerId;
     Claim.ControlStrengthBps = 10000; Claim.ClaimStartWorldTick = Tick; Claim.bHasEffectiveControlStart = true;
     Claim.EffectiveControlStartWorldTick = Tick; Claim.UpdatedWorldTick = Tick;

@@ -74,7 +74,7 @@ bool FOGSQLiteWorldStore::UpsertTerritory(
 {
     OutError.Reset();
 
-    if (!Territory.TerritoryId.IsValid() ||
+    if (CreatedWorldTick < 0 || !Territory.TerritoryId.IsValid() ||
         !Territory.RootLocationId.IsValid() ||
         Territory.Population < 0 ||
         Territory.ControlState.IsNone() ||
@@ -104,6 +104,10 @@ bool FOGSQLiteWorldStore::UpsertTerritory(
     };
 
     FString EntityError;
+    bool bPriorFound = false;
+    FOGTerritoryRecord Prior;
+    if (!TryReadTerritory(Territory.TerritoryId, bPriorFound, Prior, EntityError))
+        return Fail(EntityError);
     if (!UpsertEntity(
             Territory.TerritoryId,
             TEXT("territory"),
@@ -240,12 +244,47 @@ bool FOGSQLiteWorldStore::UpsertTerritory(
     RootRelation.CoverageBps = 10000;
 
     FString RelationError;
-    if (!UpsertLocationTerritory(
-            RootRelation,
-            RelationError))
+    bool bOriginFound = false;
+    int32 Origin = 0;
+    TOptional<int64> PriorObservation;
+    if (bPriorFound && Prior.RootLocationId != Territory.RootLocationId)
     {
-        return Fail(RelationError);
+        auto OldRoot = RootRelation;
+        OldRoot.LocationId = Prior.RootLocationId;
+        if (!ReadLocationTerritoryCoverageOrigin(OldRoot, bOriginFound, Origin, PriorObservation, RelationError))
+            return Fail(RelationError);
+        if (bOriginFound && (Origin == 0 ||
+            (PriorObservation.IsSet() && CreatedWorldTick < PriorObservation.GetValue())))
+            return Fail(TEXT("Old root coverage has unknown origin or a newer observation; reparenting cannot rewrite it."));
+        if (bOriginFound && Origin == 1)
+        {
+            // Retire only coverage proven to have come from the old root.
+            // Independent associations have their own authority and survive.
+            OldRoot.CoverageBps = 0;
+            if (!WriteLocationTerritoryCoverage(OldRoot, CreatedWorldTick, 1, RelationError))
+                return Fail(RelationError);
+            sqlite3_stmt* Retire = nullptr;
+            if (sqlite3_prepare_v2(Database,
+                    "UPDATE locations SET territory_entity_id=NULL WHERE location_entity_id=? AND territory_entity_id=?;",
+                    -1, &Retire, nullptr) != SQLITE_OK)
+                return Fail(LastError(TEXT("Prepare old derived Territory root retirement")));
+            const bool bRetired = BindTerritoryText(Retire, 1, OldRoot.LocationId.ToString()) &&
+                BindTerritoryText(Retire, 2, Territory.TerritoryId.ToString()) &&
+                sqlite3_step(Retire) == SQLITE_DONE;
+            sqlite3_finalize(Retire);
+            if (!bRetired) return Fail(LastError(TEXT("Retire old derived Territory root")));
+        }
     }
+
+    if (!ReadLocationTerritoryCoverageOrigin(RootRelation, bOriginFound, Origin, PriorObservation, RelationError))
+        return Fail(RelationError);
+    if (PriorObservation.IsSet() && CreatedWorldTick < PriorObservation.GetValue())
+        return Fail(TEXT("The root relationship already has a newer coverage observation."));
+    // Do not turn an independent or imported association into disposable
+    // derived root coverage, or overwrite the authored coverage sources.
+    if ((!bOriginFound || Origin == 1) &&
+        !WriteLocationTerritoryCoverage(RootRelation, CreatedWorldTick, 1, RelationError))
+        return Fail(RelationError);
 
     if (!CommitTransaction(OutError))
     {

@@ -63,7 +63,7 @@ public:
 
     virtual bool UpsertTerritory(const FOGTerritoryRecord&, int64, FString&) override;
     virtual bool TryReadTerritory(const FOGEntityId&, bool&, FOGTerritoryRecord&, FString&) const override;
-    virtual bool UpsertLocationTerritory(const FOGLocationTerritoryRecord&, FString&) override;
+    virtual bool UpsertLocationTerritory(const FOGLocationTerritoryRecord&, FString&, TOptional<int64> = {}) override;
     virtual bool UpsertTerritoryClaim(const FOGTerritoryClaimRecord&, int64, FString&) override;
     virtual bool TryReadTerritoryClaim(const FOGEntityId&, bool&, FOGTerritoryClaimRecord&, FString&) const override;
     virtual bool ListTerritoryClaimsByTerritory(
@@ -106,6 +106,7 @@ public:
 
     virtual bool SetResourceBalance(const FOGEntityId&, const FOGContentId&, int64, FString&, TOptional<int64> AppliedWorldTick = {}) override;
     virtual bool TryReadResourceBalance(const FOGEntityId&, const FOGContentId&, bool&, int64&, FString&, TOptional<int64> AsOfWorldTick = {}) const override;
+    bool ValidateLocationTerritoryCoverage0020(FString& OutError) const;
     bool ValidateResourceWalletTimeline0019(FString& OutError) const;
     virtual bool UpsertProject(const FOGProjectRecord&, int64, FString&) override;
     virtual bool TryReadProject(const FOGEntityId&, bool&, FOGProjectRecord&, FString&) const override;
@@ -414,6 +415,9 @@ public:
     virtual const FString& GetDatabasePath() const override { return DatabasePath; }
 
 private:
+    // 0: imported unknown origin, 1: automatically derived root, 2: independent authored association.
+    bool ReadLocationTerritoryCoverageOrigin(const FOGLocationTerritoryRecord&, bool&, int32&, TOptional<int64>&, FString&) const;
+    bool WriteLocationTerritoryCoverage(const FOGLocationTerritoryRecord&, TOptional<int64>, int32, FString&);
     bool ReadKnowledgeFactByStorageKey(const FOGEntityId& Owner,FName Key,const FOGEntityId& Subject,
         const FString& StorageKey,bool& Found,FOGKnowledgeFactRecord& Out,FString& Error) const;
     virtual bool UpsertManifestationWorldFantasmState(
