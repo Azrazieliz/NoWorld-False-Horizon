@@ -689,8 +689,12 @@ void UOGWorldAbilityExecutionComponent::QueryContacts(const FOGWorldAbilityStep&
 bool UOGWorldAbilityExecutionComponent::CommitContacts(int32 Step,const TArray<FOGWorldPhysicalContact>& Contacts,FString& Error)
 {
     if (!Core.IsValid() || !ActiveCast.IsValid() || Completed.Contains(Step)) return false;
-    if (!Core->ApplyOwnedWorldAbilityStep(*this,ActiveCast,Step,Contacts,Error)) return false;
-    Completed.Add(Step); return true;
+    const auto ExpectedCast=ActiveCast,ExpectedBattle=BattleId;
+    if (!Core->ApplyOwnedWorldAbilityStep(*this,ExpectedCast,Step,Contacts,Error)) return false;
+    // The durable commit can notify listeners before returning. Do not mark
+    // the same step index complete on a different runner receipt.
+    if (ActiveCast==ExpectedCast && BattleId==ExpectedBattle) Completed.Add(Step);
+    return true;
 }
 bool UOGWorldAbilityExecutionComponent::CommitProjectileContact(const FOGEntityId& Cast,int32 Step,AActor* Contact,FString& Error)
 {
@@ -724,7 +728,11 @@ void UOGWorldAbilityExecutionComponent::TickComponent(float Delta,ELevelTick Tic
     if (!IsAcceptedBodyCurrent())
     { CancelActiveCast(); return; }
     if (IsRecoveryPaused()) return;
-    if (!Core->AdvanceOwnedWorldCombatTime(Error)) { Status=Error; return; }
+    const auto TickCast=ActiveCast,TickBattle=BattleId;
+    const auto OwnsTick=[&]()
+    { return Core.IsValid() && ActiveCast==TickCast && BattleId==TickBattle && IsAcceptedBodyCurrent() && !IsRecoveryPaused(); };
+    if (!Core->AdvanceOwnedWorldCombatTime(Error)) { if (OwnsTick()) Status=Error; return; }
+    if (!OwnsTick()) return;
     const auto* Battle=Core->GetOwnedLuminousTurnBattle(); FOGWorldAbilityCastView View;
     if (!Battle || Battle->GetState().BattleId!=BattleId || !Battle->ReadWorldCast(ActiveCast,View))
     {
@@ -735,13 +743,13 @@ void UOGWorldAbilityExecutionComponent::TickComponent(float Delta,ELevelTick Tic
         return;
     }
     const int64 Elapsed=Battle->GetState().WorldElapsedMilliseconds-StartedAt;
-    for (int32 Index=0;Index<Specification.Steps.Num();++Index)
+    for (int32 Index=0;Index<Specification.Steps.Num() && OwnsTick();++Index)
     {
         if (Completed.Contains(Index)) continue;
-        const auto& Step=Specification.Steps[Index]; if (Elapsed<Step.OpensAtMilliseconds) continue;
+        const auto Step=Specification.Steps[Index]; if (Elapsed<Step.OpensAtMilliseconds) continue;
         if ((Step.ClosesAtMilliseconds>Step.OpensAtMilliseconds && Elapsed>Step.ClosesAtMilliseconds) ||
             Elapsed>Specification.DurationMilliseconds)
-        { if (!CommitContacts(Index,{},Error)) Status=Error; continue; }
+        { if (!CommitContacts(Index,{},Error) && OwnsTick()) Status=Error; continue; }
         if (Step.Delivery==EOGWorldAbilityDelivery::Projectile)
         {
             if (SpawnedProjectiles.Contains(Index)) continue;
@@ -768,19 +776,27 @@ void UOGWorldAbilityExecutionComponent::TickComponent(float Delta,ELevelTick Tic
             FActorSpawnParameters Params; Params.Owner=GetOwner(); Params.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
             auto* Projectile=GetWorld()->SpawnActor<AOGNativeWorldProjectile>(AOGNativeWorldProjectile::StaticClass(),
                 LaunchPosition,Direction.Rotation(),Params);
-            if (!Projectile || !Projectile->InitializeAcceptedStep(this,ActiveCast,Index,Step,Direction,Error))
-            { if (Projectile) Projectile->Destroy(); Status=Error; CommitContacts(Index,{},Error); }
+            const bool bLaunched=IsValid(Projectile) && OwnsTick() &&
+                Projectile->InitializeAcceptedStep(this,TickCast,Index,Step,Direction,Error);
+            if (!OwnsTick()) { if (IsValid(Projectile)) Projectile->Destroy(); return; }
+            if (!bLaunched)
+            {
+                if (IsValid(Projectile)) Projectile->Destroy();
+                if (!OwnsTick()) return;
+                Status=Error; CommitContacts(Index,{},Error);
+            }
             else
             {
                 Projectile->SetAcceptedRemainingLife(FMath::Max(.001f,
                     static_cast<float>(Step.ClosesAtMilliseconds-Elapsed)/1000.f));
                 Projectiles.Add(Projectile);
             }
-            SpawnedProjectiles.Add(Index); continue;
+            if (OwnsTick()) SpawnedProjectiles.Add(Index);
+            continue;
         }
         TArray<FOGWorldPhysicalContact> Targets; QueryContacts(Step,Index,Targets);
-        if (!Targets.IsEmpty() || Step.Delivery==EOGWorldAbilityDelivery::Direct || Step.ClosesAtMilliseconds==Step.OpensAtMilliseconds)
-            if (!CommitContacts(Index,Targets,Error)) Status=Error;
+        if (OwnsTick() && (!Targets.IsEmpty() || Step.Delivery==EOGWorldAbilityDelivery::Direct || Step.ClosesAtMilliseconds==Step.OpensAtMilliseconds))
+            if (!CommitContacts(Index,Targets,Error) && OwnsTick()) Status=Error;
     }
 }
 void UOGWorldAbilityExecutionComponent::CancelActiveCast()

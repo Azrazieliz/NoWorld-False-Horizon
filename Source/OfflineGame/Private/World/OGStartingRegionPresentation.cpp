@@ -6222,9 +6222,10 @@ void AOGWorldPresentationHud::OnGate12NativeWorldRequested()
             ? Gate12NativeRulerWidget->GetVisualCatalog() : UOGGate12CharacterVisualCatalog::GetRuntimeCatalog();
         TSubclassOf<AOGWorldPrototypeCharacter> Class;
         FOGContentId VersionId;
+        TUniquePtr<FOGDefinitionConsumerLease> BodyLease;
         FString Error;
         if (!Session->ResolveSelectedOwnedWorldPawn(
-                Catalog, Class, VersionId, Error) || !Class)
+                Catalog, Class, VersionId, BodyLease, Error) || !Class)
         {
             FailAndReturnToRuler(
                 Error.IsEmpty() ? TEXT("Approved owned World character not installed.") : Error);
@@ -6238,27 +6239,6 @@ void AOGWorldPresentationHud::OnGate12NativeWorldRequested()
                 TEXT("World cannot switch an owned character without a valid current pawn."));
             return;
         }
-
-        TUniquePtr<FOGDefinitionConsumerLease> BodyLease;
-        if (auto* Library=UOGDefinitionLibrary::Get())
-            if (auto* Published=Cast<UOGGate12CharacterVisualCatalog>(
-                    Library->Resolve(TEXT("character_visual"),VersionId)))
-            {
-                auto* GI=GetGameInstance();
-                auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
-                const FSoftObjectPath ClassPath(Class.Get());
-                if (Core && Published->Entries.Num()==1 &&
-                    Published->Entries[0].IdentityId==Session->SelectedIdentityId &&
-                    Published->Entries[0].VersionId==VersionId &&
-                    Published->Entries[0].ApprovedWorldPlayableClass.ToSoftObjectPath()==ClassPath)
-                    BodyLease=Library->AcquireConsumer(TEXT("character_visual"),VersionId,Published,
-                        Core->GetOptionalPackageHost(),Error);
-                if (!BodyLease || !BodyLease->ValidateAsset(ClassPath,Error))
-                {
-                    FailAndReturnToRuler(TEXT("Owned World actor lacks its exact verified visual source."));
-                    return;
-                }
-            }
 
         // A failed import/bind must never replace the existing playable pawn.
         FActorSpawnParameters Spawn;

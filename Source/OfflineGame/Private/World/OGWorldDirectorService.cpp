@@ -692,6 +692,55 @@ bool FOGWorldDirectorService::ReadCanonicalActivation(
     return true;
 }
 
+bool FOGWorldDirectorService::ReadCanonicalCompletion(
+    const FOGWorldDirectorScheduleRecord& Schedule, int64 ObservedWorldTick,
+    FOGWorldEvent& OutCompletion, FString& OutError) const
+{
+    OutCompletion = FOGWorldEvent();
+    OutError.Reset();
+    if (Schedule.Status != TEXT("completed"))
+    {
+        OutError = TEXT("Director completion proof needs a canonical completed schedule.");
+        return false;
+    }
+    FOGWorldEvent Activation;
+    if (!ReadCanonicalActivation(Schedule, ObservedWorldTick, Activation, OutError, true)) return false;
+    TArray<FOGWorldEvent> Completion;
+    if (!Store.ListWorldEvents(Schedule.ScheduleId, TEXT("world_director.completed"), false, 2, Completion, OutError))
+        return false;
+    TSharedPtr<FJsonObject> Proof;
+    const TSharedPtr<FJsonObject>* Outcome = nullptr;
+    FString Content;
+    if (Completion.Num() != 1 || Completion[0].PrimaryEntity != Schedule.ScheduleId ||
+        Completion[0].WorldTick < Activation.WorldTick || Completion[0].WorldTick > ObservedWorldTick ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Completion[0].PayloadJson), Proof) || !Proof ||
+        !Proof->TryGetStringField(TEXT("content"), Content) || Content != Schedule.ContentId.ToString() ||
+        !Proof->TryGetObjectField(TEXT("outcome"), Outcome) || !Outcome || !Outcome->IsValid())
+    {
+        OutError = TEXT("Director requires one direct, causal completion receipt for the scheduled content.");
+        return false;
+    }
+
+    // Early receipts persisted content/outcome only. Their actual activation
+    // and completion events supply chronology without fabricating a payload.
+    const bool bHasActivationId = Proof->HasField(TEXT("activation_event_id"));
+    const bool bHasActivationTick = Proof->HasField(TEXT("activation_tick_i64"));
+    if (bHasActivationId || bHasActivationTick)
+    {
+        FString ActivatedId, ActivatedTick;
+        if (!Proof->TryGetStringField(TEXT("activation_event_id"), ActivatedId) ||
+            !Proof->TryGetStringField(TEXT("activation_tick_i64"), ActivatedTick) ||
+            ActivatedId != Activation.EventId.ToString() || ActivatedTick != LexToString(Activation.WorldTick))
+        {
+            OutError = TEXT("Director completion does not match the retained exact activation evidence.");
+            return false;
+        }
+    }
+
+    OutCompletion = MoveTemp(Completion[0]);
+    return true;
+}
+
 bool FOGWorldDirectorService::HasCanonicalFirstReleaseWitness(const FOGContentId& ContentId,int64 ReleaseTick,
     int64 WorldTick,FString& OutError) const
 {

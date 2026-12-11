@@ -17,7 +17,7 @@ class WorldImpactRunnerProofTests(unittest.TestCase):
         self.assertLess(impact.index("Runner.OwnsAcceptedImpact"), impact.index("TGuardValue<bool>"))
         self.assertIn("Runner.GetOwner()!=SourceBody", impact)
         component = (SOURCE / "Private/Combat/OGWorldAbilityExecutionComponent.cpp").read_text()
-        self.assertIn("ApplyOwnedWorldAbilityStep(*this,ActiveCast,Step,Contacts,Error)", component)
+        self.assertIn("ApplyOwnedWorldAbilityStep(*this,ExpectedCast,Step,Contacts,Error)", component)
         proof = component.split("::OwnsAcceptedImpact(", 1)[1].split("::IsAcceptedBodyCurrent(", 1)[0]
         for check in ("BattleId==Battle", "ActiveCast==Accepted.ActionId", "Root.SourceUnitId==Accepted.SourceUnitId",
                       "Root.SkillId==Accepted.SkillId", "!Completed.Contains(Step)", "IsAcceptedBodyCurrent()"):

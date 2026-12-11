@@ -2,6 +2,7 @@
 #include "World/OGGatheringDispatch.h"
 
 #include "Engine/GameInstance.h"
+#include "Content/OGDefinitionLibrary.h"
 #include "Persistence/OGWorldStore.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12LocalRulerBootstrap.h"
@@ -704,8 +705,10 @@ bool UOGGate12RulerSessionSubsystem::ResolveSelectedOwnedWorldPawn(
     const UOGGate12CharacterVisualCatalog* VisualCatalog,
     TSubclassOf<AOGWorldPrototypeCharacter>& OutWorldClass,
     FOGContentId& OutVersionId,
+    TUniquePtr<FOGDefinitionConsumerLease>& OutLease,
     FString& OutError)
 {
+    OutLease.Reset();
     OutWorldClass = nullptr;
     OutVersionId = FOGContentId();
     OutError.Reset();
@@ -746,8 +749,22 @@ bool UOGGate12RulerSessionSubsystem::ResolveSelectedOwnedWorldPawn(
         return false;
     }
 
+    const FSoftObjectPath ClassPath=Assets->ApprovedWorldPlayableClass.ToSoftObjectPath();
+    TUniquePtr<FOGDefinitionConsumerLease> Lease;
+    if (auto* Library=UOGDefinitionLibrary::Get())
+        if (auto* Published=Cast<UOGGate12CharacterVisualCatalog>(
+                Library->Resolve(TEXT("character_visual"),Owned.ActiveVersionId)))
+        {
+            if (Published->Entries.Num()!=1 || &Published->Entries[0]!=Assets ||
+                Assets->IdentityId!=SelectedIdentityId || Assets->VersionId!=Owned.ActiveVersionId)
+            { OutError=TEXT("Owned World actor lacks its exact published visual source."); return false; }
+            Lease=Library->AcquireConsumer(TEXT("character_visual"),Owned.ActiveVersionId,Published,
+                Core->GetOptionalPackageHost(),OutError);
+            if (!Lease || !Lease->ValidateAsset(ClassPath,OutError)) return false;
+        }
     UClass* PawnClass = Assets->ApprovedWorldPlayableClass.LoadSynchronous();
-    if (!PawnClass || !PawnClass->IsChildOf(AOGWorldPrototypeCharacter::StaticClass()) ||
+    if (!PawnClass || FSoftObjectPath(PawnClass)!=ClassPath ||
+        !PawnClass->IsChildOf(AOGWorldPrototypeCharacter::StaticClass()) ||
         !PawnClass->ImplementsInterface(
             UOGGate12OwnedWorldCharacterBinding::StaticClass()))
     {
@@ -757,6 +774,7 @@ bool UOGGate12RulerSessionSubsystem::ResolveSelectedOwnedWorldPawn(
 
     OutWorldClass = PawnClass;
     OutVersionId = Owned.ActiveVersionId;
+    OutLease=MoveTemp(Lease);
     return true;
 }
 

@@ -421,7 +421,12 @@ bool FOGCanonicalClockRuntime::StageDueAction(TArray<FDueAction>& Candidate,cons
     if (!Store.TryReadWorldDirectorSchedule(ScheduleId,bFound,Schedule,OutError)) return false;
     if (!bFound || !Schedule.bHasScheduledStartWorldTick)
     { OutError=TEXT("Due action requires an existing Director schedule."); return false; }
-    if (Schedule.Status==FName(TEXT("completed"))) return true;
+    if (Schedule.Status==FName(TEXT("completed")))
+    {
+        if (!ValidateDueResolverBinding(Schedule,Key,ScopeId,OutError)) return false;
+        FOGWorldEvent Completion;
+        return Director.ReadCanonicalCompletion(Schedule, State.CurrentWorldTick, Completion, OutError);
+    }
     if ((Schedule.Status!=TEXT("scheduled") && Schedule.Status!=TEXT("active")) ||
         !ValidateDueResolverBinding(Schedule,Key,ScopeId,OutError))
     { if (OutError.IsEmpty()) OutError=TEXT("Due action requires pending Director content."); return false; }
@@ -508,7 +513,13 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
         FOGWorldDirectorScheduleRecord Schedule;
         if (!Store.TryReadWorldDirectorSchedule(Action.ScheduleId, bFound, Schedule, OutError)) return false;
         if (!bFound) { OutError = TEXT("Persisted due action references a missing Director schedule."); return false; }
-        if (Schedule.Status == FName(TEXT("completed"))) Completed.Add(Action.ScheduleId);
+        if (Schedule.Status == FName(TEXT("completed")))
+        {
+            FOGWorldEvent Completion;
+            if (!ValidateDueResolverBinding(Schedule, Action.ResolverKey, Action.ScopeId, OutError) ||
+                !Director.ReadCanonicalCompletion(Schedule, State.CurrentWorldTick, Completion, OutError)) return false;
+            Completed.Add(Action.ScheduleId);
+        }
         if ((!Action.bDeferredUntilActive || bCanResolveDeferred) &&
             (Schedule.Status == FName(TEXT("scheduled")) || Schedule.Status == FName(TEXT("active"))) &&
             Schedule.bHasScheduledStartWorldTick && Schedule.ScheduledStartWorldTick <= State.CurrentWorldTick)

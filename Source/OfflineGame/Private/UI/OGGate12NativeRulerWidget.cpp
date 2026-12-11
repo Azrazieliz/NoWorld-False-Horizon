@@ -2352,12 +2352,13 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
             // If a real owned Manifestation IS selected, fail closed unless its
             // exact approved class/version binding is available.
             bool bApprovedWorldPawn = !Session->SelectedManifestationId.IsValid();
+            TUniquePtr<FOGDefinitionConsumerLease> ApprovedWorldLease;
             if (!bApprovedWorldPawn)
             {
                 TSubclassOf<AOGWorldPrototypeCharacter> ApprovedPlayable;
                 FOGContentId ApprovedVersion;
                 bApprovedWorldPawn = Session->ResolveSelectedOwnedWorldPawn(
-                    VisualCatalog, ApprovedPlayable, ApprovedVersion, Error) &&
+                    VisualCatalog, ApprovedPlayable, ApprovedVersion, ApprovedWorldLease, Error) &&
                     ApprovedPlayable != nullptr;
             }
             if (bApprovedWorldPawn && Session->EnterWorld(Error))

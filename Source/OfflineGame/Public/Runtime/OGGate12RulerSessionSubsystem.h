@@ -12,6 +12,7 @@
 
 class UOGGameCoreSubsystem;
 class IOGWorldStore;
+class FOGDefinitionConsumerLease;
 class UOGGate12CharacterVisualCatalog;
 class AOGWorldPrototypeCharacter;
 struct FOGCharacterDevelopmentPreview;
@@ -150,6 +151,7 @@ public:
         const UOGGate12CharacterVisualCatalog* VisualCatalog,
         TSubclassOf<AOGWorldPrototypeCharacter>& OutWorldClass,
         FOGContentId& OutVersionId,
+        TUniquePtr<FOGDefinitionConsumerLease>& OutLease,
         FString& OutError);
 
     /** Calls the existing presentation/orientation subsystem, no level reset. */

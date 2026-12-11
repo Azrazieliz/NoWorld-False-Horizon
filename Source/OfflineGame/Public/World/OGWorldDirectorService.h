@@ -82,6 +82,10 @@ public:
         int64 ObservedWorldTick, FOGWorldEvent& OutActivation, FString& OutError,
         bool bAllowCompleted=false) const;
 
+    /** Prove terminal history before dismissing pending World work. */
+    bool ReadCanonicalCompletion(const FOGWorldDirectorScheduleRecord& Schedule,
+        int64 ObservedWorldTick, FOGWorldEvent& OutCompletion, FString& OutError) const;
+
     /** First release is historical; completion does not revoke its receipt. */
     bool HasCanonicalFirstReleaseWitness(const FOGContentId& ContentId,int64 ReleaseTick,
         int64 WorldTick,FString& OutError) const;

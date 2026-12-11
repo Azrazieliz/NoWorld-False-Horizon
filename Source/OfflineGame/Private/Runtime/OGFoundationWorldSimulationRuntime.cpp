@@ -206,6 +206,12 @@ bool FOGFoundationWorldSimulationRuntime::ReadCanonical(const UOGWorldSimulation
         if (!FOGWorldDirectorService(Store).ReadCanonicalActivation(State.Schedule, Tick, Activation, Error))
             return false;
     }
+    else if (State.Schedule.Status == TEXT("completed"))
+    {
+        FOGWorldEvent Completion;
+        if (!FOGWorldDirectorService(Store).ReadCanonicalCompletion(State.Schedule, Tick, Completion, Error))
+            return false;
+    }
     Out = MoveTemp(State); return true;
 }
 
