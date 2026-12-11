@@ -9,7 +9,7 @@ class ExternalPackageActivationOwnerTests(unittest.TestCase):
     def test_external_activation_is_bound_to_the_verified_hosts_transaction(self):
         manager=(SOURCE/"Private/Runtime/OGPackageManagerService.cpp").read_text()
         common=manager.split("::ActivatePackageInternal(",1)[1].split("::DeactivatePackage(",1)[0]
-        self.assertIn("bExternal && !Verified",common)
+        self.assertIn("IsExternalInstallation(Current) && !Verified",common)
         self.assertIn("Current.ManifestJson.Equals(Verified->ManifestJson",common)
         self.assertIn("Current.InstallUri.Equals(Verified->InstallUri",common)
         self.assertLess(common.index("Current.ContentHash.Equals(Verified->ContentHash"),common.index("SetContentPackageActivated"))

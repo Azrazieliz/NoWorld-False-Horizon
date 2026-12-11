@@ -6,6 +6,22 @@
 #include "Misc/Paths.h"
 #include "Serialization/Archive.h"
 
+namespace
+{
+bool IsExternalInstallation(const FOGContentPackageRecord& Record)
+{
+    return !Record.InstallUri.IsEmpty() &&
+        !Record.InstallUri.StartsWith(TEXT("embedded:"),ESearchCase::CaseSensitive);
+}
+
+bool MayInvalidateActivation(const FOGContentPackageRecord& Record,bool bNativeWithdrawal,FString& Error)
+{
+    if (!Record.bActivated || !IsExternalInstallation(Record) || bNativeWithdrawal) return true;
+    Error=TEXT("Withdraw the active external package through the verified native host: ")+Record.PackageId.ToString();
+    return false;
+}
+}
+
 bool FOGPackageManagerService::RegisterPackage(
     const FOGContentPackageRecord& Package,
     FString& OutError)
@@ -21,7 +37,12 @@ bool FOGPackageManagerService::RegisterPackage(
     }
 
     TSet<FOGContentId> Visited;
-    if (!Store.UpsertContentPackageRecord(
+    bool bFound=false;
+    FOGContentPackageRecord Prior;
+    // Do not overwrite the old active record before checking its native owner.
+    if (!Store.TryReadContentPackageRecord(Registered.PackageId,bFound,Prior,OutError) ||
+        (bFound && !MayInvalidateActivation(Prior,false,OutError)) ||
+        !Store.UpsertContentPackageRecord(
             Registered,
             OutError) ||
         !DeactivatePackageAndDependents(
@@ -550,7 +571,7 @@ bool FOGPackageManagerService::ValidateDependencyGraphInternal(
 bool FOGPackageManagerService::DeactivatePackageAndDependents(
     const FOGContentId& PackageId,
     TSet<FOGContentId>& Visited,
-    FString& OutError)
+    FString& OutError,bool bNativeWithdrawal)
 {
     if (!PackageId.IsValid())
     {
@@ -566,6 +587,10 @@ bool FOGPackageManagerService::DeactivatePackageAndDependents(
     }
     Visited.Add(
         PackageId);
+    bool bFound=false;
+    FOGContentPackageRecord Current;
+    if (!Store.TryReadContentPackageRecord(PackageId,bFound,Current,OutError) ||
+        (bFound && !MayInvalidateActivation(Current,bNativeWithdrawal,OutError))) return false;
 
     TArray<FOGContentPackageRecord> Packages;
     if (!Store.ListContentPackageRecords(
@@ -606,7 +631,7 @@ bool FOGPackageManagerService::DeactivatePackageAndDependents(
             !DeactivatePackageAndDependents(
                 Candidate.PackageId,
                 Visited,
-                OutError))
+                OutError,bNativeWithdrawal))
         {
             return false;
         }
@@ -640,9 +665,7 @@ bool FOGPackageManagerService::ActivatePackageInternal(const FOGContentId& Packa
     if (!Store.TryReadContentPackageRecord(PackageId,bFound,Current,OutError)) return false;
     if (!bFound)
     { OutError=TEXT("Package activation requires a registered installation."); return false; }
-    const bool bExternal=!Current.InstallUri.IsEmpty() &&
-        !Current.InstallUri.StartsWith(TEXT("embedded:"),ESearchCase::CaseSensitive);
-    if (bExternal && !Verified)
+    if (IsExternalInstallation(Current) && !Verified)
     { OutError=TEXT("External package activation requires its verified native host."); return false; }
     if (Verified && (Current.PackageId!=Verified->PackageId || Current.Version!=Verified->Version ||
         !Current.ContentHash.Equals(Verified->ContentHash,ESearchCase::CaseSensitive) ||
@@ -651,6 +674,14 @@ bool FOGPackageManagerService::ActivatePackageInternal(const FOGContentId& Packa
     { OutError=TEXT("Canonical installation changed before the verified activation commit."); return false; }
     if (!ValidateDependencyGraphInternal(&PackageId,true,OutError)) return false;
     return Store.SetContentPackageActivated(PackageId,true,OutError);
+}
+
+bool FOGPackageManagerService::DeactivateVerifiedClosure(const FOGContentId& PackageId,FString& OutError)
+{
+    if (!Store.IsWriteTransactionActive())
+    { OutError=TEXT("Verified package deactivation must use its native host transaction."); return false; }
+    TSet<FOGContentId> Visited;
+    return DeactivatePackageAndDependents(PackageId,Visited,OutError,true);
 }
 
 bool FOGPackageManagerService::DeactivatePackage(

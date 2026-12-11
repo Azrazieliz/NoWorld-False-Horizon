@@ -16,15 +16,17 @@ class ProjectWriteAtomicityTests(unittest.TestCase):
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
         self.db.executescript("""PRAGMA foreign_keys=ON;
-            CREATE TABLE entities(id TEXT PRIMARY KEY, revision INTEGER, state_json TEXT);
+            CREATE TABLE entities(id TEXT PRIMARY KEY, revision INTEGER, state_json TEXT, created_world_tick INTEGER);
+            CREATE TABLE locations(location_entity_id TEXT PRIMARY KEY REFERENCES entities(id));
             CREATE TABLE projects(project_entity_id TEXT PRIMARY KEY REFERENCES entities(id),
                 owner_entity_id TEXT REFERENCES entities(id), location_entity_id TEXT REFERENCES entities(id),
                 project_type_content_id TEXT, status INTEGER, start_world_tick INTEGER,
                 resolve_world_tick INTEGER, progress_bps INTEGER, payload_json TEXT);
             CREATE TABLE project_phases(project_entity_id TEXT REFERENCES projects(project_entity_id),
                 start_world_tick INTEGER, resolve_world_tick INTEGER);
-            INSERT INTO entities VALUES ('project',0,'{"provenance":"retained"}'),('owner',0,'{}'),
-                ('other-owner',0,'{}'),('location',0,'{}'),('other-location',0,'{}');
+            INSERT INTO entities VALUES ('project',0,'{"provenance":"retained"}',0),('owner',0,'{}',0),
+                ('other-owner',0,'{}',0),('location',0,'{}',0),('other-location',0,'{}',0);
+            INSERT INTO locations VALUES ('location'),('other-location');
         """)
         self.save("owner", "location", 2, 0)
         self.db.commit()
@@ -53,6 +55,17 @@ class ProjectWriteAtomicityTests(unittest.TestCase):
                                          "project_type_content_id FROM projects").fetchone(),
                          (5, 15, "location", "type:work"))
 
+    def test_headless_project_cannot_issue_before_actual_owner_or_typed_site(self):
+        born = 2**53 + 1
+        self.db.execute("INSERT INTO entities VALUES ('future',0,'{}',?)", (born,))
+        self.db.execute("INSERT INTO locations VALUES ('future')")
+        self.assertEqual(self.save("owner", "future", born, 0, start=born - 1), 0)
+        self.assertEqual(self.save("owner", "future", born, 0, start=born), 1)
+        self.db.execute("UPDATE entities SET created_world_tick=? WHERE id='owner'", (born + 1,))
+        self.assertEqual(self.save("owner", "future", born + 1, 0, start=born), 0)
+        self.assertEqual(self.save("owner", "other-owner", born + 1, 0, start=born + 1), 0)
+        self.assertEqual(self.save("owner", "future", born + 1, 0, start=born + 1), 1)
+
     def test_typed_failure_cannot_leave_project_entity_revision_in_outer_work(self):
         self.assertIn("if (!BeginTransaction(OutError))", self.writer)
         self.assertIn("if (!RollbackTransaction(RollbackError))", self.writer)
@@ -63,8 +76,7 @@ class ProjectWriteAtomicityTests(unittest.TestCase):
         self.db.execute("UPDATE entities SET revision=1 WHERE id='owner'")
         self.db.execute("SAVEPOINT typed_project")
         self.db.execute("UPDATE entities SET revision=1 WHERE id='project'")
-        with self.assertRaises(sqlite3.IntegrityError):
-            self.save("owner", "missing", 3, 10)
+        self.assertEqual(self.save("owner", "missing", 3, 10), 0)
         self.db.execute("ROLLBACK TO typed_project")
         self.db.execute("RELEASE typed_project")
         self.db.commit()

@@ -58,7 +58,7 @@ bool FOGFoundationPhysicalSubjectLifetimeTest::RunTest(const FString&)
         Runtime.SetInjury(Context, TEXT("wounded"), 5000, F.Source, 7, F.Error));
     if (!TestTrue(TEXT("Live body accepts physical injury at acquisition"),
         Runtime.SetInjury(Context, TEXT("wounded"), 5000, F.Source, 8, F.Error))) return false;
-    if (!F.Store.SetManifestationLifecycle(Copy.ManifestationId, TEXT("converged"), F.Error))
+    if (!F.Store.SetManifestationLifecycle(Copy.ManifestationId, TEXT("archived"), F.Error))
     { AddError(F.Error); return false; }
     TestFalse(TEXT("Retired body cannot be physically restored"),
         Runtime.RestoreInjury(Context, F.Source, 9, F.Error));

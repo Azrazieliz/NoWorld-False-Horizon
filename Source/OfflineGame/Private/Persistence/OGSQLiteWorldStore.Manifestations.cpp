@@ -584,7 +584,10 @@ bool FOGSQLiteWorldStore::SetManifestationLifecycle(
         "UPDATE character_manifestations "
         "SET lifecycle_state = ?1 "
         "WHERE manifestation_entity_id = ?2 "
-        "AND (lower(lifecycle_state) <> 'converged' OR lower(?1) = 'converged');";
+        "AND (lower(lifecycle_state) <> 'converged' OR lower(?1) = 'converged') "
+        "AND (lower(?1) <> 'converged' OR lower(lifecycle_state) = 'converged' OR EXISTS "
+        "(SELECT 1 FROM character_convergence_sources s "
+        "WHERE s.source_manifestation_entity_id = ?2));";
 
     if (sqlite3_prepare_v2(
             Database,

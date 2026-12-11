@@ -56,7 +56,7 @@ bool FOGSystemBindingExactLiveSourceTest::RunTest(const FString&)
     TestTrue(TEXT("Typed live copy may resolve its exact override"),
         UOGSystemBindingComponent::ResolveCanonicalProfile(Store, CopyId, Authored, Out, Error) &&
         Out == FOGContentId(TEXT("test:binding.actual")));
-    if (!Store.SetManifestationLifecycle(CopyId, TEXT("converged"), Error)) { AddError(Error); return false; }
+    if (!Store.SetManifestationLifecycle(CopyId, TEXT("archived"), Error)) { AddError(Error); return false; }
     TestFalse(TEXT("Retired source cannot keep even an explicit active subsystem profile"),
         UOGSystemBindingComponent::ResolveCanonicalProfile(Store, CopyId, Authored, Out, Error));
     return true;

@@ -421,7 +421,7 @@ bool FOGRankAndFactorPersistenceTest::RunTest(
     TestTrue(TEXT("A live Manifestation may acquire a Factor at its acquisition tick"),
         FactorService.AcquireFactor(CopyFactor, {}, Error));
     TestTrue(TEXT("Retire the source Manifestation without removing its Factor history"),
-        Store.SetManifestationLifecycle(CopyId, FName(TEXT("converged")), Error));
+        Store.SetManifestationLifecycle(CopyId, FName(TEXT("archived")), Error));
     TestFalse(TEXT("A retired source cannot change historical Factor expression"),
         FactorService.SetExpressionWeight(CopyFactor.FactorInstanceId, 1000, 20, Error));
     FOGFactorInstanceRecord LaterCopyFactor = CopyFactor;

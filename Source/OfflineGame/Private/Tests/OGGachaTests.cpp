@@ -524,6 +524,11 @@ bool FOGGachaReviewedPaymentTest::RunTest(const FString&)
     TArray<FOGCharacterManifestationRecord> Owned;
     TestTrue(TEXT("Only the committed genuine copies remain owned"),
         F.Store.ListCharacterManifestationsByOwnerAndIdentity(F.Ruler,F.Banner.Entries[0].IdentityId,Owned,F.Error) && Owned.Num()==6);
+    if (!F.Store.SetResourceBalance(F.Ruler,F.Banner.CurrencyId,1800,F.Error,20)) return false;
+    TestFalse(TEXT("Payment review cannot quote a recharge from after the reviewed World tick"),
+        Service.PreviewBatch(F.Banner,F.Ruler,19,1,Later,F.Error));
+    TestTrue(TEXT("The unchanged policy admits the recharge at its actual tick"),
+        Service.PreviewBatch(F.Banner,F.Ruler,20,1,Later,F.Error) && Later.bCanPull);
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGGachaReviewedStaleAndOuterTransactionTest,

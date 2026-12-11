@@ -114,7 +114,7 @@ bool FOGParticipantOwnershipTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Refresh adopts exact current Version on regular adapter"), F.Binding->RefreshFromCanonical(F.Error));
     TestTrue(TEXT("Read refreshed canonical Version"), F.Binding->GetCurrentProjection(P, F.Error));
     TestTrue(TEXT("No base-Version substitution"), P.Manifestation.ActiveVersionId == F.Manifestation.ActiveVersionId);
-    if (!F.Store.SetManifestationLifecycle(F.Entity, TEXT("converged"), F.Error)) return false;
+    if (!F.Store.SetManifestationLifecycle(F.Entity, TEXT("archived"), F.Error)) return false;
     TestFalse(TEXT("Retired saved copy no longer emits a live participant"),
         F.Binding->BuildParticipant(TEXT("npc"), Participant, F.Error));
     TestTrue(TEXT("Failure is the terminal lifecycle rather than just stale visuals"),

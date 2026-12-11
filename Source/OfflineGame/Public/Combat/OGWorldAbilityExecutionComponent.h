@@ -52,6 +52,8 @@ struct OFFLINEGAME_API FOGCombatBodyCheckpoint
 {
     GENERATED_BODY()
     UPROPERTY() FOGEntityId UnitId;
+    /** Exact installed body representation captured with this geometry; legacy images do not contain this field. */
+    UPROPERTY() FString SourceActorClassPath;
     UPROPERTY() FTransform Transform;
     UPROPERTY() bool bCharacterMovement=false;
     UPROPERTY() FVector Velocity=FVector::ZeroVector;

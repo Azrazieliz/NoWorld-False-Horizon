@@ -22,8 +22,8 @@ class RecoveryWriterParityTests(unittest.TestCase):
         cpp = SOURCE.read_text()
         write = cpp.split("::PersistNativeEncounter(", 1)[1].split("::CheckpointOwnedNativeEncounter(", 1)[0]
         read = cpp.split("::RestoreOwnedNativeEncounter(", 1)[1]
-        self.assertIn("VerifyPhysicalRecoveryCheckpoint(Candidate,Physical,Error)", write)
-        self.assertIn("VerifyPhysicalRecoveryCheckpoint(*Candidate,Physical,Error)", read)
+        self.assertIn("VerifyPhysicalRecoveryCheckpoint(Candidate,Physical,bRequiresSources,Error)", write)
+        self.assertIn("VerifyPhysicalRecoveryCheckpoint(*Candidate,Physical,bRequiresSources,Error)", read)
         self.assertIn("MaximumRecoveryRuntimeCharacters", write)
         self.assertIn("MaximumRecoveryRuntimeCharacters", read)
         self.assertIn("MaximumRecoveryRankCharacters", write)
@@ -33,6 +33,6 @@ class RecoveryWriterParityTests(unittest.TestCase):
         self.assertLess(write.index("VerifyPhysicalRecoveryCheckpoint("), write.index("UpsertEntity("))
         proof = cpp.split("bool VerifyPhysicalRecoveryCheckpoint(", 1)[1].split("bool ReadCanonicalEncounterOpening(", 1)[0]
         for exact in ("Bodies.Contains(Body.UnitId)", "Body.Transform.GetRotation().IsNormalized()",
-                      "Body.Velocity.ContainsNaN()", "PhysicalCasts.Contains(Cast.CastId)",
+                      "Body.Velocity.ContainsNaN()", "bRequiresSources && Body.SourceActorClassPath.IsEmpty()", "PhysicalCasts.Contains(Cast.CastId)",
                       "CastIds.Contains(Cast.CastId)", "PhysicalCasts.Num()!=CastIds.Num()"):
             self.assertIn(exact, proof)

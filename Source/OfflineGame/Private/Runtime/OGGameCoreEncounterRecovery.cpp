@@ -180,13 +180,21 @@ bool EncodeRecoveryBase64(const TArray<uint8>& Bytes,int32 MaximumCharacters,FSt
     return Out.Len()==EncodedLength;
 }
 
+bool MatchesSavedPhysicalBodySource(const AActor& Actor,const FOGCombatBodyCheckpoint& Body)
+{
+    const auto* Character=Cast<ACharacter>(&Actor);
+    const bool bHasCharacterMovement=Character && Character->GetCharacterMovement()!=nullptr;
+    return Body.bCharacterMovement==bHasCharacterMovement &&
+        (Body.SourceActorClassPath.IsEmpty() || Body.SourceActorClassPath==Actor.GetClass()->GetPathName());
+}
 bool VerifyPhysicalRecoveryCheckpoint(const FOGTurnBattle& Candidate,
-    const FOGWorldEncounterPresentationCheckpoint& Physical,FString& Error)
+    const FOGWorldEncounterPresentationCheckpoint& Physical,bool bRequiresSources,FString& Error)
 {
     TSet<FOGEntityId> Bodies,PhysicalCasts,CastIds;
     for (const auto& Body:Physical.Bodies)
     {
         if (!Candidate.GetState().Units.ContainsByPredicate([&](const auto& U){return U.UnitEntityId==Body.UnitId;}) ||
+            (bRequiresSources && Body.SourceActorClassPath.IsEmpty()) ||
             Bodies.Contains(Body.UnitId) || Body.Transform.ContainsNaN() || !Body.Transform.GetRotation().IsNormalized() ||
             Body.Velocity.ContainsNaN() || (Body.bCharacterMovement && Body.MovementMode>=MOVE_MAX))
         { Error=TEXT("Encounter physical body checkpoint is inconsistent."); return false; }
@@ -356,11 +364,13 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
                     GetWorld(),Candidate.GetState().BattleId,Unit.UnitEntityId))
                 {
                     FOGCombatBodyCheckpoint Body; Body.UnitId=Unit.UnitEntityId; Body.Transform=Actor->GetActorTransform();
+                    Body.SourceActorClassPath=Actor->GetClass()->GetPathName();
                     if (const auto* Character=Cast<ACharacter>(Actor))
-                    {
-                        const auto* Movement=Character->GetCharacterMovement(); Body.bCharacterMovement=true;
-                        Body.Velocity=Movement->Velocity; Body.MovementMode=Movement->MovementMode; Body.CustomMovementMode=Movement->CustomMovementMode;
-                    }
+                        if (const auto* Movement=Character->GetCharacterMovement())
+                        {
+                            Body.bCharacterMovement=true;
+                            Body.Velocity=Movement->Velocity; Body.MovementMode=Movement->MovementMode; Body.CustomMovementMode=Movement->CustomMovementMode;
+                        }
                     Physical.Bodies.Add(Body);
                 }
             TArray<FOGWorldAbilityCastView> Casts; Candidate.GetWorldCasts(Casts);
@@ -374,7 +384,11 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
                 Physical.Casts.Add(MoveTemp(Saved));
             }
         }
-        if (!VerifyPhysicalRecoveryCheckpoint(Candidate,Physical,Error)) return false;
+        // A paused legacy image can be re-saved without inventing class provenance.
+        const bool bRequiresSources=Opening || !bNativeRecoveryAwaitingWorld ||
+            !Physical.Bodies.ContainsByPredicate([](const auto& Body){return Body.SourceActorClassPath.IsEmpty();});
+        if (!VerifyPhysicalRecoveryCheckpoint(Candidate,Physical,bRequiresSources,Error)) return false;
+        if (bRequiresSources) Record->SetNumberField(TEXT("physical_body_source_version"),1);
         TArray<uint8> Geometry; FMemoryWriter Memory(Geometry,true); FObjectAndNameAsStringProxyArchive Archive(Memory,false);
         FOGWorldEncounterPresentationCheckpoint::StaticStruct()->SerializeItem(Archive,&Physical,nullptr);
         FString EncodedPhysical;
@@ -589,7 +603,12 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
     FOGWorldEncounterPresentationCheckpoint::StaticStruct()->SerializeItem(GeometryArchive,&Physical,nullptr);
     if (GeometryArchive.IsError() || GeometryMemory.Tell()!=GeometryMemory.TotalSize())
     { Error=TEXT("Encounter physical checkpoint could not be restored."); return false; }
-    if (!VerifyPhysicalRecoveryCheckpoint(*Candidate,Physical,Error)) return false;
+    const bool bRequiresSources=Record->HasField(TEXT("physical_body_source_version"));
+    double SourceVersion=0;
+    if (bRequiresSources && (!Record->HasTypedField<EJson::Number>(TEXT("physical_body_source_version")) ||
+        !Record->TryGetNumberField(TEXT("physical_body_source_version"),SourceVersion) || SourceVersion!=1))
+    { Error=TEXT("Encounter physical body source version is unsupported."); return false; }
+    if (!VerifyPhysicalRecoveryCheckpoint(*Candidate,Physical,bRequiresSources,Error)) return false;
     TMap<FOGEntityId,FOGResolvedCombatAction> RestoredRequests;
     TArray<FOGWorldAbilityCastView> Casts; Candidate->GetWorldCasts(Casts);
     for (const auto& Cast:Casts)
@@ -676,6 +695,11 @@ bool UOGGameCoreSubsystem::CompleteNativeWorldRecovery(FString& Error)
             RecoveryWorld.Get(),State.BattleId,Unit.UnitEntityId))
         { Error=TEXT("Recovered encounter waits for its actual participant bodies."); return false; }
 
+    for (const auto& Body:Presentation.Bodies)
+        if (const auto* Actor=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(
+            RecoveryWorld.Get(),State.BattleId,Body.UnitId); Actor && !MatchesSavedPhysicalBodySource(*Actor,Body))
+        { Error=TEXT("Recovered body differs from its saved native class or movement representation."); return false; }
+
     struct FPreparedCast
     {
         FOGEntityId CastId;
@@ -704,7 +728,7 @@ bool UOGGameCoreSubsystem::CompleteNativeWorldRecovery(FString& Error)
     };
     const auto BodyMatchesSavedState=[](const AActor& Actor,const FOGCombatBodyCheckpoint& Body)
     {
-        if (!Actor.GetActorTransform().Equals(Body.Transform)) return false;
+        if (!MatchesSavedPhysicalBodySource(Actor,Body) || !Actor.GetActorTransform().Equals(Body.Transform)) return false;
         if (!Body.bCharacterMovement) return true;
         const auto* Character=Cast<ACharacter>(&Actor);
         const auto* Movement=Character?Character->GetCharacterMovement():nullptr;
@@ -729,6 +753,8 @@ bool UOGGameCoreSubsystem::CompleteNativeWorldRecovery(FString& Error)
             if (IsRequiredBody(Body.UnitId)) { Error=TEXT("Recovered encounter lost a required saved body."); return false; }
             continue; // An optional, inactive body may still be unstreamed.
         }
+        if (!MatchesSavedPhysicalBodySource(*Actor,Body))
+        { Error=TEXT("Recovered body changed its native class or movement representation before placement."); return false; }
         const TWeakObjectPtr<AActor> Placed(Actor);
         const auto StillPlaced=[&]()
         {

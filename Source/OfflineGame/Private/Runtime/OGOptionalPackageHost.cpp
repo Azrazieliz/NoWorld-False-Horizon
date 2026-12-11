@@ -474,7 +474,7 @@ bool FOGOptionalPackageHost::Deactivate(const FOGContentId& Id,FString& Error)
     // Persist the authoritative logical transition in an enclosing transaction.
     // No outer caller may later roll it back beneath the registry.
     FOGPackageManagerService Manager(Store);
-    if (!Manager.DeactivatePackage(Id,Error)) return Rollback();
+    if (!Manager.DeactivateVerifiedClosure(Id,Error)) return Rollback();
     // A mounted snapshot can still contain dependents whose logical edges
     // have since changed. Invalidate those records as well.
     for (const auto& Key:Affected)
@@ -482,7 +482,7 @@ bool FOGOptionalPackageHost::Deactivate(const FOGContentId& Id,FString& Error)
         if (Key==Id) continue;
         bool Found=false; FOGContentPackageRecord Record;
         if (!Store.TryReadContentPackageRecord(Key,Found,Record,Error)) return Rollback();
-        if (Found && Record.bActivated && !Manager.DeactivatePackage(Key,Error)) return Rollback();
+        if (Found && Record.bActivated && !Manager.DeactivateVerifiedClosure(Key,Error)) return Rollback();
     }
     FOGCanonicalReadStamp WithdrawalSource;
     if (!Store.TryGetActiveTransactionReadStamp(WithdrawalSource))

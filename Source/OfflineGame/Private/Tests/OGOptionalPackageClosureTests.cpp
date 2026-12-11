@@ -251,6 +251,11 @@ bool FOGOptionalPackageClosureOrderTest::RunTest(const FString&)
     TestEqual(TEXT("Dependent is unmounted first"), F.UnmountCalls[0], Parent.InstallUri);
     TestEqual(TEXT("Dependency is unmounted last"), F.UnmountCalls[1], Dep.InstallUri);
     Parent.InstallUri = Dep.InstallUri; Parent.ContentHash = Dep.ContentHash; F.Authored.Add(Parent.PackageId, Parent);
+    TestFalse(TEXT("Logical manager cannot replace an active external installation"),
+        FOGPackageManagerService(F.Store).RegisterPackage(Parent,F.Error));
+    TestFalse(TEXT("Logical manager cannot withdraw an active external installation"),
+        FOGPackageManagerService(F.Store).DeactivatePackage(Parent.PackageId,F.Error));
+    TestTrue(TEXT("Host can explicitly deactivate the unmounted active revision"),Host.Deactivate(Parent.PackageId,F.Error));
     TestTrue(TEXT("Persist duplicate physical identity fixture"), FOGPackageManagerService(F.Store).RegisterPackage(Parent, F.Error));
     const int32 Before = F.MountCalls.Num();
     TestFalse(TEXT("Two logical IDs cannot own one physical container"), Host.Acquire(Parent.PackageId, Lease, F.Error));

@@ -60,7 +60,7 @@ bool FOGGachaService::BuildBatchPreview(const FOGGachaBannerDefinition& Banner,c
         if (Guaranteed) Out.GuaranteedTicketRarity=Guaranteed->GuaranteedRarity;
         FOGGachaPaymentPreview Line; Line.ResourceId=BatchTicketId; Line.bTicket=true; Line.Spend=1;
         bool Known=false;
-        if (!Store.TryReadResourceBalance(Ruler,BatchTicketId,Known,Line.Balance,Error)) return false;
+        if (!Store.TryReadResourceBalance(Ruler,BatchTicketId,Known,Line.Balance,Error,Tick)) return false;
         if (!Known) Line.Balance=0;
         if (Line.Balance<1) Out.MissingRequirements.Add(TEXT("This ticket is no longer owned."));
         Out.Payments.Add(Line);
@@ -72,14 +72,14 @@ bool FOGGachaService::BuildBatchPreview(const FOGGachaBannerDefinition& Banner,c
         {
             FOGGachaPaymentPreview Line; Line.ResourceId=Ticket; Line.bTicket=true;
             bool Known=false;
-            if (!Store.TryReadResourceBalance(Ruler,Ticket,Known,Line.Balance,Error)) return false;
+            if (!Store.TryReadResourceBalance(Ruler,Ticket,Known,Line.Balance,Error,Tick)) return false;
             if (!Known) Line.Balance=0;
             Line.Spend=FMath::Min<int64>(FMath::Max<int64>(0,Line.Balance),Remaining);
             Remaining-=static_cast<int32>(Line.Spend); Out.Payments.Add(Line);
         }
         FOGGachaPaymentPreview Currency; Currency.ResourceId=Banner.CurrencyId;
         bool CurrencyKnown=false;
-        if (!Store.TryReadResourceBalance(Ruler,Banner.CurrencyId,CurrencyKnown,Currency.Balance,Error)) return false;
+        if (!Store.TryReadResourceBalance(Ruler,Banner.CurrencyId,CurrencyKnown,Currency.Balance,Error,Tick)) return false;
         if (!CurrencyKnown) Currency.Balance=0;
         if (Remaining>0 && Banner.PullCost>MAX_int64/Remaining)
         { Error=TEXT("The authored batch payment exceeds the account amount range."); return false; }

@@ -1277,6 +1277,7 @@ bool FOGSQLiteWorldStore::UpsertProject(
         !Project.OwnerEntityId.IsValid() ||
         !Project.LocationId.IsValid() ||
         !Project.ProjectTypeId.IsValid() ||
+        CreatedWorldTick < 0 || Project.StartWorldTick < CreatedWorldTick ||
         Project.ResolveWorldTick <
             Project.StartWorldTick ||
         Project.ProgressBps < 0 ||
@@ -1326,7 +1327,11 @@ bool FOGSQLiteWorldStore::UpsertProject(
         "project_entity_id, owner_entity_id, location_entity_id, "
         "project_type_content_id, status, start_world_tick, resolve_world_tick, "
         "progress_bps, payload_json"
-        ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 "
+        "WHERE EXISTS (SELECT 1 FROM entities owner JOIN locations site ON site.location_entity_id = ?3 "
+        "JOIN entities place ON place.id = site.location_entity_id WHERE owner.id = ?2 "
+        "AND typeof(owner.created_world_tick) = 'integer' AND owner.created_world_tick BETWEEN 0 AND ?6 "
+        "AND typeof(place.created_world_tick) = 'integer' AND place.created_world_tick BETWEEN 0 AND ?6) "
         "ON CONFLICT(project_entity_id) DO UPDATE SET "
         "location_entity_id = excluded.location_entity_id, "
         "project_type_content_id = excluded.project_type_content_id, "
@@ -1422,7 +1427,7 @@ bool FOGSQLiteWorldStore::UpsertProject(
     }
 
     if (!bApplied)
-        return Fail(TEXT("Project write would reassign ownership or contradict retained phases."));
+        return Fail(TEXT("Project write would predate its owner/site, reassign ownership or contradict retained phases."));
     if (!CommitTransaction(OutError))
         return Fail(FString(OutError));
 

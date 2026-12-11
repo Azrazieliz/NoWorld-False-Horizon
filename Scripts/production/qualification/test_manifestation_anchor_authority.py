@@ -71,6 +71,19 @@ class ManifestationAnchorAuthorityTests(unittest.TestCase):
 
     def test_convergence_terminal_lifecycle_cannot_be_reactivated_or_relabeled(self):
         lifecycle = sql("OGSQLiteWorldStore.Manifestations.cpp", "SetManifestationLifecycle")
+        self.assertEqual(self.write(lifecycle, ("converged", "copy")), 0)
+        self.assertEqual(self.write(self.upsert, self.row(lifecycle="converged")), 0)
+        self.db.executemany("INSERT INTO entities(id,kind,created_world_tick) VALUES(?,?,10)",
+                            [("grand", "character_manifestation"), ("fusion", "character_convergence")])
+        self.db.execute("INSERT INTO character_manifestations(manifestation_entity_id,owning_ruler_entity_id,"
+                        "identity_content_id,active_version_content_id,acquisition_world_tick,lifecycle_state) "
+                        "VALUES('grand','ruler','identity','version',10,'grand')")
+        self.db.execute("INSERT INTO character_convergences(convergence_entity_id,identity_content_id,"
+                        "result_manifestation_entity_id,rule_content_id,world_tick) "
+                        "VALUES('fusion','identity','grand','rule',10)")
+        source_write = sql("OGSQLiteWorldStore.Progression.cpp", "UpsertCharacterConvergenceSource")
+        self.assertEqual(self.write(source_write, ("fusion", "copy", "lineage", 0)), 1)
+        self.assertEqual(self.write(self.upsert, self.row(lifecycle="converged")), 0)
         self.assertEqual(self.write(lifecycle, ("converged", "copy")), 1)
         self.assertEqual(self.write(lifecycle, ("converged", "copy")), 1)
         for target in ("active", "grand", "archived"):

@@ -34,6 +34,7 @@ public:
         const FOGContentId& PackageId,
         FString& OutError);
 
+    /** Embedded-only logical path; cannot invalidate active external dependents. */
     bool DeactivatePackage(
         const FOGContentId& PackageId,
         FString& OutError);
@@ -52,6 +53,7 @@ private:
     friend class FOGOptionalPackageHost;
     /** Commit only the exact record verified by the native host, inside its outer transaction. */
     bool ActivateVerifiedPackage(const FOGContentPackageRecord& Verified,FString& OutError);
+    bool DeactivateVerifiedClosure(const FOGContentId& PackageId,FString& OutError);
     bool ActivatePackageInternal(const FOGContentId& PackageId,
         const FOGContentPackageRecord* Verified,FString& OutError);
 
@@ -62,7 +64,7 @@ private:
     bool DeactivatePackageAndDependents(
         const FOGContentId& PackageId,
         TSet<FOGContentId>& Visited,
-        FString& OutError);
+        FString& OutError,bool bNativeWithdrawal=false);
 
     IOGWorldStore& Store;
 };
