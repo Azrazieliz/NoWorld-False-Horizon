@@ -94,7 +94,10 @@ class FakeLibrary:
                         sha256=self.sha, published=False, outputView=self.flaw == "wrong-view",
                         **({} if self.flaw == "filename-absent" else {"filename": "native.png"}))
         if method == "nativeQuery":
-            rights = {"modes": ["local"] if self.flaw == "rights" else ["local", "export"], "originRevision": "r1"}
+            rights = {"modes": ["local"] if self.flaw == "rights" else ["local", "export"], "originRevision": "r1",
+                      "capturedAt": 5, "effect": "retain-already-computed-output"}
+            if self.flaw=="unbound-retained-effect":
+                rights["effect"]="arbitrary-mechanism-grant"
             consumption = [] if self.flaw != "unbound" else [{"namespace": "unknown", "revision": "r3", "retention": ["export"]}]
             if self.flaw == "string-rights":
                 rights["modes"] = "export-forbidden"
@@ -113,7 +116,7 @@ class FakeLibrary:
                 consumption=[consumed]
             metadata = ({"mime": "image/png", "size": len(self.raw),
                          "sha256": "0"*64 if self.flaw == "record-descriptor" else self.sha,
-                         "filename": "native.png"} if q["id"] == "root:out" else {})
+                         "filename": "native.png", "state":"candidate", "originRevision":"r1"} if q["id"] == "root:out" else {})
             return dict(pin, complete=True, records=[{"id": q["id"],
                 "type": "native:resource" if q["id"] == "root:out" else "native:concept",
                 "payload": {"outputRights": rights, "consumption": consumption, **metadata}}])
@@ -156,6 +159,11 @@ class IntakeTests(unittest.TestCase):
     def test_retained_object_id_cannot_cross_the_pinned_producer_namespace(self):
         with self.assertRaisesRegex(ValueError,"namespace"):
             self.run_stage("wrong-output-id-namespace")
+        self.assertFalse(self.out.exists())
+
+    def test_native_export_rights_must_identify_already_retained_output(self):
+        with self.assertRaisesRegex(ValueError,"export right"):
+            self.run_stage("unbound-retained-effect")
         self.assertFalse(self.out.exists())
 
     def test_exact_native_operations_and_hash_preservation(self):

@@ -643,7 +643,8 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
         { OutError = TEXT("Due resolver violated root transaction ownership."); return Rollback(); }
         const int64 NominalCompletionTick = Entry.Action.bDeferredUntilActive ? State.CurrentWorldTick : Entry.Schedule.ScheduledStartWorldTick;
         const int64 CompletionTick = FMath::Max(NominalCompletionTick, Activation.WorldTick);
-        if (!Director.CompleteSchedule(Entry.Action.ScheduleId, CompletionTick, Outcome, OutError)) return Rollback();
+        if (!Director.CompleteScheduleWithAuthority(Entry.Action.ScheduleId, CompletionTick,
+                Outcome, false, OutError, Entry.Action.ResolverKey)) return Rollback();
         auto Previous = DueActions;
         DueActions.RemoveAll([&Entry](const FDueAction& Action) { return Action.ScheduleId == Entry.Action.ScheduleId; });
         // Commit consequences, completion receipt and registry removal together.

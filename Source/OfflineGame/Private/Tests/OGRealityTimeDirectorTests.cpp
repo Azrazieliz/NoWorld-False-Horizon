@@ -976,6 +976,16 @@ bool FOGWorldDirectorDeterminismAndBoundsTest::RunTest(
             ValidDirectorProvenance(TEXT("timing_only")),Error) &&
         Store.TryReadWorldDirectorSchedule(Born.ScheduleId,bDelayed,Delayed,Error) && bDelayed);
     TestEqual(TEXT("Original execution basis survives independently"), Delayed.DecisionProvenanceJson, Born.DecisionProvenanceJson);
+    if (!TestTrue(TEXT("Activate keyed authored action"), Director.ActivateDueContent(
+            Born.ScheduleId, AuthoredAction.LatestStartWorldTick, Error))) return false;
+    TestFalse(TEXT("Outcome-only callers cannot undo authored headless ownership"),
+        Director.CompleteSchedule(Born.ScheduleId, AuthoredAction.LatestStartWorldTick, TEXT("{}"), Error));
+    FOGWorldDirectorScheduleRecord StillActive;
+    bool bStillFound = false;
+    TestTrue(TEXT("Rejected outcome leaves the authored action active"),
+        Store.TryReadWorldDirectorSchedule(Born.ScheduleId, bStillFound, StillActive, Error) &&
+        bStillFound && StillActive.Status == TEXT("active"));
+
 
     int64 ReplayedBeforeDelay = 0;
     TestTrue(TEXT("Later delay does not rewrite the initial decision receipt"),

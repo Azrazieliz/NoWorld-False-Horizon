@@ -136,8 +136,10 @@ class CharacterPackageTests(unittest.TestCase):
                        roles=["color"],contract="fixture:contract",inputsDigest=correct_digest)),
                    "artifacts": [dict(pin, resource="fixture:color", published=False, outputView=False, **metadata)],
                    "semantic_records": [dict(pin, record={"id": "fixture:color", "type": "native:resource",
-                       "payload": {"outputRights": {"modes": ["export"], "originRevision": pin["revision"]},
-                                   "consumption": [], **metadata}})]}
+                       "payload": {"outputRights": {"modes": ["export"], "originRevision": pin["revision"],
+                                                    "capturedAt": 5, "effect": "retain-already-computed-output"},
+                                   "consumption": [], "state":"candidate", "originRevision":pin["revision"],
+                                   **metadata}})]}
 
         def write_receipt():
             data = json.dumps(receipt).encode("utf-8")
@@ -185,6 +187,7 @@ class CharacterPackageTests(unittest.TestCase):
             row.update(foreign)
         resource_payload=receipt["semantic_records"][0]["record"]["payload"]
         resource_payload["outputRights"]["originRevision"]=foreign["revision"]
+        resource_payload["originRevision"]=foreign["revision"]
         handle["outputView"]=export["outputView"]=True
         write_receipt()
         with self.assertRaisesRegex(self.mod.ValidationError,"semantic namespace"):
@@ -205,6 +208,7 @@ class CharacterPackageTests(unittest.TestCase):
                     receipt["native_result"]["outputs"][0]["production"]):
             row.update(pin)
         resource_payload["outputRights"]["originRevision"]=pin["revision"]
+        resource_payload["originRevision"]=pin["revision"]
         handle["id"]=handle["resource"]=export["resource"]=proof["asterion_export"]["resource"]="fixture:color"
         receipt["semantic_records"][0]["record"]["id"]="fixture:color"
         handle["outputView"]=export["outputView"]=False
@@ -236,6 +240,16 @@ class CharacterPackageTests(unittest.TestCase):
         with self.assertRaisesRegex(self.mod.ValidationError, "resource descriptor"):
             self.validate()
         resource["mime"] = metadata["mime"]
+        resource["state"]="published"
+        write_receipt()
+        with self.assertRaisesRegex(self.mod.ValidationError,"candidate"):
+            self.validate()
+        resource["state"]="candidate"
+        resource["outputRights"]["capturedAt"]=True
+        write_receipt()
+        with self.assertRaisesRegex(self.mod.ValidationError,"permit export"):
+            self.validate()
+        resource["outputRights"]["capturedAt"]=5
         resource["outputRights"]["modes"] = ["local"]
         write_receipt()
         with self.assertRaisesRegex(self.mod.ValidationError, "permit export"):

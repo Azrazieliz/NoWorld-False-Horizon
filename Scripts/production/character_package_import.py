@@ -217,6 +217,18 @@ def native_semantic_namespace_matches(semantic_id, namespace):
     return separator == ":" and owner == namespace and bool(local) and ":" not in local
 
 
+def native_retained_export_rights(permissions, revision):
+    """Export rights specifically captured for already-computed retained output."""
+    return (isinstance(permissions,dict) and _permits_export(permissions.get("modes")) and
+            permissions.get("originRevision")==revision and
+            permissions.get("effect")=="retain-already-computed-output" and
+            type(permissions.get("capturedAt")) is int and 0 <= permissions["capturedAt"] < (1 << 64))
+
+
+def native_retained_resource_is_candidate(payload, revision):
+    return isinstance(payload,dict) and payload.get("state")=="candidate" and payload.get("originRevision")==revision
+
+
 def native_output_view_matches(row, producer, root):
     """The native production host is a root session, not an output-only view."""
     return isinstance(row, dict) and row.get("outputView") is (producer != root)
@@ -368,8 +380,10 @@ def _validate_asterion_export(binding, provenance, source, verified):
                  all(field in artifact and field in payload and artifact[field] == payload[field]
                      for field in ("mime", "size", "sha256", "filename")),
                  "Asterion semantic resource descriptor differs from the direct export")
-        _require(_permits_export(payload["outputRights"]["modes"]) and
-                 payload["outputRights"]["originRevision"] == wanted[1], "Asterion record does not permit export")
+        _require(native_retained_resource_is_candidate(payload,wanted[1]),
+                 "Asterion imported resource is not a retained candidate from its pinned revision")
+        _require(native_retained_export_rights(payload.get("outputRights"),wanted[1]),
+                 "Asterion record does not permit export of already-retained output")
         _require(isinstance(payload["consumption"], list), "Missing native consumption lineage")
         for consumed in payload["consumption"]:
             _require(native_export_consumption_is_bound(consumed,pins),

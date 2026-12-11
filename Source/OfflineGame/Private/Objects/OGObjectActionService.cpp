@@ -428,19 +428,22 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
         TArray<const FOGItemInstanceRecord*> Matches;
         const bool PracticeTool=D.Practice.Gain>0 && Input.From==EOGObjectActionParty::Ruler &&
             Input.Disposition==EOGObjectInputDisposition::Retain && Input.ObjectId==D.Practice.ToolObjectId;
+        // The native recipe presents Retain rows as required tools rather than
+        // paid materials. Their actual condition matters even without practice.
+        const bool CraftTool=D.Kind==EOGObjectActionKind::Craft &&
+            Input.Disposition==EOGObjectInputDisposition::Retain;
         for (const auto& Item:Items)
         {
             if (Used.Contains(Item.ItemId) || Item.DefinitionId!=Input.ObjectId ||
                 Item.CurrentRankId!=Input.RankId || Item.QualityId!=Input.QualityId ||
                 (Input.Disposition!=EOGObjectInputDisposition::Retain && Equipped.Contains(Item.ItemId)))
                 continue;
-            if (PracticeTool)
+            if (PracticeTool &&
+                ((Item.OwnerEntityId!=C.RulerId && Item.OwnerEntityId!=C.PracticingManifestationId) ||
+                 (Equipped.Contains(Item.ItemId) && !PractitionerEquipment.Contains(Item.ItemId))))
+                continue;
+            if (PracticeTool || CraftTool)
             {
-                if ((Item.OwnerEntityId!=C.RulerId && Item.OwnerEntityId!=C.PracticingManifestationId) ||
-                    (Equipped.Contains(Item.ItemId) && !PractitionerEquipment.Contains(Item.ItemId)))
-                    continue;
-                // Practice is actual use of equipment, not possession of an
-                // object definition. Skip broken stock before selecting units.
                 FOGItemDurabilityState Durability;
                 if (!FOGItemDurabilityState::Read(Item.DurabilityStateJson,Durability,Error)) return false;
                 if (!Durability.IsUsable()) continue;

@@ -16,6 +16,7 @@ import tempfile
 
 from character_package_import import (native_export_consumption_is_bound, native_output_view_matches,
                                       native_semantic_namespace_matches, native_source_observation_is_bound,
+                                      native_retained_export_rights, native_retained_resource_is_candidate,
                                       reproducible_bound_input_digest)
 
 SCHEMA = "noworld.asterion.intake/1"
@@ -25,10 +26,6 @@ RECEIPT = "noworld.asterion.intake-receipt/1"
 def require(condition, message):
     if not condition:
         raise ValueError(message)
-
-
-def permits_export(tokens):
-    return isinstance(tokens,list) and all(isinstance(item,str) for item in tokens) and "export" in tokens
 
 
 def digest(path):
@@ -213,8 +210,8 @@ def _stage_verified_sources(plan,library,trust,output,pins,originals,selected,
                         ("type" not in handle or value["type"] == handle["type"]), "Retained object identity changed")
                 payload = value["payload"]
                 rights = payload.get("outputRights", {})
-                require(permits_export(rights.get("modes")) and rights.get("originRevision") == handle["revision"],
-                        "Native semantic record has no export right")
+                require(native_retained_export_rights(rights,handle["revision"]),
+                        "Native semantic record has no retained output export right")
                 consumption = payload.get("consumption")
                 require(isinstance(consumption, list), "Missing observed native dependency lineage")
                 for consumed in consumption:
@@ -240,6 +237,8 @@ def _stage_verified_sources(plan,library,trust,output,pins,originals,selected,
                         and proof["mime"].strip(), "Invalid native resource extent/digest")
                 resource = record(handle)
                 metadata = resource["payload"]
+                require(native_retained_resource_is_candidate(metadata,handle["revision"]),
+                        "Native resource is not a retained candidate from its pinned revision")
                 require(resource["type"] == "native:resource" and type(metadata.get("size")) is int and
                         all(field in metadata and metadata[field] == proof[field]
                             for field in ("mime", "size", "sha256", "filename")),

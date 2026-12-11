@@ -11,7 +11,8 @@ class PracticeToolUsability(unittest.TestCase):
             encoding="utf-8"
         )
         selection = src.split("const bool PracticeTool=", 1)[1].split("Matches.Sort", 1)[0]
-        self.assertIn("if (PracticeTool)", selection)
+        self.assertIn("if (PracticeTool &&", selection)
+        self.assertIn("if (PracticeTool || CraftTool)", selection)
         self.assertIn("FOGItemDurabilityState::Read(Item.DurabilityStateJson,Durability,Error)", selection)
         self.assertLess(selection.index("if (!Durability.IsUsable()) continue;"),
                         selection.index("Matches.Add(&Item);"))

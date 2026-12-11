@@ -865,12 +865,12 @@ bool FOGWorldDirectorService::CompleteSchedule(
 }
 
 bool FOGWorldDirectorService::CompleteScheduleWithAuthority(const FOGEntityId& ScheduleId,int64 WorldTick,
-    const FString& OutcomeJson,bool bPhysicalOwner,FString& OutError)
+    const FString& OutcomeJson,bool bPhysicalOwner,FString& OutError,FName HeadlessResolver)
 {
     OutError.Reset();
 
-    if (bPhysicalOwner && !Store.IsWriteTransactionActive())
-    { OutError=TEXT("Native navigation completion requires the originating physical checkpoint transaction."); return false; }
+    if ((bPhysicalOwner || !HeadlessResolver.IsNone()) && !Store.IsWriteTransactionActive())
+    { OutError=TEXT("Authored completion requires the originating World execution transaction."); return false; }
     if (!ScheduleId.IsValid() ||
         WorldTick < 0 ||
         !ValidateJsonObject(
@@ -923,6 +923,11 @@ bool FOGWorldDirectorService::CompleteScheduleWithAuthority(const FOGEntityId& S
     const bool bPhysical=Resolver==NativeNavigationResolverKey();
     if (bPhysical!=bPhysicalOwner)
     { OutError=TEXT("Only the native body checkpoint can complete authored physical navigation."); return false; }
+    // Unkeyed legacy/generic content can still complete on its old pathway.
+    // Keyed headless effects are committed only by the clock that ran that
+    // exact registered resolver, not by a generic outcome-only caller.
+    if (!bPhysical && !Resolver.IsNone() && Resolver != HeadlessResolver)
+    { OutError=TEXT("Only the registered canonical resolver can complete this authored Director action."); return false; }
     if (bPhysical)
     {
         TSharedPtr<FJsonObject> Outcome;

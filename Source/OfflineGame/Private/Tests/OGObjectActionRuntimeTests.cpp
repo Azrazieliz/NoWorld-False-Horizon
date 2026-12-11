@@ -154,6 +154,32 @@ bool FOGObjectActionConfirmedRecipeTest::RunTest(const FString&)
         F.Store.TryReadWorldEvent(Request,Found,Outcome,F.Error) && Found &&
         Outcome.PayloadJson.Contains(Evidence.EventId.ToString()));
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGObjectActionCraftToolConditionTest,
+    "OfflineGame.Objects.Crafting.OperableRetainedToolRequiredAtCommit",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGObjectActionCraftToolConditionTest::RunTest(const FString&)
+{
+    FObjectActionFixture F; if (!F.Open()) return false;
+    F.Craft->Inputs[0].Disposition=EOGObjectInputDisposition::Retain;
+    FOGObjectActionService Service(F.Store);
+    FOGObjectActionContext Context; Context.RulerId=F.Ruler;
+    FOGObjectActionPreview Review;
+    if (!TestTrue(TEXT("Afford crafting with real usable retained tool"),
+        Service.Preview(*F.Craft,Context,1,Review,F.Error) && Review.bCanApply)) return false;
+    FOGItemInstanceRecord Tool;
+    bool Found=false;
+    if (!F.Store.TryReadItemInstance(F.Ingredient,Found,Tool,F.Error) || !Found) return false;
+    Tool.DurabilityStateJson=TEXT("{\"condition_bps\":0,\"broken\":true}");
+    if (!F.Store.UpsertItemInstance(Tool,2,F.Error)) return false;
+    FOGObjectActionPreview BrokenReview;
+    TestTrue(TEXT("Broken retained tool supplies no qualifying units"),
+        Service.Preview(*F.Craft,Context,2,BrokenReview,F.Error) && !BrokenReview.bCanApply);
+    bool Already=false; TArray<FOGEntityId> Created;
+    TestFalse(TEXT("Tool becoming broken invalidates the earlier quote"),
+        Service.Apply(*F.Craft,Review,FOGEntityId::NewId(),2,Already,Created,F.Error));
+    return TestTrue(TEXT("Rejected craft neither creates output nor pays"),
+        Created.IsEmpty() && F.Balance(F.Ruler)==20);
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGObjectActionExchangeTest,
     "OfflineGame.Objects.Exchange.RealStockCurrencyConservationAndOfferRetry",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
