@@ -83,7 +83,7 @@ bool FOGInventoryEquipmentService::TransferItem(
     const FOGEntityId FormerOwner=Item.OwnerEntityId;
     const bool bOwnerChanged=FormerOwner!=NewOwnerEntityId;
     FOGCombatVitalityService Vitality(Store); FOGOwnedVitalityTransition Transition;
-    if (bOwnerChanged && !Vitality.CaptureEquipmentStatTransition(ItemId,nullptr,Transition,OutError)) return false;
+    if (bOwnerChanged && !Vitality.CaptureEquipmentStatTransition(ItemId,nullptr,Transition,OutError,WorldTick)) return false;
     Item.OwnerEntityId=NewOwnerEntityId;
     if ((bOwnerChanged && (!Store.DeleteEquipmentBindingsForItem(ItemId,OutError) ||
                            !Store.DeleteContainerContentsForItem(ItemId,OutError))) ||

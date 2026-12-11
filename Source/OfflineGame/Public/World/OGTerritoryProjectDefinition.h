@@ -66,9 +66,9 @@ public:
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
 
     /** Atomically spend, issue, save phases and persist the Director schedule.
-     * A supplied canonical clock registers every deadline in the same root transaction. */
+     * The same loaded canonical clock registers every deadline in the root transaction. */
     bool Issue(IOGWorldStore& Store, FOGFoundationStrategicRuntime& Runtime,
         const FOGEntityId& RulerId, const FOGEntityId& TerritoryId, int64 WorldTick,
         FOGEntityId& OutProjectId, FOGEntityId& OutScheduleId, FString& Error,
-        FOGCanonicalClockRuntime* Clock = nullptr) const;
+        FOGCanonicalClockRuntime* Clock) const;
 };

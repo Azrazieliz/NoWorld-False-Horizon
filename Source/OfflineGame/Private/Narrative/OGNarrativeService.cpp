@@ -191,7 +191,7 @@ bool VerifyQuestCreditReceipt(IOGWorldStore& Store,const FOGEntityId& Ruler,cons
     const auto ExpectedKind=State.bCompleted ? EOGNarrativeCommand::CompleteQuest : EOGNarrativeCommand::AdvanceQuest;
     if (!Found || Receipt.EventId!=CreditId || Receipt.EventType!=NarrativeReceiptType ||
         Receipt.PrimaryEntity!=Ruler || Receipt.WorldTick<P.StartWorldTick || Receipt.WorldTick>P.ResolveWorldTick ||
-        (!State.bFailed && Receipt.WorldTick!=P.ResolveWorldTick) ||
+        (!State.bFailed && !State.bResolvedByWorld && Receipt.WorldTick!=P.ResolveWorldTick) ||
         !ReadObject(Receipt.PayloadJson,Evidence,Error) ||
         !Evidence->TryGetStringField(TEXT("schema"),Schema) || !IsNarrativeReceiptSchema(Schema) ||
         !Evidence->TryGetStringField(TEXT("kind"),Kind) || Kind!=LexToString(static_cast<int32>(ExpectedKind)) ||
@@ -265,12 +265,14 @@ bool LoadQuest(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGContentI
     if (!AcceptedBaselineHash.IsEmpty() && AcceptedBaselineHash!=AcceptanceBaselineFingerprint(Out))
         return Fail(Error,TEXT("quest acceptance"),TEXT("same-tick exclusions differ from the committed acceptance baseline"));
     Out.bFailed = P.Status == EOGProjectStatus::Failed;
-    if (Out.bFailed)
+    Out.bResolvedByWorld = P.Status == EOGProjectStatus::Cancelled;
+    if (Out.bFailed || Out.bResolvedByWorld)
     {
         if (Out.bCompleted)
-            return Fail(Error,TEXT("quest state"),TEXT("a completed quest cannot be a saved failure"));
+            return Fail(Error,TEXT("quest state"),TEXT("player completion cannot also be a World closure"));
         int64 CauseTick=-1;
-        if (!VerifySavedQuestClosure(Store,Ruler,Id,Out.SubjectId,P,Root,TEXT("quest_failed"),CauseTick,Error))
+        const TCHAR* Kind=Out.bResolvedByWorld ? TEXT("quest_resolved_by_world") : TEXT("quest_failed");
+        if (!VerifySavedQuestClosure(Store,Ruler,Id,Out.SubjectId,P,Root,Kind,CauseTick,Error))
             return false;
     }
     else if (Root->HasField(TEXT("closure_event_id")) ||
@@ -800,7 +802,7 @@ bool FOGNarrativeService::ReadQuestGuidance(const FOGNarrativeQuestDefinition& Q
     FOGProjectRecord Project;
     FString AcceptedDefinition;
     if (!LoadQuest(Store,Ruler,Quest.QuestId,State,Project,AcceptedDefinition,Error)) return false;
-    if (!State.bExists || State.bFailed || State.bCompleted || State.UpdatedWorldTick>Tick ||
+    if (!State.bExists || State.bFailed || State.bResolvedByWorld || State.bCompleted || State.UpdatedWorldTick>Tick ||
         AcceptedDefinition!=DefinitionHash(Quest))
         return true;
     Text=Quest.Guidance.Clue;
@@ -895,7 +897,7 @@ bool FOGNarrativeService::SetTrackedQuest(const FOGNarrativeCatalog& Catalog, co
         FOGProjectRecord Project;
         FString Hash;
         if (!LoadQuest(Store, Ruler, QuestId, State, Project, Hash, Error)) return false;
-        if (!State.bExists || State.bCompleted || State.bFailed || Hash != DefinitionHash(*Definition))
+        if (!State.bExists || State.bCompleted || State.bFailed || State.bResolvedByWorld || Hash != DefinitionHash(*Definition))
             return Fail(Error, TEXT("quest tracking"), TEXT("only an active accepted quest with its installed definition can be tracked"));
 
         if (Tick < State.UpdatedWorldTick)
@@ -1015,16 +1017,19 @@ bool FOGNarrativeService::ReconcileQuestLifecycle(const FOGNarrativeQuestDefinit
     FOGProjectRecord Project;
     FString Hash;
     if (!LoadQuest(Store, Ruler, Quest.QuestId, Out, Project, Hash, Error)) return false;
-    if (Out.bFailed && Hash==DefinitionHash(Quest))
+    if ((Out.bFailed || Out.bResolvedByWorld) && Hash==DefinitionHash(Quest))
     {
+        if (Out.bResolvedByWorld!=Quest.bWorldResolvesOnExpiration)
+            return Fail(Error,TEXT("quest lifecycle"),TEXT("saved outcome does not match the installed closure rule"));
         FObject Saved;
         int64 CauseTick=-1;
+        const TCHAR* Kind=Out.bResolvedByWorld ? TEXT("quest_resolved_by_world") : TEXT("quest_failed");
         if (!ReadObject(Project.PayloadJson,Saved,Error) ||
             !VerifySavedQuestClosure(Store,Ruler,Quest.QuestId,Out.SubjectId,Project,Saved,
-                TEXT("quest_failed"),CauseTick,Error,&Quest.ExpirationEvent))
+                Kind,CauseTick,Error,&Quest.ExpirationEvent))
             return false;
     }
-    if (Out.bCompleted || Out.bFailed || Quest.ExpirationEvent.EventType.IsNone()) return true;
+    if (Out.bCompleted || Out.bFailed || Out.bResolvedByWorld || Quest.ExpirationEvent.EventType.IsNone()) return true;
 
     const bool bAccepted = Out.bExists;
     FOGEntityId Subject = Out.SubjectId;
@@ -1041,13 +1046,18 @@ bool FOGNarrativeService::ReconcileQuestLifecycle(const FOGNarrativeQuestDefinit
         if (!bFound) return true;
         if (!SavedIdentity(Payload, Quest.QuestId, Subject, Hash, Error) ||
             !VerifyQuestOpportunityEvidence(Store,Ruler,Quest.QuestId,Subject,Project,Payload,Hash,Error)) return false;
-        if (Project.Status == EOGProjectStatus::Failed)
+        if (Project.Status == EOGProjectStatus::Failed || Project.Status == EOGProjectStatus::Cancelled)
         {
+            const bool Resolved=Project.Status==EOGProjectStatus::Cancelled;
             int64 CauseTick=-1;
             const auto* Rule=Hash==DefinitionHash(Quest) ? &Quest.ExpirationEvent : nullptr;
-            if (!VerifySavedQuestClosure(Store,Ruler,Quest.QuestId,Subject,Project,Payload,TEXT("quest_missed"),CauseTick,Error,Rule))
+            if (Rule && Resolved!=Quest.bWorldResolvesOnExpiration)
+                return Fail(Error,TEXT("quest lifecycle"),TEXT("saved opportunity outcome differs from the installed rule"));
+            const TCHAR* Kind=Resolved ? TEXT("quest_opportunity_resolved_by_world") : TEXT("quest_missed");
+            if (!VerifySavedQuestClosure(Store,Ruler,Quest.QuestId,Subject,Project,Payload,Kind,CauseTick,Error,Rule))
                 return false;
-            bMissed = CauseTick <= Tick;
+            Out.bResolvedByWorld=Resolved && CauseTick<=Tick;
+            bMissed=!Resolved && CauseTick<=Tick;
             return true;
         }
         if (Project.Status != EOGProjectStatus::Active)
@@ -1063,8 +1073,9 @@ bool FOGNarrativeService::ReconcileQuestLifecycle(const FOGNarrativeQuestDefinit
     if (Store.IsWriteTransactionActive())
     {
         // Do not publish a closure receipt from a UI rebuild during another command.
-        Out.bFailed = bAccepted;
-        bMissed = !bAccepted;
+        Out.bResolvedByWorld=Quest.bWorldResolvesOnExpiration;
+        Out.bFailed=bAccepted && !Out.bResolvedByWorld;
+        bMissed=!bAccepted && !Out.bResolvedByWorld;
         return true;
     }
 
@@ -1079,10 +1090,12 @@ bool FOGNarrativeService::ReconcileQuestLifecycle(const FOGNarrativeQuestDefinit
 
     Payload->SetStringField(TEXT("closure_event_id"), Cause.EventId.ToString());
     Project.PayloadJson = Write(Payload);
-    Project.Status = EOGProjectStatus::Failed;
+    Project.Status = Quest.bWorldResolvesOnExpiration ? EOGProjectStatus::Cancelled : EOGProjectStatus::Failed;
     Project.ResolveWorldTick = FMath::Max(Project.ResolveWorldTick, Cause.WorldTick);
 
-    const TCHAR* Kind = bAccepted ? TEXT("quest_failed") : TEXT("quest_missed");
+    const TCHAR* Kind = Quest.bWorldResolvesOnExpiration ?
+        (bAccepted ? TEXT("quest_resolved_by_world") : TEXT("quest_opportunity_resolved_by_world")) :
+        (bAccepted ? TEXT("quest_failed") : TEXT("quest_missed"));
     auto Receipt = MakeShared<FJsonObject>();
     Receipt->SetStringField(TEXT("schema"), NarrativeReceiptSchema);
     Receipt->SetStringField(TEXT("kind"), Kind);
@@ -1104,9 +1117,10 @@ bool FOGNarrativeService::ReconcileQuestLifecycle(const FOGNarrativeQuestDefinit
         !Store.AppendWorldEvent(Event, Error) || !Transaction.Commit())
         return false;
 
-    Out.bFailed = bAccepted;
+    Out.bResolvedByWorld=Quest.bWorldResolvesOnExpiration;
+    Out.bFailed=bAccepted && !Out.bResolvedByWorld;
     if (bAccepted) Out.UpdatedWorldTick = Project.ResolveWorldTick;
-    bMissed = !bAccepted;
+    bMissed=!bAccepted && !Out.bResolvedByWorld;
     return true;
 }
 
@@ -1187,8 +1201,9 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
                 if (!Credits || Credits->Num() > O.RequiredCount || !Out.Quest.AcceptanceBaseline.Contains(O.ObjectiveId)) return Fail(Error,Q->QuestId.Value,TEXT("invalid saved objective credits/baseline"));
             }
         }
-        if (Out.Quest.bFailed)
-            Out.MissingRequirements.Add(TEXT("This quest has failed."));
+        if (Out.Quest.bFailed || Out.Quest.bResolvedByWorld)
+            Out.MissingRequirements.Add(Out.Quest.bResolvedByWorld ?
+                TEXT("This situation has already been resolved in the World.") : TEXT("This quest has failed."));
         else if (!Out.Quest.bCompleted && !Q->ExpirationEvent.EventType.IsNone())
         {
             FOGWorldEvent Expiration;
@@ -1197,7 +1212,8 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
             if (Expiration.EventId.IsValid())
             {
                 StampEvent(Stamp,Expiration);
-                Out.MissingRequirements.Add(TEXT("This quest is no longer active."));
+                Out.MissingRequirements.Add(Q->bWorldResolvesOnExpiration ?
+                    TEXT("This situation has already been resolved in the World.") : TEXT("This quest is no longer active."));
             }
         }
         if (Command.Kind == EOGNarrativeCommand::AcceptQuest)

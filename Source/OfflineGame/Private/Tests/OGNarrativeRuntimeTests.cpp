@@ -153,6 +153,33 @@ bool FOGNarrativeQuestGuidanceTest::RunTest(const FString&)
         Narrative.ReadQuestGuidance(Quest,F.Context.RulerId,2,Text,Exact,Error) &&
         Text==Quest.Guidance.ExactLocationLabel && Exact==F.Context.LocationId);
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNarrativeWorldResolvedQuestTest,
+    "OfflineGame.Narrative.Quest.IndependentWorldResolutionDoesNotAwardPlayer",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGNarrativeWorldResolvedQuestTest::RunTest(const FString&)
+{
+    FFixture F; FString Error;
+    if (!F.Open(Error)) return false;
+    auto& Quest=F.Catalog.Quests[0];
+    Quest.ExpirationEvent.EventType=TEXT("test.quest.world_resolved");
+    Quest.bWorldResolvesOnExpiration=true;
+    if (!F.Execute(F.Command(EOGNarrativeCommand::AcceptQuest),1,Error)) return false;
+    FOGWorldEvent Cause;
+    Cause.EventId=FOGEntityId::NewId(); Cause.EventType=Quest.ExpirationEvent.EventType;
+    Cause.PrimaryEntity=F.Context.RulerId; Cause.WorldTick=2;
+    if (!F.Store.AppendWorldEvent(Cause,Error)) return false;
+    FOGNarrativeService Narrative(F.Store);
+    FOGNarrativeQuestState State;
+    bool Missed=false;
+    if (!TestTrue(TEXT("World cause produces distinct terminal status"),
+        Narrative.ReconcileQuestLifecycle(Quest,F.Context.RulerId,2,State,Missed,Error) &&
+        State.bResolvedByWorld && !State.bCompleted && !State.bFailed && !Missed)) return false;
+    bool Found=false; int64 Balance=0;
+    TestTrue(TEXT("No player completion reward is fabricated"),
+        F.Store.TryReadResourceBalance(F.Context.RulerId,F.ResourceId,Found,Balance,Error) && Found && Balance==7);
+    return TestTrue(TEXT("Typed terminal result recovers from its exact cause"),
+        Narrative.ReadQuest(F.Context.RulerId,F.QuestId,State,Error) && State.bResolvedByWorld);
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNarrativeCatalogContractTest,
     "OfflineGame.Narrative.Catalog.StrictTypedContract",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)

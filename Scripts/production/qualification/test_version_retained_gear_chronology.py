@@ -21,4 +21,4 @@ class VersionRetainedGearChronologyTests(unittest.TestCase):
                 "ValidateRetainedVersionEquipment(", "CaptureOwnedStatTransition(",
                 "Store.UpsertManifestationWithVersionEvidence(", "AppendOwnedStatTransitionReceipt(")]
             self.assertEqual(indices, sorted(indices))
-            self.assertIn("Catalog,Vitality,OutError)" if writer is grand else "MechanicalCatalog,Before,Error)", writer)
+            self.assertIn("Catalog,Vitality,OutError,WorldTick)" if writer is grand else "MechanicalCatalog,Before,Error,WorldTick)", writer)

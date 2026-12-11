@@ -384,7 +384,7 @@ bool FOGGrandConvergenceService::PerformResolved(
     const auto* MechanicalCatalog=HasManagedEquipment?&EquipmentCatalog:nullptr;
     FOGOwnedVitalityTransition Vitality;
     if (bResultFound && !FOGCombatVitalityService(Store).CaptureOwnedStatTransition(
-            ResultManifestation.ManifestationId,MechanicalCatalog,Vitality,OutError)) return false;
+            ResultManifestation.ManifestationId,MechanicalCatalog,Vitality,OutError,WorldTick)) return false;
     ResultManifestation.LifecycleState=FName(TEXT("grand"));
 
     if (!Store.UpsertManifestationWithVersionEvidence(

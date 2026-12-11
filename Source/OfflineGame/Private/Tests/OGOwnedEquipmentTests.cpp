@@ -595,9 +595,14 @@ bool FOGOwnedEquipmentVitalityTransactionTest::RunTest(const FString&)
     if (!F.Store.BeginTransaction(F.Error)) return false;
     FOGOwnedVitalityTransition Captured;
     TestTrue(TEXT("Item-based capture resolves the wearer's exact installed maximum"),
-        Vitality.CaptureEquipmentStatTransition(F.Item,&F.Catalog,Captured,F.Error)&&
+        Vitality.CaptureEquipmentStatTransition(F.Item,&F.Catalog,Captured,F.Error,4)&&
         Captured.Entity==Unit.UnitEntityId&&Captured.bHasVitality&&
         Captured.ResolvedMaximumBefore==FOGLargeNumber::FromInt64(150));
+    FOGWorldEvent WrongTick;
+    WrongTick.EventId=FOGEntityId::NewId(); WrongTick.EventType=TEXT("equipment_changed");
+    WrongTick.PrimaryEntity=Unit.UnitEntityId; WrongTick.WorldTick=5;
+    TestFalse(TEXT("Same frame cannot use a different receipt tick"),
+        Vitality.AppendOwnedStatTransitionReceipt(Captured,&F.Catalog,WrongTick,F.Error));
     if (!F.Store.RollbackTransaction(F.Error)) return false;
     FOGOwnedEquipmentPreview Remove;
     if (!F.Preview(F.Item,true,Remove)) { AddError(F.Error); return false; }

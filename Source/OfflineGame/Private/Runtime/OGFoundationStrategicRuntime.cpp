@@ -1150,14 +1150,26 @@ bool FOGFoundationStrategicRuntime::ScheduleDueAction(FOGFoundationStrategicCont
     const FOGEntityId& Subject, FName Kind, int64 Tick, int64 DueTick,
     FOGWorldDirectorScheduleRecord& OutSchedule, FString& Error)
 {
+    return ScheduleDueActionInternal(Context, Subject, Kind, Tick, DueTick, OutSchedule, Error, false);
+}
+
+bool FOGFoundationStrategicRuntime::ScheduleDueActionInternal(FOGFoundationStrategicContext& Context,
+    const FOGEntityId& Subject, FName Kind, int64 Tick, int64 DueTick,
+    FOGWorldDirectorScheduleRecord& OutSchedule, FString& Error, bool bOwnsProjectIssuance)
+{
     OutSchedule = FOGWorldDirectorScheduleRecord(); Error.Reset();
     if (Tick < 0 || DueTick < Tick || !Subject.IsValid()) return Fail(Error, TEXT("Due action requires a valid subject and bounded canonical deadline."));
+    if (bOwnsProjectIssuance && (!Store.IsWriteTransactionActive() ||
+        (Kind != TEXT("project") && Kind != TEXT("project_phase"))))
+        return Fail(Error, TEXT("Installed Project timers must share their exact issuance transaction."));
     FCommandTransaction Deadline(Store);
     if (!Deadline.Begin(Error)) return false;
     if (Kind == FName(TEXT("project")))
     {
         FOGProjectRecord Project;
         if (!CheckOwnedProject(Store, Context.OwnerId, Subject, Project, Error)) return false;
+        if (bOwnsProjectIssuance && Project.StartWorldTick != Tick)
+            return Fail(Error, TEXT("Installed Project timers cannot be minted retroactively."));
         if (Project.ResolveWorldTick != DueTick) return Fail(Error, TEXT("Project schedule deadline must equal its canonical resolution tick."));
     }
     else if (Kind == TEXT("project_phase"))
@@ -1165,6 +1177,8 @@ bool FOGFoundationStrategicRuntime::ScheduleDueAction(FOGFoundationStrategicCont
         FOGProjectRecord Project;
         if (!CheckOwnedProject(Store, Context.OwnerId, Subject, Project, Error) ||
             !CheckProjectPhaseDeadline(Store, Project, DueTick, Error)) return false;
+        if (bOwnsProjectIssuance && Project.StartWorldTick != Tick)
+            return Fail(Error, TEXT("Installed Project phases cannot receive retroactive timers."));
     }
     else if (Kind == FName(TEXT("dispatch")))
     {
@@ -1187,6 +1201,8 @@ bool FOGFoundationStrategicRuntime::ScheduleDueAction(FOGFoundationStrategicCont
         Context.ScheduleIds.AddUnique(OutSchedule.ScheduleId);
         return true;
     }
+    if (!Context.bDiagnostic && !bOwnsProjectIssuance)
+        return Fail(Error, TEXT("Only the installed Project issuer can mint a production timer; recovery requires retained issuance."));
     auto Provenance = MakeShared<FJsonObject>();
     Provenance->SetStringField(TEXT("audit_reason"), TEXT("Resolve an existing canonical strategic record at its own authored deadline."));
     Provenance->SetObjectField(TEXT("world_state_inputs"), MakeShared<FJsonObject>());

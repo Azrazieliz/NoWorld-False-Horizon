@@ -303,8 +303,16 @@ bool FOGNarrativeCatalog::Parse(const FString& Json, FOGNarrativeCatalog& Out, F
             FObject Expiration;
             const FString ExpirationAt = At + TEXT(".expires_on");
             if (!Child(O,TEXT("expires_on"),Expiration,At,Error) ||
-                !Fields(Expiration,{TEXT("event_type"),TEXT("subject")},ExpirationAt,Error) ||
+                !Fields(Expiration,{TEXT("event_type"),TEXT("subject"),TEXT("outcome")},ExpirationAt,Error) ||
                 !ReadEvent(Expiration,Q.ExpirationEvent,ExpirationAt,Error)) return false;
+            if (Expiration->HasField(TEXT("outcome")))
+            {
+                FString Outcome;
+                if (!String(Expiration,TEXT("outcome"),Outcome,ExpirationAt,Error) ||
+                    Outcome!=TEXT("resolved_by_world"))
+                    return Fail(Error,ExpirationAt,TEXT("unsupported authored closure outcome"));
+                Q.bWorldResolvesOnExpiration=true;
+            }
         }
         const FArray* Objectives = nullptr; if (!Array(O,TEXT("objectives"),Objectives,At,Error,true,64)) return false;
         for (const auto& Item : *Objectives)
@@ -370,6 +378,8 @@ bool FOGNarrativeCatalog::Validate(const FOGNarrativeCatalog& Catalog, FString& 
                 (Q.Guidance.ExactLocationLabel.TrimStartAndEnd().IsEmpty() || Q.Guidance.Clue.TrimStartAndEnd().IsEmpty()) :
                 (!Q.Guidance.ExactLocationLabel.IsEmpty() || !Q.Guidance.Clue.IsEmpty()))
             return Fail(Error,Q.QuestId.Value,TEXT("quest guidance requires a real Location and distinct clue/known-label authoring"));
+        if (Q.bWorldResolvesOnExpiration && Q.ExpirationEvent.EventType.IsNone())
+            return Fail(Error,Q.QuestId.Value,TEXT("a World resolution requires its actual canonical cause rule"));
         if (!Q.ExpirationEvent.EventType.IsNone() &&
             (!Token(Q.ExpirationEvent.EventType.ToString()) || (!Q.ExpirationEvent.bSubjectIsRuler && !HasSubject)))
             return Fail(Error,At,TEXT("expiration event needs an exact event type and bound subject"));

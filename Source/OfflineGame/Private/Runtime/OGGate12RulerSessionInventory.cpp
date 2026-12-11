@@ -309,26 +309,53 @@ bool UOGGate12RulerSessionSubsystem::ReviewOwnedEquipment(
     if (!bRulerValidated || !BoundRulerId.IsValid())
     { OutError = TEXT("Select a stored Ruler before reviewing equipment."); return false; }
     FOGEquipmentCatalog Catalog;
-    if (!FOGEquipmentCatalog::LoadInstalled(Catalog, OutError) ||
-        !FOGOwnedEquipmentService(*Store).Preview(BoundRulerId, SelectedIdentityId,
-            SelectedManifestationId, SlotId, ItemId, bUnequip, Catalog, Out, OutError,
-            TOptional<int64>(Core->GetCanonicalWorldTick()))) return false;
+    if (!FOGEquipmentCatalog::LoadInstalled(Catalog, OutError)) return false;
+    if (Core->GetWorldStore()!=Store || !Core->IsCoreReady())
+    { OutError=TEXT("Canonical inventory World changed during catalog resolution."); return false; }
+    const int64 ReviewWorldTick=Core->GetCanonicalWorldTick();
+    const auto* Library=UOGDefinitionLibrary::Get();
+    const int64 Revision=Library?Library->GetRevision():-1;
+    FOGCanonicalReadStamp Before;
+    if (ReviewWorldTick<0 || !Store->TryGetCanonicalReadStamp(Before))
+    { OutError=TEXT("Equipment review requires an exact committed World snapshot."); return false; }
+    const auto Ruler=BoundRulerId;
+    const auto Identity=SelectedIdentityId;
+    const auto Manifestation=SelectedManifestationId;
+    const auto ReviewStillCurrent=[&]()
+    {
+        FOGCanonicalReadStamp After;
+        return Core->GetWorldStore()==Store && Core->IsCoreReady() &&
+            Core->GetCanonicalWorldTick()==ReviewWorldTick &&
+            (!Library || Library->GetRevision()==Revision) &&
+            bRulerValidated && BoundRulerId==Ruler && SelectedIdentityId==Identity &&
+            SelectedManifestationId==Manifestation && Store->TryGetCanonicalReadStamp(After) && After==Before;
+    };
+    const auto StaleReview=[&]()
+    {
+        Out=FOGOwnedEquipmentPreview();
+        OutError=TEXT("Body, inventory or published equipment definitions changed during review.");
+        return false;
+    };
+    if (!FOGOwnedEquipmentService(*Store).Preview(Ruler, Identity,
+            Manifestation, SlotId, ItemId, bUnequip, Catalog, Out, OutError,
+            TOptional<int64>(ReviewWorldTick))) return false;
     Out.ItemName = InventoryObjectName(Out.Item.DefinitionId, Out.ItemName);
     if (Out.bHasPreviousItem) Out.PreviousItemName = InventoryObjectName(Out.PreviousItem.DefinitionId, Out.PreviousItemName);
+    if (!ReviewStillCurrent()) return StaleReview();
     FOGCombatUnitState Resolved;
     FString StatsError;
     if (!Out.bLoadoutChronologyEstablished)
         Out.StatsAvailability = TEXT("A valid current equipment review is required before projecting total stats.");
     else if (!ResolveInventoryStats(GetWorld(), Out, Resolved))
         Out.StatsAvailability = TEXT("Total stats are unavailable until this owned copy has a resolved world projection.");
-    else if (!FOGOwnedEquipmentService(*Store).PreviewStats(Out, Resolved, Catalog, Out, StatsError))
+    else if (!FOGOwnedEquipmentService(*Store).PreviewStats(Out, Resolved, Catalog, Out, StatsError,TOptional<int64>(ReviewWorldTick)))
         Out.StatsAvailability = StatsError;
     if (OwnedInventoryBattleLocked(*Core, GetWorld(), BoundRulerId, {Out.Target}))
     {
         Out.bCanApply = false;
         Out.MissingRequirements.Add(TEXT("Finish the active battle or action before changing equipment."));
     }
-    return true;
+    return ReviewStillCurrent() || StaleReview();
 }
 
 bool UOGGate12RulerSessionSubsystem::ConfirmOwnedEquipment(

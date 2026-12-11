@@ -21,6 +21,7 @@ struct OFFLINEGAME_API FOGOwnedVitalityTransition
 {
     const IOGWorldStore* Origin=nullptr;
     FOGCanonicalTransactionFrame Frame;
+    int64 WorldTick=-1;
     FOGEntityId Entity;
     FOGStoredCombatVitality Prior;
     FOGLargeNumber ResolvedMaximumBefore;
@@ -44,11 +45,11 @@ public:
     /** Capture pre-change normal HP and exact current maximum inside the command transaction.
      * With no durable HP, this does not create an initial life or require an encounter source. */
     bool CaptureOwnedStatTransition(const FOGEntityId& Entity,const FOGEquipmentCatalog* Catalog,
-        FOGOwnedVitalityTransition& Out,FString& Error) const;
+        FOGOwnedVitalityTransition& Out,FString& Error,int64 WorldTick) const;
     /** Capture the actual physical wearer's vitality, not the item's owner or UI selection.
      * An unbound or retired historical item has no live wearer transition. */
     bool CaptureEquipmentStatTransition(const FOGEntityId& Item,const FOGEquipmentCatalog* Catalog,
-        FOGOwnedVitalityTransition& Out,FString& Error) const;
+        FOGOwnedVitalityTransition& Out,FString& Error,int64 WorldTick) const;
     /** Append the originating equipment/development event and any normal-HP
      * correction together. Caller owns transaction/rollback. No free healing. */
     bool AppendOwnedStatTransitionReceipt(const FOGOwnedVitalityTransition& Transition,
@@ -58,6 +59,6 @@ public:
         const FOGEntityId& Ruler,const FOGWorldEvent& Receipt,FString& Error);
 private:
     bool ResolveOwnedMaximum(const FOGEntityId& Entity,const FOGEquipmentCatalog* Catalog,
-        FOGContentId& Identity,FOGContentId& Version,FOGLargeNumber& Maximum,FString& Error) const;
+        FOGContentId& Identity,FOGContentId& Version,FOGLargeNumber& Maximum,FString& Error,int64 WorldTick) const;
     IOGWorldStore& Store;
 };

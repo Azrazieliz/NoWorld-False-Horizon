@@ -15,10 +15,12 @@ class QuestTerminalClosureWitnessTests(unittest.TestCase):
                        'TEXT("cause_event_id")', "Content!=Quest.ToString()", "SavedKind!=Kind"):
             self.assertIn(marker,proof)
         quest = text.split("bool LoadQuest(",1)[1].split("bool LoadDialogue(",1)[0]
-        self.assertIn('VerifySavedQuestClosure(Store,Ruler,Id,Out.SubjectId,P,Root,TEXT("quest_failed")',quest)
+        self.assertIn('Out.bResolvedByWorld ? TEXT("quest_resolved_by_world") : TEXT("quest_failed")',quest)
+        self.assertIn('VerifySavedQuestClosure(Store,Ruler,Id,Out.SubjectId,P,Root,Kind',quest)
         lifecycle = text.split("bool FOGNarrativeService::ReconcileQuestLifecycle(",1)[1]
-        self.assertIn('VerifySavedQuestClosure(Store,Ruler,Quest.QuestId,Subject,Project,Payload,TEXT("quest_missed")',lifecycle)
-        self.assertIn("bMissed = CauseTick <= Tick",lifecycle)
+        self.assertIn('Resolved ? TEXT("quest_opportunity_resolved_by_world") : TEXT("quest_missed")',lifecycle)
+        self.assertIn('VerifySavedQuestClosure(Store,Ruler,Quest.QuestId,Subject,Project,Payload,Kind',lifecycle)
+        self.assertIn("bMissed=!Resolved && CauseTick<=Tick",lifecycle)
 
 
 if __name__ == "__main__":

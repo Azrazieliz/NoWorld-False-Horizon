@@ -14,7 +14,9 @@ class QuestClosureEventRule(unittest.TestCase):
 
     def test_failed_and_missed_journal_use_matching_installed_definition(self):
         code = SOURCE.split("bool FOGNarrativeService::ReconcileQuestLifecycle(", 1)[1].split("bool FOGNarrativeService::ReadQuestExpiration", 1)[0]
-        self.assertIn("Out.bFailed && Hash==DefinitionHash(Quest)", code)
-        self.assertIn('TEXT("quest_failed"),CauseTick,Error,&Quest.ExpirationEvent', code)
-        self.assertIn('TEXT("quest_missed"),CauseTick,Error,Rule', code)
+        self.assertIn("(Out.bFailed || Out.bResolvedByWorld) && Hash==DefinitionHash(Quest)", code)
+        self.assertIn('Kind,CauseTick,Error,&Quest.ExpirationEvent', code)
+        self.assertIn('Out.bResolvedByWorld ? TEXT("quest_resolved_by_world") : TEXT("quest_failed")', code)
+        self.assertIn('Kind,CauseTick,Error,Rule', code)
+        self.assertIn('Resolved ? TEXT("quest_opportunity_resolved_by_world") : TEXT("quest_missed")', code)
         self.assertIn("Hash==DefinitionHash(Quest) ? &Quest.ExpirationEvent : nullptr", code)

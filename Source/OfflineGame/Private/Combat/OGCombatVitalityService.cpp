@@ -1,5 +1,7 @@
 #include "Combat/OGCombatVitalityService.h"
 #include "Progression/OGRankService.h"
+#include "Progression/OGCharacterProgressionService.h"
+#include "World/OGPhysicalItemStack.h"
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGCombatActionJournal.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
@@ -384,13 +386,14 @@ bool FOGCombatVitalityService::CommitConsumableRestoration(const FOGEntityId& Re
         Store.UpsertEntity(VitalityRowId(Recipient),TEXT("combat_vitality"),Receipt.WorldTick,Json,Error);
 }
 bool FOGCombatVitalityService::ResolveOwnedMaximum(const FOGEntityId& Entity,const FOGEquipmentCatalog* Catalog,
-    FOGContentId& Identity,FOGContentId& Version,FOGLargeNumber& Maximum,FString& Error) const
+    FOGContentId& Identity,FOGContentId& Version,FOGLargeNumber& Maximum,FString& Error,int64 WorldTick) const
 {
     bool Found=false; FOGCharacterManifestationRecord Copy;
     if (!Store.TryReadCharacterManifestation(Entity,Found,Copy,Error)) return false;
     if (!Found || Copy.ManifestationId!=Entity || !Copy.IsLiveLifecycle() ||
         !Copy.IdentityId.IsValid() || !Copy.ActiveVersionId.IsValid())
     { Error=TEXT("Maximum HP projection requires the active canonical Manifestation."); return false; }
+    if (!FOGCharacterProgressionService::ValidateCurrentVersionAt(Store,Copy,WorldTick,Error)) return false;
     FOGCombatUnitState Unit; Unit.UnitEntityId=Entity; Unit.IdentityId=Copy.IdentityId;
     Unit.SkillSet.CurrentForm=Copy.ActiveVersionId;
     if (!UOGCharacterGameplayDefinition::ResolveInstalledBaseStats(Copy.IdentityId,Copy.ActiveVersionId,Unit.Stats,Error))
@@ -414,22 +417,26 @@ bool FOGCombatVitalityService::ResolveOwnedMaximum(const FOGEntityId& Entity,con
             if (!Store.TryReadItemInstance(Binding.ItemId,Found,Item,Error)) return false;
             if (!Found || !Catalog->Items.ContainsByPredicate([&](const auto& D){return D.DefinitionId==Item.DefinitionId;}))
             { Error=TEXT("Exact maximum HP requires every equipped item's installed mechanical resolver."); return false; }
+            bool Available=false;
+            if (!FOGPhysicalItemStack::ReadAvailableAt(Item,WorldTick,Available,Error)) return false;
+            if (!Available)
+            { Error=TEXT("Exact maximum HP cannot include equipment from later than the originating action."); return false; }
         }
         if (!FOGOwnedEquipmentService(Store).ProjectCombatUnit(Unit,*Catalog,Error)) return false;
     }
-    if (!FOGCharacterDevelopmentService(Store).ProjectCombatUnit(Unit,Error)) return false;
+    if (!FOGCharacterDevelopmentService(Store).ProjectCombatUnit(Unit,Error,TOptional<int64>(WorldTick))) return false;
     if (!Unit.Stats.MaxHp.HasValidExactEncoding() || Unit.Stats.MaxHp.GetSign()<=0)
     { Error=TEXT("Resolved maximum HP is invalid."); return false; }
     Identity=Copy.IdentityId; Version=Copy.ActiveVersionId; Maximum=Unit.Stats.MaxHp; return true;
 }
 
 bool FOGCombatVitalityService::CaptureOwnedStatTransition(const FOGEntityId& Entity,const FOGEquipmentCatalog* Catalog,
-    FOGOwnedVitalityTransition& Out,FString& Error) const
+    FOGOwnedVitalityTransition& Out,FString& Error,int64 WorldTick) const
 {
     Out={};
-    if (!Entity.IsValid() || !Store.TryGetActiveTransactionFrame(Out.Frame))
+    if (WorldTick<0 || !Entity.IsValid() || !Store.TryGetActiveTransactionFrame(Out.Frame))
     { Error=TEXT("Owned vitality transition must capture its active canonical transaction."); return false; }
-    Out.Origin=&Store; Out.Entity=Entity;
+    Out.Origin=&Store; Out.Entity=Entity; Out.WorldTick=WorldTick;
     // Preserve no-vitality historical/diagnostic rows. Do not invent a
     // combat receipt or require an authored encounter simply to equip gear.
     bool Found=false,HasRow=false; FName Kind; FString Json; int64 Tick=0;
@@ -442,22 +449,24 @@ bool FOGCombatVitalityService::CaptureOwnedStatTransition(const FOGEntityId& Ent
     if (!HasRow && !Root->HasField(VitalityField)) return true;
     if (!Read(Entity,Out.bHasVitality,Out.Prior,Error)) return false;
     if (!Out.bHasVitality) return true; // previous life; no invented new life HP
+    if (Out.Prior.WorldTick>WorldTick)
+    { Error=TEXT("A later vitality observation cannot be used to capture an earlier stat transition."); return false; }
     FOGEntityId EncounterOwner; bool ProviderRequired=false;
     if (!ReadCommittedEncounterReservation(Store,Out.Prior,EncounterOwner,ProviderRequired,Error)) return false;
     if (EncounterOwner.IsValid())
     { Error=TEXT("An independent permanent stat or Version mutation would invalidate the admitted encounter; settle it first."); return false; }
     FOGContentId Identity;
-    if (!ResolveOwnedMaximum(Entity,Catalog,Identity,Out.VersionBefore,Out.ResolvedMaximumBefore,Error)) return false;
+    if (!ResolveOwnedMaximum(Entity,Catalog,Identity,Out.VersionBefore,Out.ResolvedMaximumBefore,Error,WorldTick)) return false;
     if (Identity!=Out.Prior.IdentityId)
     { Error=TEXT("Owned maximum projection cannot borrow vitality from another Identity."); return false; }
     return true;
 }
 
 bool FOGCombatVitalityService::CaptureEquipmentStatTransition(const FOGEntityId& ItemId,
-    const FOGEquipmentCatalog* Catalog,FOGOwnedVitalityTransition& Out,FString& Error) const
+    const FOGEquipmentCatalog* Catalog,FOGOwnedVitalityTransition& Out,FString& Error,int64 WorldTick) const
 {
     Out={};
-    if (!Store.IsWriteTransactionActive())
+    if (WorldTick<0 || !Store.IsWriteTransactionActive())
     { Error=TEXT("Equipment vitality requires an active write transaction."); return false; }
     bool Bound=false; FOGEquipmentBindingRecord Binding;
     if (!Store.TryReadEquipmentBindingByItem(ItemId,Bound,Binding,Error)) return false;
@@ -470,7 +479,7 @@ bool FOGCombatVitalityService::CaptureEquipmentStatTransition(const FOGEntityId&
     { Error=TEXT("Equipment vitality cannot borrow a foreign physical binding."); return false; }
     // Historical records remain readable, but retired bodies cannot acquire live stat changes.
     if (Found && !Copy.IsLiveLifecycle()) return true;
-    return CaptureOwnedStatTransition(Binding.WearerEntityId,Catalog,Out,Error);
+    return CaptureOwnedStatTransition(Binding.WearerEntityId,Catalog,Out,Error,WorldTick);
 }
 
 bool FOGCombatVitalityService::AppendOwnedStatTransitionReceipt(const FOGOwnedVitalityTransition& Transition,
@@ -479,7 +488,8 @@ bool FOGCombatVitalityService::AppendOwnedStatTransitionReceipt(const FOGOwnedVi
     FOGCanonicalTransactionFrame Now;
     if (Transition.Origin!=&Store || !Store.TryGetActiveTransactionFrame(Now) ||
         Now!=Transition.Frame ||
-        !Receipt.EventId.IsValid() || Receipt.WorldTick<0 || !IsOwnedStatTransition(Receipt.EventType))
+        !Receipt.EventId.IsValid() || Receipt.WorldTick<0 || Receipt.WorldTick!=Transition.WorldTick ||
+        !IsOwnedStatTransition(Receipt.EventType))
     { Error=TEXT("Owned stat transition receipt has lost its originating transaction or entity."); return false; }
     const bool ObjectAction=Receipt.EventType==TEXT("object_action_applied");
     if (ObjectAction)
@@ -517,7 +527,7 @@ bool FOGCombatVitalityService::AppendOwnedStatTransitionReceipt(const FOGOwnedVi
         Receipt.WorldTick<Prior.WorldTick)
     { Error=TEXT("Owned vitality changed during the stat transition."); return false; }
     FOGContentId Identity,Version; FOGLargeNumber Maximum;
-    if (!ResolveOwnedMaximum(Transition.Entity,Catalog,Identity,Version,Maximum,Error)) return false;
+    if (!ResolveOwnedMaximum(Transition.Entity,Catalog,Identity,Version,Maximum,Error,Receipt.WorldTick)) return false;
     if (Identity!=Saved.IdentityId)
     { Error=TEXT("Owned stat transition cannot change a living entity's Identity."); return false; }
     auto Hp=Prior.CurrentHp;

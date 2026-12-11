@@ -410,7 +410,7 @@ bool FOGOwnedEquipmentService::Apply(const FOGOwnedEquipmentPreview& Reviewed,
         { Error=TEXT("Cannot write the physical equipment provenance."); return Fail(); }
     }
     FOGOwnedVitalityTransition Vitality;
-    if (!FOGCombatVitalityService(Store).CaptureOwnedStatTransition(Fresh.Target.ManifestationId,&Catalog,Vitality,Error))
+    if (!FOGCombatVitalityService(Store).CaptureOwnedStatTransition(Fresh.Target.ManifestationId,&Catalog,Vitality,Error,Tick))
         return Fail();
     if (Fresh.bUnequip)
     {
@@ -554,7 +554,7 @@ bool FOGOwnedEquipmentService::ProjectCombatUnit(FOGCombatUnitState& Unit, FStri
 
 bool FOGOwnedEquipmentService::PreviewStats(const FOGOwnedEquipmentPreview& Reviewed,
     const FOGCombatUnitState& ResolvedUnit, const FOGEquipmentCatalog& Catalog,
-    FOGOwnedEquipmentPreview& Out, FString& Error) const
+    FOGOwnedEquipmentPreview& Out, FString& Error,TOptional<int64> AsOfWorldTick) const
 {
     Out = Reviewed;
     Out.bStatsKnown = false;
@@ -562,7 +562,7 @@ bool FOGOwnedEquipmentService::PreviewStats(const FOGOwnedEquipmentPreview& Revi
     Error.Reset();
     FOGOwnedEquipmentPreview Fresh;
     if (!Preview(Reviewed.RulerId, Reviewed.Target.IdentityId, Reviewed.Target.ManifestationId,
-            Reviewed.SlotId, Reviewed.Item.ItemId, Reviewed.bUnequip, Catalog, Fresh, Error)) return false;
+            Reviewed.SlotId, Reviewed.Item.ItemId, Reviewed.bUnequip, Catalog, Fresh, Error,AsOfWorldTick)) return false;
     if (!Fresh.bCanApply || Fresh.ConfirmationToken != Reviewed.ConfirmationToken ||
         ResolvedUnit.UnitEntityId != Fresh.Target.ManifestationId ||
         ResolvedUnit.IdentityId != Fresh.Target.IdentityId ||
@@ -583,9 +583,9 @@ bool FOGOwnedEquipmentService::PreviewStats(const FOGOwnedEquipmentPreview& Revi
     auto After = ResolvedUnit;
     FOGCharacterDevelopmentService Development(Store);
     if (!ProjectCombatUnitImpl(Before, Catalog, nullptr, Error) ||
-        !Development.ProjectCombatUnit(Before, Error) ||
+        !Development.ProjectCombatUnit(Before, Error,AsOfWorldTick) ||
         !ProjectCombatUnitImpl(After, Catalog, &Fresh, Error) ||
-        !Development.ProjectCombatUnit(After, Error)) return false;
+        !Development.ProjectCombatUnit(After, Error,AsOfWorldTick)) return false;
     Out.BeforeStats = Before.Stats;
     Out.AfterStats = After.Stats;
     Out.bStatsKnown = true;

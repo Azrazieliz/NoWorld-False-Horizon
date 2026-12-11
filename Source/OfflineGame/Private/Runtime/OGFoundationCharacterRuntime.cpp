@@ -496,7 +496,7 @@ bool FOGFoundationCharacterRuntime::ChangeDurability(const FOGFoundationCharacte
     Item.HistoryStateJson = WriteObject(History);
     if (!Store.BeginTransaction(Error)) return false;
     FOGCombatVitalityService Vitality(Store); FOGOwnedVitalityTransition Transition;
-    if (!Vitality.CaptureEquipmentStatTransition(ItemId,nullptr,Transition,Error))
+    if (!Vitality.CaptureEquipmentStatTransition(ItemId,nullptr,Transition,Error,Tick))
         return Finish(Store,false,Error);
     if (!Store.UpsertItemInstance(Item,Tick,Error) ||
         (bBrokenAfter && !Store.DeleteEquipmentBindingsForItem(ItemId,Error)))

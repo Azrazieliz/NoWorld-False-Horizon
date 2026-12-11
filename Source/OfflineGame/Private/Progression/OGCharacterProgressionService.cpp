@@ -382,7 +382,7 @@ bool FOGCharacterProgressionService::TransitionResolved(const FOGEntityId& Owner
     if (!ValidateRetainedVersionEquipment(Store,Next,WorldTick,Catalog,HasManagedEquipment,Error)) return false;
     const auto* MechanicalCatalog=HasManagedEquipment?&Catalog:nullptr;
     FOGCombatVitalityService Vitality(Store); FOGOwnedVitalityTransition Before;
-    if (!Vitality.CaptureOwnedStatTransition(Copy,MechanicalCatalog,Before,Error) ||
+    if (!Vitality.CaptureOwnedStatTransition(Copy,MechanicalCatalog,Before,Error,WorldTick) ||
         !Store.UpsertManifestationWithVersionEvidence(Next,WorldTick,Error)) return false;
     FOGWorldEvent Event; Event.EventId=FOGEntityId::NewId(); Event.EventType=TEXT("character.version_transition");
     Event.WorldTick=WorldTick; Event.PrimaryEntity=Copy; Event.RelatedEntities={Copy,Owner}; Event.bChronicleEligible=true;

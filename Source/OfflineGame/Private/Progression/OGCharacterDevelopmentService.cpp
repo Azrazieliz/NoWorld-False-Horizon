@@ -732,7 +732,7 @@ bool FOGCharacterDevelopmentService::Apply(const FOGEntityId& RulerId,
     if (Tick < Quote.EarliestWorldTick)
     { Error = TEXT("Development cannot precede the Manifestation acquisition or its exact causal evidence."); return Fail(); }
     FOGOwnedVitalityTransition Vitality;
-    if (!FOGCombatVitalityService(Store).CaptureOwnedStatTransition(ManifestationId,nullptr,Vitality,Error))
+    if (!FOGCombatVitalityService(Store).CaptureOwnedStatTransition(ManifestationId,nullptr,Vitality,Error,Tick))
         return Fail();
     for (const auto& Cost : Quote.Costs)
         if (!Store.SetResourceBalance(RulerId, Cost.Cost.ResourceId, Cost.Balance - Cost.Cost.Amount, Error, Tick)) return Fail();

@@ -27,5 +27,14 @@ class OwnedEquipmentLoadoutClock(unittest.TestCase):
 
     def test_native_stats_projection_uses_same_world_tick(self):
         src = (ROOT / "Runtime/OGGate12RulerSessionInventory.cpp").read_text()
-        self.assertIn("TOptional<int64>(Core->GetCanonicalWorldTick())))", src)
+        self.assertIn("TOptional<int64>(ReviewWorldTick)))", src)
+        self.assertIn("PreviewStats(Out, Resolved, Catalog, Out, StatsError,TOptional<int64>(ReviewWorldTick))", src)
+        self.assertIn("Store->TryGetCanonicalReadStamp(After) && After==Before", src)
+        self.assertIn("Core->GetCanonicalWorldTick()==ReviewWorldTick", src)
+        self.assertIn("return ReviewStillCurrent() || StaleReview()", src)
+        service = (ROOT / "World/OGOwnedEquipmentService.cpp").read_text()
+        totals = service.split("bool FOGOwnedEquipmentService::PreviewStats(", 1)[1]
+        self.assertIn("Fresh, Error,AsOfWorldTick", totals)
+        self.assertIn("Development.ProjectCombatUnit(Before, Error,AsOfWorldTick)", totals)
+        self.assertIn("Development.ProjectCombatUnit(After, Error,AsOfWorldTick)", totals)
         self.assertLess(src.index("if (!Out.bLoadoutChronologyEstablished)"), src.index("if (!ResolveInventoryStats(GetWorld(), Out"))

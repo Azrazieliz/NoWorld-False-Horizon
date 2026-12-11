@@ -108,6 +108,8 @@ struct OFFLINEGAME_API FOGNarrativeQuestDefinition
     TArray<FOGNarrativeObjective> Objectives;
     /** An already committed world event may close this opportunity without player action. */
     FOGNarrativeEventRule ExpirationEvent;
+    /** This closure was resolved by the World rather than failed by the player. */
+    bool bWorldResolvesOnExpiration = false;
     FOGNarrativeQuestGuidance Guidance;
 };
 
@@ -169,6 +171,7 @@ struct OFFLINEGAME_API FOGNarrativeQuestState
     bool bExists = false;
     bool bCompleted = false;
     bool bFailed = false;
+    bool bResolvedByWorld = false;
     FOGEntityId SubjectId;
     /** Exact accepted command receipt; older quests can lack this witness. */
     FOGEntityId AcceptanceEventId;

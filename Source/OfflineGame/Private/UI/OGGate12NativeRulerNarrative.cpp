@@ -148,6 +148,7 @@ void UOGGate12NativeRulerWidget::BuildNarrativeJournal()
         AddMessage(Body, Quest->Definition.DisplayName, 26, JournalGold);
         AddMessage(Body, Quest->Definition.Description, 20, JournalSilver);
         const TCHAR* Status = Quest->State.bCompleted ? TEXT("COMPLETED") :
+            Quest->State.bResolvedByWorld ? TEXT("RESOLVED IN THE WORLD") :
             Quest->bExpired ? TEXT("CLOSED") : Quest->State.bExists ? TEXT("IN PROGRESS") : TEXT("AVAILABLE");
         AddMessage(Body, Status, 17, JournalMuted);
         if (!Quest->GuidanceText.IsEmpty())
@@ -214,7 +215,8 @@ void UOGGate12NativeRulerWidget::BuildNarrativeJournal()
         {
             if (Quest.bTracked) continue;
             AddAction(Body, Quest.Definition.DisplayName +
-                (Quest.State.bCompleted ? TEXT("  ·  COMPLETED") : Quest.bExpired ? TEXT("  ·  CLOSED") : TEXT("")),
+                (Quest.State.bCompleted ? TEXT("  ·  COMPLETED") : Quest.State.bResolvedByWorld ? TEXT("  ·  RESOLVED IN THE WORLD") :
+                    Quest.bExpired ? TEXT("  ·  CLOSED") : TEXT("")),
                 TEXT("narrative/quest/") + Quest.Definition.QuestId.ToString());
         }
     }

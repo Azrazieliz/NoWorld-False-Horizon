@@ -143,6 +143,10 @@ bool FOGFoundationStrategicDueReplayTest::RunTest(const FString&)
             FOGWorldDirectorService(Fixture.Store).ScheduleEligibleContent(OrphanRequest, Orphan, Error))) return false;
 
     FOGWorldDirectorScheduleRecord Schedule;
+    auto UnauthorizedContext = Context;
+    UnauthorizedContext.bDiagnostic = false;
+    TestFalse(TEXT("Public production path cannot mint a timer for a raw Project"),
+        Runtime.ScheduleDueAction(UnauthorizedContext, ProjectId, TEXT("project"), 20, 24, Schedule, Error));
     if (!TestTrue(TEXT("Real Project deadline scheduled through typed Director path"),
         Runtime.ScheduleDueAction(Context, ProjectId, TEXT("project"), 20, 24, Schedule, Error))) return false;
     TestTrue(TEXT("Matching ContentId alone cannot provide the strategic timer"),

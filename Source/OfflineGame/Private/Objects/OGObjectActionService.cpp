@@ -788,7 +788,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
     { Error=Fresh.bCanApply?TEXT("Objects, stock, prices or installed definitions changed. Review again."):FString::Join(Fresh.MissingRequirements,TEXT("\n")); return Fail(); }
     FOGCombatVitalityService Vitality(Store); FOGOwnedVitalityTransition EquipmentTransition;
     if ((Fresh.bRepairsSubject || Fresh.bEnhancesSubject) &&
-        !Vitality.CaptureEquipmentStatTransition(Fresh.SubjectBefore.ItemId,nullptr,EquipmentTransition,Error))
+        !Vitality.CaptureEquipmentStatTransition(Fresh.SubjectBefore.ItemId,nullptr,EquipmentTransition,Error,Tick))
         return Fail();
     for (const auto& Wallet:Fresh.Wallets)
         if (!Store.SetResourceBalance(Wallet.OwnerId,Wallet.ResourceId,Wallet.After,Error, Tick)) return Fail();

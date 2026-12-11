@@ -12,6 +12,8 @@ const TCHAR* GetMemoryAction(const FString& Kind)
 {
     if (Kind == TEXT("quest_failed")) return TEXT("Quest failed");
     if (Kind == TEXT("quest_missed")) return TEXT("Quest missed");
+    if (Kind == TEXT("quest_resolved_by_world") || Kind == TEXT("quest_opportunity_resolved_by_world"))
+        return TEXT("Quest resolved in the World");
     const int32 Value = FCString::Atoi(*Kind);
     if (Kind != LexToString(Value)) return nullptr;
 

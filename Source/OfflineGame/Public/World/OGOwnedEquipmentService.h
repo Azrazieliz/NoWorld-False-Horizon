@@ -124,7 +124,7 @@ public:
      * ResolvedUnit must come from the target's existing content-resolved projection. */
     bool PreviewStats(const FOGOwnedEquipmentPreview& Reviewed,
         const FOGCombatUnitState& ResolvedUnit, const FOGEquipmentCatalog& Catalog,
-        FOGOwnedEquipmentPreview& Out, FString& Error) const;
+        FOGOwnedEquipmentPreview& Out, FString& Error,TOptional<int64> AsOfWorldTick={}) const;
 
     /** Fresh content stats in, canonical equipment contributions out. The base
      * cache is projection-only; HP and skill truth remain with their executors. */

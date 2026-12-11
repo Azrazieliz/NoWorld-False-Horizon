@@ -259,7 +259,7 @@ bool UOGNarrativeSessionSubsystem::ReadJournal(TArray<FOGNarrativeJournalEntry>&
         bool bMissed = false;
         if (!Service.ReconcileQuestLifecycle(Definition, Context.RulerId, Core->GetCanonicalWorldTick(),
                 Entry.State, bMissed, Error)) return false;
-        Entry.bExpired = Entry.State.bFailed;
+        Entry.bExpired = Entry.State.bFailed || Entry.State.bResolvedByWorld;
         // Unaccepted story text is revealed only when its authored conditions
         // actually permit acceptance in this context. A catalog is not a Codex.
         if (!Entry.State.bExists)
@@ -274,7 +274,7 @@ bool UOGNarrativeSessionSubsystem::ReadJournal(TArray<FOGNarrativeJournalEntry>&
                 Preview, AvailabilityError) && Preview.bCanApply;
             if (!bAvailable)
             {
-                if (!bMissed) continue;
+                if (!bMissed && !Entry.State.bResolvedByWorld) continue;
                 // The journal has a durable closed row for this known offer.
                 // The quest service still reports that it was never accepted.
                 Entry.State.bExists = true;

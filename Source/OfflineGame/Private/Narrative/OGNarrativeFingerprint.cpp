@@ -99,6 +99,7 @@ FString DefinitionHash(const FOGNarrativeQuestDefinition& Q)
         Part(S,TEXT("expires_on.v1"));
         Part(S,Q.ExpirationEvent.EventType.ToString());
         Part(S,LexToString(Q.ExpirationEvent.bSubjectIsRuler));
+        if (Q.bWorldResolvesOnExpiration) Part(S,TEXT("resolved_by_world"));
     }
     if (Q.Guidance.ExactLocationId.IsValid())
     {

@@ -175,6 +175,9 @@ public:
 
 private:
     friend class UOGTerritoryProjectDefinition;
+    bool ScheduleDueActionInternal(FOGFoundationStrategicContext& Context,
+        const FOGEntityId& SubjectId, FName Kind, int64 WorldTick, int64 DueWorldTick,
+        FOGWorldDirectorScheduleRecord& OutSchedule, FString& OutError, bool bOwnsProjectIssuance);
     bool ExecuteInternal(FOGFoundationStrategicContext& Context,
         const FOGFoundationStrategicCommand& Command, FOGFoundationStrategicCommandResult& OutResult,
         FString& OutError, bool bValidatedStrategicDeadline,

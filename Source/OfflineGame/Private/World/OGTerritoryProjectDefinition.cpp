@@ -94,12 +94,13 @@ bool UOGTerritoryProjectDefinition::Issue(IOGWorldStore& Store, FOGFoundationStr
         Error = TEXT("The selected holding or project timing is unavailable.");
         return false;
     }
-    if (&Runtime.Store != &Store || (Clock && &Clock->Store != &Store))
+    if (!Clock || &Runtime.Store != &Store || &Clock->Store != &Store ||
+        Clock->GetCanonicalWorldTick() != WorldTick)
     {
-        Error = TEXT("Project issuance, phases and deadlines must use the same canonical World store.");
+        Error = TEXT("Project issuance, phases and deadlines require the same live canonical World clock observation.");
         return false;
     }
-    if (Clock && Store.IsWriteTransactionActive())
+    if (Store.IsWriteTransactionActive())
     {
         Error = TEXT("Issuing a Project requires its own transaction for the order and deadlines.");
         return false;
@@ -169,20 +170,20 @@ bool UOGTerritoryProjectDefinition::Issue(IOGWorldStore& Store, FOGFoundationStr
 
     FOGWorldDirectorScheduleRecord Schedule;
     if (DurationWorldTicks > 0 &&
-        !Runtime.ScheduleDueAction(Context, Result.EntityId, FName(TEXT("project")),
-            WorldTick, Command.DueWorldTick, Schedule, Error))
+        !Runtime.ScheduleDueActionInternal(Context, Result.EntityId, FName(TEXT("project")),
+            WorldTick, Command.DueWorldTick, Schedule, Error, true))
         return Rollback();
     TArray<FOGEntityId> PhaseSchedules;
     PhaseDeadlines.Sort();
     for (const int64 Due : PhaseDeadlines)
     {
         FOGWorldDirectorScheduleRecord PhaseSchedule;
-        if (!Runtime.ScheduleDueAction(Context, Result.EntityId, TEXT("project_phase"),
-            WorldTick, Due, PhaseSchedule, Error)) return Rollback();
+        if (!Runtime.ScheduleDueActionInternal(Context, Result.EntityId, TEXT("project_phase"),
+            WorldTick, Due, PhaseSchedule, Error, true)) return Rollback();
         PhaseSchedules.Add(PhaseSchedule.ScheduleId);
     }
     if (Schedule.ScheduleId.IsValid()) PhaseSchedules.Add(Schedule.ScheduleId);
-    const bool bCommitted = Clock && !PhaseSchedules.IsEmpty() ?
+    const bool bCommitted = !PhaseSchedules.IsEmpty() ?
         Clock->CommitTransactionWithDueActions(PhaseSchedules, FOGFoundationStrategicRuntime::DueResolverKey(), RulerId, Error) :
         Store.CommitTransaction(Error);
     if (!bCommitted) return Rollback();
