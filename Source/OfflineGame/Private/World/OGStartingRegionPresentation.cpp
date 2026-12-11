@@ -1707,7 +1707,9 @@ APawn* AOGFoundationTraversalCarrier::GetCarrierPawn_Implementation(
 
 void AOGFoundationTraversalCarrier::AddCarrierMovementInput_Implementation(ACharacter* Rider, FVector2D Input)
 {
-    if (CurrentRider.Get() == Rider) { PendingMovementInput += Input; }
+    const auto* Character = Cast<AOGWorldPrototypeCharacter>(Rider);
+    if (CurrentRider.Get() == Rider && Character && Character->CanCommandCarrier(this))
+        PendingMovementInput += Input;
 }
 
 void AOGFoundationTraversalCarrier::AddCarrierVerticalInput_Implementation(ACharacter* Rider, float Input)
@@ -1732,7 +1734,9 @@ void AOGFoundationTraversalCarrier::OnUnboarded_Implementation(ACharacter* Rider
 void AOGFoundationTraversalCarrier::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
-    const FVector2D Input = PendingMovementInput.GetClampedToMaxSize(1.0f);
+    const auto* Character = Cast<AOGWorldPrototypeCharacter>(CurrentRider.Get());
+    const FVector2D Input = Character && Character->CanCommandCarrier(this)
+        ? PendingMovementInput.GetClampedToMaxSize(1.0f) : FVector2D::ZeroVector;
     PendingMovementInput = FVector2D::ZeroVector;
     if (!FMath::IsNearlyZero(Input.SizeSquared()))
     {
@@ -4372,7 +4376,7 @@ void AOGWorldPrototypeCharacter::Tick(float DeltaSeconds)
             (bTraversalAscendHeld ? 1.0f : 0.0f) -
             (bTraversalDescendHeld ? 1.0f : 0.0f);
 
-        if (CurrentCarrier.IsValid() &&
+        if (CanCommandCarrier(CurrentCarrier.Get()) &&
             !FMath::IsNearlyZero(VerticalInput) &&
             CurrentCarrier->GetClass()->ImplementsInterface(
                 UOGTraversalCarrier::StaticClass()))
@@ -4779,6 +4783,15 @@ bool AOGWorldPrototypeCharacter::TryBoardCarrier(
         this);
 
     return true;
+}
+
+bool AOGWorldPrototypeCharacter::CanCommandCarrier(const AActor* Carrier) const
+{
+    if (!IsValid(Carrier) || CurrentCarrier.Get() != Carrier ||
+        GetAttachParentActor() != Carrier || !TraversalCapabilities) return false;
+    const auto Mode = TraversalCapabilities->GetTraversalMode();
+    return (Mode == EOGTraversalMode::Mounted || Mode == EOGTraversalMode::Vehicle) &&
+        TraversalCapabilities->HasCapability(UOGTraversalCapabilityComponent::RequiredCapabilityForMode(Mode));
 }
 
 void AOGWorldPrototypeCharacter::DismountCarrier()
@@ -5430,14 +5443,11 @@ void AOGWorldPrototypeCharacter::MoveForward(float Value)
         return;
     }
 
-    if (CurrentCarrier.IsValid() &&
-        CurrentCarrier->GetClass()->ImplementsInterface(
-            UOGTraversalCarrier::StaticClass()))
+    if (CurrentCarrier.IsValid())
     {
-        IOGTraversalCarrier::Execute_AddCarrierMovementInput(
-            CurrentCarrier.Get(),
-            this,
-            FVector2D(0.0f, Value));
+        if (CanCommandCarrier(CurrentCarrier.Get()) &&
+            CurrentCarrier->GetClass()->ImplementsInterface(UOGTraversalCarrier::StaticClass()))
+            IOGTraversalCarrier::Execute_AddCarrierMovementInput(CurrentCarrier.Get(), this, FVector2D(0.0f, Value));
         return;
     }
 
@@ -5486,14 +5496,11 @@ void AOGWorldPrototypeCharacter::MoveRight(float Value)
         return;
     }
 
-    if (CurrentCarrier.IsValid() &&
-        CurrentCarrier->GetClass()->ImplementsInterface(
-            UOGTraversalCarrier::StaticClass()))
+    if (CurrentCarrier.IsValid())
     {
-        IOGTraversalCarrier::Execute_AddCarrierMovementInput(
-            CurrentCarrier.Get(),
-            this,
-            FVector2D(Value, 0.0f));
+        if (CanCommandCarrier(CurrentCarrier.Get()) &&
+            CurrentCarrier->GetClass()->ImplementsInterface(UOGTraversalCarrier::StaticClass()))
+            IOGTraversalCarrier::Execute_AddCarrierMovementInput(CurrentCarrier.Get(), this, FVector2D(Value, 0.0f));
         return;
     }
 

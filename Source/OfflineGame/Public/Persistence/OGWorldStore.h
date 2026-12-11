@@ -182,12 +182,8 @@ public:
         const FOGEntityTranscendenceStateRecord&, FString&) = 0;
     virtual bool TryReadEntityTranscendenceState(
         const FOGEntityId&, bool&, FOGEntityTranscendenceStateRecord&, FString&) const = 0;
-    virtual bool UpsertManifestationWorldFantasmState(
-        const FOGManifestationWorldFantasmStateRecord&, FString&) = 0;
     virtual bool TryReadManifestationWorldFantasmState(
         const FOGEntityId&, bool&, FOGManifestationWorldFantasmStateRecord&, FString&) const = 0;
-    virtual bool UpsertProtagonistWorldManifestationState(
-        const FOGProtagonistWorldManifestationStateRecord&, FString&) = 0;
     virtual bool TryReadProtagonistWorldManifestationState(
         const FOGEntityId&, bool&, FOGProtagonistWorldManifestationStateRecord&, FString&) const = 0;
 
@@ -453,9 +449,20 @@ public:
     virtual const FString& GetDatabasePath() const = 0;
 
 private:
+    // World Fantasm mutations require the qualified service's exact published
+    // Origin Rarity evidence and encounter/lifecycle admission.
+    friend class FOGHigherOrderProgressionService;
+    virtual bool UpsertManifestationWorldFantasmState(
+        const FOGManifestationWorldFantasmStateRecord&, FString&) = 0;
+
     // Grand seat mutations belong to the lifecycle service, which checks
     // retained chronology and commits each changed seat with its receipt.
     friend class FOGClassRecognitionService;
     virtual bool UpsertGrandClassSeat(const FOGGrandClassSeatRecord&, FString&) = 0;
     virtual bool DeleteGrandClassSeat(const FOGContentId&, FString&) = 0;
+
+    // Intrinsic personal Worlds have no collectible rarity or template
+    // shortcut; only the service's canonical protagonist admission can write.
+    virtual bool UpsertProtagonistWorldManifestationState(
+        const FOGProtagonistWorldManifestationStateRecord&, FString&) = 0;
 };

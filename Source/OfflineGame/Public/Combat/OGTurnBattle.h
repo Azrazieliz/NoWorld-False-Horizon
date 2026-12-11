@@ -96,6 +96,13 @@ struct OFFLINEGAME_API FOGTurnBattleState
     UPROPERTY(BlueprintReadOnly) TMap<FOGContentId, int32> RulerCommandUses;
     UPROPERTY(BlueprintReadOnly) TMap<FOGContentId, int64> RulerCommandReadyAt;
     UPROPERTY(BlueprintReadOnly) int64 ResolvedOrdinaryTurns = 0;
+
+    /** Shared outcome rule: reserves can sustain a Turn team, not a World field team. */
+    bool KeepsTeamInContention(const FOGCombatUnitState& Unit) const
+    {
+        return ExecutionMode==EOGCombatExecutionMode::World ? Unit.IsLivingFieldTarget()
+            : (Unit.Presence!=EOGCombatPresence::Removed && Unit.IsAlive());
+    }
 };
 
 /**

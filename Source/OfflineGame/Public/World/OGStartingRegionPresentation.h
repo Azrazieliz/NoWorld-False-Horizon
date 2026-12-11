@@ -609,6 +609,7 @@ public:
 
     UFUNCTION(BlueprintCallable, Category = "OfflineGame|Traversal")
     bool TryBoardCarrier(AActor* Carrier);
+    bool CanCommandCarrier(const AActor* Carrier) const;
 
     UFUNCTION(BlueprintCallable, Category = "OfflineGame|Traversal")
     void DismountCarrier();

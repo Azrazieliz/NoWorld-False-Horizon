@@ -199,6 +199,13 @@ bool FOGNarrativeQuestPersistenceTest::RunTest(const FString&)
     bool Found = false; int64 Balance = 0;
     TestTrue(TEXT("Read canonical balance"), F.Store.TryReadResourceBalance(F.Context.RulerId, F.ResourceId, Found, Balance, Error));
     TestEqual(TEXT("One cost and exactly one reward"), Balance, 14LL);
+    F.Catalog.Dialogues[0].Conditions.CompletedQuests.Add(F.QuestId);
+    FOGNarrativePreview Dependent;
+    auto StartDialogue=F.Command(EOGNarrativeCommand::StartDialogue);
+    TestTrue(TEXT("Dependent conversation cannot use a future quest completion"),
+        Service.Preview(F.Catalog,StartDialogue,9,Dependent,Error) && !Dependent.bCanApply);
+    TestTrue(TEXT("Dependent conversation can use exactly the committed completion tick"),
+        Service.Preview(F.Catalog,StartDialogue,10,Dependent,Error) && Dependent.bCanApply);
     TestFalse(TEXT("Reusing request for a different command is rejected"),
         Service.Apply(F.Catalog, Advance, Quote.ConfirmationToken, RequestId, 12, Already, Error));
     return true;
@@ -232,8 +239,13 @@ bool FOGNarrativeDialogueBranchTest::RunTest(const FString&)
     F.Store.Close();
     TestTrue(TEXT("Dialogue and shared branch locks survive restart"), F.Store.Open(F.Path, Error));
     auto Other = F.Catalog.Dialogues[0]; Other.DialogueId = FOGContentId(TEXT("test:dialogue.other"));
+    auto& PriorBranch=Other.Conditions.RequiredBranches.AddDefaulted_GetRef();
+    PriorBranch.BranchId=FOGContentId(TEXT("test:branch.fixture"));
+    PriorBranch.ValueId=FOGContentId(TEXT("test:value.left"));
     F.Catalog.Dialogues.Add(Other);
     auto StartOther = F.Command(EOGNarrativeCommand::StartDialogue); StartOther.ContentId = Other.DialogueId;
+    TestTrue(TEXT("A later choice cannot unlock an earlier branch-dependent conversation"),
+        Service.Preview(F.Catalog,StartOther,2,Quote,Error) && !Quote.bCanApply);
     TestTrue(TEXT("Another authored dialogue can start"), F.Execute(StartOther, 4, Error));
     Choice.ContentId = Other.DialogueId; Choice.ChoiceId = FOGContentId(TEXT("test:choice.right"));
     TestTrue(TEXT("Preview incompatible branch"), Service.Preview(F.Catalog, Choice, 5, Quote, Error));

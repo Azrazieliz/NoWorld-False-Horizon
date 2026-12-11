@@ -1570,11 +1570,7 @@ void FOGTurnBattle::EvaluateBattleCompletion()
                 [this,&Team](
                     const FOGCombatUnitState& Unit)
                 {
-                    return (State.ExecutionMode!=EOGCombatExecutionMode::World || Unit.Presence==EOGCombatPresence::Active) && Unit.TeamIndex ==
-                               Team.TeamIndex &&
-                           Unit.Presence !=
-                               EOGCombatPresence::Removed &&
-                           Unit.IsAlive();
+                    return Unit.TeamIndex==Team.TeamIndex && State.KeepsTeamInContention(Unit);
                 });
 
         if (bHasLivingUnit)

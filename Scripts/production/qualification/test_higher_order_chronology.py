@@ -42,8 +42,14 @@ class HigherOrderChronologyTests(unittest.TestCase):
     def test_fantasm_grade_and_update_clock_actual_sql(self):
         with sqlite3.connect(":memory:") as db:
             table(db, "manifestation_world_fantasm_state")
+            db.execute("CREATE TABLE character_manifestations (manifestation_entity_id TEXT PRIMARY KEY, "
+                       "lifecycle_state TEXT, acquisition_world_tick INTEGER, current_rarity TEXT)")
+            db.execute("INSERT INTO character_manifestations VALUES('id','active',50,'UR')")
             write = sql("UpsertManifestationWorldFantasmState")
             original = ("id","alteration",50,"profile","{}",80)
+            self.assertEqual(db.execute(write, original).rowcount, 0)
+            db.execute("UPDATE character_manifestations SET current_rarity='MR'")
+            self.assertEqual(db.execute(write, ("id","alteration",49,"profile","{}",80)).rowcount, 0)
             self.assertEqual(db.execute(write, original).rowcount, 1)
             for col, value in [(1,"negation"),(2,49),(5,79)]:
                 changed = list(original); changed[col] = value
@@ -52,12 +58,20 @@ class HigherOrderChronologyTests(unittest.TestCase):
             evolved = (*original[:4], '{"new":true}', 81)
             self.assertEqual(db.execute(write, evolved).rowcount, 1)
             self.assertEqual(db.execute("SELECT * FROM manifestation_world_fantasm_state").fetchone(), evolved)
+            db.execute("UPDATE character_manifestations SET lifecycle_state='converged'")
+            self.assertEqual(db.execute(write, (*evolved[:-1], 82)).rowcount, 0)
+            self.assertEqual(db.execute("SELECT * FROM manifestation_world_fantasm_state").fetchone(), evolved)
 
     def test_personal_manifestation_preserves_chronology_actual_sql(self):
         with sqlite3.connect(":memory:") as db:
             table(db, "protagonist_world_manifestation_state")
+            db.execute("CREATE TABLE entities (id TEXT PRIMARY KEY, kind TEXT, created_world_tick INTEGER)")
+            db.execute("INSERT INTO entities VALUES('id', 'npc', 50)")
             write = sql("UpsertProtagonistWorldManifestationState")
             original = ("id",50,"profile",'{"history":1}',"{}",80)
+            self.assertEqual(db.execute(write, original).rowcount, 0)
+            db.execute("UPDATE entities SET kind='ruler'")
+            self.assertEqual(db.execute(write, ("id",49,*original[2:])).rowcount, 0)
             self.assertEqual(db.execute(write, original).rowcount, 1)
             for col, value in [(1,49),(5,79)]:
                 changed = list(original); changed[col] = value

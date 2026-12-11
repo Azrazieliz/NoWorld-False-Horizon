@@ -26,7 +26,7 @@ void AddOutcomeState(const FOGTurnBattleState& State,const TSharedRef<FJsonObjec
         Payload->SetStringField(TEXT("terminal_reward_roster_proof"),FOGCombatActionJournal::TerminalRewardRosterProof(State));
     TArray<int32> Living;
     for (const auto& Unit:State.Units)
-        if (Unit.IsAlive() && Unit.Presence!=EOGCombatPresence::Removed) Living.AddUnique(Unit.TeamIndex);
+        if (State.KeepsTeamInContention(Unit)) Living.AddUnique(Unit.TeamIndex);
     Living.Sort(); TArray<TSharedPtr<FJsonValue>> Teams;
     for (const auto Team:Living) Teams.Add(MakeShared<FJsonValueNumber>(Team));
     Payload->SetArrayField(TEXT("living_team_indices_after"),MoveTemp(Teams));

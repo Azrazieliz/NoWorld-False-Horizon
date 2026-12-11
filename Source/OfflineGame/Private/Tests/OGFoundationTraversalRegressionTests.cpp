@@ -214,6 +214,16 @@ bool FOGCarrierGravityAndBlockedDismount::RunTest(const FString& Parameters)
     auto* Character = TestWorld.Character();
     Character->GetTraversalCapabilities()->GrantCapability(FOGTraversalCapabilityIds::Mount);
     TestTrue(TEXT("Canonical board path is used"), Character->TryBoardCarrier(Carrier));
+    TestTrue(TEXT("The actual boarded rider with capability can command this carrier"), Character->CanCommandCarrier(Carrier));
+    const FVector Before = Carrier->GetActorLocation();
+    Carrier->AddCarrierMovementInput_Implementation(Character, FVector2D(0, 1));
+    Character->GetTraversalCapabilities()->RequireCanonicalConstitution();
+    TestFalse(TEXT("Losing canonical capability stops control without forcing unsafe dismount"),
+        Character->CanCommandCarrier(Carrier));
+    Carrier->Tick(0.1f);
+    const FVector After = Carrier->GetActorLocation();
+    TestTrue(TEXT("Queued input cannot drive after authority is withdrawn"), FVector::DistSquared2D(Before, After) < 1.f);
+    TestTrue(TEXT("Rider remains attached for normal safe exit"), Character->GetAttachParentActor() == Carrier);
     TestWorld.Box(FVector(200.0f, 0.0f, 200.0f), FVector(50.0f, 400.0f, 200.0f));
     TestWorld.Box(FVector(-200.0f, 0.0f, 200.0f), FVector(50.0f, 400.0f, 200.0f));
     TestWorld.Box(FVector(0.0f, 200.0f, 200.0f), FVector(400.0f, 50.0f, 200.0f));

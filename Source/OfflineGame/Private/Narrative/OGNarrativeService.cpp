@@ -3,6 +3,8 @@
 #include "Narrative/OGNarrativeFingerprint.h"
 #include "Narrative/OGNarrativeJson.h"
 #include "Narrative/OGNarrativeKnowledge.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 namespace
 {
@@ -148,6 +150,51 @@ bool LoadLocks(IOGWorldStore& Store, const FOGEntityId& Ruler, FLocks& Out,
         Out.Add(FOGContentId(FString(*Pair.Key)),FOGContentId(Value));
     }
     return true;
+}
+bool FindNarrativeBranchWitness(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGNarrativeBranch& Need,
+    int64 Tick,FOGWorldEvent& Out,FString& Error)
+{
+    Out=FOGWorldEvent();
+    FOGWorldEventCursor Cursor;
+    while (true)
+    {
+        TArray<FOGWorldEvent> Events;
+        FOGWorldEventCursor Next;
+        if (!Store.ListWorldEventsPage(Ruler,NarrativeReceiptType,true,64,Cursor,Events,Next,Error)) return false;
+        for (const auto& Event:Events)
+        {
+            if (!Event.EventId.IsValid() || Event.WorldTick<0 || Event.WorldTick>Tick ||
+                Event.PrimaryEntity!=Ruler || Event.EventType!=NarrativeReceiptType) continue;
+            FObject Receipt; FString DecodeError,Schema,Kind,Token,Command;
+            const FArray* Changes=nullptr;
+            if (!ReadObject(Event.PayloadJson,Receipt,DecodeError) ||
+                !Receipt->TryGetStringField(TEXT("schema"),Schema) || !IsNarrativeReceiptSchema(Schema) ||
+                !Receipt->TryGetStringField(TEXT("kind"),Kind) ||
+                (Kind!=LexToString(static_cast<int32>(EOGNarrativeCommand::ChooseDialogue)) &&
+                 Kind!=LexToString(static_cast<int32>(EOGNarrativeCommand::AcceptQuest)) &&
+                 Kind!=LexToString(static_cast<int32>(EOGNarrativeCommand::CompleteQuest))) ||
+                !Receipt->TryGetStringField(TEXT("confirmation_token"),Token) || Token.IsEmpty() ||
+                !Receipt->TryGetStringField(TEXT("command_hash"),Command) || Command.IsEmpty() ||
+                !Receipt->TryGetArrayField(TEXT("branch_changes"),Changes) || !Changes) continue;
+            for (const auto& Change:*Changes)
+            {
+                if (!Change || Change->Type!=EJson::Object) continue;
+                const auto Row=Change->AsObject();
+                FString Branch,Value;
+                if (Row && Row->TryGetStringField(TEXT("branch_id"),Branch) && Branch==Need.BranchId.ToString() &&
+                    Row->TryGetStringField(TEXT("value_id"),Value) && Value==Need.ValueId.ToString())
+                {
+                    Out=Event;
+                    return true;
+                }
+            }
+        }
+        if (!Next.EventId.IsValid()) return true;
+        if (Cursor.EventId.IsValid() && (Next.WorldTick>Cursor.WorldTick ||
+            (Next.WorldTick==Cursor.WorldTick && Next.EventId.ToString()>=Cursor.EventId.ToString())))
+            return Fail(Error,TEXT("branch condition"),TEXT("canonical branch history did not advance"));
+        Cursor=Next;
+    }
 }
 bool Entity(IOGWorldStore& Store, const FOGEntityId& Id, const FString& Role,
     FName& Kind, FString& State, FString& Stamp, TArray<FString>& Missing, FString& Error)
@@ -313,6 +360,41 @@ bool AcceptanceBaseline(IOGWorldStore& Store, const FOGNarrativeQuestDefinition&
     }
     return true;
 }
+bool FindQuestCompletionReceipt(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGContentId& Quest,
+    int64 CompletionTick,int64 AsOf,FOGWorldEvent& Out,FString& Error)
+{
+    Out=FOGWorldEvent();
+    if (CompletionTick<0 || CompletionTick>AsOf) return true;
+    FOGWorldEventCursor Cursor;
+    while (true)
+    {
+        TArray<FOGWorldEvent> Events;
+        FOGWorldEventCursor Next;
+        if (!Store.ListWorldEventsPage(Ruler,NarrativeReceiptType,true,64,Cursor,Events,Next,Error)) return false;
+        for (const auto& Event:Events)
+        {
+            if (Event.WorldTick<CompletionTick) return true;
+            if (Event.WorldTick!=CompletionTick || !Event.EventId.IsValid() ||
+                Event.EventType!=NarrativeReceiptType || Event.PrimaryEntity!=Ruler) continue;
+            FObject Receipt;
+            FString Schema,Content,Kind,Command,Token;
+            if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Receipt) || !Receipt ||
+                !Receipt->TryGetStringField(TEXT("schema"),Schema) || !IsNarrativeReceiptSchema(Schema) ||
+                !Receipt->TryGetStringField(TEXT("content_id"),Content) || Content!=Quest.ToString() ||
+                !Receipt->TryGetStringField(TEXT("kind"),Kind) ||
+                Kind!=LexToString(static_cast<int32>(EOGNarrativeCommand::CompleteQuest)) ||
+                !Receipt->TryGetStringField(TEXT("command_hash"),Command) || Command.IsEmpty() ||
+                !Receipt->TryGetStringField(TEXT("confirmation_token"),Token) || Token.IsEmpty()) continue;
+            Out=Event;
+            return true;
+        }
+        if (!Next.EventId.IsValid()) return true;
+        if (Cursor.EventId.IsValid() && (Next.WorldTick>Cursor.WorldTick ||
+            (Next.WorldTick==Cursor.WorldTick && Next.EventId.ToString()>=Cursor.EventId.ToString())))
+            return Fail(Error,TEXT("quest condition"),TEXT("canonical completion history did not advance"));
+        Cursor=Next;
+    }
+}
 bool Conditions(IOGWorldStore& Store, const FOGNarrativeConditions& C, const FOGNarrativeContext& Context,
     const FLocks& Locks, int64 Tick, FString& Stamp, TArray<FString>& Missing, FString& Error)
 {
@@ -322,7 +404,11 @@ bool Conditions(IOGWorldStore& Store, const FOGNarrativeConditions& C, const FOG
         FOGNarrativeQuestState State; FOGProjectRecord P; FString Hash;
         if (!LoadQuest(Store,Context.RulerId,Id,State,P,Hash,Error)) return false;
         StampProject(Stamp,State.bExists,P);
-        if (!State.bExists || !State.bCompleted) Missing.Add(TEXT("A required quest has not been completed."));
+        FOGWorldEvent Completion;
+        if (State.bExists && State.bCompleted &&
+            !FindQuestCompletionReceipt(Store,Context.RulerId,Id,State.UpdatedWorldTick,Tick,Completion,Error)) return false;
+        if (!Completion.EventId.IsValid()) Missing.Add(TEXT("A required quest has not been completed."));
+        else StampEvent(Stamp,Completion);
     }
     for (const FOGContentId& Id : C.RequiredDiscoveries)
     {
@@ -366,7 +452,11 @@ bool Conditions(IOGWorldStore& Store, const FOGNarrativeConditions& C, const FOG
     for (const auto& Need : C.RequiredBranches)
     {
         const auto* Value = Locks.Find(Need.BranchId);
-        if (!Value || *Value != Need.ValueId) Missing.Add(TEXT("This authored branch requirement has not been met."));
+        FOGWorldEvent Witness;
+        if (Value && *Value == Need.ValueId &&
+            !FindNarrativeBranchWitness(Store,Context.RulerId,Need,Tick,Witness,Error)) return false;
+        if (!Witness.EventId.IsValid()) Missing.Add(TEXT("This authored branch requirement has not been met."));
+        else StampEvent(Stamp,Witness);
     }
     for (int32 Index = 0; Index < 2; ++Index)
         for (const auto& Rule : Index == 0 ? C.RequiredEvents : C.ExcludedEvents)

@@ -156,12 +156,8 @@ public:
         const FOGEntityTranscendenceStateRecord&, FString&) override;
     virtual bool TryReadEntityTranscendenceState(
         const FOGEntityId&, bool&, FOGEntityTranscendenceStateRecord&, FString&) const override;
-    virtual bool UpsertManifestationWorldFantasmState(
-        const FOGManifestationWorldFantasmStateRecord&, FString&) override;
     virtual bool TryReadManifestationWorldFantasmState(
         const FOGEntityId&, bool&, FOGManifestationWorldFantasmStateRecord&, FString&) const override;
-    virtual bool UpsertProtagonistWorldManifestationState(
-        const FOGProtagonistWorldManifestationStateRecord&, FString&) override;
     virtual bool TryReadProtagonistWorldManifestationState(
         const FOGEntityId&, bool&, FOGProtagonistWorldManifestationStateRecord&, FString&) const override;
 
@@ -424,11 +420,15 @@ public:
     virtual const FString& GetDatabasePath() const override { return DatabasePath; }
 
 private:
+    virtual bool UpsertManifestationWorldFantasmState(
+        const FOGManifestationWorldFantasmStateRecord&, FString&) override;
     bool UpsertCharacterManifestationRow(
         const FOGCharacterManifestationRecord&, int64, bool bReconstructLegacyAcquisition, FString&);
 
     virtual bool UpsertGrandClassSeat(const FOGGrandClassSeatRecord&, FString&) override;
     virtual bool DeleteGrandClassSeat(const FOGContentId&, FString&) override;
+    virtual bool UpsertProtagonistWorldManifestationState(
+        const FOGProtagonistWorldManifestationStateRecord&, FString&) override;
 
     bool EnsureMigrationTable(FString&);
     bool ApplyMigrations(FString&);
