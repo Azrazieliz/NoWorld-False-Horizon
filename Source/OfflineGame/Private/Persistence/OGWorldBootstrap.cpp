@@ -396,9 +396,24 @@ bool WriteMigrationReport(
 bool RestoreAuthoritativeDatabase(
     const FString& DatabasePath,
     const FString& RecoveryPath,
+    int32 ExpectedSchemaVersion,
     FString& OutError)
 {
-    return CopyDatabaseWithoutMigrating(RecoveryPath, DatabasePath, true, OutError);
+    if (!CopyDatabaseWithoutMigrating(RecoveryPath, DatabasePath, true, OutError))
+        return false;
+
+    // The fallback intentionally predates current application validators.
+    // Prove the old ledger is back without opening or migrating it again.
+    int32 RestoredSchemaVersion = INDEX_NONE;
+    if (!ReadSchemaVersionWithoutMutation(DatabasePath, RestoredSchemaVersion, OutError))
+        return false;
+    if (RestoredSchemaVersion != ExpectedSchemaVersion)
+    {
+        OutError = FString::Printf(TEXT("Restored migration fallback schema %d does not match preserved schema %d."),
+            RestoredSchemaVersion, ExpectedSchemaVersion);
+        return false;
+    }
+    return CheckpointSourceWithoutMigration(DatabasePath, OutError);
 }
 }
 
@@ -698,16 +713,17 @@ bool FOGWorldBootstrap::PrepareWorld(
             OutResult.TargetSchemaVersion)
     {
         FString RestoreError;
-        RestoreAuthoritativeDatabase(
+        const bool bRestored = RestoreAuthoritativeDatabase(
             AbsoluteDatabasePath,
             OutResult.RecoveryDatabasePath,
+            OutResult.SourceSchemaVersion,
             RestoreError);
 
         OutResult.bMigrationPerformed = false;
         OutError = FString::Printf(
             TEXT("Promoted database failed schema verification. %s Restore: %s"),
             *PromotedInspectError,
-            RestoreError.IsEmpty()
+            bRestored
                 ? TEXT("completed")
                 : *RestoreError);
         WriteMigrationReport(
@@ -740,16 +756,17 @@ bool FOGWorldBootstrap::PrepareWorld(
         if (!bValidated)
         {
             FString RestoreError;
-            RestoreAuthoritativeDatabase(
+            const bool bRestored = RestoreAuthoritativeDatabase(
                 AbsoluteDatabasePath,
                 OutResult.RecoveryDatabasePath,
+                OutResult.SourceSchemaVersion,
                 RestoreError);
 
             OutResult.bMigrationPerformed = false;
             OutError = FString::Printf(
                 TEXT("Promoted database failed final validation: %s Restore: %s"),
                 *ValidationError,
-                RestoreError.IsEmpty()
+                bRestored
                     ? TEXT("completed")
                     : *RestoreError);
             WriteMigrationReport(

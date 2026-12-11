@@ -175,9 +175,10 @@ FText UOGObjectOfferDefinitionReceiver::GetWorldInteractionFeedback() const
 }
 
 bool UOGObjectOfferDefinitionReceiver::ReadActiveWorldOfferLease(
-    const FOGEntityId& Counterparty, FGuid& OutLease) const
+    const FOGEntityId& Counterparty, FGuid& OutLease, FOGEntityId* OutResidentSite) const
 {
     OutLease.Invalidate();
+    if (OutResidentSite) *OutResidentSite = FOGEntityId();
     const AActor* Source = GetOwner();
     if (!IsInGameThread() || !IsRegistered() || !IsValid(Source) || Source->IsActorBeingDestroyed() || Source->IsHidden() ||
         !bOffersPublished || !ActiveWorldOfferLease.IsValid() || !IsValid(Prepared.Get()) ||
@@ -190,8 +191,10 @@ bool UOGObjectOfferDefinitionReceiver::ReadActiveWorldOfferLease(
     {
         FOGWorldPresenceRecord Resident;
         FString Error;
-        if (!Body->TryReadResidentNpcPresence(Resident,Error) || Resident.EntityId != Counterparty)
+        if (!Body->TryReadResidentNpcPresence(Resident,Error) || Resident.EntityId != Counterparty ||
+            !Resident.LocationId.IsValid())
             return false;
+        if (OutResidentSite) *OutResidentSite = Resident.LocationId;
     }
     OutLease = ActiveWorldOfferLease;
     return true;

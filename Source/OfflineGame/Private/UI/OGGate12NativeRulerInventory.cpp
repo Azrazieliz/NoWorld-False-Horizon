@@ -468,6 +468,7 @@ void UOGGate12NativeRulerWidget::ClearObjectActionCounterparty()
     ObjectActionCounterpartyId=FOGEntityId();
     WorldObjectOfferReceiver.Reset();
     WorldObjectOfferLease.Invalidate();
+    WorldObjectOfferResidentSite=FOGEntityId();
 }
 
 bool UOGGate12NativeRulerWidget::HasCurrentWorldObjectOffer(const FOGContentId& ActionId) const
@@ -475,9 +476,10 @@ bool UOGGate12NativeRulerWidget::HasCurrentWorldObjectOffer(const FOGContentId& 
     if (!WorldObjectOfferLease.IsValid()) return !ObjectActionCounterpartyId.IsValid();
     const auto* Receiver=WorldObjectOfferReceiver.Get();
     FGuid CurrentLease;
+    FOGEntityId CurrentResidentSite;
     return Receiver && Receiver->GetWorld() == GetWorld() &&
-        Receiver->ReadActiveWorldOfferLease(ObjectActionCounterpartyId, CurrentLease) &&
-        CurrentLease == WorldObjectOfferLease &&
+        Receiver->ReadActiveWorldOfferLease(ObjectActionCounterpartyId, CurrentLease, &CurrentResidentSite) &&
+        CurrentLease == WorldObjectOfferLease && CurrentResidentSite == WorldObjectOfferResidentSite &&
         (!ActionId.IsValid() || Receiver->HasActiveWorldOfferAction(ObjectActionCounterpartyId,WorldObjectOfferLease,ActionId));
 }
 
@@ -485,7 +487,7 @@ bool UOGGate12NativeRulerWidget::HasCurrentWorldOfferQuote(const FOGObjectAction
 {
     if (!ObjectActionCounterpartyId.IsValid()) return !Review.Context.CounterpartyId.IsValid();
     const auto* Receiver=WorldObjectOfferReceiver.Get();
-    return Receiver && Receiver->GetWorld()==GetWorld() && Review.Context.CounterpartyId==ObjectActionCounterpartyId &&
+    return Receiver && HasCurrentWorldObjectOffer(Review.ActionId) && Review.Context.CounterpartyId==ObjectActionCounterpartyId &&
         Receiver->MatchesActiveWorldOfferQuote(ObjectActionCounterpartyId,WorldObjectOfferLease,Review.ActionId,Review.OfferStateJson);
 }
 
@@ -497,8 +499,9 @@ bool UOGGate12NativeRulerWidget::OpenWorldObjectActions(const FOGEntityId& Count
     if (!Session || !Counterparty.IsValid()) { Error=TEXT("This counterparty is unavailable."); return false; }
     const TWeakObjectPtr<UOGObjectOfferDefinitionReceiver> PhysicalReceiver(Receiver);
     FGuid SourceLease;
+    FOGEntityId AdmittedResidentSite;
     if (!Receiver || Receiver->GetWorld()!=GetWorld() ||
-        !Receiver->ReadActiveWorldOfferLease(Counterparty, SourceLease))
+        !Receiver->ReadActiveWorldOfferLease(Counterparty, SourceLease, &AdmittedResidentSite))
     { Error=TEXT("This physical World offer is unavailable."); return false; }
     TArray<FOGObjectActionPreview> Actions;
     if (!Session->ReadOwnedObjectActions(FOGEntityId(),Counterparty,Actions,Error)) return false;
@@ -512,6 +515,9 @@ bool UOGGate12NativeRulerWidget::OpenWorldObjectActions(const FOGEntityId& Count
     ObjectActionCounterpartyId=Counterparty;
     WorldObjectOfferReceiver=PhysicalReceiver;
     WorldObjectOfferLease=SourceLease;
+    // The local offer cannot silently migrate with a resident after the
+    // player authorizes this site. Static stations keep an empty site token.
+    WorldObjectOfferResidentSite=AdmittedResidentSite;
     if (!HasCurrentWorldObjectOffer())
     { ResetInventoryUi(); Error=TEXT("The World offer was withdrawn while opening its review."); return false; }
     BuildCurrentPage();

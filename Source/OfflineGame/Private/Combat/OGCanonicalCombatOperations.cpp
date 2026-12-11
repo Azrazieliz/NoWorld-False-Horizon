@@ -262,11 +262,13 @@ bool FOGCanonicalCombatOperations::Execute(IOGWorldStore& Store,const FOGEntityI
         FString Before; int32 BeforeSeverity=0;
         if (!ReadInjury(TargetState,Before,BeforeSeverity,Error)) return false;
         FOGFoundationCharacterContext Context; Context.EntityId=Target.UnitEntityId;
-        if (!FOGFoundationCharacterRuntime(Store).SetInjury(Context,Op.CanonicalState,Op.CanonicalMagnitudeBps,EventId,Tick,Error)) return false;
+        if (!FOGFoundationCharacterRuntime(Store).SetInjury(Context,Op.CanonicalState,Op.CanonicalMagnitudeBps,EventId,Tick,Error,true)) return false;
         TSharedPtr<FJsonObject> AfterState; FString After; int32 AfterSeverity=0;
         if (!ReadParticipant(Store,Target,AfterState,Error) || !ReadInjury(AfterState,After,AfterSeverity,Error)) return false;
         if (FName(*After)!=Op.CanonicalState || AfterSeverity!=Op.CanonicalMagnitudeBps)
         { Error=TEXT("Canonical injury mutation did not produce its declared consequence."); return false; }
+        Changed=FName(*Before)!=FName(*After) || BeforeSeverity!=AfterSeverity;
+        Payload->SetStringField(TEXT("injury_outcome"),Changed?TEXT("injury_changed"):TEXT("injury_unchanged"));
         Payload->SetStringField(TEXT("injury_state_before"),Before);
         Payload->SetStringField(TEXT("injury_state_after"),After);
         Payload->SetNumberField(TEXT("injury_severity_before_bps"),BeforeSeverity);

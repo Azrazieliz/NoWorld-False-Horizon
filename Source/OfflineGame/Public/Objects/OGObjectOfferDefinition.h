@@ -67,7 +67,8 @@ public:
     static UOGObjectOfferDefinitionReceiver* FindWorldInteraction(AActor* Target, const AOGWorldPrototypeCharacter* Interactor);
     FText GetWorldInteractionPrompt() const;
     FText GetWorldInteractionFeedback() const;
-    bool ReadActiveWorldOfferLease(const FOGEntityId& Counterparty, FGuid& OutLease) const;
+    bool ReadActiveWorldOfferLease(const FOGEntityId& Counterparty, FGuid& OutLease,
+        FOGEntityId* OutResidentSite = nullptr) const;
     bool HasActiveWorldOfferAction(const FOGEntityId& Counterparty, const FGuid& ExpectedLease,
         const FOGContentId& ActionId) const;
     bool MatchesActiveWorldOfferQuote(const FOGEntityId& Counterparty, const FGuid& ExpectedLease,

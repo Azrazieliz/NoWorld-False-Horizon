@@ -7,6 +7,7 @@
 #include "OGPackagedWorldSubsystem.generated.h"
 
 class APawn;
+class ULevel;
 class ULevelStreamingDynamic;
 class UOGGameCoreSubsystem;
 
@@ -24,6 +25,8 @@ public:
     bool PrepareForRuler(const FOGEntityId& Ruler,bool& bHandled,FString& Error);
     bool HasAdmittedRegion(const UWorld* World) const;
     bool IsRegionReady(const UWorld* World) const;
+    /** Generic providers must not independently authorize our managed level, even during retirement. */
+    bool TracksStreamedLevel(const ULevel* Level) const;
     /** Physical source must be in the admitted instance at its actual canonical
      * Location or explicitly contained within that Location. */
     bool OwnsReadyActor(const AActor* Actor, const FOGEntityId& ExpectedLocation) const;

@@ -579,7 +579,7 @@ bool FOGFoundationCharacterRuntime::SetPresentation(const FOGFoundationCharacter
     return true;
 }
 bool FOGFoundationCharacterRuntime::SetInjury(const FOGFoundationCharacterContext& C,
-    FName Injury, int32 Severity, const FOGEntityId& Event, int64 Tick, FString& Error)
+    FName Injury, int32 Severity, const FOGEntityId& Event, int64 Tick, FString& Error,bool bOnlyOnStateChange)
 {
     FOGFoundationCharacterContext R;
     if (!Resolve(C, R, Tick, Error, true)) return false;
@@ -613,6 +613,20 @@ bool FOGFoundationCharacterRuntime::SetInjury(const FOGFoundationCharacterContex
                 LexToString(PriorTick) != ExactTick || PriorTick > Tick)
             { Error = TEXT("Injury changes may not precede retained injury history or rely on an invalid tick."); return false; }
         }
+    if (bOnlyOnStateChange)
+    {
+        FString PreviousState; double PreviousSeverity=0;
+        if (State->TryGetStringField(TEXT("injury_state"),PreviousState) &&
+            State->HasTypedField<EJson::Number>(TEXT("injury_severity_bps")) &&
+            State->TryGetNumberField(TEXT("injury_severity_bps"),PreviousSeverity) &&
+            FName(*PreviousState)==Injury && PreviousSeverity==Severity)
+        {
+            // Validate chronology above even for an idempotent combat
+            // operation; its outer writer still retains the actual attempt.
+            Committed=Store.CommitTransaction(Error);
+            return Committed;
+        }
+    }
     State->SetStringField(TEXT("injury_state"), Injury.ToString());
     State->SetNumberField(TEXT("injury_severity_bps"), Severity);
     AddHistory(State, Severity == 0 ? TEXT("injury_restored") : TEXT("injured"), Event, Tick);

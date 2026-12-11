@@ -6,13 +6,26 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 
+namespace
+{
+const UOGPackagedWorldSubsystem* ManagedWorldPackages(const UWorld* World)
+{
+    const auto* GI=World?World->GetGameInstance():nullptr;
+    return GI?GI->GetSubsystem<UOGPackagedWorldSubsystem>():nullptr;
+}
+bool IsManagedWorldActor(const UOGPackagedWorldSubsystem* Packages,const AActor* Actor)
+{
+    return Packages && Actor && Packages->TracksStreamedLevel(Actor->GetLevel());
+}
+}
+
 bool FOGWorldEntryReadiness::HasAdmittedSource(UWorld* World)
 {
     if (!World) return false;
-    if (auto* GI=World->GetGameInstance())
-        if (auto* Packages=GI->GetSubsystem<UOGPackagedWorldSubsystem>(); Packages && Packages->HasAdmittedRegion(World)) return true;
+    const auto* Packages=ManagedWorldPackages(World);
+    if (Packages && Packages->HasAdmittedRegion(World)) return true;
     for (TActorIterator<AActor> It(World); It; ++It)
-        if (IsValid(*It))
+        if (IsValid(*It) && !IsManagedWorldActor(Packages,*It))
             if (const auto* Provider = Cast<IOGWorldEntryProvider>(*It))
                 if (Provider->HasAdmittedWorldContent()) return true;
     return false;
@@ -21,11 +34,10 @@ bool FOGWorldEntryReadiness::HasAdmittedSource(UWorld* World)
 bool FOGWorldEntryReadiness::HasReadySource(UWorld* World)
 {
     if (!World) return false;
-    if (auto* GI=World->GetGameInstance())
-        if (auto* Packages=GI->GetSubsystem<UOGPackagedWorldSubsystem>(); Packages && Packages->HasAdmittedRegion(World))
-            return Packages->IsRegionReady(World);
+    const auto* Packages=ManagedWorldPackages(World);
+    if (Packages && Packages->HasAdmittedRegion(World)) return Packages->IsRegionReady(World);
     for (TActorIterator<AActor> It(World); It; ++It)
-        if (IsValid(*It))
+        if (IsValid(*It) && !IsManagedWorldActor(Packages,*It))
             if (const auto* Provider = Cast<IOGWorldEntryProvider>(*It))
                 if (Provider->HasAdmittedWorldContent() &&
                     Provider->IsWorldContentReadyForEntry()) return true;
@@ -49,11 +61,14 @@ bool FOGWorldEntryReadiness::CanEnter(UWorld* World)
 AActor* FOGWorldEntryReadiness::FindEnvironment(UWorld* World,const FVector& Position,bool bAllowRecoveryFallback)
 {
     if (!World) return nullptr;
+    const auto* Packages=ManagedWorldPackages(World);
+    const bool bManagedReady=Packages && Packages->IsRegionReady(World);
     AActor* Matching=nullptr; AActor* Fallback=nullptr; bool bAmbiguous=false,bFallbackAmbiguous=false;
     for (TActorIterator<AActor> It(World);It;++It)
         if (IsValid(*It))
             if (const auto* Environment=Cast<IOGWorldEnvironmentProvider>(*It))
             {
+                if (IsManagedWorldActor(Packages,*It) && !bManagedReady) continue;
                 if (const auto* Entry=Cast<IOGWorldEntryProvider>(*It); Entry && !Entry->HasAdmittedWorldContent()) continue;
                 if (Environment->CoversWorldPosition(Position))
                 { bAmbiguous |= Matching!=nullptr; Matching=*It; }

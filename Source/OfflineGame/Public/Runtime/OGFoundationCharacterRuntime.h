@@ -172,7 +172,7 @@ public:
     bool SetPresentation(const FOGFoundationCharacterContext&,
         FOGManifestationPresentationStateRecord, int64, FString&);
     bool SetInjury(const FOGFoundationCharacterContext&, FName, int32,
-        const FOGEntityId&, int64, FString&);
+        const FOGEntityId&, int64, FString&,bool bOnlyOnStateChange=false);
     bool RestoreInjury(const FOGFoundationCharacterContext&, const FOGEntityId&, int64, FString&);
     bool CraftKnown(const FOGFoundationCharacterContext&, const FOGFoundationKnownRecipe&,
         int64, FOGEntityId&, FString&);

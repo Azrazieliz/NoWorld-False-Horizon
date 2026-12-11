@@ -32,11 +32,21 @@ void UOGPackagedWorldSubsystem::OnCanonicalRuntimeReleasing()
 }
 bool UOGPackagedWorldSubsystem::HasAdmittedRegion(const UWorld* World) const
 {
-    return !bReleasing && !bRegionReleasePending && World && StreamingWorld.Get()==World && IsValid(StreamingLevel) && Lease.IsValid();
+    if (!IsInGameThread()) return false;
+    const bool bAdmittedStream=!bReleasing && !bRegionReleasePending && World &&
+        StreamingWorld.Get()==World && IsValid(StreamingLevel) && Lease.IsValid() && LevelPath.IsValid();
+    if (!bAdmittedStream) return false;
+    auto* Host=Core.IsValid()?Core->GetOptionalPackageHost():nullptr;
+    FString Error;
+    return Host && Host->ValidateAssetAccess(Lease,LevelPath,Error);
 }
 bool UOGPackagedWorldSubsystem::IsRegionReady(const UWorld* World) const
 {
     return HasAdmittedRegion(World) && StreamingLevel->IsLevelLoaded() && StreamingLevel->IsLevelVisible();
+}
+bool UOGPackagedWorldSubsystem::TracksStreamedLevel(const ULevel* Level) const
+{
+    return Level && IsValid(StreamingLevel) && StreamingLevel->GetLoadedLevel()==Level;
 }
 bool UOGPackagedWorldSubsystem::OwnsReadyActor(const AActor* Actor, const FOGEntityId& ExpectedLocation) const
 {
