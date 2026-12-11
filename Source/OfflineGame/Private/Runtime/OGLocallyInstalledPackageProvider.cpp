@@ -122,11 +122,11 @@ bool ReadReceipt(const FString& Root, const FOGContentPackageRecord& Package,
     FString Id, Hash, Manifest, Path, ManagedRoot;
     double Version = 0., ReceiptVersion = 0., Order = -1.;
     if (!Receipt->TryGetNumberField(TEXT("receipt_version"), ReceiptVersion) || ReceiptVersion != 1 ||
-        !Receipt->TryGetStringField(TEXT("package_id"), Id) || Id != Package.PackageId.ToString() ||
+        !Receipt->TryGetStringField(TEXT("package_id"), Id) || !Id.Equals(Package.PackageId.ToString(),ESearchCase::CaseSensitive) ||
         !Receipt->TryGetNumberField(TEXT("version"), Version) || Version != Package.Version ||
         !Receipt->TryGetStringField(TEXT("sha256"), Hash) || !IsSha256(Hash) ||
-        Package.ContentHash != TEXT("sha256:") + Hash ||
-        !Receipt->TryGetStringField(TEXT("manifest"), Manifest) || Manifest != Package.ManifestJson ||
+        !Package.ContentHash.Equals(TEXT("sha256:")+Hash,ESearchCase::CaseSensitive) ||
+        !Receipt->TryGetStringField(TEXT("manifest"), Manifest) || !Manifest.Equals(Package.ManifestJson,ESearchCase::CaseSensitive) ||
         !Receipt->TryGetStringField(TEXT("path"), Path) ||
         !Receipt->TryGetStringField(TEXT("managed_root"), ManagedRoot) ||
         !Receipt->TryGetNumberField(TEXT("mount_order"), Order) ||
@@ -238,8 +238,8 @@ bool ReadRetainedRevisionCandidates(const FString& Root,const FOGContentPackageR
     { if (Error.IsEmpty()) Error=TEXT("Retained native revision receipt is unavailable."); return false; }
     // A prior DB path is only a preference. Resolve/ReadReceipt must still
     // authenticate it against the native receipt before it can be used.
-    if (Previous && Previous->Version==Package.Version && Previous->ContentHash==Package.ContentHash &&
-        Previous->ManifestJson==Package.ManifestJson)
+    if (Previous && Previous->Version==Package.Version && Previous->ContentHash.Equals(Package.ContentHash,ESearchCase::CaseSensitive) &&
+        Previous->ManifestJson.Equals(Package.ManifestJson,ESearchCase::CaseSensitive))
         Candidates.Add(Previous->InstallUri);
     FString Candidate;
     if (Stored->TryGetStringField(TEXT("path"),Candidate)) Candidates.AddUnique(Candidate);
@@ -341,7 +341,7 @@ bool VerifyTrustedDependencies(IOGWorldStore& Store,const FOGContentPackageRecor
         { Error=TEXT("Exact dependency revision is unavailable: ")+Pin.Id.ToString(); return false; }
         if (!Pin.ExactContentHash.IsEmpty() &&
             (Dependency.InstallUri.IsEmpty() || Dependency.InstallUri.StartsWith(TEXT("embedded:"),ESearchCase::CaseSensitive) ||
-             Dependency.ContentHash!=Pin.ExactContentHash))
+             !Dependency.ContentHash.Equals(Pin.ExactContentHash,ESearchCase::CaseSensitive)))
         { Error=TEXT("Exact external dependency artifact is unavailable: ")+Pin.Id.ToString(); return false; }
         // Acquire verifies the actual native receipt and bytes of every
         // external dependency in this same closure before mounting anything.
@@ -673,7 +673,7 @@ bool FOGLocallyInstalledPackageProvider::Verify(const FOGContentPackageRecord& P
     FOGOptionalPackageContainer& Container, FString& Error)
 {
     FOGOptionalPackageContainer Resolved;
-    if (!Resolve(Package, Resolved, Error) || Resolved.VerificationIdentity != Container.VerificationIdentity ||
+    if (!Resolve(Package, Resolved, Error) || !Resolved.VerificationIdentity.Equals(Container.VerificationIdentity,ESearchCase::CaseSensitive) ||
         !FPaths::IsSamePath(Resolved.Filename, Container.Filename) ||
         Resolved.Format!=Container.Format || Resolved.MountOrder!=Container.MountOrder)
     { if (Error.IsEmpty()) Error = TEXT("Installation provenance changed during optional acquisition."); return false; }
@@ -773,8 +773,8 @@ bool FOGLocallyInstalledPackageProvider::ResolveVerifiedInstalledFile(IOGWorldSt
     if (!Store.TryReadContentPackageRecord(Package.PackageId,bFound,Current,Error)) return false;
     if (!bFound || !Current.bInstalled || !Current.bValidated ||
         Current.DownloadState!=FName(TEXT("installed")) || Current.Version!=Package.Version ||
-        Current.ContentHash!=Package.ContentHash || Current.ManifestJson!=Package.ManifestJson ||
-        Current.InstallUri!=Package.InstallUri)
+        !Current.ContentHash.Equals(Package.ContentHash,ESearchCase::CaseSensitive) || !Current.ManifestJson.Equals(Package.ManifestJson,ESearchCase::CaseSensitive) ||
+        !Current.InstallUri.Equals(Package.InstallUri,ESearchCase::CaseSensitive))
     { Error=TEXT("Verified package file management requires the current canonical installation."); return false; }
     FOGOptionalPackageContainer Container;
     if (!VerifyTrustedDependencies(Store,Package,Error) ||
@@ -1262,7 +1262,7 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     { Files.DeleteDirectory(*PayloadDirectory,false,true); return false; }
     if (Files.FileExists(*ReceiptFilename)!=bRepairExistingReceipt ||
         (bRepairExistingReceipt && (!FFileHelper::LoadFileToString(CurrentReceiptJson,*ReceiptFilename) ||
-            CurrentReceiptJson!=OriginalReceiptJson)))
+            !CurrentReceiptJson.Equals(OriginalReceiptJson,ESearchCase::CaseSensitive))))
     { Files.DeleteDirectory(*PayloadDirectory,false,true); Error=TEXT("Native receipt changed during installation; retain the existing revision."); return false; }
     const FString StableReceiptJson=SerializeReceipt(Receipt);
     if (bRepairExistingReceipt)

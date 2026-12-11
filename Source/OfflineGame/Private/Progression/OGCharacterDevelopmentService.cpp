@@ -192,7 +192,7 @@ FString Digest(const FString& Text)
 // genuine Manifestations share available inputs; equipped instances stay put.
 bool PreviewItemCosts(IOGWorldStore& Store, const FOGEntityId& RulerId,
     const TArray<FOGDevelopmentItemCost>& Costs, FOGCharacterDevelopmentPreview& Out,
-    FString& Token, FString& Error)
+    FString& Token, FString& Error, TOptional<int64> AsOfWorldTick)
 {
     if (Costs.IsEmpty()) return true;
     TArray<FOGEntityId> Owners = {RulerId};
@@ -240,6 +240,12 @@ bool PreviewItemCosts(IOGWorldStore& Store, const FOGEntityId& RulerId,
         {
             if (Item.DefinitionId != Cost.ObjectId || Item.CurrentRankId != Cost.RankId ||
                 Item.QualityId != Cost.QualityId) continue;
+            if (AsOfWorldTick.IsSet())
+            {
+                bool bAvailable=false;
+                if (!FOGPhysicalItemStack::ReadAvailableAt(Item,AsOfWorldTick.GetValue(),bAvailable,Error)) return false;
+                if (!bAvailable) continue;
+            }
             bool Equipped=false;
             FOGEquipmentBindingRecord Binding;
             if (!Store.TryReadEquipmentBindingByItem(Item.ItemId,Equipped,Binding,Error)) return false;
@@ -451,7 +457,7 @@ bool RequireCanonicalDevelopmentBody(IOGWorldStore& Store, const FOGEntityId& Ma
 
 bool FOGCharacterDevelopmentService::Preview(const FOGEntityId& RulerId,
     const FOGEntityId& ManifestationId, const FOGCharacterDevelopmentDefinition& D,
-    FOGCharacterDevelopmentPreview& Out, FString& Error) const
+    FOGCharacterDevelopmentPreview& Out, FString& Error, TOptional<int64> AsOfWorldTick) const
 {
     Out = FOGCharacterDevelopmentPreview();
     Error.Reset();
@@ -577,14 +583,14 @@ bool FOGCharacterDevelopmentService::Preview(const FOGEntityId& RulerId,
     FingerprintPart(TokenInput, OwnerState);
     FingerprintPart(TokenInput, LexToString(OwnerRevision));
     if (!PreviewProgressionRequirements(Store,M,D,Out,TokenInput,Error) ||
-        !PreviewItemCosts(Store,RulerId,D.ItemCosts,Out,TokenInput,Error)) return false;
+        !PreviewItemCosts(Store,RulerId,D.ItemCosts,Out,TokenInput,Error,AsOfWorldTick)) return false;
     for (const auto& Cost : D.Costs)
     {
         FOGDevelopmentCostPreview P;
         P.Cost = Cost;
         if (!Cost.ResourceId.IsValid() || Cost.Amount <= 0)
         { Error = TEXT("Development contains an invalid resource cost."); return false; }
-        if (!Store.TryReadResourceBalance(RulerId, Cost.ResourceId, Found, P.Balance, Error)) return false;
+        if (!Store.TryReadResourceBalance(RulerId, Cost.ResourceId, Found, P.Balance, Error, AsOfWorldTick)) return false;
         if (!Found) P.Balance = 0;
         if (P.Balance < Cost.Amount) Out.MissingRequirements.Add(FString::Printf(TEXT("%s: need %lld, have %lld"),
             Cost.DisplayName.IsEmpty() ? *Cost.ResourceId.ToString() : *Cost.DisplayName, Cost.Amount, P.Balance));
@@ -689,7 +695,7 @@ bool FOGCharacterDevelopmentService::Apply(const FOGEntityId& RulerId,
         return true;
     }
     FOGCharacterDevelopmentPreview Quote;
-    if (!Preview(RulerId, ManifestationId, D, Quote, Error)) return Fail();
+    if (!Preview(RulerId, ManifestationId, D, Quote, Error, Tick)) return Fail();
     if (!Quote.bCanApply || Quote.ConfirmationToken != Token)
     { Error = Quote.bCanApply ? TEXT("Character, costs or content changed. Review the upgrade again.") : FString::Join(Quote.MissingRequirements, TEXT("\n")); return Fail(); }
     if (Tick < Quote.EarliestWorldTick)
@@ -704,11 +710,16 @@ bool FOGCharacterDevelopmentService::Apply(const FOGEntityId& RulerId,
         for (const auto& Selected : Cost.SelectedInstances)
         {
             auto Item = Selected;
+            bool bAvailable=false;
+            if (!FOGPhysicalItemStack::ReadAvailableAt(Item,Tick,bAvailable,Error)) return Fail();
+            if (!bAvailable)
+            { Error=TEXT("Development cannot consume an item from after the reviewed World tick."); return Fail(); }
             FOGContainerContentRecord Placement;
             if (!FOGPhysicalItemStack::Read(Store,Item,Placement,Error)) return Fail();
             TSharedPtr<FJsonObject> History;
             if (!ReadState(Item.HistoryStateJson, History, Error)) return Fail();
             History->SetStringField(TEXT("consumed_by_development_event"), RequestId.ToString());
+            History->SetStringField(FOGPhysicalItemStack::MutationTickField,LexToString(Tick));
             Item.HistoryStateJson = WriteState(History.ToSharedRef());
             Item.OwnerEntityId = FOGEntityId();
             if (!Store.DeleteContainerContentsForItem(Item.ItemId, Error) ||

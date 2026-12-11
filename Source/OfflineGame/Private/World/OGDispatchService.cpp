@@ -450,6 +450,13 @@ bool FOGDispatchService::ResolveDispatchWithAuthority(const FOGEntityId& Dispatc
         return false;
     }
 
+    if (OutDispatch.bHasDelayUntilWorldTick &&
+        OutDispatch.DelayUntilWorldTick != OutDispatch.ResolveWorldTick)
+    {
+        OutError = TEXT("Dispatch delay and resolution deadline disagree; no consequences were applied.");
+        return false;
+    }
+
     if (CurrentWorldTick <
         OutDispatch.ResolveWorldTick)
     {

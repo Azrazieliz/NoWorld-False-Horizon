@@ -190,7 +190,7 @@ bool UOGGate12RulerSessionSubsystem::ReadOwnedDevelopmentOptions(
 
         FOGCharacterDevelopmentPreview Preview;
         if (!Development.Preview(BoundRulerId, ManifestationId,
-                Definition, Preview, OutError))
+                Definition, Preview, OutError, Core->GetCanonicalWorldTick()))
             return false;
         if (bBattleRunning)
         {

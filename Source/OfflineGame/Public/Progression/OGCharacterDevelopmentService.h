@@ -168,7 +168,7 @@ public:
 
     bool Preview(const FOGEntityId& RulerId, const FOGEntityId& ManifestationId,
         const FOGCharacterDevelopmentDefinition& Definition,
-        FOGCharacterDevelopmentPreview& Out, FString& Error) const;
+        FOGCharacterDevelopmentPreview& Out, FString& Error, TOptional<int64> AsOfWorldTick = {}) const;
     bool Apply(const FOGEntityId& RulerId, const FOGEntityId& ManifestationId,
         const FOGCharacterDevelopmentDefinition& Definition,
         const FString& ConfirmationToken, const FOGEntityId& RequestId,

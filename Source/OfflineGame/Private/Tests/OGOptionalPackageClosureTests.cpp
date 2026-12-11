@@ -454,6 +454,9 @@ bool FOGOptionalNativeReceiptTest::RunTest(const FString&)
     TestFalse(TEXT("Imported version cannot alter provenance"), Callbacks.ResolveContainer(Forged, Container, F.Error));
     Forged = Record; Forged.ManifestJson = TEXT("{\"purpose\":\"imported\"}");
     TestFalse(TEXT("Imported manifest must match native content expectation"), Callbacks.ResolveContainer(Forged, Container, F.Error));
+    Forged=Record; Forged.ManifestJson=TEXT("{\"purpose\":\"NATIVE-receipt-fixture\"}");
+    TestFalse(TEXT("A case-only change to authored metadata never borrows exact receipt authority"),
+        Callbacks.ResolveContainer(Forged,Container,F.Error));
     Forged = Record; Forged.InstallUri = Source;
     TestFalse(TEXT("Imported local path cannot redirect approved bytes"), Callbacks.ResolveContainer(Forged, Container, F.Error));
     TestFalse(TEXT("Imported local path cannot authorize export or relocation"),Provider.ResolveVerifiedInstalledFile(F.Store,Forged,ManagedPath,F.Error));

@@ -123,8 +123,8 @@ bool FOGSQLiteWorldStore::UpsertDispatch(
         Dispatch.RiskToleranceBps < 0 ||
         Dispatch.RiskToleranceBps > 10000 ||
         (Dispatch.bHasDelayUntilWorldTick &&
-         Dispatch.DelayUntilWorldTick <
-             Dispatch.StartWorldTick))
+         (Dispatch.Status != EOGDispatchStatus::Active ||
+          Dispatch.DelayUntilWorldTick != Dispatch.ResolveWorldTick)))
     {
         OutError =
             TEXT("Dispatch record is invalid.");
@@ -574,6 +574,14 @@ bool FOGSQLiteWorldStore::TryReadDispatch(
                 Statement,
                 10) != SQLITE_NULL)
         {
+            if (!OGSQLiteExactInteger::InRange(Statement, 10, 0, MAX_int64))
+            {
+                sqlite3_finalize(Statement);
+                OutDispatch = FOGDispatchRecord();
+                bOutFound = false;
+                OutError = TEXT("Persisted Dispatch delay tick is not an exact World tick.");
+                return false;
+            }
             OutDispatch.bHasDelayUntilWorldTick =
                 true;
             OutDispatch.DelayUntilWorldTick =
