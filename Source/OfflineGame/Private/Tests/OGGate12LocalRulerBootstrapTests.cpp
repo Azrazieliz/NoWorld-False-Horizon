@@ -122,6 +122,17 @@ bool FOGOwnedWorldDeploymentAuthorityTest::RunTest(const FString&)
     TestTrue(TEXT("Acquire and save the exact choice once it actually exists"),
         FOGGate12LocalRulerBootstrap::SaveWorldSelection(Store, Ruler, Copy.ManifestationId, Copy.IdentityId, 10, Error));
     TestTrue(TEXT("No new blanket anchor gate on a valid legacy-owned copy"), Available(10));
+    // Emulate retained/imported data where generic entity kind and ownership
+    // row diverged. The historical typed row persists, but cannot admit a body.
+    if (!Store.UpsertEntity(Copy.ManifestationId, TEXT("character"), 10, TEXT("{}"), Error))
+    { AddError(Error); return false; }
+    TestFalse(TEXT("Live ownership row cannot authorize a different canonical entity kind"), Available(10));
+    TestFalse(TEXT("Rejected projection exposes no Manifestation"), Out.ManifestationId.IsValid());
+    TestFalse(TEXT("World selection cannot save a mismatched physical entity"),
+        FOGGate12LocalRulerBootstrap::SaveWorldSelection(Store, Ruler, Copy.ManifestationId, Copy.IdentityId, 10, Error));
+    if (!Store.UpsertEntity(Copy.ManifestationId, TEXT("character_manifestation"), 10, TEXT("{}"), Error))
+    { AddError(Error); return false; }
+    TestTrue(TEXT("The exact restored canonical kind can deploy"), Available(10));
     FOGDispatchRecord Order;
     Order.DispatchId = FOGEntityId::NewId(); Order.OwnerEntityId = Ruler;
     Order.Status = EOGDispatchStatus::Active; Order.StartWorldTick = 11; Order.ResolveWorldTick = 20;

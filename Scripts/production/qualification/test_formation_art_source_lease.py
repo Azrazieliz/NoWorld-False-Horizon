@@ -12,8 +12,10 @@ class FormationArtSourceLeaseTests(unittest.TestCase):
             "::BuildTurnFormationEditor(", 1)
         self.assertLess(release.index("SetBrush(FSlateBrush())"), release.index("TurnFormationArtworkLeases.Reset()"))
         self.assertIn("ReleaseTurnFormationArtwork();", release)
-        self.assertIn("&Published->Entries[0]!=&Entry", edit)
-        self.assertLess(edit.index("Lease->ValidateAsset(TexturePath"), edit.index("Artwork.LoadSynchronous()"))
+        helper = (UI / "OGGate12CharacterVisualCatalog.cpp").read_text().split("::LoadExactArtwork(", 1)[1]
+        self.assertIn("::LoadExactArtwork(", edit)
+        self.assertIn("&Published->Entries[0]!=&Entry", helper)
+        self.assertLess(helper.index("Lease->ValidateAsset(TexturePath"), helper.index("Artwork.LoadSynchronous()"))
         self.assertIn("TurnFormationArtworkLeases.Add(MoveTemp(Lease))", edit)
         widget = (UI / "OGGate12NativeRulerWidget.cpp").read_text().split("::BuildCurrentPage(", 1)[1]
         self.assertLess(widget.index("ReleaseTurnFormationArtwork();"), widget.index("Content->ClearChildren()"))

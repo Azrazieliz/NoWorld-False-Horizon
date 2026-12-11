@@ -600,6 +600,7 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
     }
 
     FOGDispatchRecord Settled;
+    TOptional<EOGLocationKnowledgeLevel> LocationDiscovery;
     const bool bGathering=Order.Type==EOGDispatchType::Gathering;
     const auto Resolver=[&](const FOGDispatchResolutionContext& Context,FOGDispatchResolutionResult& Result,FString& Failure)
     {
@@ -614,7 +615,7 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
                 if (!IsActiveOwned(Store,Order.OwnerEntityId,Participant,Tick,Owned,Failure)) return false;
                 if (!Owned) Unavailable.Add(Participant);
             }
-            return OGDispatchAuthored::Evaluate(Store,Order,Context,Plan.Origin,Current.ScheduleId,Tick,bOffline,Access,Unavailable,Result,Failure);
+            return OGDispatchAuthored::Evaluate(Store,Order,Context,Plan.Origin,Current.ScheduleId,Tick,bOffline,Access,Unavailable,Result,LocationDiscovery,Failure);
         }
         if (Context.MandatoryObjectives.Num()!=1 || !Context.SecondaryObjectives.IsEmpty() || !Context.HardConstraints.IsEmpty() ||
             Context.MandatoryObjectives[0].ObjectiveId!=Plan.Definition ||
@@ -651,10 +652,12 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
     FOGWorldEvent Receipt; Receipt.EventId=Current.ScheduleId; Receipt.EventType=bGathering?ResolvedEvent:AuthoredResolvedEvent;
     Receipt.WorldTick=Tick; Receipt.PrimaryEntity=Order.OwnerEntityId; Receipt.RelatedEntities={Id};
     for (const auto& Participant:Order.ParticipantEntityIds) Receipt.RelatedEntities.AddUnique(Participant);
-    if (bGathering) Receipt.RelatedEntities.AddUnique(Order.TargetEntityId);
+    if (bGathering || LocationDiscovery.IsSet()) Receipt.RelatedEntities.AddUnique(Order.TargetEntityId);
     Receipt.PayloadJson=Settled.ResultJson; Receipt.bChronicleEligible=true;
     FOGEntityId Report;
     if (!Store.AppendWorldEvent(Receipt,Error) ||
+        (LocationDiscovery.IsSet() && !FOGSharedWorldStateService(Store).RecordLocationDiscovery(
+            Order.OwnerEntityId,Order.TargetEntityId,LocationDiscovery.GetValue(),Tick,Error,Receipt.EventId)) ||
         !FOGReportService(Store).CreateReport(Order.OwnerEntityId,Receipt.EventId,TEXT("dispatch"),
             0,Tick,Receipt.PayloadJson,Report,Error) || !Store.CommitTransaction(Error)) return Rollback();
     Outcome=MoveTemp(Settled.ResultJson);

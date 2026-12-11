@@ -33,7 +33,8 @@ class PhysicalStockChronologyTests(unittest.TestCase):
         self.assertIn("Exact != LexToString(Written)", stack)
         take = stack.split("bool FOGPhysicalItemStack::Take(", 1)[1]
         self.assertLess(take.index("ReadAvailableAt(Current, Tick"), take.index("Store.UpsertContainerContent"))
-        self.assertIn('History->SetStringField(TEXT("physical_stack_mutated_world_tick_exact"), LexToString(Tick))', take)
+        self.assertRegex((ROOT.parent / "Public/World/OGPhysicalItemStack.h").read_text(), r'MutationTickField\s*=\s*TEXT\("physical_stack_mutated_world_tick_exact"\)')
+        self.assertIn("History->SetStringField(MutationTickField, LexToString(Tick))", take)
         quote = (ROOT / "Objects/OGObjectActionService.cpp").read_text()
         self.assertIn("FOGPhysicalItemStack::ReadAvailableAt(I,Tick", quote)
         restock = (ROOT / "Objects/OGMerchantRestock.cpp").read_text()

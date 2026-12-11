@@ -406,14 +406,38 @@ public:
             }
             if (Version>=ExactWorldCastContactVersion)
             {
-                // Acceptance installs one cooldown for this exact source/skill,
-                // even at zero. No other cast can overwrite it while held.
+                // Acceptance installs a cooldown for this exact source/skill,
+                // even at zero. An authored interrupt can rearm that skill
+                // after the initial cooldown matures, even while held.
                 const FString CooldownKey=C.Root.SourceUnitId.ToString()+TEXT("|")+C.Root.SkillId.ToString();
                 const int64* ReadyAt=B.WorldAbilityReadyAt.Find(CooldownKey);
                 int64 ExpectedReadyAt=0;
-                if (!ReadyAt || !OGCheckedCombatClock::TryAdd(C.StartedAt,C.Specification.CooldownMilliseconds,ExpectedReadyAt) ||
-                    *ReadyAt!=ExpectedReadyAt)
-                { Error=TEXT("Encounter checkpoint cast contradicts its accepted World cooldown."); return false; }
+                if (!ReadyAt || !OGCheckedCombatClock::TryAdd(C.StartedAt,C.Specification.CooldownMilliseconds,ExpectedReadyAt))
+                { Error=TEXT("Encounter checkpoint cast has no valid accepted World cooldown."); return false; }
+                if (*ReadyAt!=ExpectedReadyAt)
+                {
+                    bool bRearmedByReaction=false;
+                    if (*ReadyAt>ExpectedReadyAt)
+                    {
+                        const int64 RearmedAt=*ReadyAt-C.Specification.CooldownMilliseconds;
+                        if (RearmedAt>=ExpectedReadyAt && RearmedAt<=S.WorldElapsedMilliseconds)
+                        {
+                            bRearmedByReaction=bHistoryTrimmed;
+                            for (int32 Index=B.Log.Events.Num()-1;Index>=0;--Index)
+                            {
+                                const auto& E=B.Log.Events[Index];
+                                if (E.SourceUnitId!=C.Root.SourceUnitId || E.SkillId!=C.Root.SkillId) continue;
+                                if (E.Type==EOGCombatLogEventType::ActionResolved && E.bInterrupt)
+                                { bRearmedByReaction=true; break; }
+                                if (E.Type==EOGCombatLogEventType::ActionDeclared && !E.bInterrupt &&
+                                    E.PayloadJson==TEXT("{\"world_cast\":true}"))
+                                { bRearmedByReaction=false; break; } // Retained current cast start; no later arm.
+                            }
+                        }
+                    }
+                    if (!bRearmedByReaction)
+                    { Error=TEXT("Encounter checkpoint cast contradicts its accepted World cooldown."); return false; }
+                }
                 // The live executor creates these claims together: start-timed
                 // costs settle at acceptance; first-contact costs, joined target
                 // evidence, and a completed step settle on the first real impact.

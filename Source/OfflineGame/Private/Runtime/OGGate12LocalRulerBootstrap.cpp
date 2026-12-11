@@ -113,6 +113,13 @@ bool FOGGate12LocalRulerBootstrap::ReadDeployableWorldManifestation(IOGWorldStor
         !Copy.ActiveVersionId.IsValid() || !Copy.IsLiveLifecycle() ||
         Copy.AcquisitionWorldTick < 0 || Copy.AcquisitionWorldTick > WorldTick)
     { OutError = TEXT("Selected body is no longer an active, already acquired owned Manifestation."); return false; }
+    FName EntityKind;
+    FString EntityState;
+    int64 EntityRevision = 0;
+    if (!Store.TryReadEntity(ManifestationId, Found, EntityKind, EntityState, EntityRevision, OutError))
+        return false;
+    if (!Found || EntityKind != TEXT("character_manifestation"))
+    { OutError = TEXT("Selected body does not match its canonical Manifestation entity."); return false; }
     bool Assigned = false;
     if (!FOGGatheringDispatch::IsAssigned(Store, RulerId, ManifestationId, Assigned, OutError)) return false;
     if (Assigned)

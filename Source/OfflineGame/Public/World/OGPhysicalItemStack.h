@@ -8,6 +8,8 @@ class IOGWorldStore;
 class OFFLINEGAME_API FOGPhysicalItemStack
 {
 public:
+    static constexpr const TCHAR* MutationTickField = TEXT("physical_stack_mutated_world_tick_exact");
+
     static bool Read(IOGWorldStore& Store, const FOGItemInstanceRecord& Item,
         FOGContainerContentRecord& Placement, FString& Error);
 

@@ -22,7 +22,8 @@ public:
         const FOGEntityId& LocationId,
         EOGLocationKnowledgeLevel Level,
         int64 WorldTick,
-        FString& OutError);
+        FString& OutError,
+        const FOGEntityId& DispatchReceiptId = FOGEntityId());
 
     bool TryReadLocationKnowledge(
         const FOGEntityId& KnowledgeOwnerId,

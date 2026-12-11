@@ -1,6 +1,7 @@
 #pragma once
 
 #include "World/OGGatheringDispatch.h"
+#include "World/OGWorldStateRecords.h"
 
 namespace OGDispatchAuthored
 {
@@ -12,5 +13,5 @@ bool CheckQualification(IOGWorldStore& Store,const UOGGatheringDispatchDefinitio
 bool Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& Order,const FOGDispatchResolutionContext& Policy,
     const FOGEntityId& HoldingOrigin,const FOGEntityId& ReceiptId,int64 Tick,bool bOffline,bool bHoldingAccess,
     const TArray<FOGEntityId>& UnavailableParticipants,
-    FOGDispatchResolutionResult& Result,FString& Error);
+    FOGDispatchResolutionResult& Result,TOptional<EOGLocationKnowledgeLevel>& OutLocationDiscovery,FString& Error);
 }

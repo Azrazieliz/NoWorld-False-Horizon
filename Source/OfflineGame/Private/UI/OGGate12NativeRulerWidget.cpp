@@ -154,6 +154,7 @@ void UOGGate12NativeRulerWidget::NativeConstruct()
         Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetGachaUi);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ReleaseFrozenSceneArtwork);
+        Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ReleasePreviewStage);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetDiplomacy);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetGathering);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetTurnFormationEditor);
@@ -267,6 +268,10 @@ void UOGGate12NativeRulerWidget::SetVisualCatalog(UOGGate12CharacterVisualCatalo
 
 void UOGGate12NativeRulerWidget::ReleaseRosterPreviewStages()
 {
+    for (const auto& Image:LeasedRosterArtwork)
+        if (auto* Widget=Image.Get()) Widget->SetBrush(FSlateBrush());
+    LeasedRosterArtwork.Reset();
+    RosterArtworkLeases.Reset();
     for (AOGGate12CharacterPreviewStage* Stage : RosterPreviewStages)
         if (IsValid(Stage)) Stage->Destroy();
     RosterPreviewStages.Reset();
@@ -275,6 +280,9 @@ void UOGGate12NativeRulerWidget::ReleaseRosterPreviewStages()
 void UOGGate12NativeRulerWidget::ReleasePreviewStage()
 {
     ReleaseRosterPreviewStages();
+    if (auto* Image=LeasedDetailArtwork.Get()) Image->SetBrush(FSlateBrush());
+    LeasedDetailArtwork.Reset();
+    DetailArtworkLease.Reset();
     if (IsValid(PreviewStage)) PreviewStage->Destroy();
     PreviewStage = nullptr;
     LivePreviewCutoutMaterial = nullptr;
@@ -1276,6 +1284,7 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
                 Session->BoundRulerId, Identity.IdentityId,
                 Selected->ManifestationId));
         UTexture* CardTexture = nullptr;
+        TUniquePtr<FOGDefinitionConsumerLease> CardArtworkLease;
         FVector2D CardImageSize(512.0f, 768.0f);
         if (bCard3D && Entry && !Entry->GenuineCharacterPreviewClass.IsNull()
             && RosterPreviewStages.Num() < 6 && GetWorld())
@@ -1309,10 +1318,10 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
         }
         else if (!bCard3D && Entry)
         {
-            const TSoftObjectPtr<UTexture2D>& Artwork =
-                bCardSfwPresentation ? Entry->ApprovedSfwArtwork2D
-                                     : Entry->OriginalArtwork2D;
-            if (UTexture2D* OriginalArt = Artwork.LoadSynchronous())
+            const auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+            if (auto* OriginalArt=UOGGate12CharacterVisualCatalog::LoadExactArtwork(*Entry,
+                    Identity.IdentityId,Selected->ActiveVersionId,bCardSfwPresentation,
+                    Core?Core->GetOptionalPackageHost():nullptr,CardArtworkLease))
             {
                 CardTexture = OriginalArt;
                 CardImageSize = FVector2D(
@@ -1326,6 +1335,11 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
             ArtBrush.SetResourceObject(CardTexture);
             ArtBrush.ImageSize = CardImageSize;
             Portrait->SetBrush(ArtBrush);
+            if (CardArtworkLease)
+            {
+                LeasedRosterArtwork.Add(Portrait);
+                RosterArtworkLeases.Add(MoveTemp(CardArtworkLease));
+            }
             UScaleBox* FitArt = WidgetTree->ConstructWidget<UScaleBox>(
                 UScaleBox::StaticClass());
             FitArt->SetStretch(EStretch::ScaleToFit);
@@ -1887,6 +1901,7 @@ void UOGGate12NativeRulerWidget::AddCharacterVisual(
     const bool bDetailSfwPresentation = DetailProfile.bSfwPresentation;
 
     FSlateBrush Brush;
+    TUniquePtr<FOGDefinitionConsumerLease> ArtworkLease;
     if (bThreeDimensional)
     {
         if (Entry->GenuineCharacterPreviewClass.IsNull())
@@ -1933,7 +1948,11 @@ void UOGGate12NativeRulerWidget::AddCharacterVisual(
                 : TEXT("Original 2D artwork not yet supplied."), 15, TextMuted);
             return;
         }
-        UTexture2D* OriginalArt = Artwork.LoadSynchronous();
+        const auto* ArtGI=GetGameInstance();
+        const auto* ArtCore=ArtGI?ArtGI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+        UTexture2D* OriginalArt=UOGGate12CharacterVisualCatalog::LoadExactArtwork(*Entry,
+            Identity.IdentityId,Selected->ActiveVersionId,bDetailSfwPresentation,
+            ArtCore?ArtCore->GetOptionalPackageHost():nullptr,ArtworkLease);
         if (!OriginalArt)
         {
             AddMessage(Parent, TEXT("Original 2D artwork failed to load."), 15, TextMuted);
@@ -1948,6 +1967,11 @@ void UOGGate12NativeRulerWidget::AddCharacterVisual(
     // ScaleToFit displays the complete artwork/model without cropping or bars.
     UImage* Image = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass());
     Image->SetBrush(Brush);
+    if (ArtworkLease)
+    {
+        LeasedDetailArtwork=Image;
+        DetailArtworkLease=MoveTemp(ArtworkLease);
+    }
     if (bThreeDimensional && IsValid(PreviewStage))
     {
         static const TCHAR* UiCutoutPath=TEXT(

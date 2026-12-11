@@ -14,6 +14,14 @@ class WorldActiveCastCooldownRecovery(unittest.TestCase):
         self.assertIn("!ReadyAt || !OGCheckedCombatClock::TryAdd(C.StartedAt,C.Specification.CooldownMilliseconds,ExpectedReadyAt)", cast)
         self.assertIn("*ReadyAt!=ExpectedReadyAt", cast)
 
+    def test_later_world_reaction_can_legitimately_rearm_held_skill(self):
+        cpp = (Path(__file__).resolve().parents[3] /
+               "Source/OfflineGame/Private/Combat/OGNativeCombatCheckpoint.cpp").read_text()
+        self.assertIn("RearmedAt>=ExpectedReadyAt && RearmedAt<=S.WorldElapsedMilliseconds", cpp)
+        self.assertIn("E.Type==EOGCombatLogEventType::ActionResolved && E.bInterrupt", cpp)
+        self.assertIn("bRearmedByReaction=bHistoryTrimmed", cpp)
+        self.assertIn("E.Type==EOGCombatLogEventType::ActionDeclared && !E.bInterrupt", cpp)
+
     def test_zero_endpoint_and_inconsistent_remaining_cooldown(self):
         maximum = (1 << 63) - 1
         admits = lambda start, cooldown, saved: start + cooldown <= maximum and saved == start + cooldown

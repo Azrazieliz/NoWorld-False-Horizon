@@ -162,3 +162,28 @@ const FOGGate12CharacterVisualEntry* UOGGate12CharacterVisualCatalog::FindExact(
     const FString Key=GetPathName()+TEXT("|")+IdentityId.ToString()+TEXT("|")+VersionId.ToString();
     return &Cache.Add(Key,MoveTemp(Entry));
 }
+
+UTexture2D* UOGGate12CharacterVisualCatalog::LoadExactArtwork(const FOGGate12CharacterVisualEntry& Entry,
+    const FOGContentId& Identity,const FOGContentId& Version,bool bSafePresentation,
+    FOGOptionalPackageHost* Host,TUniquePtr<FOGDefinitionConsumerLease>& OutLease)
+{
+    OutLease.Reset();
+    if (Entry.IdentityId!=Identity || Entry.VersionId!=Version) return nullptr;
+    const auto& Artwork=bSafePresentation?Entry.ApprovedSfwArtwork2D:Entry.OriginalArtwork2D;
+    if (Artwork.IsNull()) return nullptr;
+    const FSoftObjectPath TexturePath=Artwork.ToSoftObjectPath();
+    TUniquePtr<FOGDefinitionConsumerLease> Lease;
+    if (auto* Library=UOGDefinitionLibrary::Get())
+        if (auto* Published=Cast<UOGGate12CharacterVisualCatalog>(
+                Library->Resolve(TEXT("character_visual"),Version)))
+        {
+            if (Published->Entries.Num()!=1 || &Published->Entries[0]!=&Entry) return nullptr;
+            FString Error;
+            Lease=Library->AcquireConsumer(TEXT("character_visual"),Version,Published,Host,Error);
+            if (!Lease || !Lease->ValidateAsset(TexturePath,Error)) return nullptr;
+        }
+    auto* Texture=Artwork.LoadSynchronous();
+    if (!Texture || FSoftObjectPath(Texture)!=TexturePath) return nullptr;
+    OutLease=MoveTemp(Lease);
+    return Texture;
+}

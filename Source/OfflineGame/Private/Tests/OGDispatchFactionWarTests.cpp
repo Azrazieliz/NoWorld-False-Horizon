@@ -5,6 +5,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Dom/JsonObject.h"
+#include "Events/OGWorldEvent.h"
 #include "Serialization/JsonSerializer.h"
 #include "World/OGDispatchAuthored.h"
 #include "World/OGSharedWorldStateService.h"
@@ -727,7 +728,17 @@ bool FOGDispatchKnowledgeAdmissionTest::RunTest(const FString&)
         Objective.TargetEntityId=Order.TargetEntityId;
         Objective.bMandatory=true;
         Objective.StateJson=TEXT(R"JSON({"name":"Survey","target_event":"None","requires_access":true,"allow_prior":false})JSON");
-        return OGDispatchAuthored::Evaluate(Store,Order,Policy,HoldingOrigin,FOGEntityId::NewId(),10,false,true,{},Result,Error);
+        const auto ReceiptId=FOGEntityId::NewId();
+        TOptional<EOGLocationKnowledgeLevel> Discovery;
+        if (!OGDispatchAuthored::Evaluate(Store,Order,Policy,HoldingOrigin,ReceiptId,10,false,true,{},Result,Discovery,Error)) return false;
+        if (!Discovery.IsSet()) return true;
+        FOGWorldEvent Receipt;
+        Receipt.EventId=ReceiptId; Receipt.EventType=TEXT("dispatch.authored_resolved");
+        Receipt.PrimaryEntity=Order.OwnerEntityId; Receipt.RelatedEntities={Order.TargetEntityId};
+        Receipt.WorldTick=10; Receipt.PayloadJson=Result.ResultJson;
+        return Store.AppendWorldEvent(Receipt,Error) &&
+            FOGSharedWorldStateService(Store).RecordLocationDiscovery(Order.OwnerEntityId,Order.TargetEntityId,
+                Discovery.GetValue(),10,Error,ReceiptId);
     };
 
     FOGDispatchResolutionResult Result;
@@ -750,6 +761,11 @@ bool FOGDispatchKnowledgeAdmissionTest::RunTest(const FString&)
     TestTrue(TEXT("The actual exact level was persisted"),
         FOGSharedWorldStateService(Store).TryReadLocationKnowledge(Order.OwnerEntityId,Order.TargetEntityId,bKnown,Level,Error) &&
         bKnown && Level==EOGLocationKnowledgeLevel::Located);
+    FOGKnowledgeFactRecord Fact;
+    TestTrue(TEXT("Discovery retains the actual Dispatch receipt and evidence tick"),
+        Store.TryReadKnowledgeFact(Order.OwnerEntityId,FOGSharedWorldStateService::LocationKnowledgeFactKey(),
+            Order.TargetEntityId,bKnown,Fact,Error) && bKnown && Fact.SourceEventId.IsValid() &&
+            Fact.bHasEvidenceWorldTick && Fact.EvidenceWorldTick==10);
     Store.Close();
     IFileManager::Get().DeleteDirectory(*Directory,false,true);
     return true;

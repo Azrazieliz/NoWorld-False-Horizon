@@ -282,8 +282,9 @@ bool OGDispatchAuthored::CheckQualification(IOGWorldStore& Store,const UOGGather
 bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& Order,
     const FOGDispatchResolutionContext& Policy,const FOGEntityId& HoldingOrigin,const FOGEntityId& ReceiptId,int64 Tick,bool bOffline,
     bool bHoldingAccess,const TArray<FOGEntityId>& UnavailableParticipants,
-    FOGDispatchResolutionResult& Result,FString& Error)
+    FOGDispatchResolutionResult& Result,TOptional<EOGLocationKnowledgeLevel>& OutLocationDiscovery,FString& Error)
 {
+    OutLocationDiscovery.Reset();
     TSharedPtr<FJsonObject> Envelope,Plan;
     FString PlanText,DefinitionId,Skill,SkillState,Summary;
     FOGEntityId Origin,Target;
@@ -394,11 +395,15 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
     if (bSuccess && bReveal)
     {
         FOGSharedWorldStateService Knowledge(Store);
-        auto Level=static_cast<EOGLocationKnowledgeLevel>(KnowledgeLevel);
+        const auto Level=static_cast<EOGLocationKnowledgeLevel>(KnowledgeLevel);
         bool bKnown=false;
-        if (!Knowledge.RecordLocationDiscovery(Order.OwnerEntityId,Target,Level,Tick,Error) ||
-            !Knowledge.TryReadLocationKnowledge(Order.OwnerEntityId,Target,bKnown,Level,Error)) return false;
-        if (bKnown) Outcome->SetNumberField(TEXT("location_knowledge_level"),static_cast<int32>(Level));
+        EOGLocationKnowledgeLevel Prior=EOGLocationKnowledgeLevel::Unknown;
+        if (!Knowledge.TryReadLocationKnowledge(Order.OwnerEntityId,Target,bKnown,Prior,Error)) return false;
+        OutLocationDiscovery = Level;
+        Outcome->SetStringField(TEXT("revealed_location_id"),Target.ToString());
+        Outcome->SetNumberField(TEXT("reported_location_knowledge_level"),KnowledgeLevel);
+        Outcome->SetNumberField(TEXT("location_knowledge_level"),
+            bKnown ? FMath::Max(KnowledgeLevel,static_cast<int32>(Prior)) : KnowledgeLevel);
     }
     if (bSuccess && !KnowledgeKey.IsNone())
     {

@@ -121,24 +121,10 @@ void UOGGate12NativeRulerWidget::BuildTurnFormationEditor(const UOGGate12RulerSe
     const auto LoadArtwork=[this,bSafeArt](const FOGGate12CharacterVisualEntry& Entry,
         const FFormationCandidate& Owner,TUniquePtr<FOGDefinitionConsumerLease>& Lease)->UTexture2D*
     {
-        const auto& Artwork=bSafeArt?Entry.ApprovedSfwArtwork2D:Entry.OriginalArtwork2D;
-        if (Artwork.IsNull()) return nullptr;
-        const FSoftObjectPath TexturePath=Artwork.ToSoftObjectPath();
-        if (auto* Library=UOGDefinitionLibrary::Get())
-            if (auto* Published=Cast<UOGGate12CharacterVisualCatalog>(
-                    Library->Resolve(TEXT("character_visual"),Owner.Version)))
-            {
-                const auto* GI=GetGameInstance();
-                const auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
-                if (!Core || Published->Entries.Num()!=1 || &Published->Entries[0]!=&Entry ||
-                    Entry.IdentityId!=Owner.Identity || Entry.VersionId!=Owner.Version) return nullptr;
-                FString Error;
-                Lease=Library->AcquireConsumer(TEXT("character_visual"),Owner.Version,Published,
-                    Core->GetOptionalPackageHost(),Error);
-                if (!Lease || !Lease->ValidateAsset(TexturePath,Error)) return nullptr;
-            }
-        auto* Texture=Artwork.LoadSynchronous();
-        return Texture && FSoftObjectPath(Texture)==TexturePath?Texture:nullptr;
+        const auto* GI=GetGameInstance();
+        const auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+        return UOGGate12CharacterVisualCatalog::LoadExactArtwork(Entry,Owner.Identity,Owner.Version,
+            bSafeArt,Core?Core->GetOptionalPackageHost():nullptr,Lease);
     };
     auto* Grid = WidgetTree->ConstructWidget<UUniformGridPanel>();
     Grid->SetSlotPadding(FMargin(2.f));

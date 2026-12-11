@@ -6,6 +6,8 @@
 #include "OGGate12CharacterVisualCatalog.generated.h"
 
 class UTexture2D;
+class FOGOptionalPackageHost;
+class FOGDefinitionConsumerLease;
 class AActor;
 class AOGWorldPrototypeCharacter;
 
@@ -62,6 +64,11 @@ public:
 
     /** Registry-first resolver; legacy embedded visual data is optional. */
     static UOGGate12CharacterVisualCatalog* GetRuntimeCatalog();
+
+    /** The caller keeps OutLease until its native brush has been cleared. */
+    static UTexture2D* LoadExactArtwork(const FOGGate12CharacterVisualEntry& Entry,
+        const FOGContentId& Identity,const FOGContentId& Version,bool bSafePresentation,
+        FOGOptionalPackageHost* Host,TUniquePtr<FOGDefinitionConsumerLease>& OutLease);
 
     /** Fails closed for missing and duplicate entries. */
     const FOGGate12CharacterVisualEntry* FindExact(

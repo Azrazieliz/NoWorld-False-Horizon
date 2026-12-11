@@ -337,6 +337,10 @@ private:
     void ReleaseFrozenSceneArtwork();
     void ReleasePreviewStage();
     void ReleaseRosterPreviewStages();
+    TArray<TWeakObjectPtr<UImage>> LeasedRosterArtwork;
+    TArray<TUniquePtr<FOGDefinitionConsumerLease>> RosterArtworkLeases;
+    TWeakObjectPtr<UImage> LeasedDetailArtwork;
+    TUniquePtr<FOGDefinitionConsumerLease> DetailArtworkLease;
     void LoadSelectedPresentationPreference(const UOGGate12RulerSessionSubsystem* Session, FString& OutError);
     void BuildRecords();
     void BuildContentPackages(UOGGate12RulerSessionSubsystem& Session);

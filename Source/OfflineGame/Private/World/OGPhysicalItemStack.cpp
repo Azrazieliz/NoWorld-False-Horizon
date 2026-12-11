@@ -47,11 +47,11 @@ bool FOGPhysicalItemStack::ReadAvailableAt(
         Error = TEXT("The item's saved provenance is invalid.");
         return false;
     }
-    if (History->HasField(TEXT("physical_stack_mutated_world_tick_exact")))
+    if (History->HasField(MutationTickField))
     {
         FString Exact;
         int64 Written = 0;
-        if (!History->TryGetStringField(TEXT("physical_stack_mutated_world_tick_exact"), Exact) ||
+        if (!History->TryGetStringField(MutationTickField, Exact) ||
             !LexTryParseString(Written, *Exact) || Exact != LexToString(Written) || Written < Item.CreatedWorldTick)
         {
             Error = TEXT("The item's physical-stack mutation tick is not causal and exact.");
@@ -110,7 +110,7 @@ bool FOGPhysicalItemStack::Take(IOGWorldStore& Store, const FOGItemInstanceRecor
     const int64 Remaining = Placement.Amount - Units;
     const bool bTransfer = Recipient.IsValid();
     History->SetStringField(TransferHistoryKey, EventId.ToString());
-    History->SetStringField(TEXT("physical_stack_mutated_world_tick_exact"), LexToString(Tick));
+    History->SetStringField(MutationTickField, LexToString(Tick));
     FOGItemInstanceRecord Source = Current;
     if (Remaining > 0)
     {

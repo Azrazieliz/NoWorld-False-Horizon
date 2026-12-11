@@ -1,6 +1,7 @@
 #include "World/OGSharedWorldStateService.h"
 
 #include "Dom/JsonObject.h"
+#include "Events/OGWorldEvent.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 
@@ -50,7 +51,8 @@ bool FOGSharedWorldStateService::RecordLocationDiscovery(
     const FOGEntityId& LocationId,
     EOGLocationKnowledgeLevel Level,
     int64 WorldTick,
-    FString& OutError)
+    FString& OutError,
+    const FOGEntityId& DispatchReceiptId)
 {
     OutError.Reset();
 
@@ -59,6 +61,28 @@ bool FOGSharedWorldStateService::RecordLocationDiscovery(
     {
         OutError = TEXT("Location discovery requires valid IDs, chronology and a supported discovery level.");
         return false;
+    }
+
+    if (DispatchReceiptId.IsValid())
+    {
+        bool bFound = false;
+        FOGWorldEvent Event;
+        if (!Store.TryReadWorldEvent(DispatchReceiptId, bFound, Event, OutError)) return false;
+        TSharedPtr<FJsonObject> Proof;
+        FString Site;
+        double ReportedLevel = 0;
+        if (!bFound || Event.EventId != DispatchReceiptId || Event.EventType != TEXT("dispatch.authored_resolved") ||
+            Event.PrimaryEntity != KnowledgeOwnerId || Event.WorldTick != WorldTick ||
+            !Event.RelatedEntities.Contains(LocationId) ||
+            !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson), Proof) || !Proof ||
+            !Proof->TryGetStringField(TEXT("revealed_location_id"), Site) || Site != LocationId.ToString() ||
+            !Proof->HasTypedField<EJson::Number>(TEXT("reported_location_knowledge_level")) ||
+            !Proof->TryGetNumberField(TEXT("reported_location_knowledge_level"), ReportedLevel) ||
+            ReportedLevel != static_cast<int32>(Level))
+        {
+            OutError = TEXT("Location discovery requires the matching canonical Dispatch report evidence.");
+            return false;
+        }
     }
 
     bool bExisting = false;
@@ -116,6 +140,12 @@ bool FOGSharedWorldStateService::RecordLocationDiscovery(
             : WorldTick;
     Fact.UpdatedWorldTick =
         WorldTick;
+    if (DispatchReceiptId.IsValid())
+    {
+        Fact.SourceEventId = DispatchReceiptId;
+        Fact.bHasEvidenceWorldTick = true;
+        Fact.EvidenceWorldTick = WorldTick;
+    }
 
     return Store.UpsertKnowledgeFact(
         Fact,

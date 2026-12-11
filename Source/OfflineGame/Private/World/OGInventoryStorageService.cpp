@@ -4,6 +4,7 @@
 #include "Misc/SecureHash.h"
 #include "Persistence/OGWorldStore.h"
 #include "World/OGInventoryEquipmentService.h"
+#include "World/OGPhysicalItemStack.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
@@ -284,9 +285,24 @@ bool FOGInventoryStorageService::Move(const FOGInventoryStorageMove& Reviewed,
     if (!Review(Reviewed.RulerId,Reviewed.ItemId,Reviewed.Destination,Fresh,Error)) return Rollback();
     if (!Fresh.bCanMove || Fresh.ConfirmationToken!=Reviewed.ConfirmationToken)
     { Error=Fresh.Reason.IsEmpty()?TEXT("Storage or the item changed. Review it again."):Fresh.Reason; return Rollback(); }
+    FOGItemInstanceRecord Item;
+    bool Available=false;
+    if (!ReadOwnedItem(Store,Fresh.RulerId,Fresh.ItemId,Item,Error) ||
+        !FOGPhysicalItemStack::ReadAvailableAt(Item,Tick,Available,Error)) return Rollback();
+    if (!Available)
+    { Error=TEXT("This storage move precedes the item's current physical history."); return Rollback(); }
+    TSharedPtr<FJsonObject> History;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Item.HistoryStateJson),History) || !History)
+    { Error=TEXT("The item's saved provenance is invalid."); return Rollback(); }
+    History->SetStringField(FOGPhysicalItemStack::MutationTickField,LexToString(Tick));
+    History->SetStringField(TEXT("last_storage_move_event"),Request.ToString());
+    Item.HistoryStateJson.Reset();
+    if (!FJsonSerializer::Serialize(History.ToSharedRef(),TJsonWriterFactory<>::Create(&Item.HistoryStateJson)))
+    { Error=TEXT("Cannot write the physical storage provenance."); return Rollback(); }
     FOGContainerContentRecord Placement;
     Placement.ContainerId=Fresh.Destination; Placement.ItemId=Fresh.ItemId; Placement.Amount=Fresh.Amount;
-    if (!Store.DeleteContainerContentsForItem(Fresh.ItemId,Error) || !Store.UpsertContainerContent(Placement,Error)) return Rollback();
+    if (!Store.DeleteContainerContentsForItem(Fresh.ItemId,Error) || !Store.UpsertContainerContent(Placement,Error) ||
+        !Store.UpsertItemInstance(Item,Tick,Error)) return Rollback();
 
     auto Receipt=MakeShared<FJsonObject>();
     Receipt->SetStringField(TEXT("item_id"),Fresh.ItemId.ToString());
