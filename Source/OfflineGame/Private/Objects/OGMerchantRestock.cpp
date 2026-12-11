@@ -37,6 +37,51 @@ bool ReadAnchoredAt(IOGWorldStore& Store,const FOGEntityId& Actor,const FOGEntit
     return true;
 }
 
+bool HasMatchingDeliveryReceipt(IOGWorldStore& Store,const FOGEntityId& Merchant,int64 Tick,
+    const FString& Json,const TSharedPtr<FJsonObject>& State,bool& Matches,FString& Error)
+{
+    Matches=false;
+    const auto IsMatching=[&](const FOGWorldEvent& Event)
+    {
+        return Event.EventId.IsValid() && Event.EventType==DeliveryEventKind &&
+            Event.PrimaryEntity==Merchant && Event.WorldTick==Tick && Event.PayloadJson==Json;
+    };
+    if (State->HasField(TEXT("delivery_event_id")))
+    {
+        FString IdText; FGuid Guid;
+        if (!State->TryGetStringField(TEXT("delivery_event_id"),IdText) ||
+            !FGuid::ParseExact(IdText,EGuidFormats::DigitsWithHyphens,Guid) || !Guid.IsValid()) return true;
+        bool Found=false;
+        FOGWorldEvent Event;
+        if (!Store.TryReadWorldEvent(FOGEntityId(Guid),Found,Event,Error)) return false;
+        Matches=Found && Event.EventId==FOGEntityId(Guid) && IsMatching(Event);
+        return true;
+    }
+
+    // Older deliveries atomically persisted byte-identical state and receipt
+    // payloads, but did not keep the receipt ID in the state projection.
+    FOGWorldEventCursor Cursor;
+    while (true)
+    {
+        TArray<FOGWorldEvent> Events;
+        FOGWorldEventCursor Next;
+        if (!Store.ListWorldEventsPage(Merchant,DeliveryEventKind,false,64,Cursor,Events,Next,Error)) return false;
+        for (const auto& Event : Events)
+        {
+            if (Event.WorldTick<Tick) return true;
+            if (IsMatching(Event)) { Matches=true; return true; }
+        }
+        if (!Next.EventId.IsValid()) return true;
+        if (Cursor.EventId.IsValid() && (Next.WorldTick>Cursor.WorldTick ||
+            (Next.WorldTick==Cursor.WorldTick && Next.EventId.ToString()>=Cursor.EventId.ToString())))
+        {
+            Error=TEXT("Merchant delivery receipt history did not advance.");
+            return false;
+        }
+        Cursor=Next;
+    }
+}
+
 bool ReadDeliveryTick(IOGWorldStore& Store,const FOGEntityId& Id,const FOGEntityId& Merchant,
     const FOGContentId& Rule,int64& Last,FString& Error)
 {
@@ -50,7 +95,11 @@ bool ReadDeliveryTick(IOGWorldStore& Store,const FOGEntityId& Id,const FOGEntity
         State->TryGetStringField(TEXT("restock_id"),RuleText) && RuleText==Rule.ToString() &&
         State->TryGetStringField(TEXT("last_delivery_tick_exact"),TickText) &&
         LexTryParseString(Last,*TickText) && Last>=0 && LexToString(Last)==TickText)
-        return true;
+    {
+        bool Matches=false;
+        if (!HasMatchingDeliveryReceipt(Store,Merchant,Last,Json,State,Matches,Error)) return false;
+        if (Matches) return true;
+    }
     Error=TEXT("The saved merchant delivery record does not match this stock allocation.");
     return false;
 }
@@ -167,6 +216,7 @@ bool FOGObjectActionService::RestockOffers(const UOGObjectOfferDefinition& Profi
         if (Moved.IsEmpty()) continue;
 
         auto Receipt=MakeShared<FJsonObject>();
+        Receipt->SetStringField(TEXT("delivery_event_id"),DeliveryId.ToString());
         Receipt->SetStringField(TEXT("merchant_id"),Merchant.ToString());
         Receipt->SetStringField(TEXT("supplier_id"),Rule.SupplierId.ToString());
         Receipt->SetStringField(TEXT("restock_id"),Rule.RestockId.ToString());

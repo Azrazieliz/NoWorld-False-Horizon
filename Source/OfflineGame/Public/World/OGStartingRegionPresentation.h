@@ -9,6 +9,7 @@
 #include "World/OGTraversalFramework.h"
 #include "World/OGWorldModeInterfaces.h"
 #include "World/OGEcologySourceProvider.h"
+#include "Content/OGDefinitionLibrary.h"
 #include "OGStartingRegionPresentation.generated.h"
 
 class UCameraComponent;
@@ -550,6 +551,8 @@ public:
     AOGWorldPrototypeCharacter();
     void InitializeFoundationIntegration();
     void ShutdownFoundationRuntime();
+    void RetainOwnedWorldVisualLease(TUniquePtr<FOGDefinitionConsumerLease>&& Lease)
+    { OwnedWorldVisualLease=MoveTemp(Lease); }
     void RefreshCanonicalPresentation(const FOGFoundationCharacterContext&);
     void ApplyInteractionCharacterPresentation(const FOGInteractionParticipantState&);
     void UpdateDiagnosticAnimationState();
@@ -918,6 +921,7 @@ protected:
     TObjectPtr<USoundClass> FoundationAmbienceSoundClass;
 
 private:
+    TUniquePtr<FOGDefinitionConsumerLease> OwnedWorldVisualLease;
     void MoveForward(float Value);
     void MoveRight(float Value);
     void Turn(float Value);

@@ -29,6 +29,30 @@ bool ReadEncounterRecoveryId(const FJsonObject& O,const TCHAR* Key,FOGEntityId& 
     Out=FOGEntityId(Id); return true;
 }
 
+bool ReadVerifiedEncounterCheckpointReceipt(IOGWorldStore& Store,const FOGEntityId& Ruler,
+    const FOGEntityId& BattleId,const FOGEntityId& Receipt,int64 CheckpointTick,
+    EOGTurnBattleStatus ExpectedStatus,FOGWorldEvent& Committed,FString& Error)
+{
+    bool Found=false;
+    if (!Store.TryReadWorldEvent(Receipt,Found,Committed,Error)) return false;
+    TSharedPtr<FJsonObject> ActionPayload; FOGEntityId ReceiptBattle;
+    const FName EventType=Committed.EventType;
+    const bool CombatReceipt=EventType==TEXT("combat.encounter_started") || EventType==TEXT("combat.turn_action_resolved") ||
+        EventType==TEXT("combat.world_mode_changed") || EventType==TEXT("combat.world_cast_started") ||
+        EventType==TEXT("combat.world_impact_resolved") || EventType==TEXT("combat.world_cast_cancelled") ||
+        EventType==TEXT("combat.world_clock_advanced") || EventType==TEXT("combat.ruler_command");
+    if (!Found || !CombatReceipt || Committed.PrimaryEntity!=Ruler || !Committed.RelatedEntities.Contains(BattleId) ||
+        Committed.WorldTick<0 || Committed.WorldTick>CheckpointTick ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Committed.PayloadJson),ActionPayload) ||
+        !ActionPayload || !ReadEncounterRecoveryId(*ActionPayload,TEXT("battle_id"),ReceiptBattle) || ReceiptBattle!=BattleId)
+    { Error=TEXT("Encounter checkpoint no longer matches its committed combat event."); return false; }
+    double CommittedStatus=0;
+    if (!ActionPayload->TryGetNumberField(TEXT("battle_status_after"),CommittedStatus) ||
+        CommittedStatus!=static_cast<uint8>(ExpectedStatus))
+    { Error=TEXT("Encounter recovery status contradicts the committed battle outcome."); return false; }
+    return true;
+}
+
 bool ReadCanonicalEncounterOpening(IOGWorldStore& Store,const FOGEntityId& Ruler,
     const FOGEntityId& Battle,const FOGEntityId& OpeningId,int64 LatestTick,
     FOGContentId& Definition,FString& Error)
@@ -60,7 +84,8 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
     const TArray<TUniquePtr<FOGDefinitionConsumerLease>>* OpeningConsumers)
 {
     const bool Supported=Opening?bPendingNativeRecovery:bActiveNativeRecovery;
-    if (!WorldStore || !Ruler.IsValid() || !Receipt.EventId.IsValid() || Receipt.WorldTick<0)
+    if (!WorldStore || !WorldStore->IsWriteTransactionActive() || !Ruler.IsValid() ||
+        !Receipt.EventId.IsValid() || Receipt.WorldTick<0)
     { Error=TEXT("Encounter recovery requires its exact committed owner and receipt."); return false; }
     if (Opening)
     {
@@ -79,10 +104,18 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
         }
     }
     const auto& BattleState=Candidate.GetState();
+    FOGWorldEvent Committed;
+    if (!ReadVerifiedEncounterCheckpointReceipt(*WorldStore,Ruler,BattleState.BattleId,Receipt.EventId,
+        Receipt.WorldTick,BattleState.Status,Committed,Error)) return false;
+    // A lifecycle checkpoint supplies an ID and current checkpoint tick only.
+    // Action paths supply the complete event they just appended.
+    if (!Receipt.EventType.IsNone() && (Receipt.EventType!=Committed.EventType ||
+        Receipt.WorldTick!=Committed.WorldTick || Receipt.PayloadJson!=Committed.PayloadJson))
+    { Error=TEXT("Encounter checkpoint event differs from the event in its transaction."); return false; }
     const auto OpeningReceiptId=FOGCombatActionJournal::EncounterOpeningReceiptId(BattleState.BattleId);
     FOGContentId OpeningDefinition;
     if (!ReadCanonicalEncounterOpening(*WorldStore,Ruler,BattleState.BattleId,OpeningReceiptId,
-        Receipt.WorldTick,OpeningDefinition,Error)) return false;
+        Committed.WorldTick,OpeningDefinition,Error)) return false;
     if (OpeningDefinition.IsValid() && OpeningDefinition!=BattleState.EncounterDefinitionId)
     { Error=TEXT("Encounter recovery definition differs from its canonical opening."); return false; }
     auto Record=MakeShared<FJsonObject>();
@@ -209,19 +242,10 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
     { Error=TEXT("Native encounter recovery record is inconsistent; original bytes preserved."); return false; }
     // Lifecycle saves may occur later than the last combat command. SQLite entity
     // revisions count writes and have no relationship to either world timestamp.
+    const auto ExpectedStatus=State==TEXT("completed")?EOGTurnBattleStatus::Completed:EOGTurnBattleStatus::Running;
     FOGWorldEvent Committed;
-    if (!WorldStore->TryReadWorldEvent(Receipt,Found,Committed,Error)) return false;
-    TSharedPtr<FJsonObject> ActionPayload; FOGEntityId ReceiptBattle;
-    const FName EventType=Committed.EventType;
-    const bool CombatReceipt=EventType==TEXT("combat.encounter_started") || EventType==TEXT("combat.turn_action_resolved") ||
-        EventType==TEXT("combat.world_mode_changed") || EventType==TEXT("combat.world_cast_started") ||
-        EventType==TEXT("combat.world_impact_resolved") || EventType==TEXT("combat.world_cast_cancelled") ||
-        EventType==TEXT("combat.world_clock_advanced") || EventType==TEXT("combat.ruler_command");
-    if (!Found || !CombatReceipt || Committed.PrimaryEntity!=Ruler || !Committed.RelatedEntities.Contains(BattleId) ||
-        Committed.WorldTick<0 || Committed.WorldTick>CheckpointTick ||
-        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Committed.PayloadJson),ActionPayload) ||
-        !ActionPayload || !ReadEncounterRecoveryId(*ActionPayload,TEXT("battle_id"),ReceiptBattle) || ReceiptBattle!=BattleId)
-    { Error=TEXT("Encounter checkpoint no longer matches its committed combat event."); return false; }
+    if (!ReadVerifiedEncounterCheckpointReceipt(*WorldStore,Ruler,BattleId,Receipt,
+        CheckpointTick,ExpectedStatus,Committed,Error)) return false;
     FOGContentId OpeningDefinition;
     const bool HasOpeningLink=Record->HasField(TEXT("opening_receipt_id"));
     if (HasOpeningLink)
@@ -232,11 +256,6 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
         if (!ReadCanonicalEncounterOpening(*WorldStore,Ruler,BattleId,OpeningId,
             Committed.WorldTick,OpeningDefinition,Error)) return false;
     }
-    double CommittedStatus=0;
-    const auto ExpectedStatus=State==TEXT("completed")?EOGTurnBattleStatus::Completed:EOGTurnBattleStatus::Running;
-    if (!ActionPayload->TryGetNumberField(TEXT("battle_status_after"),CommittedStatus) ||
-        CommittedStatus!=static_cast<uint8>(ExpectedStatus))
-    { Error=TEXT("Encounter recovery status contradicts the committed battle outcome."); return false; }
     if (State==TEXT("completed")) { NativeEncounterRecoveryStatus=TEXT("Previous encounter completed; no opening or rewards replayed."); return true; }
     if (State==TEXT("provider_required"))
     { NativeEncounterRecoveryStatus=TEXT("Previous encounter requires its specialized native recovery provider."); return true; }

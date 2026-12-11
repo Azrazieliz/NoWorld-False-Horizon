@@ -6203,6 +6203,27 @@ void AOGWorldPresentationHud::OnGate12NativeWorldRequested()
             return;
         }
 
+        TUniquePtr<FOGDefinitionConsumerLease> BodyLease;
+        if (auto* Library=UOGDefinitionLibrary::Get())
+            if (auto* Published=Cast<UOGGate12CharacterVisualCatalog>(
+                    Library->Resolve(TEXT("character_visual"),VersionId)))
+            {
+                auto* GI=GetGameInstance();
+                auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+                const FSoftObjectPath ClassPath(Class.Get());
+                if (Core && Published->Entries.Num()==1 &&
+                    Published->Entries[0].IdentityId==Session->SelectedIdentityId &&
+                    Published->Entries[0].VersionId==VersionId &&
+                    Published->Entries[0].ApprovedWorldPlayableClass.ToSoftObjectPath()==ClassPath)
+                    BodyLease=Library->AcquireConsumer(TEXT("character_visual"),VersionId,Published,
+                        Core->GetOptionalPackageHost(),Error);
+                if (!BodyLease || !BodyLease->ValidateAsset(ClassPath,Error))
+                {
+                    FailAndReturnToRuler(TEXT("Owned World actor lacks its exact verified visual source."));
+                    return;
+                }
+            }
+
         // A failed import/bind must never replace the existing playable pawn.
         FActorSpawnParameters Spawn;
         Spawn.Owner = PlayerOwner;
@@ -6227,6 +6248,7 @@ void AOGWorldPresentationHud::OnGate12NativeWorldRequested()
                 TEXT("Approved owned-character World actor failed to spawn."));
             return;
         }
+        if (BodyLease) Replacement->RetainOwnedWorldVisualLease(MoveTemp(BodyLease));
         FOGPlayerProfileSettings Profile;
         const bool bProfileLoaded = FOGPlayerProfileSettingsService::Load(
             FOGPlayerProfileSettingsService::DefaultProfilePath(),
@@ -12148,6 +12170,7 @@ void AOGWorldPrototypeCharacter::ShutdownFoundationRuntime()
     if (DiagnosticCombat) DiagnosticCombat->ReleaseCanonicalStore();
     if (ProtagonistRepresentation) { ProtagonistRepresentation->Destroy(); ProtagonistRepresentation = nullptr; }
     if (SemanticAudio) SemanticAudio->CancelOwnedPresentation();
+    OwnedWorldVisualLease.Reset();
 }
 
 void AOGWorldPrototypeCharacter::EndPlay(const EEndPlayReason::Type Reason)
