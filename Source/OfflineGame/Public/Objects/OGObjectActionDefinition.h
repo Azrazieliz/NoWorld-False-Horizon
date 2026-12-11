@@ -106,6 +106,8 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName RequiredCrafterSkillState;
     /** Optional exact physical site for a recipe that uses its existing canonical counterparty as a station. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGEntityId RequiredCraftFacilityLocationId;
+    /** Optional independent facility whose actual operational receipt must remain valid. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGEntityId RequiredOperationalFacilityId;
     /** Any counterparty access requires a real, explicitly published canonical offer. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName CounterpartyEntityKind;
     bool UsesCounterparty() const;
@@ -186,6 +188,8 @@ struct OFFLINEGAME_API FOGObjectActionPreview
     /** Initial physical state per output row, prior to assigning instance identity. */
     TArray<FOGItemInstanceRecord> OutputArchetypes;
     FOGEntityId CraftFacilityLocationId;
+    FOGEntityId OperationalFacilityId;
+    FOGEntityId OperationalFacilityReceiptId;
     FOGEntityId OfferId;
     FString OfferStateJson;
     int64 OfferRemaining=0;

@@ -7,6 +7,7 @@
 #include "Combat/OGCombatVitalityService.h"
 #include "World/OGOwnedEquipmentService.h"
 #include "World/OGPhysicalItemStack.h"
+#include "World/OGProjectService.h"
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
 #include "Serialization/JsonReader.h"
@@ -371,6 +372,21 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
             Out.CraftFacilityLocationId=Site.LocationId;
             AppendObjectServicePart(Quote,Site.LocationId.ToString());
             AppendObjectServicePart(Quote,LexToString(Site.LatestGeometryWorldTick));
+            if (D.RequiredOperationalFacilityId.IsValid())
+            {
+                bool Operational=false; FOGEntityId Receipt;
+                if (!FOGProjectService::ReadOperationalFacilityAt(Store,D.RequiredOperationalFacilityId,
+                        Site.LocationId,Tick,Operational,Receipt,Error)) return false;
+                if (!Operational)
+                    Out.MissingRequirements.Add(TEXT("The exact authored production facility is not operational."));
+                else
+                {
+                    Out.OperationalFacilityId=D.RequiredOperationalFacilityId;
+                    Out.OperationalFacilityReceiptId=Receipt;
+                    AppendObjectServicePart(Quote,Out.OperationalFacilityId.ToString());
+                    AppendObjectServicePart(Quote,Out.OperationalFacilityReceiptId.ToString());
+                }
+            }
         }
     }
     if (D.RestoreHealthBps>0)
@@ -902,6 +918,11 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
     }
     if (Fresh.CraftFacilityLocationId.IsValid())
         Receipt->SetStringField(TEXT("craft_facility_location_id"),Fresh.CraftFacilityLocationId.ToString());
+    if (Fresh.OperationalFacilityId.IsValid())
+    {
+        Receipt->SetStringField(TEXT("operational_facility_id"),Fresh.OperationalFacilityId.ToString());
+        Receipt->SetStringField(TEXT("operational_facility_receipt_id"),Fresh.OperationalFacilityReceiptId.ToString());
+    }
     if (Fresh.RecipeKnowledgeSourceEventId.IsValid())
     {
         Receipt->SetStringField(TEXT("recipe_discovery_id"),D.RequiredRecipeDiscoveryId.ToString());
@@ -977,6 +998,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
     if (Fresh.Context.CounterpartyId.IsValid()) Event.RelatedEntities.Add(Fresh.Context.CounterpartyId);
     if (Fresh.OfferId.IsValid()) Event.RelatedEntities.AddUnique(Fresh.OfferId);
     if (Fresh.CraftFacilityLocationId.IsValid()) Event.RelatedEntities.AddUnique(Fresh.CraftFacilityLocationId);
+    if (Fresh.OperationalFacilityId.IsValid()) Event.RelatedEntities.AddUnique(Fresh.OperationalFacilityId);
     for (const auto& I:Fresh.Inputs) Event.RelatedEntities.AddUnique(I.Item.ItemId);
     for (const auto& Id:TransferredItems) Event.RelatedEntities.AddUnique(Id);
     for (const auto& Id:CreatedItems) Event.RelatedEntities.AddUnique(Id);

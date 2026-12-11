@@ -48,6 +48,8 @@ bool UOGObjectActionDefinition::ValidateDefinition_Implementation(FString& Error
     if (RequiredCraftFacilityLocationId.IsValid() &&
         (Kind!=EOGObjectActionKind::Craft || CounterpartyEntityKind.IsNone()))
     { Error=TEXT("A physical crafting site must be attached to a canonical station offer."); return false; }
+    if (RequiredOperationalFacilityId.IsValid() && !RequiredCraftFacilityLocationId.IsValid())
+    { Error=TEXT("Operational crafting facility requirements must name the exact authored station site."); return false; }
     if ((RequiredCrafterSkillId.IsEmpty()!=RequiredCrafterSkillState.IsNone()) ||
         (!RequiredCrafterSkillId.IsEmpty() &&
          (Kind!=EOGObjectActionKind::Craft || !RequiredCrafterSkillId.IsValid())))
@@ -171,6 +173,11 @@ FString UOGObjectActionDefinition::Fingerprint() const
     {
         AppendObjectDefinitionPart(S,TEXT("required_craft_facility_location"));
         AppendObjectDefinitionPart(S,RequiredCraftFacilityLocationId.ToString());
+    }
+    if (RequiredOperationalFacilityId.IsValid())
+    {
+        AppendObjectDefinitionPart(S,TEXT("required_operational_facility"));
+        AppendObjectDefinitionPart(S,RequiredOperationalFacilityId.ToString());
     }
     if (RequiredCrafterSkillId.IsValid())
     {

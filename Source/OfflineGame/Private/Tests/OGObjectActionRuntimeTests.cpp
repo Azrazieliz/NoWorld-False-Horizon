@@ -229,6 +229,12 @@ bool FOGObjectActionExactFacilityTest::RunTest(const FString&)
     if (!TestTrue(TEXT("Site and valid offer now qualify"),
         Service.Preview(*F.Craft,Context,2,Review,F.Error) &&
         Review.bCanApply && Review.CraftFacilityLocationId==Site.LocationId)) return false;
+    F.Craft->RequiredOperationalFacilityId=FOGEntityId::NewId();
+    FOGObjectActionPreview MissingFacility;
+    TestTrue(TEXT("Merchant presence cannot replace an explicitly required commissioned facility"),
+        Service.Preview(*F.Craft,Context,2,MissingFacility,F.Error) && !MissingFacility.bCanApply &&
+        !MissingFacility.OperationalFacilityReceiptId.IsValid());
+    F.Craft->RequiredOperationalFacilityId=FOGEntityId();
     Site.bPhysicallyAccessible=false;
     if (!F.Store.UpsertLocation(Site,3,F.Error)) return false;
     bool Already=false; TArray<FOGEntityId> Created;
