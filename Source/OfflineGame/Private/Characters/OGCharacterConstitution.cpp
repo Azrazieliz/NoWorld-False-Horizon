@@ -1,5 +1,6 @@
 #include "Characters/OGCharacterConstitution.h"
 #include "World/OGTraversalFramework.h"
+#include "World/OGPhysicalItemStack.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Rules/OGRuleResolver.h"
 #include "Progression/OGCharacterProgressionService.h"
@@ -93,7 +94,8 @@ FOGConstitutionSkillObserver ObserveSkillAt(IOGWorldStore& Store,int64 Tick)
     };
 }
 bool ConditionMatches(const FOGConstitutionCondition& C,const FOGFoundationCharacterPhysicalProjection& P,
-    const FJsonObject& Entity,bool& Out,FString& Error,const FOGConstitutionSkillObserver* SkillObserver)
+    const FJsonObject& Entity,bool& Out,FString& Error,const FOGConstitutionSkillObserver* SkillObserver,
+    TOptional<int64> AsOfWorldTick)
 {
     bool Match=false;
     switch (C.Kind)
@@ -123,8 +125,18 @@ bool ConditionMatches(const FOGConstitutionCondition& C,const FOGFoundationChara
     case EOGConstitutionConditionKind::Form:
         Match=P.Forms.ContainsByPredicate([&](const auto& R){ return R.FormId==C.Id && R.State==C.State; }); break;
     case EOGConstitutionConditionKind::Equipment:
-        Match=P.Equipment.ContainsByPredicate([&](const auto& R){ return !R.bBroken &&
-            R.Item.DefinitionId==C.Id && (C.SecondaryId.IsEmpty() || R.Binding.SlotId==C.SecondaryId); }); break;
+        for (const auto& R : P.Equipment)
+        {
+            if (R.bBroken || R.Item.DefinitionId!=C.Id ||
+                (!C.SecondaryId.IsEmpty() && R.Binding.SlotId!=C.SecondaryId)) continue;
+            bool Available=true;
+            // Do not grant a function using current equipment state from
+            // after this action. This projection does not reconstruct old gear.
+            if (AsOfWorldTick.IsSet() &&
+                !FOGPhysicalItemStack::ReadAvailableAt(R.Item,AsOfWorldTick.GetValue(),Available,Error)) return false;
+            Match |= Available;
+        }
+        break;
     case EOGConstitutionConditionKind::EffectiveRank:
         Match=P.bHasRank && P.EffectiveRank.RankId==C.Id; break;
     case EOGConstitutionConditionKind::RouteNode:
@@ -214,7 +226,8 @@ bool UOGCharacterConstitutionDefinition::ValidateDefinition_Implementation(FStri
     return true;
 }
 bool UOGCharacterConstitutionDefinition::Evaluate(const FOGFoundationCharacterPhysicalProjection& State,
-    FOGCharacterConstitutionProjection& Out,FString& Error,const FOGConstitutionSkillObserver* SkillObserver) const
+    FOGCharacterConstitutionProjection& Out,FString& Error,const FOGConstitutionSkillObserver* SkillObserver,
+    TOptional<int64> AsOfWorldTick) const
 {
     Out={}; Error.Reset();
     if (!ValidateDefinition(Error)) return false;
@@ -233,7 +246,7 @@ bool UOGCharacterConstitutionDefinition::Evaluate(const FOGFoundationCharacterPh
         for (const auto& Condition:Claim.Conditions)
         {
             bool Matches=false;
-            if (!ConditionMatches(Condition,State,*Entity,Matches,Error,SkillObserver)) return false;
+            if (!ConditionMatches(Condition,State,*Entity,Matches,Error,SkillObserver,AsOfWorldTick)) return false;
             Applicable &= Matches;
         }
         if (!Applicable) continue;
@@ -346,7 +359,7 @@ bool FOGCharacterConstitutionQuery::ResolveScoped(IOGWorldStore& Store,
             auto Lease=Library->AcquireConsumerInternal(TEXT("constitution"),Entry.Definition.Id,
                 Definition.Get(),Host,Error,false,bActionTransaction);
             if (!Lease || !Definition->Evaluate(Physical,Candidate.Projection,Error,
-                    AsOfWorldTick.IsSet()?&Observer:nullptr)) return false;
+                    AsOfWorldTick.IsSet()?&Observer:nullptr,AsOfWorldTick)) return false;
             Candidate.Consumers.Add(MoveTemp(Lease));
             Candidate.DefinitionId=Entry.Definition.Id; Candidate.bHasConstitution=true;
         }

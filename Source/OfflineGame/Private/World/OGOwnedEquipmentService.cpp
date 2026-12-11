@@ -182,13 +182,30 @@ bool FOGOwnedEquipmentService::ReadInventory(const FOGEntityId& Ruler,
 bool FOGOwnedEquipmentService::Preview(const FOGEntityId& Ruler,
     const FOGContentId& Identity, const FOGEntityId& Manifestation,
     const FOGContentId& SlotId, const FOGEntityId& ItemId, bool bUnequip,
-    const FOGEquipmentCatalog& Catalog, FOGOwnedEquipmentPreview& Out, FString& Error) const
+    const FOGEquipmentCatalog& Catalog, FOGOwnedEquipmentPreview& Out, FString& Error,
+    TOptional<int64> AsOfWorldTick) const
 {
     Out = FOGOwnedEquipmentPreview();
     Error.Reset();
     if (!Catalog.Validate(Error) || !ValidateRuler(Ruler, Error) ||
         !ReadTarget(Ruler, Identity, Manifestation, Out.Target, Error)) return false;
     if (!SlotId.IsValid()) { Error = TEXT("A real equipment slot is required."); return false; }
+    const auto MarkMissingHistory=[&](const TCHAR* Reason)
+    {
+        Out.bLoadoutChronologyEstablished=false;
+        Out.MissingRequirements.AddUnique(Reason);
+    };
+    if (AsOfWorldTick.IsSet() && (Out.Target.AcquisitionWorldTick<0 ||
+        Out.Target.AcquisitionWorldTick>AsOfWorldTick.GetValue()))
+        MarkMissingHistory(TEXT("The selected Manifestation does not exist at this World tick."));
+    const auto CanUseItemAt=[&](const FOGItemInstanceRecord& Item)
+    {
+        if (!AsOfWorldTick.IsSet()) return true;
+        bool Available=false;
+        if (!FOGPhysicalItemStack::ReadAvailableAt(Item,AsOfWorldTick.GetValue(),Available,Error)) return false;
+        if (!Available) MarkMissingHistory(TEXT("The complete loadout cannot be established at this World tick."));
+        return true;
+    };
     Out.RulerId = Ruler;
     Out.SlotId = SlotId;
     Out.bUnequip = bUnequip;
@@ -227,6 +244,8 @@ bool FOGOwnedEquipmentService::Preview(const FOGEntityId& Ruler,
     }
     if (Out.Item.OwnerEntityId != Ruler && Out.Item.OwnerEntityId != Manifestation)
     { Error = TEXT("This item belongs to another owner or Manifestation."); return false; }
+    if (!CanUseItemAt(Out.Item) ||
+        (Out.bHasPreviousItem && !CanUseItemAt(Out.PreviousItem))) return false;
     Out.ItemName = Catalog.ItemName(Out.Item.DefinitionId);
     TArray<FOGItemModifierRecord> Modifiers;
     if (!Store.ListItemModifiers(Out.Item.ItemId, Modifiers, Error)) return false;
@@ -299,6 +318,7 @@ bool FOGOwnedEquipmentService::Preview(const FOGEntityId& Ruler,
         FOGItemInstanceRecord BoundItem;
         if (!Store.TryReadItemInstance(Binding.ItemId, bFound, BoundItem, Error)) return false;
         if (!bFound) { Error = TEXT("A bound item is no longer stored."); return false; }
+        if (!CanUseItemAt(BoundItem)) return false;
         EquipmentItemQuote(Quote, BoundItem);
         TArray<FOGItemModifierRecord> BoundModifiers;
         if (!Store.ListItemModifiers(Binding.ItemId, BoundModifiers, Error)) return false;
@@ -308,6 +328,9 @@ bool FOGOwnedEquipmentService::Preview(const FOGEntityId& Ruler,
     }
     FOGManifestationReinforcementRecord Earned;
     if (!Store.TryReadManifestationReinforcement(Manifestation, bFound, Earned, Error)) return false;
+    if (bFound && AsOfWorldTick.IsSet() && (Earned.UpdatedWorldTick<0 ||
+        Earned.UpdatedWorldTick>AsOfWorldTick.GetValue()))
+        MarkMissingHistory(TEXT("The selected Manifestation has newer earned stat history."));
     EquipmentQuotePart(Quote, bFound ? Earned.StateJson : FString());
     Out.ConfirmationToken = FMD5::HashAnsiString(*Quote);
     Out.bCanApply = Out.MissingRequirements.IsEmpty();
@@ -346,7 +369,7 @@ bool FOGOwnedEquipmentService::Apply(const FOGOwnedEquipmentPreview& Reviewed,
     }
     FOGOwnedEquipmentPreview Fresh;
     if (!Preview(Reviewed.RulerId, Reviewed.Target.IdentityId, Reviewed.Target.ManifestationId,
-            Reviewed.SlotId, Reviewed.Item.ItemId, Reviewed.bUnequip, Catalog, Fresh, Error)) return Fail();
+            Reviewed.SlotId, Reviewed.Item.ItemId, Reviewed.bUnequip, Catalog, Fresh, Error, TOptional<int64>(Tick))) return Fail();
     if (!Fresh.bCanApply || Fresh.ConfirmationToken != Reviewed.ConfirmationToken)
     {
         Error = Fresh.bCanApply ? TEXT("Item, equipment or installed rules changed. Review again.") :

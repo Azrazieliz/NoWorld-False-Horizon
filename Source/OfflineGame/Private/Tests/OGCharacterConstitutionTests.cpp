@@ -113,6 +113,12 @@ bool FOGCanonicalConstitutionCausalTest::RunTest(const FString&)
     if (!TestTrue(TEXT("Recompute repaired state"),Project())) return false;
     TestTrue(TEXT("Restoration recovers actual capabilities"),P.Capabilities.Contains(FOGTraversalCapabilityIds::Flight) &&
         P.Capabilities.Contains(FOGTraversalCapabilityIds::Swim));
+    if (!D->Evaluate(Physical,P,F.Error,nullptr,TOptional<int64>(6))) return false;
+    TestFalse(TEXT("Future restoration cannot qualify an earlier physical function"),
+        P.Capabilities.Contains(FOGTraversalCapabilityIds::Swim));
+    if (!D->Evaluate(Physical,P,F.Error,nullptr,TOptional<int64>(7))) return false;
+    TestTrue(TEXT("Exact restoration tick admits this already bound tool"),
+        P.Capabilities.Contains(FOGTraversalCapabilityIds::Swim));
     FOGFoundationCharacterContext Other; Other.EntityId=F.Witness;
     if (!TestTrue(TEXT("Use the same definition for another actual NPC"),
         Runtime.ProjectPhysicalState(Other,Physical,F.Error) && D->Evaluate(Physical,P,F.Error))) return false;

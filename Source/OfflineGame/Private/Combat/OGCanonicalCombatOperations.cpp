@@ -2,6 +2,7 @@
 #include "Combat/OGCombatLog.h"
 #include "World/OGOwnedEquipmentService.h"
 #include "World/OGItemDurabilityState.h"
+#include "World/OGPhysicalItemStack.h"
 #include "Progression/OGCharacterDevelopmentService.h"
 #include "Math/OGCheckedCombatClock.h"
 #include "Runtime/OGFoundationCharacterRuntime.h"
@@ -76,7 +77,7 @@ void WriteEquipmentStats(FJsonObject& Out,const TCHAR* Suffix,const FOGCombatUni
 // owned Manifestation's additive equipment stats. Do not silently drop an
 // item belonging to a different native resolver when reprojecting a fight.
 bool ProjectEquipment(IOGWorldStore& Store,const FOGEquipmentCatalog& Catalog,
-    const FOGCharacterManifestationRecord& Copy,FOGCombatUnitState& Unit,FString& Error)
+    const FOGCharacterManifestationRecord& Copy,FOGCombatUnitState& Unit,int64 Tick,FString& Error)
 {
     if (!Unit.bHasEquipmentStatProjection)
     { Error=TEXT("Equipment consequence requires the admitted base-stat projection."); return false; }
@@ -89,6 +90,12 @@ bool ProjectEquipment(IOGWorldStore& Store,const FOGEquipmentCatalog& Catalog,
         if (!Store.TryReadItemInstance(Binding.ItemId,Found,Item,Error)) return false;
         if (!Found || !Catalog.FindRule(Copy,Binding.SlotId,Item))
         { Error=TEXT("Equipment consequence requires the exact installed rule for every bound item."); return false; }
+        // Reprojection replaces all managed equipment stats. A different
+        // slot's future custody or condition cannot become part of this action.
+        bool Available=false;
+        if (!FOGPhysicalItemStack::ReadAvailableAt(Item,Tick,Available,Error)) return false;
+        if (!Available)
+        { Error=TEXT("Equipment consequence cannot use a slot from after the action."); return false; }
         if (!Store.ListItemModifiers(Item.ItemId,Modifiers,Error)) return false;
         if (!Modifiers.IsEmpty())
         { Error=TEXT("An equipment modifier requires its own admitted stat resolver."); return false; }
@@ -105,7 +112,7 @@ bool ApplyEquipment(IOGWorldStore& Store,const FOGEquipmentCatalog* AdmittedEqui
     bool Found=false; FOGCharacterManifestationRecord Copy;
     if (!Store.TryReadCharacterManifestation(Target.UnitEntityId,Found,Copy,Error)) return false;
     if (!Found || Copy.IdentityId!=Target.IdentityId || Copy.ActiveVersionId!=Target.SkillSet.CurrentForm ||
-        !Copy.IsLiveLifecycle())
+        !Copy.IsLiveLifecycle() || Copy.AcquisitionWorldTick<0 || Copy.AcquisitionWorldTick>Tick)
     { Error=TEXT("This participant requires its own admitted equipment stat resolver."); return false; }
     FOGEquipmentCatalog Published;
     // Never initiate bundle discovery/publication in an accepted action transaction.
@@ -127,7 +134,7 @@ bool ApplyEquipment(IOGWorldStore& Store,const FOGEquipmentCatalog* AdmittedEqui
         Changed=false; return true;
     }
     auto Before=Target;
-    if (!ProjectEquipment(Store,Catalog,Copy,Before,Error)) return false;
+    if (!ProjectEquipment(Store,Catalog,Copy,Before,Tick,Error)) return false;
     if (!FOGCombatStats::StaticStruct()->CompareScriptStruct(&Before.Stats,&Target.Stats,0))
     { Error=TEXT("The encounter's equipment/development stat projection is stale."); return false; }
     FOGItemInstanceRecord Item;
@@ -145,7 +152,7 @@ bool ApplyEquipment(IOGWorldStore& Store,const FOGEquipmentCatalog* AdmittedEqui
         !FOGItemDurabilityState::Read(AfterItem.DurabilityStateJson,After,Error)) return false;
     if (AfterItem.OwnerEntityId!=Item.OwnerEntityId || AfterItem.DefinitionId!=Item.DefinitionId)
     { Error=TEXT("Equipment operation changed item identity or ownership."); return false; }
-    if (!ProjectEquipment(Store,Catalog,Copy,Candidate,Error) || Candidate.Stats.MaxHp.GetSign()<=0)
+    if (!ProjectEquipment(Store,Catalog,Copy,Candidate,Tick,Error) || Candidate.Stats.MaxHp.GetSign()<=0)
     { if (Error.IsEmpty()) Error=TEXT("The resulting equipment stats cannot be represented."); return false; }
 
     // Existing ordinary vitality policy: changed maximum cannot create HP;

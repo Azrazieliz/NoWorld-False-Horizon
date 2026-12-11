@@ -15,10 +15,13 @@ class EnhancementWearerAuthority(unittest.TestCase):
         for requirement in (
             "TryReadEquipmentBindingByItem(Item->ItemId",
             "TryReadCharacterManifestation(Binding.WearerEntityId",
-            "Wearer.OwningRulerId==C.RulerId",
-            "Wearer.IsLiveLifecycle()",
+            "IsOwnedBodyAt(Wearer,Binding.WearerEntityId,C.RulerId,Tick)",
             "Item->OwnerEntityId==Wearer.ManifestationId",
             "Equipment.FindRule(Wearer,Binding.SlotId,Enhanced)",
         ):
             self.assertIn(requirement, check)
         self.assertNotIn("ListCharacterManifestationsByOwner", check)
+        shared = src.split("bool IsOwnedBodyAt(", 1)[1].split("bool OwnedItems(", 1)[0]
+        self.assertIn("Copy.ManifestationId==Body", shared)
+        self.assertIn("Copy.OwningRulerId==Ruler", shared)
+        self.assertIn("Copy.IsLiveLifecycle()", shared)

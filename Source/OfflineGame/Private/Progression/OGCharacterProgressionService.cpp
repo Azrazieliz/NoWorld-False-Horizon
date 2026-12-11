@@ -3,6 +3,7 @@
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "World/OGOwnedEquipmentService.h"
+#include "World/OGPhysicalItemStack.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonReader.h"
@@ -313,6 +314,10 @@ bool FOGCharacterProgressionService::TransitionResolved(const FOGEntityId& Owner
             if (!Found || (Item.OwnerEntityId!=Owner && Item.OwnerEntityId!=Copy) ||
                 !Catalog.FindRule(Next,B.SlotId,Item) || !Modifiers.IsEmpty())
             { Error=TEXT("Transition requires an authored compatible mechanical rule for every retained equipped item."); return false; }
+            bool Available=false;
+            if (!FOGPhysicalItemStack::ReadAvailableAt(Item,WorldTick,Available,Error)) return false;
+            if (!Available)
+            { Error=TEXT("Version transition cannot carry equipment from after the transition."); return false; }
         }
     }
     FOGCombatVitalityService Vitality(Store); FOGOwnedVitalityTransition Before;

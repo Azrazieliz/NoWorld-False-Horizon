@@ -12,6 +12,22 @@ class SecuredLocationClaimsTests(unittest.TestCase):
             with self.subTest(file=file):
                 self.assertIn(".HasSecuredControlAtLocation(", (ROOT / file).read_text(encoding="utf-8"))
 
+    def test_project_start_and_role_edit_check_exact_physical_control_before_mutation(self):
+        strategy = (ROOT / "Runtime/OGFoundationStrategicRuntime.cpp").read_text(encoding="utf-8")
+        execution = strategy.split("Result.bChanged = true;", 1)[1]
+        start = execution.split("case EOGFoundationStrategicAction::StartProject:", 1)[1].split(
+            "case EOGFoundationStrategicAction::RefreshProject:", 1)[0]
+        self.assertIn("Context.LocationId, Context.OwnerId, Context.TerritoryId, C.WorldTick", start)
+        self.assertLess(start.index(".HasSecuredControlAtLocation("), start.index(".StartProject("))
+        self.assertIn("if (!bSecured) return Fail", start)
+
+        project = (ROOT / "World/OGProjectService.cpp").read_text(encoding="utf-8")
+        assignment = project.split("bool FOGProjectService::SetOwnedPhaseAssignment(", 1)[1].split(
+            "bool FOGProjectService::AssignProjectRole(", 1)[0]
+        self.assertIn("Project.LocationId, Owner, FOGEntityId(), Tick, bControlled", assignment)
+        self.assertLess(assignment.index(".HasSecuredControlAtLocation("), assignment.index("if (!bControlled)"))
+        self.assertLess(assignment.index("if (!bControlled)"), assignment.index("AssignProjectRole(Assignment, Error)"))
+
     def test_foreign_claim_checked_across_all_live_territories(self):
         source = (ROOT / "World/OGTerritoryControlService.cpp").read_text(encoding="utf-8")
         self.assertIn("::HasSecuredControlAtLocation(", source)

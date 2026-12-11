@@ -100,7 +100,8 @@ public:
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
     bool Evaluate(const FOGFoundationCharacterPhysicalProjection& State,
         FOGCharacterConstitutionProjection& Out,FString& Error,
-        const FOGConstitutionSkillObserver* SkillObserver=nullptr) const;
+        const FOGConstitutionSkillObserver* SkillObserver=nullptr,
+        TOptional<int64> AsOfWorldTick={}) const;
 };
 
 /** Value-only committed constitution plus exact published definition consumers.

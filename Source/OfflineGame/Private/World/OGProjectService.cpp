@@ -1011,20 +1011,12 @@ bool FOGProjectService::SetOwnedPhaseAssignment(const FOGEntityId& Owner, const 
             return Rollback();
         }
     }
-    TArray<FOGTerritoryClaimRecord> Claims;
-    if (!Store.ListActiveClaimsForLocation(Project.LocationId, Claims, Error, Tick)) return Rollback();
     bool bControlled = false;
-    for (const auto& Claim : Claims)
-    {
-        if (Claim.RulerId != Owner) continue;
-        FOGTerritoryEffectiveControlResult Control;
-        if (!FOGTerritoryControlService(Store).EvaluateEffectiveControl(Claim.TerritoryId, Tick, Control, Error))
-            return Rollback();
-        if (Control.EffectiveRulerIds.Contains(Owner)) { bControlled = true; break; }
-    }
+    if (!FOGTerritoryControlService(Store).HasSecuredControlAtLocation(
+            Project.LocationId, Owner, FOGEntityId(), Tick, bControlled, Error)) return Rollback();
     if (!bControlled)
     {
-        Error = TEXT("Effective control of the Project location is required to change its assignments.");
+        Error = TEXT("Secured control of the Project location is required to change its assignments.");
         return Rollback();
     }
     FOGCharacterManifestationRecord Copy;

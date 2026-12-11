@@ -91,6 +91,7 @@ struct OFFLINEGAME_API FOGOwnedEquipmentPreview
     TMap<FName, FOGLargeNumber> StatBonuses;
     bool bEffectsKnown = false;
     // Read-only totals from a genuine resolved unit, never a synthetic base.
+    bool bLoadoutChronologyEstablished = true;
     bool bStatsKnown = false;
     FOGCombatStats BeforeStats;
     FOGCombatStats AfterStats;
@@ -113,7 +114,8 @@ public:
     bool Preview(const FOGEntityId& RulerId, const FOGContentId& IdentityId,
         const FOGEntityId& ManifestationId, const FOGContentId& SlotId,
         const FOGEntityId& ItemId, bool bUnequip, const FOGEquipmentCatalog& Catalog,
-        FOGOwnedEquipmentPreview& Out, FString& Error) const;
+        FOGOwnedEquipmentPreview& Out, FString& Error,
+        TOptional<int64> AsOfWorldTick = TOptional<int64>()) const;
     bool Apply(const FOGOwnedEquipmentPreview& Reviewed,
         const FOGEquipmentCatalog& Catalog, const FOGEntityId& RequestId,
         int64 WorldTick, bool& bAlreadyApplied, FString& Error);

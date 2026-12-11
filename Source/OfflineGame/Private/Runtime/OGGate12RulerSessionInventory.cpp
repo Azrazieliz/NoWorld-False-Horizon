@@ -206,12 +206,15 @@ bool UOGGate12RulerSessionSubsystem::ReviewOwnedEquipment(
     FOGEquipmentCatalog Catalog;
     if (!FOGEquipmentCatalog::LoadInstalled(Catalog, OutError) ||
         !FOGOwnedEquipmentService(*Store).Preview(BoundRulerId, SelectedIdentityId,
-            SelectedManifestationId, SlotId, ItemId, bUnequip, Catalog, Out, OutError)) return false;
+            SelectedManifestationId, SlotId, ItemId, bUnequip, Catalog, Out, OutError,
+            TOptional<int64>(Core->GetCanonicalWorldTick()))) return false;
     Out.ItemName = InventoryObjectName(Out.Item.DefinitionId, Out.ItemName);
     if (Out.bHasPreviousItem) Out.PreviousItemName = InventoryObjectName(Out.PreviousItem.DefinitionId, Out.PreviousItemName);
     FOGCombatUnitState Resolved;
     FString StatsError;
-    if (!ResolveInventoryStats(GetWorld(), Out, Resolved))
+    if (!Out.bLoadoutChronologyEstablished)
+        Out.StatsAvailability = TEXT("A valid current equipment review is required before projecting total stats.");
+    else if (!ResolveInventoryStats(GetWorld(), Out, Resolved))
         Out.StatsAvailability = TEXT("Total stats are unavailable until this owned copy has a resolved world projection.");
     else if (!FOGOwnedEquipmentService(*Store).PreviewStats(Out, Resolved, Catalog, Out, StatsError))
         Out.StatsAvailability = StatsError;

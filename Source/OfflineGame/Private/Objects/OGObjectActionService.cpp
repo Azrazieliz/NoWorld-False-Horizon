@@ -173,6 +173,12 @@ bool ReadParty(IOGWorldStore& Store,const FOGEntityId& Owner,FName Expected,FStr
     { Error=TEXT("Object action party is not the required real stored entity."); return false; }
     return true;
 }
+bool IsOwnedBodyAt(const FOGCharacterManifestationRecord& Copy,const FOGEntityId& Body,
+    const FOGEntityId& Ruler,int64 Tick)
+{
+    return Copy.ManifestationId==Body && Copy.OwningRulerId==Ruler && Copy.IsLiveLifecycle() &&
+        Copy.AcquisitionWorldTick>=0 && Copy.AcquisitionWorldTick<=Tick;
+}
 bool OwnedItems(IOGWorldStore& Store,const FOGEntityId& Owner,bool IncludeManifestations,int64 Tick,
     TArray<FOGItemInstanceRecord>& Out,TSet<FOGEntityId>& Equipped,FString& Quote,FString& Error)
 {
@@ -181,7 +187,12 @@ bool OwnedItems(IOGWorldStore& Store,const FOGEntityId& Owner,bool IncludeManife
     {
         TArray<FOGCharacterManifestationRecord> Copies;
         if (!Store.ListCharacterManifestationsByOwner(Owner,Copies,Error)) return false;
-        for (const auto& M:Copies) if (M.OwningRulerId==Owner) Owners.AddUnique(M.ManifestationId);
+        // Preserve already-held historical inventories; do not borrow stock
+        // from bodies that this Ruler had not yet acquired at the action tick.
+        for (const auto& M:Copies)
+            if (M.ManifestationId.IsValid() && M.OwningRulerId==Owner &&
+                M.AcquisitionWorldTick>=0 && M.AcquisitionWorldTick<=Tick)
+                Owners.AddUnique(M.ManifestationId);
     }
     TSet<FOGEntityId> Seen;
     for (const auto& Id:Owners)
@@ -285,7 +296,7 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
         {
             FOGCharacterManifestationRecord Copy; bool Found=false;
             if (!Store.TryReadCharacterManifestation(C.HealthRecipientId,Found,Copy,Error)) return false;
-            if (!Found || Copy.OwningRulerId!=C.RulerId || !Copy.IsLiveLifecycle())
+            if (!Found || !IsOwnedBodyAt(Copy,C.HealthRecipientId,C.RulerId,Tick))
             { Error=TEXT("Consumable recovery requires the Ruler or an active owned Manifestation."); return false; }
         }
         FOGStoredCombatVitality Saved; bool Found=false;
@@ -373,8 +384,7 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
                         return false;
                     const bool Compatible=Bound && Binding.ItemId==Item->ItemId &&
                         Binding.WearerEntityId!=C.RulerId && WearerFound &&
-                        Wearer.ManifestationId==Binding.WearerEntityId && Wearer.OwningRulerId==C.RulerId &&
-                        Wearer.IsLiveLifecycle() &&
+                        IsOwnedBodyAt(Wearer,Binding.WearerEntityId,C.RulerId,Tick) &&
                         (Item->OwnerEntityId==C.RulerId || Item->OwnerEntityId==Wearer.ManifestationId) &&
                         Equipment.FindRule(Wearer,Binding.SlotId,Enhanced);
                     if (!Compatible)
@@ -569,7 +579,9 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
     if (Found)
     {
         TSharedPtr<FJsonObject> Receipt; FString Action,Token,Owner,Other,Subject;
-        if (Previous.EventType!=ActionEvent || Previous.PrimaryEntity!=Reviewed.Context.RulerId || !Object(Previous.PayloadJson,Receipt) ||
+        if (Previous.EventId!=RequestId || Previous.EventType!=ActionEvent ||
+            Previous.PrimaryEntity!=Reviewed.Context.RulerId || Previous.WorldTick<0 || Previous.WorldTick>Tick ||
+            !Object(Previous.PayloadJson,Receipt) ||
             !Receipt->TryGetStringField(TEXT("action_id"),Action) || Action!=D.DefinitionId.ToString() ||
             !Receipt->TryGetStringField(TEXT("confirmation_token"),Token) || Token!=Reviewed.ConfirmationToken ||
             !Receipt->TryGetStringField(TEXT("ruler_id"),Owner) || Owner!=Reviewed.Context.RulerId.ToString() ||
@@ -607,7 +619,8 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
             FString OriginAction,OriginEvent;
             // Later lawful transfer or consumption changes custody but not the
             // original action and event retained on this specific item.
-            if (!Exists || Output.ItemId!=Id || !Object(Output.HistoryStateJson,History) ||
+            if (!Exists || Output.ItemId!=Id || Output.CreatedWorldTick!=Previous.WorldTick ||
+                !Object(Output.HistoryStateJson,History) ||
                 !History->TryGetStringField(TEXT("origin_object_action"),OriginAction) || OriginAction!=Action ||
                 !History->TryGetStringField(TEXT("origin_event_id"),OriginEvent) || OriginEvent!=RequestId.ToString())
             { Error=TEXT("Stored created item no longer has matching canonical creation provenance."); return Fail(); }

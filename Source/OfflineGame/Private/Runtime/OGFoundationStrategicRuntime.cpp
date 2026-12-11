@@ -230,12 +230,11 @@ bool FOGFoundationStrategicRuntime::ExecuteInternal(FOGFoundationStrategicContex
     case EOGFoundationStrategicAction::StartProject:
         if (!CheckControlledTerritory(Store, Context, C.WorldTick, Error)) return false;
         {
-            TArray<FOGTerritoryClaimRecord> Claims;
-            if (!Store.ListActiveClaimsForLocation(Context.LocationId, Claims, Error, C.WorldTick)) return false;
-            bool bOwnedLocation = false;
-            for (const auto& Claim : Claims)
-                if (Claim.TerritoryId == Context.TerritoryId && Claim.RulerId == Context.OwnerId) bOwnedLocation = true;
-            if (!bOwnedLocation) return Fail(Error, TEXT("The Project Location is not in the selected controlled Territory."));
+            bool bSecured = false;
+            if (!FOGTerritoryControlService(Store).HasSecuredControlAtLocation(
+                    Context.LocationId, Context.OwnerId, Context.TerritoryId, C.WorldTick, bSecured, Error))
+                return false;
+            if (!bSecured) return Fail(Error, TEXT("The Project Location is not secured in the selected Territory."));
         }
         bOk = FOGProjectService(Store).StartProject(Context.OwnerId, Context.LocationId,
             C.DefinitionId, C.ResourceCosts, C.WorldTick, C.DueWorldTick, C.PayloadJson, Result.EntityId, Error);
