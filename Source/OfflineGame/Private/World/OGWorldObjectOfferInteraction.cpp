@@ -3,10 +3,11 @@
 #include "GameFramework/PlayerController.h"
 #include "UI/OGGate12NativeRulerWidget.h"
 
-bool AOGWorldPresentationHud::ShowNativeObjectOffers(const FOGEntityId& Counterparty, FString& OutError)
+bool AOGWorldPresentationHud::ShowNativeObjectOffers(const FOGEntityId& Counterparty,
+    UOGObjectOfferDefinitionReceiver* Receiver, FString& OutError)
 {
     OutError.Reset();
-    if (!Counterparty.IsValid() || !AllowsWorldGameplayInput() || !bGate12NativeRulerUMGEnabled ||
+    if (!Receiver || !Counterparty.IsValid() || !AllowsWorldGameplayInput() || !bGate12NativeRulerUMGEnabled ||
         !PlayerOwner || !PlayerOwner->IsLocalController() || !PlayerOwner->GetLocalPlayer())
     {
         OutError = TEXT("World offers require the active local World player.");
@@ -21,7 +22,7 @@ bool AOGWorldPresentationHud::ShowNativeObjectOffers(const FOGEntityId& Counterp
         OutError = TEXT("The native offers screen could not be opened.");
         return false;
     }
-    if (!Gate12NativeRulerWidget->OpenObjectActionsForCounterparty(Counterparty, OutError))
+    if (!Gate12NativeRulerWidget->OpenWorldObjectActions(Counterparty, Receiver, OutError))
     {
         SynchronizeGate12NativeRulerUMG(false);
         return false;

@@ -91,6 +91,7 @@ void UOGObjectOfferDefinitionReceiver::ReleaseDefinition_Implementation()
     SetComponentTickEnabled(false);
     Prepared = nullptr;
     bOffersPublished = false;
+    ActiveWorldOfferLease.Invalidate();
     WorldInteractionError.Reset();
     WorldFeedbackUntil = 0.0;
 }
@@ -121,6 +122,7 @@ void UOGObjectOfferDefinitionReceiver::TickComponent(float Delta,ELevelTick Tick
         return;
     }
     bOffersPublished = true;
+    ActiveWorldOfferLease = FGuid::NewGuid();
     Status.Reset();
 }
 
@@ -167,6 +169,19 @@ FText UOGObjectOfferDefinitionReceiver::GetWorldInteractionFeedback() const
         ? FText::FromString(WorldInteractionError) : FText::GetEmpty();
 }
 
+bool UOGObjectOfferDefinitionReceiver::ReadActiveWorldOfferLease(
+    const FOGEntityId& Counterparty, FGuid& OutLease) const
+{
+    OutLease.Invalidate();
+    const AActor* Source = GetOwner();
+    if (!IsInGameThread() || !IsRegistered() || !IsValid(Source) || Source->IsActorBeingDestroyed() ||
+        !bOffersPublished || !ActiveWorldOfferLease.IsValid() || !IsValid(Prepared.Get()) ||
+        BoundDefinition.Get() != Prepared.Get() || !Counterparty.IsValid() || BoundContext.EntityId != Counterparty)
+        return false;
+    OutLease = ActiveWorldOfferLease;
+    return true;
+}
+
 bool UOGObjectOfferDefinitionReceiver::OpenFromWorldInteraction(
     AOGWorldPrototypeCharacter& Interactor, FString& Error)
 {
@@ -185,7 +200,7 @@ bool UOGObjectOfferDefinitionReceiver::OpenFromWorldInteraction(
     auto* Store=Core?Core->GetWorldStore():nullptr;
     const bool Ready=Store && FOGObjectActionService(*Store).RestockOffers(*Prepared,BoundContext.EntityId,
         Core->GetCanonicalWorldTick(),Error);
-    if (!Ready || !Hud || !Hud->ShowNativeObjectOffers(BoundContext.EntityId, Error))
+    if (!Ready || !Hud || !Hud->ShowNativeObjectOffers(BoundContext.EntityId, this, Error))
     {
         if (Error.IsEmpty()) Error = TEXT("The native offers screen is unavailable.");
         WorldInteractionError = Error;

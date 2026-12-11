@@ -34,6 +34,7 @@ class UUniformGridPanel;
 class UOGGate12CharacterVisualCatalog;
 class AOGGate12CharacterPreviewStage;
 class UOGGate12RulerSessionSubsystem;
+class UOGObjectOfferDefinitionReceiver;
 class UOGGate12NativeRulerWidget;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOGGate12WorldPresentationRequested);
@@ -88,6 +89,8 @@ public:
     /** Existing NPC/world interactions can open this same native transaction interface. */
     UFUNCTION(BlueprintCallable,Category="OfflineGame|Ruler|Objects")
     bool OpenObjectActionsForCounterparty(const FOGEntityId& Counterparty,FString& Error);
+    bool OpenWorldObjectActions(const FOGEntityId& Counterparty,
+        UOGObjectOfferDefinitionReceiver* Receiver,FString& Error);
 
     UFUNCTION(BlueprintCallable, Category="OfflineGame|Ruler|Native")
     void RefreshFromCanonical();
@@ -250,6 +253,10 @@ private:
     FOGObjectActionPreview PendingObjectReview;
     FOGEntityId PendingObjectRequestId;
     FOGEntityId ObjectActionCounterpartyId;
+    TWeakObjectPtr<UOGObjectOfferDefinitionReceiver> WorldObjectOfferReceiver;
+    FGuid WorldObjectOfferLease;
+    bool HasCurrentWorldObjectOffer() const;
+    void ClearObjectActionCounterparty();
     FOGOwnedEquipmentPreview PendingEquipmentReview;
     FOGEntityId PendingEquipmentRequestId;
     FString InventoryFeedback;

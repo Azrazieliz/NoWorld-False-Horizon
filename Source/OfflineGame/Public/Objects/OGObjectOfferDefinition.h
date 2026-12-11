@@ -67,12 +67,14 @@ public:
     static UOGObjectOfferDefinitionReceiver* FindWorldInteraction(AActor* Target, const AOGWorldPrototypeCharacter* Interactor);
     FText GetWorldInteractionPrompt() const;
     FText GetWorldInteractionFeedback() const;
+    bool ReadActiveWorldOfferLease(const FOGEntityId& Counterparty, FGuid& OutLease) const;
     bool OpenFromWorldInteraction(AOGWorldPrototypeCharacter& Interactor, FString& Error);
 protected:
     virtual void TickComponent(float,ELevelTick,FActorComponentTickFunction*) override;
 private:
     UPROPERTY(Transient) TObjectPtr<UOGObjectOfferDefinition> Prepared;
     bool bOffersPublished = false;
+    FGuid ActiveWorldOfferLease;
     FString WorldInteractionError;
     double WorldFeedbackUntil = 0.0;
 };

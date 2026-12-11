@@ -22,6 +22,7 @@ class USpringArmComponent;
 class UStaticMeshComponent;
 class USkeletalMeshComponent;
 class UTouchInterface;
+class UOGObjectOfferDefinitionReceiver;
 class UOGDiagnosticCombatComponent;
 class UOGGameCoreSubsystem;
 class UOGDiagnosticAnimationPresentation;
@@ -1158,7 +1159,7 @@ public:
     bool HasRetainedOwnedEncounter() const;
     bool ResumeRetainedOwnedEncounter(FString& OutError);
     /** Open the existing native transaction surface for a verified World interaction. */
-    bool ShowNativeObjectOffers(const FOGEntityId& Counterparty, FString& OutError);
+    bool ShowNativeObjectOffers(const FOGEntityId& Counterparty, UOGObjectOfferDefinitionReceiver* Receiver, FString& OutError);
     FName GetInteractionReturnSurface() const { return FoundationSurface; }
     /** Existing native HUD/presentation transition, without changing possession. */
     void SetInteractionSurface(FName Surface);

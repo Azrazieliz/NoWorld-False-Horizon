@@ -177,8 +177,8 @@ bool UOGNarrativeSessionSubsystem::ResolveWorldSubject(const AActor& Subject,
 
     FOGLocationRecord Location;
     if (!Store->TryReadLocation(SubjectPresence.LocationId, bFound, Location, Error)) return false;
-    if (!bFound || !Location.bPhysicallyAccessible)
-    { Error = TEXT("The shared canonical Location is not physically accessible."); return false; }
+    if (!bFound || !Location.bPhysicallyAccessible || Location.LatestGeometryWorldTick > Tick)
+    { Error = TEXT("The shared canonical Location is not physically accessible at this tick."); return false; }
 
     Out.RulerId = Ruler->BoundRulerId;
     Out.InteractorEntityId = Observer;

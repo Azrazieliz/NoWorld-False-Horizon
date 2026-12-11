@@ -270,7 +270,8 @@ bool ContextCheck(IOGWorldStore& Store, const FOGNarrativeContext& C, bool Local
         bool Found = false; FOGCharacterManifestationRecord M;
         if (!Store.TryReadCharacterManifestation(Interactor,Found,M,Error)) return false;
         for (const auto& S : {Interactor.ToString(),LexToString(Found),M.OwningRulerId.ToString(),M.IdentityId.Value,M.ActiveVersionId.Value,M.LifecycleState.ToString()}) Part(Stamp,S);
-        if (!Found || M.OwningRulerId != C.RulerId || !M.IsLiveLifecycle() ||
+        if (!Found || M.ManifestationId != Interactor || M.OwningRulerId != C.RulerId || !M.IsLiveLifecycle() ||
+            M.AcquisitionWorldTick < 0 || M.AcquisitionWorldTick > Tick ||
             M.IdentityId.Value.StartsWith(TEXT("diagnostic:")) || M.ActiveVersionId.Value.StartsWith(TEXT("diagnostic:")))
             Missing.Add(TEXT("Interactor must be an active manifestation owned by this ruler."));
         if (!Entity(Store,Interactor,TEXT("Interactor"),Kind,State,Stamp,Missing,Error)) return false;
@@ -281,6 +282,8 @@ bool ContextCheck(IOGWorldStore& Store, const FOGNarrativeContext& C, bool Local
     if (!Store.TryReadLocation(C.LocationId,Found,L,Error)) return false;
     for (const auto& S : {C.LocationId.ToString(),LexToString(Found),L.Kind.ToString(),L.ParentLocationId.ToString(),L.TerritoryId.ToString(),LexToString(L.bPhysicallyAccessible)}) Part(Stamp,S);
     if (!Found || !L.bPhysicallyAccessible) Missing.Add(TEXT("Interaction location is unavailable."));
+    if (Found && L.LatestGeometryWorldTick > Tick)
+        return Fail(Error,TEXT("location"),TEXT("command tick precedes the retained canonical geometry"));
     return Presence(Store,Interactor,C.LocationId,Tick,Stamp,Missing,Error);
 }
 bool SubjectCheck(IOGWorldStore& Store, const FOGNarrativeSubjectRule& Rule, const FOGNarrativeContext& C,
@@ -307,8 +310,9 @@ bool SubjectCheck(IOGWorldStore& Store, const FOGNarrativeSubjectRule& Rule, con
         bool Found = false; FOGCharacterManifestationRecord M;
         if (!Store.TryReadCharacterManifestation(C.SubjectId,Found,M,Error)) return false;
         for (const auto& S : {LexToString(Found),M.IdentityId.Value,M.ActiveVersionId.Value,M.LifecycleState.ToString(),M.OwningRulerId.ToString()}) Part(Stamp,S);
-        if (!Found || M.IdentityId != Rule.IdentityId || M.LifecycleState != Rule.LifecycleState)
-            Missing.Add(TEXT("Subject's canonical identity or lifecycle does not meet this scene's authored rule."));
+        if (!Found || M.ManifestationId != C.SubjectId || M.IdentityId != Rule.IdentityId ||
+            M.LifecycleState != Rule.LifecycleState || M.AcquisitionWorldTick < 0 || M.AcquisitionWorldTick > Tick)
+            Missing.Add(TEXT("Subject's canonical identity, lifecycle or acquisition does not meet this scene's authored context."));
     }
     for (const auto& Predicate : Rule.StateEquals)
     {
