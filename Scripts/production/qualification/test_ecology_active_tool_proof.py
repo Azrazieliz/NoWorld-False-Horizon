@@ -12,7 +12,7 @@ class EcologyActiveToolProofTests(unittest.TestCase):
         for marker in ("Store.TryReadEquipmentBindingByItem(Tool.ItemId", "Exact.WearerEntityId!=Unit",
                        "Exact.SlotId!=Binding.SlotId", "Exact.StateJson!=Binding.StateJson",
                        "FOGItemDurabilityState::Read(Tool.DurabilityStateJson,Condition,Error)", "Condition.IsUsable()",
-                       "Skill.OwnerEntityId==Unit", "Skill.LearnedWorldTick<=AsOfWorldTick"):
+                       "Row.OwnerEntityId == Unit", "*Skill, RequiredSkillState, AsOfWorldTick, bQualified, Error"):
             self.assertIn(marker,proof)
         self.assertIn("ControlledUnit, Core->GetCanonicalWorldTick(), Unmet",text)
         packaged = (WORLD / "OGPackagedEcologySource.cpp").read_text(encoding="utf-8")

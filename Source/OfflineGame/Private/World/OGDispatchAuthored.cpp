@@ -1,6 +1,7 @@
 #include "World/OGDispatchAuthored.h"
 
 #include "Dom/JsonObject.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "World/OGSharedWorldStateService.h"
@@ -62,10 +63,10 @@ bool HasDispatchSkill(IOGWorldStore& Store,const FOGEntityId& Participant,const 
     if (Skill.IsEmpty()) return true;
     TArray<FOGEntitySkillRecord> Skills;
     if (!Store.ListEntitySkills(Participant,Skills,Error)) return false;
-    Qualified=Skills.ContainsByPredicate([&](const FOGEntitySkillRecord& Row)
-    { return Row.OwnerEntityId==Participant && Row.SkillId==Skill && Row.CurrentState==State &&
-        Row.LearnedWorldTick>=0 && Row.LearnedWorldTick<=AsOf; });
-    return true;
+    const auto* Row=Skills.FindByPredicate([&](const FOGEntitySkillRecord& Candidate)
+        { return Candidate.OwnerEntityId==Participant && Candidate.SkillId==Skill; });
+    Qualified=false;
+    return !Row || FOGCharacterProgressionService(Store).ReadSkillStateAt(*Row,State,AsOf,Qualified,Error);
 }
 
 bool ReadQualifiedDispatchParty(IOGWorldStore& Store,const TArray<FOGEntityId>& Participants,

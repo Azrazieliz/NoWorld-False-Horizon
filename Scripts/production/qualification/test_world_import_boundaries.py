@@ -92,7 +92,7 @@ class WorldImportBoundaryTests(unittest.TestCase):
         initialize = runtime.split("::Initialize(", 1)[1]
         self.assertLess(initialize.index("ResolveInterruptedWorldImport"), initialize.index("FOGWorldBootstrap::PrepareWorld"))
         import_runtime = runtime.split("::ImportCanonicalWorldBackup(", 1)[1].split("::ClearCanonicalWorld(", 1)[0]
-        self.assertLess(import_runtime.index("if (!bCanonicalWorldSafeToOpen)"), import_runtime.index("WorldStore->Open("))
+        self.assertLess(import_runtime.index("if (!bCanonicalWorldSafeToOpen)"), import_runtime.index("WorldStore->OpenExisting("))
 
 
 if __name__ == "__main__":

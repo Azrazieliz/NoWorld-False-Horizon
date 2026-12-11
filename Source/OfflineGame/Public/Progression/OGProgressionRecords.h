@@ -174,6 +174,13 @@ struct OFFLINEGAME_API FOGEntitySkillRecord
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FName CurrentState = FName(TEXT("learned"));
 
+    /** New state observations have causal provenance; old retained rows may be undated. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly)
+    bool bHasStateObservedWorldTick = false;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly)
+    int64 StateObservedWorldTick = 0;
+
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FString DevelopmentStateJson = TEXT("{}");
 };

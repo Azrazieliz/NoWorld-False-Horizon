@@ -224,7 +224,7 @@ private:
         const FOGInteractionAuthoredConsequences* Consequences, FString&);
     bool ApplyStatePatches(const FOGInteractionAuthoredConsequences&, int64 Tick, FString&);
     void StopActionPresentation();
-    void RestoreGameplay();
+    void RestoreGameplay(int64 Tick, FString& Error);
     void UpdatePresentation(const FOGInteractionActionNode&);
     bool LoadOptional(const FOGOptionalAssetReference&, UObject*&, FString&);
     void UpdateSignificance(const FOGInteractionActionNode&);

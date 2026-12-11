@@ -12,6 +12,8 @@ public:
     virtual ~FOGSQLiteWorldStore() override;
 
     virtual bool Open(const FString&, FString&) override;
+    /** Open an established SQLite image without admitting a new World. */
+    bool OpenExisting(const FString& AbsoluteDatabasePath, FString& OutError);
     virtual void Close() override;
     virtual bool IsOpen() const override { return Database != nullptr; }
 
@@ -106,6 +108,7 @@ public:
 
     virtual bool SetResourceBalance(const FOGEntityId&, const FOGContentId&, int64, FString&, TOptional<int64> AppliedWorldTick = {}) override;
     virtual bool TryReadResourceBalance(const FOGEntityId&, const FOGContentId&, bool&, int64&, FString&, TOptional<int64> AsOfWorldTick = {}) const override;
+    bool ValidateSkillStateObservation0021(FString& OutError) const;
     bool ValidateLocationTerritoryCoverage0020(FString& OutError) const;
     bool ValidateResourceWalletTimeline0019(FString& OutError) const;
     virtual bool UpsertProject(const FOGProjectRecord&, int64, FString&) override;
@@ -415,6 +418,7 @@ public:
     virtual const FString& GetDatabasePath() const override { return DatabasePath; }
 
 private:
+    bool OpenInternal(const FString& AbsoluteDatabasePath, bool bAllowCreate, FString& OutError);
     // 0: imported unknown origin, 1: automatically derived root, 2: independent authored association.
     bool ReadLocationTerritoryCoverageOrigin(const FOGLocationTerritoryRecord&, bool&, int32&, TOptional<int64>&, FString&) const;
     bool WriteLocationTerritoryCoverage(const FOGLocationTerritoryRecord&, TOptional<int64>, int32, FString&);

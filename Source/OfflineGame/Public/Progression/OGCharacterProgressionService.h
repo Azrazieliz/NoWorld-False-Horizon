@@ -27,6 +27,10 @@ public:
         const TArray<FOGSkillProvenanceRecord>& Provenance,
         FString& OutError);
 
+    /** False means the current record cannot establish past state; it is not gameplay failure. */
+    bool ReadSkillStateAt(const FOGEntitySkillRecord& Skill, FName RequiredState,
+        int64 Tick, bool& bMatches, FString& OutError) const;
+
     bool SetRouteNode(
         const FOGManifestationRouteNodeRecord& Node,
         FString& OutError);

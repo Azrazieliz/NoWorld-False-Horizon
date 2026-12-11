@@ -95,31 +95,79 @@ bool FOGCharacterProgressionService::LearnSkill(
     int64 LatestEvidenceTick = Previous ? Previous->LearnedWorldTick : 0;
     for (const auto& Source : Recorded)
         LatestEvidenceTick = FMath::Max(LatestEvidenceTick, Source.SourceWorldTick);
-    const auto AlreadyRecorded = [&](const FOGSkillProvenanceRecord& Source)
+    if (Previous && Previous->bHasStateObservedWorldTick)
+        LatestEvidenceTick = FMath::Max(LatestEvidenceTick, Previous->StateObservedWorldTick);
+    const auto HasSource = [](const TArray<FOGSkillProvenanceRecord>& Rows, const FOGSkillProvenanceRecord& Source)
     {
-        return Recorded.ContainsByPredicate([&](const auto& Row)
+        return Rows.ContainsByPredicate([&](const auto& Row)
         {
             return Row.SourceKind == Source.SourceKind &&
                 Row.SourceContentOrEntityId.Equals(Source.SourceContentOrEntityId, ESearchCase::CaseSensitive);
         });
     };
-    if (Previous && bStateChanged && !Provenance.ContainsByPredicate([&](const auto& Source)
-        { return !AlreadyRecorded(Source) && Source.SourceWorldTick >= LatestEvidenceTick; }))
+    TArray<FOGSkillProvenanceRecord> NewSources;
+    TOptional<int64> LatestNewSource;
+    for (const auto& Source : Provenance)
+    {
+        // Only a source that will actually persist can date the transition.
+        if (HasSource(Recorded, Source) || HasSource(NewSources, Source)) continue;
+        NewSources.Add(Source);
+        LatestNewSource = FMath::Max(LatestNewSource.Get(0), Source.SourceWorldTick);
+    }
+    if (Previous && bStateChanged &&
+        (!LatestNewSource.IsSet() || LatestNewSource.GetValue() < LatestEvidenceTick))
     {
         OutError = TEXT("Changing an existing technique requires a new causal source at or after the recorded evidence.");
         return Rollback();
     }
 
-    // A replayed acquisition cannot overwrite a subsequent seal or evolution.
-    // Preserve the original source record and acquisition date on replay.
-    if (bStateChanged && !Store.UpsertEntitySkill(Skill, OutError)) return Rollback();
-    for (const auto& Source : Provenance)
+    // Incoming state cannot select its own observation clock; acquisition and
+    // newly committed state-changing evidence are the authoritative dates.
+    if (bStateChanged)
     {
-        if (AlreadyRecorded(Source)) continue;
-        if (!Store.UpsertSkillProvenance(Source, OutError)) return Rollback();
-        Recorded.Add(Source);
+        FOGEntitySkillRecord Causal = Skill;
+        if (Previous) Causal.LearnedWorldTick = Previous->LearnedWorldTick;
+        const bool bNewLifecycle = !Previous || Previous->CurrentState != Skill.CurrentState;
+        Causal.bHasStateObservedWorldTick = bNewLifecycle || (Previous && Previous->bHasStateObservedWorldTick);
+        Causal.StateObservedWorldTick = !Previous ? Causal.LearnedWorldTick :
+            (bNewLifecycle ? LatestNewSource.GetValue() : Previous->StateObservedWorldTick);
+        if (!Store.UpsertEntitySkill(Causal, OutError)) return Rollback();
     }
+    for (const auto& Source : NewSources)
+        if (!Store.UpsertSkillProvenance(Source, OutError)) return Rollback();
     if (!Store.CommitTransaction(OutError)) return Rollback();
+    return true;
+}
+
+bool FOGCharacterProgressionService::ReadSkillStateAt(const FOGEntitySkillRecord& Skill, FName RequiredState,
+    int64 Tick, bool& bMatches, FString& OutError) const
+{
+    bMatches = false;
+    if (Tick < 0 || Skill.LearnedWorldTick < 0 || RequiredState.IsNone())
+    {
+        OutError = TEXT("An exact technique and valid observation tick are required.");
+        return false;
+    }
+    if (Skill.LearnedWorldTick > Tick) return true; // Known not yet learned.
+    if (Skill.bHasStateObservedWorldTick && Skill.StateObservedWorldTick > Tick)
+    {
+        OutError = TEXT("A later technique state cannot prove the required state at this deadline.");
+        return false;
+    }
+    if (!Skill.bHasStateObservedWorldTick)
+    {
+        // Compatibility for legitimately undated historical rows. We cannot
+        // identify which of their sources changed state, so later known
+        // evidence makes the earlier state indeterminate rather than failed.
+        TArray<FOGSkillProvenanceRecord> Sources;
+        if (!Store.ListSkillProvenance(Skill.OwnerEntityId, Skill.SkillId, Sources, OutError)) return false;
+        if (Sources.ContainsByPredicate([Tick](const auto& Source) { return Source.SourceWorldTick > Tick; }))
+        {
+            OutError = TEXT("Legacy technique state cannot precede its retained proficiency evidence.");
+            return false;
+        }
+    }
+    bMatches = Skill.CurrentState == RequiredState;
     return true;
 }
 

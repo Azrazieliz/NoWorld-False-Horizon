@@ -75,6 +75,7 @@ bool ExecuteRawDatabaseSql(
 // its historical layout. Undo 0018's mapping history, 0017's core rebuild, and 0016's guards before
 // changing the ledger; otherwise later constraints leak into a legacy fixture.
 const char LegacyDomainAndAuthorityFixtureSql[] =
+    "ALTER TABLE entity_skills DROP COLUMN state_observed_world_tick;"
     "DROP TRIGGER IF EXISTS record_location_territory_coverage_update;"
     "DROP TRIGGER IF EXISTS record_location_territory_coverage_insert;"
     "DROP TABLE IF EXISTS location_territory_coverage_history;"

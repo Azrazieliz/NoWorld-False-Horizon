@@ -973,7 +973,7 @@ bool UOGGameCoreSubsystem::ImportCanonicalWorldBackup(
     }
     WorldStore = MakeUnique<FOGSQLiteWorldStore>();
     FString ReopenError;
-    if (!WorldStore->Open(
+    if (!WorldStore->OpenExisting(
             DatabasePath,
             ReopenError))
     {

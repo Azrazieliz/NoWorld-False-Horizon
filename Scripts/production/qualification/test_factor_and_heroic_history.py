@@ -148,7 +148,7 @@ class ProgressionHistoryTests(unittest.TestCase):
 
     def test_existing_skill_source_cannot_be_backdated_by_raw_writers(self):
         skill = sql("OGSQLiteWorldStore.Progression.cpp", "UpsertEntitySkill")
-        self.assertEqual(self.changes(skill, ("owner","sword",20,"learned","{}")), 1)
+        self.assertEqual(self.changes(skill, ("owner","sword",20,"learned","{}",20)), 1)
         write = sql("OGSQLiteWorldStore.Progression.cpp", "UpsertSkillProvenance")
         source = ("owner", "sword", "training", "project/phase")
         self.assertEqual(self.changes(write, (*source, 30)), 1)

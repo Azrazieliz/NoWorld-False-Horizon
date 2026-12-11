@@ -1,6 +1,7 @@
 #include "Persistence/OGRecoveryCatalogService.h"
 #include "Misc/ScopeExit.h"
 
+#include "Persistence/OGSnapshotService.h"
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "Persistence/OGWorldBootstrap.h"
 #include "Dom/JsonObject.h"
@@ -461,7 +462,7 @@ bool FOGRecoveryCatalogService::ExportWorldBackup(
     }
 
     FOGSQLiteWorldStore Store;
-    if (!Store.Open(
+    if (!Store.OpenExisting(
             WorldDatabasePath,
             OutError))
     {
@@ -517,7 +518,7 @@ bool FOGRecoveryCatalogService::ExportWorldBackup(
     // Validate the actual recovery image, not just its hash. Checkpoint before
     // hashing so the catalog matches the self-contained file exported by SAF.
     FOGSQLiteWorldStore VerificationStore;
-    if (!VerificationStore.Open(DestinationBackupPath, OutError) ||
+    if (!VerificationStore.OpenExisting(DestinationBackupPath, OutError) ||
         !VerificationStore.RunApplicationValidation(ApplicationReport, OutError) ||
         !VerificationStore.Checkpoint(OutError))
     {
@@ -925,7 +926,7 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
     }
 
     FOGSQLiteWorldStore StagedStore;
-    if (!StagedStore.Open(
+    if (!StagedStore.OpenExisting(
             StagingDatabasePath,
             OutError))
     {
@@ -1064,10 +1065,10 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
                 FString::Printf(
                     TEXT("pre_import_%s_%s.db"),
                     *Timestamp,
-                    *ImportSessionId.Left(8)));
+                    *ImportSessionId));
 
         FOGSQLiteWorldStore ExistingStore;
-        if (!ExistingStore.Open(
+        if (!ExistingStore.OpenExisting(
                 WorldDatabasePath,
                 OutError))
         {
@@ -1098,6 +1099,20 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         }
         ExistingStore.Close();
 
+        // The rollback path already requires application-valid state. Verify
+        // the exact copied image before promising it as a usable fallback or
+        // arming any replacement; SQLite backup success alone is insufficient.
+        int32 PreservedSchemaVersion = INDEX_NONE;
+        if (!FOGSnapshotService::ValidateRecoveryImage(OutPreservedWorldPath, PreservedSchemaVersion, OutError) ||
+            PreservedSchemaVersion != ExistingSchemaVersion)
+        {
+            CleanupStaging();
+            OutError = FString::Printf(
+                TEXT("The prior World recovery image was not validated; no replacement was attempted. %s"),
+                *OutError);
+            return false;
+        }
+
         PreservedBackupId =
             FString::Printf(
                 TEXT("pre_import:%s"),
@@ -1109,7 +1124,7 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         PreservedEntry.BackupPathOrUri =
             OutPreservedWorldPath;
         PreservedEntry.SchemaVersion =
-            ExistingSchemaVersion;
+            PreservedSchemaVersion;
         PreservedEntry.WorldIdentity =
             WorldIdentity;
         PreservedEntry.CreatedUtc =

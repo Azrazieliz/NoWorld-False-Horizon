@@ -160,6 +160,21 @@ bool FOGEcologyActiveToolProofTest::RunTest(const FString&)
         Rule->ReadQualification(Store,Ruler,Ruler,14,Unmet,Error) && !Unmet.IsEmpty());
     TestTrue(TEXT("Actual usable tool and learned technique qualify"),
         Rule->ReadQualification(Store,Ruler,Ruler,16,Unmet,Error) && Unmet.IsEmpty());
+    auto Repetition = Lesson;
+    Repetition.SourceContentOrEntityId = TEXT("test:lesson.repeat");
+    Repetition.SourceWorldTick = 17;
+    if (!FOGCharacterProgressionService(Store).LearnSkill(Skill, {Repetition}, Error)) return false;
+    TestTrue(TEXT("Later source without a state change preserves proven qualification"),
+        Rule->ReadQualification(Store,Ruler,Ruler,16,Unmet,Error) && Unmet.IsEmpty());
+    auto Seal = Lesson;
+    Seal.SourceContentOrEntityId = TEXT("test:lesson.seal");
+    Seal.SourceWorldTick = 18;
+    Skill.CurrentState = TEXT("sealed");
+    if (!FOGCharacterProgressionService(Store).LearnSkill(Skill, {Seal}, Error)) return false;
+    TestFalse(TEXT("Newer lifecycle cannot settle an older harvest or mark it failed"),
+        Rule->ReadQualification(Store,Ruler,Ruler,17,Unmet,Error));
+    TestTrue(TEXT("The actual current seal stops qualification at its causal tick"),
+        Rule->ReadQualification(Store,Ruler,Ruler,18,Unmet,Error) && !Unmet.IsEmpty());
     return true;
 }
 

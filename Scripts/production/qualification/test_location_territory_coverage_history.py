@@ -129,7 +129,7 @@ class CoverageTimeline(unittest.TestCase):
 
     def test_native_migration_contains_the_same_ddl(self):
         native = (PERSISTENCE / "OGSQLiteWorldStore.cpp").read_text()
-        embedded = sql(native.split("Migration0020Sql =",1)[1].split("static const FOGMigrationDefinition",1)[0])
+        embedded = sql(native.split("Migration0020Sql =",1)[1].split("static const",1)[0])
         portable = " ".join(line.strip() for line in self.ddl.splitlines()
                             if line.strip() and not line.startswith("--"))
         self.assertEqual(embedded.strip(), portable)

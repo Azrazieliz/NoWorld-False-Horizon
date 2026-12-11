@@ -12,6 +12,7 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Persistence/OGWorldStore.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "World/OGStartingRegionPresentation.h"
@@ -227,9 +228,12 @@ bool UOGEcologyHarvestDefinition::ReadQualification(IOGWorldStore& Store,
     {
         TArray<FOGEntitySkillRecord> Skills;
         if (!Store.ListEntitySkills(Unit, Skills, Error)) return false;
-        if (!Skills.ContainsByPredicate([&](const auto& Skill)
-            { return Skill.OwnerEntityId==Unit && Skill.SkillId==RequiredSkill && Skill.CurrentState==RequiredSkillState &&
-                Skill.LearnedWorldTick>=0 && Skill.LearnedWorldTick<=AsOfWorldTick; }))
+        const auto* Skill = Skills.FindByPredicate([&](const auto& Row)
+            { return Row.OwnerEntityId == Unit && Row.SkillId == RequiredSkill; });
+        bool bQualified = false;
+        if (Skill && !FOGCharacterProgressionService(Store).ReadSkillStateAt(
+                *Skill, RequiredSkillState, AsOfWorldTick, bQualified, Error)) return false;
+        if (!bQualified)
         {
             Unmet = TEXT("The character needs the matching harvesting skill.");
             return true;

@@ -1539,6 +1539,7 @@ bool FOGSQLiteWorldStore::UpsertEntitySkill(
     if (!Skill.OwnerEntityId.IsValid() ||
         !Skill.SkillId.IsValid() ||
         Skill.LearnedWorldTick < 0 ||
+        (Skill.bHasStateObservedWorldTick && Skill.StateObservedWorldTick < Skill.LearnedWorldTick) ||
         Skill.CurrentState.IsNone())
     {
         OutError =
@@ -1550,12 +1551,19 @@ bool FOGSQLiteWorldStore::UpsertEntitySkill(
     const char* Sql =
         "INSERT INTO entity_skills("
         "owner_entity_id, skill_content_id, learned_world_tick, "
-        "current_state, development_state_json"
-        ") VALUES(?, ?, ?, ?, ?) "
+        "current_state, development_state_json, state_observed_world_tick"
+        ") VALUES(?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(owner_entity_id, skill_content_id) DO UPDATE SET "
         "learned_world_tick = entity_skills.learned_world_tick, "
         "current_state = excluded.current_state, "
-        "development_state_json = excluded.development_state_json;";
+        "development_state_json = excluded.development_state_json, "
+        "state_observed_world_tick = CASE WHEN lower(entity_skills.current_state)=lower(excluded.current_state) "
+        "THEN entity_skills.state_observed_world_tick ELSE excluded.state_observed_world_tick END "
+        "WHERE lower(entity_skills.current_state)=lower(excluded.current_state) "
+        "OR (excluded.state_observed_world_tick IS NOT NULL "
+        "AND excluded.state_observed_world_tick >= entity_skills.learned_world_tick "
+        "AND (entity_skills.state_observed_world_tick IS NULL "
+        "OR excluded.state_observed_world_tick >= entity_skills.state_observed_world_tick));";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -1592,6 +1600,8 @@ bool FOGSQLiteWorldStore::UpsertEntitySkill(
             Skill.DevelopmentStateJson.IsEmpty()
                 ? TEXT("{}")
                 : Skill.DevelopmentStateJson) &&
+        (Skill.bHasStateObservedWorldTick ? sqlite3_bind_int64(Statement, 6, Skill.StateObservedWorldTick) :
+            sqlite3_bind_null(Statement, 6)) == SQLITE_OK &&
         sqlite3_step(Statement) ==
             SQLITE_DONE;
 
@@ -1601,8 +1611,29 @@ bool FOGSQLiteWorldStore::UpsertEntitySkill(
             LastError(TEXT("Upsert skill"));
     }
 
+    const bool bAccepted = bSucceeded && sqlite3_changes(Database) == 1;
+    if (bSucceeded && !bAccepted)
+        OutError = TEXT("Skill state changes require a causal observation no earlier than retained state.");
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    return bAccepted;
+}
+
+bool FOGSQLiteWorldStore::ValidateSkillStateObservation0021(FString& OutError) const
+{
+    sqlite3_stmt* Statement = nullptr;
+    const char* Sql = "SELECT 1 FROM entity_skills WHERE state_observed_world_tick IS NOT NULL AND "
+        "(typeof(state_observed_world_tick)<>'integer' OR typeof(learned_world_tick)<>'integer' "
+        "OR state_observed_world_tick < learned_world_tick OR state_observed_world_tick < 0) LIMIT 1;";
+    if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
+    {
+        OutError = LastError(TEXT("Validate learned skill state observation"));
+        return false;
+    }
+    const int32 Result = sqlite3_step(Statement);
+    sqlite3_finalize(Statement);
+    if (Result == SQLITE_DONE) return true;
+    OutError = TEXT("Learned skill state has an invalid canonical observation.");
+    return false;
 }
 
 bool FOGSQLiteWorldStore::ListEntitySkills(
@@ -1623,7 +1654,7 @@ bool FOGSQLiteWorldStore::ListEntitySkills(
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
         "SELECT skill_content_id, learned_world_tick, current_state, "
-        "development_state_json FROM entity_skills "
+        "development_state_json,state_observed_world_tick FROM entity_skills "
         "WHERE owner_entity_id = ? ORDER BY skill_content_id ASC;";
 
     if (sqlite3_prepare_v2(
@@ -1686,6 +1717,19 @@ bool FOGSQLiteWorldStore::ListEntitySkills(
             ProgressionColumnText(
                 Statement,
                 3);
+
+        Skill.bHasStateObservedWorldTick = sqlite3_column_type(Statement, 4) != SQLITE_NULL;
+        if (!OGSQLiteExactInteger::InRange(Statement, 1, 0, MAX_int64) ||
+            (Skill.bHasStateObservedWorldTick &&
+             !OGSQLiteExactInteger::InRange(Statement, 4, Skill.LearnedWorldTick, MAX_int64)))
+        {
+            OutError = TEXT("Stored skill chronology is not exact or contradicts acquisition.");
+            sqlite3_finalize(Statement);
+            OutSkills.Reset();
+            return false;
+        }
+        if (Skill.bHasStateObservedWorldTick)
+            Skill.StateObservedWorldTick = sqlite3_column_int64(Statement, 4);
 
         if (!Skill.SkillId.IsValid() ||
             Skill.CurrentState.IsNone())
@@ -1866,7 +1910,8 @@ bool FOGSQLiteWorldStore::ListSkillProvenance(
                 Statement,
                 2);
 
-        if (Provenance.SourceKind.IsNone() ||
+        if (!OGSQLiteExactInteger::InRange(Statement, 2, 0, MAX_int64) ||
+            Provenance.SourceKind.IsNone() ||
             Provenance.SourceContentOrEntityId.IsEmpty())
         {
             OutError =

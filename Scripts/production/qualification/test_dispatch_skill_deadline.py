@@ -11,7 +11,7 @@ class DispatchSkillDeadlineTests(unittest.TestCase):
         gathering = (WORLD / "OGGatheringDispatch.cpp").read_text(encoding="utf-8")
         qualification = authored.split("bool HasDispatchSkill(", 1)[1].split(
             "TArray<TSharedPtr<FJsonValue>> AuthoredPartyJson", 1)[0]
-        self.assertIn("Row.LearnedWorldTick>=0 && Row.LearnedWorldTick<=AsOf", qualification)
+        self.assertIn("ReadSkillStateAt(*Row,State,AsOf,Qualified,Error)", qualification)
         self.assertIn("HasDispatchSkill(Store,Participant,Skill,State,AsOf,", qualification)
         self.assertIn("CheckQualification(Store,Definition,Participants,Tick,", gathering)
         self.assertIn("D.RequiredParticipantSkillState,Tick,Skilled", authored)

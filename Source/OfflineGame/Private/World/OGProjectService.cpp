@@ -194,15 +194,18 @@ bool ReadTrainingLearners(IOGWorldStore& Store, const FOGProjectRecord& Project,
         TArray<FOGEntitySkillRecord> Skills;
         if (!Store.ListEntitySkills(Learner.ManifestationId, Skills, Error)) return false;
         for (const auto& Required : Training.RequiredLearnerSkills)
-            if (!Skills.ContainsByPredicate([&](const auto& Skill)
-                {
-                    return Skill.SkillId == Required && Skill.CurrentState == TEXT("learned") &&
-                        Skill.LearnedWorldTick <= Phase.ResolveWorldTick;
-                }))
+        {
+            const auto* Skill = Skills.FindByPredicate([&](const auto& Row)
+                { return Row.OwnerEntityId == Learner.ManifestationId && Row.SkillId == Required; });
+            bool bQualified = false;
+            if (Skill && !FOGCharacterProgressionService(Store).ReadSkillStateAt(
+                    *Skill, TEXT("learned"), Phase.ResolveWorldTick, bQualified, Error)) return false;
+            if (!bQualified)
             {
                 Unmet = TEXT("A learner lacks the authored prerequisite technique: ") + Required.ToString();
                 return true;
             }
+        }
         if (Skills.ContainsByPredicate([&](const auto& Skill)
             { return Skill.SkillId == Training.SkillId && Skill.LearnedWorldTick > Phase.ResolveWorldTick; }))
         {

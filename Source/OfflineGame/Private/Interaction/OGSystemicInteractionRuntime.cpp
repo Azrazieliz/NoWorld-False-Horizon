@@ -1,5 +1,6 @@
 #include "Interaction/OGSystemicInteractionRuntime.h"
 #include "Persistence/OGWorldStore.h"
+#include "World/OGWorldSimulationReceiver.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
@@ -1089,23 +1090,68 @@ bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 
     return true;
 }
 
-void FOGSystemicInteractionRuntime::RestoreGameplay()
+void FOGSystemicInteractionRuntime::RestoreGameplay(int64 Tick, FString& Error)
 {
     StopActionPresentation();
     for (const auto& Saved : Restore) if (auto* Actor = Saved.Actor.Get())
     {
         FTransform ReturnTransform = Saved.Transform;
+        bool bRelocated=false, bRestorePlacement=true;
         for (const auto& Participant : Participants)
-            if (Participant.Binding.Actor == Saved.Actor && Saved.bHasPresence && Participant.Character.bHasPresence &&
-                Participant.Character.Presence.LocationId == Saved.Presence.LocationId)
-                ReturnTransform.AddToTranslation(Participant.Character.Presence.LocalPosition - Saved.Presence.LocalPosition);
-        Actor->SetActorTransform(ReturnTransform, false, nullptr, ETeleportType::TeleportPhysics);
+        {
+            if (Participant.Binding.Actor != Saved.Actor) continue;
+            // Exit always releases controls, even if restoring one actor's
+            // projection failed. Its physical return still needs a fresh
+            // exact presence read rather than the scene's stale projection.
+            FOGWorldPresenceRecord Current;
+            bool Found=false;
+            FString PresenceError;
+            if (!Store.TryReadWorldPresence(Participant.Binding.Character.EntityId,Found,Current,PresenceError) ||
+                (!Found && Saved.bHasPresence) ||
+                (Found && (Current.EntityId!=Participant.Binding.Character.EntityId ||
+                    Current.UpdatedWorldTick<0 || Current.UpdatedWorldTick>Tick)))
+            {
+                bRestorePlacement=false; bRelocated=true;
+                if (Error.IsEmpty())
+                    Error=TEXT("Interaction controls restored; current World placement could not be verified.");
+                break;
+            }
+            if (!Found) break;
+            bRelocated=!Saved.bHasPresence || Current.LocationId!=Saved.Presence.LocationId;
+            const bool bMovedWithinLocation=!bRelocated && !Current.LocalPosition.Equals(Saved.Presence.LocalPosition);
+            const auto* Body=Actor->FindComponentByClass<UOGWorldSimulationReceiver>();
+            const bool bUseCanonicalFrame=Body && (bRelocated || bMovedWithinLocation);
+            if (bRelocated || bUseCanonicalFrame)
+            {
+                // Use the canonical frame even for a same-Location move
+                // when a native frame owns the actual local axes.
+                UOGWorldSimulationLocationComponent* Frame=nullptr;
+                FString FrameError;
+                bRestorePlacement=false;
+                if (Body && Actor->GetWorld() && Body->ResolveUniqueLocationFrame(Current.LocationId,Frame,FrameError))
+                {
+                    const FVector Position=Frame->GetComponentTransform().TransformPosition(Current.LocalPosition);
+                    if (Position.IsFinite())
+                    {
+                        ReturnTransform.SetLocation(Position);
+                        bRestorePlacement=true;
+                    }
+                }
+                if (!bRestorePlacement && Error.IsEmpty())
+                    Error=TEXT("Interaction controls restored; current World placement awaits its exact location frame.");
+            }
+            else if (bMovedWithinLocation)
+                ReturnTransform.AddToTranslation(Current.LocalPosition - Saved.Presence.LocalPosition);
+            break;
+        }
+        if (bRestorePlacement)
+            Actor->SetActorTransform(ReturnTransform, false, nullptr, ETeleportType::TeleportPhysics);
         Actor->SetActorHiddenInGame(Saved.bHidden);
         if (auto* Character = Cast<ACharacter>(Actor))
         {
             auto* Movement = Character->GetCharacterMovement();
             Movement->SetMovementMode(static_cast<EMovementMode>(Saved.MovementMode), Saved.CustomMovementMode);
-            Movement->Velocity = Saved.Velocity;
+            Movement->Velocity = bRelocated ? FVector::ZeroVector : Saved.Velocity;
         }
     }
     if (auto* Controller = Entry.ReturnController.Get(); Controller && bInputSuppressed)
@@ -1136,8 +1182,10 @@ bool FOGSystemicInteractionRuntime::Exit(FName Reason, int64 Tick, FString& Erro
     FString RefreshError;
     if (!RefreshCharacters(RefreshError) && Persisted) { Error = RefreshError; Persisted = false; }
     // Persistence failure must not trap ordinary controls in staged mode.
-    RestoreGameplay();
-    return Persisted;
+    FString PlacementWarning;
+    RestoreGameplay(Tick, PlacementWarning);
+    if (!PlacementWarning.IsEmpty()) Error += (Error.IsEmpty() ? FString() : FString(TEXT(" "))) + PlacementWarning;
+    return Persisted && PlacementWarning.IsEmpty();
 }
 
 FOGInteractionActionGraph FOGSystemicInteractionRuntime::MakeNeutralDiagnosticGraph()

@@ -651,6 +651,11 @@ static const TCHAR* Migration0020Sql =
     TEXT("relation_kind=excluded.relation_kind,coverage_bps=excluded.coverage_bps; ")
     TEXT("END; ");
 
+static const TCHAR* Migration0021Sql =
+    TEXT("ALTER TABLE entity_skills ADD COLUMN state_observed_world_tick INTEGER ")
+    TEXT("CHECK(state_observed_world_tick IS NULL OR (typeof(state_observed_world_tick)='integer' ")
+    TEXT("AND state_observed_world_tick >= learned_world_tick AND state_observed_world_tick >= 0)); ");
+
 static const FOGMigrationDefinition Migrations[] =
 {
     {1, TEXT("bootstrap"), Migration0001Sql, {}, {}},
@@ -810,6 +815,8 @@ static const FOGMigrationDefinition Migrations[] =
         [](FOGSQLiteWorldStore& Store, FString& Error) { return Store.ValidateResourceWalletTimeline0019(Error); }},
     {20, TEXT("location_territory_coverage_history"), Migration0020Sql, {},
         [](FOGSQLiteWorldStore& Store, FString& Error) { return Store.ValidateLocationTerritoryCoverage0020(Error); }},
+    {21, TEXT("exact_skill_state_observation"), Migration0021Sql, {},
+        [](FOGSQLiteWorldStore& Store, FString& Error) { return Store.ValidateSkillStateObservation0021(Error); }},
 };
 
 FString RelatedEntitiesToJson(const TArray<FOGEntityId>& EntityIds)
@@ -902,6 +909,17 @@ FOGSQLiteWorldStore::~FOGSQLiteWorldStore()
 
 bool FOGSQLiteWorldStore::Open(const FString& AbsoluteDatabasePath, FString& OutError)
 {
+    return OpenInternal(AbsoluteDatabasePath, true, OutError);
+}
+
+bool FOGSQLiteWorldStore::OpenExisting(const FString& AbsoluteDatabasePath, FString& OutError)
+{
+    return OpenInternal(AbsoluteDatabasePath, false, OutError);
+}
+
+bool FOGSQLiteWorldStore::OpenInternal(
+    const FString& AbsoluteDatabasePath, bool bAllowCreate, FString& OutError)
+{
     Close();
     OutError.Reset();
 
@@ -912,7 +930,7 @@ bool FOGSQLiteWorldStore::Open(const FString& AbsoluteDatabasePath, FString& Out
     }
 
     const FString ParentDirectory = FPaths::GetPath(AbsoluteDatabasePath);
-    if (!ParentDirectory.IsEmpty() &&
+    if (bAllowCreate && !ParentDirectory.IsEmpty() &&
         !IFileManager::Get().MakeDirectory(*ParentDirectory, true) &&
         !IFileManager::Get().DirectoryExists(*ParentDirectory))
     {
@@ -924,7 +942,7 @@ bool FOGSQLiteWorldStore::Open(const FString& AbsoluteDatabasePath, FString& Out
     const int32 OpenResult = sqlite3_open_v2(
         PathUtf8.Get(),
         &Database,
-        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
+        SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX | (bAllowCreate ? SQLITE_OPEN_CREATE : 0),
         nullptr);
 
     if (OpenResult != SQLITE_OK || Database == nullptr)
@@ -1244,7 +1262,8 @@ bool FOGSQLiteWorldStore::RunApplicationValidation(
         !ValidateDomainCoreHistoryMigration0017(OutError) ||
         !ValidateTimeDomainMappingMigration0018(OutError) ||
         !ValidateResourceWalletTimeline0019(OutError) ||
-        !ValidateLocationTerritoryCoverage0020(OutError))
+        !ValidateLocationTerritoryCoverage0020(OutError) ||
+        !ValidateSkillStateObservation0021(OutError))
     {
         return false;
     }
@@ -1258,7 +1277,7 @@ bool FOGSQLiteWorldStore::RunApplicationValidation(
     }
 
     OutReport = FString::Printf(
-        TEXT("schema=%d; migrations=%d; foreign_keys=ok; semantic_validators=0007-0020:ok; integrity=%s"),
+        TEXT("schema=%d; migrations=%d; foreign_keys=ok; semantic_validators=0007-0021:ok; integrity=%s"),
         SchemaVersion,
         MigrationCount,
         *IntegrityReport);

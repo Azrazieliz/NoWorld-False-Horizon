@@ -105,6 +105,9 @@ public:
     bool IsBodyActive() const { return bActive; }
     /** Read canonical presence only for the currently resident, rehydrated NPC body. */
     bool TryReadResidentNpcPresence(FOGWorldPresenceRecord& Out, FString& Error) const;
+    /** Read-only exact coordinate frame for shared World placement handoffs. */
+    bool ResolveUniqueLocationFrame(const FOGEntityId& Location,
+        UOGWorldSimulationLocationComponent*& Found, FString& Error) const;
     bool IsControlledPresence() const { return Prepared && Prepared->bControlledPresence; }
     /** Save before changing possession or staging a body. This never restores,
      * activates an AI schedule, or adopts a newer canonical read fence. */
@@ -170,8 +173,6 @@ private:
     void HandleBattleCommitted(const FOGTurnBattleState&, const FOGEntityId&);
     void WatchControlledPath();
     void HandleControlledMoveCompleted(FAIRequestID, const FPathFollowingResult&);
-    bool ResolveUniqueLocationFrame(const FOGEntityId& Location,
-        UOGWorldSimulationLocationComponent*& Found, FString& Error) const;
     bool FindLocationFrame(const FOGEntityId&, FString&);
     void WatchSchedule(const FOGEntityId&);
     void HandleCommitted(const TArray<FOGWorldEvent>&);
