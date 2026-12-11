@@ -8843,6 +8843,24 @@
               "evidence_commit": "d246dea847d01fadbc66ac104a4df9aa015653ff",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact-source CI 48747923856 passed, including 1,115 qualification tests and 142 other offline tests (1,257 total); 444 literal native registrations and 81 selected names checked, none executed."
+            },
+            {
+              "source_range": [
+                621,
+                637
+              ],
+              "responsibility": "COMBAT / STORE / STRAT",
+              "implementation": "Actual new Turn opening with exact admitted setup references searches retained canonical victory pages rather than depending only on the latest win pointer. Every candidate requires exact owner, encounter, stable battle victory/opening receipt identities, linked terminal and strict regenerated manual setup continuity. The opening persists distinct matching-manual-victory and opening receipt references independently of the last-victory context. Later automatic or differently configured victories no longer erase access to earlier qualifying evidence.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatRewardDefinition.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatActionJournal.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreSubsystem.cpp",
+                "Scripts/production/qualification/test_matching_manual_victory_history.py"
+              ],
+              "remaining": "This is retained same-setup historical evidence, not trusted replay admission. Actual authored repeatability/eligibility, current difficulty/state and full configuration proof, resumed automation and delegated result/reward custody remain open. No automatic replay permission or stat snapshot restoration introduced.",
+              "evidence_commit": "bed79e363c32a52bae7f05a90127dd6032459d9a",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact hosted CI 48797627251, job 150026913206, passed 1,263 offline tests including 1,121 source qualification tests; new paginated-history and actual opener wiring assertions passed. No native Unreal execution."
             }
           ]
         },
@@ -14157,6 +14175,24 @@
               "evidence_commit": "d246dea847d01fadbc66ac104a4df9aa015653ff",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact-source CI 48747923856 passed; portable proof-path assertions passed, no native run."
+            },
+            {
+              "source_range": [
+                693,
+                703
+              ],
+              "responsibility": "COMBAT / STORE / STRAT",
+              "implementation": "Actual new Turn opening with exact admitted setup references searches retained canonical victory pages rather than depending only on the latest win pointer. Every candidate requires exact owner, encounter, stable battle victory/opening receipt identities, linked terminal and strict regenerated manual setup continuity. The opening persists distinct matching-manual-victory and opening receipt references independently of the last-victory context. Later automatic or differently configured victories no longer erase access to earlier qualifying evidence.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatRewardDefinition.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatActionJournal.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreSubsystem.cpp",
+                "Scripts/production/qualification/test_matching_manual_victory_history.py"
+              ],
+              "remaining": "This is retained same-setup historical evidence, not trusted replay admission. Actual authored repeatability/eligibility, current difficulty/state and full configuration proof, resumed automation and delegated result/reward custody remain open. No automatic replay permission or stat snapshot restoration introduced.",
+              "evidence_commit": "bed79e363c32a52bae7f05a90127dd6032459d9a",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact hosted CI 48797627251, job 150026913206, passed 1,263 offline tests including 1,121 source qualification tests; new paginated-history and actual opener wiring assertions passed. No native Unreal execution."
             }
           ]
         },
@@ -21329,6 +21365,31 @@
               "evidence_commit": "9b57b3c061e2c8f4edf072a12ff8f092a1d50a29",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable embedded/cached/mount and native preview source custody checks passed."
+            },
+            {
+              "source_range": [
+                759,
+                773
+              ],
+              "responsibility": "PKG / WORLD / STORE / UI",
+              "implementation": "Authenticated exact Director release association now admits mixed map-and-definition and definition-only declarations as well as map-only declarations. Committed release publication uses the existing native host before offline catch-up and after each newly activated Director due root commits. Package user withdrawal is durable canonical intent distinct from logical activation and installation. Automatic and dependent acquisition cannot clear that intent; successful explicit activation of the exact root may clear its own cutoff in the same activation transaction. Map-only content remains lazy. Portable kit accepts the same declaration contract and maintains checksum coverage.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGPackageManagerService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGOptionalPackageHost.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreSubsystem.cpp",
+                "Source/OfflineGame/Private/World/OGWorldRegionManifest.cpp",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreEventFeed.cpp",
+                "Source/OfflineGame/Private/Tests/OGOptionalPackageClosureTests.cpp",
+                "Scripts/production/qualification/test_package_user_activation_cutoff.py",
+                "Scripts/production/qualification/test_director_mixed_release_publication.py",
+                "Scripts/production/content_validation/scripts/validate.py",
+                "Scripts/production/content_validation/tests/test_kit.py"
+              ],
+              "remaining": "The previously identified mixed-release/user-cutoff path is implemented at source level, not native-qualified. Final section-wide disposition remains open, including actual cooked package and Android residency, installed authored content, native callbacks and user-facing package management qualification. Existing independent sealed-state veto remains; no fabricated release or content grant.",
+              "evidence_commit": "5a2125c8d50fbf6ceac169a6392966fb51ae347e",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact hosted CI 48797005191 passed 1,261 offline tests (1,119 source qualification, 23 Asterion, 34 importer, 74 kit, 11 registry). Source-only native fixture registration increased to 445; 81 selected names checked and zero Unreal tests executed. Native restart/dependency/cutoff fixture remains unexecuted. Intermediate preflights failed outdated source-string assertions before correction."
             }
           ]
         },
@@ -33001,6 +33062,31 @@
               "evidence_commit": "13a3d63fff482ae7399b2bc5cd34a4cfe0508309",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable exact floor and live dependency source checks passed."
+            },
+            {
+              "source_range": [
+                820,
+                825
+              ],
+              "responsibility": "PKG / WORLD / STORE / UI",
+              "implementation": "Authenticated exact Director release association now admits mixed map-and-definition and definition-only declarations as well as map-only declarations. Committed release publication uses the existing native host before offline catch-up and after each newly activated Director due root commits. Package user withdrawal is durable canonical intent distinct from logical activation and installation. Automatic and dependent acquisition cannot clear that intent; successful explicit activation of the exact root may clear its own cutoff in the same activation transaction. Map-only content remains lazy. Portable kit accepts the same declaration contract and maintains checksum coverage.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGPackageManagerService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGOptionalPackageHost.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreSubsystem.cpp",
+                "Source/OfflineGame/Private/World/OGWorldRegionManifest.cpp",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreEventFeed.cpp",
+                "Source/OfflineGame/Private/Tests/OGOptionalPackageClosureTests.cpp",
+                "Scripts/production/qualification/test_package_user_activation_cutoff.py",
+                "Scripts/production/qualification/test_director_mixed_release_publication.py",
+                "Scripts/production/content_validation/scripts/validate.py",
+                "Scripts/production/content_validation/tests/test_kit.py"
+              ],
+              "remaining": "The previously identified mixed-release/user-cutoff path is implemented at source level, not native-qualified. Final section-wide disposition remains open, including actual cooked package and Android residency, installed authored content, native callbacks and user-facing package management qualification. Existing independent sealed-state veto remains; no fabricated release or content grant.",
+              "evidence_commit": "5a2125c8d50fbf6ceac169a6392966fb51ae347e",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact hosted CI 48797005191 passed 1,261 offline tests (1,119 source qualification, 23 Asterion, 34 importer, 74 kit, 11 registry). Source-only native fixture registration increased to 445; 81 selected names checked and zero Unreal tests executed. Native restart/dependency/cutoff fixture remains unexecuted. Intermediate preflights failed outdated source-string assertions before correction."
             }
           ]
         },
@@ -41640,6 +41726,31 @@
               "evidence_commit": "5885eea7a5c0b43344533a56fe756fbcfe6c1f49",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Three portable case/click/hash wiring checks passed; no native builder or app runtime used."
+            },
+            {
+              "source_range": [
+                482,
+                495
+              ],
+              "responsibility": "PKG / WORLD / STORE / UI",
+              "implementation": "Authenticated exact Director release association now admits mixed map-and-definition and definition-only declarations as well as map-only declarations. Committed release publication uses the existing native host before offline catch-up and after each newly activated Director due root commits. Package user withdrawal is durable canonical intent distinct from logical activation and installation. Automatic and dependent acquisition cannot clear that intent; successful explicit activation of the exact root may clear its own cutoff in the same activation transaction. Map-only content remains lazy. Portable kit accepts the same declaration contract and maintains checksum coverage.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGPackageManagerService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGOptionalPackageHost.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreSubsystem.cpp",
+                "Source/OfflineGame/Private/World/OGWorldRegionManifest.cpp",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreEventFeed.cpp",
+                "Source/OfflineGame/Private/Tests/OGOptionalPackageClosureTests.cpp",
+                "Scripts/production/qualification/test_package_user_activation_cutoff.py",
+                "Scripts/production/qualification/test_director_mixed_release_publication.py",
+                "Scripts/production/content_validation/scripts/validate.py",
+                "Scripts/production/content_validation/tests/test_kit.py"
+              ],
+              "remaining": "The previously identified mixed-release/user-cutoff path is implemented at source level, not native-qualified. Final section-wide disposition remains open, including actual cooked package and Android residency, installed authored content, native callbacks and user-facing package management qualification. Existing independent sealed-state veto remains; no fabricated release or content grant.",
+              "evidence_commit": "5a2125c8d50fbf6ceac169a6392966fb51ae347e",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact hosted CI 48797005191 passed 1,261 offline tests (1,119 source qualification, 23 Asterion, 34 importer, 74 kit, 11 registry). Source-only native fixture registration increased to 445; 81 selected names checked and zero Unreal tests executed. Native restart/dependency/cutoff fixture remains unexecuted. Intermediate preflights failed outdated source-string assertions before correction."
             }
           ]
         },
