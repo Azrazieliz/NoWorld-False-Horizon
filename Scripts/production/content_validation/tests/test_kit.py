@@ -23,6 +23,21 @@ class FixtureTest(unittest.TestCase):
         for p in self.root.glob('*.json'):
             if p.name not in ('base_inventory.json','world_seed_spec.json'):
                 with self.subTest(p=p.name):self.assertEqual(validate_plan(p)['status'],'OFFLINE_FIXTURE_PREFLIGHT_PASS')
+    def test_provenance_matches_exact_published_definition_without_forcing_world_registry(self):
+        index=next(i for i,row in enumerate(self.plan['packages']) if row['package_id']==CHAR)
+        self.change_file(index,'provenance',
+            lambda row:row['mappings'][0].update(definition_id='kit:version.forged'))
+        self.reject('provenance differs from the published definition')
+        self.assertEqual(validate_plan(self.root/'territory_only.json')['status'],'OFFLINE_FIXTURE_PREFLIGHT_PASS')
+
+    def test_provenance_cannot_bypass_definition_identity_through_case_alias(self):
+        index=next(i for i,row in enumerate(self.plan['packages']) if row['package_id']==CHAR)
+        def alias(row):
+            mapping=row['mappings'][0]
+            mapping['native_asset']=mapping['native_asset'].replace('/Appearance.Appearance','/appearance.appearance')
+        self.change_file(index,'provenance',alias)
+        self.reject('provenance differs from the published definition')
+
     def test_add_character_and_world_independently(self):
         self.assertEqual(compare_plans(self.root/'baseline.json',self.root/'character_only.json',CHAR)['operation'],'addition');self.assertEqual(compare_plans(self.root/'character_only.json',self.path,WORLD)['operation'],'addition')
     def test_update_character_and_territory_independently(self):

@@ -330,10 +330,15 @@ bool FOGCombatVitalityService::RequireOutsideCommittedEncounter(const FOGEntityI
 bool FOGCombatVitalityService::TryResolveRestoredHealth(const FOGStoredCombatVitality& Saved,int32 RestoreHealthBps,
     FOGLargeNumber& Out,FString& Error)
 {
-    FOGLargeNumber Healed;
     if (RestoreHealthBps<1 || RestoreHealthBps>10000 || !Saved.MaximumHpAtCommit.HasValidExactEncoding() ||
-        !FOGLargeNumber::TryAccumulate(Saved.CurrentHp,
-            FOGLargeNumber::ScaleByBasisPoints(Saved.MaximumHpAtCommit,RestoreHealthBps),Healed))
+        Saved.MaximumHpAtCommit.GetSign()<=0 || !Saved.CurrentHp.HasValidExactEncoding() || Saved.CurrentHp.GetSign()<0)
+    { Error=TEXT("Cannot resolve exact consumable health restoration."); return false; }
+    // A full restore is the authoritative stored maximum, not its combat
+    // formula projection. Avoid forming an uncapped sum just to discard it.
+    if (RestoreHealthBps==10000) { Out=Saved.MaximumHpAtCommit; return true; }
+    FOGLargeNumber Healed;
+    if (!FOGLargeNumber::TryAccumulate(Saved.CurrentHp,
+        FOGLargeNumber::ScaleByBasisPoints(Saved.MaximumHpAtCommit,RestoreHealthBps),Healed))
     { Error=TEXT("Cannot resolve exact consumable health restoration."); return false; }
     Out=FOGLargeNumber::Compare(Healed,Saved.MaximumHpAtCommit)>0?Saved.MaximumHpAtCommit:Healed;
     return true;

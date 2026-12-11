@@ -1322,7 +1322,8 @@ void UOGGameCoreSubsystem::CaptureLiveTurnSetupWitness(const FOGEntityId& Battle
     // mutation token must still be the published one when the chain resumes.
     if (bAdmitted && WorldStore && Library && Library->GetRevision()==DefinitionRevision &&
         PlayerTurnSetupGeneration==Generation && WorldStore->TryGetCanonicalReadStamp(Published) &&
-        Published.DatabaseEpoch==Transaction.DatabaseEpoch && Published.LocalChanges==Transaction.LocalChanges)
+        Published.DatabaseEpoch==Transaction.DatabaseEpoch && Published.LocalChanges==Transaction.LocalChanges &&
+        Published.DataVersion==Transaction.DataVersion)
         LiveTurnSetupWitness.Emplace(FLiveTurnSetupWitness{Battle,Published,DefinitionRevision});
 }
 

@@ -178,6 +178,11 @@ def _permits_export(tokens):
     return isinstance(tokens,list) and all(isinstance(item,str) for item in tokens) and "export" in tokens
 
 
+def native_output_view_matches(row, producer, root):
+    """The native production host is a root session, not an output-only view."""
+    return isinstance(row, dict) and row.get("outputView") is (producer != root)
+
+
 def native_export_consumption_is_bound(row, pins):
     """Check retained native lease witness shape, not issue a lease grant."""
     if not isinstance(row, dict):
@@ -290,6 +295,8 @@ def _validate_asterion_export(binding, provenance, source, verified):
         independent_digest = reproducible_bound_input_digest(request, roles)
         _require(independent_digest is None or native_digest == independent_digest,
                  "Asterion bound input digest differs from the exact request")
+        _require(native_output_view_matches(artifact,wanted,root),
+                 "Asterion export output view differs from its rooted native invocation")
         work = [native_result]
         found_invocation_artifact = False
         while work:
@@ -304,7 +311,7 @@ def _validate_asterion_export(binding, provenance, source, verified):
                         *wanted, binding["resource"]):
                     continue
                 _require(handle.get("id") == binding["resource"] and type(handle.get("size")) is int and
-                         type(handle.get("outputView")) is bool and type(artifact.get("outputView")) is bool and
+                         native_output_view_matches(handle,wanted,root) and
                          all(field in handle and field in artifact and handle[field] == artifact[field]
                              for field in ("outputView", "mime", "size", "sha256", "filename")),
                          "Retained invocation artifact descriptor differs from the direct export")

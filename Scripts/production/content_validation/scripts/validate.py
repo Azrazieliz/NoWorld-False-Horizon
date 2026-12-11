@@ -257,6 +257,7 @@ def validate_plan(path, mode='fixture', *, return_plan=False):
     indexed_files={name.casefold():'base' for name in base_files}
     require(not any(x.startswith(PREFIX.casefold()) for x in base),'base inventory contains optional namespace')
     versions={}; p_edges={}; declarations={}; by_id={}; b_versions={}; b_edges={}; b_owner={}; d_versions={}; d_edges={}; d_owner={}; locations={}; identities={}; ownership={k:'base' for k in base}; files_by_id={}; native_refs={}; mappings_by_id={}
+    definition_outputs={}
     for item in array(plan.get('packages'),'packages'):
         p=obj(item,'package'); pid=p.get('package_id'); ver=p.get('version'); require(cid(pid) and integer(ver),'invalid package ID/version');require(pid not in versions,'multiple simultaneous revisions of one package')
         require(integer(p.get('mount_order'),0,100),'invalid mount order');versions[pid]=ver;by_id[pid]=p
@@ -308,7 +309,12 @@ def validate_plan(path, mode='fixture', *, return_plan=False):
             for d in array(b.get('assets'),'definition assets'):
                 key=content_key(d);require(key and integer(d.get('version')) and key not in d_versions,'duplicate/invalid definition key')
                 d_versions[key]=d['version'];d_owner[key]=pid;d_edges[key]=edge_list(d.get('dependencies',[]),'definition',content_key,'definition')
-                refs.add(d['asset']);fields=obj(d.get('fields',{}),'definition fields')
+                asset=d['asset']
+                refs.add(asset);fields=obj(d.get('fields',{}),'definition fields')
+                # A published native UObject may have legitimate distinct
+                # definition aliases. Bind the output to the authored exact
+                # asset reference and one of its actual Definition IDs.
+                definition_outputs.setdefault(object_package(asset).casefold(),set()).add((asset,key[1]))
                 if key[0]=='character_visual':
                     require(d.get('class')=='OGGate12CharacterVisualCatalog','wrong visual catalog class')
                     entries=array(fields.get('entries'),'visual entries');require(len(entries)==1,'visual definition must have exactly one entry'); e=entries[0]
@@ -350,7 +356,12 @@ def validate_plan(path, mode='fixture', *, return_plan=False):
             owner=ownership.get(object_package(ref).casefold());require(owner in closure[pid],f'unresolved or undeclared asset owner for {pid}: {ref}')
         for mapping in mappings_by_id[pid]:
             key=object_package(mapping['native_asset'],True).casefold();require(ownership.get(key)==pid,'provenance output not owned by package')
-            # The mapping can identify a territory/domain content ID not published in the definition library.
+            published=definition_outputs.get(key)
+            if published:
+                require((mapping['native_asset'], mapping['definition_id']) in published,
+                        'Asterion provenance differs from the published definition')
+            # A territory/domain or other owned native asset absent from the
+            # definition library can still have authored output provenance.
     result={'status':'OFFLINE_FIXTURE_PREFLIGHT_PASS' if mode=='fixture' else 'OFFLINE_ARTIFACT_PREFLIGHT_PASS_NOT_NATIVE_ADMISSION', 'source_commit':release['source_commit'],'source_tree':release.get('source_tree'),'packages':versions,'dependency_order':order,'location_claims':locations,'native_packages':len(ownership),'native_admission_verified':False,'android_verified':False}
     return (result,plan) if return_plan else result
 

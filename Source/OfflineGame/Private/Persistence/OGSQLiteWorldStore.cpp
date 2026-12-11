@@ -992,13 +992,32 @@ bool FOGSQLiteWorldStore::OpenInternal(
     return true;
 }
 
+bool FOGSQLiteWorldStore::TryReadDataVersion(int64& OutVersion) const
+{
+    sqlite3_stmt* Statement = nullptr;
+    if (sqlite3_prepare_v2(Database, "PRAGMA main.data_version;", -1, &Statement, nullptr) != SQLITE_OK)
+    {
+        if (Statement) sqlite3_finalize(Statement);
+        return false;
+    }
+    const bool bRow = sqlite3_step(Statement) == SQLITE_ROW && sqlite3_column_type(Statement, 0) == SQLITE_INTEGER;
+    const int64 Version = bRow ? sqlite3_column_int64(Statement, 0) : 0;
+    const bool bRead = bRow && sqlite3_step(Statement) == SQLITE_DONE;
+    sqlite3_finalize(Statement);
+    if (bRead) OutVersion = Version;
+    return bRead;
+}
+
 bool FOGSQLiteWorldStore::TryGetCanonicalReadStamp(FOGCanonicalReadStamp& Out) const
 {
     Out={};
     if (!Database || bTransactionActive || !sqlite3_get_autocommit(Database)) return false;
+    FString FileError;
+    if (!OwnsOpenedWorldFile(FileError)) return false;
     Out.DatabaseEpoch=DatabaseReadEpoch;
     // SQLite counts even rolled-back local changes. That conservatively invalidates
     // cached projections but never grants uncommitted canonical state.
+    if (!TryReadDataVersion(Out.DataVersion)) { Out={}; return false; }
     Out.LocalChanges=sqlite3_total_changes64(Database);
     return true;
 }
@@ -1008,7 +1027,10 @@ bool FOGSQLiteWorldStore::TryGetActiveTransactionReadStamp(FOGCanonicalReadStamp
     Out={};
     if (!Database || !bTransactionActive || TransactionDepth<=0 ||
         sqlite3_get_autocommit(Database)) return false;
+    FString FileError;
+    if (!OwnsOpenedWorldFile(FileError)) return false;
     Out.DatabaseEpoch=DatabaseReadEpoch;
+    if (!TryReadDataVersion(Out.DataVersion)) { Out={}; return false; }
     Out.LocalChanges=sqlite3_total_changes64(Database);
     Out.TransactionEpoch=TransactionReadEpoch;
     Out.TransactionDepth=TransactionDepth;
@@ -2160,6 +2182,13 @@ bool FOGSQLiteWorldStore::RunIntegrityCheck(FString& OutReport, FString& OutErro
 {
     OutReport.Reset();
     OutError.Reset();
+
+    if (!Database)
+    {
+        OutError = TEXT("Cannot check integrity without an open World database.");
+        return false;
+    }
+    if (!OwnsOpenedWorldFile(OutError)) return false;
 
     sqlite3_stmt* Statement = nullptr;
     if (sqlite3_prepare_v2(Database, "PRAGMA integrity_check;", -1, &Statement, nullptr) != SQLITE_OK)

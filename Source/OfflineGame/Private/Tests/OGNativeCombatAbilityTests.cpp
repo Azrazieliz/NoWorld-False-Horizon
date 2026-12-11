@@ -872,4 +872,21 @@ bool FOGNominalHealingSparseHeadroomTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGIntegerScaledHealthSparseEndpointTest,
+    "OfflineGame.Combat.Numeric.ExactHpThresholdsAtSparseEndpoint",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGIntegerScaledHealthSparseEndpointTest::RunTest(const FString&)
+{
+    FOGLargeNumber Value,Product;
+    if (!FOGLargeNumber::TryParseExactString(TEXT("bd1;9223372036854775807:300000000"),Value)) return false;
+    TestFalse(TEXT("Materialized product is not an admitted persistent value"),
+        FOGLargeNumber::TryMultiplyByInt64Exact(Value,100,Product));
+    int32 Order=0;
+    TestTrue(TEXT("Authored threshold is exactly ordered without storing either product"),
+        FOGLargeNumber::TryCompareIntegerScaled(Value,100,Value,101,Order) && Order<0);
+    TestTrue(TEXT("Signed equal thresholds remain equal"),
+        FOGLargeNumber::TryCompareIntegerScaled(Value,MIN_int64,Value,MIN_int64,Order) && Order==0);
+    return true;
+}
+
 #endif

@@ -346,4 +346,19 @@ bool FOGTransactionFrameIdentityTest::RunTest(const FString&)
     TestFalse(TEXT("Commit removes root frame"),F.Store.TryGetActiveTransactionFrame(After));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCombatVitalityFullRestoreExactMaximumTest,
+    "OfflineGame.Combat.Persistence.FullRestoreRetainsExactSparseMaximum",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGCombatVitalityFullRestoreExactMaximumTest::RunTest(const FString&)
+{
+    FOGStoredCombatVitality Saved;
+    if (!FOGLargeNumber::TryParseExactString(TEXT("bd1;9223372036854775807:400000000"),Saved.MaximumHpAtCommit)) return false;
+    Saved.CurrentHp=FOGLargeNumber::FromInt64(1);
+    TestTrue(TEXT("The numerical formula projection differs from admitted durable MaxHP"),
+        FOGLargeNumber::ScaleByBasisPoints(Saved.MaximumHpAtCommit,10000)!=Saved.MaximumHpAtCommit);
+    FString Error; FOGLargeNumber Restored;
+    return TestTrue(TEXT("Full restoration quotes canonical MaxHP"),
+        FOGCombatVitalityService::TryResolveRestoredHealth(Saved,10000,Restored,Error) && Restored==Saved.MaximumHpAtCommit);
+}
+
 #endif

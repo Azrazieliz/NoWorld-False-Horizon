@@ -22,12 +22,14 @@ struct FOGCanonicalReadStamp
 {
     uint64 DatabaseEpoch=0;
     int64 LocalChanges=0;
+    // SQLite connection-local observation number for other connections' commits.
+    int64 DataVersion=0;
     // Nonzero only for a trusted action's active SQLite transaction. Never a
     // published cache stamp and never a persisted gameplay counter.
     uint64 TransactionEpoch=0;
     int32 TransactionDepth=0;
     bool operator==(const FOGCanonicalReadStamp& Other) const
-    { return DatabaseEpoch==Other.DatabaseEpoch && LocalChanges==Other.LocalChanges &&
+    { return DatabaseEpoch==Other.DatabaseEpoch && LocalChanges==Other.LocalChanges && DataVersion==Other.DataVersion &&
         TransactionEpoch==Other.TransactionEpoch && TransactionDepth==Other.TransactionDepth; }
     bool operator!=(const FOGCanonicalReadStamp& Other) const { return !(*this==Other); }
 };

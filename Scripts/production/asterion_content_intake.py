@@ -14,7 +14,8 @@ import re
 import shutil
 import tempfile
 
-from character_package_import import native_export_consumption_is_bound, reproducible_bound_input_digest
+from character_package_import import (native_export_consumption_is_bound, native_output_view_matches,
+                                      reproducible_bound_input_digest)
 
 SCHEMA = "noworld.asterion.intake/1"
 RECEIPT = "noworld.asterion.intake-receipt/1"
@@ -191,7 +192,7 @@ def _stage_verified_sources(plan,library,trust,output,pins,originals,selected,
                 identity = key(handle)
                 require(identity in selected, "Output producer is not an explicitly verified native source")
                 foreign = identity != key(root)
-                require(handle.get("outputView", False) is foreign, "Incorrect retained output view")
+                require(native_output_view_matches(handle,identity,key(root)), "Incorrect retained output view")
                 return dict(namespace=identity[0], revision=identity[1], outputView=foreign)
 
             def record(handle):

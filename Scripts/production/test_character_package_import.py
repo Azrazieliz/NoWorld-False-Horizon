@@ -156,6 +156,40 @@ class CharacterPackageTests(unittest.TestCase):
         write_receipt()
         plan = self.validate()
         self.assertEqual(next(row for row in plan["manifest"]["provenance"] if row["source_id"] == "color"), proof)
+        handle=receipt["native_result"]["outputs"][0]["production"]["artifacts"][0]
+        export=receipt["artifacts"][0]
+        handle["outputView"]=export["outputView"]=True
+        write_receipt()
+        with self.assertRaisesRegex(self.mod.ValidationError,"output view"):
+            self.validate()
+        handle["outputView"]=export["outputView"]=False
+
+        # A foreign retained output is valid only through its explicit native
+        # view and an independently observed source pin.
+        foreign={"namespace":"fixture-foreign","revision":"r2"}
+        observation=copy.deepcopy(receipt["sources"][0])
+        observation.update(foreign)
+        observation["capabilities"].update(foreign)
+        observation["closure"]["report"].update(foreign)
+        receipt["sources"].append(observation)
+        for row in (proof["asterion_export"],handle,export,receipt["semantic_records"][0],
+                    receipt["native_result"]["outputs"][0]["production"]):
+            row.update(foreign)
+        resource_payload=receipt["semantic_records"][0]["record"]["payload"]
+        resource_payload["outputRights"]["originRevision"]=foreign["revision"]
+        write_receipt()
+        with self.assertRaisesRegex(self.mod.ValidationError,"output view"):
+            self.validate()
+        handle["outputView"]=export["outputView"]=True
+        write_receipt()
+        self.validate()
+        receipt["sources"].pop()
+        for row in (proof["asterion_export"],handle,export,receipt["semantic_records"][0],
+                    receipt["native_result"]["outputs"][0]["production"]):
+            row.update(pin)
+        resource_payload["outputRights"]["originRevision"]=pin["revision"]
+        handle["outputView"]=export["outputView"]=False
+
         observation=receipt["sources"][0]
         observation["closure"]["closure"]["complete"]=False
         write_receipt()

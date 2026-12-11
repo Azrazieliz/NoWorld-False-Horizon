@@ -190,8 +190,9 @@ bool FOGTurnBattle::ApplyRulerCommand(const FOGEntityId& Ruler,
             if (!Unit || !Unit->IsAlive() || Unit->Presence == EOGCombatPresence::Removed ||
                 FOGLargeNumber::Compare(Unit->CurrentHp, Unit->Stats.MaxHp) >= 0) continue;
             const auto Before = Unit->CurrentHp;
-            if (!ApplyHealingMutating(Ruler, Target, FOGLargeNumber::ScaleByBasisPoints(Unit->Stats.MaxHp, Definition.RestorationBps),
-                Definition.DefinitionId, Error)) return false;
+            const auto Amount=Definition.RestorationBps==10000?Unit->Stats.MaxHp:
+                FOGLargeNumber::ScaleByBasisPoints(Unit->Stats.MaxHp,Definition.RestorationBps);
+            if (!ApplyHealingMutating(Ruler, Target, Amount, Definition.DefinitionId, Error)) return false;
             bRestored |= FOGLargeNumber::Compare(Unit->CurrentHp, Before) > 0;
         }
         if (!bRestored)

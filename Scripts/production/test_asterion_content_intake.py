@@ -56,6 +56,8 @@ class FakeLibrary:
                           sha256=self.sha, filename="native.png", outputView=False)
             if self.flaw == "filename-absent":
                 del handle["filename"]
+            if self.flaw == "view-absent":
+                del handle["outputView"]
             if self.flaw == "stale":
                 pin["revision"] = "r2"
             objects = [dict(self.pin, id="root:out", object="root:out", type="native:resource", outputView=False)]
@@ -131,6 +133,11 @@ class IntakeTests(unittest.TestCase):
         library = FakeLibrary(flaw=flaw)
         receipt = stage(self.plan, library, {"fixture": "key"}, self.out, chunk_bytes=5, **options)
         return receipt, library
+
+    def test_native_root_handles_must_explicitly_declare_output_view(self):
+        with self.assertRaisesRegex(ValueError, "retained output view"):
+            self.run_stage("view-absent")
+        self.assertFalse(self.out.exists())
 
     def test_exact_native_operations_and_hash_preservation(self):
         receipt, library = self.run_stage(runtime_identity={"fixture": True}, verify_runtime=lambda: None)
