@@ -1,5 +1,9 @@
 # NoWorld: False Horizon — mandatory continuation instructions
 
+## URGENT — active World and Strategic Gameplay Pro assignment, 2026-12-11
+
+**Before concluding the current World and Strategic Gameplay assignment, read the [owner-requested scope amendment](docs/production/OWNER_PRO_SCOPE_AMENDMENT_20261211.md).** After completing any genuinely missing principal strategic execution, immediately continue into substantive Living World gameplay implementation. Do not spend the remaining Pro computation on redundant closure work. The existing no-tests/no-build exclusions remain binding. This notice applies specifically to the active strategic Pro invocation, not to unrelated assignments; avoid duplicate concurrent work.
+
 ## Current owner direction — 2026-12-09
 
 Start at the [current project authority](README.md). Read [architectural reconciliation](docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md) first, then [7-star authority](docs/production/NOWORLD_7STAR_AUTHORITY.md), all original v0.40 source segments, v0.41 narrow amendment, dedicated architecture/freeze/migration/tuning contracts, 6-star evidence and reusable 5-star tools. The latest explicit owner decisions supersede conflicting historical text.
