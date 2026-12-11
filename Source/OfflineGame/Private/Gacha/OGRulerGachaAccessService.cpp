@@ -181,11 +181,10 @@ bool FOGRulerGachaAccessService::RefreshGachaQualification(
         Access.bHasQualificationSuspendedTick = false;
         Access.QualificationSuspendedWorldTick = 0;
 
-        if (!QualificationTimeDomainId.IsValid() ||
-            !CalendarResolver)
+        if (!QualificationTimeDomainId.IsValid())
         {
             OutError =
-                TEXT("Active gacha qualification requires an authored Time Domain and calendar resolver.");
+                TEXT("Active gacha qualification requires an authored Time Domain.");
             return Rollback();
         }
 

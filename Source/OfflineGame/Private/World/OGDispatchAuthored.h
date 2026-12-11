@@ -7,7 +7,7 @@ namespace OGDispatchAuthored
 {
 bool Validate(const UOGGatheringDispatchDefinition& Definition,FString& Error);
 bool Prepare(IOGWorldStore& Store,const UOGGatheringDispatchDefinition& Definition,
-    FOGGatheringDispatchQuote& Quote,FString& Error);
+    FOGGatheringDispatchQuote& Quote,int64 Tick,FString& Error);
 bool CheckQualification(IOGWorldStore& Store,const UOGGatheringDispatchDefinition& Definition,
     const TArray<FOGEntityId>& Participants,int64 Tick,bool& Qualified,FString& Error);
 bool Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& Order,const FOGDispatchResolutionContext& Policy,

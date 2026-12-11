@@ -3,6 +3,7 @@
 #include "Algo/Reverse.h"
 
 #include "Math/OGCheckedTimeProjection.h"
+#include "World/OGFixedDayCalendarDefinition.h"
 
 bool FOGWorldTimeService::SaveTimeDomain(
     const FOGTimeDomainRecord& Domain,
@@ -249,8 +250,7 @@ bool FOGWorldTimeService::HasCalendarDuration(
         EndCanonicalWorldTick <
             StartCanonicalWorldTick ||
         DurationKind.IsNone() ||
-        DurationCount <= 0 ||
-        !Resolver)
+        DurationCount <= 0)
     {
         OutError =
             TEXT("Calendar-duration query is invalid.");
@@ -296,10 +296,22 @@ bool FOGWorldTimeService::HasCalendarDuration(
         DurationCount;
     Query.bStrictlyMoreThan = bStrictlyMoreThan;
 
-    return Resolver(
-        Query,
-        bOutElapsed,
-        OutError);
+    if (Resolver) return Resolver(Query, bOutElapsed, OutError);
+
+    // Reuse the installed immutable definition for this exact projected ID.
+    // No static default or diagnostic calendar may replace missing world data.
+    auto* Library = IsInGameThread() ? UOGDefinitionLibrary::Get() : nullptr;
+    const auto* Definition = Library ? Cast<UOGFixedDayCalendarDefinition>(
+        Library->Resolve(UOGFixedDayCalendarDefinition::SystemId(), Query.CalendarId)) : nullptr;
+    if (!Definition || Definition->DefinitionId != Query.CalendarId)
+    {
+        OutError = TEXT("The selected Time Domain has no admitted native fixed-day calendar definition.");
+        return false;
+    }
+    if (!Definition->ValidateDefinition(OutError)) return false;
+    const auto InstalledResolver = MakeFixedDayCalendarResolver(
+        Query.CalendarId, Definition->LocalTicksPerDay, Definition->DaysPerMonth);
+    return InstalledResolver(Query, bOutElapsed, OutError);
 }
 
 

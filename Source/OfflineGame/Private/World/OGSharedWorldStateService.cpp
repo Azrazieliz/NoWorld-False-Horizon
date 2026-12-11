@@ -157,13 +157,19 @@ bool FOGSharedWorldStateService::TryReadLocationKnowledge(
     const FOGEntityId& LocationId,
     bool& bOutKnown,
     EOGLocationKnowledgeLevel& OutLevel,
-    FString& OutError) const
+    FString& OutError,
+    int64 AsOfWorldTick) const
 {
     bOutKnown = false;
     OutLevel =
         EOGLocationKnowledgeLevel::Rumored;
     OutError.Reset();
 
+    if (AsOfWorldTick < 0)
+    {
+        OutError = TEXT("Location knowledge requires a valid observation tick.");
+        return false;
+    }
     FOGKnowledgeFactRecord Fact;
     if (!Store.TryReadKnowledgeFact(
             KnowledgeOwnerId,
@@ -181,6 +187,13 @@ bool FOGSharedWorldStateService::TryReadLocationKnowledge(
         return true;
     }
 
+    // A latest projection cannot reconstruct an earlier discovery level.
+    if (Fact.UpdatedWorldTick > AsOfWorldTick ||
+        (Fact.bHasEvidenceWorldTick && Fact.EvidenceWorldTick > AsOfWorldTick))
+    {
+        bOutKnown = false;
+        return true;
+    }
     return ParseDiscoveryLevel(Fact, OutLevel, OutError);
 }
 

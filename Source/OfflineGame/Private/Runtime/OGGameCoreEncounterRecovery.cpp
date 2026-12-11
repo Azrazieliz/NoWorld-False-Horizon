@@ -246,7 +246,9 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
         if (!WorldStore->TryReadEntity(FOGCombatActionJournal::EncounterRecoveryRecordId(Ruler),Found,Kind,Json,Revision,Error)) return false;
         if (Found)
         {
-            TSharedPtr<FJsonObject> Previous; FString State,Schema; FOGEntityId Owner;
+            TSharedPtr<FJsonObject> Previous; FString State,Schema,Tick;
+            FOGEntityId Owner,PreviousBattle,PreviousReceipt,PreviousControlled;
+            int64 PreviousTick=0;
             if (Kind!=TEXT("native_encounter_recovery") ||
                 !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Previous) || !Previous ||
                 !Previous->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.native_encounter_recovery.v1") ||
@@ -254,6 +256,27 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
                 !Previous->TryGetStringField(TEXT("state"),State) ||
                 (State!=TEXT("completed") && State!=TEXT("provider_required")))
             { Error=TEXT("A saved encounter must be recovered before opening another battle."); return false; }
+            // A replaceable label is not sufficient authority to discard saved state.
+            // Verify the exact previous owner/receipt/tick under this same root transaction.
+            if (!ReadEncounterRecoveryId(*Previous,TEXT("battle_id"),PreviousBattle) ||
+                !ReadEncounterRecoveryId(*Previous,TEXT("receipt_id"),PreviousReceipt) ||
+                !ReadEncounterRecoveryId(*Previous,TEXT("controlled_entity_id"),PreviousControlled) ||
+                !Previous->TryGetStringField(TEXT("world_tick_exact"),Tick) ||
+                !LexTryParseString(PreviousTick,*Tick) || Tick!=LexToString(PreviousTick) ||
+                PreviousTick<0 || PreviousTick>Receipt.WorldTick)
+            { Error=TEXT("The previous encounter has an invalid recovery envelope; original bytes preserved."); return false; }
+            const auto ExpectedStatus=State==TEXT("completed")?EOGTurnBattleStatus::Completed:EOGTurnBattleStatus::Running;
+            FOGWorldEvent PreviousCommitted;
+            if (!ReadVerifiedEncounterCheckpointReceipt(*WorldStore,Ruler,
+                PreviousBattle,PreviousReceipt,PreviousTick,ExpectedStatus,PreviousCommitted,Error)) return false;
+            if (Previous->HasField(TEXT("opening_receipt_id")))
+            {
+                FOGEntityId PreviousOpening; FOGContentId PreviousDefinition;
+                if (!ReadEncounterRecoveryId(*Previous,TEXT("opening_receipt_id"),PreviousOpening))
+                { Error=TEXT("The previous encounter has an invalid opening reference; original bytes preserved."); return false; }
+                if (!ReadCanonicalEncounterOpening(*WorldStore,Ruler,PreviousBattle,PreviousOpening,
+                    PreviousCommitted.WorldTick,PreviousDefinition,Error)) return false;
+            }
         }
     }
     const auto& BattleState=Candidate.GetState();

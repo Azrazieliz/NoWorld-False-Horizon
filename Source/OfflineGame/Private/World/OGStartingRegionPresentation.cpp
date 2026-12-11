@@ -3380,14 +3380,8 @@ void AOGWorldPrototypeCharacter::DodgePressed()
         return;
     }
 
-    if (!PrepareActionCancel(
-            EOGActionCancelDestination::Dodge))
-    {
-        return;
-    }
-
     const double Now = World->GetTimeSeconds();
-    if (Now < NextDodgeAllowedSeconds)
+    if (Now < NextDodgeAllowedSeconds || !PrepareActionCancel(EOGActionCancelDestination::Dodge))
     {
         return;
     }
@@ -3670,8 +3664,7 @@ void AOGWorldPrototypeCharacter::TriggerPartySwitchFromHud(int32 SlotIndex)
 void AOGWorldPrototypeCharacter::TriggerQteFromHud(int32 SlotIndex)
 {
     if (!IsFoundationWorldInputAllowed()) return;
-    if (!PartyRuntime || !IsPartySlotQteReadyForHud(SlotIndex) ||
-        !PrepareActionCancel(EOGActionCancelDestination::Switch))
+    if (!PartyRuntime || !PartyRuntime->CanTriggerQte(SlotIndex))
     {
         return;
     }
@@ -3681,6 +3674,7 @@ void AOGWorldPrototypeCharacter::TriggerQteFromHud(int32 SlotIndex)
     FString Error;
     if (Combat && Combat->IsActive() && !Combat->CanAcceptQte(SlotIndex, Target, Error))
     { Combat->SetStatus(Error); return; }
+    if (!PrepareActionCancel(EOGActionCancelDestination::Switch)) return;
     if (PartyRuntime->TryTriggerQte(SlotIndex) && Combat) Combat->OnQteAccepted(SlotIndex, Target);
 }
 
@@ -4214,15 +4208,10 @@ void AOGWorldPrototypeCharacter::ManualAimReleased()
 void AOGWorldPrototypeCharacter::RequestPartySwitch(
     int32 SlotIndex)
 {
-    if (!PartyRuntime ||
-        !PrepareActionCancel(
-            EOGActionCancelDestination::Switch))
-    {
-        return;
-    }
-
+    if (!PartyRuntime || !PartyRuntime->CanSwitchTo(SlotIndex)) return;
     UOGDiagnosticCombatComponent* Combat = FindComponentByClass<UOGDiagnosticCombatComponent>();
     if (Combat && Combat->IsActive() && Combat->IsSuspended()) return;
+    if (!PrepareActionCancel(EOGActionCancelDestination::Switch)) return;
     if (PartyRuntime->TrySwitchTo(SlotIndex, true) && Combat) Combat->OnPartyChanged();
 }
 

@@ -39,6 +39,10 @@ struct OFFLINEGAME_API FOGLocationRecord
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     bool bPhysicallyAccessible = true;
+
+    /** Exact canonical Location creation tick; populated on store read. */
+    UPROPERTY(BlueprintReadOnly)
+    int64 CreatedWorldTick = 0;
 };
 
 /**

@@ -35,15 +35,27 @@ UOGWorldActionRuntimeComponent::UOGWorldActionRuntimeComponent()
 
 void UOGWorldActionRuntimeComponent::BeginAuthoredAction(const FOGWorldActionState& State)
 {
+    CanonicalCore.Reset();
+    CanonicalBattleId=FOGEntityId(); CanonicalCastId=FOGEntityId();
     ActiveAction = State;
     ActiveAction.StartedAtSeconds = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
     bHasActiveAction = true;
 }
 
+bool UOGWorldActionRuntimeComponent::BeginCanonicalAuthoredAction(const FOGWorldActionState& State,
+    UOGGameCoreSubsystem& Core,const FOGEntityId& Battle,const FOGEntityId& Cast)
+{
+    if (!GetWorld() || State.ActionId.IsNone() || !Battle.IsValid() || !Cast.IsValid()) return false;
+    BeginAuthoredAction(State);
+    CanonicalCore=&Core; CanonicalBattleId=Battle; CanonicalCastId=Cast;
+    return true;
+}
+
 bool UOGWorldActionRuntimeComponent::RestoreAuthoredAction(const FOGWorldActionState& State,float ElapsedSeconds)
 {
     if (!GetWorld() || State.ActionId.IsNone() || !FMath::IsFinite(ElapsedSeconds) || ElapsedSeconds<0) return false;
-    ActiveAction=State; ActiveAction.StartedAtSeconds=GetWorld()->GetTimeSeconds()-ElapsedSeconds; bHasActiveAction=true;
+    BeginAuthoredAction(State);
+    ActiveAction.StartedAtSeconds=GetWorld()->GetTimeSeconds()-ElapsedSeconds;
     return true;
 }
 
@@ -51,18 +63,35 @@ void UOGWorldActionRuntimeComponent::EndAuthoredAction()
 {
     const bool WasActive=bHasActiveAction;
     bHasActiveAction = false;
+    CanonicalCore.Reset();
+    CanonicalBattleId=FOGEntityId(); CanonicalCastId=FOGEntityId();
     ActiveAction = FOGWorldActionState();
     if (WasActive) OnAuthoredActionEnded.Broadcast();
 }
 
 bool UOGWorldActionRuntimeComponent::CanCancelTo(EOGActionCancelDestination Destination) const
 {
-    if (!bHasActiveAction || !GetWorld())
+    if (!bHasActiveAction) return true;
+    float Elapsed=0.f;
+    if (CanonicalCastId.IsValid())
     {
-        return true;
+        const auto* Core=CanonicalCore.Get();
+        const auto* Battle=Core?Core->GetOwnedLuminousTurnBattle():nullptr;
+        FOGWorldAbilityCastView Cast;
+        if (!Battle || Core->IsNativeEncounterAwaitingWorldRebind() ||
+            Battle->GetState().BattleId!=CanonicalBattleId || !Battle->ReadWorldCast(CanonicalCastId,Cast))
+            return false;
+        const int64 Now=Battle->GetState().WorldElapsedMilliseconds;
+        if (Now<Cast.StartedAtMilliseconds) return false;
+        // Exact gameplay elapsed is subtracted before projecting to the
+        // existing authored float-second window format.
+        Elapsed=static_cast<float>((Now-Cast.StartedAtMilliseconds)/1000.0);
     }
-
-    const float Elapsed = GetWorld()->GetTimeSeconds() - ActiveAction.StartedAtSeconds;
+    else
+    {
+        if (!GetWorld()) return true; // Noncanonical compatibility callers.
+        Elapsed=GetWorld()->GetTimeSeconds()-ActiveAction.StartedAtSeconds;
+    }
     for (const FOGActionCancelWindow& Window : ActiveAction.CancelWindows)
     {
         if (Window.Allows(Elapsed, Destination))
@@ -141,10 +170,15 @@ bool UOGWorldPartyRuntimeComponent::ConfigureParty(const TArray<FOGCombatUnitSta
     return true;
 }
 
+bool UOGWorldPartyRuntimeComponent::CanSwitchTo(int32 SlotIndex) const
+{
+    return Slots.IsValidIndex(SlotIndex) && SlotIndex!=ControlledSlot &&
+        Slots[SlotIndex].bAvailable && !Slots[SlotIndex].bDefeated && Slots[SlotIndex].Unit.IsAlive();
+}
+
 bool UOGWorldPartyRuntimeComponent::TrySwitchTo(int32 SlotIndex, bool bStateAllowsSwitch)
 {
-    if (!bStateAllowsSwitch || !Slots.IsValidIndex(SlotIndex) || SlotIndex == ControlledSlot ||
-        !Slots[SlotIndex].bAvailable || Slots[SlotIndex].bDefeated || !Slots[SlotIndex].Unit.IsAlive()) return false;
+    if (!bStateAllowsSwitch || !CanSwitchTo(SlotIndex)) return false;
     const int32 Previous = ControlledSlot;
     if (Slots.IsValidIndex(Previous) && !Slots[Previous].bDefeated)
         Slots[Previous].Unit.Presence = EOGCombatPresence::Reserve;
@@ -155,12 +189,15 @@ bool UOGWorldPartyRuntimeComponent::TrySwitchTo(int32 SlotIndex, bool bStateAllo
     return true;
 }
 
+bool UOGWorldPartyRuntimeComponent::CanTriggerQte(int32 SlotIndex) const
+{
+    return Slots.IsValidIndex(ControlledSlot) && Slots[ControlledSlot].Unit.IsAlive() &&
+        CanSwitchTo(SlotIndex) && Slots[SlotIndex].bQteReady;
+}
+
 bool UOGWorldPartyRuntimeComponent::TryTriggerQte(int32 SlotIndex)
 {
-    if (!Slots.IsValidIndex(ControlledSlot) || !Slots[ControlledSlot].Unit.IsAlive() ||
-        !Slots.IsValidIndex(SlotIndex) || SlotIndex == ControlledSlot ||
-        !Slots[SlotIndex].bAvailable || Slots[SlotIndex].bDefeated ||
-        !Slots[SlotIndex].Unit.IsAlive() || !Slots[SlotIndex].bQteReady) return false;
+    if (!CanTriggerQte(SlotIndex)) return false;
     Slots[SlotIndex].bQteReady = false;
     OnQteRequested(ControlledSlot, SlotIndex);
     return true;

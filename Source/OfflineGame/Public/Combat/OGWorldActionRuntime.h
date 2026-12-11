@@ -8,6 +8,7 @@
 DECLARE_MULTICAST_DELEGATE(FOGWorldAuthoredActionEnded);
 
 class UOGGameCoreSubsystem;
+class UOGWorldAbilityExecutionComponent;
 struct FOGTurnBattleState;
 
 UENUM(BlueprintType)
@@ -96,6 +97,11 @@ public:
     bool CanContinueInTraversalMode(uint8 TraversalMode) const;
 
 private:
+    friend class UOGWorldAbilityExecutionComponent;
+    bool BeginCanonicalAuthoredAction(const FOGWorldActionState& State,UOGGameCoreSubsystem& Core,
+        const FOGEntityId& Battle,const FOGEntityId& Cast);
+    TWeakObjectPtr<UOGGameCoreSubsystem> CanonicalCore;
+    FOGEntityId CanonicalBattleId,CanonicalCastId;
     UPROPERTY()
     FOGWorldActionState ActiveAction;
 
@@ -149,9 +155,11 @@ public:
 
     UFUNCTION(BlueprintCallable, Category="OfflineGame|World|Party")
     bool TrySwitchTo(int32 SlotIndex, bool bStateAllowsSwitch = true);
+    bool CanSwitchTo(int32 SlotIndex) const;
 
     UFUNCTION(BlueprintCallable, Category="OfflineGame|World|Party")
     bool TryTriggerQte(int32 SlotIndex);
+    bool CanTriggerQte(int32 SlotIndex) const;
 
     UFUNCTION(BlueprintCallable, Category="OfflineGame|World|Party")
     int32 MarkDefeatedAndResolveFallback(int32 SlotIndex);

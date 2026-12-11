@@ -326,7 +326,11 @@ bool UOGWorldAbilityExecutionComponent::BeginNativeAction(const FOGResolvedComba
     ActiveCast=Pending.ActionId; BattleId=Witness.Battle;
     SpawnedProjectiles.Reset(); PreviousStarts.Reset(); PreviousEnds.Reset();
     if (auto* CurrentActions=GetOwner()->FindComponentByClass<UOGWorldActionRuntimeComponent>())
-    { auto State=Specification.TraversalAndCancel; State.ActionId=FName(*Root.SkillId.ToString()); CurrentActions->BeginAuthoredAction(State); }
+    {
+        auto State=Specification.TraversalAndCancel; State.ActionId=FName(*Root.SkillId.ToString());
+        if (!CurrentActions->BeginCanonicalAuthoredAction(State,*Core.Get(),BattleId,ActiveCast))
+        { Status=TEXT("World cast lost its authored action state."); CancelActiveCast(); return true; }
+    }
     if (!TrackAcceptedMotion(Error))
     {
         // Already committed: cancel through canonical authority, never refund or apply packets locally.
@@ -522,7 +526,7 @@ bool UOGWorldAbilityExecutionComponent::ResumePreparedRecoveredCast(const FOGEnt
     if (auto* Actions=GetOwner()->FindComponentByClass<UOGWorldActionRuntimeComponent>())
     {
         auto State=Specification.TraversalAndCancel; State.ActionId=FName(*Root.SkillId.ToString());
-        if (!Actions->RestoreAuthoredAction(State,static_cast<float>((Battle->GetState().WorldElapsedMilliseconds-StartedAt)/1000.0)))
+        if (!Actions->BeginCanonicalAuthoredAction(State,*Core.Get(),BattleId,ActiveCast))
         { Error=TEXT("Recovered World cast could not restore its authored action state."); return false; }
     }
     if (SourceMotion.IsValid() && !SourceMotion->SetExternalPacing(1.f))

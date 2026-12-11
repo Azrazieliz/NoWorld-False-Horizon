@@ -45,7 +45,7 @@ class WorldRecoveryActivationCustodyTests(unittest.TestCase):
         resume = cpp.split("UOGWorldAbilityExecutionComponent::ResumePreparedRecoveredCast(", 1)[1].split(
             "UOGWorldAbilityExecutionComponent::PausePreparedRecoveredCast", 1)[0]
         self.assertIn("!IsAcceptedBodyCurrent()", resume)
-        self.assertIn("!Actions->RestoreAuthoredAction", resume)
+        self.assertIn("!Actions->BeginCanonicalAuthoredAction", resume)
         self.assertIn("!SourceMotion->SetExternalPacing(1.f)", resume)
 
 if __name__ == "__main__":

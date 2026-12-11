@@ -27,3 +27,16 @@ class RecoveryCheckpointReceiptTests(unittest.TestCase):
         writer = source.split("::PersistNativeEncounter(", 1)[1].split("::CheckpointOwnedNativeEncounter(", 1)[0]
         self.assertIn("!Receipt.EventType.IsNone()", writer)
         self.assertIn("Receipt.PayloadJson!=Committed.PayloadJson", writer)
+
+    def test_opening_can_only_replace_a_previous_checkpoint_proven_by_its_owned_receipt(self):
+        source = SOURCE.read_text()
+        writer = source.split("::PersistNativeEncounter(", 1)[1].split("const auto& BattleState", 1)[0]
+        self.assertIn('State!=TEXT("completed") && State!=TEXT("provider_required")', writer)
+        self.assertIn('ReadEncounterRecoveryId(*Previous,TEXT("battle_id"),PreviousBattle)', writer)
+        self.assertIn('ReadEncounterRecoveryId(*Previous,TEXT("receipt_id"),PreviousReceipt)', writer)
+        self.assertIn("PreviousTick>Receipt.WorldTick", writer)
+        self.assertIn("PreviousBattle,PreviousReceipt,PreviousTick", writer)
+        self.assertIn('State==TEXT("completed")?EOGTurnBattleStatus::Completed:EOGTurnBattleStatus::Running', writer)
+        self.assertIn('Previous->HasField(TEXT("opening_receipt_id"))', writer)
+        self.assertIn("PreviousBattle,PreviousOpening", writer)
+        self.assertIn("PreviousCommitted.WorldTick", writer)

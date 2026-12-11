@@ -209,9 +209,9 @@ bool FOGSQLiteWorldStore::TryReadLocation(
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
-        "SELECT parent_location_entity_id, kind, "
-        "territory_entity_id, physically_accessible "
-        "FROM locations WHERE location_entity_id = ?;";
+        "SELECT l.parent_location_entity_id, l.kind, "
+        "l.territory_entity_id, l.physically_accessible, e.created_world_tick "
+        "FROM locations l JOIN entities e ON e.id=l.location_entity_id WHERE l.location_entity_id = ?;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -243,6 +243,13 @@ bool FOGSQLiteWorldStore::TryReadLocation(
 
     if (StepResult == SQLITE_ROW)
     {
+        OutLocation.CreatedWorldTick = sqlite3_column_int64(Statement, 4);
+        if (sqlite3_column_type(Statement, 4) != SQLITE_INTEGER || OutLocation.CreatedWorldTick < 0)
+        {
+            OutError = TEXT("Stored Location creation tick is invalid.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
         bOutFound = true;
         OutLocation.LocationId =
             LocationId;

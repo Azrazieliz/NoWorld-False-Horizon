@@ -30,7 +30,8 @@ public:
         const FOGEntityId& LocationId,
         bool& bOutKnown,
         EOGLocationKnowledgeLevel& OutLevel,
-        FString& OutError) const;
+        FString& OutError,
+        int64 AsOfWorldTick = MAX_int64) const;
 
     bool UpdatePhysicalPresence(
         const FOGWorldPresenceRecord& Presence,

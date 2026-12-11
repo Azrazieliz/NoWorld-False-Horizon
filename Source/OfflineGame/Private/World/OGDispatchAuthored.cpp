@@ -189,7 +189,7 @@ bool OGDispatchAuthored::Validate(const UOGGatheringDispatchDefinition& D,FStrin
 }
 
 bool OGDispatchAuthored::Prepare(IOGWorldStore& Store,const UOGGatheringDispatchDefinition& D,
-    FOGGatheringDispatchQuote& Quote,FString& Error)
+    FOGGatheringDispatchQuote& Quote,int64 Tick,FString& Error)
 {
     bool bRulerFound=false;
     FName RulerKind;
@@ -207,7 +207,7 @@ bool OGDispatchAuthored::Prepare(IOGWorldStore& Store,const UOGGatheringDispatch
     {
         bool bKnown=false;
         EOGLocationKnowledgeLevel Level=EOGLocationKnowledgeLevel::Rumored;
-        if (!FOGSharedWorldStateService(Store).TryReadLocationKnowledge(Quote.RulerId,D.TargetLocationId,bKnown,Level,Error))
+        if (!FOGSharedWorldStateService(Store).TryReadLocationKnowledge(Quote.RulerId,D.TargetLocationId,bKnown,Level,Error,Tick))
             return false;
         if (!bKnown || Level==EOGLocationKnowledgeLevel::Unknown)
         {
@@ -220,7 +220,7 @@ bool OGDispatchAuthored::Prepare(IOGWorldStore& Store,const UOGGatheringDispatch
     FOGLocationRecord Target;
     bool bFound=false;
     if (!Store.TryReadLocation(D.TargetLocationId,bFound,Target,Error)) return false;
-    if (!bFound) Quote.Reason=TEXT("The original dispatch target is unavailable.");
+    if (!bFound || Target.CreatedWorldTick>Tick) Quote.Reason=TEXT("The original dispatch target is unavailable.");
     if (!Quote.Reason.IsEmpty()) return true;
 
     auto Plan=MakeShared<FJsonObject>();
@@ -320,6 +320,9 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
     if (!Store.TryReadLocation(Target,bTarget,Location,Error) ||
         !ReadQualifiedDispatchParty(Store,Order.ParticipantEntityIds,UnavailableParticipants,
             FOGContentId(Skill),FName(*SkillState),Order.ResolveWorldTick,Qualified,Error)) return false;
+    // A late observation cannot supply geographic existence at the authored
+    // objective deadline. Do not infer prior accessibility from future sites.
+    bTarget = bTarget && Location.CreatedWorldTick <= Order.ResolveWorldTick;
     const bool bQualified=Skill.IsEmpty() || Qualified.Num()>=MinimumQualified;
     const bool bParticipantAvailable=UnavailableParticipants.IsEmpty();
     auto Outcome=MakeShared<FJsonObject>();
@@ -398,7 +401,7 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
         const auto Level=static_cast<EOGLocationKnowledgeLevel>(KnowledgeLevel);
         bool bKnown=false;
         EOGLocationKnowledgeLevel Prior=EOGLocationKnowledgeLevel::Unknown;
-        if (!Knowledge.TryReadLocationKnowledge(Order.OwnerEntityId,Target,bKnown,Prior,Error)) return false;
+        if (!Knowledge.TryReadLocationKnowledge(Order.OwnerEntityId,Target,bKnown,Prior,Error,Tick)) return false;
         OutLocationDiscovery = Level;
         Outcome->SetStringField(TEXT("revealed_location_id"),Target.ToString());
         Outcome->SetNumberField(TEXT("reported_location_knowledge_level"),KnowledgeLevel);

@@ -328,7 +328,7 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
     const bool bGathering=Out.Type==EOGDispatchType::Gathering;
     Out.Amount=(bGathering || Definition.bTransferHoldingStock)?Definition.Amount:0;
     Out.Duration=Definition.DurationTicks;
-    if (!bGathering && !OGDispatchAuthored::Prepare(Store,Definition,Out,Error)) return false;
+    if (!bGathering && !OGDispatchAuthored::Prepare(Store,Definition,Out,Tick,Error)) return false;
     if (!Out.bVisible) return true;
     const UOGEcologyHarvestDefinition* EcologyRule = nullptr;
     const bool bPhysicalSource = bGathering && !Definition.EcologySourceId.IsEmpty();
