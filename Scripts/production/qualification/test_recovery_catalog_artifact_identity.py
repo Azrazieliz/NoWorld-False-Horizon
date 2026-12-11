@@ -17,3 +17,15 @@ class RecoveryCatalogArtifactIdentity(unittest.TestCase):
         self.assertIn("Existing.SchemaVersion > 0 && Existing.SchemaVersion != Entry.SchemaVersion", update)
         self.assertLess(update.index("An existing backup ID owns different recovery evidence"), update.index("Existing ="))
         self.assertIn("return false;", update[update.index("An existing backup ID owns different recovery evidence"):update.index("Existing =")])
+
+    def test_digest_bound_entry_retains_original_chronology_and_build(self):
+        src = SOURCE.read_text().split("::AddOrUpdateEntry(", 1)[1]
+        guard = src.split("if (!Existing.ContentHash.IsEmpty()", 1)[1].split("Existing =", 1)[0]
+        self.assertIn("!Existing.CreatedUtc.IsEmpty()", guard)
+        self.assertIn("!Existing.CreatedUtc.Equals(Entry.CreatedUtc, ESearchCase::CaseSensitive)", guard)
+        self.assertIn("!Existing.SourceBuildVersion.IsEmpty()", guard)
+        self.assertIn("!Existing.SourceBuildVersion.Equals(Entry.SourceBuildVersion, ESearchCase::CaseSensitive)", guard)
+        self.assertIn("return false;", guard)
+        native = SOURCE.parents[1] / "Tests/OGRecoveryDiagnosticsTests.cpp"
+        self.assertIn("Same digest cannot rewrite original backup chronology", native.read_text())
+        self.assertIn("Same digest cannot rewrite source build provenance", native.read_text())

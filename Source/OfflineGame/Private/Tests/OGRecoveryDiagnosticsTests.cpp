@@ -230,9 +230,21 @@ bool FOGRecoveryCatalogExactMutationTest::RunTest(const FString&)
     Rebound.ContentHash = TEXT("different-hash");
     TestFalse(TEXT("A digest-bound ID cannot name different bytes or path"),
         FOGRecoveryCatalogService::AddOrUpdateEntry(CatalogPath,Rebound,Error));
+    FOGBackupCatalogEntry Relabeled = Update;
+    Relabeled.CreatedUtc = TEXT("2026-02-01T00:00:00Z");
+    TestFalse(TEXT("Same digest cannot rewrite original backup chronology"),
+        FOGRecoveryCatalogService::AddOrUpdateEntry(CatalogPath,Relabeled,Error));
+    Relabeled = Update;
+    Relabeled.SourceBuildVersion = TEXT("different-build");
+    TestFalse(TEXT("Same digest cannot rewrite source build provenance"),
+        FOGRecoveryCatalogService::AddOrUpdateEntry(CatalogPath,Relabeled,Error));
     Update.ValidationState = TEXT("validated");
     TestTrue(TEXT("Qualification can advance without relabeling the artifact"),
         FOGRecoveryCatalogService::AddOrUpdateEntry(CatalogPath,Update,Error));
+    if (!FOGRecoveryCatalogService::LoadEntries(CatalogPath,Entries,Error)) return false;
+    TestTrue(TEXT("Revalidation preserves the exact original chronology and build"),
+        Entries.Num()==2 && Entries[0].CreatedUtc==Update.CreatedUtc &&
+        Entries[0].SourceBuildVersion==Update.SourceBuildVersion && Entries[0].ValidationState==Update.ValidationState);
     if (!FOGRecoveryCatalogService::RemoveEntriesByBackupIds(CatalogPath,{TEXT("Legacy-ID")},Error) ||
         !FOGRecoveryCatalogService::LoadEntries(CatalogPath,Entries,Error)) return false;
     TestTrue(TEXT("Pruning preserves the distinct lowercase artifact"),

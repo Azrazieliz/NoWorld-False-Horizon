@@ -350,7 +350,11 @@ bool FOGRecoveryCatalogService::AddOrUpdateEntry(
                  !Existing.ContentHash.Equals(Entry.ContentHash, ESearchCase::IgnoreCase) ||
                  (Existing.SchemaVersion > 0 && Existing.SchemaVersion != Entry.SchemaVersion) ||
                  (!Existing.WorldIdentity.IsEmpty() &&
-                  !Existing.WorldIdentity.Equals(Entry.WorldIdentity, ESearchCase::CaseSensitive))))
+                  !Existing.WorldIdentity.Equals(Entry.WorldIdentity, ESearchCase::CaseSensitive)) ||
+                 (!Existing.CreatedUtc.IsEmpty() &&
+                  !Existing.CreatedUtc.Equals(Entry.CreatedUtc, ESearchCase::CaseSensitive)) ||
+                 (!Existing.SourceBuildVersion.IsEmpty() &&
+                  !Existing.SourceBuildVersion.Equals(Entry.SourceBuildVersion, ESearchCase::CaseSensitive))))
             {
                 OutError = TEXT("An existing backup ID owns different recovery evidence; its catalog entry was preserved.");
                 return false;
