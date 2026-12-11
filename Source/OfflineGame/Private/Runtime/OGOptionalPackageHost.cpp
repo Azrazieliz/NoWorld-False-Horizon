@@ -276,10 +276,18 @@ bool FOGOptionalPackageHost::AcquirePublishedConsumerInternal(const FOGContentId
     FString& Error,bool bActionTransaction)
 {
     OutLease.Invalidate(); Error.Reset();
+    const auto ReadScope=[&](FOGCanonicalReadStamp& OutStamp)
+    {
+        return bActionTransaction?Store.TryGetActiveTransactionReadStamp(OutStamp):
+            Store.TryGetCanonicalReadStamp(OutStamp);
+    };
     FOGCanonicalReadStamp Stamp;
     if (!IsInGameThread() || bMutatingResidency || Store.IsWriteTransactionActive()!=bActionTransaction ||
-        (bActionTransaction && !Store.TryGetActiveTransactionReadStamp(Stamp)))
+        !ReadScope(Stamp))
     { Error=TEXT("Published consumers require stable residency in their authorized read scope."); return false; }
+    // A physical mount witness is a callback. Keep it from reentering
+    // residency mutation while the exact installed snapshot is checked.
+    TGuardValue<bool> Mutating(bMutatingResidency,true);
     TSet<FOGContentId> Visiting,Complete;
     TArray<FOGContentPackageRecord> Ordered;
     if (!BuildClosure(Id,Visiting,Complete,Ordered,Error)) return false;
@@ -310,8 +318,8 @@ bool FOGOptionalPackageHost::AcquirePublishedConsumerInternal(const FOGContentId
         { Error=TEXT("Native consumer lease count exhausted."); return false; }
     }
     FOGCanonicalReadStamp After;
-    if (bActionTransaction && (!Store.TryGetActiveTransactionReadStamp(After) || After!=Stamp))
-    { Error=TEXT("Package snapshot changed during action-scope consumer acquisition."); return false; }
+    if (Store.IsWriteTransactionActive()!=bActionTransaction || !ReadScope(After) || After!=Stamp)
+    { Error=TEXT("Canonical package snapshot changed during published consumer acquisition."); return false; }
     TArray<FOGContentId> Closure;
     for (const auto& Record:Ordered)
     { ++Mounted.FindChecked(Record.PackageId).LeaseCount; Closure.Add(Record.PackageId); }

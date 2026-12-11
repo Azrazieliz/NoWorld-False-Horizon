@@ -45,6 +45,15 @@ class ConvergenceSourceAuthorityTests(unittest.TestCase):
             write = "".join(json.loads(value) for value in re.findall(r'"(?:[^"\\]|\\.)*"', definition))
             for invalid in ("result", "other", "foreign", "later"):
                 self.assertEqual(db.execute(write, ("merge", invalid, "lineage_a", 0)).rowcount, 0)
+            for subject in ("source", "result"):
+                db.execute("UPDATE entities SET kind='npc' WHERE id=?", (subject,))
+                self.assertEqual(db.execute(write, ("merge", "source", "lineage_a", 0)).rowcount, 0)
+                db.execute("UPDATE entities SET kind='character_manifestation', created_world_tick=11 WHERE id=?", (subject,))
+                self.assertEqual(db.execute(write, ("merge", "source", "lineage_a", 0)).rowcount, 0)
+                db.execute("UPDATE entities SET created_world_tick=10 WHERE id=?", (subject,))
+            db.execute("UPDATE character_manifestations SET acquisition_world_tick=11 WHERE manifestation_entity_id='result'")
+            self.assertEqual(db.execute(write, ("merge", "source", "lineage_a", 0)).rowcount, 0)
+            db.execute("UPDATE character_manifestations SET acquisition_world_tick=10 WHERE manifestation_entity_id='result'")
             self.assertEqual(db.execute(write, ("merge", "source", "lineage_a", 0)).rowcount, 1)
             self.assertEqual(db.execute(write, ("merge", "source", "rewritten", 1)).rowcount, 0)
             self.assertEqual(db.execute(write, ("merge2", "source", "lineage_b", 2)).rowcount, 0)

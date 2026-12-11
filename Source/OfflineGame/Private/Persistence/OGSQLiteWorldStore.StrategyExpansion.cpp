@@ -1882,7 +1882,9 @@ bool FOGSQLiteWorldStore::UpsertProjectPhase(
         "INSERT INTO project_phases("
         "project_entity_id, phase_content_id, sequence, status, start_world_tick, "
         "resolve_world_tick, progress_bps, payload_json"
-        ") VALUES(?, ?, ?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 "
+        "WHERE EXISTS (SELECT 1 FROM projects p WHERE p.project_entity_id = ?1 "
+        "AND ?5 >= p.start_world_tick AND ?6 <= p.resolve_world_tick) "
         "ON CONFLICT(project_entity_id, phase_content_id) DO UPDATE SET "
         "sequence = excluded.sequence, status = excluded.status, "
         "start_world_tick = excluded.start_world_tick, resolve_world_tick = excluded.resolve_world_tick, "
@@ -1953,7 +1955,7 @@ bool FOGSQLiteWorldStore::UpsertProjectPhase(
     const bool bApplied = bSucceeded && sqlite3_changes(Database) == 1;
     sqlite3_finalize(Statement);
     if (bSucceeded && !bApplied)
-        OutError = TEXT("A settled Project phase cannot be reopened or have its outcome rewritten.");
+        OutError = TEXT("Project phase conflicts with the issued parent window or retained terminal outcome.");
     return bApplied;
 }
 
