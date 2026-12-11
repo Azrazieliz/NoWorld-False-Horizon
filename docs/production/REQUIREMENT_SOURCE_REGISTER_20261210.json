@@ -996,6 +996,23 @@
               "evidence_commit": "ac766303c055a3cff88c1ddb29421d1dfb40c637",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Full original range read and current implementation inspected. No native, physical or owner result."
+            },
+            {
+              "source_range": [
+                114,
+                170
+              ],
+              "responsibility": "COMBAT / WORLD",
+              "implementation": "Restored projectiles cannot receive initial lifetime again; use saved actual remaining timer bounded by authored accepted contact window. Recovered melee history proves paired finite authored opened socket samples before live collision input.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGWorldAbilityExecutionComponent.cpp",
+                "Scripts/production/qualification/test_world_projectile_recovery_lifetime.py",
+                "Scripts/production/qualification/test_world_melee_sweep_recovery.py"
+              ],
+              "remaining": "Existing World collision/miss and cadence policy retained; native physical proof distinct.",
+              "evidence_commit": "e201ac25c08581ddb98cd6a219ac9723310754c3",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable boundary and actual consumer contract tests passed."
             }
           ]
         },
@@ -5266,6 +5283,24 @@
               "evidence_commit": "82c7656001d3b8b28cb8b98974a47bd808e3e847",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable and authored native fixture; native unexecuted."
+            },
+            {
+              "source_range": [
+                909,
+                929
+              ],
+              "responsibility": "STRAT / STORE",
+              "implementation": "Dispatch creation owns objective/constraint persistence; accepted clauses are idempotent and immutable. Actual resolver snapshots exact ordered participant/clauses/header/risk/clock, re-verifies after callback, rolls back a changed mission and records exact admitted policy in lifecycle receipt.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.StrategyExpansion.cpp",
+                "Source/OfflineGame/Private/World/OGDispatchService.cpp",
+                "Scripts/production/qualification/test_dispatch_mission_clause_authority.py",
+                "Scripts/production/qualification/test_dispatch_admitted_policy_receipt.py"
+              ],
+              "remaining": "Permitted active reconfiguration outside current settlement and ordinary effect calls stay separate.",
+              "evidence_commit": "1872521fb8be8c3c320333f5b02e44bc0f8e33c2",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Extracted SQLite and portable causal wiring tests passed."
             }
           ]
         },
@@ -7049,6 +7084,25 @@
               "evidence_commit": "1c5289e006789f9d636cdbb656e185219524ef1e",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "One source regression red/green; native two-layer/touched-zero fixture authored, not run."
+            },
+            {
+              "source_range": [
+                479,
+                496
+              ],
+              "responsibility": "COMBAT / NUM",
+              "implementation": "Shared Turn/World packet preserves exact wide native dealt/taken transient multipliers beyond int32 display, composing same approved categories before read. Existing reflected/persisted presentation remains unchanged.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatMath.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativeAbilities.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativeEffects.cpp",
+                "Source/OfflineGame/Public/Math/OGCombatRateArithmetic.h",
+                "Scripts/production/qualification/test_native_exact_damage_multipliers.py"
+              ],
+              "remaining": "Legacy specialized stat-only reads, other actor rate domains and approved balancing remain separate.",
+              "evidence_commit": "ac123e02d9a56bdbe4536770486e9831940d8946",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable exact domain checks passed."
             }
           ]
         },
@@ -8270,6 +8324,23 @@
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact SQLite history regressions reproduced then passed; the six combined Factor/Heroic/skill tests executed without Unreal.",
               "remaining": "Existing project training awards real skill sources; authored previous-rank catch-up, mentor rates and complete causal proof binding are distinct and not certified."
+            },
+            {
+              "source_range": [
+                719,
+                733
+              ],
+              "responsibility": "CHAR / STORE",
+              "implementation": "Actual Project repeat training and Grand synthesis reuse existing canonical LearnSkill with exact origin and retained acquisition. Training can append provenance to an already sealed/learned technique without unlocking it, and fusion retains actual Convergence ID/tick.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/World/OGProjectService.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp"
+              ],
+              "remaining": "Authored actual eligibility and broader relationship/current mode consumers still distinct.",
+              "evidence_commit": "ac123e02d9a56bdbe4536770486e9831940d8946",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Native regression source inspected; portable baseline, no native."
             }
           ]
         },
@@ -14375,6 +14446,24 @@
               "evidence_commit": "78b51e261d1f7256d19ef29fdbc0b7baafbd5185",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable source regression passed."
+            },
+            {
+              "source_range": [
+                80,
+                94
+              ],
+              "responsibility": "WORLD / PKG",
+              "implementation": "Actual current owner and committed physical presence required for package ecology actor; foreign/persistent/retiring level duplicate cannot veto matching current instance, genuine admitted duplicates still reject.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGPackagedWorldSubsystem.cpp",
+                "Source/OfflineGame/Private/World/OGPackagedEcologySource.cpp",
+                "Scripts/production/qualification/test_packaged_actor_canonical_presence.py",
+                "Scripts/production/qualification/test_packaged_ecology_duplicate_scope.py"
+              ],
+              "remaining": "Native leased regions and physics colliders remain separately qualified.",
+              "evidence_commit": "de5edfefe5618906f0b7e38fe9923413ae5c5e45",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable exact current custody tests passed."
             }
           ]
         },
@@ -14928,6 +15017,24 @@
               "evidence_commit": "f8716660af1ed24190ef4ef68fdcbc35a5d00b06",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable source regression passed; native late failure fixture unexecuted."
+            },
+            {
+              "source_range": [
+                204,
+                216
+              ],
+              "responsibility": "ECON / STORE",
+              "implementation": "Actual shared physical stack quote/count, merchant restock and transactional take reject future creation or latest known exact mutation, with successful splits/takes stamped atomically. Legacy creation remains a lower bound, no invented missing revisions.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGPhysicalItemStack.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Items.cpp",
+                "Source/OfflineGame/Private/Objects/OGObjectActionService.cpp",
+                "Scripts/production/qualification/test_physical_stock_asof.py"
+              ],
+              "remaining": "Complete historical non-stack storage/placement and facility operations not inferred.",
+              "evidence_commit": "c9d022ab187f6086185f228e629b9ec869a21786",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Actual SQLite wide read/source checks passed."
             }
           ]
         },
@@ -18054,6 +18161,59 @@
               "evidence_commit": "f4cf7ce5e0cd05bd1b3cee08f1877fcad6d44637",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable comparator and actual native call-path checks passed."
+            },
+            {
+              "source_range": [
+                759,
+                773
+              ],
+              "responsibility": "PKG / UI",
+              "implementation": "Active ordinary package page re-queries its exact visibility after committed Director event on deferred UI pump rather than granting activation in callback. Stale old map/lease is retired when actual canonical owner/location changes even if next package is unavailable.",
+              "source_paths": [
+                "Source/OfflineGame/Private/UI/OGGate12NativeRulerWidget.cpp",
+                "Source/OfflineGame/Private/UI/OGNativeRulerContentPackages.cpp",
+                "Source/OfflineGame/Private/World/OGPackagedWorldSubsystem.cpp",
+                "Scripts/production/qualification/test_director_world_discovery.py",
+                "Scripts/production/qualification/test_director_world_region_replacement.py"
+              ],
+              "remaining": "Mixed content/Gacha automatic publication and native streaming unmount remain separate.",
+              "evidence_commit": "ac123e02d9a56bdbe4536770486e9831940d8946",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable real call-path checks passed."
+            },
+            {
+              "source_range": [
+                759,
+                773
+              ],
+              "responsibility": "PKG / UI",
+              "implementation": "Ordinary legacy package management cannot operate on a different loaded revision/path/store/status or action from the clicked Current projection, in addition to earlier release visibility and active-state checks.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp",
+                "Scripts/production/qualification/test_legacy_package_revision_action.py"
+              ],
+              "remaining": "Actual platform filesystem movement, native rollback and external release still separate.",
+              "evidence_commit": "c9d022ab187f6086185f228e629b9ec869a21786",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source check passed."
+            },
+            {
+              "source_range": [
+                759,
+                773
+              ],
+              "responsibility": "PKG / WORLD",
+              "implementation": "Existing map-only release now requires exact stored integer eligibility/release ticks and matching canonical direct Director activation receipt at first release for exact authored content. Completed historical schedule valid; raw unlock row cannot grant selected trusted package access.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/World/OGWorldRegionManifest.cpp",
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Scripts/production/qualification/test_director_world_first_release_receipt.py"
+              ],
+              "remaining": "Mixed package/Gacha opt-in and one-time automatic publication remains separate. No guesses for older map records without proof.",
+              "evidence_commit": "cddfeb1f0d408bb8a6270554a26f1548b38207c0",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "SQLite malformed-date and portable exact release checks passed."
             }
           ]
         },
@@ -18913,6 +19073,41 @@
               "evidence_commit": "ed004e8fc49028d234dc6a59aa5f772b6a9cccfb",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Targeted portable source guard reproduced absent chronology and passed; native inventory fixture authored but unexecuted."
+            },
+            {
+              "source_range": [
+                930,
+                945
+              ],
+              "responsibility": "ECON / WORLD",
+              "implementation": "Actual canonical route persists exact latest-write witness monotonically with typed route, refusing future delivery capacity/endpoints. Merchant physical restock and transaction only spend qualified as-of route state.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.StrategyExpansion.cpp",
+                "Source/OfflineGame/Private/Objects/OGMerchantRestock.cpp",
+                "Scripts/production/qualification/test_logistics_route_asof.py"
+              ],
+              "remaining": "Known legacy creation lower bound retained; complete route revision history and convoy behavior not inferred.",
+              "evidence_commit": "e201ac25c08581ddb98cd6a219ac9723310754c3",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Two portable source checks passed."
+            },
+            {
+              "source_range": [
+                930,
+                945
+              ],
+              "responsibility": "ECON / STORE",
+              "implementation": "Actual shared physical stack quote/count, merchant restock and transactional take reject future creation or latest known exact mutation, with successful splits/takes stamped atomically. Legacy creation remains a lower bound, no invented missing revisions.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGPhysicalItemStack.cpp",
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Items.cpp",
+                "Source/OfflineGame/Private/Objects/OGObjectActionService.cpp",
+                "Scripts/production/qualification/test_physical_stock_asof.py"
+              ],
+              "remaining": "Complete historical non-stack storage/placement and facility operations not inferred.",
+              "evidence_commit": "c9d022ab187f6086185f228e629b9ec869a21786",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Actual SQLite wide read/source checks passed."
             }
           ]
         }
@@ -19141,6 +19336,24 @@
               "evidence_commit": "bc244051a7855c1f1a8833efdb0d3476e2074841",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Two portable checks passed; native fixture not run."
+            },
+            {
+              "source_range": [
+                26,
+                37
+              ],
+              "responsibility": "WORLD / PKG",
+              "implementation": "Actual current owner and committed physical presence required for package ecology actor; foreign/persistent/retiring level duplicate cannot veto matching current instance, genuine admitted duplicates still reject.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGPackagedWorldSubsystem.cpp",
+                "Source/OfflineGame/Private/World/OGPackagedEcologySource.cpp",
+                "Scripts/production/qualification/test_packaged_actor_canonical_presence.py",
+                "Scripts/production/qualification/test_packaged_ecology_duplicate_scope.py"
+              ],
+              "remaining": "Native leased regions and physics colliders remain separately qualified.",
+              "evidence_commit": "de5edfefe5618906f0b7e38fe9923413ae5c5e45",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable exact current custody tests passed."
             }
           ]
         },
@@ -20610,6 +20823,23 @@
               "evidence_commit": "dbdd5a7ea920ccb2102b9908bb0bd484a2482dba",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Authored native mixed-queue regression not executed; portable baseline."
+            },
+            {
+              "source_range": [
+                314,
+                329
+              ],
+              "responsibility": "COMBAT / WORLD",
+              "implementation": "Restored projectiles cannot receive initial lifetime again; use saved actual remaining timer bounded by authored accepted contact window. Recovered melee history proves paired finite authored opened socket samples before live collision input.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGWorldAbilityExecutionComponent.cpp",
+                "Scripts/production/qualification/test_world_projectile_recovery_lifetime.py",
+                "Scripts/production/qualification/test_world_melee_sweep_recovery.py"
+              ],
+              "remaining": "Existing World collision/miss and cadence policy retained; native physical proof distinct.",
+              "evidence_commit": "e201ac25c08581ddb98cd6a219ac9723310754c3",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable boundary and actual consumer contract tests passed."
             }
           ]
         },
@@ -24005,6 +24235,25 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority clause and cited source inspection; previous numerical review where stated. No native or physical execution in this review.",
               "remaining": "Verify/implement causal suppression removal, explicit attained regression and monotonic historical peak, Chronicle provenance and selective soul-bound preservation across reincarnation. Audit all writers, native save migration and recovery."
+            },
+            {
+              "source_range": [
+                282,
+                294
+              ],
+              "responsibility": "CHAR / COMBAT / NUM",
+              "implementation": "Canonical Rank writer proves live acquired subject and nonbackdated exact state; typed read rejects fractional/malformed rank override. Existing admitted encounter resolver reprojects genuinely committed effective suppression/restoration at action/recovery, preserving earlier legacy providers where no canonical row exists.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreEncounterDefinitions.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreEncounterRecovery.cpp",
+                "Scripts/production/qualification/test_rank_owner_authority.py"
+              ],
+              "remaining": "No growth/GP coefficient invented, actual authored thresholds and wider channels separate.",
+              "evidence_commit": "19a4f3973e12a7d1a33dbab18f817d9b6b6d54ea",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact wide SQLite test passed; native continuation fixture unexecuted."
             }
           ]
         },
@@ -24101,6 +24350,25 @@
               "evidence_commit": "9a5689a4be7237678127eff42110cf497de35543",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Permanent portable source regression passed."
+            },
+            {
+              "source_range": [
+                295,
+                318
+              ],
+              "responsibility": "CHAR / COMBAT / NUM",
+              "implementation": "Canonical Rank writer proves live acquired subject and nonbackdated exact state; typed read rejects fractional/malformed rank override. Existing admitted encounter resolver reprojects genuinely committed effective suppression/restoration at action/recovery, preserving earlier legacy providers where no canonical row exists.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Progression.cpp",
+                "Source/OfflineGame/Private/Progression/OGRankService.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreEncounterDefinitions.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreEncounterRecovery.cpp",
+                "Scripts/production/qualification/test_rank_owner_authority.py"
+              ],
+              "remaining": "No growth/GP coefficient invented, actual authored thresholds and wider channels separate.",
+              "evidence_commit": "19a4f3973e12a7d1a33dbab18f817d9b6b6d54ea",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact wide SQLite test passed; native continuation fixture unexecuted."
             }
           ]
         },
@@ -25609,6 +25877,23 @@
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Exact authority section and cited C++ source inspected at pinned baseline; no new native/device execution. This is a review disposition, not a feature-completion claim.",
               "remaining": "Implement/verify autonomous minor-technique synthesis, player-directed major commitments and build-specific compatibility; actual authored hotbar integration not just resolver seam."
+            },
+            {
+              "source_range": [
+                640,
+                651
+              ],
+              "responsibility": "CHAR / STORE",
+              "implementation": "Actual Project repeat training and Grand synthesis reuse existing canonical LearnSkill with exact origin and retained acquisition. Training can append provenance to an already sealed/learned technique without unlocking it, and fusion retains actual Convergence ID/tick.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/World/OGProjectService.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp"
+              ],
+              "remaining": "Authored actual eligibility and broader relationship/current mode consumers still distinct.",
+              "evidence_commit": "ac123e02d9a56bdbe4536770486e9831940d8946",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Native regression source inspected; portable baseline, no native."
             }
           ]
         },
@@ -25961,6 +26246,23 @@
               "evidence_commit": "fa86279320afbd9ec94b1a7cacd18b0d7c034d46",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Native regression source authored; portable baseline only."
+            },
+            {
+              "source_range": [
+                672,
+                686
+              ],
+              "responsibility": "CHAR / STORE",
+              "implementation": "Actual Project repeat training and Grand synthesis reuse existing canonical LearnSkill with exact origin and retained acquisition. Training can append provenance to an already sealed/learned technique without unlocking it, and fusion retains actual Convergence ID/tick.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/World/OGProjectService.cpp",
+                "Source/OfflineGame/Private/Tests/OGProgressionTests.cpp"
+              ],
+              "remaining": "Authored actual eligibility and broader relationship/current mode consumers still distinct.",
+              "evidence_commit": "ac123e02d9a56bdbe4536770486e9831940d8946",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Native regression source inspected; portable baseline, no native."
             }
           ]
         },
@@ -27282,6 +27584,43 @@
               "evidence_commit": "dbdd5a7ea920ccb2102b9908bb0bd484a2482dba",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Two portable real call-path checks passed."
+            },
+            {
+              "source_range": [
+                883,
+                899
+              ],
+              "responsibility": "PKG / UI",
+              "implementation": "Active ordinary package page re-queries its exact visibility after committed Director event on deferred UI pump rather than granting activation in callback. Stale old map/lease is retired when actual canonical owner/location changes even if next package is unavailable.",
+              "source_paths": [
+                "Source/OfflineGame/Private/UI/OGGate12NativeRulerWidget.cpp",
+                "Source/OfflineGame/Private/UI/OGNativeRulerContentPackages.cpp",
+                "Source/OfflineGame/Private/World/OGPackagedWorldSubsystem.cpp",
+                "Scripts/production/qualification/test_director_world_discovery.py",
+                "Scripts/production/qualification/test_director_world_region_replacement.py"
+              ],
+              "remaining": "Mixed content/Gacha automatic publication and native streaming unmount remain separate.",
+              "evidence_commit": "ac123e02d9a56bdbe4536770486e9831940d8946",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable real call-path checks passed."
+            },
+            {
+              "source_range": [
+                883,
+                899
+              ],
+              "responsibility": "PKG / WORLD",
+              "implementation": "Existing map-only release now requires exact stored integer eligibility/release ticks and matching canonical direct Director activation receipt at first release for exact authored content. Completed historical schedule valid; raw unlock row cannot grant selected trusted package access.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.Director.cpp",
+                "Source/OfflineGame/Private/World/OGWorldRegionManifest.cpp",
+                "Source/OfflineGame/Private/World/OGWorldDirectorService.cpp",
+                "Scripts/production/qualification/test_director_world_first_release_receipt.py"
+              ],
+              "remaining": "Mixed package/Gacha opt-in and one-time automatic publication remains separate. No guesses for older map records without proof.",
+              "evidence_commit": "cddfeb1f0d408bb8a6270554a26f1548b38207c0",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "SQLite malformed-date and portable exact release checks passed."
             }
           ]
         },
@@ -31491,6 +31830,22 @@
               "evidence_commit": "4b25996acbaf227b34a9d9904316e4cfaa2515a0",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable SQL pagination and prior checkpoint proof tests passed."
+            },
+            {
+              "source_range": [
+                818,
+                834
+              ],
+              "responsibility": "STORE / COMBAT",
+              "implementation": "Checkpoint producer validates existing wire budgets and same physical invariants as reader before publish, including unique bodies, finite normalized geometry/movement and accepted cast completeness. Definitively no-longer-accepted casts filtered during pending reconciliation.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGGameCoreEncounterRecovery.cpp",
+                "Scripts/production/qualification/test_encounter_recovery_writer_parity.py"
+              ],
+              "remaining": "Actual native placement and movement under engine callbacks and physical qualification independent.",
+              "evidence_commit": "c9d022ab187f6086185f228e629b9ec869a21786",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable base64 and producer/reader parity checks passed."
             }
           ]
         },
@@ -32436,6 +32791,41 @@
               "evidence_commit": "82c7656001d3b8b28cb8b98974a47bd808e3e847",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable extracts reproduced SQLite narrowing and terminal raw mutation; checks passed."
+            },
+            {
+              "source_range": [
+                20,
+                105
+              ],
+              "responsibility": "STRAT / STORE",
+              "implementation": "Dispatch creation owns objective/constraint persistence; accepted clauses are idempotent and immutable. Actual resolver snapshots exact ordered participant/clauses/header/risk/clock, re-verifies after callback, rolls back a changed mission and records exact admitted policy in lifecycle receipt.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.StrategyExpansion.cpp",
+                "Source/OfflineGame/Private/World/OGDispatchService.cpp",
+                "Scripts/production/qualification/test_dispatch_mission_clause_authority.py",
+                "Scripts/production/qualification/test_dispatch_admitted_policy_receipt.py"
+              ],
+              "remaining": "Permitted active reconfiguration outside current settlement and ordinary effect calls stay separate.",
+              "evidence_commit": "1872521fb8be8c3c320333f5b02e44bc0f8e33c2",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Extracted SQLite and portable causal wiring tests passed."
+            },
+            {
+              "source_range": [
+                20,
+                105
+              ],
+              "responsibility": "GOV / STORE",
+              "implementation": "Native fixture sources no longer directly invoke privileged World Fantasm or Dispatch clause writers. Historical UI fixture seeds retained data only; Dispatch uses the real production service. Permanent source ownership regression catches private bypass or inaccessible native test calls.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Tests/OGPreUnrealUiCompletenessTests.cpp",
+                "Source/OfflineGame/Private/Tests/OGUiViewModelTests.cpp",
+                "Scripts/production/qualification/test_private_world_mutation_ownership.py"
+              ],
+              "remaining": "No claim native execution or UHT; authored fixture corrected prior malformed literal separately.",
+              "evidence_commit": "43a28aab2ac0816e9d2305f831031f62797be318",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable owner call-site gate passed."
             }
           ]
         },
@@ -32800,6 +33190,25 @@
               "evidence_commit": "9a5689a4be7237678127eff42110cf497de35543",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Permanent portable source regression passed."
+            },
+            {
+              "source_range": [
+                183,
+                197
+              ],
+              "responsibility": "COMBAT / NUM",
+              "implementation": "Shared Turn/World packet preserves exact wide native dealt/taken transient multipliers beyond int32 display, composing same approved categories before read. Existing reflected/persisted presentation remains unchanged.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatMath.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativeAbilities.cpp",
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativeEffects.cpp",
+                "Source/OfflineGame/Public/Math/OGCombatRateArithmetic.h",
+                "Scripts/production/qualification/test_native_exact_damage_multipliers.py"
+              ],
+              "remaining": "Legacy specialized stat-only reads, other actor rate domains and approved balancing remain separate.",
+              "evidence_commit": "ac123e02d9a56bdbe4536770486e9831940d8946",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable exact domain checks passed."
             }
           ]
         },
@@ -33498,6 +33907,42 @@
               "evidence_commit": "7e8ea6153bc5bf82224c86b052de0dd68bd3ebca",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Source inspection and unified portable confidence only; no native run."
+            },
+            {
+              "source_range": [
+                397,
+                408
+              ],
+              "responsibility": "ECON / STORE",
+              "implementation": "Actual Gacha pull producer writes escaped exact authored labels and valid bools, with exact decimal signed/unsigned seed and RNG number lexemes. Existing field shapes and live draw mechanics retained.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Gacha/OGGachaService.cpp",
+                "Source/OfflineGame/Private/Tests/OGGachaTests.cpp",
+                "Scripts/production/qualification/test_gacha_pull_exact_history.py"
+              ],
+              "remaining": "Complete owned history and actual native qualifying executable remain separate.",
+              "evidence_commit": "ac123e02d9a56bdbe4536770486e9831940d8946",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source regression passed; native fixture unexecuted."
+            },
+            {
+              "source_range": [
+                397,
+                408
+              ],
+              "responsibility": "ECON / UI",
+              "implementation": "Both actual paid draw ingress paths pin exact owner/banner/tick/seed across lease and checked commit, including Canvas exclusion of reentrant draws. History follows exact primary payer over paged events before applying user limit and before payload decode.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGNativeGachaReview.cpp",
+                "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp",
+                "Source/OfflineGame/Private/UI/OGUiViewModelService.cpp",
+                "Scripts/production/qualification/test_gacha_native_draw_custody.py",
+                "Scripts/production/qualification/test_gacha_history_owner_scope.py"
+              ],
+              "remaining": "No odds, acquisition, pity, floors, owner approval or native verification changed.",
+              "evidence_commit": "c9d022ab187f6086185f228e629b9ec869a21786",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source controls passed; native paged history fixture unexecuted."
             }
           ]
         },
