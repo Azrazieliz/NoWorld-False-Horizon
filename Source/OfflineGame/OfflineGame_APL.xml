@@ -63,13 +63,15 @@ public String AndroidThunkJava_OGGetAutomaticBackupState()
     return OGExternalBackupStore.state(this);
 }
 private String OGBackupExportSource = "";
+private String OGBackupExportExpectedHash = "";
 private String OGBackupImportDestination = "";
 private String OGBackupTransferState = "idle";
 private String OGBackupTransferDetail = "";
 
-public void AndroidThunkJava_OGExportBackup(String sourcePath, String suggestedName)
+public void AndroidThunkJava_OGExportBackup(String sourcePath, String suggestedName, String expectedCatalogHash)
 {
     OGBackupExportSource = sourcePath != null ? sourcePath : "";
+    OGBackupExportExpectedHash = expectedCatalogHash != null ? expectedCatalogHash : "";
     OGBackupTransferState = "pending_export";
     OGBackupTransferDetail = "";
 
@@ -97,11 +99,27 @@ public String AndroidThunkJava_OGGetBackupTransferState()
     return OGBackupTransferState + "|" + OGBackupTransferDetail;
 }
 
-private boolean OGCopyFileToUri(String sourcePath, Uri destination)
+private boolean OGMatchesCatalogDigest(byte[] bytes, String expected)
+{
+    if (expected.length() != 2 * bytes.length) return false;
+    for (int i = 0; i < bytes.length; ++i)
+    {
+        int high = Character.digit(expected.charAt(2 * i), 16);
+        int low = Character.digit(expected.charAt(2 * i + 1), 16);
+        if (high < 0 || low < 0 || ((high << 4) | low) != (bytes[i] & 0xff)) return false;
+    }
+    return true;
+}
+
+private boolean OGCopyFileToUri(String sourcePath, Uri destination, String expectedCatalogHash)
 {
     try
     {
         java.security.MessageDigest expected = java.security.MessageDigest.getInstance("SHA-256");
+        // The existing catalog stores MD5; keep that format for selection
+        // custody independently of the SHA-256 transfer/readback check.
+        java.security.MessageDigest catalogDigest = expectedCatalogHash.isEmpty()
+                ? null : java.security.MessageDigest.getInstance("MD5");
         byte[] buffer = new byte[1024 * 1024];
         try (InputStream input = new FileInputStream(new File(sourcePath));
              OutputStream output = getContentResolver().openOutputStream(destination, "w"))
@@ -118,9 +136,16 @@ private boolean OGCopyFileToUri(String sourcePath, Uri destination)
                 {
                     output.write(buffer, 0, read);
                     expected.update(buffer, 0, read);
+                    if (catalogDigest != null) catalogDigest.update(buffer, 0, read);
                 }
             }
             output.flush();
+        }
+
+        if (catalogDigest != null && !OGMatchesCatalogDigest(catalogDigest.digest(), expectedCatalogHash))
+        {
+            OGBackupTransferDetail = "The exported backup no longer matched its catalog selection.";
+            return false;
         }
 
         // A provider can accept writes without preserving the bytes. Report
@@ -224,7 +249,7 @@ if (requestCode == OG_BACKUP_EXPORT_REQUEST)
     if (resultCode == RESULT_OK && data != null && data.getData() != null)
     {
         Uri uri = data.getData();
-        if (OGCopyFileToUri(OGBackupExportSource, uri))
+        if (OGCopyFileToUri(OGBackupExportSource, uri, OGBackupExportExpectedHash))
         {
             OGBackupTransferState = "exported";
             OGBackupTransferDetail = uri.toString();

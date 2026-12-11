@@ -13,7 +13,8 @@ public:
     static bool LaunchExport(
         const FString& SourceBackupPath,
         const FString& SuggestedFileName,
-        FString& OutError);
+        FString& OutError,
+        const FString& ExpectedCatalogHash = FString());
 
     static bool LaunchImport(
         const FString& InternalDestinationPath,

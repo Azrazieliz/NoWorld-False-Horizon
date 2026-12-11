@@ -154,6 +154,18 @@ void UOGGameCoreSubsystem::Initialize(FSubsystemCollectionBase& Collection)
         return;
     }
 
+    // Current-schema bootstrap need not migrate, but that does not make
+    // an existing save valid. Validate this live canonical connection before
+    // clock catch-up, package activation, or other gameplay owners can write.
+    FString ApplicationReport;
+    if (bExistingDatabase && !WorldStore->RunApplicationValidation(ApplicationReport, Error))
+    {
+        UE_LOG(LogOfflineGame, Error, TEXT("Existing World failed application validation: %s"), *Error);
+        WorldStore.Reset();
+        bCoreReady = false;
+        return;
+    }
+
     if (!InitializeCanonicalClock(Error))
     {
         UE_LOG(LogOfflineGame, Error, TEXT("Canonical clock initialization failed: %s"), *Error);

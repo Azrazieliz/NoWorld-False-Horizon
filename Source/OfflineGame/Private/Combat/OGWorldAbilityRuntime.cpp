@@ -11,13 +11,13 @@ namespace
 {
 FString WorldKey(const FOGEntityId& Unit,const FOGContentId& Skill)
 { return Unit.ToString()+TEXT("|")+Skill.ToString(); }
-uint64 WorldSeed(const FOGEntityId& Battle,const FOGEntityId& Unit,const FOGContentId& Skill,int64 Sequence)
+}
+uint64 FOGTurnBattle::BuildWorldCastSeed(const FOGEntityId& Battle,const FOGEntityId& Unit,const FOGContentId& Skill,int64 Sequence)
 {
     const FString Text=Battle.ToString()+Unit.ToString()+Skill.ToString()+LexToString(Sequence);
     FTCHARToUTF8 Bytes(*Text); uint64 Hash=14695981039346656037ull;
     for (int32 I=0;I<Bytes.Length();++I) { Hash^=static_cast<uint8>(Bytes.Get()[I]); Hash*=1099511628211ull; }
     return Hash;
-}
 }
 const FOGWorldAbilitySpecification* FOGTurnBattle::FindWorldAbility(const FOGCombatUnitState& Unit,const FOGContentId& Skill) const
 {
@@ -215,7 +215,8 @@ bool FOGTurnBattle::BeginWorldAbility(const FOGResolvedCombatAction& Root,FStrin
     TGuardValue<bool> CandidateScope(Candidate.bCombatMutationCandidate,true);
     if (!Candidate.BeginNativeOwnerAction(Root.SourceUnitId,Error)) return false;
     FWorldCast Cast; Cast.Root=Root; Cast.Specification=*Spec; Cast.StartedAt=State.WorldElapsedMilliseconds;
-    Cast.Seed=WorldSeed(State.BattleId,Root.SourceUnitId,Root.SkillId,Log.GetNextSequence());
+    const int64 SeedSequence=Log.GetNextSequence();
+    Cast.Seed=BuildWorldCastSeed(State.BattleId,Root.SourceUnitId,Root.SkillId,SeedSequence);
     auto* Owner=Candidate.FindMutableUnit(Root.SourceUnitId);
     if (Spec->CostTiming==EOGWorldAbilityCostTiming::AcceptedStart)
     {
@@ -228,7 +229,14 @@ bool FOGTurnBattle::BeginWorldAbility(const FOGResolvedCombatAction& Root,FStrin
     Candidate.WorldCasts.Add(Root.ActionId,Cast);
     Candidate.WorldAbilityReadyAt.Add(WorldKey(Root.SourceUnitId,Root.SkillId),State.WorldElapsedMilliseconds+Spec->CooldownMilliseconds);
     FOGCombatLogEvent Event; Event.Type=EOGCombatLogEventType::ActionDeclared; Event.SourceUnitId=Root.SourceUnitId;
-    Event.SkillId=Root.SkillId; Event.PayloadJson=TEXT("{\"world_cast\":true}"); Candidate.Log.Append(MoveTemp(Event));
+    Event.SkillId=Root.SkillId;
+    auto Receipt=MakeShared<FJsonObject>();
+    Receipt->SetBoolField(TEXT("world_cast"),true);
+    Receipt->SetStringField(TEXT("action_id"),Root.ActionId.ToString());
+    Receipt->SetStringField(TEXT("seed_sequence_exact"),LexToString(SeedSequence));
+    if (!FJsonSerializer::Serialize(Receipt,TJsonWriterFactory<>::Create(&Event.PayloadJson)))
+    { Error=TEXT("Cannot write the accepted World cast seed witness."); return false; }
+    Candidate.Log.Append(MoveTemp(Event));
     // Authored accepted-start effects queue native events before the first
     // contact. Resolve those under this cast's existing root before publish.
     Candidate.FlushTriggerRuntimeQueueToBattleQueue();

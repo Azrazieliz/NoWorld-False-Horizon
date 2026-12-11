@@ -111,9 +111,33 @@ bool LoadQuest(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGContentI
     Out = FOGNarrativeQuestState(); FObject Root;
     if (!Load(Store,Ruler,TEXT("quest"),Id,FOGEntityId(),Out.bExists,P,Root,Error)) return false;
     if (!Out.bExists) return true;
-    if (!Fields(Root,{TEXT("schema"),TEXT("content_id"),TEXT("definition_hash"),TEXT("subject_id"),TEXT("completed"),TEXT("objectives"),TEXT("acceptance_baseline"),TEXT("closure_event_id")},TEXT("quest state"),Error) ||
+    if (!Fields(Root,{TEXT("schema"),TEXT("content_id"),TEXT("definition_hash"),TEXT("subject_id"),TEXT("completed"),TEXT("objectives"),TEXT("acceptance_baseline"),TEXT("acceptance_event_id"),TEXT("closure_event_id")},TEXT("quest state"),Error) ||
         !SavedIdentity(Root,Id,Out.SubjectId,Definition,Error) || !Root->HasField(TEXT("completed")) ||
         !Boolean(Root,TEXT("completed"),Out.bCompleted,TEXT("quest state"),Error)) return Fail(Error,TEXT("quest state"),TEXT("invalid saved quest fields"));
+    if (Root->HasField(TEXT("acceptance_event_id")))
+    {
+        FString IdText; FGuid Guid;
+        if (!Root->TryGetStringField(TEXT("acceptance_event_id"),IdText) ||
+            !FGuid::ParseExact(IdText,EGuidFormats::DigitsWithHyphens,Guid) || !Guid.IsValid())
+            return Fail(Error,TEXT("quest acceptance"),TEXT("saved acceptance identity is invalid"));
+        Out.AcceptanceEventId=FOGEntityId(Guid);
+        bool Found=false;
+        FOGWorldEvent Receipt;
+        if (!Store.TryReadWorldEvent(Out.AcceptanceEventId,Found,Receipt,Error)) return false;
+        FObject Evidence;
+        FString Schema, Kind, Content, Hash, Token;
+        if (!Found || Receipt.EventId!=Out.AcceptanceEventId || Receipt.EventType!=NarrativeReceiptType ||
+            Receipt.PrimaryEntity!=Ruler || Receipt.WorldTick!=P.StartWorldTick ||
+            (Out.SubjectId.IsValid() && !Receipt.RelatedEntities.Contains(Out.SubjectId)) ||
+            !ReadObject(Receipt.PayloadJson,Evidence,Error) ||
+            !Evidence->TryGetStringField(TEXT("schema"),Schema) || !IsNarrativeReceiptSchema(Schema) ||
+            !Evidence->TryGetStringField(TEXT("kind"),Kind) ||
+            Kind!=LexToString(static_cast<int32>(EOGNarrativeCommand::AcceptQuest)) ||
+            !Evidence->TryGetStringField(TEXT("content_id"),Content) || Content!=Id.ToString() ||
+            !Evidence->TryGetStringField(TEXT("command_hash"),Hash) || Hash.IsEmpty() ||
+            !Evidence->TryGetStringField(TEXT("confirmation_token"),Token) || Token.IsEmpty())
+            return Fail(Error,TEXT("quest acceptance"),TEXT("saved quest has no matching accepted command receipt"));
+    }
     for (int32 MapIndex = 0; MapIndex < 2; ++MapIndex)
     {
       const TCHAR* Key = MapIndex == 0 ? TEXT("objectives") : TEXT("acceptance_baseline");
@@ -1068,6 +1092,8 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
         }
         Root->SetObjectField(TEXT("objectives"),Objectives);
         Root->SetObjectField(TEXT("acceptance_baseline"),Baseline);
+        const FOGEntityId Accepted=Command.Kind==EOGNarrativeCommand::AcceptQuest ? RequestId : State.AcceptanceEventId;
+        if (Accepted.IsValid()) Root->SetStringField(TEXT("acceptance_event_id"),Accepted.ToString());
         const int32 Progress = State.bCompleted ? 10000 : static_cast<int32>(Completed * 10000 / Required);
         if (!Save(Store,C,TEXT("quest"),Q->QuestId,FOGEntityId(),Root,Tick,State.bCompleted,Progress,Error)) return false;
     }

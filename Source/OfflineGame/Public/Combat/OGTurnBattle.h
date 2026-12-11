@@ -390,6 +390,7 @@ private:
         const TArray<FOGEntityId>& Targets, const FOGCombatUnitState* PowerSource, FString& Error);
     bool ApplyRulerFieldAttack(const UOGRulerTurnCommand& Definition, const FOGCombatUnitState& PowerSource,
         const TArray<FOGEntityId>& Targets, FString& Error);
+    static uint64 BuildWorldCastSeed(const FOGEntityId& Battle,const FOGEntityId& Unit,const FOGContentId& Skill,int64 Sequence);
     bool BindWorldTransitionTurnSlots(FString& Error);
     bool SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString& Error);
     struct FNativePassiveRule { FOGEntityId OwnerUnitId; FOGContentId PassiveSkillId; FOGNativePassiveTrigger Rule; };

@@ -561,6 +561,29 @@ public:
                 }
             if (Version>=ExactWorldCastContactVersion)
             {
+                int32 RetainedStart=INDEX_NONE;
+                for (int32 Index=B.Log.Events.Num()-1;Index>=0;--Index)
+                {
+                    const auto& E=B.Log.Events[Index];
+                    if (E.Type!=EOGCombatLogEventType::ActionDeclared || E.bInterrupt ||
+                        E.SourceUnitId!=C.Root.SourceUnitId || E.SkillId!=C.Root.SkillId) continue;
+                    TSharedPtr<FJsonObject> Payload;
+                    bool bWorldCast=false;
+                    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(E.PayloadJson),Payload) || !Payload ||
+                        !Payload->TryGetBoolField(TEXT("world_cast"),bWorldCast) || !bWorldCast) continue;
+                    RetainedStart=Index;
+                    if (Payload->HasField(TEXT("seed_sequence_exact")) || Payload->HasField(TEXT("action_id")))
+                    {
+                        FString ActionText,SequenceText; int64 SeedSequence=-1;
+                        if (!Payload->TryGetStringField(TEXT("action_id"),ActionText) || ActionText!=C.Root.ActionId.ToString() ||
+                            !Payload->TryGetStringField(TEXT("seed_sequence_exact"),SequenceText) ||
+                            !LexTryParseString(SeedSequence,*SequenceText) || SequenceText!=LexToString(SeedSequence) ||
+                            SeedSequence<0 || SeedSequence>E.Sequence ||
+                            C.Seed!=FOGTurnBattle::BuildWorldCastSeed(S.BattleId,C.Root.SourceUnitId,C.Root.SkillId,SeedSequence))
+                        { Error=TEXT("Encounter checkpoint cast contradicts its accepted deterministic seed."); return false; }
+                    }
+                    break;
+                }
                 // Acceptance installs a cooldown for this exact source/skill,
                 // even at zero. An authored interrupt can rearm that skill
                 // after the initial cooldown matures, even while held.
@@ -577,16 +600,13 @@ public:
                         const int64 RearmedAt=*ReadyAt-C.Specification.CooldownMilliseconds;
                         if (RearmedAt>=ExpectedReadyAt && RearmedAt<=S.WorldElapsedMilliseconds)
                         {
-                            bRearmedByReaction=bHistoryTrimmed;
-                            for (int32 Index=B.Log.Events.Num()-1;Index>=0;--Index)
+                            bRearmedByReaction=bHistoryTrimmed && RetainedStart==INDEX_NONE;
+                            for (int32 Index=B.Log.Events.Num()-1;Index>RetainedStart;--Index)
                             {
                                 const auto& E=B.Log.Events[Index];
                                 if (E.SourceUnitId!=C.Root.SourceUnitId || E.SkillId!=C.Root.SkillId) continue;
                                 if (E.Type==EOGCombatLogEventType::ActionResolved && E.bInterrupt)
                                 { bRearmedByReaction=true; break; }
-                                if (E.Type==EOGCombatLogEventType::ActionDeclared && !E.bInterrupt &&
-                                    E.PayloadJson==TEXT("{\"world_cast\":true}"))
-                                { bRearmedByReaction=false; break; } // Retained current cast start; no later arm.
                             }
                         }
                     }

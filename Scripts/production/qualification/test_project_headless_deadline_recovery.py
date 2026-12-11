@@ -44,6 +44,23 @@ class ProjectHeadlessDeadlineRecoveryTests(unittest.TestCase):
         self.assertNotIn("Plan.IsConfigured()", verifier)
 
 
+    def test_stopped_work_reconciles_its_issued_timer_without_a_second_effect(self):
+        src = (ROOT / "OGFoundationStrategicRuntime.cpp").read_text()
+        restore = src.split("::RestoreProjectDeadlines(",1)[1].split("::ScheduleDueAction(",1)[0]
+        self.assertIn("Project.Status == EOGProjectStatus::Failed", restore)
+        self.assertIn("Project.Status == EOGProjectStatus::Cancelled", restore)
+        self.assertIn("Project.Status != EOGProjectStatus::Active && !bStoppedWork", restore)
+        self.assertLess(restore.index("if (!bIssued) continue;"), restore.index("const bool bStoppedWork"))
+        self.assertLess(restore.index("const bool bStoppedWork"), restore.index("CheckProjectPhaseDeadline("))
+        refresh = src.split("case EOGFoundationStrategicAction::RefreshProject:\n    {",1)[1]
+        refresh = refresh.split("case EOGFoundationStrategicAction::StartDispatch:",1)[0]
+        self.assertIn('Outcome->SetStringField(TEXT("observed_terminal_status")', refresh)
+        self.assertLess(refresh.index("Result.bChanged ="), refresh.index("observed_terminal_status"))
+        service = (ROOT.parent / "World/OGProjectService.cpp").read_text().split("::RefreshProject(",1)[1]
+        self.assertIn("PreviousStatus == EOGProjectStatus::Active || PreviousStatus == EOGProjectStatus::Completed",
+                      service.split("::SetProjectPhase(",1)[0])
+
+
 
 if __name__ == "__main__":
     unittest.main()

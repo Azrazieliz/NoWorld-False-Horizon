@@ -11116,7 +11116,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                 }
                 const FString SuggestedName = FPaths::GetCleanFilename(Entry->BackupPathOrUri);
                 if (!FOGAndroidBackupDocumentBridge::LaunchExport(
-                        Entry->BackupPathOrUri, SuggestedName, Error))
+                        Entry->BackupPathOrUri, SuggestedName, Error, Entry->ContentHash))
                 {
                     FoundationStatusMessage = FString::Printf(TEXT("Backup export failed: %s"), *Error);
                 }

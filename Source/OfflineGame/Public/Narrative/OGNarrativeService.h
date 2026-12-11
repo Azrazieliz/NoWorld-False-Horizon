@@ -162,6 +162,8 @@ struct OFFLINEGAME_API FOGNarrativeQuestState
     bool bCompleted = false;
     bool bFailed = false;
     FOGEntityId SubjectId;
+    /** Exact accepted command receipt; older quests can lack this witness. */
+    FOGEntityId AcceptanceEventId;
     int64 StartedWorldTick = 0;
     int64 UpdatedWorldTick = 0;
     TMap<FOGContentId, TArray<FOGEntityId>> CreditedEvents;

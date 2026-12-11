@@ -67,6 +67,18 @@ bool CallPickerMethod(
         return true;
     }
 
+    if (Arguments.Num() == 3)
+    {
+        jstring A0 = Env->NewStringUTF(TCHAR_TO_UTF8(*Arguments[0]));
+        jstring A1 = Env->NewStringUTF(TCHAR_TO_UTF8(*Arguments[1]));
+        jstring A2 = Env->NewStringUTF(TCHAR_TO_UTF8(*Arguments[2]));
+        FJavaWrapper::CallVoidMethod(Env, FJavaWrapper::GameActivityThis, Method, A0, A1, A2);
+        Env->DeleteLocalRef(A0);
+        Env->DeleteLocalRef(A1);
+        Env->DeleteLocalRef(A2);
+        return true;
+    }
+
     OutError = TEXT("Unsupported Android backup bridge argument count.");
     return false;
 }
@@ -76,7 +88,8 @@ bool CallPickerMethod(
 bool FOGAndroidBackupDocumentBridge::LaunchExport(
     const FString& SourceBackupPath,
     const FString& SuggestedFileName,
-    FString& OutError)
+    FString& OutError,
+    const FString& ExpectedCatalogHash)
 {
     OutError.Reset();
 #if PLATFORM_ANDROID
@@ -89,8 +102,8 @@ bool FOGAndroidBackupDocumentBridge::LaunchExport(
 
     return CallPickerMethod(
         "AndroidThunkJava_OGExportBackup",
-        "(Ljava/lang/String;Ljava/lang/String;)V",
-        { IFileManager::Get().ConvertToAbsolutePathForExternalAppForRead(*SourceBackupPath), SuggestedFileName },
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+        { IFileManager::Get().ConvertToAbsolutePathForExternalAppForRead(*SourceBackupPath), SuggestedFileName, ExpectedCatalogHash },
         OutError);
 #else
     OutError = TEXT("External document export is available on Android.");

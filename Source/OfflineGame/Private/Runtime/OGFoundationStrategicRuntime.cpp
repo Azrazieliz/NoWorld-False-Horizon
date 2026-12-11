@@ -270,6 +270,15 @@ bool FOGFoundationStrategicRuntime::ExecuteInternal(FOGFoundationStrategicContex
             Outcome->SetNumberField(TEXT("progress_bps"), After.ProgressBps);
             Result.OutcomeJson = Serialize(Outcome);
         }
+        else if (bOk && (After.Status == EOGProjectStatus::Failed || After.Status == EOGProjectStatus::Cancelled))
+        {
+            // The Director still settles its own durable timer, without a
+            // second gameplay outcome or a success report for stopped work.
+            auto Outcome = MakeShared<FJsonObject>();
+            Outcome->SetStringField(TEXT("observed_terminal_status"),
+                After.Status == EOGProjectStatus::Failed ? TEXT("failed") : TEXT("cancelled"));
+            Result.OutcomeJson = Serialize(Outcome);
+        }
         break;
     }
     case EOGFoundationStrategicAction::StartDispatch:
@@ -1089,8 +1098,13 @@ bool FOGFoundationStrategicRuntime::RestoreProjectDeadlines(
             bool bIssued = false;
             if (!TryReadOwnedIssuedProject(Store, Owner, Subject, Project, bIssued, Error)) return false;
             if (!bIssued) continue;
-            if (Project.Status!=EOGProjectStatus::Active &&
-                (Kind==TEXT("project") || Project.Status!=EOGProjectStatus::Completed)) continue;
+            const bool bStoppedWork = Project.Status == EOGProjectStatus::Failed ||
+                Project.Status == EOGProjectStatus::Cancelled;
+            if (Project.Status != EOGProjectStatus::Active && !bStoppedWork &&
+                (Kind == TEXT("project") || Project.Status != EOGProjectStatus::Completed)) continue;
+            // A genuinely issued unfinished Director timer may outlive work
+            // stopped by an earlier phase. Reattach it for the same no-effect
+            // settlement as a timer already present in the in-memory registry.
             if (Kind==TEXT("project_phase"))
             {
                 if (!CheckProjectPhaseDeadline(Store, Project, Due, Error)) return false;

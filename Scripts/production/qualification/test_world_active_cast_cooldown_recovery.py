@@ -20,7 +20,7 @@ class WorldActiveCastCooldownRecovery(unittest.TestCase):
         self.assertIn("RearmedAt>=ExpectedReadyAt && RearmedAt<=S.WorldElapsedMilliseconds", cpp)
         self.assertIn("E.Type==EOGCombatLogEventType::ActionResolved && E.bInterrupt", cpp)
         self.assertIn("bRearmedByReaction=bHistoryTrimmed", cpp)
-        self.assertIn("E.Type==EOGCombatLogEventType::ActionDeclared && !E.bInterrupt", cpp)
+        self.assertIn("E.Type!=EOGCombatLogEventType::ActionDeclared || E.bInterrupt", cpp)
 
     def test_zero_endpoint_and_inconsistent_remaining_cooldown(self):
         maximum = (1 << 63) - 1
