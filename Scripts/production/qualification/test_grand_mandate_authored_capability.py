@@ -8,7 +8,7 @@ class GrandMandateAuthoredCapabilityTests(unittest.TestCase):
     def test_exact_receipted_current_office_is_distinct_from_mastery(self):
         cpp = (SOURCE / "Progression/OGClassRecognitionService.cpp").read_text()
         read = cpp.split("::ReadActiveMandateAt(", 1)[1].split("::VacateGrandSeat(", 1)[0]
-        self.assertIn("CheckGrandChronology(Store,ClassId,Tick,Error)", read)
+        self.assertIn("CheckGrandChronology(Store,ClassId,Tick,Error,&History)", read)
         self.assertIn('Seat.SeatState!=TEXT("active") || Seat.BearerEntityId!=Bearer', read)
         self.assertIn("Found && !Copy.IsLiveLifecycle()) return true", read)
         self.assertIn("Mastery.RecognizedWorldTick>Seat.AppointedWorldTick", read)
@@ -22,3 +22,15 @@ class GrandMandateAuthoredCapabilityTests(unittest.TestCase):
         condition = body.split("case EOGConstitutionConditionKind::GrandMandate:", 1)[1]
         condition = condition.split("case EOGConstitutionConditionKind::Skill:", 1)[0]
         self.assertIn("ReadActiveMandateAt(*AsOfStore,C.Id,P.Context.EntityId", condition)
+
+    def test_current_mandate_must_match_latest_receipt_not_just_any_appointment(self):
+        cpp = (SOURCE / "Progression/OGClassRecognitionService.cpp").read_text()
+        read = cpp.split("::ReadActiveMandateAt(", 1)[1].split("::VacateGrandSeat(", 1)[0]
+        self.assertLess(read.index("MatchesGrandSeatReceipt(History,Seat)"), read.index("Seat.BearerEntityId!=Bearer"))
+        self.assertIn('History.Latest.EventType==TEXT("class.grand_vacated")', read)
+        self.assertIn('Receipt->TryGetStringField(TEXT("bearer_entity_id"),RecordedBearer)', read)
+        self.assertIn('Appointment==LexToString(Seat.AppointedWorldTick)', read)
+        self.assertIn('Receipt->TryGetStringField(TEXT("mandate_state_json"),Mandate)', read)
+        native = (SOURCE / "Tests/OGProgressionTests.cpp").read_text()
+        self.assertIn("Unreceipted mandate alteration cannot grant the office",native)
+        self.assertIn("Same-tick mandate revision uses exact causal order, not GUID order",native)

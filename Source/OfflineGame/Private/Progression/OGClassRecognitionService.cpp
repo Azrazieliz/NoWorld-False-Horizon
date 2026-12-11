@@ -3,6 +3,7 @@
 #include "Events/OGWorldEvent.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "Misc/ScopeExit.h"
+#include "Misc/LexFromString.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -10,11 +11,24 @@
 
 namespace
 {
-// Grand seats are current state; the existing canonical ledger survives vacancy.
-// Read every page needed to locate the latest event for this exact Class.
-bool CheckGrandChronology(const IOGWorldStore& Store, const FOGContentId& ClassId,
-    int64 Tick, FString& Error)
+// The normalized seat is a projection of this append-only office history.
+// A random event GUID is a paging cursor, not causal order within one tick.
+// Older, uniquely dated receipts remain readable; a same-tick ambiguity in
+// legacy history cannot be manufactured into a positive mandate.
+struct FGrandChronology
 {
+    FOGWorldEvent Latest;
+    TSharedPtr<FJsonObject> LatestPayload;
+    int64 LatestOrdinal=0;
+    bool bAmbiguousLatest=false;
+};
+
+bool CheckGrandChronology(const IOGWorldStore& Store, const FOGContentId& ClassId,
+    int64 Tick, FString& Error,FGrandChronology* Out=nullptr)
+{
+    FGrandChronology History;
+    TMap<int64,int64> OrdinalTicks;
+    int64 LatestLegacyTick=-1;
     const FName Types[] = { FName(TEXT("class.grand_appointed")),
         FName(TEXT("class.grand_vacated")), FName(TEXT("class.grand_mandate_updated")) };
     for (const FName Type : Types)
@@ -26,31 +40,49 @@ bool CheckGrandChronology(const IOGWorldStore& Store, const FOGContentId& ClassI
             FOGWorldEventCursor Next;
             if (!Store.ListWorldEventsPage(FOGEntityId(), Type, false, 128,
                     Before, Events, Next, Error)) return false;
-            bool bMatched = false;
             for (const FOGWorldEvent& Event : Events)
             {
                 TSharedPtr<FJsonObject> Payload;
                 FString RecordedClass;
                 if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson), Payload) ||
-                    !Payload.IsValid() || !Payload->TryGetStringField(TEXT("class"), RecordedClass) ||
+                    !Payload.IsValid() || !Payload->HasTypedField<EJson::String>(TEXT("class")) ||
+                    !Payload->TryGetStringField(TEXT("class"), RecordedClass) ||
                     !FOGContentId(RecordedClass).IsValid())
                 {
                     Error = TEXT("Malformed retained Grand chronology; historical evidence requires recovery.");
                     return false;
                 }
-                if (FOGContentId(RecordedClass) == ClassId)
+                if (FOGContentId(RecordedClass)!=ClassId) continue;
+                if (!Event.EventId.IsValid() || Event.EventType!=Type || !Event.PrimaryEntity.IsValid() ||
+                    Event.WorldTick < 0 || Tick < Event.WorldTick)
                 {
-                    if (Event.WorldTick < 0 || Tick < Event.WorldTick)
-                    {
-                        Error = TEXT("Grand lifecycle cannot predate retained Class chronology.");
-                        return false;
-                    }
-                    bMatched = true;
-                    break;
+                    Error = TEXT("Grand lifecycle cannot predate or contradict retained Class chronology.");
+                    return false;
                 }
+                int64 Ordinal=0;
+                if (Payload->HasField(TEXT("grand_transition_ordinal_exact")))
+                {
+                    FString Exact;
+                    if (!Payload->HasTypedField<EJson::String>(TEXT("grand_transition_ordinal_exact")) ||
+                        !Payload->TryGetStringField(TEXT("grand_transition_ordinal_exact"),Exact) ||
+                        !LexTryParseString(Ordinal,*Exact) || Ordinal<=0 || Exact!=LexToString(Ordinal) ||
+                        OrdinalTicks.Contains(Ordinal))
+                    { Error=TEXT("Grand transition ordering is malformed or duplicated."); return false; }
+                    OrdinalTicks.Add(Ordinal,Event.WorldTick);
+                }
+                else LatestLegacyTick=FMath::Max(LatestLegacyTick,Event.WorldTick);
+                if (!History.Latest.EventId.IsValid() || Event.WorldTick>History.Latest.WorldTick ||
+                    (Event.WorldTick==History.Latest.WorldTick && Ordinal>History.LatestOrdinal))
+                {
+                    History.Latest=Event; History.LatestPayload=Payload; History.LatestOrdinal=Ordinal;
+                    History.bAmbiguousLatest=false;
+                }
+                else if (Event.WorldTick==History.Latest.WorldTick && Ordinal==0 && History.LatestOrdinal==0)
+                    History.bAmbiguousLatest=true;
             }
-            if (bMatched || !Next.EventId.IsValid()) break;
-            if (Next.EventId == Before.EventId)
+            if (!Next.EventId.IsValid()) break;
+            if (Before.EventId.IsValid() && (Next.WorldTick>Before.WorldTick ||
+                (Next.WorldTick==Before.WorldTick && Next.EventId.ToString()>=Before.EventId.ToString())))
             {
                 Error = TEXT("Grand history pagination failed to advance.");
                 return false;
@@ -58,15 +90,52 @@ bool CheckGrandChronology(const IOGWorldStore& Store, const FOGContentId& ClassI
             Before = Next;
         }
     }
+    TArray<int64> Ordinals;
+    OrdinalTicks.GenerateKeyArray(Ordinals); Ordinals.Sort();
+    int64 PreviousOrdinal=0,PreviousTick=LatestLegacyTick;
+    for (const int64 Ordinal:Ordinals)
+    {
+        const int64 OrderedTick=OrdinalTicks.FindChecked(Ordinal);
+        if (PreviousOrdinal==MAX_int64 || Ordinal!=PreviousOrdinal+1 || OrderedTick<PreviousTick)
+        { Error=TEXT("Grand transition history has a gap or reversed causal order."); return false; }
+        PreviousOrdinal=Ordinal; PreviousTick=OrderedTick;
+    }
+    if (History.bAmbiguousLatest)
+    { Error=TEXT("Legacy Grand transitions at the same tick do not prove a unique current office."); return false; }
+    if (Out) *Out=MoveTemp(History);
     return true;
 }
 
-bool SetGrandEventPayload(FOGWorldEvent& Event,const FOGGrandClassSeatRecord* Before,
-    const FOGGrandClassSeatRecord* After,FName Reason,FString& Error)
+bool MatchesGrandSeatReceipt(const FGrandChronology& History,const FOGGrandClassSeatRecord& Seat)
 {
+    if (!History.Latest.EventId.IsValid() || !History.LatestPayload ||
+        (History.Latest.EventType!=TEXT("class.grand_appointed") &&
+         History.Latest.EventType!=TEXT("class.grand_mandate_updated")) ||
+        History.Latest.PrimaryEntity!=Seat.BearerEntityId || History.Latest.WorldTick<Seat.AppointedWorldTick)
+        return false;
+    const auto& Receipt=*History.LatestPayload;
+    FString Bearer,Appointment,State,Mandate;
+    return Receipt.HasTypedField<EJson::String>(TEXT("bearer_entity_id")) &&
+        Receipt.TryGetStringField(TEXT("bearer_entity_id"),Bearer) && Bearer==Seat.BearerEntityId.ToString() &&
+        Receipt.HasTypedField<EJson::String>(TEXT("appointment_world_tick_exact")) &&
+        Receipt.TryGetStringField(TEXT("appointment_world_tick_exact"),Appointment) && Appointment==LexToString(Seat.AppointedWorldTick) &&
+        Receipt.HasTypedField<EJson::String>(TEXT("seat_state")) &&
+        Receipt.TryGetStringField(TEXT("seat_state"),State) && State==Seat.SeatState.ToString() &&
+        Receipt.HasTypedField<EJson::String>(TEXT("mandate_state_json")) &&
+        Receipt.TryGetStringField(TEXT("mandate_state_json"),Mandate) &&
+        Mandate.Equals(Seat.MandateStateJson,ESearchCase::CaseSensitive) &&
+        (History.Latest.EventType!=TEXT("class.grand_appointed") || History.Latest.WorldTick==Seat.AppointedWorldTick);
+}
+
+bool SetGrandEventPayload(FOGWorldEvent& Event,const FOGGrandClassSeatRecord* Before,
+    const FOGGrandClassSeatRecord* After,FName Reason,int64 Ordinal,FString& Error)
+{
+    if (Ordinal<=0)
+    { Error=TEXT("Grand transition requires a positive exact causal ordinal."); return false; }
     const FOGGrandClassSeatRecord& Seat=After?*After:*Before;
     const TSharedRef<FJsonObject> Payload = MakeShared<FJsonObject>();
     Payload->SetStringField(TEXT("class"),Seat.ClassId.ToString());
+    Payload->SetStringField(TEXT("grand_transition_ordinal_exact"),LexToString(Ordinal));
     Payload->SetStringField(TEXT("bearer_entity_id"),Seat.BearerEntityId.ToString());
     Payload->SetStringField(TEXT("appointment_world_tick_exact"),LexToString(Seat.AppointedWorldTick));
     if (Before)
@@ -130,7 +199,10 @@ bool FOGClassRecognitionService::AppointGrandSeat(
         }
     };
 
-    if (!CheckGrandChronology(Store, ClassId, WorldTick, OutError)) return false;
+    FGrandChronology History;
+    if (!CheckGrandChronology(Store, ClassId, WorldTick, OutError,&History)) return false;
+    if (History.LatestOrdinal==MAX_int64)
+    { OutError=TEXT("Grand transition ordinal exceeds its persisted exact representation."); return false; }
 
     bool bClassFound = false;
     FOGEntityClassRecord ClassState;
@@ -165,6 +237,11 @@ bool FOGClassRecognitionService::AppointGrandSeat(
     {
         return false;
     }
+
+    if (bExistingSeat && !MatchesGrandSeatReceipt(History,ExistingSeat))
+    { OutError=TEXT("Existing Grand mandate is not the latest attested office state."); return false; }
+    if (!bExistingSeat && History.Latest.EventId.IsValid() && History.Latest.EventType!=TEXT("class.grand_vacated"))
+    { OutError=TEXT("Grand appointment cannot replace missing but still attested office state."); return false; }
 
     if (bExistingSeat && WorldTick < ExistingSeat.AppointedWorldTick)
     {
@@ -218,7 +295,7 @@ bool FOGClassRecognitionService::AppointGrandSeat(
             BearerEntityId;
         Event.bChronicleEligible =
             true;
-        if (!SetGrandEventPayload(Event,bExistingSeat?&ExistingSeat:nullptr,&Seat,NAME_None,OutError)) return false;
+        if (!SetGrandEventPayload(Event,bExistingSeat?&ExistingSeat:nullptr,&Seat,NAME_None,History.LatestOrdinal+1,OutError)) return false;
 
         if (!Store.AppendWorldEvent(
                 Event,
@@ -246,10 +323,18 @@ bool FOGClassRecognitionService::ReadActiveMandateAt(const IOGWorldStore& Store,
     { Error=TEXT("Grand mandate requires an exact Class, bearer and observation tick."); return false; }
     // Even current absence cannot establish an earlier negative condition
     // if later appointments, mandate revisions or vacancy are retained.
-    if (!CheckGrandChronology(Store,ClassId,Tick,Error)) return false;
+    FGrandChronology History;
+    if (!CheckGrandChronology(Store,ClassId,Tick,Error,&History)) return false;
     bool Found=false; FOGGrandClassSeatRecord Seat;
     if (!Store.TryReadGrandClassSeat(ClassId,Found,Seat,Error)) return false;
-    if (!Found || Seat.SeatState!=TEXT("active") || Seat.BearerEntityId!=Bearer) return true;
+    if (!Found)
+    {
+        if (!History.Latest.EventId.IsValid() || History.Latest.EventType==TEXT("class.grand_vacated")) return true;
+        Error=TEXT("Grand office state is missing despite an attested retained bearer."); return false;
+    }
+    if (!MatchesGrandSeatReceipt(History,Seat))
+    { Error=TEXT("Grand office state differs from its latest canonical transition receipt."); return false; }
+    if (Seat.SeatState!=TEXT("active") || Seat.BearerEntityId!=Bearer) return true;
     if (Seat.ClassId!=ClassId || Seat.AppointedWorldTick<0 || Seat.AppointedWorldTick>Tick)
     { Error=TEXT("The current Grand mandate has no valid appointment at this tick."); return false; }
 
@@ -284,9 +369,18 @@ bool FOGClassRecognitionService::ReadActiveMandateAt(const IOGWorldStore& Store,
             if (Event.WorldTick<Seat.AppointedWorldTick) break;
             if (Event.WorldTick!=Seat.AppointedWorldTick || Event.PrimaryEntity!=Bearer) continue;
             TSharedPtr<FJsonObject> Receipt;
-            FString RecordedClass;
+            FString RecordedClass,RecordedBearer,Appointment,State,Mandate;
             if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Receipt) && Receipt &&
-                Receipt->TryGetStringField(TEXT("class"),RecordedClass) && FOGContentId(RecordedClass)==ClassId)
+                Receipt->HasTypedField<EJson::String>(TEXT("class")) &&
+                Receipt->TryGetStringField(TEXT("class"),RecordedClass) && FOGContentId(RecordedClass)==ClassId &&
+                Receipt->HasTypedField<EJson::String>(TEXT("bearer_entity_id")) &&
+                Receipt->TryGetStringField(TEXT("bearer_entity_id"),RecordedBearer) && RecordedBearer==Bearer.ToString() &&
+                Receipt->HasTypedField<EJson::String>(TEXT("appointment_world_tick_exact")) &&
+                Receipt->TryGetStringField(TEXT("appointment_world_tick_exact"),Appointment) && Appointment==LexToString(Seat.AppointedWorldTick) &&
+                Receipt->HasTypedField<EJson::String>(TEXT("seat_state")) &&
+                Receipt->TryGetStringField(TEXT("seat_state"),State) && State==TEXT("active") &&
+                Receipt->HasTypedField<EJson::String>(TEXT("mandate_state_json")) &&
+                Receipt->TryGetStringField(TEXT("mandate_state_json"),Mandate))
             { bMatches=true; return true; }
         }
         if (!Next.EventId.IsValid() || Next.WorldTick<Seat.AppointedWorldTick) break;
@@ -327,7 +421,10 @@ bool FOGClassRecognitionService::VacateGrandSeat(
         }
     };
 
-    if (!CheckGrandChronology(Store, ClassId, WorldTick, OutError)) return false;
+    FGrandChronology History;
+    if (!CheckGrandChronology(Store, ClassId, WorldTick, OutError,&History)) return false;
+    if (History.LatestOrdinal==MAX_int64)
+    { OutError=TEXT("Grand transition ordinal exceeds its persisted exact representation."); return false; }
 
     bool bFound = false;
     FOGGrandClassSeatRecord Seat;
@@ -346,6 +443,8 @@ bool FOGClassRecognitionService::VacateGrandSeat(
             TEXT("Cannot vacate a Grand seat that is already empty.");
         return false;
     }
+    if (!MatchesGrandSeatReceipt(History,Seat))
+    { OutError=TEXT("Grand vacancy requires its latest attested office state."); return false; }
     if (WorldTick < Seat.AppointedWorldTick)
     {
         OutError = TEXT("Grand vacancy cannot precede its appointment.");
@@ -370,7 +469,7 @@ bool FOGClassRecognitionService::VacateGrandSeat(
         Seat.BearerEntityId;
     Event.bChronicleEligible =
         true;
-    if (!SetGrandEventPayload(Event,&Seat,nullptr,Reason,OutError)) return false;
+    if (!SetGrandEventPayload(Event,&Seat,nullptr,Reason,History.LatestOrdinal+1,OutError)) return false;
 
     if (!Store.AppendWorldEvent(
             Event,

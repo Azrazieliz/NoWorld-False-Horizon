@@ -644,6 +644,22 @@ bool FOGClassCrownGrandSeatTest::RunTest(
 
     TestTrue(TEXT("Update current mandate at a later tick"),
         Service.AppointGrandSeat(SwordClass, FirstBearer, 35, TEXT("{\"mandate\":\"revised\"}"), Error));
+    FOGGrandClassSeatRecord Attested; bool bAttested=false;
+    if (!Store.TryReadGrandClassSeat(SwordClass,bAttested,Attested,Error) || !bAttested) return false;
+    FOGGrandClassSeatRecord Altered=Attested;
+    Altered.MandateStateJson=TEXT("{\"mandate\":\"unreceipted\"}");
+    if (!Store.UpsertGrandClassSeat(Altered,Error)) return false;
+    bool bGrant=false;
+    TestFalse(TEXT("Unreceipted mandate alteration cannot grant the office"),
+        FOGClassRecognitionService::ReadActiveMandateAt(Store,SwordClass,FirstBearer,35,bGrant,Error));
+    TestFalse(TEXT("Unreceipted mandate alteration produces no capability"),bGrant);
+    TestFalse(TEXT("A later update cannot launder unreceipted office state"),
+        Service.AppointGrandSeat(SwordClass,FirstBearer,35,TEXT("{}"),Error));
+    if (!Store.UpsertGrandClassSeat(Attested,Error)) return false;
+    TestTrue(TEXT("Restored attested office retains its capability"),ReadCapability(FirstBearer,35,true));
+    TestTrue(TEXT("Same-tick mandate revision uses exact causal order, not GUID order"),
+        Service.AppointGrandSeat(SwordClass,FirstBearer,35,TEXT("{\"mandate\":\"revised_final\"}"),Error));
+    TestTrue(TEXT("The actual latest same-tick mandate remains proven"),ReadCapability(FirstBearer,35,true));
     TestFalse(TEXT("Reject vacancy before most recent mandate receipt"),
         Service.VacateGrandSeat(SwordClass, 34, FName(TEXT("succession")), Error));
     TestTrue(
@@ -676,10 +692,13 @@ bool FOGClassCrownGrandSeatTest::RunTest(
     TArray<FOGWorldEvent> Revisions;
     TestTrue(TEXT("Mandate revision preserves both actual prior and new descriptions"),
         Store.ListWorldEvents(FirstBearer,TEXT("class.grand_mandate_updated"),false,10,Revisions,Error) &&
-        Revisions.Num()==1 && Revisions[0].WorldTick==35 &&
-        Revisions[0].PayloadJson.Contains(TEXT("appointment_world_tick_exact")) &&
-        Revisions[0].PayloadJson.Contains(TEXT("defensive_order")) &&
-        Revisions[0].PayloadJson.Contains(TEXT("revised")));
+        Revisions.Num()==2 &&
+        Revisions.ContainsByPredicate([](const FOGWorldEvent& Event)
+        { return Event.WorldTick==35 && Event.PayloadJson.Contains(TEXT("appointment_world_tick_exact")) &&
+            Event.PayloadJson.Contains(TEXT("defensive_order")) && Event.PayloadJson.Contains(TEXT("revised")); }) &&
+        Revisions.ContainsByPredicate([](const FOGWorldEvent& Event)
+        { return Event.WorldTick==35 && Event.PayloadJson.Contains(TEXT("grand_transition_ordinal_exact")) &&
+            Event.PayloadJson.Contains(TEXT("revised_final")); }));
     TestTrue(
         TEXT("Second Crown may then occupy Grand seat"),
         Service.AppointGrandSeat(
