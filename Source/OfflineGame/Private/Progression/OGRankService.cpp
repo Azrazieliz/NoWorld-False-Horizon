@@ -50,10 +50,9 @@ bool FOGRankService::ResolveEffectiveRankImpl(const FOGEntityId& EntityId, const
         return true;
     }
 
-    if (WorldTick && (State.UpdatedWorldTick < 0 || State.UpdatedWorldTick > *WorldTick))
+    if (WorldTick && !ValidateObservationTick(State,*WorldTick,OutError))
     {
         bOutFound = false;
-        OutError = TEXT("Current Rank state cannot supply authority before its retained update.");
         return false;
     }
 
@@ -76,5 +75,15 @@ bool FOGRankService::ResolveEffectiveRankImpl(const FOGEntityId& EntityId, const
             false;
     }
 
+    return true;
+}
+
+bool FOGRankService::ValidateObservationTick(const FOGEntityRankStateRecord& State,int64 Tick,FString& OutError)
+{
+    if (Tick<0 || State.UpdatedWorldTick<0 || State.UpdatedWorldTick>Tick)
+    {
+        OutError = TEXT("Current Rank state cannot supply authority before its retained update.");
+        return false;
+    }
     return true;
 }

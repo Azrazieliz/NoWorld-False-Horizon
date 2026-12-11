@@ -124,7 +124,8 @@ bool CheckOfferAvailabilityReceipt(IOGWorldStore& Store, const FOGEntityId& Offe
 }
 bool FindOfferPublication(IOGWorldStore& Store,const FOGEntityId& OfferId,const TSharedPtr<FJsonObject>& Offer,
     const FString& Action,const FString& Counterparty,const FString& Allowed,int64 Opens,int64 Closes,
-    int64 Remaining,int64 Tick,bool& Proven,FString& Error)
+    int64 Remaining,int64 Tick,bool& Proven,FString& Error,
+    const FOGEntityId* ExpectedLegacyPublication=nullptr,const int64* ExpectedLegacyInitialUses=nullptr)
 {
     Proven=false;
     FString AvailabilityProof;
@@ -147,7 +148,9 @@ bool FindOfferPublication(IOGWorldStore& Store,const FOGEntityId& OfferId,const 
             Integer(Source,TEXT("closes_tick_exact"),SourceCloses) && SourceCloses==Closes &&
             Integer(Source,TEXT("remaining_uses_exact"),Initial) &&
             (Initial==-1 ? Remaining==-1 : Remaining>=0 && Remaining<=Initial) &&
-            (!bMustBeInitial || Remaining==Initial);
+            (!bMustBeInitial || Remaining==Initial) &&
+            (!ExpectedLegacyInitialUses || !ExpectedLegacyPublication ||
+             Event.EventId!=*ExpectedLegacyPublication || Initial==*ExpectedLegacyInitialUses);
     };
     if (Offer->HasField(TEXT("publication_event_id")))
     {
@@ -161,6 +164,7 @@ bool FindOfferPublication(IOGWorldStore& Store,const FOGEntityId& OfferId,const 
     }
     // Historical allocations did not retain the publication ID in their
     // mutable stock row. Reopen exact typed history for that offer entity.
+    bool MatchedLegacy=false;
     FOGWorldEventCursor Cursor;
     while (true)
     {
@@ -168,8 +172,13 @@ bool FindOfferPublication(IOGWorldStore& Store,const FOGEntityId& OfferId,const 
         FOGWorldEventCursor Next;
         if (!Store.ListWorldEventsPage(OfferId,OfferEvent,false,64,Cursor,Events,Next,Error)) return false;
         for (const auto& Event:Events)
-            if (Matches(Event)) { Proven=true; return true; }
-        if (!Next.EventId.IsValid()) return true;
+            if (Matches(Event))
+            {
+                if (!ExpectedLegacyPublication) { Proven=true; return true; }
+                if (MatchedLegacy || Event.EventId!=*ExpectedLegacyPublication) return true;
+                MatchedLegacy=true;
+            }
+        if (!Next.EventId.IsValid()) { Proven=MatchedLegacy; return true; }
         if (Cursor.EventId.IsValid() && (Next.WorldTick>Cursor.WorldTick ||
             (Next.WorldTick==Cursor.WorldTick && Next.EventId.ToString()>=Cursor.EventId.ToString())))
         { Error=TEXT("Canonical offer publication history did not advance."); return false; }
@@ -894,8 +903,16 @@ FOGEntityId FOGObjectActionService::AuthoredPublicationId(const FOGEntityId& Cou
         TEXT("|") + PublicationId.ToString() + TEXT("|") + ActionId.ToString());
 }
 
+bool FOGObjectActionService::MatchesLegacyAuthoredOfferQuote(const FOGEntityId& Counterparty,
+    const FOGObjectOfferSpecification& Spec,const FString& Quote,int64 Tick) const
+{
+    bool Proven=false;
+    FString Error;
+    return ReadActiveAuthoredAllocation(Counterparty,Spec,Tick,Proven,Error,&Quote) && Proven;
+}
 bool FOGObjectActionService::ReadActiveAuthoredAllocation(const FOGEntityId& Counterparty,
-    const FOGObjectOfferSpecification& Spec, int64 Tick, bool& Active, FString& Error) const
+    const FOGObjectOfferSpecification& Spec, int64 Tick, bool& Active, FString& Error,
+    const FString* ExpectedLegacyQuote) const
 {
     Active=false;
     const auto Id=OfferId(Counterparty,Spec.ActionId);
@@ -903,11 +920,14 @@ bool FOGObjectActionService::ReadActiveAuthoredAllocation(const FOGEntityId& Cou
     FName Kind; FString State; int64 Revision=0;
     if (!Store.TryReadEntity(Id,Found,Kind,State,Revision,Error)) return false;
     TSharedPtr<FJsonObject> Offer;
-    if (!Found || Kind!=TEXT("object_action_offer") || !Object(State,Offer)) return true;
+    if (!Found || Kind!=TEXT("object_action_offer") || !Object(State,Offer) ||
+        (ExpectedLegacyQuote && State!=*ExpectedLegacyQuote)) return true;
     const auto ExpectedPublication=AuthoredPublicationId(Counterparty,Spec.PublicationId,Spec.ActionId);
     FString RetainedPublication, Action, Merchant, Allowed;
     int64 Opens=0,Closes=0,Remaining=0,AvailabilityTick=0;
-    if (Offer->HasField(TEXT("publication_event_id")) &&
+    const bool bHasPublication=Offer->HasField(TEXT("publication_event_id"));
+    if (ExpectedLegacyQuote && bHasPublication) return true;
+    if (bHasPublication &&
         (!Offer->TryGetStringField(TEXT("publication_event_id"),RetainedPublication) ||
          RetainedPublication!=ExpectedPublication.ToString()))
         return true;
@@ -917,16 +937,18 @@ bool FOGObjectActionService::ReadActiveAuthoredAllocation(const FOGEntityId& Cou
         Allowed!=(Spec.AllowedRuler.IsValid()?Spec.AllowedRuler.ToString():TEXT("")) ||
         !Integer(Offer,TEXT("opens_tick_exact"),Opens) || Opens!=Spec.OpensTick ||
         !Integer(Offer,TEXT("closes_tick_exact"),Closes) || Closes!=Spec.ClosesTick ||
-        !Integer(Offer,TEXT("remaining_uses_exact"),Remaining) || Remaining!=Spec.RemainingUses ||
+        !Integer(Offer,TEXT("remaining_uses_exact"),Remaining) ||
+        (ExpectedLegacyQuote ? (Spec.RemainingUses==-1 ? Remaining!=-1 : Remaining<=0 || Remaining>Spec.RemainingUses)
+                             : Remaining!=Spec.RemainingUses) ||
         (Offer->HasField(TEXT("availability_tick_exact")) &&
          (!Integer(Offer,TEXT("availability_tick_exact"),AvailabilityTick) || AvailabilityTick<0 || AvailabilityTick>Tick)))
         return true;
     if (!CheckOfferAvailabilityReceipt(Store,Id,Offer,Action,Merchant,Allowed,Remaining,AvailabilityTick,Error)) return false;
-    // Untyped historical rows can still prove this exact installed allocation
-    // using the deterministic, immutable publication rather than guessing.
-    Offer->SetStringField(TEXT("publication_event_id"),ExpectedPublication.ToString());
+    // A legacy balance can be attributed only when the exact expected
+    // immutable publication is the unique matching retained allocation.
     bool Proven=false;
-    if (!FindOfferPublication(Store,Id,Offer,Action,Merchant,Allowed,Opens,Closes,Remaining,Tick,Proven,Error)) return false;
+    if (!FindOfferPublication(Store,Id,Offer,Action,Merchant,Allowed,Opens,Closes,Remaining,Tick,Proven,Error,
+            bHasPublication ? nullptr : &ExpectedPublication, bHasPublication ? nullptr : &Spec.RemainingUses)) return false;
     if (!Proven) return true;
     Active=true;
     return true;

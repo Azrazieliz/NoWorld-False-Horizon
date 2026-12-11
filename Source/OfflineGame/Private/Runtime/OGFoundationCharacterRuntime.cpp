@@ -142,22 +142,7 @@ bool FOGFoundationCharacterRuntime::ProjectPhysicalState(const FOGFoundationChar
             PhysicalItems.Contains(Binding.ItemId))
         { Error=TEXT("Canonical equipment has an inconsistent physical binding."); return false; }
         PhysicalItems.Add(Binding.ItemId);
-        // A historical duplicate on another wearer is not visible in the
-        // per-body list. Require a unique reverse claim before providing any
-        // constitution, animation, equipment or gameplay contribution.
-        FOGEquipmentBindingRecord ExactBinding;
-        if (!Store.TryReadEquipmentBindingByItem(Binding.ItemId, Found, ExactBinding, Error))
-            return false;
-        if (!Found || ExactBinding.WearerEntityId != Binding.WearerEntityId ||
-            ExactBinding.SlotId != Binding.SlotId || ExactBinding.StateJson != Binding.StateJson)
-        { Error=TEXT("Canonical equipment has no single matching physical claim."); return false; }
-        // A pre-guard recovery database can retain a storage claim too.
-        // Leave both historical records readable, but neither proves that
-        // this item is physically available to the body's runtime.
-        TArray<FOGContainerContentRecord> Stowed;
-        if (!Store.ListContainerPlacementsForItem(Binding.ItemId,Stowed,Error)) return false;
-        if (!Stowed.IsEmpty())
-        { Error=TEXT("Canonical equipment also claims a stored physical location."); return false; }
+        if (!FOGPhysicalItemStack::RequireExclusiveEquipmentClaim(Store,Binding,Error)) return false;
         FOGFoundationEquippedItemProjection Item;
         Item.Binding = Binding;
         if (!Store.TryReadItemInstance(Binding.ItemId, Found, Item.Item, Error)) return false;

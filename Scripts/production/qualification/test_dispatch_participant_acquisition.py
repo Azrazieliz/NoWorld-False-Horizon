@@ -29,7 +29,7 @@ class DispatchAcquisitionTests(unittest.TestCase):
             "!IsActiveOwned(Store, Order.OwnerEntityId, Participant, Tick, bOwned, Error) ||",
             "if (!IsActiveOwned(Store,Ruler,Participant,Tick,Owned,Error)) return false;",
             "if (!IsActiveOwned(Store,Order.OwnerEntityId,Participant,Tick,Owned,Failure)) return false;",
-            "!IsActiveOwned(Store,Order.OwnerEntityId,Order.ParticipantEntityIds[0],Tick,Owned,Failure) ||",
+            "(Access && !IsActiveOwned(Store,Order.OwnerEntityId,Order.ParticipantEntityIds[0],Tick,Owned,Failure))) return false;",
         ])
 
 

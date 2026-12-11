@@ -16,6 +16,7 @@ class NativeTradeExactPublication(unittest.TestCase):
     def test_canonical_quote_optional_legacy_fallback_keeps_typed_proof_to_confirmation(self):
         receive = (ROOT / "Objects/OGObjectOfferDefinition.cpp").read_text(encoding="utf-8")
         ui = (ROOT / "UI/OGGate12NativeRulerInventory.cpp").read_text(encoding="utf-8")
-        self.assertIn('if (!Quote->HasField(TEXT("publication_event_id"))) return true;', receive)
+        self.assertIn('if (!Quote->HasField(TEXT("publication_event_id")))', receive)
+        self.assertIn("MatchesLegacyAuthoredOfferQuote(Counterparty,*Spec,OfferStateJson,", receive)
         self.assertIn("!HasCurrentWorldObjectOffer(Review.ActionId) || !HasCurrentWorldOfferQuote(Review)", ui)
         self.assertIn("!HasCurrentWorldObjectOffer(Action.ActionId) || !HasCurrentWorldOfferQuote(Action)", ui)

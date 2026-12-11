@@ -9,7 +9,7 @@ class VersionRetainedGearChronologyTests(unittest.TestCase):
     def test_exact_custody_and_as_of_gear_precede_body_and_vitality_transition(self):
         cpp = SOURCE.read_text(encoding="utf-8").split(
             "bool FOGCharacterProgressionService::TransitionResolved(", 1)[1]
-        unique = cpp.index("Store.TryReadEquipmentBindingByItem(")
+        unique = cpp.index("RequireExclusiveEquipmentClaim(Store,Binding,Error)")
         compatible = cpp.index("Catalog.FindRule(Next,B.SlotId,Item)")
         cutoff = cpp.index("ReadAvailableAt(Item,WorldTick,Available,Error)")
         admitted = cpp.index("if (!Available)", cutoff)

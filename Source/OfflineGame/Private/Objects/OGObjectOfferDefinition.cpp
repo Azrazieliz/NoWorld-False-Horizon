@@ -214,11 +214,16 @@ bool UOGObjectOfferDefinitionReceiver::MatchesActiveWorldOfferQuote(const FOGEnt
     if (!HasActiveWorldOfferAction(Counterparty,ExpectedLease,ActionId)) return false;
     TSharedPtr<FJsonObject> Quote;
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(OfferStateJson),Quote) || !Quote) return false;
-    // The existing canonical inspector already verifies historical untyped
-    // allocations against exact publication terms in retained history.
-    if (!Quote->HasField(TEXT("publication_event_id"))) return true;
     const auto* Spec=Prepared->Offers.FindByPredicate([&](const auto& Offer) { return Offer.ActionId==ActionId; });
     if (!Spec) return false;
+    if (!Quote->HasField(TEXT("publication_event_id")))
+    {
+        auto* Game=GetWorld()?GetWorld()->GetGameInstance():nullptr;
+        auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+        auto* Store=Core?Core->GetWorldStore():nullptr;
+        return Store && Store->IsOpen() && FOGObjectActionService(*Store).MatchesLegacyAuthoredOfferQuote(Counterparty,*Spec,OfferStateJson,
+            Core->GetCanonicalWorldTick());
+    }
     const FOGEntityId ExpectedId=FOGObjectActionService::AuthoredPublicationId(Counterparty,Spec->PublicationId,ActionId);
     FString ClaimedId;
     return Quote->TryGetStringField(TEXT("publication_event_id"),ClaimedId) && ClaimedId==ExpectedId.ToString();

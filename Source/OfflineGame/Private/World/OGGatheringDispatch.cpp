@@ -912,8 +912,11 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
         bool Access=false,Owned=false;
         int64 Source=0,Wallet=0;
         if (!HasHoldingAccess(Store,Order.OwnerEntityId,Plan.Territory,Order.TargetEntityId,Tick,Access,Failure) ||
-            !IsActiveOwned(Store,Order.OwnerEntityId,Order.ParticipantEntityIds[0],Tick,Owned,Failure) ||
-            !ReadStock(Store,Order.TargetEntityId,Plan.Resource,Source,Failure, Tick) ||
+            (Access && !IsActiveOwned(Store,Order.OwnerEntityId,Order.ParticipantEntityIds[0],Tick,Owned,Failure))) return false;
+        // An unavailable holding/party cannot collect. Known insufficient
+        // source stock likewise makes receiving capacity irrelevant.
+        if (Access && Owned && !ReadStock(Store,Order.TargetEntityId,Plan.Resource,Source,Failure, Tick)) return false;
+        if (Access && Owned && Source>=Plan.Amount &&
             !ReadStock(Store,Order.OwnerEntityId,Plan.Resource,Wallet,Failure, Tick)) return false;
         Result.bMandatoryObjectivesEvaluated=true; Result.bHardConstraintsEvaluated=true;
         Result.bSurvivalAbortPolicyEvaluated=true;

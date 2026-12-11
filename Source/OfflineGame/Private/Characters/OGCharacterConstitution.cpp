@@ -5,6 +5,7 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Rules/OGRuleResolver.h"
 #include "Progression/OGCharacterProgressionService.h"
+#include "Progression/OGRankService.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -213,6 +214,8 @@ bool ConditionMatches(const FOGConstitutionCondition& C,const FOGFoundationChara
         }
         break;
     case EOGConstitutionConditionKind::EffectiveRank:
+        if (P.bHasRank && AsOfWorldTick.IsSet() &&
+            !FOGRankService::ValidateObservationTick(P.Rank,AsOfWorldTick.GetValue(),Error)) return false;
         Match=P.bHasRank && P.EffectiveRank.RankId==C.Id; break;
     case EOGConstitutionConditionKind::RouteNode:
         if (const auto* Node=P.Routes.FindByPredicate([&](const auto& R)
@@ -231,12 +234,42 @@ bool ConditionMatches(const FOGConstitutionCondition& C,const FOGFoundationChara
         }
         break;
     case EOGConstitutionConditionKind::Transcendence:
-        Match=P.bHasTranscendence && P.Transcendence.GradeId==C.Id; break;
+        if (!P.bHasTranscendence) break;
+        if (AsOfWorldTick.IsSet())
+        {
+            if (P.Transcendence.BreakthroughWorldTick<0)
+                return Fail(Error,TEXT("Canonical Transcendence has an invalid breakthrough clock."));
+            if (P.Transcendence.BreakthroughWorldTick>AsOfWorldTick.GetValue()) break;
+        }
+        Match=P.Transcendence.GradeId==C.Id; break;
     case EOGConstitutionConditionKind::WorldFantasm:
-        Match=P.bHasWorldFantasm && P.WorldFantasm.GradeId==C.Id &&
-            (C.SecondaryId.IsEmpty() || P.WorldFantasm.ExpressionProfileId==C.SecondaryId); break;
+        if (!P.bHasWorldFantasm || P.WorldFantasm.GradeId!=C.Id) break;
+        if (AsOfWorldTick.IsSet())
+        {
+            const int64 Tick=AsOfWorldTick.GetValue();
+            if (P.WorldFantasm.UnlockedWorldTick<0 ||
+                P.WorldFantasm.UpdatedWorldTick<P.WorldFantasm.UnlockedWorldTick)
+                return Fail(Error,TEXT("Canonical World Fantasm observation clocks are invalid."));
+            if (P.WorldFantasm.UnlockedWorldTick>Tick) break;
+            // Direct grade persists. Its independently evolving expression
+            // profile cannot be assumed to have been the same earlier.
+            if (!C.SecondaryId.IsEmpty() && P.WorldFantasm.UpdatedWorldTick>Tick)
+                return Fail(Error,TEXT("Current World Fantasm expression cannot establish earlier physical capability."));
+        }
+        Match=C.SecondaryId.IsEmpty() || P.WorldFantasm.ExpressionProfileId==C.SecondaryId; break;
     case EOGConstitutionConditionKind::WorldManifestation:
-        Match=P.bHasWorldManifestation && P.WorldManifestation.ExpressionProfileId==C.Id; break;
+        if (!P.bHasWorldManifestation) break;
+        if (AsOfWorldTick.IsSet())
+        {
+            const int64 Tick=AsOfWorldTick.GetValue();
+            if (P.WorldManifestation.UnlockedWorldTick<0 ||
+                P.WorldManifestation.UpdatedWorldTick<P.WorldManifestation.UnlockedWorldTick)
+                return Fail(Error,TEXT("Canonical personal World Manifestation observation clocks are invalid."));
+            if (P.WorldManifestation.UnlockedWorldTick>Tick) break;
+            if (P.WorldManifestation.UpdatedWorldTick>Tick)
+                return Fail(Error,TEXT("Current personal World expression cannot establish earlier physical capability."));
+        }
+        Match=P.WorldManifestation.ExpressionProfileId==C.Id; break;
     case EOGConstitutionConditionKind::EntityState:
         if (C.EntityField==TEXT("injury_state") && AsOfWorldTick.IsSet() &&
             !FOGFoundationCharacterRuntime::ValidateInjuryObservationTick(Entity,AsOfWorldTick.GetValue(),Error))

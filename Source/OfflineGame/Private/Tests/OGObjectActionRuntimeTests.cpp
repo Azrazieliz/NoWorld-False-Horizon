@@ -301,6 +301,40 @@ bool FOGObjectTradeSplitProofTest::RunTest(const FString&)
         Service.Apply(*F.Trade,Review,Request,2,Already,Created,F.Error));
     return TestEqual(TEXT("Rejected replay never charges again"),F.Balance(F.Ruler),static_cast<int64>(17));
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGLegacyMerchantExactAllocationTest,
+    "OfflineGame.Objects.Exchange.UntypedOfferRequiresUnambiguousInstalledAllocation",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGLegacyMerchantExactAllocationTest::RunTest(const FString&)
+{
+    FObjectActionFixture F; if (!F.Open()) return false;
+    FOGObjectOfferSpecification Spec;
+    Spec.ActionId=F.Trade->DefinitionId; Spec.PublicationId=ObjectTestId(TEXT("native_legacy_allocation"));
+    Spec.AllowedRulerId=F.Ruler; Spec.RemainingUses=3;
+    FOGObjectActionService Service(F.Store);
+    const auto SourceId=FOGObjectActionService::AuthoredPublicationId(F.Merchant,Spec.PublicationId,Spec.ActionId);
+    if (!Service.PublishOffer(*F.Trade,F.Merchant,F.Ruler,3,0,-1,SourceId,1,F.Error)) return false;
+    FOGObjectActionContext Context; Context.RulerId=F.Ruler; Context.CounterpartyId=F.Merchant;
+    FOGObjectActionPreview Offer;
+    if (!Service.Preview(*F.Trade,Context,1,Offer,F.Error)) return false;
+    // Keep this fixture's original untyped balance, where one of three uses
+    // has already been consumed and no field points at its publication.
+    auto Legacy=MakeShared<FJsonObject>();
+    Legacy->SetStringField(TEXT("action_id"),Spec.ActionId.ToString());
+    Legacy->SetStringField(TEXT("counterparty_id"),F.Merchant.ToString());
+    Legacy->SetStringField(TEXT("allowed_ruler_id"),F.Ruler.ToString());
+    Legacy->SetStringField(TEXT("opens_tick_exact"),TEXT("0"));
+    Legacy->SetStringField(TEXT("closes_tick_exact"),TEXT("-1"));
+    Legacy->SetStringField(TEXT("remaining_uses_exact"),TEXT("2"));
+    const auto State=OGNarrative::Write(Legacy);
+    if (!F.Store.UpsertEntity(Offer.OfferId,TEXT("object_action_offer"),1,State,F.Error)) return false;
+    TestTrue(TEXT("A uniquely provable reduced legacy allocation is still usable"),
+        Service.MatchesLegacyAuthoredOfferQuote(F.Merchant,Spec,State,1));
+    const auto AlternateId=FOGEntityId::NewId();
+    if (!Service.PublishOffer(*F.Trade,F.Merchant,F.Ruler,4,0,-1,AlternateId,2,F.Error) ||
+        !F.Store.UpsertEntity(Offer.OfferId,TEXT("object_action_offer"),2,State,F.Error)) return false;
+    return TestFalse(TEXT("Two plausible source allocations cannot lend their balances to one native profile"),
+        Service.MatchesLegacyAuthoredOfferQuote(F.Merchant,Spec,State,2));
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGMerchantRestockPhysicalUnitsTest,
     "OfflineGame.Objects.MerchantRestock.PhysicalUnitCapacityAndConservation",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)

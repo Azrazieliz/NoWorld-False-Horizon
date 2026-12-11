@@ -430,7 +430,8 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
         if (Order.Type!=EOGDispatchType::Support || Origin==Target || !ResourceId.IsValid() ||
             !LexTryParseString(Amount,*AmountText) || AmountText!=LexToString(Amount) || Amount<=0)
             return DispatchError(Error,TEXT("Invalid saved support transfer."));
-        if (!Store.TryReadResourceBalance(Origin,ResourceId,bSourceFound,Stock,Error, Tick) ||
+        if (!Store.TryReadResourceBalance(Origin,ResourceId,bSourceFound,Stock,Error, Tick)) return false;
+        if (bSourceFound && Stock >= Amount &&
             !Store.TryReadResourceBalance(Target,ResourceId,bDestinationFound,Destination,Error, Tick)) return false;
         if (!bDestinationFound) Destination=0;
         if (!bSourceFound || Stock<Amount || Destination<0 || Destination>MAX_int64-Amount)

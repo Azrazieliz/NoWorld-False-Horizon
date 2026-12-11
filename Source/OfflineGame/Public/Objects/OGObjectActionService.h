@@ -31,9 +31,11 @@ public:
         const FOGContentId& PublicationId, const FOGContentId& ActionId);
     bool PublishOffers(const UOGObjectOfferDefinition& Profile, const FOGEntityId& Counterparty,
         int64 WorldTick, FString& Error);
+    bool MatchesLegacyAuthoredOfferQuote(const FOGEntityId& Counterparty,
+        const FOGObjectOfferSpecification& Spec,const FString& Quote,int64 Tick) const;
 private:
     bool ReadActiveAuthoredAllocation(const FOGEntityId& Counterparty, const FOGObjectOfferSpecification& Spec,
-        int64 Tick, bool& Active, FString& Error) const;
+        int64 Tick, bool& Active, FString& Error, const FString* ExpectedLegacyQuote=nullptr) const;
     bool PublishOfferInTransaction(const UOGObjectActionDefinition& Definition,
         const FOGEntityId& Counterparty, const FOGEntityId& AllowedRuler, int64 RemainingUses,
         int64 OpensTick, int64 ClosesTick, const FOGEntityId& RequestId, int64 WorldTick, FString& Error);

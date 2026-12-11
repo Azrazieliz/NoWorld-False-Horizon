@@ -13,6 +13,10 @@ public:
     static bool Read(IOGWorldStore& Store, const FOGItemInstanceRecord& Item,
         FOGContainerContentRecord& Placement, FString& Error);
 
+    /** Require a witnessed physical slot and no competing worn or stowed claim. */
+    static bool RequireExclusiveEquipmentClaim(const IOGWorldStore& Store,
+        const FOGEquipmentBindingRecord& Binding,FString& Error);
+
     /** Uses exact creation and known shared physical-stack mutation, not inferred legacy history. */
     static bool ReadAvailableAt(const FOGItemInstanceRecord& Item, int64 Tick, bool& bAvailable, FString& Error);
 

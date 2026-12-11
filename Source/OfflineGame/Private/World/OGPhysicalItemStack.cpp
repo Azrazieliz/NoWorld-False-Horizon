@@ -31,6 +31,24 @@ bool FOGPhysicalItemStack::Read(IOGWorldStore& Store, const FOGItemInstanceRecor
     return true;
 }
 
+bool FOGPhysicalItemStack::RequireExclusiveEquipmentClaim(const IOGWorldStore& Store,
+    const FOGEquipmentBindingRecord& Binding,FString& Error)
+{
+    // A caller's per-slot observation does not detect a retained claim on
+    // another body or in storage. Validate both without rewriting evidence.
+    bool Found=false;
+    FOGEquipmentBindingRecord ExactBinding;
+    if (!Store.TryReadEquipmentBindingByItem(Binding.ItemId,Found,ExactBinding,Error)) return false;
+    if (!Found || ExactBinding.ItemId!=Binding.ItemId || ExactBinding.WearerEntityId!=Binding.WearerEntityId ||
+        ExactBinding.SlotId!=Binding.SlotId || ExactBinding.StateJson!=Binding.StateJson)
+    { Error=TEXT("Canonical equipment has no single matching physical claim."); return false; }
+    TArray<FOGContainerContentRecord> Stowed;
+    if (!Store.ListContainerPlacementsForItem(Binding.ItemId,Stowed,Error)) return false;
+    if (!Stowed.IsEmpty())
+    { Error=TEXT("Canonical equipment also claims a stored physical location."); return false; }
+    return true;
+}
+
 bool FOGPhysicalItemStack::ReadAvailableAt(
     const FOGItemInstanceRecord& Item, int64 Tick, bool& bAvailable, FString& Error)
 {

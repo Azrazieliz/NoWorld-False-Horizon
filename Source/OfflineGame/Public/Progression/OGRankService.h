@@ -29,6 +29,9 @@ public:
         FOGResolvedRankProjection& OutProjection,
         FString& OutError) const;
 
+    /** Validate the same observation clock for a Rank row already acquired in a scoped projection. */
+    static bool ValidateObservationTick(const FOGEntityRankStateRecord& State,int64 Tick,FString& OutError);
+
     bool ResolveEffectiveRankAt(const FOGEntityId& EntityId, int64 WorldTick, bool& bOutFound,
         FOGResolvedRankProjection& OutProjection, FString& OutError) const;
 
