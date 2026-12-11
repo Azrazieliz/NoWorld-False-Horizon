@@ -40,6 +40,8 @@ Keep authored assets, native rigs, verified motion sources, Git LFS, source prov
 
 ## Current evidence
 
+The [2026-12-11 gameplay execution handoff](docs/production/GAMEPLAY_EXECUTION_IMPLEMENTATION_HANDOFF_20261211.md) records the subsequent reusable character, progression, mechanics, combat, acquisition and physical-continuity source implementation, its GitHub checkpoints and precise remaining runtime/content/qualification responsibilities. The systems-only owner amendment in `AGENTS.md` governs this continuation.
+
 The [reconciliation record](docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md) is the live source-level implementation and dependency register. Record exact commits and what was actually inspected, changed and executed. Update evidence when a system changes; do not make a new completion claim from code or documentation alone.
 
 The original 3,222-entry shared animation catalog was recovered from the protected PC on 2026-11-01 ([ce190e87](https://github.com/Azrazieliz/NoWorld-False-Horizon/commit/ce190e87b7c9e5d9e7291c253fc975ca95631ab5)); 937 combat entries lacked authored contact markers. Legacy approval booleans were removed, not replaced with fictional owner decisions. Preserve the reusable assets and actual contact/rig/semantic provenance.
