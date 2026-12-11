@@ -79,7 +79,12 @@ public:
 
     /** Validate the exact activation witness for a store-pinned active schedule. */
     bool ReadCanonicalActivation(const FOGWorldDirectorScheduleRecord& Schedule,
-        int64 ObservedWorldTick, FOGWorldEvent& OutActivation, FString& OutError) const;
+        int64 ObservedWorldTick, FOGWorldEvent& OutActivation, FString& OutError,
+        bool bAllowCompleted=false) const;
+
+    /** First release is historical; completion does not revoke its receipt. */
+    bool HasCanonicalFirstReleaseWitness(const FOGContentId& ContentId,int64 ReleaseTick,
+        int64 WorldTick,FString& OutError) const;
 
     bool CompleteSchedule(
         const FOGEntityId& ScheduleId,

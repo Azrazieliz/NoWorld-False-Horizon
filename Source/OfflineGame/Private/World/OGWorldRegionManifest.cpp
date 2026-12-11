@@ -1,4 +1,5 @@
 #include "World/OGWorldRegionManifest.h"
+#include "World/OGWorldDirectorService.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -84,7 +85,7 @@ bool FOGWorldRegionManifest::HasCommittedFirstRelease(IOGWorldStore& Store,const
     if (!bFound || !Release.bHasReleasedWorldTick || Release.ReleasedWorldTick<0 ||
         Release.ReleasedWorldTick>WorldTick)
     { Error=TEXT("The authored World region has not reached its Director first release."); return false; }
-    return true;
+    return FOGWorldDirectorService(Store).HasCanonicalFirstReleaseWitness(Id,Release.ReleasedWorldTick,WorldTick,Error);
 }
 
 bool FOGWorldRegionManifest::IsPlayerVisible(const FOGContentPackageRecord& Record,IOGWorldStore& Store,

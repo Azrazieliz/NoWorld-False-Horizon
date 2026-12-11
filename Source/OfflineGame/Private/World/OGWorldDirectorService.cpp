@@ -660,11 +660,13 @@ bool FOGWorldDirectorService::ActivateDueContent(
 
 bool FOGWorldDirectorService::ReadCanonicalActivation(
     const FOGWorldDirectorScheduleRecord& Schedule,
-    int64 ObservedWorldTick, FOGWorldEvent& OutActivation, FString& OutError) const
+    int64 ObservedWorldTick, FOGWorldEvent& OutActivation, FString& OutError,bool bAllowCompleted) const
 {
     OutActivation = FOGWorldEvent();
     OutError.Reset();
-    if (!Schedule.ScheduleId.IsValid() || Schedule.Status != TEXT("active") ||
+    const bool bActivated = Schedule.Status==TEXT("active") ||
+        (bAllowCompleted && Schedule.Status==TEXT("completed"));
+    if (!Schedule.ScheduleId.IsValid() || !bActivated ||
         !Schedule.bHasScheduledStartWorldTick || ObservedWorldTick < Schedule.ScheduledStartWorldTick)
     {
         OutError = TEXT("Director activation proof needs a due canonical active schedule.");
@@ -688,6 +690,27 @@ bool FOGWorldDirectorService::ReadCanonicalActivation(
 
     OutActivation = MoveTemp(Activation[0]);
     return true;
+}
+
+bool FOGWorldDirectorService::HasCanonicalFirstReleaseWitness(const FOGContentId& ContentId,int64 ReleaseTick,
+    int64 WorldTick,FString& OutError) const
+{
+    if (!ContentId.IsValid() || ReleaseTick<0 || ReleaseTick>WorldTick || Store.IsWriteTransactionActive())
+    { OutError=TEXT("Director first-release witness requires a committed causal lookup."); return false; }
+    TArray<FOGWorldDirectorScheduleRecord> Schedules;
+    if (!Store.ListWorldDirectorSchedulesByContent(ContentId,Schedules,OutError)) return false;
+    for (const auto& Schedule:Schedules)
+    {
+        if (Schedule.ContentId!=ContentId || !Schedule.bHasScheduledStartWorldTick ||
+            Schedule.ScheduledStartWorldTick>ReleaseTick ||
+            (Schedule.Status!=TEXT("active") && Schedule.Status!=TEXT("completed"))) continue;
+        FOGWorldEvent Activation;
+        FString ProofError;
+        if (ReadCanonicalActivation(Schedule, WorldTick, Activation, ProofError, true) &&
+            Activation.WorldTick==ReleaseTick) return true;
+    }
+    OutError=TEXT("No committed Director activation matches the exact first-release record.");
+    return false;
 }
 
 bool FOGWorldDirectorService::CompleteSchedule(
