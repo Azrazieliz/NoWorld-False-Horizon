@@ -378,7 +378,7 @@ bool UOGGameCoreSubsystem::RestoreActivatedDefinitionPackages(FString& Error)
         }
         if (Bundles->IsEmpty()) continue;
         FString Failure; FGuid Lease;
-        if (!OptionalPackageHost->Acquire(Package.PackageId,Lease,Failure) ||
+        if (!OptionalPackageHost->Acquire(Package.PackageId,Lease,Failure,GetCanonicalWorldTick()) ||
             !OptionalPackageHost->Release(Lease,Failure))
             DefinitionPackageRestoreFailures.Add(Package.PackageId,Failure);
     }
@@ -394,7 +394,7 @@ bool UOGGameCoreSubsystem::ActivateInstalledDefinitionPackage(const FOGContentId
     if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !OptionalPackageHost)
     { Error=TEXT("Definition activation requires the ready canonical content host."); return false; }
     FGuid Lease;
-    if (!OptionalPackageHost->Acquire(Id,Lease,Error) || !OptionalPackageHost->Release(Lease,Error))
+    if (!OptionalPackageHost->Acquire(Id,Lease,Error,GetCanonicalWorldTick()) || !OptionalPackageHost->Release(Lease,Error))
     { DefinitionPackageRestoreFailures.Add(Id,Error); return false; }
     DefinitionPackageRestoreFailures.Remove(Id); return true;
 }

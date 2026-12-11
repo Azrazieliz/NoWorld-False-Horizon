@@ -165,34 +165,78 @@ bool FOGSnapshotService::CreateRotatingSnapshot(
     }
 
     TArray<FString> SnapshotFiles;
-    Files.FindFiles(
-        SnapshotFiles,
-        *FPaths::Combine(SnapshotDirectory, TEXT("world_*.db")),
-        true,
-        false);
-
-    const FString CurrentSnapshotFile =
-        FPaths::GetCleanFilename(
-            OutSnapshotPath);
-
-    SnapshotFiles.Sort(
-        [&CurrentSnapshotFile](
-            const FString& A,
-            const FString& B)
+    const FString CurrentSnapshotFile = FPaths::GetCleanFilename(OutSnapshotPath);
+    if (!RecoveryCatalogPath.IsEmpty())
+    {
+        TArray<FOGBackupCatalogEntry> Entries;
+        if (!FOGRecoveryCatalogService::LoadEntries(RecoveryCatalogPath, Entries, OutError))
         {
-            // Preserve the snapshot produced by this call even when multiple
-            // snapshots share the same second and random suffix ordering differs.
-            if (A == B) return false;
-            if (A == CurrentSnapshotFile)
+            return false;
+        }
+        auto FullPath = [](const FString& Path)
+        {
+            FString Result = FPaths::ConvertRelativePathToFull(Path);
+            FPaths::NormalizeFilename(Result);
+            return Result;
+        };
+        TMap<FString, int32> CatalogPathReferences;
+        for (const FOGBackupCatalogEntry& Entry : Entries)
+        {
+            ++CatalogPathReferences.FindOrAdd(FullPath(Entry.BackupPathOrUri));
+        }
+
+        // Catalog insertion order records publication even for multiple
+        // snapshots in one second or after a wall-clock correction.
+        for (int32 Index = Entries.Num() - 1; Index >= 0; --Index)
+        {
+            const FOGBackupCatalogEntry& Entry = Entries[Index];
+            const FString FileName = FPaths::GetCleanFilename(Entry.BackupPathOrUri);
+            const FString EntryPath = FullPath(Entry.BackupPathOrUri);
+            const FString ExpectedPath = FullPath(FPaths::Combine(SnapshotDirectory, FileName));
+            if (!FileName.StartsWith(TEXT("world_"), ESearchCase::CaseSensitive) ||
+                !FileName.EndsWith(TEXT(".db"), ESearchCase::CaseSensitive) ||
+                !Entry.BackupId.Equals(FPaths::GetBaseFilename(FileName), ESearchCase::CaseSensitive) ||
+                !EntryPath.Equals(ExpectedPath, ESearchCase::CaseSensitive) ||
+                CatalogPathReferences.FindRef(EntryPath) != 1 ||
+                !Files.FileExists(*ExpectedPath))
             {
-                return true;
+                continue;
             }
-            if (B == CurrentSnapshotFile)
+            SnapshotFiles.Add(FileName);
+        }
+        if (SnapshotFiles.IsEmpty() || !SnapshotFiles[0].Equals(CurrentSnapshotFile, ESearchCase::CaseSensitive))
+        {
+            OutError = TEXT("The newest rotating snapshot did not retain exclusive catalog ownership; no files were pruned.");
+            return false;
+        }
+    }
+    else
+    {
+        Files.FindFiles(
+            SnapshotFiles,
+            *FPaths::Combine(SnapshotDirectory, TEXT("world_*.db")),
+            true,
+            false);
+
+        SnapshotFiles.Sort(
+            [&CurrentSnapshotFile](
+                const FString& A,
+                const FString& B)
             {
-                return false;
-            }
-            return A > B;
-        });
+                // Preserve the snapshot produced by this call even when multiple
+                // snapshots share the same second and random suffix ordering differs.
+                if (A == B) return false;
+                if (A == CurrentSnapshotFile)
+                {
+                    return true;
+                }
+                if (B == CurrentSnapshotFile)
+                {
+                    return false;
+                }
+                return A > B;
+            });
+    }
 
     TArray<FString> RemovedBackupIds;
     FString RotationError;

@@ -22,6 +22,8 @@ struct OFFLINEGAME_API FOGOptionalPackageContainer
     FString CookedRegistryFile;
     FString CookedRegistrySha256;
     FString BaseRegistrySha256;
+    /** Exact authenticated optional map release association, never a package activation request. */
+    FOGContentId DirectorFirstReleaseContentId;
 };
 
 struct OFFLINEGAME_API FOGOptionalPackageHostCallbacks
@@ -77,7 +79,7 @@ public:
     FOGOptionalPackageHost(IOGWorldStore& InStore, FOGOptionalPackageHostCallbacks InCallbacks,
         FOGOptionalPackageEngineAdapter InTestEngine);
 #endif
-    bool Acquire(const FOGContentId& PackageId, FGuid& OutLease, FString& OutError);
+    bool Acquire(const FOGContentId& PackageId, FGuid& OutLease, FString& OutError, int64 WorldTick=-1);
     /** Borrow an already verified, published, canonically active native snapshot.
      * Never mount, activate, reverify files or republish definitions in a hot consumer path. */
     bool AcquirePublishedConsumer(const FOGContentId& PackageId,FGuid& OutLease,FString& OutError);
@@ -101,7 +103,7 @@ public:
     bool RetireInactive(const FOGContentId& PackageId,FString& OutError);
     bool Unmount(const FOGContentId& PackageId, FString& OutError);
     bool UnmountAll(FString& OutError);
-    bool Reload(const FOGContentId& PackageId, FGuid& OutLease, FString& OutError);
+    bool Reload(const FOGContentId& PackageId, FGuid& OutLease, FString& OutError, int64 WorldTick=-1);
     bool IsMounted(const FOGContentId& PackageId) const;
     bool HasOutstandingLeases() const { return !Leases.IsEmpty(); }
     bool HasMountedContainers() const { return !Mounted.IsEmpty(); }
@@ -119,7 +121,7 @@ private:
     };
     bool BuildClosure(const FOGContentId&, TSet<FOGContentId>& Visiting,
         TSet<FOGContentId>& Complete, TArray<FOGContentPackageRecord>& Ordered, FString&);
-    bool ResolveAndVerify(const FOGContentPackageRecord&, FOGOptionalPackageContainer&, FString&);
+    bool ResolveAndVerify(const FOGContentPackageRecord&, FOGOptionalPackageContainer&, int64 WorldTick, FString&);
     // Only the guarded public lifecycle operations and their rollback may change mounted residency.
     bool UnmountInternal(const FOGContentId&, FString&);
     bool CollectAffectedPackages(const FOGContentId&,TSet<FOGContentId>&,bool bRequireRegistered,FString&) const;

@@ -625,7 +625,18 @@ bool FOGSystemicInteractionRuntime::SelectAction(FName Id, FString& Error)
 bool FOGSystemicInteractionRuntime::StartNode(FName Id, FString& Error)
 {
     const auto* Node = FindNode(Id);
-    if (!Node || !RefreshCharacters(Error) || !ValidateSynchronizedSourceRoles(*Node,Participants,Error)) return false;
+    if (!Node) return false;
+    if (bCommittingEvent || Store.IsWriteTransactionActive())
+        return FailSystemicInteraction(Error, TEXT("Interaction transition requires committed canonical state."));
+    // Do not refresh away the last admitted body/location before checking
+    // it. Authored committed consequences already refresh that baseline
+    // explicitly; an unrelated move while the scene waits does not.
+    for (const auto& Participant : Participants)
+    {
+        bool Found=false; FOGCharacterManifestationRecord Current;
+        if (!ValidateParticipantContinuity(Store,Participant,LastWorldTick,Found,Current,Error)) return false;
+    }
+    if (!RefreshCharacters(Error) || !ValidateSynchronizedSourceRoles(*Node,Participants,Error)) return false;
     const auto PreviousParticipants=Participants;
     if (!SolveStaging(Entry.PreferredLocation,Node,Error)) return false;
     if (Presentation && !Presentation->PrepareActionPresentation(*Node,Participants,Entry.bPrivacyPresentation,Error))

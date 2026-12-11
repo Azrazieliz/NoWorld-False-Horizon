@@ -656,7 +656,7 @@ bool FOGLocallyInstalledPackageProvider::Resolve(const FOGContentPackageRecord& 
     TArray<FSoftObjectPath> Bundles;
     TArray<FOGPackagedWorldRegion> Regions;
     if (!ParseBundlePaths(Package.ManifestJson,Bundles,Error) ||
-        !FOGWorldRegionManifest::Parse(Package.ManifestJson,Regions,Error) ||
+        !FOGWorldRegionManifest::Parse(Package.ManifestJson,Regions,Error,&Container.DirectorFirstReleaseContentId) ||
         !ParseCookedRegistry(Package.ManifestJson,Container,Error)) return false;
     Container.ClaimedObjectPackages.Reset();
     Container.ClaimedFiles.Reset();

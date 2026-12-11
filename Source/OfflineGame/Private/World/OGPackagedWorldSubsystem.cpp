@@ -212,7 +212,7 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
         // DB metadata was only a lookup hint. Acquire verifies the native
         // installation receipt, exact bytes and complete dependency closure.
         FGuid NewLease;
-        if (!Host->Acquire(Selected.PackageId,NewLease,Error)) return false;
+        if (!Host->Acquire(Selected.PackageId,NewLease,Error,WorldTick)) return false;
         // Keep ownership even when initiating streaming or releasing it fails.
         Lease=NewLease; StreamingWorld=World;
         OwnerId=Ruler; LocationId=Presence.LocationId; PackageId=Selected.PackageId;

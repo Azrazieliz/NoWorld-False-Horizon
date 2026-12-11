@@ -5,6 +5,7 @@
 #include "Misc/Paths.h"
 #include "Persistence/OGWorldStore.h"
 #include "Runtime/OGPackageManagerService.h"
+#include "World/OGWorldRegionManifest.h"
 
 FOGOptionalPackageHost::FOGOptionalPackageHost(IOGWorldStore& InStore, FOGOptionalPackageHostCallbacks InCallbacks)
     : Store(InStore), Callbacks(MoveTemp(InCallbacks)) {}
@@ -93,14 +94,23 @@ bool FOGOptionalPackageHost::AuthenticateExternalDeclaration(const FOGContentPac
 }
 
 bool FOGOptionalPackageHost::ResolveAndVerify(const FOGContentPackageRecord& Record,
-    FOGOptionalPackageContainer& Container, FString& Error)
+    FOGOptionalPackageContainer& Container, int64 WorldTick, FString& Error)
 {
     if (!Callbacks.UsesContainer || !Callbacks.ResolveContainer || !Callbacks.VerifyArtifact ||
         !Callbacks.CanTakeOwnership || !Callbacks.CanUnload)
     { Error = TEXT("Optional package host requires trusted resolution, artifact verification and safe-unload callbacks."); return false; }
     if (!Callbacks.UsesContainer(Record))
-    { Container.Format = FName(TEXT("embedded")); Container.VerificationIdentity = TEXT("host-embedded"); return true; }
+    {
+        if (Callbacks.HasReceiptAuthoredFirstReleaseBinding &&
+            Callbacks.HasReceiptAuthoredFirstReleaseBinding(Record))
+        { Error=TEXT("A Director-bound map requires its authenticated external installation."); return false; }
+        Container.Format = FName(TEXT("embedded"));
+        Container.VerificationIdentity = TEXT("host-embedded");
+        return true;
+    }
     if (!Callbacks.ResolveContainer(Record, Container, Error)) return false;
+    if (!FOGWorldRegionManifest::HasCommittedFirstRelease(
+            Store,Container.DirectorFirstReleaseContentId,WorldTick,Error)) return false;
     const FString Extension = FPaths::GetExtension(Container.Filename).ToLower();
     if (Container.Format != FName(TEXT("pak")) || Extension != TEXT("pak"))
     { Error = TEXT("This host supports .pak containers only; IoStore .utoc/.ucas mounting is unsupported."); return false; }
@@ -134,7 +144,7 @@ static bool HaveConflictingClaims(const FOGOptionalPackageContainer& A,
     return false;
 }
 
-bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FString& Error)
+bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FString& Error, int64 WorldTick)
 {
     OutLease.Invalidate();
     Error.Reset();
@@ -151,8 +161,10 @@ bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FS
     // Verify the entire closure before mounting any file or changing activation.
     for (const FOGContentPackageRecord& Record : Ordered)
     {
+        // A Director-bound map can also enter through a different package's
+        // dependency closure, including startup definition restoration.
         FOGOptionalPackageContainer Container;
-        if (!ResolveAndVerify(Record, Container, Error)) return false;
+        if (!ResolveAndVerify(Record, Container, WorldTick, Error)) return false;
         for (const auto& Existing : Mounted)
         {
             if (!Container.Filename.IsEmpty() && Existing.Key != Record.PackageId && FPaths::IsSamePath(Existing.Value.Container.Filename, Container.Filename))
@@ -630,11 +642,11 @@ void FOGOptionalPackageHost::RollbackMounts(const TArray<FOGContentId>& New, FSt
     }
 }
 
-bool FOGOptionalPackageHost::Reload(const FOGContentId& Id, FGuid& OutLease, FString& Error)
+bool FOGOptionalPackageHost::Reload(const FOGContentId& Id, FGuid& OutLease, FString& Error, int64 WorldTick)
 {
     OutLease.Invalidate();
     if (!Unmount(Id, Error)) return false;
-    return Acquire(Id, OutLease, Error);
+    return Acquire(Id, OutLease, Error, WorldTick);
 }
 
 bool FOGOptionalPackageHost::IsMounted(const FOGContentId& Id) const { return Mounted.Contains(Id); }
