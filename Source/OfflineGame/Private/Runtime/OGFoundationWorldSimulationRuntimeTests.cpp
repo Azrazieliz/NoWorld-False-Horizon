@@ -102,6 +102,12 @@ bool FOGWorldBodyArrivalReplayTest::RunTest(const FString&)
     TestTrue(TEXT("A stationary checkpoint is accepted without a consequence"),
         Runtime.Checkpoint(*F.Definition, Active, FVector::ZeroVector, 10, false, Changed, F.Error));
     TestFalse(TEXT("No duplicate progress receipt for a stationary body"), Changed);
+    TestFalse(TEXT("Generic Director completion cannot settle native navigation without the physical writer"),
+        FOGWorldDirectorService(F.Store).CompleteSchedule(F.Schedule.ScheduleId,10,TEXT("{}"),F.Error));
+    FOGWorldDirectorScheduleRecord StillActive; bool FoundSchedule=false;
+    if (!F.Store.TryReadWorldDirectorSchedule(F.Schedule.ScheduleId,FoundSchedule,StillActive,F.Error)) return false;
+    TestTrue(TEXT("Rejected generic settlement leaves the physical schedule active"),
+        FoundSchedule && StillActive.Status==TEXT("active"));
     TestFalse(TEXT("Path completion far from goal cannot arrive"),
         Runtime.Checkpoint(*F.Definition, Active, FVector::ZeroVector, 10, true, Changed, F.Error));
     if (!TestTrue(TEXT("Actual intermediate motion checkpoints"),

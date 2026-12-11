@@ -10,7 +10,7 @@ class DirectorTerminalActivationTests(unittest.TestCase):
         source = SOURCE.read_text(encoding="utf-8")
         body = source.split("::ReadCanonicalActivation(", 1)[1].split(
             "\nbool FOGWorldDirectorService::", 1)[0]
-        terminal = source.split("::CompleteSchedule(", 1)[1].split(
+        terminal = source.split("::CompleteScheduleWithAuthority(", 1)[1].split(
             "\nbool FOGWorldDirectorService::", 1)[0]
         self.assertIn('TEXT("world_director.activated"), false, 2, Activation', body)
         self.assertIn("Activation.Num() != 1", body)

@@ -61,8 +61,8 @@ private:
 };
 }
 
-FName FOGFoundationWorldSimulationRuntime::ResolverKey() { return TEXT("foundation.world_body.navigation"); }
-FName FOGFoundationWorldSimulationRuntime::ArrivalEventType() { return TEXT("world.simulation.arrived"); }
+FName FOGFoundationWorldSimulationRuntime::ResolverKey() { return FOGWorldDirectorService::NativeNavigationResolverKey(); }
+FName FOGFoundationWorldSimulationRuntime::ArrivalEventType() { return FOGWorldDirectorService::NativeNavigationArrivalType(); }
 FName FOGFoundationWorldSimulationRuntime::ControlledCheckpointEventType() { return TEXT("world.presence.controlled_checkpointed"); }
 
 bool FOGFoundationWorldSimulationRuntime::SameAuthority(
@@ -229,34 +229,6 @@ bool FOGFoundationWorldSimulationRuntime::ReadCanonical(const UOGWorldSimulation
         if (!FOGWorldDirectorService(Store).ReadCanonicalCompletion(State.Schedule, Tick, Completion, Error))
             return false;
 
-        // A generic terminal action is not physical arrival. The owning
-        // checkpoint commits both witnesses together at the measured tick.
-        TArray<FOGWorldEvent> Arrivals;
-        if (!Store.ListWorldEvents(State.Schedule.ScheduleId, ArrivalEventType(), false, 2, Arrivals, Error))
-            return false;
-        TSharedPtr<FJsonObject> CompletionPayload, ArrivalPayload;
-        const TSharedPtr<FJsonObject>* Outcome = nullptr;
-        FVector ArrivalPosition, CompletionPosition;
-        const auto ReadPhysicalOutcome = [&](const FJsonObject& Payload, FVector& Position)
-        {
-            FOGEntityId ScheduleId, LocationId;
-            FString DefinitionId;
-            return ReadId(Payload, TEXT("schedule_id"), ScheduleId) && ScheduleId == State.Schedule.ScheduleId &&
-                ReadId(Payload, TEXT("location_id"), LocationId) && LocationId == State.Destination.LocationId &&
-                Payload.TryGetStringField(TEXT("definition_id"), DefinitionId) && DefinitionId == D.DefinitionId.ToString() &&
-                Payload.TryGetNumberField(TEXT("local_x"), Position.X) &&
-                Payload.TryGetNumberField(TEXT("local_y"), Position.Y) &&
-                Payload.TryGetNumberField(TEXT("local_z"), Position.Z) && !Position.ContainsNaN();
-        };
-        if (Arrivals.Num() != 1 || Arrivals[0].PrimaryEntity != Entity ||
-            Arrivals[0].WorldTick != Completion.WorldTick ||
-            !Arrivals[0].RelatedEntities.Contains(State.Schedule.ScheduleId) ||
-            !ParseFoundationWorldSimulation(Completion.PayloadJson, CompletionPayload, Error) ||
-            !CompletionPayload->TryGetObjectField(TEXT("outcome"), Outcome) || !Outcome || !Outcome->IsValid() ||
-            !ParseFoundationWorldSimulation(Arrivals[0].PayloadJson, ArrivalPayload, Error) ||
-            !ReadPhysicalOutcome(*ArrivalPayload, ArrivalPosition) ||
-            !ReadPhysicalOutcome(*Outcome->Get(), CompletionPosition) || ArrivalPosition != CompletionPosition)
-            return FailFoundationWorldSimulation(Error, TEXT("Completed navigation requires the exact canonical body arrival."));
     }
     Out = MoveTemp(State); return true;
 }
@@ -328,12 +300,14 @@ bool FOGFoundationWorldSimulationRuntime::Checkpoint(const UOGWorldSimulationDef
     Payload->SetNumberField(TEXT("local_x"), Actual.X); Payload->SetNumberField(TEXT("local_y"), Actual.Y);
     Payload->SetNumberField(TEXT("local_z"), Actual.Z);
     FString Text; FJsonSerializer::Serialize(Payload, TJsonWriterFactory<>::Create(&Text));
-    if (bArrived && !FOGWorldDirectorService(Store).CompleteSchedule(Current.Schedule.ScheduleId, Tick, Text, Error)) return false;
     FOGWorldEvent Event; Event.EventId = FOGEntityId::NewId(); Event.WorldTick = Tick;
     Event.EventType = bArrived ? ArrivalEventType() : FName(TEXT("world.simulation.presence_checkpointed"));
     Event.PrimaryEntity = Current.EntityId; Event.RelatedEntities.Add(Current.Schedule.ScheduleId);
     Event.PayloadJson = Text; Event.bChronicleEligible = bArrived;
-    if (!Store.AppendWorldEvent(Event, Error) || !Transaction.Commit(Error)) return false;
+    if (!Store.AppendWorldEvent(Event, Error) ||
+        (bArrived && !FOGWorldDirectorService(Store).CompleteScheduleWithAuthority(
+            Current.Schedule.ScheduleId,Tick,Text,true,Error)) ||
+        !Transaction.Commit(Error)) return false;
     bChanged = true; return true;
 }
 

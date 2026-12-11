@@ -14,7 +14,8 @@ class ResumedActivationFloorTests(unittest.TestCase):
         self.assertIn("FMath::Max(NominalCompletionTick, Activation.WorldTick)", src)
         self.assertIn("Entry.Action.bDeferredUntilActive ? State.CurrentWorldTick : Entry.Schedule.ScheduledStartWorldTick", src)
         director = (ROOT / "World/OGWorldDirectorService.cpp").read_text(encoding="utf-8")
-        terminal = director.split("::CompleteSchedule(", 1)[1].split(
+        self.assertIn("return CompleteScheduleWithAuthority(ScheduleId,WorldTick,OutcomeJson,false,OutError);", director)
+        terminal = director.split("::CompleteScheduleWithAuthority(", 1)[1].split(
             "\nbool FOGWorldDirectorService::", 1)[0]
         self.assertIn("ReadCanonicalActivation(Schedule, WorldTick,", terminal)
 

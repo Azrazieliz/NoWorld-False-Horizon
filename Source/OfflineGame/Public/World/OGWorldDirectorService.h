@@ -4,6 +4,8 @@
 #include "Persistence/OGWorldStore.h"
 #include "World/OGRealityTimeRecords.h"
 
+class FJsonObject;
+
 struct FOGWorldDirectorScheduleRequest
 {
     FOGContentId ContentId;
@@ -111,6 +113,14 @@ public:
         FString& OutError);
 
 private:
+    friend class FOGFoundationWorldSimulationRuntime;
+    static FName NativeNavigationResolverKey();
+    static FName NativeNavigationArrivalType();
+    bool CompleteScheduleWithAuthority(const FOGEntityId& ScheduleId,int64 WorldTick,
+        const FString& OutcomeJson,bool bPhysicalOwner,FString& OutError);
+    bool VerifyNativeNavigationArrival(const FOGWorldDirectorScheduleRecord& Schedule,int64 Tick,
+        const FJsonObject& Outcome,const FJsonObject& Provenance,FString& OutError) const;
+
     static bool ValidateDecisionProvenance(
         const FString& Json,
         bool bComposedTemplate,

@@ -11,18 +11,21 @@ class CanonicalNPCArrivalTests(unittest.TestCase):
         branch = SRC.split('else if (State.Schedule.Status == TEXT("completed"))', 1)[1].split(
             "bool FOGFoundationWorldSimulationRuntime::ActivateDue", 1)[0]
         self.assertIn("ReadCanonicalCompletion(State.Schedule, Tick, Completion, Error)", branch)
-        self.assertIn("ListWorldEvents(State.Schedule.ScheduleId, ArrivalEventType(), false, 2", branch)
-        self.assertIn("Arrivals[0].PrimaryEntity != Entity", branch)
-        self.assertIn("Arrivals[0].WorldTick != Completion.WorldTick", branch)
-        self.assertIn("Arrivals[0].RelatedEntities.Contains(State.Schedule.ScheduleId)", branch)
-        self.assertIn("ArrivalPosition != CompletionPosition", branch)
-        self.assertIn("State.Destination.LocationId", branch)
+        director = (ROOT.parent / "World/OGWorldDirectorService.cpp").read_text()
+        self.assertIn("VerifyNativeNavigationArrival(Schedule, Completion[0].WorldTick", director)
+        self.assertIn("Arrivals[0].PrimaryEntity!=Subject", director)
+        self.assertIn("Arrivals[0].WorldTick!=Tick", director)
+        self.assertIn("Arrivals[0].RelatedEntities.Contains(Schedule.ScheduleId)", director)
+        self.assertIn("Arrived!=Completed", director)
+        self.assertIn("LocationId==Location", director)
 
     def test_both_receipts_already_share_writer_and_root_commit(self):
         checkpoint = SRC.split("bool FOGFoundationWorldSimulationRuntime::Checkpoint(", 1)[1].split(
             "bool FOGFoundationWorldSimulationRuntime::CheckpointControlled(", 1)[0]
-        self.assertLess(checkpoint.index("CompleteSchedule(Current.Schedule.ScheduleId, Tick, Text, Error)"),
-                        checkpoint.index("Store.AppendWorldEvent(Event, Error)"))
+        arrival = checkpoint.index("Store.AppendWorldEvent(Event, Error)")
+        completion = checkpoint.index("CompleteScheduleWithAuthority(")
+        self.assertLess(arrival, completion)
+        self.assertLess(completion, checkpoint.rindex("Transaction.Commit(Error)"))
         self.assertIn("Event.PayloadJson = Text", checkpoint)
 
 

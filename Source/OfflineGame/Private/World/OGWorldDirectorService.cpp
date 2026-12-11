@@ -47,6 +47,17 @@ bool FOGWorldDirectorService::ValidateJsonObject(
     }
 
     return true;
+bool ReadAuthoredResolver(const FString& DecisionJson,TSharedPtr<FJsonObject>& Provenance,
+    FName& Resolver,FString& Error)
+{
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(DecisionJson),Provenance) || !Provenance)
+    { Error=TEXT("Director action has no valid authored decision provenance."); return false; }
+    FString Key;
+    if (Provenance->HasField(TEXT("resolver_key")) && !Provenance->TryGetStringField(TEXT("resolver_key"),Key))
+    { Error=TEXT("Director action resolver key is malformed."); return false; }
+    Resolver=FName(*Key); return true;
+}
+
 }
 
 bool FOGWorldDirectorService::ValidateDecisionProvenance(
@@ -415,6 +426,14 @@ bool FOGWorldDirectorService::DelayScheduleWithinAuthoredBound(
         return false;
     }
 
+    TSharedPtr<FJsonObject> PreviousPolicy,DelayDecision;
+    FName PreviousResolver,ProposedResolver;
+    if (!ReadAuthoredResolver(Schedule.DecisionProvenanceJson,PreviousPolicy,PreviousResolver,OutError) ||
+        !ReadAuthoredResolver(DecisionProvenanceJson,DelayDecision,ProposedResolver,OutError)) return false;
+    const bool bNativeNavigation=PreviousResolver==NativeNavigationResolverKey();
+    if (!bNativeNavigation && ProposedResolver==NativeNavigationResolverKey())
+    { OutError=TEXT("A timing decision cannot make another schedule owned by native navigation."); return false; }
+
     FString InitialProvenance;
     TArray<FOGContentId> ProposedParticipants;
     if (!ValidateDecisionProvenance(DecisionProvenanceJson, Schedule.TemplateId.IsValid(),
@@ -454,10 +473,15 @@ bool FOGWorldDirectorService::DelayScheduleWithinAuthoredBound(
         Schedule.ScheduledStartWorldTick;
     Schedule.ScheduledStartWorldTick =
         NewStartWorldTick;
-    if (Schedule.TemplateId.IsValid())
-        Schedule.DecisionProvenanceJson = MoveTemp(InitialProvenance);
-    else
-        Schedule.DecisionProvenanceJson = DecisionProvenanceJson;
+    // Timing provenance remains in the delay receipt; it cannot reassign
+    // the physical schedule's original resolver, body or destination.
+    if (!bNativeNavigation)
+    {
+        if (Schedule.TemplateId.IsValid())
+            Schedule.DecisionProvenanceJson = MoveTemp(InitialProvenance);
+        else
+            Schedule.DecisionProvenanceJson = DecisionProvenanceJson;
+    }
 
     if (!Store.UpsertWorldDirectorSchedule(
             Schedule,
@@ -692,6 +716,49 @@ bool FOGWorldDirectorService::ReadCanonicalActivation(
     return true;
 }
 
+FName FOGWorldDirectorService::NativeNavigationResolverKey() { return TEXT("foundation.world_body.navigation"); }
+FName FOGWorldDirectorService::NativeNavigationArrivalType() { return TEXT("world.simulation.arrived"); }
+
+namespace
+{
+bool ReadDirectorEntityId(const FJsonObject& Json,const TCHAR* Field,FOGEntityId& Out)
+{
+    FString Text;
+    return Json.TryGetStringField(Field,Text) && FGuid::Parse(Text,Out.Value) && Out.IsValid();
+}
+}
+
+bool FOGWorldDirectorService::VerifyNativeNavigationArrival(const FOGWorldDirectorScheduleRecord& Schedule,int64 Tick,
+    const FJsonObject& Outcome,const FJsonObject& Provenance,FString& OutError) const
+{
+    FOGEntityId Subject,Location; FString Definition;
+    if (!ReadDirectorEntityId(Provenance,TEXT("subject_id"),Subject) ||
+        !ReadDirectorEntityId(Provenance,TEXT("location_id"),Location) ||
+        !Provenance.TryGetStringField(TEXT("definition_id"),Definition) || !FOGContentId(Definition).IsValid())
+    { OutError=TEXT("Native navigation completion has no exact authored body, Location and definition."); return false; }
+
+    TArray<FOGWorldEvent> Arrivals;
+    if (!Store.ListWorldEvents(Schedule.ScheduleId,NativeNavigationArrivalType(),false,2,Arrivals,OutError)) return false;
+    TSharedPtr<FJsonObject> Arrival;
+    const auto ReadPhysicalOutcome=[&](const FJsonObject& Json,FVector& Position)
+    {
+        FOGEntityId ScheduleId,LocationId; FString DefinitionId;
+        return ReadDirectorEntityId(Json,TEXT("schedule_id"),ScheduleId) && ScheduleId==Schedule.ScheduleId &&
+            ReadDirectorEntityId(Json,TEXT("location_id"),LocationId) && LocationId==Location &&
+            Json.TryGetStringField(TEXT("definition_id"),DefinitionId) && DefinitionId==Definition &&
+            Json.TryGetNumberField(TEXT("local_x"),Position.X) &&
+            Json.TryGetNumberField(TEXT("local_y"),Position.Y) &&
+            Json.TryGetNumberField(TEXT("local_z"),Position.Z) && !Position.ContainsNaN();
+    };
+    FVector Arrived,Completed;
+    if (Arrivals.Num()!=1 || Arrivals[0].PrimaryEntity!=Subject || Arrivals[0].WorldTick!=Tick ||
+        !Arrivals[0].RelatedEntities.Contains(Schedule.ScheduleId) ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Arrivals[0].PayloadJson),Arrival) || !Arrival ||
+        !ReadPhysicalOutcome(*Arrival,Arrived) || !ReadPhysicalOutcome(Outcome,Completed) || Arrived!=Completed)
+    { OutError=TEXT("Native navigation completion needs its unique measured arrival in the same canonical outcome."); return false; }
+    return true;
+}
+
 bool FOGWorldDirectorService::ReadCanonicalCompletion(
     const FOGWorldDirectorScheduleRecord& Schedule, int64 ObservedWorldTick,
     FOGWorldEvent& OutCompletion, FString& OutError) const
@@ -737,6 +804,11 @@ bool FOGWorldDirectorService::ReadCanonicalCompletion(
         }
     }
 
+    TSharedPtr<FJsonObject> Provenance; FName Resolver;
+    if (!ReadAuthoredResolver(Schedule.DecisionProvenanceJson,Provenance,Resolver,OutError)) return false;
+    if (Resolver==NativeNavigationResolverKey() &&
+        !VerifyNativeNavigationArrival(Schedule, Completion[0].WorldTick, *Outcome->Get(),*Provenance,OutError)) return false;
+
     OutCompletion = MoveTemp(Completion[0]);
     return true;
 }
@@ -768,8 +840,16 @@ bool FOGWorldDirectorService::CompleteSchedule(
     const FString& OutcomeJson,
     FString& OutError)
 {
+    return CompleteScheduleWithAuthority(ScheduleId,WorldTick,OutcomeJson,false,OutError);
+}
+
+bool FOGWorldDirectorService::CompleteScheduleWithAuthority(const FOGEntityId& ScheduleId,int64 WorldTick,
+    const FString& OutcomeJson,bool bPhysicalOwner,FString& OutError)
+{
     OutError.Reset();
 
+    if (bPhysicalOwner && !Store.IsWriteTransactionActive())
+    { OutError=TEXT("Native navigation completion requires the originating physical checkpoint transaction."); return false; }
     if (!ScheduleId.IsValid() ||
         WorldTick < 0 ||
         !ValidateJsonObject(
@@ -816,6 +896,19 @@ bool FOGWorldDirectorService::CompleteSchedule(
 
     FOGWorldEvent Activation;
     if (!ReadCanonicalActivation(Schedule, WorldTick, Activation, OutError)) return false;
+
+    TSharedPtr<FJsonObject> Provenance; FName Resolver;
+    if (!ReadAuthoredResolver(Schedule.DecisionProvenanceJson,Provenance,Resolver,OutError)) return false;
+    const bool bPhysical=Resolver==NativeNavigationResolverKey();
+    if (bPhysical!=bPhysicalOwner)
+    { OutError=TEXT("Only the native body checkpoint can complete authored physical navigation."); return false; }
+    if (bPhysical)
+    {
+        TSharedPtr<FJsonObject> Outcome;
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(OutcomeJson),Outcome) || !Outcome)
+        { OutError=TEXT("Native navigation completion outcome is unreadable."); return false; }
+        if (!VerifyNativeNavigationArrival(Schedule,WorldTick,*Outcome,*Provenance,OutError)) return false;
+    }
 
     Schedule.Status =
         FName(TEXT("completed"));
